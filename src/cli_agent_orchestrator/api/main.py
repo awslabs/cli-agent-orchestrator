@@ -4596,7 +4596,9 @@ async def list_providers_endpoint(
         "omp": "omp",
         "grok_cli": "grok",
         "mcode": "mcode",
+        "devin_cli": "devin",
         "vibe": "vibe",
+
     }
     result = []
     for provider, binary in provider_binaries.items():

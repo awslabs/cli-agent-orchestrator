@@ -154,6 +154,7 @@ CAO 驱动的是已有 CLI Agent 工具，它并不会替代这些工具。使�
 | **Antigravity CLI** | [Provider docs](docs/antigravity-cli.md) · [Installation](https://antigravity.google) | Google account（与 Antigravity IDE 登录共用） |
 | **Qwen Code** | [Provider docs](docs/qwen-cli.md) · [Installation](https://qwenlm.github.io/qwen-code-docs/en/users/quickstart/) | Qwen Code 原生登录 |
 | **Grok Build CLI** | [Provider docs](docs/grok-cli.md) · [Installation](https://docs.x.ai/build) | `grok login` 或 xAI API key |
+| **Devin CLI** | [Provider docs](docs/devin-cli.md) · [Installation](https://docs.devin.ai/cli) | Devin CLI auth |
 
 ## 快速开始
 

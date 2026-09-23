@@ -18,5 +18,6 @@ class ProviderType(str, Enum):
     GROK_CLI = "grok_cli"
     MINIMAX_CODE = "mcode"
     VIBE = "vibe"
+    DEVIN_CLI = "devin_cli"
     # Credentials-free mock provider for tests/CI (no real CLI binary).
     MOCK_CLI = "mock_cli"

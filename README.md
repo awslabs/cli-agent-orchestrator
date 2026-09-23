@@ -58,8 +58,9 @@ Install:
   [MiniMax Code](docs/minimax-code.md), [Mistral Vibe](docs/vibe-cli.md),
   [GitHub Copilot CLI](docs/copilot-cli.md),
   [OpenCode CLI](docs/opencode-cli.md), [Oh My Pi(OMP) CLI](docs/omp-cli.md),
-  [Cursor CLI](docs/cursor-cli.md), or
-  [Grok Build CLI](docs/grok-cli.md)
+  [Cursor CLI](docs/cursor-cli.md),
+  [Grok Build CLI](docs/grok-cli.md), or
+  [Devin CLI](docs/devin-cli.md)
 
 The focused provider guides contain installation, authentication, and
 provider-specific behavior.
@@ -199,8 +200,9 @@ small to large:
   [MiniMax Code](docs/minimax-code.md), [Mistral Vibe](docs/vibe-cli.md),
   [GitHub Copilot CLI](docs/copilot-cli.md),
   [OpenCode CLI](docs/opencode-cli.md), [Oh My Pi(OMP) CLI](docs/omp-cli.md),
-  [Cursor CLI](docs/cursor-cli.md), and
-  [Grok Build CLI](docs/grok-cli.md).
+  [Cursor CLI](docs/cursor-cli.md),
+  [Grok Build CLI](docs/grok-cli.md), and
+  [Devin CLI](docs/devin-cli.md).
 - [Security policy](SECURITY.md): vulnerability reporting and deployment
   guidance.
 
