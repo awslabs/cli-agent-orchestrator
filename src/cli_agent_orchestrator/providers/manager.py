@@ -59,6 +59,7 @@ class ProviderManager:
             ProviderType.MINIMAX_CODE.value: MiniMaxCodeProvider,
             ProviderType.DEVIN_CLI.value: DevinCliProvider,
             ProviderType.VIBE.value: VibeCliProvider,
+
             ProviderType.MOCK_CLI.value: MockCliProvider,
         }
         try:
@@ -267,6 +268,7 @@ class ProviderManager:
                     agent_profile,
                     allowed_tools,
                     skill_prompt=skill_prompt,
+                    model=model,
                 )
             elif provider_type == ProviderType.VIBE.value:
                 provider = VibeCliProvider(
