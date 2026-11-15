@@ -711,15 +711,6 @@ class RunStepRequest(BaseModel):
         description="Delete the created terminal after the step (ignored when reusing)",
     )
     timeout: float = Field(default=600.0, description="Max seconds to wait for completion", gt=0)
-    timeout_excludes_waiting: bool = Field(
-        default=False, description="Pause the completion timeout while awaiting a user answer"
-    )
-    max_waiting: Optional[float] = Field(
-        default=None,
-        gt=0,
-        allow_inf_nan=False,
-        description="Maximum total seconds awaiting user answers when timeout_excludes_waiting is true",
-    )
     working_directory: Optional[str] = Field(
         default=None, description="Working directory for a freshly created terminal"
     )
@@ -906,6 +897,15 @@ class RunStepRequest(BaseModel):
     agent_spec: Optional[dict[str, Any]] = Field(
         default=None, description="Ephemeral agent declared by a script step"
     )
+    timeout_excludes_waiting: bool = Field(
+        default=False, description="Pause the completion timeout while awaiting a user answer"
+    )
+    max_waiting: Optional[float] = Field(
+        default=None,
+        gt=0,
+        allow_inf_nan=False,
+        description="Maximum total seconds awaiting user answers when timeout_excludes_waiting is true",
+    )
 
     @model_validator(mode="after")
     def validate_waiting_timeout(self) -> "RunStepRequest":
@@ -951,9 +951,6 @@ class RunStepResponse(BaseModel):
         default=None, exclude_if=lambda value: value is None
     )
     status: str
-    waited_seconds: Optional[float] = Field(
-        default=None, description="Seconds observed awaiting user answers during completion polling"
-    )
     torn_down: bool = Field(
         default=False,
         description=(
@@ -990,6 +987,10 @@ class RunStepResponse(BaseModel):
             "worker: one sentence saying whether it was kept and why, including any "
             "kept agent torn down to stay within the per-session cap. Absent otherwise."
         ),
+    )
+    waited_seconds: Optional[float] = Field(
+        default=None,
+        description="Seconds observed awaiting user answers when timeout_excludes_waiting is true",
     )
 
 
@@ -6673,8 +6674,10 @@ async def _record_job_state(job_id: Optional[str], state: str, **fields: Any) ->
     TERMINALS_RUN_STEP_ROUTE,
     response_model=RunStepResponse,
     # This drops the two #1225 keep fields when unset, so every response body without
-    # a keep stays byte-identical to the one before #1225. ``terminal_id`` can be None
-    # only on a replay, and the replay branch builds its own body to keep it as null.
+    # a keep stays byte-identical to the one before #1225; ``waited_seconds`` drops
+    # the same way, so a waiting-unaware caller's body is unchanged too.
+    # ``terminal_id`` can be None only on a replay, and the replay branch builds its
+    # own body to keep it as null.
     response_model_exclude_none=True,
     summary="Run one agent step (shared substrate)",
     description=(
@@ -7040,7 +7043,9 @@ async def run_step(
                     last_message=envelope.last_message,
                     status=envelope.status,
                     replayed=True,
-                    waited_seconds=envelope.waited_seconds,
+                    waited_seconds=(
+                        envelope.waited_seconds if body.timeout_excludes_waiting else None
+                    ),
                 )
                 return JSONResponse(
                     content={
@@ -7237,12 +7242,13 @@ async def run_step(
         response_status = (
             result.status.value if hasattr(result.status, "value") else str(result.status)
         )
+        waited_seconds = result.waited_seconds if body.timeout_excludes_waiting else None
         _settle_step(
             result.terminal_id,
             None,
             result.last_message,
             response_status,
-            waited_seconds=result.waited_seconds,
+            waited_seconds=waited_seconds,
         )
         keep_outcome = keep_outcomes[0] if keep_outcomes else keep_service.NOT_APPLICABLE
         _schedule_elastic_terminal_ended(
@@ -7268,7 +7274,7 @@ async def run_step(
             memory_briefing=result.memory_briefing,
             memory_written=result.memory_written,
             memory_receipt_error=result.memory_receipt_error,
-            waited_seconds=result.waited_seconds,
+            waited_seconds=waited_seconds,
             kept_until=keep_outcome.kept_until if keep_outcome.kept else None,
             keep_note=keep_outcome.note,
         )
