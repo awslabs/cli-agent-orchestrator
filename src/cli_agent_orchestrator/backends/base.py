@@ -307,6 +307,20 @@ class TerminalBackend(ABC):
             f"{type(self).__name__} does not implement exact-terminal cleanup",
         )
 
+    def adopt_terminal_window(self, terminal_id: str, session_name: str, window_name: str) -> None:
+        """Stamp ``terminal_id`` on a live window that carries no terminal id (#663).
+
+        For an operator who recreated a terminal's window by hand: afterwards
+        :meth:`cleanup_terminal_exact` can prove the window is this terminal's.
+        Implementations must refuse (``ValueError``) when the name does not
+        resolve to exactly one window, when that window already carries a
+        different id, or when another object already carries ``terminal_id``.
+
+        The default raises ``NotImplementedError``: a backend without exact
+        identity has nothing to stamp.
+        """
+        raise NotImplementedError(f"{type(self).__name__} cannot adopt a terminal window")
+
     # --- Input ---
 
     @abstractmethod

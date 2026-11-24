@@ -241,6 +241,7 @@ from cli_agent_orchestrator.services.terminal_service import (
     InputNotSentError,
     OutputMode,
     TerminalInputBlockedError,
+    TerminalReattachError,
     _notify_elastic_terminal_ended,
 )
 from cli_agent_orchestrator.services.workflow_journal import (
@@ -6436,6 +6437,35 @@ async def get_terminal_output_range(
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail=f"Failed to read output range: {str(e)}",
+        )
+
+
+@app.post("/terminals/{terminal_id}/reattach")
+async def reattach_terminal(
+    terminal_id: TerminalId,
+    adopt: bool = False,
+    _scopes: List[str] = Depends(require_any_scope(SCOPE_WRITE, SCOPE_ADMIN)),
+) -> Dict:
+    """Re-attach a live terminal's output pipeline without restarting the server (#663).
+
+    For a terminal whose window survived (or was recreated by an operator)
+    but whose FIFO reader / ``pipe-pane`` is gone: status then stays UNKNOWN
+    and inbox messages to it stay pending. ``adopt=true`` stamps the terminal
+    id on a recreated window that carries none. 409 when the re-attach is
+    refused (no pipe-pane backend, ineligible row, unprovable identity).
+    """
+    try:
+        return await asyncio.to_thread(
+            lambda: terminal_service.reattach_terminal(terminal_id, adopt=adopt)
+        )
+    except TerminalReattachError as e:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(e))
+    except ValueError as e:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
+    except Exception as e:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Failed to re-attach terminal: {str(e)}",
         )
 
 
