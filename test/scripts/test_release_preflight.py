@@ -1074,10 +1074,10 @@ def test_the_filter_matches_what_the_publish_workflow_actually_commits():
     """The constants are the regenerate job's own identity and message, read from its YAML."""
     import yaml
 
-    publish = yaml.safe_load(
-        (REPO_ROOT / ".github" / "workflows" / "publish-to-pypi.yml").read_text("utf-8")
+    repin = yaml.safe_load(
+        (REPO_ROOT / ".github" / "workflows" / "repin-agent-plugin.yml").read_text("utf-8")
     )
-    job = publish["jobs"]["regenerate-agent-plugin"]
+    job = repin["jobs"]["regenerate-agent-plugin"]
     script = "\n".join(str(step.get("run", "")) for step in job["steps"])
     assert f'git config user.name "{rp.REPIN_AUTHOR[0]}"' in script
     assert f'git config user.email "{rp.REPIN_AUTHOR[1]}"' in script

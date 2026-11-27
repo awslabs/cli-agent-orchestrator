@@ -1,0 +1,174 @@
+name: Repin agent-plugin packages
+
+# Closes review 5222539218 item 8 on #584. The committed `agent-plugin/cao/mcp.json` pins an
+# exact published version, so the pin can only ever name a release that already exists, and
+# it always lags the release that contains the newest fix. The boundedness gate in
+# `scripts/build_agent_plugin.py` refuses a pin whose ops server has no request timeout, and
+# this workflow is what lets that gate ever pass: it regenerates the packages AFTER a PyPI
+# publish, so the pin advances to the release just published.
+#
+# WHY A WORKFLOW OF ITS OWN (review on #1460, F1). The repin pushes to `main` with
+# RELEASE_DEPLOY_KEY, a deploy key that both `main` rulesets let bypass review. The key is a
+# secret of the `release-deploy` environment, and an environment admits a job by the ref the
+# run is on. This job used to be the last job of `publish-to-pypi.yml`, which a maintainer
+# dispatches from a `v*` tag, so the environment had to admit `v*` tags as well as `main`. A
+# run from a tag uses the workflow files of the commit the tag names. Anyone who can create a
+# `v*` tag could then point one at an unreviewed commit whose workflow declares
+# `release-deploy`, and that workflow would get the key.
+#
+# `workflow_run` always runs the workflow file on the default branch, with GITHUB_REF set to
+# `refs/heads/main`. So this file is reviewed code, and `release-deploy` can admit `main`
+# alone. The triggering run is read as DATA only: its id, to ask the API whether its PyPI job
+# succeeded. No artifact, ref, SHA, branch name or text from it reaches a checkout or a
+# `run:` block. The key job checks out `main` and repins to the version `main`'s
+# `pyproject.toml` carries, and only if PyPI already serves it, so a run started by a
+# lookalike workflow (any run named "Publish to PyPI", on any branch) can at most make the
+# repin that should happen anyway.
+#
+# `workflow_dispatch` is the repair path, the one #1384 needed by hand: run it from `main`
+# after a publish whose repin failed or was skipped. A dispatch from any other ref is refused
+# twice, by the first step below and by the environment's policy.
+on:
+  workflow_run:
+    workflows: [Publish to PyPI]
+    types: [completed]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  # As in every workflow that runs uv: run against the committed uv.lock, and fail if
+  # pyproject.toml has drifted from it (test_workflow_pins.py asserts this on every file).
+  UV_LOCKED: "1"
+
+# Two publishes finishing close together must not race each other's push to `main`.
+concurrency:
+  group: repin-agent-plugin
+  cancel-in-progress: false
+
+jobs:
+  # No secret and no write: decides whether the key job runs at all, so the key is handed out
+  # only for a run that really published.
+  published:
+    name: Did that run publish to PyPI
+    if: github.repository == 'awslabs/cli-agent-orchestrator'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read  # to list the triggering run's jobs; nothing else
+    outputs:
+      published: ${{ steps.ask.outputs.published }}
+    steps:
+      # The old in-workflow gate was `!cancelled() && needs.publish-pypi.result == 'success'`
+      # (#1384). This asks the same question of the finished run: did its PyPI job succeed?
+      # A `testpypi` dispatch skips that job, so it repins nothing. The job is found by its
+      # `name:` in publish-to-pypi.yml, which test_publish_chain.py pins to this script.
+      - name: Ask whether the PyPI job of the triggering run succeeded
+        id: ask
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+          RUN_REPOSITORY: ${{ github.event.workflow_run.repository.full_name }}
+        run: |
+          set -euo pipefail
+          if [ "$GITHUB_REF" != "refs/heads/main" ]; then
+            echo "::error::the repin runs from main only, not $GITHUB_REF"
+            exit 1
+          fi
+          if [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ]; then
+            echo "Started by hand on main: repin to the version main carries, if PyPI serves it."
+            echo "published=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [ "$RUN_REPOSITORY" != "$GITHUB_REPOSITORY" ]; then
+            echo "The triggering run belongs to $RUN_REPOSITORY; nothing to repin."
+            echo "published=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          conclusion="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID/jobs?per_page=100" \
+            --jq '[.jobs[] | select(.name == "Publish to PyPI (maintainer-approved)") | .conclusion] | first // "absent"')"
+          if [ "$conclusion" = "success" ]; then
+            echo "Run $RUN_ID published to PyPI; repinning."
+            echo "published=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "Run $RUN_ID did not publish to PyPI (PyPI job: $conclusion); nothing to repin."
+            echo "published=false" >> "$GITHUB_OUTPUT"
+          fi
+
+  regenerate-agent-plugin:
+    name: Regenerate the committed agent-plugin packages
+    needs: published
+    if: needs.published.outputs.published == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    # The key lives in the release-deploy environment (policy: the main branch only).
+    environment: release-deploy
+    permissions:
+      contents: write  # the job's own token; the push itself goes over SSH with the key
+    steps:
+      # `ssh-key` rather than the default GITHUB_TOKEN: a push made with the workflow
+      # token does not trigger downstream workflows, and this pushes to `main`. Same
+      # deploy key `release.yml` already uses, so no new secret is introduced.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          ref: main
+          fetch-depth: 0
+          ssh-key: ${{ secrets.RELEASE_DEPLOY_KEY }}
+
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2  # v10.3.3
+
+      - name: Install the project
+        run: uv sync --locked --all-extras --dev
+
+      # PyPI's index is eventually consistent: a PyPI job succeeding does not mean
+      # `/pypi/<dist>/<version>/json` answers yet, and `verify_published` would fail on a
+      # release that is genuinely there. Bounded retry rather than a fixed sleep, so a slow
+      # index costs time instead of a red release.
+      - name: Regenerate with both gates required
+        run: |
+          set -euo pipefail
+          for attempt in 1 2 3 4 5; do
+            if uv run python scripts/build_agent_plugin.py --require-bounded-client; then
+              echo "regenerated on attempt ${attempt}"
+              exit 0
+            fi
+            echo "attempt ${attempt} failed; PyPI may not have indexed the release yet"
+            sleep 30
+          done
+          echo "::error::Could not regenerate the agent-plugin packages after 5 attempts."
+          exit 1
+
+      # `--exit-code` so "nothing changed" is a normal, quiet outcome: a release whose pin
+      # already matched needs no commit, and committing nothing would fail.
+      #
+      # The version comes from `pyproject.toml`, not `GITHUB_REF_NAME`, which is `main` here
+      # on both triggers and would produce "repin packages to main". `pyproject.toml` is what
+      # the build itself pins from, so it is the version the commit actually delivers.
+      #
+      # The build also rewrites the two marketplace catalogs (`.claude-plugin/` and
+      # `.agents/plugins/`), which carry the pinned version, so both are diffed and added
+      # here. Naming only `agent-plugin/` would leave a catalog stale on `main` (#1409).
+      - name: Commit the regenerated packages if they changed
+        run: |
+          set -euo pipefail
+          if git diff --quiet -- agent-plugin/ .claude-plugin/ .agents/plugins/; then
+            echo "agent-plugin/ and the marketplace catalogs already match the published release; nothing to commit"
+            exit 0
+          fi
+          version="$(uv run python -c 'import sys; sys.path.insert(0, "scripts"); import build_agent_plugin as b; print(b.package_version())')"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add agent-plugin/ .claude-plugin/ .agents/plugins/
+          git commit -m "chore(agent-plugin): repin packages to v${version}"
+          git push origin HEAD:main
+
+      # The ONLY caller of `--require-current-pin`. `make check-agent-plugin` in `ci.yml`
+      # deliberately tolerates `committed < pyproject`, because `release.yml` bumps the
+      # version on `main` before this job repins and strict equality in that window would
+      # redden `main` and every open PR (defect G1c). That tolerance needs somewhere it does
+      # NOT apply, or a forgotten repin is caught nowhere: this is it. After this job has
+      # regenerated and pushed, the committed packages MUST pin exactly the published
+      # version.
+      - name: Assert the committed packages now pin the current version exactly
+        run: uv run python scripts/build_agent_plugin.py --check --require-current-pin

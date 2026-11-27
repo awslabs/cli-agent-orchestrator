@@ -13,7 +13,7 @@ import subprocess
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-WORKFLOW = REPO_ROOT / ".github" / "workflows" / "publish-to-pypi.yml"
+WORKFLOW = REPO_ROOT / ".github" / "workflows" / "repin-agent-plugin.yml"
 
 # Everything the build writes, as the directories the job must name.
 BUILD_OUTPUTS = ("agent-plugin/", ".claude-plugin/", ".agents/plugins/")

@@ -22,7 +22,7 @@ WHAT A SCHEDULED RUN CHECKS
    ``cliff.toml``'s own ``tag_pattern`` (``v[0-9].*``), which also matches ``v2.6.0rc1``.
 2. No commits since that tag: skip the week (no empty releases). The bot's repin of the
    agent-plugin packages to that tag does not count (see ``is_previous_repin``):
-   ``publish-to-pypi.yml`` pushes it after every PyPI publish, so counting it would make
+   ``repin-agent-plugin.yml`` pushes it after every PyPI publish, so counting it would make
    every week a release (review on #652, P2-1).
 3. The previous release must be a published GitHub Release and must be on PyPI. A release
    that stopped half way is recovered by a maintainer; a later schedule never skips it.
@@ -72,7 +72,7 @@ BUMPS = ("patch", "minor", "major")
 MAIN_REF = "refs/heads/main"
 EVENTS = ("schedule", "workflow_dispatch")
 
-#: The commit ``publish-to-pypi.yml``'s ``regenerate-agent-plugin`` job pushes to ``main``
+#: The commit ``repin-agent-plugin.yml``'s ``regenerate-agent-plugin`` job pushes to ``main``
 #: after a PyPI publish. ``test_release_preflight.py`` pins these to that job's own
 #: ``git config`` and commit message, so the two cannot drift apart.
 REPIN_SUBJECT = "chore(agent-plugin): repin packages to {tag}"

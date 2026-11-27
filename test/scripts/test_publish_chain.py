@@ -197,7 +197,6 @@ FULL_CHAIN = {
     "publish-testpypi",
     "smoke-test",
     "publish-pypi",
-    "regenerate-agent-plugin",
 }
 
 
@@ -223,7 +222,6 @@ SCENARIOS = {
             "build-wheels",
             "build-sdist",
             "publish-pypi",
-            "regenerate-agent-plugin",
         },
     ),
 }
@@ -247,7 +245,6 @@ class TestWhichJobsRun:
     def test_pypi_is_never_reached_past_a_failed_gate(self, trigger, failing):
         results = simulate(PUBLISH, publish_context(*trigger), {failing: "failure"})
         assert results["publish-pypi"] == "skipped", f"{failing} failed and PyPI still ran"
-        assert results["regenerate-agent-plugin"] == "skipped"
 
     def test_the_release_chain_cannot_skip_the_smoke_test_into_pypi(self):
         """The `pypi` escape hatch accepts a SKIPPED smoke test; the release chain must not."""
@@ -413,23 +410,164 @@ class TestNoJobCanDispatchAWorkflow:
         assert set(re.findall(r"secrets\.(\w+)", RELEASE_TEXT)) == {"RELEASE_DEPLOY_KEY"}
 
 
+# --------------------------------------------------------------------------------------
+# RELEASE_DEPLOY_KEY: only jobs that run from `main` may read it (review on #1460, F1)
+# --------------------------------------------------------------------------------------
+
+#: Every workflow file, so a reader added anywhere is seen (re-look on #1460).
+ALL_WORKFLOWS = sorted(p.name for p in WORKFLOWS.glob("*.y*ml"))
+
+
+def _environment_name(job: Mapping[str, Any]) -> Optional[str]:
+    environment = job.get("environment")
+    if isinstance(environment, Mapping):
+        environment = environment.get("name")
+    return environment
+
+
+def _key_readers(workflow: str) -> set:
+    """Jobs whose text names the key at all: `secrets.X`, `secrets['X']`, an env alias.
+
+    The bare name, not one spelling of the expression (review on #1460, P3-2)."""
+    return {
+        name
+        for name, job in _load(workflow)["jobs"].items()
+        if "RELEASE_DEPLOY_KEY" in yaml.safe_dump(job)
+    }
+
+
+@pytest.mark.parametrize("workflow", ALL_WORKFLOWS)
+def test_every_release_deploy_key_reader_uses_the_release_deploy_environment(workflow):
+    for name in _key_readers(workflow):
+        job = _load(workflow)["jobs"][name]
+        assert _environment_name(job) == "release-deploy", f"{workflow}: {name}"
+
+
 @pytest.mark.parametrize(
     ("workflow", "expected_job"),
-    [("release.yml", "release"), ("publish-to-pypi.yml", "regenerate-agent-plugin")],
+    [("release.yml", "release"), ("repin-agent-plugin.yml", "regenerate-agent-plugin")],
 )
-def test_every_release_deploy_key_reader_uses_the_release_deploy_environment(
-    workflow, expected_job
-):
-    readers = set()
-    for name, job in _load(workflow)["jobs"].items():
-        if "secrets.RELEASE_DEPLOY_KEY" not in str(job):
-            continue
-        readers.add(name)
-        environment = job.get("environment")
-        if isinstance(environment, Mapping):
-            environment = environment.get("name")
-        assert environment == "release-deploy", f"{workflow}: {name}"
-    assert readers == {expected_job}, workflow
+def test_the_two_release_jobs_are_the_readers_in_their_files(workflow, expected_job):
+    assert _key_readers(workflow) == {expected_job}, workflow
+
+
+def test_the_tag_dispatched_publish_never_names_the_key_or_its_environment():
+    """`publish-to-pypi.yml` runs from a `v*` tag, so its jobs come from the commit the tag
+    names. If it read the key, `release-deploy` would have to admit `v*` tags, and a tag on
+    an unreviewed commit could run any workflow file with the key."""
+    text = (WORKFLOWS / "publish-to-pypi.yml").read_text(encoding="utf-8")
+    body = text.split("\njobs:", 1)[1]
+    assert "secrets.RELEASE_DEPLOY_KEY" not in body
+    assert "secrets[" not in body
+    for name, job in PUBLISH["jobs"].items():
+        assert _environment_name(job) != "release-deploy", name
+        assert "RELEASE_DEPLOY_KEY" not in yaml.safe_dump(job), name
+
+
+# --------------------------------------------------------------------------------------
+# repin-agent-plugin.yml: the repin runs from `main`, after a run that published to PyPI
+# --------------------------------------------------------------------------------------
+
+REPIN = _load("repin-agent-plugin.yml")
+REPIN_ACTIONS = {"actions/checkout", "astral-sh/setup-uv"}
+
+
+def _gate_script() -> str:
+    (step,) = REPIN["jobs"]["published"]["steps"]
+    return str(step["run"])
+
+
+class TestTheRepinRunsFromMain:
+    def test_it_starts_only_after_a_publish_run_or_by_hand(self):
+        """No `push`, `release` or tag trigger: those would run the file from a tag's
+        commit. `workflow_run` and `workflow_dispatch` are all it answers."""
+        assert REPIN[True] == {
+            "workflow_run": {"workflows": [PUBLISH["name"]], "types": ["completed"]},
+            "workflow_dispatch": None,
+        }
+
+    def test_the_jobs_are_the_gate_and_the_repin(self):
+        assert set(REPIN["jobs"]) == {"published", "regenerate-agent-plugin"}
+
+    def test_the_gate_holds_no_secret_and_no_write(self):
+        gate = REPIN["jobs"]["published"]
+        assert gate["permissions"] == {"actions": "read"}
+        assert "environment" not in gate
+        assert "secrets" not in yaml.safe_dump(gate)
+        assert REPIN["permissions"] == {"contents": "read"}
+
+    def test_the_gate_refuses_any_ref_but_main_before_it_decides(self):
+        script = _gate_script()
+        assert '[ "$GITHUB_REF" != "refs/heads/main" ]' in script
+        first_output = script.index("GITHUB_OUTPUT")
+        assert script.index("refs/heads/main") < first_output
+        assert "exit 1" in script[:first_output]
+
+    def test_the_gate_asks_for_the_pypi_job_by_its_real_name(self):
+        """The old gate was `needs.publish-pypi.result == 'success'`. The job is now found by
+        its `name:` in the finished run, so a rename there must fail here."""
+        name = PUBLISH["jobs"]["publish-pypi"]["name"]
+        script = _gate_script()
+        assert f'select(.name == "{name}")' in script
+        assert '[ "$conclusion" = "success" ]' in script
+
+    def test_nothing_from_the_triggering_run_reaches_a_run_block_unquoted(self):
+        """The run's id and repository go through `env:`, never `${{ }}` inside `run:`."""
+        for job in REPIN["jobs"].values():
+            for step in job.get("steps") or []:
+                assert "${{" not in str(step.get("run", "")), step.get("name")
+        gate_env = REPIN["jobs"]["published"]["steps"][0]["env"]
+        assert gate_env["RUN_ID"] == "${{ github.event.workflow_run.id }}"
+        assert set(gate_env) == {"GH_TOKEN", "RUN_ID", "RUN_REPOSITORY"}
+
+    def test_the_key_job_reads_nothing_of_the_triggering_run(self):
+        job = REPIN["jobs"]["regenerate-agent-plugin"]
+        dumped = yaml.safe_dump(job)
+        assert "workflow_run" not in dumped
+        assert "github.event" not in dumped
+
+    def test_the_key_job_runs_only_when_the_gate_says_published(self):
+        job = REPIN["jobs"]["regenerate-agent-plugin"]
+        assert job["needs"] == "published"
+        assert job["if"] == "needs.published.outputs.published == 'true'"
+        for published, expected in (("true", "success"), ("false", "skipped")):
+            context = {
+                "github.repository": "awslabs/cli-agent-orchestrator",
+                "needs.published.outputs.published": published,
+            }
+            assert simulate(REPIN, context)["regenerate-agent-plugin"] == expected
+
+    def test_the_key_job_checks_out_main_and_pushes_only_to_main(self):
+        steps = REPIN["jobs"]["regenerate-agent-plugin"]["steps"]
+        (checkout,) = [s for s in steps if str(s.get("uses", "")).startswith("actions/checkout")]
+        assert checkout["with"]["ref"] == "main"
+        assert checkout["with"]["ssh-key"] == "${{ secrets.RELEASE_DEPLOY_KEY }}"
+        pushes = [
+            line.strip()
+            for step in steps
+            for line in str(step.get("run", "")).splitlines()
+            if "git push" in line
+        ]
+        assert pushes == ["git push origin HEAD:main"]
+
+    def test_only_the_known_actions_are_used(self):
+        used = {
+            step["uses"].split("@", 1)[0]
+            for job in REPIN["jobs"].values()
+            for step in job.get("steps") or []
+            if "uses" in step
+        }
+        assert used == REPIN_ACTIONS
+
+    def test_the_only_secret_is_the_deploy_key(self):
+        text = (WORKFLOWS / "repin-agent-plugin.yml").read_text(encoding="utf-8")
+        assert set(re.findall(r"secrets\.(\w+)", text)) == {"RELEASE_DEPLOY_KEY"}
+
+    def test_two_repins_never_run_at_once(self):
+        assert REPIN["concurrency"] == {
+            "group": "repin-agent-plugin",
+            "cancel-in-progress": False,
+        }
 
 
 class TestReleaseCheckoutPinsTheEventSha:
@@ -488,8 +626,8 @@ def _iter_ifs(workflow: Mapping[str, Any]) -> Iterable[str]:
                 yield str(step["if"])
 
 
-@pytest.mark.parametrize("name", ["publish-to-pypi.yml", "release.yml"])
-def test_the_evaluator_parses_every_condition_in_both_workflows(name):
+@pytest.mark.parametrize("name", ["publish-to-pypi.yml", "release.yml", "repin-agent-plugin.yml"])
+def test_the_evaluator_parses_every_condition_in_the_release_workflows(name):
     """A guard against the evaluator silently not covering a condition."""
     for condition in _iter_ifs(_load(name)):
         assert _tokens(condition), condition
@@ -499,6 +637,7 @@ def test_the_evaluator_parses_every_condition_in_both_workflows(name):
 RELEASE_PATH_TEXTS = (
     ".github/workflows/publish-to-pypi.yml",
     ".github/workflows/release.yml",
+    ".github/workflows/repin-agent-plugin.yml",
     "docs/RELEASING.md",
     "scripts/assert_release_version.py",
     "scripts/bump_version.py",
