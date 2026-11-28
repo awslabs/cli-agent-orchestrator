@@ -5,9 +5,11 @@
 A maintainer starts the [PR Review workflow](../.github/workflows/pr-review.yml)
 by hand for one pull request. The workflow runs CAO agents on a GitHub Actions
 runner. The agents read the PR head as files, apply the review policy and
-return reports that a fixed schema checks. By default, one agent reviews the
-PR. A maintainer can choose a panel instead: two reviewers, two voters and an
-adjudicator. The workflow keeps one review comment on the PR and updates it in
+return reports that a fixed schema checks. One agent or a panel reviews the PR.
+The panel has two reviewers, two voters and an adjudicator. By default, the
+workflow chooses the panel for the first review of a PR and after a review with
+many blocking findings, and one agent otherwise. A maintainer can also choose at
+dispatch. The workflow keeps one review comment on the PR and updates it in
 place on each run. It also adds a neutral check to the reviewed head commit.
 
 The review never approves a PR, and its check is always neutral. After the
@@ -123,11 +125,12 @@ the publisher. The tests keep the two copies equal.
 ```mermaid
 flowchart TD
     Dispatch["Maintainer dispatches PR Review<br/>pr, engine, reviewers"] --> Cancel["Cancel an older run for the same PR"]
-    Cancel --> Prepare["prepare: read the PR<br/>read-only token, no secret"]
+    Cancel --> Prepare["prepare: read the PR and choose the reviewers<br/>read-only token, no secret"]
     Prepare --> Open{"PR state"}
     Open -->|"Closed"| Blocked["Blocked: the job fails"]
     Open -->|"Draft"| Skipped["Skipped"]
-    Open -->|"Open and ready"| Setup["review, in the ai-review environment:<br/>check out the head as files, write the diff"]
+    Open -->|"Open and ready"| Queue["Wait while a review job of the same engine runs"]
+    Queue --> Setup["review, in the ai-review environment:<br/>check out the head as files, write the diff"]
     Setup --> Models["kiro_cli: check that the account offers each pinned model"]
     Models --> Server["Start cao-server with only the engine credential"]
     Server --> Mode{"reviewers"}
@@ -138,7 +141,8 @@ flowchart TD
     One --> Rules["Driver: check each report, drop misplaced findings,<br/>apply the verdict rules, write review.json"]
     Judge --> Rules
     Rules --> Stop["Stop cao-server and the agents"]
-    Stop --> Scan["Scan review.json for the credentials"]
+    Stop --> Logs["Print the step lines and the bounded agent logs"]
+    Logs --> Scan["Scan review.json for the credentials"]
     Scan --> Publish["publish: write token, no secret, no agent"]
     Publish -->|"PR now a draft, or a newer run posted"| Late["Skipped: no comment, no check"]
     Publish --> Fresh{"Reviewed head still a commit of the PR?"}
@@ -158,15 +162,25 @@ folders. A run that a maintainer or a later dispatch cancels posts nothing.
 
 | Mode | Seats | How a finding is accepted |
 | --- | --- | --- |
-| `single` (default) | `reviewer-a` | The driver accepts each finding at its proposed severity. The comment says that no second agent checked the findings. |
+| `single` | `reviewer-a` | The driver accepts each finding at its proposed severity. The comment says that no second agent checked the findings. |
 | `panel` | `reviewer-a`, `reviewer-b`, `vote-1`, `vote-2`, `adjudicator` | Two fresh voters check each candidate against the source. They do not see who proposed it or the other vote. The adjudicator reads the cited source and decides. The driver applies the [verdict rules](../.github/pr-review/README.md#verdict-rules). Agreement alone never accepts a finding. |
 
-`single` is the default. Step 10 of #1350 and #464 ask for one agent, and #464
-puts a panel out of scope "before a single reviewer is calibrated". The panel
-stays as an option, because the Phase 3 proposal in the comments of #1350 uses
-a panel for high-risk rounds, and the step 11 eval decides. Model A runs
-`reviewer-a`, and in panel mode also `vote-1` and the adjudicator. Model B runs
-`reviewer-b` and `vote-2`, in panel mode only.
+The `reviewers` input is `auto` by default, and `prepare` chooses the mode. It
+chooses `panel` for the first review of the PR, and when the previous review
+accepted more than 1 P1 finding, or more than 5 P1 and P2 findings. Otherwise it
+chooses `single`. The previous review is the marker of the latest run in the
+review comment. A marker without valid severity counts cannot show a small
+review, so it counts as no previous review. The owners chose this rule. It
+differs from step 10 of #1350 and from #464, which ask for one agent, and #464
+puts a panel out of scope "before a single reviewer is calibrated". The Phase 3
+proposal in the comments of #1350 uses a panel for high-risk rounds, and the
+step 11 eval can change the rule. A maintainer can still choose `single` or
+`panel` at dispatch. Model A runs `reviewer-a`, and in panel mode also `vote-1`
+and the adjudicator. Model B runs `reviewer-b` and `vote-2`, in panel mode only.
+
+A seat that returns no valid report runs once more, with the same prompt, in
+the time that is left of its step timeout. So one failed try, for example after
+a rate limit, does not end the review, and a phase takes no longer than before.
 
 ## Publication
 
@@ -221,9 +235,9 @@ the design.
 | One workflow, two jobs. The review job reads the key and has read-only permissions. The post job writes and has no key. | Three jobs. `prepare` reads the PR with a read-only token. `review` holds the engine credential and cannot write to the repository. With `copilot_cli` and no `COPILOT_GITHUB_TOKEN` secret, the engine credential is its job token, which can make Copilot requests. `publish` is the only job that can write to the repository, and it runs no agent. |
 | The key lives in an environment whose branch rule allows only `main`. | The `review` job uses the `ai-review` environment, the name in the comments of #1350 (Q6), with `deployment: false`, so GitHub records no deployment. An administrator sets the branch rule and moves the key. See [Owner decisions](#owner-decisions). |
 | The first trigger is a manual dispatch from `main`. | `workflow_dispatch` only. There is no `pull_request` or `pull_request_target` trigger. |
-| One agent, read-only tools. No shell, no MCP servers, no web access, and the CLI's sandbox mode on. | One agent by default. The profiles grant only `fs_read` and `fs_list`. Each seat has one MCP server, `cao-mcp-server`, to return its report with `workflow_return`. The sandbox mode is off. See [Ticket contract](#ticket-contract). |
+| One agent, read-only tools. No shell, no MCP servers, no web access, and the CLI's sandbox mode on. | One agent or a panel, as `prepare` chooses (see [Reviewers](#reviewers)). The profiles grant only `fs_read` and `fs_list`. Each seat has one MCP server, `cao-mcp-server`, to return its report with `workflow_return`. The sandbox mode is off. See [Ticket contract](#ticket-contract). |
 | Base-branch config. The PR's diff and files are plain data in a folder outside the working directory. No PR code runs. | CAO, the scripts, the profiles and `REVIEW.md` come from the dispatched ref. The PR head is a checkout of files, and the diff is in the evidence folder. The agents start in an empty working directory. Git attributes come from the merge base. `changed_files.json` marks each file that the diff shows only as binary, so a reviewer reads it in the checkout. |
-| Schema-checked advisory output, a secret scan, a fixed template, one comment updated in place, and a neutral check that is never required. | CAO checks each report against its schema, and the driver checks it again. `check-secrets` scans `review.json` before it leaves the job. The publisher checks `review.json` and renders a fixed template. The check is never required, but the publisher requests changes for an accepted P1 or P2, as the owners chose (see [Design choices](#design-choices-and-rejected-alternatives)). See [Publication](#publication). |
+| Schema-checked advisory output, a secret scan, a fixed template, one comment updated in place, and a neutral check that is never required. | CAO checks each report against its schema, and the driver checks it again. `check-secrets` scans `review.json` before it leaves the job. `print-logs` uses the same scan on each part of the agent logs, and does not show a part that holds a credential value or a token pattern. The publisher checks `review.json` and renders a fixed template. The check is never required, but the publisher requests changes for an accepted P1 or P2, as the owners chose (see [Design choices](#design-choices-and-rejected-alternatives)). See [Publication](#publication). |
 
 ## Result and failure states
 
@@ -249,7 +263,7 @@ reason given. "Later" means work after this design.
 | --- | --- | --- | --- |
 | A checked-in review rubric and a machine-readable findings format | #1350 step 9 | `REVIEW.md`; the report schemas in `pr_review.py`; `review.json` with a schema version | Met |
 | Advisory, started by hand first | #1350 step 10, security notes | `workflow_dispatch`; the check is always neutral. The workflow requests changes for an accepted P1 or P2, as the owners chose. | Met, except the change request |
-| A single agent | #1350 step 10 | `reviewers=single` is the default | Met |
+| A single agent | #1350 step 10 | `reviewers=auto` is the default. It runs one agent, except for the first review of a PR and after a review with many accepted P1 or P2 findings, where it runs the panel, as the owners chose. | Differs |
 | Record which review angles ran; mark a partial review as partial | #1350 step 10 | The checks of `REVIEW.md`, with their coverage; Incomplete | Met |
 | Cancel stale runs; keep one comment updated in place | #1350 step 10 | `cancel-in-progress`; one comment, found by its marker | Met |
 | Check the pinned model first; end as a neutral check, not hang | #1350 step 10 | `kiro_cli` checks that the account offers each model before any agent starts. `copilot_cli` uses the CLI default model, or the model input, with no check. Each seat has a step timeout, and the job has a time limit. When the review fails, times out or is not published, `publish` adds a neutral check that says so. A draft PR or a newer run's comment is a skip, with no check. | Met for `kiro_cli` |
@@ -273,7 +287,7 @@ reason given. "Later" means work after this design.
 | Pinned or auditable CLI version, model, rubric, timeout and credentials | #464 | Kiro CLI with a SHA-256 check; Copilot CLI from a lockfile; the models and the step timeout in `review.json`; the SHA-256 of `REVIEW.md` in the comment; the key in the `ai-review` environment (see [Owner decisions](#owner-decisions)) | Met |
 | Fail and block the merge for a validated, high-confidence `Must Fix` | #464 | The check never fails. The workflow requests changes for each accepted P1 or P2, also in single mode, where no second agent checks the finding. GitHub does not document whether a change request from the workflow bot blocks a merge. | Partly met |
 | Shadow mode on 20 to 30 PRs before blocking | #464 | The owners chose to request changes before the step 11 eval of #1350 scores the reviewer on labelled cases. | Differs |
-| No multi-agent panels | #464, out of scope | The panel is opt-in. The default is one agent. | Met |
+| No multi-agent panels | #464, out of scope | The default `auto` runs the panel for the first review of a PR and after a review with many accepted P1 or P2 findings, as the owners chose. | Differs |
 
 ## Design choices and rejected alternatives
 
@@ -283,7 +297,10 @@ reason given. "Later" means work after this design.
 | `REVIEW.md` from the dispatched ref, given as an absolute path | A PR under review cannot weaken the policy that reviews it. Reading the copy in the PR checkout was rejected for this reason. |
 | Check IDs from `REVIEW.md`, not a list in code | A maintainer adds a check by editing one file, and the coverage rule follows it. |
 | No policy text in the prompts | Two copies drift. The prompts keep only the safety rules, which a policy change must not weaken. |
-| One agent by default; the panel as an option | Follows #1350 step 10 and #464. The step 11 eval can compare both. |
+| The panel for the first review of a PR and after a review with many accepted P1 or P2 findings; one agent otherwise | The owners chose this rule instead of a choice at each dispatch. A first review has no earlier check of the PR, and many blocking findings show a risky PR, so the panel checks each finding again. A later round with few findings uses one agent, which uses less of the account quota. The step 11 eval can change the rule. |
+| Run a seat with no valid report once more, in the time that is left | One failed try, for example after a rate limit or a missed `workflow_return`, Blocked a single review. The second try has the same prompt and only the time that is left of the step timeout, so a phase takes no longer than before. More tries, or a new full timeout, were rejected, because they make a phase longer. |
+| One `review` job of each engine at a time, in a queue | Runs at once share the rate limits and the quota of the engine accounts. `queue: max` lets the other jobs wait instead of being cancelled. `cancel-in-progress` was rejected, because it cancels a running review. |
+| Print the agent logs in the job log | A Blocked review must give its cause without a new run. The job log of a public repository is public, so the step shows only bounded tails with no escape codes, does not show a part that holds a credential value or a token pattern, and turns off workflow commands while it shows agent text. |
 | One comment updated in place, not a PR review | A PR review cannot be removed from the timeline, so each run adds one. #1350 asks for one comment. The change request is a short PR review that links to the comment, at most one for each head. |
 | No inline comments | Inline comments add a thread for each finding on each run. A finding outside the head commit is dropped and makes the review Incomplete, so a reader sees the gap. |
 | An always-neutral check | Model output is not deterministic, so the check is not a merge gate. A neutral check shows the result on the head commit. |
@@ -305,16 +322,16 @@ them.
 | Set a deployment branch rule on the `ai-review` environment that allows only `main`. GitHub creates the environment, with no rule, at the first run that names it. Set the rule after the workflow is on `main`, because a run from another branch then cannot use the environment. Do not add a custom deployment protection rule: with `deployment: false`, it fails the job. | A workflow on any branch can use the environment. | Only a user with write access can dispatch the workflow. |
 | Move each Kiro key secret, and `COPILOT_GITHUB_TOKEN` if you use it, into the environment. Then delete the repository secrets. | Any workflow of the repository can read a repository secret. | No other workflow reads a Kiro key secret. |
 | Who owns the key and its budget (#1350 Q6). The comments prefer GitHub OIDC to Amazon Bedrock, with the Kiro key as the fallback. | A long-lived key. `check-secrets` does not find an obfuscated copy. | Rotate the key if a review shows unexpected text. |
-| Keep `single` as the default, or use the panel (#1350 step 11). | A single agent has no second check of its findings. | The comment says so. |
+| Keep the `auto` rule, or change the rule or the default, after the step 11 eval of #1350. | A single agent has no second check of its findings. The panel runs up to five seats and uses more of the account quota. | The comment says when no second agent checked the findings. |
 
 ## Validation and adoption
 
 | Evidence layer | Required coverage |
 | --- | --- |
-| Unit tests | `test/test_pr_review_workflow.py`: the policy file, the schemas, single and panel mode, the wait for a step that ends after its step call, coverage, risk, dropped findings, the verdict rules, safe text, the read-only grant of the seat profiles, the safety rules in each prompt, the publisher checks, a refusing case for each condition that blocks either script, the comment update and the 5,000-comment limit, the neutral check, the change request and its dismissal, the CI run approval, the assignee, a failed action, the workflow permissions and triggers, and the shared constants. `test/test_codeowners_risk.py`: the code owners of `REVIEW.md` and `.github/pr-review/`. |
+| Unit tests | `test/test_pr_review_workflow.py`: the policy file, the schemas, single and panel mode, the `auto` choice of the reviewers, the second try of a seat, the wait for a step that ends after its step call, coverage, risk, dropped findings, the verdict rules, safe text, the read-only grant of the seat profiles, the safety rules in each prompt, the publisher checks, a refusing case for each condition that blocks either script, the comment update and the 5,000-comment limit, the neutral check, the change request and its dismissal, the CI run approval, the assignee, a failed action, the workflow permissions and triggers, the queue of each engine, the policy and seat lines, the log steps and the bounds and scan of `print-logs`, and the shared constants. `test/test_codeowners_risk.py`: the code owners of `REVIEW.md` and `.github/pr-review/`. `test/providers/test_kiro_cli_unit.py`: the Kiro error texts. |
 | Static checks | The CI Code Quality job runs `black`, `isort` and the `ruff` dead-code gate on both scripts. The zizmor workflow audits `pr-review.yml`. The Markdown link check covers the docs. No CI job runs `mypy` or `actionlint` on these files. |
-| Live run | A dispatch for a real PR with `reviewers=single`. It creates or updates one comment, adds one neutral check to the reviewed head, and reports each action on the PR. The comment shows the policy SHA-256 and the coverage of each check. |
-| Calibration | The step 11 eval of #1350: 12 to 30 labelled cases from past PRs. It scores `single` and `panel` on the same cases. It decides the default, and any automatic trigger. |
+| Live run | A dispatch for a real PR with `reviewers=single`. It creates or updates one comment, adds one neutral check to the reviewed head, and reports each action on the PR. The comment shows the policy SHA-256 and the coverage of each check. A dispatch with the default `auto` gives the choice and its reason in the `prepare` log. |
+| Calibration | The step 11 eval of #1350: 12 to 30 labelled cases from past PRs. It scores `single` and `panel` on the same cases. It can change the default and the `auto` rule, and it decides any automatic trigger. |
 
 Revalidate after a change to the profiles, the driver, the publisher, the
 models or a CLI version. These are acceptance requirements, not a claim that
@@ -332,5 +349,14 @@ every layer has passed.
 - Each reviewer reports at most 8 findings and lists at most 50 skipped files.
   A PR with more than 1,000 changed files is Blocked.
 - GitHub still links a bare URL in agent text.
+- A second try of a seat gets only the time that is left of its step timeout.
+  A seat that failed late gets no second try.
+- One `review` job of each engine runs at a time. At most 100 jobs wait, and
+  GitHub cancels a job past that limit. A long wait can make the result stale.
+- `print-logs` shows the last 200 lines and 32,000 characters of each part, in a
+  job log that is public for a public repository.
+- CAO finds a Kiro error text anywhere in the terminal of a seat. So with
+  `kiro_cli`, a file or an answer that quotes one of these texts ends the seat
+  as failed. A PR that changes these texts can need `copilot_cli`.
 - Out of scope: an automatic trigger, also for fork PRs, a blocking check,
   automatic fixes, CI results as evidence, Bedrock OIDC and shadow mode.

@@ -30,8 +30,10 @@ check, but it shows no review.
 
 The agents run in an empty working directory with read and search tools only.
 Each agent returns its report with CAO's ``workflow_return`` tool. This script
-reads the reports from the run view and validates them again. A missing or
-invalid report never becomes a finding or a pass: it makes the review Incomplete.
+reads the reports from the run view and validates them again. A seat with no valid
+report runs once more with the same prompt, in the time that is left of its step
+timeout (see ``run_phase``). A missing or invalid report never becomes a finding or
+a pass: it makes the review Incomplete.
 
 The script makes no GitHub call and holds no GitHub token. ``github_review.py``
 writes the evidence before the run, and a separate job publishes ``review.json``
@@ -55,8 +57,9 @@ import os
 import re
 import subprocess
 
-# CAO's lint warns on this import. time only paces the wait in settled_view: no time
-# value reaches a step ID or a prompt.
+# CAO's lint warns on this import. time paces the wait in settled_view and gives the
+# second try of a seat the time that is left (run_phase). No time value reaches a
+# step ID or a prompt.
 import time
 import unicodedata
 import urllib.request
@@ -139,6 +142,8 @@ SETTLE_TIMEOUT = 150.0
 SETTLE_POLL_INTERVAL = 5.0
 OPEN_STEP_STATES = ("pending", "running")
 TIMED_OUT = "timed out"
+# The step ID of the second try of a seat (see run_phase).
+RETRY_SUFFIX = "-retry"
 # The panel directory in evidence_dir: the file that names the CAO run that owns it,
 # and the files that the script writes there for the seats.
 PANEL_OWNER_FILE = "run.json"
@@ -881,23 +886,69 @@ def seat_report(
 
 
 def run_phase(
-    config: dict[str, Any], prompts: dict[str, str], runner: SeatRunner
-) -> dict[str, Optional[str]]:
+    config: dict[str, Any],
+    prompts: dict[str, str],
+    schema: dict[str, Any],
+    runner: SeatRunner,
+    read_view: ViewReader,
+    clock: Callable[[], float] = time.monotonic,
+) -> dict[str, tuple[str, Optional[str], Optional[str]]]:
+    """Run the seats of one phase at once. A seat with no valid report runs once more.
+
+    Returns, for each seat, the step ID of its last try, the failure note of that
+    try, and the status of its first try if the seat ran twice. The second try has
+    the same profile, model and prompt, and the time that is left of the step
+    timeout, so a phase takes no longer than before. A seat does not run again if
+    its step call timed out, its step did not end, or less than MIN_STEP_TIMEOUT
+    is left.
+
+    The time that is left comes from the clock. This workflow never resumes a run.
+    On a resume, the second try gets a different timeout, and CAO stops the run
+    at that step with a divergence (409) instead of doing different work.
+    """
+    timeout = config["step_timeout"]
+
+    def run(seat: str, prompt: str) -> tuple[str, Optional[str], Optional[str]]:
+        start = clock()
+        profile, model, work_dir = SEAT_PROFILES[seat], config["models"][seat], config["work_dir"]
+        failure = runner(config["engine"], profile, seat, prompt, work_dir, model, timeout)
+        if failure == TIMED_OUT:
+            return seat, failure, None
+        view = read_view()
+        _, detail = seat_report(view, seat, schema)
+        state = (view.get(seat) or {}).get("state")
+        left = int(timeout - (clock() - start))
+        if detail == "valid" or state in OPEN_STEP_STATES or left < MIN_STEP_TIMEOUT:
+            return seat, failure, None
+        retry = seat + RETRY_SUFFIX
+        again = runner(config["engine"], profile, retry, prompt, work_dir, model, left)
+        return retry, again, _seat_status(failure, detail)
+
     with ThreadPoolExecutor(max_workers=2) as pool:
-        futures = {
-            seat: pool.submit(
-                runner,
-                config["engine"],
-                SEAT_PROFILES[seat],
-                seat,
-                prompt,
-                config["work_dir"],
-                config["models"][seat],
-                config["step_timeout"],
-            )
-            for seat, prompt in prompts.items()
-        }
+        futures = {seat: pool.submit(run, seat, prompt) for seat, prompt in prompts.items()}
         return {seat: future.result() for seat, future in futures.items()}
+
+
+def phase_reports(
+    config: dict[str, Any],
+    prompts: dict[str, str],
+    schema: dict[str, Any],
+    runner: SeatRunner,
+    read_view: ViewReader,
+    clock: Callable[[], float] = time.monotonic,
+) -> tuple[dict[str, Optional[dict[str, Any]]], dict[str, str]]:
+    """Run one phase. Returns the valid report (or None) and the status of each seat."""
+    ran = run_phase(config, prompts, schema, runner, read_view, clock)
+    view = settled_view(
+        read_view, [key for key, failure, _ in ran.values() if failure == TIMED_OUT]
+    )
+    reports: dict[str, Optional[dict[str, Any]]] = {}
+    statuses: dict[str, str] = {}
+    for seat, (key, failure, first) in ran.items():
+        reports[seat], detail = seat_report(view, key, schema)
+        status = _seat_status(failure, detail)
+        statuses[seat] = status if first is None else f"{status} (second try; first try: {first})"
+    return reports, statuses
 
 
 # --------------------------------------------------------------------------
@@ -1562,15 +1613,12 @@ def _seat_status(failure: Optional[str], detail: str) -> str:
     return f"{detail}; the step call failed: {failure}"
 
 
-def _timed_out(ran: dict[str, Optional[str]]) -> list[str]:
-    return [seat for seat, failure in ran.items() if failure == TIMED_OUT]
-
-
 def run_review(
     config: dict[str, Any],
     evidence: dict[str, Any],
     runner: SeatRunner,
     read_view: ViewReader,
+    clock: Callable[[], float] = time.monotonic,
 ) -> dict[str, Any]:
     files = evidence["files"]
     file_count = len(files)
@@ -1583,11 +1631,11 @@ def run_review(
 
     schema = reviewer_schema(file_count, check_ids)
     prompt = reviewer_prompt(config, file_count, schema)
-    ran = run_phase(config, {seat: prompt for seat in reviewers}, runner)
-    view = settled_view(read_view, _timed_out(ran))
-    for seat in reviewers:
-        reports[seat], detail = seat_report(view, seat, schema)
-        panel[seat] = _seat_status(ran[seat], detail)
+    found, statuses = phase_reports(
+        config, {seat: prompt for seat in reviewers}, schema, runner, read_view, clock
+    )
+    reports.update(found)
+    panel.update(statuses)
     if all(reports[seat] is None for seat in reviewers):
         raise Blocked(
             "no reviewer returned a valid report: "
@@ -1610,11 +1658,12 @@ def run_review(
         )
         schema = voter_schema(count)
         prompt = voter_prompt(config, file_count, count, schema)
-        ran = run_phase(config, {seat: prompt for seat in VOTER_SEATS}, runner)
-        view = settled_view(read_view, _timed_out(ran))
+        found, statuses = phase_reports(
+            config, {seat: prompt for seat in VOTER_SEATS}, schema, runner, read_view, clock
+        )
+        reports.update(found)
+        panel.update(statuses)
         for seat in VOTER_SEATS:
-            reports[seat], detail = seat_report(view, seat, schema)
-            panel[seat] = _seat_status(ran[seat], detail)
             report = reports[seat]
             votes[seat] = report["votes"] if report is not None else None
         _write_json(
@@ -1632,10 +1681,11 @@ def run_review(
         )
         schema = adjudicator_schema(count)
         prompt = adjudicator_prompt(config, file_count, count, schema)
-        ran = run_phase(config, {"adjudicator": prompt}, runner)
-        view = settled_view(read_view, _timed_out(ran))
-        reports["adjudicator"], detail = seat_report(view, "adjudicator", schema)
-        panel["adjudicator"] = _seat_status(ran["adjudicator"], detail)
+        found, statuses = phase_reports(
+            config, {"adjudicator": prompt}, schema, runner, read_view, clock
+        )
+        reports.update(found)
+        panel.update(statuses)
         report = reports["adjudicator"]
         decisions = report["decisions"] if report is not None else None
         settled = settle(candidates, votes, decisions)

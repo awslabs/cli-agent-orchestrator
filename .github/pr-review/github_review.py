@@ -5,7 +5,9 @@ calls GitHub. This helper makes the GitHub and Git calls around it, so the
 agents never hold a GitHub write token and the publisher never runs an agent:
 
 - ``prepare`` reads the PR, refuses a closed PR, skips a draft, and writes
-  ``pr.json``.
+  ``pr.json``. For the reviewers mode ``auto``, it reads the marker of the
+  earlier review comment and chooses ``single`` or ``panel`` (see
+  ``auto_reviewers``).
 - ``collect`` checks that the checkout is the head that ``prepare`` read. Then
   it writes ``diff.patch`` and ``changed_files.json`` from the merge base with
   the current tip of the target branch. Git reads the attributes of the merge
@@ -28,6 +30,10 @@ agents never hold a GitHub write token and the publisher never runs an agent:
 - ``summary`` runs the local checks of ``publish`` on ``review.json`` and adds
   the review to the job summary of the workflow run. It makes no GitHub call
   and never prints the review to the job log.
+- ``print-logs`` prints one line for each step of the CAO run, then the bounded
+  tails of each step's last message and terminal log and of the CAO logs, for
+  troubleshooting. It prints nothing from a part that holds a credential, and
+  it turns off workflow commands while it prints agent text.
 
 Standard library only, plus the ``gh`` and ``git`` executables. Exit status 0
 means done or skipped, 1 means blocked, stale or invalid, or that an action on
@@ -41,6 +47,7 @@ import base64
 import json
 import os
 import re
+import secrets
 import subprocess
 import sys
 from pathlib import Path
@@ -62,6 +69,13 @@ CHECK_ID_RE = re.compile(r"^[A-Z][1-9][0-9]?$")
 POLICY_SHA_RE = re.compile(r"^[0-9a-f]{64}$")
 ENGINES = ("kiro_cli", "copilot_cli")
 REVIEWER_MODES = ("single", "panel")
+# ``auto`` is a dispatch choice only. ``prepare`` turns it into a reviewer mode.
+REVIEWER_CHOICES = ("auto", *REVIEWER_MODES)
+# The auto rule: panel for the first review of a PR, or when the previous review
+# accepted more than AUTO_PANEL_P1 P1 findings, or more than AUTO_PANEL_P1_P2 P1
+# and P2 findings together. Otherwise single.
+AUTO_PANEL_P1 = 1
+AUTO_PANEL_P1_P2 = 5
 SEVERITIES = ("P1", "P2", "P3")
 # Precedence order: the first state is the result.
 RESULT_STATES = (
@@ -304,7 +318,37 @@ def _normalize_body(text: str) -> str:
 # --------------------------------------------------------------------------
 
 
-def prepare(repo: str, number: int, out_dir: Path, github_output: Optional[str]) -> int:
+def auto_reviewers(ours: list[tuple[int, int, dict[str, Any]]]) -> tuple[str, str]:
+    """The reviewer mode for ``auto`` and the reason, from the earlier review comments.
+
+    The previous review is the marker of the latest run. A marker without valid
+    severity counts cannot show that the previous review was small, so it counts as
+    no previous review.
+    """
+    if not ours:
+        return "panel", "this is the first review of the PR"
+    _, run_id, record = max(ours, key=lambda item: item[1])
+    counts = record.get("severity_counts")
+    if not (
+        isinstance(counts, dict)
+        and all(type(counts.get(key)) is int and counts[key] >= 0 for key in ("P1", "P2"))
+    ):
+        return "panel", f"the previous review (run {run_id}) has no valid severity counts"
+    p1, p2 = counts["P1"], counts["P2"]
+    found = f"the previous review (run {run_id}) accepted {p1} P1 and {p2} P2 findings"
+    if p1 > AUTO_PANEL_P1 or p1 + p2 > AUTO_PANEL_P1_P2:
+        return "panel", found
+    return "single", found
+
+
+def prepare(
+    repo: str,
+    number: int,
+    out_dir: Path,
+    github_output: Optional[str],
+    reviewers: str = "auto",
+    reviewer_login: str = DEFAULT_REVIEWER_LOGIN,
+) -> int:
     data = _gh_api(f"repos/{repo}/pulls/{number}")
     if not isinstance(data, dict):
         raise Stop(1, "Blocked: GitHub did not return the PR.")
@@ -339,9 +383,15 @@ def prepare(repo: str, number: int, out_dir: Path, github_output: Optional[str])
     html_url = record["html_url"]
     if not html_url.startswith("https://") or not html_url.endswith(f"/{repo}/pull/{number}"):
         raise Stop(1, "Blocked: GitHub returned an unexpected PR URL.")
+    if reviewers == "auto":
+        reviewers, reason = auto_reviewers(_our_comments(repo, number, reviewer_login))
+        choice = f"auto: {reason}"
+    else:
+        choice = "chosen at dispatch"
     out_dir.mkdir(parents=True, exist_ok=True)
     _write_json(out_dir / "pr.json", record)
-    _set_outputs(github_output, proceed="true", head_sha=record["head_sha"])
+    print(f"Reviewers: {reviewers} ({choice}).")
+    _set_outputs(github_output, proceed="true", head_sha=record["head_sha"], reviewers=reviewers)
     return _report(0, f"Prepared {repo}#{number} at head {record['head_sha']}.")
 
 
@@ -515,6 +565,137 @@ def check_secrets(path: Path, env_names: list[str]) -> int:
             "Nothing is published. Rotate the credential if it is real.",
         )
     return _report(0, f"No credential value or token pattern found in {path.name}.")
+
+
+# --------------------------------------------------------------------------
+# print-logs
+# --------------------------------------------------------------------------
+
+# Bounds of each part that print-logs shows.
+LOG_TAIL_LINES = 200
+LOG_TAIL_CHARS = 32_000
+# The rules of CAO: WORKFLOW_NAME_RE for a step ID, and the terminal ID of
+# workflow_step_view.py. A terminal ID becomes a file name, so it must match.
+STEP_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+TERMINAL_ID_RE = re.compile(r"^[a-f0-9]{8}$")
+# The name of a CAO log file: cao_<date>_<time>.log (utils/logging.py).
+CAO_LOG_NAME_RE = re.compile(r"^cao_[0-9_-]{1,40}\.log$")
+STEP_WORD_RE = re.compile(r"^[a-z_]{1,40}$")
+# Terminal escape sequences: CSI, OSC, and the two-byte and nF forms.
+ESCAPE_RE = re.compile(
+    r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)?|[ -/]+[0-~]|[@-Z\\-_])"
+)
+# All C0 and C1 control characters except tab and newline.
+CONTROL_RE = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")
+
+
+def _word(value: Any, pattern: re.Pattern[str], missing: str = "none") -> str:
+    if value is None:
+        return missing
+    return value if isinstance(value, str) and pattern.fullmatch(value) else "unknown"
+
+
+def step_line(item: dict[str, Any]) -> str:
+    """One line of fixed fields for a step of the CAO run view. Never agent text."""
+    attempts = item.get("attempts")
+    result = item.get("result")
+    status = result.get("status") if isinstance(result, dict) else None
+    return (
+        f"Step {_word(item.get('id'), STEP_ID_RE, 'unknown')}: "
+        f"state {_word(item.get('state'), STEP_WORD_RE, 'unknown')}, "
+        f"attempts {attempts if type(attempts) is int else 'unknown'}, "
+        f"error kind {_word(item.get('error_kind'), STEP_WORD_RE)}, "
+        f"report {'returned' if isinstance(item.get('output_json'), str) else 'none'}, "
+        f"last message {_word(status, STEP_WORD_RE)}, "
+        f"terminal {_word(item.get('terminal_id'), TERMINAL_ID_RE)}"
+    )
+
+
+def _plain_tail(text: str, partial_first_line: bool = False) -> str:
+    """The last lines of ``text`` without escape codes or control characters."""
+    text = ESCAPE_RE.sub("", text).replace("\r\n", "\n").replace("\r", "\n")
+    lines = CONTROL_RE.sub("", text).rstrip("\n").split("\n")
+    if partial_first_line and len(lines) > 1:
+        # The read began inside the file, so the first line can be part of a line.
+        # A single line stays: its end is the end of the file.
+        lines = lines[1:]
+    tail = "\n".join(lines[-LOG_TAIL_LINES:]).strip("\n")
+    return tail[-LOG_TAIL_CHARS:]
+
+
+def _file_tail(path: Path) -> Optional[str]:
+    try:
+        with path.open("rb") as handle:
+            size = handle.seek(0, os.SEEK_END)
+            start = max(0, size - 4 * LOG_TAIL_CHARS)
+            handle.seek(start)
+            data = handle.read()
+    except OSError:
+        return None
+    return _plain_tail(data.decode("utf-8", errors="replace"), partial_first_line=start > 0)
+
+
+def _print_part(title: str, text: Optional[str], env_names: list[str]) -> None:
+    """Print ``text`` in a group with workflow commands off, or say why it is not shown."""
+    print(f"::group::{title}")
+    found = find_secrets(text, env_names) if text else []
+    if text is None:
+        print("(not found)")
+    elif found:
+        print(f"Not shown: it holds a credential or a token pattern: {', '.join(found)}.")
+    elif not text.strip():
+        print("(empty)")
+    else:
+        # Agent text can look like a workflow command. These lines turn the
+        # commands off until the random token comes back.
+        token = secrets.token_hex(16)
+        print(f"::stop-commands::{token}")
+        print(text)
+        print(f"::{token}::")
+    print("::endgroup::")
+    if found:
+        print(f"::warning::{title}: not shown, because it holds a credential or a token pattern.")
+
+
+def print_logs(run_view: Path, cao_home: Path, server_log: Path, env_names: list[str]) -> int:
+    """Print the step lines of the CAO run, then the bounded logs. Always exit 0.
+
+    The logs are for troubleshooting only. ``review.json``, the PR comment and the
+    check run never get text from them.
+    """
+    try:
+        view = json.loads(run_view.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        view = None
+    steps = view.get("steps") if isinstance(view, dict) else None
+    steps = [item for item in steps if isinstance(item, dict)] if isinstance(steps, list) else []
+    if not steps:
+        print("The CAO run view lists no step (the run did not start, or the server stopped).")
+    terminal_dir = cao_home / "logs" / "terminal"
+    for item in steps:
+        print(step_line(item))
+    for item in steps:
+        step_id = _word(item.get("id"), STEP_ID_RE, "unknown")
+        error = item.get("error")
+        if isinstance(error, str) and error:
+            _print_part(f"Step {step_id}: error", _plain_tail(error), env_names)
+        result = item.get("result")
+        text = result.get("text") if isinstance(result, dict) else None
+        if isinstance(text, str) and text:
+            _print_part(f"Step {step_id}: last message", _plain_tail(text), env_names)
+        terminal_id = item.get("terminal_id")
+        if isinstance(terminal_id, str) and TERMINAL_ID_RE.fullmatch(terminal_id):
+            # CAO writes the .scrollback file when it removes the terminal. The raw
+            # .log is the fallback for a terminal that was still open.
+            transcript = _file_tail(terminal_dir / f"{terminal_id}.scrollback")
+            if transcript is None:
+                transcript = _file_tail(terminal_dir / f"{terminal_id}.log")
+            _print_part(f"Step {step_id}: terminal {terminal_id}", transcript, env_names)
+    _print_part("cao-server output", _file_tail(server_log), env_names)
+    for path in sorted((cao_home / "logs").glob("cao_*.log")):
+        if CAO_LOG_NAME_RE.fullmatch(path.name):
+            _print_part(f"CAO log {path.name}", _file_tail(path), env_names)
+    return 0
 
 
 # --------------------------------------------------------------------------
@@ -700,7 +881,8 @@ def compose_body(
     return body
 
 
-def marker_run_id(body: str) -> Optional[str]:
+def marker_record(body: str) -> Optional[dict[str, Any]]:
+    """The marker record of a review comment, or None."""
     match = MARKER_RE.search(body or "")
     if not match:
         return None
@@ -708,7 +890,11 @@ def marker_run_id(body: str) -> Optional[str]:
         record = json.loads(match.group(1))
     except ValueError:
         return None
-    run_id = record.get("run_id") if isinstance(record, dict) else None
+    return record if isinstance(record, dict) else None
+
+
+def marker_run_id(body: str) -> Optional[str]:
+    run_id = (marker_record(body) or {}).get("run_id")
     return run_id if isinstance(run_id, str) else None
 
 
@@ -719,8 +905,10 @@ def _is_reviewer(user: Any, reviewer_login: str) -> bool:
     return not reviewer_login.endswith("[bot]") or user.get("type") == "Bot"
 
 
-def _our_comments(repo: str, number: int, reviewer_login: str) -> list[tuple[int, int]]:
-    """(comment ID, run ID) of each review comment of this workflow on the PR, oldest first."""
+def _our_comments(
+    repo: str, number: int, reviewer_login: str
+) -> list[tuple[int, int, dict[str, Any]]]:
+    """(comment ID, run ID, marker) of each review comment of this workflow, oldest first."""
     comments, truncated = _paged(f"repos/{repo}/issues/{number}/comments", COMMENT_PAGE_LIMIT)
     if truncated:
         raise Stop(
@@ -733,10 +921,16 @@ def _our_comments(repo: str, number: int, reviewer_login: str) -> list[tuple[int
         if not isinstance(item, dict) or not _is_reviewer(item.get("user"), reviewer_login):
             continue
         comment_id = item.get("id")
-        run_id = marker_run_id(str(item.get("body") or ""))
-        if type(comment_id) is int and run_id is not None and RUN_NUMBER_RE.fullmatch(run_id):
-            ours.append((comment_id, int(run_id)))
-    return sorted(ours)
+        record = marker_record(str(item.get("body") or ""))
+        run_id = record.get("run_id") if record is not None else None
+        if (
+            type(comment_id) is int
+            and record is not None
+            and isinstance(run_id, str)
+            and RUN_NUMBER_RE.fullmatch(run_id)
+        ):
+            ours.append((comment_id, int(run_id), record))
+    return sorted(ours, key=lambda item: item[:2])
 
 
 def review_drift(live: dict[str, Any], head_sha: str, base_ref: str) -> str:
@@ -1117,7 +1311,7 @@ def publish(
     drift = review_drift(live, head_sha, base_ref)
 
     ours = _our_comments(repo, number, reviewer_login)
-    newer = [other for _, other in ours if other > int(run_id)]
+    newer = [other for _, other, _ in ours if other > int(run_id)]
     if newer:
         return _report(
             0,
@@ -1296,10 +1490,24 @@ def _parser() -> argparse.ArgumentParser:
             "--server-url", required=True, type=_pattern(SERVER_URL_RE, "server URL")
         )
 
-    prep = commands.add_parser("prepare", help="read the PR and write pr.json")
+    prep = commands.add_parser(
+        "prepare", help="read the PR, write pr.json and choose the reviewer mode"
+    )
     prep.add_argument("--repo", required=True, type=repo_arg)
     prep.add_argument("--pr", required=True, type=pr_arg)
     prep.add_argument("--out", required=True, type=Path)
+    prep.add_argument("--reviewers", default="auto", choices=REVIEWER_CHOICES)
+    prep.add_argument(
+        "--reviewer-login", default=DEFAULT_REVIEWER_LOGIN, type=_pattern(LOGIN_RE, "login")
+    )
+
+    logs = commands.add_parser(
+        "print-logs", help="print the step lines and the logs of the CAO run, for troubleshooting"
+    )
+    logs.add_argument("--run-view", required=True, type=Path)
+    logs.add_argument("--cao-home", required=True, type=Path)
+    logs.add_argument("--server-log", required=True, type=Path)
+    logs.add_argument("--env", action="append", default=[], help="name of an env var to check")
 
     coll = commands.add_parser("collect", help="write diff.patch and changed_files.json")
     coll.add_argument("--evidence", required=True, type=Path)
@@ -1356,7 +1564,16 @@ def main(argv: Optional[list[str]] = None) -> int:
     args = _parser().parse_args(argv)
     try:
         if args.command == "prepare":
-            return prepare(args.repo, args.pr, args.out, os.environ.get("GITHUB_OUTPUT"))
+            return prepare(
+                args.repo,
+                args.pr,
+                args.out,
+                os.environ.get("GITHUB_OUTPUT"),
+                reviewers=args.reviewers,
+                reviewer_login=args.reviewer_login,
+            )
+        if args.command == "print-logs":
+            return print_logs(args.run_view, args.cao_home, args.server_log, args.env)
         if args.command == "collect":
             return collect(args.evidence, args.source)
         if args.command == "check-secrets":

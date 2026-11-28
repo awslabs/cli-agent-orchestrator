@@ -1699,6 +1699,67 @@ def test_settled_view_returns_the_last_view_at_the_deadline(pr_review: ModuleTyp
     assert len(reads) == int(pr_review.SETTLE_TIMEOUT / pr_review.SETTLE_POLL_INTERVAL) + 1
 
 
+def _run_one_seat(
+    pr_review: ModuleType,
+    workspace: dict[str, Path],
+    failure: Optional[str],
+    state: str,
+    elapsed: float,
+) -> tuple[dict[str, Any], list[tuple[str, int]]]:
+    """Run reviewer-a in one phase. Its first try takes ``elapsed`` seconds and returns
+    no report. Returns what run_phase gives back and the (step ID, timeout) of each try.
+    """
+    config = pr_review.load_config(_inputs(workspace))
+    calls: list[tuple[str, int]] = []
+
+    def runner(engine, profile, step_id, prompt, work_dir, model, timeout):  # type: ignore[no-untyped-def]
+        calls.append((step_id, timeout))
+        return failure if step_id == "reviewer-a" else None
+
+    times = iter([100.0, 100.0 + elapsed])
+    ran = pr_review.run_phase(
+        config,
+        {"reviewer-a": "the prompt"},
+        pr_review.reviewer_schema(len(FILES), CHECK_IDS),
+        runner,
+        lambda: {"reviewer-a": {"id": "reviewer-a", "state": state, "output_json": None}},
+        lambda: next(times),
+    )
+    return ran, calls
+
+
+def test_run_phase_runs_a_seat_with_no_report_again_in_the_time_that_is_left(
+    pr_review: ModuleType, workspace: dict[str, Path]
+) -> None:
+    ran, calls = _run_one_seat(pr_review, workspace, "HTTP 502", "failed", 600.0)
+
+    assert calls == [("reviewer-a", 1800), ("reviewer-a-retry", 1200)]
+    first = "no report: the step ended in state failed; the step call failed: HTTP 502"
+    assert ran == {"reviewer-a": ("reviewer-a-retry", None, first)}
+
+
+@pytest.mark.parametrize(
+    ("failure", "state", "elapsed"),
+    [
+        # Less than MIN_STEP_TIMEOUT (300 s) of the 1800 s step timeout is left.
+        pytest.param(None, "completed", 1501.0, id="too-little-time-left"),
+        # CAO still runs the step, so a second try would run the seat twice.
+        pytest.param("HTTP 504", "running", 0.0, id="step-still-open"),
+    ],
+)
+def test_run_phase_gives_no_second_try_that_cannot_help(
+    pr_review: ModuleType,
+    workspace: dict[str, Path],
+    failure: Optional[str],
+    state: str,
+    elapsed: float,
+) -> None:
+    ran, calls = _run_one_seat(pr_review, workspace, failure, state, elapsed)
+
+    assert calls == [("reviewer-a", 1800)]
+    assert ran == {"reviewer-a": ("reviewer-a", failure, None)}
+
+
 # --------------------------------------------------------------------------
 # pr_review.py: the review and the script entry point
 # --------------------------------------------------------------------------
@@ -2015,8 +2076,10 @@ def test_run_review_reports_missing_seat_reports_as_incomplete(
         {
             "reviewer-a": _reviewer_report(_finding()),
             "reviewer-b": ShimHTTPError(502, "the provider failed"),
+            "reviewer-b-retry": ShimHTTPError(502, "the provider failed"),
             "vote-1": {"votes": {"F1": _vote("confirm", "P1")}},
             "vote-2": {"votes": {}},
+            "vote-2-retry": None,
             "adjudicator": TimeoutError(),
         }
     )
@@ -2024,13 +2087,16 @@ def test_run_review_reports_missing_seat_reports_as_incomplete(
     review = _run_review(pr_review, workspace, monkeypatch, cao)
 
     failed = "no report: the step ended in state failed (provider_error); the step call failed: "
+    missing = "invalid report: $.votes.F1 is missing"
     assert review["panel"] == {
         "reviewer-a": "valid",
-        "reviewer-b": failed + "HTTP 502",
+        "reviewer-b": f"{failed}HTTP 502 (second try; first try: {failed}HTTP 502)",
         "vote-1": "valid",
-        "vote-2": "invalid report: $.votes.F1 is missing",
+        "vote-2": f"no report: the agent did not call workflow_return (second try; first try: {missing})",
+        # A step call that timed out used all of its time, so it gets no second try.
         "adjudicator": failed + "timed out",
     }
+    assert "adjudicator-retry" not in cao.seats()
     assert review["result_states"] == ["owner_decision_required", "incomplete"]
     assert review["review_complete"] is False
     assert review["owner_question_ids"] == ["F1"]
@@ -2073,17 +2139,16 @@ def test_run_review_treats_a_report_with_a_lone_surrogate_as_invalid(
 ) -> None:
     # The report of reviewer-b is valid JSON, but UTF-8 cannot encode its summary,
     # so writing it to reports.json would stop the whole panel.
+    invalid = {**_reviewer_report(), "summary": "\ud800"}
     cao = FakeCao(
-        {
-            "reviewer-a": _reviewer_report(),
-            "reviewer-b": {**_reviewer_report(), "summary": "\ud800"},
-        }
+        {"reviewer-a": _reviewer_report(), "reviewer-b": invalid, "reviewer-b-retry": invalid}
     )
 
     review = _run_review(pr_review, workspace, monkeypatch, cao)
 
     assert review["panel"]["reviewer-a"] == "valid"
-    assert review["panel"]["reviewer-b"] == "invalid report: $.summary has a lone surrogate"
+    surrogate = "invalid report: $.summary has a lone surrogate"
+    assert review["panel"]["reviewer-b"] == f"{surrogate} (second try; first try: {surrogate})"
     assert review["result_states"] == ["incomplete"]
     reports = workspace["evidence"] / "panel" / "reports.json"
     assert json.loads(reports.read_text(encoding="utf-8"))["reports"]["reviewer-b"] is None
@@ -2141,18 +2206,54 @@ def test_run_review_is_incomplete_when_a_reviewer_does_not_list_a_changed_file(
 def test_run_review_blocks_when_no_reviewer_returns_a_report(
     pr_review: ModuleType, workspace: dict[str, Path], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    cao = FakeCao({"reviewer-a": None, "reviewer-b": ShimTransportError("connection reset")})
+    lost = ShimTransportError("connection reset")
+    cao = FakeCao(
+        {"reviewer-a": None, "reviewer-b": lost, "reviewer-a-retry": None, "reviewer-b-retry": lost}
+    )
 
     with pytest.raises(pr_review.Blocked) as caught:
         _run_review(pr_review, workspace, monkeypatch, cao)
 
-    assert str(caught.value) == (
-        "no reviewer returned a valid report: "
-        "reviewer-a: no report: the agent did not call workflow_return; "
-        "reviewer-b: no report: the step ended in state failed (provider_error); "
+    none = "no report: the agent did not call workflow_return"
+    failed = (
+        "no report: the step ended in state failed (provider_error); "
         "the step call failed: no answer from the CAO server"
     )
-    assert sorted(cao.seats()) == ["reviewer-a", "reviewer-b"]
+    assert str(caught.value) == (
+        "no reviewer returned a valid report: "
+        f"reviewer-a: {none} (second try; first try: {none}); "
+        f"reviewer-b: {failed} (second try; first try: {failed})"
+    )
+    assert sorted(cao.seats()) == [
+        "reviewer-a",
+        "reviewer-a-retry",
+        "reviewer-b",
+        "reviewer-b-retry",
+    ]
+
+
+def test_run_review_uses_the_report_of_a_second_try(
+    pr_review: ModuleType,
+    github_review: ModuleType,
+    workspace: dict[str, Path],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    cao = FakeCao(
+        {
+            "reviewer-a": None,
+            "reviewer-a-retry": _reviewer_report(),
+            "reviewer-b": _reviewer_report(),
+        }
+    )
+
+    review = _run_review(pr_review, workspace, monkeypatch, cao)
+
+    none = "no report: the agent did not call workflow_return"
+    assert review["panel"]["reviewer-a"] == f"valid (second try; first try: {none})"
+    assert review["panel"]["reviewer-b"] == "valid"
+    assert review["review_complete"] is True
+    assert sorted(cao.seats()) == ["reviewer-a", "reviewer-a-retry", "reviewer-b"]
+    _assert_publishable(github_review, review)
 
 
 @pytest.mark.parametrize(
@@ -2232,19 +2333,22 @@ def test_main_writes_a_blocked_review_when_cao_refuses_to_start_the_reviewers(
     monkeypatch.setattr(pr_review, "emit_output", outputs.append)
     monkeypatch.setattr(pr_review, "step", refused_step)
     # The run view of a real refused start: the step failed with no error kind.
+    # The second try of each seat is refused too.
     monkeypatch.setattr(
         pr_review,
         "read_run_view",
         lambda: {
-            seat: {"id": seat, "state": "failed", "error_kind": None, "output_json": None}
+            step_id: {"id": step_id, "state": "failed", "error_kind": None, "output_json": None}
             for seat in ("reviewer-a", "reviewer-b")
+            for step_id in (seat, seat + pr_review.RETRY_SUFFIX)
         },
     )
 
     pr_review.main()
 
+    refused = "no report: the step ended in state failed; the step call failed: HTTP 400"
     reason = "no reviewer returned a valid report: " + "; ".join(
-        f"{seat}: no report: the step ended in state failed; the step call failed: HTTP 400"
+        f"{seat}: {refused} (second try; first try: {refused})"
         for seat in ("reviewer-a", "reviewer-b")
     )
     review = json.loads((workspace["evidence"] / "review.json").read_text(encoding="utf-8"))
@@ -2455,10 +2559,17 @@ def _publish(
 
 
 def _our_comment(
-    github_review: ModuleType, comment_id: int, run_id: str, user: Optional[dict[str, Any]] = None
+    github_review: ModuleType,
+    comment_id: int,
+    run_id: str,
+    user: Optional[dict[str, Any]] = None,
+    **changes: Any,
 ) -> dict[str, Any]:
-    """An issue comment with the marker of workflow run ``run_id``, by default from the bot."""
-    marker = github_review.build_marker(_review(), run_id, "1")
+    """An issue comment with the marker of workflow run ``run_id``, by default from the bot.
+
+    ``changes`` change the review that the marker records.
+    """
+    marker = github_review.build_marker(_review(**changes), run_id, "1")
     return {"id": comment_id, "user": user or BOT, "body": f"An earlier review.\n\n{marker}\n"}
 
 
@@ -2549,13 +2660,128 @@ def test_prepare_writes_the_record_of_an_open_pr(
 
     code = github_review.main(
         ["prepare", "--repo", REPO, "--pr", str(NUMBER), "--out", str(tmp_path / "evidence")]
+        + ["--reviewers", "single"]
     )
 
     assert code == 0
-    assert capsys.readouterr().out == f"Prepared {REPO}#{NUMBER} at head {HEAD}.\n"
-    assert output.read_text(encoding="utf-8") == f"proceed=true\nhead_sha={HEAD}\n"
+    assert capsys.readouterr().out == (
+        f"Reviewers: single (chosen at dispatch).\nPrepared {REPO}#{NUMBER} at head {HEAD}.\n"
+    )
+    assert output.read_text(encoding="utf-8") == (
+        f"proceed=true\nhead_sha={HEAD}\nreviewers=single\n"
+    )
     record = json.loads((tmp_path / "evidence" / "pr.json").read_text(encoding="utf-8"))
     assert record == _prepared_record()
+    # A mode chosen at dispatch needs no earlier review.
+    assert process.paths() == [PULL]
+
+
+def _counts(p1: int, p2: int) -> dict[str, int]:
+    return {"P1": p1, "P2": p2, "P3": 0}
+
+
+@pytest.mark.parametrize(
+    ("comments", "expected"),
+    [
+        pytest.param([], ("panel", "this is the first review of the PR"), id="first-review"),
+        pytest.param(
+            [(41, _counts(2, 0))],
+            ("panel", "the previous review (run 41) accepted 2 P1 and 0 P2 findings"),
+            id="more-than-1-p1",
+        ),
+        pytest.param(
+            [(41, _counts(1, 5))],
+            ("panel", "the previous review (run 41) accepted 1 P1 and 5 P2 findings"),
+            id="more-than-5-p1-and-p2",
+        ),
+        pytest.param(
+            [(41, _counts(1, 4))],
+            ("single", "the previous review (run 41) accepted 1 P1 and 4 P2 findings"),
+            id="1-p1-and-5-in-all",
+        ),
+        pytest.param(
+            [(41, _counts(0, 5))],
+            ("single", "the previous review (run 41) accepted 0 P1 and 5 P2 findings"),
+            id="0-p1-and-5-p2",
+        ),
+        pytest.param(
+            [(41, _counts(3, 0)), (42, _counts(0, 1))],
+            ("single", "the previous review (run 42) accepted 0 P1 and 1 P2 findings"),
+            id="the-latest-run-counts",
+        ),
+        pytest.param(
+            [(41, {"P1": 0, "P2": -1, "P3": 0})],
+            ("panel", "the previous review (run 41) has no valid severity counts"),
+            id="invalid-counts",
+        ),
+        pytest.param(
+            [(41, {"P1": False, "P2": 0, "P3": 0})],
+            ("panel", "the previous review (run 41) has no valid severity counts"),
+            id="a-boolean-count",
+        ),
+    ],
+)
+def test_prepare_chooses_the_reviewers_from_the_previous_review(
+    github_review: ModuleType,
+    process: FakeProcess,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    comments: list[tuple[int, dict[str, Any]]],
+    expected: tuple[str, str],
+) -> None:
+    output = tmp_path / "github_output"
+    monkeypatch.setenv("GITHUB_OUTPUT", str(output))
+    process.routes[("GET", PULL)] = _ok(_live_pr())
+    # A marker in a comment of another account never counts, even from a later run.
+    fake = _our_comment(
+        github_review, 7, "99", {"login": "octocat", "type": "User"}, severity_counts=_counts(0, 0)
+    )
+    process.routes[("GET", ISSUE_COMMENTS_PAGE)] = _ok(
+        [
+            fake,
+            *(
+                _our_comment(github_review, run_id, str(run_id), severity_counts=counts)
+                for run_id, counts in comments
+            ),
+        ]
+    )
+
+    code = github_review.main(
+        ["prepare", "--repo", REPO, "--pr", str(NUMBER), "--out", str(tmp_path / "evidence")]
+    )
+
+    mode, reason = expected
+    assert code == 0
+    assert capsys.readouterr().out == (
+        f"Reviewers: {mode} (auto: {reason}).\nPrepared {REPO}#{NUMBER} at head {HEAD}.\n"
+    )
+    assert output.read_text(encoding="utf-8") == (
+        f"proceed=true\nhead_sha={HEAD}\nreviewers={mode}\n"
+    )
+
+
+def test_prepare_stops_when_it_cannot_read_the_previous_review(
+    github_review: ModuleType,
+    process: FakeProcess,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    output = tmp_path / "github_output"
+    monkeypatch.setenv("GITHUB_OUTPUT", str(output))
+    process.routes[("GET", PULL)] = _ok(_live_pr())
+    process.routes[("GET", ISSUE_COMMENTS_PAGE)] = _http_error(502)
+
+    code = github_review.main(
+        ["prepare", "--repo", REPO, "--pr", str(NUMBER), "--out", str(tmp_path / "evidence")]
+    )
+
+    # auto never guesses a mode. The run stops before the review job.
+    assert code == 1
+    assert capsys.readouterr().out.startswith("Blocked: ")
+    assert not output.exists()
+    assert not (tmp_path / "evidence").exists()
 
 
 @pytest.mark.parametrize(
@@ -2967,6 +3193,201 @@ def test_check_secrets_ignores_a_value_shorter_than_eight_characters(
 
     assert code == 0
     assert capsys.readouterr().out == "No credential value or token pattern found in review.json.\n"
+
+
+# --------------------------------------------------------------------------
+# github_review.py: print-logs
+# --------------------------------------------------------------------------
+
+# A part that print-logs shows with workflow commands off, and the token that ends it.
+COMMANDS_OFF_RE = re.compile(
+    r"^::stop-commands::([0-9a-f]{32})\n(.*?)\n::\1::$", re.MULTILINE | re.DOTALL
+)
+
+
+def _print_logs(
+    github_review: ModuleType,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    view: Optional[str],
+    *names: str,
+) -> str:
+    """Run print-logs for the CAO home ``tmp_path/cao``. ``view`` None writes no run view.
+
+    Returns the output, with each part that has workflow commands off as
+    ``<off>`` ... ``<on>``. A part that another token ends stays as it is.
+    """
+    run_view = tmp_path / "run-view.json"
+    if view is not None:
+        run_view.write_text(view, encoding="utf-8")
+    env_args = [arg for name in names for arg in ("--env", name)]
+    code = github_review.main(
+        ["print-logs", "--run-view", str(run_view), "--cao-home", str(tmp_path / "cao")]
+        + ["--server-log", str(tmp_path / "cao-server.log"), *env_args]
+    )
+    assert code == 0
+    out = capsys.readouterr().out
+    tokens = [token for token, _ in COMMANDS_OFF_RE.findall(out)]
+    assert len(set(tokens)) == len(tokens)
+    return COMMANDS_OFF_RE.sub(r"<off>\n\2\n<on>", out)
+
+
+def _step_view(**changes: Any) -> dict[str, Any]:
+    step: dict[str, Any] = {
+        "id": "reviewer-a",
+        "state": "failed",
+        "attempts": 1,
+        "error_kind": "provider_error",
+        "error": None,
+        "output_json": None,
+        "terminal_id": None,
+        "result": None,
+    }
+    step.update(changes)
+    return step
+
+
+def test_print_logs_prints_each_step_and_its_logs_with_workflow_commands_off(
+    github_review: ModuleType, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    logs = tmp_path / "cao" / "logs"
+    (logs / "terminal").mkdir(parents=True)
+    # CAO writes the .scrollback file when it removes a terminal. Agent text can
+    # hold escape codes, control characters and a line that looks like a command.
+    (logs / "terminal" / "0a1b2c3d.scrollback").write_bytes(
+        b"\x1b[31mKiro is having trouble responding right now\x1b[0m\r\n::error::fake\x07\n"
+    )
+    (logs / "terminal" / "4e5f6a7b.log").write_text("the second try\n", encoding="utf-8")
+    (logs / "cao_2026-07-01_10-00-00.log").write_text("INFO started\n", encoding="utf-8")
+    (logs / "cao_other;name.log").write_text("not a CAO log name\n", encoding="utf-8")
+    (tmp_path / "cao-server.log").write_text("Uvicorn running\n", encoding="utf-8")
+    view = {
+        "steps": [
+            _step_view(error="HTTP 502: upstream", terminal_id="0a1b2c3d"),
+            _step_view(
+                id="reviewer-a-retry",
+                state="completed",
+                error_kind=None,
+                output_json='{"summary": "not shown"}',
+                terminal_id="4e5f6a7b",
+                result={"text": "Done.", "status": "completed"},
+            ),
+        ]
+    }
+
+    out = _print_logs(github_review, tmp_path, capsys, json.dumps(view))
+
+    assert out == (
+        "Step reviewer-a: state failed, attempts 1, error kind provider_error, report none, "
+        "last message none, terminal 0a1b2c3d\n"
+        "Step reviewer-a-retry: state completed, attempts 1, error kind none, "
+        "report returned, last message completed, terminal 4e5f6a7b\n"
+        "::group::Step reviewer-a: error\n<off>\nHTTP 502: upstream\n<on>\n::endgroup::\n"
+        "::group::Step reviewer-a: terminal 0a1b2c3d\n<off>\n"
+        "Kiro is having trouble responding right now\n::error::fake\n<on>\n::endgroup::\n"
+        "::group::Step reviewer-a-retry: last message\n<off>\nDone.\n<on>\n::endgroup::\n"
+        "::group::Step reviewer-a-retry: terminal 4e5f6a7b\n<off>\n"
+        "the second try\n<on>\n::endgroup::\n"
+        "::group::cao-server output\n<off>\nUvicorn running\n<on>\n::endgroup::\n"
+        "::group::CAO log cao_2026-07-01_10-00-00.log\n<off>\nINFO started\n<on>\n"
+        "::endgroup::\n"
+    )
+
+
+def test_print_logs_shows_only_the_tail_of_a_long_log(
+    github_review: ModuleType, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    lines = [f"line {number}" for number in range(github_review.LOG_TAIL_LINES + 100)]
+    (tmp_path / "cao-server.log").write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+    out = _print_logs(github_review, tmp_path, capsys, None)
+
+    tail = "\n".join(lines[-github_review.LOG_TAIL_LINES :])
+    assert f"::group::cao-server output\n<off>\n{tail}\n<on>\n" in out
+
+    # One long line: only its last LOG_TAIL_CHARS characters. The file is longer
+    # than the part that print-logs reads, so the read starts inside it.
+    text = "".join(f"{number:07d}" for number in range(github_review.LOG_TAIL_CHARS))
+    (tmp_path / "cao-server.log").write_text("x\n" + text, encoding="utf-8")
+
+    out = _print_logs(github_review, tmp_path, capsys, None)
+
+    tail = text[-github_review.LOG_TAIL_CHARS :]
+    assert f"::group::cao-server output\n<off>\n{tail}\n<on>\n" in out
+
+
+def test_print_logs_withholds_a_part_that_holds_a_credential(
+    github_review: ModuleType,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    key = "fake-kiro-key-123456"
+    token = "ghp_" + "a" * 36
+    monkeypatch.setenv("KIRO_API_KEY", key)
+    (tmp_path / "cao-server.log").write_text(f"started with {key}\n", encoding="utf-8")
+    view = {"steps": [_step_view(error=f"the call failed: {token}")]}
+
+    out = _print_logs(github_review, tmp_path, capsys, json.dumps(view), "KIRO_API_KEY")
+
+    assert out == (
+        "Step reviewer-a: state failed, attempts 1, error kind provider_error, report none, "
+        "last message none, terminal none\n"
+        "::group::Step reviewer-a: error\n"
+        "Not shown: it holds a credential or a token pattern: GitHub token.\n::endgroup::\n"
+        "::warning::Step reviewer-a: error: not shown, because it holds a credential or a "
+        "token pattern.\n"
+        "::group::cao-server output\n"
+        "Not shown: it holds a credential or a token pattern: KIRO_API_KEY (raw).\n"
+        "::endgroup::\n"
+        "::warning::cao-server output: not shown, because it holds a credential or a "
+        "token pattern.\n"
+    )
+    assert key not in out and token not in out
+
+
+@pytest.mark.parametrize(
+    "view",
+    [
+        pytest.param(None, id="no-run-view"),
+        pytest.param("not json", id="invalid-json"),
+        pytest.param('{"steps": {"reviewer-a": {}}}', id="steps-not-a-list"),
+    ],
+)
+def test_print_logs_without_a_run_view_still_prints_the_server_log(
+    github_review: ModuleType,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    view: Optional[str],
+) -> None:
+    out = _print_logs(github_review, tmp_path, capsys, view)
+
+    assert out == (
+        "The CAO run view lists no step (the run did not start, or the server stopped).\n"
+        "::group::cao-server output\n(not found)\n::endgroup::\n"
+    )
+
+
+def test_print_logs_reads_no_file_for_an_unsafe_terminal_id(
+    github_review: ModuleType, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    (tmp_path / "secret.scrollback").write_text("a file outside the CAO home\n", encoding="utf-8")
+    (tmp_path / "cao-server.log").write_text("", encoding="utf-8")
+    step = _step_view(
+        id="reviewer a",
+        state="Failed!",
+        attempts="1",
+        error_kind=5,
+        terminal_id="../../secret",
+    )
+
+    out = _print_logs(github_review, tmp_path, capsys, json.dumps({"steps": [step]}))
+
+    assert out == (
+        "Step unknown: state unknown, attempts unknown, error kind unknown, report none, "
+        "last message none, terminal unknown\n"
+        "::group::cao-server output\n(empty)\n::endgroup::\n"
+    )
 
 
 # --------------------------------------------------------------------------
@@ -4634,6 +5055,13 @@ ENGINE_CREDENTIALS = {
     "GITHUB_TOKEN": "${{ inputs.engine == 'copilot_cli' && github.token || '' }}",
 }
 CREDENTIAL_CHECK = "Check the review for credentials, then require a publishable result"
+PRINT_LOGS = "Print the CAO and agent logs"
+PREPARE_STEP = (
+    "jobs",
+    "prepare",
+    "steps",
+    "Read the PR and choose the reviewers (a closed PR fails; a draft is skipped)",
+)
 
 
 @pytest.fixture(scope="module")
@@ -4663,7 +5091,17 @@ def test_workflow_starts_only_by_hand(workflow: dict[Any, Any]) -> None:
     triggers = workflow[True]
     assert list(triggers) == ["workflow_dispatch"]
     reviewers = triggers["workflow_dispatch"]["inputs"]["reviewers"]
-    assert (reviewers["options"], reviewers["default"]) == (["single", "panel"], "single")
+    assert (reviewers["options"], reviewers["default"]) == (["auto", "single", "panel"], "auto")
+
+
+def test_only_prepare_reads_the_reviewers_input(workflow: dict[Any, Any]) -> None:
+    # The later jobs use the choice of prepare, which resolves auto.
+    readers = {path for path, text in _leaves(workflow) if "inputs.reviewers" in text}
+
+    assert readers == {("run-name",), (*PREPARE_STEP, "env", "REVIEWERS")}
+    assert workflow["jobs"]["prepare"]["outputs"]["reviewers"] == (
+        "${{ steps.prepare.outputs.reviewers }}"
+    )
 
 
 def test_workflow_permissions_are_least_privilege(workflow: dict[Any, Any]) -> None:
@@ -4717,11 +5155,10 @@ def test_only_the_review_job_gets_an_engine_credential(workflow: dict[Any, Any])
 
     gh_token = ("env", "GH_TOKEN", JOB_TOKEN)
     assert uses == {
-        ("jobs", "prepare", "steps", "Read the PR (a closed PR fails; a draft is skipped)")
-        + gh_token,
+        PREPARE_STEP + gh_token,
         *[
             ("jobs", "review", "steps", step, "env", name, value)
-            for step in ("Start cao-server", CREDENTIAL_CHECK)
+            for step in ("Start cao-server", PRINT_LOGS, CREDENTIAL_CHECK)
             for name, value in ENGINE_CREDENTIALS.items()
         ],
         (
@@ -4766,13 +5203,16 @@ def test_the_agents_get_only_the_kept_variables(workflow: dict[Any, Any]) -> Non
 def test_each_step_reads_the_same_kiro_key_secrets(workflow: dict[Any, Any]) -> None:
     job = workflow["jobs"]["review"]
     start = _step(job, "Start cao-server")["run"]
-    check = _step(job, CREDENTIAL_CHECK)["run"]
 
-    # The env of both steps is checked against ENGINE_CREDENTIALS above.
+    # The env of these steps is checked against ENGINE_CREDENTIALS above.
     loop = re.search(r"for name in (KIRO_API_KEY[^;]*);", start)
     assert loop is not None
     assert tuple(loop.group(1).replace("\\\n", " ").split()) == KIRO_KEYS
-    assert tuple(re.findall(r"--env (KIRO_API_KEY\w*)", check)) == KIRO_KEYS
+    # Each step that reads text looks in it for every credential that it gets.
+    for name in (PRINT_LOGS, CREDENTIAL_CHECK):
+        assert tuple(re.findall(r"--env (\w+)", _step(job, name)["run"])) == tuple(
+            ENGINE_CREDENTIALS
+        )
 
 
 def _start_kiro_cli(
@@ -4900,13 +5340,159 @@ def test_a_later_dispatch_for_the_same_pr_cancels_the_earlier_run(
     }
 
 
+def test_one_review_job_of_each_engine_runs_at_a_time(workflow: dict[Any, Any]) -> None:
+    # The review jobs of other PRs wait in a queue. They are not cancelled.
+    assert workflow["jobs"]["review"]["concurrency"] == {
+        "group": "pr-review-agents-${{ inputs.engine }}",
+        "queue": "max",
+    }
+
+
+@pytest.mark.parametrize("name", ["Save the CAO run view", PRINT_LOGS])
+def test_the_log_steps_always_run_and_never_fail_the_job(
+    workflow: dict[Any, Any], name: str
+) -> None:
+    step = _step(workflow["jobs"]["review"], name)
+
+    assert step["if"] == "always()"
+    assert step["run"].rstrip().endswith("exit 0")
+
+
+def _run_the_review_step(
+    workflow: dict[Any, Any], tmp_path: Path, state: str, review: Optional[dict[str, Any]]
+) -> tuple[subprocess.CompletedProcess[str], list[str]]:
+    """Run the "Run the review" script with a stub cao that ends in ``state``.
+
+    Return the result and the arguments that cao got.
+    """
+    base = tmp_path / "runner" / "pr-review"
+    trusted = tmp_path / "workspace" / "trusted"
+    (base / "evidence").mkdir(parents=True)
+    if review is not None:
+        (base / "evidence" / "review.json").write_text(json.dumps(review), encoding="utf-8")
+    trusted.mkdir(parents=True)
+    (trusted / "REVIEW.md").write_text("# Review policy\n", encoding="utf-8")
+    (tmp_path / "run.json").write_text(json.dumps({"state": state}), encoding="utf-8")
+    cao = trusted / ".venv" / "bin" / "cao"
+    stubs = {
+        cao: 'printf "%s\\n" "$@" > "$CAO_ARGS"\ncat "$CAO_RUN"\n',
+        tmp_path / "stubs" / "git": f"echo {'a' * 40}\n",
+    }
+    for path, body in stubs.items():
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("#!/bin/sh\n" + body, encoding="utf-8")
+        path.chmod(0o755)
+    script = tmp_path / "review.sh"
+    script.write_text(_step(workflow["jobs"]["review"], "Run the review")["run"], encoding="utf-8")
+    env = {
+        "PATH": f"{tmp_path / 'stubs'}{os.pathsep}{os.environ['PATH']}",
+        "RUNNER_TEMP": str(base.parent),
+        "GITHUB_WORKSPACE": str(tmp_path / "workspace"),
+        "GITHUB_REPOSITORY": "owner/repo",
+        "GITHUB_REF_NAME": "main",
+        "GITHUB_RUN_ID": "7",
+        "GITHUB_RUN_ATTEMPT": "1",
+        "ENGINE": "kiro_cli",
+        "REVIEWERS": "single",
+        "MODEL_A": "model-a",
+        "MODEL_B": "",
+        "CAO_ARGS": str(tmp_path / "cao-args"),
+        "CAO_RUN": str(tmp_path / "run.json"),
+    }
+    result = subprocess.run(
+        ["bash", "-e", str(script)], env=env, capture_output=True, text=True, timeout=60
+    )
+    return result, (tmp_path / "cao-args").read_text(encoding="utf-8").splitlines()
+
+
+@pytest.mark.must_run("unit")
+@pytest.mark.skipif(shutil.which("jq") is None, reason="the step script needs jq")
+def test_run_the_review_names_the_policy_and_prints_one_line_for_each_seat(
+    workflow: dict[Any, Any], tmp_path: Path
+) -> None:
+    review = {
+        "models": {"reviewer-a": "model-a", "reviewer-b": ""},
+        "panel": {"reviewer-a": "valid report", "reviewer-b": "no report: reason"},
+    }
+
+    result, args = _run_the_review_step(workflow, tmp_path, "completed", review)
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    policy = tmp_path / "workspace" / "trusted" / "REVIEW.md"
+    digest = hashlib.sha256(policy.read_bytes()).hexdigest()
+    assert result.stdout.splitlines() == [
+        f"Policy: the agents read and apply REVIEW.md at the root of owner/repo at {'a' * 40}"
+        f" (the dispatched ref main), SHA-256 {digest}."
+        " A REVIEW.md in the PR is evidence only, not policy.",
+        "The CAO run completed.",
+        "reviewer-a (model model-a): valid report",
+        "reviewer-b (model CLI default): no report: reason",
+    ]
+    assert args[args.index(f"policy={policy}") - 1] == "--input"
+
+
+@pytest.mark.must_run("unit")
+@pytest.mark.skipif(shutil.which("jq") is None, reason="the step script needs jq")
+def test_run_the_review_points_to_the_logs_when_the_cao_run_fails(
+    workflow: dict[Any, Any], tmp_path: Path
+) -> None:
+    result, _ = _run_the_review_step(workflow, tmp_path, "failed", None)
+
+    assert result.returncode == 1
+    assert result.stdout.splitlines()[-1] == (
+        "::error::The CAO run did not complete (state: failed)."
+        ' See the step "Print the CAO and agent logs".'
+    )
+
+
+@pytest.mark.must_run("unit")
+@pytest.mark.skipif(shutil.which("jq") is None, reason="the step script needs jq")
+def test_a_blocked_review_gives_the_reason_and_points_to_the_logs(
+    workflow: dict[Any, Any], tmp_path: Path
+) -> None:
+    evidence = tmp_path / "runner" / "pr-review" / "evidence"
+    evidence.mkdir(parents=True)
+    reason = "no reviewer returned a valid report: reviewer-a: no report"
+    review = {"schema_version": 1, "publishable": False, "blocked_reason": reason}
+    (evidence / "review.json").write_text(json.dumps(review), encoding="utf-8")
+    # A stub check-secrets: this test is about the result check after it.
+    python = tmp_path / "stubs" / "python3"
+    python.parent.mkdir()
+    python.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    python.chmod(0o755)
+    script = tmp_path / "check.sh"
+    script.write_text(_step(workflow["jobs"]["review"], CREDENTIAL_CHECK)["run"], encoding="utf-8")
+    env = {
+        "PATH": f"{python.parent}{os.pathsep}{os.environ['PATH']}",
+        "RUNNER_TEMP": str(tmp_path / "runner"),
+    }
+
+    result = subprocess.run(
+        ["bash", "-e", str(script)], env=env, capture_output=True, text=True, timeout=60
+    )
+
+    assert result.returncode == 1
+    assert result.stdout.splitlines() == [
+        f'::error::Blocked: the review is not publishable: "{reason}".'
+        ' See the step "Print the CAO and agent logs".'
+    ]
+
+
 def test_the_agents_stop_before_a_later_step_gets_a_credential(workflow: dict[Any, Any]) -> None:
     steps = workflow["jobs"]["review"]["steps"]
     names = [step["name"] for step in steps]
     stop = names.index("Stop cao-server and the agents")
 
-    assert names[stop - 1] == "Run the review"
-    assert names.index("Start cao-server") < stop < names.index(CREDENTIAL_CHECK)
+    # Between the review and the stop, only a step with no env runs.
+    assert names[stop - 2 : stop] == ["Run the review", "Save the CAO run view"]
+    assert "env" not in steps[stop - 1]
+    # test_only_the_review_job_gets_an_engine_credential names these steps.
+    assert (
+        names.index("Start cao-server")
+        < stop
+        < names.index(PRINT_LOGS)
+        < names.index(CREDENTIAL_CHECK)
+    )
     assert names[-1] == "Stop cao-server and the agents (backstop)"
     assert steps[stop]["if"] == steps[-1]["if"] == "always()"
     assert steps[stop]["run"] == steps[-1]["run"]
@@ -4919,7 +5505,8 @@ def test_the_review_applies_the_review_md_of_the_dispatched_ref(workflow: dict[A
 
     assert checkout["with"] == {"path": "trusted", "persist-credentials": False}
     assert '--input "reviewers=$REVIEWERS"' in run
-    assert '--input "policy=$GITHUB_WORKSPACE/trusted/REVIEW.md"' in run
+    assert 'policy="$GITHUB_WORKSPACE/trusted/REVIEW.md"' in run
+    assert '--input "policy=$policy"' in run
     assert (REPO_ROOT / "REVIEW.md").is_file()
 
 

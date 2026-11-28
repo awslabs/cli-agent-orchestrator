@@ -505,8 +505,22 @@ class KiroAttestation:
 # Error Detection
 # =============================================================================
 
-# Strings that indicate the agent encountered an error
-ERROR_INDICATORS = ["Kiro is having trouble responding right now"]
+# Strings that indicate the agent encountered an error. All but the first are
+# error texts of Kiro CLI 3.5.0: a rate limit, a usage limit, a model that is not
+# available, and an expired login. Each one ends the turn with no answer. The
+# match is a substring of the whole buffer, so an answer that quotes one of
+# these texts also reads as an error.
+ERROR_INDICATORS = [
+    "Kiro is having trouble responding right now",
+    "Too many requests have been sent recently, please wait and try again later",
+    "Request quota exceeded. Please wait a moment and try again",
+    "Kiro rate limit reached",
+    "The monthly usage limit has been reached",
+    "Monthly request limit reached",
+    "The model you've selected is temporarily unavailable",
+    "Authentication expired - please log in again",
+    "Your login session has expired. Please log in again",
+]
 
 
 class KiroCliProvider(BaseProvider):
