@@ -347,8 +347,8 @@ one run.
   Before you make a model the default, test it with the `model_a` or `model_b`
   input.
 - A `copilot_cli` run uses the Copilot CLI default model unless you set an input.
-- When the CAO run completes, the job log shows the model and the report status
-  of each seat.
+- When the CAO run completes and the review is not Blocked, the job log shows
+  the model and the report status of each seat.
 
 ## Trust boundaries
 
@@ -418,8 +418,8 @@ one run.
   the step `Print the CAO and agent logs` shows agent text in the job log (see
   [Logs](#logs)).
   The run summary shows the review only after `check-secrets` and the checks of
-  `github_review.py summary` pass. When the CAO run completes, the log shows the
-  model and the report status of each seat.
+  `github_review.py summary` pass. When the CAO run completes and the review is
+  not Blocked, the log shows the model and the report status of each seat.
 
 A script-tier CAO workflow needs an approved plan. No person is at the runner to
 approve it, so the `review` job turns `workflow.require_approval` off in a private
@@ -482,8 +482,10 @@ The job log helps you find the cause of a failed or Blocked review.
   `Reviewers: panel (auto: this is the first review of the PR).`
 - `Run the review` gives the policy that the agents apply: the path of
   `REVIEW.md`, the commit of the dispatched ref and the SHA-256 of the file. A
-  `REVIEW.md` in the PR is evidence only. When the CAO run completes, the step
-  gives one line for each seat: its model and the status of its report.
+  `REVIEW.md` in the PR is evidence only. When the CAO run completes and the
+  review is not Blocked, the step gives one line for each seat: its model and
+  the status of its report. For a Blocked review, the error line
+  `Blocked: the review is not publishable: …` gives the reason.
 - `Print the CAO and agent logs` runs after the agents stop, also when the
   review failed or was cancelled. It shows:
   1. One line for each step of the CAO run: its state, attempts, error kind,
