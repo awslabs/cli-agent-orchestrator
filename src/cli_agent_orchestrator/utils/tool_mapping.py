@@ -70,6 +70,11 @@ TOOL_MAPPING: Dict[str, Dict[str, List[str]]] = {
         "fs_write": ["write"],
         "fs_list": ["list", "grep"],
         "fs_*": ["read", "write", "list", "grep"],
+        # Copilot's `url` permission kind covers URL access by its web-fetch
+        # tool and by shell commands, and a deny rule wins over --allow-all
+        # (`copilot help permissions`, Copilot CLI 1.0.114). For a grant that
+        # keeps the shell, the provider hides only the fetch tool instead.
+        "web_fetch": ["url"],
     },
     # Official xAI Grok Build CLI permission-rule prefixes. These rules work
     # in the interactive TUI and remain enforced under --always-approve.
@@ -460,6 +465,50 @@ def _part_covers(grant_part: str, requested_part: str) -> bool:
     return fnmatch.fnmatchcase(requested_part, grant_part)
 
 
+#: The key of CAO's own MCP server in a profile's ``mcpServers``.
+CAO_MCP_SERVER_NAME = "cao-mcp-server"
+
+#: The CAO MCP tools a worker answers the terminal that created it through. The
+#: tool gate lets a bound terminal call them whatever its allowlist says, because a
+#: restricted worker could not report back without them (``CALLBACK_EXEMPT_TOOLS``
+#: in ``mcp_server/server.py`` is this set). Each answers upward and grants no
+#: authority over another identity.
+CAO_CALLBACK_TOOLS: frozenset[str] = frozenset(
+    {"answer_user_prompt", "complete_assignment", "send_message", "workflow_return"}
+)
+
+#: The same tools as per-tool MCP references, ``@cao-mcp-server/<tool>``.
+CAO_CALLBACK_REFS: frozenset[str] = frozenset(
+    f"@{CAO_MCP_SERVER_NAME}/{tool}" for tool in CAO_CALLBACK_TOOLS
+)
+
+
+def with_cao_callback_tools(allowed: List[str], server_names: Optional[Iterable[str]]) -> List[str]:
+    """``allowed`` plus each CAO callback tool it does not grant yet, for a Kiro install.
+
+    Kiro gives an agent only the tools in its installed ``tools`` list, which
+    ``cao install`` writes from the allowlist. A profile that pins ``allowedTools``
+    without ``@cao-mcp-server`` therefore lost the callback tools on Kiro, though the
+    tool gate allows them: a structured workflow step could not call
+    ``workflow_return``, and an assigned worker could not call ``send_message``.
+
+    Applied only when the profile declares ``cao-mcp-server`` itself, since the
+    tools come from that server. ``*``, and any grant that already covers the whole
+    server, are returned unchanged. The added references follow the profile's own
+    entries in sorted order, so two installs of the same profile write the same bytes.
+    """
+    result = list(allowed)
+    if CAO_MCP_SERVER_NAME not in set(server_names or ()) or "*" in result:
+        return result
+    grants = [entry for entry in result if split_mcp_reference(entry) is not None]
+    if any(mcp_reference_covers(grant, f"@{CAO_MCP_SERVER_NAME}") for grant in grants):
+        return result
+    for ref in sorted(CAO_CALLBACK_REFS):
+        if not any(mcp_reference_covers(grant, ref) for grant in grants):
+            result.append(ref)
+    return result
+
+
 #: Kiro built-ins that ``@builtin`` grants on the ``tools`` axis: the ones that
 #: can neither run commands, write files nor reach the network. On Kiro a bare
 #: ``@builtin`` in ``tools`` means EVERY built-in, shell included, so it must
@@ -735,6 +784,25 @@ def get_disallowed_tools(provider: str, allowed: List[str]) -> List[str]:
     all_tools = ALL_NATIVE_TOOLS.get(provider, set())
     disallowed = (all_tools - allowed_native) | set(ALWAYS_DISALLOWED.get(provider, ()))
     return sorted(disallowed)
+
+
+def copilot_tool_rules(allowed: List[str]) -> Tuple[List[str], List[str], bool]:
+    """Copilot CLI's ``--deny-tool`` kinds and ``--excluded-tools`` names for a grant,
+    and whether the grant turns off Copilot's built-in MCP servers.
+
+    The provider's command and the ``cao launch`` summary both use this, so the
+    summary names what the launch blocks. Copilot's ``url`` kind also covers URL
+    access by shell commands. On the other providers a shell grant keeps URL
+    access, so a grant that keeps ``shell`` hides only the ``web_fetch`` tool.
+    Neither rule reaches MCP tools, so a grant without ``web_fetch`` also turns
+    off the built-in MCP servers.
+    """
+    denied = get_disallowed_tools("copilot_cli", allowed)
+    if "url" not in denied:
+        return denied, [], False
+    if "shell" not in denied:
+        return [tool for tool in denied if tool != "url"], ["web_fetch"], True
+    return denied, [], True
 
 
 def get_launch_disallowed_tools(

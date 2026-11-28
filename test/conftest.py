@@ -17,6 +17,7 @@ import fcntl
 import logging
 import os
 import pathlib
+import random
 import time
 import uuid
 from typing import Any, Dict
@@ -24,6 +25,53 @@ from unittest.mock import patch
 from uuid import uuid4
 
 import pytest
+from hypothesis import settings
+
+settings.register_profile("ci", max_examples=75, deadline=1000, derandomize=True, print_blob=True)
+settings.register_profile("nightly", max_examples=500, deadline=1000, print_blob=True)
+if os.environ.get("HYPOTHESIS_PROFILE"):
+    settings.load_profile(os.environ["HYPOTHESIS_PROFILE"])
+elif os.environ.get("CI"):
+    settings.load_profile("ci")
+
+TEST_SHUFFLE_SEED_ENV_VAR = "CAO_TEST_SHUFFLE_SEED"
+
+
+def _test_shuffle_seed(environ: Dict[str, str]) -> int | None:
+    """Return the opt-in collection shuffle seed, rejecting ambiguous values."""
+    value = environ.get(TEST_SHUFFLE_SEED_ENV_VAR)
+    if value is None:
+        return None
+    try:
+        return int(value)
+    except ValueError as error:
+        raise pytest.UsageError(
+            f"{TEST_SHUFFLE_SEED_ENV_VAR} must be an integer, got {value!r}"
+        ) from error
+
+
+@pytest.hookimpl(trylast=True)
+def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
+    """Shuffle collected tests only when the reproducible canary opts in."""
+    seed = getattr(config, "_cao_test_shuffle_seed", None)
+    if seed is not None:
+        random.Random(seed).shuffle(items)
+
+
+def pytest_report_header(config: pytest.Config) -> str | None:
+    """Make an opted-in order reproducible from the first test output."""
+    seed = getattr(config, "_cao_test_shuffle_seed", None)
+    if seed is not None:
+        return f"{TEST_SHUFFLE_SEED_ENV_VAR}: {seed}"
+    return None
+
+
+def pytest_terminal_summary(terminalreporter, exitstatus, config) -> None:
+    """Repeat the shuffle seed where failed-job logs end."""
+    seed = getattr(config, "_cao_test_shuffle_seed", None)
+    if seed is not None:
+        terminalreporter.write_line(f"{TEST_SHUFFLE_SEED_ENV_VAR}: {seed}")
+
 
 # Make the `mock_cli` test-fixture binary discoverable for the pytest
 # session so MockCliProvider can `shlex.join(["mock_cli", ...])` without
@@ -301,9 +349,31 @@ def _adopt_controller_isolation() -> None:
     if not raw:
         return
     state = json.loads(raw)
-    _ISOLATED_HOME["path"] = state["home"]
     _REAL_HOME_ENV.update(state["real"])
     _PINNED_ROOT_ENV.update(state["pinned"])
+    _ISOLATED_HOME["path"] = _own_worker_home()
+
+
+def _own_worker_home() -> str:
+    """Give this xdist worker a fake home of its own, and point HOME at it.
+
+    Workers used to share the controller's fake home. Everything CAO keeps under
+    ``~/.aws/cli-agent-orchestrator`` (the SQLite database, ``tmp/term-*.mcp.json``,
+    the workflow and ephemeral stores) was then shared by every worker, so tests
+    that are independent in a serial run collided across processes: one worker's
+    cleanup deleted another's ``term-*.mcp.json``, and two workers reused the
+    session name ``cao-test-session`` in one database (#1408). A home per worker
+    keeps each worker serial inside its own state, which is what a serial run is.
+    """
+    import atexit
+    import shutil
+    import tempfile
+
+    worker = os.environ.get("PYTEST_XDIST_WORKER", "worker")
+    home = os.path.realpath(tempfile.mkdtemp(prefix=f"cao-test-home-{worker}-"))
+    os.environ["HOME"] = home
+    atexit.register(shutil.rmtree, home, True)
+    return home
 
 
 # --------------------------------------------------------------------------- #
@@ -400,11 +470,69 @@ def _decide_at_import() -> None:
         _isolate_memory_home()
 
 
+# Variables that bind a git command to one repository, or redirect where it writes. A hook
+# run (a push from a linked worktree exports GIT_DIR) or a developer's shell can have them
+# set, and then every `git init` / `git config` / `git commit` a test runs in a temp
+# directory acts on that repository (or config file) instead. Dropped once, at import, so
+# the suite is safe however it is launched (also in xdist workers, which import this module
+# too). Same source as cao_mcp_apps/.husky/pre-push: `git rev-parse --local-env-vars`,
+# with this tuple as the fallback when git is missing or fails.
+GIT_REPO_ENV_VARS = (
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_INDEX_FILE",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_COMMON_DIR",
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    "GIT_PREFIX",
+    "GIT_CONFIG",
+    "GIT_CONFIG_PARAMETERS",
+    "GIT_CONFIG_COUNT",
+)
+
+
+def _git_repo_env_names() -> frozenset:
+    import shutil
+    import subprocess
+    import tempfile
+
+    names = set(GIT_REPO_ENV_VARS)
+    git = shutil.which("git")
+    if git is None:
+        return frozenset(names)
+    try:
+        # Outside any repository and without GIT_* so a bad GIT_DIR cannot make it fail.
+        clean = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+        out = subprocess.run(
+            [git, "rev-parse", "--local-env-vars"],
+            cwd=tempfile.gettempdir(),
+            env=clean,
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=True,
+        ).stdout
+    except (OSError, subprocess.SubprocessError):
+        return frozenset(names)
+    names.update(line.strip() for line in out.splitlines() if line.strip().startswith("GIT_"))
+    return frozenset(names)
+
+
+def _strip_git_repo_env() -> None:
+    # This also drops GIT_CONFIG_COUNT / GIT_CONFIG_PARAMETERS config that a developer
+    # injects on purpose when running pytest; a test that needs such config sets it with
+    # monkeypatch after import.
+    for name in _git_repo_env_names():
+        os.environ.pop(name, None)
+
+
+_strip_git_repo_env()
 _decide_at_import()
 
 
 @pytest.hookimpl(tryfirst=True)
 def pytest_configure(config):
+    config._cao_test_shuffle_seed = _test_shuffle_seed(os.environ)
     config.addinivalue_line(
         "markers",
         "real_home: run with the developer's real HOME and provider config roots "
@@ -506,6 +634,31 @@ def pytest_sessionstart(session):
     }
 
 
+#: Key under an xdist worker's ``config.workeroutput`` carrying the decision-state
+#: files that changed in that worker's startup home (#1408).
+_DECISION_HOME_WORKER_OUTPUT_KEY = "cao_decision_home_changed"
+_DECISION_HOME_WORKER_CHANGES = pytest.StashKey[list[tuple[str, list[str]]]]()
+#: [workers that went down, workers among them that reported], on the controller.
+_DECISION_HOME_WORKER_COUNTS = pytest.StashKey[list[int]]()
+
+
+@pytest.hookimpl(optionalhook=True)  # an xdist hook; -p no:xdist must still load
+def pytest_testnodedown(node, error):
+    """On the xdist controller, keep what one worker's decision-home guard found."""
+    del error
+    workeroutput = getattr(node, "workeroutput", {})
+    counts = node.config.stash.setdefault(_DECISION_HOME_WORKER_COUNTS, [0, 0])
+    counts[0] += 1
+    if _DECISION_HOME_WORKER_OUTPUT_KEY in workeroutput:  # present even when empty
+        counts[1] += 1
+    changed = workeroutput.get(_DECISION_HOME_WORKER_OUTPUT_KEY)
+    if changed:
+        worker = node.workerinput.get("workerid", "?")
+        node.config.stash.setdefault(_DECISION_HOME_WORKER_CHANGES, []).append(
+            (worker, list(changed))
+        )
+
+
 @pytest.hookimpl(trylast=True)
 def pytest_sessionfinish(session, exitstatus):
     before = session.stash.get(_DECISION_HOME_SNAPSHOT, {})
@@ -516,13 +669,41 @@ def pytest_sessionfinish(session, exitstatus):
         current = _decision_home_file_state(path)
         if current is not _DECISION_HOME_UNSTATABLE and current != state:
             changed.append(path.name)
+    workeroutput = getattr(session.config, "workeroutput", None)
+    if workeroutput is not None:
+        # An xdist worker: its exit status does not reach the controller, and
+        # each worker has its own fake home, so the controller cannot see this
+        # change in its own home. Hand the names over; xdist sends workeroutput
+        # after every pytest_sessionfinish hook, so this trylast hook is in time.
+        workeroutput[_DECISION_HOME_WORKER_OUTPUT_KEY] = changed
+        return
+    lines = []
     if changed:
+        lines.append("Decision state changed under startup CAO home: " + ", ".join(changed))
+    stash = getattr(session.config, "stash", None)
+    from_workers = stash.get(_DECISION_HOME_WORKER_CHANGES, []) if stash is not None else []
+    for worker, names in from_workers:
+        lines.append(
+            "Decision state changed under startup CAO home: "
+            + ", ".join(names)
+            + f" (pytest-xdist worker {worker})"
+        )
+    # A worker lost after its last test (before this trylast hook ran on it)
+    # sends no report, and xdist may still exit 0: fail closed, as _must_run does.
+    down, reported = (
+        stash.get(_DECISION_HOME_WORKER_COUNTS, [0, 0]) if stash is not None else (0, 0)
+    )
+    if reported != down:
+        lines.append(
+            f"Decision-home guard: only {reported} of {down} pytest-xdist worker(s) "
+            "reported, so the decision state of the others was not checked"
+        )
+    if lines:
         session.exitstatus = pytest.ExitCode.TESTS_FAILED
         reporter = session.config.pluginmanager.get_plugin("terminalreporter")
         if reporter is not None:
-            reporter.write_sep(
-                "=", "Decision state changed under startup CAO home: " + ", ".join(changed)
-            )
+            for line in lines:
+                reporter.write_sep("=", line)
 
 
 # The cross-process mutex for the one-time schema build below. Lives beside the
@@ -971,3 +1152,33 @@ def isolated_memory_db(tmp_path, monkeypatch):
         # Land this test's queued status-event writes in its own database.
         _drain_launch_status_writes()
         engine.dispose()
+
+
+@pytest.fixture
+def fire_time_scans(monkeypatch):
+    """Record the work ``flow_service`` asks of the cron scheduler, instead of timing it.
+
+    ``parsed`` lists every expression handed to ``CronTrigger.from_crontab``; ``spans`` holds,
+    for each ``get_next_fire_time``, how far past its start the scan may look. A schedule that
+    never fires costs time in proportion to that span, so asserting on it guards against a
+    runaway scan without a wall-clock limit that a slow runner could trip.
+    """
+    from types import SimpleNamespace
+
+    from cli_agent_orchestrator.services import flow_service
+
+    scans = SimpleNamespace(parsed=[], spans=[])
+    real_parse = flow_service.CronTrigger.from_crontab
+    real_next = flow_service.CronTrigger.get_next_fire_time
+
+    def parse(expression, *args, **kwargs):
+        scans.parsed.append(expression)
+        return real_parse(expression, *args, **kwargs)
+
+    def next_fire_time(self, previous_fire_time, now):
+        scans.spans.append(self.end_date - now.astimezone(self.timezone))
+        return real_next(self, previous_fire_time, now)
+
+    monkeypatch.setattr(flow_service.CronTrigger, "from_crontab", parse)
+    monkeypatch.setattr(flow_service.CronTrigger, "get_next_fire_time", next_fire_time)
+    return scans

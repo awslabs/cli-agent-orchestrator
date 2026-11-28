@@ -32,12 +32,37 @@ To send us a pull request, please:
 1. Fork the repository.
 2. Modify the source; please focus on the specific change you are contributing. If you also reformat all the code, it will be hard for us to focus on your change.
 3. Ensure local tests pass.
-4. Commit to your fork using clear commit messages.
-5. Send us a pull request, answering any default questions in the pull request interface.
-6. Pay attention to any automated CI failures reported in the pull request, and stay involved in the conversation.
+4. Check the change against [`REVIEW.md`](REVIEW.md). It holds the lessons from earlier reviews. Human reviewers and the AI review apply it.
+5. Commit to your fork using clear commit messages.
+6. Send us a pull request, answering any default questions in the pull request interface.
+7. Pay attention to any automated CI failures reported in the pull request, and stay involved in the conversation.
 
 GitHub provides additional document on [forking a repository](https://help.github.com/articles/fork-a-repo/) and
 [creating a pull request](https://help.github.com/articles/creating-a-pull-request/).
+
+
+## Property tests
+
+Add a Hypothesis property test when a change affects a stable invariant with a
+large input space (for example, status parsing, scope isolation or state
+transitions). State the invariant in the test docstring and exercise inputs
+beyond a handful of examples. Ordinary local pytest uses Hypothesis defaults;
+CI selects the deterministic `ci` profile automatically. Run an exploratory
+pass with `HYPOTHESIS_PROFILE=nightly uv run pytest <test-file>`.
+
+On failure, rerun the test with the printed `@reproduce_failure` blob pasted
+above it, or use the printed `--hypothesis-seed=<seed>` with the original pytest
+command. Retain the failing example as a regression test when appropriate.
+
+## Changelog entries
+
+For a notable change, add `changelog.d/<PR>.<type>.md` with the pull request number,
+one of `Added`, `Changed`, `Deprecated`, `Removed`, `Fixed`, or `Security`, and a
+single Markdown bullet on one line. For example, `changelog.d/1469.Changed.md`
+could contain `- Collect pull-request changelog fragments at release time.`
+See [`changelog.d/README.md`](changelog.d/README.md) for the format. The release
+bump collects these fragments alongside any hand-written `[Unreleased]` notes;
+you do not need to edit `CHANGELOG.md` in your pull request.
 
 
 ## Type checking: the mypy ratchet
