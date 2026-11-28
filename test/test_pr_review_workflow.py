@@ -3307,13 +3307,22 @@ def test_print_logs_shows_only_the_tail_of_a_long_log(
 
     # One long line: only its last LOG_TAIL_CHARS characters. The file is longer
     # than the part that print-logs reads, so the read starts inside it.
-    text = "".join(f"{number:07d}" for number in range(github_review.LOG_TAIL_CHARS))
+    text = " ".join(f"{number:07d}" for number in range(github_review.LOG_TAIL_CHARS))
     (tmp_path / "cao-server.log").write_text("x\n" + text, encoding="utf-8")
 
     out = _print_logs(github_review, tmp_path, capsys, None)
 
     tail = text[-github_review.LOG_TAIL_CHARS :]
     assert f"::group::cao-server output\n<off>\n{tail}\n<on>\n" in out
+
+    # A read that starts inside the file and has no whitespace can be all one
+    # credential, so nothing of it is shown.
+    text = "".join(f"{number:07d}" for number in range(github_review.LOG_TAIL_CHARS))
+    (tmp_path / "cao-server.log").write_text("x\n" + text, encoding="utf-8")
+
+    out = _print_logs(github_review, tmp_path, capsys, None)
+
+    assert "::group::cao-server output\n(empty)\n::endgroup::\n" in out
 
 
 def test_print_logs_withholds_a_part_that_holds_a_credential(
@@ -3344,6 +3353,53 @@ def test_print_logs_withholds_a_part_that_holds_a_credential(
         "token pattern.\n"
     )
     assert key not in out and token not in out
+
+
+def test_print_logs_shows_no_part_of_a_credential_at_the_cut(
+    github_review: ModuleType,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    key = "fake-kiro-key-123456"
+    monkeypatch.setenv("KIRO_API_KEY", key)
+    # The cut to the last LOG_TAIL_CHARS characters starts at the second character
+    # of the key.
+    error = key + "a" * (github_review.LOG_TAIL_CHARS + 1 - len(key))
+    # The raw .log of a TUI is mostly escape codes, so its plain text is short. The
+    # read of the end of the file starts at the second character of the key.
+    end = b" the end of the log"
+    codes = 4 * github_review.LOG_TAIL_CHARS - (len(key) - 1) - len(end)
+    terminal = tmp_path / "cao" / "logs" / "terminal"
+    terminal.mkdir(parents=True)
+    (terminal / "0a1b2c3d.log").write_bytes(
+        b"start " + key.encode() + b"\x1b[0m" * (codes // 4) + b"\x07" * (codes % 4) + end
+    )
+    view = {"steps": [_step_view(error=error, terminal_id="0a1b2c3d")]}
+
+    out = _print_logs(github_review, tmp_path, capsys, json.dumps(view), "KIRO_API_KEY")
+
+    assert (
+        "::group::Step reviewer-a: error\n"
+        "Not shown: it holds a credential or a token pattern: KIRO_API_KEY (raw).\n"
+    ) in out
+    assert "::group::Step reviewer-a: terminal 0a1b2c3d\n<off>\nthe end of the log\n<on>\n" in out
+    assert key[1:] not in out
+
+
+@pytest.mark.parametrize("depth", [2_000, 10_000])
+def test_print_logs_goes_on_after_json_that_is_nested_too_deeply(
+    github_review: ModuleType, tmp_path: Path, capsys: pytest.CaptureFixture[str], depth: int
+) -> None:
+    # Too deep for the JSON parser or for the walk of its values.
+    nested = "[" * depth + "]" * depth
+    (tmp_path / "cao-server.log").write_text("Uvicorn running\n", encoding="utf-8")
+    view = {"steps": [_step_view(error=nested)]}
+
+    out = _print_logs(github_review, tmp_path, capsys, json.dumps(view))
+
+    assert f"::group::Step reviewer-a: error\n<off>\n{nested}\n<on>\n" in out
+    assert "::group::cao-server output\n<off>\nUvicorn running\n<on>\n" in out
 
 
 @pytest.mark.parametrize(

@@ -535,7 +535,8 @@ def find_secrets(text: str, env_names: list[str]) -> list[str]:
     haystacks = [text]
     try:
         haystacks.extend(_string_leaves(json.loads(text)))
-    except ValueError:
+    except (ValueError, RecursionError):
+        # Not JSON, or JSON nested too deeply to read: the raw text is still checked.
         pass
     found: list[str] = []
     for name in env_names:
@@ -611,19 +612,20 @@ def step_line(item: dict[str, Any]) -> str:
     )
 
 
-def _plain_tail(text: str, partial_first_line: bool = False) -> str:
-    """The last lines of ``text`` without escape codes or control characters."""
+def _plain(text: str) -> str:
+    """``text`` without escape codes or control characters, with ``\\n`` line ends."""
     text = ESCAPE_RE.sub("", text).replace("\r\n", "\n").replace("\r", "\n")
-    lines = CONTROL_RE.sub("", text).rstrip("\n").split("\n")
-    if partial_first_line and len(lines) > 1:
-        # The read began inside the file, so the first line can be part of a line.
-        # A single line stays: its end is the end of the file.
-        lines = lines[1:]
-    tail = "\n".join(lines[-LOG_TAIL_LINES:]).strip("\n")
-    return tail[-LOG_TAIL_CHARS:]
+    return CONTROL_RE.sub("", text)
 
 
-def _file_tail(path: Path) -> Optional[str]:
+def _tail(text: str) -> str:
+    """The last LOG_TAIL_LINES lines of ``text``, cut to LOG_TAIL_CHARS characters."""
+    lines = text.rstrip("\n").split("\n")
+    return "\n".join(lines[-LOG_TAIL_LINES:]).strip("\n")[-LOG_TAIL_CHARS:]
+
+
+def _file_text(path: Path) -> Optional[str]:
+    """The plain text of the end of ``path``: at most 4 * LOG_TAIL_CHARS bytes."""
     try:
         with path.open("rb") as handle:
             size = handle.seek(0, os.SEEK_END)
@@ -632,25 +634,37 @@ def _file_tail(path: Path) -> Optional[str]:
             data = handle.read()
     except OSError:
         return None
-    return _plain_tail(data.decode("utf-8", errors="replace"), partial_first_line=start > 0)
+    text = _plain(data.decode("utf-8", errors="replace"))
+    if start > 0:
+        # The read can begin inside a credential, and the check finds only a whole
+        # value. A credential holds no whitespace, so the text begins after the
+        # first whitespace. Without whitespace, no text is safe to show.
+        match = re.search(r"\s", text)
+        text = text[match.end() :] if match else ""
+    return text
 
 
 def _print_part(title: str, text: Optional[str], env_names: list[str]) -> None:
-    """Print ``text`` in a group with workflow commands off, or say why it is not shown."""
+    """Print the tail of ``text`` in a group with workflow commands off, or say why not.
+
+    The check reads all of ``text`` before the cut to the tail, so the cut cannot
+    show a part of a credential that the check does not find.
+    """
     print(f"::group::{title}")
     found = find_secrets(text, env_names) if text else []
+    shown = _tail(text) if text else ""
     if text is None:
         print("(not found)")
     elif found:
         print(f"Not shown: it holds a credential or a token pattern: {', '.join(found)}.")
-    elif not text.strip():
+    elif not shown.strip():
         print("(empty)")
     else:
         # Agent text can look like a workflow command. These lines turn the
         # commands off until the random token comes back.
         token = secrets.token_hex(16)
         print(f"::stop-commands::{token}")
-        print(text)
+        print(shown)
         print(f"::{token}::")
     print("::endgroup::")
     if found:
@@ -678,23 +692,23 @@ def print_logs(run_view: Path, cao_home: Path, server_log: Path, env_names: list
         step_id = _word(item.get("id"), STEP_ID_RE, "unknown")
         error = item.get("error")
         if isinstance(error, str) and error:
-            _print_part(f"Step {step_id}: error", _plain_tail(error), env_names)
+            _print_part(f"Step {step_id}: error", _plain(error), env_names)
         result = item.get("result")
         text = result.get("text") if isinstance(result, dict) else None
         if isinstance(text, str) and text:
-            _print_part(f"Step {step_id}: last message", _plain_tail(text), env_names)
+            _print_part(f"Step {step_id}: last message", _plain(text), env_names)
         terminal_id = item.get("terminal_id")
         if isinstance(terminal_id, str) and TERMINAL_ID_RE.fullmatch(terminal_id):
             # CAO writes the .scrollback file when it removes the terminal. The raw
             # .log is the fallback for a terminal that was still open.
-            transcript = _file_tail(terminal_dir / f"{terminal_id}.scrollback")
+            transcript = _file_text(terminal_dir / f"{terminal_id}.scrollback")
             if transcript is None:
-                transcript = _file_tail(terminal_dir / f"{terminal_id}.log")
+                transcript = _file_text(terminal_dir / f"{terminal_id}.log")
             _print_part(f"Step {step_id}: terminal {terminal_id}", transcript, env_names)
-    _print_part("cao-server output", _file_tail(server_log), env_names)
+    _print_part("cao-server output", _file_text(server_log), env_names)
     for path in sorted((cao_home / "logs").glob("cao_*.log")):
         if CAO_LOG_NAME_RE.fullmatch(path.name):
-            _print_part(f"CAO log {path.name}", _file_tail(path), env_names)
+            _print_part(f"CAO log {path.name}", _file_text(path), env_names)
     return 0
 
 

@@ -431,7 +431,8 @@ profiles and the PR, and all three come from the dispatched ref.
 - The agents run as the runner user. The tool settings of the selected CLI are the
   only control that stops a seat from writing files or running commands.
 - The engine credential is in the environment of the agent processes, because the
-  CLI needs it. `check-secrets` and `print-logs` do not find an obfuscated copy.
+  CLI needs it. `check-secrets` and `print-logs` do not find an obfuscated copy,
+  or a copy that the terminal split, for example across two lines.
   The job token expires when the job ends, but a Kiro key or a personal access
   token does not. Rotate the secret that the run used if a review or a log
   shows unexpected text.
@@ -470,8 +471,8 @@ profiles and the PR, and all three come from the dispatched ref.
   Past a limit, the action fails, and the log says what it did not do.
 - One `review` job of each engine runs at a time. At most 100 jobs wait, and
   GitHub cancels a job past that limit.
-- `print-logs` shows at most the last 200 lines and 32,000 characters of each
-  part.
+- `print-logs` reads at most the last 128,000 bytes of each file. It shows at
+  most the last 200 lines and 32,000 characters of each part.
 
 ## Logs
 
@@ -500,6 +501,10 @@ rules:
 - A part that holds the value of a credential of the step (raw, Base64 or hex)
   or a known token pattern is not shown. The log names the credential or the
   pattern, never the value, and adds a warning.
+- It checks all the text that it reads before it cuts a part to the bounds. So
+  the cut cannot show a piece of a credential. For a large file, it reads only
+  the end, and the read can start in a credential. A credential of the step has
+  no whitespace, so the part starts after the first whitespace.
 - Workflow commands are off while a part is shown, so agent text cannot add an
   annotation, set an output or mask a value.
 - It never fails the job. The comment, the check run and `review.json` get no
