@@ -778,6 +778,43 @@ class TestReviewPageTallerThanTheRead:
         assert _claude().shows_user_answer_dialog(pane) is False
 
 
+def _review_page_without_its_heading() -> List[str]:
+    """Rows of ``review_page_named_session`` with the heading row blanked."""
+    pane = _herdr("review_page_named_session")
+    assert pane.count("\nReview your answers\n") == 1
+    return pane.replace("\nReview your answers\n", "\n\n").split("\n")
+
+
+class TestHeadingSearchStops:
+    """Each row that ends the upward heading search, on its own (#896 review).
+
+    In every capture the dialog's top rule sits directly above the tab row, so a
+    stray heading above both is refused by either stop. These frames give each
+    stop a case the other cannot answer. Both use the capture with its own
+    heading blanked, so the only "Review your answers" row is the stray one,
+    and a search that passed the stop would find it.
+    """
+
+    def test_tab_row_alone_ends_the_search(self):
+        """The stray heading is between the top rule and the tab row."""
+        rows = _review_page_without_its_heading()
+        tab = next(i for i, row in enumerate(rows) if row.startswith("←"))
+        assert rows[tab - 1].startswith("────")
+        rows[tab:tab] = ["Review your answers"]
+        assert _claude().shows_user_answer_dialog("\n".join(rows)) is False
+
+    def test_rule_alone_ends_the_search(self):
+        """No tab row (a pane too narrow for it wraps it into rows that do not
+        end in the arrow): the stray heading is above the top rule."""
+        rows = _review_page_without_its_heading()
+        tab = next(i for i, row in enumerate(rows) if row.startswith("←"))
+        assert rows[tab - 1].startswith("────")
+        del rows[tab]
+        assert not any(row.startswith("←") for row in rows)
+        rows[tab - 1 : tab - 1] = ["Review your answers"]
+        assert _claude().shows_user_answer_dialog("\n".join(rows)) is False
+
+
 class TestDispatchRefusesIntoUnreportedDialog:
     """``dispatch_input`` on a native-status backend that reports a ready pane."""
 
