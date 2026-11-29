@@ -5305,6 +5305,7 @@ def redeliver_dropped_message_with_boundary(
     registry: "PluginRegistry | None" = None,
     sender_id: Optional[str] = None,
     orchestration_type: Optional[OrchestrationType] = None,
+    boundary_samples: "DispatchBoundarySamples | None" = None,
 ) -> tuple[bool, Optional[int]]:
     """Re-deliver a message the TUI never accepted and report the new dispatch boundary.
 
@@ -5381,6 +5382,10 @@ def redeliver_dropped_message_with_boundary(
     that is already in the composer, so there is no monitor arm or buffer clear
     to repeat, but output that follows it is still the only output that can
     prove this attempt was accepted.
+
+    ``boundary_samples``, when given, is handed to the full re-send's
+    ``dispatch_input`` and receives both of its samples. It is left untouched
+    when nothing is sent and by the bare Enter, which takes one sample.
     """
     if provider is None:
         try:
@@ -5478,6 +5483,7 @@ def redeliver_dropped_message_with_boundary(
         sender_id=sender_id,
         orchestration_type=orchestration_type,
         redelivery=True,
+        boundary_samples=boundary_samples,
     )
     return False, boundary
 
@@ -5621,8 +5627,12 @@ async def _confirm_worker_started_or_resubmit(
     decides. If it shows the task, the Enter was swallowed and the recovery
     below submits it: that is the case #709 fixed. If it does not show the task
     (empty, or unreadable), the task is counted as started, which is what the
-    earlier boundary alone concluded before #709. Only the first wait does
-    this; a redelivery takes one sample and has no in-between window.
+    earlier boundary alone concluded before #709.
+
+    A full re-send goes through ``dispatch_input`` again, so it takes both
+    samples too and has the same in-between window: its wait gets the same
+    check, with the samples of that re-send. A bare Enter takes one sample and
+    a skipped redelivery takes none, so neither has a window to judge.
     """
     if provider is None:
         try:
@@ -5659,33 +5669,35 @@ async def _confirm_worker_started_or_resubmit(
             earlier_generation=earlier,
         )
 
-    if (
-        dispatch_generation is None
-        or earlier_dispatch_generation is None
-        or earlier_dispatch_generation >= dispatch_generation
-    ):
-        earlier_dispatch_generation = None
-    started, refused_earlier_evidence = await wait_for_start(
-        dispatch_generation, earlier_dispatch_generation
-    )
-    if started:
-        return True
-    if refused_earlier_evidence:
-        in_composer = await asyncio.to_thread(_message_in_composer, terminal_id, message)
-        if in_composer is not True:
-            logger.info(
-                "First task to %s: the only started status was earned from output that "
-                "landed while the send was being prepared, and the composer does not show "
-                "the task (%s); counting it as started rather than typing it again",
-                terminal_id,
-                "empty" if in_composer is False else "unreadable",
-            )
+    async def started_after(boundary: Optional[int], earlier: Optional[int]) -> bool:
+        """One wait on ``boundary``; ``earlier`` is the same send's first sample."""
+        if boundary is None or earlier is None or earlier >= boundary:
+            earlier = None
+        started, refused_earlier_evidence = await wait_for_start(boundary, earlier)
+        if started:
             return True
+        if not refused_earlier_evidence:
+            return False
+        in_composer = await asyncio.to_thread(_message_in_composer, terminal_id, message)
+        if in_composer is True:
+            return False
+        logger.info(
+            "First task to %s: the only started status was earned from output that "
+            "landed while the send was being prepared, and the composer does not show "
+            "the task (%s); counting it as started rather than typing it again",
+            terminal_id,
+            "empty" if in_composer is False else "unreadable",
+        )
+        return True
+
+    if await started_after(dispatch_generation, earlier_dispatch_generation):
+        return True
 
     for attempt in range(1, _DEFERRED_SUBMIT_MAX_RESUBMITS + 1):
         # The redelivery decision (box check + #496's direct-probe guard for
         # providers that opt in) lives in ``redeliver_dropped_message_with_boundary``
         # — shared, via its bool wrapper, with the synchronous step path (#562).
+        redelivery_samples = DispatchBoundarySamples()
         already_started, redelivery_boundary = await asyncio.to_thread(
             redeliver_dropped_message_with_boundary,
             terminal_id,
@@ -5695,6 +5707,7 @@ async def _confirm_worker_started_or_resubmit(
             registry=registry,
             sender_id=sender_id,
             orchestration_type=orchestration_type,
+            boundary_samples=redelivery_samples,
         )
         if already_started:
             return True
@@ -5706,10 +5719,16 @@ async def _confirm_worker_started_or_resubmit(
         # new baseline, so it cannot pass for evidence either. Event-inbox
         # backends stay on the transition check (``None``); a skipped redelivery
         # returns no boundary and the current one is kept.
+        #
+        # A full re-send took its own two samples, so its wait gets the same
+        # in-between check as the first one. Nothing else sets
+        # ``redelivery_samples``, and a kept boundary has no earlier sample: the
+        # previous wait already judged that send's window.
+        redelivery_earlier: Optional[int] = None
         if redelivery_boundary is not None and dispatch_generation is not None:
             dispatch_generation = redelivery_boundary
-        started, _ = await wait_for_start(dispatch_generation)
-        if started:
+            redelivery_earlier = redelivery_samples.earlier_if_resampled()
+        if await started_after(dispatch_generation, redelivery_earlier):
             return True
 
     return False

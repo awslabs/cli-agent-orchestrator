@@ -410,6 +410,146 @@ class TestFastTurnAfterStaleOutput:
         assert (len(backend.written), confirmed) == (inbox_writes, inbox_confirmed)
 
 
+def _resend_rig(turn_after_resend):
+    """A first paste that is dropped, then a full re-send with old output in ITS window.
+
+    The first send has a quiet window and no output, so the first wait fails
+    with nothing to judge and the loop re-sends in full. Old output then lands
+    while that re-send is being prepared and stamps COMPLETED; the worker
+    prints ``turn_after_resend`` after the re-send's write and nothing after
+    any later one.
+    """
+    sm = _monitor()
+    provider = _provider()
+    provider.supports_direct_status_probe = False
+    provider.requires_execution_evidence = False
+    provider.execution_evidence_ambiguous = False
+    backend = _Backend()
+
+    def before_hook() -> None:
+        if len(backend.written) == 1:
+            _chunk(sm, C)
+
+    def after_write() -> None:
+        if len(backend.written) == 2:
+            for status in turn_after_resend:
+                _chunk(sm, status)
+
+    backend.before_hook, backend.after_write = before_hook, after_write
+    return sm, provider, backend
+
+
+class TestFullResendAfterStaleOutput:
+    """The full re-send has the same two samples, so its wait gets the same check.
+
+    #1498 review (panel, F1). The re-send goes through ``dispatch_input``, which
+    returns the sample taken at the pane write. Without the earlier sample its
+    wait could not tell "old output stamped a started status in the window, then
+    a turn too fast to show PROCESSING" from "nothing happened", and typed the
+    task again.
+    """
+
+    @pytest.mark.parametrize(
+        "composer", [False, None], ids=["composer-empty", "composer-unreadable"]
+    )
+    @pytest.mark.parametrize("turn", [[C], [I, C]], ids=["turn-completed", "turn-idle-completed"])
+    @pytest.mark.asyncio
+    async def test_fast_turn_after_the_resend_is_not_typed_again(
+        self, isolated_memory_db, composer, turn
+    ):
+        sm, provider, backend = _resend_rig(turn)
+        samples = terminal_service.DispatchBoundarySamples()
+
+        with (
+            _wired(sm, provider, backend),
+            patch.object(terminal_service, "_DEFERRED_SUBMIT_CONFIRM_TIMEOUT", 0.2),
+            patch.object(terminal_service, "_message_in_composer", return_value=composer),
+        ):
+            boundary = terminal_service.dispatch_input(TID, TASK, boundary_samples=samples)
+            started = await terminal_service._confirm_worker_started_or_resubmit(
+                TID,
+                TASK,
+                None,
+                None,
+                None,
+                provider=provider,
+                dispatch_generation=boundary,
+                earlier_dispatch_generation=samples.earlier_if_resampled(),
+            )
+
+        # The first send's window was quiet: no earlier sample went to the first wait.
+        assert samples.earlier_if_resampled() == boundary == BASELINE
+        assert (backend.written, started) == ([TASK, TASK], True)
+
+    @pytest.mark.asyncio
+    async def test_resend_left_in_the_composer_gets_a_bare_enter(self, isolated_memory_db):
+        """The #709 case on the re-send: old output in its window must not confirm it."""
+        sm, provider, backend = _resend_rig([])  # the re-send's Enter is swallowed
+        samples = terminal_service.DispatchBoundarySamples()
+        enters: list[str] = []
+
+        def enter(_terminal_id: str, key: str) -> bool:
+            enters.append(key)
+            _chunk(sm, P)  # the worker picks the task up
+            return True
+
+        # Read three times: before the re-send (dropped paste, so empty), after
+        # the re-send's wait, and before the next recovery.
+        composer = MagicMock(side_effect=[False, True, True])
+        with (
+            _wired(sm, provider, backend),
+            patch.object(terminal_service, "_DEFERRED_SUBMIT_CONFIRM_TIMEOUT", 0.2),
+            patch.object(terminal_service, "_message_in_composer", composer),
+            patch.object(terminal_service, "send_special_key", side_effect=enter),
+        ):
+            boundary = terminal_service.dispatch_input(TID, TASK, boundary_samples=samples)
+            started = await terminal_service._confirm_worker_started_or_resubmit(
+                TID,
+                TASK,
+                None,
+                None,
+                None,
+                provider=provider,
+                dispatch_generation=boundary,
+                earlier_dispatch_generation=samples.earlier_if_resampled(),
+            )
+
+        assert composer.call_count == 3
+        assert backend.written == [TASK, TASK]
+        assert enters == ["Enter"]
+        assert started is True
+
+    @pytest.mark.asyncio
+    async def test_resend_with_a_quiet_window_and_no_output_is_sent_again(self, isolated_memory_db):
+        """No status in any window: the composer check stays off and the loop runs out."""
+        sm = _monitor()
+        provider = _provider()
+        provider.supports_direct_status_probe = False
+        provider.requires_execution_evidence = False
+        provider.execution_evidence_ambiguous = False
+        backend = _Backend()
+        samples = terminal_service.DispatchBoundarySamples()
+
+        with (
+            _wired(sm, provider, backend),
+            patch.object(terminal_service, "_DEFERRED_SUBMIT_CONFIRM_TIMEOUT", 0.1),
+            patch.object(terminal_service, "_message_in_composer", return_value=False),
+        ):
+            boundary = terminal_service.dispatch_input(TID, TASK, boundary_samples=samples)
+            started = await terminal_service._confirm_worker_started_or_resubmit(
+                TID,
+                TASK,
+                None,
+                None,
+                None,
+                provider=provider,
+                dispatch_generation=boundary,
+                earlier_dispatch_generation=samples.earlier_if_resampled(),
+            )
+
+        assert (len(backend.written), started) == (4, False)
+
+
 class TestSwallowedEnterAfterStaleOutputIsStillRecovered:
     """The #709 fix survives the fallback: the composer shows the task, so Enter is sent."""
 
