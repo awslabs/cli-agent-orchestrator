@@ -88,8 +88,14 @@ In GitHub: **Settings → Environments**.
 **`release-deploy`** — holds the deploy key that pushes to `main`:
 - **Used by:** `release` in `release.yml` (the version bump and tag) and
   `regenerate-agent-plugin` in `repin-agent-plugin.yml` (the repin after a publish). Both
-  run from `main`, and no other job may read the key; `test/scripts/test_publish_chain.py`
-  walks every workflow file to check that.
+  run from `main`. No other job may declare `release-deploy`: an environment's secrets go
+  to every job that declares it, whether or not the job names the key.
+  `test/scripts/test_publish_chain.py` walks every workflow file and checks three things:
+  - these two jobs are the only ones that declare the environment;
+  - every environment is a literal name, not an expression;
+  - every job that names the key declares the environment.
+
+  A new job that needs the key has to be added to that test on purpose.
 - **Deployment branches and tags:** selected branches and tags, with the branch `main` and
   nothing else. Do **not** add a `v*` tag rule. A run from a tag uses the workflow files of
   the commit the tag names, so a `v*` rule would hand the key to whatever workflow sits on
@@ -101,16 +107,26 @@ In GitHub: **Settings → Environments**.
   rulesets on `main` list deploy keys as an `always` bypass actor, so this key pushes to
   `main` with no PR and no review. Keep it only as an environment secret.
 - **Rotating the key:** add the new public key as a deploy key with write access, put the
-  private key in the `release-deploy` environment secret, run the key check, then delete
-  the old deploy key. An environment secret takes precedence over a repository secret of
-  the same name, so changing only a repository-level `RELEASE_DEPLOY_KEY` does nothing for
-  these jobs.
+  private key in the `release-deploy` environment secret, wait for a run that has pushed
+  with it (below), then delete the old deploy key. An environment secret takes precedence
+  over a repository secret of the same name, so changing only a repository-level
+  `RELEASE_DEPLOY_KEY` does nothing for these jobs. If the old key may have leaked, delete
+  the old deploy key at once. Then a release or repin fails until the new key is in place.
 - **The old repository-level secret:** `RELEASE_DEPLOY_KEY` used to be a repository
   secret, which any workflow run in the repository can read, a workflow pushed on a branch
-  included. It is deleted once both of these hold: the key has worked from the environment
-  on `main` (a key check run, or a release run), and every tag cut before the move has been
-  published, because a publish dispatched from an older tag runs that tag's workflow file,
-  which still reads the repository secret. A repository admin then deletes it.
+  included. It is deleted once both of these hold:
+  - the key has pushed from the environment on `main`;
+  - every tag cut before the move has been published. A publish dispatched from an older
+    tag runs that tag's workflow file, which still reads the repository secret.
+
+  A repository admin then deletes it.
+- **What proves the key can push:**
+  - a green `release` job of `release.yml`, which pushes the release commit and its tag;
+  - a green `regenerate-agent-plugin` run that pushed a repin commit.
+
+  A repin with nothing to commit checks out with the key but never pushes, so it shows
+  only that the key can read. A dispatch-only key proof is proposed in #1526. Once it is on
+  `main`, a green run of it counts as well.
 
 ### 3. Protect the release tags
 

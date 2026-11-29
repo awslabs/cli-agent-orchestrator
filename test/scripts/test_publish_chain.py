@@ -426,7 +426,7 @@ def _environment_name(job: Mapping[str, Any]) -> Optional[str]:
     environment = job.get("environment")
     if isinstance(environment, Mapping):
         environment = environment.get("name")
-    return environment
+    return environment.casefold() if isinstance(environment, str) else environment
 
 
 def _key_readers(workflow: str) -> set:
@@ -453,6 +453,42 @@ def test_every_release_deploy_key_reader_uses_the_release_deploy_environment(wor
 )
 def test_the_two_release_jobs_are_the_readers_in_their_files(workflow, expected_job):
     assert _key_readers(workflow) == {expected_job}, workflow
+
+
+def _declarers(environment: str) -> set:
+    return {
+        (workflow, name)
+        for workflow in ALL_WORKFLOWS
+        for name, job in _load(workflow)["jobs"].items()
+        if _environment_name(job) == environment
+    }
+
+
+#: The only jobs that may declare `release-deploy`. An environment's secrets go to every job
+#: that declares it, whether the job names the key, reads `toJSON(secrets)` or neither, so
+#: the declarers ARE the key's readers (review on #1460, F5). Add a job here only on purpose.
+RELEASE_DEPLOY_JOBS = {
+    ("release.yml", "release"),
+    ("repin-agent-plugin.yml", "regenerate-agent-plugin"),
+}
+
+
+def test_only_the_two_release_jobs_declare_release_deploy_in_any_workflow():
+    assert _declarers("release-deploy") == RELEASE_DEPLOY_JOBS
+
+
+@pytest.mark.parametrize("workflow", ALL_WORKFLOWS)
+def test_every_environment_is_a_literal_name(workflow):
+    """`environment: ${{ inputs.x }}` could pick `release-deploy` at run time, unseen above."""
+    for name, job in _load(workflow)["jobs"].items():
+        environment = _environment_name(job)
+        assert environment is None or "${{" not in str(environment), f"{workflow}: {name}"
+
+
+def test_the_dangerous_triggers_acceptance_covers_the_repin_workflow_alone():
+    """`.github/zizmor.yml` accepts `workflow_run` for the repin only (review on #1460, F4)."""
+    config = yaml.safe_load((REPO_ROOT / ".github" / "zizmor.yml").read_text(encoding="utf-8"))
+    assert config["rules"]["dangerous-triggers"] == {"ignore": ["repin-agent-plugin.yml"]}
 
 
 def test_the_tag_dispatched_publish_never_names_the_key_or_its_environment():
