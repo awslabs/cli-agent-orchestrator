@@ -66,6 +66,10 @@ class MigrationFailedError(SchemaError):
     """A migration failed before its version was stamped."""
 
 
+class LegacyMigratorError(SchemaError):
+    """A legacy schema step failed independently of manifest verification."""
+
+
 class SchemaBackupError(SchemaError):
     """A consistent snapshot could not be made."""
 
@@ -92,7 +96,10 @@ def _apply_baseline(connection: sqlite3.Connection) -> None:
 
     token = database._RUNNING_LEGACY_MIGRATION.set(True)
     try:
-        database._apply_legacy_schema()
+        try:
+            database._apply_legacy_schema()
+        except Exception as error:
+            raise LegacyMigratorError(str(error)) from error
     finally:
         database._RUNNING_LEGACY_MIGRATION.reset(token)
     _verify_manifest(connection)
@@ -433,6 +440,18 @@ def migrate(*, caller: str = "cli") -> None:
             if HEAD == 1 and current == 1:
                 try:
                     _apply_baseline(connection)
+                except LegacyMigratorError as error:
+                    cause = error.__cause__
+                    if isinstance(cause, sqlite3.DatabaseError):
+                        refusal = _schema_read_error(cause, path)
+                        if isinstance(refusal, SchemaRetryableError):
+                            raise refusal from cause
+                    raise MigrationFailedError(
+                        f"Legacy schema step failed: {error}; the failed step was rolled back "
+                        "and the database is unchanged. Retry; if it fails again, reinstall "
+                        "the previous CAO release and report this (see docs/updating.md); "
+                        f"database: {path}"
+                    ) from error
                 except Exception as error:
                     if isinstance(error, sqlite3.DatabaseError):
                         refusal = _schema_read_error(error, path)

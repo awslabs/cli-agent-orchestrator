@@ -1493,6 +1493,10 @@ def _migrate_decision_records_target_kind() -> None:
 
     try:
         with closing_transaction(sqlite3.connect(str(DATABASE_FILE))) as conn:
+            if conn.execute(
+                "PRAGMA table_info(decision_records)"
+            ).fetchall() and _schema_change_pending(conn, "decision_records", ("target_kind",)):
+                conn.execute("BEGIN IMMEDIATE")
             cursor = conn.execute("PRAGMA table_info(decision_records)")
             columns = {row[1] for row in cursor.fetchall()}
             if columns and "target_kind" not in columns:
@@ -1525,7 +1529,8 @@ def _migrate_decision_records_provider_route() -> None:
 
     try:
         with closing_transaction(sqlite3.connect(str(DATABASE_FILE))) as conn:
-            conn.execute("BEGIN IMMEDIATE")
+            if _schema_change_pending(conn, "decision_records", tuple(_PROVIDER_ROUTE_COLUMNS)):
+                conn.execute("BEGIN IMMEDIATE")
             cursor = conn.execute("PRAGMA table_info(decision_records)")
             columns = {row[1] for row in cursor.fetchall()}
             if not columns:
@@ -1553,6 +1558,27 @@ _MATCH_COLUMNS = {
 }
 
 
+def _schema_change_pending(
+    conn: Any,
+    table: str,
+    columns: tuple[str, ...] = (),
+    indexes: tuple[str, ...] = (),
+) -> bool:
+    """Probe without a write lock; callers recheck after acquiring one."""
+    if not conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)
+    ).fetchone():
+        return True
+    existing = {row[1] for row in conn.execute(f'PRAGMA table_info("{table}")')}
+    if not set(columns) <= existing:
+        return True
+    if indexes:
+        present = {row[1] for row in conn.execute(f'PRAGMA index_list("{table}")')}
+        if not set(indexes) <= present:
+            return True
+    return False
+
+
 def _migrate_decision_records_match() -> None:
     """Add the local match's eight nullable decision_records columns if missing (issue #1199).
 
@@ -1568,7 +1594,8 @@ def _migrate_decision_records_match() -> None:
 
     try:
         with closing_transaction(sqlite3.connect(str(DATABASE_FILE))) as conn:
-            conn.execute("BEGIN IMMEDIATE")
+            if _schema_change_pending(conn, "decision_records", tuple(_MATCH_COLUMNS)):
+                conn.execute("BEGIN IMMEDIATE")
             cursor = conn.execute("PRAGMA table_info(decision_records)")
             columns = {row[1] for row in cursor.fetchall()}
             if not columns:
@@ -1629,7 +1656,12 @@ def _migrate_memory_indexes() -> None:
 
     try:
         with closing_transaction(sqlite3.connect(str(DATABASE_FILE))) as conn:
-            conn.execute("BEGIN IMMEDIATE")
+            if _schema_change_pending(
+                conn,
+                "memory_metadata",
+                indexes=("idx_memory_scope", "idx_memory_updated", "idx_memory_type"),
+            ):
+                conn.execute("BEGIN IMMEDIATE")
             conn.execute(
                 "CREATE INDEX IF NOT EXISTS idx_memory_scope ON memory_metadata (scope, scope_id)"
             )
@@ -1747,7 +1779,10 @@ def _migrate_add_access_count() -> None:
 
     try:
         with closing_transaction(sqlite3.connect(str(DATABASE_FILE))) as conn:
-            conn.execute("BEGIN IMMEDIATE")
+            if _schema_change_pending(
+                conn, "memory_metadata", ("access_count", "last_accessed_at")
+            ):
+                conn.execute("BEGIN IMMEDIATE")
             cursor = conn.execute("PRAGMA table_info(memory_metadata)")
             columns = {row[1] for row in cursor.fetchall()}
             if "access_count" not in columns:
@@ -1777,6 +1812,8 @@ def _migrate_add_last_compiled_at() -> None:
 
     try:
         with closing_transaction(sqlite3.connect(str(DATABASE_FILE))) as conn:
+            if _schema_change_pending(conn, "memory_metadata", ("last_compiled_at",)):
+                conn.execute("BEGIN IMMEDIATE")
             cursor = conn.execute("PRAGMA table_info(memory_metadata)")
             columns = {row[1] for row in cursor.fetchall()}
             if "last_compiled_at" not in columns:
@@ -1803,6 +1840,8 @@ def _migrate_add_related_keys() -> None:
 
     try:
         with closing_transaction(sqlite3.connect(str(DATABASE_FILE))) as conn:
+            if _schema_change_pending(conn, "memory_metadata", ("related_keys",)):
+                conn.execute("BEGIN IMMEDIATE")
             cursor = conn.execute("PRAGMA table_info(memory_metadata)")
             columns = {row[1] for row in cursor.fetchall()}
             if "related_keys" not in columns:
@@ -1834,7 +1873,19 @@ def _migrate_memory_relationships() -> None:
 
     try:
         with closing_transaction(sqlite3.connect(str(DATABASE_FILE))) as conn:
-            conn.execute("BEGIN IMMEDIATE")
+            if (
+                _schema_change_pending(
+                    conn, "memory_relationships", indexes=("uq_memory_rel", "idx_memory_rel_lookup")
+                )
+                or conn.execute(
+                    "SELECT 1 FROM memory_metadata AS source WHERE related_keys IS NOT NULL "
+                    "AND related_keys != '' AND NOT EXISTS ("
+                    "SELECT 1 FROM memory_relationships AS link WHERE link.source_key=source.key "
+                    "AND link.scope=source.scope AND link.scope_id=COALESCE(source.scope_id, '') "
+                    "AND link.origin='legacy_related_keys') LIMIT 1"
+                ).fetchone()
+            ):
+                conn.execute("BEGIN IMMEDIATE")
             conn.execute(
                 "CREATE TABLE IF NOT EXISTS memory_relationships ("
                 "id TEXT PRIMARY KEY, "
@@ -2135,7 +2186,14 @@ def _migrate_vault_key_provenance() -> None:
 
     try:
         with closing_transaction(sqlite3.connect(str(DATABASE_FILE))) as conn:
-            conn.execute("BEGIN IMMEDIATE")
+            if any(
+                conn.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)
+                ).fetchone()
+                and _schema_change_pending(conn, table, ("key_source", "key_source_reason"))
+                for table in ("vault_note", "vault_exclusion")
+            ):
+                conn.execute("BEGIN IMMEDIATE")
             for table in ("vault_note", "vault_exclusion"):
                 table_exists = conn.execute(
                     "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?",
@@ -2254,6 +2312,8 @@ def _backfill_legacy_related_keys(conn: Any) -> None:
                     ),
                 )
             except Exception as e:
+                if _RUNNING_LEGACY_MIGRATION.get():
+                    raise
                 logger.debug(f"backfill insert skipped for {key}->{target}: {e}")
     try:
         conn.commit()
@@ -2296,7 +2356,11 @@ def _migrate_workflow_index() -> None:
 
     try:
         with closing_transaction(sqlite3.connect(str(DATABASE_FILE))) as conn:
-            conn.execute("BEGIN IMMEDIATE")
+            existing_columns = conn.execute("PRAGMA table_info(workflow_index)").fetchall()
+            if not existing_columns or any(
+                column[1] == "step_count" and column[3] for column in existing_columns
+            ):
+                conn.execute("BEGIN IMMEDIATE")
             row = conn.execute(
                 "SELECT name FROM sqlite_master WHERE type='table' AND name='workflow_index'"
             ).fetchone()
@@ -2382,7 +2446,12 @@ def _migrate_workflow_run() -> None:
 
     try:
         with closing_transaction(sqlite3.connect(str(DATABASE_FILE))) as conn:
-            conn.execute("BEGIN IMMEDIATE")
+            if _schema_change_pending(
+                conn,
+                "workflow_run",
+                ("tier", "generation", "manifest_json", "error", "kind", "caller_id"),
+            ):
+                conn.execute("BEGIN IMMEDIATE")
             conn.execute(
                 "CREATE TABLE IF NOT EXISTS workflow_run ("
                 "run_id TEXT PRIMARY KEY, "
@@ -2497,7 +2566,12 @@ def _migrate_workflow_run_step() -> None:
 
     try:
         with closing_transaction(sqlite3.connect(str(DATABASE_FILE))) as conn:
-            conn.execute("BEGIN IMMEDIATE")
+            if _schema_change_pending(
+                conn,
+                "workflow_run_step",
+                ("call_fingerprint", "terminal_id", "reprompted", "error_kind", "result_json"),
+            ):
+                conn.execute("BEGIN IMMEDIATE")
             conn.execute(
                 "CREATE TABLE IF NOT EXISTS workflow_run_step ("
                 "run_id TEXT NOT NULL, "
@@ -2557,7 +2631,10 @@ def _migrate_workflow_outcome_indexes() -> None:
 
     try:
         with closing_transaction(sqlite3.connect(str(DATABASE_FILE))) as conn:
-            conn.execute("BEGIN IMMEDIATE")
+            if _schema_change_pending(
+                conn, "workflow_outcomes", indexes=("idx_outcome_session", "idx_outcome_agent")
+            ):
+                conn.execute("BEGIN IMMEDIATE")
             conn.execute(
                 "CREATE INDEX IF NOT EXISTS idx_outcome_session "
                 "ON workflow_outcomes (session_name, created_at)"
@@ -2684,7 +2761,12 @@ def _migrate_workflow_run_indexes() -> None:
 
     try:
         with closing_transaction(sqlite3.connect(str(DATABASE_FILE))) as conn:
-            conn.execute("BEGIN IMMEDIATE")
+            if _schema_change_pending(
+                conn,
+                "workflow_run",
+                indexes=("idx_workflow_run_started_at", "idx_workflow_run_state"),
+            ):
+                conn.execute("BEGIN IMMEDIATE")
             conn.execute(
                 "CREATE INDEX IF NOT EXISTS idx_workflow_run_started_at "
                 "ON workflow_run (started_at)"
@@ -2706,7 +2788,12 @@ def _migrate_terminals_schema() -> None:
 
     try:
         with closing_transaction(sqlite3.connect(str(DATABASE_FILE))) as conn:
-            conn.execute("BEGIN IMMEDIATE")
+            if _schema_change_pending(
+                conn,
+                "terminals",
+                ("description", "allowed_tools", "shell_command", "caller_id", "runner_id"),
+            ):
+                conn.execute("BEGIN IMMEDIATE")
             cursor = conn.execute("PRAGMA table_info(terminals)")
             columns = {row[1] for row in cursor.fetchall()}
             if "description" not in columns:
