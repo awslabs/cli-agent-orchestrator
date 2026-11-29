@@ -1527,7 +1527,7 @@ fn entry(id: CommandId) -> Command {
             leaf_name: "remove",
             summary: "Remove a local Remote CAO box registration.",
             policy: Policy::Hidden,
-            params: &[Param { name: "box", required: true, kind: ParamKind::Text }],
+            params: &[Param { name: "box", required: true, kind: ParamKind::Text }, Param { name: "--yes", required: false, kind: ParamKind::Flag }],
             handoff_reason: None,
         },
 
@@ -2004,6 +2004,13 @@ mod tests {
         commands, entry, params, policy, CommandId, ParamKind, Policy, COMMAND_COUNT, DISPLAY_ORDER,
     };
     use std::collections::BTreeSet;
+
+    #[test]
+    fn remote_remove_offers_noninteractive_consent() {
+        assert!(params(CommandId::RemoteRemove)
+            .iter()
+            .any(|param| param.name == "--yes" && param.kind == ParamKind::Flag));
+    }
 
     /// A command's full path, e.g. `workflow run` — the *identifying* name.
     ///

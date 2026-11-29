@@ -63,6 +63,41 @@ class FakeRunner:
         return RunResult(0)
 
 
+class CheckRunner(FakeRunner):
+    def __init__(self, box: RemoteBox, home, login_valid=True) -> None:
+        super().__init__()
+        self.box = box
+        self.home = home
+        self.login_valid = login_valid
+
+    def run(self, argv: Sequence[str], timeout: float = 15.0) -> RunResult:
+        command = tuple(argv)
+        if command == ("aws", "sts", "get-caller-identity", "--profile", self.box.aws_profile):
+            self.argv.append(command)
+            return RunResult(0 if self.login_valid else 1)
+        if command[:4] == ("ssh", "-o", "ForwardAgent=no", "-G"):
+            self.argv.append(command)
+            configured = (self.home / ".ssh" / "config").exists()
+            key = self.home / ".ssh" / f"cao-{self.box.name}_ed25519"
+            return RunResult(
+                0,
+                (
+                    f"hostname {self.box.instance_id if configured else self.box.name}\n"
+                    f"identityfile {key}\n"
+                ),
+            )
+        if command == ("aws", "--version"):
+            self.argv.append(command)
+            return RunResult(0, "aws-cli/2.17")
+        return super().run(argv, timeout)
+
+    def run_interactive(self, argv: Sequence[str]) -> RunResult:
+        if argv[0] == "ssh-keygen":
+            key = self.home / ".ssh" / f"cao-{self.box.name}_ed25519"
+            key.write_text("private", encoding="utf-8")
+        return super().run_interactive(argv)
+
+
 @pytest.fixture
 def box() -> RemoteBox:
     return RemoteBox("box-1", "i-0123456789abcdef", "us-east-1", "work")
@@ -96,6 +131,185 @@ def test_config_without_trailing_newline_is_preserved(box, tmp_path):
     config.write_text("Host personal\n  User me", encoding="utf-8")
     update_ssh_config(box, tmp_path)
     assert config.read_text(encoding="utf-8").endswith("Host personal\n  User me")
+
+
+def test_two_boxes_keep_separate_managed_markers(box, tmp_path):
+    other = RemoteBox("box-2", box.instance_id, box.region, box.aws_profile)
+    config = tmp_path / ".ssh" / "config"
+    update_ssh_config(box, tmp_path)
+    update_ssh_config(other, tmp_path)
+    assert update_ssh_config(box, tmp_path)
+    assert not update_ssh_config(box, tmp_path)
+    assert remove_ssh_artifacts(box, tmp_path)
+    assert "Host cao-box-2" in config.read_text(encoding="utf-8")
+
+
+def test_global_options_cannot_override_managed_trust(box, tmp_path):
+    config = tmp_path / ".ssh" / "config"
+    config.parent.mkdir()
+    original = "ForwardAgent yes\nStrictHostKeyChecking no\nUserKnownHostsFile /tmp/other\nHost personal\n  User me\n"
+    config.write_text(original, encoding="utf-8")
+    update_ssh_config(box, tmp_path)
+    content = config.read_text(encoding="utf-8")
+    assert content.endswith(original)
+    assert content.index("Host *\n") < content.index(original)
+    if shutil.which("ssh"):
+        output = subprocess.run(
+            ["ssh", "-G", "-F", str(config), "cao-box-1"],
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout.lower()
+        assert "forwardagent no\n" in output
+        assert "stricthostkeychecking true\n" in output
+        assert "cao_known_hosts" in next(
+            line for line in output.splitlines() if line.startswith("userknownhostsfile ")
+        )
+
+
+def test_symlink_config_keeps_target_and_link(box, tmp_path):
+    ssh = tmp_path / ".ssh"
+    ssh.mkdir()
+    target = tmp_path / "dotfiles" / "ssh-config"
+    target.parent.mkdir()
+    target.write_text("Host personal\n  User me\n", encoding="utf-8")
+    config = ssh / "config"
+    config.symlink_to(target)
+    update_ssh_config(box, tmp_path)
+    assert config.is_symlink()
+    assert "Host cao-box-1" in target.read_text(encoding="utf-8")
+    remove_ssh_artifacts(box, tmp_path)
+    assert config.is_symlink()
+    assert target.read_text(encoding="utf-8") == "Host personal\n  User me\n"
+
+
+def test_declined_pin_does_not_write_config(box, tmp_path, monkeypatch):
+    monkeypatch.setattr("cli_agent_orchestrator.services.remote.connect.check_box", lambda *_: [])
+    ssh = tmp_path / ".ssh"
+    ssh.mkdir()
+    config = ssh / "config"
+    config.write_text("Host personal\n", encoding="utf-8")
+    result = connect(
+        box,
+        FakeRunner(),
+        tmp_path,
+        lambda action: not action.startswith("Pin host"),
+        lambda _: None,
+    )
+    assert result == 1
+    assert config.read_text(encoding="utf-8") == "Host personal\n"
+
+
+def test_pin_is_rolled_back_when_config_write_fails(box, tmp_path, monkeypatch):
+    monkeypatch.setattr("cli_agent_orchestrator.services.remote.connect.check_box", lambda *_: [])
+    from cli_agent_orchestrator.services.remote import connect as writer
+
+    original_write = writer._atomic_write
+    config = tmp_path / ".ssh" / "config"
+    config.parent.mkdir()
+    config.write_text("Host personal\n", encoding="utf-8")
+
+    def fail_config(path, content):
+        if path == config:
+            raise OSError("config write failed")
+        original_write(path, content)
+
+    monkeypatch.setattr(writer, "_atomic_write", fail_config)
+    runner = FakeRunner()
+    with pytest.raises(OSError, match="config write failed"):
+        connect(box, runner, tmp_path, lambda _: True, lambda _: None)
+    assert any("send-command" in command for command in runner.argv)
+    assert config.read_text(encoding="utf-8") == "Host personal\n"
+    assert not (config.parent / "cao_known_hosts").exists()
+
+
+def test_config_backup_restored_after_late_write_failure(box, tmp_path, monkeypatch):
+    monkeypatch.setattr("cli_agent_orchestrator.services.remote.connect.check_box", lambda *_: [])
+    from cli_agent_orchestrator.services.remote import connect as writer
+
+    config = tmp_path / ".ssh" / "config"
+    config.parent.mkdir()
+    config.write_text("Host personal\n", encoding="utf-8")
+    original_update = writer.update_ssh_config
+
+    def write_then_fail(*args):
+        original_update(*args)
+        raise OSError("late write failure")
+
+    monkeypatch.setattr(writer, "update_ssh_config", write_then_fail)
+    with pytest.raises(OSError, match="late write failure"):
+        connect(box, FakeRunner(), tmp_path, lambda _: True, lambda _: None)
+    assert config.read_text(encoding="utf-8") == "Host personal\n"
+    assert not (config.parent / "cao_known_hosts").exists()
+
+
+@pytest.mark.parametrize("invalid", [False, True])
+def test_remove_reports_ssh_cleanup_errors(box, tmp_path, monkeypatch, invalid):
+    from cli_agent_orchestrator.services.remote import registry
+
+    monkeypatch.setattr(registry, "CAO_HOME_DIR", tmp_path / "cao")
+    monkeypatch.setattr("cli_agent_orchestrator.cli.commands.remote.Path.home", lambda: tmp_path)
+    registry.save(box)
+    config = tmp_path / ".ssh" / "config"
+    config.parent.mkdir()
+    if invalid:
+        config.write_bytes(b"\xff")
+    else:
+        config.write_text(
+            "# >>> cao remote: cao-box-1 (managed by CAO; edits are replaced) >>>\n",
+            encoding="utf-8",
+        )
+    result = CliRunner().invoke(cli, ["remote", "remove", box.name, "--yes"])
+    assert result.exit_code == 1
+    assert "Traceback" not in result.output
+    if invalid:
+        assert "codec" in result.output
+    else:
+        assert result.output.count("SSH config has") == 1
+    assert registry.load(box.name) == box
+
+
+def test_encrypted_key_prompts_for_agent_not_install(box, tmp_path, monkeypatch):
+    monkeypatch.setattr("cli_agent_orchestrator.services.remote.connect.check_box", lambda *_: [])
+    key = tmp_path / ".ssh" / "cao-box-1_ed25519"
+    key.parent.mkdir()
+    key.write_text("encrypted", encoding="utf-8")
+    key.with_suffix(".pub").write_text("ssh-ed25519 cHVibGljLWtleQ== test", encoding="utf-8")
+    runner = FakeRunner()
+    original_run = runner.run
+
+    def encrypted(argv, timeout=15.0):
+        if argv[:2] == ["ssh-keygen", "-y"]:
+            return RunResult(255, stderr="incorrect passphrase")
+        if argv[0] == "ssh" and "true" in argv:
+            return RunResult(255, stderr="Permission denied (publickey).")
+        return original_run(argv, timeout)
+
+    monkeypatch.setattr(runner, "run", encrypted)
+    messages = []
+    assert connect(box, runner, tmp_path, lambda _: True, messages.append) == 1
+    assert any("ssh-add" in message for message in messages)
+    assert not any("Install SSH public key" in message for message in messages)
+
+
+def test_connect_real_checks_gate_expired_login(box, tmp_path):
+    runner = CheckRunner(box, tmp_path, login_valid=False)
+    messages = []
+    assert connect(box, runner, tmp_path, lambda _: False, messages.append, no_attach=True) == 1
+    assert any(message.startswith("FIX  aws-login:") for message in messages)
+    assert runner.interactive == []
+    assert not (tmp_path / ".ssh" / "config").exists()
+
+
+def test_connect_real_checks_apply_setup_and_recheck(box, tmp_path):
+    runner = CheckRunner(box, tmp_path)
+    messages = []
+    assert connect(box, runner, tmp_path, lambda _: True, messages.append, no_attach=True) == 0
+    assert any(message.startswith("FIX  ssh-config:") for message in messages)
+    assert any(message == "Ready:" for message in messages)
+    assert (
+        sum(command[:4] == ("ssh", "-o", "ForwardAgent=no", "-G") for command in runner.argv) >= 2
+    )
 
 
 @pytest.mark.parametrize("edit", ["blank", "missing_dash", "moved_main"])

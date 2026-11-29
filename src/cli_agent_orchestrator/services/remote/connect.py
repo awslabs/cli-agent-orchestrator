@@ -79,6 +79,7 @@ def _managed_blocks(box: RemoteBox, newline: str) -> str:
         END_MARKER.format(host=f"{host}-dash"),
         MARKER.format(host=host),
         *common,
+        "Host *",
         END_MARKER.format(host=host),
         "",
     ]
@@ -122,17 +123,12 @@ def _without_spans(content: str, spans: list[tuple[int, int]]) -> str:
 
 
 def _insert_before_hosts(content: str, block: str, newline: str) -> str:
-    lines = content.splitlines(keepends=True)
-    for index, line in enumerate(lines):
-        if re.match(r"\s*(?:Host|Match)\s", line, flags=re.IGNORECASE):
-            prefix = "" if index == 0 or lines[index - 1].endswith(("\n", "\r")) else newline
-            return "".join(lines[:index]) + prefix + block + "".join(lines[index:])
-    return content + (newline if content and not content.endswith(("\n", "\r")) else "") + block
+    return block + content
 
 
 def update_ssh_config(box: RemoteBox, home: Path) -> bool:
     """Idempotently replace only this box's marked SSH blocks."""
-    path = home / ".ssh" / "config"
+    path = (home / ".ssh" / "config").resolve()
     if path.exists():
         with path.open(encoding="utf-8", newline="") as handle:
             original = handle.read()
@@ -300,7 +296,7 @@ def remove_ssh_artifacts(box: RemoteBox, home: Path) -> bool:
     """Remove only a box's marked config blocks and pinned host-key line."""
     host = f"cao-{box.name}"
     changed = False
-    config = home / ".ssh" / "config"
+    config = (home / ".ssh" / "config").resolve()
     if config.exists():
         with config.open(encoding="utf-8", newline="") as handle:
             original = handle.read()
@@ -398,22 +394,54 @@ def connect(
     tell(action)
     if not ask(action):
         return 1
-    update_ssh_config(box, home)
     action = f"Pin host key for cao-{box.name} from SSM"
     tell(action)
     if not ask(action):
         return 1
+    known_hosts = home / ".ssh" / "cao_known_hosts"
+    previous_pin = known_hosts.read_bytes() if known_hosts.exists() else None
+    config = (home / ".ssh" / "config").resolve()
+    previous_config = config.read_bytes() if config.exists() else None
     try:
-        ensure_host_key(box, runner, home, rekey, ask, tell)
+        pin_changed = ensure_host_key(box, runner, home, rekey, ask, tell)
     except ConnectError as exc:
         if "declined" in str(exc):
             tell(f"FIX  host key: {exc}")
             return 1
         raise
+    try:
+        update_ssh_config(box, home)
+    except Exception:
+        if previous_config is None:
+            config.unlink(missing_ok=True)
+        elif config.read_bytes() != previous_config:
+            backup = config.with_name("config.cao-backup")
+            if backup.exists() and backup.read_bytes() == previous_config:
+                os.replace(backup, config)
+            else:
+                _atomic_write(config, previous_config.decode("utf-8"))
+        if pin_changed:
+            if previous_pin is None:
+                known_hosts.unlink(missing_ok=True)
+            else:
+                _atomic_write(known_hosts, previous_pin.decode("utf-8"))
+        raise
     ssh = runner.run(
         ["ssh", "-o", "ForwardAgent=no", "-o", "BatchMode=yes", f"cao-{box.name}", "true"]
     )
     if ssh.returncode and "publickey" in f"{ssh.stdout}\n{ssh.stderr}".lower():
+        unencrypted = runner.run(["ssh-keygen", "-y", "-P", "", "-f", str(key)])
+        if unencrypted.returncode:
+            agent = runner.run(["ssh-add", "-L"])
+            public_path = key.with_suffix(".pub")
+            if public_path.exists():
+                public_key = parse_public_key(public_path.read_text(encoding="utf-8"))
+                loaded = agent.returncode == 0 and any(
+                    line.split()[:2] == public_key.split()[:2] for line in agent.stdout.splitlines()
+                )
+                if not loaded:
+                    tell(f"FIX  ssh key: unlock {key.name} with ssh-add before connecting")
+                    return 1
         public_path = home / ".ssh" / f"cao-{box.name}_ed25519.pub"
         if not public_path.exists():
             tell(f"FIX  ssh key: public key {public_path.name} is missing")

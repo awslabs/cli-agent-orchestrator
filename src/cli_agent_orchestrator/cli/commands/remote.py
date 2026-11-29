@@ -77,6 +77,9 @@ def remove_cmd(box: str, yes: bool) -> None:
         remove(remote_box.name)
     except RemoteConfigError as exc:
         raise click.UsageError(str(exc)) from exc
+    except (ConnectError, UnicodeDecodeError) as exc:
+        click.echo(str(exc), err=True)
+        raise click.exceptions.Exit(1) from exc
     click.echo(f"Removed remote box '{box}'.")
 
 
