@@ -313,6 +313,32 @@ def test_late_column_probe_runs_both_alters_in_one_transaction(
         )
 
 
+def test_dangling_related_key_remains_best_effort_without_insert(schema_db):
+    database_module.init_db()
+    with sqlite3.connect(schema_db) as connection:
+        connection.execute(
+            "INSERT INTO memory_metadata "
+            "(id,key,memory_type,scope,scope_id,source_kind,file_path,tags,access_count,related_keys) "
+            "VALUES ('dangling', 'source', 'project', 'global', NULL, 'native', '/source', '', 0, 'not-a-target')"
+        )
+    database_module._migrate_memory_relationships()
+    with sqlite3.connect(schema_db) as connection:
+        assert (
+            connection.execute(
+                "SELECT 1 FROM memory_relationships WHERE origin='legacy_related_keys'"
+            ).fetchone()
+            is None
+        )
+    database_module._migrate_memory_relationships()
+    with sqlite3.connect(schema_db) as connection:
+        assert (
+            connection.execute(
+                "SELECT 1 FROM memory_relationships WHERE origin='legacy_related_keys'"
+            ).fetchone()
+            is None
+        )
+
+
 @pytest.mark.parametrize(
     "migrator_name",
     [
