@@ -946,6 +946,9 @@ class TestABreakingCommitIsReportedOnce:
 BOT = ("github-actions[bot]", "41898282+github-actions[bot]@users.noreply.github.com")
 REPIN_SHA = "5" * 40
 PLUGIN_FILES = ("agent-plugin/cao/mcp.json", "agent-plugin/cao/plugin.json")
+#: The two marketplace catalogs carry the pinned version, so a real repin rewrites them too
+#: (v2.5.5's repin changed `.claude-plugin/marketplace.json`).
+CATALOG_FILES = (".claude-plugin/marketplace.json", ".agents/plugins/marketplace.json")
 
 
 def repin(tag: str = "v2.5.4", sha: str = REPIN_SHA) -> Any:
@@ -953,7 +956,7 @@ def repin(tag: str = "v2.5.4", sha: str = REPIN_SHA) -> Any:
 
 
 class TestTheBotsRepinIsNotARelease:
-    """`publish-to-pypi.yml` pushes `chore(agent-plugin): repin packages to vX` after every
+    """`repin-agent-plugin.yml` pushes `chore(agent-plugin): repin packages to vX` after every
     PyPI publish. Counted, it made every week a patch release, and every release made the
     next repin: a loop of no-op releases (review on #652, P2-1)."""
 
@@ -966,6 +969,18 @@ class TestTheBotsRepinIsNotARelease:
         assert decision.count == 0
         assert any("not counted: `55555555`" in note for note in decision.notes)
         assert any("no commits since v2.5.4" in note for note in decision.notes)
+
+    @pytest.mark.parametrize(
+        "paths",
+        [PLUGIN_FILES + CATALOG_FILES, PLUGIN_FILES + CATALOG_FILES[:1], CATALOG_FILES[1:]],
+        ids=["packages-and-both-catalogs", "packages-and-the-claude-catalog", "a-catalog-alone"],
+    )
+    def test_a_repin_that_rewrites_the_catalogs_is_skipped(self, paths):
+        """The job adds the catalogs with the packages (#1409), so the filter must accept
+        them, or every real repin counts and a no-op week cuts a release (review on #1460)."""
+        decision = rp.decide("schedule", SHA, self._probe([repin()], (BOT[0], BOT[1], paths)))
+        assert not decision.should_release and not decision.refused
+        assert decision.count == 0
 
     def test_the_repin_plus_a_fix_still_releases_a_patch(self):
         decision = rp.decide("schedule", SHA, self._probe([repin(), commit("fix: a real bug")]))
@@ -991,6 +1006,10 @@ class TestTheBotsRepinIsNotARelease:
             ([repin()], (BOT[0], "github-actions[bot]@users.noreply.github.com", PLUGIN_FILES)),
             ([repin()], (BOT[0], BOT[1], PLUGIN_FILES + ("README.md",))),
             ([repin()], (BOT[0], BOT[1], ("agent-pluginX/cao/mcp.json",))),
+            ([repin()], (BOT[0], BOT[1], (".claude-pluginX/marketplace.json",))),
+            ([repin()], (BOT[0], BOT[1], (".agents/pluginsX/marketplace.json",))),
+            ([repin()], (BOT[0], BOT[1], (".agents/other.json",))),
+            ([repin()], (BOT[0], BOT[1], CATALOG_FILES + ("README.md",))),
             ([repin()], (BOT[0], BOT[1], ())),
         ],
         ids=[
@@ -999,6 +1018,10 @@ class TestTheBotsRepinIsNotARelease:
             "other-bot-email",
             "a-file-outside",
             "prefix-lookalike",
+            "claude-catalog-lookalike",
+            "codex-catalog-lookalike",
+            "codex-parent-only",
+            "catalogs-and-a-file-outside",
             "no-files",
         ],
     )
@@ -1056,6 +1079,21 @@ class TestTheRepinFilterOnRealGit:
         decision = rp.decide("schedule", sha, self._world(repo, live))
         assert not decision.should_release and not decision.refused and decision.count == 0
 
+    def test_the_real_bot_repin_with_both_catalogs_is_skipped(self, repo):
+        """What the job really commits: the packages and both marketplace catalogs."""
+        repo.commit("chore: init")
+        repo.git("tag", "v1.0.1")
+        files = {
+            "agent-plugin/cao/mcp.json": '{"pin": "1.0.1"}\n',
+            ".claude-plugin/marketplace.json": '{"version": "1.0.1"}\n',
+            ".agents/plugins/marketplace.json": '{"version": "1.0.1"}\n',
+        }
+        sha = self._bot_commit(repo, "chore(agent-plugin): repin packages to v1.0.1", files)
+        live = repo.probe()
+        assert set(live.commit_origin(sha)[2]) == set(files)
+        decision = rp.decide("schedule", sha, self._world(repo, live))
+        assert not decision.should_release and not decision.refused and decision.count == 0
+
     def test_the_same_subject_touching_another_file_is_released(self, repo):
         repo.commit("chore: init")
         repo.git("tag", "v1.0.1")
@@ -1070,8 +1108,10 @@ class TestTheRepinFilterOnRealGit:
         assert decision.should_release and decision.count == 1
 
 
-def test_the_filter_matches_what_the_publish_workflow_actually_commits():
-    """The constants are the regenerate job's own identity and message, read from its YAML."""
+def test_the_filter_matches_what_the_repin_workflow_actually_commits():
+    """The constants are the regenerate job's own identity, message and paths, read from its
+    YAML. The paths are one tuple: the job's `git add` and `git diff` lines name exactly the
+    prefixes the filter accepts, so a path added to the job without the filter fails here."""
     import yaml
 
     repin = yaml.safe_load(
@@ -1085,4 +1125,8 @@ def test_the_filter_matches_what_the_publish_workflow_actually_commits():
     assert rp.REPIN_SUBJECT.format(tag="v${version}") == (
         "chore(agent-plugin): repin packages to v${version}"
     )
-    assert "git add agent-plugin/" in script and rp.REPIN_PATH == "agent-plugin/"
+    (add,) = [line.split() for line in script.splitlines() if line.strip().startswith("git add")]
+    assert tuple(add[2:]) == rp.REPIN_PATHS
+    (diff,) = [line for line in script.splitlines() if "git diff --quiet --" in line]
+    assert tuple(diff.split(" -- ", 1)[1].split("; ", 1)[0].split()) == rp.REPIN_PATHS
+    assert all(path.endswith("/") for path in rp.REPIN_PATHS), "a prefix must end at a folder"
