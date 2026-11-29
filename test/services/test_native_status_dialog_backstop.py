@@ -31,7 +31,7 @@ import threading
 from contextlib import ExitStack, contextmanager
 from pathlib import Path
 from typing import Any, Iterator, List, Optional
-from unittest.mock import MagicMock, call, patch
+from unittest.mock import AsyncMock, MagicMock, call, patch
 
 import pytest
 
@@ -978,7 +978,6 @@ class TestRefusalsCanBeToldApart:
         assert message.startswith("Terminal term-1 is waiting for a user answer: ")
         assert "its reported status was idle, but a dialog is open on screen" in message
         assert "(native-status pane check)" in message
-        assert "Use answer_user_prompt" in message
         held = [r for r in caplog.records if PANE_CHECK_LOG in r.getMessage()]
         assert [r.levelname for r in held] == ["INFO"]
 
@@ -1017,6 +1016,117 @@ class TestRefusalsCanBeToldApart:
             assert on_screen in pane
             assert on_screen not in caplog.text
             assert on_screen not in str(exc.value)
+
+
+def _pane_check_refusal() -> TerminalInputBlockedError:
+    """The refusal the real ``dispatch_input`` raises on a dialog herdr reports idle."""
+    backend = _backend(DIALOG_PANES[ASK_USER_QUESTION], native=TerminalStatus.IDLE)
+    with _terminal(_claude(), backend):
+        with pytest.raises(TerminalInputBlockedError) as exc:
+            ts.dispatch_input("term-1", MESSAGE, orchestration_type=OrchestrationType.ASSIGN)
+    return exc.value
+
+
+def _status_guard_refusal() -> TerminalInputBlockedError:
+    """The refusal the real ``dispatch_input`` raises on a reported WAITING_USER_ANSWER."""
+    backend = _backend(DIALOG_PANES[ASK_USER_QUESTION], native=TerminalStatus.IDLE)
+    with _terminal(_claude(), backend, status=TerminalStatus.WAITING_USER_ANSWER):
+        with pytest.raises(TerminalInputBlockedError) as exc:
+            ts.dispatch_input("term-1", MESSAGE, orchestration_type=OrchestrationType.ASSIGN)
+    return exc.value
+
+
+class TestRefusalNamesARemedyThatWorks:
+    """A pane-check refusal must not send the caller to ``answer_user_prompt`` (#896 review).
+
+    That tool reads the terminal's reported status and refuses unless it is
+    ``waiting_user_answer``. The pane check holds only when the reported status
+    is something else, so the tool refuses exactly the terminals this refusal
+    is about. The status-guard refusal keeps the hint: there the tool works.
+    """
+
+    def test_answer_user_prompt_refuses_at_the_status_herdr_reports(self):
+        """The coupled contract, pinned: at ``idle`` the tool sends nothing."""
+        from cli_agent_orchestrator.mcp_server import server
+
+        reply = MagicMock()
+        reply.json.return_value = {"id": "term-1", "status": TerminalStatus.IDLE.value}
+        with (
+            patch.object(server.requests, "get", return_value=reply),
+            patch.object(server.requests, "post") as post,
+            patch.object(server, "_target_binding_denial", return_value=None),
+        ):
+            result = server._send_user_prompt_answer("term-1", "1")
+        assert result["success"] is False
+        assert result["status"] == "idle"
+        post.assert_not_called()
+
+    def test_pane_check_refusal_says_to_answer_in_the_terminal(self):
+        refusal = _pane_check_refusal()
+        assert refusal.dialog_unreported_by_status is True
+        message = str(refusal)
+        assert "Use answer_user_prompt" not in message
+        assert "Answer the dialog in the terminal itself before sending assign input." in message
+        assert "answer_user_prompt cannot answer it" in message
+        assert "reported status is waiting_user_answer" in message
+
+    def test_status_guard_refusal_still_names_answer_user_prompt(self):
+        refusal = _status_guard_refusal()
+        assert refusal.dialog_unreported_by_status is False
+        assert "Use answer_user_prompt to submit a selection or approval" in str(refusal)
+
+    @staticmethod
+    async def _deferred_init_texts(refusal: TerminalInputBlockedError) -> tuple[str, str]:
+        """The stored delivery verdict and the caller's notice for a refused first task."""
+        provider = AsyncMock()
+        provider.initialize.return_value = True
+        provider.shell_baseline = None
+        provider.requires_execution_evidence = False
+        backend = MagicMock()
+        backend.supports_event_inbox.return_value = False
+        with (
+            patch.object(ts, "get_terminal_metadata", return_value={"caller_id": None}),
+            patch.object(ts, "get_backend", return_value=backend),
+            patch.object(ts, "dispatch_input", side_effect=refusal),
+            patch.object(ts, "_clear_deferred_init_external_owner", new_callable=AsyncMock),
+            patch.object(ts, "update_terminal_shell_command"),
+            patch.object(ts, "_persist_initial_delivery") as persist,
+            patch.object(ts, "_notify_caller_of_deferred_failure") as notify,
+        ):
+            before = set(ts._deferred_init_tasks)
+            ts._schedule_deferred_init(provider, "term-1", "task", OrchestrationType.ASSIGN, None)
+            (task,) = set(ts._deferred_init_tasks) - before
+            await task
+        assert persist.call_args.args == ("term-1", "failed")
+        assert persist.call_args.kwargs["kind"] == "waiting_user_answer"
+        assert notify.call_args.kwargs.get("delete_worker") is False
+        return persist.call_args.kwargs["message"], notify.call_args.args[1]
+
+    @pytest.mark.asyncio
+    async def test_refused_assign_notice_says_to_answer_in_the_terminal(self):
+        stored, notice = await self._deferred_init_texts(_pane_check_refusal())
+        for text in (stored, notice):
+            assert "Use answer_user_prompt" not in text
+            assert "(answer_user_prompt, or attach)" not in text
+            assert "terminal itself (attach" in text
+            assert "answer_user_prompt cannot answer it" in text
+        assert "not delivered" in stored and "send the task again" in stored
+        assert "not automatically re-delivered" in notice
+
+    @pytest.mark.asyncio
+    async def test_refused_assign_notice_for_a_reported_prompt_is_unchanged(self):
+        stored, notice = await self._deferred_init_texts(_status_guard_refusal())
+        assert stored == (
+            "Worker term-1 is waiting on an interactive prompt; the initial message was "
+            "not delivered. Answer the prompt (answer_user_prompt, or attach), then send "
+            "the task again."
+        )
+        assert notice == (
+            "Worker term-1 is waiting on an interactive prompt; the assigned task has not "
+            "been delivered. Use answer_user_prompt to clear the prompt, then re-send the "
+            "task yourself (e.g. via send_message) -- it is not automatically re-delivered "
+            "once the prompt is answered."
+        )
 
 
 class TestReadOnRealHerdrBackend:

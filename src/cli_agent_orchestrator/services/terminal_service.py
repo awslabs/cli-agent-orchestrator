@@ -313,6 +313,15 @@ _NO_PANE_HOLD = _PaneDialogCheck(held=False)
 _pane_check_holding: set[str] = set()
 _pane_check_holding_lock = threading.Lock()
 
+# Why a pane-check refusal does not point at answer_user_prompt, in the words
+# every message about one repeats. The tool reads the terminal's reported
+# status and refuses unless it is waiting_user_answer; the pane check holds
+# only when it is not.
+_PANE_CHECK_ANSWER_USER_PROMPT_NOTE = (
+    "answer_user_prompt cannot answer it: that tool acts only on a terminal whose "
+    "reported status is waiting_user_answer."
+)
+
 
 def _pane_shows_dialog_native_status_missed(
     terminal_id: str,
@@ -6100,11 +6109,18 @@ def _schedule_deferred_init(
             # (WAITING_USER_ANSWER). It is alive and can be driven via
             # answer_user_prompt — do NOT delete it. Just surface the state to
             # the supervisor so it knows delivery is pending on a prompt.
+            #
+            # One case cannot be driven that way (#896): the native-status pane
+            # check found the dialog and the reported status is not
+            # waiting_user_answer, so answer_user_prompt refuses. Both texts
+            # below then name the remedy that works, answering in the terminal.
+            unreported = e.dialog_unreported_by_status
             logger.warning(
                 "Deferred init for terminal %s: worker is waiting on a user "
                 "prompt; task not yet delivered. Leaving worker alive for "
-                "answer_user_prompt. (%s)",
+                "%s. (%s)",
                 terminal_id,
+                "an answer in the terminal" if unreported else "answer_user_prompt",
                 e,
             )
             await _clear_deferred_init_external_owner(terminal_id)
@@ -6119,18 +6135,31 @@ def _schedule_deferred_init(
                 kind="waiting_user_answer",
                 message=(
                     f"Worker {terminal_id} is waiting on an interactive prompt; the initial "
-                    "message was not delivered. Answer the prompt (answer_user_prompt, or "
-                    "attach), then send the task again."
+                    "message was not delivered. "
+                    + (
+                        "Answer the prompt in the terminal itself (attach), then send "
+                        f"the task again. {_PANE_CHECK_ANSWER_USER_PROMPT_NOTE}"
+                        if unreported
+                        else "Answer the prompt (answer_user_prompt, or attach), then "
+                        "send the task again."
+                    )
                 ),
             )
             await asyncio.to_thread(
                 _notify_caller_of_deferred_failure,
                 terminal_id,
                 f"Worker {terminal_id} is waiting on an interactive prompt; the "
-                f"assigned task has not been delivered. Use answer_user_prompt to "
-                f"clear the prompt, then re-send the task yourself (e.g. via "
-                f"send_message) -- it is not automatically re-delivered once the "
-                f"prompt is answered.",
+                f"assigned task has not been delivered. "
+                + (
+                    "The prompt has to be answered in the worker's terminal itself "
+                    f"(attach to it). {_PANE_CHECK_ANSWER_USER_PROMPT_NOTE} Once it "
+                    "is answered,"
+                    if unreported
+                    else "Use answer_user_prompt to clear the prompt, then"
+                )
+                + " re-send the task yourself (e.g. via "
+                "send_message) -- it is not automatically re-delivered once the "
+                "prompt is answered.",
                 registry,
                 delete_worker=False,
             )
@@ -6828,6 +6857,12 @@ def dispatch_input(
             # callers branch on. The message says which of the two it was. A
             # pane-check refusal that repeats one already logged says so on the
             # exception, and is then logged at DEBUG here and by the inbox.
+            #
+            # The two name different remedies. answer_user_prompt acts only on
+            # a terminal whose REPORTED status is waiting_user_answer, so it
+            # can clear a status-guard refusal and refuses a pane-check one,
+            # where the status is by definition something else. That refusal
+            # says so and names the remedy that works: answer in the terminal.
             blocked_by_status = _dialog_blocks_orchestrated_input(
                 provider, orchestration_type, current_status
             )
@@ -6838,20 +6873,24 @@ def dispatch_input(
                     terminal_id, provider, orchestration_type, metadata
                 )
             )
-            if blocked_by_status or pane_check.held:
-                reported = getattr(current_status, "value", current_status)
+            if blocked_by_status:
                 raise TerminalInputBlockedError(
-                    f"Terminal {terminal_id} is waiting for a user answer"
-                    + (
-                        ". "
-                        if blocked_by_status
-                        else f": its reported status was {reported}, but a dialog is "
-                        "open on screen (native-status pane check). "
-                    )
-                    + "Use answer_user_prompt to submit a selection or approval before "
+                    f"Terminal {terminal_id} is waiting for a user answer. "
+                    "Use answer_user_prompt to submit a selection or approval before "
                     f"sending {orchestration_value} input.",
                     reason=TerminalInputBlockedReason.WAITING_USER_ANSWER,
+                )
+            if pane_check.held:
+                reported = getattr(current_status, "value", current_status)
+                raise TerminalInputBlockedError(
+                    f"Terminal {terminal_id} is waiting for a user answer: its reported "
+                    f"status was {reported}, but a dialog is open on screen "
+                    "(native-status pane check). Answer the dialog in the terminal "
+                    f"itself before sending {orchestration_value} input. "
+                    f"{_PANE_CHECK_ANSWER_USER_PROMPT_NOTE}",
+                    reason=TerminalInputBlockedReason.WAITING_USER_ANSWER,
                     repeat_of_logged_hold=pane_check.repeat,
+                    dialog_unreported_by_status=True,
                 )
 
         # Inject memory context into the very first user message after init.
