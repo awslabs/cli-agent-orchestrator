@@ -18,7 +18,6 @@ from cli_agent_orchestrator.clients import database as database_module
 from cli_agent_orchestrator.clients import schema_migrations as migrations
 from cli_agent_orchestrator.clients.schema_manifest import SCHEMA_MANIFEST_V1
 
-
 SWALLOWING_MIGRATORS = (
     "_migrate_project_aliases_schema",
     "_migrate_terminals_schema",
@@ -54,7 +53,9 @@ def test_baseline_propagates_legacy_migrator_sql_failure(schema_db, monkeypatch,
     def fail_inside_sql(connection):
         class FailingConnection:
             def execute(self, *_args, **_kwargs):
-                raise sqlite3.OperationalError("injected legacy migrator SQL failure")
+                error = sqlite3.OperationalError("injected legacy migrator SQL failure")
+                error.sqlite_errorcode = sqlite3.SQLITE_ERROR
+                raise error
 
         with original_transaction(connection):
             yield FailingConnection()
@@ -69,7 +70,9 @@ def test_baseline_propagates_legacy_migrator_sql_failure(schema_db, monkeypatch,
             monkeypatch.setattr(database_module, "closing_transaction", original_transaction)
 
     monkeypatch.setattr(database_module, migrator_name, failing_migrator)
-    with pytest.raises(migrations.MigrationFailedError, match="injected legacy migrator SQL failure"):
+    with pytest.raises(
+        migrations.MigrationFailedError, match="injected legacy migrator SQL failure"
+    ):
         database_module.init_db()
     assert records(schema_db)[0][1] == "started"
     assert records(schema_db)[0][-1] is not None
@@ -90,7 +93,9 @@ def test_terminal_multi_alter_rolls_back_on_second_ddl(schema_db, monkeypatch):
             nonlocal triggered
             if sql.startswith("ALTER TABLE terminals ADD COLUMN allowed_tools"):
                 triggered = True
-                raise sqlite3.OperationalError("injected second ALTER")
+                error = sqlite3.OperationalError("injected second ALTER")
+                error.sqlite_errorcode = sqlite3.SQLITE_ERROR
+                raise error
             return super().execute(sql, *args, **kwargs)
 
     def failing_connect(*args, **kwargs):

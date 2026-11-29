@@ -4,6 +4,7 @@ import json as _json
 import logging
 import os
 import uuid
+from contextvars import ContextVar
 from datetime import datetime, timedelta, timezone
 from typing import (
     TYPE_CHECKING,
@@ -74,6 +75,7 @@ from cli_agent_orchestrator.models.kiro_engine import canonical_kiro_engine
 from cli_agent_orchestrator.utils.sqlite_connection import closing_transaction
 
 logger = logging.getLogger(__name__)
+_RUNNING_LEGACY_MIGRATION: ContextVar[bool] = ContextVar("running_legacy_migration", default=False)
 
 Base: Any = declarative_base()
 
@@ -1472,6 +1474,8 @@ def _migrate_add_handoff_results() -> None:
                 """)
             conn.commit()
     except Exception as e:
+        if _RUNNING_LEGACY_MIGRATION.get():
+            raise
         logger.warning(f"Migration check for handoff_results failed: {e}")
 
 
@@ -1495,6 +1499,8 @@ def _migrate_decision_records_target_kind() -> None:
                 conn.execute("ALTER TABLE decision_records ADD COLUMN target_kind TEXT")
                 logger.info("Migration: added target_kind column to decision_records")
     except Exception as e:
+        if _RUNNING_LEGACY_MIGRATION.get():
+            raise
         # Records cannot be written without the column, so this is louder than debug.
         logger.warning(f"Migration check for decision_records target_kind failed: {e}")
 
@@ -1519,6 +1525,7 @@ def _migrate_decision_records_provider_route() -> None:
 
     try:
         with closing_transaction(sqlite3.connect(str(DATABASE_FILE))) as conn:
+            conn.execute("BEGIN IMMEDIATE")
             cursor = conn.execute("PRAGMA table_info(decision_records)")
             columns = {row[1] for row in cursor.fetchall()}
             if not columns:
@@ -1528,6 +1535,8 @@ def _migrate_decision_records_provider_route() -> None:
                     conn.execute(statement)
                     logger.info(f"Migration: added {column} column to decision_records")
     except Exception as e:
+        if _RUNNING_LEGACY_MIGRATION.get():
+            raise
         # Records cannot be written without the columns, so this is louder than debug.
         logger.warning(f"Migration check for decision_records provider.route columns failed: {e}")
 
@@ -1559,6 +1568,7 @@ def _migrate_decision_records_match() -> None:
 
     try:
         with closing_transaction(sqlite3.connect(str(DATABASE_FILE))) as conn:
+            conn.execute("BEGIN IMMEDIATE")
             cursor = conn.execute("PRAGMA table_info(decision_records)")
             columns = {row[1] for row in cursor.fetchall()}
             if not columns:
@@ -1568,6 +1578,8 @@ def _migrate_decision_records_match() -> None:
                     conn.execute(statement)
                     logger.info(f"Migration: added {column} column to decision_records")
     except Exception as e:
+        if _RUNNING_LEGACY_MIGRATION.get():
+            raise
         # Records cannot be written without the columns, so this is louder than debug.
         logger.warning(f"Migration check for decision_records match columns failed: {e}")
 
@@ -1604,6 +1616,8 @@ def _migrate_project_aliases_schema() -> None:
                 conn.commit()
                 logger.info("Migration: rebuilt project_aliases with alias-only primary key")
     except Exception as e:
+        if _RUNNING_LEGACY_MIGRATION.get():
+            raise
         logger.debug(f"project_aliases migration skipped: {e}")
 
 
@@ -1615,6 +1629,7 @@ def _migrate_memory_indexes() -> None:
 
     try:
         with closing_transaction(sqlite3.connect(str(DATABASE_FILE))) as conn:
+            conn.execute("BEGIN IMMEDIATE")
             conn.execute(
                 "CREATE INDEX IF NOT EXISTS idx_memory_scope ON memory_metadata (scope, scope_id)"
             )
@@ -1625,6 +1640,8 @@ def _migrate_memory_indexes() -> None:
                 "CREATE INDEX IF NOT EXISTS idx_memory_type ON memory_metadata (memory_type)"
             )
     except Exception as e:
+        if _RUNNING_LEGACY_MIGRATION.get():
+            raise
         logger.debug(f"Memory index migration skipped: {e}")
 
 
@@ -1730,6 +1747,7 @@ def _migrate_add_access_count() -> None:
 
     try:
         with closing_transaction(sqlite3.connect(str(DATABASE_FILE))) as conn:
+            conn.execute("BEGIN IMMEDIATE")
             cursor = conn.execute("PRAGMA table_info(memory_metadata)")
             columns = {row[1] for row in cursor.fetchall()}
             if "access_count" not in columns:
@@ -1741,6 +1759,8 @@ def _migrate_add_access_count() -> None:
                 conn.execute("ALTER TABLE memory_metadata ADD COLUMN last_accessed_at DATETIME")
                 logger.info("Migration: added last_accessed_at column to memory_metadata")
     except Exception as e:
+        if _RUNNING_LEGACY_MIGRATION.get():
+            raise
         logger.debug(f"Migration check for access_count failed: {e}")
 
 
@@ -1763,6 +1783,8 @@ def _migrate_add_last_compiled_at() -> None:
                 conn.execute("ALTER TABLE memory_metadata ADD COLUMN last_compiled_at DATETIME")
                 logger.info("Migration: added last_compiled_at column to memory_metadata")
     except Exception as e:
+        if _RUNNING_LEGACY_MIGRATION.get():
+            raise
         logger.debug(f"Migration check for last_compiled_at failed: {e}")
 
 
@@ -1787,6 +1809,8 @@ def _migrate_add_related_keys() -> None:
                 conn.execute("ALTER TABLE memory_metadata ADD COLUMN related_keys TEXT")
                 logger.info("Migration: added related_keys column to memory_metadata")
     except Exception as e:
+        if _RUNNING_LEGACY_MIGRATION.get():
+            raise
         logger.debug(f"Migration check for related_keys failed: {e}")
 
 
@@ -1810,6 +1834,7 @@ def _migrate_memory_relationships() -> None:
 
     try:
         with closing_transaction(sqlite3.connect(str(DATABASE_FILE))) as conn:
+            conn.execute("BEGIN IMMEDIATE")
             conn.execute(
                 "CREATE TABLE IF NOT EXISTS memory_relationships ("
                 "id TEXT PRIMARY KEY, "
@@ -1854,9 +1879,10 @@ def _migrate_memory_relationships() -> None:
                 "CREATE INDEX IF NOT EXISTS idx_memory_rel_lookup ON memory_relationships "
                 "(scope, scope_id, source_key)"
             )
-            conn.commit()
             _backfill_legacy_related_keys(conn)
     except Exception as e:
+        if _RUNNING_LEGACY_MIGRATION.get():
+            raise
         logger.debug(f"memory_relationships migration skipped: {e}")
 
 
@@ -1903,6 +1929,8 @@ def _migrate_workflow_plan_approval() -> None:
                 ")"
             )
     except Exception as e:  # noqa: BLE001 — derived/recoverable; logged at debug (B4-RD-4)
+        if _RUNNING_LEGACY_MIGRATION.get():
+            raise
         logger.debug(f"workflow_plan_approval migration skipped: {e}")
 
 
@@ -2012,7 +2040,7 @@ def _migrate_memory_scope_null_uniqueness(engine: Any = None, *, strict: bool = 
                         "index is absent from sqlite_master"
                     )
     except Exception as e:  # noqa: BLE001 — derived/recoverable; logged at debug
-        if strict:
+        if strict or _RUNNING_LEGACY_MIGRATION.get():
             raise
         logger.debug(f"memory scope NULL uniqueness migration skipped: {e}")
 
@@ -2107,6 +2135,7 @@ def _migrate_vault_key_provenance() -> None:
 
     try:
         with closing_transaction(sqlite3.connect(str(DATABASE_FILE))) as conn:
+            conn.execute("BEGIN IMMEDIATE")
             for table in ("vault_note", "vault_exclusion"):
                 table_exists = conn.execute(
                     "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?",
@@ -2267,6 +2296,7 @@ def _migrate_workflow_index() -> None:
 
     try:
         with closing_transaction(sqlite3.connect(str(DATABASE_FILE))) as conn:
+            conn.execute("BEGIN IMMEDIATE")
             row = conn.execute(
                 "SELECT name FROM sqlite_master WHERE type='table' AND name='workflow_index'"
             ).fetchone()
@@ -2276,7 +2306,6 @@ def _migrate_workflow_index() -> None:
                 step_count_col = next((c for c in cols if c[1] == "step_count"), None)
                 if step_count_col is not None and step_count_col[3]:  # notnull flag set
                     conn.execute("DROP TABLE workflow_index")
-                    conn.commit()
                     logger.info(
                         "Migration: rebuilt workflow_index with nullable step_count "
                         "(dropped legacy table; rebuilt from workflow files on next list)"
@@ -2292,6 +2321,8 @@ def _migrate_workflow_index() -> None:
                 ")"
             )
     except Exception as e:  # noqa: BLE001 — derived table; rebuilt on next list
+        if _RUNNING_LEGACY_MIGRATION.get():
+            raise
         logger.debug(f"workflow_index migration skipped: {e}")
 
 
@@ -2351,6 +2382,7 @@ def _migrate_workflow_run() -> None:
 
     try:
         with closing_transaction(sqlite3.connect(str(DATABASE_FILE))) as conn:
+            conn.execute("BEGIN IMMEDIATE")
             conn.execute(
                 "CREATE TABLE IF NOT EXISTS workflow_run ("
                 "run_id TEXT PRIMARY KEY, "
@@ -2390,6 +2422,8 @@ def _migrate_workflow_run() -> None:
                 conn.execute("ALTER TABLE workflow_run ADD COLUMN caller_id TEXT DEFAULT NULL")
                 logger.info("Migration: added caller_id column to workflow_run")
     except Exception as e:  # noqa: BLE001 — derived/recoverable; logged at debug (B4-RD-4)
+        if _RUNNING_LEGACY_MIGRATION.get():
+            raise
         logger.debug(f"workflow_run migration skipped: {e}")
 
 
@@ -2463,6 +2497,7 @@ def _migrate_workflow_run_step() -> None:
 
     try:
         with closing_transaction(sqlite3.connect(str(DATABASE_FILE))) as conn:
+            conn.execute("BEGIN IMMEDIATE")
             conn.execute(
                 "CREATE TABLE IF NOT EXISTS workflow_run_step ("
                 "run_id TEXT NOT NULL, "
@@ -2502,6 +2537,8 @@ def _migrate_workflow_run_step() -> None:
                 )
                 logger.info("Migration: added result_json column to workflow_run_step")
     except Exception as e:  # noqa: BLE001 — derived/recoverable; logged at debug (B4-RD-4)
+        if _RUNNING_LEGACY_MIGRATION.get():
+            raise
         logger.debug(f"workflow_run_step migration skipped: {e}")
 
 
@@ -2520,6 +2557,7 @@ def _migrate_workflow_outcome_indexes() -> None:
 
     try:
         with closing_transaction(sqlite3.connect(str(DATABASE_FILE))) as conn:
+            conn.execute("BEGIN IMMEDIATE")
             conn.execute(
                 "CREATE INDEX IF NOT EXISTS idx_outcome_session "
                 "ON workflow_outcomes (session_name, created_at)"
@@ -2529,6 +2567,8 @@ def _migrate_workflow_outcome_indexes() -> None:
                 "ON workflow_outcomes (agent_profile, created_at)"
             )
     except Exception as e:
+        if _RUNNING_LEGACY_MIGRATION.get():
+            raise
         logger.debug(f"workflow_outcomes index migration skipped: {e}")
 
 
@@ -2584,6 +2624,8 @@ def _migrate_workflow_run_event() -> None:
                 ")"
             )
     except Exception as e:  # noqa: BLE001 — derived/recoverable; logged at debug
+        if _RUNNING_LEGACY_MIGRATION.get():
+            raise
         logger.debug(f"workflow_run_event migration skipped: {e}")
 
 
@@ -2613,6 +2655,8 @@ def _migrate_workflow_run_seq() -> None:
                 ")"
             )
     except Exception as e:  # noqa: BLE001 — derived/recoverable; logged at debug
+        if _RUNNING_LEGACY_MIGRATION.get():
+            raise
         logger.debug(f"workflow_run_seq migration skipped: {e}")
 
 
@@ -2640,6 +2684,7 @@ def _migrate_workflow_run_indexes() -> None:
 
     try:
         with closing_transaction(sqlite3.connect(str(DATABASE_FILE))) as conn:
+            conn.execute("BEGIN IMMEDIATE")
             conn.execute(
                 "CREATE INDEX IF NOT EXISTS idx_workflow_run_started_at "
                 "ON workflow_run (started_at)"
@@ -2648,6 +2693,8 @@ def _migrate_workflow_run_indexes() -> None:
                 "CREATE INDEX IF NOT EXISTS idx_workflow_run_state ON workflow_run (state)"
             )
     except Exception as e:  # noqa: BLE001 — missing index degrades to a scan (IR-3)
+        if _RUNNING_LEGACY_MIGRATION.get():
+            raise
         logger.debug(f"workflow_run index migration skipped: {e}")
 
 
@@ -2659,60 +2706,49 @@ def _migrate_terminals_schema() -> None:
 
     try:
         with closing_transaction(sqlite3.connect(str(DATABASE_FILE))) as conn:
+            conn.execute("BEGIN IMMEDIATE")
             cursor = conn.execute("PRAGMA table_info(terminals)")
             columns = {row[1] for row in cursor.fetchall()}
             if "description" not in columns:
                 conn.execute("ALTER TABLE terminals ADD COLUMN description TEXT")
-                conn.commit()
                 logger.info("Migration: added description column to terminals table")
             if "allowed_tools" not in columns:
                 conn.execute("ALTER TABLE terminals ADD COLUMN allowed_tools TEXT")
-                conn.commit()
                 logger.info("Migration: added allowed_tools column to terminals table")
             if "shell_command" not in columns:
                 conn.execute("ALTER TABLE terminals ADD COLUMN shell_command TEXT")
-                conn.commit()
                 logger.info("Migration: added shell_command column to terminals table")
             if "caller_id" not in columns:
                 conn.execute("ALTER TABLE terminals ADD COLUMN caller_id TEXT")
-                conn.commit()
                 logger.info("Migration: added caller_id column to terminals table")
             if "engine" not in columns:
                 conn.execute("ALTER TABLE terminals ADD COLUMN engine TEXT")
-                conn.commit()
                 logger.info("Migration: added engine column to terminals table")
             if "provider_variant" not in columns:
                 conn.execute("ALTER TABLE terminals ADD COLUMN provider_variant TEXT")
-                conn.commit()
                 logger.info("Migration: added provider_variant column to terminals table")
             if "group" not in columns:
                 # "group" is a SQL reserved word in some dialects but not SQLite;
                 # quoted defensively so this ALTER survives if that ever changes.
                 conn.execute('ALTER TABLE terminals ADD COLUMN "group" TEXT')
-                conn.commit()
                 logger.info("Migration: added group column to terminals table")
             if "metadata" not in columns:
                 conn.execute('ALTER TABLE terminals ADD COLUMN "metadata" TEXT')
-                conn.commit()
                 logger.info("Migration: added metadata column to terminals table")
             if "working_directory" not in columns:
                 conn.execute("ALTER TABLE terminals ADD COLUMN working_directory TEXT")
-                conn.commit()
                 logger.info("Migration: added working_directory column to terminals table")
             if "deferred_init_failure" not in columns:
                 conn.execute("ALTER TABLE terminals ADD COLUMN deferred_init_failure TEXT")
-                conn.commit()
                 logger.info("Migration: added deferred_init_failure column to terminals table")
             if "initial_delivery" not in columns:
                 conn.execute("ALTER TABLE terminals ADD COLUMN initial_delivery TEXT")
-                conn.commit()
                 logger.info("Migration: added initial_delivery column to terminals table")
             if "deferred_init_external_owner" not in columns:
                 conn.execute(
                     "ALTER TABLE terminals ADD COLUMN deferred_init_external_owner "
                     "INTEGER NOT NULL DEFAULT 0"
                 )
-                conn.commit()
                 logger.info(
                     "Migration: added deferred_init_external_owner column to terminals table"
                 )
@@ -2721,41 +2757,36 @@ def _migrate_terminals_schema() -> None:
                     "ALTER TABLE terminals ADD COLUMN deferred_init_runtime_reclaimed "
                     "INTEGER NOT NULL DEFAULT 0"
                 )
-                conn.commit()
                 logger.info(
                     "Migration: added deferred_init_runtime_reclaimed column to terminals table"
                 )
             if "session_incarnation_id" not in columns:
                 conn.execute("ALTER TABLE terminals ADD COLUMN session_incarnation_id TEXT")
-                conn.commit()
                 logger.info("Migration: added session_incarnation_id column to terminals table")
             if "model" not in columns:
                 conn.execute("ALTER TABLE terminals ADD COLUMN model TEXT")
-                conn.commit()
                 logger.info("Migration: added model column to terminals table")
             if "model_honored" not in columns:
                 conn.execute("ALTER TABLE terminals ADD COLUMN model_honored BOOLEAN")
-                conn.commit()
                 logger.info("Migration: added model_honored column to terminals table")
             if "delegate_tools" not in columns:
                 # Nullable on purpose: rows from before the column have no recorded
                 # ceiling and read back as None, which create_terminal treats as
                 # "bounded by its own allowed_tools" (utils/delegation.ceiling_from_row).
                 conn.execute("ALTER TABLE terminals ADD COLUMN delegate_tools TEXT")
-                conn.commit()
                 logger.info("Migration: added delegate_tools column to terminals table")
             if "identity_verified" not in columns:
                 # Nullable with no default (#1074): existing rows read back NULL, a
                 # legacy row, never False, so a Kiro pane running across the upgrade
                 # is not mistaken for one this version created and failed to verify.
                 conn.execute("ALTER TABLE terminals ADD COLUMN identity_verified BOOLEAN")
-                conn.commit()
                 logger.info("Migration: added identity_verified column to terminals table")
             if "runner_id" not in columns:
                 conn.execute("ALTER TABLE terminals ADD COLUMN runner_id TEXT")
-                conn.commit()
                 logger.info("Migration: added runner_id column to terminals table")
     except Exception as e:
+        if _RUNNING_LEGACY_MIGRATION.get():
+            raise
         logger.warning(f"Migration check for terminals schema failed: {e}")
 
 

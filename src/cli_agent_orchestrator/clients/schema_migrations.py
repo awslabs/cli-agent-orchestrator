@@ -90,7 +90,11 @@ class Migration:
 def _apply_baseline(connection: sqlite3.Connection) -> None:
     from cli_agent_orchestrator.clients import database
 
-    database._apply_legacy_schema()
+    token = database._RUNNING_LEGACY_MIGRATION.set(True)
+    try:
+        database._apply_legacy_schema()
+    finally:
+        database._RUNNING_LEGACY_MIGRATION.reset(token)
     _verify_manifest(connection)
 
 
