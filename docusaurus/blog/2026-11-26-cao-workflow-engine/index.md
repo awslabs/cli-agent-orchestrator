@@ -5,7 +5,8 @@ tags: [deep-dive]
 description: "Inside a CAO workflow run: the script subprocess, the run journal, the replay check that decides each step on resume, and the human approval that comes first."
 ---
 
-If you have used `cao workflow`, you have seen a few behaviours that look odd at first. The first
+CAO coordinates AI coding CLIs so a supervisor can delegate work to specialist agents. If you have
+used `cao workflow`, you have seen a few behaviours that look odd at first. The first
 run of a new script is refused with a `plan_id`. A resumed run skips steps it already finished, and
 those `step()` calls return with `replayed=True`. Now and then a resume stops and asks you to
 `--decide` a step.
@@ -34,26 +35,28 @@ then introduces the script used through the rest of the post.
 
 1. **Isolated.** A workflow script runs outside the server and reaches CAO only through its HTTP
    API. The server's environment does not leak into it.
-2. **Durable.** Every step is recorded before it runs and again when it settles.
+2. **Durable.** CAO tries to record each step before it runs and again when it settles; if the running
+   row write fails and no row is saved later, a resume treats the step as never dispatched.
 3. **Faithful on resume.** A finished step is not run again by accident.
 4. **Deterministic, not autonomous.** Whether a step runs again is decided by fixed rules and the
    author's own declaration, never by a model's judgement. When the rules cannot decide, CAO stops
    and asks a human.
-5. **Human-approved.** A script plan does not run until a human approves it, and no agent can
-   grant that approval.
+5. **Approval-gated.** A script plan needs approval before it runs. No MCP tool grants it, but with
+   auth off (the default), any local process, including an agent with a shell tool, can run
+   `cao workflow approve <plan_id>`; enable auth so approving needs `cao:admin`.
 
 The rest of the post is about how each one is kept.
 
 ### The running example
 
-Here is a small review workflow. It plans a review, runs three reviewers at the same time, and then
+Here is a small review workflow. It plans a review, runs three reviewers two at a time, and then
 posts one comment on a pull request:
 
 ```python
 from concurrent.futures import ThreadPoolExecutor
 from cao_workflow import step, emit_output, get_inputs, ShimError, ShimHTTPError
 
-INPUTS = {"target": {"type": "path", "required": True}}
+INPUTS = {"target": {"type": "string", "required": True}}
 target = get_inputs()["target"]
 
 # Reading and returning text has the same effect when repeated.
@@ -131,7 +134,7 @@ too, and `cao workflow resume` binds the run again from the journal.
 
 ## What the journal records
 
-Every step that runs leaves rows in a SQLite journal. This section covers how a step is written, why
+Every step that runs normally leaves rows in a SQLite journal. This section covers how a step is written, why
 the write is split into two parts, and what the event log keeps.
 
 ![The life of one workflow step](./step-lifecycle.svg)
@@ -141,7 +144,7 @@ the write is split into two parts, and what the event log keeps.
 The journal is the source of truth for a run. The server keeps an in-memory copy for speed, but it
 rebuilds that copy from the journal after a restart.
 
-Each step is written in two parts. First, before the agent starts, `begin_step` writes a row in the
+Each step is written in two parts. First, before the agent starts, `begin_step` tries to write a row in the
 `running` state together with the step's fingerprint (a hash of what the call asks for; more on that
 below). Then, when the agent finishes, `settle_step` writes the final state, the attempt count, the
 result, the output and any error in one SQL statement.
@@ -170,15 +173,16 @@ count would make the count go backwards.
 
 ### The event log
 
-Beside the step rows, the journal keeps an append-only event log: `run.started`,
+Beside the step rows, YAML-engine runs keep an append-only event log: `run.started`,
 `step.attempt.started`, `terminal.created`, `step.completed`, `run.failed` and so on. Each run has
-its own sequence of event numbers. `cao workflow events <id>` follows the log live.
+its own sequence of event numbers. `cao workflow events <id>` follows the log live. Script runs do
+not write events; use `cao workflow status <id>` or the run view to follow them.
 
 If events are lost, the server says so with an explicit gap event. The client never infers a gap
 from missing numbers, because two parties guessing about loss can disagree.
 
 Output capture is off by default, so the event log keeps metadata only: states, timings, error
-kinds, and a digest in place of any output. Two things are kept in full. Each step's final answer is
+kinds, and a digest in place of any output. Two things are kept as text, not as a digest. Each step's final answer is
 saved on its row, redacted and capped at 32 KiB, because that is what a replay returns. And the
 run's inputs are saved as given, so pass a secret's name as an input, never the secret. Old runs are
 pruned when the server starts: anything older than 30 days, or beyond the newest 100 runs.
@@ -302,7 +306,7 @@ You can also declare nothing, by calling `run_step` instead of `step`. That is n
 ## Plan approval: a human signs off on what will run
 
 Resume protects work that already ran. Approval protects the first run. This section covers what is
-approved, why agents cannot approve, and where the approval stops.
+approved, why no MCP tool grants approval, and where the approval stops.
 
 ### What a plan identifier covers
 
@@ -331,8 +335,9 @@ cao workflow run review --run-id review-1 --input target=src/app.py   # runs
 ```
 
 There is a CLI command to grant approval and no MCP tool to grant it. That asymmetry is deliberate.
-An agent that could approve the plan it just wrote would make the check useless. An agent that meets
-the refusal shows you the `plan_id` and stops.
+With auth off (the default), any local process, including an agent with a shell tool, can run
+`cao workflow approve <plan_id>`; enable auth so approving needs `cao:admin`. An agent that meets
+the refusal shows you the `plan_id` and should stop.
 
 Approval is on by default. Only the server's `settings.json` can turn it off. The
 `CAO_WORKFLOW_REQUIRE_APPROVAL` variable can only turn it on. If it could turn the check off, any

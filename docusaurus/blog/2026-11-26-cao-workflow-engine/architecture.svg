@@ -73,7 +73,7 @@
   <circle cx="570" cy="454" r="11" fill="#7c3aed"/>
   <text class="pill" x="570" y="459" text-anchor="middle">4</text>
   <text class="card-copy" x="592" y="459">Start an agent terminal</text>
-  <text class="small" x="548" y="486">Step 4 is skipped when a step replays.</text>
+  <text class="small" x="548" y="486">Steps 3 and 4 are skipped when a step replays.</text>
   <line x1="410" y1="300" x2="516" y2="300" stroke="#2563eb" stroke-width="2.5" marker-end="url(#arrow-blue)"/>
   <text class="small" x="463" y="288" text-anchor="middle">step()</text>
   <line x1="520" y1="380" x2="414" y2="380" stroke="#7c3aed" stroke-width="2.5" marker-end="url(#arrow-purple)"/>
@@ -92,7 +92,7 @@
   </g>
   <text class="card-title" x="954" y="402">SQLite journal</text>
   <text class="card-copy" x="954" y="430">Runs, steps,</text>
-  <text class="card-copy" x="954" y="452">events</text>
+  <text class="card-copy" x="954" y="452">events (YAML runs)</text>
   <line x1="850" y1="430" x2="926" y2="430" stroke="#475569" stroke-width="2.5" marker-start="url(#arrow-slate-start)" marker-end="url(#arrow-slate)"/>
   <text class="small" x="888" y="418" text-anchor="middle">read / write</text>
   <text class="card-copy" x="60" y="560">Nothing else from the server's environment reaches the script. A resume adds CAO_WORKFLOW_RESUME.</text>
