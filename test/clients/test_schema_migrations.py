@@ -5,6 +5,7 @@ import multiprocessing
 import os
 import signal
 import sqlite3
+from contextlib import contextmanager
 from dataclasses import replace
 from unittest.mock import AsyncMock, MagicMock
 
@@ -16,6 +17,105 @@ from sqlalchemy.orm import sessionmaker
 from cli_agent_orchestrator.clients import database as database_module
 from cli_agent_orchestrator.clients import schema_migrations as migrations
 from cli_agent_orchestrator.clients.schema_manifest import SCHEMA_MANIFEST_V1
+
+
+SWALLOWING_MIGRATORS = (
+    "_migrate_project_aliases_schema",
+    "_migrate_terminals_schema",
+    "_migrate_add_access_count",
+    "_migrate_add_last_compiled_at",
+    "_migrate_add_related_keys",
+    "_migrate_memory_indexes",
+    "_migrate_workflow_index",
+    "_migrate_workflow_run",
+    "_migrate_workflow_run_indexes",
+    "_migrate_workflow_run_step",
+    "_migrate_workflow_outcome_indexes",
+    "_migrate_workflow_run_event",
+    "_migrate_workflow_run_seq",
+    "_migrate_memory_relationships",
+    "_migrate_workflow_plan_approval",
+    "_migrate_add_handoff_results",
+    "_migrate_decision_records_target_kind",
+    "_migrate_decision_records_provider_route",
+    "_migrate_decision_records_match",
+)
+
+
+@pytest.mark.parametrize("migrator_name", SWALLOWING_MIGRATORS)
+def test_baseline_propagates_legacy_migrator_sql_failure(schema_db, monkeypatch, migrator_name):
+    database_module.init_db()
+    with sqlite3.connect(schema_db) as connection:
+        connection.execute("DELETE FROM cao_schema_migrations")
+
+    original_transaction = database_module.closing_transaction
+
+    @contextmanager
+    def fail_inside_sql(connection):
+        class FailingConnection:
+            def execute(self, *_args, **_kwargs):
+                raise sqlite3.OperationalError("injected legacy migrator SQL failure")
+
+        with original_transaction(connection):
+            yield FailingConnection()
+
+    original_migrator = getattr(database_module, migrator_name)
+
+    def failing_migrator():
+        monkeypatch.setattr(database_module, "closing_transaction", fail_inside_sql)
+        try:
+            original_migrator()
+        finally:
+            monkeypatch.setattr(database_module, "closing_transaction", original_transaction)
+
+    monkeypatch.setattr(database_module, migrator_name, failing_migrator)
+    with pytest.raises(migrations.MigrationFailedError, match="injected legacy migrator SQL failure"):
+        database_module.init_db()
+    assert records(schema_db)[0][1] == "started"
+    assert records(schema_db)[0][-1] is not None
+
+
+def test_terminal_multi_alter_rolls_back_on_second_ddl(schema_db, monkeypatch):
+    database_module.init_db()
+    with sqlite3.connect(schema_db) as connection:
+        connection.execute("DELETE FROM cao_schema_migrations")
+        connection.execute("ALTER TABLE terminals DROP COLUMN description")
+        connection.execute("ALTER TABLE terminals DROP COLUMN allowed_tools")
+
+    original_connect = sqlite3.connect
+    triggered = False
+
+    class FailingConnection(sqlite3.Connection):
+        def execute(self, sql, *args, **kwargs):
+            nonlocal triggered
+            if sql.startswith("ALTER TABLE terminals ADD COLUMN allowed_tools"):
+                triggered = True
+                raise sqlite3.OperationalError("injected second ALTER")
+            return super().execute(sql, *args, **kwargs)
+
+    def failing_connect(*args, **kwargs):
+        if not triggered and str(args[0]) == str(schema_db):
+            kwargs["factory"] = FailingConnection
+        return original_connect(*args, **kwargs)
+
+    original_migrator = database_module._migrate_terminals_schema
+
+    def failing_migrator():
+        monkeypatch.setattr(sqlite3, "connect", failing_connect)
+        try:
+            original_migrator()
+        finally:
+            monkeypatch.setattr(sqlite3, "connect", original_connect)
+
+    monkeypatch.setattr(database_module, "_migrate_terminals_schema", failing_migrator)
+    with pytest.raises(migrations.MigrationFailedError, match="injected second ALTER"):
+        database_module.init_db()
+    assert triggered
+    with sqlite3.connect(schema_db) as connection:
+        columns = {row[1] for row in connection.execute("PRAGMA table_info(terminals)")}
+    assert "description" not in columns
+    assert "allowed_tools" not in columns
+    assert records(schema_db)[0][1] == "started"
 
 
 @pytest.fixture
