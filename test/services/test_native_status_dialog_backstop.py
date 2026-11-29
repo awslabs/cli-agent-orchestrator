@@ -660,6 +660,124 @@ class TestWrappedReviewPage:
         assert _claude().shows_user_answer_dialog(changed) is False
 
 
+REVIEW_PAGE_SHAPES = [
+    "review_page",
+    "review_page_named_session",
+    "review_page_wrapped_named_session",
+]
+
+
+def _read_cut_below_the_heading(shape: str, rows_below: int = 0) -> str:
+    """What a read too short for the page returns: a real capture from
+    ``rows_below`` rows under its "Review your answers" heading to its last row.
+
+    The heading, the tab row and the rule above it are gone, with the whole
+    transcript. Nothing is added or changed in the rows that are kept.
+    """
+    rows = _herdr(shape).rstrip("\n").split("\n")
+    heading = next(i for i, row in enumerate(rows) if row.strip() == "Review your answers")
+    kept = rows[heading + 1 + rows_below :]
+    assert not any(row.strip() == "Review your answers" for row in kept)
+    assert not any(row.startswith(("←", "────────────────────")) for row in kept[:-1])
+    return "\n".join(kept)
+
+
+class TestReviewPageTallerThanTheRead:
+    """The pane read is bounded and the review page is not (#896 review).
+
+    herdr's TUI backend returns the last 50 lines and the Herdr app the screen
+    only. A page with more rows than that (long answers, a short or narrow
+    pane) is read from somewhere inside its answers: the heading, the tab row
+    and the top rule are above the first row of the read. The page has no
+    footer, so nothing else recognises it, and before this was handled the
+    message was typed into it and the Enter submitted the answers.
+
+    Every frame here is a real capture with its top rows cut off.
+    """
+
+    @pytest.mark.parametrize("shape", REVIEW_PAGE_SHAPES)
+    def test_page_cut_just_below_its_heading_is_seen(self, shape):
+        pane = _read_cut_below_the_heading(shape)
+        assert _claude().shows_user_answer_dialog(pane) is True
+
+    @pytest.mark.parametrize("shape", REVIEW_PAGE_SHAPES)
+    def test_cut_page_reads_as_waiting_on_the_buffer_and_screen_paths(self, shape):
+        """tmux reads through the same helper, so a cut capture agrees there."""
+        pane = _read_cut_below_the_heading(shape)
+        backend = _backend("", native=None, event_inbox=False)
+        with patch("cli_agent_orchestrator.backends.registry._backend", backend):
+            provider = _claude()
+            assert provider.get_status(pane) == TerminalStatus.WAITING_USER_ANSWER
+            assert (
+                provider.get_status_from_screen(pane.split("\n"))
+                == TerminalStatus.WAITING_USER_ANSWER
+            )
+
+    def test_page_cut_inside_a_wrapped_answer_is_seen(self):
+        """The wrapped capture read through a pane 12 rows high: the read starts
+        on the continuation row of an answer, not on a question or an arrow."""
+        pane = _read_cut_below_the_heading("review_page_wrapped_named_session", rows_below=8)
+        rows = pane.split("\n")
+        assert len(rows) == 12
+        assert rows[0].lstrip().startswith("system to confirm no records")
+        assert _claude().shows_user_answer_dialog(pane) is True
+
+    def test_read_that_holds_only_the_two_choices_is_seen(self):
+        pane = "\n".join(_herdr("review_page").rstrip("\n").split("\n")[-2:])
+        assert pane.split("\n") == ["❯ 1. Submit answers", "  2. Cancel"]
+        assert _claude().shows_user_answer_dialog(pane) is True
+
+    @pytest.mark.parametrize("shape", REVIEW_PAGE_SHAPES)
+    def test_cut_page_is_refused_and_nothing_is_typed(self, shape):
+        """THE REGRESSION: herdr says ``idle`` and the read starts below the heading."""
+        backend = _backend(_read_cut_below_the_heading(shape), native=TerminalStatus.IDLE)
+        with _terminal(_claude(), backend) as monitor:
+            assert monitor.get_status("term-1") == TerminalStatus.IDLE
+            _assert_refused(backend, orchestration_type=OrchestrationType.SEND_MESSAGE)
+        assert len(_screen_reads(backend)) == 1
+
+    @pytest.mark.parametrize("shape", REVIEW_PAGE_SHAPES)
+    @pytest.mark.parametrize("cursors", ["neither", "both"])
+    def test_cut_page_without_exactly_one_cursor_is_not_live(self, shape, cursors):
+        pane = _read_cut_below_the_heading(shape)
+        assert pane.count("❯ 1. Submit answers") == 1 and pane.count("\n  2. Cancel") == 1
+        if cursors == "neither":
+            changed = pane.replace("❯ 1. Submit answers", "  1. Submit answers")
+        else:
+            changed = pane.replace("\n  2. Cancel", "\n❯ 2. Cancel")
+        assert _claude().shows_user_answer_dialog(changed) is False
+
+    def test_cut_page_with_an_input_box_under_it_is_transcript(self):
+        """Composed of two captures: the cut page, then the input box of the
+        ready pane. A box under the choices means the screen has moved on."""
+        ready = _herdr("finished_turn").rstrip("\n").split("\n")
+        box = ready[max(i for i, row in enumerate(ready) if row.startswith("────")) - 2 :]
+        assert box[0].startswith("────") and box[1].startswith("❯")
+        pane = _read_cut_below_the_heading("review_page") + "\n\n" + "\n".join(box)
+        assert _claude().shows_user_answer_dialog(pane) is False
+        backend = _backend(pane, native=TerminalStatus.IDLE)
+        with _terminal(_claude(), backend):
+            ts.dispatch_input("term-1", MESSAGE, orchestration_type=OrchestrationType.SEND_MESSAGE)
+        backend.send_keys.assert_called_once()
+
+    @pytest.mark.xfail(
+        reason="The cost of holding a page whose top is above the read: a pane whose "
+        "LAST rows are the two numbered choices with one cursor, with nothing under "
+        "them and no rule or tab row anywhere above them in the read, is held "
+        "without a heading. An idle Claude Code draws its input box under the "
+        "reply, and that box is what "
+        "test_new_wording_as_the_last_reply_above_an_idle_prompt_is_delivered[no-heading] "
+        "shows is delivered; this frame needs the list to be the last thing on "
+        "screen. Cost: the message is held until the screen changes; it is not lost.",
+        strict=True,
+    )
+    def test_cursor_marked_pair_as_the_last_rows_of_a_pane_with_no_rule_above(self):
+        rows = _herdr("finished_turn").rstrip("\n").split("\n")[:24]
+        assert not any(row.startswith("────") for row in rows)
+        pane = "\n".join(rows + ["", "● Pick one:", "  ❯ 1. Submit answers", "    2. Cancel"])
+        assert _claude().shows_user_answer_dialog(pane) is False
+
+
 class TestDispatchRefusesIntoUnreportedDialog:
     """``dispatch_input`` on a native-status backend that reports a ready pane."""
 

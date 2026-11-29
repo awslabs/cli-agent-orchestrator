@@ -240,7 +240,7 @@ _ASK_TAB_ROW_PATTERN = re.compile(r"^[ \t]*←.*→[ \t]*$")
 # "2. Cancel" and the rule. The heading above the choices has NO row budget: the page prints
 # every question and answer in full, and a long one wraps, so its height is not bounded by
 # the number of questions. The search for it stops at the dialog's own top instead (the tab
-# row, or the rule above it).
+# row, or the rule above it), or at the first row of a read too short to show that top.
 _REVIEW_ANSWERS_CHOICES_BOTTOM_ROWS = 6
 # The rule a NAMED session draws as the last row under a dialog, e.g. "──────── my-session ─"
 # (claude_code_896_herdr_named_session_*.txt). A plain rule has no text in it.
@@ -1500,6 +1500,16 @@ class ClaudeCodeProvider(BaseProvider):
         - below them no prompt row and no response marker: either means the screen
           has moved on and the page is transcript, not a live dialog. The
           session-name rule a named session draws under the page is neither.
+
+        ``rows`` is a bounded read (the visible screen, or the last 50 lines on
+        herdr), and the page is not bounded, so the read can start below the
+        heading: inside the answers, with the heading, the tab row and the rule
+        above them all cut off. When the search reaches the first row of
+        ``rows`` having met none of the three, the dialog's top was never in
+        the read, and the answer is True: a missed page gets a message typed
+        into it and its Enter submits a person's answers, while a wrong True
+        only holds a message. A read that does show the dialog's top (a tab row
+        or a rule) and no heading under it is still not the page.
         """
         region = [ln for ln in rows if ln.strip()]
         floor = max(len(region) - _REVIEW_ANSWERS_CHOICES_BOTTOM_ROWS + 1, 1)
@@ -1517,8 +1527,8 @@ class ClaudeCodeProvider(BaseProvider):
                 break
             if _ASK_TAB_ROW_PATTERN.match(row) or re.match(r"[ \t]*─{20,}", row):
                 return False
-        else:
-            return False
+        # No ``else``: running off the top of a read that never showed the
+        # dialog's top is a page taller than the read. See the docstring.
         return not any(
             _PROMPT_ROW_PATTERN.match(ln) or EXTRACTION_RESPONSE_PATTERN.search(ln)
             for ln in region[i + 1 :]
