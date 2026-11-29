@@ -41,20 +41,20 @@ cao launch --agents ci_developer \
 START=$(date +%s)
 while true; do
     STATUS_JSON=$(cao session status "${PREFIXED}" --workers --json 2>/dev/null || echo "")
-    STATUS=$(echo "${STATUS_JSON}" | grep -oE '"status":[[:space:]]*"[a-zA-Z_]+"' | head -1 | sed -E 's/.*"([a-zA-Z_]+)"/\1/' | tr '[:lower:]' '[:upper:]' || true)
+    STATUS=$(echo "${STATUS_JSON}" | grep -oE '"status":[[:space:]]*"[a-zA-Z_]+"' | head -1 | sed -E 's/.*"([a-zA-Z_]+)"/\1/' || true)
 
     case "${STATUS}" in
-        IDLE|COMPLETED)
+        idle|completed)
             echo "[ci] agent reached ${STATUS}" >&2
             cao session status "${PREFIXED}" --workers
             exit 0
             ;;
-        ERROR)
-            echo "[ci] agent reached ERROR" >&2
+        error)
+            echo "[ci] agent reached error" >&2
             cao session status "${PREFIXED}" --workers
             exit 1
             ;;
-        WAITING_USER_ANSWER)
+        waiting_user_answer)
             echo "[ci] agent is waiting for input — fail fast (CI cannot answer)" >&2
             cao session status "${PREFIXED}" --workers
             exit 1

@@ -5,7 +5,7 @@ This example shows how to drive a single CAO agent from a CI runner — non-inte
 ## What this demonstrates
 
 - Spawning an agent with `cao launch --headless --async`.
-- Polling `cao session status --workers` until the agent reaches a terminal state.
+- Polling `cao session status --workers --json` until the agent reaches a terminal state.
 - Mapping CAO terminal states to shell exit codes (`0` for success, `1` for error or unanswered prompt, `124` for timeout — matches GNU `timeout`).
 - Cleaning up the tmux session on exit (success or failure).
 
@@ -18,7 +18,7 @@ sequenceDiagram
     CAO->>Agent: spawn in tmux (session=cao-ci-$$)
     CAO-->>CI: returns terminal id immediately
     loop every CAO_CI_POLL_INTERVAL (default 5s)
-        CI->>CAO: cao session status --workers
+        CI->>CAO: cao session status --workers --json
         CAO-->>CI: status JSON
     end
     Note over Agent: works, then becomes IDLE/COMPLETED

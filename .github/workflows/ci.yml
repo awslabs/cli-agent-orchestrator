@@ -55,7 +55,7 @@ jobs:
   e2e-mock:
     name: E2E (mock_cli)
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 30
     permissions:
       contents: read
     steps:
@@ -80,9 +80,18 @@ jobs:
             sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 install -y --no-install-recommends tmux
           }
       - name: Install dependencies
+        timeout-minutes: 20
         run: uv sync --locked --all-extras --dev
       - name: Run keyless orchestration e2e
-        run: env -u CAO_MUST_RUN -u PYTEST_ADDOPTS uv run pytest -p no:cacheprovider -q --no-cov -o 'addopts=' -m e2e test/e2e/test_mock_cli_orchestration.py
+        env:
+          CAO_MUST_RUN: e2e-mock
+        run: env -u PYTEST_ADDOPTS uv run pytest -p no:cacheprovider -q --no-cov -o 'addopts=' --basetemp="${RUNNER_TEMP}/cao-e2e-pytest" -m e2e test/e2e/test_mock_cli_orchestration.py
+      - name: Show cao-server log on failure
+        if: failure()
+        run: |
+          if [ -d "${RUNNER_TEMP}/cao-e2e-pytest" ]; then
+            find "${RUNNER_TEMP}/cao-e2e-pytest" -path '*/cao_home_session*/server.log' -type f -print -exec tail -n 80 {} \;
+          fi
 
   test:
     name: Unit Tests

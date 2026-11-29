@@ -144,7 +144,7 @@ def test_ci_gate_needs_every_other_ci_job():
 def test_keyless_e2e_job_runs_on_every_pr_without_secrets():
     job = _ci_jobs()["e2e-mock"]
     assert job["permissions"] == {"contents": "read"}
-    assert job["timeout-minutes"] >= 10
+    assert job["timeout-minutes"] >= 30
     assert "if" not in job and "needs" not in job
     runs = [step.get("run", "") for step in job["steps"]]
     install_tmux = next(step for step in job["steps"] if step.get("name") == "Install tmux")
@@ -155,13 +155,16 @@ def test_keyless_e2e_job_runs_on_every_pr_without_secrets():
         "  sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 install -y --no-install-recommends tmux\n"
         "}\n"
     )
-    assert any("uv sync --locked --all-extras --dev" in run for run in runs)
+    sync = next(step for step in job["steps"] if step.get("name") == "Install dependencies")
+    assert sync["timeout-minutes"] >= 20
+    assert "uv sync --locked --all-extras --dev" in sync["run"]
     assert any(
-        "-m e2e test/e2e/test_mock_cli_orchestration.py" in run
-        and "-u CAO_MUST_RUN -u PYTEST_ADDOPTS" in run
+        "-m e2e test/e2e/test_mock_cli_orchestration.py" in run and "-u PYTEST_ADDOPTS" in run
         for run in runs
     )
-    assert not any("secrets." in str(step) for step in job["steps"])
+    e2e = next(step for step in job["steps"] if step.get("name") == "Run keyless orchestration e2e")
+    assert e2e["env"]["CAO_MUST_RUN"] == "e2e-mock"
+    assert "secrets." not in str(job)
 
 
 def _filtered_jobs_mapping() -> dict[str, str]:

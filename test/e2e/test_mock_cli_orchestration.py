@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 import requests
 
-pytestmark = pytest.mark.e2e
+pytestmark = [pytest.mark.e2e, pytest.mark.must_run("e2e-mock")]
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
 
@@ -19,14 +19,15 @@ def _post(url, **kwargs):
     return response.json()
 
 
-def _wait_for(predicate, timeout=20):
+def _wait_for(predicate, timeout=20, name="mock_cli orchestration"):
     deadline = time.monotonic() + timeout
+    last_response = None
     while time.monotonic() < deadline:
-        result = predicate()
-        if result:
-            return result
+        settled, last_response = predicate()
+        if settled:
+            return last_response
         time.sleep(0.2)
-    pytest.fail("mock_cli orchestration did not settle before the deadline")
+    pytest.fail(f"{name} did not settle before the deadline (last response: {last_response!r})")
 
 
 def test_handoff_worker_round_trip(cao_server, tmp_path):
@@ -77,9 +78,10 @@ def test_assign_and_send_message_in_shared_session(cao_server):
                 f"{base}/terminals/{worker}/output", params={"mode": "last"}, timeout=5
             )
             response.raise_for_status()
-            return assign_message in response.json()["output"]
+            output = response.json()["output"]
+            return assign_message in output, output
 
-        assert _wait_for(assigned_output)
+        assert _wait_for(assigned_output, name="assigned output")
         message = f"inbox-{uuid.uuid4().hex}"
         sent = _post(
             f"{base}/terminals/{worker}/inbox/messages",
@@ -91,21 +93,26 @@ def test_assign_and_send_message_in_shared_session(cao_server):
         def delivered():
             response = requests.get(f"{base}/terminals/{worker}/inbox/messages", timeout=5)
             response.raise_for_status()
-            return any(
-                item["id"] == sent["message_id"] and item["status"] == "delivered"
-                for item in response.json()
+            deliveries = response.json()
+            return (
+                any(
+                    item["id"] == sent["message_id"] and item["status"] == "delivered"
+                    for item in deliveries
+                ),
+                deliveries,
             )
 
-        assert _wait_for(delivered)
+        assert _wait_for(delivered, name="inbox delivery")
 
         def inbox_processed():
             response = requests.get(
                 f"{base}/terminals/{worker}/output", params={"mode": "last"}, timeout=5
             )
             response.raise_for_status()
-            return message in response.json()["output"]
+            output = response.json()["output"]
+            return message in output, output
 
-        assert _wait_for(inbox_processed)
+        assert _wait_for(inbox_processed, name="inbox processing")
     finally:
         requests.delete(f"{base}/sessions/{session}", timeout=45)
 
@@ -135,4 +142,4 @@ def test_headless_runner_with_mock_cli(cao_server):
         timeout=45,
     )
     assert result.returncode == 0, f"stdout: {result.stdout}\nstderr: {result.stderr}"
-    assert "COMPLETED" in result.stdout + result.stderr
+    assert "completed" in (result.stdout + result.stderr).lower()

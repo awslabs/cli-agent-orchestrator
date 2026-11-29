@@ -142,12 +142,13 @@ the controller's decision, so `-n` with E2E keeps the real `HOME` too.
 Install `tmux`, then run the same keyless `mock_cli` suite as CI:
 
 ```bash
-env -u CAO_MUST_RUN -u PYTEST_ADDOPTS uv run pytest -p no:cacheprovider -q --no-cov -o 'addopts=' -m e2e test/e2e/test_mock_cli_orchestration.py
+env -u PYTEST_ADDOPTS CAO_MUST_RUN=e2e-mock uv run pytest -p no:cacheprovider -q --no-cov -o 'addopts=' -m e2e test/e2e/test_mock_cli_orchestration.py
 ```
 
 The tests start an isolated `cao-server` and use a real tmux session with the
 deterministic `mock_cli` fixture; no provider account or secrets are needed. If
-you run pytest inside tmux, follow the private-`TMUX_TMPDIR` instructions above.
+you run pytest from any shell, follow the private-`TMUX_TMPDIR` instructions above
+to avoid leaving a tmux server on the default socket.
 
 ### Unit Tests
 

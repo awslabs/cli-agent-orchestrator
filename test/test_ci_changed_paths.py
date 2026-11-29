@@ -89,7 +89,7 @@ def test_keyless_e2e_is_unfiltered_even_for_unrelated_changes():
     workflow = yaml.safe_load((WORKFLOWS / "ci.yml").read_text())
     job = workflow["jobs"]["e2e-mock"]
     assert "if" not in job and "needs" not in job
-    assert "e2e-mock" not in FILTERS
+    assert "e2e-mock" not in workflow["jobs"]["filtered-gate"]["needs"]
 
 
 def test_changed_paths_detector_requires_workflow_code_owner_review():
