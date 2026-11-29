@@ -11,7 +11,13 @@ RUNNER = Path(__file__).resolve().parents[1] / "examples/headless-ci/run.sh"
 
 @pytest.mark.parametrize(
     ("statuses", "expected_code"),
-    [(["idle"], 0), (["waiting_user_answer"], 1), (["", "completed"], 0)],
+    [
+        (["idle"], 0),
+        (["error"], 1),
+        (["waiting_user_answer"], 1),
+        (["", "completed"], 0),
+        (["processing", "completed"], 0),
+    ],
 )
 def test_headless_runner_handles_locale_and_transient_status_failures(
     tmp_path: Path, statuses: list[str], expected_code: int
@@ -56,5 +62,5 @@ def test_headless_runner_handles_locale_and_transient_status_failures(
         timeout=8,
     )
     assert result.returncode == expected_code, result.stderr
-    if not statuses[0]:
+    if not statuses[0] or statuses[0] == "processing":
         assert calls.read_text().strip() == "2"

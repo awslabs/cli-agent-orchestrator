@@ -142,6 +142,7 @@ def test_ci_gate_needs_every_other_ci_job():
 
 
 def test_keyless_e2e_job_runs_on_every_pr_without_secrets():
+    workflow = yaml.safe_load(CI_WORKFLOW.read_text())
     job = _ci_jobs()["e2e-mock"]
     assert job["permissions"] == {"contents": "read"}
     assert job["timeout-minutes"] >= 30
@@ -164,7 +165,17 @@ def test_keyless_e2e_job_runs_on_every_pr_without_secrets():
     )
     e2e = next(step for step in job["steps"] if step.get("name") == "Run keyless orchestration e2e")
     assert e2e["env"]["CAO_MUST_RUN"] == "e2e-mock"
-    assert "secrets." not in str(job)
+    assert "CAO_MUST_RUN" not in e2e["run"]
+    assert "secrets" not in str(job)
+    assert "secrets" not in str(workflow.get("env", {}))
+    logs = next(
+        step for step in job["steps"] if step.get("name") == "Show cao-server log on failure"
+    )
+    assert logs["if"] == "failure() || cancelled()"
+    basetemp = '--basetemp="${RUNNER_TEMP}/cao-e2e-pytest"'
+    assert basetemp in e2e["run"]
+    assert '"${RUNNER_TEMP}/cao-e2e-pytest"' in logs["run"]
+    assert "*/cao_home_session*/server.log" in logs["run"]
 
 
 def _filtered_jobs_mapping() -> dict[str, str]:

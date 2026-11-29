@@ -6,8 +6,8 @@
 # a terminal state, prints the captured output, and exits with a code that
 # CI can act on:
 #
-#   0 — agent reached IDLE/COMPLETED
-#   1 — agent reached ERROR
+#   0 — agent reached idle/completed
+#   1 — agent reached error/waiting_user_answer
 # 124 — timed out (CAO_CI_TIMEOUT seconds, default 600)
 #
 # Usage:
