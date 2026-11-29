@@ -6385,6 +6385,17 @@ async def run_step(
     # Settling is best-effort: it must never turn a successful step into an HTTP
     # error, so ``_settle_step`` swallows + logs any bookkeeping failure.
     on_step_settled = record_step_completion(body.env_vars)
+    # The terminal THIS request's step runs in, from its own ready hook. Rule 2 of
+    # step_replay runs a ``running`` step again when its recovery policy permits
+    # re-execution, so two requests can share one ``StepRunState``. A settle names
+    # its own request's terminal, never the latest one on that shared state.
+    request_terminal_id: Optional[str] = None
+
+    def _on_step_terminal_ready(terminal_id: str, call_fingerprint: str) -> None:
+        nonlocal request_terminal_id
+        request_terminal_id = terminal_id
+        if on_step_terminal_ready is not None:
+            on_step_terminal_ready(terminal_id, call_fingerprint)
 
     def _settle_step(
         terminal_id: Optional[str],
@@ -6401,6 +6412,8 @@ async def run_step(
         # replay serving an empty result.
         if on_step_settled is None:
             return
+        if terminal_id is None:
+            terminal_id = request_terminal_id
         try:
             on_step_settled(terminal_id, error, last_message, response_status, error_kind)
         except Exception:  # noqa: BLE001 — step bookkeeping is best-effort; never fail the step
@@ -6690,7 +6703,9 @@ async def run_step(
             engine=body.engine,
             registry=get_plugin_registry(request),
             env_vars=body.env_vars,
-            on_step_terminal_ready=on_step_terminal_ready,
+            on_step_terminal_ready=(
+                _on_step_terminal_ready if on_step_terminal_ready is not None else None
+            ),
             model=body.model,
             use_worktree=body.use_worktree,
             job_id=job_id,
