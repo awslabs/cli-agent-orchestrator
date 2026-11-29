@@ -2,10 +2,10 @@
 feature: remote-ec2
 title: Set up a fresh CAO box on EC2
 applies_to: "this sample's bootstrap.sh and units; the AWS CLI with the Session Manager plugin; herdr"
-user_steps: [0, 2, 7]
-consent_before: [3, 5, 7, 9, 10, 11, 13, 15]
+user_steps: [0, 1, 2, 4, 7]
+consent_before: [3, 4, 5, 7, 8, 9, 10, 11, 13, 15]
 touches: [cloud, the box, the laptop's SSH config]
-undo: yes
+undo: true
 ---
 
 # Set up a fresh CAO box on EC2: a runbook an agent can follow
@@ -60,7 +60,7 @@ Each step ends with a check, so a failure shows up at that step instead of three
    prompts. You never handle a token.
 3. **Never print secrets or env values.** Never run a bare `env` or `printenv`, never echo a
    variable's value, and never `cat` a file that holds a key or token. Report variable
-   **names** only. To list what a pane sees, use `env | cut -d= -f1 | sort`
+   **names** only. To list what a pane sees, use `awk 'BEGIN { for (key in ENVIRON) print key }' | sort`
    ([`README.md`](README.md#checking-it-works), "No secrets in panes").
 4. **Ask one question at a time**, and write each answer into the answers file (step 1) as you
    go. Don't ask again for something it already has.
@@ -237,7 +237,7 @@ access key or a password.
 >
 > or an existing named profile. They tell you the profile's **name**; step 1 records it.
 
-**Check** (the account id is printed masked, so it never lands in a log):
+**Check (requires the user's sign-in; skip in CI)** (the account id is printed masked, so it never lands in a log):
 
 ```bash
 aws sts get-caller-identity --profile <aws-profile> --query Account --output text \
@@ -289,7 +289,7 @@ session-manager-plugin --version
 **Check:** both print a version. If the second is missing, the user installs AWS's Session
 Manager add-on for the AWS CLI (README, "Before you start", links the install page).
 
-**2b. The credentials work.**
+**2b. The credentials work (requires the user's sign-in; skip in CI).**
 
 ```bash
 aws sts get-caller-identity --query Arn --output text

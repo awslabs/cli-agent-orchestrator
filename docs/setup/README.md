@@ -3,9 +3,9 @@
 Some CAO features take many careful steps to set up by hand, and most of the ways they go wrong
 are silent. A setup guide is a runbook for that case: you ask your agent to "set up X for me",
 and it follows the guide step by step. Every step ends with a check, so a failure shows up at
-the step that caused it. The guide names the steps that need your OK and the steps only you may
-do (logins, keys, consent prompts, anything that costs money). Each guide is also plain enough
-for you to read along.
+the step that caused it. The guide names the steps that need your OK (including anything that
+costs money) and the steps only you may do (logins, keys, consent prompts). Each guide is
+plain enough for you to read along.
 
 A guide covers setup only. For what a feature is and how it behaves, it links the feature's own
 doc.
@@ -33,7 +33,7 @@ These two predate this folder and keep their paths, so existing links still work
 | Guide | Feature | What it sets up | Status |
 | --- | --- | --- | --- |
 | [Set up ephemeral agents and a decider](../ephemeral-agents-agent-setup.md) | `ephemeral-agents` | Single-use helper agents, and a decider that picks their model size | Available |
-| [Set up a fresh CAO box on EC2](../../examples/remote/ec2/AGENT-SETUP.md) | `remote-ec2` | One always-on CAO box in AWS, reached from your laptop over SSM. Includes the optional Telegram relay ([`telegram/`](../../examples/remote/ec2/telegram/README.md)) | Available |
+| [Set up a fresh CAO box on EC2](../../examples/remote/ec2/AGENT-SETUP.md) | `remote-ec2` | One always-on CAO box in AWS, reached from your laptop over SSM. The optional Telegram relay has its own [manual guide](../../examples/remote/ec2/telegram/README.md) | Available |
 
 ## Planned guides
 
@@ -66,10 +66,10 @@ Every guide starts with YAML front matter, so tools can list guides and check th
 feature: <short-id>          # the Feature column above
 title: Set up <feature>
 applies_to: <the commands and keys the guide's preflight probes for>
-user_steps: [<step numbers only the user may do>]
+user_steps: [<step numbers containing a user step>]
 consent_before: [<step numbers that need the user's OK first>]
 touches: [<what it changes: settings.json, the server's Python, provider config, cloud>]
-undo: yes
+undo: true               # the Undo step reverses every write
 ---
 ```
 

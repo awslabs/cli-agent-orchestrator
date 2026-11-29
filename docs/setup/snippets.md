@@ -18,8 +18,8 @@ or `cat` a file that can hold a credential. Keep it that way when you adapt them
 
 - [Back up `settings.json`](#back-up-settingsjson), and restore it
 - [Find the server's Python](#find-the-servers-python), and check the `cao` on `PATH` is its CLI
-- [Check an add-on is in uv's receipt](#check-an-add-on-is-in-uvs-receipt), so `cao update`
-  keeps it
+- [Check an add-on is in uv's receipt](#check-an-add-on-is-in-uvs-receipt), before and
+  after updating or reinstalling CAO
 - [Restart the server and wait for `/health`](#restart-the-server-and-wait-for-health)
 - [Reconnect your MCP connection](#reconnect-your-mcp-connection)
 
@@ -76,7 +76,7 @@ means the `cao` on your `PATH` is that server's own CLI. If the paths differ, or
 spaces (which `awk` cuts), stop and ask. If no server was running, tell the user the path is a
 guess until the restart checks confirm it.
 
-Keep the `ps` line: the restart checks compare against it.
+Keep the `ps` line if a server was running: the restart checks compare against it.
 
 **Find out how the server is started:** a foreground terminal, a background process, `launchd`
 or a container. The `ps` line above helps. A restart has to use the same way, and CAO won't
@@ -84,10 +84,11 @@ start a server for you. Ask the user if it isn't obvious.
 
 ## Check an add-on is in uv's receipt
 
-An add-on (a decider, an event plugin, an extra such as `otel` or `agui`) only survives
-`cao update` if uv's install receipt records it. Something added with `uv pip install` loads
-until the next upgrade or reinstall, and then it's silently gone. See
-[Updating CAO](../updating.md) for what `cao update` runs for each kind of install.
+An add-on (a decider, an event plugin, an extra such as `otel` or `agui`) must be recorded
+in uv's install receipt, but `recorded` alone does not guarantee it survives `cao update`.
+Something added with `uv pip install` loads until the next upgrade or reinstall, and then
+it's silently gone. Check the install-kind table in [Updating CAO](../updating.md): pinned
+PyPI installs and the reinstall commands printed for local installs can drop recorded add-ons.
 
 First, check the server runs from CAO's `uv tool` environment, which is the common case:
 
@@ -127,15 +128,19 @@ grep -q "\"$ADDON\"" "$(uv tool dir)/cli-agent-orchestrator/uv-receipt.toml" \
   && echo "recorded" || echo "NOT recorded"
 ```
 
-**What you should see:** `recorded` if the receipt keeps it, `NOT recorded` if the next upgrade
-will drop it. Run this again after every `cao update` or reinstall, and tell the user to do the
+**What you should see:** `recorded` if the receipt lists it, `NOT recorded` if it does not.
+Recording is necessary but not sufficient for an update to preserve it; check the install
+kind above. Run this again after every `cao update` or reinstall, and tell the user to do the
 same.
 
 ## Restart the server and wait for `/health`
 
 Most opt-in features are read only when `cao-server` starts. A restart affects every live
 session, not only yours, so get the user's OK first. Then restart it the way the
-find-the-server snippet found it running:
+find-the-server snippet found it running. If no server was running, ask the user how they
+start it and start it that way with their OK. For a plain uv tool install with no service
+manager, they can start `"$(dirname "$CAO_PY")/cao-server"` in a foreground terminal.
+There is no prior process to restart or compare:
 
 - a foreground terminal: Ctrl-C, then start it again;
 - a background process: stop it, then start it again;
@@ -158,16 +163,19 @@ if [ -n "$UP" ]; then
   echo "server answers"
   PID="$(lsof -nP -iTCP:"$PORT" -sTCP:LISTEN -t | head -n 1)"
   ps -o pid,lstart,etime -p "$PID"                   # the start time must be after your change
-  ps -o args= -p "$PID"                              # must match the ps line you kept earlier
+  ps -o args= -p "$PID"                              # compare with the earlier ps line, if any
 else
   echo "no answer on port $PORT after 30 tries: stop and report"
 fi
 ```
 
-**What you should see:** `server answers`, a start time after your change, and the same `ps`
-line as before. If it prints `no answer`, the restart failed: stop and report it to the user.
+**What you should see:** `server answers` and a start time after your change. If a server was
+running before, expect the same `ps` line. If none was running, inspect the new `ps` line:
+its Python interpreter must be `"$CAO_PY"`, or, for a `cao-server` executable, its shebang
+must resolve to `"$CAO_PY"`. If you cannot establish the match, stop and ask rather than
+claiming the guessed interpreter is confirmed. If it prints `no answer`, stop and report it.
 
-Compare the `ps` line with the one from the find-the-server snippet, not with `"$CAO_PY"`: when
+When there was an earlier `ps` line, compare with it, not with `"$CAO_PY"`: when
 that snippet used the shebang fallback, the two differ even after a correct restart. A matching
 line means the server still runs the Python you installed into. The guide then says what
 proves the feature loaded; a log line that only echoes your settings isn't proof.

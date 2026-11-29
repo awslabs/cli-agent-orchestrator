@@ -20,7 +20,8 @@ below for each new guide, and add it to the [index](README.md).
    user's OK (installs into the server's environment, settings writes, restarts, anything
    that costs money). Logins, keys and consent prompts are the user's own steps: the agent
    hands over the exact command and waits. The ephemeral guide even notes the consent
-   command refuses a non-interactive terminal, so no agent can drive it.
+   command needs an interactive terminal, blocking plain agent tool calls. This is not a
+   security boundary: the user's consent rule and agent profile tool limits keep agents out.
 5. **Probe the build, not the version.** The version number can't tell you what a git
    install contains. The guide runs `--help` on each command it needs and checks for one
    JSON key, and stops if any is missing.
@@ -29,7 +30,7 @@ below for each new guide, and add it to the [index](README.md).
    found by port, never by matching command-line text.
 7. **Secrets never cross the agent.** No bare `env` or `printenv`, no echoing values, no
    `cat` of a key file, no `cao env list`. Report variable *names* only
-   (`env | cut -d= -f1 | sort`). Receipts are printed with credentials in URLs redacted.
+   (`awk 'BEGIN { for (key in ENVIRON) print key }' | sort`). Receipts are printed with credentials in URLs redacted.
 8. **Backup first, undo last.** Settings are backed up before the first write; an Undo
    section reverses every change and says which parts are the user's.
 9. **Prove it end to end.** The smoke test reads the result in two places (the visible note
@@ -53,7 +54,7 @@ Every guide that changes the server reuses these. They live once, in
 - [Restart the server the way it was started, and wait for `/health`](snippets.md#restart-the-server-and-wait-for-health).
 - [Reconnect your own MCP connection](snippets.md#reconnect-your-mcp-connection) and confirm
   the new tool is listed.
-- [Check an add-on survives `cao update`](snippets.md#check-an-add-on-is-in-uvs-receipt): is
+- [Check an add-on is in uv's receipt](snippets.md#check-an-add-on-is-in-uvs-receipt): is
   it in uv's receipt?
 
 ---
@@ -65,10 +66,10 @@ Every guide that changes the server reuses these. They live once, in
 feature: <short-id>                     # e.g. mcp-apps; matches the index and the command
 title: Set up <feature>
 applies_to: <CAO build probes>          # the commands and keys step 2 checks for
-user_steps: [<step numbers>]            # steps only the user may do
+user_steps: [<step numbers>]            # steps containing a user step
 consent_before: [<step numbers>]        # steps that need the user's OK first
 touches: [settings.json, server env, provider config, cloud]   # what it changes
-undo: yes
+undo: true                              # true when the Undo step reverses every write
 ---
 
 # Set up <feature>: a runbook an agent can follow
@@ -222,5 +223,5 @@ user step they did, any warning they must remember (for example "re-check after 
 - **Front matter is required.** The keys are the ones in the skeleton: `feature`, `title`,
   `applies_to`, `user_steps`, `consent_before`, `touches` and `undo`. Step numbers match the
   guide's headings.
-- **Keep it testable.** Every command in a check block must run on a machine without the
-  user's credentials, or be marked as a user step, so the guides can be tested in CI.
+- **Keep it testable.** Checks that need the user's sign-in must be marked as such so CI
+  can skip them; other checks must run on a machine without the user's credentials.

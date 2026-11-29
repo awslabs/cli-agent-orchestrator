@@ -1,11 +1,11 @@
 ---
 feature: ephemeral-agents
 title: Set up ephemeral agents and a decider
-applies_to: "cao decisions enable, disable, off and show; the installed_deciders key in cao decisions status"
-user_steps: [5]
+applies_to: "cao decisions enable, disable, off, set and status; the installed_deciders key in cao decisions status"
+user_steps: [5, 9]
 consent_before: [3, 4, 6, 7, 8, 9]
 touches: [settings.json, the server's Python, the decider's key and consent]
-undo: yes
+undo: true
 ---
 
 # Set up ephemeral agents and a decider: a runbook an agent can follow
@@ -64,7 +64,7 @@ For what ephemeral agents and decisions are, see [Ephemeral agents](ephemeral-ag
 5. Use the exact package name `cao-decider-jev` from this page or from the user, never a short
    name you heard.
 
-Steps 1, 2, 3 and 6 use the [shared setup snippets](setup/snippets.md) that every setup guide
+Steps 1, 2, 3, 6 and 9 use the [shared setup snippets](setup/snippets.md) that every setup guide
 links to. If your shell drops variables between commands, start each later command with
 `CAO_PY='<path from step 2>';`, or paste the literal path.
 
