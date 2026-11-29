@@ -482,8 +482,8 @@ async def _reconcile_orphans(run_id: str) -> None:
             # No live record (e.g. rebuilt-then-discarded) — best-effort journal read.
             steps = await asyncio.to_thread(workflow_journal.get_steps, run_id)
             for srow in steps:
-                # The durable source (5a): make_step_terminal_recorder records each
-                # step's terminal on its row through set_step_terminal.
+                # The durable source (5a): the script tier records each step's
+                # terminal on its row through begin_step and settle_step.
                 tid = getattr(srow, "terminal_id", None)
                 if tid is not None and srow.state not in _TERMINAL_STEP_STATES:
                     terminal_ids.append(tid)
