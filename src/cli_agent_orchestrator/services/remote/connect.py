@@ -8,6 +8,7 @@ import json
 import os
 import re
 import shlex
+import stat
 import tempfile
 import time
 from pathlib import Path
@@ -124,6 +125,22 @@ def _without_spans(content: str, spans: list[tuple[int, int]]) -> str:
 
 def _insert_before_hosts(content: str, block: str, newline: str) -> str:
     return block + content
+
+
+def _check_ssh_config(box: RemoteBox, home: Path) -> None:
+    config = home / ".ssh" / "config"
+    path = config.resolve()
+    if config.is_symlink() and not path.exists():
+        raise ConnectError("SSH config link has no target")
+    if path.exists():
+        with path.open(encoding="utf-8", newline="") as handle:
+            content = handle.read()
+        host = f"cao-{box.name}"
+        _managed_spans(content, (host, f"{host}-dash"))
+        if not stat.S_ISREG(path.stat().st_mode) or not path.stat().st_mode & 0o222:
+            raise ConnectError("SSH config is not writable")
+    if path.parent.exists() and not path.parent.stat().st_mode & 0o222:
+        raise ConnectError("SSH config directory is not writable")
 
 
 def update_ssh_config(box: RemoteBox, home: Path) -> bool:
@@ -268,8 +285,6 @@ def ensure_host_key(
     desired = f"{host} {key}"
     if matching and matching[0] == desired:
         return False
-    if matching and not rekey:
-        raise ConnectError(f"host key for {host} changed; rerun with --rekey after verification")
     if matching and rekey and tell is not None and ask is not None:
         tell(f"Old host key fingerprint for {host}: {_fingerprint(matching[0])}")
         tell(f"New host key fingerprint for {host}: {_fingerprint(desired)}")
@@ -394,6 +409,7 @@ def connect(
             for check in checks
         ):
             return 1
+    _check_ssh_config(box, home)
     key = home / ".ssh" / f"cao-{box.name}_ed25519"
     if not key.exists():
         action = f"Create SSH key {key.name}"
@@ -483,6 +499,13 @@ def connect(
             ["ssh", "-o", "ForwardAgent=no", "-o", "BatchMode=yes", f"cao-{box.name}", "true"]
         )
     if ssh.returncode:
+        if any(
+            marker in f"{ssh.stdout}\n{ssh.stderr}".lower()
+            for marker in ("host key verification failed", "remote host identification has changed")
+        ):
+            tell(
+                "FIX  ssh: host key verification failed; verify the changed key and rerun with --rekey"
+            )
         tell("FIX  ssh: connection failed")
         return 1
     final_checks = check_box(box, runner, home)

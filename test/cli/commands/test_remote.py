@@ -497,6 +497,17 @@ def test_corrupt_registry_and_remove_missing_are_usage_errors(tmp_path, monkeypa
     assert "not registered" in missing.output
 
 
+def test_remove_rejects_traversal_without_deleting_settings(tmp_path, monkeypatch):
+    monkeypatch.setattr(registry, "CAO_HOME_DIR", tmp_path)
+    (tmp_path / "remote").mkdir()
+    settings = tmp_path / "settings.json"
+    settings.write_text('{"keep": true}', encoding="utf-8")
+    result = CliRunner().invoke(cli, ["remote", "remove", "../settings"])
+    assert settings.read_text(encoding="utf-8") == '{"keep": true}'
+    assert result.exit_code == 2
+    assert "box must match" in result.output
+
+
 def test_remote_add_validates_arguments(tmp_path, monkeypatch):
     monkeypatch.setattr(registry, "CAO_HOME_DIR", tmp_path)
     result = CliRunner().invoke(

@@ -128,6 +128,6 @@ def connect_cmd(box: str, no_attach: bool, yes: bool, rekey: bool) -> None:
             raise click.exceptions.Exit(status)
     except RemoteConfigError as exc:
         raise click.UsageError(str(exc)) from exc
-    except ConnectError as exc:
+    except (ConnectError, OSError, UnicodeError) as exc:
         click.echo(str(exc), err=True)
         raise click.exceptions.Exit(1) from exc

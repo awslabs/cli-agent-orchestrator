@@ -6,6 +6,7 @@ import json
 import shutil
 import stat
 import subprocess
+from pathlib import Path
 from typing import Sequence
 
 import pytest
@@ -371,6 +372,123 @@ def test_pinned_host_skips_root_ssm_read(box, tmp_path):
         == 0
     )
     assert any("send-command" in command for command in runner.argv)
+
+
+@pytest.mark.parametrize("damage", ["markers", "encoding", "read_only_symlink"])
+def test_unusable_config_stops_before_root_read(box, tmp_path, damage):
+    ssh = tmp_path / ".ssh"
+    ssh.mkdir()
+    key = ssh / "cao-box-1_ed25519"
+    key.write_text("private", encoding="utf-8")
+    config = ssh / "config"
+    if damage == "markers":
+        config.write_text(
+            "# >>> cao remote: cao-box-1 (managed by CAO; edits are replaced) >>>\n",
+            encoding="utf-8",
+        )
+    elif damage == "encoding":
+        config.write_bytes(b"\xff")
+    else:
+        target = tmp_path / "dotfiles" / "config"
+        target.parent.mkdir()
+        target.write_text("Host personal\n", encoding="utf-8")
+        target.chmod(0o400)
+        config.symlink_to(target)
+    before = config.read_bytes()
+    runner = CheckRunner(box, tmp_path)
+    with pytest.raises((ConnectError, OSError, UnicodeError)):
+        connect(box, runner, tmp_path, lambda _: True, lambda _: None, no_attach=True)
+    assert not any("send-command" in command for command in runner.argv)
+    assert config.read_bytes() == before
+    assert not (ssh / "cao_known_hosts").exists()
+    assert not (ssh / "config.cao-backup").exists()
+
+
+def test_unusable_config_does_not_create_missing_key(box, tmp_path):
+    ssh = tmp_path / ".ssh"
+    ssh.mkdir()
+    (ssh / "config").write_bytes(b"\xff")
+    runner = CheckRunner(box, tmp_path)
+    with pytest.raises(UnicodeError):
+        connect(box, runner, tmp_path, lambda _: True, lambda _: None, no_attach=True)
+    assert runner.interactive == []
+    assert not any("send-command" in command for command in runner.argv)
+    assert sorted(path.name for path in ssh.iterdir()) == ["config"]
+
+
+@pytest.mark.parametrize("damage", ["markers", "encoding", "read_only_symlink"])
+def test_unusable_config_cli_exits_cleanly(box, tmp_path, monkeypatch, damage):
+    from cli_agent_orchestrator.services.remote import registry
+
+    monkeypatch.setattr(registry, "CAO_HOME_DIR", tmp_path / "cao")
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    registry.save(box)
+    runner = CheckRunner(box, tmp_path)
+    monkeypatch.setattr("cli_agent_orchestrator.cli.commands.remote.Runner", lambda: runner)
+    ssh = tmp_path / ".ssh"
+    ssh.mkdir()
+    (ssh / "cao-box-1_ed25519").write_text("private", encoding="utf-8")
+    config = ssh / "config"
+    if damage == "markers":
+        config.write_text(
+            "# >>> cao remote: cao-box-1 (managed by CAO; edits are replaced) >>>\n",
+            encoding="utf-8",
+        )
+    elif damage == "encoding":
+        config.write_bytes(b"\xff")
+    else:
+        target = tmp_path / "dotfiles" / "config"
+        target.parent.mkdir()
+        target.write_text("Host personal\n", encoding="utf-8")
+        target.chmod(0o400)
+        config.symlink_to(target)
+    before = config.read_bytes()
+    result = CliRunner().invoke(cli, ["remote", "connect", box.name, "--yes", "--no-attach"])
+    assert result.exit_code == 1
+    assert result.exception is not None and not isinstance(
+        result.exception, (OSError, UnicodeError)
+    )
+    assert "Traceback" not in result.output
+    assert (
+        len(
+            [
+                line
+                for line in result.output.splitlines()
+                if "SSH config" in line or "codec" in line or "writable" in line
+            ]
+        )
+        == 1
+    )
+    assert config.read_bytes() == before
+    assert not (ssh / "cao_known_hosts").exists()
+    assert not (ssh / "config.cao-backup").exists()
+    assert not any("send-command" in command for command in runner.argv)
+
+
+@pytest.mark.parametrize(
+    "stderr", ["Host key verification failed", "WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED!"]
+)
+def test_changed_pinned_key_suggests_rekey(box, tmp_path, stderr):
+    ssh = tmp_path / ".ssh"
+    ssh.mkdir()
+    (ssh / "cao-box-1_ed25519").write_text("private", encoding="utf-8")
+    known = ssh / "cao_known_hosts"
+    known.write_text("cao-box-1 ssh-ed25519 b2xkLWtleQ==\n", encoding="utf-8")
+    runner = CheckRunner(box, tmp_path)
+    original_run = runner.run
+
+    def changed(argv, timeout=15.0):
+        if argv[0] == "ssh" and "true" in argv:
+            runner.argv.append(tuple(argv))
+            return RunResult(255, stderr=stderr)
+        return original_run(argv, timeout)
+
+    runner.run = changed
+    messages = []
+    assert connect(box, runner, tmp_path, lambda _: True, messages.append, no_attach=True) == 1
+    assert any("--rekey" in message and "verify" in message.lower() for message in messages)
+    assert not any("send-command" in command for command in runner.argv)
+    assert known.read_text(encoding="utf-8") == "cao-box-1 ssh-ed25519 b2xkLWtleQ==\n"
 
 
 def test_bad_pinned_host_fails_closed_without_root_command(box, tmp_path):
