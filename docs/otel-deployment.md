@@ -23,8 +23,9 @@ A default install doesn't include the OpenTelemetry SDK. The `otel` extra in
 `OTEL_SDK_DISABLED=false but the OpenTelemetry SDK is not installed; telemetry stays off.`
 and runs without telemetry.
 
-Reinstall CAO as a uv tool with the extra, from the same source you installed it
-from:
+Reinstall CAO as a uv tool with the extra, preserving the source and any version
+constraint or Git ref recorded in its receipt. The commands below show unpinned
+examples; replace the source and add your recorded constraint or ref if pinned:
 
 ```bash
 # Git install (the README's install command):
@@ -34,11 +35,20 @@ uv tool install "cli-agent-orchestrator[otel] @ git+https://github.com/awslabs/c
 uv tool install "cli-agent-orchestrator[otel]" --reinstall
 ```
 
-This replaces what uv recorded for the install, so repeat any other extras and
-`--with` packages listed in `$(uv tool dir)/cli-agent-orchestrator/uv-receipt.toml`.
-The receipt then records the extra. `cao update` keeps it on Git and unpinned
-PyPI installs. On a version-pinned PyPI install it reinstalls from a new
-requirement that can drop it, so run the check below again after an update (see [Updating CAO](updating.md)).
+This replaces what uv recorded for the install. Follow the
+[receipt-to-uv table](ephemeral-agents-agent-setup.md#3-install-the-decider-into-the-servers-python)
+to preserve the recorded CAO source (including a version constraint or Git ref),
+other extras, and every `--with` package. Do not pass a receipt's `?rev=` Git
+ref directly to uv; convert it to `@<ref>` as shown in the table. If the receipt
+has index settings under `[tool.options]`, **stop**: these examples do not carry
+those settings. Reinstall only after you can pass the matching uv index flags
+and confirm the source of every `--with` package; otherwise a private package
+could resolve from the default index. The receipt then records the extra.
+In the current `cao update`, Git and unpinned PyPI tool upgrades reuse the
+receipt; a version-pinned PyPI update carries recorded extras into its new
+requirement, or stops before uv runs if it cannot preserve the install.
+Check again after updating, especially from an older CAO version (see
+[Updating CAO](updating.md)).
 
 Check that the SDK imports in the tool's Python, then restart `cao-server`:
 
@@ -49,6 +59,10 @@ Check that the SDK imports in the tool's Python, then restart `cao-server`:
 ---
 
 ## Transport × auth matrix
+
+CAO currently constructs only OTLP/gRPC span and metric exporters. The HTTP
+rows below and the Grafana Cloud HTTP/protobuf recipe require code changes;
+setting `OTEL_EXPORTER_OTLP_PROTOCOL` alone does not enable HTTP export.
 
 |                   | gRPC (`:4317`)                    | HTTP/protobuf (`:4318`)               | HTTP/JSON (`:4318`)                    |
 |-------------------|-----------------------------------|---------------------------------------|----------------------------------------|
