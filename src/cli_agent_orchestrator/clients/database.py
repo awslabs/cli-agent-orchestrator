@@ -1858,8 +1858,8 @@ def _migrate_memory_relationships() -> None:
     links (issue #511). Appended LAST to the ``init_db()`` registry.
 
     Idempotent, zero-arg, self-connecting — mirrors the existing migrators.
-    Failure is logged at debug and never propagated (a missing table is
-    recoverable; the service degrades). ``CREATE TABLE IF NOT EXISTS`` covers
+    Failure is logged at debug outside the ordered runner (a missing table is
+    recoverable; the service degrades). Under the runner it propagates. ``CREATE TABLE IF NOT EXISTS`` covers
     existing DBs where ``Base.metadata.create_all`` (which builds the model with
     its CHECK constraints on fresh DBs) has already run or will run — the same
     fresh-vs-existing split the codebase uses for ``related_keys``.
@@ -2230,9 +2230,9 @@ def _backfill_legacy_related_keys(conn: Any) -> None:
     - ``scope_id`` is normalised to the sentinel ``""`` for global/federated so
       the dedup index is total.
 
-    Best-effort: any failure is logged at debug and never propagated (the
-    service can compute relationships later; a partial backfill is safe because
-    the per-source gate resumes cleanly).
+    Best-effort outside the ordered runner: the service can compute relationships
+    later, and the per-source gate resumes a partial backfill. Under the runner,
+    failures propagate so the DDL and backfill roll back together.
     """
     # Lazy import to avoid a circular import (memory_service imports database).
     try:
@@ -2250,6 +2250,8 @@ def _backfill_legacy_related_keys(conn: Any) -> None:
             "WHERE related_keys IS NOT NULL AND related_keys != ''"
         ).fetchall()
     except Exception as e:
+        if _RUNNING_LEGACY_MIGRATION.get():
+            raise
         logger.debug(f"backfill skipped (memory_metadata read): {e}")
         return
 
@@ -2318,7 +2320,8 @@ def _backfill_legacy_related_keys(conn: Any) -> None:
     try:
         conn.commit()
     except Exception:  # pragma: no cover
-        pass
+        if _RUNNING_LEGACY_MIGRATION.get():
+            raise
     if reported:
         logger.warning(
             "memory_relationships backfill reported %d stale/malformed legacy "
