@@ -5396,12 +5396,39 @@ def test_a_later_dispatch_for_the_same_pr_cancels_the_earlier_run(
     }
 
 
-def test_one_review_job_of_each_engine_runs_at_a_time(workflow: dict[Any, Any]) -> None:
-    # The review jobs of other PRs wait in a queue. They are not cancelled.
+def test_two_review_jobs_of_each_engine_run_at_a_time(workflow: dict[Any, Any]) -> None:
+    # Each slot is a group that runs one job. The review jobs of other PRs wait
+    # in the queue of their slot. They are not cancelled.
     assert workflow["jobs"]["review"]["concurrency"] == {
-        "group": "pr-review-agents-${{ inputs.engine }}",
+        "group": "pr-review-agents-${{ inputs.engine }}-${{ needs.prepare.outputs.slot }}",
         "queue": "max",
     }
+    assert workflow["jobs"]["prepare"]["outputs"]["slot"] == "${{ steps.slot.outputs.slot }}"
+
+
+def test_runs_that_start_one_after_another_use_the_two_slots_in_turn(
+    workflow: dict[Any, Any], tmp_path: Path
+) -> None:
+    script = tmp_path / "slot.sh"
+    script.write_text(
+        _step(workflow["jobs"]["prepare"], "Choose the review slot from the run number")["run"],
+        encoding="utf-8",
+    )
+    slots = []
+    for run_number in range(1, 5):
+        output = tmp_path / f"output-{run_number}"
+        env = {
+            "PATH": os.environ["PATH"],
+            "GITHUB_RUN_NUMBER": str(run_number),
+            "GITHUB_OUTPUT": str(output),
+        }
+        # Actions runs a step script with `bash -e`.
+        subprocess.run(
+            ["bash", "-e", str(script)], env=env, capture_output=True, check=True, timeout=60
+        )
+        slots.append(output.read_text(encoding="utf-8"))
+
+    assert slots == ["slot=1\n", "slot=0\n", "slot=1\n", "slot=0\n"]
 
 
 @pytest.mark.parametrize("name", ["Save the CAO run view", PRINT_LOGS])
