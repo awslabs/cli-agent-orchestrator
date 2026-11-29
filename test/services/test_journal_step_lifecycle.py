@@ -509,13 +509,22 @@ def test_settle_step_signature_has_no_attempts_parameter_and_returns_bool():
         "output_json",
         "error",
         "error_kind",
+        "terminal_id",
     ]
     assert "attempts" not in sig.parameters
     assert sig.parameters["error_kind"].default is None
+    assert sig.parameters["terminal_id"].default is None
     assert sig.return_annotation in (bool, "bool")
 
     begin_sig = inspect.signature(begin_step)
-    assert list(begin_sig.parameters) == ["run_id", "step_id", "updated_at", "call_fingerprint"]
+    assert list(begin_sig.parameters) == [
+        "run_id",
+        "step_id",
+        "updated_at",
+        "call_fingerprint",
+        "terminal_id",
+    ]
+    assert begin_sig.parameters["terminal_id"].default is None
     assert begin_sig.return_annotation in (None, "None")
 
 

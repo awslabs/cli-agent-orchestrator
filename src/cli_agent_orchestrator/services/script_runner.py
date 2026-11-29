@@ -544,7 +544,7 @@ def make_step_terminal_recorder(
     sweep, so YAML and handoff callers are wholly unaffected and reach no journal
     write and no redaction at all (BR-9/SR-9).
 
-    The returned callback takes ``(terminal_id, call_fingerprint)`` and does four
+    The returned callback takes ``(terminal_id, call_fingerprint)`` and does three
     things, in order, for the terminal this step will run on — whether
     ``run_agent_step`` made it or reused one (issue #583, unit
     ``settlement-rewire`` BR-3):
@@ -561,13 +561,12 @@ def make_step_terminal_recorder(
        therefore arrives as this callback's second argument;
     3. writes the durable RUNNING row via ``workflow_journal.begin_step``, so a
        crash in the execution window leaves the row ``running`` rather than
-       absent (FR-4 guard 1 / INV-2);
-    4. records ``terminal_id`` on that row via ``workflow_journal.set_step_terminal``,
-       the setter the YAML engine uses. The run view and the step screen and
-       transcript routes read a step's terminal from its row only.
+       absent (FR-4 guard 1 / INV-2). The row also names ``terminal_id``, because
+       the run view and the step screen and transcript routes read a step's
+       terminal from its row only.
 
-    The journal writes are BEST-EFFORT (BR-10/INV-4): each raises and this caller
-    catches, because a failed journal write degrades resumability or the run view
+    The journal write is BEST-EFFORT (BR-10/INV-4): ``begin_step`` raises and this
+    caller catches, because failing to record a RUNNING row degrades resumability
     and must never fail a step that is about to run.
     """
     step = script_step_of(env_vars)
@@ -588,7 +587,9 @@ def make_step_terminal_recorder(
         st.call_fingerprint = call_fingerprint
 
         try:
-            workflow_journal.begin_step(run_id, step_id, _now(), call_fingerprint)
+            workflow_journal.begin_step(
+                run_id, step_id, _now(), call_fingerprint, terminal_id=terminal_id
+            )
         except (
             Exception
         ) as e:  # noqa: BLE001 — journal write is best-effort; resumability degraded only (INV-4)
@@ -597,17 +598,8 @@ def make_step_terminal_recorder(
             # would eventually put a prompt there.
             logger.warning(
                 "journal: script step '%s/%s': failed to write the running row "
-                "(resumability degraded): %s",
-                run_id,
-                step_id,
-                e,
-            )
-        try:
-            workflow_journal.set_step_terminal(run_id, step_id, terminal_id)
-        except Exception as e:  # noqa: BLE001 — journal write is best-effort (INV-4)
-            logger.warning(
-                "journal: script step '%s/%s': failed to record the terminal on the row "
-                "(the run view shows no terminal): %s",
+                "(resumability degraded; the run view lacks this terminal until the "
+                "step settles): %s",
                 run_id,
                 step_id,
                 e,
@@ -1010,6 +1002,10 @@ def record_step_completion(
                 output_json=_sanitise_output_json(raw_output_json),
                 error=_sanitise_error(st.error),
                 error_kind=st.error_kind,
+                # The row names the terminal its envelope names. A resume rebuilds
+                # ``step_states``, so a re-run that fails before its terminal exists
+                # settles ``None`` here instead of keeping an earlier attempt's.
+                terminal_id=st.terminal_id,
             )
             if not existed:
                 # AN OBSERVATION, NEVER A CONCLUSION (BR-7/SR-8, unit 6 TD-2a). The

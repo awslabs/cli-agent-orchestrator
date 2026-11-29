@@ -846,9 +846,9 @@ class TestTheHoist:
 
         real_begin = workflow_journal.begin_step
 
-        def _spy_begin(r_id, s_id, updated_at, call_fingerprint):
+        def _spy_begin(r_id, s_id, updated_at, call_fingerprint, terminal_id=None):
             stored_fingerprints.append(call_fingerprint)
-            return real_begin(r_id, s_id, updated_at, call_fingerprint)
+            return real_begin(r_id, s_id, updated_at, call_fingerprint, terminal_id=terminal_id)
 
         create, send, delete, out, exit_cli, wait, status_p, _unused = _patch_terminal_layer()
         with (
