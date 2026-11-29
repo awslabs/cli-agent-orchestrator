@@ -72,6 +72,12 @@ class CheckRunner(FakeRunner):
 
     def run(self, argv: Sequence[str], timeout: float = 15.0) -> RunResult:
         command = tuple(argv)
+        if not self.login_valid and command[:3] in (
+            ("aws", "ec2", "describe-instances"),
+            ("aws", "ssm", "describe-instance-information"),
+        ):
+            self.argv.append(command)
+            return RunResult(1, stderr="expired token")
         if command == ("aws", "sts", "get-caller-identity", "--profile", self.box.aws_profile):
             self.argv.append(command)
             return RunResult(0 if self.login_valid else 1)
@@ -92,6 +98,8 @@ class CheckRunner(FakeRunner):
         return super().run(argv, timeout)
 
     def run_interactive(self, argv: Sequence[str]) -> RunResult:
+        if argv[:3] == ["aws", "sso", "login"]:
+            self.login_valid = True
         if argv[0] == "ssh-keygen":
             key = self.home / ".ssh" / f"cao-{self.box.name}_ed25519"
             key.write_text("private", encoding="utf-8")
@@ -310,6 +318,120 @@ def test_connect_real_checks_apply_setup_and_recheck(box, tmp_path):
     assert (
         sum(command[:4] == ("ssh", "-o", "ForwardAgent=no", "-G") for command in runner.argv) >= 2
     )
+
+
+def test_expired_login_is_offered_before_instance_and_ssm_gate(box, tmp_path):
+    runner = CheckRunner(box, tmp_path, login_valid=False)
+    actions = []
+
+    def consent(action):
+        actions.append(action)
+        return True
+
+    messages = []
+    assert connect(box, runner, tmp_path, consent, messages.append, no_attach=True) == 0
+    assert actions[0].startswith("Run aws sso login")
+    assert runner.interactive[0][:3] == ("aws", "sso", "login")
+    assert any(message.startswith("FIX  instance:") for message in messages)
+    assert any(message.startswith("OK   instance:") for message in messages)
+    assert any(message == "Ready:" for message in messages)
+
+
+def test_expired_login_recheck_still_blocks_failed_instance(box, tmp_path):
+    runner = CheckRunner(box, tmp_path, login_valid=False)
+    original_run = runner.run
+
+    def still_down(argv, timeout=15.0):
+        if argv[:3] == ["aws", "ec2", "describe-instances"]:
+            return RunResult(1, stderr="instance unavailable")
+        return original_run(argv, timeout)
+
+    runner.run = still_down
+    actions = []
+    assert (
+        connect(
+            box, runner, tmp_path, lambda action: actions.append(action) or True, lambda _: None
+        )
+        == 1
+    )
+    assert len(actions) == 1 and actions[0].startswith("Run aws sso login")
+    assert not (tmp_path / ".ssh" / "config").exists()
+
+
+def test_pinned_host_skips_root_ssm_read(box, tmp_path):
+    ssh = tmp_path / ".ssh"
+    ssh.mkdir()
+    (ssh / "cao_known_hosts").write_text("cao-box-1 ssh-ed25519 c2FmZS1rZXk=\n", encoding="utf-8")
+    runner = CheckRunner(box, tmp_path)
+    assert connect(box, runner, tmp_path, lambda _: True, lambda _: None, no_attach=True) == 0
+    assert not any("send-command" in command for command in runner.argv)
+    runner.argv.clear()
+    assert (
+        connect(box, runner, tmp_path, lambda _: True, lambda _: None, no_attach=True, rekey=True)
+        == 0
+    )
+    assert any("send-command" in command for command in runner.argv)
+
+
+def test_bad_pinned_host_fails_closed_without_root_command(box, tmp_path):
+    ssh = tmp_path / ".ssh"
+    ssh.mkdir()
+    (ssh / "cao_known_hosts").write_text("cao-box-1 ssh-ed25519 !!!\n", encoding="utf-8")
+    runner = CheckRunner(box, tmp_path)
+    with pytest.raises(ConnectError, match="invalid.*host key"):
+        connect(box, runner, tmp_path, lambda _: True, lambda _: None, no_attach=True)
+    assert not any("send-command" in command for command in runner.argv)
+    assert not (ssh / "config").exists()
+
+
+def test_duplicate_pins_fail_closed_without_root_command(box, tmp_path):
+    ssh = tmp_path / ".ssh"
+    ssh.mkdir()
+    (ssh / "cao_known_hosts").write_text(
+        "cao-box-1 ssh-ed25519 c2FmZS1rZXk=\ncao-box-1\tssh-ed25519 c2FmZS1rZXk=\n",
+        encoding="utf-8",
+    )
+    runner = CheckRunner(box, tmp_path)
+    with pytest.raises(ConnectError, match="multiple pinned host keys"):
+        connect(box, runner, tmp_path, lambda _: True, lambda _: None, no_attach=True)
+    assert not any("send-command" in command for command in runner.argv)
+    assert not (ssh / "config").exists()
+
+
+@pytest.mark.parametrize(
+    ("name", "entry"),
+    [("box-1", "{broken"), ("box-1", '{"name":"box-1","profile":"bad!"}'), ("old-dash", "{broken")],
+)
+def test_remove_corrupt_registration_by_name(tmp_path, monkeypatch, name, entry):
+    from cli_agent_orchestrator.services.remote import registry
+
+    monkeypatch.setattr(registry, "CAO_HOME_DIR", tmp_path / "cao")
+    monkeypatch.setattr("cli_agent_orchestrator.cli.commands.remote.Path.home", lambda: tmp_path)
+    path = registry.registry_dir() / f"{name}.json"
+    path.parent.mkdir(parents=True)
+    path.write_text(entry, encoding="utf-8")
+    result = CliRunner().invoke(cli, ["remote", "remove", name, "--yes"])
+    assert result.exit_code == 0
+    assert not path.exists()
+
+
+@pytest.mark.parametrize("exception", [OSError("unreadable config"), UnicodeError("bad encoding")])
+def test_remove_cleanup_file_errors_are_one_line(box, tmp_path, monkeypatch, exception):
+    from cli_agent_orchestrator.services.remote import registry
+
+    monkeypatch.setattr(registry, "CAO_HOME_DIR", tmp_path / "cao")
+    monkeypatch.setattr("cli_agent_orchestrator.cli.commands.remote.Path.home", lambda: tmp_path)
+    registry.save(box)
+
+    def fail(*args):
+        raise exception
+
+    monkeypatch.setattr("cli_agent_orchestrator.cli.commands.remote.has_ssh_artifacts", fail)
+    result = CliRunner().invoke(cli, ["remote", "remove", box.name, "--yes"])
+    assert result.exit_code == 1
+    assert "Traceback" not in result.output
+    assert str(exception) in result.output
+    assert registry.load(box.name) == box
 
 
 @pytest.mark.parametrize("edit", ["blank", "missing_dash", "moved_main"])
@@ -537,9 +659,10 @@ def test_host_key_changed_stops_then_rekeys(box, tmp_path):
     ssh.mkdir()
     known = ssh / "cao_known_hosts"
     known.write_text("cao-box-1 ssh-ed25519 b2xkLWtleQ==\n", encoding="utf-8")
-    with pytest.raises(ConnectError, match="changed"):
-        ensure_host_key(box, FakeRunner(), tmp_path)
-    assert ensure_host_key(box, FakeRunner(), tmp_path, rekey=True)
+    runner = FakeRunner()
+    assert not ensure_host_key(box, runner, tmp_path)
+    assert not any("send-command" in command for command in runner.argv)
+    assert ensure_host_key(box, runner, tmp_path, rekey=True)
     assert "c2FmZS1rZXk=" in known.read_text(encoding="utf-8")
 
 

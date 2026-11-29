@@ -126,8 +126,10 @@ def list_boxes() -> list[RemoteBox]:
 
 
 def remove(name: str) -> None:
+    if not NAME_RE.fullmatch(name):
+        raise RemoteConfigError("box must match [a-z0-9-]{1,32}")
     try:
-        path_for(name).unlink()
+        (registry_dir() / f"{name}.json").unlink()
     except FileNotFoundError as exc:
         raise RemoteConfigError(f"remote box '{name}' is not registered") from exc
     except OSError as exc:

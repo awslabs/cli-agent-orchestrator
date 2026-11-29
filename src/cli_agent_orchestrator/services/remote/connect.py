@@ -256,7 +256,14 @@ def ensure_host_key(
     path = home / ".ssh" / "cao_known_hosts"
     host = f"cao-{box.name}"
     old = path.read_text(encoding="utf-8") if path.exists() else ""
-    matching = [line for line in old.splitlines() if line.startswith(f"{host} ")]
+    matching = [line for line in old.splitlines() if re.match(rf"^{re.escape(host)}\s", line)]
+    if len(matching) > 1:
+        raise ConnectError(f"multiple pinned host keys for {host}")
+    if matching and not rekey:
+        pinned = parse_host_key(matching[0][len(host) + 1 :])
+        if matching[0] != f"{host} {pinned}":
+            raise ConnectError(f"invalid pinned host key for {host}")
+        return False
     key = parse_host_key(_run_command(runner, box, "cat /etc/ssh/ssh_host_ed25519_key.pub"))
     desired = f"{host} {key}"
     if matching and matching[0] == desired:
@@ -365,18 +372,27 @@ def connect(
     checks = check_box(box, runner, home)
     for check in checks:
         tell(check.rendered())
-    if any(
-        check.status == "FIX" and check.name not in {"aws-login", "ssh-key", "ssh-config", "ssh"}
-        for check in checks
-    ):
+    needs_login = any(check.name == "aws-login" and check.status == "FIX" for check in checks)
+    setup_checks = {"aws-login", "ssh-key", "ssh-config", "ssh"}
+    if needs_login:
+        setup_checks.update({"instance", "ssm"})
+    if any(check.status == "FIX" and check.name not in setup_checks for check in checks):
         return 1
-    if any(check.name == "aws-login" and check.status == "FIX" for check in checks):
+    if needs_login:
         action = f"Run aws sso login --profile {box.aws_profile}"
         tell(action)
         if not ask(action):
             return 1
         if runner.run_interactive(["aws", "sso", "login", "--profile", box.aws_profile]).returncode:
             tell("FIX  aws-login: SSO login failed")
+            return 1
+        checks = check_box(box, runner, home)
+        for check in checks:
+            tell(check.rendered())
+        if any(
+            check.status == "FIX" and check.name not in {"ssh-key", "ssh-config", "ssh"}
+            for check in checks
+        ):
             return 1
     key = home / ".ssh" / f"cao-{box.name}_ed25519"
     if not key.exists():

@@ -48,6 +48,13 @@ key, it prints the exact public-key environment value needed for manual setup,
 then can install that public key through SSM after confirmation. The remote
 script runs as the box user and appends an absent key only.
 
+The first connect and an explicit `--rekey` read the box's host key through SSM
+Run Command; the AWS profile needs `ssm:SendCommand` and
+`ssm:GetCommandInvocation` for those actions. When a valid pin already exists,
+connect uses it without running a root host-key read unless `--rekey` is set.
+
 `cao remote remove <box>` unregisters the box. If its managed SSH blocks or
 CAO host-key entry exist, it first offers to remove only those entries; `--yes`
-accepts that cleanup.
+accepts that cleanup. A corrupt registration can still be removed by its valid
+name; SSH cleanup is skipped for corrupt registrations, so inspect their
+artifacts manually.

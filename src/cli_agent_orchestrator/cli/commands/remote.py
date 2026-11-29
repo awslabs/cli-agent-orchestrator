@@ -66,7 +66,12 @@ def list_cmd() -> None:
 def remove_cmd(box: str, yes: bool) -> None:
     """Remove a local Remote CAO box registration."""
     try:
-        remote_box = load(box)
+        try:
+            remote_box = load(box)
+        except RemoteConfigError:
+            remove(box)
+            click.echo(f"Removed remote box '{box}'.")
+            return
         home = Path.home()
         if has_ssh_artifacts(remote_box, home):
             action = f"Remove managed SSH entries for cao-{remote_box.name}"
@@ -77,7 +82,7 @@ def remove_cmd(box: str, yes: bool) -> None:
         remove(remote_box.name)
     except RemoteConfigError as exc:
         raise click.UsageError(str(exc)) from exc
-    except (ConnectError, UnicodeDecodeError) as exc:
+    except (ConnectError, OSError, UnicodeError) as exc:
         click.echo(str(exc), err=True)
         raise click.exceptions.Exit(1) from exc
     click.echo(f"Removed remote box '{box}'.")
