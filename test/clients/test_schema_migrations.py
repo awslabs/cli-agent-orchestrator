@@ -7,6 +7,7 @@ import signal
 import sqlite3
 from contextlib import contextmanager
 from dataclasses import replace
+from test.clients.test_schema_upgrade_from_releases import SCHEMAS, assert_seeded, seed_all_tables
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -224,6 +225,92 @@ def test_restart_migrator_failure_does_not_advise_restore(
             == before
         )
     assert len(list((schema_db.parent / "backups").glob("*.db"))) == 1
+
+
+@pytest.mark.parametrize(
+    "migrator_name", ("_migrate_vault_exclusions", "_migrate_terminals_schema")
+)
+def test_upgrade_locked_migrator_retries_without_restoring(schema_db, monkeypatch, migrator_name):
+    with sqlite3.connect(schema_db) as connection:
+        connection.executescript((SCHEMAS / "v2.5.5.sql").read_text())
+        snapshots = seed_all_tables(connection)
+    original_migrator = getattr(database_module, migrator_name)
+
+    def locked_migrator():
+        holder = sqlite3.connect(schema_db, isolation_level=None)
+        try:
+            holder.execute("BEGIN IMMEDIATE")
+            original_migrator()
+        finally:
+            holder.execute("ROLLBACK")
+            holder.close()
+
+    monkeypatch.setattr(database_module, migrator_name, locked_migrator)
+    with pytest.raises(
+        migrations.SchemaRetryableError, match="retry when SQLite is available"
+    ) as caught:
+        database_module.init_db()
+    assert "restore" not in str(caught.value).lower()
+    assert [(version, state) for version, state, _ in records(schema_db)] == [(1, "started")]
+    assert len(list((schema_db.parent / "backups").glob("*.db"))) == 1
+    monkeypatch.setattr(database_module, migrator_name, original_migrator)
+    database_module.init_db()
+    assert records(schema_db)[0][1] == "applied"
+    assert len(list((schema_db.parent / "backups").glob("*.db"))) == 1
+    with sqlite3.connect(schema_db) as connection:
+        assert_seeded(connection, snapshots)
+
+
+@pytest.mark.parametrize(
+    ("migrator_name", "table", "missing_columns"),
+    [
+        ("_migrate_terminals_schema", "terminals", ("delegate_tools", "identity_verified")),
+        ("_migrate_workflow_run", "workflow_run", ("kind", "caller_id")),
+        ("_migrate_workflow_run_step", "workflow_run_step", ("error_kind", "result_json")),
+        ("_migrate_add_access_count", "memory_metadata", ("access_count", "last_accessed_at")),
+    ],
+)
+def test_late_column_probe_runs_both_alters_in_one_transaction(
+    schema_db, monkeypatch, migrator_name, table, missing_columns
+):
+    database_module.init_db()
+    with sqlite3.connect(schema_db) as connection:
+        for column in missing_columns:
+            connection.execute(f'ALTER TABLE "{table}" DROP COLUMN "{column}"')
+        before = connection.execute(
+            "SELECT type,name,sql FROM sqlite_master ORDER BY name"
+        ).fetchall()
+    real_connect = sqlite3.connect
+    attempts = 0
+
+    class FailingConnection(sqlite3.Connection):
+        def execute(self, sql, *args, **kwargs):
+            nonlocal attempts
+            if sql.startswith(f"ALTER TABLE {table} ADD COLUMN"):
+                attempts += 1
+                if attempts == 2:
+                    sql = "ALTER TABLE __no_such_table ADD COLUMN x TEXT"
+            return super().execute(sql, *args, **kwargs)
+
+    def failing_connect(*args, **kwargs):
+        if str(args[0]) == str(schema_db):
+            kwargs["factory"] = FailingConnection
+        return real_connect(*args, **kwargs)
+
+    monkeypatch.setattr(sqlite3, "connect", failing_connect)
+    token = database_module._RUNNING_LEGACY_MIGRATION.set(True)
+    try:
+        with pytest.raises(sqlite3.OperationalError, match="no such table"):
+            getattr(database_module, migrator_name)()
+    finally:
+        database_module._RUNNING_LEGACY_MIGRATION.reset(token)
+        monkeypatch.setattr(sqlite3, "connect", real_connect)
+    assert attempts == 2
+    with sqlite3.connect(schema_db) as connection:
+        assert (
+            connection.execute("SELECT type,name,sql FROM sqlite_master ORDER BY name").fetchall()
+            == before
+        )
 
 
 @pytest.mark.parametrize(
