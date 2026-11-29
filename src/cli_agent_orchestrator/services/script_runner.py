@@ -482,18 +482,17 @@ async def _reconcile_orphans(run_id: str) -> None:
             # No live record (e.g. rebuilt-then-discarded) — best-effort journal read.
             steps = await asyncio.to_thread(workflow_journal.get_steps, run_id)
             for srow in steps:
-                # StepRow carries no terminal_id column (BR-31 5b), so this branch
-                # can only reclaim terminals if a durable source is ever added (5a).
+                # The durable source (5a): make_step_terminal_recorder records each
+                # step's terminal on its row through set_step_terminal.
                 tid = getattr(srow, "terminal_id", None)
                 if tid is not None and srow.state not in _TERMINAL_STEP_STATES:
                     terminal_ids.append(tid)
             if not terminal_ids:
-                # The journal has no durable terminal_id source (BR-31 5b), so this
-                # fallback can reclaim nothing — log it so operators aren't misled
-                # into thinking a sweep happened when there was no source to sweep.
+                # Log it so operators aren't misled into thinking a sweep happened
+                # when no row named a terminal to sweep.
                 logger.info(
-                    "orphan sweep: run '%s' has no live record and no durable "
-                    "terminal_id source (journal fallback reclaimed nothing)",
+                    "orphan sweep: run '%s' has no live record and no in-flight step "
+                    "row with a terminal (journal fallback reclaimed nothing)",
                     run_id,
                 )
 
@@ -545,7 +544,7 @@ def make_step_terminal_recorder(
     sweep, so YAML and handoff callers are wholly unaffected and reach no journal
     write and no redaction at all (BR-9/SR-9).
 
-    The returned callback takes ``(terminal_id, call_fingerprint)`` and does three
+    The returned callback takes ``(terminal_id, call_fingerprint)`` and does four
     things, in order, for the terminal this step will run on — whether
     ``run_agent_step`` made it or reused one (issue #583, unit
     ``settlement-rewire`` BR-3):
@@ -562,10 +561,13 @@ def make_step_terminal_recorder(
        therefore arrives as this callback's second argument;
     3. writes the durable RUNNING row via ``workflow_journal.begin_step``, so a
        crash in the execution window leaves the row ``running`` rather than
-       absent (FR-4 guard 1 / INV-2).
+       absent (FR-4 guard 1 / INV-2);
+    4. records ``terminal_id`` on that row via ``workflow_journal.set_step_terminal``,
+       the setter the YAML engine uses. The run view and the step screen and
+       transcript routes read a step's terminal from its row only.
 
-    The journal write is BEST-EFFORT (BR-10/INV-4): ``begin_step`` raises and this
-    caller catches, because failing to record a RUNNING row degrades resumability
+    The journal writes are BEST-EFFORT (BR-10/INV-4): each raises and this caller
+    catches, because a failed journal write degrades resumability or the run view
     and must never fail a step that is about to run.
     """
     step = script_step_of(env_vars)
@@ -596,6 +598,16 @@ def make_step_terminal_recorder(
             logger.warning(
                 "journal: script step '%s/%s': failed to write the running row "
                 "(resumability degraded): %s",
+                run_id,
+                step_id,
+                e,
+            )
+        try:
+            workflow_journal.set_step_terminal(run_id, step_id, terminal_id)
+        except Exception as e:  # noqa: BLE001 — journal write is best-effort (INV-4)
+            logger.warning(
+                "journal: script step '%s/%s': failed to record the terminal on the row "
+                "(the run view shows no terminal): %s",
                 run_id,
                 step_id,
                 e,
