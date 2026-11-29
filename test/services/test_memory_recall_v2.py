@@ -563,8 +563,13 @@ def test_related_v2_rows_count_hidden_entries_with_recorded_access(
 @pytest.mark.parametrize("detail", ["full", "snippet"])
 @pytest.mark.parametrize("query", ["Widgets widgets", "WIDGETS Widgets widgets"])
 def test_recall_match_terms_deduplicate_after_normalizing(
-    service: MemoryService, search_mode: str, detail: str, query: str
+    service: MemoryService,
+    monkeypatch: pytest.MonkeyPatch,
+    search_mode: str,
+    detail: str,
+    query: str,
 ) -> None:
+    monkeypatch.setattr(settings_service, "is_memory_recall_v2_fields_enabled", lambda: True)
     _topic(service, "widgets-note", "Widgets", timestamps=(("2026-01-01T01:02:03Z", ""),))
     rows = asyncio.run(
         service.recall(query=query, scope="global", search_mode=search_mode, detail=detail)
@@ -768,7 +773,7 @@ def test_internal_memory_get_maps_success_ambiguity_and_record_access(
     assert ambiguous.json()["error_kind"] == "ambiguous_scope"
     assert ambiguous.content == (
         b'{"error_kind":"ambiguous_scope","error":"memory key \'route-note\' exists in '
-        b'scopes: global, federated","scopes":["global","federated"]}'
+        b'scopes: global, federated","key":"route-note","scopes":["global","federated"]}'
     )
     with service._get_db_session() as db:
         row = db.query(MemoryMetadataModel).filter_by(key="route-note", scope="global").one()
@@ -799,12 +804,12 @@ def test_internal_memory_get_errors_do_not_stringify_exceptions(
     assert ambiguous.status_code == 409
     assert ambiguous.content == (
         b'{"error_kind":"ambiguous_scope","error":"memory key \'same-key\' exists in '
-        b'scopes: global, federated","scopes":["global","federated"]}'
+        b'scopes: global, federated","key":"same-key","scopes":["global","federated"]}'
     )
     assert missing.status_code == 404
     assert (
         missing.content
-        == b'{"error_kind":"not_found","error":"memory not found: \'missing-note\'"}'
+        == b'{"error_kind":"not_found","error":"memory not found: \'missing-note\'","key":"missing-note"}'
     )
 
 
@@ -857,7 +862,9 @@ def test_compiled_article_keeps_earliest_canonical_fact_date(service: MemoryServ
         "tags": "recall-v2",
     }
 
-    memory = service._parse_wiki_file(path, path.read_text(encoding="utf-8"), entry)
+    memory = service._parse_wiki_file(
+        path, path.read_text(encoding="utf-8"), entry, count_entries=True
+    )
 
     assert memory is not None
     assert memory.fact_date == datetime(2026, 10, 1, 1, 2, 3, tzinfo=timezone.utc)
@@ -884,10 +891,40 @@ def test_compiled_article_accepts_minute_precision_entry_date(service: MemorySer
         "tags": "recall-v2",
     }
 
-    memory = service._parse_wiki_file(path, path.read_text(encoding="utf-8"), entry)
+    memory = service._parse_wiki_file(
+        path, path.read_text(encoding="utf-8"), entry, count_entries=True
+    )
 
     assert memory is not None
     assert memory.fact_date == datetime(2026, 3, 1, 8, 15, tzinfo=timezone.utc)
+
+
+def test_compiled_default_read_skips_entry_date_scan(
+    service: MemoryService, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from cli_agent_orchestrator.services import memory_service
+
+    path = _topic(
+        service,
+        "default-compiled",
+        "<!-- cao-compiled: 2026-11-14T06:00:00Z entries=2 -->\n"
+        "## 2026-11-14T05:54:00Z\n\n"
+        "### Entry 2026-10-01T01:02:03Z\nEarlier.\n",
+    )
+
+    class NoEntryScan:
+        def finditer(self, _text: str) -> None:
+            raise AssertionError("default compiled read scanned v2 entry dates")
+
+    monkeypatch.setattr(memory_service, "_COMPILED_ENTRY_HEADING_RE", NoEntryScan())
+    assert (
+        service._parse_wiki_file(
+            path,
+            path.read_text(encoding="utf-8"),
+            {"key": "default-compiled", "scope": "global", "memory_type": "reference"},
+        )
+        is not None
+    )
 
 
 def test_get_links_are_bounded_in_both_directions(
@@ -973,6 +1010,229 @@ def test_memory_get_not_found(service: MemoryService) -> None:
         asyncio.run(service.get_memory("missing-note", scope="global"))
 
 
+def test_get_skips_other_scope_vault_bindings(
+    service: MemoryService, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from types import SimpleNamespace
+
+    bindings = [
+        SimpleNamespace(scope="global", scope_id=None),
+        SimpleNamespace(scope="federated", scope_id=None),
+    ]
+    loaded = []
+    monkeypatch.setattr(
+        service, "_load_related_vault_memory", lambda key, **kwargs: loaded.append(kwargs["scope"])
+    )
+    asyncio.run(
+        service.read_exact_key("wanted", scope="global", resolved_sources=([], bindings, 0, None))
+    )
+    assert loaded == ["global"]
+
+
+def test_get_reports_failed_links(service: MemoryService, monkeypatch: pytest.MonkeyPatch) -> None:
+    from cli_agent_orchestrator.services.memory_relationship_service import (
+        MemoryRelationshipService,
+    )
+
+    _topic(service, "broken-links", "Body.")
+    monkeypatch.setattr(
+        MemoryRelationshipService,
+        "list_relationships",
+        lambda *args: (_ for _ in ()).throw(RuntimeError("unavailable")),
+    )
+    result = asyncio.run(service.get_memory("broken-links", scope="global"))
+    assert result["links_out"] is None and result["links_in"] is None
+    assert result["links_error"]
+
+
+def test_get_without_history_does_not_read_history(
+    service: MemoryService, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _topic(service, "latest-only", "Body.")
+    monkeypatch.setattr(
+        service,
+        "_memory_history",
+        lambda memory: (_ for _ in ()).throw(AssertionError("history read")),
+    )
+    assert asyncio.run(service.get_memory("latest-only", scope="global"))["content"] == "Body."
+
+
+def test_get_history_uses_validated_topic_read(
+    service: MemoryService, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = _topic(service, "single-history-read", "Body.")
+    original = Path.read_text
+    reads = []
+
+    def tracked(path_to_read: Path, *args, **kwargs) -> str:
+        if path_to_read == path:
+            reads.append(path_to_read)
+        return original(path_to_read, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", tracked)
+    assert asyncio.run(
+        service.get_memory("single-history-read", scope="global", include_history=True)
+    )["history"]
+    assert reads == [path]
+
+
+def test_get_tool_success_local_and_invalid_scope(
+    service: MemoryService, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from cli_agent_orchestrator.mcp_server import server
+
+    _topic(service, "tool-read", "Body.")
+    monkeypatch.setattr(
+        "cli_agent_orchestrator.services.memory_service.MemoryService",
+        lambda *args, **kwargs: service,
+    )
+    tool = getattr(server.memory_get, "fn", server.memory_get)
+    assert (
+        asyncio.run(tool(key="tool-read", scope="global", include_history=False, max_chars=8000))[
+            "memory"
+        ]["content"]
+        == "Body."
+    )
+    invalid = asyncio.run(
+        tool(key="tool-read", scope="oops", include_history=False, max_chars=8000)
+    )
+    assert invalid["error_kind"] == "invalid_argument"
+
+
+def test_get_remote_error_uses_owner_key(monkeypatch: pytest.MonkeyPatch) -> None:
+    from unittest.mock import Mock
+
+    from cli_agent_orchestrator.services import memory_gateway
+    from cli_agent_orchestrator.services.memory_service import MemoryNotFoundError
+
+    monkeypatch.setattr(memory_gateway, "remote_memory_url", lambda: "http://localhost")
+    monkeypatch.setattr(
+        memory_gateway.requests,
+        "post",
+        lambda *args, **kwargs: Mock(
+            status_code=404,
+            json=lambda: {
+                "error_kind": "not_found",
+                "error": "memory not found: 'sanitized'",
+                "key": "sanitized",
+            },
+        ),
+    )
+    with pytest.raises(MemoryNotFoundError) as caught:
+        asyncio.run(
+            memory_gateway.get_memory(
+                key="RAW KEY!",
+                scope="global",
+                include_history=False,
+                max_chars=8000,
+                terminal_context=None,
+            )
+        )
+    assert caught.value.key == "sanitized"
+
+
+def test_get_tool_success_remote(monkeypatch: pytest.MonkeyPatch) -> None:
+    from cli_agent_orchestrator.mcp_server import server
+    from cli_agent_orchestrator.services import memory_gateway
+
+    expected = {"key": "remote-note", "scope": "global", "content": "Remote body.", "history": []}
+    paths = []
+    monkeypatch.setattr(memory_gateway, "remote_memory_url", lambda: "http://memory-owner:9889")
+    monkeypatch.setattr(
+        memory_gateway,
+        "_post",
+        lambda path, body: paths.append((path, body)) or {"memory": expected},
+    )
+    tool = getattr(server.memory_get, "fn", server.memory_get)
+    result = asyncio.run(
+        tool(key="remote-note", scope="global", include_history=True, max_chars=8000)
+    )
+    assert result == {"success": True, "memory": expected}
+    assert paths[0][0] == "/internal/memory/get"
+    assert paths[0][1]["include_history"] is True
+
+
+def test_get_route_respects_worker_v2_choice(
+    service: MemoryService, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from fastapi.testclient import TestClient
+
+    from cli_agent_orchestrator.api import main
+
+    monkeypatch.setattr(main, "_get_memory_service", lambda: service)
+    monkeypatch.setattr(settings_service, "is_memory_recall_v2_fields_enabled", lambda: True)
+    _topic(
+        service,
+        "owner-history",
+        "## 2026-11-15T00:00:00Z\nLatest.",
+        timestamps=(("2026-11-14T00:00:00Z", "Earlier."),),
+    )
+    client = TestClient(main.app, base_url="http://localhost")
+    without_v2 = client.post(
+        "/internal/memory/recall",
+        json={
+            "query": "owner-history",
+            "scope": "global",
+            "search_mode": "metadata",
+            "include_v2_fields": False,
+        },
+    ).json()["memories"][0]
+    with_v2 = client.post(
+        "/internal/memory/recall",
+        json={
+            "query": "owner-history",
+            "scope": "global",
+            "search_mode": "metadata",
+            "include_v2_fields": True,
+        },
+    ).json()["memories"][0]
+    assert without_v2["content_truncated"] is False
+    assert "earlier_entries" not in without_v2
+    assert with_v2["earlier_entries"] == 1
+    assert with_v2["content_truncated"] is True
+
+
+def test_get_route_success_with_v2_history(
+    service: MemoryService, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from fastapi.testclient import TestClient
+
+    from cli_agent_orchestrator.api import main
+
+    monkeypatch.setattr(main, "_get_memory_service", lambda: service)
+    monkeypatch.setattr(settings_service, "is_memory_recall_v2_fields_enabled", lambda: True)
+    _topic(
+        service,
+        "route-history",
+        "",
+        timestamps=(
+            ("2026-11-14T00:00:00Z", "Earlier."),
+            ("2026-11-15T00:00:00Z", "Latest."),
+        ),
+    )
+    response = TestClient(main.app, base_url="http://localhost").post(
+        "/internal/memory/get",
+        json={"key": "route-history", "scope": "global", "include_history": True},
+    )
+    assert response.status_code == 200
+    memory = response.json()["memory"]
+    assert memory["earlier_entries"] == 1
+    assert memory["edited_at"] == "2026-11-15T00:00:00Z"
+    assert [entry["content"] for entry in memory["history"]] == ["Latest.", "Earlier."]
+
+
+def test_get_hybrid_curator_scopes(service: MemoryService) -> None:
+    _topic(service, "allowed-note", "Allowed.")
+    _topic(service, "hidden-note", "Hidden.", scope="federated")
+    context = {"agent_profile": MEMORY_MANAGER_PROFILE}
+    assert (
+        asyncio.run(service.get_memory("allowed-note", terminal_context=context))["scope"]
+        == "global"
+    )
+    with pytest.raises(MemoryNotFoundError):
+        asyncio.run(service.get_memory("hidden-note", terminal_context=context))
+
+
 def test_memory_get_tool_reports_exact_error_kinds(
     service: MemoryService, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1053,8 +1313,8 @@ def test_memory_get_tool_rejects_bad_scope_before_remote_call(
         tool(key="missing-note", scope="bad-scope", include_history=False, max_chars=8000)
     )
 
-    assert result["error_kind"] == "not_found"
-    assert result["error"] == "memory not found: 'missing-note'"
+    assert result["error_kind"] == "invalid_argument"
+    assert "global" in result["error"]
 
 
 def test_memory_get_history_is_newest_first_and_capped(service: MemoryService) -> None:
@@ -1277,8 +1537,87 @@ def test_memory_get_lenient_history_uses_counted_boundaries(
             service.recall(query="lenient-history", scope="global", search_mode="metadata")
         )
         assert strict["earlier_entries"] == strict_rows[0].earlier_entries == 0
-        assert strict_rows[0].content_truncated is False
+        assert strict_rows[0].content_truncated is True
         assert len(strict["history"]) == 1
+
+
+def test_recall_listing_and_related_have_honest_rank_reasons(service: MemoryService) -> None:
+    listed = _memory()
+    related = _memory().model_copy(update={"is_related": True})
+    service._apply_recall_detail([listed, related], None, "hybrid", "full")
+    assert listed.match["rank_reason"] == "listing"
+    assert related.match["rank_reason"] == "related"
+
+
+def test_recall_default_does_not_apply_optional_detail(
+    service: MemoryService, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _topic(service, "default-note", "Body.")
+    monkeypatch.setattr(settings_service, "is_memory_recall_v2_fields_enabled", lambda: False)
+    monkeypatch.setattr(
+        service,
+        "_apply_recall_detail",
+        lambda *args: (_ for _ in ()).throw(AssertionError("optional detail")),
+    )
+    assert asyncio.run(service.recall(query="default-note", scope="global", search_mode="metadata"))
+
+
+def test_recall_route_reads_v2_setting_once(
+    service: MemoryService, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from fastapi.testclient import TestClient
+
+    from cli_agent_orchestrator.api import main
+
+    _topic(service, "first-setting", "First.")
+    _topic(service, "second-setting", "Second.")
+    monkeypatch.setattr(main, "_get_memory_service", lambda: service)
+    calls = []
+    monkeypatch.setattr(
+        settings_service, "is_memory_recall_v2_fields_enabled", lambda: calls.append(True) or True
+    )
+    response = TestClient(main.app, base_url="http://localhost").post(
+        "/internal/memory/recall", json={"scope": "global", "search_mode": "metadata"}
+    )
+    assert response.status_code == 200
+    assert len(response.json()["memories"]) == 2
+    assert len(calls) == 1
+
+
+def test_recall_full_history_term_is_not_claimed_as_latest(
+    service: MemoryService, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(settings_service, "is_memory_recall_v2_fields_enabled", lambda: True)
+    _topic(
+        service,
+        "historical-term",
+        "## 2026-11-15T00:00:00Z\nNewest.",
+        timestamps=(("2026-11-14T00:00:00Z", "cobalt"),),
+    )
+    rows = asyncio.run(
+        service.recall(query="cobalt", scope="global", search_mode="metadata", detail="snippet")
+    )
+    assert rows[0].match["rank_reason"] == "historical match"
+    assert "cobalt" not in rows[0].match["terms"]
+
+
+def test_recall_mixed_latest_and_history_terms_flag_hidden_match(
+    service: MemoryService, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(settings_service, "is_memory_recall_v2_fields_enabled", lambda: True)
+    _topic(
+        service,
+        "mixed-terms",
+        "## 2026-11-15T00:00:00Z\nNewest cobalt.",
+        timestamps=(("2026-11-14T00:00:00Z", "lease"),),
+    )
+    rows = asyncio.run(
+        service.recall(
+            query="cobalt lease", scope="global", search_mode="metadata", detail="snippet"
+        )
+    )
+    assert rows[0].match["terms"] == ["cobalt"]
+    assert rows[0].match["rank_reason"] == "historical match"
 
 
 def test_memory_get_does_not_read_unrelated_topic_files(

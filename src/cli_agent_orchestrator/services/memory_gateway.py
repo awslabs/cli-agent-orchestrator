@@ -77,9 +77,9 @@ def _post(path: str, body: dict[str, Any]) -> dict[str, Any]:
         if error.get("error_kind") == MemoryAmbiguousScopeError.error_kind:
             scopes = error.get("scopes")
             if isinstance(scopes, list) and all(isinstance(scope, str) for scope in scopes):
-                raise MemoryAmbiguousScopeError(str(body.get("key", "")), scopes)
+                raise MemoryAmbiguousScopeError(str(error.get("key", body.get("key", ""))), scopes)
         if error.get("error_kind") == MemoryNotFoundError.error_kind:
-            raise MemoryNotFoundError(str(body.get("key", "")))
+            raise MemoryNotFoundError(str(error.get("key", body.get("key", ""))))
     response.raise_for_status()
     result: dict[str, Any] = response.json()
     return result
@@ -134,6 +134,8 @@ async def recall_memory(
     include_related: bool,
     detail: Literal["full", "snippet"] = "full",
 ):
+    from cli_agent_orchestrator.services.settings_service import is_memory_recall_v2_fields_enabled
+
     if not remote_memory_url():
         return await MemoryService().recall(
             query=query,
@@ -158,6 +160,7 @@ async def recall_memory(
             "sort_by": sort_by,
             "include_related": include_related,
             "detail": detail if detail != "full" else None,
+            "include_v2_fields": is_memory_recall_v2_fields_enabled(),
         }.items()
         if value is not None
     }

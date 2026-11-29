@@ -2313,6 +2313,7 @@ class MemoryService:
         scope_id: Optional[str],
         *,
         count_entries: bool = False,
+        include_history: bool = False,
     ) -> "Optional[Memory]":
         """Load a single related Memory with the same guards as primary recall.
 
@@ -2358,7 +2359,12 @@ class MemoryService:
                 "memory_type": "",
                 "tags": "",
             }
-            return self._parse_wiki_file(resolved, file_content, entry, count_entries=count_entries)
+            memory = self._parse_wiki_file(
+                resolved, file_content, entry, count_entries=count_entries
+            )
+            if memory is not None and include_history:
+                memory._history_source = file_content
+            return memory
         except Exception as e:
             logger.debug(f"_load_related_memory failed key={sanitised}: {e}")
             return None
@@ -2781,6 +2787,7 @@ class MemoryService:
         *,
         record_access: bool = True,
         count_entries: bool = False,
+        include_history: bool = False,
         resolved_sources: Optional[tuple[list[Path], list[VaultBinding], int, Any]] = None,
         index_entries: Optional[dict[Path, list[dict]]] = None,
     ) -> Optional[Memory]:
@@ -2856,12 +2863,20 @@ class MemoryService:
                 ):
                     continue
                 memory = self._load_related_memory(
-                    key, entry["scope"], entry_scope_id, count_entries=count_entries
+                    key,
+                    entry["scope"],
+                    entry_scope_id,
+                    count_entries=count_entries,
+                    include_history=include_history,
                 )
                 if memory is not None:
                     results.append(memory)
 
         for binding in vault_bindings:
+            if scope is not None and binding.scope != scope:
+                continue
+            if selected_scope_id is not None and binding.scope_id != selected_scope_id:
+                continue
             memory = self._load_related_vault_memory(
                 key,
                 scope=binding.scope,
@@ -2967,6 +2982,7 @@ class MemoryService:
         detail: Literal["full", "snippet"] = "full",
         *,
         record_access: bool = True,
+        include_v2_fields: Optional[bool] = None,
     ) -> list[Memory]:
         """Recall memories matching query and filters.
 
@@ -3003,6 +3019,10 @@ class MemoryService:
             raise ValueError("detail must be 'full' or 'snippet'")
         from cli_agent_orchestrator.services.settings_service import (
             is_memory_recall_v2_fields_enabled,
+        )
+
+        include_v2_fields = (
+            is_memory_recall_v2_fields_enabled() if include_v2_fields is None else include_v2_fields
         )
 
         explicit_search_mode = search_mode is not None
@@ -3078,7 +3098,7 @@ class MemoryService:
             search_mode,
             sort_by,
             recall_policy,
-            count_entries=is_memory_recall_v2_fields_enabled(),
+            count_entries=include_v2_fields,
             allowed_scopes=allowed_scopes,
             **eligibility_kwargs,
         )
@@ -3130,7 +3150,7 @@ class MemoryService:
                 scope,
                 limit,
                 include_related=include_related,
-                count_entries=is_memory_recall_v2_fields_enabled(),
+                count_entries=include_v2_fields,
                 terminal_context=terminal_context,
                 policy=recall_policy,
                 **eligibility_kwargs,
@@ -3146,13 +3166,14 @@ class MemoryService:
                 pool.effective_sort,
                 limit,
                 include_related=include_related,
-                count_entries=is_memory_recall_v2_fields_enabled(),
+                count_entries=include_v2_fields,
                 query=query,
                 terminal_context=terminal_context,
                 scan_all=scan_all,
                 policy=recall_policy,
             )
-        self._apply_recall_detail(recalled, query, search_mode, detail)
+        if detail == "snippet" or include_v2_fields:
+            self._apply_recall_detail(recalled, query, search_mode, detail)
         return recalled
 
     @staticmethod
@@ -3197,6 +3218,25 @@ class MemoryService:
         for memory in memories:
             memory.fact_date = memory.fact_date or memory.created_at
             memory.edited_at = memory.edited_at or memory.updated_at
+            rank_reason = (
+                "related"
+                if memory.is_related
+                else "listing" if not query else f"{search_mode} match"
+            )
+            if (
+                terms
+                and any(
+                    not re.search(re.escape(term), memory.content, re.IGNORECASE) for term in terms
+                )
+                and not any(
+                    re.search(re.escape(term), f"{memory.key} {memory.tags}", re.IGNORECASE)
+                    for term in terms
+                )
+                and not memory.is_related
+                and memory.source_kind == "native"
+                and memory.earlier_entries
+            ):
+                rank_reason = "historical match"
             memory.match = {
                 "mode": search_mode,
                 "terms": list(
@@ -3206,7 +3246,7 @@ class MemoryService:
                         if re.search(re.escape(term), memory.content, re.IGNORECASE)
                     )
                 ),
-                "rank_reason": f"{search_mode} match",
+                "rank_reason": rank_reason,
             }
             memory.status = memory.lifecycle_status or "active"
             memory.get = f"memory_get(key={memory.key!r}, scope={memory.scope!r})"
@@ -3236,6 +3276,8 @@ class MemoryService:
         """
         if not _is_memory_enabled():
             raise MemoryNotFoundError(key)
+        if scope is not None and scope not in {item.value for item in MemoryScope}:
+            raise InvalidRelatedArgument("scope")
         if max_chars < 1:
             raise ValueError("max_chars must be at least 1")
         sanitised = self._sanitize_key(key)
@@ -3275,6 +3317,7 @@ class MemoryService:
                 terminal_context=terminal_context,
                 record_access=False,
                 count_entries=True,
+                include_history=include_history,
                 resolved_sources=resolved_sources,
                 index_entries=index_entries,
             )
@@ -3294,7 +3337,7 @@ class MemoryService:
                 logger.debug("memory_get increment failure detail: %s", exc)
 
         status = memory.lifecycle_status or "active"
-        history = self._memory_history(memory)
+        history = self._memory_history(memory) if include_history else []
         earlier_entries = memory.earlier_entries
         content = memory.content
         clipped_content = content[:max_chars]
@@ -3313,9 +3356,11 @@ class MemoryService:
             "links_out": [],
             "links_in": [],
         }
-        links_out, links_in = self._memory_links(memory)
+        links_out, links_in, links_error = self._memory_links(memory)
         result["links_out"] = links_out
         result["links_in"] = links_in
+        if links_error is not None:
+            result["links_error"] = links_error
         if include_history:
             truncated = (
                 memory.content_truncated
@@ -3350,9 +3395,8 @@ class MemoryService:
                     "content": memory.content,
                 }
             ]
-        try:
-            file_content = Path(memory.file_path).read_text(encoding="utf-8")
-        except OSError:
+        file_content = memory._history_source
+        if file_content is None:
             return []
         from cli_agent_orchestrator.services.settings_service import is_memory_parser_lenient
 
@@ -3375,7 +3419,9 @@ class MemoryService:
             entries.append({"date": timestamp.strftime("%Y-%m-%dT%H:%M:%SZ"), "content": content})
         return list(reversed(entries))
 
-    def _memory_links(self, memory: Memory) -> tuple[list[dict[str, str]], list[dict[str, str]]]:
+    def _memory_links(
+        self, memory: Memory
+    ) -> tuple[Optional[list[dict[str, str]]], Optional[list[dict[str, str]]], Optional[str]]:
         """Return today's active relationship edges in both directions."""
         try:
             from cli_agent_orchestrator.services.memory_relationship_service import (
@@ -3386,9 +3432,9 @@ class MemoryService:
                 memory.scope,
                 self._effective_scope_id(memory),
             )
-        except Exception as exc:  # noqa: BLE001 — relationship enrichment is best-effort
-            logger.debug("memory_get relationship read failed: %s", exc)
-            return [], []
+        except Exception:  # noqa: BLE001 — relationship enrichment is best-effort
+            logger.warning("memory_get relationship read failed")
+            return None, None, "relationship read failed"
         links_out = [
             {"type": edge.type, "key": edge.target_key}
             for edge in relationships
@@ -3399,7 +3445,7 @@ class MemoryService:
             for edge in relationships
             if edge.target_key == memory.key
         ][:5]
-        return links_out, links_in
+        return links_out, links_in, None
 
     async def related(
         self,
@@ -5215,6 +5261,11 @@ class MemoryService:
             )
         if count_entries and not compiled:
             entry_count = len(_parseable_entry_boundaries(file_content, lenient=lenient))
+        hidden_uncounted_entries = (
+            count_entries
+            and not compiled
+            and _parseable_entry_count(timestamp_candidates, 1) > entry_count
+        )
 
         if timestamps:
             created_at = timestamps[0]
@@ -5289,7 +5340,7 @@ class MemoryService:
             return None, None
 
         fact_date = min(timestamps) if timestamps else created_at
-        if compiled:
+        if compiled and count_entries:
             compiled_fact_dates = []
             for match in _COMPILED_ENTRY_HEADING_RE.finditer(file_content):
                 try:
@@ -5324,6 +5375,7 @@ class MemoryService:
             fact_date=fact_date,
             edited_at=max(timestamps) if timestamps else updated_at,
             earlier_entries=0 if compiled else max(0, entry_count - 1),
+            content_truncated=hidden_uncounted_entries,
         )
         split = WikiContentSplit(
             latest_section=latest_section,

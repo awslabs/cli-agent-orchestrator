@@ -243,12 +243,14 @@ memory_get(
 
 `memory_get` uses the same scope visibility and vault policy as recall. If an
 unscoped key exists in more than one visible scope it returns
-`ambiguous_scope` with those scopes; a missing key returns `not_found`. Like an
+`ambiguous_scope` with those scopes; a missing key returns `not_found`, and an
+invalid scope returns `invalid_argument` with the allowed scopes. Like an
 explicit MCP recall, a successful get counts as access. Pass
 `include_history=True` to return all available entries newest first. The
 `max_chars` cap applies independently to the latest-entry `content` and the
 combined `history` body. `links_out` and `links_in` each return at most five
-links.
+links. If the relationship read fails, both link fields are `null` and
+`links_error` identifies the failure instead of reporting empty lists.
 
 `sort_by` controls ranking: `recency` (newest first), `score` (composite 3-factor —
 BM25 relevance + recency + usage), or `usage` (most accessed). When no `scope` is

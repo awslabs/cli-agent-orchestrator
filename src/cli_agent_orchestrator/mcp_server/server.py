@@ -2163,6 +2163,9 @@ async def memory_recall(
             is_memory_recall_v2_fields_enabled,
         )
 
+        include_v2_fields = is_memory_recall_v2_fields_enabled()
+        remote = bool(remote_memory_url())
+
         # One serializer for both recall surfaces (this tool and
         # POST /internal/memory/recall); see models/memory.py.
         return {
@@ -2171,10 +2174,7 @@ async def memory_recall(
                 mcp_recall_wire_dict(
                     m,
                     detail=detail_value,
-                    include_v2_fields=(
-                        is_memory_recall_v2_fields_enabled()
-                        and (not remote_memory_url() or m.v2_fields_present)
-                    ),
+                    include_v2_fields=include_v2_fields and (not remote or m.v2_fields_present),
                 )
                 for m in memories
             ],
@@ -2225,8 +2225,8 @@ async def memory_get(
     if scope is not None and scope not in {"global", "project", "session", "agent", "federated"}:
         return {
             "success": False,
-            "error_kind": "not_found",
-            "error": f"memory not found: {key!r}",
+            "error_kind": "invalid_argument",
+            "error": "scope must be one of: global, project, session, agent, federated",
         }
     try:
         terminal_context = _get_terminal_context_from_env()

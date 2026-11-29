@@ -10,6 +10,7 @@ from pydantic import (
     AfterValidator,
     BaseModel,
     Field,
+    PrivateAttr,
     StringConstraints,
     field_validator,
 )
@@ -111,6 +112,8 @@ class MemoryType(str, Enum):
 
 class Memory(BaseModel):
     """Memory model — represents a stored memory entry."""
+
+    _history_source: Optional[str] = PrivateAttr(default=None)
 
     id: str = Field(..., description="Unique memory identifier")
     key: str = Field(..., description="Slug identifier, e.g. 'prefer-pytest'")

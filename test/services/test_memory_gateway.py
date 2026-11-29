@@ -142,7 +142,7 @@ async def test_remote_recall_omits_none_fields(monkeypatch):
     assert result == []
     assert post.call_args.args == (
         "/internal/memory/recall",
-        {"limit": 10, "include_related": False, "detail": "snippet"},
+        {"limit": 10, "include_related": False, "detail": "snippet", "include_v2_fields": False},
     )
 
 
