@@ -297,8 +297,10 @@ TUI_TRUST_ALL_TOOLS_FOOTER = r"esc to cancel · ↑↓ to navigate · ↵ to sel
 TUI_TRUST_ALL_TOOLS_BODY = r"Kiro is running in trust all tools mode"
 TUI_TRUST_ALL_TOOLS_CURSOR = r"❯\s*No, exit"
 
-# Bottom pane lines scanned for the consent dialog (mirrors codex's window).
+# Bottom pane lines scanned for the current selector's footer and its wrapped body.
 STARTUP_PROMPT_BOTTOM_LINES = 15
+# Below ~49 columns the warning line wraps, so verification fails closed.
+TRUST_DIALOG_BODY_LINES = 40
 
 # Selection cursor of kiro's blocking list selectors (consent, update, login).
 # The "/" command menu draws the same footer as TUI_TRUST_ALL_TOOLS_FOOTER but
@@ -503,8 +505,22 @@ class KiroAttestation:
 # Error Detection
 # =============================================================================
 
-# Strings that indicate the agent encountered an error
-ERROR_INDICATORS = ["Kiro is having trouble responding right now"]
+# Strings that indicate the agent encountered an error. All but the first are
+# error texts of Kiro CLI 3.5.0: a rate limit, a usage limit, a model that is not
+# available, and an expired login. Each one ends the turn with no answer. The
+# match is a substring of the whole buffer, so an answer that quotes one of
+# these texts also reads as an error.
+ERROR_INDICATORS = [
+    "Kiro is having trouble responding right now",
+    "Too many requests have been sent recently, please wait and try again later",
+    "Request quota exceeded. Please wait a moment and try again",
+    "Kiro rate limit reached",
+    "The monthly usage limit has been reached",
+    "Monthly request limit reached",
+    "The model you've selected is temporarily unavailable",
+    "Authentication expired - please log in again",
+    "Your login session has expired. Please log in again",
+]
 
 
 class KiroCliProvider(BaseProvider):
@@ -954,11 +970,40 @@ class KiroCliProvider(BaseProvider):
         pane = strip_terminal_escapes(
             re.sub(ANSI_CODE_PATTERN, "", backend.get_history(self.session_name, self.window_name))
         )
-        bottom = "\n".join(pane.splitlines()[-STARTUP_PROMPT_BOTTOM_LINES:])
-        if not (
-            re.search(TUI_TRUST_ALL_TOOLS_BODY, bottom)
-            and re.search(TUI_TRUST_ALL_TOOLS_CURSOR, bottom)
-        ):
+        lines = pane.splitlines()
+        footer_lines = [
+            index
+            for index in range(max(0, len(lines) - STARTUP_PROMPT_BOTTOM_LINES), len(lines))
+            if re.search(TUI_TRUST_ALL_TOOLS_FOOTER, lines[index])
+        ]
+        verified = False
+        if footer_lines:
+            footer_line = footer_lines[-1]
+            body_start = max(0, footer_line - TRUST_DIALOG_BODY_LINES)
+            body_lines = [
+                index
+                for index in range(body_start, footer_line)
+                if re.search(TUI_TRUST_ALL_TOOLS_BODY, lines[index])
+            ]
+            verified = any(
+                not any(
+                    re.search(TUI_TRUST_ALL_TOOLS_FOOTER, lines[index])
+                    for index in range(body_line + 1, footer_line)
+                )
+                and re.search(
+                    r"^\s*" + TUI_TRUST_ALL_TOOLS_CURSOR + r"\s*$",
+                    next(
+                        (
+                            lines[index]
+                            for index in range(footer_line - 1, body_line, -1)
+                            if "❯" in lines[index]
+                        ),
+                        "",
+                    ),
+                )
+                for body_line in body_lines
+            )
+        if not verified:
             logger.warning(
                 "kiro_cli: WAITING_USER_ANSWER but the trust-all-tools consent "
                 "dialog (body + '❯ No, exit') was not verified; not answering"
