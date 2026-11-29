@@ -19,7 +19,11 @@ evaluator does not know fails the test rather than reading as empty.
 
 from __future__ import annotations
 
+import json
+import os
 import re
+import shutil
+import subprocess
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Tuple
 
@@ -568,6 +572,175 @@ class TestTheRepinRunsFromMain:
             "group": "repin-agent-plugin",
             "cancel-in-progress": False,
         }
+
+
+# --------------------------------------------------------------------------------------
+# The gate script itself, run under bash (review on #1460, F7). The PyPI-succeeded decision
+# moved from a `needs:` condition that `simulate()` evaluates into bash and jq, so substring
+# checks no longer show it: swapping its outputs, reading `.status` for `.conclusion` or
+# dropping an `exit 0` would pass them. These run the step's own text, with a fake `gh` on
+# PATH that serves a job list through the real `jq`, and read what it wrote to GITHUB_OUTPUT.
+# --------------------------------------------------------------------------------------
+
+THIS_REPO = "awslabs/cli-agent-orchestrator"
+GATE_RUN_ID = 4242
+PYPI_JOB = PUBLISH["jobs"]["publish-pypi"]["name"]
+SMOKE_JOB = "Smoke test from TestPyPI (Linux x86_64)"
+
+FAKE_GH = """#!/usr/bin/env bash
+# A stand-in for `gh api <path> --jq <expr>`: logs its arguments, then serves the job list.
+set -euo pipefail
+printf '%s\\n' "$*" >> "$FAKE_GH_LOG"
+[ "$1" = api ] && [ "$3" = --jq ] && [ "$#" -eq 4 ] || { echo "unexpected gh call" >&2; exit 64; }
+if [ -n "${FAKE_GH_FAIL:-}" ]; then echo "HTTP 502: Bad Gateway" >&2; exit 1; fi
+exec jq -r "$4" "$FAKE_GH_JOBS"
+"""
+
+
+def _jobs(**conclusions: Optional[str]) -> Dict[str, Any]:
+    """A `/actions/runs/{id}/jobs` answer: job name -> conclusion."""
+    return {
+        "total_count": len(conclusions),
+        "jobs": [
+            {"name": name, "status": "completed", "conclusion": conclusion}
+            for name, conclusion in conclusions.items()
+        ],
+    }
+
+
+def _resolve(expression: str, event: Mapping[str, Any]) -> str:
+    """The step's `env:` values, resolved from a fake event; anything else fails the test."""
+    inner = expression.strip()
+    assert inner.startswith("${{") and inner.endswith("}}"), expression
+    inner = inner[3:-2].strip()
+    if inner == "github.token":
+        return "fake-token"
+    assert inner.startswith("github.event."), f"the gate reads {inner!r}; model it here"
+    value: Any = event
+    for key in inner[len("github.event.") :].split("."):
+        value = value.get(key) if isinstance(value, Mapping) else None
+    return "" if value is None else str(value)
+
+
+def _run_gate(
+    tmp_path: Path,
+    *,
+    event_name: str = "workflow_run",
+    ref: str = "refs/heads/main",
+    head_repository: Optional[str] = THIS_REPO,
+    jobs: Optional[Mapping[str, Any]] = None,
+    gh_fails: bool = False,
+) -> Tuple["subprocess.CompletedProcess[str]", List[str], List[str]]:
+    """Run the gate step as Actions would: `bash --noprofile --norc -eo pipefail {0}`.
+
+    Returns the process, the GITHUB_OUTPUT lines and the `gh` calls."""
+    jq = shutil.which("jq")
+    if jq is None:
+        if os.environ.get("GITHUB_ACTIONS") == "true":
+            pytest.fail("jq is preinstalled on GitHub's runners; the gate test needs it")
+        pytest.skip("jq is not installed; the gate script uses it through gh --jq")
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    fake = bin_dir / "gh"
+    fake.write_text(FAKE_GH, encoding="utf-8")
+    fake.chmod(0o755)
+    jobs_file = tmp_path / "jobs.json"
+    jobs_file.write_text(json.dumps(jobs if jobs is not None else _jobs()), encoding="utf-8")
+    script = tmp_path / "gate.sh"
+    script.write_text(_gate_script(), encoding="utf-8")
+    output, log = tmp_path / "output", tmp_path / "gh.log"
+    output.touch()
+    log.touch()
+    # GitHub's payload: `repository` is where the run ran, always this repository;
+    # `head_repository` is where its code came from, a fork for a fork's pull request.
+    workflow_run: Dict[str, Any] = {"id": GATE_RUN_ID, "repository": {"full_name": THIS_REPO}}
+    workflow_run["head_repository"] = (
+        None if head_repository is None else {"full_name": head_repository}
+    )
+    event = {"workflow_run": workflow_run} if event_name == "workflow_run" else {}
+    (step,) = REPIN["jobs"]["published"]["steps"]
+    env = {
+        "PATH": f"{bin_dir}{os.pathsep}{os.environ.get('PATH', '')}",
+        "GITHUB_REF": ref,
+        "GITHUB_EVENT_NAME": event_name,
+        "GITHUB_REPOSITORY": THIS_REPO,
+        "GITHUB_OUTPUT": str(output),
+        "FAKE_GH_LOG": str(log),
+        "FAKE_GH_JOBS": str(jobs_file),
+    }
+    if gh_fails:
+        env["FAKE_GH_FAIL"] = "1"
+    env.update({name: _resolve(str(value), event) for name, value in step["env"].items()})
+    bash = shutil.which("bash")
+    assert bash, "bash runs the gate on GitHub's runners"
+    proc = subprocess.run(
+        [bash, "--noprofile", "--norc", "-eo", "pipefail", str(script)],
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+    )
+    lines = output.read_text(encoding="utf-8").splitlines()
+    return proc, lines, log.read_text(encoding="utf-8").splitlines()
+
+
+class TestTheGateScriptRuns:
+    def _decides(self, tmp_path: Path, **kwargs: Any) -> Tuple[List[str], List[str]]:
+        proc, lines, calls = _run_gate(tmp_path, **kwargs)
+        assert proc.returncode == 0, proc.stderr
+        return lines, calls
+
+    def test_a_release_run_whose_pypi_job_succeeded_repins(self, tmp_path):
+        """The `release` chain: TestPyPI, the smoke test, then the PyPI job."""
+        jobs = _jobs(
+            **{"Publish to TestPyPI": "success", SMOKE_JOB: "success", PYPI_JOB: "success"}
+        )
+        lines, calls = self._decides(tmp_path, jobs=jobs)
+        assert lines == ["published=true"]
+        assert calls and calls[0].startswith(
+            f"api repos/{THIS_REPO}/actions/runs/{GATE_RUN_ID}/jobs?per_page=100 --jq "
+        )
+
+    def test_a_pypi_dispatch_with_the_smoke_test_skipped_repins(self, tmp_path):
+        """The `pypi` escape hatch skips TestPyPI and the smoke test. The old in-workflow
+        gate (`needs.publish-pypi.result == 'success'`) repinned it (#1384); so must this."""
+        jobs = _jobs(
+            **{"Publish to TestPyPI": "skipped", SMOKE_JOB: "skipped", PYPI_JOB: "success"}
+        )
+        assert self._decides(tmp_path, jobs=jobs)[0] == ["published=true"]
+
+    @pytest.mark.parametrize(
+        "conclusion",
+        ["skipped", "cancelled", "failure", None],
+        ids=["testpypi-dispatch", "cancelled-run", "failed-upload", "no-conclusion"],
+    )
+    def test_a_run_whose_pypi_job_did_not_succeed_repins_nothing(self, tmp_path, conclusion):
+        jobs = _jobs(**{"Publish to TestPyPI": "success", PYPI_JOB: conclusion})
+        assert self._decides(tmp_path, jobs=jobs)[0] == ["published=false"]
+
+    def test_a_run_without_the_pypi_job_repins_nothing(self, tmp_path):
+        """A lookalike run, or the PyPI job renamed: absent, never a guess."""
+        jobs = _jobs(**{"Publish to PyPI": "success", "publish-pypi": "success"})
+        assert self._decides(tmp_path, jobs=jobs)[0] == ["published=false"]
+
+    def test_an_empty_job_list_repins_nothing(self, tmp_path):
+        assert self._decides(tmp_path, jobs=_jobs())[0] == ["published=false"]
+
+    def test_a_dispatch_on_main_repins_without_asking(self, tmp_path):
+        lines, calls = self._decides(tmp_path, event_name="workflow_dispatch")
+        assert lines == ["published=true"] and calls == []
+
+    @pytest.mark.parametrize("event_name", ["workflow_run", "workflow_dispatch"])
+    @pytest.mark.parametrize("ref", ["refs/tags/v9.9.9", "refs/heads/feature", "refs/pull/1/merge"])
+    def test_any_ref_but_main_fails_before_it_decides(self, tmp_path, event_name, ref):
+        proc, lines, calls = _run_gate(tmp_path, event_name=event_name, ref=ref)
+        assert proc.returncode != 0 and lines == [] and calls == []
+
+    def test_an_api_failure_fails_the_run_instead_of_deciding(self, tmp_path):
+        """A red gate is seen; a `published=false` on an API error would be the silent skip."""
+        proc, lines, _ = _run_gate(tmp_path, gh_fails=True)
+        assert proc.returncode != 0 and lines == []
 
 
 class TestReleaseCheckoutPinsTheEventSha:
