@@ -6,8 +6,19 @@ before the backend's own preparation (on tmux: cancel, foreground-command probe,
 the boundary, so a status earned from that OLD output confirmed a send whose
 Enter was then swallowed, and the recovery was skipped.
 
-Every test here drives the real ``dispatch_input``, a real ``StatusMonitor`` and
-the real confirmation waits; only the pane, the provider and the DB are stubbed.
+Most tests here drive the real ``dispatch_input`` and a real ``StatusMonitor``
+with only the pane, the provider and the DB stubbed, and the ones that judge a
+confirmation run the real wait for it. The exceptions:
+
+- ``TestBoundaryFallback`` and the first two ``TestBoundarySamples`` tests check
+  what ``dispatch_input`` returns and reports; they run no confirmation wait.
+- ``test_failing_sample_in_the_hook_neither_blocks_nor_repeats_the_write`` uses a
+  mock monitor, because the real one does not fail on demand.
+- ``test_first_task_caller_hands_the_earlier_sample_to_the_confirmation`` stubs
+  the monitor, ``dispatch_input`` and the confirmation: it pins which arguments
+  ``_schedule_deferred_init`` passes, not what they then do.
+- The first-task and inbox confirmation tests stub ``_message_in_composer``, and
+  the bare-Enter tests stub ``send_special_key``.
 """
 
 from contextlib import contextmanager
@@ -270,16 +281,22 @@ class TestBoundaryFallback:
         assert "Could not re-sample the dispatch boundary" in caplog.text
 
     def test_send_that_fails_before_the_write_never_runs_the_hook(self, isolated_memory_db):
+        """Only the backend runs the hook, so a send that dies preparing takes no later sample."""
         sm = _monitor()
-        backend = MagicMock()
-        backend.supports_event_inbox.return_value = False
-        backend.send_keys.side_effect = RuntimeError("load-buffer failed")
+
+        def load_buffer_fails() -> None:
+            _chunk(sm, TerminalStatus.PROCESSING)
+            raise RuntimeError("load-buffer failed")
+
+        backend = _Backend(before_hook=load_buffer_fails)
+        samples = terminal_service.DispatchBoundarySamples()
 
         with _wired(sm, _provider(), backend), pytest.raises(RuntimeError, match="load-buffer"):
-            terminal_service.dispatch_input(TID, "hello")
+            terminal_service.dispatch_input(TID, "hello", boundary_samples=samples)
 
-        assert backend.send_keys.call_count == 1
-        assert callable(backend.send_keys.call_args.kwargs["pre_write_hook"])
+        assert backend.written == []
+        # A hook run anywhere but in the backend would have set ``before_write``.
+        assert (samples.before_preparation, samples.before_write) == (BASELINE, None)
 
 
 # ---------------------------------------------------------------------------
@@ -408,6 +425,70 @@ class TestFastTurnAfterStaleOutput:
             )
 
         assert (len(backend.written), confirmed) == (inbox_writes, inbox_confirmed)
+
+
+class TestStatusStampedAtTheEarlierSampleIsNotWindowEvidence:
+    """A status the worker already had is stamped AT the first sample, not above it.
+
+    This is the usual state of a quiet worker: arming and clearing do not
+    advance the output generation, so a status earned before the send carries
+    exactly the value ``dispatch_input`` samples first. Output in the window
+    that leaves that status as it is does not stamp it again, so it is not
+    "earned in the window" and must not switch the composer fallback on.
+    """
+
+    @pytest.mark.parametrize(
+        "composer", [False, None], ids=["composer-empty", "composer-unreadable"]
+    )
+    @pytest.mark.asyncio
+    async def test_dropped_paste_is_sent_again_not_counted_as_started(
+        self, isolated_memory_db, composer
+    ):
+        sm = _monitor()
+        with sm._lock:
+            sm._last_status[TID] = C
+            sm._status_generation[TID] = BASELINE
+        provider = _provider()
+        provider.supports_direct_status_probe = False
+        provider.requires_execution_evidence = False
+        provider.execution_evidence_ambiguous = False
+        backend = _Backend()
+
+        def before_hook() -> None:
+            # Old output in the first send's window that does not change the status.
+            if not backend.written:
+                _chunk(sm, C)
+
+        def after_write() -> None:
+            # The first paste is dropped; the worker takes the second.
+            if len(backend.written) == 2:
+                _chunk(sm, P)
+
+        backend.before_hook, backend.after_write = before_hook, after_write
+        samples = terminal_service.DispatchBoundarySamples()
+
+        with (
+            _wired(sm, provider, backend),
+            patch.object(terminal_service, "_DEFERRED_SUBMIT_CONFIRM_TIMEOUT", 0.2),
+            patch.object(terminal_service, "_message_in_composer", return_value=composer),
+        ):
+            boundary = terminal_service.dispatch_input(TID, TASK, boundary_samples=samples)
+            stamp_after_first_send = sm.status_observation(TID).output_generation
+            started = await terminal_service._confirm_worker_started_or_resubmit(
+                TID,
+                TASK,
+                None,
+                None,
+                None,
+                provider=provider,
+                dispatch_generation=boundary,
+                earlier_dispatch_generation=samples.earlier_if_resampled(),
+            )
+
+        # The window was real (two different samples) and the stamp sat on the first.
+        assert (samples.before_preparation, samples.before_write) == (BASELINE, BASELINE + 1)
+        assert stamp_after_first_send == BASELINE
+        assert (backend.written, started) == ([TASK, TASK], True)
 
 
 def _resend_rig(turn_after_resend):

@@ -224,10 +224,14 @@ class TestSendKeysPreWriteHook:
 
         assert seen == [["load-buffer"]]
 
-    def test_not_called_when_omitted(self, client, mock_subprocess, mock_uuid):
-        client.send_keys("sess", "win", "hello")
+    def test_send_without_a_hook_still_pastes(self, client, mock_subprocess, mock_uuid):
+        """The hook is optional: with none given the paste goes straight after load-buffer."""
+        client.send_keys("sess", "win", "hello", pre_write_hook=None)
 
-        assert mock_subprocess.run.call_count == 6
+        assert [c[0][0][1] for c in payload_calls(mock_subprocess)][:2] == [
+            "load-buffer",
+            "paste-buffer",
+        ]
 
     def test_not_called_when_load_buffer_fails(self, client, mock_subprocess, mock_uuid):
         hook = MagicMock()
