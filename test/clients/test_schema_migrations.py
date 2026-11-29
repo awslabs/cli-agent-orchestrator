@@ -711,8 +711,9 @@ def test_missing_required_unique_index_refuses_start(schema_db, monkeypatch):
     with sqlite3.connect(schema_db) as connection:
         connection.execute("DROP INDEX uq_memory_rel")
     monkeypatch.setattr(database_module, "_migrate_memory_relationships", lambda: None)
-    with pytest.raises(migrations.MigrationFailedError, match="memory_relationships.uq_memory_rel"):
+    with pytest.raises(migrations.MigrationFailedError, match="memory_relationships.uq_memory_rel") as refusal:
         database_module.init_db()
+    assert "restore" not in str(refusal.value).lower()
 
 
 def test_missing_nonunique_index_only_warns(schema_db, monkeypatch, caplog):
