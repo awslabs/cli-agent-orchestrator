@@ -112,11 +112,12 @@ jobs:
           # The number of review jobs of each engine that run at a time.
           PR_REVIEW_SLOTS: ${{ vars.PR_REVIEW_SLOTS }}
         # Runs that start one after another use the slots in turn. A leading
-        # zero is refused, because bash reads such a number as octal.
+        # zero is refused, because bash reads such a number as octal. At most
+        # 18 digits keeps the number below 2^63, in the range of bash arithmetic.
         run: |
           slots="${PR_REVIEW_SLOTS:-2}"
-          if [[ ! "$slots" =~ ^[1-9][0-9]*$ ]]; then
-            echo "::error::The repository variable PR_REVIEW_SLOTS must be a whole number of 1 or more."
+          if [[ ! "$slots" =~ ^[1-9][0-9]{0,17}$ ]]; then
+            echo "::error::The repository variable PR_REVIEW_SLOTS must be a whole number of 1 or more, with at most 18 digits."
             exit 1
           fi
           slot=$(( GITHUB_RUN_NUMBER % slots ))

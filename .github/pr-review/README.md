@@ -296,7 +296,7 @@ comment marker and posts nothing.
 
 By default, at most two `review` jobs of each engine run at a time, across all
 PRs. To change the number, set the repository variable `PR_REVIEW_SLOTS` to a
-whole number of 1 or more:
+whole number of 1 or more, with at most 18 digits:
 
 ```bash
 gh variable set PR_REVIEW_SLOTS --body 4 --repo OWNER/REPO
@@ -308,10 +308,12 @@ one after another use the slots in turn. One `review` job of each slot runs at
 a time. The `review` jobs of other runs in the same slot wait, in the order in
 which they began to wait. A job waits for its own slot, even when another slot
 is free. A change of the variable applies to the runs that start after it. If
-the value is not a whole number of 1 or more, `prepare` fails. GitHub keeps at
-most 100 waiting jobs in each slot and cancels a job past that limit. The time
-limit of a job starts when the job starts. A job that waited still reviews the
-head that `prepare` read, so a long wait can make the result stale.
+the value is not a whole number of 1 or more with at most 18 digits, `prepare`
+fails. The limit of 18 digits keeps the number in the range of bash arithmetic.
+GitHub keeps at most 100 waiting jobs in each slot and cancels a job past that
+limit. The time limit of a job starts when the job starts. A job that waited
+still reviews the head that `prepare` read, so a long wait can make the result
+stale.
 
 The running jobs share the rate limits and the quota of the engine accounts.
 In panel mode, each job runs two seats at the same time. A `kiro_cli` run uses

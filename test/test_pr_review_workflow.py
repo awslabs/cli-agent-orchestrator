@@ -5435,6 +5435,8 @@ def _run_slot_step(
         ("", ["1", "0", "1", "0", "1", "0"]),
         ("3", ["1", "2", "0", "1", "2", "0"]),
         ("1", ["0", "0", "0", "0", "0", "0"]),
+        # The largest number that the step takes: each run gets its own slot.
+        ("999999999999999999", ["1", "2", "3", "4", "5", "6"]),
     ],
 )
 def test_runs_that_start_one_after_another_use_the_slots_in_turn(
@@ -5449,14 +5451,31 @@ def test_runs_that_start_one_after_another_use_the_slots_in_turn(
     assert got == expected
 
 
-@pytest.mark.parametrize("slots", ["0", "-1", "2.5", "two", " 2", "08"])
-def test_a_number_of_slots_that_is_not_a_whole_number_of_one_or_more_fails_prepare(
+@pytest.mark.parametrize(
+    "slots",
+    [
+        "0",
+        "-1",
+        "2.5",
+        "two",
+        " 2",
+        "08",
+        # 19 digits or more. In bash arithmetic, 2^64 becomes 0 and 2^64 + 1 becomes 1.
+        "1000000000000000000",
+        "18446744073709551616",
+        "18446744073709551617",
+    ],
+)
+def test_an_invalid_number_of_slots_fails_prepare(
     workflow: dict[Any, Any], tmp_path: Path, slots: str
 ) -> None:
     result, output = _run_slot_step(workflow, tmp_path, 7, slots)
 
     assert result.returncode != 0
-    assert "PR_REVIEW_SLOTS must be a whole number of 1 or more" in result.stdout
+    assert (
+        "PR_REVIEW_SLOTS must be a whole number of 1 or more, with at most 18 digits."
+        in result.stdout
+    )
     assert not output.exists()
 
 
