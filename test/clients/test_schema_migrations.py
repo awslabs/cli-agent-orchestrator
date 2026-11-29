@@ -40,6 +40,16 @@ SWALLOWING_MIGRATORS = (
     "_migrate_decision_records_match",
 )
 
+MISSING_DDL_COLUMNS = {
+    "_migrate_terminals_schema": "description",
+    "_migrate_add_access_count": "access_count",
+    "_migrate_add_last_compiled_at": "last_compiled_at",
+    "_migrate_add_related_keys": "related_keys",
+    "_migrate_decision_records_target_kind": "target_kind",
+    "_migrate_decision_records_provider_route": "options",
+    "_migrate_decision_records_match": "match_rule",
+}
+
 
 @pytest.mark.parametrize("migrator_name", SWALLOWING_MIGRATORS)
 def test_baseline_propagates_legacy_migrator_sql_failure(schema_db, monkeypatch, migrator_name):
@@ -48,14 +58,48 @@ def test_baseline_propagates_legacy_migrator_sql_failure(schema_db, monkeypatch,
         connection.execute("DELETE FROM cao_schema_migrations")
 
     original_transaction = database_module.closing_transaction
+    ddl_attempted = False
 
     @contextmanager
     def fail_inside_sql(connection):
         class FailingConnection:
-            def execute(self, *_args, **_kwargs):
-                error = sqlite3.OperationalError("injected legacy migrator SQL failure")
-                error.sqlite_errorcode = sqlite3.SQLITE_ERROR
-                raise error
+            def execute(self, sql, *args, **kwargs):
+                nonlocal ddl_attempted
+                statement = sql.lstrip().upper()
+                if statement.startswith(
+                    (
+                        "ALTER TABLE",
+                        "CREATE TABLE",
+                        "CREATE INDEX",
+                        "CREATE UNIQUE INDEX",
+                        "DROP TABLE",
+                    )
+                ):
+                    ddl_attempted = True
+                    error = sqlite3.OperationalError("injected legacy migrator DDL failure")
+                    error.sqlite_errorcode = sqlite3.SQLITE_ERROR
+                    raise error
+                cursor = connection.execute(sql, *args, **kwargs)
+                if statement.startswith("PRAGMA TABLE_INFO("):
+                    rows = cursor.fetchall()
+                    missing = MISSING_DDL_COLUMNS.get(migrator_name)
+                    if missing:
+                        rows = [row for row in rows if row[1] != missing]
+                    if migrator_name == "_migrate_project_aliases_schema":
+                        rows = [(*row[:5], 2) if row[1] == "project_id" else row for row in rows]
+
+                    class FilteredCursor:
+                        def fetchall(self):
+                            return rows
+
+                        def __iter__(self):
+                            return iter(rows)
+
+                    return FilteredCursor()
+                return cursor
+
+            def __getattr__(self, name):
+                return getattr(connection, name)
 
         with original_transaction(connection):
             yield FailingConnection()
@@ -71,9 +115,10 @@ def test_baseline_propagates_legacy_migrator_sql_failure(schema_db, monkeypatch,
 
     monkeypatch.setattr(database_module, migrator_name, failing_migrator)
     with pytest.raises(
-        migrations.MigrationFailedError, match="injected legacy migrator SQL failure"
+        migrations.MigrationFailedError, match="injected legacy migrator DDL failure"
     ):
         database_module.init_db()
+    assert ddl_attempted
     assert records(schema_db)[0][1] == "started"
     assert records(schema_db)[0][-1] is not None
 
