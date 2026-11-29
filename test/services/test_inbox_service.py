@@ -2648,7 +2648,11 @@ class TestDialogGuardCoversSubmitRecovery:
     #: they can read their own composer (so #1004's bare-Enter branch is
     #: reachable). Pinned because the guard below only matters for this set, and
     #: a provider joining it should come with that fact in view.
-    OVERLAP = {"antigravity_cli", "claude_code", "codex"}
+    DIALOG_FIXTURE_PREFIXES = {
+        "antigravity_cli": "agy_",
+        "claude_code": "claude_code",
+        "codex": "codex",
+    }
 
     def test_overlap_matches_providers_with_dialog_block_and_reader(self):
         """Enumerated, not assumed: which providers both features apply to."""
@@ -2664,14 +2668,16 @@ class TestDialogGuardCoversSubmitRecovery:
             )
             if provider.blocks_orchestrated_input_while_waiting_user_answer and reads_composer:
                 overlap.add(provider_type.value)
-        assert overlap == self.OVERLAP, (
+        assert overlap == self.DIALOG_FIXTURE_PREFIXES.keys(), (
             "The set of providers that both block dialogs and read their composer "
             "changed. A provider joining it becomes subject to the bare-Enter dialog "
-            "guard below; confirm that is what you want, then update OVERLAP."
+            "guard below. Add its dialog fixture prefix to DIALOG_FIXTURE_PREFIXES."
         )
 
-    @pytest.mark.parametrize("provider_type", sorted(OVERLAP))
-    def test_real_dialog_captures_hide_the_composer(self, provider_type):
+    @pytest.mark.parametrize(
+        "provider_type, fixture_prefix", sorted(DIALOG_FIXTURE_PREFIXES.items())
+    )
+    def test_real_dialog_captures_hide_the_composer(self, provider_type, fixture_prefix):
         """Why this is latent rather than live today.
 
         On every real dialog capture in test/providers/fixtures the prompt
@@ -2686,15 +2692,13 @@ class TestDialogGuardCoversSubmitRecovery:
         provider = TestInboxRecoveryNeverDuplicates._make_provider(
             ProviderManager.provider_class(provider_type)
         )
-        prefix = "agy_" if provider_type == "antigravity_cli" else provider_type
-        fixtures = sorted(TestInboxRecoveryNeverDuplicates.FIXTURES.glob(f"{prefix}*"))
+        fixtures = sorted(TestInboxRecoveryNeverDuplicates.FIXTURES.glob(f"{fixture_prefix}*.txt"))
         dialogs = [
             path
             for path in fixtures
             if provider.get_status(path.read_text()) == TerminalStatus.WAITING_USER_ANSWER
         ]
-        if not dialogs:
-            pytest.skip(f"no WAITING_USER_ANSWER capture for {provider_type}")
+        assert dialogs, f"no WAITING_USER_ANSWER capture for {provider_type}"
         for path in dialogs:
             assert provider.extract_current_composer(path.read_text()) is None, (
                 f"{path.name} now exposes a composer while a dialog is open; the "

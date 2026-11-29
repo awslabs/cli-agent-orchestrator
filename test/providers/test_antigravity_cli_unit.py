@@ -120,6 +120,20 @@ def test_extract_current_composer_rejects_unavailable_box():
     assert provider.extract_current_composer(draft + "↑/↓ Navigate · enter Confirm\n") is None
 
 
+@pytest.mark.parametrize(
+    "layout",
+    [
+        pytest.param("> Draft text\n{rail}", id="missing-top-rail"),
+        pytest.param("{rail}\n{rail}", id="adjacent-rails"),
+        pytest.param("{rail}\nStatus text\n{rail}", id="missing-prompt-marker"),
+        pytest.param("{rail}\n> Draft text\nUnindented row\n{rail}", id="unindented-continuation"),
+    ],
+)
+def test_extract_current_composer_rejects_malformed_box(layout):
+    pane = layout.format(rail="─" * 100)
+    assert make_provider().extract_current_composer(pane) is None
+
+
 @given(history=st.text(max_size=300))
 def test_extract_current_composer_ignores_history_above_the_live_box(history):
     """Any extra rendered history above a captured pane leaves the draft unchanged."""
