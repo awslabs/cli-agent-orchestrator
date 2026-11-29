@@ -36,6 +36,7 @@ import logging
 import os
 import signal
 import sys
+import threading
 from pathlib import Path
 from types import SimpleNamespace
 from typing import List, Optional
@@ -65,6 +66,7 @@ from cli_agent_orchestrator.services.script_runner import (
     run_script_workflow,
     run_script_workflow_prepared,
 )
+from cli_agent_orchestrator.services.session_lock import session_lifecycle_lock
 from cli_agent_orchestrator.services.workflow_service import (
     ResumeCorruptError,
     ResumeNotAllowedError,
@@ -1416,7 +1418,7 @@ async def test_journal_fallback_tears_down_only_a_proven_live_terminal(
 ):
     """With no live record, a row's terminal is closed only if its own tmux object is live.
 
-    ``delete_terminal`` closes an ordinary terminal by its reusable tmux names, and a
+    The teardown closes an ordinary terminal by its reusable tmux names, and a
     journal row can be older than this process. So the sweep leaves alone a terminal
     whose names a replacement took over (``ABSENT``), one whose identity is unreadable
     (``UNKNOWN`` or a raising probe), and one with no registry row.
@@ -1428,7 +1430,7 @@ async def test_journal_fallback_tears_down_only_a_proven_live_terminal(
         return True
 
     monkeypatch.setattr(
-        "cli_agent_orchestrator.services.terminal_service.delete_terminal", _fake_delete
+        "cli_agent_orchestrator.services.terminal_service._delete_terminal_locked", _fake_delete
     )
     in_flight = ("term-live", "term-replaced", "term-unknown", "term-raises", "term-no-row")
     rows = [SimpleNamespace(terminal_id=tid, state="running") for tid in in_flight]
@@ -1469,6 +1471,59 @@ async def test_journal_fallback_tears_down_only_a_proven_live_terminal(
     assert probes == [
         (tid, "cao-s", f"w-{tid}", False) for tid in in_flight if tid != "term-no-row"
     ]
+
+
+@pytest.mark.asyncio
+async def test_journal_fallback_probes_and_closes_under_one_session_lock(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """No create can take over the tmux names between the identity probe and the close.
+
+    The close is by names, and a create holds the same session lifecycle lock. So a
+    create that starts during the probe ends only after the sweep closed the
+    terminal that the probe proved live.
+    """
+    events: List[str] = []
+    creates: List[threading.Thread] = []
+
+    def _create_in_the_same_session() -> None:
+        with session_lifecycle_lock("cao-s"):
+            events.append("create")
+
+    class _Backend:
+        def cleanup_terminal_exact(
+            self, terminal_id, session_name=None, window_name=None, *, close=True
+        ):
+            events.append("probe")
+            create = threading.Thread(target=_create_in_the_same_session)
+            create.start()
+            create.join(timeout=0.2)  # a create that need not wait ends in this time
+            creates.append(create)
+            return TerminalCleanupResult(TerminalCleanupOutcome.STILL_PRESENT, "test")
+
+    def _fake_close(terminal_id, registry=None, *, end_reason):
+        events.append("close")
+        return True
+
+    # The close by names, through either teardown entry point.
+    for name in ("delete_terminal", "_delete_terminal_locked"):
+        monkeypatch.setattr(f"cli_agent_orchestrator.services.terminal_service.{name}", _fake_close)
+    rows = [SimpleNamespace(terminal_id="term-live", state="running")]
+    monkeypatch.setattr(script_runner.workflow_journal, "get_steps", lambda run_id: rows)
+    monkeypatch.setattr(
+        script_runner,
+        "get_terminal_metadata",
+        lambda tid: {"tmux_session": "cao-s", "tmux_window": "w-term-live"},
+    )
+    monkeypatch.setattr(script_runner, "get_backend", lambda: _Backend())
+    from cli_agent_orchestrator.services import workflow_service
+
+    workflow_service.run_registry.pop("run-journal-lock", None)
+
+    await script_runner._reconcile_orphans("run-journal-lock")
+    creates[0].join(timeout=5)
+
+    assert events == ["probe", "close", "create"]
 
 
 # ---------------------------------------------------------------------------

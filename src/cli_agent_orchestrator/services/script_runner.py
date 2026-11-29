@@ -65,6 +65,7 @@ from cli_agent_orchestrator.services import (
 )
 from cli_agent_orchestrator.services.script_lint import lint_script
 from cli_agent_orchestrator.services.secret_gate import redact_json_leaves, redact_secrets
+from cli_agent_orchestrator.services.session_lock import session_lifecycle_lock
 from cli_agent_orchestrator.services.step_output_store import _validate_key_part, step_output_store
 from cli_agent_orchestrator.services.step_result import build_envelope, serialise_envelope
 from cli_agent_orchestrator.services.workflow_service import (
@@ -461,35 +462,47 @@ async def _await_exit_within_bound(process: asyncio.subprocess.Process, timeout:
 # ---------------------------------------------------------------------------
 # A5 — orphan reconciliation sweep (_reconcile_orphans, Q4=A, FR-1.5)
 # ---------------------------------------------------------------------------
-def _journal_terminal_is_live(run_id: str, terminal_id: str) -> bool:
-    """Whether the tmux object that carries ``terminal_id`` is proven live (blocking).
+def _close_journal_terminal(run_id: str, terminal_id: str) -> bool:
+    """Close the terminal of a journal row only if its own tmux object is live (blocking).
 
-    A journal row can be older than this process, and ``delete_terminal`` closes an
+    A journal row can be older than this process, and the teardown closes an
     ordinary terminal by its tmux session and window names, which a later terminal
     can reuse. The exact-identity probe reads the ``@cao_terminal_id`` stamped at
     creation instead, so a replacement that took over the names is never closed.
+    The probe and the teardown run under one ``session_lifecycle_lock``. A create
+    takes the same lock, so no terminal can take over the names between them.
     Anything not proven fails closed: the sweep leaves that terminal alone.
+    Returns whether this call closed the terminal.
     """
-    try:
-        metadata = get_terminal_metadata(terminal_id)
-        if not metadata:
-            return False  # no registry row, so delete_terminal has no window to close
-        outcome = (
-            get_backend()
-            .cleanup_terminal_exact(
-                terminal_id,
-                metadata.get("tmux_session"),
-                metadata.get("tmux_window"),
-                close=False,
+    metadata = get_terminal_metadata(terminal_id)
+    session_name = metadata.get("tmux_session") if metadata else None
+    if not session_name:
+        return False  # no registry row, so there is no window to close
+    with session_lifecycle_lock(str(session_name)):
+        try:
+            # Another teardown can remove the row while this one waits for the lock.
+            metadata = get_terminal_metadata(terminal_id)
+            if not metadata:
+                return False
+            outcome = (
+                get_backend()
+                .cleanup_terminal_exact(
+                    terminal_id,
+                    metadata.get("tmux_session"),
+                    metadata.get("tmux_window"),
+                    close=False,
+                )
+                .outcome
             )
-            .outcome
-        )
-    except Exception as exc:  # noqa: BLE001 — an unreadable identity is not proof
-        reason = f"identity check failed: {exc}"
-    else:
-        if outcome == TerminalCleanupOutcome.STILL_PRESENT:
-            return True
-        reason = outcome.value
+        except Exception as exc:  # noqa: BLE001 — an unreadable identity is not proof
+            reason = f"identity check failed: {exc}"
+        else:
+            if outcome == TerminalCleanupOutcome.STILL_PRESENT:
+                # The lock is not reentrant, so use the teardown that takes none.
+                return terminal_service._delete_terminal_locked(
+                    terminal_id, end_reason="stale_cleanup"
+                )
+            reason = outcome.value
     logger.info(
         "orphan sweep: run '%s' leaves journal terminal '%s' (its own tmux object is "
         "not proven live: %s)",
@@ -509,7 +522,8 @@ async def _reconcile_orphans(run_id: str) -> None:
     fallback 5b, code-generation-plan CONTRADICTION #5): a crash means the API
     process (and its child terminals) are gone anyway, so the durable case is
     moot. Falls back to the journal's step rows if no live record is present, and
-    then tears down only a terminal whose own tmux object is proven live.
+    then tears down only a terminal whose own tmux object is proven live under the
+    session lifecycle lock (``_close_journal_terminal``).
 
     Honors the project non-blocking Mandate: every failure is logged + swallowed
     (``# noqa: BLE001``) — a teardown failure NEVER fails the run (INV-4).
@@ -524,22 +538,32 @@ async def _reconcile_orphans(run_id: str) -> None:
         else:
             # No live record (e.g. rebuilt-then-discarded) — best-effort journal read.
             steps = await asyncio.to_thread(workflow_journal.get_steps, run_id)
+            closed = 0
             for srow in steps:
                 # The durable source (5a): the script tier records each step's
                 # terminal on its row through begin_step and settle_step.
                 tid = getattr(srow, "terminal_id", None)
-                if (
-                    tid is not None
-                    and srow.state not in _TERMINAL_STEP_STATES
-                    and await asyncio.to_thread(_journal_terminal_is_live, run_id, tid)
-                ):
-                    terminal_ids.append(tid)
-            if not terminal_ids:
-                # Log it so operators aren't misled into thinking a sweep happened
-                # when no row named a terminal to sweep.
+                if tid is None or srow.state in _TERMINAL_STEP_STATES:
+                    continue
+                try:
+                    # Blocking: it waits for the session lifecycle lock, so not on the loop.
+                    if await asyncio.to_thread(_close_journal_terminal, run_id, tid):
+                        closed += 1
+                except (
+                    Exception
+                ) as exc:  # noqa: BLE001 — teardown is best-effort; never fail the run (INV-4)
+                    logger.warning(
+                        "orphan sweep: run '%s' failed to tear down terminal '%s': %s",
+                        run_id,
+                        tid,
+                        exc,
+                    )
+            if not closed:
+                # Log it so operators aren't misled into thinking the sweep closed
+                # a terminal.
                 logger.info(
-                    "orphan sweep: run '%s' has no live record and no in-flight step "
-                    "row with a live terminal (journal fallback reclaimed nothing)",
+                    "orphan sweep: run '%s' has no live record, and the journal "
+                    "fallback closed no terminal",
                     run_id,
                 )
 
