@@ -5396,7 +5396,7 @@ def test_a_later_dispatch_for_the_same_pr_cancels_the_earlier_run(
     }
 
 
-def test_two_review_jobs_of_each_engine_run_at_a_time(workflow: dict[Any, Any]) -> None:
+def test_one_review_job_of_each_engine_runs_in_each_slot(workflow: dict[Any, Any]) -> None:
     # Each slot is a group that runs one job. The review jobs of other PRs wait
     # in the queue of their slot. They are not cancelled.
     assert workflow["jobs"]["review"]["concurrency"] == {
@@ -5406,29 +5406,58 @@ def test_two_review_jobs_of_each_engine_run_at_a_time(workflow: dict[Any, Any]) 
     assert workflow["jobs"]["prepare"]["outputs"]["slot"] == "${{ steps.slot.outputs.slot }}"
 
 
-def test_runs_that_start_one_after_another_use_the_two_slots_in_turn(
-    workflow: dict[Any, Any], tmp_path: Path
-) -> None:
+def _run_slot_step(
+    workflow: dict[Any, Any], tmp_path: Path, run_number: int, slots: str
+) -> tuple[subprocess.CompletedProcess[str], Path]:
+    step = _step(workflow["jobs"]["prepare"], "Choose the review slot from the run number")
+    # The step reads the number of slots from the repository variable.
+    assert step["env"] == {"PR_REVIEW_SLOTS": "${{ vars.PR_REVIEW_SLOTS }}"}
     script = tmp_path / "slot.sh"
-    script.write_text(
-        _step(workflow["jobs"]["prepare"], "Choose the review slot from the run number")["run"],
-        encoding="utf-8",
+    script.write_text(step["run"], encoding="utf-8")
+    output = tmp_path / f"output-{run_number}"
+    env = {
+        "PATH": os.environ["PATH"],
+        "GITHUB_RUN_NUMBER": str(run_number),
+        "GITHUB_OUTPUT": str(output),
+        "PR_REVIEW_SLOTS": slots,
+    }
+    # Actions runs a step script with `bash -e`.
+    result = subprocess.run(
+        ["bash", "-e", str(script)], env=env, capture_output=True, text=True, timeout=60
     )
-    slots = []
-    for run_number in range(1, 5):
-        output = tmp_path / f"output-{run_number}"
-        env = {
-            "PATH": os.environ["PATH"],
-            "GITHUB_RUN_NUMBER": str(run_number),
-            "GITHUB_OUTPUT": str(output),
-        }
-        # Actions runs a step script with `bash -e`.
-        subprocess.run(
-            ["bash", "-e", str(script)], env=env, capture_output=True, check=True, timeout=60
-        )
-        slots.append(output.read_text(encoding="utf-8"))
+    return result, output
 
-    assert slots == ["slot=1\n", "slot=0\n", "slot=1\n", "slot=0\n"]
+
+@pytest.mark.parametrize(
+    ("slots", "expected"),
+    [
+        # Actions gives an unset variable as an empty text: the default is two.
+        ("", ["1", "0", "1", "0", "1", "0"]),
+        ("3", ["1", "2", "0", "1", "2", "0"]),
+        ("1", ["0", "0", "0", "0", "0", "0"]),
+    ],
+)
+def test_runs_that_start_one_after_another_use_the_slots_in_turn(
+    workflow: dict[Any, Any], tmp_path: Path, slots: str, expected: list[str]
+) -> None:
+    got = []
+    for run_number in range(1, 7):
+        result, output = _run_slot_step(workflow, tmp_path, run_number, slots)
+        assert result.returncode == 0, result.stdout + result.stderr
+        got.append(output.read_text(encoding="utf-8").removeprefix("slot=").rstrip("\n"))
+
+    assert got == expected
+
+
+@pytest.mark.parametrize("slots", ["0", "-1", "2.5", "two", " 2", "08"])
+def test_a_number_of_slots_that_is_not_a_whole_number_of_one_or_more_fails_prepare(
+    workflow: dict[Any, Any], tmp_path: Path, slots: str
+) -> None:
+    result, output = _run_slot_step(workflow, tmp_path, 7, slots)
+
+    assert result.returncode != 0
+    assert "PR_REVIEW_SLOTS must be a whole number of 1 or more" in result.stdout
+    assert not output.exists()
 
 
 @pytest.mark.parametrize("name", ["Save the CAO run view", PRINT_LOGS])

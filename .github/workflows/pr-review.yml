@@ -4,9 +4,10 @@ name: PR Review
 # by hand and chooses the PR, the agent CLI and the reviewers: `single` runs one
 # agent, `panel` runs two reviewers, two voters and an adjudicator, and `auto`
 # (the default) lets `prepare` choose from the previous review of the PR (see
-# "Reviewers" in .github/pr-review/README.md). Two review jobs of each engine
-# run at a time across all PRs, one in each of two slots (see the review job);
-# the others wait in order. The job log shows the
+# "Reviewers" in .github/pr-review/README.md). One review job of each engine
+# runs at a time in each slot, across all PRs; the others wait in order. The
+# repository variable PR_REVIEW_SLOTS sets the number of slots, and the default
+# is two (see the review job). The job log shows the
 # CAO and agent logs of the run. The result is one issue comment on the PR,
 # which later runs update in place, and one neutral check run on the reviewed
 # head. Then the workflow acts on the PR. If the review accepts a P1 or P2
@@ -102,15 +103,24 @@ jobs:
       head_sha: ${{ steps.prepare.outputs.head_sha }}
       # single or panel. For auto, prepare chooses from the previous review.
       reviewers: ${{ steps.prepare.outputs.reviewers }}
-      # 0 or 1: the slot of the review job.
+      # 0 to PR_REVIEW_SLOTS - 1: the slot of the review job.
       slot: ${{ steps.slot.outputs.slot }}
     steps:
       - name: Choose the review slot from the run number
         id: slot
-        # Runs that start one after another use the two slots in turn.
+        env:
+          # The number of review jobs of each engine that run at a time.
+          PR_REVIEW_SLOTS: ${{ vars.PR_REVIEW_SLOTS }}
+        # Runs that start one after another use the slots in turn. A leading
+        # zero is refused, because bash reads such a number as octal.
         run: |
-          slot=$(( GITHUB_RUN_NUMBER % 2 ))
-          echo "Run $GITHUB_RUN_NUMBER uses review slot $slot."
+          slots="${PR_REVIEW_SLOTS:-2}"
+          if [[ ! "$slots" =~ ^[1-9][0-9]*$ ]]; then
+            echo "::error::The repository variable PR_REVIEW_SLOTS must be a whole number of 1 or more."
+            exit 1
+          fi
+          slot=$(( GITHUB_RUN_NUMBER % slots ))
+          echo "Run $GITHUB_RUN_NUMBER uses review slot $slot. There are $slots slots."
           echo "slot=$slot" >> "$GITHUB_OUTPUT"
 
       - name: Check out the review scripts from the dispatched ref
@@ -153,15 +163,15 @@ jobs:
     environment:
       name: ai-review
       deployment: false
-    # Two review jobs of each engine at a time across all PRs, so that at most
-    # two runs share the rate limits of the engine accounts. A concurrency group
-    # runs one job at a time, so each slot from prepare is a group. The other
-    # review jobs of a slot wait in the order in which they began to wait
-    # (queue: max holds up to 100 in each slot), even when the other slot is
-    # free. The timeout starts when the job starts. A job that waited still
-    # reviews the head that prepare read, and publish refuses a stale result. A
-    # later dispatch for the same PR cancels a waiting job (the workflow-level
-    # group above).
+    # One review job of each engine at a time in each slot, across all PRs, so
+    # that at most PR_REVIEW_SLOTS runs (default two) share the rate limits of
+    # the engine accounts. A concurrency group runs one job at a time, so each
+    # slot from prepare is a group. The other review jobs of a slot wait in the
+    # order in which they began to wait (queue: max holds up to 100 in each
+    # slot), even when another slot is free. The timeout starts when the job
+    # starts. A job that waited still reviews the head that prepare read, and
+    # publish refuses a stale result. A later dispatch for the same PR cancels a
+    # waiting job (the workflow-level group above).
     concurrency:
       group: pr-review-agents-${{ inputs.engine }}-${{ needs.prepare.outputs.slot }}
       queue: max
