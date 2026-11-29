@@ -1576,6 +1576,8 @@ class TestKiroCliNewTuiSupport:
             "select a different model and try again.",
             "Authentication expired - please log in again",
             "Your login session has expired. Please log in again using:",
+            "An unexpected error occurred during the response stream:",
+            "A network failure occurred during the response stream:",
         ],
     )
     @patch("cli_agent_orchestrator.providers.kiro_cli.get_backend")
