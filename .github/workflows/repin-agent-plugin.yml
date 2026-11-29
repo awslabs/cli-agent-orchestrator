@@ -22,8 +22,9 @@ name: Repin agent-plugin packages
 # succeeded. No artifact, ref, SHA, branch name or text from it reaches a checkout or a
 # `run:` block. The key job checks out `main` and repins to the version `main`'s
 # `pyproject.toml` carries, and only if PyPI already serves it, so a run started by a
-# lookalike workflow (any run named "Publish to PyPI", on any branch) can at most make the
-# repin that should happen anyway.
+# lookalike workflow (any run named "Publish to PyPI", on any branch of this repository) can
+# at most make the repin that should happen anyway. A run whose code came from a fork (a
+# fork's pull request runs here with the fork's workflow files) is refused by the gate.
 #
 # `workflow_dispatch` is the repair path, the one #1384 needed by hand: run it from `main`
 # after a publish whose repin failed or was skipped. A dispatch from any other ref is refused
@@ -41,11 +42,6 @@ env:
   # As in every workflow that runs uv: run against the committed uv.lock, and fail if
   # pyproject.toml has drifted from it (test_workflow_pins.py asserts this on every file).
   UV_LOCKED: "1"
-
-# Two publishes finishing close together must not race each other's push to `main`.
-concurrency:
-  group: repin-agent-plugin
-  cancel-in-progress: false
 
 jobs:
   # No secret and no write: decides whether the key job runs at all, so the key is handed out
@@ -69,7 +65,9 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           RUN_ID: ${{ github.event.workflow_run.id }}
-          RUN_REPOSITORY: ${{ github.event.workflow_run.repository.full_name }}
+          # Where the run's code came from. `workflow_run.repository` is where it ran, which
+          # is always this repository, even for a fork's pull request (review on #1460, F3).
+          HEAD_REPOSITORY: ${{ github.event.workflow_run.head_repository.full_name }}
         run: |
           set -euo pipefail
           if [ "$GITHUB_REF" != "refs/heads/main" ]; then
@@ -81,8 +79,8 @@ jobs:
             echo "published=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          if [ "$RUN_REPOSITORY" != "$GITHUB_REPOSITORY" ]; then
-            echo "The triggering run belongs to $RUN_REPOSITORY; nothing to repin."
+          if [ "$HEAD_REPOSITORY" != "$GITHUB_REPOSITORY" ]; then
+            echo "The triggering run's code came from '$HEAD_REPOSITORY', not this repository; nothing to repin."
             echo "published=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
@@ -100,6 +98,14 @@ jobs:
     name: Regenerate the committed agent-plugin packages
     needs: published
     if: needs.published.outputs.published == 'true'
+    # Two repins must not race each other's push to `main`. The group is on this job, not
+    # the workflow: GitHub keeps one pending entry per group and cancels it when a newer one
+    # queues, so at workflow level a run that publishes nothing (a TestPyPI dispatch) could
+    # replace the pending repin of a real publish (review on #1460, F2). Here only runs that
+    # will repin queue, and each repins `main`'s own version, so a replaced one loses nothing.
+    concurrency:
+      group: repin-agent-plugin
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     timeout-minutes: 30
     # The key lives in the release-deploy environment (policy: the main branch only).

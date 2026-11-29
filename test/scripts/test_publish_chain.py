@@ -516,13 +516,23 @@ class TestTheRepinRunsFromMain:
         assert '[ "$conclusion" = "success" ]' in script
 
     def test_nothing_from_the_triggering_run_reaches_a_run_block_unquoted(self):
-        """The run's id and repository go through `env:`, never `${{ }}` inside `run:`."""
+        """The run's id and head repository go through `env:`, never `${{ }}` in `run:`."""
         for job in REPIN["jobs"].values():
             for step in job.get("steps") or []:
                 assert "${{" not in str(step.get("run", "")), step.get("name")
         gate_env = REPIN["jobs"]["published"]["steps"][0]["env"]
         assert gate_env["RUN_ID"] == "${{ github.event.workflow_run.id }}"
-        assert set(gate_env) == {"GH_TOKEN", "RUN_ID", "RUN_REPOSITORY"}
+        assert set(gate_env) == {"GH_TOKEN", "RUN_ID", "HEAD_REPOSITORY"}
+
+    def test_the_gate_compares_where_the_runs_code_came_from(self):
+        """`workflow_run.repository` is where the run ran: always this repository, so a check
+        on it never fires. A fork's pull request runs here with the fork's workflow files,
+        and only `head_repository` names the fork (review on #1460, F3)."""
+        gate_env = REPIN["jobs"]["published"]["steps"][0]["env"]
+        assert gate_env["HEAD_REPOSITORY"] == (
+            "${{ github.event.workflow_run.head_repository.full_name }}"
+        )
+        assert "workflow_run.repository" not in yaml.safe_dump(REPIN["jobs"]["published"])
 
     def test_the_key_job_reads_nothing_of_the_triggering_run(self):
         job = REPIN["jobs"]["regenerate-agent-plugin"]
@@ -568,10 +578,20 @@ class TestTheRepinRunsFromMain:
         assert set(re.findall(r"secrets\.(\w+)", text)) == {"RELEASE_DEPLOY_KEY"}
 
     def test_two_repins_never_run_at_once(self):
-        assert REPIN["concurrency"] == {
+        assert REPIN["jobs"]["regenerate-agent-plugin"]["concurrency"] == {
             "group": "repin-agent-plugin",
             "cancel-in-progress": False,
         }
+
+    def test_only_a_run_that_will_repin_queues_for_the_push(self):
+        """GitHub keeps one pending entry per concurrency group and cancels it when a newer one
+        queues. At workflow level every Publish to PyPI completion queued, so a TestPyPI run
+        finishing behind a real publish replaced that publish's pending repin, then decided
+        `published=false`: no repin, only a cancelled run (review on #1460, F2). On the key
+        job only runs whose gate said `published` queue, and each repins `main`'s own
+        version, so one that replaces another loses nothing."""
+        assert "concurrency" not in REPIN
+        assert "concurrency" not in REPIN["jobs"]["published"]
 
 
 # --------------------------------------------------------------------------------------
@@ -736,6 +756,15 @@ class TestTheGateScriptRuns:
     def test_any_ref_but_main_fails_before_it_decides(self, tmp_path, event_name, ref):
         proc, lines, calls = _run_gate(tmp_path, event_name=event_name, ref=ref)
         assert proc.returncode != 0 and lines == [] and calls == []
+
+    @pytest.mark.parametrize("head_repository", ["someone/cli-agent-orchestrator", "", None])
+    def test_a_run_whose_code_came_from_elsewhere_repins_nothing(self, tmp_path, head_repository):
+        """A fork's pull request can add a workflow named Publish to PyPI with a passing job
+        of the PyPI job's name. Its run ran here, but its code came from the fork. No
+        `head_repository` at all is refused too, rather than trusted."""
+        jobs = _jobs(**{PYPI_JOB: "success"})
+        lines, calls = self._decides(tmp_path, head_repository=head_repository, jobs=jobs)
+        assert lines == ["published=false"] and calls == []
 
     def test_an_api_failure_fails_the_run_instead_of_deciding(self, tmp_path):
         """A red gate is seen; a `published=false` on an API error would be the silent skip."""
