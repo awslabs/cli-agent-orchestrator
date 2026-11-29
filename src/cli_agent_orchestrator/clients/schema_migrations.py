@@ -428,10 +428,11 @@ def migrate(*, caller: str = "cli") -> None:
                 except Exception as error:
                     if step.transactional and connection.in_transaction:
                         connection.execute("ROLLBACK")
-                    if isinstance(error, sqlite3.DatabaseError):
-                        refusal = _schema_read_error(error, path)
+                    cause = error.__cause__ if isinstance(error, LegacyMigratorError) else error
+                    if isinstance(cause, sqlite3.DatabaseError):
+                        refusal = _schema_read_error(cause, path)
                         if isinstance(refusal, SchemaRetryableError):
-                            raise refusal from error
+                            raise refusal from cause
                     raise MigrationFailedError(
                         f"Migration {step.version} ({step.name}) failed: {error}; "
                         f"restore {backup_path or 'a known-good backup'} "

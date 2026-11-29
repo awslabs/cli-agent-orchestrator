@@ -1765,6 +1765,12 @@ def _migrate_memory_source_kind() -> None:
         raise
 
 
+_ACCESS_COUNT_COLUMNS = {
+    "access_count": "ALTER TABLE memory_metadata ADD COLUMN access_count INTEGER NOT NULL DEFAULT 0",
+    "last_accessed_at": "ALTER TABLE memory_metadata ADD COLUMN last_accessed_at DATETIME",
+}
+
+
 def _migrate_add_access_count() -> None:
     """Add access_count and last_accessed_at columns to memory_metadata if missing.
 
@@ -1779,20 +1785,14 @@ def _migrate_add_access_count() -> None:
 
     try:
         with closing_transaction(sqlite3.connect(str(DATABASE_FILE))) as conn:
-            if _schema_change_pending(
-                conn, "memory_metadata", ("access_count", "last_accessed_at")
-            ):
+            if _schema_change_pending(conn, "memory_metadata", tuple(_ACCESS_COUNT_COLUMNS)):
                 conn.execute("BEGIN IMMEDIATE")
             cursor = conn.execute("PRAGMA table_info(memory_metadata)")
             columns = {row[1] for row in cursor.fetchall()}
-            if "access_count" not in columns:
-                conn.execute(
-                    "ALTER TABLE memory_metadata ADD COLUMN access_count INTEGER NOT NULL DEFAULT 0"
-                )
-                logger.info("Migration: added access_count column to memory_metadata")
-            if "last_accessed_at" not in columns:
-                conn.execute("ALTER TABLE memory_metadata ADD COLUMN last_accessed_at DATETIME")
-                logger.info("Migration: added last_accessed_at column to memory_metadata")
+            for column, statement in _ACCESS_COUNT_COLUMNS.items():
+                if column not in columns:
+                    conn.execute(statement)
+                    logger.info(f"Migration: added {column} column to memory_metadata")
     except Exception as e:
         if _RUNNING_LEGACY_MIGRATION.get():
             raise
@@ -2393,6 +2393,16 @@ def _migrate_workflow_index() -> None:
         logger.debug(f"workflow_index migration skipped: {e}")
 
 
+_WORKFLOW_RUN_COLUMNS = {
+    "tier": "ALTER TABLE workflow_run ADD COLUMN tier TEXT NOT NULL DEFAULT 'yaml'",
+    "generation": "ALTER TABLE workflow_run ADD COLUMN generation TEXT NOT NULL DEFAULT '1'",
+    "manifest_json": "ALTER TABLE workflow_run ADD COLUMN manifest_json TEXT DEFAULT NULL",
+    "error": "ALTER TABLE workflow_run ADD COLUMN error TEXT DEFAULT NULL",
+    "kind": "ALTER TABLE workflow_run ADD COLUMN kind TEXT DEFAULT NULL",
+    "caller_id": "ALTER TABLE workflow_run ADD COLUMN caller_id TEXT DEFAULT NULL",
+}
+
+
 def _migrate_workflow_run() -> None:
     """Create the durable ``workflow_run`` journal table if missing (issue #312, N6).
 
@@ -2442,6 +2452,8 @@ def _migrate_workflow_run() -> None:
 
     PR #849 review additively appends nullable ``kind`` for the run-level terminal
     verdict.  Existing rows keep NULL so cold reads retain the step-derived fallback.
+    ``caller_id`` binds recovered runs to the original caller's delegation ceiling;
+    existing and operator-started runs retain NULL.
     """
     import sqlite3
 
@@ -2449,11 +2461,7 @@ def _migrate_workflow_run() -> None:
 
     try:
         with closing_transaction(sqlite3.connect(str(DATABASE_FILE))) as conn:
-            if _schema_change_pending(
-                conn,
-                "workflow_run",
-                ("tier", "generation", "manifest_json", "error", "kind", "caller_id"),
-            ):
+            if _schema_change_pending(conn, "workflow_run", tuple(_WORKFLOW_RUN_COLUMNS)):
                 conn.execute("BEGIN IMMEDIATE")
             conn.execute(
                 "CREATE TABLE IF NOT EXISTS workflow_run ("
@@ -2468,35 +2476,23 @@ def _migrate_workflow_run() -> None:
                 ")"
             )
             columns = {row[1] for row in conn.execute("PRAGMA table_info(workflow_run)")}
-            if "tier" not in columns:
-                conn.execute(
-                    "ALTER TABLE workflow_run ADD COLUMN tier TEXT NOT NULL DEFAULT 'yaml'"
-                )
-                logger.info("Migration: added tier column to workflow_run")
-            if "generation" not in columns:
-                conn.execute(
-                    "ALTER TABLE workflow_run ADD COLUMN generation TEXT NOT NULL DEFAULT '1'"
-                )
-                logger.info("Migration: added generation column to workflow_run")
-            if "manifest_json" not in columns:
-                conn.execute("ALTER TABLE workflow_run ADD COLUMN manifest_json TEXT DEFAULT NULL")
-                logger.info("Migration: added manifest_json column to workflow_run")
-            if "error" not in columns:
-                conn.execute("ALTER TABLE workflow_run ADD COLUMN error TEXT DEFAULT NULL")
-                logger.info("Migration: added error column to workflow_run")
-            if "kind" not in columns:
-                conn.execute("ALTER TABLE workflow_run ADD COLUMN kind TEXT DEFAULT NULL")
-                logger.info("Migration: added kind column to workflow_run")
-            if "caller_id" not in columns:
-                # The terminal that started the run; lets a resumed or recovered
-                # run re-bind to the ORIGINAL caller's delegation ceiling. NULL
-                # for operator-started runs and every pre-existing row.
-                conn.execute("ALTER TABLE workflow_run ADD COLUMN caller_id TEXT DEFAULT NULL")
-                logger.info("Migration: added caller_id column to workflow_run")
+            for column, statement in _WORKFLOW_RUN_COLUMNS.items():
+                if column not in columns:
+                    conn.execute(statement)
+                    logger.info(f"Migration: added {column} column to workflow_run")
     except Exception as e:  # noqa: BLE001 — derived/recoverable; logged at debug (B4-RD-4)
         if _RUNNING_LEGACY_MIGRATION.get():
             raise
         logger.debug(f"workflow_run migration skipped: {e}")
+
+
+_WORKFLOW_RUN_STEP_COLUMNS = {
+    "call_fingerprint": "ALTER TABLE workflow_run_step ADD COLUMN call_fingerprint TEXT DEFAULT NULL",
+    "terminal_id": "ALTER TABLE workflow_run_step ADD COLUMN terminal_id TEXT DEFAULT NULL",
+    "reprompted": "ALTER TABLE workflow_run_step ADD COLUMN reprompted INTEGER DEFAULT NULL",
+    "error_kind": "ALTER TABLE workflow_run_step ADD COLUMN error_kind TEXT DEFAULT NULL",
+    "result_json": "ALTER TABLE workflow_run_step ADD COLUMN result_json TEXT DEFAULT NULL",
+}
 
 
 def _migrate_workflow_run_step() -> None:
@@ -2569,11 +2565,7 @@ def _migrate_workflow_run_step() -> None:
 
     try:
         with closing_transaction(sqlite3.connect(str(DATABASE_FILE))) as conn:
-            if _schema_change_pending(
-                conn,
-                "workflow_run_step",
-                ("call_fingerprint", "terminal_id", "reprompted", "error_kind", "result_json"),
-            ):
+            if _schema_change_pending(conn, "workflow_run_step", tuple(_WORKFLOW_RUN_STEP_COLUMNS)):
                 conn.execute("BEGIN IMMEDIATE")
             conn.execute(
                 "CREATE TABLE IF NOT EXISTS workflow_run_step ("
@@ -2588,31 +2580,10 @@ def _migrate_workflow_run_step() -> None:
                 ")"
             )
             columns = {row[1] for row in conn.execute("PRAGMA table_info(workflow_run_step)")}
-            if "call_fingerprint" not in columns:
-                conn.execute(
-                    "ALTER TABLE workflow_run_step ADD COLUMN call_fingerprint TEXT DEFAULT NULL"
-                )
-                logger.info("Migration: added call_fingerprint column to workflow_run_step")
-            if "terminal_id" not in columns:
-                conn.execute(
-                    "ALTER TABLE workflow_run_step ADD COLUMN terminal_id TEXT DEFAULT NULL"
-                )
-                logger.info("Migration: added terminal_id column to workflow_run_step")
-            if "reprompted" not in columns:
-                conn.execute(
-                    "ALTER TABLE workflow_run_step ADD COLUMN reprompted INTEGER DEFAULT NULL"
-                )
-                logger.info("Migration: added reprompted column to workflow_run_step")
-            if "error_kind" not in columns:
-                conn.execute(
-                    "ALTER TABLE workflow_run_step ADD COLUMN error_kind TEXT DEFAULT NULL"
-                )
-                logger.info("Migration: added error_kind column to workflow_run_step")
-            if "result_json" not in columns:
-                conn.execute(
-                    "ALTER TABLE workflow_run_step ADD COLUMN result_json TEXT DEFAULT NULL"
-                )
-                logger.info("Migration: added result_json column to workflow_run_step")
+            for column, statement in _WORKFLOW_RUN_STEP_COLUMNS.items():
+                if column not in columns:
+                    conn.execute(statement)
+                    logger.info(f"Migration: added {column} column to workflow_run_step")
     except Exception as e:  # noqa: BLE001 — derived/recoverable; logged at debug (B4-RD-4)
         if _RUNNING_LEGACY_MIGRATION.get():
             raise
@@ -2783,8 +2754,40 @@ def _migrate_workflow_run_indexes() -> None:
         logger.debug(f"workflow_run index migration skipped: {e}")
 
 
+_TERMINAL_COLUMNS = {
+    "description": "ALTER TABLE terminals ADD COLUMN description TEXT",
+    "allowed_tools": "ALTER TABLE terminals ADD COLUMN allowed_tools TEXT",
+    "shell_command": "ALTER TABLE terminals ADD COLUMN shell_command TEXT",
+    "caller_id": "ALTER TABLE terminals ADD COLUMN caller_id TEXT",
+    "engine": "ALTER TABLE terminals ADD COLUMN engine TEXT",
+    "provider_variant": "ALTER TABLE terminals ADD COLUMN provider_variant TEXT",
+    "group": 'ALTER TABLE terminals ADD COLUMN "group" TEXT',
+    "metadata": 'ALTER TABLE terminals ADD COLUMN "metadata" TEXT',
+    "working_directory": "ALTER TABLE terminals ADD COLUMN working_directory TEXT",
+    "deferred_init_failure": "ALTER TABLE terminals ADD COLUMN deferred_init_failure TEXT",
+    "initial_delivery": "ALTER TABLE terminals ADD COLUMN initial_delivery TEXT",
+    "deferred_init_external_owner": (
+        "ALTER TABLE terminals ADD COLUMN deferred_init_external_owner INTEGER NOT NULL DEFAULT 0"
+    ),
+    "deferred_init_runtime_reclaimed": (
+        "ALTER TABLE terminals ADD COLUMN deferred_init_runtime_reclaimed INTEGER NOT NULL DEFAULT 0"
+    ),
+    "session_incarnation_id": "ALTER TABLE terminals ADD COLUMN session_incarnation_id TEXT",
+    "model": "ALTER TABLE terminals ADD COLUMN model TEXT",
+    "model_honored": "ALTER TABLE terminals ADD COLUMN model_honored BOOLEAN",
+    "delegate_tools": "ALTER TABLE terminals ADD COLUMN delegate_tools TEXT",
+    "identity_verified": "ALTER TABLE terminals ADD COLUMN identity_verified BOOLEAN",
+    "runner_id": "ALTER TABLE terminals ADD COLUMN runner_id TEXT",
+}
+
+
 def _migrate_terminals_schema() -> None:
-    """Add terminal metadata columns to existing SQLite databases."""
+    """Add terminal metadata columns to existing SQLite databases.
+
+    ``delegate_tools`` stays nullable for legacy delegation ceilings, and
+    ``identity_verified`` stays nullable so legacy Kiro sessions are not
+    misidentified as failed verifications. ``group`` is quoted in its DDL.
+    """
     import sqlite3
 
     from cli_agent_orchestrator.constants import DATABASE_FILE
@@ -2794,86 +2797,15 @@ def _migrate_terminals_schema() -> None:
             if _schema_change_pending(
                 conn,
                 "terminals",
-                ("description", "allowed_tools", "shell_command", "caller_id", "runner_id"),
+                tuple(_TERMINAL_COLUMNS),
             ):
                 conn.execute("BEGIN IMMEDIATE")
             cursor = conn.execute("PRAGMA table_info(terminals)")
             columns = {row[1] for row in cursor.fetchall()}
-            if "description" not in columns:
-                conn.execute("ALTER TABLE terminals ADD COLUMN description TEXT")
-                logger.info("Migration: added description column to terminals table")
-            if "allowed_tools" not in columns:
-                conn.execute("ALTER TABLE terminals ADD COLUMN allowed_tools TEXT")
-                logger.info("Migration: added allowed_tools column to terminals table")
-            if "shell_command" not in columns:
-                conn.execute("ALTER TABLE terminals ADD COLUMN shell_command TEXT")
-                logger.info("Migration: added shell_command column to terminals table")
-            if "caller_id" not in columns:
-                conn.execute("ALTER TABLE terminals ADD COLUMN caller_id TEXT")
-                logger.info("Migration: added caller_id column to terminals table")
-            if "engine" not in columns:
-                conn.execute("ALTER TABLE terminals ADD COLUMN engine TEXT")
-                logger.info("Migration: added engine column to terminals table")
-            if "provider_variant" not in columns:
-                conn.execute("ALTER TABLE terminals ADD COLUMN provider_variant TEXT")
-                logger.info("Migration: added provider_variant column to terminals table")
-            if "group" not in columns:
-                # "group" is a SQL reserved word in some dialects but not SQLite;
-                # quoted defensively so this ALTER survives if that ever changes.
-                conn.execute('ALTER TABLE terminals ADD COLUMN "group" TEXT')
-                logger.info("Migration: added group column to terminals table")
-            if "metadata" not in columns:
-                conn.execute('ALTER TABLE terminals ADD COLUMN "metadata" TEXT')
-                logger.info("Migration: added metadata column to terminals table")
-            if "working_directory" not in columns:
-                conn.execute("ALTER TABLE terminals ADD COLUMN working_directory TEXT")
-                logger.info("Migration: added working_directory column to terminals table")
-            if "deferred_init_failure" not in columns:
-                conn.execute("ALTER TABLE terminals ADD COLUMN deferred_init_failure TEXT")
-                logger.info("Migration: added deferred_init_failure column to terminals table")
-            if "initial_delivery" not in columns:
-                conn.execute("ALTER TABLE terminals ADD COLUMN initial_delivery TEXT")
-                logger.info("Migration: added initial_delivery column to terminals table")
-            if "deferred_init_external_owner" not in columns:
-                conn.execute(
-                    "ALTER TABLE terminals ADD COLUMN deferred_init_external_owner "
-                    "INTEGER NOT NULL DEFAULT 0"
-                )
-                logger.info(
-                    "Migration: added deferred_init_external_owner column to terminals table"
-                )
-            if "deferred_init_runtime_reclaimed" not in columns:
-                conn.execute(
-                    "ALTER TABLE terminals ADD COLUMN deferred_init_runtime_reclaimed "
-                    "INTEGER NOT NULL DEFAULT 0"
-                )
-                logger.info(
-                    "Migration: added deferred_init_runtime_reclaimed column to terminals table"
-                )
-            if "session_incarnation_id" not in columns:
-                conn.execute("ALTER TABLE terminals ADD COLUMN session_incarnation_id TEXT")
-                logger.info("Migration: added session_incarnation_id column to terminals table")
-            if "model" not in columns:
-                conn.execute("ALTER TABLE terminals ADD COLUMN model TEXT")
-                logger.info("Migration: added model column to terminals table")
-            if "model_honored" not in columns:
-                conn.execute("ALTER TABLE terminals ADD COLUMN model_honored BOOLEAN")
-                logger.info("Migration: added model_honored column to terminals table")
-            if "delegate_tools" not in columns:
-                # Nullable on purpose: rows from before the column have no recorded
-                # ceiling and read back as None, which create_terminal treats as
-                # "bounded by its own allowed_tools" (utils/delegation.ceiling_from_row).
-                conn.execute("ALTER TABLE terminals ADD COLUMN delegate_tools TEXT")
-                logger.info("Migration: added delegate_tools column to terminals table")
-            if "identity_verified" not in columns:
-                # Nullable with no default (#1074): existing rows read back NULL, a
-                # legacy row, never False, so a Kiro pane running across the upgrade
-                # is not mistaken for one this version created and failed to verify.
-                conn.execute("ALTER TABLE terminals ADD COLUMN identity_verified BOOLEAN")
-                logger.info("Migration: added identity_verified column to terminals table")
-            if "runner_id" not in columns:
-                conn.execute("ALTER TABLE terminals ADD COLUMN runner_id TEXT")
-                logger.info("Migration: added runner_id column to terminals table")
+            for column, statement in _TERMINAL_COLUMNS.items():
+                if column not in columns:
+                    conn.execute(statement)
+                    logger.info(f"Migration: added {column} column to terminals table")
     except Exception as e:
         if _RUNNING_LEGACY_MIGRATION.get():
             raise
