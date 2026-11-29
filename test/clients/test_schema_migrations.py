@@ -389,9 +389,19 @@ def test_every_multi_ddl_migrator_rolls_back_second_statement(
         def execute(self, sql, *args, **kwargs):
             nonlocal attempts
             if sql.lstrip().upper().startswith(("ALTER", "CREATE", "DROP")):
-                attempts += 1
-                if attempts == 2:
-                    sql = "ALTER TABLE __no_such_table ADD COLUMN x TEXT"
+                existing = False
+                if "IF NOT EXISTS " in sql.upper():
+                    name = sql.upper().split("IF NOT EXISTS ", 1)[1].split()[0]
+                    existing = (
+                        super()
+                        .execute("SELECT 1 FROM sqlite_master WHERE name=?", (name.lower(),))
+                        .fetchone()
+                        is not None
+                    )
+                if not existing:
+                    attempts += 1
+                    if attempts == 2:
+                        sql = "ALTER TABLE __no_such_table ADD COLUMN x TEXT"
             return super().execute(sql, *args, **kwargs)
 
     def failing_connect(*args, **kwargs):
