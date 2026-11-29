@@ -219,6 +219,9 @@ def test_restart_migrator_failure_does_not_advise_restore(
     assert "retry" in message
     assert "restore" not in message
     assert "manifest" not in message
+    assert "the CAO release that last started this database (its recorded cao_version)" in str(
+        caught.value
+    )
     with sqlite3.connect(schema_db) as connection:
         assert (
             connection.execute("SELECT type, name, sql FROM sqlite_master ORDER BY name").fetchall()
@@ -716,6 +719,9 @@ def test_missing_required_unique_index_refuses_start(schema_db, monkeypatch):
     ) as refusal:
         database_module.init_db()
     assert "restore" not in str(refusal.value).lower()
+    assert "the CAO release that last started this database (its recorded cao_version)" in str(
+        refusal.value
+    )
 
 
 def test_missing_nonunique_index_only_warns(schema_db, monkeypatch, caplog):

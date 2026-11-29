@@ -450,7 +450,8 @@ def migrate(*, caller: str = "cli") -> None:
                     raise MigrationFailedError(
                         f"Legacy schema step failed: {error}; the failed step was rolled back "
                         "and the database is unchanged. Retry; if it fails again, reinstall "
-                        "the previous CAO release and report this (see docs/updating.md); "
+                        "the CAO release that last started this database (its recorded cao_version) "
+                        "and report this (see docs/updating.md); "
                         f"database: {path}"
                     ) from error
                 except Exception as error:
@@ -460,8 +461,9 @@ def migrate(*, caller: str = "cli") -> None:
                             raise refusal from error
                     raise MigrationFailedError(
                         f"Baseline verification failed: {error}; do not replace the current "
-                        "database with an older backup. Retry, or reinstall the previous "
-                        f"CAO release and report this (see docs/updating.md); database: {path}"
+                        "database with an older backup. Retry, or reinstall the CAO release "
+                        "that last started this database (its recorded cao_version) "
+                        f"and report this (see docs/updating.md); database: {path}"
                     ) from error
             from cli_agent_orchestrator.clients.database import _restrict_db_file_permissions
 

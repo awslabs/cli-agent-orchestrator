@@ -72,7 +72,8 @@ server is running: restart `cao-server` to let it complete the upgrade.
 If a legacy schema step fails on a routine restart after the baseline was
 already applied, its transaction rolls back and the database remains unchanged.
 Retry after resolving temporary SQLite problems; if it fails again, reinstall
-the previous CAO release and report the failure. **Do not restore an older
+the CAO release that last started this database (its recorded `cao_version`
+in `cao_schema_migrations`) and report the failure. **Do not restore an older
 backup for this case**: it predates successful writes to the current database.
 Restore advice on an interrupted initial upgrade instead refers to the pristine
 pre-upgrade snapshot.
