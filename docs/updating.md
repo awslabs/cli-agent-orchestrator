@@ -76,6 +76,9 @@ the previous CAO release and report the failure. **Do not restore an older
 backup for this case**: it predates successful writes to the current database.
 Restore advice on an interrupted initial upgrade instead refers to the pristine
 pre-upgrade snapshot.
+If baseline verification finds a missing required column or index on a routine
+restart, do not replace the database with an older backup either: report the
+schema gap and preserve the current database for diagnosis.
 
 If backup integrity verification fails, keep the original database and its
 sidecars untouched until every CAO process has stopped. Copy the damaged database

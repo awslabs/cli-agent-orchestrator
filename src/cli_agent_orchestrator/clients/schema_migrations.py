@@ -459,9 +459,9 @@ def migrate(*, caller: str = "cli") -> None:
                         if isinstance(refusal, SchemaRetryableError):
                             raise refusal from error
                     raise MigrationFailedError(
-                        f"Baseline verification failed: {error}; restore "
-                        f"{backup_path or 'a known-good backup'} "
-                        f"(see docs/updating.md); database: {path}"
+                        f"Baseline verification failed: {error}; do not replace the current "
+                        "database with an older backup. Retry, or reinstall the previous "
+                        f"CAO release and report this (see docs/updating.md); database: {path}"
                     ) from error
             from cli_agent_orchestrator.clients.database import _restrict_db_file_permissions
 
