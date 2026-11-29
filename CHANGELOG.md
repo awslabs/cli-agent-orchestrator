@@ -7,12 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-- **Script workflow steps show their terminal in the run view**. A script step kept its
-  terminal only in memory, so `GET /workflows/runs/{run_id}` gave `terminal_id: null` for every
-  script step, and the step's `/screen` and `/transcript` routes found no terminal. A script step
-  now records its terminal on its journal row, as a YAML step does. When the orphan sweep finds
-  no live run record, it reads these rows, and it closes a terminal only if the terminal's own
-  tmux object is still live.
+- **Kiro CLI: a failed response stream reads as ERROR**. When the response stream of a turn
+  fails, Kiro CLI 3.5.0 shows an error text and then its idle prompt. CAO read that turn as
+  completed, so a workflow step or a handoff ended as if the agent had answered. A PR review seat
+  then showed "the agent did not call workflow_return" as the cause. CAO now finds the two Kiro
+  texts for this failure, an unexpected error and a network failure, and the terminal reads as
+  ERROR.
 - **Approve & run no longer comes back after a run starts**. In the Workflows tab, a started run
   opens its page, and the launcher closed before it saved its cleared state. Going back to
   Workflows then showed the same, already approved plan again, and each click on Approve & run
