@@ -1298,7 +1298,13 @@ class MemoryService:
             tmp_path = wiki_path.parent / f".{wiki_path.stem}.tmp"
             tmp_path.write_text(new_content, encoding="utf-8")
             os.replace(str(tmp_path), str(wiki_path))
-            replaced_version = is_update and self._latest_version_replaced(new_content)
+            replaced_version = (
+                is_update
+                and id_match is not None
+                and len(self._topic_sections(new_content))
+                == len(self._topic_sections(existing_content)) + 1
+                and self._latest_version_replaced(new_content)
+            )
             sections = self._topic_sections(new_content) if replaced_version else []
             replaced_at = (
                 self._section_version(sections, len(sections) - 2, memory_id) if sections else None
@@ -1581,14 +1587,16 @@ class MemoryService:
         from cli_agent_orchestrator.services.settings_service import get_vault_config
         from cli_agent_orchestrator.services.vault.binding import resolve
 
-        binding = resolve(scope, scope_id, vault_config=get_vault_config())
-        if isinstance(binding, VaultBinding):
-            return {
-                "success": False,
-                "error_kind": "vault_mapped",
-                "error": "restore requires a native memory",
-            }
-        scope_id = binding.scope_id
+        vault_config = get_vault_config()
+        if vault_config.enabled:
+            binding = resolve(scope, scope_id, vault_config=vault_config)
+            if isinstance(binding, VaultBinding):
+                return {
+                    "success": False,
+                    "error_kind": "vault_mapped",
+                    "error": "restore requires a native memory",
+                }
+            scope_id = binding.scope_id
         not_found = {
             "success": False,
             "error_kind": "not_found",
@@ -1676,7 +1684,10 @@ class MemoryService:
                 _restore_expected_content=text,
             )
         except MemoryRestoreConflict:
-            current = self._topic_sections(wiki_path.read_text(encoding="utf-8"))
+            try:
+                current = self._topic_sections(wiki_path.read_text(encoding="utf-8"))
+            except FileNotFoundError:
+                return not_found
             if current and current[-1][1] == previous:
                 return {
                     "success": True,
@@ -4497,7 +4508,7 @@ class MemoryService:
                 file_content = resolved_wiki.read_text(encoding="utf-8")
 
                 # Query matching: check if query terms appear in content (case-insensitive)
-                if query and not _matches_all_terms(query, file_content):
+                if query and not _matches_all_terms(query, _strip_version_preamble(file_content)):
                     continue
 
                 # Parse memory from file
@@ -4754,7 +4765,9 @@ class MemoryService:
                 if not rel_parts:
                     continue
                 try:
-                    tokens = self._bm25_tokenize(wiki_file.read_text(encoding="utf-8"))
+                    tokens = self._bm25_tokenize(
+                        _strip_version_preamble(wiki_file.read_text(encoding="utf-8"))
+                    )
                 except Exception:
                     continue
                 file_scope = rel_parts[0]
@@ -4930,7 +4943,7 @@ class MemoryService:
         corpus_tokens: list[list[str]] = []
         contents: list[str] = []
         for wiki_file, _entry in candidates:
-            text = wiki_file.read_text(encoding="utf-8")
+            text = _strip_version_preamble(wiki_file.read_text(encoding="utf-8"))
             contents.append(text)
             corpus_tokens.append(self._bm25_tokenize(text))
         vault_memories: dict[int, Memory] = {}

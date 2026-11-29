@@ -1064,7 +1064,7 @@ def is_memory_content_links_enabled() -> bool:
 def is_memory_auto_supersede_enabled() -> bool:
     """Automatic supersede with undo: env > nested file value > False."""
     env = os.environ.get("CAO_MEMORY_SUPERSEDE_AUTO")
-    if env is not None:
+    if env is not None and env.strip():
         return env.strip().lower() in {"1", "true", "yes", "on"}
     try:
         supersede = get_memory_settings().get("supersede", {})

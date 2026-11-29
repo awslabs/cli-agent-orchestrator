@@ -5,6 +5,7 @@ import re
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -91,6 +92,54 @@ def test_repeating_entry_with_timestamp_subheading_does_not_report_replacement(s
     unchanged = run(service.store(body, key="relay", scope="global"))
     assert unchanged.superseded == []
     assert run(service.recall(scope="global"))[0].content == body
+
+
+def test_heading_inside_new_content_never_reports_partial_version(service):
+    run(service.store("Original.", key="relay", scope="global"))
+    revised = run(
+        service.store("New.\n\n## 2026-01-01T12:34:56Z\nExtra.", key="relay", scope="global")
+    )
+    assert revised.superseded == []
+
+
+def test_idless_topic_never_offers_unrestorable_hint(service):
+    original = run(service.store("Original.", key="relay", scope="global"))
+    path = Path(original.file_path)
+    path.write_text(re.sub(r"<!-- id: [^\n]+\n", "", path.read_text()))
+    revised = run(service.store("Revised.", key="relay", scope="global"))
+    assert revised.superseded == []
+
+
+def test_version_header_is_not_recall_searchable(service):
+    run(service.store("Original.", key="relay", scope="global"))
+    run(service.store("Revised.", key="relay", scope="global"))
+    assert run(service.recall(query="memory version", scope="global")) == []
+
+
+def test_real_store_rejects_stale_restore_preimage(service):
+    run(service.store("Original.", key="relay", scope="global"))
+    with pytest.raises(MemoryRestoreConflict):
+        run(
+            service.store(
+                "Revised.", key="relay", scope="global", _restore_expected_content="stale"
+            )
+        )
+
+
+def test_restore_deleted_during_store_returns_not_found(service, monkeypatch):
+    run(service.store("Original.", key="relay", scope="global"))
+    revised = run(service.store("Revised.", key="relay", scope="global"))
+    original_store = service.store
+
+    async def deleting_store(content, **kwargs):
+        Path(revised.file_path).unlink()
+        return await original_store(content, **kwargs)
+
+    monkeypatch.setattr(service, "store", deleting_store)
+    assert (
+        run(service.restore("relay", scope="global", version=version_from(revised)))["error_kind"]
+        == "not_found"
+    )
 
 
 def test_restore_reinstates_prior_type_and_tags_and_reverse_hint(service):
@@ -628,16 +677,15 @@ def test_restore_resolves_project_alias_before_native_lookup(service, tmp_path, 
     from cli_agent_orchestrator.services.vault import binding as vault_binding
 
     context = {"cwd": str(tmp_path / "real-project")}
+    monkeypatch.setattr(service, "resolve_scope_id", lambda scope, context: "old-alias")
     run(service.store("Original.", key="relay", scope="project", terminal_context=context))
     revised = run(service.store("Revised.", key="relay", scope="project", terminal_context=context))
-    actual_scope_id = revised.scope_id
+    assert revised.scope_id == "old-alias"
     real_resolve = vault_binding.resolve
-    resolved_ids = iter(["old-alias", actual_scope_id])
-    monkeypatch.setattr(service, "resolve_scope_id", lambda scope, context: next(resolved_ids))
 
     def resolve_alias(scope, scope_id, *, vault_config=None):
         if scope_id == "old-alias":
-            return vault_binding.NativeBinding(scope=scope, scope_id=actual_scope_id)
+            return vault_binding.NativeBinding(scope=scope, scope_id="other-project")
         return real_resolve(scope, scope_id, vault_config=vault_config)
 
     monkeypatch.setattr(vault_binding, "resolve", resolve_alias)
@@ -661,5 +709,6 @@ def test_restore_refuses_vault_mapped_scope(service, tmp_path, monkeypatch):
         mapping=FolderMapping(folder="notes", scope="global"),
     )
     monkeypatch.setattr(vault_binding, "resolve", lambda *args, **kwargs: mapped)
+    monkeypatch.setattr(settings_service, "get_vault_config", lambda: SimpleNamespace(enabled=True))
     result = run(service.restore("relay", scope="global", version="2020-01-01T00:00:00Z#0"))
     assert result["error_kind"] == "vault_mapped"

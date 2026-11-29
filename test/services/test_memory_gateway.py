@@ -41,6 +41,32 @@ def test_remote_memory_url_normalized(monkeypatch):
     assert memory_gateway.remote_memory_url() == "http://cao-supervisor:9889"
 
 
+def test_partial_write_gateway_preserves_superseded_hint(monkeypatch):
+    monkeypatch.setenv("CAO_MEMORY_API_URL", "http://memory-owner:9889")
+    response = Mock(status_code=500)
+    response.json.return_value = {
+        "error_kind": MemoryPartialWriteError.error_kind,
+        "partial_write": {
+            "key": "relay",
+            "scope": "global",
+            "scope_id": None,
+            "file_path": "/memory/relay.md",
+            "superseded": [
+                {
+                    "key": "relay",
+                    "scope": "global",
+                    "reason": "same_key",
+                    "undo": "memory_restore(...)",
+                }
+            ],
+        },
+    }
+    with patch.object(memory_gateway.requests, "post", return_value=response):
+        with pytest.raises(MemoryPartialWriteError) as error:
+            memory_gateway._post("/internal/memory/store", {})
+    assert error.value.superseded[0].undo == "memory_restore(...)"
+
+
 def test_remote_context_propagates_local_terminal_lookup_failure(monkeypatch):
     from cli_agent_orchestrator.clients import database
 

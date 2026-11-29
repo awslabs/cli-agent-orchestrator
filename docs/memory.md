@@ -362,6 +362,10 @@ replacements in append mode. Env override: `CAO_MEMORY_SUPERSEDE_AUTO`.
 Off produces no supersede audit lines; `memory_restore` is unavailable as an
 MCP tool and the internal restore route refuses requests while off. Registration
 is read at MCP server startup; restart the server after enabling the setting.
+For remote workers, enable the setting on both the worker MCP server and the
+memory owner before startup; otherwise the worker may receive an undo hint for
+a `memory_restore` tool it does not expose.
+
 The setting doesn't change the opt-in
 `memory.lifecycle.enabled` rules below, which apply to every active `supersedes`
 edge.

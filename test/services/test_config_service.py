@@ -44,6 +44,13 @@ class TestPrecedence:
     def test_returns_builtin_default_when_nothing_set(self, _isolated_settings):
         assert ConfigService.get("terminal.backend") == "tmux"
 
+    def test_supersede_registry_round_trip_and_empty_env(self, monkeypatch):
+        assert cs.ENV_REGISTRY["CAO_MEMORY_SUPERSEDE_AUTO"][0] == "memory.supersede.auto"
+        ConfigService.set("memory.supersede.auto", True)
+        assert ConfigService.get("memory.supersede.auto") is True
+        monkeypatch.setenv("CAO_MEMORY_SUPERSEDE_AUTO", "")
+        assert ConfigService.get("memory.supersede.auto") is True
+
     def test_file_value_beats_default(self, _isolated_settings):
         _isolated_settings["settings"].write_text(json.dumps({"terminal": {"backend": "herdr"}}))
         assert ConfigService.get("terminal.backend") == "herdr"

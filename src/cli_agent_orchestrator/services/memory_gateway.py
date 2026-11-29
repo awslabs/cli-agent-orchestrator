@@ -9,6 +9,7 @@ from typing import Any, Optional
 import requests
 
 from cli_agent_orchestrator.constants import MCP_REQUEST_TIMEOUT
+from cli_agent_orchestrator.models.memory import SupersededMemory
 from cli_agent_orchestrator.security.auth import get_local_bearer
 from cli_agent_orchestrator.services.elastic_worker_gateway import (
     elastic_worker_gateway_headers,
@@ -60,12 +61,18 @@ def _post(path: str, body: dict[str, Any]) -> dict[str, Any]:
                 if all(isinstance(partial.get(field), str) for field in required):
                     scope_id = partial.get("scope_id")
                     if scope_id is None or isinstance(scope_id, str):
-                        raise MemoryPartialWriteError(
+                        partial_error = MemoryPartialWriteError(
                             key=partial["key"],
                             scope=partial["scope"],
                             scope_id=scope_id,
                             file_path=partial["file_path"],
                         )
+                        if isinstance(partial.get("superseded"), list):
+                            partial_error.superseded = [
+                                SupersededMemory.model_validate(item)
+                                for item in partial["superseded"]
+                            ]
+                        raise partial_error
         if path == "/internal/memory/related" and error.get("error_kind") in {
             "not_found",
             "ambiguous_scope",

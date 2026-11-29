@@ -253,6 +253,7 @@ ENV_REGISTRY: Dict[str, Tuple[str, str, Any]] = {
     "CAO_MEMORY_EXPLAIN_ENABLED": ("memory.explain_enabled", "bool", True),
     "CAO_MEMORY_NON_ACCESSING_INSPECTION": ("memory.non_accessing_inspection", "bool", True),
     "CAO_MEMORY_LIFECYCLE_ENABLED": ("memory.lifecycle.enabled", "bool", False),
+    "CAO_MEMORY_SUPERSEDE_AUTO": ("memory.supersede.auto", "bool", False),
     "CAO_MEMORY_RELATIONSHIPS_CONTENT_LINKS": (
         "memory.relationships.content_links",
         "bool",
