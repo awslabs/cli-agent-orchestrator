@@ -469,6 +469,8 @@ def _close_journal_terminal(run_id: str, terminal_id: str) -> bool:
     ordinary terminal by its tmux session and window names, which a later terminal
     can reuse. The exact-identity probe reads the ``@cao_terminal_id`` stamped at
     creation instead, so a replacement that took over the names is never closed.
+    A live terminal keeps the names in its row, because the tmux client reverts a
+    window rename. So a replacement gets the names only after this terminal is gone.
     The probe and the teardown run under one ``session_lifecycle_lock``. A create
     takes the same lock, so no terminal can take over the names between them.
     Anything not proven fails closed: the sweep leaves that terminal alone.

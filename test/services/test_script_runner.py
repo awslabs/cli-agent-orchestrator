@@ -36,10 +36,10 @@ import logging
 import os
 import signal
 import sys
-import threading
+from contextlib import contextmanager
 from pathlib import Path
 from types import SimpleNamespace
-from typing import List, Optional
+from typing import Iterator, List, Optional, Tuple
 
 import pytest
 
@@ -1477,37 +1477,45 @@ async def test_journal_fallback_tears_down_only_a_proven_live_terminal(
 async def test_journal_fallback_probes_and_closes_under_one_session_lock(
     monkeypatch: pytest.MonkeyPatch,
 ):
-    """No create can take over the tmux names between the identity probe and the close.
+    """The identity probe and the close run inside one hold of the session's lock.
 
-    The close is by names, and a create holds the same session lifecycle lock. So a
-    create that starts during the probe ends only after the sweep closed the
-    terminal that the probe proved live.
+    The close is by names, and a create takes the same session lifecycle lock. So no
+    create can take over the names between the probe and the close.
     """
-    events: List[str] = []
-    creates: List[threading.Thread] = []
+    events: List[Tuple[str, str]] = []
 
-    def _create_in_the_same_session() -> None:
-        with session_lifecycle_lock("cao-s"):
-            events.append("create")
+    @contextmanager
+    def _recording_lock(session_name: str) -> Iterator[None]:
+        with session_lifecycle_lock(session_name):
+            events.append(("acquire", session_name))
+            try:
+                yield
+            finally:
+                events.append(("release", session_name))
 
     class _Backend:
         def cleanup_terminal_exact(
             self, terminal_id, session_name=None, window_name=None, *, close=True
         ):
-            events.append("probe")
-            create = threading.Thread(target=_create_in_the_same_session)
-            create.start()
-            create.join(timeout=0.2)  # a create that need not wait ends in this time
-            creates.append(create)
+            events.append(("probe", terminal_id))
             return TerminalCleanupResult(TerminalCleanupOutcome.STILL_PRESENT, "test")
 
-    def _fake_close(terminal_id, registry=None, *, end_reason):
-        events.append("close")
+    def _close(terminal_id, registry=None, *, end_reason):
+        events.append(("close", terminal_id))
         return True
 
-    # The close by names, through either teardown entry point.
-    for name in ("delete_terminal", "_delete_terminal_locked"):
-        monkeypatch.setattr(f"cli_agent_orchestrator.services.terminal_service.{name}", _fake_close)
+    def _close_that_takes_the_lock_again(terminal_id, registry=None, *, end_reason):
+        events.append(("close that takes the lock again", terminal_id))
+        return True
+
+    monkeypatch.setattr(script_runner, "session_lifecycle_lock", _recording_lock)
+    monkeypatch.setattr(
+        "cli_agent_orchestrator.services.terminal_service._delete_terminal_locked", _close
+    )
+    monkeypatch.setattr(
+        "cli_agent_orchestrator.services.terminal_service.delete_terminal",
+        _close_that_takes_the_lock_again,
+    )
     rows = [SimpleNamespace(terminal_id="term-live", state="running")]
     monkeypatch.setattr(script_runner.workflow_journal, "get_steps", lambda run_id: rows)
     monkeypatch.setattr(
@@ -1521,9 +1529,13 @@ async def test_journal_fallback_probes_and_closes_under_one_session_lock(
     workflow_service.run_registry.pop("run-journal-lock", None)
 
     await script_runner._reconcile_orphans("run-journal-lock")
-    creates[0].join(timeout=5)
 
-    assert events == ["probe", "close", "create"]
+    assert events == [
+        ("acquire", "cao-s"),
+        ("probe", "term-live"),
+        ("close", "term-live"),
+        ("release", "cao-s"),
+    ]
 
 
 # ---------------------------------------------------------------------------
