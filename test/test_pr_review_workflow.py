@@ -5404,6 +5404,9 @@ def test_one_review_job_of_each_engine_runs_in_each_slot(workflow: dict[Any, Any
         "queue": "max",
     }
     assert workflow["jobs"]["prepare"]["outputs"]["slot"] == "${{ steps.slot.outputs.slot }}"
+    # With another id, the output is empty, and every job of an engine waits in one group.
+    step = _step(workflow["jobs"]["prepare"], "Choose the review slot from the run number")
+    assert step["id"] == "slot"
 
 
 def _run_slot_step(
@@ -5473,8 +5476,8 @@ def test_an_invalid_number_of_slots_fails_prepare(
 
     assert result.returncode != 0
     assert (
-        "PR_REVIEW_SLOTS must be a whole number of 1 or more, with at most 18 digits."
-        in result.stdout
+        "PR_REVIEW_SLOTS must be a whole number of 1 or more, with no leading zero and at "
+        "most 18 digits." in result.stdout
     )
     assert not output.exists()
 

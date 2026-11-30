@@ -296,20 +296,23 @@ comment marker and posts nothing.
 
 By default, at most two `review` jobs of each engine run at a time, across all
 PRs. To change the number, set the repository variable `PR_REVIEW_SLOTS` to a
-whole number of 1 or more, with at most 18 digits:
+whole number of 1 or more, with no leading zero and at most 18 digits:
 
 ```bash
 gh variable set PR_REVIEW_SLOTS --body 4 --repo OWNER/REPO
 ```
 
 `prepare` puts each run in a slot from its run number: the slot is the
-remainder of the run number divided by the number of slots. So runs that start
-one after another use the slots in turn. One `review` job of each slot runs at
-a time. The `review` jobs of other runs in the same slot wait, in the order in
-which they began to wait. A job waits for its own slot, even when another slot
-is free. A change of the variable applies to the runs that start after it. If
-the value is not a whole number of 1 or more with at most 18 digits, `prepare`
-fails. The limit of 18 digits keeps the number in the range of bash arithmetic.
+remainder of the run number divided by the number of slots. Each engine has its
+own slots. In each slot, one `review` job of each engine runs at a time. The
+`review` jobs of other runs of that engine in the same slot wait, in the order
+in which they began to wait. A job waits for its own slot, even when another
+slot is free. Every run of the workflow takes the next run number, also a run
+of the other engine and a run that ends in `prepare`, for example for a draft
+PR. So two runs of one engine that start one after another can get the same
+slot, and the second run waits. A change of the variable applies to the runs
+that start after it. If the value is not a whole number of 1 or more, with no
+leading zero and at most 18 digits, `prepare` fails. The limit of 18 digits keeps the number in the range of bash arithmetic.
 GitHub keeps at most 100 waiting jobs in each slot and cancels a job past that
 limit. The time limit of a job starts when the job starts. A job that waited
 still reviews the head that `prepare` read, so a long wait can make the result
@@ -491,8 +494,9 @@ profiles and the PR, and all three come from the dispatched ref.
   Past a limit, the action fails, and the log says what it did not do.
 - One `review` job of each engine runs at a time in each slot. There are two
   slots, or the number in `PR_REVIEW_SLOTS`. A job waits for its own slot, even
-  when another slot is free. At most 100 jobs wait in each slot, and GitHub
-  cancels a job past that limit.
+  when another slot is free. Two runs of one engine can get the same slot,
+  because every run of the workflow takes a run number. At most 100 jobs wait
+  in each slot, and GitHub cancels a job past that limit.
 - `print-logs` reads at most the last 128,000 bytes of each file. It shows at
   most the last 200 lines and 32,000 characters of each part.
 
