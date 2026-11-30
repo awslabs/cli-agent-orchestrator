@@ -168,6 +168,78 @@ def test_exclusion_globs_match_root_case_insensitively_and_always_exclusions_any
     assert report.notes == ()
 
 
+def test_trailing_slash_directory_exclusions_match_nested_wildcard_and_double_star_paths() -> None:
+    # Nested directory trailing-slash patterns must match both the directory
+    # itself (for os.walk pruning) and every descendant without leaking into
+    # sibling prefixes or unanchored subtrees.
+    assert is_excluded_relpath("Mapped/Private", ("Mapped/Private/",))
+    assert is_excluded_relpath("MAPPED/PRIVATE/Secret.md", ("mapped/private/",))
+    assert is_excluded_relpath("Mapped/Private/Sub/Deep.md", ("Mapped/Private/",))
+    assert is_excluded_relpath("Mapped/Private/Secret.md", ("Mapped/Private///",))
+    assert is_excluded_relpath("Mapped/Café/Secret.md", ("Mapped/Cafe\u0301/",))
+    assert not is_excluded_relpath("Mapped/Private_Backup/Note.md", ("Mapped/Private/",))
+    assert not is_excluded_relpath("Other/Mapped/Private/Note.md", ("Mapped/Private/",))
+
+    # Leading **/-prefixed directory trailing-slash patterns must match at both
+    # vault root and any nested depth.
+    assert is_excluded_relpath("Private", ("**/Private/",))
+    assert is_excluded_relpath("Private/Secret.md", ("**/Private/",))
+    assert is_excluded_relpath("A/B/Private", ("**/Private/",))
+    assert is_excluded_relpath("A/B/Private/C/Secret.md", ("**/Private/",))
+    assert not is_excluded_relpath("A/MyPrivate/Secret.md", ("**/Private/",))
+    assert not is_excluded_relpath("A/Private_Other/Secret.md", ("**/Private/",))
+
+    # Wildcard directory trailing-slash patterns (single-segment and nested).
+    assert is_excluded_relpath("Drafts-2026", ("Drafts*/",))
+    assert is_excluded_relpath("Mapped/Drafts-2026/Note.md", ("Drafts*/",))
+    assert not is_excluded_relpath("Mapped/My-Drafts/Note.md", ("Drafts*/",))
+    assert is_excluded_relpath("Mapped/2026-Private", ("Mapped/202*-Private/",))
+    assert is_excluded_relpath("Mapped/2026-Private/Secret.md", ("Mapped/202*-Private/",))
+
+    # Degenerate slash-only pattern must not accidentally exclude everything.
+    assert not is_excluded_relpath("Mapped/Healthy.md", ("/",))
+
+
+def test_scan_prunes_nested_and_wildcard_trailing_slash_exclusions_before_open(
+    tmp_path, monkeypatch
+) -> None:
+    root = tmp_path / "vault"
+    root.mkdir()
+    (root / "CAO").mkdir()
+    mapped = root / "Mapped"
+    (mapped / "Private" / "Sub").mkdir(parents=True)
+    (mapped / "Private" / "Secret.md").write_text("secret", encoding="utf-8")
+    (mapped / "Private" / "Sub" / "Deep.md").write_text("deep secret", encoding="utf-8")
+    (mapped / "Drafts-2026").mkdir()
+    (mapped / "Drafts-2026" / "Scratch.md").write_text("draft", encoding="utf-8")
+    (mapped / "Private_Public").mkdir()
+    (mapped / "Private_Public" / "Visible.md").write_text("visible", encoding="utf-8")
+    (mapped / "Healthy.md").write_text("healthy", encoding="utf-8")
+
+    vault = _vault(root)
+    vault.exclude = ["Mapped/Private/", "**/Drafts*/"]
+
+    opened: list[str] = []
+    from cli_agent_orchestrator.services.vault import scan
+
+    original_open = scan.os.open
+
+    def tracked_open(path, *args, **kwargs):
+        opened.append(str(path))
+        return original_open(path, *args, **kwargs)
+
+    monkeypatch.setattr(scan.os, "open", tracked_open)
+    report = scan_vault(vault)
+
+    assert all("Private/Secret.md" not in path for path in opened)
+    assert all("Private/Sub/Deep.md" not in path for path in opened)
+    assert all("Drafts-2026" not in path for path in opened)
+    assert {note.vault_relpath for note in report.notes} == {
+        "Mapped/Healthy.md",
+        "Mapped/Private_Public/Visible.md",
+    }
+
+
 def test_fixture_parser_and_sync_refusals_are_reported_with_their_specific_codes(
     tmp_path,
 ):

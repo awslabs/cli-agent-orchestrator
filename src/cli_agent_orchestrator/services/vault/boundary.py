@@ -48,14 +48,27 @@ def is_excluded_relpath(relpath: str, exclude: Sequence[str]) -> bool:
     return any(_posix_glob_matches(folded_path, pattern) for pattern in patterns)
 
 
+def _fnmatch_path(path: str, pattern: str) -> bool:
+    if fnmatch.fnmatchcase(path, pattern):
+        return True
+    stripped = pattern
+    while stripped.startswith("**/"):
+        stripped = stripped[3:]
+        if fnmatch.fnmatchcase(path, stripped):
+            return True
+    return False
+
+
 def _posix_glob_matches(path: str, pattern: str) -> bool:
     if pattern.endswith("/"):
         directory = pattern.rstrip("/")
-        return any(component == directory for component in path.split("/"))
+        if not directory:
+            return False
+        if "/" not in directory:
+            return any(fnmatch.fnmatchcase(component, directory) for component in path.split("/"))
+        return _fnmatch_path(path, directory) or _fnmatch_path(path, f"{directory}/*")
     if "/" not in pattern and any(
         fnmatch.fnmatchcase(component, pattern) for component in path.split("/")
     ):
         return True
-    return fnmatch.fnmatchcase(path, pattern) or (
-        pattern.startswith("**/") and fnmatch.fnmatchcase(path, pattern[3:])
-    )
+    return _fnmatch_path(path, pattern)
