@@ -22,6 +22,9 @@ uv run pytest -m "not e2e and not integration" -v   # fast inner loop
 `HOME` and tmux. [CONTRIBUTING.md](CONTRIBUTING.md) covers the type-checking ratchet and PR rules.
 [CODEBASE.md](CODEBASE.md) is the map of the source tree.
 
+In CAO checkouts, keep `memory.injection.write_project_files` off: enabling it lets the
+Codex memory plugin write memory into the tracked `AGENTS.md`.
+
 ## Update rule
 
 If a change alters how an area behaves, update that area's feature-map entry in the same PR.
