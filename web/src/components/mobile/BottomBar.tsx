@@ -2,8 +2,9 @@ import { Bot, Inbox, Plus, Menu } from 'lucide-react'
 import type { PrimaryKey, ShellKey } from '../../router'
 
 // The phone bottom bar (below the lg breakpoint): the four things a phone user
-// does most, in thumb reach. Each target is at least 44x44 px and the bar pads
-// for the home indicator. Desktop keeps its tab strip and never shows this.
+// does most, in thumb reach. Agents lights for Home and the Sessions list. Each
+// target is at least 44x44 px and the bar pads for the home indicator. Desktop
+// keeps its tab strip and never shows this.
 
 const ITEMS: { key: PrimaryKey; route: ShellKey; label: string; short: string; icon: React.ReactNode }[] = [
   { key: 'overview', route: 'home', label: 'Agents', short: 'Agents', icon: <Bot size={20} aria-hidden="true" /> },
