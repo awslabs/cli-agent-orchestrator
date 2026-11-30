@@ -218,3 +218,43 @@ def test_the_two_create_calls_are_the_only_opt_ins_to_directory_creation():
 def test_the_parser_fails_loudly_on_an_unknown_client_function():
     with pytest.raises(AssertionError, match="not found"):
         client_request("noSuchClientFunction")
+
+
+# The keys the phone answer bar sends, read from the component itself so a
+# renamed or added key is checked against the route's allowlist here.
+MESSAGE_BAR_TSX = API_TS.parent / "components" / "mobile" / "MessageBar.tsx"
+PHONE_KEYS = re.findall(r"key: '([A-Za-z0-9-]+)'", MESSAGE_BAR_TSX.read_text(encoding="utf-8"))
+
+
+class TestPhoneAnswerBarKeys:
+    """``MessageBar``'s key replies -> ``api.sendKey`` -> ``POST /terminals/{id}/key``."""
+
+    def test_the_client_posts_the_key_route(self):
+        method, template = client_request("sendKey")
+        assert method == "POST"
+        assert template == "/terminals/${encodeURIComponent(id)}/key?key=${encodeURIComponent(key)}"
+
+    def test_the_answer_bar_sends_the_keys_a_phone_keyboard_lacks(self):
+        # Guards the regex above: if it stops matching, the route test below
+        # would silently check nothing.
+        assert sorted(PHONE_KEYS) == ["Down", "Enter", "Escape", "Up"]
+
+    @pytest.mark.parametrize("key", PHONE_KEYS)
+    def test_the_shipped_request_is_accepted_by_the_real_route(self, client, key):
+        method, template = client_request("sendKey")
+        url = render(template, {"id": "c0ffee01", "key": key})
+        with patch(f"{_TS}.send_special_key", return_value=True) as send:
+            response = client.request(method, url)
+        assert response.status_code == 200, (url, response.text)
+        assert response.json() == {"success": True}
+        send.assert_called_once_with("c0ffee01", key)
+
+    def test_a_key_outside_the_tmux_names_is_refused(self, client):
+        # Why the bar sends "Escape", not the "Esc" it shows: the route takes
+        # tmux key names only and refuses anything else before touching tmux.
+        method, template = client_request("sendKey")
+        url = render(template, {"id": "c0ffee01", "key": "Esc"})
+        with patch(f"{_TS}.send_special_key") as send:
+            response = client.request(method, url)
+        assert response.status_code == 400, response.text
+        send.assert_not_called()
