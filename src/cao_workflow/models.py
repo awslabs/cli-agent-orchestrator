@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Optional
 
 
 @dataclass(frozen=True)
@@ -15,7 +15,9 @@ class StepHandle:
     """
 
     step_id: str
-    terminal_id: str
+    terminal_id: Optional[str]
+    """``None`` only on a replayed handle whose stored attempt failed before its
+    terminal existed."""
     output: Any
     status: str
     replayed: bool = False

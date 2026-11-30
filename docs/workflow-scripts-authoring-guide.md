@@ -53,7 +53,8 @@ emit_output({"reviewed": True})
   exists**. That flag is the only thing standing between you and reading,
   writing to, or waiting on a dead id, so check it before you touch
   `.terminal_id`. It defaults to `False`, so a `StepHandle` you construct
-  yourself in a test keeps working unchanged.
+  yourself in a test keeps working unchanged. A replayed `.terminal_id` is
+  `None` when the stored attempt failed before its terminal existed.
 - **`emit_output(value)`** prints the run-level `CAO_WORKFLOW_OUTPUT:{json}`
   sentinel line the server scans once your script exits — a one-line
   convenience so you never hand-format the prefix/JSON encoding yourself.

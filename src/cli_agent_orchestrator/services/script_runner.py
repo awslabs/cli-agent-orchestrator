@@ -523,11 +523,11 @@ async def _reconcile_orphans(run_id: str) -> None:
     Keyed off the IN-FLIGHT step set (not a single ``current_step_id``) so
     concurrent fan-out terminals are all reclaimed (Q4=A, BR-14). The live source
     of ``terminal_id`` is the in-memory ``ScriptRunRecord.step_states`` (BR-31
-    fallback 5b, code-generation-plan CONTRADICTION #5): a crash means the API
-    process (and its child terminals) are gone anyway, so the durable case is
-    moot. Falls back to the journal's step rows if no live record is present, and
-    then tears down only a terminal whose own backend object is proven live under the
-    session lifecycle lock (``_close_journal_terminal``).
+    fallback 5b, code-generation-plan CONTRADICTION #5). Falls back to the journal's
+    step rows if no live record is present. A terminal can outlive the API process,
+    so such a row can still name a live terminal. The fallback therefore tears down
+    only a terminal whose own backend object is proven live under the session
+    lifecycle lock (``_close_journal_terminal``).
 
     Honors the project non-blocking Mandate: every failure is logged + swallowed
     (``# noqa: BLE001``) — a teardown failure NEVER fails the run (INV-4).

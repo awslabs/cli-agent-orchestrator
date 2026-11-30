@@ -1737,3 +1737,39 @@ class TestEachRequestSettlesItsOwnTerminal:
         envelope = parse_envelope(row.result_json)
         assert envelope is not None
         assert envelope.terminal_id is None
+
+    def test_a_skip_replays_a_failure_that_names_no_terminal(self, client):
+        """A ``skip`` accepts the stored failure. That envelope names no terminal, so the
+        replayed response names none, and the route writes nothing."""
+        run_id = "run-skip-no-terminal"
+        body = _body(env_vars=_env(run_id))
+        _register_run(run_id)
+        fingerprint = _route_fingerprint(body)
+
+        async def _run(*_args, **_kwargs):
+            env = _env(run_id)
+            script_runner.make_step_terminal_recorder(env)("terminal-a", fingerprint)
+            settle = script_runner.record_step_completion(env)
+            assert settle is not None
+            settle("terminal-a", None, "the answer", None, None)
+            raise TerminalLimitError("node is at CAO_MAX_TERMINALS")
+
+        with patch(_RUN_STEP, new=AsyncMock(side_effect=_run)):
+            assert client.post(TERMINALS_RUN_STEP_ROUTE, json=body).status_code == 429
+
+        halted = client.post(TERMINALS_RUN_STEP_ROUTE, json=body)
+        assert halted.status_code == 409
+        assert halted.json()["detail"]["rule"] == HaltRule.OUTCOME_FAILED.value
+
+        workflow_journal.apply_decisions(run_id, {"s1": "skip"})
+        before = _raw_row(run_id)
+        with patch(_RUN_STEP, new=AsyncMock(return_value=_ok_result())) as m_run:
+            resp = client.post(TERMINALS_RUN_STEP_ROUTE, json=body)
+
+        assert resp.status_code == 200, resp.text
+        data = resp.json()
+        assert data["replayed"] is True
+        assert data["terminal_id"] is None
+        assert data["status"] == "failed"
+        m_run.assert_not_awaited()
+        assert _raw_row(run_id) == before

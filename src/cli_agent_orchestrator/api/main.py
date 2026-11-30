@@ -878,7 +878,12 @@ class RunStepResponse(BaseModel):
     happened at all (issue #583, FR-1).
     """
 
-    terminal_id: str
+    terminal_id: Optional[str] = Field(
+        description=(
+            "The terminal the step ran in. Null only on a replayed response whose "
+            "stored attempt failed before its terminal existed."
+        ),
+    )
     last_message: str
     status: str
     torn_down: bool = Field(
@@ -6278,8 +6283,9 @@ async def _record_job_state(job_id: Optional[str], state: str, **fields: Any) ->
 @app.post(
     TERMINALS_RUN_STEP_ROUTE,
     response_model=RunStepResponse,
-    # The two #1225 keep fields are the only Optional ones, so this keeps every
-    # response body without a keep byte-identical to the one before #1225.
+    # This drops the two #1225 keep fields when unset, so every response body without
+    # a keep stays byte-identical to the one before #1225. ``terminal_id`` can be None
+    # only on a replay, and the replay branch builds its own body to keep it as null.
     response_model_exclude_none=True,
     summary="Run one agent step (shared substrate)",
     description=(
@@ -6301,7 +6307,7 @@ async def run_step(
     background_tasks: BackgroundTasks,
     body: RunStepRequest,
     _scopes: List[str] = Depends(require_any_scope(SCOPE_WRITE, SCOPE_ADMIN)),
-) -> RunStepResponse:
+) -> RunStepResponse | JSONResponse:
     """Run a single agent step through the shared substrate (N0, #312).
 
     This is the combined server-side endpoint both step callers converge on:
@@ -6583,19 +6589,6 @@ async def run_step(
                         f"step '{decide_step_id}': the replay gate returned REPLAY "
                         f"with no result envelope"
                     )
-                if envelope.terminal_id is None:  # pragma: no cover — see comment
-                    # Unreachable through the shipped writers: a REPLAY verdict
-                    # requires a current-scheme ``call_fingerprint`` on the row, only
-                    # ``begin_step`` writes that column, and its one caller sets
-                    # ``StepRunState.terminal_id`` in the same statement — so a row
-                    # that can replay always carries the id its envelope was built
-                    # with. Raised rather than substituting a fake id, because
-                    # ``RunStepResponse.terminal_id`` is a non-optional ``str`` and
-                    # inventing one would be worse than failing.
-                    raise RuntimeError(
-                        f"step '{decide_step_id}': the stored result envelope carries "
-                        f"no terminal id, so no replayed response can be built"
-                    )
                 # Make the replayed step visible in the run's step list before answering
                 # (F4). In memory only — no terminal, no journal write, so BR-4 holds. Before
                 # the return rather than after it for the obvious reason, and best-effort so a
@@ -6603,12 +6596,23 @@ async def run_step(
                 _record_replayed_step()
                 # ``replayed=True`` is the mitigation for the dead id (SR-4): the
                 # terminal named here no longer exists, and the flag is the only
-                # thing that stops a consumer probing it.
-                return RunStepResponse(
+                # thing that stops a consumer probing it. The id is None when the
+                # stored attempt failed before its terminal existed (a ``skip``
+                # decision replays such a failure), and the response then names no
+                # terminal rather than an invented one. The body is built here
+                # because ``response_model_exclude_none`` would drop a None id, and
+                # the field is required: the shim reads it by indexing.
+                replay = RunStepResponse(
                     terminal_id=envelope.terminal_id,
                     last_message=envelope.last_message,
                     status=envelope.status,
                     replayed=True,
+                )
+                return JSONResponse(
+                    content={
+                        "terminal_id": None,
+                        **replay.model_dump(mode="json", exclude_none=True),
+                    }
                 )
             if decision.verdict is step_replay.ReplayVerdict.DIVERGED:
                 # FR-3's surfacing. NO fingerprint travels with it, and none can be
