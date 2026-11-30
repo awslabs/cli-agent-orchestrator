@@ -4,7 +4,7 @@ sidebar_position: 6
 
 # Herdr App Backend
 
-:::caution Experimental
+:::caution[Experimental]
 The `herdr-app` backend is opt-in. The default backend is tmux. Report problems at [github.com/awslabs/cli-agent-orchestrator/issues](https://github.com/awslabs/cli-agent-orchestrator/issues).
 :::
 
@@ -79,7 +79,7 @@ A root terminal (for example one from `cao launch`) has no `cao.caller`. Neither
 
 `cao.home` identifies the cao-server: the first 16 hex digits of the SHA-256 of its resolved CAO home directory (`CAO_HOME_DIR`). Several cao-servers with different homes can share one core, and each one sees, reconciles, and kills only the terminals with its own `cao.home`.
 
-:::note Version
+:::note[Version]
 The role and waiting labels, and the flow routes that the dedicated window uses to create and edit schedules (`POST /flows/validate` and `PUT /flows/{name}`), are not in v2.5.5. They need a cao-server newer than that release.
 :::
 
