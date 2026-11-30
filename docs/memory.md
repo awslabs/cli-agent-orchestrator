@@ -617,9 +617,18 @@ hand-authored lines available for parsing. Generated links use
 use their scope ID as the folder; global notes use `global`. A hand-written
 bullet in that exact generated shape is also treated as generated; use
 `[[key]]` for an authored link. A `../<folder>/` link is cross-scope when the
-folder is neither the note's scope name nor its scope ID. With the setting on,
-compilation hides the `## See Also` section from the model and writes authored
+folder is neither the note's scope name nor its scope ID. Memory content-link
+edges omit links inside the older any-indentation fence
+toggle and inside top-level CommonMark fences; vault link extraction also reads
+top-level CommonMark fences. A heading with trailing spaces or a tab is not
+the exact `## See Also` section and remains authored content. With the setting
+on, compilation hides the `## See Also` section from the model and writes authored
 lines back afterward, including fenced blocks and their markers.
+The compiler preserves every line inside the older any-indentation fence
+toggle (including blank lines and nested blocks) and additionally protects
+top-level CommonMark fenced lines. It deduplicates authored lines and drops
+canonical generated bullets only outside those protected regions. Repeated
+fenced blocks may therefore remain repeated; this avoids losing authored text.
 
 Existing notes can be indexed after opting in by running `cao memory repair --apply`.
 Set the option to `true` (or set

@@ -6,6 +6,7 @@ import re
 from dataclasses import dataclass
 from typing import Mapping, Optional
 
+from cli_agent_orchestrator.services.vault.fences import strip_fenced_code
 from cli_agent_orchestrator.services.vault.findings import FindingCode
 
 MAX_BODY_WIKILINKS = 1000
@@ -13,11 +14,6 @@ MAX_LINK_TARGET_CHARS = 256
 _WIKILINK = re.compile(r"(?P<embed>!)?\[\[(?P<target>[^\]\r\n]+)\]\]")
 _INLINE_MD_LINK = re.compile(
     r"(?<![!\\])\[[^\]\\\r\n]{0,256}\]" r"\((?P<destination>[^\s()\\\r\n]{1,256})\)"
-)
-_FENCED_CODE = re.compile(
-    r"^[ ]{0,3}(?P<marker>(?P<tick>`{3,})|~{3,})(?(tick)[^`\r\n]*|[^\r\n]*)"
-    r"(?:\r?\n.*?^[ ]{0,3}(?P=marker)(?(tick)`*|~*)[ \t]*(?=\r?\n|$)|\r?\n.*\Z|$)",
-    re.DOTALL | re.MULTILINE,
 )
 _INLINE_CODE = re.compile(r"`[^`\r\n]*`")
 
@@ -49,7 +45,7 @@ class LinkExtraction:
 
 def extract_wikilinks(text: str) -> LinkExtraction:
     """Extract up to 1000 supported body links outside fenced and inline code."""
-    prose = _INLINE_CODE.sub("", _FENCED_CODE.sub("", text))
+    prose = _INLINE_CODE.sub("", strip_fenced_code(text))
     positioned = [
         (match.start(), bool(match.group("embed")), match.group("target"), False)
         for match in _WIKILINK.finditer(prose)

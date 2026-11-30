@@ -229,6 +229,12 @@ def test_fence_closure_requires_matching_marker_and_clean_line(content, expected
     )
 
 
+@pytest.mark.parametrize("marker", ["`", "~"])
+def test_shorter_commonmark_fence_cannot_close_longer_opener(marker) -> None:
+    text = f"{marker * 4}\n[[hidden]]\n{marker * 3}\n[[also-hidden]]"
+    assert extract_wikilinks(text).links == ()
+
+
 def test_relative_inline_resolution_requires_source_and_matches_exact_source_relative_path():
     candidates = (
         LinkCandidate(
