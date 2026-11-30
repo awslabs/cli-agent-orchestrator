@@ -107,23 +107,62 @@ test("The top-left says CAO: the text the brand mod draws beside the logo is the
 const MARK_LIGHT = "mods/cao-window-brand/cao-mark.svg";
 const MARK_DARK = "mods/cao-window-brand/cao-mark-dark.svg";
 
-// ---- folding the left sidebar, and the traffic lights ----
-// The window's sidebar has no rail (its minimum is 200 px), so the fold button hides the column (`sidebarFold`), and the top bar leaves
-// the macOS traffic lights the room Herdr's own tabs leave (`topBarInset`, mods/tabs/main.js:128-130 of Herdr).
+// ---- folding the left sidebar to a rail, and the traffic lights ----
+// The fold button resizes the column to Herdr's own rail, 76 px on macOS and 44 px elsewhere, and back to the width it kept (`sidebarFold`).
+// The rail goes by the width alone, under 160 px, as Herdr's `narrow` does (`sidebarIsRail`), so a drag of the edge gives it too. Cmd-B still
+// hides the column (`sidebarHidden`). The top bar leaves the macOS traffic lights the room Herdr's own tabs leave (`topBarInset`,
+// mods/tabs/main.js:128-130 of Herdr).
 const tree = (sidebar) => freeze({ id: "root", traffic_lights: [12, 16], children: [{ id: "sidebar", ...sidebar, children: [{ id: "brand" }] }, { id: "work" }] });
 const MAC = freeze({ platform: "macos", titlebar: "none", fullscreen: false });
+const resize = (px, extra = {}) => ({ command: "layout.resize", args: { id: "sidebar", px }, ...extra });
 
-test("Fold: the button hides the sidebar at any width it can have, instead of asking for a rail the 200 px minimum clamps", () => {
-  for (const px of [200, 268, 299, 640]) assert.deepEqual(S.sidebarFold(tree({ size: { px }, min: 200 }), 268), { command: "layout.hide", args: { id: "sidebar" } }, `${px} px`);
-  assert.deepEqual(S.sidebarFold(tree({ size: { weight: 1 } }), 268), { command: "layout.hide", args: { id: "sidebar" } }, "a width that is not px is not a rail");
-  assert.deepEqual(S.sidebarFold(null, 268), { command: "layout.hide", args: { id: "sidebar" } });
+test("Fold from a wide sidebar: a rail of 76 px on macOS and 44 px elsewhere, and the width it had is kept to come back to", () => {
+  for (const px of [160, 200, 268, 299, 640]) {
+    assert.deepEqual(S.sidebarFold(tree({ size: { px }, min: 44 }), undefined, "macos"), resize(76, { remember: px, folded: true }), `${px} px on macOS`);
+    assert.deepEqual(S.sidebarFold(tree({ size: { px }, min: 44 }), 500, "linux"), resize(44, { remember: px, folded: true }), `${px} px elsewhere`);
+  }
+  assert.deepEqual(S.sidebarFold(tree({ size: { px: 268 } }), 268, undefined), resize(44, { remember: 268, folded: true }), "no platform is not macOS");
+  assert.deepEqual(S.sidebarFold(tree({ size: { weight: 1 } }), 268, "macos"), resize(76, { remember: null, folded: true }), "a width that is not px keeps nothing");
+  assert.deepEqual(S.sidebarFold(null, 268, "macos"), resize(76, { remember: null, folded: true }));
+  assert.deepEqual([S.sidebarRailPx("macos"), S.sidebarRailPx("linux"), S.sidebarRailPx(undefined)], [76, 44, 44]);
 });
 
-test("Fold: a sidebar an earlier fold left at the rail width (under 160 px) gets the width it had back, or 268", () => {
-  assert.deepEqual(S.sidebarFold(tree({ size: { px: 76 }, min: 200 }), 299), { command: "layout.resize", args: { id: "sidebar", px: 299 } });
-  assert.deepEqual(S.sidebarFold(tree({ size: { px: 44 } }), 299), { command: "layout.resize", args: { id: "sidebar", px: 299 } });
-  for (const saved of [undefined, null, NaN, 76, "299"]) assert.deepEqual(S.sidebarFold(tree({ size: { px: 76 } }), saved), { command: "layout.resize", args: { id: "sidebar", px: 268 } }, String(saved));
+test("Fold from a rail: the width kept comes back, 268 when none was kept or the kept one is itself a rail", () => {
+  for (const px of [44, 76, 100, 159]) {
+    assert.deepEqual(S.sidebarFold(tree({ size: { px }, min: 44 }), 299, "macos"), resize(299, { remember: null, folded: false }), `${px} px`);
+    for (const saved of [undefined, null, NaN, 76, 159, "299"]) assert.deepEqual(S.sidebarFold(tree({ size: { px } }), saved, "macos"), resize(268, { remember: null, folded: false }), `${px} px, saved ${String(saved)}`);
+  }
+  assert.deepEqual(S.sidebarFold(tree({ size: { px: 76 } }), 160, "macos"), resize(160, { remember: null, folded: false }), "160 px is a full sidebar");
+});
+
+test("Fold never hides: the button resizes, and only Cmd-B's layout.hide hides the column", () => {
+  for (const sb of [{ size: { px: 268 } }, { size: { px: 76 } }, { size: { weight: 1 } }, {}]) {
+    for (const platform of ["macos", "linux"]) assert.equal(S.sidebarFold(tree(sb), 268, platform).command, "layout.resize");
+  }
+});
+
+test("The rail goes by the width alone, under 160 px, like Herdr's own narrow: a drag of the edge gives it, a sidebar with no px width does not", () => {
   assert.equal(S.SIDEBAR_RAIL_PX, 160, "Herdr's rail rule (workspace-chrome/main.js:15)");
+  assert.equal(S.SIDEBAR_DEFAULT_PX, 268);
+  for (const px of [44, 76, 100, 159.9]) assert.equal(S.sidebarIsRail(tree({ size: { px } })), true, `${px} px`);
+  for (const px of [160, 200, 268, 640]) assert.equal(S.sidebarIsRail(tree({ size: { px } })), false, `${px} px`);
+  for (const sb of [{ size: { weight: 1 } }, {}, { size: { px: "76" } }, { size: { px: NaN } }]) assert.equal(S.sidebarIsRail(tree(sb)), false, JSON.stringify(sb));
+  assert.equal(S.sidebarIsRail(null), false);
+  assert.equal(S.sidebarIsRail({ id: "root", children: [] }), false, "no sidebar in the layout");
+  assert.deepEqual([S.sidebarWidth(tree({ size: { px: 76 } })), S.sidebarWidth(tree({})), S.sidebarWidth(null)], [76, null, null]);
+});
+
+test("The brand row's rail form: nothing fits beside the macOS traffic lights at 76 px, the mark fits at 44 px elsewhere, and the fold button only off macOS", () => {
+  assert.deepEqual(S.brandRail(MAC, 76), { left: 76, mark: false, fold: false }, "the lights fill the row, as in Herdr's own rail");
+  assert.deepEqual(S.brandRail(MAC, 44), { left: 76, mark: false, fold: false });
+  assert.deepEqual(S.brandRail(MAC, 102), { left: 76, mark: true, fold: false }, "a wider rail leaves room after the lights, and still no fold button on macOS");
+  assert.deepEqual(S.brandRail(MAC, 159), { left: 76, mark: true, fold: false });
+  assert.deepEqual(S.brandRail({ platform: "macos", fullscreen: true }, 76), { left: 6, mark: true, fold: false }, "no lights in fullscreen, but Herdr's rule: no fold button on macOS");
+  assert.deepEqual(S.brandRail({ platform: "linux" }, 44), { left: 6, mark: true, fold: false }, "44 px: the mark only");
+  assert.deepEqual(S.brandRail({ platform: "linux" }, 61), { left: 6, mark: true, fold: false });
+  assert.deepEqual(S.brandRail({ platform: "linux" }, 62), { left: 6, mark: true, fold: true }, "mark, gap and button fit from 62 px");
+  assert.deepEqual(S.brandRail(undefined, 100), { left: 6, mark: true, fold: true });
+  for (const px of [undefined, null, NaN]) assert.deepEqual(S.brandRail(MAC, px), { left: 76, mark: false, fold: false }, String(px));
 });
 
 test("Sidebar hidden: only a sidebar marked hidden", () => {

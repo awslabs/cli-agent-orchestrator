@@ -25,7 +25,7 @@ Frames of the CAO window, taken with `herdr-app shot` at the window's 1280 by 82
 | [19-discard-form-dark.png](19-discard-form-dark.png) | "Discard this form?" when a form with edits is closed. |
 | [20-run-workflow-dark.png](20-run-workflow-dark.png) | The Run form of a workflow: a field for its declared input `version` and the optional working directory. |
 | [21-status-help-dark.png](21-status-help-dark.png) | The help that the status bar's `?` opens, with the known-gap label. |
-| [22-narrow-sidebar-dark.png](22-narrow-sidebar-dark.png) | The left sidebar at its 200 px minimum: names end in `…`, the marks stay. |
+| [22-narrow-sidebar-dark.png](22-narrow-sidebar-dark.png) | The left sidebar at 200 px: names end in `…`, the marks stay. |
 | [23-sidebar-hidden-dark.png](23-sidebar-hidden-dark.png) | The left sidebar hidden (the fold button or Cmd-B): the top bar starts after the room for the traffic lights, with the button that shows the sidebar again. |
 | [24-sidebar-hidden-light.png](24-sidebar-hidden-light.png) | The same in a light theme. |
 

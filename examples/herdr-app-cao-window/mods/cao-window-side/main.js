@@ -10,6 +10,10 @@
 // and a repaint) and none of the Sessions duties, so herdr.seen is written once per focus and the fallback
 // fetches do not double.
 //
+// Narrower than 160 px (the rail, sidebarIsRail in lib/shell.js, Herdr's own rule) each block draws its rail form instead: one 26 px
+// row for each session (railSessions: its badge and its marks) or each agent of the selected session (railAgents: its program's logo and
+// its mark), no header and no text, and in the Agents block a `\u00bb` at the bottom that shows the full sidebar again.
+//
 // Every CAO call goes through callCao (lib/cao.js): exec on the CAO machine through herdr-core, never
 // fetch. The mods share state through shared() keys under "caowin." (KEYS below).
 import { View, div } from "gpui-kit";
@@ -17,9 +21,9 @@ import { v_flex, h_flex } from "gpui-base";
 import { exec, hc, spaces, machines, terminals, focused, layout, run, theme, props, shared, setShared, checking, window } from "herdr";
 import { callCao, seg, AUTH_MESSAGE } from "./cao.js";
 import { createStore } from "./store.js";
-import { shapeMark, pinIcon, programMark, crownIcon, sessionBadge, focusTerminal, openDialog, dialogBusyNotice } from "./ui.js";
-import { sessionLine, agentRows, pinMark, focusedRow, sessionSelection, agentsHeader, sessionsHeader, foldSummary, badgeColors, badgeFill, goalLines, CROWN_MARK } from "./agents.js";
-import { rsideStep } from "./shell.js";
+import { shapeMark, pinIcon, programMark, crownIcon, sessionBadge, focusTerminal, openDialog, dialogBusyNotice, foldSidebar } from "./ui.js";
+import { sessionLine, agentRows, pinMark, focusedRow, sessionSelection, agentsHeader, sessionsHeader, foldSummary, badgeColors, badgeFill, goalLines, railSessions, railAgents, RAIL_ROW_PX, CROWN_MARK } from "./agents.js";
+import { rsideStep, sidebarIsRail, sidebarWidth } from "./shell.js";
 import {
   buildModel, holdModel, sharedCache, cacheKey, shownBlock, fallbackPlan, markPending, fallbackResult, prunePins, initialObs, observe, quietHint,
   filterSessions, navStep, applyOutcome, writesDisabled, readOfThisTurn, repaintDue,
@@ -399,6 +403,65 @@ export default class CaoSide extends View {
       .when(line.shape !== null, (e) => e.child(shapeMark(line.shape, t)));
   }
 
+  // ---------- the rail form (the sidebar narrower than 160 px) ----------
+
+  // The Sessions block as the rail: one row for each session, a letter badge and its marks, as the compact rows of Herdr's spaces list
+  // (mods/spaces/main.js:522-536: 26 px high, rounded 6, the selected fill, the hover fill). The status bar's counts still filter the list.
+  // A filter that matches nothing leaves one cell that clears it. The tooltip is the full row's.
+  railSessionsBody(t, m) {
+    const colors = this.badgeColours(m);
+    const filter = this.store.get(KEYS.filter) ?? null;
+    const sessions = filterSessions(m.sessions, filter, m.replied);
+    const rows = railSessions(sessions, { replied: m.replied, colors }, sidebarWidth(layout()));
+    return v_flex().id("cao-sessions-rail").flex_1().min_h(0).overflow_y_scrollbar().py(6).gap(2)
+      .when(m.dimmed, (e) => e.opacity(0.5))
+      .children(rows.map((r, i) => this.railSessionView(t, r, sessions[i])))
+      .when(sessions.length === 0 && filter !== null, (e) => e.child(h_flex().id("cao-clear-filter-rail").h(RAIL_ROW_PX).mx(3).items_center().justify_center().rounded(6)   // fixed: a one-character control, its words are the tooltip
+        .text_color(t.dim).cursor_pointer().hover((st) => st.bg(t.hover)).tooltip("No session matches this filter. Click to clear it.")
+        .on_click(() => this.clearFilter()).child("\u00d7")));
+  }
+
+  railSessionView(t, r, s) {
+    const index = this.items.length;
+    this.items.push({ kind: "row", section: "sessions", id: s.name, worker: false });
+    const selected = sessionSelection(this.store.get(KEYS.selection))?.name === s.name;
+    return h_flex().id(`cao-rs-${s.name}`).h(RAIL_ROW_PX).mx(3).px(1).gap(2).flex_none().items_center().justify_center().rounded(6)   // fixed: a rail row holds a badge and marks, no text; its words are the tooltip
+      .when(selected, (e) => e.bg(t.selected)).when(!selected && this.nav.active && this.nav.index === index, (e) => e.bg(t.hover))
+      .cursor_pointer().hover((st) => st.bg(t.hover)).tooltip(r.tip)
+      .on_click(() => { this.nav = { index, active: false }; this.openRow(s); })
+      .child(sessionBadge(r.badge, badgeFill(r.badge.color, t)))
+      .children(r.marks.map((name) => shapeMark(name, t)));
+  }
+
+  // The Agents block as the rail: the selected session's agents in tree order, one 26 px row each, the program's logo and the status mark
+  // (mods/agents/main.js:300-322: 26 px, rounded 6, the selected fill for the focused agent), and at the bottom Herdr's `\u00bb` (:456-468), which
+  // widens the sidebar again as the brand row's fold button does.
+  railAgentsBody(t, m, ag) {
+    this.paintedAt = Date.now();
+    const view = ag.found ? railAgents(ag.found, { now: this.paintedAt, replied: m.replied, local: m.local }) : { rows: [] };
+    this.paintedFocus = focusKey();
+    const focus = focusedRow(view, focused());
+    return v_flex().id("cao-agents-rail").flex_1().min_h(0)
+      .child(v_flex().id("cao-agents-rail-list").flex_1().min_h(0).overflow_y_scrollbar().py(6).gap(2)
+        .when(m.dimmed, (e) => e.opacity(0.5))
+        .children(view.rows.map((r) => this.railAgentView(t, r, ag.found, focus))))
+      .child(h_flex().h(28).flex_none().items_center().justify_center()   // fixed: Herdr's own height for its `\u00bb` row
+        .child(div().id("cao-rail-expand").text_size(13).text_color(t.dim).cursor_pointer().hover((st) => st.text_color(t.foreground))
+          .tooltip("Show the full sidebar").on_click(foldSidebar).child("\u00bb")));
+  }
+
+  railAgentView(t, r, session, focus) {
+    const index = this.items.length;
+    this.items.push({ kind: "row", section: "agents", id: r.id, worker: false, session: session.name });
+    const isFocus = focus === r.id;
+    return h_flex().id(`cao-ra-${r.id}`).h(RAIL_ROW_PX).mx(3).px(1).gap(2).flex_none().items_center().justify_center().rounded(6)   // fixed: a rail row holds a logo and a mark, no text; its words are the tooltip
+      .when(isFocus, (e) => e.bg(t.selected)).when(!isFocus && this.nav.active && this.nav.index === index, (e) => e.bg(t.hover))
+      .cursor_pointer().hover((st) => st.bg(t.hover)).tooltip(r.tip)
+      .on_click(() => { this.nav = { index, active: false }; focusTerminal(r.term.address); })
+      .child(programMark(r.icon, t, 16, t.foreground))
+      .child(shapeMark(r.shape, t));
+  }
+
   // What the Agents block shows: the selected session (or the stored selection naming a session the list no longer
   // has) and its header from agentsHeader. The recap and the context percentage
   // come from the screen read of the talkable root, shown only while that root is still at the turn it was read at.
@@ -482,18 +545,20 @@ export default class CaoSide extends View {
   render(cx) {
     const t = theme();
     const m = this.model();
-    const folded = this.isFolded(this.section);
+    const rail = sidebarIsRail(layout());
+    const folded = !rail && this.isFolded(this.section);   // the rail has no header to fold: its block shows its rows at any height
     this.items = [{ kind: "header", section: this.section }];
     const ag = this.section === "agents" ? this.agentsModel(m) : null;
-    const root = v_flex().id(`cao-side-${this.section}`).size_full().min_h(0).overflow_y_scrollbar().bg(t.chrome)
+    const base = v_flex().id(`cao-side-${this.section}`).size_full().min_h(0).overflow_y_scrollbar().bg(t.chrome)
       .border_t(1).border_color(t.border).text_color(t.foreground).text_size(13)
       .track_focus(this.keys).on_key_down((e, cx) => this.onKey(e, cx)).on_click(() => this.keys.focus())
       .on_size_change((size, cx) => {
         const width = size?.width ?? null;
         this.height = size?.height ?? null;
         if (width !== this.width) { this.width = width; cx?.notify(); }   // the recap's lines follow a drag of the sidebar's edge
-      })
-      .child(this.headerView(t, m, folded, ag));
+      });
+    if (rail) return base.child(this.section === "agents" ? this.railAgentsBody(t, m, ag) : this.railSessionsBody(t, m));
+    const root = base.child(this.headerView(t, m, folded, ag));
     if (folded) return root;
     const body = this.renderBody(t, m, ag);
     return root.children(this.noticeLines(t, m)).when(Boolean(body), (e) => e.child(body));

@@ -276,6 +276,49 @@ export function focusedRow(view, focus) {
   return view.rows.find((r) => agIsAddress(r.term?.address, f))?.id ?? null;
 }
 
+// ---------- the rail form of the two blocks ----------
+
+// When the sidebar is narrower than 160 px (sidebarIsRail, lib/shell.js) both blocks draw Herdr's rail form instead of their lists: one 26 px
+// row for each session or agent, with no text, as the rail rows of Herdr's own lists (mods/spaces/main.js `compact`, :522-536, and
+// mods/agents/main.js :300-322 of the 0.1.17 mods). The view models below are the rows; the mods only draw them.
+export const RAIL_ROW_PX = 26;
+// Two marks beside a session's badge (18 + 14 + 14 px and the gaps and padding of a row) need this much width; the 44 px rail has room for one.
+export const RAIL_TWO_MARKS_PX = 60;
+
+// How many state marks fit beside a session's badge at the sidebar's width: 2 from RAIL_TWO_MARKS_PX, else 1. A width that is not a number is
+// the narrowest rail.
+export const railMarkSlots = (width) => (typeof width === "number" && width >= RAIL_TWO_MARKS_PX ? 2 : 1);
+
+// The marks of a session's rail row, one name for each slot, in drawing order, "none" for an empty one (shapeMark draws it as the empty slot,
+// so every row of the rail has the same width). With two slots they are the line's extra mark, then the status mark of its first talkable
+// agent, as in the full row. With one slot the extra mark takes it when there is one: it exists only because it says what the status mark
+// does not (a blocked terminal, or a reply the first agent's own mark does not show), and the tooltip has both words.
+export function railMarks(line, slots) {
+  const extra = line.extra ?? "none";
+  const shape = line.shape ?? "none";
+  return slots >= 2 ? [extra, shape] : [line.extra ?? shape];
+}
+
+// The sessions as rail rows: {name, badge, marks, draft, tip}, in the order given. The badge and the tip are the full row's (sessionLine): the
+// letter on its colour and the name with the words of the state. `ctx` is sessionLine's {replied, colors}; `width` is the sidebar's.
+// No filter chip, no header, no text and no "stuck?" hint: the status bar's counts are the filter's control, and the rail has no room for a word.
+export function railSessions(sessions, { replied = () => false, colors = null } = {}, width) {
+  const slots = railMarkSlots(width);
+  return (Array.isArray(sessions) ? sessions : []).map((session) => {
+    const line = sessionLine(session, { replied, colors });
+    return { name: line.name, badge: line.badge, marks: railMarks(line, slots), draft: line.draft, tip: line.tip };
+  });
+}
+
+// The selected session's agents as rail rows, in the order of the tree (agentRows): {id, name, icon, shape, tip, term} each, the program's
+// logo and the status shape, nothing else. No recap, no block title, no pins and no indentation: the tree's depth is not drawn. The same
+// inputs as agentRows (`ctx` is its {now, replied, local}), and no session lists no agent. The result has `rows` as agentRows' does, so
+// focusedRow works on it.
+// -> {rows: [{id, name, icon, shape, tip, term}]}
+export function railAgents(session, ctx = {}) {
+  return { rows: agentRows(session, [], ctx).rows.map((r) => ({ id: r.id, name: r.name, icon: r.icon, shape: r.shape, tip: r.tip, term: r.term })) };
+}
+
 // ---------- selection and the Agents header ----------
 
 // A stored selection -> {kind: "session", name}, or null. Anything else the shipped window stored there

@@ -242,9 +242,9 @@ const assertTwoBlockLayout = (layout) => {
   assert.deepEqual(all.filter((id, i) => all.indexOf(id) !== i), [], "an id appears twice");
   assert.equal(find(layout, "cao-window-panel").hidden, true);
   assert.equal(find(layout, "cao-window-tabs").min, 34);
-  // the left sidebar's edge drags between 200 and 640 px, from 268 px
+  // the left sidebar's edge drags between 44 px (the rail) and 640 px, from 268 px
   const side = find(layout, "sidebar");
-  assert.deepEqual([side.size, side.min, side.max], [{ px: 268 }, 200, 640]);
+  assert.deepEqual([side.size, side.min, side.max], [{ px: 268 }, 44, 640]);
   assert.equal(side.resizable, false, "the blocks inside the sidebar stay locked");
   assert.notEqual(find(layout, "root").resizable, false, "the root row's boundary, the one the user drags, is not locked");
 };

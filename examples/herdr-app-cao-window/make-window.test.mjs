@@ -77,11 +77,12 @@ test("Derived layout content: the top bar and the right sidebar carry their fiel
 // (the range of the drag); the sidebar column's `resizable: false` locks only the boundaries between its own children
 // (brand, lists, footer), which are fixed blocks, so it stays false (Herdr's layout notes say `resizable` applies to that row or column only;
 // the shipped workspace-chrome mod says "dragging its edge narrows it").
-test("Resizable sidebar: the left sidebar keeps 268 px and may be dragged between 200 and 640 px", () => {
+test("Resizable sidebar: the left sidebar keeps 268 px and may be dragged between 44 px (the rail) and 640 px", () => {
   const { json } = run(BASE);
   const side = find(json, "sidebar");
   assert.deepEqual(side.size, { px: 268 }, "the default width is unchanged");
-  assert.deepEqual([side.min, side.max], [200, 640]);
+  assert.deepEqual([side.min, side.max], [44, 640], "44 px is Herdr's rail on platforms other than macOS; a larger minimum would clamp the 76 px rail of macOS");
+  assert.ok(side.min <= 76, "the 76 px rail Herdr asks for on macOS is not clamped");
   assert.equal(side.type, "column");
   assert.equal(side.resizable, false, "its own children are fixed-size blocks, so their boundaries stay locked");
   assert.notEqual(find(json, "root").resizable, false, "the root row's boundary is the one the user drags, so it is not locked");
@@ -90,10 +91,10 @@ test("Resizable sidebar: the left sidebar keeps 268 px and may be dragged betwee
 test("Resizable sidebar: a base whose root row is locked, or whose sidebar has another range, is derived to the same range", () => {
   const odd = JSON.parse(JSON.stringify(BASE));
   find(odd, "root").resizable = false;
-  Object.assign(find(odd, "sidebar"), { min: 44, max: 480 });
+  Object.assign(find(odd, "sidebar"), { min: 120, max: 480 });
   const { json } = run(odd);
   assert.equal(find(json, "root").resizable, true);
-  assert.deepEqual([find(json, "sidebar").min, find(json, "sidebar").max], [200, 640]);
+  assert.deepEqual([find(json, "sidebar").min, find(json, "sidebar").max], [44, 640]);
   const again = run(json).json;
   assert.deepEqual(again, json, "a second run changes nothing");
   assert.deepEqual(find(again, "sidebar").size, { px: 268 });

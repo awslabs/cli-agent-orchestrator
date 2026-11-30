@@ -309,29 +309,43 @@ test("Same search button: it opens the picker with the command Herdr's own butto
   assert.equal(count(src.keep, /svg\("mods\/workspace-chrome\/search\.svg"\)\.size\(15\)/g), 1);
 });
 
-test("Fold button hides the sidebar: it runs sidebarFold's step, which hides the column, or gives a rail an earlier fold left its width back", () => {
-  // Changed on purpose: the button asked for Herdr's 76 px rail, which the sidebar's 200 px minimum clamped, so it left Herdr's rail chrome
-  // (an empty top-left row with no unfold button on macOS, the footer as icons) over the full lists. The step is tested in lib/shell.test.mjs.
+test("Fold button folds the sidebar to Herdr's rail: both buttons run foldSidebar of lib/ui.js, and the brand mod names no layout command of its own", () => {
   const src = brand();
-  const body = bodyOf(src, "brandToggle");
+  assert.match(src.keep, /import \{ foldSidebar \} from "\.\/ui\.js";/);
+  assert.equal(count(src.keep, /\bfoldSidebar\b/g), 3, "the import and the two places the fold button is drawn (the rail form and the whole row)");
+  assert.equal(count(src.keep, /\brun\(/g), 1, "only the search button runs a command here");
+  assert.equal(count(src.keep, /layout\.(resize|hide|show|toggle)/g), 0, "the fold's command is the step of sidebarFold, run in lib/ui.js");
+  assert.equal(count(src.keep, /svg\("mods\/workspace-chrome\/sidebar\.svg"\)\.size\(15\)/g), 2);
+  assert.equal(count(flat(src.keep), /\.child\(this\.button\("sidebar-toggle", svg\("mods\/workspace-chrome\/sidebar\.svg"\)\.size\(15\), foldSidebar\)\)/g), 2, "the rail form's fold button and the whole row's both run the fold");
+  const body = bodyOf(read("lib", "ui.js"), "foldSidebar");
   assert.ok(body !== null, "the fold has one function");
   const text = flat(body);
-  assert.match(text, /const step = sidebarFold\(layout\(\), shared\("sidebar\.width"\)\);/);
-  assert.match(text, /run\(step\.command, step\.args\)/, "it runs the step and nothing else");
-  assert.equal(count(src.keep, /\brun\(/g), 2, "the fold and the search button");
-  assert.equal(count(src.keep, /layout\.(resize|hide|show|toggle)/g), 1, "the only layout command it names is the one it checks");
-  assert.equal(count(src.keep, /svg\("mods\/workspace-chrome\/sidebar\.svg"\)\.size\(15\)/g), 1);
-  assert.match(flat(src.keep), /\.child\(this\.button\("sidebar-toggle", svg\([^)]*\)\.size\(15\), brandToggle\)\)/, "the fold button runs the fold");
+  assert.match(text, /const step = sidebarFold\(uiLayout\(\), uiShared\("sidebar\.width"\), uiWindow\(\)\?\.platform\);/);
+  assert.match(text, /if \(step\.remember !== null\) uiSetShared\("sidebar\.width", step\.remember\);/, "the width a fold leaves is kept under the key Herdr's own fold uses, and only when there is one");
+  assert.match(text, /uiSetShared\("sidebar\.collapsed", step\.folded\);/, "the older flag, as Herdr's own fold writes it");
+  assert.match(text, /uiRun\(step\.command, step\.args\);/, "it runs the step and nothing else");
+  assert.equal(count(body, /layout\.(hide|show|toggle)/g), 0, "the button never hides the column: that is Cmd-B's");
+  assert.match(read("lib", "ui.js").keep, /import \{[^}]*\bsidebarFold\b[^}]*\} from "\.\/shell\.js";/, "the step is pure code of lib/shell.js");
 });
 
-test("No rail form: the row is always drawn whole, the mark, the text, the search and the fold button, with room for the traffic lights", () => {
+test("Rail form of the brand row: under 160 px it draws brandRail's parts, with no text and no search, and the whole row is as before", () => {
   const src = brand();
   const render = flat(bodyOf(src, "render"));
-  assert.equal(count(src.keep, /brandNarrow|collapsed \?|!collapsed/g), 0, "the sidebar is never narrower than its 200 px minimum, so there is no rail to draw");
-  assert.match(render, /\.pl\(14\)\.pr\(10\)\.gap\(4\)\.items_center\(\)/, "the padding of Herdr's row");
-  assert.match(render, /\.when\(window\(\)\?\.platform === "macos" && !window\(\)\?\.fullscreen, el => el\.pl\(76\)\)/, "room for the traffic lights, on macOS, not fullscreen");
-  assert.equal(count(render, /\.when\(/g), 1, "nothing else is conditional");
-  assert.equal(count(render, /this\.button\(/g), 2, "the search and the fold button are always there");
+  const at = render.indexOf("if (sidebarIsRail(layout())) {");
+  assert.ok(at >= 0, "the rail form is chosen by the width alone (sidebarIsRail), as Herdr's own narrow is");
+  const whole = render.slice(render.indexOf("return h_flex().size_full().bg(t.chrome).pl(14)"));
+  const rail = render.slice(at, render.indexOf(whole));
+  assert.match(rail, /const rail = brandRail\(window\(\), sidebarWidth\(layout\(\)\)\);/);
+  assert.match(rail, /\.pl\(rail\.left\)\.pr\(6\)/, "room for the traffic lights comes from brandRail, not from a platform test here");
+  assert.match(rail, /\.when\(rail\.mark, el => el\.child\(mark\(\)\)\)/);
+  assert.match(rail, /\.when\(rail\.fold, el => el\.child\(this\.button\("sidebar-toggle"/);
+  assert.equal(count(rail, /BRAND_TEXT|"search"|mod\.open|platform/g), 0, "no text, no search, and no platform test of its own in the rail form");
+  assert.match(whole, /\.pl\(14\)\.pr\(10\)\.gap\(4\)\.items_center\(\)/, "the padding of Herdr's row");
+  assert.match(whole, /\.when\(window\(\)\?\.platform === "macos" && !window\(\)\?\.fullscreen, el => el\.pl\(76\)\)/, "room for the traffic lights, on macOS, not fullscreen");
+  assert.equal(count(whole, /\.when\(/g), 1, "nothing else is conditional");
+  assert.equal(count(whole, /this\.button\(/g), 2, "the search and the fold button are always there");
+  assert.equal(count(src.keep, /image\(brandMark\(t\)\)/g), 1, "one drawing of the mark, used by both forms");
+  assert.match(src.keep, /import \{[^}]*\bbrandRail\b[^}]*\bsidebarIsRail\b[^}]*\} from "\.\/shell\.js";/, "the rules are pure code of lib/shell.js");
 });
 
 test("Buttons do not drag the window: the brand row's buttons stop the press, as Herdr's do", () => {
@@ -341,15 +355,18 @@ test("Buttons do not drag the window: the brand row's buttons stop the press, as
   assert.match(body, /\.on_click\(action\)/);
 });
 
-test("Only the brand mod folds the sidebar column (the side mod folds its own blocks), and the row has no timer or call out", () => {
+test("Only the brand row's button and the Agents rail's \u00bb fold the sidebar column, through foldSidebar, and the row has no timer or call out", () => {
   const callers = [];
   for (const mod of readdirSync(join(ROOT, "mods"), { withFileTypes: true }).filter((e) => e.isDirectory())) {
     for (const f of readdirSync(join(ROOT, "mods", mod.name)).filter((x) => x.endsWith(".js"))) {
       const keep = read("mods", mod.name, f).keep;
-      if (count(keep, /layout\.resize",\s*\{\s*id:\s*"sidebar"|\bsidebarFold\(/g) > 0) callers.push(`mods/${mod.name}/${f}`);
+      assert.equal(count(keep, /layout\.resize",\s*\{\s*id:\s*"sidebar"|\bsidebarFold\(/g), 0, `mods/${mod.name}/${f} does not build the fold's step itself`);
+      if (count(keep, /\bfoldSidebar\b/g) > 0) callers.push(`mods/${mod.name}/${f}`);
     }
   }
-  assert.deepEqual(callers, ["mods/cao-window-brand/main.js"], "the fold (sidebarFold) is the only resize or hide of the column, and only the brand row runs it");
+  assert.deepEqual(callers, ["mods/cao-window-brand/main.js", "mods/cao-window-side/main.js"], "foldSidebar is the one fold: the brand row's button and the Agents block's \u00bb");
+  const libs = readdirSync(join(ROOT, "lib")).filter((f) => f.endsWith(".js") && count(read("lib", f).keep, /\bsidebarFold\(/g) > 0);
+  assert.deepEqual(libs, ["shell.js", "ui.js"], "the step is defined in shell.js and run in ui.js, nowhere else");
   assert.equal(count(brand().keep, /\bexec\(|\bcx\.timer\b|\bsetBadge\b|\bsetWindowTitle\b|\bcallCao\b|\bfetch\(/g), 0, "the row only draws two buttons");
   assert.deepEqual(JSON.parse(readFileSync(join(ROOT, "mods", "cao-window-brand", "mod.json"), "utf8")), { place: "none" }, "placed by the layout, like the other cao-window mods");
 });
@@ -413,6 +430,61 @@ test("Selecting a session: one writer of the selection, and it takes the session
   assert.match(src.keep, /^\s*selectSession\(name\) \{/m, "the writer takes the name and nothing else");
   assert.equal(count(src.keep, /unfold/gi), 0, "the side mod has no unfold key, writer or reader");
 });
+// ---- the rail form of the left sidebar ----------------------------------------------------------------
+// Under 160 px (sidebarIsRail, Herdr's own `narrow`) both blocks draw one 26 px row for each session or agent and no header or text
+// (mods/spaces/main.js `compact`, mods/agents/main.js rail rows and `\u00bb`). The rows are the view models railSessions and railAgents.
+
+test("Rail form: render picks it by the width alone, before the header, and the rail draws no header, plus, filter control, notice or text row", () => {
+  const src = side();
+  assert.match(src.keep, /import \{[^}]*\bsidebarIsRail\b[^}]*\bsidebarWidth\b[^}]*\} from "\.\/shell\.js";|import \{[^}]*\bsidebarWidth\b[^}]*\bsidebarIsRail\b[^}]*\} from "\.\/shell\.js";/);
+  const r = flat(bodyOf(src, "render"));
+  assert.match(r, /const rail = sidebarIsRail\(layout\(\)\);/, "the width decides, as Herdr's narrow does, so a dragged edge gives the rail too");
+  assert.match(r, /const folded = !rail && this\.isFolded\(this\.section\);/, "a block folded to its header height still shows its rows in the rail: the rail has no header to unfold");
+  const at = r.indexOf("if (rail) return base.child(");
+  assert.ok(at >= 0 && at < r.indexOf("this.headerView("), "the rail form is returned before the header is built");
+  assert.match(r, /if \(rail\) return base\.child\(this\.section === "agents" \? this\.railAgentsBody\(t, m, ag\) : this\.railSessionsBody\(t, m\)\);/);
+  for (const name of ["railSessionsBody", "railSessionView", "railAgentsBody", "railAgentView"]) {
+    const body = bodyOf(src, name);
+    assert.ok(body !== null, name);
+    assert.equal(count(body, /headerView|newSession|clearFilter\(\)\s*;?\s*\}\)\s*$|noticeLines|sessionsHeader|agentsHeader|recapView|pinIcon|togglePin|whole\(|goalLines|\.pl\(8 \+/g), 0, `${name} draws no header, plus, recap, pin or indentation`);
+  }
+});
+
+test("Rail sessions: a 26 px row of the view model's badge and marks, the selected fill, the tooltip of the full row, and a click that opens the session", () => {
+  const src = side();
+  const list = flat(bodyOf(src, "railSessionsBody"));
+  assert.match(list, /const rows = railSessions\(sessions, \{ replied: m\.replied, colors \}, sidebarWidth\(layout\(\)\)\);/, "the rows and the number of marks come from lib/agents.js, at the sidebar's width");
+  assert.match(list, /filterSessions\(m\.sessions, filter, m\.replied\)/, "the status bar's filter still applies");
+  assert.match(list, /overflow_y_scrollbar\(\)/, "the rail scrolls when it has more rows than room");
+  const row = flat(bodyOf(src, "railSessionView"));
+  assert.match(row, /\.h\(RAIL_ROW_PX\)/, "26 px, Herdr's rail row");
+  assert.match(row, /\.when\(selected, \(e\) => e\.bg\(t\.selected\)\)/, "the selected session takes the selected fill");
+  assert.match(row, /\.tooltip\(r\.tip\)/, "the tooltip is the full row's, from the view model");
+  assert.match(row, /\.on_click\(\(\) => \{ this\.nav = \{ index, active: false \}; this\.openRow\(s\); \}\)/, "the click is the full row's: the first agent gets the pane and the session is selected");
+  assert.match(row, /\.child\(sessionBadge\(r\.badge, badgeFill\(r\.badge\.color, t\)\)\)\s*\.children\(r\.marks\.map\(\(name\) => shapeMark\(name, t\)\)\)/, "the 18 px badge, then the marks the view model names, drawn as the full row draws them");
+  assert.equal(count(row, /\.child\(div\(\)/g), 0, "no text");
+  assert.match(row, /this\.items\.push\(\{ kind: "row", section: "sessions", id: s\.name, worker: false \}\);/, "Enter and the arrow keys reach the rows as in the full list");
+});
+
+test("Rail agents: a 26 px row of the program's logo and the mark, the focused fill, the row's tooltip, a click that focuses the terminal, and a \u00bb that folds back", () => {
+  const src = side();
+  const body = flat(bodyOf(src, "railAgentsBody"));
+  assert.match(body, /railAgents\(ag\.found, \{ now: this\.paintedAt, replied: m\.replied, local: m\.local \}\)/, "the selected session's rows come from lib/agents.js");
+  assert.match(body, /const focus = focusedRow\(view, focused\(\)\);/, "the focused terminal's row is found as in the full list");
+  assert.match(body, /this\.paintedFocus = focusKey\(\);/, "a focus change repaints the rail as it repaints the list");
+  assert.match(body, /h_flex\(\)\.h\(28\)\.flex_none\(\)\.items_center\(\)\.justify_center\(\)/, "the \u00bb row is Herdr's 28 px, centred (mods/agents/main.js:456-468)");
+  assert.match(body, /\.on_click\(foldSidebar\)\.child\("\\u00bb"\)/, "the \u00bb runs the same fold as the brand row's button, at the bottom of the block");
+  assert.ok(body.indexOf("cao-agents-rail-list") < body.indexOf("cao-rail-expand"), "the \u00bb is below the rows");
+  const row = flat(bodyOf(src, "railAgentView"));
+  assert.match(row, /\.h\(RAIL_ROW_PX\)/);
+  assert.match(row, /\.when\(isFocus, \(e\) => e\.bg\(t\.selected\)\)/);
+  assert.match(row, /\.tooltip\(r\.tip\)/);
+  assert.match(row, /\.on_click\(\(\) => \{ this\.nav = \{ index, active: false \}; focusTerminal\(r\.term\.address\); \}\)/, "a click focuses the agent and leaves the selected session as it is");
+  assert.match(row, /\.child\(programMark\(r\.icon, t, 16, t\.foreground\)\)\s*\.child\(shapeMark\(r\.shape, t\)\)\s*;?\s*$/, "the program's logo as the full row draws it, then the mark, and nothing after");
+  assert.equal(count(row, /\.child\(div\(\)|\.child\(whole\(|crownIcon|pinIcon|r\.depth|r\.age/g), 0, "no name, age, pin, crown or indentation");
+  assert.equal(count(src.keep, /\bwindow\(\)\?\.platform/g), 0, "the platform's rail width is lib/shell.js's, not the mod's");
+});
+
 test("Quiet worker: the stuck click selects the session and does not focus a terminal", () => {
   const src = side();
   const body = bodyOf(src, "sessionLineView");

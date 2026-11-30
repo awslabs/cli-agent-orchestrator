@@ -6,14 +6,24 @@
 // in one scope, where a second binding of the mod's own `div` or `run` would be a syntax error.
 import { div as uiDiv, image as uiImage, svg as uiSvg } from "gpui-kit";
 import { h_flex as uiRow } from "gpui-base";
-import { agents as uiAgents, run as uiRun, openOverlay as uiOpenOverlay, props as uiProps, shared as uiShared, setShared as uiSetShared } from "herdr";
+import { agents as uiAgents, run as uiRun, openOverlay as uiOpenOverlay, props as uiProps, shared as uiShared, setShared as uiSetShared, layout as uiLayout, window as uiWindow } from "herdr";
 import { randomUUID as uiUuid } from "crypto";
-import { DIALOG_BUSY_NOTICE_MS, busyNoticeText, dialogLive, dialogSpec, leaseFor } from "./shell.js";
+import { DIALOG_BUSY_NOTICE_MS, busyNoticeText, dialogLive, dialogSpec, leaseFor, sidebarFold } from "./shell.js";
 
 // agent.focus for a terminal Herdr lists as an agent, pane.focus for one it does not.
 export function focusTerminal(address) {
   if (uiAgents().some((a) => a.address === address)) uiRun("agent.focus", { terminal: address });
   else uiRun("pane.focus", { terminal: address });
+}
+
+// The fold of the left sidebar, for the brand row's button and the Agents rail's `\u00bb`: to Herdr's own rail, or back to the width it had
+// (workspace-chrome/main.js:18-24, mods/agents/main.js:16-25). The step is sidebarFold's; the width a fold leaves behind is kept under the
+// shared key `sidebar.width`, the one Herdr's own fold uses, and `sidebar.collapsed` is the flag Herdr's own fold still writes for older mods.
+export function foldSidebar() {
+  const step = sidebarFold(uiLayout(), uiShared("sidebar.width"), uiWindow()?.platform);
+  if (step.remember !== null) uiSetShared("sidebar.width", step.remember);
+  uiSetShared("sidebar.collapsed", step.folded);
+  uiRun(step.command, step.args);
 }
 
 // The pin marker of a worker row: one of the window's own two pin drawings (see pinMark in lib/agents.js), 14 px in the theme token

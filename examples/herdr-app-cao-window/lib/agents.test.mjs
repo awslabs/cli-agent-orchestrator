@@ -1415,4 +1415,91 @@ test("Goal lines: never more than three lines and no line over the budget, whate
   }
 });
 
+// ---- the rail form: one row for each session or agent, marks only ----
+// Under 160 px the sidebar draws Herdr's rail (mods/spaces/main.js `compact`, mods/agents/main.js rail rows): no header, no text. These are the
+// rows of the two blocks; the mods only draw them.
+
+const RAIL_COLORS = { "cao-a": "ansi3", "cao-b": "ansi5" };
+
+test("Rail marks: two slots hold the extra mark and the status mark, one slot holds the extra mark when there is one, and 'none' fills an empty slot", () => {
+  assert.equal(A.RAIL_ROW_PX, 26, "Herdr's rail row height");
+  assert.deepEqual([44, 59, 59.9, undefined, null, NaN, "76"].map(A.railMarkSlots), [1, 1, 1, 1, 1, 1, 1]);
+  assert.deepEqual([60, 76, 159].map(A.railMarkSlots), [2, 2, 2]);
+  assert.deepEqual(A.railMarks({ extra: "bang", shape: "spinner" }, 2), ["bang", "spinner"]);
+  assert.deepEqual(A.railMarks({ extra: "dot-hi", shape: "none" }, 2), ["dot-hi", "none"]);
+  assert.deepEqual(A.railMarks({ extra: null, shape: "spinner" }, 2), ["none", "spinner"]);
+  assert.deepEqual(A.railMarks({ extra: null, shape: null }, 2), ["none", "none"], "a session with no talkable agent has no shape");
+  assert.deepEqual(A.railMarks({ extra: "bang", shape: "spinner" }, 1), ["bang"], "the one slot shows what the status mark does not");
+  assert.deepEqual(A.railMarks({ extra: null, shape: "spinner" }, 1), ["spinner"]);
+  assert.deepEqual(A.railMarks({ extra: null, shape: "none" }, 1), ["none"]);
+  assert.deepEqual(A.railMarks({ extra: null, shape: null }, 1), ["none"]);
+});
+
+test("Rail sessions: a badge, the marks and the tooltip of the full line, and no text, header or hint of the full row", () => {
+  const a = freeze(sess("cao-a", [T("c1", "cao-a", { state: "working" }), worker("w1", "cao-a", "c1", { state: "blocked" })]));
+  const b = freeze(sess("cao-b", [T("c2", "cao-b", { state: "idle" })]));
+  const rows = A.railSessions([a, b], { replied: never, colors: RAIL_COLORS }, 76);
+  assert.equal(rows.length, 2);
+  for (const [row, s] of [[rows[0], a], [rows[1], b]]) {
+    const line = A.sessionLine(s, { replied: never, colors: RAIL_COLORS });
+    assert.deepEqual([row.name, row.badge, row.tip, row.draft], [line.name, line.badge, line.tip, line.draft], "the badge and the tooltip are the full line's");
+    assert.deepEqual(Object.keys(row).sort(), ["badge", "draft", "marks", "name", "tip"], "no hint, no extra and no shape field to draw");
+  }
+  assert.deepEqual(rows[0].badge, { letter: "A", color: "ansi3" });
+  assert.deepEqual(rows[1].badge, { letter: "B", color: "ansi5" });
+  assert.deepEqual(rows[0].marks, ["bang", "spinner"], "76 px: the needs-you square beside the working spinner");
+  assert.deepEqual(rows[1].marks, ["none", "none"], "an idle agent whose turn was seen: both slots empty");
+  assert.equal(rows[0].tip, "cao-a: working, needs you", "the tooltip says what the marks show");
+});
+
+test("Rail sessions at 44 px: one mark, the orange square or the green dot when the line has one, else the status mark", () => {
+  const asking = freeze(sess("cao-a", [T("c1", "cao-a", { state: "working" }), worker("w1", "cao-a", "c1", { state: "blocked" })]));
+  const replied = freeze(sess("cao-b", [T("c1", "cao-b", { state: "idle", createdMs: 1 }), T("c2", "cao-b", { state: "done", turn: 2, seen: 1, createdMs: 2 })]));
+  const working = freeze(sess("cao-c", [T("c3", "cao-c", { state: "working" })]));
+  const done = freeze(sess("cao-d", [T("c4", "cao-d", { state: "done", turn: 2, seen: 2 })]));
+  const rows = A.railSessions([asking, replied, working, done], { replied: (t) => t.id === "c2" }, 44);
+  assert.deepEqual(rows.map((r) => r.marks), [["bang"], ["dot-hi"], ["spinner"], ["none"]]);
+  assert.ok(rows.every((r) => r.marks.length === 1), "one slot, so every row has the same width");
+  const two = A.railSessions([asking, replied, working, done], { replied: (t) => t.id === "c2" }, 76);
+  assert.ok(two.every((r) => r.marks.length === 2), "two slots at 76 px");
+  assert.deepEqual(two.map((r) => r.marks), [["bang", "spinner"], ["dot-hi", "none"], ["none", "spinner"], ["none", "none"]]);
+});
+
+test("Rail sessions: the order and the count are the list's, and nothing gives no row", () => {
+  const list = [freeze(sess("cao-z", [T("c1", "cao-z")])), freeze(sess("cao-a", [T("c2", "cao-a")]))];
+  assert.deepEqual(A.railSessions(list, {}, 76).map((r) => r.name), ["cao-z", "cao-a"]);
+  for (const none of [[], null, undefined, "x", {}]) assert.deepEqual(A.railSessions(none, {}, 76), [], String(none));
+  assert.deepEqual(A.railSessions(list, undefined, 76).map((r) => r.badge.color), ["ansi6", "ansi6"], "no stored colours: the default colour");
+});
+
+test("Rail agents: the tree in its order, each as the program's logo and a status shape, with the row's tooltip, and no pin, depth, label or age", () => {
+  const prog = { icon: "icons/claude.svg", tint: false };
+  const s = freeze(sess("cao-a", [
+    T("c1", "cao-a", { state: "done", turn: 3, seen: 1, program: prog, createdMs: 1 }),
+    worker("w1", "cao-a", "c1", { state: "working", createdMs: 2 }),
+    worker("w2", "cao-a", "w1", { state: "blocked", createdMs: 3 }),
+    worker("w3", "cao-a", "c1", { state: "idle", createdMs: 4 }),
+  ]));
+  const full = A.agentRows(s, ["w1"], { now: 10 * MIN, replied: (t) => t.id === "c1" }).rows;
+  const view = A.railAgents(s, { now: 10 * MIN, replied: (t) => t.id === "c1" });
+  assert.deepEqual(view.rows.map((r) => r.id), full.map((r) => r.id), "the tree's order");
+  assert.deepEqual(view.rows.map((r) => r.id), ["c1", "w1", "w2", "w3"]);
+  assert.deepEqual(view.rows.map((r) => r.shape), ["dot-hi", "spinner", "bang", "none"]);
+  for (const [r, f] of view.rows.map((r, i) => [r, full[i]])) {
+    assert.deepEqual([r.name, r.icon, r.shape, r.tip, r.term], [f.name, f.icon, f.shape, f.tip, f.term], `${r.id}: the full row's logo, mark and tooltip`);
+    assert.deepEqual(Object.keys(r).sort(), ["icon", "id", "name", "shape", "term", "tip"], `${r.id}: no pin, depth, label, note or age`);
+  }
+  assert.deepEqual(view.rows[0].icon, { path: "icons/claude.svg", tint: false });
+  assert.deepEqual(view.rows[1].icon, { path: "icons/agent.svg", tint: true }, "a program with no icon gets Herdr's generic glyph");
+  assert.deepEqual(A.railAgents(s, { now: 10 * MIN, replied: (t) => t.id === "c1" }), view, "pins change nothing: the rail takes none");
+});
+
+test("Rail agents: the focused terminal's row is found with focusedRow, and no session, a gone session or a null gives no row", () => {
+  const s = freeze(sess("cao-a", [T("c1", "cao-a"), worker("w1", "cao-a", "c1")]));
+  const view = A.railAgents(s);
+  assert.equal(A.focusedRow(view, { terminal: "cao/w1" }), "w1");
+  assert.equal(A.focusedRow(view, { terminal: "cao/other" }), null);
+  for (const none of [null, undefined, { kind: "session", name: "cao-gone" }, {}]) assert.deepEqual(A.railAgents(none), { rows: [] }, String(none));
+});
+
 await finish();
