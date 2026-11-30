@@ -39,6 +39,9 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple, cast
 
+from cli_agent_orchestrator.backends.base import TerminalCleanupOutcome
+from cli_agent_orchestrator.backends.registry import get_backend
+from cli_agent_orchestrator.clients.database import get_terminal_metadata
 from cli_agent_orchestrator.constants import (
     API_BASE_URL,
     WORKFLOW_JOURNAL_RESULT_MAX_BYTES,
@@ -62,6 +65,7 @@ from cli_agent_orchestrator.services import (
 )
 from cli_agent_orchestrator.services.script_lint import lint_script
 from cli_agent_orchestrator.services.secret_gate import redact_json_leaves, redact_secrets
+from cli_agent_orchestrator.services.session_lock import session_lifecycle_lock
 from cli_agent_orchestrator.services.step_output_store import _validate_key_part, step_output_store
 from cli_agent_orchestrator.services.step_result import build_envelope, serialise_envelope
 from cli_agent_orchestrator.services.workflow_service import (
@@ -458,15 +462,72 @@ async def _await_exit_within_bound(process: asyncio.subprocess.Process, timeout:
 # ---------------------------------------------------------------------------
 # A5 — orphan reconciliation sweep (_reconcile_orphans, Q4=A, FR-1.5)
 # ---------------------------------------------------------------------------
+def _close_journal_terminal(run_id: str, terminal_id: str) -> bool:
+    """Close the terminal of a journal row only if its own backend object is live (blocking).
+
+    A journal row can be older than this process, and the teardown closes an
+    ordinary terminal by its tmux session and window names, which a later terminal
+    can reuse. The exact-identity probe reads the terminal's own identity instead
+    (on tmux, the ``@cao_terminal_id`` stamped at creation), so a replacement that
+    took over the names is never closed.
+    A live terminal keeps the names in its row, because the tmux client reverts a
+    window rename. So a replacement gets the names only after this terminal is gone.
+    The probe and the teardown run under one ``session_lifecycle_lock``. A create
+    takes the same lock, so no terminal can take over the names between them.
+    Anything not proven fails closed: the sweep leaves that terminal alone. On herdr
+    the probe cannot yet prove a CAO terminal live (#1565), so this closes nothing.
+    Returns whether this call closed the terminal.
+    """
+    metadata = get_terminal_metadata(terminal_id)
+    session_name = metadata.get("tmux_session") if metadata else None
+    if not session_name:
+        return False  # no registry row, so there is no window to close
+    with session_lifecycle_lock(str(session_name)):
+        try:
+            # Another teardown can remove the row while this one waits for the lock.
+            metadata = get_terminal_metadata(terminal_id)
+            if not metadata:
+                return False
+            outcome = (
+                get_backend()
+                .cleanup_terminal_exact(
+                    terminal_id,
+                    metadata.get("tmux_session"),
+                    metadata.get("tmux_window"),
+                    close=False,
+                )
+                .outcome
+            )
+        except Exception as exc:  # noqa: BLE001 — an unreadable identity is not proof
+            reason = f"identity check failed: {exc}"
+        else:
+            if outcome == TerminalCleanupOutcome.STILL_PRESENT:
+                # The lock is not reentrant, so use the teardown that takes none.
+                return terminal_service._delete_terminal_locked(
+                    terminal_id, end_reason="stale_cleanup"
+                )
+            reason = outcome.value
+    logger.info(
+        "orphan sweep: run '%s' leaves journal terminal '%s' (its own backend object is "
+        "not proven live: %s)",
+        run_id,
+        terminal_id,
+        reason,
+    )
+    return False
+
+
 async def _reconcile_orphans(run_id: str) -> None:
     """Tear down in-flight step terminals on any abnormal end (A5, best-effort).
 
     Keyed off the IN-FLIGHT step set (not a single ``current_step_id``) so
     concurrent fan-out terminals are all reclaimed (Q4=A, BR-14). The live source
     of ``terminal_id`` is the in-memory ``ScriptRunRecord.step_states`` (BR-31
-    fallback 5b, code-generation-plan CONTRADICTION #5): a crash means the API
-    process (and its child terminals) are gone anyway, so the durable case is
-    moot. Falls back to the journal's step rows if no live record is present.
+    fallback 5b, code-generation-plan CONTRADICTION #5). Falls back to the journal's
+    step rows if no live record is present. A terminal can outlive the API process,
+    so such a row can still name a live terminal. The fallback therefore tears down
+    only a terminal whose own backend object is proven live under the session
+    lifecycle lock (``_close_journal_terminal``).
 
     Honors the project non-blocking Mandate: every failure is logged + swallowed
     (``# noqa: BLE001``) — a teardown failure NEVER fails the run (INV-4).
@@ -481,19 +542,32 @@ async def _reconcile_orphans(run_id: str) -> None:
         else:
             # No live record (e.g. rebuilt-then-discarded) — best-effort journal read.
             steps = await asyncio.to_thread(workflow_journal.get_steps, run_id)
+            closed = 0
             for srow in steps:
-                # StepRow carries no terminal_id column (BR-31 5b), so this branch
-                # can only reclaim terminals if a durable source is ever added (5a).
+                # The durable source (5a): the script tier records each step's
+                # terminal on its row through begin_step and settle_step.
                 tid = getattr(srow, "terminal_id", None)
-                if tid is not None and srow.state not in _TERMINAL_STEP_STATES:
-                    terminal_ids.append(tid)
-            if not terminal_ids:
-                # The journal has no durable terminal_id source (BR-31 5b), so this
-                # fallback can reclaim nothing — log it so operators aren't misled
-                # into thinking a sweep happened when there was no source to sweep.
+                if tid is None or srow.state in _TERMINAL_STEP_STATES:
+                    continue
+                try:
+                    # Blocking: it waits for the session lifecycle lock, so not on the loop.
+                    if await asyncio.to_thread(_close_journal_terminal, run_id, tid):
+                        closed += 1
+                except (
+                    Exception
+                ) as exc:  # noqa: BLE001 — teardown is best-effort; never fail the run (INV-4)
+                    logger.warning(
+                        "orphan sweep: run '%s' failed to tear down terminal '%s': %s",
+                        run_id,
+                        tid,
+                        exc,
+                    )
+            if not closed:
+                # Log it so operators aren't misled into thinking the sweep closed
+                # a terminal.
                 logger.info(
-                    "orphan sweep: run '%s' has no live record and no durable "
-                    "terminal_id source (journal fallback reclaimed nothing)",
+                    "orphan sweep: run '%s' has no live record, and the journal "
+                    "fallback closed no terminal",
                     run_id,
                 )
 
@@ -562,7 +636,9 @@ def make_step_terminal_recorder(
        therefore arrives as this callback's second argument;
     3. writes the durable RUNNING row via ``workflow_journal.begin_step``, so a
        crash in the execution window leaves the row ``running`` rather than
-       absent (FR-4 guard 1 / INV-2).
+       absent (FR-4 guard 1 / INV-2). The row also names ``terminal_id``, because
+       the run view and the step screen and transcript routes read a step's
+       terminal from its row only.
 
     The journal write is BEST-EFFORT (BR-10/INV-4): ``begin_step`` raises and this
     caller catches, because failing to record a RUNNING row degrades resumability
@@ -586,7 +662,9 @@ def make_step_terminal_recorder(
         st.call_fingerprint = call_fingerprint
 
         try:
-            workflow_journal.begin_step(run_id, step_id, _now(), call_fingerprint)
+            workflow_journal.begin_step(
+                run_id, step_id, _now(), call_fingerprint, terminal_id=terminal_id
+            )
         except (
             Exception
         ) as e:  # noqa: BLE001 — journal write is best-effort; resumability degraded only (INV-4)
@@ -595,7 +673,8 @@ def make_step_terminal_recorder(
             # would eventually put a prompt there.
             logger.warning(
                 "journal: script step '%s/%s': failed to write the running row "
-                "(resumability degraded): %s",
+                "(resumability degraded; the run view lacks this terminal until the "
+                "step settles): %s",
                 run_id,
                 step_id,
                 e,
@@ -883,6 +962,9 @@ def record_step_completion(
 
     THE CALLBACK TAKES
     ``(terminal_id, error, last_message, response_status=None, error_kind=None)``.
+    ``terminal_id`` is the settling call's own terminal, or ``None`` when that call
+    had none. The run-step route tracks it through the ready hook on every arm, so
+    the shared ``StepRunState`` is never the source.
     ``last_message`` is the step's raw text result, needed for the durable result
     envelope: a settled row with no envelope is precisely what FR-4 guard 1 exists
     to prevent, and an envelope built without the step's own output would satisfy
@@ -941,8 +1023,10 @@ def record_step_completion(
             # create the state so the transition is still recorded.
             st = StepRunState(step_id=step_id, state=StepState.RUNNING)
             record.step_states[step_id] = st
-        if terminal_id is not None:
-            st.terminal_id = terminal_id
+        # The caller names its own call's terminal, and None means that call had
+        # none. The shared ``st`` is never the source: another request that runs
+        # the same step again can have put its own terminal there.
+        st.terminal_id = terminal_id
         st.attempts += 1
 
         if error is not None:
@@ -998,6 +1082,10 @@ def record_step_completion(
                 output_json=_sanitise_output_json(raw_output_json),
                 error=_sanitise_error(st.error),
                 error_kind=st.error_kind,
+                # The row names the terminal its envelope names: the settling
+                # call's own, or ``None`` when that call failed before its terminal
+                # existed. Never an earlier attempt's or another request's.
+                terminal_id=st.terminal_id,
             )
             if not existed:
                 # AN OBSERVATION, NEVER A CONCLUSION (BR-7/SR-8, unit 6 TD-2a). The

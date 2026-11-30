@@ -1563,6 +1563,49 @@ class TestKiroCliNewTuiSupport:
 
         assert status == TerminalStatus.PROCESSING
 
+    # The error texts of Kiro CLI 3.5.0, as they are in its binary.
+    @pytest.mark.parametrize(
+        "error_text",
+        [
+            "Too many requests have been sent recently, please wait and try again later",
+            "Request quota exceeded. Please wait a moment and try again.",
+            "Kiro rate limit reached:",
+            "The monthly usage limit has been reached",
+            "Monthly request limit reached",
+            "The model you've selected is temporarily unavailable. Please use '/model' to "
+            "select a different model and try again.",
+            "Authentication expired - please log in again",
+            "Your login session has expired. Please log in again using:",
+            "An unexpected error occurred during the response stream:",
+            "A network failure occurred during the response stream:",
+        ],
+    )
+    @patch("cli_agent_orchestrator.providers.kiro_cli.get_backend")
+    def test_new_tui_kiro_error_text_is_error(self, mock_tmux, error_text):
+        """A Kiro error text above the idle prompt is ERROR, not a completed answer."""
+        output = (
+            f"{error_text}\n"
+            "code_supervisor · claude-opus-4.6-1m · ◔ 2%\n"
+            " ask a question, or describe a task ↵"
+        )
+
+        provider = KiroCliProvider("test1234", "test-session", "window-0", "code_supervisor")
+
+        assert provider.get_status(output) == TerminalStatus.ERROR
+
+    @patch("cli_agent_orchestrator.providers.kiro_cli.get_backend")
+    def test_new_tui_answer_about_rate_limits_is_completed(self, mock_tmux):
+        """An answer that only talks about rate limits is not an error text."""
+        output = (
+            "> The API returns HTTP 429 when the rate limit is reached. Retry later.\n"
+            "code_supervisor · claude-opus-4.6-1m · ◔ 2%\n"
+            " ask a question, or describe a task ↵"
+        )
+
+        provider = KiroCliProvider("test1234", "test-session", "window-0", "code_supervisor")
+
+        assert provider.get_status(output) == TerminalStatus.COMPLETED
+
     @patch("cli_agent_orchestrator.providers.kiro_cli.get_backend")
     def test_new_tui_extraction(self, mock_tmux):
         """Test message extraction with new TUI idle prompt as boundary."""

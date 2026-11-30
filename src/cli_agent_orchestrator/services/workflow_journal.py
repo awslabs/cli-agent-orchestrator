@@ -1170,7 +1170,13 @@ def append_step(
 # nothing in production calls either function until ``settlement-rewire``
 # (unit 8) rewires ``record_step_completion``.
 # ---------------------------------------------------------------------------
-def begin_step(run_id: str, step_id: str, updated_at: str, call_fingerprint: str) -> None:
+def begin_step(
+    run_id: str,
+    step_id: str,
+    updated_at: str,
+    call_fingerprint: str,
+    terminal_id: Optional[str] = None,
+) -> None:
     """Write the durable RUNNING row for a script call, carrying its fingerprint (A).
 
     The first half of the split write. Called at terminal creation, BEFORE the
@@ -1206,6 +1212,10 @@ def begin_step(run_id: str, step_id: str, updated_at: str, call_fingerprint: str
     test pins the literal equal to ``StepState.RUNNING.value`` from the test
     file's own import, so a rename on either side fails loudly.
 
+    ``terminal_id`` is the terminal this call runs on. The run view and the step
+    screen and transcript routes read a step's terminal from its row only, so the
+    row names it while the call runs, in this same statement.
+
     Raises ``sqlite3.Error`` on a DB failure and swallows nothing (BR-3): the
     best-effort posture belongs to the caller (``record_step_completion``), so a
     journal failure degrades resumability and never fails a running step (INV-4).
@@ -1214,16 +1224,17 @@ def begin_step(run_id: str, step_id: str, updated_at: str, call_fingerprint: str
         conn.execute(
             "INSERT INTO workflow_run_step "
             "(run_id, step_id, state, attempts, output_json, error, updated_at, "
-            " call_fingerprint) "
-            "VALUES (?, ?, 'running', 0, NULL, NULL, ?, ?) "
+            " call_fingerprint, terminal_id) "
+            "VALUES (?, ?, 'running', 0, NULL, NULL, ?, ?, ?) "
             "ON CONFLICT(run_id, step_id) DO UPDATE SET "
             "state = excluded.state, "
             "updated_at = excluded.updated_at, "
             "call_fingerprint = CASE "
             "WHEN workflow_run_step.state != 'completed' "
             "THEN excluded.call_fingerprint "
-            "ELSE workflow_run_step.call_fingerprint END",
-            (run_id, step_id, updated_at, call_fingerprint),
+            "ELSE workflow_run_step.call_fingerprint END, "
+            "terminal_id = excluded.terminal_id",
+            (run_id, step_id, updated_at, call_fingerprint, terminal_id),
         )
 
 
@@ -1236,6 +1247,7 @@ def settle_step(
     output_json: Optional[str],
     error: Optional[str],
     error_kind: Optional[str] = None,
+    terminal_id: Optional[str] = None,
 ) -> bool:
     """Settle a script call's row — state, count, envelope, output, error — atomically (B).
 
@@ -1247,6 +1259,11 @@ def settle_step(
     which is not settled (BR-2). Atomic means never half-written, not never-failing.
     ``error_kind`` is a trailing additive parameter; its default preserves every
     existing seven-argument caller.
+
+    ``terminal_id`` is the terminal of the call that settles the row, the one its
+    envelope names, and ``None`` when that call opened none. It is written on both
+    paths, so a re-run that fails before its terminal exists does not keep the
+    terminal of an earlier attempt.
 
     Returns ``True`` when a row already existed and ``False`` when this settle
     created it — the no-begin rescue path below. The caller logs that
@@ -1329,8 +1346,8 @@ def settle_step(
         conn.execute(
             "INSERT INTO workflow_run_step "
             "(run_id, step_id, state, attempts, output_json, error, error_kind, "
-            " updated_at, result_json) "
-            "VALUES (?, ?, ?, 1, ?, ?, ?, ?, ?) "
+            " updated_at, result_json, terminal_id) "
+            "VALUES (?, ?, ?, 1, ?, ?, ?, ?, ?, ?) "
             "ON CONFLICT(run_id, step_id) DO UPDATE SET "
             "state = excluded.state, "
             "attempts = workflow_run_step.attempts + 1, "
@@ -1338,7 +1355,8 @@ def settle_step(
             "error = excluded.error, "
             "error_kind = excluded.error_kind, "
             "updated_at = excluded.updated_at, "
-            "result_json = excluded.result_json",
+            "result_json = excluded.result_json, "
+            "terminal_id = excluded.terminal_id",
             (
                 run_id,
                 step_id,
@@ -1348,6 +1366,7 @@ def settle_step(
                 error_kind,
                 updated_at,
                 result_json,
+                terminal_id,
             ),
         )
     return existed

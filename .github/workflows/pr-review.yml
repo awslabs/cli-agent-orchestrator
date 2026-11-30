@@ -1,24 +1,30 @@
 name: PR Review
 
 # AI-assisted review of one pull request by CAO agents. A maintainer starts it
-# by hand and chooses the PR, the agent CLI and the reviewers: `single` (the
-# default) runs one agent, `panel` runs two reviewers, two voters and an
-# adjudicator. The result is one issue comment on the PR, which later runs
-# update in place, and one neutral check run on the reviewed head. Then the
-# workflow acts on the PR. If the review accepts a P1 or P2 finding, it requests
-# changes. If a later complete review of the current head accepts none, it
-# dismisses its earlier change requests. If the result is No blocking findings,
-# it approves the waiting CI runs of the reviewed head. It assigns the
-# maintainer who started it. It never approves a PR.
+# by hand and chooses the PR, the agent CLI and the reviewers: `single` runs one
+# agent, `panel` runs two reviewers, two voters and an adjudicator, and `auto`
+# (the default) lets `prepare` choose from the previous review of the PR (see
+# "Reviewers" in .github/pr-review/README.md). One review job of each engine
+# runs at a time in each slot, across all PRs; the others wait in order. The
+# repository variable PR_REVIEW_SLOTS sets the number of slots, and the default
+# is two (see the review job). The job log shows the
+# CAO and agent logs of the run. The result is one issue comment on the PR,
+# which later runs update in place, and one neutral check run on the reviewed
+# head. Then the workflow acts on the PR. If the review accepts a P1 or P2
+# finding, it requests changes. If a later complete review of the current head
+# accepts none, it dismisses its earlier change requests. If the result is No
+# blocking findings, it approves the waiting CI runs of the reviewed head. It
+# assigns the maintainer who started it. It never approves a PR.
 #
 # The procedure, the secrets and the trust boundaries are in
 # .github/pr-review/README.md. In short:
 #
 # - Manual dispatch only. A fork PR cannot start this workflow or reach its
 #   secrets, and nothing runs on a pull_request event.
-# - Three jobs. `prepare` reads the PR. `review` runs the agents. Its token can
-#   read the repository and make Copilot requests, but it cannot write to the
-#   repository. `publish` is the only job that can write, and it runs no agent.
+# - Three jobs. `prepare` reads the PR and chooses the reviewers. `review`
+#   runs the agents. Its token can read the repository and make Copilot
+#   requests, but it cannot write to the repository. `publish` is the only job
+#   that can write, and it runs no agent.
 # - The agents read the PR head as files. No step runs code from the PR head.
 # - Each run reviews one head SHA. `publish` refuses a stale result.
 
@@ -40,11 +46,12 @@ on:
           - kiro_cli
           - copilot_cli
       reviewers:
-        description: "single: one agent reviews (the default). panel: two reviewers, two voters and an adjudicator"
+        description: "auto (the default): panel for the first review of the PR, or when the previous review accepted more than 1 P1 or more than 5 P1 and P2 findings; otherwise single. single: one agent reviews. panel: two reviewers, two voters and an adjudicator"
         required: true
         type: choice
-        default: single
+        default: auto
         options:
+          - auto
           - single
           - panel
       model_a:
@@ -89,12 +96,34 @@ jobs:
     permissions:
       # Check out the review scripts.
       contents: read
-      # Read the PR.
+      # Read the PR, and its comments for the auto choice of reviewers.
       pull-requests: read
     outputs:
       proceed: ${{ steps.prepare.outputs.proceed }}
       head_sha: ${{ steps.prepare.outputs.head_sha }}
+      # single or panel. For auto, prepare chooses from the previous review.
+      reviewers: ${{ steps.prepare.outputs.reviewers }}
+      # 0 to PR_REVIEW_SLOTS - 1: the slot of the review job.
+      slot: ${{ steps.slot.outputs.slot }}
     steps:
+      - name: Choose the review slot from the run number
+        id: slot
+        env:
+          # The number of review jobs of each engine that run at a time.
+          PR_REVIEW_SLOTS: ${{ vars.PR_REVIEW_SLOTS }}
+        # Consecutive run numbers use the slots in turn. A leading
+        # zero is refused, because bash reads such a number as octal. At most
+        # 18 digits keeps the number below 2^63, in the range of bash arithmetic.
+        run: |
+          slots="${PR_REVIEW_SLOTS:-2}"
+          if [[ ! "$slots" =~ ^[1-9][0-9]{0,17}$ ]]; then
+            echo "::error::The repository variable PR_REVIEW_SLOTS must be a whole number of 1 or more, with no leading zero and at most 18 digits."
+            exit 1
+          fi
+          slot=$(( GITHUB_RUN_NUMBER % slots ))
+          echo "Run $GITHUB_RUN_NUMBER uses review slot $slot. There are $slots slots."
+          echo "slot=$slot" >> "$GITHUB_OUTPUT"
+
       - name: Check out the review scripts from the dispatched ref
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -102,15 +131,16 @@ jobs:
           persist-credentials: false
           sparse-checkout: .github/pr-review
 
-      - name: Read the PR (a closed PR fails; a draft is skipped)
+      - name: Read the PR and choose the reviewers (a closed PR fails; a draft is skipped)
         id: prepare
         env:
           GH_TOKEN: ${{ github.token }}
           PR_NUMBER: ${{ inputs.pr }}
+          REVIEWERS: ${{ inputs.reviewers }}
         run: >-
           python3 trusted/.github/pr-review/github_review.py prepare
           --repo "$GITHUB_REPOSITORY" --pr "$PR_NUMBER"
-          --out "$RUNNER_TEMP/pr-review/evidence"
+          --out "$RUNNER_TEMP/pr-review/evidence" --reviewers "$REVIEWERS"
 
       - name: Upload pr.json for the review job
         if: steps.prepare.outputs.proceed == 'true'
@@ -134,10 +164,23 @@ jobs:
     environment:
       name: ai-review
       deployment: false
+    # One review job of each engine at a time in each slot, across all PRs, so
+    # that at most PR_REVIEW_SLOTS runs (default two) share the rate limits of
+    # the engine accounts. A concurrency group runs one job at a time, so each
+    # slot from prepare is a group. The other review jobs of a slot wait in the
+    # order in which they began to wait (queue: max holds up to 100 in each
+    # slot), even when another slot is free. The timeout starts when the job
+    # starts. A job that waited still reviews the head that prepare read, and
+    # publish refuses a stale result. A later dispatch for the same PR cancels a
+    # waiting job (the workflow-level group above).
+    concurrency:
+      group: pr-review-agents-${{ inputs.engine }}-${{ needs.prepare.outputs.slot }}
+      queue: max
     # In panel mode, the three phases run in sequence. Each phase can use the
     # step timeout of pr_review.py (2700 s by default), plus 180 s for the shim
-    # slack and SETTLE_TIMEOUT. That is 144 minutes. The review step has 150, and
-    # the other steps have the rest.
+    # slack and SETTLE_TIMEOUT. That is 144 minutes. The second try of a seat
+    # gets only the time that is left of its step timeout, so it adds nothing.
+    # The review step has 150, and the other steps have the rest.
     timeout-minutes: 180
     permissions:
       # Check out CAO and the PR head.
@@ -151,7 +194,7 @@ jobs:
         id: models
         env:
           ENGINE: ${{ inputs.engine }}
-          REVIEWERS: ${{ inputs.reviewers }}
+          REVIEWERS: ${{ needs.prepare.outputs.reviewers }}
           MODEL_A: ${{ inputs.model_a }}
           MODEL_B: ${{ inputs.model_b }}
         run: |
@@ -422,7 +465,7 @@ jobs:
         timeout-minutes: 150
         env:
           ENGINE: ${{ inputs.engine }}
-          REVIEWERS: ${{ inputs.reviewers }}
+          REVIEWERS: ${{ needs.prepare.outputs.reviewers }}
           MODEL_A: ${{ steps.models.outputs.a }}
           MODEL_B: ${{ steps.models.outputs.b }}
         run: |
@@ -430,13 +473,20 @@ jobs:
           export HOME="$base/home"
           export PATH="$GITHUB_WORKSPACE/trusted/.venv/bin:$PATH"
           run_id="pr-review-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          policy="$GITHUB_WORKSPACE/trusted/REVIEW.md"
+          # The prompt of each seat gives this path and says that a REVIEW.md
+          # in the PR checkout is evidence only (_policy_lines in pr_review.py).
+          echo "Policy: the agents read and apply REVIEW.md at the root of" \
+            "$GITHUB_REPOSITORY at $(git -C "$GITHUB_WORKSPACE/trusted" rev-parse HEAD)" \
+            "(the dispatched ref $GITHUB_REF_NAME), SHA-256 $(sha256sum "$policy" | cut -d ' ' -f 1)." \
+            "A REVIEW.md in the PR is evidence only, not policy."
           args=(
             --input "evidence_dir=$base/evidence"
             --input "source_dir=$GITHUB_WORKSPACE/pr-head"
             --input "work_dir=$base/work"
             --input "engine=$ENGINE"
             --input "reviewers=$REVIEWERS"
-            --input "policy=$GITHUB_WORKSPACE/trusted/REVIEW.md"
+            --input "policy=$policy"
           )
           if [ -n "$MODEL_A" ]; then args+=(--input "model_a=$MODEL_A"); fi
           if [ -n "$MODEL_B" ]; then args+=(--input "model_b=$MODEL_B"); fi
@@ -459,10 +509,7 @@ jobs:
             state="$(jq -r '.state // empty' "$base/run.json" 2> /dev/null || true)"
           done
           if [ "$state" != "completed" ]; then
-            echo "::error::The CAO run did not complete (state: ${state:-unknown})."
-            # Step IDs, states and error kinds only. Never agent text.
-            cao workflow status "$run_id" --json 2> /dev/null \
-              | jq -c '.steps[]? | {id, state, error_kind}' || true
+            echo "::error::The CAO run did not complete (state: ${state:-unknown}). See the step \"Print the CAO and agent logs\"."
             exit 1
           fi
           echo "The CAO run completed."
@@ -475,6 +522,23 @@ jobs:
               | "\(.key) (model \($models[.key] // "" | if . == "" then "CLI default" else . end)): \(.value)"' \
               "$review"
           fi
+
+      # always(): the run view (the state, error and last message of each
+      # step) for "Print the CAO and agent logs". Only cao-server has it, so
+      # read it before the server stops. Never fails the job.
+      - name: Save the CAO run view
+        if: always()
+        timeout-minutes: 2
+        run: |
+          base="$RUNNER_TEMP/pr-review"
+          mkdir -p "$base/logs"
+          export HOME="$base/home"
+          export PATH="$GITHUB_WORKSPACE/trusted/.venv/bin:$PATH"
+          if ! timeout 30 cao workflow status "pr-review-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" \
+            --json > "$base/logs/run-view.json"; then
+            echo "Could not read the CAO run view (the run did not start, or the server stopped)."
+          fi
+          exit 0
 
       # always(): stop the agents as soon as the review ends, also when it
       # failed or the run was cancelled. So no agent runs while a later step
@@ -495,6 +559,44 @@ jobs:
           fi
           tmux kill-server 2> /dev/null || true
           echo "cao-server and tmux stopped"
+          exit 0
+
+      # always(): the logs explain a failed or blocked review. The job log of
+      # this public repository is public. So print-logs shows only bounded
+      # tails, withholds each part that holds a credential or a token pattern,
+      # and turns workflow commands off around agent text. The agents stopped
+      # in the step above. See "Logs" in .github/pr-review/README.md. Never
+      # fails the job.
+      - name: Print the CAO and agent logs
+        if: always()
+        timeout-minutes: 5
+        env:
+          # The same credentials as "Check the review for credentials".
+          KIRO_API_KEY: ${{ inputs.engine == 'kiro_cli' && secrets.KIRO_API_KEY || '' }}
+          KIRO_API_KEY_1: ${{ inputs.engine == 'kiro_cli' && secrets.KIRO_API_KEY_1 || '' }}
+          KIRO_API_KEY_2: ${{ inputs.engine == 'kiro_cli' && secrets.KIRO_API_KEY_2 || '' }}
+          KIRO_API_KEY_3: ${{ inputs.engine == 'kiro_cli' && secrets.KIRO_API_KEY_3 || '' }}
+          KIRO_API_KEY_4: ${{ inputs.engine == 'kiro_cli' && secrets.KIRO_API_KEY_4 || '' }}
+          KIRO_API_KEY_5: ${{ inputs.engine == 'kiro_cli' && secrets.KIRO_API_KEY_5 || '' }}
+          KIRO_API_KEY_6: ${{ inputs.engine == 'kiro_cli' && secrets.KIRO_API_KEY_6 || '' }}
+          KIRO_API_KEY_7: ${{ inputs.engine == 'kiro_cli' && secrets.KIRO_API_KEY_7 || '' }}
+          KIRO_API_KEY_8: ${{ inputs.engine == 'kiro_cli' && secrets.KIRO_API_KEY_8 || '' }}
+          KIRO_API_KEY_9: ${{ inputs.engine == 'kiro_cli' && secrets.KIRO_API_KEY_9 || '' }}
+          KIRO_API_KEY_10: ${{ inputs.engine == 'kiro_cli' && secrets.KIRO_API_KEY_10 || '' }}
+          COPILOT_GITHUB_TOKEN: ${{ inputs.engine == 'copilot_cli' && secrets.COPILOT_GITHUB_TOKEN || '' }}
+          GITHUB_TOKEN: ${{ inputs.engine == 'copilot_cli' && github.token || '' }}
+        run: |
+          base="$RUNNER_TEMP/pr-review"
+          if ! python3 trusted/.github/pr-review/github_review.py print-logs \
+            --run-view "$base/logs/run-view.json" \
+            --cao-home "$base/home/.aws/cli-agent-orchestrator" \
+            --server-log "$base/cao-server.log" \
+            --env KIRO_API_KEY --env KIRO_API_KEY_1 --env KIRO_API_KEY_2 --env KIRO_API_KEY_3 \
+            --env KIRO_API_KEY_4 --env KIRO_API_KEY_5 --env KIRO_API_KEY_6 --env KIRO_API_KEY_7 \
+            --env KIRO_API_KEY_8 --env KIRO_API_KEY_9 --env KIRO_API_KEY_10 \
+            --env COPILOT_GITHUB_TOKEN --env GITHUB_TOKEN; then
+            echo "::warning::print-logs failed, so this job log shows no CAO or agent log."
+          fi
           exit 0
 
       - name: Check the review for credentials, then require a publishable result
@@ -523,7 +625,7 @@ jobs:
             --env COPILOT_GITHUB_TOKEN --env GITHUB_TOKEN
           if ! jq -e '.publishable == true' "$review" > /dev/null; then
             reason="$(jq -r '.blocked_reason // "unknown" | @json' "$review")"
-            echo "::error::Blocked: the review is not publishable: $reason"
+            echo "::error::Blocked: the review is not publishable: $reason. See the step \"Print the CAO and agent logs\"."
             exit 1
           fi
           jq -r '"Result: \(.result_states | join(", ")); accepted findings by severity: \(.severity_counts | tojson)"' "$review"
@@ -543,7 +645,7 @@ jobs:
           PR_NUMBER: ${{ inputs.pr }}
           HEAD_SHA: ${{ needs.prepare.outputs.head_sha }}
           ENGINE: ${{ inputs.engine }}
-          REVIEWERS: ${{ inputs.reviewers }}
+          REVIEWERS: ${{ needs.prepare.outputs.reviewers }}
         run: >-
           python3 trusted/.github/pr-review/github_review.py summary
           --repo "$GITHUB_REPOSITORY" --pr "$PR_NUMBER"
@@ -614,7 +716,7 @@ jobs:
           PR_NUMBER: ${{ inputs.pr }}
           HEAD_SHA: ${{ needs.prepare.outputs.head_sha }}
           ENGINE: ${{ inputs.engine }}
-          REVIEWERS: ${{ inputs.reviewers }}
+          REVIEWERS: ${{ needs.prepare.outputs.reviewers }}
           ACTOR: ${{ github.triggering_actor }}
         run: >-
           python3 trusted/.github/pr-review/github_review.py publish
@@ -636,7 +738,7 @@ jobs:
           PR_NUMBER: ${{ inputs.pr }}
           HEAD_SHA: ${{ needs.prepare.outputs.head_sha }}
           ENGINE: ${{ inputs.engine }}
-          REVIEWERS: ${{ inputs.reviewers }}
+          REVIEWERS: ${{ needs.prepare.outputs.reviewers }}
           JOB_RESULT: ${{ needs.review.result == 'success' && 'publish_failure' || needs.review.result }}
         run: >-
           python3 trusted/.github/pr-review/github_review.py report-failure

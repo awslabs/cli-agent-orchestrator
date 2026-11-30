@@ -1,8 +1,9 @@
 # Pull Request Review Workflow
 
-This workflow reviews one pull request of this repository with CAO agents. By
-default, one agent reviews the PR. A maintainer can choose a panel of five seats
-instead. Each seat is a step of a CAO workflow, with its own agent and terminal.
+This workflow reviews one pull request of this repository with CAO agents. One
+agent or a panel of five seats reviews the PR. By default, the workflow chooses
+from the previous review of the PR. A maintainer can also choose at dispatch.
+Each seat is a step of a CAO workflow, with its own agent and terminal.
 No seat is a sub-agent of another session. A maintainer starts the review by
 hand and selects the agent CLI: `kiro_cli` (the default) or `copilot_cli`. The
 workflow posts one comment on the PR, updates that comment on later runs, and
@@ -27,13 +28,20 @@ three jobs:
 
 | Job | Token permissions | What it does |
 | --- | --- | --- |
-| `prepare` | `contents: read`, `pull-requests: read` | Reads the PR. A closed PR fails the run. A draft PR is skipped. |
-| `review` | `contents: read`, `copilot-requests: write` | Runs in the `ai-review` environment, which holds the engine secret. Checks out the PR head as files, writes the diff, starts `cao-server` and runs the CAO workflow [`pr_review.py`](pr_review.py). Then it stops the agents, checks the result for credentials and shows the review in the run summary. |
+| `prepare` | `contents: read`, `pull-requests: read` | Reads the PR, and for `auto` chooses the reviewers. A closed PR fails the run. A draft PR is skipped. |
+| `review` | `contents: read`, `copilot-requests: write` | Runs in the `ai-review` environment, which holds the engine secret. By default, two `review` jobs of each engine run at a time, one in each slot (see [Run a review](#run-a-review)). Checks out the PR head as files, writes the diff, starts `cao-server` and runs the CAO workflow [`pr_review.py`](pr_review.py). Then it stops the agents, prints the [logs](#logs), checks the result for credentials and shows the review in the run summary. |
 | `publish` | `contents: read`, `pull-requests: write`, `checks: write`, `actions: write` | Validates `review.json` and reads the PR again. Then it posts or updates the review comment, adds a neutral check run to the reviewed head, and does the [actions on the PR](#actions-on-the-pr). If the review did not finish or was not posted, it adds a neutral check run that says so. It skips with no check run in two cases: the PR is now a draft, or a newer run posted the comment. It runs no agent. |
 
 The `reviewers` input selects the seats.
 
-- **`single`** (the default) runs one reviewer, `reviewer-a`. The script accepts
+- **`auto`** (the default) lets `prepare` choose. It chooses `panel` for the
+  first review of the PR, and when the previous review accepted more than 1 P1
+  finding, or more than 5 P1 and P2 findings. Otherwise it chooses `single`. The
+  previous review is the marker of the latest run in the review comment of this
+  workflow. If that marker has no valid severity counts, `prepare` chooses
+  `panel`. The `prepare` log gives the choice and the reason. If `prepare`
+  cannot read the comments of the PR, the run fails.
+- **`single`** runs one reviewer, `reviewer-a`. The script accepts
   each finding of the reviewer at its proposed severity. No vote and no
   adjudication run, and the review says that no second agent checked the
   findings.
@@ -48,6 +56,12 @@ The `reviewers` input selects the seats.
      candidate: `accept`, `reject` or `owner_decision`.
 
   With no candidates, the voters and the adjudicator do not run.
+
+A seat that returns no valid report runs once more, with the same prompt, in
+the time that is left of its step timeout. It does not run again if its step
+call timed out, its step did not end, or less than 300 seconds are left. The
+status of such a seat gives both tries:
+`<status> (second try; first try: <status>)`.
 
 Each reviewer reports the files that it reviewed, the status of each check in
 `REVIEW.md`, the overall risk with one to five reasons, and at most 8 candidate
@@ -266,7 +280,7 @@ gh workflow run pr-review.yml --repo OWNER/REPO -f pr=123 -f engine=copilot_cli
 | --- | --- | --- |
 | `pr` | (required) | Number of the PR to review. |
 | `engine` | `kiro_cli` | `kiro_cli` or `copilot_cli`. |
-| `reviewers` | `single` | `single`: one reviewer. `panel`: two reviewers, two voters and an adjudicator. |
+| `reviewers` | `auto` | `auto`: `prepare` chooses `single` or `panel` (see [How it works](#how-it-works)). `single`: one reviewer. `panel`: two reviewers, two voters and an adjudicator. |
 | `model_a` | `KIRO_MODEL_A` with `kiro_cli`, the CLI default with `copilot_cli` | Model for `reviewer-a`, and in panel mode also for `vote-1` and the adjudicator. |
 | `model_b` | `KIRO_MODEL_B` with `kiro_cli`, the CLI default with `copilot_cli` | Panel mode only. Model for `reviewer-b` and `vote-2`. |
 
@@ -279,6 +293,36 @@ Only one review of a PR runs at a time. A later dispatch for the same PR cancels
 the earlier run, and a cancelled run posts nothing. If an earlier run still
 reaches `publish` after a later run posted, it sees the newer run ID in the
 comment marker and posts nothing.
+
+By default, at most two `review` jobs of each engine run at a time, across all
+PRs. To change the number, set the repository variable `PR_REVIEW_SLOTS` to a
+whole number of 1 or more, with no leading zero and at most 18 digits:
+
+```bash
+gh variable set PR_REVIEW_SLOTS --body 4 --repo OWNER/REPO
+```
+
+`prepare` puts each run in a slot from its run number: the slot is the
+remainder of the run number divided by the number of slots. Each engine has its
+own slots. In each slot, one `review` job of each engine runs at a time. The
+`review` jobs of other runs of that engine in the same slot wait, in the order
+in which they began to wait. A job waits for its own slot, even when another
+slot is free. Every run of the workflow takes the next run number, also a run
+of the other engine and a run that ends in `prepare`, for example for a draft
+PR. So two runs of one engine that start one after another can get the same
+slot, and the second run waits. A change of the variable applies to the runs
+that start after it. If the value is not a whole number of 1 or more, with no
+leading zero and at most 18 digits, `prepare` fails. The limit of 18 digits keeps the number in the range of bash arithmetic.
+GitHub keeps at most 100 waiting jobs in each slot and cancels a job past that
+limit. The time limit of a job starts when the job starts. A job that waited
+still reviews the head that `prepare` read, so a long wait can make the result
+stale.
+
+The running jobs share the rate limits and the quota of the engine accounts.
+In panel mode, each job runs two seats at the same time. A `kiro_cli` run uses
+a key picked at random, so two runs can use the same key. To spread the load,
+add more Kiro keys before you add slots (see
+[Add the secret of the engine](#1-add-the-secret-of-the-engine)).
 
 Each run reviews one head SHA against one base branch. If the PR head moves or
 the base branch changes during the run, `publish` still posts the review for the
@@ -326,8 +370,8 @@ one run.
   Before you make a model the default, test it with the `model_a` or `model_b`
   input.
 - A `copilot_cli` run uses the Copilot CLI default model unless you set an input.
-- When the CAO run completes, the job log shows the model and the report status
-  of each seat.
+- When the CAO run completes and the review is not Blocked, the job log shows
+  the model and the report status of each seat.
 
 ## Trust boundaries
 
@@ -383,7 +427,8 @@ one run.
   Then `github_review.py check-secrets` refuses a `review.json` that holds the
   value of an engine credential (raw, Base64 or hex) or a known token pattern.
   This check runs before the upload. `summary` and `publish` check for token
-  patterns again.
+  patterns again. `print-logs` uses the same check on each part of the logs
+  that it shows (see [Logs](#logs)).
 - **Safe text.** Agent text in the review has no control characters, no live
   @mentions and no live short issue references. The script escapes `\`, `` ` ``,
   `[`, `]`, `&`, `<` and `>` in agent text, so agent text cannot add a link, an
@@ -392,12 +437,12 @@ one run.
   `GH-12`, with a zero-width space. It does not break them in a bare `http` or
   `https` URL that GitHub links as a whole, so the break does not change the
   link. GitHub still makes a bare URL into a link, also a URL to an issue. It
-  also makes a commit SHA into a link. The check run holds no agent text. The
-  job log never shows agent text.
+  also makes a commit SHA into a link. The check run holds no agent text. Only
+  the step `Print the CAO and agent logs` shows agent text in the job log (see
+  [Logs](#logs)).
   The run summary shows the review only after `check-secrets` and the checks of
-  `github_review.py summary` pass. When the CAO run completes, the log shows the
-  model and the report status of each seat. When a run fails, it shows only step
-  IDs, states and error kinds.
+  `github_review.py summary` pass. When the CAO run completes and the review is
+  not Blocked, the log shows the model and the report status of each seat.
 
 A script-tier CAO workflow needs an approved plan. No person is at the runner to
 approve it, so the `review` job turns `workflow.require_approval` off in a private
@@ -409,9 +454,14 @@ profiles and the PR, and all three come from the dispatched ref.
 - The agents run as the runner user. The tool settings of the selected CLI are the
   only control that stops a seat from writing files or running commands.
 - The engine credential is in the environment of the agent processes, because the
-  CLI needs it. `check-secrets` does not find an obfuscated copy. The job token
-  expires when the job ends, but a Kiro key or a personal access token does not.
-  Rotate the secret that the run used if a review shows unexpected text.
+  CLI needs it. `check-secrets` and `print-logs` do not find an obfuscated copy,
+  or a copy that the terminal split, for example across two lines.
+  The job token expires when the job ends, but a Kiro key or a personal access
+  token does not. Rotate the secret that the run used if a review or a log
+  shows unexpected text.
+- The job log of a public repository is public. `print-logs` shows what the
+  agent terminals showed: PR content, model output and the status lines of the
+  CLI.
 - CAO always allows its callback tools, such as `send_message`. A seat can send
   text to another seat of the same run.
 - The PR content goes to the model provider of the selected engine.
@@ -429,7 +479,8 @@ profiles and the PR, and all three come from the dispatched ref.
 - `REVIEW.md` can have at most 40 checks.
 - The report of each seat must fit the CAO limit of a step result, 32 KiB. CAO
   drops a larger report, so the seat has no report.
-- Each seat can use 2,700 seconds. The review step of the job can use 150
+- Each seat can use 2,700 seconds. A second try of a seat gets only the time
+  that is left of these seconds. The review step of the job can use 150
   minutes. In ten live `kiro_cli` single runs on one PR with about 35 files and
   8,900 added lines, the seat used 19 to more than 30 minutes.
 - The review must fit one GitHub comment. The full text is used first, then a
@@ -441,8 +492,57 @@ profiles and the PR, and all three come from the dispatched ref.
 - To act on the PR, `publish` reads at most 1,000 reviews of the PR and 1,000
   waiting runs of the repository.
   Past a limit, the action fails, and the log says what it did not do.
+- One `review` job of each engine runs at a time in each slot. There are two
+  slots, or the number in `PR_REVIEW_SLOTS`. A job waits for its own slot, even
+  when another slot is free. Two runs of one engine can get the same slot,
+  because every run of the workflow takes a run number. At most 100 jobs wait
+  in each slot, and GitHub cancels a job past that limit.
+- `print-logs` reads at most the last 128,000 bytes of each file. It shows at
+  most the last 200 lines and 32,000 characters of each part.
+
+## Logs
+
+The job log helps you find the cause of a failed or Blocked review.
+
+- `prepare` gives the reviewers and the reason, for example
+  `Reviewers: panel (auto: this is the first review of the PR).`
+- `Run the review` gives the policy that the agents apply: the path of
+  `REVIEW.md`, the commit of the dispatched ref and the SHA-256 of the file. A
+  `REVIEW.md` in the PR is evidence only. When the CAO run completes and the
+  review is not Blocked, the step gives one line for each seat: its model and
+  the status of its report. For a Blocked review, the error line
+  `Blocked: the review is not publishable: …` gives the reason.
+- `Print the CAO and agent logs` runs after the agents stop, also when the
+  review failed or was cancelled. It shows:
+  1. One line for each step of the CAO run: its state, attempts, error kind,
+     whether it returned a report, the status of its last message and its
+     terminal. These lines hold no agent text.
+  2. For each step, in a group: its error, its last message and the end of the
+     transcript of its terminal.
+  3. The output of `cao-server` and the CAO log files.
+
+The job log of a public repository is public. So `print-logs` applies these
+rules:
+
+- Each part has no escape codes or control characters, and at most the bounds
+  in [Limits](#limits).
+- A part that holds the value of a credential of the step (raw, Base64 or hex)
+  or a known token pattern is not shown. The log names the credential or the
+  pattern, never the value, and adds a warning.
+- It checks all the text that it reads before it cuts a part to the bounds. So
+  the cut cannot show a piece of a credential. For a large file, it reads only
+  the end, and the read can start in a credential. A credential of the step has
+  no whitespace, so the part starts after the first whitespace.
+- Workflow commands are off while a part is shown, so agent text cannot add an
+  annotation, set an output or mask a value.
+- It never fails the job. The comment, the check run and `review.json` get no
+  text from it.
 
 ## Troubleshooting
+
+When a review fails or is Blocked, first read the step
+`Print the CAO and agent logs` of the `review` job. For each seat, it gives the
+error, the last message and the end of the transcript (see [Logs](#logs)).
 
 | Message | Cause |
 | --- | --- |
@@ -451,8 +551,10 @@ profiles and the PR, and all three come from the dispatched ref.
 | `Kiro CLI did not list the models of the … account.` | `kiro-cli chat --list-models` failed or returned no model list. Check the key that the message names, and its subscription. The step log shows the Kiro CLI messages. |
 | `The … account does not offer the model …` | The account of the key that the message names cannot use this model. For example, an administrator did not approve the model, or the model is not available in the geography of the account. Select a model from the list in the message. Then change `KIRO_MODEL_A` or `KIRO_MODEL_B`, or set the input. |
 | `Blocked: … no reviewer returned a valid report: reviewer-a: no report: the step ended in state failed; the step call failed: HTTP 400` | CAO refused to start the agent. With `kiro_cli`, a key that Kiro does not accept starts the terminal UI with no model in its status row, and CAO refuses that terminal. Check the key, the subscription and the administrator settings. |
-| `… no report: the agent did not call workflow_return` | The seat ended with no report. With `copilot_cli`, the usual cause is that Copilot has no authentication. A governance rule that blocks the `cao-mcp-server` MCP server has the same result. A model can also cause it: in tests with `kiro_cli`, Kimi K3 sent malformed tool arguments, and Kiro stopped the seat (see [Models](#models)). Test another model with the `model_a` or `model_b` input. |
-| `… no report: the step ended in state failed (error); the step call failed: HTTP 502 (error)` | The agent terminal showed an error. With `copilot_cli`, the usual cause is that GitHub refused the Copilot request. If the organization policy is off, Copilot CLI refuses the job token with `Access denied by policy settings`. Turn on the policy, or set the `COPILOT_GITHUB_TOKEN` secret with the "Copilot Requests" permission. |
+| `… no report: the agent did not call workflow_return` | The seat ended with no report. With `copilot_cli`, the usual cause is that Copilot has no authentication. A governance rule that blocks the `cao-mcp-server` MCP server has the same result. A model can also cause it: in tests with `kiro_cli`, Kimi K3 sent malformed tool arguments, and Kiro stopped the seat (see [Models](#models)). Test another model with the `model_a` or `model_b` input. The transcript of the seat shows where it stopped. |
+| `… no report: the step ended in state failed (error); the step call failed: HTTP 502 (error)` | The agent terminal showed an error. With `copilot_cli`, the usual cause is that GitHub refused the Copilot request. If the organization policy is off, Copilot CLI refuses the job token with `Access denied by policy settings`. Turn on the policy, or set the `COPILOT_GITHUB_TOKEN` secret with the "Copilot Requests" permission. With `kiro_cli`, the terminal showed a Kiro error text: for example a rate limit, a usage limit, a model that is not available, an expired login, or a response stream that failed. The transcript shows the text. Wait, or use another key or model. CAO finds these texts anywhere in the terminal, so a file or an answer that quotes one also gives this state. |
+| `… (second try; first try: …)` | The seat returned no valid report, so it ran once more. The text before the parenthesis is the result of the second try. In the logs, the step ID of the second try ends in `-retry`. |
+| `Not shown: it holds a credential or a token pattern: …` | `print-logs` did not show a part of the logs. The line names the credential or the pattern, never the value. A token pattern can come from the PR, for example a test fixture. If the line names a credential of the step, the agent terminal showed its value: rotate that credential. |
 | `Blocked: the checkout is not the head_sha of pr.json` | The checkout holds another commit, or the evidence folder is from another `prepare`. Check out the `head_sha` of `pr.json`, or use the evidence folder that matches the checkout. In the workflow, the checkout and `pr.json` come from the same `prepare`, so this message shows a defect. |
 | `Stale: the reviewed head is no longer a commit of the PR` | A force push removed the reviewed commit. Dispatch again. |
 | `Skipped: … is a draft` | Mark the PR ready for review, then dispatch again. |
@@ -538,7 +640,10 @@ If a run stops before it ends, for example at a halted step, continue it with
 `review_env cao workflow resume pr-review-123`. CAO replays the seats that ended
 and does not run them again, and the run takes back its own `panel` directory in
 the evidence. A `panel` directory of another run blocks the review, so give each
-new run a new evidence directory.
+new run a new evidence directory. If a seat ran a second try before the stop,
+the resume can stop with a divergence (HTTP 409), because the second try gets a
+different time limit. Then start a new run with a new `--run-id` and a new
+evidence directory.
 
 `/abs/evidence/review.json` holds the result. Before you post it or share it,
 check it for the credential of the engine:
@@ -569,8 +674,8 @@ tmux -S "/abs/review-home/tmux-$(id -u)/default" kill-server
 - [`pr_review.py`](pr_review.py): the CAO workflow. It runs the reviewers, applies
   the verdict rules and writes `review.json`.
 - [`github_review.py`](github_review.py): the GitHub and Git side: `prepare`,
-  `collect`, `check-secrets`, `publish`, `report-failure` and `summary`. Standard
-  library only, plus `gh` and `git`.
+  `collect`, `check-secrets`, `print-logs`, `publish`, `report-failure` and
+  `summary`. Standard library only, plus `gh` and `git`.
 - [`pr_reviewer.md`](pr_reviewer.md), [`pr_voter.md`](pr_voter.md),
   [`pr_adjudicator.md`](pr_adjudicator.md): the read-only seat profiles.
 - [`copilot/`](copilot/): the npm lockfile of the pinned Copilot CLI.
