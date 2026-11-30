@@ -309,7 +309,7 @@ form `vX.Y.Z` (that is the form `bootstrap.sh` step 0 accepts). `herdr-linux-aar
 published for v0.9.3 and v0.9.5 (README, "herdr"); for any other version, check the herdr
 release page has that asset (step 5c).
 
-**2d. The box type is offered in the region** (README quick start, step 1):
+**2d. The box type is offered in the region (requires the user's sign-in; skip in CI)** (README quick start, step 1):
 
 ```bash
 aws ec2 describe-instance-type-offerings --region <region> \
@@ -321,7 +321,7 @@ aws ec2 describe-instance-type-offerings --region <region> \
 **Check:** the chosen type is listed in the subnet's availability zone. If not, offer the user
 `m7g.4xlarge` and record the new answer.
 
-**2e. The Bedrock model ids that exist in the region** (README, "Bedrock in Sydney"). Run this
+**2e. The Bedrock model ids that exist in the region (requires the user's sign-in; skip in CI)** (README, "Bedrock in Sydney"). Run this
 from the laptop: the box's role is denied `bedrock:ListInferenceProfiles` on purpose.
 
 ```bash
@@ -338,7 +338,7 @@ the list is empty or a model is missing, the user may need to turn on model acce
 > **User step.** If a model the user wants isn't usable yet, they turn on Bedrock model access
 > for it in the console. You don't do this for them.
 
-**2f. The Ubuntu image** (README quick start, step 2):
+**2f. The Ubuntu image (requires the user's sign-in; skip in CI)** (README quick start, step 2):
 
 ```bash
 aws ssm get-parameter --region <region> \
@@ -358,7 +358,7 @@ OK, with the time, in the answers file.
 
 Write down every id you create in the answers file as you go; step 13 and step 14 need them.
 
-**3a. The instance role** (README quick start, step 3; [`iam/README.md`](iam/README.md)).
+**3a. The instance role (requires the user's sign-in; skip in CI)** (README quick start, step 3; [`iam/README.md`](iam/README.md)).
 
 Copy [`iam/instance-role-policy.json.example`](iam/instance-role-policy.json.example) to a
 working file outside the checkout, and fill it in:
@@ -394,7 +394,7 @@ The first prints `cao-box`, the second the role name. The role has no managed po
 inline one replaces `AmazonSSMManagedInstanceCore`, which would let every agent read Parameter
 Store (README quick start, step 3).
 
-**3b. A security group with no inbound rules** (README quick start, step 5):
+**3b. A security group with no inbound rules (requires the user's sign-in; skip in CI)** (README quick start, step 5):
 
 ```bash
 aws ec2 create-security-group --region <region> --vpc-id <vpc-id> \
@@ -410,7 +410,7 @@ aws ec2 describe-security-groups --region <region> --group-ids <sg-id> \
 
 It prints `[[]]` (README, "Checking it works", "No open ports"). Add no inbound rule.
 
-**3c. The SSH key in AWS** (for the admin user's first SSH, step 4). The README's own first
+**3c. The SSH key in AWS (requires the user's sign-in; skip in CI)** (for the admin user's first SSH, step 4). The README's own first
 login uses `aws ssm start-session` instead; this key is an addition, **check before use**.
 Only the public half is sent:
 
@@ -422,7 +422,7 @@ aws ec2 import-key-pair --region <region> --key-name <cao-box-key> \
 **Check:** `aws ec2 describe-key-pairs --region <region> --key-names <cao-box-key> --query 'KeyPairs[].KeyName' --output text`
 prints the name.
 
-**3d. Launch the box** (README quick start, step 5). IMDSv2 is required with a hop limit of 1;
+**3d. Launch the box (requires the user's sign-in; skip in CI)** (README quick start, step 5). IMDSv2 is required with a hop limit of 1;
 both volumes are encrypted; the data volume has `DeleteOnTermination` false.
 
 ```bash
@@ -453,7 +453,7 @@ aws ec2 describe-instances --region <region> --instance-ids <instance-id> \
 
 The first prints a `vol-...` id; the second prints `required` and `1`.
 
-**3e. Wait for SSM to show Online** (**check before use**: these two commands aren't in the
+**3e. Wait for SSM to show Online (requires the user's sign-in; skip in CI)** (**check before use**: these two commands aren't in the
 README):
 
 ```bash
@@ -942,13 +942,13 @@ every pane on the box, so get the user's OK first.
 Only if the user said yes in step 1, and after their OK for the cost (README, "Backups and
 restore"; [`iam/README.md`](iam/README.md)).
 
-1. **A KMS key** for the backups (**check before use**; the README assumes the key exists):
+1. **A KMS key (requires the user's sign-in; skip in CI)** for the backups (**check before use**; the README assumes the key exists):
    ```bash
    aws kms create-key --region <region> --description "CAO box backups" --query KeyMetadata.Arn --output text
    ```
    **Check:** it prints a key ARN; record it. The key policy must also allow the instance role
    ([`iam/README.md`](iam/README.md), `BackupKey`).
-2. **The bucket**, versioned, private and encrypted, then the bucket policy, filled in from
+2. **The bucket (requires the user's sign-in; skip in CI)**, versioned, private and encrypted, then the bucket policy, filled in from
    [`iam/backup-bucket-policy.json.example`](iam/backup-bucket-policy.json.example) (README
    quick start, step 4):
    ```bash
@@ -962,7 +962,7 @@ restore"; [`iam/README.md`](iam/README.md)).
    aws s3api put-bucket-policy --bucket <backup-bucket> --policy file://<filled-bucket-policy.json>
    ```
    **Check:** `aws s3api get-bucket-versioning --bucket <backup-bucket>` shows `Enabled`.
-3. **The role.** Put back the `WriteAndReadBackupsOnly` and `BackupKey` statements, filled in,
+3. **The role (requires the user's sign-in; skip in CI).** Put back the `WriteAndReadBackupsOnly` and `BackupKey` statements, filled in,
    and apply the policy again with `aws iam put-role-policy` (step 3a). Show it to the user first.
    **Check:** `aws iam get-role-policy ... --query 'PolicyDocument.Statement[].Sid'` lists both.
 4. **The settings.** Add two lines to `/opt/cao-box-src/box-settings.env` (admin):
@@ -1050,7 +1050,7 @@ aws iam delete-role --role-name <cao-box-role>
 On the laptop: remove the `cao-box`, `cao-box-dash` and `cao-box-admin` entries from
 `~/.ssh/config`, and run `herdr machine remove cao-box`.
 
-**Check:** `aws ec2 describe-volumes --region <region> --volume-ids <data-volume-id>` says the
+**Check (requires the user's sign-in; skip in CI):** `aws ec2 describe-volumes --region <region> --volume-ids <data-volume-id>` says the
 volume doesn't exist, and `aws ec2 describe-instances` shows the instance as `terminated`.
 
 ## 14. The final report

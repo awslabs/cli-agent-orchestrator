@@ -101,7 +101,8 @@ First, check the server runs from CAO's `uv tool` environment, which is the comm
 If it's another environment (a source checkout's `.venv`, pipx, a plain venv), there's no
 receipt: ask the user how it's managed, and install only the way they say.
 
-Then print the receipt's requirements, with any credential in a URL hidden:
+Then print the receipt's requirements. Only the `user:password@` part of a URL is hidden;
+a token in a query string still prints. Stop and ask before copying receipt output anywhere:
 
 ```bash
 "$CAO_PY" - "$(uv tool dir)/cli-agent-orchestrator/uv-receipt.toml" <<'EOF'

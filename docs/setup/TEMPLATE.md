@@ -31,7 +31,9 @@ below for each new guide, and add it to the [index](README.md).
    found by port, never by matching command-line text.
 7. **Secrets never cross the agent.** No bare `env` or `printenv`, no echoing values, no
    `cat` of a key file, no `cao env list`. Report variable *names* only
-   (`awk 'BEGIN { for (key in ENVIRON) print key }' | sort`). Receipts are printed with credentials in URLs redacted.
+   (`awk 'BEGIN { for (key in ENVIRON) print key }' | sort`). Receipt output hides only the
+   `user:password@` part of a URL; query-string tokens still print. Stop and ask before copying
+   receipt output anywhere.
 8. **Backup first, undo last.** Settings are backed up before the first write; an Undo
    section reverses every change and says which parts are the user's.
 9. **Prove it end to end.** The smoke test reads the result in two places (the visible note
@@ -55,8 +57,8 @@ Every guide that changes the server reuses these. They live once, in
 - [Restart the server the way it was started, and wait for `/health`](snippets.md#restart-the-server-and-wait-for-health).
 - [Reconnect your own MCP connection](snippets.md#reconnect-your-mcp-connection) and confirm
   the new tool is listed.
-- [Check an add-on is in uv's receipt](snippets.md#check-an-add-on-is-in-uvs-receipt): is
-  it in uv's receipt?
+- [Check an add-on is in uv's receipt](snippets.md#check-an-add-on-is-in-uvs-receipt) before
+  and after updating or reinstalling CAO.
 
 ---
 
