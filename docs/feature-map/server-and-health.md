@@ -1,5 +1,7 @@
 # server-and-health
 
+Code citations in this entry were checked against commit `5a417bb55c4c32a1c7cc0255d20d274252603283`.
+
 Everything else in CAO goes through one local HTTP server. If it's down, on the wrong
 home, or on the wrong backend, every later check fails in confusing ways, so check it
 first.
@@ -28,7 +30,7 @@ first.
 - `cao-server` (flags: `--host`, `--port`, `--terminal tmux|herdr|herdr-app`,
   `--agents-dir`, `--decision <point>=off|shadow|on`).
 - `cao init`, `cao info`, `cao --version`.
-- `curl http://localhost:9889/health`.
+- `curl http://localhost:${CAO_API_PORT:-9889}/health`.
 - The web UI's server card reads `version` from `/health`.
 
 ## How to drive it
@@ -48,10 +50,11 @@ memory_repair mode=apply total=0 repaired=0 unchanged=0 skipped=0 failed=0
 CLI Agent Orchestrator initialized successfully. Seeded 16 builtin skills.
 ```
 
-Start the server in its own terminal (`cao-server`), then:
+Export the scratch variables and run `cao init` as in [the scratch setup](README.md#conventions),
+then start the server in its own terminal with `cao-server --port 19889`:
 
 ```bash
-curl -s http://localhost:9889/health | python3 -m json.tool
+curl -s "http://localhost:${CAO_API_PORT:-9889}/health" | python3 -m json.tool
 ```
 ```json
 {

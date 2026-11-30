@@ -4,6 +4,8 @@ A backend is where CAO's agent terminals actually run. Status detection and inbo
 delivery work differently on each one, so a check that passes on tmux can fail on herdr.
 Know which backend you're on before you trust a status.
 
+Code citations in this entry were checked against commit `5a417bb55c4c32a1c7cc0255d20d274252603283`.
+
 ## What exists
 
 - **`tmux`** (default, stable): `backends/tmux_backend.py`. CAO reads pane output and
@@ -33,7 +35,10 @@ and `terminal.herdr_app_session` / `CAO_HERDR_APP_SESSION` (default `cao`, never
 ## How to drive it
 
 These use `mock_cli`, so no provider login is needed (see [providers](providers.md) for
-putting it on `PATH`).
+putting it on `PATH`). On herdr, start the herdr server from a shell with
+`test/providers/fixtures/bin` on `PATH`: an already-running herdr server keeps its old
+environment, so stop your existing test server first and use a scratch session name
+(`backends/herdr_backend.py:1228-1248`).
 
 **tmux**, with a server started by plain `cao-server`:
 
@@ -58,7 +63,7 @@ cao-<id>: 1 windows …
 ```
 
 **herdr** (captured on CAO 2.5.4 with herdr 0.9.3), with the server started by
-`cao-server --terminal herdr`:
+`cao-server --terminal herdr` with `CAO_HERDR_SESSION=cao-map` set:
 
 ```bash
 curl -s http://localhost:9889/health | python3 -m json.tool | grep -E 'backend|herdr'
@@ -71,7 +76,7 @@ curl -s http://localhost:9889/health | python3 -m json.tool | grep -E 'backend|h
 
 ```bash
 cao launch --agents developer --provider mock_cli --headless "hello herdr"
-herdr --session cao workspace list
+herdr --session cao-map workspace list
 ```
 ```
 Session created: cao-<id>
@@ -88,7 +93,7 @@ is alive ([herdr.md](../herdr.md#event-driven-inbox-delivery)).
 **herdr-app**, with a scratch `HOME` and `CAO_HOME_DIR`, and `hc` 0.1.22 on `PATH`:
 
 ```bash
-export CAO_HERDR_APP_SESSION=<scratch-session> HC_SESSION=<scratch-session>
+export CAO_API_PORT=19889 CAO_HERDR_APP_SESSION=<scratch-session> HC_SESSION=<scratch-session>
 cao-server --port 19889 --terminal herdr-app
 curl -s http://localhost:19889/health | python3 -m json.tool | grep -E 'backend|herdr'
 ```
@@ -125,7 +130,11 @@ Tests: `test/backends/` (for example `test_herdr_backend.py`,
   from `HOME` (or `XDG_CONFIG_HOME`) and the session name, so a scratch server with the
   default `cao` session talks to your real herdr session
   (`backends/herdr_backend.py:1205-1216`). For a fully separate run, also set `HOME` (or
-  a different `terminal.herdr_session`) and `TMUX_TMPDIR`.
+  a different `terminal.herdr_session`). For tmux, set a private `TMUX_TMPDIR`
+  **and** start the server with `env -u TMUX -u TMUX_PANE cao-server`; tmux gives
+  `TMUX` priority over `TMUX_TMPDIR` inside an agent pane (see [DEVELOPMENT.md](../../DEVELOPMENT.md#running-tests)).
+  Clear both variables for `tmux list-sessions` too.
+  Never run `cao shutdown --all` against a shared tmux server.
 - **`CAO_TERMINAL_BACKEND` left over in your shell beats `settings.json`.** A shell or
   pane that exported it quietly changes the backend of every server and test run started
   there (`services/config_service.py:230`). Tests then fail in inbox and dispatch code
@@ -152,9 +161,14 @@ Tests: `test/backends/` (for example `test_herdr_backend.py`,
 - **A session visible in herdr but not in CAO.** `terminal.herdr_session` doesn't match
   the session herdr runs under. Compare with `herdr --session <name> workspace list`
   ([herdr.md](../herdr.md#session-visible-in-herdr-but-not-in-cao)).
-- **Only a short env allowlist reaches tmux agents.** `HOME`, `PATH`, `SHELL`, and the
-  `CAO_*`, `KIRO_*`, `MISE_*` and `AWS_*` prefixes. Anything else needs
-  `cao launch --env KEY=VALUE` ([tmux.md](../tmux.md#forwarding-env-vars-to-spawned-agents)).
+- **Only an env allowlist reaches tmux agents.** Along with `HOME`, `PATH`, `SHELL`,
+  `USER`, `LANG`, `LC_ALL`, `LC_CTYPE`, `TERM`, `SSH_AUTH_SOCK`, `DISPLAY`,
+  `XDG_RUNTIME_DIR`, `QWEN_HOME`, `QWEN_RUNTIME_DIR`, `DO_NOT_TRACK` and six
+  allowlisted `CLAUDE_CODE_*` flags, CAO forwards unblocked `CAO_*`, `KIRO_*`,
+  `MISE_*` and `AWS_*` keys (`clients/tmux.py:1330-1366`, `1411-1432`). For other
+  permitted keys use `cao launch --env KEY=VALUE`; `AWS_CONFIG_FILE` and
+  `AWS_SHARED_CREDENTIALS_FILE` are blocked even with `--env`
+  (`utils/forwarded_env.py:94-99`, `clients/tmux.py:1379-1400`).
 - **CAO raises the global tmux `history-limit` to 50000.** Your own tmux windows on the
   same server get it too ([tmux.md](../tmux.md#scrollback-depth-history-limit)).
 - **On herdr-app, a native `error` status is ignored.** Inbox delivery also waits about

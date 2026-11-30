@@ -30,8 +30,7 @@ depth instead of copying it.
 ## Conventions
 
 - Commands assume a fresh install and the default server at `http://localhost:9889`.
-- Output is pasted from real runs on CAO 2.5.4 and 2.5.5, shortened with `…`.
-  Changed server and backend output was recaptured on 2.5.5. Ids such as
+- Sample output is illustrative, reformatted and abbreviated with `…`. Ids such as
   `cao-<id>` and `<terminal-id>` stand for the random ids CAO prints.
 - A "what usually lies" item cites the code or doc that backs it (`path:line` on the
   commit the entry was last checked against). An item that could not be checked against

@@ -5,6 +5,8 @@ screen into a CAO status, and every handoff, assign and inbox delivery depends o
 status being right. Most provider bugs look like "the agent is stuck" or "the answer
 never came", so this file is mostly about which signals to trust.
 
+Code citations in this entry were checked against commit `5a417bb55c4c32a1c7cc0255d20d274252603283`.
+
 ## What exists
 
 - **`ProviderType`** (`models/provider.py:4-21`): 13 real providers and `mock_cli`.
@@ -38,8 +40,9 @@ Binary names come from `GET /agents/providers` (`api/main.py:4192-4218`).
   `provider:` decides.
 - `cao install <profile> --provider <name>` writes the CLI's own agent file where the
   CLI needs one (Kiro, for example).
-- Supervisors pick a provider for workers through the profile, or `provider` on the
-  `handoff` / `assign` MCP tools.
+- Supervisors pick a worker's provider through its profile's `provider:` field;
+  `handoff` and `assign` have no `provider` argument (`mcp_server/server.py:340-378`,
+  `665-697`).
 
 ## How to drive it
 
@@ -171,8 +174,7 @@ Unit tests replay captured screens in `test/providers/fixtures/*_output.txt`.
   `codexProfile` drops `--yolo`, but `allowedTools: ["*"]` forces it back
   (`providers/codex.py:1718-1771`; [codex-cli.md](../codex-cli.md#launch-flags)).
 - **The launch command shows the reasoning effort CAO requested.** CAO sends
-  `model_reasoning_effort` as a `-c` override (`providers/codex.py:1469`).
-  Unverified: reported from use, and nothing in this repo backs it.
+  `model_reasoning_effort` as a `-c` override (`providers/codex.py:1988-1992`).
 - **A Codex release with a new folder-trust dialog stalls startup.** CAO knows three
   versions of the dialog, the newest from Codex 0.156 (`providers/codex.py:251-263`).
   If a new release shows different text, the start waits out `provider_init_timeout`.
