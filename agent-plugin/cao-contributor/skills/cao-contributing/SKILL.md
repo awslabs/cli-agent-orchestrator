@@ -264,8 +264,8 @@ digest together:
    with `--update` and commit `mypy-baseline.json`.
 4. `uv run pytest <targeted files>` green; add/keep tests for changed behavior.
 5. If you touched **any** `.md`, run `uv run python scripts/validate_markdown_links.py` —
-   a dead relative link fails the Unit Tests job, and `skills/` is in scope. CAO has no
-   root `AGENTS.md`; the contributor map is `CODEBASE.md`.
+   a dead relative link fails the Unit Tests job, and `skills/` is in scope. Root
+   `AGENTS.md` points to `docs/feature-map/` for area checks; `CODEBASE.md` maps the source tree.
 6. If you touched `pyproject.toml` or a uv lockfile, follow
    [Dependency and lockfile changes](#dependency-and-lockfile-changes) first. For npm, Bun or
    Cargo lockfiles only rule 4, the dependency gate, applies — the rest of that section is
