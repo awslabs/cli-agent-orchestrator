@@ -40,6 +40,7 @@ EXPECTED_PATHS = {
     "/scripts/assert_release_version.py",
     "/scripts/release_commit.py",
     "/scripts/assert_wheel_matrix.py",
+    "/scripts/assert_mcp_app_views.py",
     "/scripts/build_tui.py",
     "/scripts/build_agent_plugin.py",
     "/scripts/hatch_build_tui_tag.py",

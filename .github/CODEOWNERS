@@ -46,6 +46,7 @@
 /scripts/assert_release_version.py @awslabs/multiq
 /scripts/release_commit.py @awslabs/multiq
 /scripts/assert_wheel_matrix.py @awslabs/multiq
+/scripts/assert_mcp_app_views.py @awslabs/multiq
 /scripts/build_tui.py @awslabs/multiq
 /scripts/build_agent_plugin.py @awslabs/multiq
 /scripts/hatch_build_tui_tag.py @awslabs/multiq
