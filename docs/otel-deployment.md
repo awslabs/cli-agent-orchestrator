@@ -38,6 +38,10 @@ uv tool install "cli-agent-orchestrator[otel] @ git+https://github.com/awslabs/c
 uv tool install "cli-agent-orchestrator[otel]" --reinstall
 ```
 
+With a moving ref such as `@main` or an unpinned PyPI source, this reinstall
+can also upgrade CAO; use the commit or version recorded in the receipt to avoid that.
+After the reinstall, the receipt records the extra.
+
 1. This replaces what uv recorded for the install. Follow the
    [receipt-to-uv table](ephemeral-agents-agent-setup.md#3-install-the-decider-into-the-servers-python)
    to preserve the recorded CAO source (including a version constraint or Git
@@ -49,7 +53,7 @@ uv tool install "cli-agent-orchestrator[otel]" --reinstall
    package-index options), **stop**: these examples do not carry those settings.
    Reinstall only after you can pass the matching uv index flags and confirm the
    source of every `--with` package; otherwise a private package could resolve
-   from the default index. The receipt then records the extra.
+   from the default index.
 3. In the current `cao update`, Git and unpinned PyPI tool upgrades reuse the
    receipt; a version-pinned PyPI update carries recorded extras into its new
    requirement, or stops before uv runs if it cannot preserve the install.
@@ -64,8 +68,10 @@ Check that the SDK imports in the uv tool's Python, then restart `cao-server`:
 
 This check does not test a server running from a different Python. For a pip
 install, run `pip install 'cli-agent-orchestrator[otel]'` in the server's Python
-environment; for a source checkout, run `uv sync --extra otel` there. Verify
-the imports using that server's Python before restarting it.
+environment; for a source checkout, add `--extra otel` to the flags you already
+sync with (for example, `--all-extras`), or run `uv sync --inexact --extra otel`
+to keep other installed packages. Verify the imports using that server's
+Python before restarting it.
 
 ---
 
