@@ -36,11 +36,14 @@ import logging
 import os
 import signal
 import sys
+from contextlib import contextmanager
 from pathlib import Path
-from typing import List, Optional
+from types import SimpleNamespace
+from typing import Iterator, List, Optional, Tuple
 
 import pytest
 
+from cli_agent_orchestrator.backends.base import TerminalCleanupOutcome, TerminalCleanupResult
 from cli_agent_orchestrator.clients.database import (
     _migrate_workflow_run,
     _migrate_workflow_run_step,
@@ -63,6 +66,7 @@ from cli_agent_orchestrator.services.script_runner import (
     run_script_workflow,
     run_script_workflow_prepared,
 )
+from cli_agent_orchestrator.services.session_lock import session_lifecycle_lock
 from cli_agent_orchestrator.services.workflow_service import (
     ResumeCorruptError,
     ResumeNotAllowedError,
@@ -1406,6 +1410,132 @@ async def test_orphan_sweep_teardown_failure_never_raises(monkeypatch: pytest.Mo
     # untouched — the sweep never mutates state on a failure, it only logs.
     assert record.step_states["s1"].state == StepState.RUNNING
     assert record.step_states["s1"].terminal_id == "term-x"
+
+
+@pytest.mark.asyncio
+async def test_journal_fallback_tears_down_only_a_proven_live_terminal(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """With no live record, a row's terminal is closed only if its own backend object is live.
+
+    The teardown closes an ordinary terminal by its reusable tmux names, and a
+    journal row can be older than this process. So the sweep leaves alone a terminal
+    whose names a replacement took over (``ABSENT``), one whose identity is unreadable
+    (``UNKNOWN`` or a raising probe), and one with no registry row.
+    """
+    deleted: List[str] = []
+
+    def _fake_delete(terminal_id, registry=None, *, end_reason):
+        deleted.append(terminal_id)
+        return True
+
+    monkeypatch.setattr(
+        "cli_agent_orchestrator.services.terminal_service._delete_terminal_locked", _fake_delete
+    )
+    in_flight = ("term-live", "term-replaced", "term-unknown", "term-raises", "term-no-row")
+    rows = [SimpleNamespace(terminal_id=tid, state="running") for tid in in_flight]
+    rows.append(SimpleNamespace(terminal_id="term-done", state="completed"))
+    monkeypatch.setattr(script_runner.workflow_journal, "get_steps", lambda run_id: rows)
+    monkeypatch.setattr(
+        script_runner,
+        "get_terminal_metadata",
+        lambda tid: (
+            None if tid == "term-no-row" else {"tmux_session": "cao-s", "tmux_window": f"w-{tid}"}
+        ),
+    )
+    outcomes = {
+        "term-live": TerminalCleanupOutcome.STILL_PRESENT,
+        "term-replaced": TerminalCleanupOutcome.ABSENT,
+        "term-unknown": TerminalCleanupOutcome.UNKNOWN,
+    }
+    probes: List[tuple] = []
+
+    class _Backend:
+        def cleanup_terminal_exact(
+            self, terminal_id, session_name=None, window_name=None, *, close=True
+        ):
+            probes.append((terminal_id, session_name, window_name, close))
+            if terminal_id == "term-raises":
+                raise RuntimeError("tmux listing unreadable")
+            return TerminalCleanupResult(outcomes[terminal_id], "test")
+
+    monkeypatch.setattr(script_runner, "get_backend", lambda: _Backend())
+    from cli_agent_orchestrator.services import workflow_service
+
+    workflow_service.run_registry.pop("run-journal-sweep", None)
+
+    await script_runner._reconcile_orphans("run-journal-sweep")
+
+    assert deleted == ["term-live"]
+    # Only in-flight rows with a registry row are probed, and a probe never closes.
+    assert probes == [
+        (tid, "cao-s", f"w-{tid}", False) for tid in in_flight if tid != "term-no-row"
+    ]
+
+
+@pytest.mark.asyncio
+async def test_journal_fallback_probes_and_closes_under_one_session_lock(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """The identity probe and the close run inside one hold of the session's lock.
+
+    The close is by names, and a create takes the same session lifecycle lock. So no
+    create can take over the names between the probe and the close.
+    """
+    events: List[Tuple[str, str]] = []
+
+    @contextmanager
+    def _recording_lock(session_name: str) -> Iterator[None]:
+        with session_lifecycle_lock(session_name):
+            events.append(("acquire", session_name))
+            try:
+                yield
+            finally:
+                events.append(("release", session_name))
+
+    class _Backend:
+        def cleanup_terminal_exact(
+            self, terminal_id, session_name=None, window_name=None, *, close=True
+        ):
+            events.append(("probe", terminal_id))
+            return TerminalCleanupResult(TerminalCleanupOutcome.STILL_PRESENT, "test")
+
+    def _close(terminal_id, registry=None, *, end_reason):
+        events.append(("close", terminal_id))
+        return True
+
+    def _close_that_takes_the_lock_again(terminal_id, registry=None, *, end_reason):
+        events.append(("close that takes the lock again", terminal_id))
+        return True
+
+    monkeypatch.setattr(script_runner, "session_lifecycle_lock", _recording_lock)
+    monkeypatch.setattr(
+        "cli_agent_orchestrator.services.terminal_service._delete_terminal_locked", _close
+    )
+    monkeypatch.setattr(
+        "cli_agent_orchestrator.services.terminal_service.delete_terminal",
+        _close_that_takes_the_lock_again,
+    )
+    rows = [SimpleNamespace(terminal_id="term-live", state="running")]
+    monkeypatch.setattr(script_runner.workflow_journal, "get_steps", lambda run_id: rows)
+    monkeypatch.setattr(
+        script_runner,
+        "get_terminal_metadata",
+        lambda tid: {"tmux_session": "cao-s", "tmux_window": "w-term-live"},
+    )
+    monkeypatch.setattr(script_runner, "get_backend", lambda: _Backend())
+    from cli_agent_orchestrator.services import workflow_service
+
+    workflow_service.run_registry.pop("run-journal-lock", None)
+
+    await script_runner._reconcile_orphans("run-journal-lock")
+
+    assert events == [
+        ("acquire", "cao-s"),
+        ("probe", "term-live"),
+        ("close", "term-live"),
+        ("release", "cao-s"),
+    ]
 
 
 # ---------------------------------------------------------------------------

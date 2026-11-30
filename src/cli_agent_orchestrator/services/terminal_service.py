@@ -7655,7 +7655,8 @@ def _delete_terminal_locked(
     The caller must hold ``session_lifecycle_lock`` for the terminal's session
     (or know there is no row to race with); this function takes no lock. It never
     emits ``post_kill_terminal``: ``registry`` only reaches the delegation notice.
-    The two herdr callers pass no registry, so they emitted nothing before either.
+    Its callers (the two herdr handlers and the script runner's orphan sweep) pass
+    no registry, so they emitted nothing before either.
     """
     return _teardown_terminal_locked(terminal_id, registry, end_reason=end_reason)[0]
 
