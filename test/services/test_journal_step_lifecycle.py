@@ -216,6 +216,35 @@ def test_begin_step_preserves_fingerprint_over_a_completed_row():
     assert workflow_journal.get_step("r1", "s1").updated_at == "2026-08-16T01:00:00Z"
 
 
+def test_begin_step_names_the_new_terminal_over_an_earlier_attempt():
+    """A re-run's begin meets the row of an earlier attempt, ``running`` or ``failed``.
+
+    The run view and the step screen and transcript routes read a step's terminal
+    from its row only. So the conflict branch must name the re-run's terminal while
+    it runs, and not the terminal of the earlier attempt.
+    """
+    _seed_run()
+    begin_step("r1", "s1", TS, FP_A, terminal_id="term-1")
+    begin_step("r1", "s1", TS, FP_B, terminal_id="term-2")  # over a running row
+    assert workflow_journal.get_step("r1", "s1").terminal_id == "term-2"
+
+    settle_step(
+        run_id="r1",
+        step_id="s1",
+        state="failed",
+        updated_at=TS,
+        result_json='{"ok": false}',
+        output_json=None,
+        error="boom",
+        terminal_id="term-2",
+    )
+    begin_step("r1", "s1", TS, FP_C, terminal_id="term-3")  # over a failed row
+
+    row = workflow_journal.get_step("r1", "s1")
+    assert row is not None and row.state == "running"
+    assert row.terminal_id == "term-3"
+
+
 # ---------------------------------------------------------------------------
 # BR-8 — begin_step never writes attempts
 # ---------------------------------------------------------------------------
