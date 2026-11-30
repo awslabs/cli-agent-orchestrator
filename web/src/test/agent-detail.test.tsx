@@ -1,0 +1,176 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { act, cleanup, fireEvent, render, renderHook, screen } from '@testing-library/react'
+import { api, type Terminal } from '../api'
+import { AgentDetail } from '../components/mobile/AgentDetail'
+import { useVisualViewport } from '../hooks/useVisualViewport'
+
+vi.mock('../components/mobile/LatestOutput', () => ({
+  LatestOutput: ({ terminalId, busy, refreshToken, compact }: { terminalId: string; busy: boolean; refreshToken?: number; compact?: boolean }) => (
+    <div data-testid="latest">{`${terminalId} busy=${busy} token=${refreshToken ?? 0} compact=${!!compact}`}</div>
+  ),
+}))
+vi.mock('../components/mobile/MessageBar', () => ({
+  MessageBar: ({ waiting, onSent }: { waiting: boolean; onSent?: () => void }) => (
+    <div data-testid="bar">
+      {`waiting=${waiting}`}
+      <button onClick={onSent}>pretend sent</button>
+    </div>
+  ),
+}))
+vi.mock('../components/TerminalView', () => ({
+  TerminalView: ({ terminalId, onClose }: { terminalId: string; onClose: () => void }) => (
+    <div role="dialog">live {terminalId}<button onClick={onClose}>close live</button></div>
+  ),
+}))
+
+function terminal(over: Partial<Terminal> = {}): Terminal {
+  return {
+    id: 'review01', name: 'reviewer-d5b3', provider: 'mock_cli', session_name: 'cao-demo-alpha',
+    agent_profile: 'reviewer', status: 'waiting_user_answer', last_active: null, ...over,
+  } as Terminal
+}
+
+class FakeViewport extends EventTarget {
+  height = 844
+  offsetTop = 0
+  width = 390
+}
+let vv: FakeViewport
+
+async function settle() {
+  await act(async () => { await Promise.resolve(); await Promise.resolve() })
+}
+
+beforeEach(() => {
+  vv = new FakeViewport()
+  Object.defineProperty(window, 'visualViewport', { configurable: true, get: () => vv })
+})
+
+afterEach(() => {
+  cleanup()
+  vi.restoreAllMocks()
+  // @ts-expect-error drop the override
+  delete window.visualViewport
+})
+
+describe('useVisualViewport', () => {
+  it('follows the visual viewport, which shrinks when the soft keyboard opens', () => {
+    const { result } = renderHook(() => useVisualViewport())
+    expect(result.current).toEqual({ height: 844, offsetTop: 0 })
+    act(() => { vv.height = 420; vv.offsetTop = 12; vv.dispatchEvent(new Event('resize')) })
+    expect(result.current).toEqual({ height: 420, offsetTop: 12 })
+    act(() => { vv.offsetTop = 30; vv.dispatchEvent(new Event('scroll')) })
+    expect(result.current).toEqual({ height: 420, offsetTop: 30 })
+  })
+
+  it('falls back to the window height without a visual viewport', () => {
+    // @ts-expect-error simulate a browser without the API
+    delete window.visualViewport
+    Object.defineProperty(window, 'visualViewport', { configurable: true, get: () => undefined })
+    const { result } = renderHook(() => useVisualViewport())
+    expect(result.current).toEqual({ height: window.innerHeight, offsetTop: 0 })
+  })
+})
+
+describe('AgentDetail', () => {
+  it('names the agent, its session and its status in words', async () => {
+    vi.spyOn(api, 'getTerminal').mockResolvedValue(terminal())
+    render(<AgentDetail terminalId="review01" onBack={() => {}} />)
+    await settle()
+    expect(screen.getByRole('heading', { name: 'reviewer' })).toBeInTheDocument()
+    expect(screen.getByText(/cao-demo-alpha/)).toBeInTheDocument()
+    expect(screen.getByText('Awaiting Input')).toBeInTheDocument()
+  })
+
+  it('shows the latest output and an answer bar while the agent waits', async () => {
+    vi.spyOn(api, 'getTerminal').mockResolvedValue(terminal())
+    render(<AgentDetail terminalId="review01" onBack={() => {}} />)
+    await settle()
+    expect(screen.getByTestId('latest')).toHaveTextContent('review01 busy=false')
+    expect(screen.getByTestId('bar')).toHaveTextContent('waiting=true')
+  })
+
+  it('refreshes faster while the agent works', async () => {
+    vi.spyOn(api, 'getTerminal').mockResolvedValue(terminal({ status: 'processing' }))
+    render(<AgentDetail terminalId="review01" onBack={() => {}} />)
+    await settle()
+    expect(screen.getByTestId('latest')).toHaveTextContent('busy=true')
+    expect(screen.getByTestId('bar')).toHaveTextContent('waiting=false')
+  })
+
+  it('refreshes the output once a message is sent', async () => {
+    const get = vi.spyOn(api, 'getTerminal').mockResolvedValue(terminal())
+    render(<AgentDetail terminalId="review01" onBack={() => {}} />)
+    await settle()
+    fireEvent.click(screen.getByRole('button', { name: 'pretend sent' }))
+    await settle()
+    expect(screen.getByTestId('latest')).toHaveTextContent('token=1')
+    expect(get).toHaveBeenCalledTimes(2)
+  })
+
+  it('goes back with a 44 px Back button', async () => {
+    vi.spyOn(api, 'getTerminal').mockResolvedValue(terminal())
+    const onBack = vi.fn()
+    render(<AgentDetail terminalId="review01" onBack={onBack} />)
+    await settle()
+    const back = screen.getByRole('button', { name: 'Back' })
+    expect(back.className).toMatch(/\bmin-h-11\b/)
+    fireEvent.click(back)
+    expect(onBack).toHaveBeenCalled()
+  })
+
+  it('opens and closes the live terminal', async () => {
+    vi.spyOn(api, 'getTerminal').mockResolvedValue(terminal())
+    render(<AgentDetail terminalId="review01" onBack={() => {}} />)
+    await settle()
+    fireEvent.click(screen.getByRole('button', { name: 'Live terminal' }))
+    expect(screen.getByRole('dialog')).toHaveTextContent('live review01')
+    fireEvent.click(screen.getByRole('button', { name: 'close live' }))
+    expect(screen.queryByRole('dialog')).toBeNull()
+  })
+
+  it('says so when the agent is gone', async () => {
+    vi.spyOn(api, 'getTerminal').mockRejectedValue(Object.assign(new Error('Terminal not found'), { status: 404 }))
+    render(<AgentDetail terminalId="gone0001" onBack={() => {}} />)
+    await settle()
+    expect(screen.getByText('This agent is no longer running.')).toBeInTheDocument()
+    expect(screen.queryByTestId('bar')).toBeNull()
+  })
+
+  it('turns compact when the visible height is short, as with the keyboard open in landscape', async () => {
+    vi.spyOn(api, 'getTerminal').mockResolvedValue(terminal())
+    render(<AgentDetail terminalId="review01" onBack={() => {}} />)
+    await settle()
+    expect(screen.getByTestId('latest')).toHaveTextContent('compact=false')
+    expect(screen.getByText(/cao-demo-alpha/)).toBeInTheDocument()
+    act(() => { vv.height = 300; vv.dispatchEvent(new Event('resize')) })
+    expect(screen.getByTestId('latest')).toHaveTextContent('compact=true')
+    expect(screen.queryByText(/cao-demo-alpha/)).toBeNull()
+  })
+
+  it('stays full on a short screen while the keyboard is closed, as a phone in landscape', async () => {
+    vv.height = window.innerHeight
+    vi.spyOn(api, 'getTerminal').mockResolvedValue(terminal())
+    const tall = window.innerHeight
+    Object.defineProperty(window, 'innerHeight', { configurable: true, value: 375 })
+    try {
+      vv.height = 375
+      render(<AgentDetail terminalId="review01" onBack={() => {}} />)
+      await settle()
+      expect(screen.getByTestId('latest')).toHaveTextContent('compact=false')
+    } finally {
+      Object.defineProperty(window, 'innerHeight', { configurable: true, value: tall })
+    }
+  })
+
+  it('fills the visual viewport, so the bar rides above the keyboard', async () => {
+    vi.spyOn(api, 'getTerminal').mockResolvedValue(terminal())
+    render(<AgentDetail terminalId="review01" onBack={() => {}} />)
+    await settle()
+    const screenEl = screen.getByRole('region', { name: 'Agent reviewer' })
+    expect(screenEl.style.height).toBe('844px')
+    act(() => { vv.height = 420; vv.dispatchEvent(new Event('resize')) })
+    expect(screenEl.style.height).toBe('420px')
+    expect(screenEl.style.top).toBe('0px')
+  })
+})

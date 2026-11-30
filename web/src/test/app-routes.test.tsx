@@ -1,0 +1,186 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import App from '../App'
+import { useStore } from '../store'
+
+// The panels are stubbed: this file tests the shell's routing, not the pages.
+vi.mock('../components/DashboardHome', () => ({
+  DashboardHome: ({ onOpenAgent }: { onOpenAgent?: (id: string) => void }) => (
+    <div data-testid="panel">home<button onClick={() => onOpenAgent?.('alpha001')}>open alpha001</button></div>
+  ),
+}))
+vi.mock('../components/ProfilesPanel', () => ({ ProfilesPanel: () => <div data-testid="panel">profiles</div> }))
+vi.mock('../components/AgentPanel', () => ({ AgentPanel: () => <div data-testid="panel">agents</div> }))
+vi.mock('../components/FlowsPanel', () => ({ FlowsPanel: () => <div data-testid="panel">flows</div> }))
+vi.mock('../components/SettingsPanel', () => ({ SettingsPanel: () => <div data-testid="panel">settings</div> }))
+vi.mock('../components/MemoryPanel', () => ({ MemoryPanel: () => <div data-testid="panel">memory</div> }))
+vi.mock('../components/WorkflowsPanel', () => ({ WorkflowsPanel: () => <div data-testid="panel">workflows</div> }))
+vi.mock('../components/WorkspacePanel', () => ({ WorkspacePanel: () => <div data-testid="panel">workspace</div> }))
+vi.mock('../components/PluginsPanel', () => ({ PluginsPanel: () => <div data-testid="panel">plugins</div> }))
+vi.mock('../components/mobile/AgentDetail', () => ({
+  AgentDetail: ({ terminalId, onBack }: { terminalId: string; onBack: () => void }) => (
+    <div data-testid="agent">agent {terminalId}<button onClick={onBack}>back from agent</button></div>
+  ),
+}))
+
+const okJson = (data: unknown) => ({
+  ok: true, status: 200, statusText: 'OK',
+  json: () => Promise.resolve(data), text: () => Promise.resolve(JSON.stringify(data)),
+})
+
+function stubFetch(memoryEnabled: boolean) {
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+    if (url.includes('/health')) return okJson({ status: 'ok', components: {} })
+    if (url.includes('/settings/memory')) return okJson({ enabled: memoryEnabled })
+    return okJson([])
+  }))
+}
+
+const initialStore = useStore.getState()
+
+function setHash(hash: string) {
+  window.history.replaceState(null, '', `/${hash}`)
+}
+
+function goHash(hash: string) {
+  act(() => {
+    setHash(hash)
+    window.dispatchEvent(new HashChangeEvent('hashchange'))
+  })
+}
+
+async function renderApp(hash = '', memoryEnabled = false) {
+  setHash(hash)
+  stubFetch(memoryEnabled)
+  render(<App />)
+  await act(async () => { await Promise.resolve(); await Promise.resolve() })
+}
+
+const panel = () => screen.getByTestId('panel').textContent
+
+beforeEach(() => {
+  useStore.setState(initialStore, true)
+})
+
+afterEach(() => {
+  cleanup()
+  vi.unstubAllGlobals()
+  vi.restoreAllMocks()
+  setHash('')
+})
+
+describe('tab routes', () => {
+  it('opens Home with no hash', async () => {
+    await renderApp()
+    expect(panel()).toContain('home')
+    expect(screen.getByRole('tab', { name: /Home/ })).toHaveAttribute('aria-selected', 'true')
+  })
+
+  it('resumes the tab named in the hash on load', async () => {
+    await renderApp('#/flows')
+    expect(panel()).toBe('flows')
+    expect(screen.getByRole('tab', { name: /Flows/ })).toHaveAttribute('aria-selected', 'true')
+  })
+
+  it('writes the hash when a tab is chosen', async () => {
+    await renderApp()
+    fireEvent.click(screen.getByRole('tab', { name: /Settings/ }))
+    expect(panel()).toBe('settings')
+    expect(window.location.hash).toBe('#/settings')
+  })
+
+  it('follows the hash on back and forward', async () => {
+    await renderApp()
+    goHash('#/workflows')
+    expect(panel()).toBe('workflows')
+  })
+
+  it('falls back to Home for an unknown hash', async () => {
+    await renderApp('#/no-such-page')
+    expect(panel()).toContain('home')
+  })
+
+  it('falls back to Home for the Plugins hash while that tab is not offered', async () => {
+    await renderApp('#/plugins')
+    expect(panel()).toContain('home')
+  })
+
+  it('falls back to Home for the Memory hash once memory reports disabled', async () => {
+    await renderApp('#/memory', false)
+    await waitFor(() => expect(panel()).toContain('home'))
+  })
+
+  it('opens Memory from its hash when memory is enabled', async () => {
+    await renderApp('#/memory', true)
+    await waitFor(() => expect(panel()).toBe('memory'))
+  })
+
+  it('refuses a hash change while a save holds the nav lock, and restores the hash', async () => {
+    await renderApp('#/flows')
+    useStore.setState({ navLockCount: 1 })
+    goHash('#/settings')
+    expect(panel()).toBe('flows')
+    expect(window.location.hash).toBe('#/flows')
+  })
+})
+
+describe('agent route', () => {
+  it('opens an agent from Home and writes its hash', async () => {
+    await renderApp()
+    fireEvent.click(screen.getByRole('button', { name: 'open alpha001' }))
+    expect(screen.getByTestId('agent')).toHaveTextContent('agent alpha001')
+    expect(window.location.hash).toBe('#/agent/alpha001')
+  })
+
+  it('resumes the agent named in the hash on load, in place of the tab', async () => {
+    await renderApp('#/agent/review01')
+    expect(screen.getByTestId('agent')).toHaveTextContent('agent review01')
+    // The tab underneath is not mounted, so its polling stops while the agent is open.
+    expect(screen.queryByTestId('panel')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'back from agent' }))
+    expect(screen.queryByTestId('agent')).toBeNull()
+    expect(panel()).toContain('home')
+    expect(window.location.hash).toBe('#/home')
+  })
+
+  it('refuses an agent hash while a save holds the nav lock', async () => {
+    await renderApp('#/flows')
+    useStore.setState({ navLockCount: 1 })
+    goHash('#/agent/alpha001')
+    expect(screen.queryByTestId('agent')).toBeNull()
+    expect(panel()).toBe('flows')
+    expect(window.location.hash).toBe('#/flows')
+  })
+
+  it('closes the agent when the hash moves on', async () => {
+    await renderApp('#/agent/review01')
+    goHash('#/flows')
+    expect(screen.queryByTestId('agent')).toBeNull()
+    expect(panel()).toBe('flows')
+  })
+
+  it('goes back to the tab it was opened from', async () => {
+    await renderApp('#/flows')
+    goHash('#/agent/alpha001')
+    expect(screen.getByTestId('agent')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'back from agent' }))
+    await waitFor(() => expect(screen.queryByTestId('agent')).toBeNull())
+    expect(panel()).toBe('flows')
+    expect(window.location.hash).toBe('#/flows')
+  })
+
+  it('ignores an agent hash with a malformed id', async () => {
+    await renderApp('#/agent/..%2f')
+    expect(screen.queryByTestId('agent')).toBeNull()
+    expect(panel()).toContain('home')
+  })
+})
+
+describe('tab strip on narrow screens', () => {
+  it('scrolls sideways below the desktop breakpoint instead of widening the page', async () => {
+    await renderApp()
+    const strip = screen.getByRole('tablist')
+    expect(strip.className).toMatch(/\bmax-lg:overflow-x-auto\b/)
+    for (const tab of screen.getAllByRole('tab')) expect(tab.className).toMatch(/\bmax-lg:shrink-0\b/)
+  })
+})
