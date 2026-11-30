@@ -12,7 +12,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from click.testing import CliRunner
-from sqlalchemy import create_engine
+from sqlalchemy import Column, Integer, MetaData, Table, create_engine
 from sqlalchemy.orm import sessionmaker
 
 from cli_agent_orchestrator.clients import database as database_module
@@ -50,6 +50,25 @@ MISSING_DDL_COLUMNS = {
     "_migrate_decision_records_provider_route": "options",
     "_migrate_decision_records_match": "match_rule",
 }
+
+
+@pytest.mark.parametrize(
+    "migrator_name",
+    (
+        "_migrate_workflow_plan_approval",
+        "_migrate_workflow_index",
+        "_migrate_workflow_run",
+        "_migrate_workflow_run_step",
+        "_migrate_workflow_outcome_indexes",
+        "_migrate_workflow_run_event",
+        "_migrate_workflow_run_seq",
+        "_migrate_workflow_run_indexes",
+    ),
+)
+def test_migrator_docstrings_distinguish_lazy_callers_from_runner(migrator_name):
+    docstring = " ".join(getattr(database_module, migrator_name).__doc__.split())
+    assert "lazy callers" in docstring
+    assert "ordered runner" in docstring
 
 
 @pytest.mark.parametrize("migrator_name", SWALLOWING_MIGRATORS)
@@ -215,19 +234,76 @@ def test_restart_migrator_failure_does_not_advise_restore(
         database_module.init_db()
     message = str(caught.value).lower()
     assert "rolled back" in message
-    assert "unchanged" in message
+    assert "earlier legacy steps" in message
+    assert "database is unchanged" not in message
     assert "retry" in message
     assert "restore" not in message
     assert "manifest" not in message
-    assert "the CAO release that last started this database (its recorded cao_version)" in str(
-        caught.value
-    )
+    assert "the CAO release run before this one" in str(caught.value)
+    assert "recorded cao_version" not in str(caught.value)
     with sqlite3.connect(schema_db) as connection:
         assert (
             connection.execute("SELECT type, name, sql FROM sqlite_master ORDER BY name").fetchall()
             == before
         )
     assert len(list((schema_db.parent / "backups").glob("*.db"))) == 1
+
+
+def test_restart_failure_reports_earlier_committed_step(schema_db, monkeypatch):
+    database_module.init_db()
+    original_terminals = database_module._migrate_terminals_schema
+
+    def committed_step():
+        original_terminals()
+        with sqlite3.connect(schema_db) as connection:
+            connection.execute("CREATE TABLE earlier_legacy_step (id INTEGER)")
+
+    def failed_step():
+        error = sqlite3.OperationalError("later legacy step failed")
+        error.sqlite_errorcode = sqlite3.SQLITE_ERROR
+        raise error
+
+    monkeypatch.setattr(database_module, "_migrate_terminals_schema", committed_step)
+    monkeypatch.setattr(database_module, "_migrate_memory_indexes", failed_step)
+    with pytest.raises(migrations.MigrationFailedError) as caught:
+        database_module.init_db()
+    assert "earlier legacy steps" in str(caught.value)
+    with sqlite3.connect(schema_db) as connection:
+        assert connection.execute(
+            "SELECT name FROM sqlite_master WHERE name='earlier_legacy_step'"
+        ).fetchone()
+
+
+def test_restart_cao_version_is_baseline_writer_not_last_started(schema_db, monkeypatch):
+    monkeypatch.setattr(migrations, "_writer_version", lambda: "baseline-writer")
+    database_module.init_db()
+    monkeypatch.setattr(migrations, "_writer_version", lambda: "later-start")
+    database_module.init_db()
+    with sqlite3.connect(schema_db) as connection:
+        assert connection.execute("SELECT cao_version FROM cao_schema_migrations").fetchone() == (
+            "baseline-writer",
+        )
+    monkeypatch.setattr(database_module, "_migrate_memory_indexes", lambda: 1 / 0)
+    with pytest.raises(migrations.MigrationFailedError) as caught:
+        database_module.init_db()
+    assert "the CAO release run before this one" in str(caught.value)
+    assert "recorded cao_version" not in str(caught.value)
+
+
+def test_sqlalchemy_wrapped_busy_retries_on_restart(schema_db, monkeypatch):
+    database_module.init_db()
+    probe = Table("sqlalchemy_busy_probe", MetaData(), Column("id", Integer))
+    engine = create_engine(f"sqlite:///{schema_db}", connect_args={"timeout": 0.05})
+    monkeypatch.setattr(database_module, "_apply_legacy_schema", lambda: probe.create(bind=engine))
+    holder = sqlite3.connect(schema_db, isolation_level=None)
+    holder.execute("BEGIN IMMEDIATE")
+    try:
+        with pytest.raises(migrations.SchemaRetryableError, match="retry when SQLite is available"):
+            database_module.init_db()
+    finally:
+        holder.execute("ROLLBACK")
+        holder.close()
+        engine.dispose()
 
 
 @pytest.mark.parametrize(
@@ -406,6 +482,13 @@ def test_noop_migrators_do_not_take_reserved_lock(schema_db, monkeypatch):
             "_migrate_decision_records_match",
             "_migrate_add_last_compiled_at",
             "_migrate_add_related_keys",
+            "_migrate_decision_records_target_kind",
+            "_migrate_decision_records_provider_route",
+            "_migrate_add_access_count",
+            "_migrate_memory_relationships",
+            "_migrate_vault_key_provenance",
+            "_migrate_workflow_index",
+            "_migrate_workflow_outcome_indexes",
         ):
             token = database_module._RUNNING_LEGACY_MIGRATION.set(True)
             try:
@@ -415,6 +498,49 @@ def test_noop_migrators_do_not_take_reserved_lock(schema_db, monkeypatch):
     finally:
         holder.execute("ROLLBACK")
         holder.close()
+
+
+@pytest.mark.parametrize("related_keys", ["source", "missing", "invalid key!"])
+def test_unresolvable_related_keys_do_not_request_write_lock(schema_db, monkeypatch, related_keys):
+    database_module.init_db()
+    with sqlite3.connect(schema_db) as connection:
+        connection.execute(
+            "INSERT INTO memory_metadata "
+            "(id,key,memory_type,scope,scope_id,source_kind,file_path,tags,access_count,related_keys) "
+            "VALUES (?,?,?,?,?,?,?,?,0,?)",
+            ("source", "source", "project", "global", None, "native", "/source", "", related_keys),
+        )
+    holder = sqlite3.connect(schema_db, isolation_level=None)
+    holder.execute("BEGIN IMMEDIATE")
+    real_connect = sqlite3.connect
+
+    def quick_connect(*args, **kwargs):
+        kwargs["timeout"] = 0.05
+        return real_connect(*args, **kwargs)
+
+    monkeypatch.setattr(sqlite3, "connect", quick_connect)
+    token = database_module._RUNNING_LEGACY_MIGRATION.set(True)
+    try:
+        database_module._migrate_memory_relationships()
+    finally:
+        database_module._RUNNING_LEGACY_MIGRATION.reset(token)
+        holder.execute("ROLLBACK")
+        holder.close()
+
+
+def test_memory_metadata_read_failure_propagates_under_runner(schema_db):
+    database_module.init_db()
+
+    class FailedRead:
+        def execute(self, sql, *args):
+            raise sqlite3.OperationalError("memory_metadata read failed")
+
+    token = database_module._RUNNING_LEGACY_MIGRATION.set(True)
+    try:
+        with pytest.raises(sqlite3.OperationalError, match="memory_metadata read failed"):
+            database_module._backfill_legacy_related_keys(FailedRead())
+    finally:
+        database_module._RUNNING_LEGACY_MIGRATION.reset(token)
 
 
 @pytest.mark.parametrize(
@@ -719,9 +845,7 @@ def test_missing_required_unique_index_refuses_start(schema_db, monkeypatch):
     ) as refusal:
         database_module.init_db()
     assert "restore" not in str(refusal.value).lower()
-    assert "the CAO release that last started this database (its recorded cao_version)" in str(
-        refusal.value
-    )
+    assert "the CAO release run before this one" in str(refusal.value)
 
 
 def test_missing_nonunique_index_only_warns(schema_db, monkeypatch, caplog):

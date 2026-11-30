@@ -1873,18 +1873,9 @@ def _migrate_memory_relationships() -> None:
 
     try:
         with closing_transaction(sqlite3.connect(str(DATABASE_FILE))) as conn:
-            if (
-                _schema_change_pending(
-                    conn, "memory_relationships", indexes=("uq_memory_rel", "idx_memory_rel_lookup")
-                )
-                or conn.execute(
-                    "SELECT 1 FROM memory_metadata AS source WHERE related_keys IS NOT NULL "
-                    "AND related_keys != '' AND NOT EXISTS ("
-                    "SELECT 1 FROM memory_relationships AS link WHERE link.source_key=source.key "
-                    "AND link.scope=source.scope AND link.scope_id=COALESCE(source.scope_id, '') "
-                    "AND link.origin='legacy_related_keys') LIMIT 1"
-                ).fetchone()
-            ):
+            if _schema_change_pending(
+                conn, "memory_relationships", indexes=("uq_memory_rel", "idx_memory_rel_lookup")
+            ) or _legacy_relationship_backfill_pending(conn):
                 conn.execute("BEGIN IMMEDIATE")
             conn.execute(
                 "CREATE TABLE IF NOT EXISTS memory_relationships ("
@@ -1954,8 +1945,9 @@ def _migrate_workflow_plan_approval() -> None:
     KEYED BY PLAN, NOT BY RUN, and deliberately carrying NO foreign key to ``workflow_run``: an approval's
     lifetime is independent of any run, so deleting a run must not be able to revoke one.
 
-    Idempotent, zero-arg, self-connecting; failure logged at debug and never propagated (B4-BR-1 / B4-RD-4),
-    same precedent as every migrator above. Because that failure is SILENT, the table's existence is VERIFIED
+    Idempotent, zero-arg, self-connecting; failure is logged at debug for lazy callers
+    but propagates under the ordered runner (B4-BR-1 / B4-RD-4). For lazy callers the
+    table's existence is VERIFIED
     rather than assumed: see ``test/services/test_approval_store.py`` for the ``PRAGMA table_info`` assertion on
     a fresh database. A missing table makes every approval lookup answer False, which refuses every run —
     fail-closed, but diagnosed far from its cause.
@@ -2211,6 +2203,64 @@ def _migrate_vault_key_provenance() -> None:
         raise
 
 
+def _resolvable_legacy_targets(
+    conn: Any,
+    key: str,
+    scope: str,
+    scope_id: Optional[str],
+    related_keys: str,
+    parse_related_keys: Any,
+    reported: Optional[List[str]] = None,
+) -> Any:
+    for rank, target in enumerate(parse_related_keys(related_keys, scope)):
+        if target == key:
+            if reported is not None:
+                reported.append(f"{scope}/{scope_id}/{key}->{target}: self-link")
+            continue
+        if scope_id is None:
+            found = conn.execute(
+                "SELECT 1 FROM memory_metadata "
+                "WHERE key = ? AND scope = ? AND scope_id IS NULL LIMIT 1",
+                (target, scope),
+            ).fetchone()
+        else:
+            found = conn.execute(
+                "SELECT 1 FROM memory_metadata "
+                "WHERE key = ? AND scope = ? AND scope_id = ? LIMIT 1",
+                (target, scope, scope_id),
+            ).fetchone()
+        if found is None:
+            if reported is not None:
+                reported.append(f"{scope}/{scope_id}/{key}->{target}: dangling")
+            continue
+        yield rank, target
+
+
+def _legacy_relationship_backfill_pending(conn: Any) -> bool:
+    try:
+        from cli_agent_orchestrator.services.memory_service import MemoryService
+    except Exception:
+        return True
+
+    rows = conn.execute(
+        "SELECT key, scope, scope_id, related_keys FROM memory_metadata AS source "
+        "WHERE related_keys IS NOT NULL AND related_keys != '' AND NOT EXISTS ("
+        "SELECT 1 FROM memory_relationships AS link WHERE link.source_key=source.key "
+        "AND link.scope=source.scope AND link.scope_id=COALESCE(source.scope_id, '') "
+        "AND link.origin='legacy_related_keys')"
+    )
+    return any(
+        next(
+            _resolvable_legacy_targets(
+                conn, key, scope, scope_id, related_keys, MemoryService._parse_related_keys
+            ),
+            None,
+        )
+        is not None
+        for key, scope, scope_id, related_keys in rows
+    )
+
+
 def _backfill_legacy_related_keys(conn: Any) -> None:
     """One-time, idempotent backfill of ``memory_metadata.related_keys`` into
     ``memory_relationships`` as ``type=relates_to, origin=legacy_related_keys,
@@ -2267,30 +2317,9 @@ def _backfill_legacy_related_keys(conn: Any) -> None:
         if existing is not None:
             continue
 
-        targets = MemoryService._parse_related_keys(related_keys, scope)
-        # Resolve which target keys actually exist in the SAME (scope, scope_id).
-        for rank, target in enumerate(targets):
-            if target == key:
-                reported.append(f"{scope}/{scope_id}/{key}->{target}: self-link")
-                continue
-            # Endpoint existence against memory_metadata: scope_id is genuinely
-            # nullable there (real NULL for global), so match logical NULL, NOT
-            # the sentinel.
-            if scope_id is None:
-                found = conn.execute(
-                    "SELECT 1 FROM memory_metadata "
-                    "WHERE key = ? AND scope = ? AND scope_id IS NULL LIMIT 1",
-                    (target, scope),
-                ).fetchone()
-            else:
-                found = conn.execute(
-                    "SELECT 1 FROM memory_metadata "
-                    "WHERE key = ? AND scope = ? AND scope_id = ? LIMIT 1",
-                    (target, scope, scope_id),
-                ).fetchone()
-            if found is None:
-                reported.append(f"{scope}/{scope_id}/{key}->{target}: dangling")
-                continue
+        for rank, target in _resolvable_legacy_targets(
+            conn, key, scope, scope_id, related_keys, MemoryService._parse_related_keys, reported
+        ):
             try:
                 conn.execute(
                     "INSERT INTO memory_relationships "
@@ -2341,8 +2370,8 @@ def _migrate_workflow_index() -> None:
 
     Idempotent (``CREATE TABLE IF NOT EXISTS``), zero-arg and self-connecting —
     mirrors the existing ``_migrate_memory_indexes`` pattern. Failure is logged
-    at debug and never propagated (a missing index table is recoverable: the
-    next ``list`` rebuilds it).
+    at debug for lazy callers (a missing index table is recoverable: the next
+    ``list`` rebuilds it), but propagates under the ordered runner.
 
     U5 additively widens ``step_count`` to nullable: script-tier rows carry
     NULL (step count is run-time-determined, unknowable at index time), while
@@ -2413,8 +2442,9 @@ def _migrate_workflow_run() -> None:
 
     Idempotent (``CREATE TABLE IF NOT EXISTS``), zero-arg and self-connecting —
     mirrors ``_migrate_workflow_index`` (B2, B4-BR-1). Failure is logged at debug
-    and never propagated: a missing table is recoverable, the next write retries
+    for lazy callers: a missing table is recoverable, the next write retries
     the path and the live run completes on the in-memory floor (B4-RD-4).
+    Under the ordered runner, failure propagates.
 
     U3 (issue #312, script-tier journal extension) additively appends two
     columns — ``tier`` and ``generation`` (E1, domain-entities) — via the same
@@ -2504,8 +2534,8 @@ def _migrate_workflow_run_step() -> None:
     ``which_guard_fired``/``iterations_run`` columns — N8 adds them via its own
     additive migrator (Q4=B, B4-BR-12).
 
-    Idempotent, zero-arg, self-connecting; failure logged at debug and never
-    propagated (B4-BR-1 / B4-RD-4), same precedent as ``_migrate_workflow_index``.
+    Idempotent, zero-arg, self-connecting; failure is logged at debug for lazy
+    callers (B4-BR-1 / B4-RD-4), but propagates under the ordered runner.
 
     U3 (issue #312, script-tier journal extension) additively appends
     ``call_fingerprint`` (E2, domain-entities) via the same idempotent
@@ -2596,8 +2626,9 @@ def _migrate_workflow_outcome_indexes() -> None:
     The table itself is created by ``Base.metadata.create_all`` (it ships in
     the model, so fresh and existing DBs both get it). Retrospection filters
     by session and by agent profile over a recency window — index both.
-    Idempotent, self-connecting, failure logged at debug — mirrors
-    ``_migrate_memory_indexes``.
+    Idempotent and self-connecting — mirrors ``_migrate_memory_indexes``.
+    Failure is logged at debug for lazy callers but propagates under the
+    ordered runner.
     """
     import sqlite3
 
@@ -2639,8 +2670,8 @@ def _migrate_workflow_run_event() -> None:
 
     Idempotent (``CREATE TABLE IF NOT EXISTS``), zero-arg and self-connecting —
     mirrors ``_migrate_workflow_run`` (C-1/C-4, additive-only). Failure is logged
-    at debug and never propagated: a missing table is recoverable, the next
-    best-effort append retries the path.
+    at debug for lazy callers: a missing table is recoverable, the next
+    best-effort append retries the path. Under the ordered runner it propagates.
     """
     import sqlite3
 
@@ -2691,7 +2722,7 @@ def _migrate_workflow_run_seq() -> None:
 
     Idempotent (``CREATE TABLE IF NOT EXISTS``), zero-arg and self-connecting —
     same additive-only posture as ``_migrate_workflow_run_event``. Failure is
-    logged at debug and never propagated.
+    logged at debug for lazy callers, but propagates under the ordered runner.
     """
     import sqlite3
 
@@ -2726,8 +2757,8 @@ def _migrate_workflow_run_indexes() -> None:
     a no-op (IR-2); no destructive migration, no Alembic (NFR-5). It creates only
     indexes, never columns — so the C-4 exact-column migration test is untouched
     (IR-4). Registered AFTER ``_migrate_workflow_run`` in ``init_db`` so the base
-    table exists first. Failure is logged at debug and never raised: a missing
-    index degrades to a table scan, not a crash (IR-3).
+    table exists first. Failure is logged at debug for lazy callers: a missing
+    index degrades to a table scan (IR-3). Under the ordered runner it propagates.
     """
     import sqlite3
 

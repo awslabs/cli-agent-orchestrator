@@ -70,10 +70,12 @@ unsupported. A CLI process cannot apply a post-baseline upgrade while the
 server is running: restart `cao-server` to let it complete the upgrade.
 
 If a legacy schema step fails on a routine restart after the baseline was
-already applied, its transaction rolls back and the database remains unchanged.
-Retry after resolving temporary SQLite problems; if it fails again, reinstall
-the CAO release that last started this database (its recorded `cao_version`
-in `cao_schema_migrations`) and report the failure. **Do not restore an older
+already applied, the failed step rolls back, but earlier legacy steps of this
+start may already be committed. Retry after resolving temporary SQLite problems;
+if it fails again, reinstall the CAO release run before this one and report the
+failure. The recorded `cao_version` in `cao_schema_migrations` names the release
+that applied the numbered baseline migration, not necessarily the most recent
+release that started the database. **Do not restore an older
 backup for this case**: it predates successful writes to the current database.
 Restore advice on an interrupted initial upgrade instead refers to the pristine
 pre-upgrade snapshot.

@@ -20,6 +20,8 @@ from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 from typing import Callable, Iterator
 
+from sqlalchemy.exc import DBAPIError
+
 from cli_agent_orchestrator import constants
 from cli_agent_orchestrator.clients.schema_manifest import (
     NONUNIQUE_INDEXES_V1,
@@ -118,6 +120,18 @@ def _writer_version() -> str:
         return version("cli-agent-orchestrator")
     except PackageNotFoundError:
         return "unknown"
+
+
+def _sqlite_cause(error: BaseException) -> sqlite3.DatabaseError | None:
+    seen: set[int] = set()
+    while error is not None and id(error) not in seen:
+        seen.add(id(error))
+        if isinstance(error, sqlite3.DatabaseError):
+            return error
+        if isinstance(error, DBAPIError) and isinstance(error.orig, sqlite3.DatabaseError):
+            return error.orig
+        error = error.__cause__
+    return None
 
 
 @contextmanager
@@ -428,8 +442,8 @@ def migrate(*, caller: str = "cli") -> None:
                 except Exception as error:
                     if step.transactional and connection.in_transaction:
                         connection.execute("ROLLBACK")
-                    cause = error.__cause__ if isinstance(error, LegacyMigratorError) else error
-                    if isinstance(cause, sqlite3.DatabaseError):
+                    cause = _sqlite_cause(error)
+                    if cause is not None:
                         refusal = _schema_read_error(cause, path)
                         if isinstance(refusal, SchemaRetryableError):
                             raise refusal from cause
@@ -442,27 +456,28 @@ def migrate(*, caller: str = "cli") -> None:
                 try:
                     _apply_baseline(connection)
                 except LegacyMigratorError as error:
-                    cause = error.__cause__
-                    if isinstance(cause, sqlite3.DatabaseError):
+                    cause = _sqlite_cause(error)
+                    if cause is not None:
                         refusal = _schema_read_error(cause, path)
                         if isinstance(refusal, SchemaRetryableError):
                             raise refusal from cause
                     raise MigrationFailedError(
                         f"Legacy schema step failed: {error}; the failed step was rolled back "
-                        "and the database is unchanged. Retry; if it fails again, reinstall "
-                        "the CAO release that last started this database (its recorded cao_version) "
+                        "but earlier legacy steps of this start may already be committed. Retry; "
+                        "if it fails again, reinstall the CAO release run before this one "
                         "and report this (see docs/updating.md); "
                         f"database: {path}"
                     ) from error
                 except Exception as error:
-                    if isinstance(error, sqlite3.DatabaseError):
-                        refusal = _schema_read_error(error, path)
+                    cause = _sqlite_cause(error)
+                    if cause is not None:
+                        refusal = _schema_read_error(cause, path)
                         if isinstance(refusal, SchemaRetryableError):
-                            raise refusal from error
+                            raise refusal from cause
                     raise MigrationFailedError(
                         f"Baseline verification failed: {error}; do not replace the current "
                         "database with an older backup. Retry, or reinstall the CAO release "
-                        "that last started this database (its recorded cao_version) "
+                        "run before this one "
                         f"and report this (see docs/updating.md); database: {path}"
                     ) from error
             from cli_agent_orchestrator.clients.database import _restrict_db_file_permissions
