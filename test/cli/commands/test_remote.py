@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 import json
 import os
 import stat
@@ -376,7 +377,7 @@ def test_runner_drops_ambient_aws_credentials_but_keeps_required_environment(tmp
     tool.write_text(
         "#!/bin/sh\n"
         + "\n".join(f'printenv "{name}" >/dev/null && printf present\\n' for name in names)
-        + '\nprintf "%s\\n" "$SSH_AUTH_SOCK" "$HTTPS_PROXY" "$AWS_CA_BUNDLE"\n',
+        + '\nprintf "%s\\n" "$SSH_AUTH_SOCK" "$HTTPS_PROXY" "$AWS_CA_BUNDLE" "$LANG" "$LC_ALL"\n',
         encoding="utf-8",
     )
     tool.chmod(0o755)
@@ -386,9 +387,11 @@ def test_runner_drops_ambient_aws_credentials_but_keeps_required_environment(tmp
     monkeypatch.setenv("SSH_AUTH_SOCK", "ssh-marker")
     monkeypatch.setenv("HTTPS_PROXY", "proxy-marker")
     monkeypatch.setenv("AWS_CA_BUNDLE", "ca-marker")
+    monkeypatch.setenv("LANG", "en_US.UTF-8")
+    monkeypatch.setenv("LC_ALL", "en_US.UTF-8")
     result = Runner().run([tool.name])
     assert result.returncode == 0
-    assert result.stdout == "ssh-marker\nproxy-marker\nca-marker\n"
+    assert result.stdout == "ssh-marker\nproxy-marker\nca-marker\nC\nC\n"
 
 
 def test_remote_add_list_remove_and_private_file(tmp_path, monkeypatch):
@@ -486,7 +489,11 @@ def test_remote_add_validates_arguments(tmp_path, monkeypatch):
 
 def test_remote_add_rejects_control_characters_in_user_and_profile(tmp_path, monkeypatch, box):
     monkeypatch.setattr(registry, "CAO_HOME_DIR", tmp_path)
-    for user, profile in (("bad\nuser", "work"), ("user", "bad\tprofile")):
+    for user, profile in (
+        ("bad\nuser", "work"),
+        ("user", "bad\tprofile"),
+        ("user", "bad\x1bprofile"),
+    ):
         result = CliRunner().invoke(
             cli,
             [
@@ -535,6 +542,16 @@ def test_malformed_configured_aws_files_are_fix_not_traceback(box, tmp_path, mon
         assert str(configured) in checks["aws-credentials"].detail
 
 
+def test_access_key_in_configured_aws_config_is_fix(box, tmp_path, monkeypatch):
+    home = ready_home(tmp_path, box)
+    configured = tmp_path / "configured-config"
+    configured.write_text("[profile work]\naws_access_key_id = canary\n", encoding="utf-8")
+    monkeypatch.setenv("AWS_CONFIG_FILE", str(configured))
+    monkeypatch.setenv("AWS_SHARED_CREDENTIALS_FILE", str(tmp_path / "absent-credentials"))
+    checks = checks_by_name(check_box(box, FakeRunner(command_responses(box)), home))
+    assert checks["aws-credentials"].status == "FIX"
+
+
 def test_tmux_version_accepts_3_3_or_newer(box, tmp_path):
     tmux_box = RemoteBox(box.name, box.instance_id, box.region, box.aws_profile, mode="tmux")
     home = ready_home(tmp_path, box)
@@ -557,6 +574,34 @@ def test_tmux_version_accepts_3_3_or_newer(box, tmp_path):
         ] = RunResult(0, version)
         checks = checks_by_name(check_box(tmux_box, FakeRunner(responses), home))
         assert checks["tmux"].status == "OK"
+
+
+def test_tmux_version_below_3_3_is_fix(box, tmp_path):
+    tmux_box = RemoteBox(box.name, box.instance_id, box.region, box.aws_profile, mode="tmux")
+    responses = command_responses(box)
+    responses[
+        ("ssh", "-o", "BatchMode=yes", "-o", "ForwardAgent=no", "cao-box-1", "tmux", "-V")
+    ] = RunResult(0, "tmux 3.2a")
+    checks = checks_by_name(check_box(tmux_box, FakeRunner(responses), ready_home(tmp_path, box)))
+    assert checks["tmux"].status == "FIX"
+
+
+def test_remote_herdr_version_must_match_laptop(box, tmp_path):
+    responses = command_responses(box)
+    responses[("herdr", "--version")] = RunResult(0, "herdr 0.9.5")
+    responses[
+        (
+            "ssh",
+            "-o",
+            "BatchMode=yes",
+            "-o",
+            "ForwardAgent=no",
+            "cao-box-1",
+            "bash -lc 'herdr --version'",
+        )
+    ] = RunResult(0, "herdr 0.9.4")
+    checks = checks_by_name(check_box(box, FakeRunner(responses), ready_home(tmp_path, box)))
+    assert checks["herdr-version"].status == "FIX"
 
 
 def test_remote_docs_describe_ssh_sessions_and_no_setup_commands():
@@ -617,6 +662,30 @@ def test_bad_registration_is_usage_error_and_list_keeps_others(tmp_path, monkeyp
         "null",
         '"x"',
         None,
+        json.dumps(
+            {
+                "name": box.name,
+                "instance_id": box.instance_id,
+                "region": box.region,
+                "profile": ["w"],
+            }
+        ),
+        json.dumps(
+            {
+                "name": box.name,
+                "instance_id": box.instance_id,
+                "region": box.region,
+                "profile": {"w": 1},
+            }
+        ),
+        json.dumps(
+            {
+                "name": "other",
+                "instance_id": box.instance_id,
+                "region": box.region,
+                "profile": "work",
+            }
+        ),
     ):
         save(RemoteBox("box-2", box.instance_id, box.region, "work"))
         target = tmp_path / "remote" / f"{box.name}.json"
@@ -635,3 +704,189 @@ def test_bad_registration_is_usage_error_and_list_keeps_others(tmp_path, monkeyp
             target.unlink()
         else:
             target.rmdir()
+    target.mkdir()
+    removed = CliRunner().invoke(cli, ["remote", "remove", box.name])
+    assert removed.exit_code == 2
+    assert "invalid configuration" in removed.output
+    target.rmdir()
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        PermissionError(errno.EACCES, "Permission denied", "/hidden/registration.json"),
+        OSError(errno.EIO, "Input/output error", "/hidden/registration.json"),
+    ],
+)
+def test_remote_check_reports_read_system_error(tmp_path, monkeypatch, error):
+    monkeypatch.setattr(registry, "CAO_HOME_DIR", tmp_path)
+
+    def fail_read(_path: Path, *, encoding: str) -> str:
+        raise error
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "read_text", fail_read)
+        checked = CliRunner().invoke(cli, ["remote", "check", "box-1"])
+    assert checked.exit_code == 2
+    assert "could not load remote box 'box-1': " + error.strerror in checked.output
+    assert "invalid configuration" not in checked.output
+    assert str(tmp_path) not in checked.output
+    assert "/hidden/registration.json" not in checked.output
+
+
+def test_remote_check_non_directory_parent_is_invalid_configuration(tmp_path, monkeypatch):
+    monkeypatch.setattr(registry, "CAO_HOME_DIR", tmp_path)
+
+    def fail_read(_path: Path, *, encoding: str) -> str:
+        raise NotADirectoryError()
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "read_text", fail_read)
+        checked = CliRunner().invoke(cli, ["remote", "check", "box-1"])
+    assert checked.exit_code == 2
+    assert "remote box 'box-1' has invalid configuration" in checked.output
+
+
+@pytest.mark.parametrize("is_directory", [True, False])
+def test_remote_remove_permission_error_distinguishes_directory(
+    tmp_path, monkeypatch, is_directory
+):
+    monkeypatch.setattr(registry, "CAO_HOME_DIR", tmp_path)
+    target = tmp_path / "remote" / "box-1.json"
+    target.parent.mkdir()
+    if is_directory:
+        target.mkdir()
+    else:
+        target.write_text("{}", encoding="utf-8")
+
+    def fail_unlink(_path: Path) -> None:
+        raise PermissionError(errno.EPERM, "Operation not permitted", str(target))
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "unlink", fail_unlink)
+        removed = CliRunner().invoke(cli, ["remote", "remove", "box-1"])
+    assert removed.exit_code == 2
+    if is_directory:
+        assert "remote box 'box-1' has invalid configuration" in removed.output
+    else:
+        assert "could not remove remote box 'box-1': Operation not permitted" in removed.output
+        assert "invalid configuration" not in removed.output
+    assert str(target) not in removed.output
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        PermissionError(errno.EACCES, "Permission denied", "/hidden/registration.json"),
+        OSError(errno.EROFS, "Read-only file system"),
+        OSError("Device busy"),
+    ],
+)
+def test_remote_remove_reports_unlink_system_error(tmp_path, monkeypatch, error):
+    monkeypatch.setattr(registry, "CAO_HOME_DIR", tmp_path)
+
+    def fail_unlink(_path: Path) -> None:
+        raise error
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "unlink", fail_unlink)
+        removed = CliRunner().invoke(cli, ["remote", "remove", "box-1"])
+    assert removed.exit_code == 2
+    assert (
+        "could not remove remote box 'box-1': " + (error.strerror or str(error)) in removed.output
+    )
+    assert "invalid configuration" not in removed.output
+    assert str(tmp_path) not in removed.output
+    assert "/hidden/registration.json" not in removed.output
+
+
+def test_remote_remove_non_directory_parent_is_invalid_configuration(tmp_path, monkeypatch):
+    """Pin the existing ENOTDIR mapping and guard the new exception tuple."""
+    monkeypatch.setattr(registry, "CAO_HOME_DIR", tmp_path)
+
+    def fail_unlink(_path: Path) -> None:
+        raise NotADirectoryError()
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "unlink", fail_unlink)
+        removed = CliRunner().invoke(cli, ["remote", "remove", "box-1"])
+    assert removed.exit_code == 2
+    assert "remote box 'box-1' has invalid configuration" in removed.output
+
+
+def test_whitespace_only_command_output_does_not_crash_and_falls_back_to_stderr(box, tmp_path):
+    home = ready_home(tmp_path, box)
+    responses = command_responses(box)
+    responses[("aws", "--version")] = RunResult(0, "   \n")
+    checks = checks_by_name(check_box(box, FakeRunner(responses), home))
+    assert checks["aws-cli"].status == "FIX"
+
+    responses[("aws", "--version")] = RunResult(0, "\n", "aws-cli/2.17.1 Python/3")
+    checks = checks_by_name(check_box(box, FakeRunner(responses), home))
+    assert checks["aws-cli"].status == "OK"
+
+
+def test_non_utf8_aws_file_is_fix_not_traceback(box, tmp_path, monkeypatch):
+    home = ready_home(tmp_path, box)
+    configured = tmp_path / "binary-credentials"
+    configured.write_bytes(b"\xff\xfe[work]\naws_access_key_id = canary\n")
+    monkeypatch.setenv("AWS_SHARED_CREDENTIALS_FILE", str(configured))
+    checks = checks_by_name(check_box(box, FakeRunner(command_responses(box)), home))
+    assert checks["aws-credentials"].status == "FIX"
+    assert str(configured) in checks["aws-credentials"].detail
+
+
+def test_empty_aws_env_vars_skip_default_files_and_expand_tilde_and_vars(
+    box, tmp_path, monkeypatch
+):
+    home = ready_home(tmp_path, box)
+    aws = home / ".aws"
+    aws.mkdir()
+    (aws / "credentials").write_text("[work]\naws_access_key_id = canary\n", encoding="utf-8")
+    (aws / "config").write_text("[profile work]\naws_access_key_id = canary\n", encoding="utf-8")
+
+    # Match AWS CLI / botocore: explicit empty or whitespace env vars disable the default file.
+    for empty_value in ("", "   "):
+        monkeypatch.setenv("AWS_SHARED_CREDENTIALS_FILE", empty_value)
+        monkeypatch.setenv("AWS_CONFIG_FILE", empty_value)
+        checks = checks_by_name(check_box(box, FakeRunner(command_responses(box)), home))
+        assert checks["aws-credentials"].status == "OK"
+        assert checks["aws-credentials"].detail == "no long-lived keys"
+
+    (aws / "credentials").unlink()
+    (aws / "config").unlink()
+    custom = home / "custom-aws-creds"
+    custom.write_text("[work]\naws_access_key_id = canary\n", encoding="utf-8")
+    monkeypatch.setenv("HOME", str(home))
+    for configured in ("~/custom-aws-creds", "$HOME/custom-aws-creds", "${HOME}/custom-aws-creds"):
+        monkeypatch.setenv("AWS_SHARED_CREDENTIALS_FILE", configured)
+        checks = checks_by_name(check_box(box, FakeRunner(command_responses(box)), home))
+        assert checks["aws-credentials"].status == "FIX"
+        assert checks["aws-credentials"].detail == "has aws_access_key_id"
+
+
+def test_aws_profile_requires_zero_exit_code(box, tmp_path):
+    responses = command_responses(box)
+    responses[("aws", "configure", "list-profiles")] = RunResult(1, "work\n", "config error")
+    checks = checks_by_name(check_box(box, FakeRunner(responses), ready_home(tmp_path, box)))
+    assert checks["aws-profile"].status == "FIX"
+
+
+def test_empty_herdr_version_is_fix_not_ok(box, tmp_path):
+    home = ready_home(tmp_path, box)
+    responses = command_responses(box)
+    responses[("herdr", "--version")] = RunResult(0, "")
+    responses[
+        (
+            "ssh",
+            "-o",
+            "BatchMode=yes",
+            "-o",
+            "ForwardAgent=no",
+            "cao-box-1",
+            "bash -lc 'herdr --version'",
+        )
+    ] = RunResult(0, "")
+    checks = checks_by_name(check_box(box, FakeRunner(responses), home))
+    assert checks["herdr"].status == "FIX"
+    assert checks["cao-server /health"].status == "SKIP"

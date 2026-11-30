@@ -74,9 +74,14 @@ from cli_agent_orchestrator.clients.database import (
     _migrate_workflow_run_step,
 )
 from cli_agent_orchestrator.constants import TERMINALS_RUN_STEP_ROUTE
-from cli_agent_orchestrator.models.terminal import AgentStepResult, TerminalStatus
+from cli_agent_orchestrator.models.terminal import (
+    AgentStepResult,
+    TerminalLimitError,
+    TerminalStatus,
+)
 from cli_agent_orchestrator.models.workflow import RecoveryPolicy, StepResultEnvelope
 from cli_agent_orchestrator.models.workflow_runtime import RunState, WorkflowRunResult
+from cli_agent_orchestrator.providers.base import OutputExtractionError
 from cli_agent_orchestrator.services import (
     launch_guard,
     script_runner,
@@ -307,15 +312,16 @@ def _ok_result(terminal_id: str = "fresh-terminal") -> AgentStepResult:
 
 
 def _raw_row(run_id: str, step_id: str = "s1") -> Optional[tuple]:
-    """Read the row as stored bytes — the byte-identical comparison for BR-4."""
+    """Read the row as stored bytes — the byte-identical comparison for BR-4.
+
+    Every column, so a write to any of them (``terminal_id`` included) fails the
+    comparison, and a column added later is covered without a change here."""
     from cli_agent_orchestrator.constants import DATABASE_FILE
 
     conn = sqlite3.connect(str(DATABASE_FILE))
     try:
         return conn.execute(
-            "SELECT run_id, step_id, state, attempts, output_json, error, updated_at, "
-            "call_fingerprint, result_json FROM workflow_run_step "
-            "WHERE run_id = ? AND step_id = ?",
+            "SELECT * FROM workflow_run_step WHERE run_id = ? AND step_id = ?",
             (run_id, step_id),
         ).fetchone()
     finally:
@@ -846,9 +852,9 @@ class TestTheHoist:
 
         real_begin = workflow_journal.begin_step
 
-        def _spy_begin(r_id, s_id, updated_at, call_fingerprint):
+        def _spy_begin(r_id, s_id, updated_at, call_fingerprint, terminal_id=None):
             stored_fingerprints.append(call_fingerprint)
-            return real_begin(r_id, s_id, updated_at, call_fingerprint)
+            return real_begin(r_id, s_id, updated_at, call_fingerprint, terminal_id=terminal_id)
 
         create, send, delete, out, exit_cli, wait, status_p, _unused = _patch_terminal_layer()
         with (
@@ -1672,3 +1678,99 @@ def test_preterminal_drift_and_ephemeral_handlers_precede_value_error():
     assert not any(
         isinstance(n, ast.Call) and ast.unparse(n.func) == "_settle_step" for n in ast.walk(drift)
     )
+
+
+# ---------------------------------------------------------------------------
+# PR #1558 review — each request settles its own terminal.
+# ---------------------------------------------------------------------------
+class TestEachRequestSettlesItsOwnTerminal:
+    """Rule 2 runs a ``running`` step again when its recovery policy permits it, so two
+    requests can share one ``StepRunState``. A failure arm settles with no terminal of
+    its own to pass, so the row and its envelope must name the failing request's terminal,
+    whatever the other request wrote to the shared state in the meantime."""
+
+    def test_a_failure_after_the_other_request_starts_names_its_own_terminal(self, client):
+        run_id = "run-own-terminal"
+        body = _body(env_vars=_env(run_id))
+        _register_run(run_id)
+        fingerprint = _route_fingerprint(body)
+
+        async def _run(*_args, **kwargs):
+            kwargs["on_step_terminal_ready"]("terminal-a", fingerprint)
+            # The other request starts the same step in its own terminal.
+            script_runner.make_step_terminal_recorder(_env(run_id))("terminal-b", fingerprint)
+            raise OutputExtractionError("no response marker in the scrollback")
+
+        with patch(_RUN_STEP, new=AsyncMock(side_effect=_run)):
+            resp = client.post(TERMINALS_RUN_STEP_ROUTE, json=body)
+
+        assert resp.status_code == 500
+        row = workflow_journal.get_step(run_id, "s1")
+        assert row is not None
+        assert row.terminal_id == "terminal-a"
+        envelope = parse_envelope(row.result_json)
+        assert envelope is not None
+        assert envelope.terminal_id == "terminal-a"
+
+    def test_a_failure_before_its_terminal_exists_names_no_terminal(self, client):
+        run_id = "run-no-own-terminal"
+        body = _body(env_vars=_env(run_id))
+        _register_run(run_id)
+        fingerprint = _route_fingerprint(body)
+
+        async def _run(*_args, **_kwargs):
+            # The other request runs the same step in its own terminal and settles
+            # before this one is refused a terminal.
+            env = _env(run_id)
+            script_runner.make_step_terminal_recorder(env)("terminal-a", fingerprint)
+            settle = script_runner.record_step_completion(env)
+            assert settle is not None
+            settle("terminal-a", None, "the answer", None, None)
+            raise TerminalLimitError("node is at CAO_MAX_TERMINALS")
+
+        with patch(_RUN_STEP, new=AsyncMock(side_effect=_run)):
+            resp = client.post(TERMINALS_RUN_STEP_ROUTE, json=body)
+
+        assert resp.status_code == 429
+        row = workflow_journal.get_step(run_id, "s1")
+        assert row is not None
+        assert row.terminal_id is None
+        envelope = parse_envelope(row.result_json)
+        assert envelope is not None
+        assert envelope.terminal_id is None
+
+    def test_a_skip_replays_a_failure_that_names_no_terminal(self, client):
+        """A ``skip`` accepts the stored failure. That envelope names no terminal, so the
+        replayed response names none, and the route writes nothing."""
+        run_id = "run-skip-no-terminal"
+        body = _body(env_vars=_env(run_id))
+        _register_run(run_id)
+        fingerprint = _route_fingerprint(body)
+
+        async def _run(*_args, **_kwargs):
+            env = _env(run_id)
+            script_runner.make_step_terminal_recorder(env)("terminal-a", fingerprint)
+            settle = script_runner.record_step_completion(env)
+            assert settle is not None
+            settle("terminal-a", None, "the answer", None, None)
+            raise TerminalLimitError("node is at CAO_MAX_TERMINALS")
+
+        with patch(_RUN_STEP, new=AsyncMock(side_effect=_run)):
+            assert client.post(TERMINALS_RUN_STEP_ROUTE, json=body).status_code == 429
+
+        halted = client.post(TERMINALS_RUN_STEP_ROUTE, json=body)
+        assert halted.status_code == 409
+        assert halted.json()["detail"]["rule"] == HaltRule.OUTCOME_FAILED.value
+
+        workflow_journal.apply_decisions(run_id, {"s1": "skip"})
+        before = _raw_row(run_id)
+        with patch(_RUN_STEP, new=AsyncMock(return_value=_ok_result())) as m_run:
+            resp = client.post(TERMINALS_RUN_STEP_ROUTE, json=body)
+
+        assert resp.status_code == 200, resp.text
+        data = resp.json()
+        assert data["replayed"] is True
+        assert data["terminal_id"] is None
+        assert data["status"] == "failed"
+        m_run.assert_not_awaited()
+        assert _raw_row(run_id) == before

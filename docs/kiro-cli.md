@@ -536,7 +536,7 @@ The Kiro CLI provider detects terminal states by analyzing ANSI-stripped output:
 - **PROCESSING**: No idle prompt found in output (agent is generating response)
 - **COMPLETED**: Green arrow (`>`) response marker (legacy) or `▸ Credits:` marker (TUI) present + idle prompt after it
 - **WAITING_USER_ANSWER**: Permission prompt visible (`Allow this action? [y/n/t]:`)
-- **ERROR**: Known error indicators present (e.g., "Kiro is having trouble responding right now")
+- **ERROR**: Known error indicators present: "Kiro is having trouble responding right now", and the rate-limit, usage-limit, model-unavailable, expired-login and failed-response-stream texts of Kiro CLI 3.5.0 (`ERROR_INDICATORS` in `kiro_cli.py`). The match is a substring of the whole buffer, so an answer that quotes one of these texts also reads as ERROR.
 
 Status detection priority: no prompt → PROCESSING → ERROR → WAITING_USER_ANSWER → COMPLETED → IDLE.
 
@@ -640,7 +640,7 @@ The provider auto-detects whether the terminal is in legacy or TUI mode and uses
 - **ANSI stripping**: All pattern matching operates on ANSI-stripped output for reliability
 - **Green arrow pattern**: `^>\s*` matches the start of agent responses (after ANSI stripping)
 - **Generic prompt pattern**: `\x1b\[38;5;13m>\s*\x1b\[39m\s*$` matches the purple-colored prompt in raw output (used for log monitoring)
-- **Error detection**: Checks for known error strings like "Kiro is having trouble responding right now"
+- **Error detection**: Checks for the known error strings in `ERROR_INDICATORS`, such as "Kiro is having trouble responding right now" and "Too many requests have been sent recently, please wait and try again later"
 - **Multi-format cleanup**: Extraction strips ANSI codes, escape sequences, and control characters
 - **Exit command**: `/exit` via `POST /terminals/{terminal_id}/exit`
 
