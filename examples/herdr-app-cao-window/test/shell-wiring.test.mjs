@@ -1315,11 +1315,11 @@ test("No pill: the left sidebar's mod defines and draws none, and no word for ne
   assert.equal(count(read("lib", "agents.js").keep, /\bpill\s*[:=]|\.pill\b|"Replied"|Asking/g), 0, "the view model has no pill and no pill text");
 });
 
-test("The marks have Herdr's shapes: the needs-you square is the compact form of Herdr's status() and the reply is the done dot in a token of its own", () => {
+test("The marks have Herdr's shapes: the needs-you square is the compact form of Herdr's status(), the reply is the done dot in a token of its own, and idle and done draw no ring and no plain dot", () => {
   const body = bodyOf(ui(), "shapeMark");
   assert.match(body, /bang: \(\) => uiDiv\(\)\.size\(14\)\.flex_none\(\)\.rounded\(4\)\.bg\(c\.blocked \+ "26"\)\.text_size\(10\.5\)\.font_bold\(\)\.text_color\(c\.blocked\)\.flex\(\)\.items_center\(\)\.justify_center\(\)\.child\("!"\)/, "mods/agents/main.js:215");
   assert.match(body, /"dot-hi": \(\) => uiDiv\(\)\.size\(7\)\.mx\(3\)\.flex_none\(\)\.rounded\(4\)\.bg\(c\.ansi2 \?\? c\.done \?\? c\.dim\)/, "the done dot's size and spacing, in ansi2");
-  assert.notEqual(body.match(/dot: \(\) => [^\n]*/)?.[0], body.match(/"dot-hi": \(\) => [^\n]*/)?.[0], "told apart from the plain done dot");
+  assert.equal(count(body, /\bring: \(\) =>|\bdot: \(\) =>|border\(1\.5\)/g), 0, "Herdr's ring for idle and dot for done are not drawn: the reply dot is the one mark of a finished turn");
 });
 
 test("Goal text: the recap's label has its own line above, the text below is the lines of goalLines at the block's width, one truncating line each, the whole text in the tooltip", () => {

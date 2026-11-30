@@ -268,13 +268,16 @@ export function quietHint(session, obs, quietMinutes, now) {
 
 // ---------- status shapes ----------
 
-// The mark of a display state: Herdr's own marks, drawn by shapeMark in lib/ui.js the way the shipped Agents
-// list draws them. Herdr has four: a spinner for working, a ring for idle, a dot for done, and a "!" square for blocked.
-// The states only this window knows borrow the mark of the Herdr status they refine: replied is a finished turn (the done dot, in a
-// highlight token of its own, `dot-hi`, because no word tells it apart any more), error counts as blocked in Herdr's own list (mods/agents/main.js:60), a quiet worker is
+// The mark of a display state, drawn by shapeMark in lib/ui.js the way the shipped Agents list draws Herdr's own marks (a spinner for
+// working, a "!" square for blocked). Herdr also draws a ring for idle and a dot for done; this window does not. A turn that ended and
+// that you have seen is the common state of a session, and a ring or a dot on every such row buries the one mark that matters, so
+// idle and done draw nothing here (shape "none", an empty slot that keeps the names in line; the words stay in the tooltip). That leaves
+// the replied mark, the done dot in a highlight token of its own (`dot-hi`), as the only visible mark of a finished turn: it appears when
+// the turn ended with a reply you have not seen and clears once you have (herdr.seen reaches the turn). The other states borrow the
+// mark of the Herdr status they refine: error counts as blocked in Herdr's own list (mods/agents/main.js:60), a quiet worker is
 // still working as far as Herdr knows (the "stuck?" hint says otherwise), and a state nobody knows draws nothing, as in Herdr.
 // An agent that waits on its workers is idle to Herdr but busy to the user: Herdr's working spinner, in the muted colour.
-const STATUS_SHAPES = { working: "spinner", idle: "ring", done: "dot", replied: "dot-hi", blocked: "bang", quiet: "spinner", starting: "none", error: "bang", waiting: "spinner-dim" };
+const STATUS_SHAPES = { working: "spinner", idle: "none", done: "none", replied: "dot-hi", blocked: "bang", quiet: "spinner", starting: "none", error: "bang", waiting: "spinner-dim" };
 export const statusShape = (state) => (Object.hasOwn(STATUS_SHAPES, state) ? STATUS_SHAPES[state] : STATUS_SHAPES.starting);
 
 // One of the nine display states from a terminal record plus what the caller knows about it. An agent whose turn ended while it

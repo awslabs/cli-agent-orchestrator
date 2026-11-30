@@ -44,14 +44,13 @@ export function crownIcon(mark, c) {
 // One status mark per mark name of statusShape (lib/logic.js), drawn as Herdr's own Agents list draws it (the shipped
 // mods/agents/main.js `status()`, lines 212-219): the same spinner file, sizes, spacing and theme tokens, so a mark here is the
 // mark there. `c` is the theme. The mark sits in a 14 px slot (the widest of them) so that the names after it line up. `spinner-dim` is
-// the working spinner in the muted token, for an agent that waits on its workers.
+// the working spinner in the muted token, for an agent that waits on its workers. `none` (idle, done, and a state nobody knows) draws an
+// empty slot of the same width: Herdr's ring and dot for idle and done are left out on purpose (see STATUS_SHAPES in lib/logic.js).
 export function shapeMark(name, c) {
   const marks = {
     spinner: () => uiSvg("mods/workspace-chrome/spinner.svg").size(12).mx(1).flex_none().text_color(c.working).spin(900),
     "spinner-dim": () => uiSvg("mods/workspace-chrome/spinner.svg").size(12).mx(1).flex_none().text_color(c.dim).spin(900),
     bang: () => uiDiv().size(14).flex_none().rounded(4).bg(c.blocked + "26").text_size(10.5).font_bold().text_color(c.blocked).flex().items_center().justify_center().child("!"),
-    ring: () => uiDiv().size(7).mx(3).flex_none().rounded(4).border(1.5).border_color(c.idle ?? c.dim),
-    dot: () => uiDiv().size(7).mx(3).flex_none().rounded(4).bg(c.done ?? c.dim),
     "dot-hi": () => uiDiv().size(7).mx(3).flex_none().rounded(4).bg(c.ansi2 ?? c.done ?? c.dim),
   };
   return uiRow().w(14).flex_none().items_center().justify_center().child(marks[name]?.() ?? uiDiv().size(7).mx(3).flex_none());

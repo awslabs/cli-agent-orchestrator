@@ -308,14 +308,17 @@ test("flowOfSession survives missing input and regex characters in names", () =>
   assert.equal(flowOfSession("cao-flow-日本", ["日本"]).text, "Started by schedule 日本");
 });
 
-// ---- status shapes: every state has its Herdr mark ----
+// ---- status shapes: what each state draws ----
 const EIGHT = ["working", "idle", "done", "replied", "blocked", "quiet", "starting", "error"];
-// The marks are Herdr's own, so the states Herdr has no mark for share the mark of the
-// Herdr status they refine (replied is done, error is blocked, quiet is working); lib/agents.test.mjs pins the mapping and the drawing.
-test("Every state has its Herdr mark: working, idle, done and blocked have four different marks, and the other four borrow one", () => {
+// Herdr draws a ring for idle and a dot for done; this window draws neither, so a finished turn that was seen shows nothing and replied is the
+// one visible mark of a finished turn. The states Herdr has no mark for share the mark of the Herdr status they refine (error is blocked,
+// quiet is working); lib/agents.test.mjs pins the mapping and the drawing.
+test("Every state has a mark name: idle and done draw nothing, and replied is the only visible mark of a finished turn", () => {
   const shapes = EIGHT.map(statusShape);
-  assert.deepEqual(shapes, ["spinner", "ring", "dot", "dot-hi", "bang", "spinner", "none", "bang"]);
-  assert.equal(new Set(["working", "idle", "done", "blocked"].map(statusShape)).size, 4);
+  assert.deepEqual(shapes, ["spinner", "none", "none", "dot-hi", "bang", "spinner", "none", "bang"]);
+  assert.deepEqual(["idle", "done"].map(statusShape), ["none", "none"], "a finished turn you have seen draws no ring and no dot");
+  assert.equal(statusShape("replied"), "dot-hi");
+  assert.deepEqual(["idle", "done", "replied"].filter((s) => statusShape(s) !== "none"), ["replied"], "of the finished-turn states, only replied is drawn");
   for (const s of shapes) assert.ok(typeof s === "string" && s !== "");
 });
 test("statusShape gives an unknown state no mark without throwing", () => {

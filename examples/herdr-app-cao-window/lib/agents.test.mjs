@@ -42,7 +42,7 @@ test("One line per session: name, an extra mark and the state of the first talka
   assert.equal(la.shape, "spinner");
   assert.equal(lb.name, "cao-b");
   assert.equal(lb.extra, null);
-  assert.equal(lb.shape, "ring");
+  assert.equal(lb.shape, "none");
   for (const line of [la, lb]) {
     assert.deepEqual(Object.keys(line).sort(), ["badge", "draft", "extra", "hint", "name", "shape", "tip"], "no pill field");
     assert.ok(Object.values(line).every((v) => !Array.isArray(v)), "no list of agents or workers");
@@ -54,9 +54,9 @@ test("Selecting a session: the line carries the session's name and the state of 
   assert.deepEqual(s.talkable.map((t) => t.id), ["c1"]);
   const line = A.sessionLine(s, { replied: never, quiet: null });
   assert.equal(line.name, "cao-a");
-  assert.deepEqual([line.shape, line.tip], ["ring", "cao-a: idle"]);
+  assert.deepEqual([line.shape, line.tip], ["none", "cao-a: idle"]);
   const two = freeze(sess("cao-b", [T("c1", "cao-b", { state: "done" }), T("c2", "cao-b", { state: "working" })]));
-  assert.deepEqual([A.sessionLine(two, { replied: never }).shape, A.sessionLine(two, { replied: never }).tip], ["dot", "cao-b: done"]);
+  assert.deepEqual([A.sessionLine(two, { replied: never }).shape, A.sessionLine(two, { replied: never }).tip], ["none", "cao-b: done"]);
 });
 
 test("Asking session: the asking session gets the needs-you mark, and sorts by its age like any other, not above the older working one", () => {
@@ -116,7 +116,7 @@ test("Replied mark: a talkable agent that replied draws the done dot in the high
   const s = freeze(sess("cao-a", [T("c1", "cao-a", { state: "done", turn: 3, seen: 2 })]));
   const line = A.sessionLine(s, { replied: (t) => t.id === "c1" });
   assert.deepEqual([line.shape, line.extra, line.tip], ["dot-hi", null, "cao-a: replied"], "the first agent's own mark is the highlighted dot: no second mark");
-  assert.deepEqual([A.sessionLine(s, { replied: never }).shape, A.sessionLine(s, { replied: never }).extra, A.sessionLine(s, { replied: never }).tip], ["dot", null, "cao-a: done"]);
+  assert.deepEqual([A.sessionLine(s, { replied: never }).shape, A.sessionLine(s, { replied: never }).extra, A.sessionLine(s, { replied: never }).tip], ["none", null, "cao-a: done"]);
   const both = freeze(sess("cao-a", [T("c1", "cao-a", { state: "done", turn: 3, seen: 2 }), worker("w1", "cao-a", "c1", { state: "blocked" })]));
   const asked = A.sessionLine(both, { replied: () => true });
   assert.deepEqual([asked.shape, asked.extra, asked.tip], ["dot-hi", "bang", "cao-a: replied, needs you"], "the square is the extra mark; the reply stays in the agent's own");
@@ -128,11 +128,11 @@ test("Replied mark comes from a talkable agent: a worker that replied gives the 
   assert.deepEqual(s.talkable.map((t) => t.id), ["c1"]);
   const line = A.sessionLine(s, { replied: (t) => t.id === "w1" });
   assert.equal(line.extra, null, "only the worker replied");
-  assert.deepEqual([line.shape, line.tip], ["ring", "cao-a: idle"]);
+  assert.deepEqual([line.shape, line.tip], ["none", "cao-a: idle"]);
   // a second talkable agent that replied does give it, though the first is not the one
   const two = freeze(sess("cao-b", [T("c1", "cao-b", { state: "idle", createdMs: 1 }), T("c2", "cao-b", { state: "done", turn: 2, seen: 1, createdMs: 2 })]));
   const second = A.sessionLine(two, { replied: (t) => t.id === "c2" });
-  assert.deepEqual([second.shape, second.extra, second.tip], ["ring", "dot-hi", "cao-b: idle, replied"], "the glyph is the first talkable agent's, the highlighted dot beside it says another agent replied, and the tooltip says both");
+  assert.deepEqual([second.shape, second.extra, second.tip], ["none", "dot-hi", "cao-b: idle, replied"], "the glyph is the first talkable agent's, the highlighted dot beside it says another agent replied, and the tooltip says both");
 });
 
 // ---- agentRows ----
@@ -229,7 +229,7 @@ test("A blocked worker among many is its own row with the needs-you square and i
   assert.match(asking.rows[1].tip, /^developer: needs you, turn/);
   assert.ok(!("pill" in asking.rows[1]), "no pill field");
   assert.match(A.agentRows(mk("blocked", "permission"), []).rows[1].tip, /^developer: needs you: permission, turn/);
-  assert.equal(asking.rows[0].shape, "ring");
+  assert.equal(asking.rows[0].shape, "none");
   const after = A.agentRows(mk("working"), []);
   assert.equal(after.rows.length, 13, "it stays a row when it leaves blocked");
   assert.notEqual(after.rows[1].shape, "bang");
@@ -273,7 +273,7 @@ test("A worker row never shows replied: only a talkable agent's reply shows, wha
   const s = freeze(sess("s", [T("c1", "s", { state: "done", turn: 3, seen: 1 }), worker("w1", "s", "c1", { state: "done", turn: 3, seen: 1 })]));
   const [c, w] = A.agentRows(s, [], { now: 1, replied: () => true }).rows;
   assert.deepEqual([c.id, c.shape], ["c1", "dot-hi"]);
-  assert.deepEqual([w.id, w.shape], ["w1", "dot"]);
+  assert.deepEqual([w.id, w.shape], ["w1", "none"]);
   assert.match(c.tip, /^conductor: replied/);
   assert.match(w.tip, /^developer: done/);
 });
@@ -335,7 +335,7 @@ test("Row fields: name, glyph, pin flag and tooltip, the terminal for the click,
   const view = A.agentRows(s, ["w1"]);
   const [c, w1, w2] = view.rows;
   assert.deepEqual([c.name, c.shape, c.worker, c.pinned], ["conductor", "spinner", false, false]);
-  assert.deepEqual([w1.name, w1.shape, w1.worker, w1.pinned], ["developer", "ring", true, true]);
+  assert.deepEqual([w1.name, w1.shape, w1.worker, w1.pinned], ["developer", "none", true, true]);
   assert.equal(w2.name, "w2", "no tab name and no profile: a short id stands in, as the last resort");
   assert.equal(c.term, s.terms[0]);
   for (const r of view.rows) {
@@ -344,18 +344,19 @@ test("Row fields: name, glyph, pin flag and tooltip, the terminal for the click,
   }
 });
 
-// ---- the glyph of a state: Herdr's own marks, one per Herdr status, no word ----
+// ---- the glyph of a state: Herdr's spinner and needs-you square, the reply dot, and nothing for a finished turn you have seen ----
 //
 // What Herdr's shipped Agents list draws (mods/agents/main.js `status()`, lines 212-219 of the 0.1.17 mod): working a
-// spinner (spinner.svg, 12 px, t.working), idle a ring (7 px, 1.5 border, t.idle), done a filled dot (7 px, t.done),
-// blocked a 14 px square tinted t.blocked with a "!", and anything else a transparent 7 px slot. It has no mark of
-// its own for the states only this window knows: error counts as blocked there (line 60), and a state it does not know draws nothing.
+// spinner (spinner.svg, 12 px, t.working), idle a ring, done a filled dot, blocked a 14 px square tinted t.blocked with a "!", and
+// anything else a transparent 7 px slot. This window keeps the spinner and the square and draws an empty slot for idle and done, so the
+// reply dot (the done dot in a highlight token of its own) is the one visible mark of a finished turn. It has no mark of its own for the
+// states only this window knows: error counts as blocked (line 60), and a state it does not know draws nothing.
 
 const STATE_FIXTURES = [
   // [display state, terminal over, replied?, mark, tooltip word]
   ["working", { state: "working" }, false, "spinner", "working"],
-  ["idle", { state: "idle" }, false, "ring", "idle"],
-  ["done", { state: "done", turn: 2, seen: 2 }, false, "dot", "done"],
+  ["idle", { state: "idle" }, false, "none", "idle"],
+  ["done", { state: "done", turn: 2, seen: 2 }, false, "none", "done"],
   ["replied", { state: "done", turn: 2, seen: 1 }, true, "dot-hi", "replied"],
   ["blocked", { state: "blocked" }, false, "bang", "needs you"],
   ["error", { state: "error" }, false, "bang", "error"],
@@ -375,16 +376,31 @@ test("Glyph per state: each state gets Herdr's mark in the session line and the 
   assert.equal(statusShape("quiet"), "spinner", "quiet is a working agent that went silent; the 'stuck?' hint says so");
 });
 
-test("Herdr's four marks are distinct, and the states only this window knows borrow the mark of the Herdr status they refine", () => {
+test("A finished turn draws nothing unless it is a reply, and the states only this window knows borrow the mark of the Herdr status they refine", () => {
   const mark = Object.fromEntries(["working", "idle", "done", "blocked"].map((s) => [s, statusShape(s)]));
-  assert.deepEqual(mark, { working: "spinner", idle: "ring", done: "dot", blocked: "bang" });
-  assert.equal(new Set(Object.values(mark)).size, 4, "working, idle, done and needs-you look different");
+  assert.deepEqual(mark, { working: "spinner", idle: "none", done: "none", blocked: "bang" });
   assert.equal(statusShape("replied"), "dot-hi", "a reply is a finished turn: the done dot, in a highlight colour and with no word");
-  assert.notEqual(statusShape("replied"), mark.done, "told apart from the plain done dot by its colour");
+  assert.notEqual(statusShape("replied"), mark.done, "replied is the only visible mark of a finished turn: idle and done draw nothing");
   assert.equal(statusShape("error"), mark.blocked, "Herdr counts an error as blocked (mods/agents/main.js:60)");
   assert.equal(statusShape("quiet"), mark.working, "a quiet worker still works, as far as Herdr's status knows");
   assert.equal(statusShape("starting"), "none", "Herdr draws a transparent slot for a state it does not know");
   for (const junk of ["nonsense", "", undefined, null, 7]) assert.equal(statusShape(junk), "none", String(junk));
+});
+
+test("A reply and a seen turn: the line draws the highlight dot for a finished turn you have not seen, and nothing once you have", () => {
+  const s = (seen) => freeze(sess("cao-a", [T("c1", "cao-a", { state: "done", turn: 3, seen })]));
+  const unseen = A.sessionLine(s(2), { replied: (t) => t.seen < t.turn });
+  assert.deepEqual([unseen.shape, unseen.extra, unseen.tip], ["dot-hi", null, "cao-a: replied"]);
+  const seen = A.sessionLine(s(3), { replied: (t) => t.seen < t.turn });
+  assert.deepEqual([seen.shape, seen.extra, seen.tip], ["none", null, "cao-a: done"], "seen: no mark, the word stays in the tooltip");
+});
+
+test("Session line extra mark with a first agent that draws nothing: the reply dot or the needs-you square still stands beside the empty slot", () => {
+  const idle = (extra) => freeze(sess("cao-a", [T("c1", "cao-a", { state: "idle", createdMs: 1 }), extra]));
+  const replied = A.sessionLine(idle(T("c2", "cao-a", { state: "done", turn: 2, seen: 1, createdMs: 2 })), { replied: (t) => t.id === "c2" });
+  assert.deepEqual([replied.shape, replied.extra], ["none", "dot-hi"], "another talkable agent replied: the green dot is the only mark");
+  const asking = A.sessionLine(idle(worker("w1", "cao-a", "c1", { state: "blocked", createdMs: 3 })), { replied: never });
+  assert.deepEqual([asking.shape, asking.extra, asking.tip], ["none", "bang", "cao-a: idle, needs you"], "a blocked worker: the orange square beside the empty slot");
 });
 
 test("No state word on the row: the session line and the agent row draw marks and a name, no pill, and the words are in the tooltip only", () => {
@@ -417,14 +433,13 @@ test("The marks are drawn as Herdr's Agents list draws them: the same spinner fi
   assert.ok(body.length > 300, "fixture: found the function");
   assert.doesNotMatch(body, /#[0-9a-fA-F]{3,8}\b|rgba?\(|hsla?\(/, "no hex, rgb or hsl colour literal");
   const tokens = [...new Set([...body.matchAll(/\bc\.([a-z_0-9]+)/g)].map((m) => m[1]))].sort();
-  assert.deepEqual(tokens, ["ansi2", "blocked", "dim", "done", "idle", "working"], "the tokens Herdr's status() reads, and ansi2 for the replied dot, and no other");
+  assert.deepEqual(tokens, ["ansi2", "blocked", "dim", "done", "working"], "the tokens Herdr's status() reads for the marks this window draws, and ansi2 for the replied dot, and no other (no idle token: no ring)");
   // working: mods/agents/main.js:214
   assert.match(body, /uiSvg\("mods\/workspace-chrome\/spinner\.svg"\)\.size\(12\)\.mx\(1\)\.flex_none\(\)\.text_color\(c\.working\)\.spin\(900\)/);
   // blocked, compact: :215
   assert.match(body, /size\(14\)\.flex_none\(\)\.rounded\(4\)\.bg\(c\.blocked \+ "26"\)\.text_size\(10\.5\)\.font_bold\(\)\.text_color\(c\.blocked\)/);
-  // idle: :218, done: :219
-  assert.match(body, /size\(7\)\.mx\(3\)\.flex_none\(\)\.rounded\(4\)\.border\(1\.5\)\.border_color\(c\.idle \?\? c\.dim\)/);
-  assert.match(body, /size\(7\)\.mx\(3\)\.flex_none\(\)\.rounded\(4\)\.bg\(c\.done \?\? c\.dim\)/);
+  // idle (:218) and done (:219) draw no ring and no plain dot here: "none" is the empty slot of the same width
+  assert.doesNotMatch(body, /border\(1\.5\)|\bring\b|\bdot:/, "no ring for idle and no plain dot for done");
   // replied: the done dot's shape (:219) in the highlight token ansi2, the one addition of this window
   assert.match(body, /"dot-hi": \(\) => uiDiv\(\)\.size\(7\)\.mx\(3\)\.flex_none\(\)\.rounded\(4\)\.bg\(c\.ansi2 \?\? c\.done \?\? c\.dim\)/);
   for (const own of ["\\u2713", "check", "dashed", "dotted", "ansi1", "accent", "muted"]) assert.ok(!body.includes(own), `no mark of our own: ${own}`);
@@ -1165,7 +1180,7 @@ test("Working, blocked and error keep their marks and words whatever the label s
 test("No label, a zero count or a count termOf rejected: the agent is drawn exactly as before", () => {
   for (const waiting of [undefined, 0]) {
     const idle = freeze(sess("cao-a", [T("c1", "cao-a", { state: "idle", waiting })]));
-    assert.deepEqual([A.sessionLine(idle, { replied: repliedOf }).shape, A.sessionLine(idle, { replied: repliedOf }).tip], ["ring", "cao-a: idle"]);
+    assert.deepEqual([A.sessionLine(idle, { replied: repliedOf }).shape, A.sessionLine(idle, { replied: repliedOf }).tip], ["none", "cao-a: idle"]);
     const replied = freeze(sess("cao-b", [T("c2", "cao-b", { state: "done", turn: 4, seen: 3, waiting })]));
     const line = A.sessionLine(replied, { replied: repliedOf });
     assert.deepEqual([line.shape, line.extra, line.tip], ["dot-hi", null, "cao-b: replied"]);
@@ -1180,7 +1195,7 @@ test("The reply arrives: the count goes, the conductor works and then shows the 
 test("A worker that went idle without replying needs nothing new: it is an ordinary idle agent", () => {
   const s = freeze(sess("cao-a", [T("c1", "cao-a", { state: "done", turn: 5, seen: 3 }), worker("w1", "cao-a", "c1", { state: "idle" })]));
   const w = A.agentRows(s, ["w1"], { replied: repliedOf }).rows.find((r) => r.id === "w1");
-  assert.equal(w.shape, "ring");
+  assert.equal(w.shape, "none");
   assert.match(w.tip, /^developer: idle\b/);
   assert.deepEqual([A.sessionLine(s, { replied: repliedOf }).shape, A.sessionLine(s, { replied: repliedOf }).tip], ["dot-hi", "cao-a: replied"]);
 });
@@ -1288,7 +1303,7 @@ test("Waiting from the tree: ROOTB's conductor and supervisor draw the muted spi
   const m = rootbModel();
   const session = m.sessions[0];
   const rows = A.agentRows(session, [], { replied: m.replied }).rows;
-  assert.deepEqual(rows.map((r) => [r.name, r.shape]), [["conductor-61d0", "spinner-dim"], ["supervisor-d6ac", "spinner-dim"], ["sherlock-1111", "dot"], ["socrates-5555", "spinner"]]);
+  assert.deepEqual(rows.map((r) => [r.name, r.shape]), [["conductor-61d0", "spinner-dim"], ["supervisor-d6ac", "spinner-dim"], ["sherlock-1111", "none"], ["socrates-5555", "spinner"]]);
   assert.match(rows[0].tip, /^conductor-61d0: waiting on 2 workers, turn 3, talkable$/);
   assert.match(rows[1].tip, /^supervisor-d6ac: waiting on 1 worker, turn 0, worker$/);
   assert.doesNotMatch(rows[0].tip, /seen:/, "a waiting agent has no seen state");
@@ -1302,7 +1317,7 @@ test("Waiting from the tree: ROOTB's conductor and supervisor draw the muted spi
 test("Waiting from the tree: when the last worker finishes the wait ends and the conductor's reply shows", () => {
   const m = rootbModel("done");
   const rows = A.agentRows(m.sessions[0], [], { replied: m.replied }).rows;
-  assert.deepEqual(rows.map((r) => r.shape), ["dot-hi", "ring", "dot", "dot"]);
+  assert.deepEqual(rows.map((r) => r.shape), ["dot-hi", "none", "none", "none"]);
   assert.deepEqual([A.sessionLine(m.sessions[0], { replied: m.replied }).shape, A.sessionLine(m.sessions[0], { replied: m.replied }).tip], ["dot-hi", "ROOTB: replied"]);
 });
 
