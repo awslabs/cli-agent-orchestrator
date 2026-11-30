@@ -509,6 +509,50 @@ def test_remove_rejects_traversal_without_deleting_settings(tmp_path, monkeypatc
     assert "box must match" in result.output
 
 
+def test_remove_valid_and_corrupt_registrations(tmp_path, monkeypatch, box):
+    monkeypatch.setattr(registry, "CAO_HOME_DIR", tmp_path)
+    target = save(box)
+    remove(box.name)
+    assert not target.exists()
+    target.write_text("{broken", encoding="utf-8")
+    remove(box.name)
+    assert not target.exists()
+
+
+def test_remove_corrupt_registration_does_not_call_path_for(tmp_path, monkeypatch, box):
+    monkeypatch.setattr(registry, "CAO_HOME_DIR", tmp_path)
+    target = save(box)
+    target.write_text("{broken", encoding="utf-8")
+
+    def reject_path_for(_name: str) -> Path:
+        raise RemoteConfigError("registration no longer validates")
+
+    monkeypatch.setattr(registry, "path_for", reject_path_for)
+    remove(box.name)
+    assert not target.exists()
+
+
+@pytest.mark.parametrize("name", ["../settings", "..", "a/../../victim", "box-dash", ""])
+def test_remove_rejects_invalid_names_before_filesystem_access(tmp_path, monkeypatch, name):
+    monkeypatch.setattr(registry, "CAO_HOME_DIR", tmp_path)
+    directory = tmp_path / "remote"
+    directory.mkdir()
+    (directory / "a").mkdir()
+    settings = tmp_path / "settings.json"
+    settings.write_text('{"keep": true}', encoding="utf-8")
+    victim = tmp_path / "victim.json"
+    victim.write_text("keep", encoding="utf-8")
+    dash = directory / "box-dash.json"
+    dash.write_text("keep", encoding="utf-8")
+
+    with pytest.raises(RemoteConfigError, match="box must match|must not end in -dash"):
+        remove(name)
+
+    assert settings.read_text(encoding="utf-8") == '{"keep": true}'
+    assert victim.read_text(encoding="utf-8") == "keep"
+    assert dash.read_text(encoding="utf-8") == "keep"
+
+
 def test_remote_add_validates_arguments(tmp_path, monkeypatch):
     monkeypatch.setattr(registry, "CAO_HOME_DIR", tmp_path)
     result = CliRunner().invoke(
