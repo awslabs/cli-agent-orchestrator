@@ -902,7 +902,8 @@ class RunStepResponse(BaseModel):
             "every existing response and consumer is unchanged. It is "
             "load-bearing rather than cosmetic: a replayed response carries the "
             "ORIGINAL terminal_id, which names a terminal that no longer "
-            "exists, and this flag is the only thing that stops a consumer "
+            "exists (or null if the stored attempt failed before its terminal "
+            "existed), and this flag is the only thing that stops a consumer "
             "reading, writing to, or waiting on a dead id."
         ),
     )

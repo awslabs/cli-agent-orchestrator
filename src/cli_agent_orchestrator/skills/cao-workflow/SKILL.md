@@ -49,7 +49,8 @@ Its public surface:
   `.replayed`. **`.replayed` qualifies `.terminal_id`.** When it is `True` the server returned
   a stored result and ran nothing, and `.terminal_id` is the ORIGINAL id — it names a terminal
   that **no longer exists**. That flag is the only thing standing between you and reading,
-  writing to, or waiting on a dead id, so check it before you touch `.terminal_id`.
+  writing to, or waiting on a dead id, so check it before you touch `.terminal_id`. A
+  replayed `.terminal_id` is `None` when the stored attempt failed before its terminal existed.
 - `get_inputs() -> dict` — the run's resolved inputs (see Parameterized workflows). Returns
   `{}` when nothing was declared; never raises on absence.
 - `emit_output(value)` — print the run-level `CAO_WORKFLOW_OUTPUT:` sentinel (the run's return).
@@ -245,7 +246,8 @@ about — and the server decides each step call as it arrives. Never assume your
 does not re-run. Each step lands on one of three outcomes:
 
 - **replayed** — the stored result is returned and **nothing runs**. `StepHandle.replayed` is
-  `True`, and its `.terminal_id` names a terminal that no longer exists.
+  `True`, and its `.terminal_id` names a terminal that no longer exists, or is `None` if the
+  stored attempt failed before its terminal existed.
 - **executed** — the step runs again for real.
 - **halted** — CAO will not decide this one alone, so the run stops there and waits for a human.
 

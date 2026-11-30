@@ -230,7 +230,7 @@ that request. Each call lands on one of three outcomes:
 
 | Outcome | What happens |
 | --- | --- |
-| **replayed** | the journaled result is returned and **nothing runs**. `StepHandle.replayed` is `True`, and its `.terminal_id` names a terminal that no longer exists |
+| **replayed** | the journaled result is returned and **nothing runs**. `StepHandle.replayed` is `True`, and its `.terminal_id` names a terminal that no longer exists, or is `None` if the stored attempt failed before its terminal existed |
 | **executed** | the step runs again for real |
 | **halted** | the server will not decide alone: the run stops at that step and waits for a human |
 

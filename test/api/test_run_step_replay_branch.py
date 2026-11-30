@@ -312,15 +312,16 @@ def _ok_result(terminal_id: str = "fresh-terminal") -> AgentStepResult:
 
 
 def _raw_row(run_id: str, step_id: str = "s1") -> Optional[tuple]:
-    """Read the row as stored bytes — the byte-identical comparison for BR-4."""
+    """Read the row as stored bytes — the byte-identical comparison for BR-4.
+
+    Every column, so a write to any of them (``terminal_id`` included) fails the
+    comparison, and a column added later is covered without a change here."""
     from cli_agent_orchestrator.constants import DATABASE_FILE
 
     conn = sqlite3.connect(str(DATABASE_FILE))
     try:
         return conn.execute(
-            "SELECT run_id, step_id, state, attempts, output_json, error, updated_at, "
-            "call_fingerprint, result_json FROM workflow_run_step "
-            "WHERE run_id = ? AND step_id = ?",
+            "SELECT * FROM workflow_run_step WHERE run_id = ? AND step_id = ?",
             (run_id, step_id),
         ).fetchone()
     finally:
