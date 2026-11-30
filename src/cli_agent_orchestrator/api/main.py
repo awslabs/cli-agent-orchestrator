@@ -198,6 +198,12 @@ from cli_agent_orchestrator.services.event_bus import bus
 from cli_agent_orchestrator.services.event_log_service import RING_CAPACITY
 from cli_agent_orchestrator.services.event_primitives import KINDS as EVENT_KINDS
 from cli_agent_orchestrator.services.fifo_reader import fifo_manager
+from cli_agent_orchestrator.services.flow_service import (
+    FlowDefinitionError,
+    FlowFileMissingError,
+    FlowFileOutsideHomeError,
+    FlowNotFoundError,
+)
 from cli_agent_orchestrator.services.herdr_app_inbox_service import HerdrAppInboxService
 from cli_agent_orchestrator.services.herdr_inbox_registry import set_herdr_inbox_service
 from cli_agent_orchestrator.services.herdr_inbox_service import HerdrInboxService
@@ -234,6 +240,7 @@ from cli_agent_orchestrator.services.worktree_service import WorktreeError
 from cli_agent_orchestrator.telemetry import init_telemetry, shutdown_telemetry
 from cli_agent_orchestrator.utils import delegation, server_lock
 from cli_agent_orchestrator.utils.agent_profiles import load_agent_profile, resolve_provider
+from cli_agent_orchestrator.utils.atomic_file import unlocked_atomic_write
 from cli_agent_orchestrator.utils.delegation import DelegationCeilingError
 from cli_agent_orchestrator.utils.forwarded_env import ForwardedEnvError, validate_forwarded_env
 from cli_agent_orchestrator.utils.logging import install_access_log_redaction, setup_logging
@@ -871,7 +878,12 @@ class RunStepResponse(BaseModel):
     happened at all (issue #583, FR-1).
     """
 
-    terminal_id: str
+    terminal_id: Optional[str] = Field(
+        description=(
+            "The terminal the step ran in. Null only on a replayed response whose "
+            "stored attempt failed before its terminal existed."
+        ),
+    )
     last_message: str
     status: str
     torn_down: bool = Field(
@@ -890,7 +902,8 @@ class RunStepResponse(BaseModel):
             "every existing response and consumer is unchanged. It is "
             "load-bearing rather than cosmetic: a replayed response carries the "
             "ORIGINAL terminal_id, which names a terminal that no longer "
-            "exists, and this flag is the only thing that stops a consumer "
+            "exists (or null if the stored attempt failed before its terminal "
+            "existed), and this flag is the only thing that stops a consumer "
             "reading, writing to, or waiting on a dead id."
         ),
     )
@@ -1669,6 +1682,7 @@ class CreateFlowRequest(BaseModel):
     agent_profile: str
     provider: str = "kiro_cli"
     prompt_template: str
+    enabled: bool = True
 
     @field_validator("name")
     @classmethod
@@ -1693,6 +1707,33 @@ class CreateFlowRequest(BaseModel):
         if not v.strip():
             raise ValueError("must not be empty")
         return v
+
+
+class FlowDefinitionInput(BaseModel):
+    """Lax body for ``POST /flows/validate``: every field accepts any JSON value, so a bad
+    value (a number, null, a list) reaches the validator and comes back as a field error
+    instead of a body-parse 422.
+
+    It has no ``script`` field on purpose: validate must never probe a path.
+    """
+
+    name: Any = ""
+    schedule: Any = ""
+    agent_profile: Any = ""
+    provider: Any = "kiro_cli"
+    # Left out means "not given", which validate reports as required, as create does.
+    prompt_template: Any = None
+
+
+class UpdateFlowRequest(BaseModel):
+    """Body of ``PUT /flows/{name}``; every field optional, unknown fields (``script``) refused."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    schedule: Optional[str] = None
+    agent_profile: Optional[str] = None
+    provider: Optional[str] = None
+    prompt_template: Optional[str] = None
 
 
 def _reconcile_memory_at_startup() -> None:
@@ -5526,6 +5567,9 @@ async def create_terminal_in_session(
                 await asyncio.to_thread(
                     create_delegation_edge, caller_id, result.id, EdgeSource.ASSIGN
                 )
+                await asyncio.to_thread(
+                    delegation_callback_service.refresh_waiting_labels, [caller_id]
+                )
         _set_launch_note(response, launch_plan)
         return result
     except HTTPException:
@@ -6240,8 +6284,9 @@ async def _record_job_state(job_id: Optional[str], state: str, **fields: Any) ->
 @app.post(
     TERMINALS_RUN_STEP_ROUTE,
     response_model=RunStepResponse,
-    # The two #1225 keep fields are the only Optional ones, so this keeps every
-    # response body without a keep byte-identical to the one before #1225.
+    # This drops the two #1225 keep fields when unset, so every response body without
+    # a keep stays byte-identical to the one before #1225. ``terminal_id`` can be None
+    # only on a replay, and the replay branch builds its own body to keep it as null.
     response_model_exclude_none=True,
     summary="Run one agent step (shared substrate)",
     description=(
@@ -6263,7 +6308,7 @@ async def run_step(
     background_tasks: BackgroundTasks,
     body: RunStepRequest,
     _scopes: List[str] = Depends(require_any_scope(SCOPE_WRITE, SCOPE_ADMIN)),
-) -> RunStepResponse:
+) -> RunStepResponse | JSONResponse:
     """Run a single agent step through the shared substrate (N0, #312).
 
     This is the combined server-side endpoint both step callers converge on:
@@ -6347,6 +6392,17 @@ async def run_step(
     # Settling is best-effort: it must never turn a successful step into an HTTP
     # error, so ``_settle_step`` swallows + logs any bookkeeping failure.
     on_step_settled = record_step_completion(body.env_vars)
+    # The terminal THIS request's step runs in, from its own ready hook. Rule 2 of
+    # step_replay runs a ``running`` step again when its recovery policy permits
+    # re-execution, so two requests can share one ``StepRunState``. A settle names
+    # its own request's terminal, never the latest one on that shared state.
+    request_terminal_id: Optional[str] = None
+
+    def _on_step_terminal_ready(terminal_id: str, call_fingerprint: str) -> None:
+        nonlocal request_terminal_id
+        request_terminal_id = terminal_id
+        if on_step_terminal_ready is not None:
+            on_step_terminal_ready(terminal_id, call_fingerprint)
 
     def _settle_step(
         terminal_id: Optional[str],
@@ -6363,6 +6419,8 @@ async def run_step(
         # replay serving an empty result.
         if on_step_settled is None:
             return
+        if terminal_id is None:
+            terminal_id = request_terminal_id
         try:
             on_step_settled(terminal_id, error, last_message, response_status, error_kind)
         except Exception:  # noqa: BLE001 — step bookkeeping is best-effort; never fail the step
@@ -6532,19 +6590,6 @@ async def run_step(
                         f"step '{decide_step_id}': the replay gate returned REPLAY "
                         f"with no result envelope"
                     )
-                if envelope.terminal_id is None:  # pragma: no cover — see comment
-                    # Unreachable through the shipped writers: a REPLAY verdict
-                    # requires a current-scheme ``call_fingerprint`` on the row, only
-                    # ``begin_step`` writes that column, and its one caller sets
-                    # ``StepRunState.terminal_id`` in the same statement — so a row
-                    # that can replay always carries the id its envelope was built
-                    # with. Raised rather than substituting a fake id, because
-                    # ``RunStepResponse.terminal_id`` is a non-optional ``str`` and
-                    # inventing one would be worse than failing.
-                    raise RuntimeError(
-                        f"step '{decide_step_id}': the stored result envelope carries "
-                        f"no terminal id, so no replayed response can be built"
-                    )
                 # Make the replayed step visible in the run's step list before answering
                 # (F4). In memory only — no terminal, no journal write, so BR-4 holds. Before
                 # the return rather than after it for the obvious reason, and best-effort so a
@@ -6552,12 +6597,23 @@ async def run_step(
                 _record_replayed_step()
                 # ``replayed=True`` is the mitigation for the dead id (SR-4): the
                 # terminal named here no longer exists, and the flag is the only
-                # thing that stops a consumer probing it.
-                return RunStepResponse(
+                # thing that stops a consumer probing it. The id is None when the
+                # stored attempt failed before its terminal existed (a ``skip``
+                # decision replays such a failure), and the response then names no
+                # terminal rather than an invented one. The body is built here
+                # because ``response_model_exclude_none`` would drop a None id, and
+                # the field is required: the shim reads it by indexing.
+                replay = RunStepResponse(
                     terminal_id=envelope.terminal_id,
                     last_message=envelope.last_message,
                     status=envelope.status,
                     replayed=True,
+                )
+                return JSONResponse(
+                    content={
+                        "terminal_id": None,
+                        **replay.model_dump(mode="json", exclude_none=True),
+                    }
                 )
             if decision.verdict is step_replay.ReplayVerdict.DIVERGED:
                 # FR-3's surfacing. NO fingerprint travels with it, and none can be
@@ -6652,7 +6708,9 @@ async def run_step(
             engine=body.engine,
             registry=get_plugin_registry(request),
             env_vars=body.env_vars,
-            on_step_terminal_ready=on_step_terminal_ready,
+            on_step_terminal_ready=(
+                _on_step_terminal_ready if on_step_terminal_ready is not None else None
+            ),
             model=body.model,
             use_worktree=body.use_worktree,
             job_id=job_id,
@@ -11241,6 +11299,21 @@ async def get_flow(
         )
 
 
+@app.post("/flows/validate")
+async def validate_flow(
+    body: FlowDefinitionInput,
+    _scopes: List[str] = Depends(require_any_scope(SCOPE_READ, SCOPE_WRITE, SCOPE_ADMIN)),
+) -> Dict:
+    """Check a flow definition without writing anything (read scope, like workflow validate)."""
+    errors = flow_service.validate_flow_definition(
+        body.model_dump(), must_be_new=True, require_prompt_template=True
+    )
+    next_runs: List[str] = []
+    if not any(e["field"] == "schedule" for e in errors):
+        next_runs = [t.isoformat() for t in flow_service.next_fire_times(body.schedule, 3)]
+    return {"valid": not errors, "errors": errors, "next_runs": next_runs}
+
+
 @app.post("/flows", response_model=Flow, status_code=status.HTTP_201_CREATED)
 async def create_flow(
     body: CreateFlowRequest,
@@ -11248,14 +11321,24 @@ async def create_flow(
 ) -> Flow:
     """Create a new flow.
 
-    Writes a .flow.md file with YAML frontmatter and prompt body, then
-    registers it via flow_service.add_flow().
+    Answers 422 with ``detail.errors`` for a bad definition, then 409 when the name is
+    taken or the target file is the file another flow is registered from; either way
+    nothing is written. Otherwise it writes a .flow.md file with YAML frontmatter and
+    prompt body and registers it via flow_service.add_flow(). ``enabled=false`` registers
+    it disabled.
     """
+    errors = flow_service.validate_flow_definition(body.model_dump(), must_be_new=False)
+    if errors:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail={"errors": errors}
+        )
+    flows_dir = CAO_HOME_DIR / "flows"
+    file_path = flows_dir / f"{body.name}.flow.md"
+    conflict = flow_service.find_create_conflict(body.name, str(file_path))
+    if conflict:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=conflict)
     try:
-        flows_dir = CAO_HOME_DIR / "flows"
         flows_dir.mkdir(parents=True, exist_ok=True)
-
-        file_path = flows_dir / f"{body.name}.flow.md"
 
         # Serialize via yaml.safe_dump so a multi-line value becomes a quoted
         # scalar rather than injecting a new frontmatter key.
@@ -11270,15 +11353,46 @@ async def create_flow(
         )
         file_content = "---\n" + frontmatter + "---\n" + body.prompt_template
 
-        file_path.write_text(file_content)
+        # A temp file and a rename, so a symlink at the target is replaced, not written through.
+        unlocked_atomic_write(file_path, file_content)
 
-        return flow_service.add_flow(str(file_path))
-    except ValueError as e:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
-    except Exception as e:
+        return flow_service.add_flow(str(file_path), enabled=body.enabled)
+    except ValueError:
+        logger.warning("Flow %r was refused at registration", body.name, exc_info=True)
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="The flow could not be registered; see the server log",
+        )
+    except Exception:
+        logger.exception("Failed to create flow %r", body.name)
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Failed to create flow: {str(e)}",
+            detail="Failed to create flow; see the server log",
+        )
+
+
+@app.put("/flows/{name}", response_model=Flow)
+async def update_flow(
+    name: str,
+    body: UpdateFlowRequest,
+    _scopes: List[str] = Depends(require_any_scope(SCOPE_WRITE, SCOPE_ADMIN)),
+) -> Flow:
+    """Update a flow in place (schedule, profile, provider, prompt); other front-matter keys stay."""
+    try:
+        return flow_service.update_flow(name, body.model_dump(), CAO_HOME_DIR / "flows")
+    except FlowNotFoundError as e:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
+    except FlowDefinitionError as e:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail={"errors": e.errors}
+        )
+    except (FlowFileOutsideHomeError, FlowFileMissingError) as e:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(e))
+    except Exception:
+        logger.exception("Failed to update flow %r", name)
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Failed to update flow; see the server log",
         )
 
 

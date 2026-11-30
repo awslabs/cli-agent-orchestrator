@@ -325,6 +325,61 @@ def test_reuse_path_writes_a_running_row_before_the_step_executes():
     assert record.step_states["s1"].terminal_id == "reuse-1"
 
 
+@pytest.mark.parametrize(
+    "run_id, step_kwargs, terminal_id",
+    [
+        ("run-row-create", {}, "term-new"),
+        ("run-row-reuse", {"reuse_terminal_id": "reuse-1"}, "reuse-1"),
+    ],
+)
+def test_the_step_row_keeps_the_terminal_after_the_step_settles(
+    run_id: str, step_kwargs: Dict[str, Any], terminal_id: str
+):
+    """The run view reads a step's terminal from its row only, so the row must name it.
+
+    Without the write, ``GET /workflows/runs/{id}`` gave every script step
+    ``terminal_id: null``, and the step screen and transcript routes found no terminal.
+    """
+    record = _script_record(run_id)
+    hook = make_step_terminal_recorder(_env(run_id, "s1"))
+    _drive(hook, provider="kiro_cli", agent="dev", prompt="go", **step_kwargs)
+    assert record.step_states["s1"].terminal_id == terminal_id
+    running = workflow_journal.get_step(run_id, "s1")
+    assert running is not None and running.state == "running"
+    assert running.terminal_id == terminal_id  # visible while the step runs
+
+    record_step_completion(_env(run_id, "s1"))(terminal_id, None, "the answer")
+
+    row = workflow_journal.get_step(run_id, "s1")
+    assert row is not None and row.state == "completed"
+    assert row.terminal_id == terminal_id
+
+
+def test_a_rerun_that_fails_before_its_terminal_exists_does_not_keep_the_old_terminal():
+    """A resume rebuilds ``step_states`` empty, and a re-run can fail before its terminal
+    exists: a terminal cap, a delegation ceiling or an init timeout. Then the settle is the
+    attempt's only write. The row must not keep the earlier attempt's terminal, because the
+    run view would show it for an attempt that had no terminal.
+    """
+    from cli_agent_orchestrator.services.step_result import parse_envelope
+
+    _script_record("run-rerun")
+    hook = make_step_terminal_recorder(_env("run-rerun", "s1"))
+    _drive(hook, provider="kiro_cli", agent="dev", prompt="go")
+    record_step_completion(_env("run-rerun", "s1"))("term-new", "the first attempt failed", None)
+    first = workflow_journal.get_step("run-rerun", "s1")
+    assert first is not None and first.terminal_id == "term-new"
+
+    _script_record("run-rerun")  # the fresh record a resume builds
+    record_step_completion(_env("run-rerun", "s1"))(None, "terminal cap reached", None)
+
+    row = workflow_journal.get_step("run-rerun", "s1")
+    assert row is not None and row.state == "failed"
+    assert row.terminal_id is None
+    envelope = parse_envelope(row.result_json)
+    assert envelope is not None and envelope.terminal_id is None
+
+
 def test_the_create_path_notifies_BEFORE_the_readiness_wait():
     """BR-31's window, which this unit had to move code through without widening.
 
