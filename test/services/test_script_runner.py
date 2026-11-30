@@ -1416,7 +1416,7 @@ async def test_orphan_sweep_teardown_failure_never_raises(monkeypatch: pytest.Mo
 async def test_journal_fallback_tears_down_only_a_proven_live_terminal(
     monkeypatch: pytest.MonkeyPatch,
 ):
-    """With no live record, a row's terminal is closed only if its own tmux object is live.
+    """With no live record, a row's terminal is closed only if its own backend object is live.
 
     The teardown closes an ordinary terminal by its reusable tmux names, and a
     journal row can be older than this process. So the sweep leaves alone a terminal

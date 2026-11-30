@@ -463,17 +463,19 @@ async def _await_exit_within_bound(process: asyncio.subprocess.Process, timeout:
 # A5 — orphan reconciliation sweep (_reconcile_orphans, Q4=A, FR-1.5)
 # ---------------------------------------------------------------------------
 def _close_journal_terminal(run_id: str, terminal_id: str) -> bool:
-    """Close the terminal of a journal row only if its own tmux object is live (blocking).
+    """Close the terminal of a journal row only if its own backend object is live (blocking).
 
     A journal row can be older than this process, and the teardown closes an
     ordinary terminal by its tmux session and window names, which a later terminal
-    can reuse. The exact-identity probe reads the ``@cao_terminal_id`` stamped at
-    creation instead, so a replacement that took over the names is never closed.
+    can reuse. The exact-identity probe reads the terminal's own identity instead
+    (on tmux, the ``@cao_terminal_id`` stamped at creation), so a replacement that
+    took over the names is never closed.
     A live terminal keeps the names in its row, because the tmux client reverts a
     window rename. So a replacement gets the names only after this terminal is gone.
     The probe and the teardown run under one ``session_lifecycle_lock``. A create
     takes the same lock, so no terminal can take over the names between them.
-    Anything not proven fails closed: the sweep leaves that terminal alone.
+    Anything not proven fails closed: the sweep leaves that terminal alone. On herdr
+    the probe cannot yet prove a CAO terminal live (#1565), so this closes nothing.
     Returns whether this call closed the terminal.
     """
     metadata = get_terminal_metadata(terminal_id)
@@ -506,7 +508,7 @@ def _close_journal_terminal(run_id: str, terminal_id: str) -> bool:
                 )
             reason = outcome.value
     logger.info(
-        "orphan sweep: run '%s' leaves journal terminal '%s' (its own tmux object is "
+        "orphan sweep: run '%s' leaves journal terminal '%s' (its own backend object is "
         "not proven live: %s)",
         run_id,
         terminal_id,
@@ -524,7 +526,7 @@ async def _reconcile_orphans(run_id: str) -> None:
     fallback 5b, code-generation-plan CONTRADICTION #5): a crash means the API
     process (and its child terminals) are gone anyway, so the durable case is
     moot. Falls back to the journal's step rows if no live record is present, and
-    then tears down only a terminal whose own tmux object is proven live under the
+    then tears down only a terminal whose own backend object is proven live under the
     session lifecycle lock (``_close_journal_terminal``).
 
     Honors the project non-blocking Mandate: every failure is logged + swallowed
