@@ -7,7 +7,7 @@ extra installed into `cao-server`'s Python (see
 [Install the `otel` extra](#install-the-otel-extra)), and
 `OTEL_SDK_DISABLED=false` in the server's environment. Once on, the SDK honors
 the standard OTel environment variables, so any
-collector that speaks OTLP works without code changes.
+collector that speaks OTLP/gRPC works without code changes.
 
 This page documents the supported transports + auth modes and gives
 copy-paste recipes for the common backends.
@@ -23,9 +23,12 @@ A default install doesn't include the OpenTelemetry SDK. The `otel` extra in
 `OTEL_SDK_DISABLED=false but the OpenTelemetry SDK is not installed; telemetry stays off.`
 and runs without telemetry.
 
-Reinstall CAO as a uv tool with the extra, preserving the source and any version
-constraint or Git ref recorded in its receipt. The commands below show unpinned
-examples; replace the source and add your recorded constraint or ref if pinned:
+If `cao-server` runs from CAO's uv tool environment (its Python's `sys.prefix`
+equals `$(uv tool dir)/cli-agent-orchestrator`), reinstall that tool with the
+extra, preserving the source and any version constraint or Git ref recorded in
+uv's install receipt at `$(uv tool dir)/cli-agent-orchestrator/uv-receipt.toml`.
+The commands below show unpinned examples; replace the source and add your
+recorded constraint or ref if pinned:
 
 ```bash
 # Git install (the README's install command):
@@ -35,26 +38,34 @@ uv tool install "cli-agent-orchestrator[otel] @ git+https://github.com/awslabs/c
 uv tool install "cli-agent-orchestrator[otel]" --reinstall
 ```
 
-This replaces what uv recorded for the install. Follow the
-[receipt-to-uv table](ephemeral-agents-agent-setup.md#3-install-the-decider-into-the-servers-python)
-to preserve the recorded CAO source (including a version constraint or Git ref),
-other extras, and every `--with` package. Do not pass a receipt's `?rev=` Git
-ref directly to uv; convert it to `@<ref>` as shown in the table. If the receipt
-has index settings under `[tool.options]`, **stop**: these examples do not carry
-those settings. Reinstall only after you can pass the matching uv index flags
-and confirm the source of every `--with` package; otherwise a private package
-could resolve from the default index. The receipt then records the extra.
-In the current `cao update`, Git and unpinned PyPI tool upgrades reuse the
-receipt; a version-pinned PyPI update carries recorded extras into its new
-requirement, or stops before uv runs if it cannot preserve the install.
-Check again after updating, especially from an older CAO version (see
-[Updating CAO](updating.md)).
+1. This replaces what uv recorded for the install. Follow the
+   [receipt-to-uv table](ephemeral-agents-agent-setup.md#3-install-the-decider-into-the-servers-python)
+   to preserve the recorded CAO source (including a version constraint or Git
+   ref), and every `--with` package. The table says to **stop and ask the user**
+   if the CAO entry already lists extras; its source forms do not preserve them.
+   Do not pass a receipt's `?rev=` Git ref directly to uv; convert it to
+   `@<ref>` as shown in the table.
+2. If the receipt has index settings under `[tool.options]` (uv's recorded
+   package-index options), **stop**: these examples do not carry those settings.
+   Reinstall only after you can pass the matching uv index flags and confirm the
+   source of every `--with` package; otherwise a private package could resolve
+   from the default index. The receipt then records the extra.
+3. In the current `cao update`, Git and unpinned PyPI tool upgrades reuse the
+   receipt; a version-pinned PyPI update carries recorded extras into its new
+   requirement, or stops before uv runs if it cannot preserve the install.
+   Check again after updating, especially from an older CAO version (see
+   [Updating CAO](updating.md)).
 
-Check that the SDK imports in the tool's Python, then restart `cao-server`:
+Check that the SDK imports in the uv tool's Python, then restart `cao-server`:
 
 ```bash
 "$(uv tool dir)/cli-agent-orchestrator/bin/python" -c "import opentelemetry.sdk, opentelemetry.exporter.otlp.proto.grpc; print('ok')"
 ```
+
+This check does not test a server running from a different Python. For a pip
+install, run `pip install 'cli-agent-orchestrator[otel]'` in the server's Python
+environment; for a source checkout, run `uv sync --extra otel` there. Verify
+the imports using that server's Python before restarting it.
 
 ---
 
@@ -72,7 +83,7 @@ setting `OTEL_EXPORTER_OTLP_PROTOCOL` alone does not enable HTTP export.
 
 CAO's default exporter is gRPC (no auth) — what the FastAPI lifespan
 installs when `OTEL_SDK_DISABLED=false` and no other vars are set.
-Switch transports / auth via env vars only; no code changes needed.
+Change gRPC endpoint and auth settings via env vars only; no code changes needed.
 
 ---
 
@@ -113,7 +124,8 @@ export OTEL_EXPORTER_OTLP_ENDPOINT=https://otlp-gateway-prod-us-central-0.grafan
 export OTEL_EXPORTER_OTLP_HEADERS="authorization=Basic $(echo -n "$GRAFANA_INSTANCE_ID:$GRAFANA_API_KEY" | base64)"
 ```
 
-Grafana Cloud requires HTTP/protobuf in the standard signal pipeline.
+Grafana Cloud requires HTTP/protobuf in the standard signal pipeline; this recipe
+requires code changes because CAO currently constructs only gRPC exporters.
 Auth is HTTP Basic with the instance id as username and API key as
 password.
 
