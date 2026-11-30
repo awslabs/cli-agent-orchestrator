@@ -209,6 +209,20 @@ def test_fence_markers_only_at_line_start(content, expected) -> None:
 
 
 @pytest.mark.parametrize(
+    ("indent", "expected"),
+    [
+        ("   ", ("after",)),
+        ("    ", ("inside", "after")),
+        ("\t", ("inside", "after")),
+        (" \t", ("inside", "after")),
+    ],
+)
+def test_fence_indentation_controls_vault_links(indent, expected) -> None:
+    content = f"{indent}```\n[[inside]]\n{indent}```\n[[after]]"
+    assert tuple(target for _, target in extract_wikilinks(content).links) == expected
+
+
+@pytest.mark.parametrize(
     ("content", "expected"),
     [
         ("````\n[[Inside]]\n````\n[[After]]", ("After",)),

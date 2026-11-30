@@ -617,18 +617,29 @@ hand-authored lines available for parsing. Generated links use
 use their scope ID as the folder; global notes use `global`. A hand-written
 bullet in that exact generated shape is also treated as generated; use
 `[[key]]` for an authored link. A `../<folder>/` link is cross-scope when the
-folder is neither the note's scope name nor its scope ID. Memory content-link
-edges omit links inside the older any-indentation fence
-toggle and inside top-level CommonMark fences; vault link extraction also reads
-top-level CommonMark fences. A heading with trailing spaces or a tab is not
-the exact `## See Also` section and remains authored content. With the setting
-on, compilation hides the `## See Also` section from the model and writes authored
-lines back afterward, including fenced blocks and their markers.
-The compiler preserves every line inside the older any-indentation fence
-toggle (including blank lines and nested blocks) and additionally protects
-top-level CommonMark fenced lines. It deduplicates authored lines and drops
-canonical generated bullets only outside those protected regions. Repeated
-fenced blocks may therefore remain repeated; this avoids losing authored text.
+folder is neither the note's scope name nor its scope ID. For `[[wikilinks]]`,
+memory content-link edges use the older fence removal: a line starting with up
+to three spaces and three backticks or tildes removes links through the next
+matching three-marker line. A four-marker opener can therefore close at a
+three-marker line, exposing
+links that still appear inside the code block to a Markdown reader. For example,
+the three lines ```` ```\n[[hidden]]\n``` ```` hide `[[hidden]]` from edges,
+but ````     ```\n[[visible]]\n    ``` ```` (four leading spaces before
+each marker) does not hide `[[visible]]`. Vault link extraction instead
+recognizes top-level Markdown fences with three or more matching markers,
+closed by at least as many markers as the opener; they can be indented by up
+to three spaces, but not by tabs; it does not interpret list nesting. For LF
+text, memory content-link edges have the same fence behavior as before this
+change; in general, their targets are a subset of the previous targets. A
+heading with trailing spaces or a tab is not the exact `## See Also` section
+and remains authored content. With the setting on, compilation hides the
+`## See Also` section from the model and writes authored lines back afterward,
+including fence markers.
+The compiler retains every line in a See Also block between any-indentation
+three-marker lines (including blanks and nested blocks), and also retains
+top-level Markdown fenced lines. Other authored lines are deduplicated and
+generated bullets are dropped. Repeated fenced blocks may therefore remain
+repeated; this avoids losing authored text.
 
 Existing notes can be indexed after opting in by running `cao memory repair --apply`.
 Set the option to `true` (or set

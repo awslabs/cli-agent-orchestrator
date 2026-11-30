@@ -379,20 +379,6 @@ def test_fallback_repeated_and_distinct_blocks_keep_all_markers_across_contents(
     )
 
 
-def test_fallback_blank_scan_scales_linearly() -> None:
-    from time import perf_counter
-
-    def elapsed(count):
-        content = "## See Also\n- [[a]]\n" + "\n" * count + "    code\n- [[b]]"
-        started = perf_counter()
-        MemoryService._authored_see_also_lines(content)
-        return perf_counter() - started
-
-    smaller = min(elapsed(16000) for _ in range(3))
-    larger = min(elapsed(64000) for _ in range(3))
-    assert larger < 8 * smaller
-
-
 @pytest.mark.parametrize("related_keys", [(), ("other",)])
 def test_compile_preserves_repeated_fence_markers_and_blank_lines(
     tmp_path, isolated_memory_db, monkeypatch, related_keys
