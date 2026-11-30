@@ -1394,7 +1394,7 @@ def set_memory_setting(key: str, value: Any) -> Dict[str, Any]:
         ``non_accessing_inspection`` (bool) — operator reads without access bumps.
         ``parser.lenient`` (bool) — parse valid native topics without canonical timestamps.
         ``relationships.content_links`` (bool) — parse authored links into relationship edges.
-        ``supersede.auto`` (bool) — supersede replaced notes automatically, with undo.
+        ``supersede.auto`` (bool) — report same-key replacements with a version-pinned undo hint.
         ``flush_threshold`` (float, 0.0 < x ≤ 1.0) — context-usage trigger.
         ``lint_enabled`` (bool) — expensive wiki lint enrichment switch.
         ``learning_enabled`` (bool) — workflow self-learning (outcome capture).

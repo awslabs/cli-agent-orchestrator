@@ -564,6 +564,10 @@ def _get_value(path: str, default: Any = None, override: Optional[Any] = None) -
         from cli_agent_orchestrator.services import settings_service
 
         return settings_service.is_memory_lint_enabled()
+    if path == "memory.supersede.auto":
+        from cli_agent_orchestrator.services import settings_service
+
+        return settings_service.is_memory_auto_supersede_enabled()
     if path == "memory.vault" or path == "memory.vault.enabled":
         from cli_agent_orchestrator.services import settings_service
 

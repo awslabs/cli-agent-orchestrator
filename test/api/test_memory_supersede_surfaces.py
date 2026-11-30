@@ -152,6 +152,74 @@ def test_gateway_forwards_version(service, client, monkeypatch):
     assert result["restored_from"] == version
 
 
+def test_gateway_store_receives_http_undo_hint(service, client, monkeypatch):
+    monkeypatch.setenv("CAO_MEMORY_API_URL", "http://memory-owner:9889")
+
+    def post(path, body):
+        response = client.post(path, json=body)
+        assert response.status_code == 200, response.text
+        return response.json()
+
+    async def inline(function, *args):
+        return function(*args)
+
+    monkeypatch.setattr(memory_gateway, "_post", post)
+    monkeypatch.setattr(memory_gateway.asyncio, "to_thread", inline)
+    with patch("cli_agent_orchestrator.api.main._get_memory_service", return_value=service):
+        run(
+            memory_gateway.store_memory(
+                content="Original.",
+                scope="global",
+                memory_type="project",
+                key="relay",
+                tags="",
+                terminal_context=None,
+            )
+        )
+        revised = run(
+            memory_gateway.store_memory(
+                content="Revised.",
+                scope="global",
+                memory_type="project",
+                key="relay",
+                tags="",
+                terminal_context=None,
+            )
+        )
+    version = re.search(r"version='([^']+)'", revised.superseded[0].undo).group(1)
+    assert version
+    assert (
+        run(service.restore("relay", scope="global", version=version))["restored_from"] == version
+    )
+
+
+def test_http_restore_forbidden_scope_returns_403(service, client, monkeypatch):
+    async def forbidden(*args, **kwargs):
+        raise PermissionError("scope write denied")
+
+    monkeypatch.setattr(service, "restore", forbidden)
+    with patch("cli_agent_orchestrator.api.main._get_memory_service", return_value=service):
+        response = client.post(
+            "/internal/memory/restore", json={"key": "relay", "scope": "global", "version": "v1"}
+        )
+    assert response.status_code == 403
+    assert response.json()["detail"] == "scope write denied"
+
+
+def test_mcp_restore_uses_remote_gateway(service, monkeypatch):
+    monkeypatch.setenv("CAO_MEMORY_API_URL", "http://memory-owner:9889")
+    calls = []
+
+    async def remote_restore(**kwargs):
+        calls.append(kwargs)
+        return {"restored": "previous_version", "restored_from": "v1"}
+
+    monkeypatch.setattr(memory_gateway, "restore_memory", remote_restore)
+    result = run(tool("memory_restore")(key="relay", scope="global", version="v1"))
+    assert result["restored_from"] == "v1"
+    assert calls == [{"key": "relay", "scope": "global", "version": "v1", "terminal_context": None}]
+
+
 def test_http_clear_removes_all_visible_topics(service, client):
     run(service.store("Original.", key="old", scope="global"))
     run(service.store("New.", key="new", scope="global"))

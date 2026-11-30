@@ -236,7 +236,7 @@ class MemoryRestoreConflict(RuntimeError):
 
 
 class MemoryPartialWriteError(RuntimeError):
-    """Raised when durable wiki projections outlive a failed metadata write."""
+    """Raised when durable wiki content outlives a failed index or metadata write."""
 
     error_kind = "memory_metadata_partial_write"
     repair_command = "cao memory repair --apply"
@@ -248,17 +248,23 @@ class MemoryPartialWriteError(RuntimeError):
         scope: str,
         scope_id: Optional[str],
         file_path: str,
+        completed_phases: Optional[list[str]] = None,
     ) -> None:
         self.key = key
         self.scope = scope
         self.scope_id = scope_id
         self.file_path = file_path
         self.superseded: list[SupersededMemory] = []
-        self.completed_phases = ["wiki", "index"]
-        super().__init__(
-            "Memory content and index were saved, but SQLite metadata could not be updated. "
-            f"Run `{self.repair_command}`."
+        self.completed_phases = (
+            completed_phases if completed_phases is not None else ["wiki", "index"]
         )
+        if self.completed_phases == ["wiki"]:
+            message = "Memory content was saved, but index could not be updated. "
+        else:
+            message = (
+                "Memory content and index were saved, but SQLite metadata could not be updated. "
+            )
+        super().__init__(f"{message}Run `{self.repair_command}`.")
 
 
 @dataclass(frozen=True)
@@ -1350,7 +1356,20 @@ class MemoryService:
 
             # Update index.md
             action = "updated" if is_update else "created"
-            self._update_index(scope, scope_id, key, memory_type, tags, content, timestamp, action)
+            try:
+                self._update_index(
+                    scope, scope_id, key, memory_type, tags, content, timestamp, action
+                )
+            except OSError as error:
+                partial_error = MemoryPartialWriteError(
+                    key=key,
+                    scope=scope,
+                    scope_id=scope_id,
+                    file_path=str(wiki_path),
+                    completed_phases=["wiki"],
+                )
+                partial_error.superseded = superseded
+                raise partial_error from error
 
             # Mirror metadata into SQLite. Token estimate is char-based
             # (len(content) / 4) — a coarse proxy used by the context-budget

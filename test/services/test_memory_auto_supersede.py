@@ -678,23 +678,38 @@ def test_restore_resolves_project_alias_before_native_lookup(service, tmp_path, 
 
     context = {"cwd": str(tmp_path / "real-project")}
     monkeypatch.setattr(service, "resolve_scope_id", lambda scope, context: "old-alias")
-    run(service.store("Original.", key="relay", scope="project", terminal_context=context))
-    revised = run(service.store("Revised.", key="relay", scope="project", terminal_context=context))
-    assert revised.scope_id == "old-alias"
-    real_resolve = vault_binding.resolve
+    monkeypatch.setattr(
+        settings_service, "get_vault_config", lambda: SimpleNamespace(enabled=True, vaults=[])
+    )
 
     def resolve_alias(scope, scope_id, *, vault_config=None):
-        if scope_id == "old-alias":
-            return vault_binding.NativeBinding(scope=scope, scope_id="other-project")
-        return real_resolve(scope, scope_id, vault_config=vault_config)
+        assert scope_id in {"old-alias", "other-project"}
+        return vault_binding.NativeBinding(scope=scope, scope_id="other-project")
 
     monkeypatch.setattr(vault_binding, "resolve", resolve_alias)
+    run(service.store("Original.", key="relay", scope="project", terminal_context=context))
+    revised = run(service.store("Revised.", key="relay", scope="project", terminal_context=context))
+    assert revised.scope_id == "other-project"
     result = run(
         service.restore(
             "relay", scope="project", version=version_from(revised), terminal_context=context
         )
     )
     assert result["restored"] == "previous_version"
+    assert service.get_wiki_path("project", "other-project", "relay").is_file()
+
+
+def test_index_failure_after_replacement_keeps_undo_hint(service, monkeypatch):
+    run(service.store("Original.", key="relay", scope="global"))
+
+    def broken_index(*args):
+        raise OSError("index unavailable")
+
+    monkeypatch.setattr(service, "_update_index", broken_index)
+    with pytest.raises(MemoryPartialWriteError) as caught:
+        run(service.store("Revised.", key="relay", scope="global"))
+    assert caught.value.completed_phases == ["wiki"]
+    assert "version=" in caught.value.superseded[0].undo
 
 
 def test_restore_refuses_vault_mapped_scope(service, tmp_path, monkeypatch):

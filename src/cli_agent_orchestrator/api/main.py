@@ -11371,7 +11371,7 @@ def _get_memory_service():
     return MemoryService()
 
 
-def _memory_partial_write_response(error: Any) -> JSONResponse:
+def _memory_partial_write_response(error: Any, *, include_superseded: bool = True) -> JSONResponse:
     """Preserve the typed partial-write contract across the HTTP boundary."""
     partial_write = {
         "key": error.key,
@@ -11381,7 +11381,7 @@ def _memory_partial_write_response(error: Any) -> JSONResponse:
         "completed_phases": error.completed_phases,
         "repair_command": error.repair_command,
     }
-    if error.superseded:
+    if include_superseded and error.superseded:
         partial_write["superseded"] = [item.model_dump(mode="json") for item in error.superseded]
     return JSONResponse(
         status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
@@ -12431,7 +12431,7 @@ async def create_lesson_endpoint(
             terminal_context=lesson_context,
         )
     except MemoryPartialWriteError as error:
-        return _memory_partial_write_response(error)
+        return _memory_partial_write_response(error, include_superseded=False)
     except MemoryDisabledError:
         # Race: the gate passed and memory was switched off before the write
         # landed. LEARNING_DISABLED_MESSAGE rather than the memory message so
