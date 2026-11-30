@@ -71,7 +71,8 @@ def _managed_blocks(box: RemoteBox, newline: str) -> str:
     ]
     dash = [
         f"Host {host}-dash",
-        "  LocalForward 19889 127.0.0.1:9889",
+        "  GatewayPorts no",
+        "  LocalForward 127.0.0.1:19889 127.0.0.1:9889",
         "  ExitOnForwardFailure yes",
     ]
     chunks = [
@@ -222,7 +223,7 @@ def _run_command(runner: Runner, box: RemoteBox, command: str, timeout: float = 
         ]
     )
     if sent.returncode:
-        raise ConnectError("SSM Run Command could not be started")
+        raise ConnectError(f"SSM Run Command could not be started: {sent.stderr.strip()}")
     command_id = _command_id(sent)
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
@@ -243,7 +244,10 @@ def _run_command(runner: Runner, box: RemoteBox, command: str, timeout: float = 
                 "json",
             ]
         )
-        if result.returncode == 0:
+        if result.returncode:
+            if not re.search(r"(?:^|\()InvocationDoesNotExist(?:\)|:)", result.stderr):
+                raise ConnectError(f"SSM Run Command polling failed: {result.stderr.strip()}")
+        else:
             try:
                 payload = json.loads(result.stdout)
                 if payload.get("Status") == "Success":
@@ -276,21 +280,33 @@ def ensure_host_key(
     matching = [line for line in old.splitlines() if re.match(rf"^{re.escape(host)}\s", line)]
     if len(matching) > 1:
         raise ConnectError(f"multiple pinned host keys for {host}")
-    if matching and not rekey:
-        pinned = parse_host_key(matching[0][len(host) + 1 :])
-        if matching[0] != f"{host} {pinned}":
-            raise ConnectError(f"invalid pinned host key for {host}")
+    pinned = None
+    if matching:
+        try:
+            parsed = parse_host_key(matching[0][len(host) + 1 :])
+            if matching[0] == f"{host} {parsed}":
+                pinned = parsed
+        except ConnectError:
+            pass
+        if pinned is None:
+            if not rekey:
+                raise ConnectError(f"invalid pinned host key in {path} for {host}")
+            if ask is None or not ask(f"Replace invalid pinned host key in {path} for {host}"):
+                raise ConnectError(f"host key replacement for {host} declined")
+    if pinned and not rekey:
         return False
     key = parse_host_key(_run_command(runner, box, "cat /etc/ssh/ssh_host_ed25519_key.pub"))
     desired = f"{host} {key}"
     if matching and matching[0] == desired:
         return False
-    if matching and rekey and tell is not None and ask is not None:
+    if pinned and rekey:
+        if tell is None or ask is None:
+            raise ConnectError(f"host key replacement for {host} declined")
         tell(f"Old host key fingerprint for {host}: {_fingerprint(matching[0])}")
         tell(f"New host key fingerprint for {host}: {_fingerprint(desired)}")
         if not ask(f"Replace changed host key for {host}"):
             raise ConnectError(f"host key replacement for {host} declined")
-    lines = [line for line in old.splitlines() if not line.startswith(f"{host} ")]
+    lines = [line for line in old.splitlines() if not re.match(rf"^{re.escape(host)}\s", line)]
     lines.append(desired)
     _atomic_write(path, "\n".join(lines) + "\n")
     return True
@@ -307,8 +323,11 @@ def install_public_key(box: RemoteBox, runner: Runner, home: Path) -> None:
         "umask 077; mkdir -p ~/.ssh; chmod 700 ~/.ssh; "
         "touch ~/.ssh/authorized_keys; chmod 600 ~/.ssh/authorized_keys; "
         f"key=$(printf %s {encoded} | base64 -d); "
-        'grep -qxF "$key" ~/.ssh/authorized_keys || '
-        "printf '%s\\n' \"$key\" >> ~/.ssh/authorized_keys"
+        'grep -qxF "$key" ~/.ssh/authorized_keys || { '
+        "if [ -s ~/.ssh/authorized_keys ] && "
+        '[ "$(tail -c 1 ~/.ssh/authorized_keys | wc -l)" -eq 0 ]; then '
+        "printf '\\n' >> ~/.ssh/authorized_keys; fi; "
+        "printf '%s\\n' \"$key\" >> ~/.ssh/authorized_keys; }"
     )
     command = f"runuser -u {shlex.quote(box.user)} -- sh -c {shlex.quote(script)}"
     _run_command(runner, box, command)

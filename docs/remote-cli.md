@@ -21,8 +21,9 @@ cao remote remove box
 `add` records the instance, AWS region and profile in CAO's configuration
 directory with owner-only permissions. `--mode herdr` is the default; use
 `--mode tmux` for a tmux-backed box.
-`--user` optionally records the box's Linux user in the registration and
-displays it in `list`; the current checks do not use it.
+`--user` sets the box's Linux user (default `cao-herdr` or `cao-tmux` for the
+selected mode). `connect` logs in as this user and installs the SSH key in
+that user's `authorized_keys`; it must match `BOX_USER` on the box.
 
 `check` returns zero when every applicable check succeeds, one when something
 needs fixing, and two for invalid input or an unavailable/corrupt registration.

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import shlex
 import shutil
 import stat
 import subprocess
@@ -15,6 +16,7 @@ from click.testing import CliRunner
 from cli_agent_orchestrator.cli.main import cli
 from cli_agent_orchestrator.services.remote.connect import (
     ConnectError,
+    _run_command,
     attach_argv,
     connect,
     ensure_host_key,
@@ -174,6 +176,24 @@ def test_global_options_cannot_override_managed_trust(box, tmp_path):
         assert "cao_known_hosts" in next(
             line for line in output.splitlines() if line.startswith("userknownhostsfile ")
         )
+
+
+def test_dashboard_forward_is_loopback_even_with_global_gatewayports(box, tmp_path, monkeypatch):
+    if not shutil.which("ssh"):
+        pytest.skip("OpenSSH is required")
+    monkeypatch.setenv("HOME", str(tmp_path))
+    config = tmp_path / ".ssh" / "config"
+    config.parent.mkdir()
+    config.write_text("GatewayPorts yes\nHost personal\n  User me\n", encoding="utf-8")
+    update_ssh_config(box, tmp_path)
+    result = subprocess.run(
+        ["ssh", "-G", "-F", str(config), "cao-box-1-dash"],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert "gatewayports no\n" in result.stdout.lower()
+    assert "localforward [127.0.0.1]:19889 [127.0.0.1]:9889\n" in result.stdout.lower()
 
 
 def test_symlink_config_keeps_target_and_link(box, tmp_path):
@@ -502,6 +522,45 @@ def test_bad_pinned_host_fails_closed_without_root_command(box, tmp_path):
     assert not (ssh / "config").exists()
 
 
+def test_bad_pinned_host_rekey_asks_without_fingerprinting_invalid_key(box, tmp_path):
+    ssh = tmp_path / ".ssh"
+    ssh.mkdir()
+    pin = ssh / "cao_known_hosts"
+    pin.write_text("cao-box-1 ssh-ed25519 !!!\n", encoding="utf-8")
+    runner = FakeRunner()
+    messages = []
+    with pytest.raises(ConnectError, match="declined"):
+        ensure_host_key(
+            box, runner, tmp_path, rekey=True, ask=lambda _: False, tell=messages.append
+        )
+    assert not any("send-command" in command for command in runner.argv)
+    assert not any("fingerprint" in message.lower() for message in messages)
+    assert "!!!" in pin.read_text(encoding="utf-8")
+
+
+def test_bad_pinned_host_rekey_can_replace_after_consent(box, tmp_path):
+    ssh = tmp_path / ".ssh"
+    ssh.mkdir()
+    pin = ssh / "cao_known_hosts"
+    pin.write_text("cao-box-1 ssh-ed25519 !!!\n", encoding="utf-8")
+    runner = FakeRunner()
+    messages = []
+    assert ensure_host_key(
+        box, runner, tmp_path, rekey=True, ask=lambda _: True, tell=messages.append
+    )
+    assert "!!!" not in pin.read_text(encoding="utf-8")
+    assert not any("Old host key fingerprint" in message for message in messages)
+
+
+def test_bad_pinned_host_rekey_removes_tab_separated_pin(box, tmp_path):
+    ssh = tmp_path / ".ssh"
+    ssh.mkdir()
+    pin = ssh / "cao_known_hosts"
+    pin.write_text("cao-box-1\tssh-ed25519 !!!\n", encoding="utf-8")
+    assert ensure_host_key(box, FakeRunner(), tmp_path, rekey=True, ask=lambda _: True)
+    assert pin.read_text(encoding="utf-8") == "cao-box-1 ssh-ed25519 c2FmZS1rZXk=\n"
+
+
 def test_duplicate_pins_fail_closed_without_root_command(box, tmp_path):
     ssh = tmp_path / ".ssh"
     ssh.mkdir()
@@ -632,7 +691,8 @@ def test_written_blocks_precede_user_hosts_and_share_dashboard_settings(box, tmp
             assert "proxycommand sh -c" in output
             assert "userknownhostsfile " in output and "/cao_known_hosts" in output
             if host.endswith("-dash"):
-                assert "localforward 19889 " in output and "9889" in output
+                assert "gatewayports no" in output
+                assert "localforward [127.0.0.1]:19889 [127.0.0.1]:9889" in output
 
 
 def test_invalid_profile_and_dash_suffix_rejected(box):
@@ -780,8 +840,21 @@ def test_host_key_changed_stops_then_rekeys(box, tmp_path):
     runner = FakeRunner()
     assert not ensure_host_key(box, runner, tmp_path)
     assert not any("send-command" in command for command in runner.argv)
-    assert ensure_host_key(box, runner, tmp_path, rekey=True)
+    assert ensure_host_key(
+        box, runner, tmp_path, rekey=True, ask=lambda _: True, tell=lambda _: None
+    )
     assert "c2FmZS1rZXk=" in known.read_text(encoding="utf-8")
+
+
+def test_rekey_helper_cannot_replace_without_consent(box, tmp_path):
+    ssh = tmp_path / ".ssh"
+    ssh.mkdir()
+    known = ssh / "cao_known_hosts"
+    original = "cao-box-1 ssh-ed25519 b2xkLWtleQ==\n"
+    known.write_text(original, encoding="utf-8")
+    with pytest.raises(ConnectError, match="declined"):
+        ensure_host_key(box, FakeRunner(), tmp_path, rekey=True)
+    assert known.read_text(encoding="utf-8") == original
 
 
 def test_connect_no_consent_leaves_files_unchanged(box, tmp_path, monkeypatch):
@@ -904,10 +977,131 @@ def test_canary_is_not_rendered(box, tmp_path, monkeypatch):
     aws.mkdir()
     canary = "CANARY-NOT-IN-CONNECT-OUTPUT"
     (aws / "credentials").write_text(f"[work]\naws_access_key_id={canary}\n", encoding="utf-8")
-    monkeypatch.setattr("cli_agent_orchestrator.services.remote.connect.check_box", lambda *_: [])
+    runner = CheckRunner(box, tmp_path)
+    original_run = runner.run
+
+    def canary_run(argv, timeout=15.0):
+        if tuple(argv) == ("aws", "sts", "get-caller-identity", "--profile", "work"):
+            runner.argv.append(tuple(argv))
+            return RunResult(1, stderr=f"credential error: {canary}")
+        return original_run(argv, timeout)
+
+    monkeypatch.setattr(runner, "run", canary_run)
     messages: list[str] = []
-    connect(box, FakeRunner(), tmp_path, lambda _: False, messages.append, no_attach=True)
+    connect(box, runner, tmp_path, lambda _: False, messages.append, no_attach=True)
+    assert any(command[:3] == ("aws", "sts", "get-caller-identity") for command in runner.argv)
     assert canary not in "\n".join(messages)
+
+
+@pytest.mark.parametrize("recheck_succeeds", [True, False])
+def test_successful_key_install_runs_post_install_recheck(
+    box, tmp_path, monkeypatch, recheck_succeeds
+):
+    ssh = tmp_path / ".ssh"
+    ssh.mkdir()
+    (ssh / "cao-box-1_ed25519").write_text("private", encoding="utf-8")
+    (ssh / "cao-box-1_ed25519.pub").write_text(
+        "ssh-ed25519 cHVibGljLWtleQ== workstation\n", encoding="utf-8"
+    )
+    runner = CheckRunner(box, tmp_path)
+    original_run = runner.run
+    installed = False
+
+    def run(argv, timeout=15.0):
+        nonlocal installed
+        command = tuple(argv)
+        if "send-command" in command and "authorized_keys" in " ".join(command):
+            installed = True
+        if command[0] == "ssh" and "true" in command:
+            runner.argv.append(command)
+            return RunResult(
+                0 if installed and recheck_succeeds else 255,
+                stderr="Permission denied (publickey).",
+            )
+        return original_run(argv, timeout)
+
+    monkeypatch.setattr(runner, "run", run)
+    messages = []
+    assert connect(box, runner, tmp_path, lambda _: True, messages.append, no_attach=True) == (
+        0 if recheck_succeeds else 1
+    )
+    assert installed
+    assert sum(command[0] == "ssh" and "true" in command for command in runner.argv) == (
+        4 if recheck_succeeds else 2
+    )
+    assert any(
+        message.startswith(("OK   ssh: connected", "FIX  ssh: SSH connection failed"))
+        for message in messages
+    )
+
+
+def test_ssm_send_error_reports_cause(box):
+    runner = FakeRunner()
+    runner.run = lambda argv, timeout=15.0: RunResult(1, stderr="AccessDenied: ssm:SendCommand")
+    with pytest.raises(ConnectError, match="AccessDenied: ssm:SendCommand"):
+        _run_command(runner, box, "true")
+
+
+@pytest.mark.parametrize(
+    "error", ["AccessDenied: ssm:GetCommandInvocation", "AccessDenied: InvocationDoesNotExist"]
+)
+def test_ssm_poll_access_error_does_not_timeout(box, error):
+    runner = FakeRunner()
+    original_run = runner.run
+
+    def run(argv, timeout=15.0):
+        if "get-command-invocation" in argv:
+            return RunResult(1, stderr=error)
+        return original_run(argv, timeout)
+
+    runner.run = run
+    with pytest.raises(ConnectError, match=error):
+        _run_command(runner, box, "true", timeout=0.1)
+
+
+def test_ssm_poll_retries_only_invocation_not_yet_visible(box):
+    runner = FakeRunner()
+    original_run = runner.run
+    poll_count = 0
+
+    def run(argv, timeout=15.0):
+        nonlocal poll_count
+        if "get-command-invocation" in argv:
+            poll_count += 1
+            if poll_count == 1:
+                return RunResult(1, stderr="InvocationDoesNotExist: command not yet visible")
+        return original_run(argv, timeout)
+
+    runner.run = run
+    assert _run_command(runner, box, "true") == "ssh-ed25519 c2FmZS1rZXk=\n"
+    assert poll_count == 2
+
+
+def test_key_install_preserves_unterminated_authorized_key(box, tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    ssh = tmp_path / ".ssh"
+    ssh.mkdir()
+    (ssh / "cao-box-1_ed25519.pub").write_text(
+        "ssh-ed25519 cHVibGljLWtleQ== workstation\n", encoding="utf-8"
+    )
+    authorized = ssh / "authorized_keys"
+    authorized.write_text("ssh-ed25519 b2xk old", encoding="utf-8")
+
+    class LocalRunner(FakeRunner):
+        def run(self, argv, timeout=15.0):
+            if "send-command" in argv:
+                command = json.loads(argv[argv.index("--parameters") + 1])["commands"][0]
+                script = shlex.split(command)[-1]
+                result = subprocess.run(["sh", "-c", script], capture_output=True, text=True)
+                assert result.returncode == 0, result.stderr
+            return super().run(argv, timeout)
+
+    runner = LocalRunner()
+    install_public_key(box, runner, tmp_path)
+    install_public_key(box, runner, tmp_path)
+    assert authorized.read_text(encoding="utf-8") == (
+        "ssh-ed25519 b2xk old\nssh-ed25519 cHVibGljLWtleQ== workstation\n"
+    )
 
 
 @pytest.mark.parametrize("value", ["not-a-key", "ssh-rsa c2FmZQ==", "ssh-ed25519 !!!", "a\nb"])
