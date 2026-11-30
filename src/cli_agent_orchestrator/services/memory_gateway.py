@@ -66,7 +66,17 @@ def _post(path: str, body: dict[str, Any]) -> dict[str, Any]:
                             scope=partial["scope"],
                             scope_id=scope_id,
                             file_path=partial["file_path"],
+                            completed_phases=(
+                                partial["completed_phases"]
+                                if isinstance(partial.get("completed_phases"), list)
+                                and all(
+                                    isinstance(phase, str) for phase in partial["completed_phases"]
+                                )
+                                else None
+                            ),
                         )
+                        if isinstance(partial.get("reverse_undo"), str):
+                            partial_error.reverse_undo = partial["reverse_undo"]
                         if isinstance(partial.get("superseded"), list):
                             partial_error.superseded = [
                                 SupersededMemory.model_validate(item)

@@ -334,8 +334,10 @@ an earlier hint. Repeating the request returns `already_restored` without anothe
 write; a later different replacement makes an old hint return `stale_version`.
 Restore reinstates previous type and tags when their version metadata is present;
 otherwise it uses the current values and returns `metadata_restored: false`. It returns a
-`reverse_undo` hint for reversing the restoration. Per-version type and tags
-are recorded in bounded topic-file metadata comments while automatic supersede is on.
+`reverse_undo` hint for reversing the restoration. Partial writes during restore carry
+that hint as `partial_write.reverse_undo`; HTTP restore versions over 256 characters
+return 422. Per-version type and tags are recorded in bounded topic-file metadata
+comments while automatic supersede is on.
 An absent key returns `not_found`. The caller needs the same write access as
 `memory_store`; vault-mapped keys cannot be restored this way.
 

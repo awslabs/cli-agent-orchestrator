@@ -11497,6 +11497,8 @@ def _memory_partial_write_response(error: Any, *, include_superseded: bool = Tru
     }
     if include_superseded and error.superseded:
         partial_write["superseded"] = [item.model_dump(mode="json") for item in error.superseded]
+    if error.reverse_undo is not None:
+        partial_write["reverse_undo"] = error.reverse_undo
     return JSONResponse(
         status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
         content={
@@ -11546,7 +11548,7 @@ class InternalMemoryRecallRequest(BaseModel):
 class InternalMemoryRestoreRequest(BaseModel):
     key: LenientMemoryKey  # see InternalMemoryStoreRequest.key
     scope: MemoryScope = MemoryScope.PROJECT
-    version: Optional[str] = None
+    version: Optional[str] = Field(default=None, max_length=256)
     terminal_context: Optional[InternalMemoryContext] = None
 
 

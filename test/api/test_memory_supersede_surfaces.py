@@ -9,6 +9,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import pytest
+import requests
 
 from cli_agent_orchestrator.mcp_server import server
 from cli_agent_orchestrator.services import audit_log, memory_gateway
@@ -75,7 +76,10 @@ def test_mcp_restore_idempotent(service):
 def test_partial_store_exposes_restore_hint_on_mcp_and_http(service, client, monkeypatch):
     run(service.store("A.", key="relay", scope="global"))
 
-    def broken_upsert(**kwargs):
+    failures = []
+
+    def broken_upsert(self, **kwargs):
+        failures.append(kwargs)
         raise RuntimeError("mirror unavailable")
 
     monkeypatch.setattr(MemoryService, "_upsert_metadata", broken_upsert)
@@ -90,6 +94,7 @@ def test_partial_store_exposes_restore_hint_on_mcp_and_http(service, client, mon
             "/internal/memory/store", json={"content": "C.", "key": "relay", "scope": "global"}
         )
     assert "version=" in response.json()["partial_write"]["superseded"][0]["undo"]
+    assert len(failures) == 2
 
 
 def test_partial_restore_is_typed_on_mcp_and_http(service, client, monkeypatch):
@@ -101,13 +106,17 @@ def test_partial_restore_is_typed_on_mcp_and_http(service, client, monkeypatch):
     )
     version = re.search(r"version='([^']+)'", revised["superseded"][0]["undo"]).group(1)
 
-    def broken_upsert(**kwargs):
+    failures = []
+
+    def broken_upsert(self, **kwargs):
+        failures.append(kwargs)
         raise RuntimeError("mirror unavailable")
 
     monkeypatch.setattr(MemoryService, "_upsert_metadata", broken_upsert)
     mcp_result = run(tool("memory_restore")(key="relay", scope="global", version=version))
     assert mcp_result["error_kind"] == "memory_metadata_partial_write"
     assert mcp_result["partial_write"]["repair_command"] == "cao memory repair --apply"
+    assert "version=" in mcp_result["partial_write"]["reverse_undo"]
     assert (
         run(tool("memory_restore")(key="relay", scope="global", version=version))["restored"]
         == "already_restored"
@@ -125,6 +134,28 @@ def test_partial_restore_is_typed_on_mcp_and_http(service, client, monkeypatch):
     assert response.status_code == 500
     assert response.json()["error_kind"] == "memory_metadata_partial_write"
     assert response.json()["partial_write"]["completed_phases"] == ["wiki", "index"]
+    assert "version=" in response.json()["partial_write"]["reverse_undo"]
+    assert len(failures) == 2
+
+
+def test_remote_mcp_partial_write_preserves_owner_phases(monkeypatch):
+    from unittest.mock import Mock
+
+    response = Mock()
+    response.json.return_value = {
+        "error_kind": "memory_metadata_partial_write",
+        "partial_write": {
+            "key": "relay",
+            "scope": "global",
+            "scope_id": None,
+            "file_path": "/memory/relay.md",
+            "completed_phases": ["wiki"],
+        },
+    }
+    error = requests.HTTPError(response=response)
+    result = server._partial_write_payload(error)
+    assert result["partial_write"]["completed_phases"] == ["wiki"]
+    assert "index were saved" not in result["error"]
 
 
 def test_gateway_forwards_version(service, client, monkeypatch):
@@ -204,6 +235,15 @@ def test_http_restore_forbidden_scope_returns_403(service, client, monkeypatch):
         )
     assert response.status_code == 403
     assert response.json()["detail"] == "scope write denied"
+
+
+def test_http_restore_rejects_overlong_version(service, client):
+    with patch("cli_agent_orchestrator.api.main._get_memory_service", return_value=service):
+        response = client.post(
+            "/internal/memory/restore",
+            json={"key": "relay", "scope": "global", "version": "v#" + "9" * 5000},
+        )
+    assert response.status_code == 422
 
 
 def test_mcp_restore_uses_remote_gateway(service, monkeypatch):

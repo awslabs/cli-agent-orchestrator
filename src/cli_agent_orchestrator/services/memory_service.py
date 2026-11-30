@@ -255,6 +255,7 @@ class MemoryPartialWriteError(RuntimeError):
         self.scope_id = scope_id
         self.file_path = file_path
         self.superseded: list[SupersededMemory] = []
+        self.reverse_undo: Optional[str] = None
         self.completed_phases = (
             completed_phases if completed_phases is not None else ["wiki", "index"]
         )
@@ -1640,6 +1641,7 @@ class MemoryService:
         if (
             id_match is None
             or not ordinal.isdecimal()
+            or len(ordinal) > 10
             or int(ordinal) >= len(sections)
             or self._section_version(sections, int(ordinal), id_match.group(1)) != version
         ):
@@ -1720,7 +1722,12 @@ class MemoryService:
                 "error_kind": "stale_version",
                 "error": "topic changed before restore",
             }
-        except MemoryPartialWriteError:
+        except MemoryPartialWriteError as error:
+            error.reverse_undo = self._undo_hint(
+                canonical,
+                scope,
+                self._section_version(sections, len(sections) - 1, id_match.group(1)),
+            )
             await self._record_supersede_history(
                 "memory_supersede_undone",
                 key=canonical,

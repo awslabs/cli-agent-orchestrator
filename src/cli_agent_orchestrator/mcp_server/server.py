@@ -2264,18 +2264,21 @@ async def memory_restore(
     except MemoryDisabledError as e:
         return {"success": False, "disabled": True, "error": str(e)}
     except MemoryPartialWriteError as e:
+        partial_write = {
+            "key": e.key,
+            "scope": e.scope,
+            "scope_id": e.scope_id,
+            "file_path": e.file_path,
+            "completed_phases": e.completed_phases,
+            "repair_command": e.repair_command,
+        }
+        if e.reverse_undo is not None:
+            partial_write["reverse_undo"] = e.reverse_undo
         return {
             "success": False,
             "error_kind": e.error_kind,
             "error": str(e),
-            "partial_write": {
-                "key": e.key,
-                "scope": e.scope,
-                "scope_id": e.scope_id,
-                "file_path": e.file_path,
-                "completed_phases": e.completed_phases,
-                "repair_command": e.repair_command,
-            },
+            "partial_write": partial_write,
         }
     except Exception as e:
         return {"success": False, "error": str(e)}
@@ -2366,6 +2369,12 @@ def _partial_write_payload(exc: Exception) -> Optional[Dict[str, Any]]:
                 scope=str(partial.get("scope")),
                 scope_id=partial.get("scope_id"),
                 file_path=str(partial.get("file_path")),
+                completed_phases=(
+                    partial["completed_phases"]
+                    if isinstance(partial.get("completed_phases"), list)
+                    and all(isinstance(phase, str) for phase in partial["completed_phases"])
+                    else None
+                ),
             )
         ),
         "partial_write": partial,

@@ -55,6 +55,14 @@ def test_exact_restore_retains_authored_links_and_is_idempotent(service):
     assert audit_log.read_audit_log().count("[memory_superseded]") == 1
 
 
+def test_version_metadata_follows_id_header(service):
+    run(service.store("Original.", key="relay", scope="global"))
+    revised = run(service.store("Revised.", key="relay", scope="global"))
+    lines = Path(revised.file_path).read_text().splitlines()
+    assert lines[1].startswith("<!-- id: ")
+    assert any(line.startswith("<!-- memory-version: ") for line in lines[2:])
+
+
 @pytest.mark.parametrize(
     "original,replacement",
     [
@@ -557,6 +565,33 @@ def test_restore_rejects_changed_body_and_out_of_range_ordinal(service):
         run(service.restore("relay", scope="global", version=version))["error_kind"]
         == "version_not_found"
     )
+
+
+def test_restore_refuses_overlong_ordinal(service):
+    run(service.store("A.", key="relay", scope="global"))
+    run(service.store("B.", key="relay", scope="global"))
+    result = run(service.restore("relay", scope="global", version="v#" + "9" * 5000 + ":id"))
+    assert result["error_kind"] == "version_not_found"
+
+
+def test_partial_restore_keeps_reverse_undo_on_index_failure(service, monkeypatch):
+    run(service.store("A.", key="relay", scope="global"))
+    revised = run(service.store("B.", key="relay", scope="global"))
+    original_version = version_from(revised)
+    reverse_version = service._section_version(
+        service._topic_sections(Path(revised.file_path).read_text()),
+        1,
+        re.search(r"<!-- id: ([a-f0-9\-]+)", Path(revised.file_path).read_text()).group(1),
+    )
+
+    def broken_index(*args):
+        raise OSError("index unavailable")
+
+    monkeypatch.setattr(service, "_update_index", broken_index)
+    with pytest.raises(MemoryPartialWriteError) as caught:
+        run(service.restore("relay", scope="global", version=original_version))
+    assert caught.value.completed_phases == ["wiki"]
+    assert caught.value.reverse_undo == service._undo_hint("relay", "global", reverse_version)
 
 
 def test_restore_ignores_invalid_and_body_forged_metadata(service):
