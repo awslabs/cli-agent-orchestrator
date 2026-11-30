@@ -22,7 +22,14 @@ const SOURCE_LABELS: Record<string, string> = {
   'opencode_cli': 'OpenCode',
 }
 
-export function AgentPanel() {
+interface AgentPanelProps {
+  /** Open the spawn dialog (the phone shell's "New agent" route). */
+  openSpawn?: boolean
+  /** Called whenever the spawn dialog closes, by cancel, backdrop, X or a successful spawn. */
+  onSpawnClose?: () => void
+}
+
+export function AgentPanel({ openSpawn = false, onSpawnClose }: AgentPanelProps = {}) {
   const { sessions, fetchSessions, activeSession, activeSessionDetail, selectSession, createSession, deleteSession, terminalStatuses, setTerminalStatus } = useStore()
   const [provider, setProvider] = useState('kiro_cli')
   const [profile, setProfile] = useState('')
@@ -88,7 +95,12 @@ export function AgentPanel() {
       ? { type: 'error', message: `Shut down ${done} session(s); failed: ${failed.join(', ')} (retry after cleanup finishes)` }
       : { type: 'success', message: `Shut down ${done} session(s)` })
   }
-  const [showSpawnModal, setShowSpawnModal] = useState(false)
+  const [showSpawnModal, setShowSpawnModal] = useState(openSpawn)
+  useEffect(() => { if (openSpawn) setShowSpawnModal(true) }, [openSpawn])
+  const closeSpawnModal = () => {
+    setShowSpawnModal(false)
+    onSpawnClose?.()
+  }
 
   const handleDeleteTerminal = async () => {
     if (!pendingClose) return
@@ -176,7 +188,7 @@ export function AgentPanel() {
     setCreating(true)
     try {
       await createSession(provider, profile.trim(), workingDirectory.trim() || undefined, sessionName.trim() || undefined)
-      setShowSpawnModal(false)
+      closeSpawnModal()
       setProfile('')
       setWorkingDirectory('')
       setSessionName('')
@@ -582,7 +594,7 @@ export function AgentPanel() {
       {/* Spawn Agent Modal */}
       {showSpawnModal && (
         <div className="fixed inset-0 z-50 flex items-center justify-center">
-          <div className="absolute inset-0 bg-black/60 backdrop-blur-xs" onClick={() => setShowSpawnModal(false)} />
+          <div className="absolute inset-0 bg-black/60 backdrop-blur-xs" onClick={() => closeSpawnModal()} />
           <div className="relative bg-gray-800 border border-gray-700 rounded-2xl shadow-2xl shadow-black/50 w-full max-w-lg mx-4 max-h-[90vh] overflow-y-auto">
             {/* Modal header */}
             <div className="flex items-center justify-between p-5 border-b border-gray-700/50">
@@ -593,7 +605,7 @@ export function AgentPanel() {
                 </p>
               </div>
               <button
-                onClick={() => setShowSpawnModal(false)}
+                onClick={() => closeSpawnModal()}
                 className="p-1.5 text-gray-500 hover:text-gray-300 transition-colors rounded-lg hover:bg-gray-700/50"
               >
                 <X size={18} />
@@ -706,7 +718,7 @@ export function AgentPanel() {
             {/* Modal footer */}
             <div className="flex items-center justify-end gap-3 p-5 border-t border-gray-700/50">
               <button
-                onClick={() => setShowSpawnModal(false)}
+                onClick={() => closeSpawnModal()}
                 className="px-4 py-2 text-sm text-gray-400 hover:text-gray-200 transition-colors"
               >
                 Cancel
