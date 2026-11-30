@@ -482,7 +482,8 @@ script (see Validate) resumes cleanly with no code change; a nondeterministic on
 > **`replayed` qualifies `terminal_id`.** A replayed step's handle carries the ORIGINAL
 > `terminal_id`, and that terminal **no longer exists**. `replayed` is the only thing that
 > stops you reading, writing to, or waiting on a dead id — check it before you touch
-> `terminal_id`.
+> `terminal_id`. A replayed `terminal_id` is `None` when the stored attempt failed before
+> its terminal existed.
 
 Which steps can replay is decided from the step's *execution-affecting* inputs — the
 provider, the agent profile name, the prompt, and the other fields that determine what

@@ -108,8 +108,12 @@ def load(name: str) -> RemoteBox:
         return RemoteBox(**data)
     except FileNotFoundError as exc:
         raise RemoteConfigError(f"remote box '{name}' is not registered") from exc
-    except (KeyError, OSError, TypeError, ValueError) as exc:
+    except (KeyError, IsADirectoryError, NotADirectoryError, TypeError, ValueError) as exc:
         raise RemoteConfigError(f"remote box '{name}' has invalid configuration") from exc
+    except OSError as exc:
+        raise RemoteConfigError(
+            f"could not load remote box '{name}': {exc.strerror or str(exc)}"
+        ) from exc
 
 
 def list_boxes() -> list[RemoteBox]:
@@ -128,9 +132,22 @@ def list_boxes() -> list[RemoteBox]:
 def remove(name: str) -> None:
     if not NAME_RE.fullmatch(name):
         raise RemoteConfigError("box must match [a-z0-9-]{1,32}")
+    if name.endswith("-dash"):
+        raise RemoteConfigError("box name must not end in -dash")
+    target = registry_dir() / f"{name}.json"
     try:
-        (registry_dir() / f"{name}.json").unlink()
+        target.unlink()
     except FileNotFoundError as exc:
         raise RemoteConfigError(f"remote box '{name}' is not registered") from exc
-    except OSError as exc:
+    except (IsADirectoryError, NotADirectoryError) as exc:
         raise RemoteConfigError(f"remote box '{name}' has invalid configuration") from exc
+    except PermissionError as exc:
+        if os.path.isdir(target):
+            raise RemoteConfigError(f"remote box '{name}' has invalid configuration") from exc
+        raise RemoteConfigError(
+            f"could not remove remote box '{name}': {exc.strerror or str(exc)}"
+        ) from exc
+    except OSError as exc:
+        raise RemoteConfigError(
+            f"could not remove remote box '{name}': {exc.strerror or str(exc)}"
+        ) from exc
