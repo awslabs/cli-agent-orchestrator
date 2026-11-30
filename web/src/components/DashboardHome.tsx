@@ -75,7 +75,13 @@ interface SessionWithTerminals {
   terminals: TerminalMeta[]
 }
 
-export function DashboardHome({ onNavigate }: { onNavigate: (tab: string) => void }) {
+interface DashboardHomeProps {
+  onNavigate: (tab: string) => void
+  /** Opens one agent's read-and-reply screen; its name and id become the target. */
+  onOpenAgent?: (terminalId: string) => void
+}
+
+export function DashboardHome({ onNavigate, onOpenAgent }: DashboardHomeProps) {
   const { sessions, terminalStatuses, setTerminalStatus, clearTerminalStatuses, showSnackbar, deleteSession } = useStore()
   const [profileCount, setProfileCount] = useState(0)
   const [sessionData, setSessionData] = useState<SessionWithTerminals[]>([])
@@ -451,11 +457,27 @@ export function DashboardHome({ onNavigate }: { onNavigate: (tab: string) => voi
                             const pendingInboxCount = t.pending_inbox_count ?? 0
                             return (
                               <div key={t.id} className="bg-gray-900/50 border border-gray-700/30 rounded-lg px-3 py-2 space-y-1.5">
-                                <div className="flex items-center justify-between">
+                                <div className="flex items-center justify-between max-lg:flex-wrap max-lg:gap-x-2 max-lg:gap-y-1">
                                   <div className="flex items-center gap-2 min-w-0">
                                     <TermIcon size={12} className="text-gray-500 shrink-0" />
-                                    <span className="text-xs font-medium text-gray-300 truncate">{t.agent_profile || 'default'}</span>
-                                    <span className="text-[10px] font-mono text-gray-600">{t.id.slice(0, 8)}</span>
+                                    {onOpenAgent ? (
+                                      // The same two labels as plain text, made one tap target that
+                                      // opens the agent. On touch-size screens it is 44 px tall.
+                                      <button
+                                        type="button"
+                                        onClick={() => onOpenAgent(t.id)}
+                                        aria-label={`Open ${t.agent_profile || 'default'} ${t.id}`}
+                                        className="flex items-center gap-2 min-w-0 text-left max-lg:min-h-11"
+                                      >
+                                        <span className="text-xs font-medium text-gray-300 truncate">{t.agent_profile || 'default'}</span>
+                                        <span className="text-[10px] font-mono text-gray-600 shrink-0">{t.id.slice(0, 8)}</span>
+                                      </button>
+                                    ) : (
+                                      <>
+                                        <span className="text-xs font-medium text-gray-300 truncate">{t.agent_profile || 'default'}</span>
+                                        <span className="text-[10px] font-mono text-gray-600">{t.id.slice(0, 8)}</span>
+                                      </>
+                                    )}
                                     <StatusBadge status={terminalStatuses[t.id] || null} />
                                     <span className="text-[10px] text-gray-600">{t.provider}</span>
                                   </div>

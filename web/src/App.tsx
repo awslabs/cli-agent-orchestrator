@@ -1,4 +1,4 @@
-import { useEffect, useState, Suspense } from 'react'
+import { useEffect, useRef, useState, Suspense } from 'react'
 import { api } from './api'
 import { useStore } from './store'
 import { ErrorBoundary } from './components/ErrorBoundary'
@@ -13,12 +13,14 @@ import { PluginsPanel } from './components/PluginsPanel'
 import { WorkspacePanel } from './components/WorkspacePanel'
 import { PLUGINS_TAB_ENABLED } from './featureFlags'
 import { CaoMark } from './components/CaoMark'
+import { AgentDetail } from './components/mobile/AgentDetail'
+import { usePoller } from './hooks/usePoller'
+import { parseRoute, routeHash, type TabKey } from './router'
 import { Bot, Home, Clock, Settings, Brain, Workflow, Puzzle, PanelsTopLeft, CheckCircle, XCircle, Info, Wifi, WifiOff, Package } from 'lucide-react'
 
 // Kept in step with <title> in web/index.html, which shows before the app loads.
 const APP_TITLE = 'CLI Agent Orchestrator'
 
-type TabKey = 'home' | 'profiles' | 'agents' | 'flows' | 'settings' | 'memory' | 'workflows' | 'plugins' | 'workspace'
 
 // Profiles sits between Home and Agents (#510): browsing/authoring profiles
 // precedes launching agents, and AgentPanel stays the launch picker. This was
@@ -44,6 +46,17 @@ const TABS: { key: TabKey; label: string; icon: React.ReactNode }[] = [
   { key: 'workspace', label: 'Workspace', icon: <PanelsTopLeft size={16} /> },
 ]
 
+// What a hash shows (see router.ts): a tab, and maybe one agent's screen on top
+// of it. An unknown hash, or the hash of a gated tab (Plugins behind its build
+// flag), shows Home.
+function screenFromHash(hash: string): { tab: TabKey | null; agentId: string | null } {
+  const route = parseRoute(hash)
+  if (!route) return { tab: 'home', agentId: null }
+  if (route.kind === 'agent') return { tab: null, agentId: route.id }
+  if (route.tab === 'plugins' && !PLUGINS_TAB_ENABLED) return { tab: 'home', agentId: null }
+  return { tab: route.tab, agentId: null }
+}
+
 function Snackbar() {
   const { snackbar, hideSnackbar } = useStore()
 
@@ -68,7 +81,7 @@ function Snackbar() {
   }
 
   return (
-    <div role="alert" className={`fixed bottom-4 right-4 z-50 px-4 py-3 rounded-lg border shadow-lg flex items-center gap-2 text-white ${colors[snackbar.type]}`}>
+    <div role="alert" className={`fixed bottom-4 right-4 z-50 px-4 py-3 rounded-lg border shadow-lg flex items-center gap-2 text-white max-lg:left-3 max-lg:right-3 max-lg:bottom-[max(1rem,env(safe-area-inset-bottom))] ${colors[snackbar.type]}`}>
       {icons[snackbar.type]}
       <span className="text-sm whitespace-pre-line">{snackbar.message}</span>
     </div>
@@ -76,7 +89,15 @@ function Snackbar() {
 }
 
 export default function App() {
-  const [tab, setTab] = useState<TabKey>('home')
+  // The screen lives in the URL hash, so a reload, Back, or Safari discarding
+  // a background tab returns to it. An agent hash opens over Home.
+  const [tab, setTab] = useState<TabKey>(() => screenFromHash(window.location.hash).tab ?? 'home')
+  const [agentId, setAgentId] = useState<string | null>(() => screenFromHash(window.location.hash).agentId)
+  const tabRef = useRef(tab)
+  tabRef.current = tab
+  // True when this page opened the agent screen itself, so Back can pop that
+  // history entry instead of adding one.
+  const openedAgentHere = useRef(false)
 
   // The ONLY way any surface changes tabs. Refuses while an in-flight
   // interaction (an authoring modal's save) holds the navigation lock:
@@ -88,9 +109,31 @@ export default function App() {
   const requestTabChange = (t: TabKey) => {
     if (useStore.getState().navLockCount > 0) return
     setTab(t)
+    setAgentId(null)
+    if (window.location.hash !== routeHash({ kind: 'tab', tab: t })) window.location.hash = routeHash({ kind: 'tab', tab: t })
+  }
+
+  // The agent screen replaces the tab's content (so the tab's own polling
+  // stops while it is open), so it obeys the nav lock like a tab change.
+  const openAgent = (id: string) => {
+    if (useStore.getState().navLockCount > 0) return
+    openedAgentHere.current = true
+    setAgentId(id)
+    window.location.hash = routeHash({ kind: 'agent', id })
+  }
+
+  const closeAgent = () => {
+    if (openedAgentHere.current) {
+      openedAgentHere.current = false
+      window.history.back()
+      return
+    }
+    setAgentId(null)
+    window.history.replaceState(null, '', routeHash({ kind: 'tab', tab: tabRef.current }))
   }
   // Default false (fail-closed): a dead backend hides the tab rather than showing a broken panel
   const [memoryEnabled, setMemoryEnabled] = useState(false)
+  const [memoryKnown, setMemoryKnown] = useState(false)
   const { sessions, connected, fetchSessions } = useStore()
   // Subscribed (not just read via getState) so the tab strip re-renders
   // and visibly reflects the refusal while a save owns navigation --
@@ -128,14 +171,55 @@ export default function App() {
     document.title = prefix + (instanceLabel ? `${instanceLabel} · ${APP_TITLE}` : APP_TITLE)
   }, [instanceLabel])
 
+  // The session list refreshes every 10 s while the page is visible, and at
+  // once when it comes back; a hidden tab makes no requests for it.
+  usePoller(fetchSessions, 10000)
+
   useEffect(() => {
-    fetchSessions()
     api.getMemoryStatus()
       .then(s => setMemoryEnabled(s.enabled))
       .catch(() => {})
-    const interval = setInterval(fetchSessions, 10000)
-    return () => clearInterval(interval)
+      .finally(() => setMemoryKnown(true))
   }, [])
+
+  // Back, forward and edited hashes follow the same rules as a tab click: a
+  // tab change is refused while the nav lock is held, and the current route
+  // goes back in the address bar. An agent screen opens over the current tab.
+  useEffect(() => {
+    const onHash = () => {
+      const next = screenFromHash(window.location.hash)
+      if (next.agentId) {
+        if (useStore.getState().navLockCount > 0) {
+          window.history.replaceState(null, '', routeHash({ kind: 'tab', tab: tabRef.current }))
+          return
+        }
+        setAgentId(next.agentId)
+        return
+      }
+      openedAgentHere.current = false
+      const nextTab = next.tab ?? 'home'
+      if (nextTab !== tabRef.current && useStore.getState().navLockCount > 0) {
+        window.history.replaceState(null, '', routeHash({ kind: 'tab', tab: tabRef.current }))
+        return
+      }
+      setAgentId(null)
+      setTab(nextTab)
+    }
+    window.addEventListener('hashchange', onHash)
+    return () => window.removeEventListener('hashchange', onHash)
+  }, [])
+
+  // A Memory hash waits for the memory status; if memory is off, go Home.
+  useEffect(() => {
+    if (tab === 'memory' && memoryKnown && !memoryEnabled) setTab('home')
+  }, [tab, memoryKnown, memoryEnabled])
+
+  // On a narrow screen the tab strip scrolls sideways; keep the current tab in view.
+  const stripRef = useRef<HTMLElement>(null)
+  useEffect(() => {
+    if (!window.matchMedia?.('(max-width: 1023.98px)').matches) return
+    stripRef.current?.querySelector<HTMLElement>('[aria-selected="true"]')?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' })
+  }, [tab])
 
   // The nav lock stops IN-APP navigation from unmounting an in-flight
   // save, but browser chrome (reload, tab close) bypasses it entirely --
@@ -161,16 +245,16 @@ export default function App() {
   }, [memoryEnabled])
 
   return (
-    <div className={`bg-[#0f0f14] text-gray-200 ${fullBleed ? 'h-screen flex flex-col overflow-hidden' : 'min-h-screen'}`}>
+    <div className={`bg-[#0f0f14] text-gray-200 ${fullBleed ? 'h-screen max-lg:h-dvh flex flex-col overflow-hidden' : 'min-h-screen'}`}>
       {/* Header */}
-      <header className="border-b border-gray-800 bg-gray-900/80 backdrop-blur-xs sticky top-0 z-40">
-        <div className="max-w-7xl mx-auto px-6 py-3 flex items-center justify-between">
+      <header className="border-b border-gray-800 bg-gray-900/80 backdrop-blur-xs sticky top-0 z-40 pt-[env(safe-area-inset-top)]">
+        <div className="max-w-7xl mx-auto px-6 py-3 flex items-center justify-between max-lg:gap-3 max-lg:py-2 max-lg:pl-[max(0.75rem,env(safe-area-inset-left))] max-lg:pr-[max(0.75rem,env(safe-area-inset-right))]">
           {/* min-w-0 only with a label, so a long one truncates on a narrow window
               instead of pushing Live/Offline off screen; the logo keeps its size.
               Without a label, nothing changes. */}
           <div className={`flex items-center gap-3 ${instanceLabel ? 'min-w-0 [&>svg]:shrink-0' : ''}`}>
             <CaoMark size={32} />
-            <h1 className="text-lg font-bold text-white">{APP_TITLE}</h1>
+            <h1 className="text-lg font-bold text-white max-sm:text-base max-sm:leading-tight">{APP_TITLE}</h1>
             {instanceLabel && (
               <span
                 className="min-w-0 max-w-xs truncate rounded-md border border-amber-400/70 bg-amber-500/15 px-2.5 text-lg font-bold text-amber-300"
@@ -182,7 +266,7 @@ export default function App() {
             )}
           </div>
           <div className="flex items-center gap-4">
-            <span className="text-xs text-gray-500">{sessions.length} session{sessions.length !== 1 ? 's' : ''}</span>
+            <span className="text-xs text-gray-500 max-sm:hidden">{sessions.length} session{sessions.length !== 1 ? 's' : ''}</span>
             <div className="flex items-center gap-1.5" title={connected ? 'Connected' : 'Disconnected'}>
               {connected ? (
                 <Wifi size={14} className="text-emerald-400" />
@@ -199,8 +283,10 @@ export default function App() {
 
       {/* Tab Bar */}
       <div className="border-b border-gray-800">
-        <div className="max-w-7xl mx-auto px-6">
-          <nav className="flex gap-1 py-2" role="tablist">
+        <div className="max-w-7xl mx-auto px-6 max-lg:px-0">
+          {/* Below the desktop breakpoint the strip scrolls sideways, rather than
+              widening the whole page past the screen. */}
+          <nav ref={stripRef} className="flex gap-1 py-2 max-lg:overflow-x-auto max-lg:px-3 max-lg:overscroll-x-contain" role="tablist">
             {visibleTabs.map((t, i) => (
               <button
                 key={t.key}
@@ -208,7 +294,7 @@ export default function App() {
                 aria-selected={tab === t.key}
                 aria-disabled={navLocked && tab !== t.key}
                 onClick={() => requestTabChange(t.key)}
-                className={`px-4 py-2 rounded-lg text-sm font-medium transition-all duration-200 flex items-center gap-2 ${
+                className={`px-4 py-2 rounded-lg text-sm font-medium transition-all duration-200 flex items-center gap-2 max-lg:shrink-0 max-lg:min-h-11 max-lg:whitespace-nowrap ${
                   tab === t.key
                     ? 'bg-linear-to-r from-emerald-600 to-emerald-500 text-white shadow-lg shadow-emerald-500/20'
                     : navLocked
@@ -233,21 +319,27 @@ export default function App() {
       {/* Content */}
       {/* The Workspace fills the viewport below the tab bar: its terminals size
           to their panes, so it cannot live in the centred, scrolling column. */}
-      <main className={fullBleed ? 'flex-1 min-h-0 w-full px-4 py-3' : 'max-w-7xl mx-auto px-6 py-6'}>
+      <main className={fullBleed
+        ? 'flex-1 min-h-0 w-full px-4 py-3 max-lg:px-2 max-lg:pb-[max(0.75rem,env(safe-area-inset-bottom))]'
+        : 'max-w-7xl mx-auto px-6 py-6 max-lg:py-4 max-lg:pl-[max(0.75rem,env(safe-area-inset-left))] max-lg:pr-[max(0.75rem,env(safe-area-inset-right))] max-lg:pb-[max(1.5rem,env(safe-area-inset-bottom))]'}>
         <ErrorBoundary>
           <Suspense fallback={<div className="text-gray-500 text-sm py-12 text-center">Loading...</div>}>
-            {tab === 'home' && <DashboardHome onNavigate={(t) => requestTabChange(t as TabKey)} />}
+            {!agentId && <>
+            {tab === 'home' && <DashboardHome onNavigate={(t) => requestTabChange(t as TabKey)} onOpenAgent={openAgent} />}
             {tab === 'profiles' && <ProfilesPanel />}
             {tab === 'agents' && <AgentPanel />}
             {tab === 'flows' && <FlowsPanel />}
             {tab === 'settings' && <SettingsPanel />}
-            {tab === 'memory' && <MemoryPanel />}
+            {tab === 'memory' && memoryEnabled && <MemoryPanel />}
             {tab === 'workflows' && <WorkflowsPanel />}
             {tab === 'plugins' && PLUGINS_TAB_ENABLED && <PluginsPanel />}
             {tab === 'workspace' && <WorkspacePanel />}
+            </>}
           </Suspense>
         </ErrorBoundary>
       </main>
+
+      {agentId && <AgentDetail key={agentId} terminalId={agentId} onBack={closeAgent} />}
 
       <Snackbar />
     </div>

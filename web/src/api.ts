@@ -1188,10 +1188,16 @@ export const api = {
   },
   getTerminalStatus: (id: string) =>
     fetchJSON<Terminal>(`/terminals/${id}`).then(t => t.status),
+  /** One terminal's record, including its status (the phone agent screen). */
+  getTerminal: (id: string) =>
+    fetchJSON<Terminal>(`/terminals/${encodeURIComponent(id)}`),
   getTerminalOutput: (id: string, mode: 'full' | 'last' = 'full') =>
     fetchJSON<{ output: string; mode: string }>(`/terminals/${id}/output?mode=${mode}`),
   sendInput: (id: string, message: string) =>
     fetchJSON<{ success: boolean }>(`/terminals/${id}/input?message=${encodeURIComponent(message)}`, { method: 'POST' }),
+  /** Send one tmux key (Enter, Escape, Up, Down, …), for keys a phone keyboard lacks. */
+  sendKey: (id: string, key: string) =>
+    fetchJSON<{ success: boolean }>(`/terminals/${encodeURIComponent(id)}/key?key=${encodeURIComponent(key)}`, { method: 'POST' }),
   exitTerminal: (id: string) =>
     fetchJSON<{ success: boolean }>(`/terminals/${id}/exit`, { method: 'POST' }),
   deleteTerminal: async (id: string) => {
