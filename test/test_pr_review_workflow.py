@@ -5450,6 +5450,10 @@ def test_runs_that_start_one_after_another_use_the_slots_in_turn(
         result, output = _run_slot_step(workflow, tmp_path, run_number, slots)
         assert result.returncode == 0, result.stdout + result.stderr
         got.append(output.read_text(encoding="utf-8").removeprefix("slot=").rstrip("\n"))
+        # The rollout check and an operator read the slot from this log line.
+        assert result.stdout == (
+            f"Run {run_number} uses review slot {got[-1]}. There are {slots or '2'} slots.\n"
+        )
 
     assert got == expected
 
@@ -5475,9 +5479,9 @@ def test_an_invalid_number_of_slots_fails_prepare(
     result, output = _run_slot_step(workflow, tmp_path, 7, slots)
 
     assert result.returncode != 0
-    assert (
-        "PR_REVIEW_SLOTS must be a whole number of 1 or more, with no leading zero and at "
-        "most 18 digits." in result.stdout
+    assert result.stdout == (
+        "::error::The repository variable PR_REVIEW_SLOTS must be a whole number of 1 or "
+        "more, with no leading zero and at most 18 digits.\n"
     )
     assert not output.exists()
 
