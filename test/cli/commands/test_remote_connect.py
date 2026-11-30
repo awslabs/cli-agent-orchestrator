@@ -518,7 +518,7 @@ def test_duplicate_pins_fail_closed_without_root_command(box, tmp_path):
 
 @pytest.mark.parametrize(
     ("name", "entry"),
-    [("box-1", "{broken"), ("box-1", '{"name":"box-1","profile":"bad!"}')],
+    [("box-1", "{broken"), ("box-1", '{"name":"box-1","profile":"bad!"}'), ("old-dash", "{broken")],
 )
 def test_remove_corrupt_registration_by_name(tmp_path, monkeypatch, name, entry):
     from cli_agent_orchestrator.services.remote import registry

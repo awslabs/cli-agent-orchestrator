@@ -532,7 +532,7 @@ def test_remove_corrupt_registration_does_not_call_path_for(tmp_path, monkeypatc
     assert not target.exists()
 
 
-@pytest.mark.parametrize("name", ["../settings", "..", "a/../../victim", "box-dash", ""])
+@pytest.mark.parametrize("name", ["../settings", "..", "a/../../victim", ""])
 def test_remove_rejects_invalid_names_before_filesystem_access(tmp_path, monkeypatch, name):
     monkeypatch.setattr(registry, "CAO_HOME_DIR", tmp_path)
     directory = tmp_path / "remote"
@@ -542,15 +542,19 @@ def test_remove_rejects_invalid_names_before_filesystem_access(tmp_path, monkeyp
     settings.write_text('{"keep": true}', encoding="utf-8")
     victim = tmp_path / "victim.json"
     victim.write_text("keep", encoding="utf-8")
-    dash = directory / "box-dash.json"
-    dash.write_text("keep", encoding="utf-8")
-
-    with pytest.raises(RemoteConfigError, match="box must match|must not end in -dash"):
+    with pytest.raises(RemoteConfigError, match="box must match"):
         remove(name)
 
     assert settings.read_text(encoding="utf-8") == '{"keep": true}'
     assert victim.read_text(encoding="utf-8") == "keep"
-    assert dash.read_text(encoding="utf-8") == "keep"
+
+
+def test_new_dash_registration_is_refused(tmp_path, monkeypatch, box):
+    monkeypatch.setattr(registry, "CAO_HOME_DIR", tmp_path)
+    with pytest.raises(RemoteConfigError, match="must not end in -dash"):
+        registry.path_for("old-dash")
+    with pytest.raises(RemoteConfigError, match="must not end in -dash"):
+        RemoteBox("old-dash", box.instance_id, box.region, box.aws_profile)
 
 
 def test_remote_add_validates_arguments(tmp_path, monkeypatch):

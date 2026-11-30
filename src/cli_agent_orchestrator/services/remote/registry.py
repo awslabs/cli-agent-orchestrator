@@ -132,8 +132,6 @@ def list_boxes() -> list[RemoteBox]:
 def remove(name: str) -> None:
     if not NAME_RE.fullmatch(name):
         raise RemoteConfigError("box must match [a-z0-9-]{1,32}")
-    if name.endswith("-dash"):
-        raise RemoteConfigError("box name must not end in -dash")
     target = registry_dir() / f"{name}.json"
     try:
         target.unlink()
