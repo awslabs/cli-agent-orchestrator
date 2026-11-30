@@ -5,7 +5,7 @@ applies_to: "this sample's bootstrap.sh and units; the AWS CLI with the Session 
 user_steps: [0, 1, 2, 4, 7]
 consent_before: [3, 4, 5, 7, 8, 9, 10, 11, 13, 15]
 touches: [cloud, the box, the laptop's SSH config]
-undo: true
+undo: false
 ---
 
 # Set up a fresh CAO box on EC2: a runbook an agent can follow

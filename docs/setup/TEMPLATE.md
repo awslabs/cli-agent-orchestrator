@@ -21,7 +21,8 @@ below for each new guide, and add it to the [index](README.md).
    that costs money). Logins, keys and consent prompts are the user's own steps: the agent
    hands over the exact command and waits. The ephemeral guide even notes the consent
    command needs an interactive terminal, blocking plain agent tool calls. This is not a
-   security boundary: the user's consent rule and agent profile tool limits keep agents out.
+   security boundary: only the prompt rule asks the agent to stay out; tool limits are
+   prompt-only on soft providers, and the user must run these steps.
 5. **Probe the build, not the version.** The version number can't tell you what a git
    install contains. The guide runs `--help` on each command it needs and checks for one
    JSON key, and stops if any is missing.
@@ -68,7 +69,7 @@ title: Set up <feature>
 applies_to: <CAO build probes>          # the commands and keys step 2 checks for
 user_steps: [<step numbers>]            # steps containing a user step
 consent_before: [<step numbers>]        # steps that need the user's OK first
-touches: [settings.json, server env, provider config, cloud]   # what it changes
+touches: [settings.json, the server's Python, provider config, cloud]   # what it changes
 undo: true                              # true when the Undo step reverses every write
 ---
 
@@ -223,5 +224,5 @@ user step they did, any warning they must remember (for example "re-check after 
 - **Front matter is required.** The keys are the ones in the skeleton: `feature`, `title`,
   `applies_to`, `user_steps`, `consent_before`, `touches` and `undo`. Step numbers match the
   guide's headings.
-- **Keep it testable.** Checks that need the user's sign-in must be marked as such so CI
-  can skip them; other checks must run on a machine without the user's credentials.
+- **Keep it testable.** Identify checks that need the user's sign-in; do not run them in CI
+  without credentials. A CI checker and its skip marker are not defined yet.

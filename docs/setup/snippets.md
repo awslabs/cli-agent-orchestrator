@@ -85,10 +85,11 @@ start a server for you. Ask the user if it isn't obvious.
 ## Check an add-on is in uv's receipt
 
 An add-on (a decider, an event plugin, an extra such as `otel` or `agui`) must be recorded
-in uv's install receipt, but `recorded` alone does not guarantee it survives `cao update`.
+in uv's install receipt, but `recorded` alone does not guarantee it survives a reinstall.
 Something added with `uv pip install` loads until the next upgrade or reinstall, and then
-it's silently gone. Check the install-kind table in [Updating CAO](../updating.md): pinned
-PyPI installs and the reinstall commands printed for local installs can drop recorded add-ons.
+it's silently gone. Check the install-kind table in [Updating CAO](../updating.md): for pinned
+PyPI installs, `cao update` carries recorded add-ons or stops before uv runs; the reinstall
+commands printed for local installs can still drop them.
 
 First, check the server runs from CAO's `uv tool` environment, which is the common case:
 
@@ -140,7 +141,8 @@ session, not only yours, so get the user's OK first. Then restart it the way the
 find-the-server snippet found it running. If no server was running, ask the user how they
 start it and start it that way with their OK. For a plain uv tool install with no service
 manager, they can start `"$(dirname "$CAO_PY")/cao-server"` in a foreground terminal.
-There is no prior process to restart or compare:
+There is no prior process to restart or compare. If a server was running, restart it the way
+it was started:
 
 - a foreground terminal: Ctrl-C, then start it again;
 - a background process: stop it, then start it again;
