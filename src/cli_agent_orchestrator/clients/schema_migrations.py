@@ -124,13 +124,14 @@ def _writer_version() -> str:
 
 def _sqlite_cause(error: BaseException) -> sqlite3.DatabaseError | None:
     seen: set[int] = set()
-    while error is not None and id(error) not in seen:
-        seen.add(id(error))
-        if isinstance(error, sqlite3.DatabaseError):
-            return error
-        if isinstance(error, DBAPIError) and isinstance(error.orig, sqlite3.DatabaseError):
-            return error.orig
-        error = error.__cause__
+    current: BaseException | None = error
+    while current is not None and id(current) not in seen:
+        seen.add(id(current))
+        if isinstance(current, sqlite3.DatabaseError):
+            return current
+        if isinstance(current, DBAPIError) and isinstance(current.orig, sqlite3.DatabaseError):
+            return current.orig
+        current = current.__cause__
     return None
 
 
@@ -462,10 +463,11 @@ def migrate(*, caller: str = "cli") -> None:
                         if isinstance(refusal, SchemaRetryableError):
                             raise refusal from cause
                     raise MigrationFailedError(
-                        f"Legacy schema step failed: {error}; the failed step was rolled back "
-                        "but earlier legacy steps of this start may already be committed. Retry; "
-                        "if it fails again, reinstall the CAO release run before this one "
-                        "and report this (see docs/updating.md); "
+                        f"Legacy schema step failed: {error}; the failed step may be partly applied, "
+                        "and earlier legacy steps of this start may already be committed. Retry; "
+                        "if it fails again, reinstall the CAO 3.x release run before this one; "
+                        "if this release applied the baseline, do not downgrade. Report this "
+                        "(see docs/updating.md); "
                         f"database: {path}"
                     ) from error
                 except Exception as error:
@@ -476,9 +478,9 @@ def migrate(*, caller: str = "cli") -> None:
                             raise refusal from cause
                     raise MigrationFailedError(
                         f"Baseline verification failed: {error}; do not replace the current "
-                        "database with an older backup. Retry, or reinstall the CAO release "
-                        "run before this one "
-                        f"and report this (see docs/updating.md); database: {path}"
+                        "database with an older backup. Retry, or reinstall the CAO 3.x release "
+                        "run before this one; if this release applied the baseline, do not downgrade. "
+                        f"Report this (see docs/updating.md); database: {path}"
                     ) from error
             from cli_agent_orchestrator.clients.database import _restrict_db_file_permissions
 

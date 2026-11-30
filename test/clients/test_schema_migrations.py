@@ -5,6 +5,7 @@ import multiprocessing
 import os
 import signal
 import sqlite3
+import sys
 from contextlib import contextmanager
 from dataclasses import replace
 from test.clients.test_schema_upgrade_from_releases import SCHEMAS, assert_seeded, seed_all_tables
@@ -233,13 +234,13 @@ def test_restart_migrator_failure_does_not_advise_restore(
     with pytest.raises(migrations.SchemaError) as caught:
         database_module.init_db()
     message = str(caught.value).lower()
-    assert "rolled back" in message
+    assert "failed step may be partly applied" in message
     assert "earlier legacy steps" in message
     assert "database is unchanged" not in message
     assert "retry" in message
     assert "restore" not in message
     assert "manifest" not in message
-    assert "the CAO release run before this one" in str(caught.value)
+    assert "the CAO 3.x release run before this one" in str(caught.value)
     assert "recorded cao_version" not in str(caught.value)
     with sqlite3.connect(schema_db) as connection:
         assert (
@@ -268,6 +269,7 @@ def test_restart_failure_reports_earlier_committed_step(schema_db, monkeypatch):
     with pytest.raises(migrations.MigrationFailedError) as caught:
         database_module.init_db()
     assert "earlier legacy steps" in str(caught.value)
+    assert "failed step may be partly applied" in str(caught.value)
     with sqlite3.connect(schema_db) as connection:
         assert connection.execute(
             "SELECT name FROM sqlite_master WHERE name='earlier_legacy_step'"
@@ -286,7 +288,8 @@ def test_restart_cao_version_is_baseline_writer_not_last_started(schema_db, monk
     monkeypatch.setattr(database_module, "_migrate_memory_indexes", lambda: 1 / 0)
     with pytest.raises(migrations.MigrationFailedError) as caught:
         database_module.init_db()
-    assert "the CAO release run before this one" in str(caught.value)
+    assert "the CAO 3.x release run before this one" in str(caught.value)
+    assert "if this release applied the baseline, do not downgrade" in str(caught.value)
     assert "recorded cao_version" not in str(caught.value)
 
 
@@ -303,6 +306,34 @@ def test_sqlalchemy_wrapped_busy_retries_on_restart(schema_db, monkeypatch):
     finally:
         holder.execute("ROLLBACK")
         holder.close()
+        engine.dispose()
+
+
+def test_sqlalchemy_wrapped_busy_retries_on_upgrade(schema_db, monkeypatch):
+    with sqlite3.connect(schema_db) as connection:
+        connection.executescript((SCHEMAS / "v2.4.1.sql").read_text())
+    probe = Table("sqlalchemy_busy_upgrade", MetaData(), Column("id", Integer))
+    engine = create_engine(f"sqlite:///{schema_db}", connect_args={"timeout": 0.05})
+
+    def locked_create_all():
+        holder = sqlite3.connect(schema_db, isolation_level=None)
+        holder.execute("BEGIN IMMEDIATE")
+        try:
+            probe.create(bind=engine)
+        finally:
+            holder.execute("ROLLBACK")
+            holder.close()
+
+    monkeypatch.setattr(database_module, "_apply_legacy_schema", locked_create_all)
+    try:
+        with pytest.raises(
+            migrations.SchemaRetryableError, match="retry when SQLite is available"
+        ) as caught:
+            database_module.init_db()
+        assert "restore" not in str(caught.value).lower()
+        assert [(version, state) for version, state, _ in records(schema_db)] == [(1, "started")]
+        assert len(list((schema_db.parent / "backups").glob("*.db"))) == 1
+    finally:
         engine.dispose()
 
 
@@ -526,6 +557,50 @@ def test_unresolvable_related_keys_do_not_request_write_lock(schema_db, monkeypa
         database_module._RUNNING_LEGACY_MIGRATION.reset(token)
         holder.execute("ROLLBACK")
         holder.close()
+
+
+def test_resolvable_related_keys_request_write_lock(schema_db, monkeypatch):
+    database_module.init_db()
+    with sqlite3.connect(schema_db) as connection:
+        for key, related_keys in (("source", "target"), ("target", None)):
+            connection.execute(
+                "INSERT INTO memory_metadata "
+                "(id,key,memory_type,scope,scope_id,source_kind,file_path,tags,access_count,related_keys) "
+                "VALUES (?,?,?,?,?,?,?,?,0,?)",
+                (key, key, "project", "global", None, "native", f"/{key}", "", related_keys),
+            )
+    holder = sqlite3.connect(schema_db, isolation_level=None)
+    holder.execute("BEGIN IMMEDIATE")
+    real_connect = sqlite3.connect
+    statements = []
+
+    class TracedConnection(sqlite3.Connection):
+        def execute(self, sql, *args, **kwargs):
+            statements.append(sql)
+            return super().execute(sql, *args, **kwargs)
+
+    def quick_connect(*args, **kwargs):
+        kwargs["timeout"] = 0.05
+        kwargs["factory"] = TracedConnection
+        return real_connect(*args, **kwargs)
+
+    monkeypatch.setattr(sqlite3, "connect", quick_connect)
+    token = database_module._RUNNING_LEGACY_MIGRATION.set(True)
+    try:
+        with pytest.raises(sqlite3.OperationalError, match="database is locked"):
+            database_module._migrate_memory_relationships()
+        assert "BEGIN IMMEDIATE" in statements
+    finally:
+        database_module._RUNNING_LEGACY_MIGRATION.reset(token)
+        holder.execute("ROLLBACK")
+        holder.close()
+
+
+def test_backfill_probe_import_failure_fails_safe(schema_db, monkeypatch):
+    database_module.init_db()
+    monkeypatch.setitem(sys.modules, "cli_agent_orchestrator.services.memory_service", None)
+    with sqlite3.connect(schema_db) as connection:
+        assert database_module._legacy_relationship_backfill_pending(connection) is True
 
 
 def test_memory_metadata_read_failure_propagates_under_runner(schema_db):
@@ -845,7 +920,7 @@ def test_missing_required_unique_index_refuses_start(schema_db, monkeypatch):
     ) as refusal:
         database_module.init_db()
     assert "restore" not in str(refusal.value).lower()
-    assert "the CAO release run before this one" in str(refusal.value)
+    assert "the CAO 3.x release run before this one" in str(refusal.value)
 
 
 def test_missing_nonunique_index_only_warns(schema_db, monkeypatch, caplog):
