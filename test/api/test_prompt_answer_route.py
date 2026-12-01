@@ -41,15 +41,42 @@ def test_hermes_other_with_double_space_is_not_a_chip():
     assert prompt_chip_answers("hermes", output) == ["1", "2", "3"]
 
 
+@pytest.mark.parametrize("indent", [100, 242, 250, 253])
+def test_hermes_other_with_long_indent_is_not_a_chip(indent):
+    output = (
+        "Hermes needs your input\n1. One\n2. Two\n3. Three\n"
+        + " " * indent
+        + "4. Other (type your answer)"
+    )
+    assert prompt_chip_answers("hermes", output) == ["1", "2", "3"]
+
+
+def test_hermes_window_does_not_turn_partial_line_into_choice():
+    header = "Hermes needs your input\nprose prose "
+    rows = "\n1. One\n2. Two\n3. Three\n4. Other (type your answer)"
+    filler = "w" * (32768 - len("4. stale\n") - len(rows) - 1) + "\n"
+    output = header + "4. stale\n" + filler + rows
+    assert output[-32768:].startswith("4. stale\n")
+    assert prompt_chip_answers("hermes", output) == ["1", "2", "3"]
+
+
 def test_hermes_uses_latest_picker():
     old = "Hermes needs your input\n1. One\n2. Two\n3. Three\n4. Four\n"
     new = "Hermes needs your input\n1. New one\n2. New two\n"
     assert prompt_chip_answers("hermes", old + new) == ["1", "2"]
 
 
-@pytest.mark.parametrize("whitespace", [" ", "\t"])
-def test_hermes_long_whitespace_is_bounded(client, whitespace):
-    output = "Hermes needs your input\n" + whitespace * 32000 + "\n1. One\n2. Two\n"
+@pytest.mark.parametrize(
+    "body",
+    [
+        " " * 32000,
+        "\t" * 32000,
+        "\n".join([" " * 255] * 127),
+        "\n".join(["│" + " " * 254] * 127),
+    ],
+)
+def test_hermes_long_whitespace_is_bounded(client, body):
+    output = "Hermes needs your input\n" + body + "\n1. One\n2. Two\n"
     start = time.perf_counter()
     assert prompt_chip_answers("hermes", output) == ["1", "2"]
     assert time.perf_counter() - start < 0.1
