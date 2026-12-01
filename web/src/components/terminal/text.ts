@@ -1,4 +1,4 @@
-const CONTROL_STRING = /\x1b(?:\]|P|_|\^|X)[^\x07\x1b]*(?:\x07|\x1b\\)/y
+const CONTROL_STRING = /\x1b(?:\]|_|\^|X)[^\x07\x1b]*(?:\x07|\x1b\\)/y
 const CSI = /\x1b\[([\x30-\x3f]*)(?:[\x20-\x2f]*)([\x40-\x7e])/y
 const ESC = /\x1b(?:[()][A-Za-z0-9]|[=>78DEHMc])/y
 
@@ -11,6 +11,15 @@ export function cleanTerminalText(text: string): string {
   for (let index = 0; index < text.length;) {
     const character = text[index]
     if (character === '\x1b') {
+      if (text[index + 1] === 'P') {
+        let end = index + 2
+        while (end < text.length && end - index < 4096) {
+          if (text[end] === '\x1b' && text[end + 1] === '\\') { end += 2; break }
+          end++
+        }
+        index = end
+        continue
+      }
       CONTROL_STRING.lastIndex = index
       CSI.lastIndex = index
       ESC.lastIndex = index
@@ -50,7 +59,7 @@ export function cleanTerminalText(text: string): string {
       let end = index
       while (text[end] === '\r') end++
       if (text[end] === '\n') { index = end; continue }
-      line = ''; column = 0; index = end; continue
+      column = 0; index = end; continue
     }
     if (character === '\n') { nextLine(); continue }
     if (character === '\b') { column = Math.max(0, column - 1); continue }

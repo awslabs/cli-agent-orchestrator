@@ -58,9 +58,21 @@ describe('lastLines and cleanTerminalText', () => {
   it('renders cursor redraws, bare carriage returns, private CSI and string controls', () => {
     expect(cleanTerminalText('old\rnew\x1b[3;2Hnext\x1b[>4:2m\x1bPsecret\x1b\\\x1b_ignored\x1b\\')).toBe('new\nnext')
     expect(cleanTerminalText('old\r\x1b[2Knew')).toBe('new')
-    expect(cleanTerminalText('longer output\rshort')).toBe('short')
+    expect(cleanTerminalText('longer output\rshort')).toBe('shortr output')
+    expect(cleanTerminalText('last line\r')).toBe('last line')
     expect(cleanTerminalText('before\x1b[?25l\x1b[<4m\x1b[=2m\x1b[1:2m after')).toBe('before after')
     expect(cleanTerminalText('a\x1b]0;title\x1b\\b\x1b^private\x1b\\c\x1b_ignored\x07d')).toBe('abcd')
+  })
+
+  it('keeps the real Claude Code permission menu and strips tmux DCS wrappers', () => {
+    const directory = existsSync('test/providers/fixtures') ? 'test' : '../test'
+    const capture = readFileSync(`${directory}/providers/fixtures/claude_code_2332_write_permission_prompt_raw.txt`, 'utf-8')
+    const cleaned = cleanTerminalText(capture)
+    expect(cleaned).toContain('Create file')
+    expect(cleaned).toContain('1. Yes')
+    expect(cleaned).toContain('3. No')
+    expect(cleaned).not.toContain(']9;Claude needs your permission')
+    expect(cleaned).not.toContain(']11;?')
   })
 
   it('cleans real Vim pipe-pane bytes before they reach the log', () => {

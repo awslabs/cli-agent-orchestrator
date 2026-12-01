@@ -114,6 +114,8 @@ test('reply: open an agent from Home, read its latest output, and send a message
 test('answer: a waiting agent gets an answer bar with quick replies', async ({ page }) => {
   await openAgentFromHome(page, 'reviewer', 'review01')
   await expect(page.getByRole('region', { name: 'Agent reviewer' }).getByText('Awaiting Input')).toBeVisible()
+  await expect(page.getByText('This is a menu: use the arrow keys and Enter, or Esc to refuse.')).toBeVisible()
+  await expect(page.getByRole('textbox', { name: 'Answer for the agent' })).toHaveCount(0)
   await expect(page.getByRole('log', { name: 'Latest output' })).toContainText('Apply the suggested fix to App.tsx?')
   const replies = page.getByRole('group', { name: 'Quick replies' })
   await expect(replies).toBeVisible()
@@ -134,15 +136,15 @@ test('answer: a waiting agent gets an answer bar with quick replies', async ({ p
 })
 
 test('the message bar and the last output line stay above the soft keyboard', async ({ page }) => {
-  await openAgentFromHome(page, 'reviewer', 'review01')
+  await openAgentFromHome(page, 'developer', 'alpha001')
   const vh = page.viewportSize()!.height
   const keyboard = Math.round(vh * 0.45)
-  await page.getByRole('textbox', { name: 'Answer for the agent' }).tap()
+  await page.getByRole('textbox', { name: 'Message to the agent' }).tap()
   await page.evaluate(k => (window as unknown as { __keyboard: (k: number) => void }).__keyboard(k), keyboard)
   const visibleBottom = vh - keyboard
   const send = page.getByRole('button', { name: 'Send' })
   await expect.poll(async () => (await send.boundingBox())!.y + (await send.boundingBox())!.height).toBeLessThanOrEqual(visibleBottom + 0.5)
-  const bar = (await page.getByRole('textbox', { name: 'Answer for the agent' }).boundingBox())!
+  const bar = (await page.getByRole('textbox', { name: 'Message to the agent' }).boundingBox())!
   expect(bar.y + bar.height).toBeLessThanOrEqual(visibleBottom + 0.5)
   const log = (await page.getByRole('log', { name: 'Latest output' }).boundingBox())!
   expect(log.height).toBeGreaterThan(20)
@@ -208,7 +210,7 @@ test('form fields are at least 16 px, so iOS does not zoom on focus', async ({ p
     await page.waitForLoadState('networkidle')
     await collect(tab)
   }
-  expect(sizes.length).toBeGreaterThan(4)
+  expect(sizes.length).toBeGreaterThanOrEqual(4)
   const small = sizes.filter(s => parseFloat(s.split('=').pop()!) < 16)
   expect(small, sizes.join('\n')).toEqual([])
 })

@@ -1,3 +1,4 @@
+import re
 from pathlib import Path
 from unittest.mock import patch
 
@@ -16,10 +17,34 @@ def clear_answered_generations():
 @pytest.mark.parametrize(
     ("provider", "answer", "output", "keys", "inputs"),
     [
-        ("hermes", "1", "Hermes needs your input", ["Enter"], []),
-        ("hermes", "2", "Hermes needs your input", ["Down", "Enter"], []),
-        ("hermes", "3", "Hermes needs your input\n↑/↓ to select", ["Down", "Down", "Enter"], []),
-        ("hermes", "4", "Hermes needs your input", ["Down", "Down", "Down", "Enter"], []),
+        (
+            "hermes",
+            "1",
+            "Hermes needs your input\n1. One\n2. Two\n3. Three\n4. Four",
+            ["Enter"],
+            [],
+        ),
+        (
+            "hermes",
+            "2",
+            "Hermes needs your input\n1. One\n2. Two\n3. Three\n4. Four",
+            ["Down", "Enter"],
+            [],
+        ),
+        (
+            "hermes",
+            "3",
+            "Hermes needs your input\n1. One\n2. Two\n3. Three\n4. Four\n↑/↓ to select",
+            ["Down", "Down", "Enter"],
+            [],
+        ),
+        (
+            "hermes",
+            "4",
+            "Hermes needs your input\n1. One\n2. Two\n3. Three\n4. Four",
+            ["Down", "Down", "Down", "Enter"],
+            [],
+        ),
         ("hermes", "o", "[o]nce | [s]ession", [], ["o"]),
         (
             "codex",
@@ -146,7 +171,12 @@ def test_real_claude_permission_menu_refuses_number_instead_of_entering_first_ro
 @pytest.mark.parametrize(
     "provider,output,expected",
     [
-        ("hermes", "Hermes needs your input", ["1", "2", "3", "4"]),
+        (
+            "hermes",
+            "Hermes needs your input\n1. One\n2. Two\n3. Three\n4. Four",
+            ["1", "2", "3", "4"],
+        ),
+        ("hermes", "Hermes needs your input\n1. One\n2. Two", ["1", "2"]),
         ("hermes", "[o]nce | [s]ession", ["o"]),
         ("hermes", "Choice [o/s/D]:", ["o"]),
         ("claude_code", "❯ 1. Yes\n  2. Yes, and remember\n  3. No", []),
@@ -165,6 +195,79 @@ def test_answer_options_are_from_the_server_mapping(client, provider, output, ex
         response = client.get("/terminals/abcd1234/answer-options")
         assert response.status_code == 200
         assert response.json() == {"answers": expected}
+
+
+def test_stale_clarify_does_not_override_new_approval(client):
+    output = "Hermes needs your input\n1. Alpha\n2. Beta\nOther (type below)\nChoice [o/s/a/D]:"
+    with patch("cli_agent_orchestrator.api.main.terminal_service") as service:
+        service.get_terminal.return_value = {
+            "status": "waiting_user_answer",
+            "provider": "hermes",
+            "status_generation": 7,
+        }
+        service.get_output.return_value = output
+        response = client.get("/terminals/abcd1234/answer-options")
+        assert response.json() == {"answers": ["o"]}
+
+
+def test_answer_options_require_waiting_status(client):
+    with patch("cli_agent_orchestrator.api.main.terminal_service") as service:
+        service.get_terminal.return_value = {
+            "status": "processing",
+            "provider": "hermes",
+            "status_generation": 7,
+        }
+        service.get_output.return_value = "Choice [o/s/D]:"
+        response = client.get("/terminals/abcd1234/answer-options")
+        assert response.json() == {"answers": []}
+        service.get_output.assert_not_called()
+
+
+def test_web_chip_labels_equal_server_answer_vocabulary():
+    from cli_agent_orchestrator.services.prompt_answer_service import prompt_chip_answers
+
+    source = (
+        Path(__file__).resolve().parents[2] / "web/src/components/mobile/MessageBar.tsx"
+    ).read_text()
+    web_answers = set(
+        re.findall(
+            r"text: '([^']+)'", source.split("const ANSWERS:", 1)[1].split("const KEYS:", 1)[0]
+        )
+    )
+    codex_modal = (
+        Path(__file__).resolve().parents[1] / "providers/fixtures/codex_approval_modal_raw.txt"
+    ).read_text(encoding="utf-8")
+    server_answers = set(prompt_chip_answers("codex", codex_modal))
+    server_answers.update(
+        prompt_chip_answers("hermes", "Hermes needs your input\n1. One\n2. Two\n3. Three\n4. Four")
+    )
+    server_answers.update(prompt_chip_answers("hermes", "Choice [o/s/D]:"))
+    assert web_answers == server_answers
+
+
+@pytest.mark.parametrize("answer", ["3", "no"])
+def test_real_claude_menu_refuses_typed_answer_without_any_send(client, answer):
+    output = (
+        (
+            Path(__file__).resolve().parents[1]
+            / "providers/fixtures/claude_code_2332_write_permission_prompt_raw.txt"
+        )
+        .read_bytes()
+        .decode("utf-8")
+    )
+    with patch("cli_agent_orchestrator.api.main.terminal_service") as service:
+        service.get_terminal.return_value = {
+            "status": "waiting_user_answer",
+            "provider": "claude_code",
+            "status_generation": 7,
+        }
+        service.get_output.return_value = output
+        response = client.post(
+            "/terminals/abcd1234/answer", json={"answer": answer, "status_generation": 7}
+        )
+        assert response.status_code == 422
+        service.dispatch_input.assert_not_called()
+        service.send_special_key.assert_not_called()
 
 
 def test_blocked_key_does_not_spend_generation(client):
@@ -270,7 +373,7 @@ def test_hermes_key_failure_mid_sequence_spends_generation(client):
             "provider": "hermes",
             "status_generation": 7,
         }
-        service.get_output.return_value = "Hermes needs your input"
+        service.get_output.return_value = "Hermes needs your input\n1. One\n2. Two"
         service.send_special_key.side_effect = [True, RuntimeError("tmux failure")]
         failed = client.post(
             "/terminals/abcd1234/answer", json={"answer": "2", "status_generation": 7}

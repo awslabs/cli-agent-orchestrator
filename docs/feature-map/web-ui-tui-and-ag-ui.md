@@ -9,8 +9,9 @@
 - Prompt chips are offered only for recognized provider/prompt combinations:
   Hermes clarify choices and once approval, and Codex's verified approval modal
   shortcuts. Claude Code menus and unknown prompts have no answer chips; users
-  can still type an answer or use navigation keys. `/answer` refuses unmapped
-  chips with 422; ordinary typed messages use `/input`.
+  must use arrow keys and Enter or Esc to refuse. While waiting, typed answers
+  use guarded `/answer` only for mapped prompts; it refuses unmapped answers
+  with 422. Ordinary messages when not waiting use `/input`.
 
 ## How a user reaches it
 

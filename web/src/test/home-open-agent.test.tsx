@@ -40,6 +40,18 @@ afterEach(() => {
 })
 
 describe('Home opens an agent', () => {
+  it('stops the session poll while suspended and resumes on return', async () => {
+    const read = vi.mocked(api.getSession)
+    const { rerender } = render(<DashboardHome onNavigate={vi.fn()} suspended />)
+    await settle()
+    expect(read).not.toHaveBeenCalled()
+    rerender(<DashboardHome onNavigate={vi.fn()} suspended={false} />)
+    await settle()
+    expect(read).toHaveBeenCalledTimes(1)
+    rerender(<DashboardHome onNavigate={vi.fn()} suspended />)
+    await act(async () => { await vi.advanceTimersByTimeAsync(6000) })
+    expect(read).toHaveBeenCalledTimes(1)
+  })
   it('opens the agent detail from its name and id', async () => {
     const onOpenAgent = vi.fn()
     render(<DashboardHome onNavigate={vi.fn()} onOpenAgent={onOpenAgent} />)

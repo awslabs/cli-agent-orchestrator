@@ -31,6 +31,7 @@ const ANSWERS: { label: string; name: string; text: string }[] = [
   { label: '4', name: 'Answer 4', text: '4' },
   { label: 'y', name: 'Answer y', text: 'y' },
   { label: 'n', name: 'Answer n', text: 'n' },
+  { label: 'p', name: 'Answer p', text: 'p' },
   { label: 'Approve once', name: 'Approve once', text: 'o' },
 ]
 
@@ -58,6 +59,7 @@ export function MessageBar({ terminalId, waiting, statusGeneration, onSent }: Me
   const [sending, setSending] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [answeredGeneration, setAnsweredGeneration] = useState<number | null>(null)
+  const [navigatedGeneration, setNavigatedGeneration] = useState<number | null>(null)
   const [options, setOptions] = useState<string[]>([])
   const shownFor = useRef(terminalId)
 
@@ -77,6 +79,7 @@ export function MessageBar({ terminalId, waiting, statusGeneration, onSent }: Me
     setText(readDraft(terminalId))
     setError(null)
     setAnsweredGeneration(null)
+    setNavigatedGeneration(null)
   }, [terminalId])
 
   const change = (next: string) => {
@@ -104,19 +107,25 @@ export function MessageBar({ terminalId, waiting, statusGeneration, onSent }: Me
   const send = () => {
     const message = text.trim()
     if (!message || sending) return
+    if (waiting && (statusGeneration == null || options.length === 0 || (navigatedGeneration === statusGeneration && /^[1-4]$/.test(message)))) return
     void deliver(async () => {
-      await api.sendInput(terminalId, message)
-      if (waiting && statusGeneration != null) setAnsweredGeneration(statusGeneration)
+      if (waiting) {
+        await api.answerPrompt(terminalId, { answer: message }, statusGeneration!)
+        setAnsweredGeneration(statusGeneration!)
+      } else {
+        await api.sendInput(terminalId, message)
+      }
     }, true)
   }
 
   const label = waiting ? 'Answer for the agent' : 'Message to the agent'
+  const menuHint = waiting && (statusGeneration == null || options.length === 0 || (navigatedGeneration === statusGeneration && options.every(option => /^[1-4]$/.test(option))))
 
   return (
     <div className="shrink-0 border-t border-gray-800 bg-gray-900 px-3 pt-2 pb-[max(0.5rem,env(safe-area-inset-bottom))]">
       {waiting && statusGeneration != null && answeredGeneration !== statusGeneration && (
         <div role="group" aria-label="Quick replies" className="-mx-3 mb-2 flex flex-nowrap gap-2 overflow-x-auto overscroll-x-contain px-3">
-          {ANSWERS.filter(a => options.includes(a.text)).map(a => (
+          {ANSWERS.filter(a => options.includes(a.text) && !(navigatedGeneration === statusGeneration && /^[1-4]$/.test(a.text))).map(a => (
             <button key={a.name} type="button" aria-label={a.name} disabled={sending} className={CHIP}
               onClick={() => void deliver(async () => {
                 await api.answerPrompt(terminalId, { answer: a.text }, statusGeneration)
@@ -129,6 +138,7 @@ export function MessageBar({ terminalId, waiting, statusGeneration, onSent }: Me
             <button key={k.name} type="button" aria-label={k.name} disabled={sending} className={`${CHIP} text-gray-300`}
               onClick={() => void deliver(async () => {
                 await api.answerPrompt(terminalId, { key: k.key }, statusGeneration)
+                if (k.key === 'Up' || k.key === 'Down') setNavigatedGeneration(statusGeneration)
                 if (k.key !== 'Up' && k.key !== 'Down') setAnsweredGeneration(statusGeneration)
               }, false)}>
               {k.label}
@@ -137,7 +147,7 @@ export function MessageBar({ terminalId, waiting, statusGeneration, onSent }: Me
         </div>
       )}
       {error && <p role="alert" className="mb-2 text-sm text-red-300">{error}</p>}
-      <div className="flex items-center gap-2">
+      {menuHint ? <p className="min-h-11 text-sm text-gray-300">This is a menu: use the arrow keys and Enter, or Esc to refuse.</p> : <div className="flex items-center gap-2">
         <input
           type="text"
           aria-label={label}
@@ -163,7 +173,7 @@ export function MessageBar({ terminalId, waiting, statusGeneration, onSent }: Me
         >
           <Send size={18} aria-hidden="true" />
         </button>
-      </div>
+      </div>}
     </div>
   )
 }

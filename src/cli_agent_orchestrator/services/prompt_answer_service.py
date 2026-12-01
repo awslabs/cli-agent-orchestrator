@@ -1,5 +1,6 @@
 """Provider-aware dispatch for answers to interactive terminal prompts."""
 
+import re
 import time
 from typing import Callable, Dict, Optional
 
@@ -20,18 +21,34 @@ def validate_answer(answer: str) -> Optional[str]:
 
 def prompt_chip_answers(provider: str, output: str) -> list[str]:
     if provider == "hermes":
-        if any(
-            marker in output
+        clarify = max(
+            output.rfind(marker)
             for marker in (
                 "Hermes needs your input",
                 "Other (type your answer)",
                 "Other (type below)",
                 "↑/↓ to select",
             )
-        ):
-            return ["1", "2", "3", "4"]
-        if "[o]nce" in output or "Choice [o/s/D]:" in output:
+        )
+        approval = max(
+            output.rfind(marker)
+            for marker in (
+                "[o]nce",
+                "Choice [o/s/D]:",
+                "Choice [o/s/a/D]:",
+            )
+        )
+        if approval > clarify:
             return ["o"]
+        if clarify >= 0:
+            start = output.rfind("Hermes needs your input")
+            rows = {
+                int(match.group(1))
+                for match in re.finditer(
+                    r"(?m)^\s*[❯›>]?\s*([1-4])[.)]\s+", output[max(0, start) :]
+                )
+            }
+            return [str(index) for index in range(1, 5) if set(range(1, index + 1)) <= rows]
     if (
         provider == "codex"
         and "Press enter to confirm or esc to cancel" in output
