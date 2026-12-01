@@ -29,7 +29,7 @@ three jobs:
 | Job | Token permissions | What it does |
 | --- | --- | --- |
 | `prepare` | `contents: read`, `pull-requests: read` | Reads the PR, and for `auto` chooses the reviewers. A closed PR fails the run. A draft PR is skipped. |
-| `review` | `contents: read`, `copilot-requests: write` | Runs in the `ai-review` environment, which holds the engine secret. One `review` job of each engine runs at a time. Checks out the PR head as files, writes the diff, starts `cao-server` and runs the CAO workflow [`pr_review.py`](pr_review.py). Then it stops the agents, prints the [logs](#logs), checks the result for credentials and shows the review in the run summary. |
+| `review` | `contents: read`, `copilot-requests: write` | Runs in the `ai-review` environment, which holds the engine secret. By default, two `review` jobs of each engine run at a time, one in each slot (see [Run a review](#run-a-review)). Checks out the PR head as files, writes the diff, starts `cao-server` and runs the CAO workflow [`pr_review.py`](pr_review.py). Then it stops the agents, prints the [logs](#logs), checks the result for credentials and shows the review in the run summary. |
 | `publish` | `contents: read`, `pull-requests: write`, `checks: write`, `actions: write` | Validates `review.json` and reads the PR again. Then it posts or updates the review comment, adds a neutral check run to the reviewed head, and does the [actions on the PR](#actions-on-the-pr). If the review did not finish or was not posted, it adds a neutral check run that says so. It skips with no check run in two cases: the PR is now a draft, or a newer run posted the comment. It runs no agent. |
 
 The `reviewers` input selects the seats.
@@ -294,12 +294,35 @@ the earlier run, and a cancelled run posts nothing. If an earlier run still
 reaches `publish` after a later run posted, it sees the newer run ID in the
 comment marker and posts nothing.
 
-Only one `review` job of each engine runs at a time, across all PRs, so that the
-runs do not share the rate limits of the engine accounts. The `review` jobs of
-other runs with the same engine wait, in the order in which they began to wait.
-GitHub keeps at most 100 waiting jobs and cancels a job past that limit. The
-time limit of a job starts when the job starts. A job that waited still reviews
-the head that `prepare` read, so a long wait can make the result stale.
+By default, at most two `review` jobs of each engine run at a time, across all
+PRs. To change the number, set the repository variable `PR_REVIEW_SLOTS` to a
+whole number of 1 or more, with no leading zero and at most 18 digits:
+
+```bash
+gh variable set PR_REVIEW_SLOTS --body 4 --repo OWNER/REPO
+```
+
+`prepare` puts each run in a slot from its run number: the slot is the
+remainder of the run number divided by the number of slots. Each engine has its
+own slots. In each slot, one `review` job of each engine runs at a time. The
+`review` jobs of other runs of that engine in the same slot wait, in the order
+in which they began to wait. A job waits for its own slot, even when another
+slot is free. Every run of the workflow takes the next run number, also a run
+of the other engine and a run that ends in `prepare`, for example for a draft
+PR. So two runs of one engine that start one after another can get the same
+slot, and the second run waits. A change of the variable applies to the runs
+that start after it. If the value is not a whole number of 1 or more, with no
+leading zero and at most 18 digits, `prepare` fails. The limit of 18 digits keeps the number in the range of bash arithmetic.
+GitHub keeps at most 100 waiting jobs in each slot and cancels a job past that
+limit. The time limit of a job starts when the job starts. A job that waited
+still reviews the head that `prepare` read, so a long wait can make the result
+stale.
+
+The running jobs share the rate limits and the quota of the engine accounts.
+In panel mode, each job runs two seats at the same time. A `kiro_cli` run uses
+a key picked at random, so two runs can use the same key. To spread the load,
+add more Kiro keys before you add slots (see
+[Add the secret of the engine](#1-add-the-secret-of-the-engine)).
 
 Each run reviews one head SHA against one base branch. If the PR head moves or
 the base branch changes during the run, `publish` still posts the review for the
@@ -469,8 +492,11 @@ profiles and the PR, and all three come from the dispatched ref.
 - To act on the PR, `publish` reads at most 1,000 reviews of the PR and 1,000
   waiting runs of the repository.
   Past a limit, the action fails, and the log says what it did not do.
-- One `review` job of each engine runs at a time. At most 100 jobs wait, and
-  GitHub cancels a job past that limit.
+- One `review` job of each engine runs at a time in each slot. There are two
+  slots, or the number in `PR_REVIEW_SLOTS`. A job waits for its own slot, even
+  when another slot is free. Two runs of one engine can get the same slot,
+  because every run of the workflow takes a run number. At most 100 jobs wait
+  in each slot, and GitHub cancels a job past that limit.
 - `print-logs` reads at most the last 128,000 bytes of each file. It shows at
   most the last 200 lines and 32,000 characters of each part.
 
@@ -526,7 +552,7 @@ error, the last message and the end of the transcript (see [Logs](#logs)).
 | `The … account does not offer the model …` | The account of the key that the message names cannot use this model. For example, an administrator did not approve the model, or the model is not available in the geography of the account. Select a model from the list in the message. Then change `KIRO_MODEL_A` or `KIRO_MODEL_B`, or set the input. |
 | `Blocked: … no reviewer returned a valid report: reviewer-a: no report: the step ended in state failed; the step call failed: HTTP 400` | CAO refused to start the agent. With `kiro_cli`, a key that Kiro does not accept starts the terminal UI with no model in its status row, and CAO refuses that terminal. Check the key, the subscription and the administrator settings. |
 | `… no report: the agent did not call workflow_return` | The seat ended with no report. With `copilot_cli`, the usual cause is that Copilot has no authentication. A governance rule that blocks the `cao-mcp-server` MCP server has the same result. A model can also cause it: in tests with `kiro_cli`, Kimi K3 sent malformed tool arguments, and Kiro stopped the seat (see [Models](#models)). Test another model with the `model_a` or `model_b` input. The transcript of the seat shows where it stopped. |
-| `… no report: the step ended in state failed (error); the step call failed: HTTP 502 (error)` | The agent terminal showed an error. With `copilot_cli`, the usual cause is that GitHub refused the Copilot request. If the organization policy is off, Copilot CLI refuses the job token with `Access denied by policy settings`. Turn on the policy, or set the `COPILOT_GITHUB_TOKEN` secret with the "Copilot Requests" permission. With `kiro_cli`, the terminal showed a Kiro error text: for example a rate limit, a usage limit, a model that is not available, or an expired login. The transcript shows the text. Wait, or use another key or model. CAO finds these texts anywhere in the terminal, so a file or an answer that quotes one also gives this state. |
+| `… no report: the step ended in state failed (error); the step call failed: HTTP 502 (error)` | The agent terminal showed an error. With `copilot_cli`, the usual cause is that GitHub refused the Copilot request. If the organization policy is off, Copilot CLI refuses the job token with `Access denied by policy settings`. Turn on the policy, or set the `COPILOT_GITHUB_TOKEN` secret with the "Copilot Requests" permission. With `kiro_cli`, the terminal showed a Kiro error text: for example a rate limit, a usage limit, a model that is not available, an expired login, or a response stream that failed. The transcript shows the text. Wait, or use another key or model. CAO finds these texts anywhere in the terminal, so a file or an answer that quotes one also gives this state. |
 | `… (second try; first try: …)` | The seat returned no valid report, so it ran once more. The text before the parenthesis is the result of the second try. In the logs, the step ID of the second try ends in `-retry`. |
 | `Not shown: it holds a credential or a token pattern: …` | `print-logs` did not show a part of the logs. The line names the credential or the pattern, never the value. A token pattern can come from the PR, for example a test fixture. If the line names a credential of the step, the agent terminal showed its value: rotate that credential. |
 | `Blocked: the checkout is not the head_sha of pr.json` | The checkout holds another commit, or the evidence folder is from another `prepare`. Check out the `head_sha` of `pr.json`, or use the evidence folder that matches the checkout. In the workflow, the checkout and `pr.json` come from the same `prepare`, so this message shows a defect. |

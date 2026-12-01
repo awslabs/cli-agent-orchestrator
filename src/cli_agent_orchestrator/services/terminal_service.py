@@ -5576,17 +5576,9 @@ def redeliver_dropped_message_with_boundary(
         # highlighted, answering a question reserved for a human, with no text
         # involved at all.
         #
-        # Today this branch happens to be unreachable with a prompt open: on
-        # every real capture in test/providers/fixtures the dialog replaces the
-        # composer box, so ``extract_current_composer`` returns None for the only
-        # two providers that both block dialogs and read a composer (claude_code
-        # and codex -- the overlap is enumerated in
-        # test/services/test_inbox_service.py's
-        # TestDialogGuardCoversSubmitRecovery). But that is a property of those
-        # two extractors, not an invariant: the moment one of them learns to read
-        # the composer under an overlaying permission prompt, this Enter starts
-        # answering dialogs. Check the guard here rather than inherit it by
-        # coincidence.
+        # On most recorded dialog captures the composer disappears. A dialog
+        # can also overlay a composer that remains readable, so guard the
+        # bare Enter even when a provider extracted the current draft.
         #
         # The pane check is here for the reason it is in ``dispatch_input``: on
         # a native-status backend that status can read ready with a dialog open.
@@ -7917,7 +7909,8 @@ def _delete_terminal_locked(
     The caller must hold ``session_lifecycle_lock`` for the terminal's session
     (or know there is no row to race with); this function takes no lock. It never
     emits ``post_kill_terminal``: ``registry`` only reaches the delegation notice.
-    The two herdr callers pass no registry, so they emitted nothing before either.
+    Its callers (the two herdr handlers and the script runner's orphan sweep) pass
+    no registry, so they emitted nothing before either.
     """
     return _teardown_terminal_locked(terminal_id, registry, end_reason=end_reason)[0]
 

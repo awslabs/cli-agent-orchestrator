@@ -129,7 +129,7 @@ flowchart TD
     Prepare --> Open{"PR state"}
     Open -->|"Closed"| Blocked["Blocked: the job fails"]
     Open -->|"Draft"| Skipped["Skipped"]
-    Open -->|"Open and ready"| Queue["Wait while a review job of the same engine runs"]
+    Open -->|"Open and ready"| Queue["Wait while a review job of the same engine runs in the same slot"]
     Queue --> Setup["review, in the ai-review environment:<br/>check out the head as files, write the diff"]
     Setup --> Models["kiro_cli: check that the account offers each pinned model"]
     Models --> Server["Start cao-server with only the engine credential"]
@@ -299,7 +299,7 @@ reason given. "Later" means work after this design.
 | No policy text in the prompts | Two copies drift. The prompts keep only the safety rules, which a policy change must not weaken. |
 | The panel for the first review of a PR and after a review with many accepted P1 or P2 findings; one agent otherwise | The owners chose this rule instead of a choice at each dispatch. A first review has no earlier check of the PR, and many blocking findings show a risky PR, so the panel checks each finding again. A later round with few findings uses one agent, which uses less of the account quota. The step 11 eval can change the rule. |
 | Run a seat with no valid report once more, in the time that is left | One failed try, for example after a rate limit or a missed `workflow_return`, Blocked a single review. The second try has the same prompt and only the time that is left of the step timeout, so a phase takes no longer than before. More tries, or a new full timeout, were rejected, because they make a phase longer. |
-| One `review` job of each engine at a time, in a queue | Runs at once share the rate limits and the quota of the engine accounts. `queue: max` lets the other jobs wait instead of being cancelled. `cancel-in-progress` was rejected, because it cancels a running review. |
+| A set number of `review` jobs of each engine at a time, one in each slot, in a queue | One job at a time made a review of many PRs slow. Runs at once share the rate limits and the quota of the engine accounts, so a maintainer sets the number in the repository variable `PR_REVIEW_SLOTS`, and the default is two. A GitHub concurrency group runs one job at a time, so each slot is a group. `prepare` picks the slot from the run number, so consecutive run numbers use the slots in turn. Every run takes a run number, also a run of the other engine and a run that ends in `prepare`, so two runs of one engine can get the same slot while another slot is free. A choice of a free slot was rejected, because it must read the running jobs, and two runs can read them at the same time and pick the same slot. The run number needs no read. `queue: max` lets the other jobs wait instead of being cancelled. `cancel-in-progress` was rejected, because it cancels a running review. |
 | Print the agent logs in the job log | A Blocked review must give its cause without a new run. The job log of a public repository is public, so the step shows only bounded tails with no escape codes, does not show a part that holds a credential value or a token pattern, and turns off workflow commands while it shows agent text. |
 | One comment updated in place, not a PR review | A PR review cannot be removed from the timeline, so each run adds one. #1350 asks for one comment. The change request is a short PR review that links to the comment, at most one for each head. |
 | No inline comments | Inline comments add a thread for each finding on each run. A finding outside the head commit is dropped and makes the review Incomplete, so a reader sees the gap. |
@@ -328,7 +328,7 @@ them.
 
 | Evidence layer | Required coverage |
 | --- | --- |
-| Unit tests | `test/test_pr_review_workflow.py`: the policy file, the schemas, single and panel mode, the `auto` choice of the reviewers, the second try of a seat, the wait for a step that ends after its step call, coverage, risk, dropped findings, the verdict rules, safe text, the read-only grant of the seat profiles, the safety rules in each prompt, the publisher checks, a refusing case for each condition that blocks either script, the comment update and the 5,000-comment limit, the neutral check, the change request and its dismissal, the CI run approval, the assignee, a failed action, the workflow permissions and triggers, the queue of each engine, the policy and seat lines, the log steps and the bounds and scan of `print-logs`, and the shared constants. `test/test_codeowners_risk.py`: the code owners of `REVIEW.md` and `.github/pr-review/`. `test/providers/test_kiro_cli_unit.py`: the Kiro error texts. |
+| Unit tests | `test/test_pr_review_workflow.py`: the policy file, the schemas, single and panel mode, the `auto` choice of the reviewers, the second try of a seat, the wait for a step that ends after its step call, coverage, risk, dropped findings, the verdict rules, safe text, the read-only grant of the seat profiles, the safety rules in each prompt, the publisher checks, a refusing case for each condition that blocks either script, the comment update and the 5,000-comment limit, the neutral check, the change request and its dismissal, the CI run approval, the assignee, a failed action, the workflow permissions and triggers, the slots and the queue of each engine, the policy and seat lines, the log steps and the bounds and scan of `print-logs`, and the shared constants. `test/test_codeowners_risk.py`: the code owners of `REVIEW.md` and `.github/pr-review/`. `test/providers/test_kiro_cli_unit.py`: the Kiro error texts. |
 | Static checks | The CI Code Quality job runs `black`, `isort` and the `ruff` dead-code gate on both scripts. The zizmor workflow audits `pr-review.yml`. The Markdown link check covers the docs. No CI job runs `mypy` or `actionlint` on these files. |
 | Live run | A dispatch for a real PR with `reviewers=single`. It creates or updates one comment, adds one neutral check to the reviewed head, and reports each action on the PR. The comment shows the policy SHA-256 and the coverage of each check. A dispatch with the default `auto` gives the choice and its reason in the `prepare` log. |
 | Calibration | The step 11 eval of #1350: 12 to 30 labelled cases from past PRs. It scores `single` and `panel` on the same cases. It can change the default and the `auto` rule, and it decides any automatic trigger. |
@@ -351,8 +351,12 @@ every layer has passed.
 - GitHub still links a bare URL in agent text.
 - A second try of a seat gets only the time that is left of its step timeout.
   A seat that failed late gets no second try.
-- One `review` job of each engine runs at a time. At most 100 jobs wait, and
-  GitHub cancels a job past that limit. A long wait can make the result stale.
+- One `review` job of each engine runs at a time in each slot. There are two
+  slots, or the number in `PR_REVIEW_SLOTS`. A job waits for its own slot, even
+  when another slot is free. Two runs of one engine can get the same slot,
+  because every run of the workflow takes a run number. At most 100 jobs wait
+  in each slot, and GitHub cancels a job past that limit. A long wait can make
+  the result stale.
 - `print-logs` shows the last 200 lines and 32,000 characters of each part, in a
   job log that is public for a public repository.
 - CAO finds a Kiro error text anywhere in the terminal of a seat. So with
