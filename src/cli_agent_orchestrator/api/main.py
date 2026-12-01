@@ -162,9 +162,12 @@ from cli_agent_orchestrator.security.auth import (
     SCOPE_READ,
     SCOPE_WRITE,
     SCOPES_SUPPORTED,
+    RunStepCaller,
     _extract_bearer,
     extract_scopes_from_token,
     get_authorization_servers,
+    get_run_step_caller,
+    get_run_step_scopes,
     is_auth_enabled,
     is_idp_configured,
     require_any_scope,
@@ -6307,7 +6310,14 @@ async def run_step(
     response: Response,
     background_tasks: BackgroundTasks,
     body: RunStepRequest,
-    _scopes: List[str] = Depends(require_any_scope(SCOPE_WRITE, SCOPE_ADMIN)),
+    # Issue #829: this is the ONE route that also accepts a run token, the
+    # credential of a script-tier workflow run (``security/run_tokens.py``).
+    # ``caller`` and ``_scopes`` come from one resolution of the bearer: FastAPI
+    # calls ``get_run_step_caller`` once per request.
+    caller: RunStepCaller = Depends(get_run_step_caller),
+    _scopes: List[str] = Depends(
+        require_any_scope(SCOPE_WRITE, SCOPE_ADMIN, scopes_from=get_run_step_scopes)
+    ),
 ) -> RunStepResponse | JSONResponse:
     """Run a single agent step through the shared substrate (N0, #312).
 
@@ -6355,6 +6365,32 @@ async def run_step(
     a ``job_id`` behave exactly as before (no persistence overhead).
     """
     job_id = body.job_id  # None when the caller omits it (backward-compatible)
+
+    # Issue #829: a run token serves its own run and nothing else. The request
+    # must name the run and generation the token was minted for; a request that
+    # names another run, another generation or no run at all (a plain handoff)
+    # is refused before any state is read or written. The generation fence and
+    # the live-record check below then run as for every script-tier call,
+    # because both keys are now known to be present.
+    #
+    # On a request, FastAPI has resolved ``caller`` or already answered 401. A
+    # direct in-process call of this function (no request, so no bearer to
+    # check) leaves it as the unresolved ``Depends`` default, like ``_scopes``,
+    # and has no grant.
+    run_grant = caller.run_grant if isinstance(caller, RunStepCaller) else None
+    if run_grant is not None:
+        claimed = body.env_vars or {}
+        if (
+            claimed.get("CAO_WORKFLOW_RUN_ID") != run_grant.run_id
+            or claimed.get("CAO_WORKFLOW_GENERATION") != run_grant.generation
+        ):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=(
+                    "run token is bound to one workflow run and generation; the request "
+                    "must carry that CAO_WORKFLOW_RUN_ID and CAO_WORKFLOW_GENERATION"
+                ),
+            )
 
     # BR-31: for a script-tier run-step call, record the live terminal into the
     # shared ScriptRunRecord's step_states as soon as it exists, so U4's orphan sweep

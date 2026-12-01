@@ -29,8 +29,14 @@ class _Response:
     body: str
 
 
-def _post(url: str, body: dict, timeout: "float | None" = None) -> _Response:
+def _post(
+    url: str, body: dict, timeout: "float | None" = None, bearer: "str | None" = None
+) -> _Response:
     """POST ``body`` as JSON to ``url``. One fresh socket, no retry.
+
+    ``bearer`` is the script's run token when the server issued one (API
+    authentication on); it is sent as ``Authorization: Bearer <token>``. With
+    no token the request carries no ``Authorization`` header at all.
 
     Raises ``URLError`` (including ``socket.timeout``, a URLError subclass)
     unchanged on transport failure — the caller (``run_step``) wraps it into
@@ -39,10 +45,13 @@ def _post(url: str, body: dict, timeout: "float | None" = None) -> _Response:
     base_timeout = timeout if timeout is not None else _BASE_TIMEOUT_DEFAULT
     socket_timeout = base_timeout + _TRANSPORT_SLACK
     data = json.dumps(body).encode("utf-8")
+    headers = {"Content-Type": "application/json"}
+    if bearer:
+        headers["Authorization"] = f"Bearer {bearer}"
     request = Request(
         url,
         data=data,
-        headers={"Content-Type": "application/json"},
+        headers=headers,
         method="POST",
     )
     try:

@@ -6,6 +6,10 @@ to ``/terminals/run-step`` with stdlib ``urllib`` directly, with no
 ``cao_workflow`` import at all. Compare against ``loop_example.py`` — same
 shape, same env contract, no shim.
 
+When the server has API authentication on, ``cao workflow run`` also sets
+``CAO_WORKFLOW_RUN_TOKEN``, and the request must send it as a bearer. The shim
+does that for you; here it is done by hand.
+
 Run standalone by copying it into the workflows directory and running it by its
 stem — ``cao workflow run`` resolves a bare name, and rejects a path outside
 that directory::
@@ -29,6 +33,11 @@ def main() -> None:
     generation = os.environ["CAO_WORKFLOW_GENERATION"]
     base_url = os.environ["CAO_API_BASE_URL"]
 
+    headers = {"Content-Type": "application/json"}
+    run_token = os.environ.get("CAO_WORKFLOW_RUN_TOKEN")  # set only when authentication is on
+    if run_token:
+        headers["Authorization"] = f"Bearer {run_token}"
+
     outputs = []
     for i in range(ITERATIONS):
         body = {
@@ -44,7 +53,7 @@ def main() -> None:
         request = Request(
             f"{base_url}/terminals/run-step",
             data=json.dumps(body).encode("utf-8"),
-            headers={"Content-Type": "application/json"},
+            headers=headers,
             method="POST",
         )
         with urlopen(request, timeout=630.0) as response:

@@ -302,6 +302,37 @@ except ShimError as exc:
     return f"ERROR: {exc}"         # timeout/transport — degrade to a survivor
 ```
 
+## Servers with API authentication
+
+When the server has API authentication on (see
+[Configuration](configuration.md#auth-auth--env-var-only)), every call to
+`/terminals/run-step` needs a credential. Your script does not get the
+operator's token. The server gives each script run its own **run token**
+instead, in the environment variable `CAO_WORKFLOW_RUN_TOKEN`.
+
+With `step` and `run_step` there is nothing to do: the shim reads the variable
+and sends the token. A script that calls the HTTP API directly must send it
+itself, as `Authorization: Bearer <token>`, when the variable is set
+([`loop_raw_http_example.py`](examples/loop_raw_http_example.py) shows how).
+When authentication is off, which is the default, the variable is not set and
+no header is needed.
+
+What the run token allows:
+
+- It works on `POST /terminals/run-step` only. Every other route that needs a
+  credential answers it with `401`, so a script cannot use it to read state or
+  to approve a plan.
+- It works for its own run and generation only. A request that names another
+  run, or no run, is refused with `403`.
+- It stops working when the script exits, when the run is cancelled and when
+  the run is resumed (the resumed script gets a new one). It also stops working
+  if the server restarts. A call with a token that is no longer valid gets
+  `401`; `cao workflow resume` starts the run again with a new token.
+
+The token is a credential. Do not print it, write it to a file or pass it to an
+agent in a prompt. Processes your script starts inherit its environment, so they
+can read the token for as long as the script runs.
+
 ## The `reuse_terminal_id` 422 trap
 
 If you pass `reuse_terminal_id` through `run_step(..., reuse_terminal_id=...)`,

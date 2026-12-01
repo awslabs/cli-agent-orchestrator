@@ -14,6 +14,10 @@ from cao_workflow.exceptions import ShimIdentityError
 _RUN_ID_VAR = "CAO_WORKFLOW_RUN_ID"
 _GENERATION_VAR = "CAO_WORKFLOW_GENERATION"
 _BASE_URL_VAR = "CAO_API_BASE_URL"
+# The server's name for this variable is ``RUN_TOKEN_ENV_VAR`` in
+# ``cli_agent_orchestrator/security/run_tokens.py``. The shim cannot import it
+# (BR-2), so the name is repeated here and a test pins the two together.
+_RUN_TOKEN_VAR = "CAO_WORKFLOW_RUN_TOKEN"
 
 
 def _read_identity_env(surface: str) -> "tuple[str, str, str]":
@@ -49,3 +53,15 @@ def _read_identity_env(surface: str) -> "tuple[str, str, str]":
         )
     assert run_id is not None and generation is not None and base_url is not None
     return run_id, generation, base_url
+
+
+def _read_run_token() -> "str | None":
+    """Return the run token the server gave this script, or ``None``.
+
+    The server sets ``CAO_WORKFLOW_RUN_TOKEN`` only when API authentication is
+    on, so an absent or empty value is the normal case and never an error: the
+    request then carries no ``Authorization`` header, as before. Read at call
+    time, like the identity variables. The value is a credential: it goes into
+    that one header and into no message, log line or exception.
+    """
+    return os.environ.get(_RUN_TOKEN_VAR) or None

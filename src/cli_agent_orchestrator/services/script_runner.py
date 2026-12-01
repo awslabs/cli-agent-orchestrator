@@ -56,6 +56,8 @@ from cli_agent_orchestrator.models.workflow_runtime import (
     StepState,
     WorkflowRunResult,
 )
+from cli_agent_orchestrator.security import run_tokens
+from cli_agent_orchestrator.security.auth import is_auth_enabled
 from cli_agent_orchestrator.services import (
     approval_gate,
     launch_guard,
@@ -341,7 +343,10 @@ def build_env(
     The spawn env is CONSTRUCTED, never ``os.environ`` inherited-and-extended:
     exactly ``{CAO_WORKFLOW_RUN_ID, CAO_WORKFLOW_GENERATION, CAO_API_BASE_URL,
     CAO_WORKFLOW_INPUTS, PATH, HOME}`` (+ ``CAO_WORKFLOW_RESUME=1`` on resume). No
-    secret in the API process environment can leak into the child. ``PATH``/
+    secret in the API process environment can leak into the child. The one
+    credential the child does get, its own run token (issue #829), is not built
+    here: ``_drive_process`` adds it at spawn, because it lives exactly as long
+    as that process's drive. ``PATH``/
     ``HOME`` are the OS floor a Python subprocess needs to exec + resolve its
     interpreter/home; they are deliberately NOT in U2's forwarded allowlist (a
     script that tries to forward them on a run-step call is 422'd — the two-clause
@@ -1293,12 +1298,42 @@ async def _drive_process(
     *,
     working_directory: Optional[str] = None,
 ) -> WorkflowRunResult:
-    """Spawn, drain both pipes concurrently, reap under the bound, interpret exit.
+    """Drive one script process, with a run token for as long as the drive lasts.
 
     THE single execution path for both a fresh run (A1) and a resume (A2) — the
     only difference is the env (``CAO_WORKFLOW_RESUME``). Both execute an
     engine-owned source snapshot. Never ``shell=True`` (C-2).
+
+    Issue #829: with API authentication on, the script's run-step calls need a
+    bearer, and the constructed env deliberately carries none of the server's.
+    So a run token is minted here, bound to this run and the generation being
+    spawned, and passed to the child as ``CAO_WORKFLOW_RUN_TOKEN``. It is
+    revoked on EVERY exit of the drive (complete, crash, timeout, cancel, a
+    failed spawn, a cancelled task): once the drive is over, nothing the script
+    started can launch another step with it. Minting here, on the one path all
+    three callers share, is what keeps the blocking run, the background run and
+    the resume from differing. With authentication off no token exists and the
+    env is passed through untouched.
     """
+    run_token = run_tokens.mint(record.run_id, record.generation) if is_auth_enabled() else None
+    spawn_env = env if run_token is None else {**env, run_tokens.RUN_TOKEN_ENV_VAR: run_token}
+    try:
+        return await _spawn_and_reap(
+            record, script_path, spawn_env, working_directory=working_directory
+        )
+    finally:
+        if run_token is not None:
+            run_tokens.revoke(run_token)
+
+
+async def _spawn_and_reap(
+    record: ScriptRunRecord,
+    script_path: str,
+    env: Dict[str, str],
+    *,
+    working_directory: Optional[str] = None,
+) -> WorkflowRunResult:
+    """Spawn, drain both pipes concurrently, reap under the bound, interpret exit."""
     try:
         record.process = await asyncio.create_subprocess_exec(
             sys.executable,
@@ -2016,6 +2051,12 @@ async def cancel_script_run(record: ScriptRunRecord) -> None:
         logger.info("cancel: run '%s' already cancelling — no-op", record.run_id)
         return
     record.cancelled = True
+
+    # Revoke the run token before anything can fail or wait (issue #829). The
+    # generation bump below fences the script's late calls only once it is
+    # persisted, and the reap can take the whole grace; the token is in memory,
+    # so from here on the script and anything it started gets a 401.
+    run_tokens.revoke_run(record.run_id)
 
     # 1. Bump generation on cancel too (DR-11) — fence a reparented straggler.
     record.generation = _bump(record.generation)

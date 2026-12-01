@@ -9,9 +9,9 @@ supposed to pass ``headers=_auth_headers() or None``. A convention does not stop
 call site from omitting it. #990 found fourteen ``mcp_server/server.py`` sites that had, and
 #991 attached the helper at all fourteen; the five ``mcp_server`` cases below are the
 end-to-end regression tests for that fix, driving the real tool through the real route.
-One surface is still broken: the script-tier shim (``cao_workflow``) is stdlib-only and has
-no credential to attach. #829 tracks it; its unmerged ``agent/gh-829`` branch adds a
-run-scoped token (``security/run_tokens.py``).
+The script-tier shim (``cao_workflow``) is stdlib-only and must not hold this node's bearer;
+#829 gave it a run token (``security/run_tokens.py``), and its case below checks that the
+shim sends that token and nothing else.
 
 The two guards that exist test the wrong axis. ``test/test_bearer_scope_boundary.py`` (#822)
 checks a bearer is never paired with a REMOTE url — it says nothing about a local url paired
@@ -94,7 +94,6 @@ Surfaces deliberately NOT covered, with reasons:
 from __future__ import annotations
 
 import asyncio
-import importlib.util
 import io
 import json
 import os
@@ -117,6 +116,7 @@ from cli_agent_orchestrator.mcp_server import app_tools
 from cli_agent_orchestrator.mcp_server import server as mcp_server
 from cli_agent_orchestrator.ops_mcp_server import server as ops_server
 from cli_agent_orchestrator.security import auth as auth_module
+from cli_agent_orchestrator.security import run_tokens
 from cli_agent_orchestrator.services import terminal_service
 from cli_agent_orchestrator.utils import orchestration
 
@@ -341,17 +341,31 @@ def _cli(command: Any, args: List[str]) -> Any:
     return CliRunner().invoke(command, args)
 
 
+_SHIM_RUN_ID = "run-9007"
+_SHIM_GENERATION = "1"
+
+
 def _shim_run_step() -> Any:
-    """Drive the script tier's one call site the way a workflow script does."""
-    with patch.dict(
-        os.environ,
-        {
-            "CAO_WORKFLOW_RUN_ID": "run-9007",
-            "CAO_WORKFLOW_GENERATION": "1",
-            "CAO_API_BASE_URL": "http://localhost",
-        },
-    ):
-        return cao_workflow.run_step("claude", "developer", "noop", step_id="gate")
+    """Drive the script tier's one call site the way a workflow script does.
+
+    The run token comes from the production mint and travels in the variable the
+    script runner uses, so the shim reads it the way it does in a spawned script.
+    It is revoked afterwards, as the runner does when the script exits.
+    """
+    token = run_tokens.mint(_SHIM_RUN_ID, _SHIM_GENERATION)
+    try:
+        with patch.dict(
+            os.environ,
+            {
+                "CAO_WORKFLOW_RUN_ID": _SHIM_RUN_ID,
+                "CAO_WORKFLOW_GENERATION": _SHIM_GENERATION,
+                "CAO_API_BASE_URL": "http://localhost",
+                run_tokens.RUN_TOKEN_ENV_VAR: token,
+            },
+        ):
+            return cao_workflow.run_step("claude", "developer", "noop", step_id="gate")
+    finally:
+        run_tokens.revoke(token)
 
 
 # ---------------------------------------------------------------------------
@@ -364,16 +378,18 @@ def _this_nodes_bearer(bearer: Optional[str]) -> bool:
     return bearer == f"Bearer {LOCAL_TOKEN}"
 
 
-def _some_credential(bearer: Optional[str]) -> bool:
+def _a_run_token(bearer: Optional[str]) -> bool:
     """A surface whose credential is NOT this node's bearer by design.
 
     The script tier runs inside a workflow step and must not hold the node's
-    operator token; #829 gives it a run-scoped token instead. Until that lands
-    the shim sends nothing, so "any Authorization header at all" is the weakest
-    assertion that is true after the fix and false before it. Tighten this to
-    the run-token shape once #829 is on main.
+    operator token; #829 gives it a run token instead. The token is random, so
+    the check is its shape plus the one thing that must never be true.
     """
-    return bool(bearer)
+    return (
+        bearer is not None
+        and bearer.startswith(f"Bearer {run_tokens.RUN_TOKEN_PREFIX}")
+        and bearer != f"Bearer {LOCAL_TOKEN}"
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -400,25 +416,6 @@ def _broken_until(fixed: Callable[[], bool], *, reason: str) -> Any:
     )
     _SELF_LIFTING_MARKS.append(mark.mark)
     return mark
-
-
-def _run_scoped_tokens_landed() -> bool:
-    """#829's footprint: the server-side run-token module its branch adds.
-
-    Named in the #829 branch as ``security/run_tokens.py``. If the fix lands
-    under another name the script-tier case XPASSes strictly and this probe
-    gets corrected -- the same cost as a bare xfail, but only in that case.
-    """
-    return importlib.util.find_spec("cli_agent_orchestrator.security.run_tokens") is not None
-
-
-_BROKEN_SCRIPT_TIER = _broken_until(
-    _run_scoped_tokens_landed,
-    reason=(
-        "#829: the script-tier shim has no credential to attach; the filed #829 ticket's "
-        "unmerged agent/gh-829 branch (security/run_tokens.py) implements the fix in flight"
-    ),
-)
 
 
 # ---------------------------------------------------------------------------
@@ -483,13 +480,12 @@ SURFACES: List[_Surface] = [
         drive=lambda: _call(_tool(mcp_server, "workflow_status"), run_id="run-9007"),
         hops=(("GET", "/workflows/runs/run-9007"),),
     ),
-    # --- script tier: the shim cannot see a credential at all (#829) ---------
+    # --- script tier: a run token, never this node's bearer (#829) -----------
     _Surface(
         id="script_tier.run_step",
         drive=_shim_run_step,
         hops=(("POST", "/terminals/run-step"),),
-        credential=_some_credential,
-        marks=(_BROKEN_SCRIPT_TIER,),
+        credential=_a_run_token,
     ),
     # --- orchestration, local arm: a worker replying to its recorded caller ----
     _Surface(
