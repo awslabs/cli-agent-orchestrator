@@ -46,10 +46,11 @@ def prompt_chip_answers(provider: str, output: str) -> list[str]:
         if clarify >= 0:
             start = output.rfind("Hermes needs your input")
             block = output[start:] if start >= 0 else "\n".join(output[:clarify].splitlines()[-18:])
+            block = "\n".join(line[:256] for line in block[-32768:].splitlines())
             rows = {
                 int(match.group(1))
                 for match in re.finditer(
-                    r"(?m)^[^\S\n│┃|]*[│┃|]?[^\S\n]*[❯›>]?[^\S\n]*([1-4])[.)][^\S\n]+(?!Other \(type )",
+                    r"(?m)^[^\S\n]*(?:[│┃|][^\S\n]*)?(?:[❯›>][^\S\n]*)?([1-4])[.)][^\S\n]+(?![^\S\n]|Other \(type )",
                     block,
                 )
             }

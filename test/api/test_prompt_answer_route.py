@@ -1,4 +1,5 @@
 import re
+import time
 from pathlib import Path
 from test.providers.test_hermes_provider_unit import HERMES_WAITING_CLARIFY_OUTPUT
 from unittest.mock import patch
@@ -33,6 +34,36 @@ def test_hermes_boxed_choices_and_terminal_escapes(client):
                 "Enter",
             ]
             _answered_generations.clear()
+
+
+def test_hermes_other_with_double_space_is_not_a_chip():
+    output = "Hermes needs your input\n1. One\n2. Two\n3. Three\n4.  Other (type your answer)"
+    assert prompt_chip_answers("hermes", output) == ["1", "2", "3"]
+
+
+def test_hermes_uses_latest_picker():
+    old = "Hermes needs your input\n1. One\n2. Two\n3. Three\n4. Four\n"
+    new = "Hermes needs your input\n1. New one\n2. New two\n"
+    assert prompt_chip_answers("hermes", old + new) == ["1", "2"]
+
+
+@pytest.mark.parametrize("whitespace", [" ", "\t"])
+def test_hermes_long_whitespace_is_bounded(client, whitespace):
+    output = "Hermes needs your input\n" + whitespace * 32000 + "\n1. One\n2. Two\n"
+    start = time.perf_counter()
+    assert prompt_chip_answers("hermes", output) == ["1", "2"]
+    assert time.perf_counter() - start < 0.1
+    with patch("cli_agent_orchestrator.api.main.terminal_service") as service:
+        service.get_terminal.return_value = {
+            "status": "waiting_user_answer",
+            "provider": "hermes",
+            "status_generation": 7,
+        }
+        service.get_output.return_value = output
+        start = time.perf_counter()
+        response = client.get("/terminals/abcd1234/answer-options")
+        assert response.json() == {"answers": ["1", "2"]}
+        assert time.perf_counter() - start < 0.1
 
 
 def test_hermes_footer_does_not_admit_stale_numbered_prose():

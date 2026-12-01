@@ -1772,6 +1772,49 @@ class TestSendTerminalInput:
                 submit_delay=0.3,
             )
 
+    def test_refuse_if_waiting_without_provider(self):
+        from cli_agent_orchestrator.models.terminal import TerminalStatus
+
+        with (
+            patch.object(
+                terminal_service,
+                "get_terminal_metadata",
+                return_value={"tmux_session": "demo", "tmux_window": "agent"},
+            ),
+            patch.object(terminal_service, "terminal_input_refusal", return_value=None),
+            patch.object(terminal_service.provider_manager, "get_provider", return_value=None),
+            patch.object(
+                terminal_service.status_monitor,
+                "get_status",
+                return_value=TerminalStatus.WAITING_USER_ANSWER,
+            ),
+            patch.object(terminal_service, "get_backend") as backend,
+        ):
+            with pytest.raises(terminal_service.TerminalInputBlockedError) as error:
+                terminal_service.dispatch_input("abcd1234", "hello", refuse_if_waiting=True)
+            assert (
+                error.value.reason
+                == terminal_service.TerminalInputBlockedReason.WAITING_USER_ANSWER
+            )
+            backend.return_value.send_keys.assert_not_called()
+
+    @pytest.mark.parametrize("reason", ["provider_error", "init_failed"])
+    def test_flagged_nonwaiting_refusal_is_not_a_waiting_conflict(self, client, reason):
+        from cli_agent_orchestrator.models.terminal import (
+            TerminalInputBlockedError,
+            TerminalInputBlockedReason,
+        )
+
+        with patch("cli_agent_orchestrator.api.main.terminal_service") as service:
+            service.dispatch_input.side_effect = TerminalInputBlockedError(
+                "Terminal unavailable", reason=TerminalInputBlockedReason(reason)
+            )
+            response = client.post(
+                "/terminals/abcd1234/input", params={"message": "hello", "refuse_if_waiting": True}
+            )
+            assert response.status_code == 409
+            assert response.json()["detail"] == "Terminal unavailable"
+
     def test_send_input_success(self, client):
         """POST /terminals/{id}/input sends the message and names the turn it started."""
         with patch("cli_agent_orchestrator.api.main.terminal_service") as mock_svc:

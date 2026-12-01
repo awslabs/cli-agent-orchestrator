@@ -10,10 +10,11 @@ vi.mock('../components/mobile/LatestOutput', () => ({
   ),
 }))
 vi.mock('../components/mobile/MessageBar', () => ({
-  MessageBar: ({ waiting, onSent }: { waiting: boolean; onSent?: () => void }) => (
+  MessageBar: ({ waiting, onSent, onWaiting }: { waiting: boolean; onSent?: () => void; onWaiting?: () => void }) => (
     <div data-testid="bar">
       {`waiting=${waiting}`}
       <button onClick={onSent}>pretend sent</button>
+      <button onClick={onWaiting}>pretend waiting conflict</button>
     </div>
   ),
 }))
@@ -106,6 +107,19 @@ describe('AgentDetail', () => {
     await settle()
     expect(screen.getByTestId('latest')).toHaveTextContent('token=1')
     expect(get).toHaveBeenCalledTimes(2)
+  })
+
+  it('refreshes terminal status immediately after a waiting conflict', async () => {
+    const get = vi.spyOn(api, 'getTerminal')
+      .mockResolvedValueOnce(terminal({ status: 'idle' }))
+      .mockResolvedValue(terminal({ status: 'waiting_user_answer' }))
+    render(<AgentDetail terminalId="review01" onBack={() => {}} />)
+    await settle()
+    expect(screen.getByTestId('bar')).toHaveTextContent('waiting=false')
+    fireEvent.click(screen.getByRole('button', { name: 'pretend waiting conflict' }))
+    await settle()
+    expect(get).toHaveBeenCalledTimes(2)
+    expect(screen.getByTestId('bar')).toHaveTextContent('waiting=true')
   })
 
   it('goes back with a 44 px Back button', async () => {
