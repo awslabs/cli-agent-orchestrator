@@ -21,6 +21,7 @@ from enum import Enum
 from typing import Any, Dict, List, Optional, Protocol
 
 from cli_agent_orchestrator.services.agui.base import AguiConstruct, UiEmitter
+from cli_agent_orchestrator.utils.text import strip_terminal_escapes
 
 logger = logging.getLogger(__name__)
 
@@ -99,13 +100,52 @@ def classify_reason(provider: str, raw_prompt: str) -> str:
         return f"{namespace}:unknown_prompt"
 
 
+_MULTI_SPACE_RE = re.compile(r" {2,}")
+
+# Row moves that strip_terminal_escapes drops with no gap: CUD (ESC[nB) and
+# cursor home (ESC[H). Each starts a new row, so each becomes a newline first.
+_ROW_MOVE_RE = re.compile(r"\x1b\[(?:\d*B|H)")
+
+
+def _plain_text(raw: str) -> str:
+    """Reduce raw terminal output to the text a screen would show on each line.
+
+    ``ApprovalBridge`` passes the tail of the raw pipe-pane buffer, not a
+    rendered screen. Claude Code's Ink renderer draws the gap between words as
+    a cursor move, so the footer arrives as "Tab\\x1b[22Gto amend" where the
+    screen shows "Tab to amend".
+
+    This is ``strip_terminal_escapes``, the cleaner ``claude_code.get_status``
+    runs on the same buffer, so the two read one stream the same way: CSI and
+    OSC sequences are removed, a cursor move to column > 1 or forward becomes a
+    space, and a move to column 1 (row moves such as ``ESC[12;1H``, CUU, CNL,
+    CHA 1) or a carriage return starts a new line, so words on two rows are not
+    joined into one footer. CUD (ESC[nB) and cursor home (ESC[H) also start a
+    new line; this module turns them into newlines before the cleaner runs.
+    Runs of spaces then collapse to one, so a real space next to a cursor move
+    ("Tab \\x1b[1Cto") still reads as a single gap.
+    Other escapes (ESC 7, ESC ( B) lose only the ESC byte; the characters after it stay.
+
+    Limits (not a renderer): it misses a cursor move that skips unchanged
+    non-blank cells (see #1536), a cursor position to a column > 1
+    (``ESC[12;5H`` is removed with no gap, so "a\\x1b[12;5Hb" reads "ab", even
+    when it moves to another row), and a footer outside the last 1024 characters
+    that the bridge passes; classifying from the pyte screen would cover all three.
+    """
+    # Known limit (#1536): a skipped cell that Ink left unchanged and non-blank is
+    # not in the stream, so "Tab\x1b[22Gt\x1b[24G amend" reads "Tab t amend" and
+    # stays unknown_prompt, though the pyte screen reads "Tab to amend".
+    return _MULTI_SPACE_RE.sub(" ", strip_terminal_escapes(_ROW_MOVE_RE.sub("\n", raw)))
+
+
 def _classify_local(provider: str, raw_prompt: str) -> str:
     """Determine the local_name for a given provider and prompt text."""
     if provider == "claude_code":
+        text = _plain_text(raw_prompt)
         # Trust prompt takes priority (it also matches WAITING pattern sometimes)
-        if re.search(CLAUDE_TRUST_PATTERN, raw_prompt):
+        if re.search(CLAUDE_TRUST_PATTERN, text):
             return "trust_prompt"
-        if re.search(CLAUDE_WAITING_PATTERN, raw_prompt):
+        if re.search(CLAUDE_WAITING_PATTERN, text):
             return "permission_request"
         return "unknown_prompt"
 

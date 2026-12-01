@@ -80,6 +80,8 @@ SPEC_URL = "https://agent-plugins.org/specification"
 # the directory out of the repository, leaving `../../docs/...` pointing at
 # nothing (audit follow-up 6).
 REPO_URL = "https://github.com/awslabs/cli-agent-orchestrator"
+# ``owner/repo``, the form a client's ``marketplace add`` takes.
+REPO_SLUG = REPO_URL.removeprefix("https://github.com/")
 AGENT_PLUGINS_DOC_URL = f"{REPO_URL}/blob/main/docs/agent-plugins.md"
 # Release notes live on the GitHub Release for the tag, which is `v` + the
 # version (`git tag --list 'v2.5*'` -> v2.5.2, v2.5.3, v2.5.4). The repo has no
@@ -104,6 +106,10 @@ SHARED_FILES = ["LICENSE"]
 # catalog cannot name a package that does not exist or disagree with it.
 MARKETPLACE_NAME = "cli-agent-orchestrator"
 MARKETPLACE_OWNER = "awslabs"
+
+# The package author, from ``authors`` in pyproject.toml. Claude Code's
+# ``plugin validate --strict`` warns when a plugin declares none.
+PACKAGE_AUTHOR = {"name": "AWS Labs"}
 MARKETPLACE_DESCRIPTION = (
     "CLI Agent Orchestrator (CAO) Agent Plugins: drive multi-agent sessions, "
     "contribute to CAO, and author AG-UI and Agent Plugins packages."
@@ -310,13 +316,17 @@ def render_claude_code_manifest(config: PackageConfig, version: str) -> str:
     ``.mcp.json`` — never from the standard's ``plugin.json``/``mcp.json``. The
     overlay closes exactly that gap; other clients ignore dot-prefixed entries,
     and the pinned validator discovers fixed locations only, so it adds no
-    finding and no spec surface. Identity fields only, rendered from the same
-    ``PackageConfig`` as the root manifest so the two cannot disagree.
+    finding and no spec surface. The overlay mirrors name, version,
+    description and author of the root manifest, rendered from the same
+    ``PackageConfig`` so the two cannot disagree. ``author`` comes from
+    ``PACKAGE_AUTHOR`` because ``claude plugin validate --strict`` warns
+    without it.
     """
     manifest = {
         "name": config.name,
         "version": version,
         "description": config.description,
+        "author": dict(PACKAGE_AUTHOR),
     }
     return json.dumps(manifest, indent=2) + "\n"
 
@@ -398,6 +408,7 @@ def render_manifest(config: PackageConfig, version: str) -> str:
         "name": config.name,
         "version": version,
         "description": config.description,
+        "author": dict(PACKAGE_AUTHOR),
         "repository": "https://github.com/awslabs/cli-agent-orchestrator",
         "license": "Apache-2.0",
         "keywords": list(config.keywords),
@@ -818,6 +829,23 @@ Installing an agent plugin runs untrusted code and content from its source. This
 package comes from the CAO repository itself, but the same statement applies to
 every plugin you install from anywhere.
 
+From the marketplace, in Claude Code:
+
+```text
+/plugin install {config.name} --marketplace {REPO_SLUG}
+```
+
+Needs Claude Code 2.1.275 or later. On an older version:
+`/plugin marketplace add {REPO_SLUG}`, then
+`/plugin install {config.name}@{MARKETPLACE_NAME}`.
+
+From the marketplace, in Codex:
+
+```text
+codex plugin marketplace add {REPO_SLUG}
+codex plugin add {config.name}@{MARKETPLACE_NAME}
+```
+
 From a clone:
 
 ```bash
@@ -827,7 +855,7 @@ cao plugin add ./{install_path}
 From GitHub, without cloning:
 
 ```bash
-cao plugin add https://github.com/awslabs/cli-agent-orchestrator --subdir {install_path}
+cao plugin add {REPO_URL} --subdir {install_path}
 ```
 
 Any [Agent-Plugins-compatible]({SPEC_URL}) client can install this directory
