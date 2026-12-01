@@ -6,15 +6,19 @@
   output, not full scrollback. Its rolling output buffer resets on input and
   can truncate earlier bytes (`services/terminal_service.py:6914`). The live
   terminal remains available separately (`web/src/components/mobile/AgentDetail.tsx`).
-- Prompt chips use a provider-aware answer route; ordinary typed messages still
-  use `/input` (`api/main.py`, `services/prompt_answer_service.py`).
+- Prompt chips are offered only for recognized provider/prompt combinations:
+  Hermes clarify choices and once approval, and Codex's verified approval modal
+  shortcuts. Claude Code menus and unknown prompts have no answer chips; users
+  can still type an answer or use navigation keys. `/answer` refuses unmapped
+  chips with 422; ordinary typed messages use `/input`.
 
 ## How a user reaches it
 
 - Open an agent from Home on a phone, or navigate to `#/agent/<terminal-id>`.
   Tabs have their own hash routes.
 - When the terminal waits for an answer and reports a status generation, tap a
-  prompt chip; the chip hides until the prompt generation changes.
+  supported prompt chip; committing answers hide chips until the prompt
+  generation changes, while navigation arrows leave them available.
 
 ## How to drive it
 

@@ -1196,14 +1196,12 @@ export const api = {
     fetchJSON<{ output: string; mode: string }>(`/terminals/${id}/output?mode=${mode}`),
   sendInput: (id: string, message: string) =>
     fetchJSON<{ success: boolean }>(`/terminals/${id}/input?message=${encodeURIComponent(message)}`, { method: 'POST' }),
-  answerPrompt: (id: string, answer: string, statusGeneration: number) =>
-    fetchJSON<{ success: boolean }>(`/terminals/${encodeURIComponent(id)}/answer`, {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ answer, status_generation: statusGeneration }),
+  getPromptOptions: (id: string) =>
+    fetchJSON<{ answers: string[] }>(`/terminals/${encodeURIComponent(id)}/answer-options`),
+  answerPrompt: (id: string, action: { answer: string } | { key: string }, statusGeneration: number) =>
+    fetchJSON<{ success: boolean }>(`/terminals/${encodeURIComponent(id)}/answer`, { method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ...action, status_generation: statusGeneration }),
     }),
-  /** Send one tmux key (Enter, Escape, Up, Down, …), for keys a phone keyboard lacks. */
-  sendKey: (id: string, key: string) =>
-    fetchJSON<{ success: boolean }>(`/terminals/${encodeURIComponent(id)}/key?key=${encodeURIComponent(key)}`, { method: 'POST' }),
   exitTerminal: (id: string) =>
     fetchJSON<{ success: boolean }>(`/terminals/${id}/exit`, { method: 'POST' }),
   deleteTerminal: async (id: string) => {

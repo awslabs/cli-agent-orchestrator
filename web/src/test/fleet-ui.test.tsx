@@ -74,6 +74,19 @@ describe('FleetWorkers', () => {
     expect(list).not.toHaveBeenCalled()
   })
 
+  it('stops polling workers while Home is suspended', async () => {
+    const list = vi.spyOn(api, 'listFleetWorkers').mockResolvedValue({ broker: 'b', workers: [] })
+    const { rerender } = render(<FleetWorkers suspended />)
+    fireEvent.click(screen.getByRole('button', { name: /Fleet workers/ }))
+    expect(list).not.toHaveBeenCalled()
+    rerender(<FleetWorkers suspended={false} />)
+    await waitFor(() => expect(list).toHaveBeenCalledTimes(1))
+    rerender(<FleetWorkers suspended />)
+    const count = list.mock.calls.length
+    await new Promise(resolve => setTimeout(resolve, 20))
+    expect(list).toHaveBeenCalledTimes(count)
+  })
+
   it('lists workers and shows one worker on Details, without terminal escapes', async () => {
     vi.spyOn(api, 'listFleetWorkers').mockResolvedValue({
       broker: 'http://127.0.0.1:9890',

@@ -534,6 +534,10 @@
   },
   "status": 200
  },
+ "GET /terminals/review01/answer-options": {
+  "body": {"answers": []},
+  "status": 200
+ },
  "GET /terminals/review01": {
   "body": {
    "agent_profile": "reviewer",

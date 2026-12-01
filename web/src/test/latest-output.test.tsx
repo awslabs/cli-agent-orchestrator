@@ -4,6 +4,7 @@ import { api } from '../api'
 import { LatestOutput, lastLines } from '../components/mobile/LatestOutput'
 import { cleanTerminalText } from '../components/terminal/text'
 import { PIPE_PANE_SAMPLE } from './fixtures/pipe-pane'
+import { existsSync, readFileSync } from 'node:fs'
 
 const many = (n: number) => Array.from({ length: n }, (_, i) => `line ${i + 1}`).join('\n')
 
@@ -33,6 +34,25 @@ describe('lastLines and cleanTerminalText', () => {
 
   it('strips colour codes, title sequences and carriage returns', () => {
     expect(cleanTerminalText('\x1b[1mbold\x1b[0m\r\n\x1b]0;title\x07plain')).toBe('bold\nplain')
+    expect(cleanTerminalText('hello\r\r\nworld')).toBe('hello\nworld')
+  })
+
+  it.each(['completed', 'idle', 'processing'])('retains lines in Kimi %s capture', kind => {
+    const directory = existsSync('test/providers/fixtures') ? 'test' : '../test'
+    const text = readFileSync(`${directory}/providers/fixtures/kimi_code_tui_${kind}_raw.txt`, 'utf-8')
+    const actual = cleanTerminalText(text).split('\n').filter(line => line.trim()).length
+    const expected = cleanTerminalText(text.replace(/\r+\n/g, '\n')).split('\n').filter(line => line.trim()).length
+    expect(actual).toBe(expected)
+    if (kind === 'completed') expect(actual).toBeGreaterThanOrEqual(68)
+  })
+
+  it('preserves text after unterminated OSC and supports cursor positioning and erase', () => {
+    expect(cleanTerminalText('a\x1b]0;title\x1b[1mvisible text\nmore')).toBe('avisible text\nmore')
+    expect(cleanTerminalText('a\x1b[5Gz')).toBe('a   z')
+    expect(cleanTerminalText('abcdef\x1b[3D\x1b[1K')).toBe('    ef')
+    expect(cleanTerminalText('abcdef\x1b[3D\x1b[K')).toBe('abc')
+    expect(cleanTerminalText('ab\n\x1b[5G\x1b[3;1Hxy')).toBe('ab\nxy')
+    expect(cleanTerminalText('x\x1b[4096Gx\x1b[H'.repeat(128)).length).toBeLessThan(40000)
   })
 
   it('renders cursor redraws, bare carriage returns, private CSI and string controls', () => {

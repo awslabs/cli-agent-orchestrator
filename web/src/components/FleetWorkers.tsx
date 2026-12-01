@@ -19,7 +19,7 @@ export function stripAnsi(text: string): string {
     .replace(/\x1b[@-_]/g, '')
 }
 
-export function FleetWorkers() {
+export function FleetWorkers({ suspended = false }: { suspended?: boolean }) {
   const [open, setOpen] = useState(false)
   const [showAll, setShowAll] = useState(false)
   const [workers, setWorkers] = useState<FleetWorker[] | null>(null)
@@ -29,7 +29,7 @@ export function FleetWorkers() {
   const [loadingId, setLoadingId] = useState<string | null>(null)
 
   useEffect(() => {
-    if (!open) return
+    if (!open || suspended) return
     let cancelled = false
     const load = () =>
       api.listFleetWorkers(showAll)
@@ -44,7 +44,7 @@ export function FleetWorkers() {
     load()
     const id = setInterval(load, POLL_MS)
     return () => { cancelled = true; clearInterval(id) }
-  }, [open, showAll])
+  }, [open, showAll, suspended])
 
   const showDetail = async (workerId: string) => {
     setLoadingId(workerId)

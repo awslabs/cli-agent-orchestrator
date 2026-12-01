@@ -133,7 +133,7 @@ describe('AgentDetail', () => {
     vi.spyOn(api, 'getTerminal').mockRejectedValue(Object.assign(new Error('Terminal not found'), { status: 404 }))
     render(<AgentDetail terminalId="gone0001" onBack={() => {}} />)
     await settle()
-    expect(screen.getByText('This agent is no longer running.')).toBeInTheDocument()
+    expect(screen.getByText('Agent not found or no longer running. Go Home to choose an agent.')).toBeInTheDocument()
     expect(screen.queryByTestId('bar')).toBeNull()
   })
 
@@ -141,7 +141,7 @@ describe('AgentDetail', () => {
     vi.spyOn(api, 'getTerminal').mockRejectedValue(Object.assign(new Error('Invalid terminal id'), { status: 422 }))
     render(<AgentDetail terminalId="ZZZZ" onBack={() => {}} />)
     await settle()
-    expect(screen.getByText('This agent is no longer running.')).toBeInTheDocument()
+    expect(screen.getByText('Agent not found or no longer running. Go Home to choose an agent.')).toBeInTheDocument()
   })
 
   it('turns compact when the visible height is short, as with the keyboard open in landscape', async () => {

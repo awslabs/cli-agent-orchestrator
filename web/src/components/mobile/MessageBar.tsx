@@ -4,7 +4,7 @@ import { api, errorDetailText, type ApiError } from '../../api'
 
 // The bar under an agent's output: type a message and send it. While the agent
 // waits for an answer (status WAITING_USER_ANSWER), it becomes an answer bar
-// with quick replies: choices and y/n use the provider-aware /answer route,
+// with quick replies: only server-approved choices use the /answer route,
 // and keys a phone keyboard lacks (Enter, Esc, arrows) use the guarded route too.
 //
 // The field is 16 px so iOS does not zoom on focus, every control is at least
@@ -28,6 +28,7 @@ const ANSWERS: { label: string; name: string; text: string }[] = [
   { label: '1', name: 'Answer 1', text: '1' },
   { label: '2', name: 'Answer 2', text: '2' },
   { label: '3', name: 'Answer 3', text: '3' },
+  { label: '4', name: 'Answer 4', text: '4' },
   { label: 'y', name: 'Answer y', text: 'y' },
   { label: 'n', name: 'Answer n', text: 'n' },
   { label: 'Approve once', name: 'Approve once', text: 'o' },
@@ -57,7 +58,18 @@ export function MessageBar({ terminalId, waiting, statusGeneration, onSent }: Me
   const [sending, setSending] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [answeredGeneration, setAnsweredGeneration] = useState<number | null>(null)
+  const [options, setOptions] = useState<string[]>([])
   const shownFor = useRef(terminalId)
+
+  useEffect(() => {
+    if (!waiting || statusGeneration == null) { setOptions([]); return }
+    let cancelled = false
+    setOptions([])
+    api.getPromptOptions(terminalId).then(result => {
+      if (!cancelled) setOptions(result.answers)
+    }).catch(() => { if (!cancelled) setOptions([]) })
+    return () => { cancelled = true }
+  }, [terminalId, waiting, statusGeneration])
 
   useEffect(() => {
     if (shownFor.current === terminalId) return
@@ -81,7 +93,8 @@ export function MessageBar({ terminalId, waiting, statusGeneration, onSent }: Me
       onSent?.()
     } catch (e) {
       const err = e as ApiError
-      const prefix = err.name === 'AbortError' ? 'Delivery uncertain; check the terminal before retrying' : 'Could not send'
+      const prefix = err.name === 'AbortError' || err.name === 'TypeError' || (err.status ?? 0) >= 500
+        ? 'Delivery uncertain; check the terminal before retrying' : 'Could not send'
       setError(`${prefix}: ${errorDetailText(err) || err.message || 'unknown error'}`)
     } finally {
       setSending(false)
@@ -103,10 +116,10 @@ export function MessageBar({ terminalId, waiting, statusGeneration, onSent }: Me
     <div className="shrink-0 border-t border-gray-800 bg-gray-900 px-3 pt-2 pb-[max(0.5rem,env(safe-area-inset-bottom))]">
       {waiting && statusGeneration != null && answeredGeneration !== statusGeneration && (
         <div role="group" aria-label="Quick replies" className="-mx-3 mb-2 flex flex-nowrap gap-2 overflow-x-auto overscroll-x-contain px-3">
-          {ANSWERS.map(a => (
+          {ANSWERS.filter(a => options.includes(a.text)).map(a => (
             <button key={a.name} type="button" aria-label={a.name} disabled={sending} className={CHIP}
               onClick={() => void deliver(async () => {
-                await api.answerPrompt(terminalId, a.text, statusGeneration)
+                await api.answerPrompt(terminalId, { answer: a.text }, statusGeneration)
                 setAnsweredGeneration(statusGeneration)
               }, false)}>
               {a.label}
@@ -115,8 +128,8 @@ export function MessageBar({ terminalId, waiting, statusGeneration, onSent }: Me
           {KEYS.map(k => (
             <button key={k.name} type="button" aria-label={k.name} disabled={sending} className={`${CHIP} text-gray-300`}
               onClick={() => void deliver(async () => {
-                await api.answerPrompt(terminalId, `key:${k.key}`, statusGeneration)
-                setAnsweredGeneration(statusGeneration)
+                await api.answerPrompt(terminalId, { key: k.key }, statusGeneration)
+                if (k.key !== 'Up' && k.key !== 'Down') setAnsweredGeneration(statusGeneration)
               }, false)}>
               {k.label}
             </button>

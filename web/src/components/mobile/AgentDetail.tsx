@@ -89,7 +89,7 @@ export function AgentDetail({ terminalId, onBack }: AgentDetailProps) {
 
       {gone ? (
         <div className="flex flex-1 flex-col items-center justify-center gap-4 p-6 text-center">
-          <p className="text-base text-gray-300">This agent is no longer running.</p>
+          <p className="text-base text-gray-300">Agent not found or no longer running. Go Home to choose an agent.</p>
           <button type="button" onClick={onBack} className="min-h-11 rounded-lg bg-gray-800 px-4 text-base text-gray-100">Back</button>
         </div>
       ) : (

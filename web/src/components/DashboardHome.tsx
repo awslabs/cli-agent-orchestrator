@@ -547,7 +547,7 @@ export function DashboardHome({ onNavigate, onOpenAgent, suspended = false }: Da
       )}
 
       {/* CAO cluster workers (read-only); collapsed, fetches only when opened. */}
-      <FleetWorkers />
+      <FleetWorkers suspended={suspended} />
 
       {/* Modals */}
       {inboxTerminalId && <InboxPanel terminalId={inboxTerminalId} onClose={() => setInboxTerminalId(null)} />}

@@ -219,7 +219,9 @@ from cli_agent_orchestrator.services.profile_search import (
     DEFAULT_LIMIT as PROFILE_SEARCH_DEFAULT_LIMIT,
 )
 from cli_agent_orchestrator.services.prompt_answer_service import (
-    dispatch_prompt_answer,
+    UnsupportedPromptAnswerError,
+    dispatch_http_prompt_chip,
+    prompt_chip_answers,
     validate_answer,
 )
 from cli_agent_orchestrator.services.provider_error_classifier import KIND_PROVIDER_ERROR
@@ -233,6 +235,7 @@ from cli_agent_orchestrator.services.terminal_service import (
     TERMINAL_RANGE_MAX_LENGTH,
     IdempotencyKeyNotFound,
     IdempotentCreateFailed,
+    InputNotSentError,
     OutputMode,
     TerminalInputBlockedError,
     _notify_elastic_terminal_ended,
@@ -6035,12 +6038,33 @@ async def get_terminal_working_directory(
 
 
 class PromptAnswerRequest(BaseModel):
-    answer: str
+    answer: Optional[str] = None
+    key: Optional[str] = None
     status_generation: int
 
 
 _prompt_answer_lock = threading.Lock()
 _answered_generations: Dict[str, int] = {}
+
+
+@app.get("/terminals/{terminal_id}/answer-options")
+async def terminal_answer_options(
+    terminal_id: TerminalId,
+    _scopes: List[str] = Depends(require_any_scope(SCOPE_READ, SCOPE_WRITE, SCOPE_ADMIN)),
+) -> Dict:
+    try:
+        terminal = await asyncio.to_thread(terminal_service.get_terminal, terminal_id)
+        if terminal.get("status") != "waiting_user_answer" or terminal.get("provider") not in {
+            "hermes",
+            "codex",
+        }:
+            return {"answers": []}
+        output = await asyncio.to_thread(terminal_service.get_output, terminal_id)
+        return {"answers": prompt_chip_answers(terminal.get("provider", ""), output)}
+    except (ValueError, TerminalNotFoundError) as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Failed to read prompt options: {exc}")
 
 
 @app.post("/terminals/{terminal_id}/answer")
@@ -6050,10 +6074,13 @@ async def answer_terminal_prompt(
     body: PromptAnswerRequest,
     _scopes: List[str] = Depends(require_any_scope(SCOPE_WRITE, SCOPE_ADMIN)),
 ) -> Dict:
-    validation_error = validate_answer(body.answer)
-    if validation_error:
-        raise HTTPException(status_code=400, detail=validation_error)
-    if body.answer.startswith("key:") and body.answer[4:] not in {"Enter", "Escape", "Up", "Down"}:
+    if (body.answer is None) == (body.key is None):
+        raise HTTPException(status_code=400, detail="Specify exactly one of answer or key")
+    if body.answer is not None:
+        validation_error = validate_answer(body.answer)
+        if validation_error:
+            raise HTTPException(status_code=400, detail=validation_error)
+    if body.key is not None and body.key not in {"Enter", "Escape", "Up", "Down"}:
         raise HTTPException(status_code=400, detail="Invalid prompt key")
 
     def dispatch() -> Dict:
@@ -6069,40 +6096,76 @@ async def answer_terminal_prompt(
             if _answered_generations.get(terminal_id) == generation:
                 raise HTTPException(status_code=409, detail="This prompt has already been answered")
 
+            may_have_sent = False
+
             def send_key(key: str) -> None:
-                if not terminal_service.send_special_key(terminal_id, key):
-                    raise HTTPException(status_code=409, detail="Could not send answer key")
+                nonlocal may_have_sent
+                try:
+                    terminal_service.send_special_key(terminal_id, key)
+                except (ValueError, TerminalInputBlockedError, InputNotSentError):
+                    raise
+                except Exception:
+                    may_have_sent = True
+                    raise
+                else:
+                    may_have_sent = True
 
             def paste_answer(message: str) -> None:
-                terminal_service.dispatch_input(
-                    terminal_id, message, registry=get_plugin_registry(request)
-                )
+                nonlocal may_have_sent
+                registry = get_plugin_registry(request)
+                try:
+                    terminal_service.dispatch_input(terminal_id, message, registry=registry)
+                except (TerminalInputBlockedError, InputNotSentError, ValueError):
+                    raise
+                except Exception:
+                    may_have_sent = True
+                    raise
+                else:
+                    may_have_sent = True
 
-            _answered_generations[terminal_id] = generation
-            if body.answer.startswith("key:"):
-                send_key(body.answer[4:])
-                return {
-                    "success": True,
-                    "terminal_id": terminal_id,
-                    "message": "Prompt key delivered.",
-                }
-            return dispatch_prompt_answer(
-                terminal_id,
-                body.answer,
-                terminal.get("provider", ""),
-                lambda: terminal_service.get_output(terminal_id),
-                send_key,
-                paste_answer,
-            )
+            committing = body.key not in {"Up", "Down"}
+            try:
+                if body.key is not None:
+                    send_key(body.key)
+                    result = {
+                        "success": True,
+                        "terminal_id": terminal_id,
+                        "message": "Prompt key delivered.",
+                    }
+                else:
+                    assert body.answer is not None
+                    if terminal.get("provider") not in {"hermes", "codex"}:
+                        raise UnsupportedPromptAnswerError("unsupported_prompt_answer")
+                    result = dispatch_http_prompt_chip(
+                        terminal_id,
+                        body.answer,
+                        terminal.get("provider", ""),
+                        terminal_service.get_output(terminal_id),
+                        send_key,
+                        paste_answer,
+                    )
+            except Exception:
+                if committing and may_have_sent:
+                    _answered_generations[terminal_id] = generation
+                raise
+            if committing:
+                _answered_generations[terminal_id] = generation
+            return result
 
     try:
         return await asyncio.to_thread(dispatch)
     except HTTPException:
         raise
-    except (ValueError, TerminalNotFoundError) as exc:
+    except UnsupportedPromptAnswerError:
+        raise HTTPException(status_code=422, detail={"kind": "unsupported_prompt_answer"})
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    except TerminalNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc))
     except TerminalInputBlockedError as exc:
         raise HTTPException(status_code=409, detail=str(exc))
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Failed to answer prompt: {exc}")
 
 
 @app.post("/terminals/{terminal_id}/input")

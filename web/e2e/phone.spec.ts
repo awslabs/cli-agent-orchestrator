@@ -117,15 +117,19 @@ test('answer: a waiting agent gets an answer bar with quick replies', async ({ p
   await expect(page.getByRole('log', { name: 'Latest output' })).toContainText('Apply the suggested fix to App.tsx?')
   const replies = page.getByRole('group', { name: 'Quick replies' })
   await expect(replies).toBeVisible()
+  await expect(replies.getByRole('button', { name: 'Answer 1' })).toHaveCount(0)
   for (const button of await replies.getByRole('button').all()) {
     const b = (await button.boundingBox())!
     expect(Math.min(b.width, b.height)).toBeGreaterThanOrEqual(44)
   }
-  await replies.getByRole('button', { name: 'Answer 1' }).tap()
+  await replies.getByRole('button', { name: 'Press Down' }).tap()
+  await expect(replies).toBeVisible()
+  await replies.getByRole('button', { name: 'Press Enter' }).tap()
   await expect.poll(() => api.writes).toEqual(expect.arrayContaining([
     'POST /terminals/review01/answer',
   ]))
   await expect(replies).not.toBeVisible()
+  expect(api.writes.filter(write => write === 'POST /terminals/review01/answer')).toHaveLength(2)
   await sideways(page)
 })
 

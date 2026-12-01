@@ -1,3 +1,4 @@
+from pathlib import Path
 from unittest.mock import patch
 
 import pytest
@@ -20,8 +21,20 @@ def clear_answered_generations():
         ("hermes", "3", "Hermes needs your input\n↑/↓ to select", ["Down", "Down", "Enter"], []),
         ("hermes", "4", "Hermes needs your input", ["Down", "Down", "Down", "Enter"], []),
         ("hermes", "o", "[o]nce | [s]ession", [], ["o"]),
-        ("claude_code", "2", "Choose one:", [], ["2"]),
-        ("codex", "y", "Continue? y/n", [], ["y"]),
+        (
+            "codex",
+            "n",
+            "› 1. Yes, proceed (y)\n  2. Yes, and don't ask again (p)\n  3. No, and tell Codex what to do differently (esc)\n  Press enter to confirm or esc to cancel",
+            ["Escape"],
+            [],
+        ),
+        (
+            "codex",
+            "p",
+            "› 1. Yes, proceed (y)\n  2. Yes, and don't ask again (p)\n  3. No, and tell Codex what to do differently (esc)\n  Press enter to confirm or esc to cancel",
+            ["p"],
+            [],
+        ),
     ],
 )
 def test_answer_provider_mapping(client, provider, answer, output, keys, inputs):
@@ -56,6 +69,222 @@ def test_answer_refuses_stale_or_changed_prompt(client):
             service.send_special_key.assert_not_called()
 
 
+def test_unknown_provider_never_pastes_an_answer(client):
+    with patch("cli_agent_orchestrator.api.main.terminal_service") as service:
+        service.get_terminal.return_value = {
+            "status": "waiting_user_answer",
+            "provider": "unknown",
+            "status_generation": 7,
+        }
+        response = client.post(
+            "/terminals/abcd1234/answer", json={"answer": "n", "status_generation": 7}
+        )
+        assert response.status_code == 422
+        assert response.json()["detail"]["kind"] == "unsupported_prompt_answer"
+        service.dispatch_input.assert_not_called()
+        service.send_special_key.assert_not_called()
+
+
+def test_no_chip_on_real_codex_approval_modal_sends_escape_only(client):
+    output = (
+        Path(__file__).resolve().parents[1] / "providers/fixtures/codex_approval_modal_raw.txt"
+    ).read_text(encoding="utf-8")
+    with patch("cli_agent_orchestrator.api.main.terminal_service") as service:
+        service.get_terminal.return_value = {
+            "status": "waiting_user_answer",
+            "provider": "codex",
+            "status_generation": 7,
+        }
+        service.get_output.return_value = output
+        response = client.post(
+            "/terminals/abcd1234/answer", json={"answer": "n", "status_generation": 7}
+        )
+        assert response.status_code == 200
+        service.send_special_key.assert_called_once_with("abcd1234", "Escape")
+        service.dispatch_input.assert_not_called()
+
+
+def test_historical_codex_modal_is_not_an_active_chip(client):
+    output = (
+        Path(__file__).resolve().parents[1] / "providers/fixtures/codex_approval_modal_raw.txt"
+    ).read_text(encoding="utf-8")
+    with patch("cli_agent_orchestrator.api.main.terminal_service") as service:
+        service.get_terminal.return_value = {
+            "status": "waiting_user_answer",
+            "provider": "codex",
+            "status_generation": 7,
+        }
+        service.get_output.return_value = output + "\n› ready to type\n"
+        response = client.post(
+            "/terminals/abcd1234/answer", json={"answer": "n", "status_generation": 7}
+        )
+        assert response.status_code == 422
+        service.send_special_key.assert_not_called()
+
+
+def test_real_claude_permission_menu_refuses_number_instead_of_entering_first_row(client):
+    output = (
+        Path(__file__).resolve().parents[1]
+        / "providers/fixtures/claude_code_2332_write_permission_prompt_raw.txt"
+    ).read_text(encoding="utf-8")
+    with patch("cli_agent_orchestrator.api.main.terminal_service") as service:
+        service.get_terminal.return_value = {
+            "status": "waiting_user_answer",
+            "provider": "claude_code",
+            "status_generation": 7,
+        }
+        service.get_output.return_value = output
+        response = client.post(
+            "/terminals/abcd1234/answer", json={"answer": "3", "status_generation": 7}
+        )
+        assert response.status_code == 422
+        assert response.json()["detail"]["kind"] == "unsupported_prompt_answer"
+        service.send_special_key.assert_not_called()
+        service.dispatch_input.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "provider,output,expected",
+    [
+        ("hermes", "Hermes needs your input", ["1", "2", "3", "4"]),
+        ("hermes", "[o]nce | [s]ession", ["o"]),
+        ("hermes", "Choice [o/s/D]:", ["o"]),
+        ("claude_code", "❯ 1. Yes\n  2. Yes, and remember\n  3. No", []),
+        ("unknown", "Hermes needs your input", []),
+        ("codex", "Continue? y/n", []),
+    ],
+)
+def test_answer_options_are_from_the_server_mapping(client, provider, output, expected):
+    with patch("cli_agent_orchestrator.api.main.terminal_service") as service:
+        service.get_terminal.return_value = {
+            "status": "waiting_user_answer",
+            "provider": provider,
+            "status_generation": 7,
+        }
+        service.get_output.return_value = output
+        response = client.get("/terminals/abcd1234/answer-options")
+        assert response.status_code == 200
+        assert response.json() == {"answers": expected}
+
+
+def test_blocked_key_does_not_spend_generation(client):
+    from cli_agent_orchestrator.services.terminal_service import TerminalInputBlockedError
+
+    with patch("cli_agent_orchestrator.api.main.terminal_service") as service:
+        service.get_terminal.return_value = {
+            "status": "waiting_user_answer",
+            "provider": "hermes",
+            "status_generation": 7,
+        }
+        service.send_special_key.side_effect = [TerminalInputBlockedError("blocked"), True]
+        first = client.post(
+            "/terminals/abcd1234/answer", json={"key": "Enter", "status_generation": 7}
+        )
+        retry = client.post(
+            "/terminals/abcd1234/answer", json={"key": "Enter", "status_generation": 7}
+        )
+        assert (first.status_code, retry.status_code) == (409, 200)
+
+
+def test_navigation_does_not_spend_generation(client):
+    with patch("cli_agent_orchestrator.api.main.terminal_service") as service:
+        service.get_terminal.return_value = {
+            "status": "waiting_user_answer",
+            "provider": "hermes",
+            "status_generation": 7,
+        }
+        navigate = client.post(
+            "/terminals/abcd1234/answer", json={"key": "Down", "status_generation": 7}
+        )
+        commit = client.post(
+            "/terminals/abcd1234/answer", json={"key": "Enter", "status_generation": 7}
+        )
+        replay = client.post(
+            "/terminals/abcd1234/answer", json={"key": "Enter", "status_generation": 7}
+        )
+        assert (navigate.status_code, commit.status_code, replay.status_code) == (200, 200, 409)
+
+
+def test_refusal_before_send_does_not_spend_generation(client):
+    with patch("cli_agent_orchestrator.api.main.terminal_service") as service:
+        service.get_terminal.return_value = {
+            "status": "waiting_user_answer",
+            "provider": "hermes",
+            "status_generation": 7,
+        }
+        service.get_output.return_value = "[o]nce | [s]ession"
+        service.dispatch_input.side_effect = [ValueError("blocked"), None]
+        answers = [
+            client.post("/terminals/abcd1234/answer", json={"answer": "o", "status_generation": 7})
+            for _ in range(2)
+        ]
+        assert [response.status_code for response in answers] == [404, 200]
+
+
+def test_registry_failure_before_dispatch_does_not_spend_generation(client):
+    with (
+        patch("cli_agent_orchestrator.api.main.terminal_service") as service,
+        patch("cli_agent_orchestrator.api.main.get_plugin_registry") as registry,
+    ):
+        service.get_terminal.return_value = {
+            "status": "waiting_user_answer",
+            "provider": "hermes",
+            "status_generation": 7,
+        }
+        service.get_output.return_value = "[o]nce | [s]ession"
+        registry.side_effect = [RuntimeError("registry unavailable"), object()]
+        first = client.post(
+            "/terminals/abcd1234/answer", json={"answer": "o", "status_generation": 7}
+        )
+        second = client.post(
+            "/terminals/abcd1234/answer", json={"answer": "o", "status_generation": 7}
+        )
+        assert (first.status_code, second.status_code) == (500, 200)
+        service.dispatch_input.assert_called_once()
+
+
+def test_possible_partial_send_is_typed_500_and_spends_generation(client):
+    with patch("cli_agent_orchestrator.api.main.terminal_service") as service:
+        service.get_terminal.return_value = {
+            "status": "waiting_user_answer",
+            "provider": "hermes",
+            "status_generation": 7,
+        }
+        service.get_output.return_value = "[o]nce | [s]ession"
+        service.dispatch_input.side_effect = RuntimeError("tmux failed")
+        first = client.post(
+            "/terminals/abcd1234/answer", json={"answer": "o", "status_generation": 7}
+        )
+        retry = client.post(
+            "/terminals/abcd1234/answer", json={"answer": "o", "status_generation": 7}
+        )
+        assert first.status_code == 500
+        assert isinstance(first.json()["detail"], str)
+        assert retry.status_code == 409
+
+
+def test_hermes_key_failure_mid_sequence_spends_generation(client):
+    with patch("cli_agent_orchestrator.api.main.terminal_service") as service:
+        service.get_terminal.return_value = {
+            "status": "waiting_user_answer",
+            "provider": "hermes",
+            "status_generation": 7,
+        }
+        service.get_output.return_value = "Hermes needs your input"
+        service.send_special_key.side_effect = [True, RuntimeError("tmux failure")]
+        failed = client.post(
+            "/terminals/abcd1234/answer", json={"answer": "2", "status_generation": 7}
+        )
+        retry = client.post(
+            "/terminals/abcd1234/answer", json={"answer": "2", "status_generation": 7}
+        )
+        assert (failed.status_code, retry.status_code) == (500, 409)
+        assert [call.args[1] for call in service.send_special_key.call_args_list] == [
+            "Down",
+            "Enter",
+        ]
+
+
 def test_answer_double_tap_is_refused(client):
     with patch("cli_agent_orchestrator.api.main.terminal_service") as service:
         service.get_terminal.return_value = {
@@ -63,7 +292,7 @@ def test_answer_double_tap_is_refused(client):
             "provider": "codex",
             "status_generation": 7,
         }
-        service.dispatch_input.return_value = 7
+        service.get_output.return_value = "› 1. Yes, proceed (y)\n  3. No, and tell Codex what to do differently (esc)\n  Press enter to confirm or esc to cancel"
         first = client.post(
             "/terminals/abcd1234/answer", json={"answer": "y", "status_generation": 7}
         )
@@ -72,7 +301,7 @@ def test_answer_double_tap_is_refused(client):
         )
         assert first.status_code == 200
         assert second.status_code == 409
-        service.dispatch_input.assert_called_once()
+        service.send_special_key.assert_called_once_with("abcd1234", "y")
 
 
 def test_prompt_keys_are_bound_to_generation(client):
@@ -83,7 +312,93 @@ def test_prompt_keys_are_bound_to_generation(client):
             "status_generation": 7,
         }
         response = client.post(
-            "/terminals/abcd1234/answer", json={"answer": "key:Enter", "status_generation": 6}
+            "/terminals/abcd1234/answer", json={"key": "Enter", "status_generation": 6}
         )
         assert response.status_code == 409
         service.send_special_key.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "answer,provider,output",
+    [
+        ("3", "claude_code", "❯ 1. Yes\n  2. Yes, and remember\n  3. No"),
+        (
+            "o",
+            "codex",
+            "› 1. Yes, proceed (y)\n  3. No, and tell Codex what to do differently (esc)\n  Press enter to confirm or esc to cancel",
+        ),
+        ("n", "codex", "Continue? y/n"),
+    ],
+)
+def test_unmapped_dialog_answer_is_refused(client, answer, provider, output):
+    with patch("cli_agent_orchestrator.api.main.terminal_service") as service:
+        service.get_terminal.return_value = {
+            "status": "waiting_user_answer",
+            "provider": provider,
+            "status_generation": 7,
+        }
+        service.get_output.return_value = output
+        response = client.post(
+            "/terminals/abcd1234/answer", json={"answer": answer, "status_generation": 7}
+        )
+        assert response.status_code == 422
+        assert response.json()["detail"]["kind"] == "unsupported_prompt_answer"
+        service.dispatch_input.assert_not_called()
+        service.send_special_key.assert_not_called()
+
+
+def test_keys_allowlist_and_mutual_exclusivity(client):
+    with patch("cli_agent_orchestrator.api.main.terminal_service") as service:
+        service.get_terminal.return_value = {
+            "status": "waiting_user_answer",
+            "provider": "hermes",
+            "status_generation": 7,
+        }
+        for body in (
+            {"key": "C-c"},
+            {"key": "Enter", "answer": "key:Enter"},
+            {"answer": "x", "key": "Down"},
+        ):
+            response = client.post(
+                "/terminals/abcd1234/answer", json={**body, "status_generation": 7}
+            )
+            assert response.status_code == 400
+        service.send_special_key.assert_not_called()
+
+
+def test_concurrent_double_tap_sends_only_once(client):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+    from time import sleep
+
+    started = Event()
+    release = Event()
+    with patch("cli_agent_orchestrator.api.main.terminal_service") as service:
+        service.get_terminal.return_value = {
+            "status": "waiting_user_answer",
+            "provider": "hermes",
+            "status_generation": 7,
+        }
+        service.get_output.return_value = "[o]nce | [s]ession"
+
+        def blocked_send(*args, **kwargs):
+            started.set()
+            assert release.wait(5)
+
+        service.dispatch_input.side_effect = blocked_send
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            first = executor.submit(
+                client.post,
+                "/terminals/abcd1234/answer",
+                json={"answer": "o", "status_generation": 7},
+            )
+            assert started.wait(5)
+            second = executor.submit(
+                client.post,
+                "/terminals/abcd1234/answer",
+                json={"answer": "o", "status_generation": 7},
+            )
+            sleep(0.1)
+            release.set()
+            assert sorted([first.result().status_code, second.result().status_code]) == [200, 409]
+        service.dispatch_input.assert_called_once()
