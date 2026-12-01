@@ -13,6 +13,7 @@ import stat
 import struct
 import subprocess
 import termios
+import threading
 import time
 import weakref
 from contextlib import asynccontextmanager
@@ -216,6 +217,10 @@ from cli_agent_orchestrator.services.install_service import (
 from cli_agent_orchestrator.services.log_writer import log_writer
 from cli_agent_orchestrator.services.profile_search import (
     DEFAULT_LIMIT as PROFILE_SEARCH_DEFAULT_LIMIT,
+)
+from cli_agent_orchestrator.services.prompt_answer_service import (
+    dispatch_prompt_answer,
+    validate_answer,
 )
 from cli_agent_orchestrator.services.provider_error_classifier import KIND_PROVIDER_ERROR
 from cli_agent_orchestrator.services.settings_service import (
@@ -6027,6 +6032,77 @@ async def get_terminal_working_directory(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail=f"Failed to get working directory: {str(e)}",
         )
+
+
+class PromptAnswerRequest(BaseModel):
+    answer: str
+    status_generation: int
+
+
+_prompt_answer_lock = threading.Lock()
+_answered_generations: Dict[str, int] = {}
+
+
+@app.post("/terminals/{terminal_id}/answer")
+async def answer_terminal_prompt(
+    request: Request,
+    terminal_id: TerminalId,
+    body: PromptAnswerRequest,
+    _scopes: List[str] = Depends(require_any_scope(SCOPE_WRITE, SCOPE_ADMIN)),
+) -> Dict:
+    validation_error = validate_answer(body.answer)
+    if validation_error:
+        raise HTTPException(status_code=400, detail=validation_error)
+    if body.answer.startswith("key:") and body.answer[4:] not in {"Enter", "Escape", "Up", "Down"}:
+        raise HTTPException(status_code=400, detail="Invalid prompt key")
+
+    def dispatch() -> Dict:
+        with _prompt_answer_lock:
+            terminal = terminal_service.get_terminal(terminal_id)
+            if terminal.get("status") != "waiting_user_answer":
+                raise HTTPException(
+                    status_code=409, detail="Terminal is not waiting for a user answer"
+                )
+            generation = terminal.get("status_generation")
+            if generation is None or generation != body.status_generation:
+                raise HTTPException(status_code=409, detail="The visible prompt has changed")
+            if _answered_generations.get(terminal_id) == generation:
+                raise HTTPException(status_code=409, detail="This prompt has already been answered")
+
+            def send_key(key: str) -> None:
+                if not terminal_service.send_special_key(terminal_id, key):
+                    raise HTTPException(status_code=409, detail="Could not send answer key")
+
+            def paste_answer(message: str) -> None:
+                terminal_service.dispatch_input(
+                    terminal_id, message, registry=get_plugin_registry(request)
+                )
+
+            _answered_generations[terminal_id] = generation
+            if body.answer.startswith("key:"):
+                send_key(body.answer[4:])
+                return {
+                    "success": True,
+                    "terminal_id": terminal_id,
+                    "message": "Prompt key delivered.",
+                }
+            return dispatch_prompt_answer(
+                terminal_id,
+                body.answer,
+                terminal.get("provider", ""),
+                lambda: terminal_service.get_output(terminal_id),
+                send_key,
+                paste_answer,
+            )
+
+    try:
+        return await asyncio.to_thread(dispatch)
+    except HTTPException:
+        raise
+    except (ValueError, TerminalNotFoundError) as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    except TerminalInputBlockedError as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
 
 
 @app.post("/terminals/{terminal_id}/input")

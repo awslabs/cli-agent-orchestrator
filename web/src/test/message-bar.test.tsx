@@ -59,8 +59,17 @@ describe('MessageBar', () => {
     fireEvent.change(field, { target: { value: 'hello' } })
     fireEvent.click(screen.getByRole('button', { name: 'Send' }))
     await settle()
-    expect(screen.getByRole('alert')).toHaveTextContent('Not sent: Terminal not found')
+    expect(screen.getByRole('alert')).toHaveTextContent('Could not send: Terminal not found')
     expect(field).toHaveValue('hello')
+  })
+
+  it('does not claim a timed-out send was not delivered', async () => {
+    vi.spyOn(api, 'sendInput').mockRejectedValue(new DOMException('Timed out', 'AbortError'))
+    render(<MessageBar terminalId="alpha001" waiting={false} />)
+    fireEvent.change(screen.getByRole('textbox'), { target: { value: 'hello' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+    await settle()
+    expect(screen.getByRole('alert')).toHaveTextContent('Delivery uncertain; check the terminal before retrying')
   })
 
   it('offers no quick replies while the agent is not waiting', () => {
@@ -68,32 +77,48 @@ describe('MessageBar', () => {
     expect(screen.queryByRole('group', { name: 'Quick replies' })).toBeNull()
   })
 
+  it('binds a quick reply to the visible generation and hides chips after sending', async () => {
+    const answer = vi.spyOn(api, 'answerPrompt').mockResolvedValue({ success: true })
+    const { rerender } = render(<MessageBar terminalId="review01" waiting statusGeneration={7} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Answer 2' }))
+    await settle()
+    expect(answer).toHaveBeenCalledWith('review01', '2', 7)
+    expect(screen.queryByRole('group', { name: 'Quick replies' })).toBeNull()
+    rerender(<MessageBar terminalId="review01" waiting statusGeneration={8} />)
+    expect(screen.getByRole('group', { name: 'Quick replies' })).toBeInTheDocument()
+  })
+
+  it('hides stale chips after a typed answer too', async () => {
+    vi.spyOn(api, 'sendInput').mockResolvedValue({ success: true })
+    render(<MessageBar terminalId="review01" waiting statusGeneration={7} />)
+    fireEvent.change(screen.getByRole('textbox'), { target: { value: 'my answer' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+    await settle()
+    expect(screen.queryByRole('group', { name: 'Quick replies' })).toBeNull()
+  })
+
   it('becomes an answer bar with quick replies while the agent waits', async () => {
-    const send = vi.spyOn(api, 'sendInput').mockResolvedValue({ success: true })
-    const key = vi.spyOn(api, 'sendKey').mockResolvedValue({ success: true })
-    render(<MessageBar terminalId="review01" waiting />)
+    const send = vi.spyOn(api, 'answerPrompt').mockResolvedValue({ success: true })
+    const { rerender } = render(<MessageBar terminalId="review01" waiting statusGeneration={7} />)
     expect(screen.getByRole('textbox', { name: 'Answer for the agent' })).toBeInTheDocument()
-    for (const [name, text] of [['Answer 1', '1'], ['Answer 2', '2'], ['Answer 3', '3'], ['Answer y', 'y'], ['Answer n', 'n'], ['Approve once', 'o']]) {
-      fireEvent.click(screen.getByRole('button', { name }))
-      await settle()
-      expect(send).toHaveBeenLastCalledWith('review01', text)
-    }
-    for (const [name, k] of [['Press Enter', 'Enter'], ['Press Esc', 'Escape'], ['Press Up', 'Up'], ['Press Down', 'Down']]) {
-      fireEvent.click(screen.getByRole('button', { name }))
-      await settle()
-      expect(key).toHaveBeenLastCalledWith('review01', k)
-    }
+    fireEvent.click(screen.getByRole('button', { name: 'Approve once' }))
+    await settle()
+    expect(send).toHaveBeenCalledWith('review01', 'o', 7)
+    rerender(<MessageBar terminalId="review01" waiting statusGeneration={8} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Press Down' }))
+    await settle()
+    expect(send).toHaveBeenCalledWith('review01', 'key:Down', 8)
   })
 
   it('keeps the quick replies to one row that scrolls sideways', () => {
-    render(<MessageBar terminalId="review01" waiting />)
+    render(<MessageBar terminalId="review01" waiting statusGeneration={7} />)
     const group = screen.getByRole('group', { name: 'Quick replies' })
     expect(group.className).toMatch(/\bflex-nowrap\b/)
     expect(group.className).toMatch(/\boverflow-x-auto\b/)
   })
 
   it('makes every control at least 44 px on touch screens', () => {
-    render(<MessageBar terminalId="review01" waiting />)
+    render(<MessageBar terminalId="review01" waiting statusGeneration={7} />)
     for (const button of screen.getAllByRole('button')) {
       expect(button.className).toMatch(/\bmin-h-11\b/)
       expect(button.className).toMatch(/\bmin-w-11\b/)

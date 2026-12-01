@@ -153,4 +153,20 @@ describe('usePoller', () => {
     expect(second).toHaveBeenCalledTimes(1)
     expect(first).toHaveBeenCalledTimes(1)
   })
+
+  it('does not overlap a pending call when the interval changes', async () => {
+    let finishFirst!: () => void
+    const pending = new Promise<void>(resolve => { finishFirst = resolve })
+    const first = vi.fn(() => pending)
+    const next = vi.fn().mockResolvedValue(undefined)
+    const { rerender } = renderHook(({ callback, interval }) => usePoller(callback, interval), {
+      initialProps: { callback: first, interval: 1000 },
+    })
+    expect(first).toHaveBeenCalledTimes(1)
+    rerender({ callback: next, interval: 500 })
+    expect(next).not.toHaveBeenCalled()
+    await act(async () => { finishFirst(); await pending })
+    await flush()
+    expect(next).toHaveBeenCalledTimes(1)
+  })
 })

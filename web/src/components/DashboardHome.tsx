@@ -79,9 +79,10 @@ interface DashboardHomeProps {
   onNavigate: (tab: string) => void
   /** Opens one agent's read-and-reply screen; its name and id become the target. */
   onOpenAgent?: (terminalId: string) => void
+  suspended?: boolean
 }
 
-export function DashboardHome({ onNavigate, onOpenAgent }: DashboardHomeProps) {
+export function DashboardHome({ onNavigate, onOpenAgent, suspended = false }: DashboardHomeProps) {
   const { sessions, terminalStatuses, setTerminalStatus, clearTerminalStatuses, showSnackbar, deleteSession } = useStore()
   const [profileCount, setProfileCount] = useState(0)
   const [sessionData, setSessionData] = useState<SessionWithTerminals[]>([])
@@ -139,6 +140,7 @@ export function DashboardHome({ onNavigate, onOpenAgent }: DashboardHomeProps) {
 
   // Fetch session details with terminals
   useEffect(() => {
+    if (suspended) return
     const fetchAll = async () => {
       try {
         const revision = sessionDescriptionRevision
@@ -169,10 +171,11 @@ export function DashboardHome({ onNavigate, onOpenAgent }: DashboardHomeProps) {
     fetchAll()
     const interval = setInterval(fetchAll, 5000)
     return () => clearInterval(interval)
-  }, [sessions.map(s => s.id).join(',')])
+  }, [sessions.map(s => s.id).join(','), suspended])
 
   // Poll statuses
   useEffect(() => {
+    if (suspended) return
     const allIds = sessionData.flatMap(s => s.terminals.map(t => t.id))
     if (!allIds.length) return
     clearTerminalStatuses(allIds)
@@ -186,7 +189,7 @@ export function DashboardHome({ onNavigate, onOpenAgent }: DashboardHomeProps) {
     fetch()
     const interval = setInterval(fetch, 3000)
     return () => clearInterval(interval)
-  }, [sessionData.flatMap(s => s.terminals.map(t => t.id)).join(',')])
+  }, [sessionData.flatMap(s => s.terminals.map(t => t.id)).join(','), suspended])
 
   useEffect(() => {
     api.listProfiles().then(p => setProfileCount(p.length)).catch(() => {})
@@ -301,7 +304,7 @@ export function DashboardHome({ onNavigate, onOpenAgent }: DashboardHomeProps) {
       {/* Server and fleet */}
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
         <HealthCard />
-        <FleetStatusCard />
+        <FleetStatusCard suspended={suspended} />
       </div>
 
       {/* Quick Actions */}

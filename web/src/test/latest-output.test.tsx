@@ -3,6 +3,7 @@ import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { api } from '../api'
 import { LatestOutput, lastLines } from '../components/mobile/LatestOutput'
 import { cleanTerminalText } from '../components/terminal/text'
+import { PIPE_PANE_SAMPLE } from './fixtures/pipe-pane'
 
 const many = (n: number) => Array.from({ length: n }, (_, i) => `line ${i + 1}`).join('\n')
 
@@ -33,9 +34,32 @@ describe('lastLines and cleanTerminalText', () => {
   it('strips colour codes, title sequences and carriage returns', () => {
     expect(cleanTerminalText('\x1b[1mbold\x1b[0m\r\n\x1b]0;title\x07plain')).toBe('bold\nplain')
   })
+
+  it('renders cursor redraws, bare carriage returns, private CSI and string controls', () => {
+    expect(cleanTerminalText('old\rnew\x1b[3;2Hnext\x1b[>4:2m\x1bPsecret\x1b\\\x1b_ignored\x1b\\')).toBe('new\nnext')
+    expect(cleanTerminalText('old\r\x1b[2Knew')).toBe('new')
+    expect(cleanTerminalText('longer output\rshort')).toBe('short')
+    expect(cleanTerminalText('before\x1b[?25l\x1b[<4m\x1b[=2m\x1b[1:2m after')).toBe('before after')
+    expect(cleanTerminalText('a\x1b]0;title\x1b\\b\x1b^private\x1b\\c\x1b_ignored\x07d')).toBe('abcd')
+  })
+
+  it('cleans real Vim pipe-pane bytes before they reach the log', () => {
+    const result = cleanTerminalText(PIPE_PANE_SAMPLE)
+    expect(result).toContain('◽')
+    expect(result).not.toContain('zz')
+    expect(result).not.toContain('\x1b')
+  })
 })
 
 describe('LatestOutput', () => {
+  it('displays a scrubbed real pipe-pane sample without control bytes', async () => {
+    vi.spyOn(api, 'getTerminalOutput').mockResolvedValue({ output: PIPE_PANE_SAMPLE, mode: 'full' })
+    render(<LatestOutput terminalId="alpha001" busy={false} />)
+    await settle()
+    const log = screen.getByRole('log', { name: 'Latest output' })
+    expect(log).toHaveTextContent('◽')
+    expect(log.textContent).not.toContain('\x1b')
+  })
   it('shows the last 200 lines of the full output as plain text', async () => {
     const spy = vi.spyOn(api, 'getTerminalOutput').mockResolvedValue({ output: many(260), mode: 'full' })
     render(<LatestOutput terminalId="alpha001" busy={false} />)
@@ -44,7 +68,7 @@ describe('LatestOutput', () => {
     const log = screen.getByRole('log', { name: 'Latest output' })
     expect(log.textContent).toMatch(/^line 61\n/)
     expect(log.textContent).toMatch(/line 260$/)
-    expect(screen.getByText('Showing the last 200 of 260 lines')).toBeInTheDocument()
+    expect(screen.getByText('Showing 200 of 260 recent lines since the last input')).toBeInTheDocument()
   })
 
   it('shows more on request, then everything', async () => {
@@ -53,7 +77,7 @@ describe('LatestOutput', () => {
     await settle()
     fireEvent.click(screen.getByRole('button', { name: 'Show 200 earlier lines' }))
     expect(screen.getByRole('log', { name: 'Latest output' }).textContent).toMatch(/^line 51\n/)
-    fireEvent.click(screen.getByRole('button', { name: 'Show all 450 lines' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Show 450 recent lines' }))
     expect(screen.getByRole('log', { name: 'Latest output' }).textContent).toMatch(/^line 1\n/)
     expect(screen.queryByRole('button', { name: /earlier lines/ })).toBeNull()
   })

@@ -1,13 +1,16 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { useState } from 'react'
 import App from '../App'
 import { useStore } from '../store'
 
 // The panels are stubbed: this file tests the shell's routing, not the pages.
 vi.mock('../components/DashboardHome', () => ({
-  DashboardHome: ({ onOpenAgent }: { onOpenAgent?: (id: string) => void }) => (
-    <div data-testid="panel">home<button onClick={() => onOpenAgent?.('alpha001')}>open alpha001</button></div>
-  ),
+  DashboardHome: ({ onOpenAgent }: { onOpenAgent?: (id: string) => void }) => {
+    const [draft, setDraft] = useState('')
+    return <div data-testid="panel">home<input aria-label="Home draft" value={draft} onChange={event => setDraft(event.target.value)} />
+      <button onClick={() => onOpenAgent?.('alpha001')}>open alpha001</button></div>
+  },
 }))
 vi.mock('../components/ProfilesPanel', () => ({ ProfilesPanel: () => <div data-testid="panel">profiles</div> }))
 vi.mock('../components/AgentPanel', () => ({ AgentPanel: () => <div data-testid="panel">agents</div> }))
@@ -135,8 +138,7 @@ describe('agent route', () => {
   it('resumes the agent named in the hash on load, in place of the tab', async () => {
     await renderApp('#/agent/review01')
     expect(screen.getByTestId('agent')).toHaveTextContent('agent review01')
-    // The tab underneath is not mounted, so its polling stops while the agent is open.
-    expect(screen.queryByTestId('panel')).toBeNull()
+    expect(screen.getByTestId('panel').parentElement).toHaveAttribute('hidden')
     fireEvent.click(screen.getByRole('button', { name: 'back from agent' }))
     expect(screen.queryByTestId('agent')).toBeNull()
     expect(panel()).toContain('home')
@@ -167,6 +169,17 @@ describe('agent route', () => {
     await waitFor(() => expect(screen.queryByTestId('agent')).toBeNull())
     expect(panel()).toBe('flows')
     expect(window.location.hash).toBe('#/flows')
+  })
+
+  it('uses history Back after opening from Home and preserves the Home draft', async () => {
+    await renderApp('#/home')
+    fireEvent.change(screen.getByRole('textbox', { name: 'Home draft' }), { target: { value: 'keep this' } })
+    fireEvent.click(screen.getByRole('button', { name: 'open alpha001' }))
+    expect(screen.getByTestId('panel').parentElement).toHaveAttribute('hidden')
+    fireEvent.click(screen.getByRole('button', { name: 'back from agent' }))
+    await waitFor(() => expect(screen.queryByTestId('agent')).toBeNull())
+    expect(window.location.hash).toBe('#/home')
+    expect(screen.getByRole('textbox', { name: 'Home draft' })).toHaveValue('keep this')
   })
 
   it('ignores an agent hash with a malformed id', async () => {

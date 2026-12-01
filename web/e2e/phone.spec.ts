@@ -99,7 +99,7 @@ test('reply: open an agent from Home, read its latest output, and send a message
   await openAgentFromHome(page, 'developer', 'alpha001')
   const log = page.getByRole('log', { name: 'Latest output' })
   await expect(log).toContainText('Done. Three issues found in the side panel.')
-  await expect(page.getByText('Showing the last 200 of 262 lines')).toBeVisible()
+  await expect(page.getByText('Showing 200 of 262 recent lines since the last input')).toBeVisible()
   expect(parseFloat(await log.evaluate(el => getComputedStyle(el).fontSize))).toBeGreaterThanOrEqual(16)
   await sideways(page)
 
@@ -113,7 +113,7 @@ test('reply: open an agent from Home, read its latest output, and send a message
 
 test('answer: a waiting agent gets an answer bar with quick replies', async ({ page }) => {
   await openAgentFromHome(page, 'reviewer', 'review01')
-  await expect(page.getByText('Awaiting Input').first()).toBeVisible()
+  await expect(page.getByRole('region', { name: 'Agent reviewer' }).getByText('Awaiting Input')).toBeVisible()
   await expect(page.getByRole('log', { name: 'Latest output' })).toContainText('Apply the suggested fix to App.tsx?')
   const replies = page.getByRole('group', { name: 'Quick replies' })
   await expect(replies).toBeVisible()
@@ -122,11 +122,10 @@ test('answer: a waiting agent gets an answer bar with quick replies', async ({ p
     expect(Math.min(b.width, b.height)).toBeGreaterThanOrEqual(44)
   }
   await replies.getByRole('button', { name: 'Answer 1' }).tap()
-  await replies.getByRole('button', { name: 'Press Esc' }).tap()
   await expect.poll(() => api.writes).toEqual(expect.arrayContaining([
-    'POST /terminals/review01/input?message=1',
-    'POST /terminals/review01/key?key=Escape',
+    'POST /terminals/review01/answer',
   ]))
+  await expect(replies).not.toBeVisible()
   await sideways(page)
 })
 

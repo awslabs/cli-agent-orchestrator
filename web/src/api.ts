@@ -291,6 +291,7 @@ export interface Terminal {
   session_name: string
   agent_profile: string | null
   status: string | null
+  status_generation?: number | null
   last_active: string | null
 }
 
@@ -1195,6 +1196,11 @@ export const api = {
     fetchJSON<{ output: string; mode: string }>(`/terminals/${id}/output?mode=${mode}`),
   sendInput: (id: string, message: string) =>
     fetchJSON<{ success: boolean }>(`/terminals/${id}/input?message=${encodeURIComponent(message)}`, { method: 'POST' }),
+  answerPrompt: (id: string, answer: string, statusGeneration: number) =>
+    fetchJSON<{ success: boolean }>(`/terminals/${encodeURIComponent(id)}/answer`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ answer, status_generation: statusGeneration }),
+    }),
   /** Send one tmux key (Enter, Escape, Up, Down, …), for keys a phone keyboard lacks. */
   sendKey: (id: string, key: string) =>
     fetchJSON<{ success: boolean }>(`/terminals/${encodeURIComponent(id)}/key?key=${encodeURIComponent(key)}`, { method: 'POST' }),

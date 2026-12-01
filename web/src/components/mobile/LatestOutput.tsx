@@ -3,8 +3,8 @@ import { api } from '../../api'
 import { usePoller } from '../../hooks/usePoller'
 import { cleanTerminalText } from '../terminal/text'
 
-// An agent's recent output as plain text: the last lines of its terminal
-// scrollback, wrapped, at 16 px, so it reads on a phone without pinch-zoom
+// An agent's recent output as plain text: the rolling buffer since the last
+// input, wrapped, at 16 px, so it reads on a phone without pinch-zoom
 // (the xterm stays available as "Live terminal"). It refreshes every 3 s while
 // the agent works and every 10 s otherwise, and never while the page is hidden.
 
@@ -95,8 +95,8 @@ export function LatestOutput({ terminalId, busy, refreshToken = 0, compact = fal
       {!compact && <div className="flex items-center justify-between gap-3 px-3 py-1.5 text-sm text-gray-500">
         <span>
           {view && view.total > 0 && (view.shown < view.total
-            ? `Showing the last ${view.shown} of ${view.total} lines`
-            : `${view.total} line${view.total === 1 ? '' : 's'}`)}
+            ? `Showing ${view.shown} of ${view.total} recent lines since the last input`
+            : `${view.total} recent line${view.total === 1 ? '' : 's'} since the last input`)}
         </span>
         {updated && <span className="shrink-0">Updated {updated}</span>}
       </div>}
@@ -115,7 +115,7 @@ export function LatestOutput({ terminalId, busy, refreshToken = 0, compact = fal
           )}
           <button type="button" onClick={() => { atBottom.current = false; setLimit(Number.MAX_SAFE_INTEGER) }}
             className="min-h-11 rounded-lg bg-gray-800 px-3 text-sm text-gray-200 active:bg-gray-700">
-            {`Show all ${view!.total} lines`}
+            {`Show ${view!.total} recent lines`}
           </button>
         </div>
       )}

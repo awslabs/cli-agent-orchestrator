@@ -113,8 +113,8 @@ export default function App() {
     if (window.location.hash !== routeHash({ kind: 'tab', tab: t })) window.location.hash = routeHash({ kind: 'tab', tab: t })
   }
 
-  // The agent screen replaces the tab's content (so the tab's own polling
-  // stops while it is open), so it obeys the nav lock like a tab change.
+  // The agent screen covers the tab's content without unmounting Home, so
+  // filters, drafts, and expanded sessions survive Back.
   const openAgent = (id: string) => {
     if (useStore.getState().navLockCount > 0) return
     openedAgentHere.current = true
@@ -324,8 +324,8 @@ export default function App() {
         : 'max-w-7xl mx-auto px-6 py-6 max-lg:py-4 max-lg:pl-[max(0.75rem,env(safe-area-inset-left))] max-lg:pr-[max(0.75rem,env(safe-area-inset-right))] max-lg:pb-[max(1.5rem,env(safe-area-inset-bottom))]'}>
         <ErrorBoundary>
           <Suspense fallback={<div className="text-gray-500 text-sm py-12 text-center">Loading...</div>}>
+            {tab === 'home' && <div hidden={Boolean(agentId)}><DashboardHome onNavigate={(t) => requestTabChange(t as TabKey)} onOpenAgent={openAgent} suspended={Boolean(agentId)} /></div>}
             {!agentId && <>
-            {tab === 'home' && <DashboardHome onNavigate={(t) => requestTabChange(t as TabKey)} onOpenAgent={openAgent} />}
             {tab === 'profiles' && <ProfilesPanel />}
             {tab === 'agents' && <AgentPanel />}
             {tab === 'flows' && <FlowsPanel />}

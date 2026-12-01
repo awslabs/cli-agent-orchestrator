@@ -31,7 +31,7 @@ export function AgentDetail({ terminalId, onBack }: AgentDetailProps) {
       setTerminal(await api.getTerminal(terminalId))
       setGone(false)
     } catch (e) {
-      if ((e as ApiError).status === 404) { setGone(true); return }
+      if ([404, 422].includes((e as ApiError).status ?? 0)) { setGone(true); return }
       throw e
     }
   }, 5000, { enabled: !gone })
@@ -95,7 +95,8 @@ export function AgentDetail({ terminalId, onBack }: AgentDetailProps) {
       ) : (
         <>
           <LatestOutput terminalId={terminalId} busy={status === 'processing'} refreshToken={sentCount} compact={compact} />
-          <MessageBar terminalId={terminalId} waiting={status === 'waiting_user_answer'} onSent={onSent} />
+          <MessageBar terminalId={terminalId} waiting={status === 'waiting_user_answer'}
+            statusGeneration={terminal?.status_generation} onSent={onSent} />
         </>
       )}
 

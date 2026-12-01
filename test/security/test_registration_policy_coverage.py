@@ -136,6 +136,11 @@ def _http_mutating_registrations() -> Dict[str, bool]:
     return out
 
 
+def test_prompt_answer_is_a_gated_mutating_registration():
+    registrations = _http_mutating_registrations()
+    assert registrations["POST /terminals/{terminal_id}/answer"] is True
+
+
 def _http_read_registrations() -> Dict[str, bool]:
     out: Dict[str, bool] = {}
     for route in app.routes:

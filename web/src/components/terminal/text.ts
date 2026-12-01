@@ -1,16 +1,53 @@
-// Terminal scrollback as plain text, for reading output without the xterm.
+const CONTROL_STRING = /\x1b(?:\]|P|_|\^|X)(?:[^\x07\x1b]|\x1b(?!\\))*(?:\x07|\x1b\\|$)/y
+const CSI = /\x1b\[([\x30-\x3f]*)(?:[\x20-\x2f]*)([\x40-\x7e])/y
+const ESC = /\x1b(?:[()][A-Za-z0-9]|[=>78DEHMc])/y
 
-const CSI = /\x1b\[[0-9;?]*[ -/]*[@-~]/g // colours, cursor moves, modes
-const OSC = /\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g // window titles, hyperlinks
-const ESC = /\x1b[()][A-Za-z0-9]|\x1b[=>78DEHMc]/g // charset picks and one-byte escapes
-const CONTROL = /[\x00-\x08\x0b-\x1f\x7f]/g // other C0 controls except tab and newline
-
-/** Strips escape sequences and control characters, and normalises line ends. */
+/** Approximate cursor redraws and strip terminal protocol bytes for plain-text reading. */
 export function cleanTerminalText(text: string): string {
-  return text
-    .replace(OSC, '')
-    .replace(CSI, '')
-    .replace(ESC, '')
-    .replace(/\r\n/g, '\n')
-    .replace(CONTROL, '')
+  const lines: string[] = []
+  let line = ''
+  let column = 0
+  const nextLine = () => { lines.push(line); line = ''; column = 0 }
+  for (let index = 0; index < text.length;) {
+    const character = text[index]
+    if (character === '\x1b') {
+      CONTROL_STRING.lastIndex = index
+      CSI.lastIndex = index
+      ESC.lastIndex = index
+      const stringMatch = CONTROL_STRING.exec(text)
+      if (stringMatch) { index = CONTROL_STRING.lastIndex; continue }
+      const csiMatch = CSI.exec(text)
+      if (csiMatch) {
+        index = CSI.lastIndex
+        const amount = Number(csiMatch[1].split(';')[0]) || 1
+        switch (csiMatch[2]) {
+          case 'K':
+            if (csiMatch[1] === '2') { line = ''; column = 0 }
+            else if (csiMatch[1] === '1') { line = line.slice(column) }
+            else line = line.slice(0, column)
+            break
+          case 'H': case 'f': case 'A': case 'B': case 'E': case 'F':
+            if (line) nextLine()
+            break
+          case 'C': column = Math.min(column + amount, 4096); break
+          case 'D': column = Math.max(0, column - amount); break
+          case 'G': column = Math.min(amount - 1, 4096); break
+        }
+        continue
+      }
+      const escapeMatch = ESC.exec(text)
+      index = escapeMatch ? ESC.lastIndex : index + Math.min(2, text.length - index)
+      continue
+    }
+    index++
+    if (character === '\r') { if (text[index] !== '\n') { line = ''; column = 0 } continue }
+    if (character === '\n') { nextLine(); continue }
+    if (character === '\b') { column = Math.max(0, column - 1); continue }
+    if (character === '\t') { column = Math.min(Math.ceil((column + 1) / 8) * 8, 4096); continue }
+    if (character < ' ' || character === '\x7f') continue
+    line = line.padEnd(column, ' ')
+    line = line.slice(0, column) + character + line.slice(column + 1)
+    column++
+  }
+  return [...lines, line].join('\n')
 }

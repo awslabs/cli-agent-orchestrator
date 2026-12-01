@@ -38,6 +38,7 @@ export function usePoller(
 ): Poller {
   const latest = useRef(callback)
   latest.current = callback
+  const active = useRef(false)
   const [state, setState] = useState<{ lastUpdated: number | null; failures: number }>({ lastUpdated: null, failures: 0 })
   const refreshRef = useRef<() => void>(() => {})
 
@@ -61,9 +62,10 @@ export function usePoller(
     }
     const run = async () => {
       if (disposed || !visible()) return
-      if (running) { again = true; return }
+      if (active.current) { if (running) again = true; return }
       clear()
       running = true
+      active.current = true
       try {
         await latest.current()
         failures = 0
@@ -73,7 +75,9 @@ export function usePoller(
         if (!disposed) setState(s => ({ ...s, failures }))
       } finally {
         running = false
-        if (again) { again = false; void run() } else schedule()
+        active.current = false
+        if (disposed) refreshRef.current()
+        else if (again) { again = false; void run() } else schedule()
       }
     }
     const onVisibility = () => { if (visible()) void run(); else clear() }

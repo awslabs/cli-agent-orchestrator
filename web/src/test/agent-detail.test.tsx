@@ -137,6 +137,13 @@ describe('AgentDetail', () => {
     expect(screen.queryByTestId('bar')).toBeNull()
   })
 
+  it('treats an agent id rejected by the server as gone, not retrying forever', async () => {
+    vi.spyOn(api, 'getTerminal').mockRejectedValue(Object.assign(new Error('Invalid terminal id'), { status: 422 }))
+    render(<AgentDetail terminalId="ZZZZ" onBack={() => {}} />)
+    await settle()
+    expect(screen.getByText('This agent is no longer running.')).toBeInTheDocument()
+  })
+
   it('turns compact when the visible height is short, as with the keyboard open in landscape', async () => {
     vi.spyOn(api, 'getTerminal').mockResolvedValue(terminal())
     render(<AgentDetail terminalId="review01" onBack={() => {}} />)

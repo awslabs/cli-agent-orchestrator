@@ -4,9 +4,8 @@ import { api, errorDetailText, type ApiError } from '../../api'
 
 // The bar under an agent's output: type a message and send it. While the agent
 // waits for an answer (status WAITING_USER_ANSWER), it becomes an answer bar
-// with quick replies: choices and y/n go through POST /terminals/{id}/input,
-// the same route the answer_user_prompt tool uses, and keys a phone keyboard
-// lacks (Enter, Esc, arrows) through POST /terminals/{id}/key.
+// with quick replies: choices and y/n use the provider-aware /answer route,
+// and keys a phone keyboard lacks (Enter, Esc, arrows) use the guarded route too.
 //
 // The field is 16 px so iOS does not zoom on focus, every control is at least
 // 44 px, and an unsent draft is kept per agent for the browser session.
@@ -48,14 +47,16 @@ interface MessageBarProps {
   terminalId: string
   /** True while the agent waits for an answer: offer quick replies. */
   waiting: boolean
+  statusGeneration?: number | null
   /** Called after anything was delivered. */
   onSent?: () => void
 }
 
-export function MessageBar({ terminalId, waiting, onSent }: MessageBarProps) {
+export function MessageBar({ terminalId, waiting, statusGeneration, onSent }: MessageBarProps) {
   const [text, setText] = useState(() => readDraft(terminalId))
   const [sending, setSending] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [answeredGeneration, setAnsweredGeneration] = useState<number | null>(null)
   const shownFor = useRef(terminalId)
 
   useEffect(() => {
@@ -63,6 +64,7 @@ export function MessageBar({ terminalId, waiting, onSent }: MessageBarProps) {
     shownFor.current = terminalId
     setText(readDraft(terminalId))
     setError(null)
+    setAnsweredGeneration(null)
   }, [terminalId])
 
   const change = (next: string) => {
@@ -79,7 +81,8 @@ export function MessageBar({ terminalId, waiting, onSent }: MessageBarProps) {
       onSent?.()
     } catch (e) {
       const err = e as ApiError
-      setError(`Not sent: ${errorDetailText(err) || err.message || 'unknown error'}`)
+      const prefix = err.name === 'AbortError' ? 'Delivery uncertain; check the terminal before retrying' : 'Could not send'
+      setError(`${prefix}: ${errorDetailText(err) || err.message || 'unknown error'}`)
     } finally {
       setSending(false)
     }
@@ -88,24 +91,33 @@ export function MessageBar({ terminalId, waiting, onSent }: MessageBarProps) {
   const send = () => {
     const message = text.trim()
     if (!message || sending) return
-    void deliver(() => api.sendInput(terminalId, message), true)
+    void deliver(async () => {
+      await api.sendInput(terminalId, message)
+      if (waiting && statusGeneration != null) setAnsweredGeneration(statusGeneration)
+    }, true)
   }
 
   const label = waiting ? 'Answer for the agent' : 'Message to the agent'
 
   return (
     <div className="shrink-0 border-t border-gray-800 bg-gray-900 px-3 pt-2 pb-[max(0.5rem,env(safe-area-inset-bottom))]">
-      {waiting && (
+      {waiting && statusGeneration != null && answeredGeneration !== statusGeneration && (
         <div role="group" aria-label="Quick replies" className="-mx-3 mb-2 flex flex-nowrap gap-2 overflow-x-auto overscroll-x-contain px-3">
           {ANSWERS.map(a => (
             <button key={a.name} type="button" aria-label={a.name} disabled={sending} className={CHIP}
-              onClick={() => void deliver(() => api.sendInput(terminalId, a.text), false)}>
+              onClick={() => void deliver(async () => {
+                await api.answerPrompt(terminalId, a.text, statusGeneration)
+                setAnsweredGeneration(statusGeneration)
+              }, false)}>
               {a.label}
             </button>
           ))}
           {KEYS.map(k => (
             <button key={k.name} type="button" aria-label={k.name} disabled={sending} className={`${CHIP} text-gray-300`}
-              onClick={() => void deliver(() => api.sendKey(terminalId, k.key), false)}>
+              onClick={() => void deliver(async () => {
+                await api.answerPrompt(terminalId, `key:${k.key}`, statusGeneration)
+                setAnsweredGeneration(statusGeneration)
+              }, false)}>
               {k.label}
             </button>
           ))}
