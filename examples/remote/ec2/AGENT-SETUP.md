@@ -2,7 +2,7 @@
 feature: remote-ec2
 title: Set up a fresh CAO box on EC2
 applies_to: "this sample's bootstrap.sh and units; the AWS CLI with the Session Manager plugin; herdr"
-user_steps: [0, 1, 2, 4, 7]
+user_steps: [0, 2, 7, 13]
 consent_before: [3, 4, 5, 7, 8, 9, 10, 11, 13, 15]
 touches: [cloud, the box, the laptop's SSH config]
 undo: false
@@ -1017,8 +1017,9 @@ aws ec2 stop-instances --region <region> --instance-ids <instance-id>
 ```
 
 **Remove everything.** Terminating the instance deletes its root volume and everything on it.
-While the box is still running, have the user download what they want to keep. Then get the
-user's OK to terminate the instance, and terminate it:
+> **User step.** While the box is still running, download what you want to keep.
+
+Then get the user's OK to terminate the instance, and terminate it:
 
 ```bash
 aws ec2 terminate-instances --region <region> --instance-ids <instance-id>

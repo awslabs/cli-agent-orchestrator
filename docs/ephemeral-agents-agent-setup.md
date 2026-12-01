@@ -262,7 +262,7 @@ To review the whole table, run
 **These are the user's steps. Don't run them, and don't type into them.** The consent command
 needs an interactive terminal, so that no agent can drive it.
 
-Give the user this block to run in their own terminal:
+> **User step.** Give the user this block to run in their own terminal:
 
 ```bash
 cao-decider-jev key set          # hidden prompt: paste the TypeSafe API key there, never on a command line
@@ -414,7 +414,7 @@ Each of these writes settings or restarts the server, so get the user's OK.
 3. Start the server again (step 6's checks), and tell other connected agents that they keep
    seeing `create_ephemeral_agent` until they reconnect MCP.
 
-These are **the user's** steps:
+> **User step.** These are **the user's** steps:
 
 - revoke consent, with `cao decisions disable jev`;
 - delete the key, with `cao-decider-jev key delete` — tell the user first that this removes

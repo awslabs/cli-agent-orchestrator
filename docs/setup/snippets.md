@@ -29,10 +29,10 @@ Do this before the first settings write:
 
 ```bash
 SETTINGS="$(cao config path)"
-if [ -f "$SETTINGS" ]; then cp "$SETTINGS" "$SETTINGS.bak.$(date +%s)"; else echo "no settings.json yet: nothing to back up"; fi
+if [ -f "$SETTINGS" ]; then BAK="$SETTINGS.bak.$(date +%s)"; cp "$SETTINGS" "$BAK" && echo "backup: $BAK"; else echo "no settings.json yet: nothing to back up"; fi
 ```
 
-**What you should see:** nothing, or `no settings.json yet: nothing to back up`. Keep the backup
+**What you should see:** `backup: <path>`, or `no settings.json yet: nothing to back up`. Keep the printed backup
 path for the guide's undo step. On a fresh install there's no file, so "restore the backup"
 later means removing the `settings.json` the setup created. Once the user confirms the setup is
 done, delete the `.bak.*` copies: they are plain copies of an operator-only file.
@@ -41,8 +41,8 @@ done, delete the `.bak.*` copies: they are plain copies of an operator-only file
 
 ```bash
 SETTINGS="$(cao config path)"
-ls "$SETTINGS".bak.*                           # pick the one the backup made
-cp "$SETTINGS.bak.<timestamp>" "$SETTINGS"     # or, if there was no backup: rm "$SETTINGS"
+BAK='<path printed by the backup step>'
+cp "$BAK" "$SETTINGS"     # or, if there was no backup: rm "$SETTINGS"
 ```
 
 Then start the server again and run the restart checks below.
@@ -101,16 +101,17 @@ First, check the server runs from CAO's `uv tool` environment, which is the comm
 If it's another environment (a source checkout's `.venv`, pipx, a plain venv), there's no
 receipt: ask the user how it's managed, and install only the way they say.
 
-Then print the receipt's requirements. Only the `user:password@` part of a URL is hidden;
-a token in a query string still prints. Stop and ask before copying receipt output anywhere:
+Then print the receipt's requirements. The `user:password@` part of a URL and any query string
+other than a lone `rev=<ref>` are hidden. Stop and ask before copying receipt output anywhere:
 
 ```bash
 "$CAO_PY" - "$(uv tool dir)/cli-agent-orchestrator/uv-receipt.toml" <<'EOF'
 import re, sys, tomllib
 with open(sys.argv[1], "rb") as f:
     requirements = tomllib.load(f)["tool"]["requirements"]
-for entry in requirements:  # print only the requirements, with any user:password@ in a URL hidden
-    print({k: re.sub(r"//[^/@]*@", "//<redacted>@", v) if isinstance(v, str) else v
+for entry in requirements:
+    print({k: re.sub(r"\?(?!rev=[^&#]+(?:#|$))[^#]*", "?<redacted>",
+                     re.sub(r"//[^/@]*@", "//<redacted>@", v)) if isinstance(v, str) else v
            for k, v in entry.items()})
 EOF
 ```

@@ -32,7 +32,7 @@ below for each new guide, and add it to the [index](README.md).
 7. **Secrets never cross the agent.** No bare `env` or `printenv`, no echoing values, no
    `cat` of a key file, no `cao env list`. Report variable *names* only
    (`awk 'BEGIN { for (key in ENVIRON) print key }' | sort`). Receipt output hides only the
-   `user:password@` part of a URL; query-string tokens still print. Stop and ask before copying
+   `user:password@` part of a URL and query strings other than a lone `rev=<ref>`. Stop and ask before copying
    receipt output anywhere.
 8. **Backup first, undo last.** Settings are backed up before the first write; an Undo
    section reverses every change and says which parts are the user's.
@@ -66,10 +66,10 @@ Every guide that changes the server reuses these. They live once, in
 
 ````markdown
 ---
-feature: <short-id>                     # e.g. mcp-apps; matches the index and the command
+feature: <short-id>                     # e.g. mcp-apps; matches the Feature column of the index
 title: Set up <feature>
 applies_to: <CAO build probes>          # the commands and keys step 2 checks for
-user_steps: [<step numbers>]            # steps containing a user step
+user_steps: [<step numbers>]            # steps containing a > **User step.** marker
 consent_before: [<step numbers>]        # steps that need the user's OK first
 touches: [settings.json, the server's Python, provider config, cloud]   # what it changes
 undo: true                              # true when the Undo step reverses every write
