@@ -166,7 +166,7 @@ The same operations are available over the HTTP API — `GET/POST /plugins`,
 > The whole management surface is **built but not shipped**. Requirement 16.5
 > forbade it reaching end users while **M1** was open. M1 is now decided, but
 > shipping is a separate maintainer decision, graduation, tracked in
-> [#1244](https://github.com/awslabs/cli-agent-orchestrator/issues/1244). Until
+> [#1393](https://github.com/awslabs/cli-agent-orchestrator/issues/1393) (moved from [#1244](https://github.com/awslabs/cli-agent-orchestrator/issues/1244)). Until
 > then the surface is off by default and refuses to execute: the `cao plugin` command group and all four
 > HTTP routes are gated on the `CAO_AGENT_PLUGINS_ENABLED` environment variable
 > (`1`/`true`/`yes`), the routes returning 404 and the command group erroring out
@@ -636,6 +636,11 @@ What was run, and where:
   an empty home directory: Claude Code 2.1.332, from the GitHub repository. It
   added the `cli-agent-orchestrator` marketplace and installed
   `cao@cli-agent-orchestrator` 2.5.5.
+- The two-step slash form, `/plugin marketplace add awslabs/cli-agent-orchestrator`
+  then `/plugin install cao@cli-agent-orchestrator`, typed at the Claude Code
+  prompt with an empty configuration directory: Claude Code 2.1.335, from the
+  GitHub repository. The install asked for a scope; user scope installed
+  `cao@cli-agent-orchestrator` 2.5.5.
 - Not run: the in-session `/plugin install ... --marketplace` form, and any
   Claude Code older than 2.1.328, so the 2.1.275 floor rests on the changelog.
 
@@ -852,8 +857,8 @@ client authors is
 A checklist item is split into more than one row where CAO's status differs between
 its parts.
 
-The specification defines no conformance suite, so this table is CAO's own record,
-not a certification. Each test it names asserts the requirement on its row.
+The Agent Plugins project's [conformance suite](https://github.com/agentplugins/agent-plugins-conformance)
+does not certify a client. This table is CAO's own record. Each test it names asserts the requirement on its row.
 
 Statuses:
 
