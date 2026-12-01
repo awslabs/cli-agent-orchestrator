@@ -730,6 +730,24 @@ class StatusMonitor:
                 )
                 return None, buffer
 
+    def get_screen_text(self, terminal_id: str, max_rows: int = 25) -> Optional[str]:
+        """Return the bottom of the terminal's rendered pyte screen as text.
+
+        This is the text a person sees, and the same region the screen status
+        rules read (non-blank rows with trailing space removed, last
+        ``max_rows``). Returns ``None`` when the terminal has no screen (pyte
+        status is off, or the provider has no screen detection), when the
+        render failed, or when the screen is blank, so a caller can fall back
+        to the raw buffer.
+        """
+        lines, _buffer = self._screen_lines(terminal_id)
+        if not lines:
+            return None
+        rows = [ln.rstrip() for ln in lines if ln.strip()]
+        if not rows:
+            return None
+        return "\n".join(rows[-max_rows:])
+
     def _detect_screen(
         self, terminal_id: str, provider: Optional["BaseProvider"]
     ) -> TerminalStatus:

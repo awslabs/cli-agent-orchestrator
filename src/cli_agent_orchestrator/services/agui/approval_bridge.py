@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from typing import Optional
+from typing import Callable, Optional
 
 from cli_agent_orchestrator.models.terminal import TerminalStatus
 from cli_agent_orchestrator.services.agui.handoff_approval import (
@@ -39,6 +39,7 @@ class ApprovalBridge:
         get_output_fn: Optional[object] = None,
         get_provider_fn: Optional[object] = None,
         get_session_fn: Optional[object] = None,
+        get_screen_fn: Optional[Callable[[str], Optional[str]]] = None,
     ) -> None:
         """Initialize the bridge.
 
@@ -49,11 +50,14 @@ class ApprovalBridge:
             get_provider_fn: Callable(terminal_id) -> str|None to get provider name.
                 Defaults to provider_manager.get_provider_type.
             get_session_fn: Callable(terminal_id) -> str|None to get session name.
+            get_screen_fn: Callable(terminal_id) -> str|None to get the rendered
+                screen text. Defaults to status_monitor.get_screen_text.
         """
         self._construct = construct
         self._get_output_fn = get_output_fn
         self._get_provider_fn = get_provider_fn
         self._get_session_fn = get_session_fn
+        self._get_screen_fn = get_screen_fn
         # Track which terminals are in WAITING_USER_ANSWER
         self._waiting_terminals: set = set()
         self._task: Optional[asyncio.Task] = None
@@ -95,9 +99,20 @@ class ApprovalBridge:
             except Exception as e:
                 logger.error(f"Error in ApprovalBridge: {e}")
 
-    async def _on_waiting(self, terminal_id: str) -> None:
-        """Handle terminal entering WAITING_USER_ANSWER."""
-        # Get prompt text
+    def _get_screen_text(self, terminal_id: str) -> str:
+        """Rendered bottom-of-screen text, or "" when no screen exists."""
+        try:
+            if self._get_screen_fn:
+                return self._get_screen_fn(terminal_id) or ""
+            from cli_agent_orchestrator.services.status_monitor import status_monitor
+
+            return status_monitor.get_screen_text(terminal_id) or ""
+        except Exception:
+            logger.debug("Failed to get screen for terminal %s", terminal_id)
+            return ""
+
+    def _get_raw_tail(self, terminal_id: str) -> str:
+        """Last 1024 chars of the raw output buffer, or "" when unavailable."""
         raw_prompt = ""
         if self._get_output_fn:
             try:
@@ -112,9 +127,18 @@ class ApprovalBridge:
             except Exception:
                 logger.debug("Failed to get output for terminal %s", terminal_id)
 
-        # Get the last portion of prompt (tail)
         if raw_prompt and len(raw_prompt) > 1024:
             raw_prompt = raw_prompt[-1024:]
+        return raw_prompt
+
+    async def _on_waiting(self, terminal_id: str) -> None:
+        """Handle terminal entering WAITING_USER_ANSWER."""
+        # Prefer the rendered screen: it is the text the status monitor read when
+        # it decided the terminal is waiting, so reason and status agree. The raw
+        # pipe-pane tail is only a fallback for a terminal with no screen.
+        raw_prompt = self._get_screen_text(terminal_id)
+        if not raw_prompt:
+            raw_prompt = self._get_raw_tail(terminal_id)
 
         # Get provider name
         provider = ""
