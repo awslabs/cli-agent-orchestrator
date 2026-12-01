@@ -7,11 +7,12 @@
   can truncate earlier bytes (`services/terminal_service.py:6914`). The live
   terminal remains available separately (`web/src/components/mobile/AgentDetail.tsx`).
 - Prompt chips are offered only for recognized provider/prompt combinations:
-  Hermes clarify choices and once approval, and Codex's verified approval modal
+  Hermes numbered clarify choices (not free-text Other) and once approval, and Codex's verified approval modal
   shortcuts. Claude Code menus and unknown prompts have no answer chips; users
   must use arrow keys and Enter or Esc to refuse. While waiting, typed answers
   use guarded `/answer` only for mapped prompts; it refuses unmapped answers
-  with 422. Ordinary messages when not waiting use `/input`.
+  with 422. Phone messages when not waiting use `/input` with a waiting-status
+  guard; a 409 prompts the agent view to refresh and use the answer controls.
 
 ## How a user reaches it
 
@@ -19,7 +20,7 @@
   Tabs have their own hash routes.
 - When the terminal waits for an answer and reports a status generation, tap a
   supported prompt chip; committing answers hide chips until the prompt
-  generation changes, while navigation arrows leave them available.
+  generation changes; navigation arrows hide the digit chips for that generation.
 
 ## How to drive it
 

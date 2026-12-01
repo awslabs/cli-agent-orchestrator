@@ -96,7 +96,7 @@ export function AgentDetail({ terminalId, onBack }: AgentDetailProps) {
         <>
           <LatestOutput terminalId={terminalId} busy={status === 'processing'} refreshToken={sentCount} compact={compact} />
           <MessageBar terminalId={terminalId} waiting={status === 'waiting_user_answer'}
-            statusGeneration={terminal?.status_generation} onSent={onSent} />
+            statusGeneration={terminal?.status_generation} onSent={onSent} onWaiting={() => poller.refresh()} />
         </>
       )}
 

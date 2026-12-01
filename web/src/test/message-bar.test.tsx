@@ -14,6 +14,18 @@ afterEach(() => {
 })
 
 describe('MessageBar', () => {
+  it('refreshes the status and retains the draft on an input waiting conflict', async () => {
+    const onWaiting = vi.fn()
+    const send = vi.spyOn(api, 'sendInput').mockRejectedValue(Object.assign(new Error('waiting'), { status: 409, kind: 'terminal_waiting_for_answer' }))
+    render(<MessageBar terminalId="alpha001" waiting={false} onWaiting={onWaiting} />)
+    fireEvent.change(screen.getByRole('textbox'), { target: { value: 'hello' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+    await settle()
+    expect(send).toHaveBeenCalledWith('alpha001', 'hello', true)
+    expect(onWaiting).toHaveBeenCalledOnce()
+    expect(screen.getByRole('alert')).toHaveTextContent('waiting for an answer')
+    expect(screen.getByRole('textbox')).toHaveValue('hello')
+  })
   beforeEach(() => {
     vi.spyOn(api, 'getPromptOptions').mockResolvedValue({ answers: ['1', '2', '3', '4', 'o'] })
   })
@@ -25,7 +37,7 @@ describe('MessageBar', () => {
     fireEvent.change(field, { target: { value: '  run the tests  ' } })
     fireEvent.click(screen.getByRole('button', { name: 'Send' }))
     await settle()
-    expect(send).toHaveBeenCalledWith('alpha001', 'run the tests')
+    expect(send).toHaveBeenCalledWith('alpha001', 'run the tests', true)
     expect(field).toHaveValue('')
     expect(sessionStorage.getItem(draftKey('alpha001'))).toBeNull()
     expect(onSent).toHaveBeenCalledTimes(1)
@@ -41,7 +53,7 @@ describe('MessageBar', () => {
     fireEvent.change(field, { target: { value: 'hello' } })
     fireEvent.keyDown(field, { key: 'Enter' })
     await settle()
-    expect(send).toHaveBeenCalledWith('alpha001', 'hello')
+    expect(send).toHaveBeenCalledWith('alpha001', 'hello', true)
   })
 
   it('keeps a draft per agent across a remount', () => {

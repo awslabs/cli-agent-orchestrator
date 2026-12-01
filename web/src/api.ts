@@ -1194,8 +1194,8 @@ export const api = {
     fetchJSON<Terminal>(`/terminals/${encodeURIComponent(id)}`),
   getTerminalOutput: (id: string, mode: 'full' | 'last' = 'full') =>
     fetchJSON<{ output: string; mode: string }>(`/terminals/${id}/output?mode=${mode}`),
-  sendInput: (id: string, message: string) =>
-    fetchJSON<{ success: boolean }>(`/terminals/${id}/input?message=${encodeURIComponent(message)}`, { method: 'POST' }),
+  sendInput: (id: string, message: string, refuseIfWaiting = false) =>
+    fetchJSON<{ success: boolean }>(`/terminals/${id}/input?message=${encodeURIComponent(message)}${refuseIfWaiting ? '&refuse_if_waiting=true' : ''}`, { method: 'POST' }),
   getPromptOptions: (id: string) =>
     fetchJSON<{ answers: string[] }>(`/terminals/${encodeURIComponent(id)}/answer-options`),
   answerPrompt: (id: string, action: { answer: string } | { key: string }, statusGeneration: number) =>

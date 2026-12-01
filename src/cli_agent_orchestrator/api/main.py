@@ -6175,6 +6175,7 @@ async def send_terminal_input(
     message: str,
     sender_id: Optional[str] = None,
     orchestration_type: Optional[OrchestrationType] = None,
+    refuse_if_waiting: bool = False,
     _scopes: List[str] = Depends(require_any_scope(SCOPE_WRITE, SCOPE_ADMIN)),
 ) -> Dict:
     """Paste a message into a terminal and name the turn it starts.
@@ -6199,14 +6200,25 @@ async def send_terminal_input(
         #
         # Called instead of the ``send_input`` bool wrapper purely to keep the
         # boundary it computes; the behaviour is identical.
-        boundary: Optional[int] = await asyncio.to_thread(
-            terminal_service.dispatch_input,
-            terminal_id,
-            message,
-            registry=get_plugin_registry(request),
-            sender_id=sender_id,
-            orchestration_type=orchestration_type,
-        )
+        if refuse_if_waiting:
+            boundary: Optional[int] = await asyncio.to_thread(
+                terminal_service.dispatch_input,
+                terminal_id,
+                message,
+                registry=get_plugin_registry(request),
+                sender_id=sender_id,
+                orchestration_type=orchestration_type,
+                refuse_if_waiting=True,
+            )
+        else:
+            boundary = await asyncio.to_thread(
+                terminal_service.dispatch_input,
+                terminal_id,
+                message,
+                registry=get_plugin_registry(request),
+                sender_id=sender_id,
+                orchestration_type=orchestration_type,
+            )
         # Event-inbox backends (herdr) never advance the output generation, so
         # dispatch_input's boundary is always the meaningless int 0 for them —
         # naming it would make the CLI skip its 3-second grace sleep while
@@ -6216,6 +6228,11 @@ async def send_terminal_input(
             boundary = None
         return {"success": True, "dispatch_boundary": boundary}
     except TerminalInputBlockedError as e:
+        if refuse_if_waiting and e.reason == TerminalInputBlockedReason.WAITING_USER_ANSWER:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail={"kind": "terminal_waiting_for_answer", "message": str(e)},
+            )
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(e))
     except ValueError as e:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))

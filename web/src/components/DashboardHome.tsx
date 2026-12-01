@@ -240,11 +240,13 @@ export function DashboardHome({ onNavigate, onOpenAgent, suspended = false }: Da
     if (!message) return
     setSendingInput(terminalId)
     try {
-      await api.sendInput(terminalId, message)
+      await api.sendInput(terminalId, message, true)
       setSendInputValues(prev => ({ ...prev, [terminalId]: '' }))
       showSnackbar({ type: 'success', message: 'Message sent' })
-    } catch {
-      showSnackbar({ type: 'error', message: 'Failed to send message' })
+    } catch (error) {
+      const failure = error as { status?: number; kind?: string }
+      showSnackbar({ type: 'error', message: failure.status === 409 && failure.kind === 'terminal_waiting_for_answer'
+        ? 'The agent is waiting for an answer: open it to answer.' : 'Failed to send message' })
     }
     setSendingInput(null)
   }

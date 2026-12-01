@@ -52,9 +52,10 @@ interface MessageBarProps {
   statusGeneration?: number | null
   /** Called after anything was delivered. */
   onSent?: () => void
+  onWaiting?: () => void
 }
 
-export function MessageBar({ terminalId, waiting, statusGeneration, onSent }: MessageBarProps) {
+export function MessageBar({ terminalId, waiting, statusGeneration, onSent, onWaiting }: MessageBarProps) {
   const [text, setText] = useState(() => readDraft(terminalId))
   const [sending, setSending] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -96,6 +97,11 @@ export function MessageBar({ terminalId, waiting, statusGeneration, onSent }: Me
       onSent?.()
     } catch (e) {
       const err = e as ApiError
+      if (err.status === 409 && err.kind === 'terminal_waiting_for_answer') {
+        setError('The agent is waiting for an answer: use the arrow keys and Enter, or Esc to refuse.')
+        onWaiting?.()
+        return
+      }
       const prefix = err.name === 'AbortError' || err.name === 'TypeError' || (err.status ?? 0) >= 500
         ? 'Delivery uncertain; check the terminal before retrying' : 'Could not send'
       setError(`${prefix}: ${errorDetailText(err) || err.message || 'unknown error'}`)
@@ -113,7 +119,7 @@ export function MessageBar({ terminalId, waiting, statusGeneration, onSent }: Me
         await api.answerPrompt(terminalId, { answer: message }, statusGeneration!)
         setAnsweredGeneration(statusGeneration!)
       } else {
-        await api.sendInput(terminalId, message)
+        await api.sendInput(terminalId, message, true)
       }
     }, true)
   }

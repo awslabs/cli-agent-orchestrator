@@ -21,6 +21,9 @@ def validate_answer(answer: str) -> Optional[str]:
 
 def prompt_chip_answers(provider: str, output: str) -> list[str]:
     if provider == "hermes":
+        from cli_agent_orchestrator.utils.text import strip_terminal_escapes
+
+        output = strip_terminal_escapes(output)
         clarify = max(
             output.rfind(marker)
             for marker in (
@@ -42,10 +45,12 @@ def prompt_chip_answers(provider: str, output: str) -> list[str]:
             return ["o"]
         if clarify >= 0:
             start = output.rfind("Hermes needs your input")
+            block = output[start:] if start >= 0 else "\n".join(output[:clarify].splitlines()[-18:])
             rows = {
                 int(match.group(1))
                 for match in re.finditer(
-                    r"(?m)^\s*[❯›>]?\s*([1-4])[.)]\s+", output[max(0, start) :]
+                    r"(?m)^[^\S\n│┃|]*[│┃|]?[^\S\n]*[❯›>]?[^\S\n]*([1-4])[.)][^\S\n]+(?!Other \(type )",
+                    block,
                 )
             }
             return [str(index) for index in range(1, 5) if set(range(1, index + 1)) <= rows]
@@ -58,11 +63,16 @@ def prompt_chip_answers(provider: str, output: str) -> list[str]:
         from cli_agent_orchestrator.providers.codex import _has_approval_prompt_in_bottom
         from cli_agent_orchestrator.utils.text import strip_terminal_escapes
 
-        if not _has_approval_prompt_in_bottom(strip_terminal_escapes(output).rstrip()):
+        clean_output = strip_terminal_escapes(output).rstrip()
+        if not _has_approval_prompt_in_bottom(clean_output):
             return []
         answers = ["y", "n"]
+        from cli_agent_orchestrator.providers.codex import APPROVAL_MENU_CURSOR_PATTERN
+
+        anchors = list(re.finditer(APPROVAL_MENU_CURSOR_PATTERN, clean_output, re.MULTILINE))
+        modal = clean_output[anchors[-1].start() :] if anchors else ""
         if any(
-            "2. Yes, and don't ask again" in line and "(p)" in line for line in output.splitlines()
+            "2. Yes, and don't ask again" in line and "(p)" in line for line in modal.splitlines()
         ):
             answers.append("p")
         return answers

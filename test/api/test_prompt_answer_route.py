@@ -1,10 +1,56 @@
 import re
 from pathlib import Path
+from test.providers.test_hermes_provider_unit import HERMES_WAITING_CLARIFY_OUTPUT
 from unittest.mock import patch
 
 import pytest
 
 from cli_agent_orchestrator.api.main import _answered_generations
+from cli_agent_orchestrator.services.prompt_answer_service import prompt_chip_answers
+
+
+def test_hermes_boxed_choices_and_terminal_escapes(client):
+    for output in (
+        HERMES_WAITING_CLARIFY_OUTPUT,
+        HERMES_WAITING_CLARIFY_OUTPUT.replace("│ ❯ 1.", "│ \x1b[31m❯ 1.\x1b[0m").replace(
+            "│   2.", "\x1b[2K│   2."
+        ),
+    ):
+        assert prompt_chip_answers("hermes", output) == ["1", "2", "3"]
+        with patch("cli_agent_orchestrator.api.main.terminal_service") as service:
+            service.get_terminal.return_value = {
+                "status": "waiting_user_answer",
+                "provider": "hermes",
+                "status_generation": 7,
+            }
+            service.get_output.return_value = output
+            response = client.post(
+                "/terminals/abcd1234/answer", json={"answer": "2", "status_generation": 7}
+            )
+            assert response.status_code == 200
+            assert [call.args[1] for call in service.send_special_key.call_args_list] == [
+                "Down",
+                "Enter",
+            ]
+            _answered_generations.clear()
+
+
+def test_hermes_footer_does_not_admit_stale_numbered_prose():
+    assert (
+        prompt_chip_answers(
+            "hermes", "1. Old\n2. Old\n3. Old\n" + "progress\n" * 30 + "↑/↓ to select"
+        )
+        == []
+    )
+
+
+def test_codex_p_only_on_current_modal():
+    fixture = Path(__file__).parents[1] / "providers/fixtures/codex_approval_edits_raw.txt"
+    edits = fixture.read_text()
+    stale = "› 1. Yes, proceed (y)\n  2. Yes, and don't ask again (p)\n  3. No, and tell Codex what to do differently (esc)\n  Press enter to confirm or esc to cancel\n"
+    assert "p" not in prompt_chip_answers("codex", stale + edits)
+    two_row = "› 1. Yes, proceed (y)\n  2. No, and tell Codex what to do differently (esc)\n  Press enter to confirm or esc to cancel"
+    assert prompt_chip_answers("codex", stale + two_row) == ["y", "n"]
 
 
 @pytest.fixture(autouse=True)

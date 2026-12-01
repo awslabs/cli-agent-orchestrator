@@ -1707,6 +1707,71 @@ def test_launch_model_values_flow_through_real_sqlite_read_surfaces(client, tmp_
 class TestSendTerminalInput:
     """Tests for POST /terminals/{terminal_id}/input endpoint."""
 
+    def test_refuse_if_waiting_is_atomic_and_opt_in(self, client):
+        from cli_agent_orchestrator.models.terminal import TerminalStatus
+
+        with patch("cli_agent_orchestrator.api.main.terminal_service") as service:
+            service.dispatch_input.return_value = 11
+            assert (
+                client.post(
+                    "/terminals/abcd1234/input", params={"message": "3", "refuse_if_waiting": True}
+                ).status_code
+                == 200
+            )
+            assert service.dispatch_input.call_args.kwargs["refuse_if_waiting"] is True
+        from cli_agent_orchestrator.services import terminal_service
+
+        with (
+            patch.object(
+                terminal_service, "get_terminal_metadata", return_value={"provider": "claude_code"}
+            ),
+            patch.object(terminal_service, "terminal_input_refusal", return_value=None),
+            patch.object(terminal_service.provider_manager, "get_provider", return_value=object()),
+            patch.object(
+                terminal_service.status_monitor,
+                "get_status",
+                return_value=TerminalStatus.WAITING_USER_ANSWER,
+            ),
+            patch.object(terminal_service, "get_backend") as backend,
+        ):
+            response = client.post(
+                "/terminals/abcd1234/input", params={"message": "3", "refuse_if_waiting": True}
+            )
+            assert response.status_code == 409
+            assert response.json()["detail"]["kind"] == "terminal_waiting_for_answer"
+            backend.return_value.send_keys.assert_not_called()
+
+    def test_refuse_if_waiting_allows_nonwaiting_input(self):
+        from cli_agent_orchestrator.models.terminal import TerminalStatus
+
+        with (
+            patch.object(
+                terminal_service,
+                "get_terminal_metadata",
+                return_value={"tmux_session": "demo", "tmux_window": "agent"},
+            ),
+            patch.object(terminal_service, "terminal_input_refusal", return_value=None),
+            patch.object(terminal_service.provider_manager, "get_provider", return_value=None),
+            patch.object(
+                terminal_service.status_monitor, "get_status", return_value=TerminalStatus.IDLE
+            ),
+            patch.object(
+                terminal_service, "inject_memory_context", side_effect=lambda message, *_: message
+            ),
+            patch.object(terminal_service, "_refuse_if_provider_gone"),
+            patch.object(terminal_service, "get_backend") as backend,
+            patch.object(terminal_service, "update_last_active"),
+        ):
+            terminal_service.dispatch_input("abcd1234", "hello", refuse_if_waiting=True)
+            backend.return_value.send_keys.assert_called_once_with(
+                "demo",
+                "agent",
+                "hello",
+                enter_count=1,
+                force_bracketed_paste=True,
+                submit_delay=0.3,
+            )
+
     def test_send_input_success(self, client):
         """POST /terminals/{id}/input sends the message and names the turn it started."""
         with patch("cli_agent_orchestrator.api.main.terminal_service") as mock_svc:
