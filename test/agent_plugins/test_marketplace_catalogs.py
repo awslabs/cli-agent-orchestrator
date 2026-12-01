@@ -114,3 +114,36 @@ def test_check_fails_when_a_catalog_is_stale(tmp_path, monkeypatch, which):
 def test_check_fails_when_a_catalog_is_missing(tmp_path, monkeypatch):
     monkeypatch.setattr(builder, "PACKAGES_DIR", tmp_path / "agent-plugin")
     assert [p.split()[0] for p in builder.check_catalogs("2.5.3")] == ["MISSING", "MISSING"]
+
+
+# The repository both clients' ``marketplace add`` takes. Written out here, not read
+# from the builder, so a typo in the builder's constant cannot make this test agree.
+REPO_SLUG = "awslabs/cli-agent-orchestrator"
+
+
+@pytest.mark.parametrize("package", sorted(_packages()))
+def test_readme_install_lines_match_the_catalogs_and_the_package(package):
+    """Each committed README carries both marketplace install forms (#1560).
+
+    The drift guard compares a README with ``render_readme`` output, so a typo in
+    the template, or a deleted block, passes after a rebuild. This reads the
+    committed file and the catalogs directly, so neither can.
+    """
+    readme = (PACKAGES_DIR / package / "README.md").read_text(encoding="utf-8")
+    name = _load(PACKAGES_DIR / package / "plugin.json")["name"]
+    assert name == package
+    claude, codex = _load(CLAUDE), _load(CODEX)
+    assert claude["name"] == codex["name"], "the two catalogs name one marketplace"
+    marketplace = claude["name"]
+    assert name in [p["name"] for p in claude["plugins"]]
+    assert name in [p["name"] for p in codex["plugins"]]
+
+    lines = set(readme.splitlines())
+    # In a fenced block, one command per line.
+    assert f"/plugin install {name} --marketplace {REPO_SLUG}" in lines
+    assert f"codex plugin marketplace add {REPO_SLUG}" in lines
+    assert f"codex plugin add {name}@{marketplace}" in lines
+    # In prose, inside backticks.
+    assert f"`/plugin marketplace add {REPO_SLUG}`" in readme
+    assert f"`/plugin install {name}@{marketplace}`" in readme
+    assert "Needs Claude Code 2.1.275 or later." in readme

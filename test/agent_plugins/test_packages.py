@@ -14,6 +14,7 @@ import itertools
 import json
 import re
 import sys
+import tomllib
 from pathlib import Path
 
 import frontmatter
@@ -117,15 +118,29 @@ class TestEveryPackageIsConformant:
 
         Verified empirically against Claude Code 2.1.226: skills are discovered
         from the standard layout unchanged, but identity comes only from
-        ``.claude-plugin/plugin.json``. Exactly three mirrored fields — a fourth
-        would be a second source of truth for something.
+        ``.claude-plugin/plugin.json``. Exactly four mirrored fields — a fifth
+        would be a second source of truth for something. ``author`` is one of
+        them because ``claude plugin validate --strict`` warns without it.
         """
         overlay = json.loads(
             (package_dir / ".claude-plugin" / "plugin.json").read_text(encoding="utf-8")
         )
         root = manifest_of(package_dir)
-        assert set(overlay) == {"name", "version", "description"}
+        assert set(overlay) == {"name", "version", "description", "author"}
+        assert overlay["author"] == builder.PACKAGE_AUTHOR
         assert all(overlay[key] == root[key] for key in overlay)
+
+    def test_the_package_author_is_the_first_pyproject_author(self):
+        """``PACKAGE_AUTHOR`` is copied by hand, so tie it to its stated source.
+
+        The overlay test above compares the files with the builder's own constant,
+        which cannot notice a constant that disagrees with ``pyproject.toml``.
+        """
+        with (REPO_ROOT / "pyproject.toml").open("rb") as handle:
+            authors = tomllib.load(handle)["project"]["authors"]
+        assert builder.PACKAGE_AUTHOR["name"] == authors[0]["name"]
+        for package_dir in ALL_PACKAGE_DIRS:
+            assert manifest_of(package_dir)["author"]["name"] == authors[0]["name"]
 
     @pytest.mark.parametrize("package_dir", ALL_PACKAGE_DIRS)
     def test_skills_are_copies_not_symlinks(self, package_dir):

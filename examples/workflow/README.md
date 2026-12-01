@@ -164,8 +164,9 @@ dispatched but never settled before the run died, resuming stops there rather th
 re-dispatching it.
 
 One trap worth knowing when you copy this example: a replayed `StepHandle` has
-`.replayed == True` and its `.terminal_id` names a terminal that no longer exists, so
-check `replayed` before you touch `terminal_id`. See
+`.replayed == True` and its `.terminal_id` names a terminal that no longer exists, or is
+`None` if the stored attempt failed before its terminal existed. So check `replayed`
+before you touch `terminal_id`. See
 "Resume re-executes the script, and the server decides each step" in
 [docs/workflow-scripts-authoring-guide.md](../../docs/workflow-scripts-authoring-guide.md#resume-re-executes-the-script-and-the-server-decides-each-step)
 for the full explanation.
