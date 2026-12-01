@@ -118,6 +118,23 @@ that is not a bare TOML key (`^[A-Za-z0-9_-]+$`) would nest the entry under the 
 table. An agent-plugin server with such a name is not delivered to Codex and is
 reported as `mcp.server_name_unsupported`; that agent plugin's other servers are unaffected.
 
+Codex uses `env_vars` to inherit named variables from the agent process. CAO
+includes `CAO_TERMINAL_ID` for each MCP entry. When a profile uses the exact
+command `cao-mcp-server`, CAO also includes these worker variables.
+
+- Callback routing uses `CAO_CALLBACK_TERMINAL_ID` and `CAO_CALLBACK_URL`.
+- Elastic worker completion uses `CAO_ELASTIC_WORKER_ID`,
+  `CAO_ELASTIC_BROKER_URL`, and `CAO_ELASTIC_RELEASE_TOKEN`.
+- Shared memory and MCP requests use `CAO_MEMORY_API_URL`, `CAO_PROJECT_ID`,
+  and `CAO_MCP_REQUEST_TIMEOUT`.
+
+A `codexConfig` key at `mcp_servers`, at `mcp_servers.<name>`, or under that
+entry's path disables the automatic worker list for the entry. This includes
+timeouts such as `mcp_servers.<name>.tool_timeout_sec`. For these overrides or
+when launching the CAO server via an absolute path or `uvx`, list the required
+names in the profile entry's `env_vars`. Keep credential values in the worker
+environment.
+
 For the CAO server, CAO also sets `omit_tools_from=["deferred"]`. Codex defers MCP tools behind its `tool_search` tool, and a search for `assign handoff` can rank other CAO tools first; a supervisor then reports that `cao-mcp-server` failed to start. With the setting, the CAO tools are in the initial tool list. The key exists from Codex 0.150.
 
 CAO also sets `tool_timeout_sec=600.0` (10 minutes) for each MCP server to allow long-running operations like handoff. **Important**: The value must be a TOML float (`600.0`, not `600`) because Codex deserializes this field via `Option<f64>`. A TOML integer is silently rejected, falling back to the 60-second default.
