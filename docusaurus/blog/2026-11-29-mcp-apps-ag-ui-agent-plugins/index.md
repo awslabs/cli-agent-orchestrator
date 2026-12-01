@@ -6,13 +6,9 @@ date: 2026-11-29
 description: What 50 merged pull requests added to CAO, from an MCP App fleet view to answering a real Claude Code agent's permission prompt over AG-UI, and the test behind each claim.
 ---
 
-Running several AI coding assistants has meant a row of terminal windows and one person walking between them, checking who has stopped to ask permission. It is less like leading a team than minding a nursery.
+[CLI Agent Orchestrator (CAO)](https://github.com/awslabs/cli-agent-orchestrator) is an open-source tool for engineers who run several AI coding CLIs side by side. It drives 13 provider CLIs as real processes in tmux sessions, each with its own login and tools ([provider list at v2.5.5](https://github.com/awslabs/cli-agent-orchestrator/blob/d094b4baaf4900f59178e06134550cc5e16031ce/src/cli_agent_orchestrator/models/provider.py#L7-L21)), behind one AG-UI surface. Between 2026-06-28 and 2026-11-19 I added three open protocols, plus a contributor skill, in 50 merged pull requests. Running several AI coding CLIs has meant watching each terminal for permission prompts; CAO issues [#405](https://github.com/awslabs/cli-agent-orchestrator/issues/405) and [#292](https://github.com/awslabs/cli-agent-orchestrator/issues/292) name the problem.
 
-Now the requests can come to you. When an assistant wants to do something risky, like writing a file, the question can turn up as a card on a web page: a person clicks Approve or Reject, and the assistant carries on; only Claude Code is tested end to end for approvals ("Provider nuance" below). In an earlier run on my machine (author-reported), a test script clicked Approve on such a card for a real Claude Code agent, in CAO's operator dashboard; the agent wrote its file, and the failing test passed.
-
-For engineers: [CAO](https://github.com/awslabs/cli-agent-orchestrator) drives 13 provider CLIs as real processes in tmux sessions, each with its own login and tools ([provider list at v2.5.5](https://github.com/awslabs/cli-agent-orchestrator/blob/d094b4baaf4900f59178e06134550cc5e16031ce/src/cli_agent_orchestrator/models/provider.py#L7-L21)), and puts them behind one AG-UI surface. CAO issues [#405](https://github.com/awslabs/cli-agent-orchestrator/issues/405) and [#292](https://github.com/awslabs/cli-agent-orchestrator/issues/292) name the problem.
-
-Between 2026-06-28 and 2026-11-19 I added three open protocols, plus a contributor skill, in 50 merged pull requests.
+When an assistant wants to do something risky, like writing a file, the question can turn up as a card on a web page: a person clicks Approve or Reject, and the assistant carries on; only Claude Code is tested end to end for approvals. In an earlier run on my machine (author-reported), a test script clicked Approve on such a card for a real Claude Code agent, in CAO's operator dashboard; the agent wrote its file, and the failing test passed.
 
 {/* truncate */}
 
@@ -52,19 +48,28 @@ Each CAO agent is a full provider CLI in its own terminal. CAO reads the termina
 2. An answer the CLI can't accept must be refused before CAO types anything, because a keystroke into a live dialog can't be undone.
 3. A demo is worth publishing only if a test drove the real path and asserted on it.
 
+## Terms used in this post
+
+- AC3, AC6: acceptance criteria in [#386](https://github.com/awslabs/cli-agent-orchestrator/issues/386). AC3: a stock AG-UI client renders a live CAO run with no CAO-specific code. AC6: a dashboard built only from L2 constructs.
+- Ambient stream: `GET /agui/v1/stream`, one AG-UI run that narrates the fleet.
+- Approval bridge: the part of CAO that turns a terminal waiting for its user into an AG-UI interrupt.
+- L2 constructs: the typed building blocks [#485](https://github.com/awslabs/cli-agent-orchestrator/pull/485) added over the stream, such as the session timeline.
+- Run plane: `POST /agui/v1/run`, the AG-UI endpoint that owns the interrupts and takes `resume[]` answers.
+- SEP-1865: the MCP Apps extension specification.
+
 ## What CAO adds on top of AG-UI
 
 AG-UI describes how an agent talks to a frontend. The AG-UI epic, [#519](https://github.com/awslabs/cli-agent-orchestrator/issues/519), sets out what CAO adds on top. Status is as checked on 2026-11-26.
 
-1. One AG-UI surface over many provider CLIs. The approval bridge starts from the terminal status every provider reports and classifies each prompt per provider. Shipped ([#485](https://github.com/awslabs/cli-agent-orchestrator/pull/485), [#1107](https://github.com/awslabs/cli-agent-orchestrator/pull/1107)).
-2. Native permission prompts become AG-UI interrupt and resume. A terminal that stops for its user's answer opens an interrupt, and the run ends with an `interrupt` outcome until a `resume[]` decides it. Shipped on the run plane ([#1107](https://github.com/awslabs/cli-agent-orchestrator/pull/1107), [#1198](https://github.com/awslabs/cli-agent-orchestrator/pull/1198)); tested end to end with Claude Code only.
-3. Supervisor and worker fleets attributed per agent on the ambient stream. Shipped ([#1232](https://github.com/awslabs/cli-agent-orchestrator/pull/1232), [#1243](https://github.com/awslabs/cli-agent-orchestrator/pull/1243)).
+1. One AG-UI surface over many provider CLIs. The [approval bridge](#terms-used-in-this-post) starts from the terminal status every provider reports and classifies each prompt per provider. Shipped ([#485](https://github.com/awslabs/cli-agent-orchestrator/pull/485), [#1107](https://github.com/awslabs/cli-agent-orchestrator/pull/1107)).
+2. Native permission prompts become AG-UI interrupt and resume. A terminal that stops for its user's answer opens an interrupt, and the run ends with an `interrupt` outcome until a `resume[]` decides it. Shipped on the [run plane](#terms-used-in-this-post) ([#1107](https://github.com/awslabs/cli-agent-orchestrator/pull/1107), [#1198](https://github.com/awslabs/cli-agent-orchestrator/pull/1198)); tested end to end with Claude Code only.
+3. Supervisor and worker fleets attributed per agent on the [ambient stream](#terms-used-in-this-post). Shipped ([#1232](https://github.com/awslabs/cli-agent-orchestrator/pull/1232), [#1243](https://github.com/awslabs/cli-agent-orchestrator/pull/1243)).
 4. The laptop rule. The surface is off unless `CAO_AGUI_ENABLED` is set or the MCP Apps surface is on (`CAO_MCP_APPS_ENABLED=true`, or `apps.enabled` in `settings.json`), and the run plane sits behind the same gate; with it on, a laptop needs no sign-in, database server, broker or cluster. This is a design rule: [#519](https://github.com/awslabs/cli-agent-orchestrator/issues/519) leaves its acceptance criterion unticked, because no recorded run has shown it.
 5. The run plane, MCP Apps and Agent Plugins in one `cao-server`, each off by default. Shipped ([#485](https://github.com/awslabs/cli-agent-orchestrator/pull/485), [#332](https://github.com/awslabs/cli-agent-orchestrator/pull/332), [#584](https://github.com/awslabs/cli-agent-orchestrator/pull/584)).
 
 Every item in [#519](https://github.com/awslabs/cli-agent-orchestrator/issues/519) keeps the same constraints:
 
-- The view is built only from L2 constructs ([#386](https://github.com/awslabs/cli-agent-orchestrator/issues/386)'s AC6), and it is off by default.
+- The view is built only from [L2 constructs](#terms-used-in-this-post) ([#386](https://github.com/awslabs/cli-agent-orchestrator/issues/386)'s [AC6](#terms-used-in-this-post)), and it is off by default.
 - For fleet events, the wire carries no message bodies, no terminal output, no credentials.
 - `emit_ui` is the exception: the props an agent writes reach stream readers unchanged (checked as JSON and capped at 8 KB, not filtered), so they must not carry secrets or other sensitive content. The six-component `emit_ui` allow-list is frozen; a new need becomes a new typed construct.
 - The AG-UI surface has three writes. An operator answers an approval with a `resume[]` on `POST /agui/v1/run` or with approve, deny or edit on `POST /agui/v1/interrupts/{interrupt_id}/resume`, and an agent sends UI with `POST /agui/v1/emit_ui`. All three need `cao:write` when authorization is configured. With none configured (the default), any caller that can reach the local port can send them. `POST /agui/v1/stream` only reads: it opens the ambient run. There is no profile, skill, settings or workflow write path.
@@ -76,7 +81,7 @@ Every item in [#519](https://github.com/awslabs/cli-agent-orchestrator/issues/51
 
 ### What shipped
 
-- [#332](https://github.com/awslabs/cli-agent-orchestrator/pull/332) added MCP Apps support, built on SEP-1865: three sandboxed `ui://cao/*` views (a dashboard, a per-agent view and an event stream; a graph view came later, from another contributor, in [#442](https://github.com/awslabs/cli-agent-orchestrator/pull/442)) plus a topology widget.
+- [#332](https://github.com/awslabs/cli-agent-orchestrator/pull/332) added MCP Apps support, built on [SEP-1865](#terms-used-in-this-post): three sandboxed `ui://cao/*` views (a dashboard, a per-agent view and an event stream; a graph view came later, from another contributor, in [#442](https://github.com/awslabs/cli-agent-orchestrator/pull/442)) plus a topology widget.
 - [#346](https://github.com/awslabs/cli-agent-orchestrator/pull/346) upgraded the frontend toolchain to Vite 8 and Vitest 4 and restored its coverage floor.
 - [#347](https://github.com/awslabs/cli-agent-orchestrator/pull/347) moved the docs to the stable 2026-01-26 spec and let the dashboard ask the host to open the full Web UI (`ui/open-link`) or change display mode, where the host allows it.
 
@@ -170,7 +175,7 @@ Under `--trust-all-tools`, Kiro CLI never stops for a tool approval; CAO answers
   Replay of a captured terminal transcript: CAO 2.5.5 from PyPI validates, installs, lists and removes the cao-agent-plugin-lifecycle package from CAO main 6234f1f5; every command exits 0.
 </video>
 
-*A replay of a captured transcript, recorded on 2026-11-24: `cao` 2.5.5 from PyPI, with `CAO_AGENT_PLUGINS_ENABLED=1` set, validates, adds, lists and removes the `cao-agent-plugin-lifecycle` package from CAO `main` `6234f1f5`. The output is verbatim; `cao` was run by its full path from a temporary install, and blank lines are drawn as empty space. On 2.5.5, `remove` printed no traceback. It is not the measured 2.5.4 run in the Agent Plugins post.*
+*A replay of a captured transcript, recorded on 2026-11-24: `cao` 2.5.5 from PyPI, with `CAO_AGENT_PLUGINS_ENABLED=1` set, validates, adds, lists and removes the `cao-agent-plugin-lifecycle` package from CAO `main` `6234f1f5`. The output is verbatim; `cao` was run by its full path from a temporary install, and blank lines are drawn as empty space. `remove` printed no traceback here; on an empty CAO home it logs one. It is not the measured 2.5.4 run in the Agent Plugins post.*
 
 See [the Agent Plugins post](../2026-11-29-agent-plugins-in-cao/index.md) for install steps.
 
@@ -281,7 +286,7 @@ Then stop `cao-server` and the http server (Ctrl-C, or `kill <pid>`), and remove
 
 - First stop the step 2 server (Ctrl-C in its shell).
 - Start this in a new shell, or run `unset CAO_HOME_DIR CAO_API_HOST CAO_API_PORT` first, so the server and an MCP host use the default port 9889.
-- Use a checkout, not PyPI: run `uv sync` and `(cd cao_mcp_apps && npm ci && npm run build:all)`, then start `CAO_MCP_APPS_ENABLED=true uv run cao-server`.
+- Use a checkout, not PyPI: run `uv sync --python 3.12` and `(cd cao_mcp_apps && npm ci && npm run build:all)`, then start `CAO_MCP_APPS_ENABLED=true uv run cao-server`.
 - Point an MCP App host at `uv run --directory <path-to-your-cao-checkout> cao-mcp-server` with [`CAO_MCP_APPS_ENABLED=true`](https://github.com/awslabs/cli-agent-orchestrator/blob/6234f1f5a91092f582425047f192a9106ea039d9/src/cli_agent_orchestrator/ext_apps/apps.py#L205-L215) in that server's env (or `apps.enabled` in CAO's `settings.json`); [`uv run`](https://docs.astral.sh/uv/reference/cli/#uv-run) uses the checkout's environment, not the `uv tool install`.
 
 With no credential configured, the surface, `submit_command` mutations included, uses CAO's unauthenticated, localhost-only trust model. `CAO_AUTH_LOCAL_TOKEN` set alone turns on a shared-secret bearer that every caller must present. With an identity provider (`CAO_AUTH_JWKS_URI` and `CAO_AUTH_AUDIENCE`), the MCP server still needs `CAO_AUTH_LOCAL_TOKEN` for its mutations.
@@ -304,7 +309,7 @@ See [`docs/mcp-apps.md`](https://github.com/awslabs/cli-agent-orchestrator/blob/
 ### The AG-UI 1.0 rules and the operator dashboard
 
 - [#1198](https://github.com/awslabs/cli-agent-orchestrator/pull/1198) (merged 2026-11-04) brought the run plane to 1.0: `RUN_STARTED` declares `protocolVersion: "1.0"` (asserted by `test/services/agui/test_run_plane_protocol_version.py`), CAO's `GENERATIVE_UI` frame becomes `CUSTOM cao.generative_ui`, an unknown resume entry is skipped with a warning instead of failing the run, and the `[agui]` extra pins the 1.0.x SDK.
-- [#1232](https://github.com/awslabs/cli-agent-orchestrator/pull/1232) (merged 2026-11-06) did the same for the ambient stream, a breaking change. `GET /agui/v1/stream` is now one AG-UI 1.0 run per connection, with `data:`-only frames, and each session and terminal is a `SUBAGENT_*` invocation with a never-reused `subagentRunId`. A client that needs the pre-1.0 wire can request `?framing=cao-legacy`, which is deprecated.
+- [#1232](https://github.com/awslabs/cli-agent-orchestrator/pull/1232) (merged 2026-11-06) did the same for the ambient stream, a breaking change. `GET /agui/v1/stream` is now one AG-UI 1.0 run per connection, with `data:`-only frames, and each session and terminal is a subagent run with a fresh ID. A client that needs the pre-1.0 wire can request `?framing=cao-legacy`, which is deprecated.
 - [#1243](https://github.com/awslabs/cli-agent-orchestrator/pull/1243) stops the stream announcing a sender that isn't a real terminal as a subagent; [#1267](https://github.com/awslabs/cli-agent-orchestrator/pull/1267) closed the review follow-ups.
 
 `examples/ag-ui/ag-ui-stock-client-live/verify-ambient.mjs` runs `@ag-ui/client`'s `verifyEvents` over the conformance captures from `test/api/test_agui_stream_conformance.py`, and drives a live `HttpAgent` run against `POST /agui/v1/stream`; the `AG-UI stock-client live (AC3)` job runs both. Copied onto [#1232](https://github.com/awslabs/cli-agent-orchestrator/pull/1232)'s base, that test file fails 42 tests and one never ends; on its head, all 43 pass.
@@ -338,16 +343,7 @@ At `b784b909` on `main`:
 Authorship: as of 2026-11-19, my GitHub account, plauzy, is the git author of 50 commits on `main`, one squashed commit per merged PR, and 40 of them carry the trailer `Co-authored-by: Kiro Agent`. My CAO contributions were made with the Kiro CLI. I drafted this post with the Kiro CLI. None of this is a claim about Kiro's quality or rank; it says how the work was built.
 
 - Ten merged PRs were CI, security and build hygiene: [#333](https://github.com/awslabs/cli-agent-orchestrator/pull/333), [#435](https://github.com/awslabs/cli-agent-orchestrator/pull/435), [#452](https://github.com/awslabs/cli-agent-orchestrator/pull/452), [#456](https://github.com/awslabs/cli-agent-orchestrator/pull/456), [#574](https://github.com/awslabs/cli-agent-orchestrator/pull/574), [#576](https://github.com/awslabs/cli-agent-orchestrator/pull/576), [#1119](https://github.com/awslabs/cli-agent-orchestrator/pull/1119), [#1211](https://github.com/awslabs/cli-agent-orchestrator/pull/1211), [#1302](https://github.com/awslabs/cli-agent-orchestrator/pull/1302) (`69c6b7d9`, taking `apt` off the browser jobs' critical path) and [#1400](https://github.com/awslabs/cli-agent-orchestrator/pull/1400) (`79b53ad0`, which makes `Dependency Security` block on shipped dependencies and report toolchain findings).
-- Five more changed the test suite and terminal status monitor: the suite runs against a throwaway home ([#1231](https://github.com/awslabs/cli-agent-orchestrator/pull/1231)) and a private tmux server ([#1245](https://github.com/awslabs/cli-agent-orchestrator/pull/1245)), so a test can't touch the developer's provider configs, CLIs or sessions; [#1251](https://github.com/awslabs/cli-agent-orchestrator/pull/1251) stops orphaned `pipe-pane` writers; [#1256](https://github.com/awslabs/cli-agent-orchestrator/pull/1256) closes every SQLite connection CAO opens directly (the leak behind the suite's EMFILE failures); and [#1322](https://github.com/awslabs/cli-agent-orchestrator/pull/1322) (`470348ae`, closing [#1321](https://github.com/awslabs/cli-agent-orchestrator/issues/1321)) maps HPA (`` CSI n ` ``) in `StatusMonitor`'s `pyte` stream subclass so `agy` footers land on the right row. [#1231](https://github.com/awslabs/cli-agent-orchestrator/pull/1231) fixed Antigravity's startup so its terminal reaches idle.
-
-## Terms used in this post
-
-- AC3, AC6: acceptance criteria in [#386](https://github.com/awslabs/cli-agent-orchestrator/issues/386). AC3: a stock AG-UI client renders a live CAO run with no CAO-specific code. AC6: a dashboard built only from L2 constructs.
-- Ambient stream: `GET /agui/v1/stream`, one AG-UI run that narrates the fleet.
-- Approval bridge: the part of CAO that turns a terminal waiting for its user into an AG-UI interrupt.
-- L2 constructs: the typed building blocks [#485](https://github.com/awslabs/cli-agent-orchestrator/pull/485) added over the stream, such as the session timeline.
-- Run plane: `POST /agui/v1/run`, the AG-UI endpoint that owns the interrupts and takes `resume[]` answers.
-- SEP-1865: the MCP Apps extension specification.
+- Five more changed the test suite and terminal status monitor: the suite runs against a throwaway home ([#1231](https://github.com/awslabs/cli-agent-orchestrator/pull/1231)) and a private tmux server ([#1245](https://github.com/awslabs/cli-agent-orchestrator/pull/1245)), so a test can't touch the developer's provider configs, CLIs or sessions; [#1251](https://github.com/awslabs/cli-agent-orchestrator/pull/1251) stops orphaned `pipe-pane` writers; [#1256](https://github.com/awslabs/cli-agent-orchestrator/pull/1256) closes every SQLite connection CAO opens directly (the leak behind the suite's EMFILE failures); and [#1322](https://github.com/awslabs/cli-agent-orchestrator/pull/1322) (`470348ae`, closing [#1321](https://github.com/awslabs/cli-agent-orchestrator/issues/1321)) handles a cursor-column code in the status monitor so Antigravity's footers land on the right row. [#1231](https://github.com/awslabs/cli-agent-orchestrator/pull/1231) fixed Antigravity's startup so its terminal reaches idle.
 
 import dashboardMp4 from './ag-ui-operator-dashboard-mock-2.5.5.mp4';
 import dashboardPoster from './ag-ui-operator-dashboard-mock-2.5.5-poster.jpg';

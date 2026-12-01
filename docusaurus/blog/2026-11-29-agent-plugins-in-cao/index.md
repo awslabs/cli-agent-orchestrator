@@ -6,13 +6,9 @@ tags: [deep-dive]
 description: "What Agent Plugins 1.0.0 is, what CAO has merged for it, and an attempted three-way comparison on one machine of giving two agent CLIs the same skills and MCP server, with its limits."
 ---
 
-Directing a team of AI coding assistants is like coaching very bright interns who never read the same memo. A smarter model doesn't fix that; it just misreads the memo more eloquently. Honestly, that part is on me, not the interns: if I hand them a plan I haven't wrestled with myself, I can't tell their best work from confident filler. What helps is writing the playbook myself, once, and handing every assistant the same copy: a process I still think through, with guardrails I can check and results I can measure.
+CLI Agent Orchestrator (CAO) is an open-source tool for engineers who run several AI coding CLIs side by side; it runs them as a team under a supervisor agent. I wrote its client for Agent Plugins 1.0.0, an open, portable package format with a published specification, and I drafted this post with the Kiro CLI.
 
-A shared package does that for the instructions (skills) and tool settings, in each assistant that supports it. When I tried it on CAO's own package on 2026-11-29, both its skills were skipped, because CAO's copies were already there (author-reported; Route 2 says why). Tidy, if not the demo I had planned.
-
-For engineers: CLI Agent Orchestrator (CAO) is an open-source tool that runs a team of AI coding CLIs under a supervisor agent. Agent Plugins 1.0.0 is an open, portable package format with a published specification.
-
-I wrote CAO's Agent Plugins client. Below: what CAO has merged, and an attempted three-way comparison on my machine, giving Claude Code and Kiro the same skills and one MCP server. It used a test package, not client work. I drafted this post with the Kiro CLI.
+A shared package gives each assistant that supports it the same instructions (skills) and tool settings. This post covers what CAO has merged, and an attempted three-way comparison on my machine, giving Claude Code and Kiro the same skills and one MCP server; it used a test package, not client work. When I tried CAO's own package on 2026-11-29, both its skills were skipped, because CAO's copies were already there (author-reported).
 
 {/* truncate */}
 
@@ -22,7 +18,7 @@ At a glance:
 |---|---|
 | What does `cao plugin add` do? | It puts one Agent Plugins 1.0.0 package into CAO's skill store and hands its MCP servers to the providers listed in the next section. |
 | How is it gated? | Off by default behind `CAO_AGENT_PLUGINS_ENABLED`; graduation is tracked in [#1393](https://github.com/awslabs/cli-agent-orchestrator/issues/1393). |
-| What did the measured run show? | Measured (author-reported): by median time, `cao plugin add` (arm c) was fastest on none of the four legs; it wrote nothing for Claude Code, and Claude Code at launch was not tested, so the result covers Kiro only. |
+| What did the measured run show? | Measured (author-reported): by median time, `cao plugin add` was fastest in none of the four tests (fresh install, update, remove, conflict); it wrote nothing for Claude Code, and Claude Code at launch was not tested, so the result covers Kiro only. |
 | What are its limits? | "Matches package" is a content-hash check of the files on disk, not proof that either CLI loaded the skills. It is a worked example, not a benchmark, and it does not measure drift itself. The measured numbers have not been independently reproduced. |
 | How do I try it? | Use the Claude Code or Codex marketplace, or install and clone CAO and run `cao plugin add` with the gate on. |
 
