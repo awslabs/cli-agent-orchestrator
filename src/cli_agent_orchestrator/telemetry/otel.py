@@ -7,17 +7,23 @@ expects.
 
 When enabled, the SDK is configured with:
   * a ``Resource`` carrying ``service.name=cao`` and the package version,
-  * a ``BatchSpanProcessor`` exporting via OTLP/gRPC,
+  * a ``BatchSpanProcessor`` exporting via OTLP/gRPC or OTLP/HTTP (protobuf),
   * a short shutdown timeout so FastAPI's lifespan teardown does not hang
     when the collector is unreachable.
 
 Standard OTel environment variables are honoured:
-  * ``OTEL_EXPORTER_OTLP_ENDPOINT`` (default ``http://localhost:4317``)
+  * ``OTEL_EXPORTER_OTLP_PROTOCOL`` and the per-signal
+    ``OTEL_EXPORTER_OTLP_TRACES_PROTOCOL`` / ``OTEL_EXPORTER_OTLP_METRICS_PROTOCOL``:
+    ``grpc`` (default) or ``http/protobuf``. Any other value, such as
+    ``http/json``, which the Python SDK does not support, is refused.
+  * ``OTEL_EXPORTER_OTLP_ENDPOINT`` (default ``http://localhost:4317`` for gRPC,
+    ``http://localhost:4318`` for HTTP)
   * ``OTEL_EXPORTER_OTLP_HEADERS`` (e.g. ``authorization=Bearer ...``)
 """
 
 from __future__ import annotations
 
+import importlib
 import logging
 import os
 from importlib import metadata
@@ -30,6 +36,9 @@ logger = logging.getLogger(__name__)
 _provider: Optional[object] = None
 _meter_provider: Optional[object] = None
 _SHUTDOWN_TIMEOUT_MS = 2_000
+
+# OTLP protocol value -> the exporter package under opentelemetry.exporter.otlp.proto
+_EXPORTER_PACKAGE_BY_PROTOCOL = {"grpc": "grpc", "http/protobuf": "http"}
 
 
 def _telemetry_enabled() -> bool:
@@ -44,11 +53,38 @@ def _package_version() -> str:
         return "0.0.0"
 
 
+def _otlp_protocol(signal_env_var: str) -> str:
+    """Return the OTLP protocol for one signal, read as the OTel SDK reads it.
+
+    The per-signal variable wins over ``OTEL_EXPORTER_OTLP_PROTOCOL``, an empty
+    value counts as unset, and the default is ``grpc``.
+
+    Raises:
+        ValueError: the configured protocol is not one CAO can export with.
+    """
+    source = signal_env_var if os.environ.get(signal_env_var) else "OTEL_EXPORTER_OTLP_PROTOCOL"
+    protocol = (os.environ.get(source) or "grpc").strip()
+    if protocol not in _EXPORTER_PACKAGE_BY_PROTOCOL:
+        raise ValueError(
+            f"Unsupported OTLP protocol {protocol!r} in {source}; "
+            f"CAO supports {', '.join(_EXPORTER_PACKAGE_BY_PROTOCOL)}"
+        )
+    return protocol
+
+
+def _exporter_module(protocol: str, signal: str) -> str:
+    return f"opentelemetry.exporter.otlp.proto.{_EXPORTER_PACKAGE_BY_PROTOCOL[protocol]}.{signal}_exporter"
+
+
 def init_telemetry(service_name: str) -> None:
     """Install the global OTel TracerProvider when telemetry is enabled.
 
     No-op when ``OTEL_SDK_DISABLED`` is not explicitly ``"false"``. Safe to call
     multiple times — only the first activation installs a provider.
+
+    Raises:
+        ValueError: an OTLP protocol variable names a protocol CAO cannot export
+            with. Nothing is installed in that case.
     """
     global _provider
     if not _telemetry_enabled():
@@ -56,6 +92,10 @@ def init_telemetry(service_name: str) -> None:
         return
     if _provider is not None:
         return
+    # Resolve both signals before installing anything, so a bad metrics value
+    # does not leave tracing on.
+    traces_protocol = _otlp_protocol("OTEL_EXPORTER_OTLP_TRACES_PROTOCOL")
+    metrics_protocol = _otlp_protocol("OTEL_EXPORTER_OTLP_METRICS_PROTOCOL")
 
     # Imports are deferred so the OTel packages do not have to be loaded when
     # telemetry is off — keeps cold start fast and keeps test isolation simple.
@@ -66,7 +106,9 @@ def init_telemetry(service_name: str) -> None:
     # module imports fine while the SDK is still absent. Degrade to a logged
     # no-op rather than raising at enable-time.
     try:
-        from opentelemetry.exporter.otlp.proto.grpc.trace_exporter import OTLPSpanExporter
+        OTLPSpanExporter = importlib.import_module(
+            _exporter_module(traces_protocol, "trace")
+        ).OTLPSpanExporter
         from opentelemetry.sdk.resources import Resource
         from opentelemetry.sdk.trace import TracerProvider
         from opentelemetry.sdk.trace.export import BatchSpanProcessor
@@ -96,9 +138,10 @@ def init_telemetry(service_name: str) -> None:
     global _meter_provider
     try:
         from opentelemetry import metrics
-        from opentelemetry.exporter.otlp.proto.grpc.metric_exporter import (
-            OTLPMetricExporter,
-        )
+
+        OTLPMetricExporter = importlib.import_module(
+            _exporter_module(metrics_protocol, "metric")
+        ).OTLPMetricExporter
         from opentelemetry.sdk.metrics import MeterProvider
         from opentelemetry.sdk.metrics.export import PeriodicExportingMetricReader
 
@@ -111,7 +154,12 @@ def init_telemetry(service_name: str) -> None:
         # break tracing. Operators that want metrics install the extra.
         logger.info("OTel metrics SDK unavailable; tracer-only mode")
 
-    logger.info("OTel telemetry enabled (service=%s)", service_name)
+    logger.info(
+        "OTel telemetry enabled (service=%s, traces=%s, metrics=%s)",
+        service_name,
+        traces_protocol,
+        metrics_protocol,
+    )
 
 
 def shutdown_telemetry() -> None:

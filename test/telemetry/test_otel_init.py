@@ -28,8 +28,10 @@ from cli_agent_orchestrator.telemetry import shutdown_telemetry
 def _reset_provider():
     """Ensure each test starts with no installed provider."""
     otel_module._provider = None
+    otel_module._meter_provider = None
     yield
     otel_module._provider = None
+    otel_module._meter_provider = None
 
 
 class TestTelemetryDisabledByDefault:
@@ -117,3 +119,138 @@ class TestInitDegradesWhenSdkMissing:
         ):
             init_telemetry("cao-test")  # must not raise
         assert otel_module._provider is None  # no provider installed on degrade
+
+
+_PROTOCOL_ENV_VARS = (
+    "OTEL_EXPORTER_OTLP_PROTOCOL",
+    "OTEL_EXPORTER_OTLP_TRACES_PROTOCOL",
+    "OTEL_EXPORTER_OTLP_METRICS_PROTOCOL",
+)
+
+
+@pytest.fixture
+def built_exporters(monkeypatch):
+    """Replace the four OTLP exporter classes with recording fakes.
+
+    Each fake is a real SDK exporter that sends nothing, so ``init_telemetry``
+    runs unchanged and the test reads which transport each signal was given.
+    The global provider setters are patched so no test replaces the
+    process-wide providers.
+    """
+    pytest.importorskip("opentelemetry.exporter.otlp.proto.http.trace_exporter")
+    from opentelemetry.sdk.metrics.export import MetricExporter, MetricExportResult
+    from opentelemetry.sdk.trace.export import SpanExporter, SpanExportResult
+
+    built: list[str] = []
+
+    def span_exporter(transport: str) -> type:
+        class _Fake(SpanExporter):
+            def __init__(self) -> None:
+                built.append(f"trace:{transport}")
+
+            def export(self, spans):
+                return SpanExportResult.SUCCESS
+
+        return _Fake
+
+    def metric_exporter(transport: str) -> type:
+        class _Fake(MetricExporter):
+            def __init__(self) -> None:
+                super().__init__()
+                built.append(f"metric:{transport}")
+
+            def export(self, metrics_data, timeout_millis=10_000, **kwargs):
+                return MetricExportResult.SUCCESS
+
+            def force_flush(self, timeout_millis=10_000):
+                return True
+
+            def shutdown(self, timeout_millis=30_000, **kwargs):
+                return None
+
+        return _Fake
+
+    for transport in ("grpc", "http"):
+        base = f"opentelemetry.exporter.otlp.proto.{transport}"
+        monkeypatch.setattr(f"{base}.trace_exporter.OTLPSpanExporter", span_exporter(transport))
+        monkeypatch.setattr(
+            f"{base}.metric_exporter.OTLPMetricExporter", metric_exporter(transport)
+        )
+    for name in _PROTOCOL_ENV_VARS:
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("OTEL_SDK_DISABLED", "false")
+    monkeypatch.setattr("opentelemetry.trace.set_tracer_provider", lambda provider: None)
+    monkeypatch.setattr("opentelemetry.metrics.set_meter_provider", lambda provider: None)
+    yield built
+    shutdown_telemetry()
+
+
+class TestOtlpProtocolSelection:
+    """``OTEL_EXPORTER_OTLP_*PROTOCOL`` picks each signal's exporter (#1563).
+
+    The rules follow the OTel Python SDK: the per-signal variable wins over the
+    general one, an empty value counts as unset, surrounding whitespace is
+    ignored, and the default is gRPC.
+    """
+
+    @pytest.mark.parametrize(
+        ("env", "expected"),
+        [
+            # Pins the behaviour before #1563: no protocol variable means gRPC.
+            ({}, ["trace:grpc", "metric:grpc"]),
+            ({"OTEL_EXPORTER_OTLP_PROTOCOL": "grpc"}, ["trace:grpc", "metric:grpc"]),
+            ({"OTEL_EXPORTER_OTLP_PROTOCOL": "http/protobuf"}, ["trace:http", "metric:http"]),
+            ({"OTEL_EXPORTER_OTLP_PROTOCOL": " http/protobuf "}, ["trace:http", "metric:http"]),
+            ({"OTEL_EXPORTER_OTLP_PROTOCOL": ""}, ["trace:grpc", "metric:grpc"]),
+            (
+                {"OTEL_EXPORTER_OTLP_TRACES_PROTOCOL": "http/protobuf"},
+                ["trace:http", "metric:grpc"],
+            ),
+            (
+                {"OTEL_EXPORTER_OTLP_METRICS_PROTOCOL": "http/protobuf"},
+                ["trace:grpc", "metric:http"],
+            ),
+            (
+                {
+                    "OTEL_EXPORTER_OTLP_PROTOCOL": "http/protobuf",
+                    "OTEL_EXPORTER_OTLP_TRACES_PROTOCOL": "grpc",
+                },
+                ["trace:grpc", "metric:http"],
+            ),
+            (
+                {
+                    "OTEL_EXPORTER_OTLP_PROTOCOL": "http/protobuf",
+                    "OTEL_EXPORTER_OTLP_METRICS_PROTOCOL": "",
+                },
+                ["trace:http", "metric:http"],
+            ),
+        ],
+    )
+    def test_protocol_selects_exporter(self, built_exporters, monkeypatch, env, expected):
+        for name, value in env.items():
+            monkeypatch.setenv(name, value)
+        init_telemetry("cao")
+        assert built_exporters == expected
+        assert otel_module._provider is not None
+        assert otel_module._meter_provider is not None
+
+    @pytest.mark.parametrize(
+        ("name", "value"),
+        [
+            ("OTEL_EXPORTER_OTLP_PROTOCOL", "http/json"),
+            ("OTEL_EXPORTER_OTLP_PROTOCOL", "HTTP/PROTOBUF"),
+            ("OTEL_EXPORTER_OTLP_PROTOCOL", "http"),
+            ("OTEL_EXPORTER_OTLP_TRACES_PROTOCOL", "http/json"),
+            ("OTEL_EXPORTER_OTLP_METRICS_PROTOCOL", "http/json"),
+            ("OTEL_EXPORTER_OTLP_METRICS_PROTOCOL", "   "),
+        ],
+    )
+    def test_unsupported_protocol_is_refused_and_installs_nothing(
+        self, built_exporters, monkeypatch, name, value
+    ):
+        monkeypatch.setenv(name, value)
+        with pytest.raises(ValueError, match=f"Unsupported OTLP protocol .* in {name}"):
+            init_telemetry("cao")
+        assert built_exporters == []
+        assert otel_module._provider is None
+        assert otel_module._meter_provider is None

@@ -13,15 +13,23 @@ copy-paste recipes for the common backends.
 
 ## Transport × auth matrix
 
-|                   | gRPC (`:4317`)                    | HTTP/protobuf (`:4318`)               | HTTP/JSON (`:4318`)                    |
+|                   | gRPC (`:4317`)                    | HTTP/protobuf (`:4318`)               | HTTP/JSON                              |
 |-------------------|-----------------------------------|---------------------------------------|----------------------------------------|
-| **mTLS**          | `OTEL_EXPORTER_OTLP_PROTOCOL=grpc` + `OTEL_EXPORTER_OTLP_CERTIFICATE` + `OTEL_EXPORTER_OTLP_CLIENT_KEY` + `OTEL_EXPORTER_OTLP_CLIENT_CERTIFICATE` | `OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf` + cert env vars above | not yet supported by the OTel Python SDK |
-| **Bearer token**  | `OTEL_EXPORTER_OTLP_HEADERS=authorization=Bearer ...` | `OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf` + same headers | `OTEL_EXPORTER_OTLP_PROTOCOL=http/json` + same headers |
-| **No auth (dev)** | default — endpoint defaults to `http://localhost:4317` | `OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf` + endpoint `http://localhost:4318` | `OTEL_EXPORTER_OTLP_PROTOCOL=http/json` + endpoint `http://localhost:4318` |
+| **mTLS**          | `OTEL_EXPORTER_OTLP_PROTOCOL=grpc` + `OTEL_EXPORTER_OTLP_CERTIFICATE` + `OTEL_EXPORTER_OTLP_CLIENT_KEY` + `OTEL_EXPORTER_OTLP_CLIENT_CERTIFICATE` | `OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf` + cert env vars above | not supported (see below) |
+| **Bearer token**  | `OTEL_EXPORTER_OTLP_HEADERS=authorization=Bearer ...` | `OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf` + same headers | not supported (see below) |
+| **No auth (dev)** | default — endpoint defaults to `http://localhost:4317` | `OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf` + endpoint `http://localhost:4318` | not supported (see below) |
 
 CAO's default exporter is gRPC (no auth) — what the FastAPI lifespan
 installs when `OTEL_SDK_DISABLED=false` and no other vars are set.
 Switch transports / auth via env vars only; no code changes needed.
+
+`OTEL_EXPORTER_OTLP_PROTOCOL` sets the transport for spans and metrics. To set
+one signal on its own, use `OTEL_EXPORTER_OTLP_TRACES_PROTOCOL` or
+`OTEL_EXPORTER_OTLP_METRICS_PROTOCOL`; it wins over the general variable. CAO
+accepts `grpc` and `http/protobuf`. The OTel Python SDK has no HTTP/JSON
+exporter, so CAO refuses `http/json` and any other value: `cao-server` logs
+`OTel telemetry init failed; continuing` with an error that names the variable
+and the value, and runs without telemetry.
 
 ---
 
