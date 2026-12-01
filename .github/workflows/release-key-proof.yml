@@ -8,22 +8,74 @@ name: Release key proof
 # after the PyPI upload, so a wrong environment secret would be found only once
 # a release is already out. This job finds it with nothing at stake.
 #
-# It reads the remote and does a dry-run push. It changes nothing.
+# It reads the remote and does a dry-run push. It pushes nothing. The
+# environment must already exist (docs/RELEASING.md, "Configure GitHub
+# Environments"): GitHub creates a missing environment on first use, with no
+# rules and no secrets, and the run would then pass on a secret from outside it.
 #
 # Dispatch it from `main` (or a `v*` tag). The environment's deployment policy
 # refuses any other ref, and that refusal is itself the policy working.
+#
+# What a green run shows depends on the `source` job. A job in an environment
+# gets the environment's secret if it has one, and otherwise the repository or
+# organization secret of the same name, and nothing in the job can tell which
+# it got. `source` runs outside the environment and reports whether a secret of
+# that name is visible there:
+#   - none visible: the key the proof used can only have come from the
+#     environment. The run is conclusive.
+#   - one visible: the run shows that a key works, not where it came from. It
+#     says so in a warning and in the run summary.
+# Set `require_environment_source` to make the second case fail. That is the run
+# to do after the repository-level secret is removed.
 
 on:
   workflow_dispatch:
+    inputs:
+      require_environment_source:
+        description: Fail if the release key is also visible outside the release-deploy environment
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 jobs:
+  source:
+    name: Is the key visible outside the environment
+    if: github.repository == 'awslabs/cli-agent-orchestrator'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    outputs:
+      outside: ${{ steps.look.outputs.outside }}
+    steps:
+      # Only whether the secret is empty reaches this job, never its value.
+      - name: Look for the key outside the environment
+        id: look
+        env:
+          KEY_OUTSIDE: ${{ secrets.RELEASE_DEPLOY_KEY != '' }}
+          REQUIRE_ENVIRONMENT_SOURCE: ${{ inputs.require_environment_source }}
+        run: |
+          echo "outside=$KEY_OUTSIDE" >> "$GITHUB_OUTPUT"
+          if [ "$KEY_OUTSIDE" != "true" ]; then
+            echo "No RELEASE_DEPLOY_KEY is visible outside the release-deploy environment." >> "$GITHUB_STEP_SUMMARY"
+            echo "A green proof job below means the environment itself holds a working key." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          message="RELEASE_DEPLOY_KEY is also visible outside the release-deploy environment (a repository or organization secret). A green proof job shows that a key works, not that the environment holds it."
+          echo "$message" >> "$GITHUB_STEP_SUMMARY"
+          if [ "$REQUIRE_ENVIRONMENT_SOURCE" = "true" ]; then
+            echo "::error::$message"
+            exit 1
+          fi
+          echo "::warning::$message"
+
   proof:
     name: Check out with the release key
     if: github.repository == 'awslabs/cli-agent-orchestrator'
+    needs: source
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     environment: release-deploy
     steps:
       # Without this, an empty secret makes the checkout fall back to the
