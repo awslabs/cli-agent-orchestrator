@@ -43,6 +43,16 @@ if you want to use other providers:
 |---------|------------------|
 | `report_generator_codex.md` | `codex` |
 
+### Developer on Mistral Vibe
+
+| Profile | Provider Override |
+|---------|------------------|
+| `developer_vibe.md` | `vibe` |
+
+The built-in `developer` profile with `provider: vibe`. A supervisor on any provider
+reaches it by name, for example with `handoff` and `agent_profile: developer_vibe`.
+See [docs/vibe-cli.md](../../docs/vibe-cli.md).
+
 ## Setup
 
 1. Start the CAO server:
