@@ -549,6 +549,103 @@ async def test_initialize_captures_history_before_launch_off_event_loop(major, f
         assert all(captures[1:])
 
 
+LAUNCH_SHELL_PANE = "user@host ~ % opencode mini --standalone --agent developer\n"
+
+
+@pytest.mark.asyncio
+async def test_startup_check_does_not_treat_pre_takeover_shell_as_exit():
+    """A pane still on the launch shell, with no error and no ready frame, is
+    an in-progress start, not a failed one. herdr-app can report this while
+    OpenCode has not yet replaced the shell.
+    """
+    p = provider()
+    p._shell_baseline = "bash"
+    p._startup_history = "user@host ~ % "
+    with patch("cli_agent_orchestrator.providers.opencode_cli.get_backend") as backend:
+        backend.return_value.get_pane_current_command.return_value = "bash"
+        backend.return_value.get_history.return_value = LAUNCH_SHELL_PANE
+        await p._check_startup()
+
+
+def test_native_idle_on_launch_shell_is_not_ready_during_init():
+    """herdr native IDLE before the TUI takes the pane must not look ready."""
+    p = provider()
+    p._shell_baseline = "bash"
+    with (
+        patch("cli_agent_orchestrator.providers.opencode_cli.get_backend") as backend,
+        patch("cli_agent_orchestrator.backends.registry._backend") as native,
+    ):
+        backend.return_value.get_pane_current_command.return_value = "bash"
+        native.get_native_status.return_value = TerminalStatus.IDLE
+        native.get_history.return_value = LAUNCH_SHELL_PANE
+        native.supports_event_inbox.return_value = True
+        assert p.get_status("") == TerminalStatus.UNKNOWN
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("major,footer", [(1, "ctrl+p commands"), (2, "ctrl+p menu")])
+async def test_initialize_waits_out_eager_native_idle_then_succeeds(major, footer):
+    """Native IDLE on the launch shell must not abort or complete init.
+
+    After OpenCode takes the pane and paints its idle footer, initialize
+    should succeed on both CLI generations, including under tmux once the
+    same signals appear in that order.
+    """
+    p = provider(major)
+    phase = {"launched": False, "ready": False}
+    prompt = "user@host ~ % "
+
+    def pane_command(*_args):
+        if phase["ready"]:
+            return "opencode"
+        return "bash"
+
+    def history(*_args, **_kwargs):
+        if not phase["launched"]:
+            return prompt
+        text = prompt + "opencode mini --standalone --agent developer\n"
+        if phase["ready"]:
+            return text + footer
+        return text
+
+    async def wait_ready(*args, on_poll, **kwargs):
+        del args, kwargs
+        for _ in range(3):
+            status = p.get_status("")
+            await on_poll()
+            assert status not in {TerminalStatus.IDLE, TerminalStatus.COMPLETED}
+        phase["ready"] = True
+        status = p.get_status("")
+        await on_poll()
+        return status in {TerminalStatus.IDLE, TerminalStatus.COMPLETED}
+
+    with (
+        patch("cli_agent_orchestrator.providers.opencode_cli.get_backend") as backend,
+        patch("cli_agent_orchestrator.backends.registry._backend") as native,
+        patch(
+            "cli_agent_orchestrator.providers.opencode_cli.wait_for_shell",
+            new=AsyncMock(return_value=True),
+        ),
+        patch(
+            "cli_agent_orchestrator.providers.opencode_cli.detect_opencode_major",
+            return_value=major,
+        ),
+        patch(
+            "cli_agent_orchestrator.providers.opencode_cli.wait_until_status",
+            side_effect=wait_ready,
+        ),
+    ):
+        backend.return_value.get_pane_current_command.side_effect = pane_command
+        backend.return_value.get_history.side_effect = history
+        backend.return_value.send_keys.side_effect = lambda *_args: phase.update(launched=True)
+        native.get_pane_current_command.side_effect = pane_command
+        native.get_history.side_effect = history
+        native.get_native_status.return_value = TerminalStatus.IDLE
+        native.supports_event_inbox.return_value = True
+        assert await p.initialize() is True
+        assert p._initialized
+
+
 @pytest.mark.parametrize("ansi", [False, True])
 def test_manager_restores_legacy_permission_dialog(ansi):
     from cli_agent_orchestrator.providers.manager import ProviderManager
