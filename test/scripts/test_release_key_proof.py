@@ -154,9 +154,10 @@ class TestTheProofCannotPassWithoutTheKey:
                 assert "continue-on-error" not in step, step.get("name")
 
     def test_every_run_step_keeps_the_default_shell(self):
-        """The default is ``bash -e -o pipefail``; naming a shell drops both flags,
+        """With no ``shell:``, a step runs ``bash -e {0}``.
 
-        and a failed command in the middle of a step would no longer fail it.
+        A custom shell such as ``bash {0}`` drops ``-e``, and a failed command in
+        the middle of a step would then no longer fail it. No step needs one.
         """
         assert "defaults" not in PROOF
         for job in PROOF["jobs"].values():
