@@ -14,7 +14,9 @@ modules that install their own.
 
 from __future__ import annotations
 
+import logging
 import os
+import sys
 from unittest.mock import patch
 
 import pytest
@@ -254,3 +256,61 @@ class TestOtlpProtocolSelection:
         assert built_exporters == []
         assert otel_module._provider is None
         assert otel_module._meter_provider is None
+
+
+def _uninstalled(package: str) -> dict:
+    """sys.modules entries that make ``package`` and its exporters fail to import."""
+    return {
+        name: None for name in (package, f"{package}.trace_exporter", f"{package}.metric_exporter")
+    }
+
+
+class TestMissingExporterPackage:
+    """An older ``[otel]`` install has the SDK and the gRPC exporter but not the
+    HTTP exporter. The log must name what is missing and must not claim metrics
+    are on when they are not.
+    """
+
+    def test_metrics_over_http_without_http_exporter_warns_and_reports_off(
+        self, built_exporters, monkeypatch, caplog
+    ):
+        monkeypatch.setenv("OTEL_EXPORTER_OTLP_METRICS_PROTOCOL", "http/protobuf")
+        with patch.dict(sys.modules, _uninstalled("opentelemetry.exporter.otlp.proto.http")):
+            with caplog.at_level(logging.INFO, logger=otel_module.__name__):
+                init_telemetry("cao")
+        assert built_exporters == ["trace:grpc"]
+        assert otel_module._provider is not None
+        assert otel_module._meter_provider is None
+        warnings = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+        assert any(
+            "OTLP http/protobuf exporter (opentelemetry-exporter-otlp-proto-http) is not installed"
+            in message
+            for message in warnings
+        ), warnings
+        assert "OTel telemetry enabled (service=cao, traces=grpc, metrics=off)" in caplog.text
+
+    def test_traces_over_http_without_http_exporter_names_the_exporter(
+        self, built_exporters, monkeypatch, caplog
+    ):
+        monkeypatch.setenv("OTEL_EXPORTER_OTLP_PROTOCOL", "http/protobuf")
+        with patch.dict(sys.modules, _uninstalled("opentelemetry.exporter.otlp.proto.http")):
+            with caplog.at_level(logging.INFO, logger=otel_module.__name__):
+                init_telemetry("cao")
+        assert built_exporters == []
+        assert otel_module._provider is None
+        assert otel_module._meter_provider is None
+        assert (
+            "OTEL_SDK_DISABLED=false but the OTLP http/protobuf exporter "
+            "(opentelemetry-exporter-otlp-proto-http) is not installed; telemetry stays off"
+        ) in caplog.text
+        assert "SDK is not installed" not in caplog.text
+
+    def test_missing_sdk_keeps_the_sdk_message(self, built_exporters, caplog):
+        with patch.dict(sys.modules, {"opentelemetry.sdk.trace": None}):
+            with caplog.at_level(logging.INFO, logger=otel_module.__name__):
+                init_telemetry("cao")
+        assert otel_module._provider is None
+        assert (
+            "OTEL_SDK_DISABLED=false but the OpenTelemetry SDK is not installed; "
+            "telemetry stays off"
+        ) in caplog.text

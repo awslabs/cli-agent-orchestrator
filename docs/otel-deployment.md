@@ -25,7 +25,11 @@ Switch transports / auth via env vars only; no code changes needed.
 
 `OTEL_EXPORTER_OTLP_PROTOCOL` sets the transport for spans and metrics. To set
 one signal on its own, use `OTEL_EXPORTER_OTLP_TRACES_PROTOCOL` or
-`OTEL_EXPORTER_OTLP_METRICS_PROTOCOL`; it wins over the general variable. CAO
+`OTEL_EXPORTER_OTLP_METRICS_PROTOCOL`; it wins over the general variable. When
+the two signals use different protocols, also set
+`OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` and `OTEL_EXPORTER_OTLP_METRICS_ENDPOINT`,
+because gRPC and HTTP listen on different ports. An HTTP per-signal endpoint is
+used as given, so include `/v1/traces` or `/v1/metrics`. CAO
 accepts `grpc` and `http/protobuf`. The OTel Python SDK has no HTTP/JSON
 exporter, so CAO refuses `http/json` and any other value: `cao-server` logs
 `OTel telemetry init failed; continuing` with an error that names the variable

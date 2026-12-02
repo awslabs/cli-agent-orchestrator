@@ -72,8 +72,24 @@ def _otlp_protocol(signal_env_var: str) -> str:
     return protocol
 
 
+def _exporter_package(protocol: str) -> str:
+    return f"opentelemetry.exporter.otlp.proto.{_EXPORTER_PACKAGE_BY_PROTOCOL[protocol]}"
+
+
 def _exporter_module(protocol: str, signal: str) -> str:
-    return f"opentelemetry.exporter.otlp.proto.{_EXPORTER_PACKAGE_BY_PROTOCOL[protocol]}.{signal}_exporter"
+    return f"{_exporter_package(protocol)}.{signal}_exporter"
+
+
+def _missing_part(exc: ImportError, protocol: str) -> str:
+    """Say what a failed telemetry import lacks: the protocol's exporter or the SDK.
+
+    An install from before the HTTP exporter joined the ``otel`` extra has the
+    SDK and the gRPC exporter but not the HTTP one.
+    """
+    package = _exporter_package(protocol)
+    if exc.name == package or (exc.name or "").startswith(package + "."):
+        return f"the OTLP {protocol} exporter ({package.replace('.', '-')}) is not installed"
+    return "the OpenTelemetry SDK is not installed"
 
 
 def init_telemetry(service_name: str) -> None:
@@ -112,11 +128,12 @@ def init_telemetry(service_name: str) -> None:
         from opentelemetry.sdk.resources import Resource
         from opentelemetry.sdk.trace import TracerProvider
         from opentelemetry.sdk.trace.export import BatchSpanProcessor
-    except ImportError:
+    except ImportError as exc:
         logger.warning(
-            "OTEL_SDK_DISABLED=false but the OpenTelemetry SDK is not installed; "
+            "OTEL_SDK_DISABLED=false but %s; "
             "telemetry stays off. Install the extra: pip install "
-            "cli-agent-orchestrator[otel]"
+            "cli-agent-orchestrator[otel]",
+            _missing_part(exc, traces_protocol),
         )
         return
 
@@ -149,6 +166,14 @@ def init_telemetry(service_name: str) -> None:
         meter_provider = MeterProvider(resource=resource, metric_readers=[reader])
         metrics.set_meter_provider(meter_provider)
         _meter_provider = meter_provider
+    except ImportError as exc:
+        # WARNING, not INFO: the console shows only WARNING and above, and the
+        # operator asked for metrics.
+        logger.warning(
+            "OTel metrics stay off: %s; tracing continues. Install the extra: "
+            "pip install cli-agent-orchestrator[otel]",
+            _missing_part(exc, metrics_protocol),
+        )
     except Exception:  # pragma: no cover - SDK extras may not be installed
         # Metrics are opt-in; missing the OTLP metrics extra shouldn't
         # break tracing. Operators that want metrics install the extra.
@@ -158,7 +183,7 @@ def init_telemetry(service_name: str) -> None:
         "OTel telemetry enabled (service=%s, traces=%s, metrics=%s)",
         service_name,
         traces_protocol,
-        metrics_protocol,
+        metrics_protocol if _meter_provider is not None else "off",
     )
 
 
