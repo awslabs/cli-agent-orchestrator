@@ -646,8 +646,158 @@ async def test_initialize_waits_out_eager_native_idle_then_succeeds(major, foote
         assert p._initialized
 
 
+@pytest.mark.asyncio
+async def test_startup_fails_fast_after_takeover_returns_to_shell():
+    """Once OpenCode has been in the foreground, a silent return to the shell
+    must abort init immediately, even with no recognised error text.
+    """
+    p = provider()
+    p._shell_baseline = "bash"
+    p._startup_history = "user@host ~ % "
+    with patch("cli_agent_orchestrator.providers.opencode_cli.get_backend") as backend:
+        backend.return_value.get_pane_current_command.return_value = "opencode"
+        backend.return_value.get_history.return_value = LAUNCH_SHELL_PANE + "starting\n"
+        await p._check_startup()
+        backend.return_value.get_pane_current_command.return_value = "bash"
+        backend.return_value.get_history.return_value = LAUNCH_SHELL_PANE + "user@host ~ % "
+        with pytest.raises(ProviderExitedError, match="failed during initialization"):
+            await p._check_startup()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "output",
+    [
+        "bash: opencode: command not found",
+        "zsh: command not found: opencode",
+    ],
+)
+async def test_startup_fails_fast_on_shell_command_not_found(output):
+    p = provider()
+    p._shell_baseline = "bash"
+    p._startup_history = "user@host ~ % "
+    with patch("cli_agent_orchestrator.providers.opencode_cli.get_backend") as backend:
+        backend.return_value.get_pane_current_command.return_value = "bash"
+        backend.return_value.get_history.return_value = "user@host ~ % opencode\n" + output
+        with pytest.raises(ProviderExitedError, match="failed during initialization"):
+            await p._check_startup()
+
+
+@pytest.mark.asyncio
+async def test_initialize_timeout_reports_when_opencode_never_took_the_pane():
+    p = provider()
+    pane = "user@host ~ % opencode mini --standalone --agent developer\n"
+
+    async def wait_never(*args, on_poll, **kwargs):
+        del args, kwargs
+        await on_poll()
+        return False
+
+    with (
+        patch("cli_agent_orchestrator.providers.opencode_cli.get_backend") as backend,
+        patch(
+            "cli_agent_orchestrator.providers.opencode_cli.wait_for_shell",
+            new=AsyncMock(return_value=True),
+        ),
+        patch(
+            "cli_agent_orchestrator.providers.opencode_cli.detect_opencode_major",
+            return_value=2,
+        ),
+        patch(
+            "cli_agent_orchestrator.providers.opencode_cli.wait_until_status",
+            side_effect=wait_never,
+        ),
+    ):
+        backend.return_value.get_pane_current_command.return_value = "bash"
+        backend.return_value.get_history.return_value = pane
+        with pytest.raises(TimeoutError, match="never replaced the shell") as exc:
+            await p.initialize()
+    assert "Pane tail:" in str(exc.value)
+    assert "opencode mini" in str(exc.value)
+
+
+@pytest.mark.asyncio
+async def test_initialize_timeout_after_takeover_keeps_pane_tail():
+    p = provider()
+    pane = "user@host ~ % opencode\nstarting\n"
+
+    async def wait_after_takeover(*args, on_poll, **kwargs):
+        del args, kwargs
+        await on_poll()
+        return False
+
+    with (
+        patch("cli_agent_orchestrator.providers.opencode_cli.get_backend") as backend,
+        patch(
+            "cli_agent_orchestrator.providers.opencode_cli.wait_for_shell",
+            new=AsyncMock(return_value=True),
+        ),
+        patch(
+            "cli_agent_orchestrator.providers.opencode_cli.detect_opencode_major",
+            return_value=2,
+        ),
+        patch(
+            "cli_agent_orchestrator.providers.opencode_cli.wait_until_status",
+            side_effect=wait_after_takeover,
+        ),
+    ):
+        backend.return_value.get_pane_current_command.side_effect = [
+            "bash",  # baseline
+            "opencode",  # on_poll / takeover
+            "opencode",  # timeout lookup, if any
+        ]
+        backend.return_value.get_history.return_value = pane
+        with pytest.raises(TimeoutError, match="Pane tail:") as exc:
+            await p.initialize()
+    assert "never replaced the shell" not in str(exc.value)
+    assert "starting" in str(exc.value)
+
+
+@pytest.mark.asyncio
+async def test_initialize_timeout_accepts_an_empty_pane():
+    p = provider()
+
+    async def wait_never(*args, on_poll, **kwargs):
+        del args, kwargs
+        await on_poll()
+        return False
+
+    with (
+        patch("cli_agent_orchestrator.providers.opencode_cli.get_backend") as backend,
+        patch(
+            "cli_agent_orchestrator.providers.opencode_cli.wait_for_shell",
+            new=AsyncMock(return_value=True),
+        ),
+        patch(
+            "cli_agent_orchestrator.providers.opencode_cli.detect_opencode_major",
+            return_value=2,
+        ),
+        patch(
+            "cli_agent_orchestrator.providers.opencode_cli.wait_until_status",
+            side_effect=wait_never,
+        ),
+    ):
+        backend.return_value.get_pane_current_command.return_value = "bash"
+        backend.return_value.get_history.return_value = None
+        with pytest.raises(TimeoutError, match="never replaced the shell") as exc:
+            await p.initialize()
+    assert "Pane tail:" not in str(exc.value)
+
+
+def test_cleanup_clears_the_takeover_latch():
+    p = provider()
+    p._opencode_took_over = True
+    p._shell_baseline = "bash"
+    p._initialized = True
+    p.cleanup()
+    assert p._opencode_took_over is False
+    assert p._shell_baseline is None
+    assert p._initialized is False
+
+
 @pytest.mark.parametrize("ansi", [False, True])
 def test_manager_restores_legacy_permission_dialog(ansi):
+
     from cli_agent_orchestrator.providers.manager import ProviderManager
     from cli_agent_orchestrator.utils.text import strip_terminal_escapes
 
