@@ -221,6 +221,10 @@ class HerdrBackend(TerminalBackend):
         self._pane_id_map_ts: float = 0.0
         # Workspace cache: session_name → (workspace_id, timestamp)
         self._workspace_cache: Dict[str, tuple[str, float]] = {}
+        # CAO terminal id ↔ herdr's own terminal_id (snapshot field). herdr
+        # assigns the latter at create and will not take CAO's id (#1565).
+        self._native_ids: Dict[str, str] = {}
+        self._native_to_cao: Dict[str, str] = {}
         # The focus lock held for one web input turn (see focus_web_input).
         self._web_focus_lock_fd: Optional[int] = None
         self._web_focus_lock_missing_logged = False
@@ -370,8 +374,10 @@ class HerdrBackend(TerminalBackend):
         except (json.JSONDecodeError, KeyError):
             pass  # Non-fatal; we can resolve later
 
-        # Parse root pane_id from the create response to seed the pane cache.
-        new_pane_id = self._parse_new_pane_id(result.stdout)
+        # Parse root pane_id and herdr's terminal_id from the create response.
+        new_pane_id, native_id = self._parse_root_pane(result.stdout)
+        if native_id:
+            self.remember_native_terminal_id(terminal_id, native_id)
 
         # Label the root tab so it shows the CAO window name in herdr TUI.
         if root_tab_id:
@@ -473,8 +479,10 @@ class HerdrBackend(TerminalBackend):
 
         result = self._run_herdr(args)
 
-        # Parse the new pane_id directly from the create response
-        new_pane_id = self._parse_new_pane_id(result.stdout)
+        # Parse the new pane_id and herdr's terminal_id from the create response.
+        new_pane_id, native_id = self._parse_root_pane(result.stdout)
+        if native_id:
+            self.remember_native_terminal_id(terminal_id, native_id)
 
         # Seed the pane cache so get_pane_id() keeps its fast path (formerly
         # seeded via the send-text env path). R4 will replace this cache with a
@@ -549,24 +557,61 @@ class HerdrBackend(TerminalBackend):
         ):
             return None
 
-    @staticmethod
+    def remember_native_terminal_id(self, terminal_id: str, native_id: str) -> None:
+        """Record herdr's own terminal_id for a CAO terminal.
+
+        ``api snapshot`` reports that herdr id, not ``CAO_TERMINAL_ID``. Tests
+        construct a backend with ``__new__``, so the maps are created here if
+        ``__init__`` has not run.
+        """
+        if not terminal_id or not native_id:
+            return
+        cao_to_native, native_to_cao = self._native_id_maps()
+        previous = cao_to_native.pop(terminal_id, None)
+        if previous:
+            native_to_cao.pop(previous, None)
+        earlier = native_to_cao.pop(native_id, None)
+        if earlier:
+            cao_to_native.pop(earlier, None)
+        cao_to_native[terminal_id] = native_id
+        native_to_cao[native_id] = terminal_id
+
+    def native_terminal_id(self, terminal_id: str) -> Optional[str]:
+        return self._native_id_maps()[0].get(terminal_id)
+
+    def _native_id_maps(self) -> tuple[Dict[str, str], Dict[str, str]]:
+        if getattr(self, "_native_ids", None) is None:
+            self._native_ids = {}
+        if getattr(self, "_native_to_cao", None) is None:
+            self._native_to_cao = {}
+        return self._native_ids, self._native_to_cao
+
     def _matching_panes(
-        panes: List[Dict[str, object]], terminal_id: str
+        self, panes: List[Dict[str, object]], terminal_id: str
     ) -> Optional[List[Dict[str, object]]]:
-        """Panes in a snapshot carrying ``terminal_id``, or None if malformed.
+        """Panes in a snapshot owned by ``terminal_id``, or None if malformed.
 
         A pane whose ``terminal_id`` is present but not a string is not an
         identity this code can compare, so the whole snapshot's identity is
         reported as malformed (None) rather than silently read as "no such
         terminal". Missing/empty ids are ordinary non-CAO panes and are simply
         not matches.
+
+        herdr fills that field with its own id (for example ``term_…``), not
+        the CAO id passed as ``CAO_TERMINAL_ID`` (#1565). A pane therefore
+        matches when its snapshot id is the CAO id or the herdr id recorded
+        for that terminal at create (or via ``remember_native_terminal_id``).
         """
+        accepted = {terminal_id}
+        native = self.native_terminal_id(terminal_id)
+        if native:
+            accepted.add(native)
         matches: List[Dict[str, object]] = []
         for pane in panes:
             value = pane.get("terminal_id")
             if value is not None and not isinstance(value, str):
                 return None
-            if value == terminal_id:
+            if value in accepted:
                 matches.append(pane)
         return matches
 
@@ -581,7 +626,8 @@ class HerdrBackend(TerminalBackend):
         """Close the exact herdr pane owned by ``terminal_id`` and confirm it.
 
         Identity comes from the pane's own ``terminal_id`` in a FRESH
-        ``api snapshot``. The workspace/tab labels are deliberately not used:
+        ``api snapshot``, including the herdr-assigned id recorded at create
+        (#1565). The workspace/tab labels are deliberately not used:
         they are reusable, and a deferred-init tombstone routinely shares its
         session name (and tab label) with a later, unrelated replacement. A
         tombstone must never be torn down by label.
@@ -1174,11 +1220,18 @@ class HerdrBackend(TerminalBackend):
             snapshot = data.get("snapshot", data)
             if not isinstance(snapshot, dict):
                 return
-            self._pane_id_map = {
-                p["terminal_id"]: p["pane_id"]
-                for p in snapshot.get("panes", [])
-                if p.get("terminal_id") and p.get("pane_id")
-            }
+            mapping: Dict[str, str] = {}
+            native_to_cao = self._native_id_maps()[1]
+            for pane in snapshot.get("panes", []):
+                herdr_id = pane.get("terminal_id")
+                pane_id = pane.get("pane_id")
+                if not herdr_id or not pane_id:
+                    continue
+                mapping[herdr_id] = pane_id
+                cao_id = native_to_cao.get(herdr_id)
+                if cao_id:
+                    mapping[cao_id] = pane_id
+            self._pane_id_map = mapping
             self._pane_id_map_ts = time.time()
         except (
             TerminalBackendError,
@@ -1263,17 +1316,32 @@ class HerdrBackend(TerminalBackend):
             f"at {socket_path}. The first herdr operation will fail with a clear error."
         )
 
-    def _parse_new_pane_id(self, stdout: str) -> Optional[str]:
-        """Extract the root pane_id from a workspace/tab create response.
+    def _parse_root_pane(self, stdout: str) -> tuple[Optional[str], Optional[str]]:
+        """Return (pane_id, herdr terminal_id) from a workspace/tab create response.
 
-        Both 'herdr workspace create' and 'herdr tab create' return a
-        result.root_pane.pane_id field with the newly created pane's ID.
+        Both ``herdr workspace create`` and ``herdr tab create`` return a
+        ``root_pane`` object. ``pane_id`` is required to seed the pane cache.
+        ``terminal_id`` is herdr's own id, which later snapshots use (#1565).
+        Either field may be missing; a missing field is returned as None.
         """
         try:
             data = self._parse_herdr_json(stdout)
-            return str(data["root_pane"]["pane_id"])
-        except (json.JSONDecodeError, KeyError, TypeError):
-            return None
+            root = data.get("root_pane")
+            if not isinstance(root, dict):
+                return None, None
+            pane_id = root.get("pane_id")
+            native_id = root.get("terminal_id")
+            return (
+                str(pane_id) if pane_id else None,
+                native_id if isinstance(native_id, str) and native_id else None,
+            )
+        except (json.JSONDecodeError, KeyError, TypeError, AttributeError):
+            return None, None
+
+    def _parse_new_pane_id(self, stdout: str) -> Optional[str]:
+        """Extract the root pane_id from a workspace/tab create response."""
+        pane_id, _native_id = self._parse_root_pane(stdout)
+        return pane_id
 
     def _build_env_args(
         self,
