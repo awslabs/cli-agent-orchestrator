@@ -42,6 +42,10 @@ from cli_agent_orchestrator.backends.base import (
     TerminalNotFoundError,
 )
 from cli_agent_orchestrator.backends.registry import get_backend
+from cli_agent_orchestrator.services.backend_identity import (
+    bind_stored_native_terminal_id,
+    recorded_native_terminal_id,
+)
 
 # Compatibility/test seam: creation no longer bulk-deletes with this helper, but older
 # integrations/tests patch the imported symbol while exercising create_terminal. Keep the
@@ -3445,6 +3449,7 @@ async def _create_terminal_unguarded(
                         allowed_tools,
                         model=launch_model,
                         model_honored=model_honored,
+                        backend_native_id=recorded_native_terminal_id(terminal_id),
                         caller_id=caller_id,
                         engine=resolved_engine.value if resolved_engine is not None else None,
                         group=group,
@@ -4292,6 +4297,7 @@ def _resolve_existing_session_incarnation_locked(session_name: str) -> str:
     # Backfill it only after proving exact membership, never by its session label.
     if active_rows:
         for row in legacy_failed_rows:
+            bind_stored_native_terminal_id(str(row["id"]))
             exact = get_backend().cleanup_terminal_exact(
                 str(row["id"]), session_name, row.get("tmux_window"), close=False
             )
@@ -4309,6 +4315,7 @@ def _resolve_existing_session_incarnation_locked(session_name: str) -> str:
         for row in rows:
             if row.get("deferred_init_runtime_reclaimed"):
                 continue
+            bind_stored_native_terminal_id(str(row["id"]))
             exact = get_backend().cleanup_terminal_exact(
                 str(row["id"]), session_name, row.get("tmux_window"), close=False
             )
@@ -4805,6 +4812,7 @@ def reattach_surviving_terminals() -> int:
             if row.get("ephemeral") and not ephemeral_service.is_live_ephemeral_terminal(tid):
                 continue
 
+            bind_stored_native_terminal_id(tid)
             exact = backend.cleanup_terminal_exact(tid, sess, win, close=False)
             if getattr(exact, "outcome", None) != TerminalCleanupOutcome.STILL_PRESENT:
                 continue
@@ -7417,6 +7425,7 @@ def dismantle_terminal_runtime(
     ):
         tombstone = True
         try:
+            bind_stored_native_terminal_id(terminal_id)
             exact = get_backend().cleanup_terminal_exact(
                 terminal_id,
                 metadata.get("tmux_session"),

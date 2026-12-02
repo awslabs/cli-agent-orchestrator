@@ -2146,6 +2146,7 @@ class TestTerminalsSchemaMigration:
         assert columns.count("model") == 1
         assert columns.count("model_honored") == 1
         assert columns.count("identity_verified") == 1
+        assert columns.count("backend_native_id") == 1
 
     def test_group_and_metadata_columns_added_to_legacy_table(self, tmp_path, monkeypatch):
         """#432: a pre-existing terminals table (predating group/metadata) gains both
