@@ -20,6 +20,7 @@ VIBE_SESSION_LOGGING__SAVE_DIR=/tmp/vibe-store vibe --trust --auto-approve
 | `vibe_approval_turn.raw.txt` | A bash-tool turn without auto-approve: the permission dialog (`blocked:kind=permission`), "Allow once", completion. Reports: `working, blocked, working, done`. |
 | `vibe_error_turn.raw.txt` | Startup and a turn with an invalid API key. Reports: `idle, working, error`. |
 | `vibe_hook_retry.journal.jsonl` | The journal segment of the second turn of `vibe_two_turns_hook_retry.raw.txt`: the user message, the answer the hook sent back (`hello-from-probe`) and the final answer (`SKIPPED`). |
+| `vibe_multi_tool_hook_retry.journal.jsonl` | A turn with ten bash-tool calls that CAO sent with `cao launch` (live test on a dev server, 2026-12-02): the user message, the text before the tool calls, the answer the hook sent back (`FILES 9`) and a final answer that repeats it. |
 
 Sanitizing:
 
@@ -31,3 +32,6 @@ Sanitizing:
 - The journal keeps only `projection_delta` and `receipt_succeeded` records
   (the other records carry full hook outputs) and drops the `set_envelope`
   operations, which repeat the session header on every delta.
+- The multi-tool journal keeps only the operations on `message` entries and the
+  `post_agent` hook notices. Tool effects (commands and their output) and
+  reasoning entries are dropped.
