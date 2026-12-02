@@ -26,6 +26,7 @@ MODULE = "cli_agent_orchestrator.providers.vibe_cli"
 FIXTURES_DIR = Path(__file__).parent / "fixtures"
 TWO_TURNS = "vibe_two_turns_hook_retry.raw.txt"
 JOURNAL = "vibe_hook_retry.journal.jsonl"
+REPEATED_ANSWER_JOURNAL = "vibe_multi_tool_hook_retry.journal.jsonl"
 REPORT = re.compile(r"\x1b\]7501;state=([a-z]+)[^\x07\x1b]*\x1b\\")
 SIZES = [37, 333, 4096]
 
@@ -282,6 +283,13 @@ def test_hook_retry_keeps_the_answer_it_replaced(cao_home):
     install_journal(cao_home, load_fixture(JOURNAL).splitlines(keepends=True))
     answer = make_provider().extract_last_message_from_script("pane text")
     assert answer == "hello-from-probe\n\nSKIPPED"
+
+
+def test_an_answer_that_the_final_answer_repeats_comes_once(cao_home):
+    """A final answer that only repeats the answer the hook sent back is not given twice."""
+    lines = load_fixture(REPEATED_ANSWER_JOURNAL).splitlines(keepends=True)
+    install_journal(cao_home, lines)
+    assert make_provider().extract_last_message_from_script("pane text") == "FILES 9"
 
 
 def final_answer_op() -> dict:

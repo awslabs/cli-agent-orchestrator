@@ -265,6 +265,7 @@ class VibeCliProvider(BaseProvider):
         When a ``post_agent`` hook sends a turn back, Vibe marks the answer it
         replaces as discarded for a retry. The answer of each such attempt comes
         before the final one, because a reply to a hook can say nothing about the task.
+        An answer that only repeats the answer before it is given once.
 
         :raises OutputExtractionError: There is no journal, or no answer after the last message.
         """
@@ -303,7 +304,7 @@ class VibeCliProvider(BaseProvider):
             retried = is_retried
         if not answers:
             raise OutputExtractionError("Vibe has written no answer to the last message")
-        return "\n\n".join(answers)
+        return "\n\n".join(a for i, a in enumerate(answers) if i == 0 or a != answers[i - 1])
 
     def exit_cli(self) -> str:
         """Return Vibe's exit command."""
