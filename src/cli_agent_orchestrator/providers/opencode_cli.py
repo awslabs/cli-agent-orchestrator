@@ -129,6 +129,7 @@ class OpenCodeCliProvider(BaseProvider):
         self._exited = False
         self._startup_history = ""
         self._shell_baseline: Optional[str] = None
+        self._opencode_took_over = False
         self._dispatched_message: Optional[str] = None
 
     @property
@@ -219,6 +220,7 @@ class OpenCodeCliProvider(BaseProvider):
             or ""
         )
         get_backend().send_keys(self.session_name, self.window_name, command)
+        self._opencode_took_over = False
 
         # 120s covers first-run npm install (5–30s) and concurrent multi-agent launches.
         if not await wait_until_status(
@@ -227,7 +229,7 @@ class OpenCodeCliProvider(BaseProvider):
             timeout=120.0,
             on_poll=self._check_startup,
         ):
-            raise TimeoutError("OpenCode CLI initialization timed out after 120 seconds")
+            raise await asyncio.to_thread(self._startup_timeout)
 
         await self._check_startup()
         self._initialized = True
@@ -277,22 +279,41 @@ class OpenCodeCliProvider(BaseProvider):
         clean = "\n".join(after[common:])
         # Still sitting at the launch shell, with no ready frame and no error,
         # is an in-progress start: herdr may report native IDLE before OpenCode
-        # replaces the shell (#1582). A ready frame on that shell is a veto
-        # (#1018). A recognized error always fails immediately.
+        # replaces the shell (#1582). Once OpenCode has been in the foreground,
+        # a return to the shell is a crash even with no recognised error text
+        # (#1018). A ready frame on the launch shell is also a veto. A
+        # recognised error always fails immediately.
         exited = await asyncio.to_thread(self._exited_to_shell)
-        if self._startup_error(clean) or (exited and self._has_ready_frame(pane)):
+        if not exited:
+            self._opencode_took_over = True
+        if self._startup_error(clean) or (
+            exited and (self._opencode_took_over or self._has_ready_frame(pane))
+        ):
             raise ProviderExitedError(
                 "OpenCode failed during initialization. Check the executable on PATH, "
                 "agent installation, model credentials and configuration. Pane tail: "
                 + " | ".join(clean.splitlines()[-8:])
             )
 
+    def _startup_timeout(self) -> TimeoutError:
+        """Build the init timeout, including a pane tail for the still-on-shell case."""
+        pane = strip_terminal_escapes(
+            get_backend().get_history(self.session_name, self.window_name) or ""
+        )
+        tail = " | ".join(pane.splitlines()[-8:])
+        message = "OpenCode CLI initialization timed out after 120 seconds"
+        if not self._opencode_took_over:
+            message += ". OpenCode never replaced the shell"
+        if tail:
+            message += ". Pane tail: " + tail
+        return TimeoutError(message)
+
     @staticmethod
     def _startup_error(output: str) -> bool:
         return bool(
             re.search(
                 r"(?im)^\s*(?:ERROR\s*$|Error:|Unrecognized flag:|Unknown (?:argument|option):|"
-                r"USAGE\s*$|Usage:\s+opencode|opencode: command not found)",
+                r"USAGE\s*$|Usage:\s+opencode)|command not found|not found:\s*opencode",
                 output,
             )
         )
@@ -366,6 +387,7 @@ class OpenCodeCliProvider(BaseProvider):
     def _idle_on_launch_shell(self, status: TerminalStatus) -> bool:
         return (
             not self._initialized
+            # subset-ok: only idle and completed can look like a ready init frame
             and status in {TerminalStatus.IDLE, TerminalStatus.COMPLETED}
             and self._exited_to_shell()
         )
@@ -712,4 +734,5 @@ class OpenCodeCliProvider(BaseProvider):
         """Clean up OpenCode provider state."""
         self._initialized = False
         self._shell_baseline = None
+        self._opencode_took_over = False
         self._dispatched_message = None
