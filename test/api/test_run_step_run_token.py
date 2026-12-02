@@ -29,6 +29,7 @@ from unittest.mock import AsyncMock, patch
 import jwt
 import pytest
 from cryptography.hazmat.primitives.asymmetric import rsa
+from fastapi import HTTPException
 from fastapi.routing import APIRoute
 from fastapi.testclient import TestClient
 
@@ -480,6 +481,66 @@ async def test_with_authentication_off_nothing_is_read_from_the_request() -> Non
         caller = await auth.get_run_step_caller(authorization=authorization)
         assert caller.scopes == auth.FULL_SCOPE_SET
         assert caller.run_grant is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("auth_on", [True, False])
+async def test_every_bearer_but_a_live_run_token_goes_through_the_general_verifier(
+    monkeypatch: pytest.MonkeyPatch, auth_on: bool
+) -> None:
+    """Run-step has no copy of ``get_current_scopes``: it calls it. A check added
+    to the general verifier therefore applies to run-step too. Only a live run
+    token is answered without it."""
+    if auth_on:
+        monkeypatch.setenv("CAO_AUTH_LOCAL_TOKEN", secrets.token_urlsafe(32))
+    seen: List[Optional[str]] = []
+
+    async def general_verifier(authorization: Optional[str] = None) -> List[str]:
+        seen.append(authorization)
+        return ["from-the-general-verifier"]
+
+    monkeypatch.setattr(auth, "get_current_scopes", general_verifier)
+
+    for authorization in (None, "Bearer operator-or-anything", "Bearer cao-run-not-live"):
+        caller = await auth.get_run_step_caller(authorization=authorization)
+        assert caller.scopes == ["from-the-general-verifier"]
+        assert caller.run_grant is None
+    assert seen == [None, "Bearer operator-or-anything", "Bearer cao-run-not-live"]
+
+    if auth_on:
+        live = run_tokens.mint("run-a", "1")
+        caller = await auth.get_run_step_caller(authorization=f"Bearer {live}")
+        assert caller.run_grant == run_tokens.RunTokenGrant(run_id="run-a", generation="1")
+        assert len(seen) == 3, "a live run token is not sent to the general verifier"
+
+
+@pytest.mark.asyncio
+async def test_only_a_401_for_a_run_token_shaped_bearer_gets_the_run_token_message(
+    monkeypatch: pytest.MonkeyPatch, operator_token: str
+) -> None:
+    """The run-token wording replaces the verifier's 401 detail and nothing else:
+    its status and headers are kept, and any other refusal passes through."""
+    refusal = HTTPException(status_code=401, detail="verifier said no", headers={"X-From": "v"})
+
+    async def general_verifier(authorization: Optional[str] = None) -> List[str]:
+        raise refusal
+
+    monkeypatch.setattr(auth, "get_current_scopes", general_verifier)
+
+    with pytest.raises(HTTPException) as shaped:
+        await auth.get_run_step_caller(authorization="Bearer cao-run-not-live")
+    assert shaped.value.status_code == 401
+    assert shaped.value.detail == auth._RUN_TOKEN_REFUSED
+    assert shaped.value.headers == {"X-From": "v"}
+
+    with pytest.raises(HTTPException) as other:
+        await auth.get_run_step_caller(authorization="Bearer some-other-bearer")
+    assert other.value is refusal
+
+    refusal = HTTPException(status_code=403, detail="a later check refused it")
+    with pytest.raises(HTTPException) as forbidden:
+        await auth.get_run_step_caller(authorization="Bearer cao-run-not-live")
+    assert forbidden.value is refusal
 
 
 # ---------------------------------------------------------------------------

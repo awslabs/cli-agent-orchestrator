@@ -313,7 +313,11 @@ async def test_script_never_receives_the_operator_token(
 
     Pins existing behaviour: this passes before the fix too (the script was given
     nothing at all). It is here so that a fix which forwards the operator's token
-    fails."""
+    fails.
+
+    It covers what the server hands the script and nothing more. The script runs
+    as the server's OS user and can read the server's own environment; that is
+    documented in ``docs/configuration.md`` and is not what this test checks."""
     with patch(_RUN_AGENT_STEP, new=AsyncMock(return_value=_step_result())):
         script = await _drive_one_step_run(monkeypatch)
 

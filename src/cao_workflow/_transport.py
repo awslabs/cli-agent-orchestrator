@@ -13,14 +13,35 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass
+from typing import Any
 from urllib.error import HTTPError, URLError
-from urllib.request import Request, urlopen
+from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 # Shim-local tuning constant — lives here, not in the server's constants.py,
 # because the shim must not import from cli_agent_orchestrator.* (BR-2).
 _TRANSPORT_SLACK = 30.0
 
 _BASE_TIMEOUT_DEFAULT = 600.0
+
+
+class _NoRedirect(HTTPRedirectHandler):
+    """Refuse every redirect.
+
+    ``urllib``'s default handler follows a 301/302/303 answer to a POST as a
+    GET and sends the same headers to the new location, ``Authorization``
+    included, even when that is another host or port. The run token must only
+    go to ``CAO_API_BASE_URL``, and CAO's run-step route never redirects, so a
+    3xx is not followed: it comes back as an ``HTTPError`` and is reported as
+    the HTTP status it is.
+    """
+
+    def redirect_request(self, *args: Any, **kwargs: Any) -> None:
+        return None
+
+
+# The one opener the shim uses. Kept under the name ``urlopen`` and called as
+# ``urlopen(request, timeout=...)`` so there is a single seam for tests.
+urlopen = build_opener(_NoRedirect).open
 
 
 @dataclass(frozen=True)
@@ -37,6 +58,9 @@ def _post(
     ``bearer`` is the script's run token when the server issued one (API
     authentication on); it is sent as ``Authorization: Bearer <token>``. With
     no token the request carries no ``Authorization`` header at all.
+
+    A redirect is never followed (see ``_NoRedirect``): a 3xx answer is
+    returned as that status, so the bearer is not sent anywhere else.
 
     Raises ``URLError`` (including ``socket.timeout``, a URLError subclass)
     unchanged on transport failure — the caller (``run_step``) wraps it into

@@ -333,6 +333,13 @@ The token is a credential. Do not print it, write it to a file or pass it to an
 agent in a prompt. Processes your script starts inherit its environment, so they
 can read the token for as long as the script runs.
 
+What the run token does not do: it is not a sandbox. It limits what the server
+gives a script, not what a script can take. A script runs as the same OS user as
+`cao-server`, so it can still read the server's own environment, including
+`CAO_AUTH_LOCAL_TOKEN` when that is set (from `/proc/<pid>/environ` on Linux, or
+with `ps` on macOS), and it can write CAO's files directly. Treat a script you
+approve as code that runs with your rights.
+
 ## The `reuse_terminal_id` 422 trap
 
 If you pass `reuse_terminal_id` through `run_step(..., reuse_terminal_id=...)`,

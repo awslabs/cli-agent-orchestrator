@@ -18,6 +18,19 @@ _BASE_URL_VAR = "CAO_API_BASE_URL"
 # ``cli_agent_orchestrator/security/run_tokens.py``. The shim cannot import it
 # (BR-2), so the name is repeated here and a test pins the two together.
 _RUN_TOKEN_VAR = "CAO_WORKFLOW_RUN_TOKEN"
+# The bearer-token syntax of RFC 6750 section 2.1 (``b64token``): one or more of
+# these characters, then optional ``=`` padding. It is wider than what the
+# server mints today, so a later token format still passes, and it has no
+# whitespace, control or non-ASCII character. Spelled out (no ``re``/``string``
+# import) because the shim keeps to a short list of stdlib modules.
+_BEARER_TOKEN_CHARS = frozenset(
+    "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~+/"
+)
+
+
+def _is_bearer_token(value: str) -> bool:
+    body = value.rstrip("=")
+    return bool(body) and all(char in _BEARER_TOKEN_CHARS for char in body)
 
 
 def _read_identity_env(surface: str) -> "tuple[str, str, str]":
@@ -63,5 +76,15 @@ def _read_run_token() -> "str | None":
     request then carries no ``Authorization`` header, as before. Read at call
     time, like the identity variables. The value is a credential: it goes into
     that one header and into no message, log line or exception.
+
+    A value that could not be sent as a bearer token is treated as absent too.
+    The server only ever sets a well-formed token, so such a value was set by
+    hand or corrupted; putting it in the header would make ``http.client``
+    raise an error whose message quotes it (a newline) or fail to encode it
+    (a non-Latin-1 character). The server then answers the request like any
+    other without a credential.
     """
-    return os.environ.get(_RUN_TOKEN_VAR) or None
+    value = os.environ.get(_RUN_TOKEN_VAR, "").strip()
+    if not _is_bearer_token(value):
+        return None
+    return value

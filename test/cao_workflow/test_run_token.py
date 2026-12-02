@@ -131,6 +131,81 @@ def test_no_token_in_the_environment_sends_no_header(monkeypatch, script_env, va
     assert sent == [{"Content-Type": "application/json"}]
 
 
+_NOT_A_BEARER = {
+    "newline": "cao-run-SECRETVALUE\nX-Evil: 1",
+    "carriage-return": "cao-run-SECRETVALUE\r\nX-Evil: 1",
+    "inner-space": "cao-run-SECRET VALUE",
+    "non-latin-1": "cao-run-SECRET☃VALUE",
+    "non-ascii-latin-1": "cao-run-SECRÉTVALUE",
+    "control-character": "cao-run-SECRET\x7fVALUE",
+    "whitespace-only": "  \t ",
+}
+
+
+@pytest.mark.parametrize("value", _NOT_A_BEARER.values(), ids=_NOT_A_BEARER.keys())
+def test_a_value_that_cannot_be_a_bearer_token_is_treated_as_absent(
+    monkeypatch, script_env, value
+) -> None:
+    """The server never mints such a value, so it was set by hand or corrupted.
+    It is not put in a header: no ``Authorization`` is sent and nothing raises."""
+    monkeypatch.setenv("CAO_WORKFLOW_RUN_TOKEN", value)
+    sent = _capture_requests(monkeypatch)
+
+    assert _identity._read_run_token() is None
+    handle = cao_workflow.run_step("kiro_cli", "reviewer", "hi")
+
+    assert handle.output == "hi"
+    assert sent == [{"Content-Type": "application/json"}]
+
+
+def test_surrounding_whitespace_is_stripped_from_the_token(monkeypatch, script_env, token) -> None:
+    monkeypatch.setenv("CAO_WORKFLOW_RUN_TOKEN", f"  {token}\n")
+    sent = _capture_requests(monkeypatch)
+
+    cao_workflow.run_step("kiro_cli", "reviewer", "hi")
+
+    assert [headers.get("Authorization") for headers in sent] == [f"Bearer {token}"]
+
+
+@pytest.mark.parametrize(
+    "value",
+    ["cao-run-abc_DEF-123", "eyJhbGciOi.eyJzdWIi.c2ln", "YWJjZA==", "a.b~c+d/e"],
+    ids=["minted-shape", "jwt-shape", "base64-padding", "rfc6750-symbols"],
+)
+def test_any_rfc_6750_bearer_token_is_sent_as_given(monkeypatch, script_env, value) -> None:
+    """The check is the bearer-token syntax, not today's ``cao-run-`` format, so
+    a server that mints a different kind of token still works with this SDK."""
+    monkeypatch.setenv("CAO_WORKFLOW_RUN_TOKEN", value)
+    sent = _capture_requests(monkeypatch)
+
+    cao_workflow.run_step("kiro_cli", "reviewer", "hi")
+
+    assert [headers.get("Authorization") for headers in sent] == [f"Bearer {value}"]
+
+
+@pytest.mark.parametrize("key", ["newline", "non-latin-1"])
+def test_a_malformed_token_does_not_surface_in_an_error_on_a_real_socket(
+    monkeypatch, script_env, key
+) -> None:
+    """Without the check ``http.client`` raises ``ValueError("Invalid header
+    value b'Bearer <token>...'")`` for a newline, and ``UnicodeEncodeError`` for
+    a non-Latin-1 character. No mock here: the request goes through the real
+    client to a port nothing listens on, and the only error is the transport's."""
+    import socket
+
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        closed_port = probe.getsockname()[1]
+    monkeypatch.setenv("CAO_API_BASE_URL", f"http://127.0.0.1:{closed_port}")
+    monkeypatch.setenv("CAO_WORKFLOW_RUN_TOKEN", _NOT_A_BEARER[key])
+
+    with pytest.raises(cao_workflow.ShimTransportError) as raised:
+        cao_workflow.run_step("kiro_cli", "reviewer", "hi")
+
+    assert "SECRET" not in str(raised.value)
+    assert "SECRET" not in repr(raised.value.__cause__)
+
+
 def test_the_token_is_read_at_call_time_not_at_import(monkeypatch, script_env, token) -> None:
     sent = _capture_requests(monkeypatch)
 

@@ -536,32 +536,36 @@ async def get_run_step_caller(
     A bearer that is written like a run token but is not live gets a 401 that
     says so. A request with no bearer or with any other invalid bearer gets the
     same 401 as on every other route.
+
+    Everything except the run token goes through :func:`get_current_scopes`
+    itself, not a copy of it: a check added there (a revocation list, audit
+    logging, a new mode) then applies to run-step as well.
     """
 
-    if not is_auth_enabled():
-        return RunStepCaller(scopes=list(FULL_SCOPE_SET))
-
-    token = _extract_bearer(authorization)
-    if not token:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="missing bearer token",
-            headers={"WWW-Authenticate": "Bearer"},
-        )
-    grant = run_tokens.resolve(token)
-    if grant is not None:
-        return RunStepCaller(scopes=[SCOPE_WRITE], run_grant=grant)
+    # Run tokens exist only while authentication is on, so with it off the
+    # bearer is not read here at all.
+    token = _extract_bearer(authorization) if is_auth_enabled() else None
+    if token:
+        grant = run_tokens.resolve(token)
+        if grant is not None:
+            return RunStepCaller(scopes=[SCOPE_WRITE], run_grant=grant)
     try:
-        return RunStepCaller(scopes=extract_scopes_from_token(token))
-    except Exception as exc:
-        detail = (
-            _RUN_TOKEN_REFUSED if run_tokens.has_run_token_shape(token) else f"invalid token: {exc}"
-        )
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail=detail,
-            headers={"WWW-Authenticate": "Bearer"},
-        )
+        return RunStepCaller(scopes=await get_current_scopes(authorization))
+    except HTTPException as exc:
+        # The general verifier has refused the bearer. If it is written like a
+        # run token, say why a run token stops working instead of reporting a
+        # local-token or JWT mismatch. Status and headers stay the verifier's.
+        if (
+            exc.status_code == status.HTTP_401_UNAUTHORIZED
+            and token
+            and run_tokens.has_run_token_shape(token)
+        ):
+            raise HTTPException(
+                status_code=exc.status_code,
+                detail=_RUN_TOKEN_REFUSED,
+                headers=exc.headers,
+            ) from None
+        raise
 
 
 async def get_run_step_scopes(
