@@ -187,7 +187,8 @@ def step(
 
     Returns a ``StepHandle`` whose ``replayed`` reports whether the server
     executed the step or REPLAYED a stored result; when it is ``True``,
-    ``terminal_id`` names a terminal that no longer exists.
+    ``terminal_id`` names a terminal that no longer exists, or is ``None`` if
+    the stored attempt failed before its terminal existed.
     """
     # BR-5/SR-4 — checked HERE, on the surface that owns the parameter, so the
     # diagnostic does not depend on the environment resolving first and
@@ -250,7 +251,8 @@ def run_step(
     server's replay gate — it sends both env vars the gate keys on — and an
     undeclared step REPLAYS, because replay executes nothing. So the returned
     ``StepHandle.replayed`` is load-bearing here too: when it is ``True``,
-    ``terminal_id`` names a terminal that no longer exists (BR-2/SR-1).
+    ``terminal_id`` names a terminal that no longer exists (BR-2/SR-1), or is
+    ``None`` if the stored attempt failed before its terminal existed.
     """
     return _execute_step(
         "run_step",
