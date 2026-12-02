@@ -129,12 +129,15 @@ To remove the repository-level secret:
 
 1. Run the proof. It must be green; the warning is expected.
 2. Move every reader of the key to the `release-deploy` environment.
+   `TestWhoReadsTheReleaseKey` in `test/scripts/test_release_key_proof.py` lists them.
 3. Delete the repository-level secret.
 4. Run the proof again with the strict input, before the next release:
    `gh workflow run release-key-proof.yml --ref main -f require_environment_source=true`.
-   It fails if the key is still visible outside the environment. A green run is
-   the conclusive one. If it is red, the environment secret is wrong: set it
-   again from the deploy key, or add a new deploy key, and repeat this step.
+   A green run is the conclusive one. A red run says which job failed:
+   - the first job: the key is still visible outside the environment, so the
+     repository-level (or an organization-level) secret was not removed;
+   - the proof job: the environment secret is missing or does not work. Set it
+     again from the deploy key, or add a new deploy key, and repeat this step.
 
 ---
 

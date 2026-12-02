@@ -46,17 +46,13 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions: {}
-    outputs:
-      outside: ${{ steps.look.outputs.outside }}
     steps:
       # Only whether the secret is empty reaches this job, never its value.
       - name: Look for the key outside the environment
-        id: look
         env:
           KEY_OUTSIDE: ${{ secrets.RELEASE_DEPLOY_KEY != '' }}
           REQUIRE_ENVIRONMENT_SOURCE: ${{ inputs.require_environment_source }}
         run: |
-          echo "outside=$KEY_OUTSIDE" >> "$GITHUB_OUTPUT"
           if [ "$KEY_OUTSIDE" != "true" ]; then
             echo "No RELEASE_DEPLOY_KEY is visible outside the release-deploy environment." >> "$GITHUB_STEP_SUMMARY"
             echo "A green proof job below means the environment itself holds a working key." >> "$GITHUB_STEP_SUMMARY"

@@ -148,9 +148,21 @@ class TestTheProofCannotPassWithoutTheKey:
         """Otherwise the write check could be turned off and a read-only key would pass."""
         for job in PROOF["jobs"].values():
             assert "continue-on-error" not in job
+            assert "strategy" not in job
             for step in job["steps"]:
                 assert "if" not in step, step.get("name")
                 assert "continue-on-error" not in step, step.get("name")
+
+    def test_every_run_step_keeps_the_default_shell(self):
+        """The default is ``bash -e -o pipefail``; naming a shell drops both flags,
+
+        and a failed command in the middle of a step would no longer fail it.
+        """
+        assert "defaults" not in PROOF
+        for job in PROOF["jobs"].values():
+            assert "defaults" not in job
+            for step in job["steps"]:
+                assert "shell" not in step, step.get("name")
 
     def test_the_key_is_not_in_the_job_environment(self):
         """A job-level ``env:`` would hand the key to every step, not only the checkout."""
