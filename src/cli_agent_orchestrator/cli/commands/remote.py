@@ -17,6 +17,7 @@ from cli_agent_orchestrator.services.remote.connect import (
 from cli_agent_orchestrator.services.remote.registry import (
     RemoteBox,
     RemoteConfigError,
+    invalid_box_names,
     list_boxes,
     load,
     remove,
@@ -51,12 +52,20 @@ def add(box: str, instance_id: str, region: str, profile: str, mode: str, user: 
 def list_cmd() -> None:
     """List locally registered Remote CAO boxes."""
     boxes = list_boxes()
-    if not boxes:
+    invalid = invalid_box_names()
+    if not boxes and not invalid:
         click.echo("No remote boxes registered.")
         return
     for box in boxes:
         click.echo(
             f"{box.name}\t{box.instance_id}\t{box.region}\t{box.aws_profile}\t{box.mode}\t{box.user}"
+        )
+    for name in invalid:
+        click.echo(f"{name}\tinvalid")
+        click.echo(
+            f"Warning: remote box '{name}' has invalid configuration; "
+            f"fix its registration or run 'cao remote remove {name}'.",
+            err=True,
         )
 
 

@@ -52,9 +52,10 @@ then can install that public key through SSM after confirmation. The remote
 script runs as the box user and appends an absent key only.
 
 The first connect and an explicit `--rekey` read the box's host key through SSM
-Run Command; the AWS profile needs `ssm:SendCommand` and
-`ssm:GetCommandInvocation` for those actions. When a valid pin already exists,
-connect uses it without running a root host-key read unless `--rekey` is set.
+Run Command; the AWS profile needs `ssm:SendCommand`,
+`ssm:GetCommandInvocation`, and `ssm:CancelCommand` for those actions. When a
+valid pin already exists, connect uses it without running a root host-key read
+unless `--rekey` is set.
 Managed SSH hosts disable `UpdateHostKeys` so OpenSSH cannot add other keys
 under the single pinned host-key alias.
 

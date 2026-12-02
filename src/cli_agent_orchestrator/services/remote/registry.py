@@ -131,6 +131,20 @@ def list_boxes() -> list[RemoteBox]:
     return boxes
 
 
+def invalid_box_names() -> list[str]:
+    directory = registry_dir()
+    if not directory.exists():
+        return []
+    names: list[str] = []
+    for entry in sorted(directory.glob("*.json")):
+        if NAME_RE.fullmatch(entry.stem):
+            try:
+                load(entry.stem)
+            except RemoteConfigError:
+                names.append(entry.stem)
+    return names
+
+
 def remove(name: str) -> None:
     if not NAME_RE.fullmatch(name):
         raise RemoteConfigError("box must match [a-z0-9-]{1,32}")

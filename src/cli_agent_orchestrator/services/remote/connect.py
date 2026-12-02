@@ -31,6 +31,12 @@ class ConnectError(ValueError):
     """A safe connect operation could not be completed."""
 
 
+def _safe_stderr(stderr: str) -> str:
+    return "".join(char if char == "\t" or " " <= char <= "~" else "?" for char in stderr.strip())[
+        :300
+    ]
+
+
 def _atomic_write(path: Path, content: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     fd, temporary = tempfile.mkstemp(prefix=f".{path.name}.", dir=path.parent)
@@ -227,7 +233,7 @@ def _run_command(runner: Runner, box: RemoteBox, command: str, timeout: float = 
         ]
     )
     if sent.returncode:
-        raise ConnectError(f"SSM Run Command could not be started: {sent.stderr.strip()}")
+        raise ConnectError(f"SSM Run Command could not be started: {_safe_stderr(sent.stderr)}")
     command_id = _command_id(sent)
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
@@ -250,14 +256,14 @@ def _run_command(runner: Runner, box: RemoteBox, command: str, timeout: float = 
         )
         if result.returncode:
             if not re.search(r"(?:^|\()InvocationDoesNotExist(?:\)|:)", result.stderr):
-                raise ConnectError(f"SSM Run Command polling failed: {result.stderr.strip()}")
+                raise ConnectError(f"SSM Run Command polling failed: {_safe_stderr(result.stderr)}")
         else:
             try:
                 payload = json.loads(result.stdout)
                 if payload.get("Status") == "Success":
                     return str(payload.get("StandardOutputContent", ""))
                 if payload.get("Status") in {"Failed", "Cancelled", "TimedOut"}:
-                    stderr = str(payload.get("StandardErrorContent") or "").strip()[:300]
+                    stderr = _safe_stderr(str(payload.get("StandardErrorContent") or ""))
                     raise ConnectError(
                         f"SSM Run Command {payload['Status']} (response code "
                         f"{payload.get('ResponseCode', 'unknown')}): {stderr}"
@@ -266,7 +272,7 @@ def _run_command(runner: Runner, box: RemoteBox, command: str, timeout: float = 
                 raise ConnectError("SSM returned invalid command output") from exc
         time.sleep(0.2)
     try:
-        runner.run(
+        cancelled = runner.run(
             [
                 "aws",
                 "ssm",
@@ -280,7 +286,11 @@ def _run_command(runner: Runner, box: RemoteBox, command: str, timeout: float = 
             ],
         )
     except Exception:
-        pass
+        raise ConnectError("SSM Run Command timed out (cancellation failed: exception)") from None
+    if cancelled.returncode:
+        raise ConnectError(
+            f"SSM Run Command timed out (cancellation failed: {cancelled.returncode})"
+        )
     raise ConnectError("SSM Run Command timed out (cancellation requested)")
 
 

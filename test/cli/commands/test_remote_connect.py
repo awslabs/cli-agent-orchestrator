@@ -421,8 +421,39 @@ def test_ssm_failed_invocation_reports_stderr_and_response_code(box):
         _run_command(runner, box, "true")
 
 
-@pytest.mark.parametrize("cancel_fails", [False, True])
-def test_ssm_deadline_cancels_command_and_limits_delivery(box, monkeypatch, cancel_fails):
+@pytest.mark.parametrize("stage", ["send-command", "get-command-invocation", "failed-invocation"])
+def test_ssm_error_stderr_is_printable_and_capped(box, stage):
+    runner = FakeRunner()
+    original_run = runner.run
+    hostile = "\x1b]0;pwned\x07\x1b[2J" + "X" * 5000
+
+    def failure(argv, timeout=15.0):
+        if stage == "send-command" and "send-command" in argv:
+            return RunResult(1, stderr=hostile)
+        if "get-command-invocation" in argv:
+            if stage == "get-command-invocation":
+                return RunResult(1, stderr=hostile)
+            if stage == "failed-invocation":
+                return RunResult(
+                    0,
+                    json.dumps(
+                        {"Status": "Failed", "ResponseCode": 23, "StandardErrorContent": hostile}
+                    ),
+                )
+        return original_run(argv, timeout)
+
+    runner.run = failure
+    with pytest.raises(ConnectError) as error:
+        _run_command(runner, box, "true")
+    message = str(error.value)
+    assert "\x1b" not in message and "\x07" not in message
+    assert all(character == "\t" or " " <= character <= "~" for character in message)
+    assert message.endswith("X" * 10)
+    assert message.count("X") <= 300
+
+
+@pytest.mark.parametrize("cancel_code", [0, 254])
+def test_ssm_deadline_cancels_command_and_limits_delivery(box, monkeypatch, cancel_code):
     import cli_agent_orchestrator.services.remote.connect as writer
 
     runner = FakeRunner()
@@ -434,13 +465,15 @@ def test_ssm_deadline_cancels_command_and_limits_delivery(box, monkeypatch, canc
         if "get-command-invocation" in argv:
             return RunResult(0, json.dumps({"Status": "InProgress"}))
         if "cancel-command" in argv:
-            return RunResult(1 if cancel_fails else 0, stderr="example cancel failure")
+            return RunResult(cancel_code, stderr="AccessDenied: ssm:CancelCommand")
         return original_run(argv, timeout)
 
     runner.run = pending
     monkeypatch.setattr(writer.time, "sleep", lambda _: None)
-    with pytest.raises(ConnectError, match="SSM Run Command timed out"):
+    with pytest.raises(ConnectError, match="SSM Run Command timed out") as error:
         _run_command(runner, box, "true", timeout=0.01)
+    expected = "cancellation requested" if cancel_code == 0 else "cancellation failed: 254"
+    assert expected in str(error.value)
     assert any("--timeout-seconds" in command for command in commands if "send-command" in command)
     assert any("cancel-command" in command and "cmd-1" in command for command in commands)
 

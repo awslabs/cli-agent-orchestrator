@@ -79,6 +79,30 @@ def test_existing_registration_with_legacy_profile_loads(tmp_path, monkeypatch):
     assert ".example-old" in CliRunner().invoke(cli, ["remote", "list"]).output
 
 
+def test_list_reports_invalid_saved_profile(tmp_path, monkeypatch):
+    monkeypatch.setattr(registry, "CAO_HOME_DIR", tmp_path / "cao")
+    valid = RemoteBox("box-1", "i-0123456789abcdef", "us-east-1", "work")
+    registry.save(valid)
+    target = registry.path_for("old-box")
+    target.write_text(
+        json.dumps(
+            {
+                "name": "old-box",
+                "instance_id": valid.instance_id,
+                "region": valid.region,
+                "profile": "a=b",
+            }
+        ),
+        encoding="utf-8",
+    )
+    assert registry.list_boxes() == [valid]
+    result = CliRunner().invoke(cli, ["remote", "list"])
+    assert result.exit_code == 0
+    assert "box-1\ti-0123456789abcdef\tus-east-1\twork\therdr\tcao-herdr" in result.stdout
+    assert "old-box\tinvalid" in result.stdout
+    assert "old-box" in result.stderr and "cao remote remove old-box" in result.stderr
+
+
 @pytest.mark.parametrize(
     "profile",
     [
