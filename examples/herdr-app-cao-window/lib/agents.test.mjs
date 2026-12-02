@@ -584,7 +584,7 @@ test("Nothing selected: the header reads 'Select a session' and carries no lines
   for (const none of [null, undefined]) {
     const head = A.agentsHeader(none, FLOWS, { contextPercentRegex: "ctx (\\d+)%" }, { text: `${TAIL} recap: x\nctx 4%` });
     assert.equal(head.title, "Select a session");
-    assert.deepEqual([head.note, head.flow, head.recap, head.context].map((v) => v ?? null), [null, null, null, null]);
+    assert.deepEqual([head.note, head.flow, head.context].map((v) => v ?? null), [null, null, null]);
   }
 });
 
@@ -594,7 +594,7 @@ test("Selected session gone: a stored selection no session answers to says it is
   assert.match(head.note, /cao-a/);
   assert.match(head.note, /not listed/);
   assert.match(head.note, /may have ended/);
-  assert.deepEqual([head.flow, head.recap, head.context].map((v) => v ?? null), [null, null, null], "no lines for a session that is not there");
+  assert.deepEqual([head.flow, head.context].map((v) => v ?? null), [null, null], "no lines for a session that is not there");
 });
 
 test("Flow session: 'Started by schedule daily-report', labelled, with the schedule in words; no such flow, no line", () => {
@@ -608,16 +608,15 @@ test("Flow session: 'Started by schedule daily-report', labelled, with the sched
   assert.ok(nothing(A.agentsHeader(mkA(), FLOWS, {}, {}).flow), "not a flow session");
 });
 
-test("Recap present: the root's recap line is shown labelled as the agent's own words", () => {
-  const head = A.agentsHeader(mkA(), NO_FLOWS, {}, { text: `some output\n${TAIL} recap: Tests pass; waiting for review.\n> ` });
-  assert.deepEqual(head.recap, { text: "Tests pass; waiting for review.", label: "the agent's own words" });
-  assert.equal(head.recap.label, HONESTY.recap);
-});
-
-test("No recap: no recap line, and nothing is inferred from other text", () => {
-  for (const reads of [{ text: "Tests pass; waiting for review.\n> " }, { text: "" }, {}, undefined]) {
-    assert.ok(nothing(A.agentsHeader(mkA(), NO_FLOWS, {}, reads).recap), JSON.stringify(reads));
+test("No recap: the header has no recap field, whatever the screen holds, and a recap line shows nowhere", () => {
+  for (const reads of [{ text: `some output\n${TAIL} recap: Tests pass; waiting for review.\n> ` }, { text: "Tests pass; waiting for review.\n> " }, { text: "" }, {}, undefined]) {
+    const head = A.agentsHeader(mkA(), NO_FLOWS, {}, reads);
+    assert.ok(!("recap" in head), JSON.stringify(reads));
+    assert.ok(!JSON.stringify(head).includes("waiting for review"), "the agent's own words are not drawn");
   }
+  assert.equal(A.goalLines, undefined, "the recap's wrap is gone");
+  assert.equal(A.goalChars, undefined);
+  assert.equal(A.GOAL_LINES, undefined);
 });
 
 test("Context percentage off by default: shown, as a heuristic, only when contextPercentRegex is set and matches", () => {
@@ -629,19 +628,19 @@ test("Context percentage off by default: shown, as a heuristic, only when contex
 });
 
 // Showing the directory in the Agents list was judged not helpful, so the header has none.
-test("No folder line: the header has no working directory, whatever was read, and keeps its title, note, flow, recap and context", () => {
+test("No folder line: the header has no working directory, whatever was read, and keeps its title, note, flow and context", () => {
   const reads = { cwd: "/work/repo", text: `${TAIL} recap: Done.\nctx 40%` };
   const flowSession = freeze(sess("cao-flow-daily-report", [T("c1", "cao-flow-daily-report")]));
   const gone = freeze({ kind: "session", name: "cao-a" });
   for (const [what, session] of [["a session", mkA()], ["a flow session", flowSession], ["a session that is gone", gone], ["no session", null]]) {
     const head = A.agentsHeader(session, FLOWS, { contextPercentRegex: "ctx (\\d+)%" }, reads);
-    assert.deepEqual(Object.keys(head).sort(), ["context", "flow", "note", "recap", "title"], `${what}: the fields of the header`);
+    assert.deepEqual(Object.keys(head).sort(), ["context", "flow", "note", "title"], `${what}: the fields of the header`);
     assert.ok(!JSON.stringify(head).includes("/work/repo"), `${what}: the folder is nowhere in the header`);
   }
   const head = A.agentsHeader(flowSession, FLOWS, { contextPercentRegex: "ctx (\\d+)%" }, reads);
   assert.equal(head.title, `Agents ${DOT} cao-flow-daily-report`);
   assert.equal(head.flow.text, "Started by schedule daily-report");
-  assert.deepEqual(head.recap, { text: "Done.", label: HONESTY.recap });
+  assert.ok(!("recap" in head));
   assert.deepEqual(head.context, { percent: 40, label: "heuristic" });
 });
 
@@ -649,7 +648,7 @@ const everything = () => {
   const s = freeze(sess("cao-flow-daily-report", [T("c1", "cao-flow-daily-report", { state: "done", turn: 2 }), worker("w1", "cao-flow-daily-report", "c1", { state: "blocked" })]));
   const head = A.agentsHeader(s, FLOWS, { contextPercentRegex: "ctx (\\d+)%" }, { text: `${TAIL} recap: Done.\nctx 40%` });
   const text = JSON.stringify([head, A.agentRows(s, [], { now: 1, replied: () => true })]);
-  assert.ok(text.includes("Started by schedule daily-report") && text.includes("recap") && text.includes("40"), "fixture check: the header did build its lines");
+  assert.ok(text.includes("Started by schedule daily-report") && text.includes("40"), "fixture check: the header did build its lines");
   return text;
 };
 
@@ -1363,56 +1362,6 @@ test("Crown slot: one crown at most per session, a tab still says main, and the 
   assert.equal(A.agentRows(s, ["w1"]).rows.filter((r) => r.slot === "crown").length, 1);
   assert.deepEqual(A.tabViews(s, ["w1"]).map((t) => [t.id, t.main]), [["c1", true], ["tc", false], ["w1", false]]);
   for (const t of A.tabViews(s, ["w1"])) assert.ok(!("slot" in t), "the bar keeps the crown after the name, as before");
-});
-
-// ---- the goal text, the agent's recap, readable: wrapped up to three lines ----
-// The toolkit has no line clamp (no `line_clamp`, `max_lines` or multi-line `text_ellipsis` in gpui-kit.d.ts: `truncate()` is one line), so the
-// clamp is a pure function: a character budget per line from the block's width (`goalChars`), a greedy word wrap into that budget, at most
-// three lines, and an ellipsis at the end of the third when words are left over (`goalLines`). The view draws each line on its own.
-
-test("Goal budget: characters per line from the block's width, 7 px a character after 40 px of padding and scrollbar, never under 8", () => {
-  assert.deepEqual([268, 200, 160, 1000, 47, 40, 0, -5].map((w) => A.goalChars(w)), [32, 22, 17, 137, 8, 8, 8, 8]);
-  assert.deepEqual([undefined, null, NaN, Infinity, "268", {}].map((w) => A.goalChars(w)), [32, 32, 32, 32, 32, 32], "an unknown width is the sidebar's default 268 px");
-});
-
-test("Goal lines: three lines at 32 characters with the ellipsis after the third, the words not cut", () => {
-  const goal = "We're getting the first draft of the migration plan reviewed and then the workers start on the schema changes while socrates reviews the tests";
-  assert.deepEqual(A.goalLines(goal, 268), ["We're getting the first draft of", "the migration plan reviewed and", "then the workers start on the\u2026"]);
-  assert.deepEqual(A.goalLines(goal, 200), ["We're getting the", "first draft of the", "migration plan\u2026"], "a narrower block gives other lines at 22 characters");
-});
-
-test("Goal lines: exact clamp values at a budget of 10 and 9 characters", () => {
-  const at = (text, perLine) => A.goalLines(text, 40 + 7 * perLine).slice();   // the width that gives `perLine`
-  assert.equal(A.goalChars(40 + 7 * 10), 10);
-  assert.deepEqual(at("aaaa bbbb cccc dddd eeee ffff gggg", 10), ["aaaa bbbb", "cccc dddd", "eeee ffff\u2026"], "a fourth line is cut; the ellipsis fits after the third");
-  assert.deepEqual(at("aaaa bbbb cccc dddd eeee ffff", 10), ["aaaa bbbb", "cccc dddd", "eeee ffff"], "exactly three lines: no ellipsis");
-  assert.deepEqual(at("aaaa bbbb cccc dddd eeee ffff gggg", 9).length, 3);
-  assert.equal(A.goalChars(40 + 7 * 9), 9);
-  assert.deepEqual(at("aaaa bbbb cccc dddd eeee ffff gggg", 9), ["aaaa bbbb", "cccc dddd", "eeee fff\u2026"], "a full third line gives up its last character for the ellipsis");
-});
-
-test("Goal lines: a word longer than a line is broken at the budget, a short text is one line, blanks fold", () => {
-  assert.deepEqual(A.goalLines("abcdefghijkl", 40 + 7 * 8), ["abcdefgh", "ijkl"], "a long word breaks at 8");
-  assert.deepEqual(A.goalLines("x".repeat(100), 40 + 7 * 10), ["xxxxxxxxxx", "xxxxxxxxxx", "xxxxxxxxx\u2026"], "a word of 100 characters: three lines and the ellipsis");
-  assert.deepEqual(A.goalLines("Tests pass; waiting for review.", 268), ["Tests pass; waiting for review."]);
-  assert.deepEqual(A.goalLines("  a \n b\t\tc  ", 268), ["a b c"]);
-});
-
-test("Goal lines: nothing to show is no line, and the text is not changed", () => {
-  for (const v of ["", "   ", "\n", undefined, null, 5, {}, []]) assert.deepEqual(A.goalLines(v, 268), [], JSON.stringify(v));
-  assert.equal(A.goalLines("a b", 268).length, 1);
-});
-
-test("Goal lines: never more than three lines and no line over the budget, whatever the text", () => {
-  const words = ["a", "bb", "ccc", "dddd", "eeeee", "ffffff", "ggggggg", "x".repeat(40)];
-  for (let n = 1; n <= 60; n += 7) {
-    const text = Array.from({ length: n }, (_, i) => words[(i * 5) % words.length]).join(" ");
-    for (const width of [160, 200, 268, 400]) {
-      const lines = A.goalLines(text, width);
-      assert.ok(lines.length >= 1 && lines.length <= 3, `${n} words at ${width}: ${lines.length} lines`);
-      for (const l of lines) assert.ok([...l].length <= A.goalChars(width), `a line of ${[...l].length} characters at ${width}`);
-    }
-  }
 });
 
 // ---- the rail form: one row for each session or agent, marks only ----

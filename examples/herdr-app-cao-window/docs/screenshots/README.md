@@ -4,7 +4,7 @@ Frames of the CAO window, taken with `herdr-app shot` at the window's 1280 by 82
 
 | Image | What it shows |
 |---|---|
-| [01-overview-dark.png](01-overview-dark.png) | The whole window, dark theme: Sessions, the Agents tree of a session with the agent's recap, the top-bar tabs and the status bar counts. |
+| [01-overview-dark.png](01-overview-dark.png) | The whole window, dark theme: Sessions, the Agents tree of a session, the top-bar tabs and the status bar counts. |
 | [02-overview-light.png](02-overview-light.png) | The same view in a light theme. |
 | [03-no-sessions-dark.png](03-no-sessions-dark.png) | A cao-server with no sessions: "No CAO sessions" and "Select a session". The toast at the bottom right is Herdr's own update notice. |
 | [04-sessions-filtered-asking-dark.png](04-sessions-filtered-asking-dark.png) | The asking filter on, from the status bar: the header reads `1 of 5 · asking` beside its `clear` control. |

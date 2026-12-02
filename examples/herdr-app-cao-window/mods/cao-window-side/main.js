@@ -6,7 +6,7 @@
 // state's words and the other facts are the row's tooltip, and an honesty label is never cut (each
 // `truncate()` below says what it cuts). The rules live in
 // lib/agents.js, lib/shell.js and lib/logic.js; this file watches Herdr's push data, fetches the per-terminal fallback for
-// terminals without a cao.profile label, and the health probe, and draws. The Sessions copy runs `tick`; the Agents copy runs `tickAgents` (the recap read
+// terminals without a cao.profile label, and the health probe, and draws. The Sessions copy runs `tick`; the Agents copy runs `tickAgents` (the screen read for the context percentage, when it is on,
 // and a repaint) and none of the Sessions duties, so herdr.seen is written once per focus and the fallback
 // fetches do not double.
 //
@@ -22,11 +22,11 @@ import { exec, hc, spaces, machines, terminals, focused, layout, run, theme, pro
 import { callCao, seg, AUTH_MESSAGE } from "./cao.js";
 import { createStore } from "./store.js";
 import { shapeMark, pinIcon, programMark, crownIcon, sessionBadge, focusTerminal, openDialog, dialogBusyNotice, foldSidebar } from "./ui.js";
-import { sessionLine, agentRows, pinMark, focusedRow, sessionSelection, agentsHeader, sessionsHeader, foldSummary, badgeColors, badgeFill, goalLines, railSessions, railAgents, RAIL_ROW_PX, CROWN_MARK } from "./agents.js";
+import { sessionLine, agentRows, pinMark, focusedRow, sessionSelection, agentsHeader, sessionsHeader, foldSummary, badgeColors, badgeFill, railSessions, railAgents, RAIL_ROW_PX, CROWN_MARK } from "./agents.js";
 import { rsideStep, sidebarIsRail, sidebarWidth } from "./shell.js";
 import {
   buildModel, holdModel, sharedCache, cacheKey, shownBlock, fallbackPlan, markPending, fallbackResult, prunePins, initialObs, observe, quietHint,
-  filterSessions, navStep, applyOutcome, writesDisabled, readOfThisTurn, repaintDue,
+  filterSessions, navStep, applyOutcome, writesDisabled, readOfThisTurn, repaintDue, contextRegexSet,
   headerNote, rememberFinishedSeen, seenWrite, seenVerify, SEEN_MODE_DEFAULT,
 } from "./logic.js";
 
@@ -74,7 +74,7 @@ export default class CaoSide extends View {
     this.nav = { index: 0, active: false };
     this.items = [];
     this.height = null;
-    this.width = null;   // the block's width as last drawn: the recap's clamp reads it (goalLines)
+    this.width = null;   // the block's width as last drawn: the Sessions header's text is cut to it (sessionsHeader)
     this.keys = cx.focus_handle();
     if (checking()) return;                         // a check renders once: no timers, no exec
     if (this.section === "sessions") cx.timer.every(TICK_MS, (cx) => this.tick(cx));
@@ -117,23 +117,25 @@ export default class CaoSide extends View {
     }
   }
 
-  // The Agents copy's own tick: the recap of the selected session's talkable agent, read once per finished turn
-  // (and so the context percentage), the profiles and callers the Sessions copy has learned since (adoptCache), and a
-  // repaint now and then so the times in state age. No fetch and no write.
+  // The Agents copy's own tick: the screen of the selected session's talkable agent, read once per finished turn and only when the
+  // operator set contextPercentRegex (the read feeds the context percentage and nothing else), the profiles and callers the Sessions
+  // copy has learned since (adoptCache), and a repaint now and then so the times in state age. No fetch and no write.
   tickAgents(cx) {
     const m = this.model();
     this.adoptCache(m, cx);
     const sel = sessionSelection(this.store.get(KEYS.selection));
     const s = sel ? m.sessions.find((x) => x.name === sel.name) : undefined;
-    for (const t of s?.talkable ?? []) {
-      if (finishedTurn(t) && t.turn >= 1 && this.reads[t.id]?.turn !== t.turn) this.readScreen(cx, t);
+    if (contextRegexSet(m.props?.contextPercentRegex)) {
+      for (const t of s?.talkable ?? []) {
+        if (finishedTurn(t) && t.turn >= 1 && this.reads[t.id]?.turn !== t.turn) this.readScreen(cx, t);
+      }
     }
     if (focusKey() !== this.paintedFocus) cx.notify();      // the focus moved (agent.next, space.select, a click elsewhere): the highlighted row follows
     if (repaintDue(this.paintedAt, Date.now(), REPAINT_MS)) { this.paintedAt = Date.now(); cx.notify(); }
   }
 
   // `hc read <machine>/<terminal>` through the window's own core, where the CAO machine is listed (the same
-  // route as the seen label write). The recap and the context percentage are read from that text, and only
+  // route as the seen label write). The context percentage is read from that text, and only
   // while the agent is still at the turn the text was read at (readOfThisTurn).
   readScreen(cx, t) {
     this.reads[t.id] = { turn: t.turn };            // no second read for this turn, whatever happens
@@ -142,7 +144,7 @@ export default class CaoSide extends View {
       try {
         const r = await hc(["read", t.address]);
         if (r?.code === 0) text = r.stdout;
-      } catch { /* the block then shows no recap: nothing is inferred */ }
+      } catch { /* the block then shows no context percentage: nothing is inferred */ }
       this.reads[t.id] = { turn: t.turn, text };
       cx2.notify();
     });
@@ -463,8 +465,8 @@ export default class CaoSide extends View {
   }
 
   // What the Agents block shows: the selected session (or the stored selection naming a session the list no longer
-  // has) and its header from agentsHeader. The recap and the context percentage
-  // come from the screen read of the talkable root, shown only while that root is still at the turn it was read at.
+  // has) and its header from agentsHeader. The context percentage
+  // comes from the screen read of the talkable root, shown only while that root is still at the turn it was read at.
   agentsModel(m) {
     const sel = sessionSelection(this.store.get(KEYS.selection));
     const found = sel ? m.sessions.find((x) => x.name === sel.name) : undefined;
@@ -472,15 +474,6 @@ export default class CaoSide extends View {
     const read = root ? readOfThisTurn(root, this.reads[root.id]) : null;
     const head = agentsHeader(found ?? sel, listOf(this.store.get(KEYS.flows)), m.props, { text: read?.text });
     return { name: sel?.name ?? null, found, head };
-  }
-
-  // The recap, the one multi-line text of the left sidebar: its honesty label on a line of its own above, never clipped, then
-  // the text wrapped to at most three lines at the size of the agent rows, with an ellipsis after the third (goalLines, a pure clamp: the
-  // toolkit has no line clamp). The whole text is the tooltip. Every row of the sidebar stays one line.
-  recapView(t, recap) {
-    return v_flex().id("cao-tg-recap").px(8).gap(2).tooltip(recap.text)
-      .child(whole(recap.label, t.dim))
-      .children(goalLines(recap.text, this.width).map((line, i) => div().id(`cao-tx-recap-${i}`).min_w(0).truncate().text_size(12.5).child(line)));   // truncates: a line of the recap that the clamp already made fit; the tooltip has it whole
   }
 
   // One header line of text and its honesty label (the context percentage). The text gives way (an ellipsis, its words in the tooltip) and the
@@ -505,13 +498,12 @@ export default class CaoSide extends View {
     return v_flex().id("cao-agents-list").flex_1().min_h(0).overflow_y_scrollbar().p(6).gap(2)
       .when(m.dimmed, (e) => e.opacity(0.5))
       .when(head.note !== null, (e) => e.child(div().id("cao-d-note").px(8).py(4).truncate().text_size(12).text_color(t.dim).tooltip(head.note).child(head.note)))   // truncates: the note about the selected session; the tooltip has it whole
-      // The flow link's label on a line of its own above it, as the recap's: beside the link it took the room and left "Start...".
+      // The flow link's label on a line of its own above it, beside the link it took the room and left "Start...".
       .when(head.flow !== null, (e) => e.child(v_flex().id("cao-tg-flow").px(8).gap(2)
         .child(whole(head.flow.label, t.dim))
         .child(h_flex().id("cao-d-flow").items_center().cursor_pointer().tooltip(flowText)
           .on_click((_e, cx) => { this.openFlow(head.flow.flow); cx.notify(); })
           .child(div().flex_1().min_w(0).truncate().text_size(12).text_color(t.accent).child(flowText)))))   // truncates: "Started by schedule X" and its times; the tooltip has them whole
-      .when(head.recap !== null, (e) => e.child(this.recapView(t, head.recap)))
       .when(head.context !== null, (e) => e.child(this.tagged(t, `context ${head.context.percent}%`, head.context.label)))
       .children(tree.rows.map((r) => this.agentRowView(t, r, found, focus)));
   }
@@ -555,7 +547,7 @@ export default class CaoSide extends View {
       .on_size_change((size, cx) => {
         const width = size?.width ?? null;
         this.height = size?.height ?? null;
-        if (width !== this.width) { this.width = width; cx?.notify(); }   // the recap's lines follow a drag of the sidebar's edge
+        if (width !== this.width) { this.width = width; cx?.notify(); }   // the Sessions header's text follows a drag of the sidebar's edge
       });
     if (rail) return base.child(this.section === "agents" ? this.railAgentsBody(t, m, ag) : this.railSessionsBody(t, m));
     const root = base.child(this.headerView(t, m, folded, ag));

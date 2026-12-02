@@ -3,7 +3,7 @@
 //
 // Top-level names are unique across lib/*.js, because bundle mode puts every shared module and the mod's own code in one
 // scope. Helpers below carry names no other module or mod is likely to reuse. Source stays ASCII: the
-// middle dot and the recap mark are written as escapes.
+// middle dot is written as an escape.
 import { HONESTY } from "./honesty.js";
 
 // curl run with `-w "\n%{http_code}"` prints the body, a newline, then the code. A missing or
@@ -394,26 +394,15 @@ export function navStep(state, key) {
 
 // ---------- screen-tail readers ----------
 
-const RECAP_LINE = /\u203b\s*recap:(.*)$/s;
-
-// The agent's recap line (a recap mark, then `recap:`) (the last non-empty one on the screen), labelled as its own words.
-// Text without such a line, or with an empty one, gives null: nothing is inferred.
-export function parseRecap(text) {
-  if (typeof text !== "string") return null;
-  let found = null;
-  for (const line of text.split("\n")) {
-    const m = RECAP_LINE.exec(line);
-    const recap = m ? m[1].trim() : "";
-    if (recap !== "") found = recap;
-  }
-  return found ? { text: found, label: HONESTY.recap } : null;
-}
+// Whether the operator configured a context regex. The window reads an agent's screen only when this is true: that read feeds the
+// context percentage and nothing else.
+export const contextRegexSet = (regex) => typeof regex === "string" && regex !== "";
 
 // A context percentage from the screen tail, only when the operator configured a regex (its first
 // capture group is the number, or the whole match without a group). Off by default; a bad regex or a
 // number outside 0-100 reads as off.
 export function contextPercent(text, regex) {
-  if (typeof regex !== "string" || regex === "" || typeof text !== "string") return null;
+  if (!contextRegexSet(regex) || typeof text !== "string") return null;
   let re;
   try { re = new RegExp(regex); } catch { return null; }
   const m = re.exec(text);

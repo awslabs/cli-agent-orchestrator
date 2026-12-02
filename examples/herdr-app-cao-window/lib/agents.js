@@ -7,7 +7,7 @@
 // prefixed `ag`. Source stays ASCII: the middle dot is written as an escape.
 import { HONESTY } from "./honesty.js";
 import { cronHuman } from "./flows.js";
-import { ageWords, askingKind, contextPercent, displayState, flowOfSession, olderFirst, parseRecap, rowShowsReplied, seenState, sessionTree, statusShape, tabsFor, waitingCount } from "./logic.js";
+import { ageWords, askingKind, contextPercent, displayState, flowOfSession, olderFirst, rowShowsReplied, seenState, sessionTree, statusShape, tabsFor, waitingCount } from "./logic.js";
 
 // ---------- names, words and ages ----------
 
@@ -311,7 +311,7 @@ export function railSessions(sessions, { replied = () => false, colors = null } 
 }
 
 // The selected session's agents as rail rows, in the order of the tree (agentRows): {id, name, icon, shape, tip, term} each, the program's
-// logo and the status shape, nothing else. No recap, no block title, no pins and no indentation: the tree's depth is not drawn. The same
+// logo and the status shape, nothing else. No block title, no pins and no indentation: the tree's depth is not drawn. The same
 // inputs as agentRows (`ctx` is its {now, replied, local}), and no session lists no agent. The result has `rows` as agentRows' does, so
 // focusedRow works on it.
 // -> {rows: [{id, name, icon, shape, tip, term}]}
@@ -332,13 +332,12 @@ export function sessionSelection(raw) {
 // selection names a session the list no longer has, the selection itself ({kind, name}, no terms), or null
 // when nothing is selected. `flows` is the trimmed flow list ({name, schedule, enabled}); `props.
 // contextPercentRegex` turns the context percentage on; `reads` is what was read for the session: the screen
-// text of its talkable root once that root's turn ended ({text}). The block carries no "done means" sentence
-// and no known-gap note (the status bar help has both) and no working directory (a path
-// in the Agents list was not helpful).
-// -> {title, note, flow: {flow, text, label, schedule} | null, recap: {text, label} | null,
-//     context: {percent, label} | null}
+// text of its talkable root once that root's turn ended ({text}); only the context percentage reads it. The block carries no recap
+// of the agent's own words, no "done means" sentence and no known-gap note (the status bar help has both) and no working directory
+// (a path in the Agents list was not helpful).
+// -> {title, note, flow: {flow, text, label, schedule} | null, context: {percent, label} | null}
 export function agentsHeader(session, flows, props, reads) {
-  const bare = { note: null, flow: null, recap: null, context: null };
+  const bare = { note: null, flow: null, context: null };
   if (!session || typeof session.name !== "string") return { ...bare, title: "Select a session" };
   const title = `Agents \u00b7 ${session.name}`;
   if (!Array.isArray(session.terms)) return { ...bare, title, note: `${session.name} is not listed and may have ended.` };
@@ -350,51 +349,14 @@ export function agentsHeader(session, flows, props, reads) {
     ...bare,
     title,
     flow: started ? { ...started, schedule: row?.schedule ? (cronHuman(row.schedule) ?? row.schedule) : null } : null,
-    recap: parseRecap(text),
     context: contextPercent(text, props?.contextPercentRegex),
   };
 }
 
-// ---------- the goal text, wrapped ----------
-
-// The recap of the session's main agent (labelled "the agent's own words") is the one text of the left sidebar that is not cut to one
-// line: it wraps up to three lines at the size of the agent rows, and an ellipsis ends the third when words are left (the full text is the
-// tooltip). The toolkit has no line clamp (gpui-kit.d.ts has `truncate()` for one line and no `line_clamp` or `max_lines`), so the clamp is
-// a pure function. `goalChars(width)` is the characters one line holds, from the block's width in px: 7 px a character at the 12.5 px
-// size (an estimate on the safe side of the proportional font's average) after 40 px of padding and scrollbar, never under 8; a width
-// that is not a finite number is the sidebar's default 268 px. `goalLines(text, width)` is the greedy word wrap of the text into that
-// budget, at most GOAL_LINES lines, a word longer than a line broken at the budget, blanks folded; it gives [] for no text. When more
-// than GOAL_LINES lines come out, the third is cut so that the ellipsis fits in the budget.
-export const GOAL_LINES = 3;
-const AG_GOAL_DEFAULT_WIDTH = 268;
-export function goalChars(width) {
-  const w = typeof width === "number" && Number.isFinite(width) ? width : AG_GOAL_DEFAULT_WIDTH;
-  return Math.max(8, Math.floor((w - 40) / 7));
-}
-export function goalLines(text, width) {
-  if (typeof text !== "string") return [];
-  const per = goalChars(width);
-  const lines = [];
-  let cur = "";
-  for (const word of text.split(/\s+/).filter(Boolean)) {
-    if ([...word].length > per) {
-      if (cur !== "") lines.push(cur);
-      const chars = [...word];
-      while (chars.length > per) lines.push(chars.splice(0, per).join(""));
-      cur = chars.join("");
-    } else if (cur === "") cur = word;
-    else if ([...cur].length + 1 + [...word].length <= per) cur += ` ${word}`;
-    else { lines.push(cur); cur = word; }
-  }
-  if (cur !== "") lines.push(cur);
-  if (lines.length <= GOAL_LINES) return lines;
-  const last = [...lines[GOAL_LINES - 1]];
-  const kept = last.length + 1 <= per ? last : last.slice(0, per - 1);
-  return [...lines.slice(0, GOAL_LINES - 1), `${kept.join("").trimEnd()}\u2026`];
-}
-
 // ---------- the Sessions header and the folded summaries ----------
 
+// The sidebar's width when a caller gives none: the layout's own 268 px.
+const AG_DEFAULT_WIDTH = 268;
 const AG_FILTERS = ["asking", "replied", "working"];
 const agLive = (sessions) => (Array.isArray(sessions) ? sessions : []).filter((s) => !s.draft);
 
@@ -410,7 +372,7 @@ const agLive = (sessions) => (Array.isArray(sessions) ? sessions : []).filter((s
 // -> {text, full, clearable}
 const AG_HEAD_FIXED_PX = 130;
 export function headChars(width) {
-  const w = typeof width === "number" && Number.isFinite(width) ? width : AG_GOAL_DEFAULT_WIDTH;
+  const w = typeof width === "number" && Number.isFinite(width) ? width : AG_DEFAULT_WIDTH;
   return Math.max(1, Math.floor((w - AG_HEAD_FIXED_PX) / 7));
 }
 export function sessionsHeader(total, shown, filter, width) {

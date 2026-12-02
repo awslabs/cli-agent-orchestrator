@@ -265,7 +265,7 @@ test("No folder line in the Agents block: the side mod reads no directory and dr
   assert.equal(count(src.keep, /working directory/g), 0);
   const call = callArgs(readSource(src.keep), "agentsHeader");
   assert.equal(call.length, 1, "one header call");
-  assert.deepEqual(call[0].slice(-1), ["{ text: read?.text }"], "the reads are the recap's screen text alone");
+  assert.deepEqual(call[0].slice(-1), ["{ text: read?.text }"], "the reads are the context percentage's screen text alone");
 });
 
 // ---- the sidebar's wordmark (27.20) --------------------------------------------------------------------
@@ -446,7 +446,7 @@ test("Rail form: render picks it by the width alone, before the header, and the 
   for (const name of ["railSessionsBody", "railSessionView", "railAgentsBody", "railAgentView"]) {
     const body = bodyOf(src, name);
     assert.ok(body !== null, name);
-    assert.equal(count(body, /headerView|newSession|clearFilter\(\)\s*;?\s*\}\)\s*$|noticeLines|sessionsHeader|agentsHeader|recapView|pinIcon|togglePin|whole\(|goalLines|\.pl\(8 \+/g), 0, `${name} draws no header, plus, recap, pin or indentation`);
+    assert.equal(count(body, /headerView|newSession|clearFilter\(\)\s*;?\s*\}\)\s*$|noticeLines|sessionsHeader|agentsHeader|pinIcon|togglePin|whole\(|\.pl\(8 \+/g), 0, `${name} draws no header, plus, recap, pin or indentation`);
   }
 });
 
@@ -499,7 +499,9 @@ test("Only the Sessions copy runs tick: the Agents copy's own tick does none of 
   assert.ok(agents !== null);
   assert.equal(count(agents, /watchSeen|fetchTerminal|fetchHealth|syncCache|prunePins|fallbackPlan|seenWrite|observe\(|markPending/g), 0);
   assert.ok(lineCount(src, /tickAgents/) >= 2, "defined and started by a timer");
-  assert.match(agents, /this\.readScreen\(/, "the recap read moved here from the panel");
+  assert.match(agents, /if \(contextRegexSet\(m\.props\?\.contextPercentRegex\)\) \{[^}]*this\.readScreen\(/, "the screen is read only when the operator set contextPercentRegex: the read feeds the context percentage and nothing else");
+  assert.equal(count(src.keep, /\breadScreen\(/g), 2, "one definition and the one gated call");
+  assert.match(src.keep, /import \{[^}]*\breadOfThisTurn\b[^}]*\bcontextRegexSet\b[^}]*\} from "\.\/logic\.js"|import \{[^}]*\bcontextRegexSet\b[^}]*\} from "\.\/logic\.js"/, "the rule is lib/logic.js's");
   const reader = bodyOf(src, "readScreen");
   assert.ok(reader !== null && /hc\(\["read"/.test(reader), "the read is an hc read of the terminal's screen");
   assert.equal(count(reader, /watchSeen|seenWrite|hc\(cmd\)/g), 0, "and never a label write");
@@ -1218,7 +1220,7 @@ test("One line per row: the left sidebar's mod wraps nothing, and no row view of
   assert.equal(count(bodyOf(src, "agentRowView"), /r\.muted|\.child\(div\(\)\.text_size\(11\)\.text_color\(t\.muted\)\.child\(r\./g), 0, "no muted line under the agent row");
 });
 
-test("Names truncate: the session name, the agent name, the header title, the path, the flow text and the recap text end in an ellipsis", () => {
+test("Names truncate: the session name, the agent name, the header title, the path, the flow text end in an ellipsis", () => {
   const src = side();
   for (const [name, min] of [["sessionLineView", 1], ["agentRowView", 1], ["agentsBody", 2], ["headerView", 2], ["tagged", 1]]) {
     const body = bodyOf(src, name);
@@ -1228,7 +1230,7 @@ test("Names truncate: the session name, the agent name, the header title, the pa
   // every truncate is on a line that says what it cuts, and never on a label or a pill
   const raw = readFileSync(join(ROOT, "mods", "cao-window-side", "main.js"), "utf8");   // the comments, where the reasons are
   const truncating = raw.split("\n").filter((l) => /(?<![\w$])truncate\(\)/.test(l.replace(/\/\/.*$/, "")) && !/^\s*\/\//.test(l));
-  assert.ok(truncating.length >= 8, `${truncating.length} truncating lines`);
+  assert.ok(truncating.length >= 7, `${truncating.length} truncating lines`);
   for (const line of truncating) {
     assert.match(line, /\/\/ truncates: \S.{5,}/, `a truncate with no reason: ${line.trim().slice(0, 70)}`);
     assert.doesNotMatch(line.replace(/\/\/.*$/, ""), /label|pill|hint|\bwhole\(/, `a truncate on a label or a pill: ${line.trim().slice(0, 70)}`);
@@ -1241,8 +1243,8 @@ test("Tooltip carries the words: the session line, the agent row, the pin, the h
   assert.match(bodyOf(src, "agentRowView"), /\.tooltip\(r\.tip\)/);
   assert.match(bodyOf(src, "agentRowView"), /\.tooltip\(r\.pinTip\)/);
   const body = bodyOf(src, "agentsBody");
-  assert.ok(count(body, /\.tooltip\(/g) >= 2, "the note and the flow line (the recap's tooltip is in recapView, the context's in tagged)");
-  assert.match(bodyOf(src, "tagged"), /\.tooltip\(text\)/, "the recap and the context text");
+  assert.ok(count(body, /\.tooltip\(/g) >= 2, "the note and the flow line (the context's tooltip is in tagged)");
+  assert.match(bodyOf(src, "tagged"), /\.tooltip\(text\)/, "the context text");
   assert.match(bodyOf(src, "headerView"), /\.tooltip\(/, "the header's title");
   // a tooltip is only wired on an element that has an id (stateful), and the state words are not drawn on the row
   assert.equal(count(bodyOf(src, "sessionLineView"), /word\(line\.state|line\.state/g), 0);
@@ -1263,7 +1265,7 @@ test("Honesty labels are never cut: they are drawn whole, and only the text besi
   assert.match(bodyOf(src, "sessionLineView"), /whole\(line\.hint\.label/, "the stuck hint's label");
   assert.match(bodyOf(src, "agentRowView"), /whole\(r\.label/, "the best guess label");
   assert.match(bodyOf(src, "agentsBody"), /whole\(head\.flow\.label/, "the flow link's label");
-  assert.match(bodyOf(src, "tagged"), /whole\(label/, "the recap's and the context's label");
+  assert.match(bodyOf(src, "tagged"), /whole\(label/, "the context's label");
 });
 
 // ---- the person reads "schedule", CAO's own word is "flow" ----
@@ -1394,30 +1396,19 @@ test("The marks have Herdr's shapes: the needs-you square is the compact form of
   assert.equal(count(body, /\bring: \(\) =>|\bdot: \(\) =>|border\(1\.5\)/g), 0, "Herdr's ring for idle and dot for done are not drawn: the reply dot is the one mark of a finished turn");
 });
 
-test("Goal text: the recap's label has its own line above, the text below is the lines of goalLines at the block's width, one truncating line each, the whole text in the tooltip", () => {
+test("No recap block: the Agents block draws no recap of the agent's own words, no wrap clamp and no label for it, and keeps the width the Sessions header needs", () => {
   const src = side();
-  const agents = bodyOf(src, "agentsBody");
-  assert.match(agents, /this\.recapView\(t, head\.recap\)/, "the recap goes through its own view, not through tagged (changed on purpose: it was the label-first one-line tagged row)");
-  assert.equal(count(agents, /this\.tagged\([^\n]*head\.recap/g), 0, "tagged no longer draws the recap");
-  const body = bodyOf(src, "recapView");
-  assert.ok(body !== null, "recapView exists");
-  assert.match(body, /goalLines\(recap\.text, this\.width\)/, "the lines come from the pure clamp, at the width the block was last drawn at");
-  assert.match(body, /\.tooltip\(recap\.text\)/, "the full text is the tooltip");
-  const [label, lines] = [body.indexOf("whole(recap.label"), body.indexOf("goalLines(")];
-  assert.ok(label >= 0 && label < lines, "the label comes first, on a line of its own above the text");
-  assert.match(body, /v_flex\(\)/, "the label and the lines stack");
-  assert.match(body, /text_size\(12\.5\)/, "the lines are at the text size of the agent rows");
-  assert.equal(count(body, /(?<![\w$])truncate\(\)/g), 1, "each line is one truncating line (a safety net: the clamp already fits it)");
-  assert.equal(count(body, /whitespace_nowrap\(\)|\.h\(\d|max_h\(|overflow_hidden\(\)/g), 0, "no fixed height or clip: the clamp is the clamp");
-  assert.equal(count(body, /whole\(recap\.label/g), 1, "the label is `whole`: it never shrinks or wraps");
-  assert.match(src.keep, /on_size_change\(\(size, cx\) => \{[\s\S]*?this\.width = width;[^}]*cx\?\.notify\(\)/, "the block's width is kept for the clamp");
+  assert.equal(count(src.keep, /recapView|goalLines|goalChars|GOAL_LINES|head\.recap|\bparseRecap\b|own words/g), 0, "nothing of the recap is left in the mod");
+  assert.equal(count(read("lib", "agents.js").keep, /goalLines|goalChars|GOAL_LINES|parseRecap|\brecap\b/g), 0, "nor in the view models");
+  assert.equal(count(read("lib", "logic.js").keep, /parseRecap|RECAP_LINE/g), 0);
+  assert.equal(count(read("lib", "honesty.js").keep, /recap|parseRecap/g), 0, "no label and no honesty-table row for it");
+  assert.match(src.keep, /on_size_change\(\(size, cx\) => \{[\s\S]*?this\.width = width;[^}]*cx\?\.notify\(\)/, "the block's width is still kept: the Sessions header is cut to it");
+  assert.match(bodyOf(src, "headParts"), /sessionsHeader\(.*this\.width\)/, "the width has a reader");
 });
 
-test("The one multi-line text of the left sidebar: the recap; the context line, the flow line, the note and every row stay one line", () => {
+test("Every text of the left sidebar is one line: the context line, the flow line, the note and every row", () => {
   const src = side();
-  assert.equal(count(bodyOf(src, "agentRowView"), /goalLines|recapView/g), 0, "rows stay one line");
-  assert.equal(count(bodyOf(src, "sessionLineView"), /goalLines|recapView/g), 0, "session lines stay one line");
-  assert.equal(count(src.keep, /goalLines\(/g), 1, "the clamp is used once, by the recap");
+  assert.equal(count(src.keep, /goalLines|recapView/g), 0, "nothing wraps to a second line");
   assert.match(bodyOf(src, "agentsBody"), /this\.tagged\(t, `context \$\{head\.context\.percent\}%`, head\.context\.label\)/, "the context line is `context N%` and its label, a short line that is not clipped");
 });
 
@@ -1749,7 +1740,7 @@ test("Buttons read bare words: the bar asks for the label of a kind and passes n
 // an overflow clip. Every such use in the drawing files either is gone or says on its own line why it holds no label text
 // (`// fixed: <why>`: a control with one short fixed word, an icon, a dot, a rule). The right sidebar's rows, the dialog and the
 // pills still wrap, so they carry no marker at all. The left sidebar's mod alone may also
-// truncate the text of a name, a path or a recap, on a line that says so (`// truncates: <what>`), and never on a line that
+// truncate the text of a name or a path, on a line that says so (`// truncates: <what>`), and never on a line that
 // holds a label, a pill or a hint.
 
 const CLIP = /\.h\(\d+\)|(?<![\w$])truncate\(\)|overflow_hidden\(\)/;
