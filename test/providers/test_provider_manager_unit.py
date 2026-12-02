@@ -440,6 +440,32 @@ def test_cleanup_provider_recovers_minimax_code_data_after_restart():
     cleanup_only_provider.cleanup.assert_called_once()
 
 
+def test_cleanup_provider_removes_a_restored_vibe_terminals_files(tmp_path):
+    """After a restart, deleting a Vibe terminal removes its agent file and MCP overlay, not its session."""
+    overlay = tmp_path / "home" / "tmp" / "vibe" / "restored-vibe"
+    session = tmp_path / "logs" / "vibe" / "restored-vibe"
+    overlay.mkdir(parents=True)
+    (overlay / "mcp.json").write_text("[]", encoding="utf-8")
+    session.mkdir(parents=True)
+    with (
+        patch("cli_agent_orchestrator.providers.vibe_cli.CAO_HOME_DIR", tmp_path / "home"),
+        patch("cli_agent_orchestrator.providers.vibe_cli.LOG_DIR", tmp_path / "logs"),
+        patch(
+            "cli_agent_orchestrator.providers.manager.get_terminal_metadata",
+            return_value={
+                "provider": ProviderType.VIBE.value,
+                "tmux_session": "s1",
+                "tmux_window": "w1",
+                "agent_profile": "developer",
+            },
+        ),
+    ):
+        assert ProviderManager().cleanup_provider("restored-vibe") is True
+
+    assert not overlay.exists()
+    assert session.exists()
+
+
 def test_cleanup_provider_retains_restored_grok_metadata_when_cleanup_is_deferred():
     """After restart, the DB row remains the retry handle for a private home."""
 
