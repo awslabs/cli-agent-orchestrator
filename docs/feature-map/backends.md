@@ -174,3 +174,9 @@ Tests: `test/backends/` (for example `test_herdr_backend.py`,
 - **On herdr-app, a native `error` status is ignored.** Inbox delivery also waits about
   10 s after a turn ends, so "delivered at once" isn't what to expect
   ([herdr-app.md](../herdr-app.md#behavior-to-know-about)).
+- **On herdr, a snapshot pane's `terminal_id` is herdr's id, not CAO's.** CAO
+  injects its own id as `CAO_TERMINAL_ID`, but `herdr api snapshot` reports a
+  herdr-assigned value such as `term_…`. Exact cleanup records that id at
+  workspace/tab create and uses it to prove the pane is still present, including
+  after a cao-server restart (`backends/herdr_backend.py`, #1565). Session and
+  tab labels stay reusable and are not used as identity.

@@ -21,6 +21,7 @@ from cli_agent_orchestrator.constants import (
 )
 from cli_agent_orchestrator.models.provider import ProviderType
 from cli_agent_orchestrator.providers.manager import provider_manager
+from cli_agent_orchestrator.services.backend_identity import bind_stored_native_terminal_id
 from cli_agent_orchestrator.services.fifo_reader import fifo_manager
 from cli_agent_orchestrator.services.memory_format import parse_index_entry
 from cli_agent_orchestrator.services.status_monitor import status_monitor
@@ -56,6 +57,7 @@ def stale_terminal_runtime_is_live(terminal: TerminalModel) -> bool:
     session_name = str(terminal.tmux_session)
     window_name = str(terminal.tmux_window)
     try:
+        bind_stored_native_terminal_id(terminal_id)
         result = backend.cleanup_terminal_exact(terminal_id, session_name, window_name, close=False)
     except Exception as exc:  # noqa: BLE001 — unanswerable liveness fails closed
         logger.warning(
