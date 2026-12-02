@@ -69,6 +69,21 @@ the release. Do not open a migrated database with an older CAO binary; it is
 unsupported. A CLI process cannot apply a post-baseline upgrade while the
 server is running: restart `cao-server` to let it complete the upgrade.
 
+If a legacy schema step fails on a routine restart after the baseline was
+already applied, the failed step may be partly applied, and earlier legacy steps
+of this start may already be committed. Retry after resolving temporary SQLite
+problems; if it fails again, reinstall the CAO 3.x release run before this one;
+if this release applied the baseline, do not downgrade. Report the failure. The
+recorded `cao_version` in `cao_schema_migrations` names the release
+that applied the numbered baseline migration, not necessarily the most recent
+release that started the database. **Do not restore an older
+backup for this case**: it predates successful writes to the current database.
+Restore advice on an interrupted initial upgrade instead refers to the pristine
+pre-upgrade snapshot.
+If baseline verification finds a missing required column or index on a routine
+restart, do not replace the database with an older backup either: report the
+schema gap and preserve the current database for diagnosis.
+
 If backup integrity verification fails, keep the original database and its
 sidecars untouched until every CAO process has stopped. Copy the damaged database
 to a separate location together with any matching `-journal`, `-wal` and `-shm`

@@ -5,17 +5,797 @@ import multiprocessing
 import os
 import signal
 import sqlite3
+import sys
+from contextlib import contextmanager
 from dataclasses import replace
+from test.clients.test_schema_upgrade_from_releases import SCHEMAS, assert_seeded, seed_all_tables
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from click.testing import CliRunner
-from sqlalchemy import create_engine
+from sqlalchemy import Column, Integer, MetaData, Table, create_engine
 from sqlalchemy.orm import sessionmaker
 
 from cli_agent_orchestrator.clients import database as database_module
 from cli_agent_orchestrator.clients import schema_migrations as migrations
 from cli_agent_orchestrator.clients.schema_manifest import SCHEMA_MANIFEST_V1
+
+SWALLOWING_MIGRATORS = (
+    "_migrate_project_aliases_schema",
+    "_migrate_terminals_schema",
+    "_migrate_add_access_count",
+    "_migrate_add_last_compiled_at",
+    "_migrate_add_related_keys",
+    "_migrate_memory_indexes",
+    "_migrate_workflow_index",
+    "_migrate_workflow_run",
+    "_migrate_workflow_run_indexes",
+    "_migrate_workflow_run_step",
+    "_migrate_workflow_outcome_indexes",
+    "_migrate_workflow_run_event",
+    "_migrate_workflow_run_seq",
+    "_migrate_memory_relationships",
+    "_migrate_workflow_plan_approval",
+    "_migrate_add_handoff_results",
+    "_migrate_decision_records_target_kind",
+    "_migrate_decision_records_provider_route",
+    "_migrate_decision_records_match",
+)
+
+MISSING_DDL_COLUMNS = {
+    "_migrate_terminals_schema": "description",
+    "_migrate_add_access_count": "access_count",
+    "_migrate_add_last_compiled_at": "last_compiled_at",
+    "_migrate_add_related_keys": "related_keys",
+    "_migrate_decision_records_target_kind": "target_kind",
+    "_migrate_decision_records_provider_route": "options",
+    "_migrate_decision_records_match": "match_rule",
+}
+
+
+@pytest.mark.parametrize(
+    "migrator_name",
+    (
+        "_migrate_workflow_plan_approval",
+        "_migrate_workflow_index",
+        "_migrate_workflow_run",
+        "_migrate_workflow_run_step",
+        "_migrate_workflow_outcome_indexes",
+        "_migrate_workflow_run_event",
+        "_migrate_workflow_run_seq",
+        "_migrate_workflow_run_indexes",
+    ),
+)
+def test_migrator_docstrings_distinguish_lazy_callers_from_runner(migrator_name):
+    docstring = " ".join(getattr(database_module, migrator_name).__doc__.split())
+    assert "lazy callers" in docstring
+    assert "ordered runner" in docstring
+
+
+@pytest.mark.parametrize("migrator_name", SWALLOWING_MIGRATORS)
+def test_baseline_propagates_legacy_migrator_sql_failure(schema_db, monkeypatch, migrator_name):
+    database_module.init_db()
+    with sqlite3.connect(schema_db) as connection:
+        connection.execute("DELETE FROM cao_schema_migrations")
+
+    original_transaction = database_module.closing_transaction
+    ddl_attempted = False
+
+    @contextmanager
+    def fail_inside_sql(connection):
+        class FailingConnection:
+            def execute(self, sql, *args, **kwargs):
+                nonlocal ddl_attempted
+                statement = sql.lstrip().upper()
+                if statement.startswith(
+                    (
+                        "ALTER TABLE",
+                        "CREATE TABLE",
+                        "CREATE INDEX",
+                        "CREATE UNIQUE INDEX",
+                        "DROP TABLE",
+                    )
+                ):
+                    ddl_attempted = True
+                    error = sqlite3.OperationalError("injected legacy migrator DDL failure")
+                    error.sqlite_errorcode = sqlite3.SQLITE_ERROR
+                    raise error
+                cursor = connection.execute(sql, *args, **kwargs)
+                if statement.startswith("PRAGMA TABLE_INFO("):
+                    rows = cursor.fetchall()
+                    missing = MISSING_DDL_COLUMNS.get(migrator_name)
+                    if missing:
+                        rows = [row for row in rows if row[1] != missing]
+                    if migrator_name == "_migrate_project_aliases_schema":
+                        rows = [(*row[:5], 2) if row[1] == "project_id" else row for row in rows]
+
+                    class FilteredCursor:
+                        def fetchall(self):
+                            return rows
+
+                        def __iter__(self):
+                            return iter(rows)
+
+                    return FilteredCursor()
+                return cursor
+
+            def __getattr__(self, name):
+                return getattr(connection, name)
+
+        with original_transaction(connection):
+            yield FailingConnection()
+
+    original_migrator = getattr(database_module, migrator_name)
+
+    def failing_migrator():
+        monkeypatch.setattr(database_module, "closing_transaction", fail_inside_sql)
+        try:
+            original_migrator()
+        finally:
+            monkeypatch.setattr(database_module, "closing_transaction", original_transaction)
+
+    monkeypatch.setattr(database_module, migrator_name, failing_migrator)
+    with pytest.raises(
+        migrations.MigrationFailedError, match="injected legacy migrator DDL failure"
+    ):
+        database_module.init_db()
+    assert ddl_attempted
+    assert records(schema_db)[0][1] == "started"
+    assert records(schema_db)[0][-1] is not None
+
+
+def test_terminal_multi_alter_rolls_back_on_second_ddl(schema_db, monkeypatch):
+    database_module.init_db()
+    with sqlite3.connect(schema_db) as connection:
+        connection.execute("DELETE FROM cao_schema_migrations")
+        connection.execute("ALTER TABLE terminals DROP COLUMN description")
+        connection.execute("ALTER TABLE terminals DROP COLUMN allowed_tools")
+
+    original_connect = sqlite3.connect
+    triggered = False
+
+    class FailingConnection(sqlite3.Connection):
+        def execute(self, sql, *args, **kwargs):
+            nonlocal triggered
+            if sql.startswith("ALTER TABLE terminals ADD COLUMN allowed_tools"):
+                triggered = True
+                error = sqlite3.OperationalError("injected second ALTER")
+                error.sqlite_errorcode = sqlite3.SQLITE_ERROR
+                raise error
+            return super().execute(sql, *args, **kwargs)
+
+    def failing_connect(*args, **kwargs):
+        if not triggered and str(args[0]) == str(schema_db):
+            kwargs["factory"] = FailingConnection
+        return original_connect(*args, **kwargs)
+
+    original_migrator = database_module._migrate_terminals_schema
+
+    def failing_migrator():
+        monkeypatch.setattr(sqlite3, "connect", failing_connect)
+        try:
+            original_migrator()
+        finally:
+            monkeypatch.setattr(sqlite3, "connect", original_connect)
+
+    monkeypatch.setattr(database_module, "_migrate_terminals_schema", failing_migrator)
+    with pytest.raises(migrations.MigrationFailedError, match="injected second ALTER"):
+        database_module.init_db()
+    assert triggered
+    with sqlite3.connect(schema_db) as connection:
+        columns = {row[1] for row in connection.execute("PRAGMA table_info(terminals)")}
+    assert "description" not in columns
+    assert "allowed_tools" not in columns
+    assert records(schema_db)[0][1] == "started"
+
+
+@pytest.mark.parametrize(
+    ("migrator_name", "remove", "failing_sql"),
+    [
+        (
+            "_migrate_memory_indexes",
+            "DROP INDEX idx_memory_type",
+            "CREATE INDEX IF NOT EXISTS idx_memory_type",
+        ),
+        (
+            "_migrate_decision_records_match",
+            "ALTER TABLE decision_records DROP COLUMN match_needs",
+            "ALTER TABLE decision_records ADD COLUMN match_needs",
+        ),
+    ],
+)
+def test_restart_migrator_failure_does_not_advise_restore(
+    schema_db, monkeypatch, migrator_name, remove, failing_sql
+):
+    database_module.init_db()
+    with sqlite3.connect(schema_db) as connection:
+        connection.execute("DELETE FROM cao_schema_migrations")
+    database_module.init_db()
+    with sqlite3.connect(schema_db) as connection:
+        connection.execute(remove)
+    original_connect = sqlite3.connect
+
+    class FailingConnection(sqlite3.Connection):
+        def execute(self, sql, *args, **kwargs):
+            if sql.startswith(failing_sql):
+                sql = "ALTER TABLE __missing_table ADD COLUMN x TEXT"
+            return super().execute(sql, *args, **kwargs)
+
+    def failing_connect(*args, **kwargs):
+        if str(args[0]) == str(schema_db):
+            kwargs["factory"] = FailingConnection
+        return original_connect(*args, **kwargs)
+
+    monkeypatch.setattr(sqlite3, "connect", failing_connect)
+    with sqlite3.connect(schema_db) as connection:
+        before = connection.execute(
+            "SELECT type, name, sql FROM sqlite_master ORDER BY name"
+        ).fetchall()
+    with pytest.raises(migrations.SchemaError) as caught:
+        database_module.init_db()
+    message = str(caught.value).lower()
+    assert "failed step may be partly applied" in message
+    assert "earlier legacy steps" in message
+    assert "database is unchanged" not in message
+    assert "retry" in message
+    assert "restore" not in message
+    assert "manifest" not in message
+    assert "the CAO 3.x release run before this one" in str(caught.value)
+    assert "recorded cao_version" not in str(caught.value)
+    with sqlite3.connect(schema_db) as connection:
+        assert (
+            connection.execute("SELECT type, name, sql FROM sqlite_master ORDER BY name").fetchall()
+            == before
+        )
+    assert len(list((schema_db.parent / "backups").glob("*.db"))) == 1
+
+
+def test_restart_failure_reports_earlier_committed_step(schema_db, monkeypatch):
+    database_module.init_db()
+    original_terminals = database_module._migrate_terminals_schema
+
+    def committed_step():
+        original_terminals()
+        with sqlite3.connect(schema_db) as connection:
+            connection.execute("CREATE TABLE earlier_legacy_step (id INTEGER)")
+
+    def failed_step():
+        error = sqlite3.OperationalError("later legacy step failed")
+        error.sqlite_errorcode = sqlite3.SQLITE_ERROR
+        raise error
+
+    monkeypatch.setattr(database_module, "_migrate_terminals_schema", committed_step)
+    monkeypatch.setattr(database_module, "_migrate_memory_indexes", failed_step)
+    with pytest.raises(migrations.MigrationFailedError) as caught:
+        database_module.init_db()
+    assert "earlier legacy steps" in str(caught.value)
+    assert "failed step may be partly applied" in str(caught.value)
+    with sqlite3.connect(schema_db) as connection:
+        assert connection.execute(
+            "SELECT name FROM sqlite_master WHERE name='earlier_legacy_step'"
+        ).fetchone()
+
+
+def test_restart_cao_version_is_baseline_writer_not_last_started(schema_db, monkeypatch):
+    monkeypatch.setattr(migrations, "_writer_version", lambda: "baseline-writer")
+    database_module.init_db()
+    monkeypatch.setattr(migrations, "_writer_version", lambda: "later-start")
+    database_module.init_db()
+    with sqlite3.connect(schema_db) as connection:
+        assert connection.execute("SELECT cao_version FROM cao_schema_migrations").fetchone() == (
+            "baseline-writer",
+        )
+    monkeypatch.setattr(database_module, "_migrate_memory_indexes", lambda: 1 / 0)
+    with pytest.raises(migrations.MigrationFailedError) as caught:
+        database_module.init_db()
+    assert "the CAO 3.x release run before this one" in str(caught.value)
+    assert "if this release applied the baseline, do not downgrade" in str(caught.value)
+    assert "recorded cao_version" not in str(caught.value)
+
+
+def test_sqlalchemy_wrapped_busy_retries_on_restart(schema_db, monkeypatch):
+    database_module.init_db()
+    probe = Table("sqlalchemy_busy_probe", MetaData(), Column("id", Integer))
+    engine = create_engine(f"sqlite:///{schema_db}", connect_args={"timeout": 0.05})
+    monkeypatch.setattr(database_module, "_apply_legacy_schema", lambda: probe.create(bind=engine))
+    holder = sqlite3.connect(schema_db, isolation_level=None)
+    holder.execute("BEGIN IMMEDIATE")
+    try:
+        with pytest.raises(migrations.SchemaRetryableError, match="retry when SQLite is available"):
+            database_module.init_db()
+    finally:
+        holder.execute("ROLLBACK")
+        holder.close()
+        engine.dispose()
+
+
+def test_sqlalchemy_wrapped_busy_retries_on_upgrade(schema_db, monkeypatch):
+    with sqlite3.connect(schema_db) as connection:
+        connection.executescript((SCHEMAS / "v2.4.1.sql").read_text())
+    probe = Table("sqlalchemy_busy_upgrade", MetaData(), Column("id", Integer))
+    engine = create_engine(f"sqlite:///{schema_db}", connect_args={"timeout": 0.05})
+
+    def locked_create_all():
+        holder = sqlite3.connect(schema_db, isolation_level=None)
+        holder.execute("BEGIN IMMEDIATE")
+        try:
+            probe.create(bind=engine)
+        finally:
+            holder.execute("ROLLBACK")
+            holder.close()
+
+    monkeypatch.setattr(database_module, "_apply_legacy_schema", locked_create_all)
+    try:
+        with pytest.raises(
+            migrations.SchemaRetryableError, match="retry when SQLite is available"
+        ) as caught:
+            database_module.init_db()
+        assert "restore" not in str(caught.value).lower()
+        assert [(version, state) for version, state, _ in records(schema_db)] == [(1, "started")]
+        assert len(list((schema_db.parent / "backups").glob("*.db"))) == 1
+    finally:
+        engine.dispose()
+
+
+@pytest.mark.parametrize(
+    "migrator_name", ("_migrate_vault_exclusions", "_migrate_terminals_schema")
+)
+def test_upgrade_locked_migrator_retries_without_restoring(schema_db, monkeypatch, migrator_name):
+    with sqlite3.connect(schema_db) as connection:
+        connection.executescript((SCHEMAS / "v2.5.5.sql").read_text())
+        snapshots = seed_all_tables(connection)
+    original_migrator = getattr(database_module, migrator_name)
+
+    def locked_migrator():
+        holder = sqlite3.connect(schema_db, isolation_level=None)
+        try:
+            holder.execute("BEGIN IMMEDIATE")
+            original_migrator()
+        finally:
+            holder.execute("ROLLBACK")
+            holder.close()
+
+    monkeypatch.setattr(database_module, migrator_name, locked_migrator)
+    with pytest.raises(
+        migrations.SchemaRetryableError, match="retry when SQLite is available"
+    ) as caught:
+        database_module.init_db()
+    assert "restore" not in str(caught.value).lower()
+    assert [(version, state) for version, state, _ in records(schema_db)] == [(1, "started")]
+    assert len(list((schema_db.parent / "backups").glob("*.db"))) == 1
+    monkeypatch.setattr(database_module, migrator_name, original_migrator)
+    database_module.init_db()
+    assert records(schema_db)[0][1] == "applied"
+    assert len(list((schema_db.parent / "backups").glob("*.db"))) == 1
+    with sqlite3.connect(schema_db) as connection:
+        assert_seeded(connection, snapshots)
+
+
+@pytest.mark.parametrize(
+    ("migrator_name", "table", "missing_columns"),
+    [
+        ("_migrate_terminals_schema", "terminals", ("delegate_tools", "identity_verified")),
+        ("_migrate_workflow_run", "workflow_run", ("kind", "caller_id")),
+        ("_migrate_workflow_run_step", "workflow_run_step", ("error_kind", "result_json")),
+        ("_migrate_add_access_count", "memory_metadata", ("access_count", "last_accessed_at")),
+    ],
+)
+def test_late_column_probe_runs_both_alters_in_one_transaction(
+    schema_db, monkeypatch, migrator_name, table, missing_columns
+):
+    database_module.init_db()
+    with sqlite3.connect(schema_db) as connection:
+        for column in missing_columns:
+            connection.execute(f'ALTER TABLE "{table}" DROP COLUMN "{column}"')
+        before = connection.execute(
+            "SELECT type,name,sql FROM sqlite_master ORDER BY name"
+        ).fetchall()
+    real_connect = sqlite3.connect
+    attempts = 0
+
+    class FailingConnection(sqlite3.Connection):
+        def execute(self, sql, *args, **kwargs):
+            nonlocal attempts
+            if sql.startswith(f"ALTER TABLE {table} ADD COLUMN"):
+                attempts += 1
+                if attempts == 2:
+                    sql = "ALTER TABLE __no_such_table ADD COLUMN x TEXT"
+            return super().execute(sql, *args, **kwargs)
+
+    def failing_connect(*args, **kwargs):
+        if str(args[0]) == str(schema_db):
+            kwargs["factory"] = FailingConnection
+        return real_connect(*args, **kwargs)
+
+    monkeypatch.setattr(sqlite3, "connect", failing_connect)
+    token = database_module._RUNNING_LEGACY_MIGRATION.set(True)
+    try:
+        with pytest.raises(sqlite3.OperationalError, match="no such table"):
+            getattr(database_module, migrator_name)()
+    finally:
+        database_module._RUNNING_LEGACY_MIGRATION.reset(token)
+        monkeypatch.setattr(sqlite3, "connect", real_connect)
+    assert attempts == 2
+    with sqlite3.connect(schema_db) as connection:
+        assert (
+            connection.execute("SELECT type,name,sql FROM sqlite_master ORDER BY name").fetchall()
+            == before
+        )
+
+
+def test_dangling_related_key_remains_best_effort_without_insert(schema_db):
+    database_module.init_db()
+    with sqlite3.connect(schema_db) as connection:
+        connection.execute(
+            "INSERT INTO memory_metadata "
+            "(id,key,memory_type,scope,scope_id,source_kind,file_path,tags,access_count,related_keys) "
+            "VALUES ('dangling', 'source', 'project', 'global', NULL, 'native', '/source', '', 0, 'not-a-target')"
+        )
+    database_module._migrate_memory_relationships()
+    with sqlite3.connect(schema_db) as connection:
+        assert (
+            connection.execute(
+                "SELECT 1 FROM memory_relationships WHERE origin='legacy_related_keys'"
+            ).fetchone()
+            is None
+        )
+    database_module._migrate_memory_relationships()
+    with sqlite3.connect(schema_db) as connection:
+        assert (
+            connection.execute(
+                "SELECT 1 FROM memory_relationships WHERE origin='legacy_related_keys'"
+            ).fetchone()
+            is None
+        )
+
+
+@pytest.mark.parametrize(
+    "migrator_name",
+    [
+        "_migrate_workflow_run",
+        "_migrate_workflow_run_step",
+        "_migrate_workflow_run_seq",
+        "_migrate_workflow_run_indexes",
+        "_migrate_workflow_plan_approval",
+        "_migrate_memory_scope_null_uniqueness",
+    ],
+)
+def test_lazy_migrator_keeps_connection_failure_soft(schema_db, monkeypatch, migrator_name):
+    def fail_connect(*args, **kwargs):
+        raise sqlite3.OperationalError("lazy connection failure")
+
+    monkeypatch.setattr(sqlite3, "connect", fail_connect)
+    getattr(database_module, migrator_name)()
+
+
+def test_memory_uniqueness_nonduplicate_failure_propagates_in_runner(schema_db, monkeypatch):
+    database_module.init_db()
+    with sqlite3.connect(schema_db) as connection:
+        connection.execute("DELETE FROM cao_schema_migrations")
+        connection.execute("DROP INDEX IF EXISTS uq_memory_key_scope_null")
+
+    real_connect = sqlite3.connect
+
+    class FailingConnection(sqlite3.Connection):
+        def execute(self, sql, *args, **kwargs):
+            if "CREATE UNIQUE INDEX IF NOT EXISTS uq_memory_key_scope_null" in sql:
+                return super().execute("CREATE INDEX bad ON __missing_table(x)")
+            return super().execute(sql, *args, **kwargs)
+
+    def failing_connect(*args, **kwargs):
+        if str(args[0]) == str(schema_db):
+            kwargs["factory"] = FailingConnection
+        return real_connect(*args, **kwargs)
+
+    monkeypatch.setattr(sqlite3, "connect", failing_connect)
+    with pytest.raises(migrations.MigrationFailedError, match="no such table"):
+        database_module.init_db()
+
+
+def test_noop_migrators_do_not_take_reserved_lock(schema_db, monkeypatch):
+    database_module.init_db()
+    holder = sqlite3.connect(schema_db, isolation_level=None)
+    holder.execute("BEGIN IMMEDIATE")
+    real_connect = sqlite3.connect
+
+    def quick_connect(*args, **kwargs):
+        kwargs["timeout"] = 0.05
+        return real_connect(*args, **kwargs)
+
+    monkeypatch.setattr(sqlite3, "connect", quick_connect)
+    try:
+        for migrator_name in (
+            "_migrate_terminals_schema",
+            "_migrate_memory_indexes",
+            "_migrate_workflow_run",
+            "_migrate_workflow_run_step",
+            "_migrate_workflow_run_indexes",
+            "_migrate_decision_records_match",
+            "_migrate_add_last_compiled_at",
+            "_migrate_add_related_keys",
+            "_migrate_decision_records_target_kind",
+            "_migrate_decision_records_provider_route",
+            "_migrate_add_access_count",
+            "_migrate_memory_relationships",
+            "_migrate_vault_key_provenance",
+            "_migrate_workflow_index",
+            "_migrate_workflow_outcome_indexes",
+        ):
+            token = database_module._RUNNING_LEGACY_MIGRATION.set(True)
+            try:
+                getattr(database_module, migrator_name)()
+            finally:
+                database_module._RUNNING_LEGACY_MIGRATION.reset(token)
+    finally:
+        holder.execute("ROLLBACK")
+        holder.close()
+
+
+@pytest.mark.parametrize("related_keys", ["source", "missing", "invalid key!"])
+def test_unresolvable_related_keys_do_not_request_write_lock(schema_db, monkeypatch, related_keys):
+    database_module.init_db()
+    with sqlite3.connect(schema_db) as connection:
+        connection.execute(
+            "INSERT INTO memory_metadata "
+            "(id,key,memory_type,scope,scope_id,source_kind,file_path,tags,access_count,related_keys) "
+            "VALUES (?,?,?,?,?,?,?,?,0,?)",
+            ("source", "source", "project", "global", None, "native", "/source", "", related_keys),
+        )
+    holder = sqlite3.connect(schema_db, isolation_level=None)
+    holder.execute("BEGIN IMMEDIATE")
+    real_connect = sqlite3.connect
+
+    def quick_connect(*args, **kwargs):
+        kwargs["timeout"] = 0.05
+        return real_connect(*args, **kwargs)
+
+    monkeypatch.setattr(sqlite3, "connect", quick_connect)
+    token = database_module._RUNNING_LEGACY_MIGRATION.set(True)
+    try:
+        database_module._migrate_memory_relationships()
+    finally:
+        database_module._RUNNING_LEGACY_MIGRATION.reset(token)
+        holder.execute("ROLLBACK")
+        holder.close()
+
+
+def test_resolvable_related_keys_request_write_lock(schema_db, monkeypatch):
+    database_module.init_db()
+    with sqlite3.connect(schema_db) as connection:
+        for key, related_keys in (("source", "target"), ("target", None)):
+            connection.execute(
+                "INSERT INTO memory_metadata "
+                "(id,key,memory_type,scope,scope_id,source_kind,file_path,tags,access_count,related_keys) "
+                "VALUES (?,?,?,?,?,?,?,?,0,?)",
+                (key, key, "project", "global", None, "native", f"/{key}", "", related_keys),
+            )
+    holder = sqlite3.connect(schema_db, isolation_level=None)
+    holder.execute("BEGIN IMMEDIATE")
+    real_connect = sqlite3.connect
+    statements = []
+
+    class TracedConnection(sqlite3.Connection):
+        def execute(self, sql, *args, **kwargs):
+            statements.append(sql)
+            return super().execute(sql, *args, **kwargs)
+
+    def quick_connect(*args, **kwargs):
+        kwargs["timeout"] = 0.05
+        kwargs["factory"] = TracedConnection
+        return real_connect(*args, **kwargs)
+
+    monkeypatch.setattr(sqlite3, "connect", quick_connect)
+    token = database_module._RUNNING_LEGACY_MIGRATION.set(True)
+    try:
+        with pytest.raises(sqlite3.OperationalError, match="database is locked"):
+            database_module._migrate_memory_relationships()
+        assert "BEGIN IMMEDIATE" in statements
+    finally:
+        database_module._RUNNING_LEGACY_MIGRATION.reset(token)
+        holder.execute("ROLLBACK")
+        holder.close()
+
+
+def test_backfill_probe_import_failure_fails_safe(schema_db, monkeypatch):
+    database_module.init_db()
+    monkeypatch.setitem(sys.modules, "cli_agent_orchestrator.services.memory_service", None)
+    with sqlite3.connect(schema_db) as connection:
+        assert database_module._legacy_relationship_backfill_pending(connection) is True
+
+
+def test_memory_metadata_read_failure_propagates_under_runner(schema_db):
+    database_module.init_db()
+
+    class FailedRead:
+        def execute(self, sql, *args):
+            raise sqlite3.OperationalError("memory_metadata read failed")
+
+    token = database_module._RUNNING_LEGACY_MIGRATION.set(True)
+    try:
+        with pytest.raises(sqlite3.OperationalError, match="memory_metadata read failed"):
+            database_module._backfill_legacy_related_keys(FailedRead())
+    finally:
+        database_module._RUNNING_LEGACY_MIGRATION.reset(token)
+
+
+@pytest.mark.parametrize(
+    "migrator_name",
+    (
+        "_migrate_terminals_schema",
+        "_migrate_add_access_count",
+        "_migrate_memory_indexes",
+        "_migrate_workflow_index",
+        "_migrate_workflow_run",
+        "_migrate_workflow_run_step",
+        "_migrate_workflow_run_indexes",
+        "_migrate_workflow_outcome_indexes",
+        "_migrate_memory_relationships",
+        "_migrate_decision_records_provider_route",
+        "_migrate_decision_records_match",
+        "_migrate_vault_key_provenance",
+    ),
+)
+def test_every_multi_ddl_migrator_rolls_back_second_statement(
+    schema_db, monkeypatch, migrator_name
+):
+    database_module.init_db()
+    prepare = {
+        "_migrate_terminals_schema": (
+            "ALTER TABLE terminals DROP COLUMN description",
+            "ALTER TABLE terminals DROP COLUMN allowed_tools",
+        ),
+        "_migrate_add_access_count": (
+            "ALTER TABLE memory_metadata DROP COLUMN access_count",
+            "ALTER TABLE memory_metadata DROP COLUMN last_accessed_at",
+        ),
+        "_migrate_memory_indexes": ("DROP INDEX idx_memory_scope", "DROP INDEX idx_memory_updated"),
+        "_migrate_workflow_index": (
+            "DROP TABLE workflow_index",
+            "CREATE TABLE workflow_index (name TEXT PRIMARY KEY, source_path TEXT NOT NULL, mode TEXT NOT NULL, step_count INTEGER NOT NULL, description TEXT NOT NULL DEFAULT '', indexed_at TEXT NOT NULL)",
+        ),
+        "_migrate_workflow_run": (
+            "ALTER TABLE workflow_run DROP COLUMN kind",
+            "ALTER TABLE workflow_run DROP COLUMN caller_id",
+        ),
+        "_migrate_workflow_run_step": (
+            "ALTER TABLE workflow_run_step DROP COLUMN error_kind",
+            "ALTER TABLE workflow_run_step DROP COLUMN result_json",
+        ),
+        "_migrate_workflow_run_indexes": (
+            "DROP INDEX idx_workflow_run_started_at",
+            "DROP INDEX idx_workflow_run_state",
+        ),
+        "_migrate_workflow_outcome_indexes": (
+            "DROP INDEX idx_outcome_session",
+            "DROP INDEX idx_outcome_agent",
+        ),
+        "_migrate_memory_relationships": (
+            "DROP INDEX idx_memory_rel_lookup",
+            "DROP TABLE memory_relationships",
+        ),
+        "_migrate_decision_records_provider_route": (
+            "ALTER TABLE decision_records DROP COLUMN options",
+            "ALTER TABLE decision_records DROP COLUMN fallback_enforcement",
+        ),
+        "_migrate_decision_records_match": (
+            "ALTER TABLE decision_records DROP COLUMN match_rule",
+            "ALTER TABLE decision_records DROP COLUMN match_needs",
+        ),
+        "_migrate_vault_key_provenance": (
+            "ALTER TABLE vault_note DROP COLUMN key_source",
+            "ALTER TABLE vault_note DROP COLUMN key_source_reason",
+        ),
+    }
+    with sqlite3.connect(schema_db) as connection:
+        for statement in prepare[migrator_name]:
+            connection.execute(statement)
+        if migrator_name == "_migrate_workflow_index":
+            connection.execute("INSERT INTO workflow_index VALUES ('w', 'p', 'yaml', 1, '', 'now')")
+    with sqlite3.connect(schema_db) as connection:
+        schema_before = connection.execute(
+            "SELECT type,name,sql FROM sqlite_master ORDER BY name"
+        ).fetchall()
+        table = (
+            "workflow_index" if migrator_name == "_migrate_workflow_index" else "memory_metadata"
+        )
+        data_before = connection.execute(f"SELECT * FROM {table}").fetchall()
+    real_connect = sqlite3.connect
+    attempts = 0
+
+    class FailingConnection(sqlite3.Connection):
+        def execute(self, sql, *args, **kwargs):
+            nonlocal attempts
+            if sql.lstrip().upper().startswith(("ALTER", "CREATE", "DROP")):
+                existing = False
+                if "IF NOT EXISTS " in sql.upper():
+                    name = sql.upper().split("IF NOT EXISTS ", 1)[1].split()[0]
+                    existing = (
+                        super()
+                        .execute("SELECT 1 FROM sqlite_master WHERE name=?", (name.lower(),))
+                        .fetchone()
+                        is not None
+                    )
+                if not existing:
+                    attempts += 1
+                    if attempts == 2:
+                        sql = "ALTER TABLE __no_such_table ADD COLUMN x TEXT"
+            return super().execute(sql, *args, **kwargs)
+
+    def failing_connect(*args, **kwargs):
+        if str(args[0]) == str(schema_db):
+            kwargs["factory"] = FailingConnection
+        return real_connect(*args, **kwargs)
+
+    monkeypatch.setattr(sqlite3, "connect", failing_connect)
+    token = database_module._RUNNING_LEGACY_MIGRATION.set(True)
+    try:
+        with pytest.raises(sqlite3.OperationalError, match="no such table"):
+            getattr(database_module, migrator_name)()
+    finally:
+        database_module._RUNNING_LEGACY_MIGRATION.reset(token)
+        monkeypatch.setattr(sqlite3, "connect", real_connect)
+    assert attempts >= 2
+    with sqlite3.connect(schema_db) as connection:
+        assert (
+            connection.execute("SELECT type,name,sql FROM sqlite_master ORDER BY name").fetchall()
+            == schema_before
+        )
+        assert connection.execute(f"SELECT * FROM {table}").fetchall() == data_before
+
+
+def test_relationship_backfill_failure_rolls_back_ddl(schema_db, monkeypatch):
+    database_module.init_db()
+    with sqlite3.connect(schema_db) as connection:
+        connection.execute("DROP TABLE memory_relationships")
+        for item, related in (("source", "target"), ("target", "")):
+            connection.execute(
+                "INSERT INTO memory_metadata (id,key,memory_type,scope,scope_id,source_kind,file_path,tags,access_count,related_keys) "
+                "VALUES (?,?,?,?,?,?,?,?,0,?)",
+                (item, item, "project", "global", None, "native", f"/{item}", "", related),
+            )
+    real_connect = sqlite3.connect
+
+    class FailingConnection(sqlite3.Connection):
+        def execute(self, sql, *args, **kwargs):
+            if sql.lstrip().upper().startswith("INSERT INTO MEMORY_RELATIONSHIPS"):
+                return super().execute("INSERT INTO __no_such_table VALUES (1)")
+            return super().execute(sql, *args, **kwargs)
+
+    def failing_connect(*args, **kwargs):
+        if str(args[0]) == str(schema_db):
+            kwargs["factory"] = FailingConnection
+        return real_connect(*args, **kwargs)
+
+    monkeypatch.setattr(sqlite3, "connect", failing_connect)
+    token = database_module._RUNNING_LEGACY_MIGRATION.set(True)
+    try:
+        with pytest.raises(sqlite3.OperationalError, match="no such table"):
+            database_module._migrate_memory_relationships()
+    finally:
+        database_module._RUNNING_LEGACY_MIGRATION.reset(token)
+        monkeypatch.setattr(sqlite3, "connect", real_connect)
+    with sqlite3.connect(schema_db) as connection:
+        assert (
+            connection.execute(
+                "SELECT 1 FROM sqlite_master WHERE name='memory_relationships'"
+            ).fetchone()
+            is None
+        )
+
+
+def test_memory_uniqueness_duplicate_is_repairable_on_restart(schema_db, caplog):
+    database_module.init_db()
+    with sqlite3.connect(schema_db) as connection:
+        connection.execute("DROP INDEX IF EXISTS uq_memory_key_scope_null")
+        for item in ("duplicate1", "duplicate2"):
+            connection.execute(
+                "INSERT INTO memory_metadata (id,key,memory_type,scope,scope_id,source_kind,file_path,tags,access_count) "
+                "VALUES (?,?,?,?,?,?,?,?,0)",
+                (item, "duplicate", "project", "global", None, "native", f"/{item}", ""),
+            )
+    database_module.init_db()
+    assert "cao memory repair" in caplog.text
+    assert records(schema_db)[0][1] == "applied"
 
 
 @pytest.fixture
@@ -135,8 +915,12 @@ def test_missing_required_unique_index_refuses_start(schema_db, monkeypatch):
     with sqlite3.connect(schema_db) as connection:
         connection.execute("DROP INDEX uq_memory_rel")
     monkeypatch.setattr(database_module, "_migrate_memory_relationships", lambda: None)
-    with pytest.raises(migrations.MigrationFailedError, match="memory_relationships.uq_memory_rel"):
+    with pytest.raises(
+        migrations.MigrationFailedError, match="memory_relationships.uq_memory_rel"
+    ) as refusal:
         database_module.init_db()
+    assert "restore" not in str(refusal.value).lower()
+    assert "the CAO 3.x release run before this one" in str(refusal.value)
 
 
 def test_missing_nonunique_index_only_warns(schema_db, monkeypatch, caplog):

@@ -20,6 +20,8 @@ from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 from typing import Callable, Iterator
 
+from sqlalchemy.exc import DBAPIError
+
 from cli_agent_orchestrator import constants
 from cli_agent_orchestrator.clients.schema_manifest import (
     NONUNIQUE_INDEXES_V1,
@@ -66,6 +68,10 @@ class MigrationFailedError(SchemaError):
     """A migration failed before its version was stamped."""
 
 
+class LegacyMigratorError(SchemaError):
+    """A legacy schema step failed independently of manifest verification."""
+
+
 class SchemaBackupError(SchemaError):
     """A consistent snapshot could not be made."""
 
@@ -90,7 +96,14 @@ class Migration:
 def _apply_baseline(connection: sqlite3.Connection) -> None:
     from cli_agent_orchestrator.clients import database
 
-    database._apply_legacy_schema()
+    token = database._RUNNING_LEGACY_MIGRATION.set(True)
+    try:
+        try:
+            database._apply_legacy_schema()
+        except Exception as error:
+            raise LegacyMigratorError(str(error)) from error
+    finally:
+        database._RUNNING_LEGACY_MIGRATION.reset(token)
     _verify_manifest(connection)
 
 
@@ -107,6 +120,19 @@ def _writer_version() -> str:
         return version("cli-agent-orchestrator")
     except PackageNotFoundError:
         return "unknown"
+
+
+def _sqlite_cause(error: BaseException) -> sqlite3.DatabaseError | None:
+    seen: set[int] = set()
+    current: BaseException | None = error
+    while current is not None and id(current) not in seen:
+        seen.add(id(current))
+        if isinstance(current, sqlite3.DatabaseError):
+            return current
+        if isinstance(current, DBAPIError) and isinstance(current.orig, sqlite3.DatabaseError):
+            return current.orig
+        current = current.__cause__
+    return None
 
 
 @contextmanager
@@ -417,10 +443,11 @@ def migrate(*, caller: str = "cli") -> None:
                 except Exception as error:
                     if step.transactional and connection.in_transaction:
                         connection.execute("ROLLBACK")
-                    if isinstance(error, sqlite3.DatabaseError):
-                        refusal = _schema_read_error(error, path)
+                    cause = _sqlite_cause(error)
+                    if cause is not None:
+                        refusal = _schema_read_error(cause, path)
                         if isinstance(refusal, SchemaRetryableError):
-                            raise refusal from error
+                            raise refusal from cause
                     raise MigrationFailedError(
                         f"Migration {step.version} ({step.name}) failed: {error}; "
                         f"restore {backup_path or 'a known-good backup'} "
@@ -429,15 +456,31 @@ def migrate(*, caller: str = "cli") -> None:
             if HEAD == 1 and current == 1:
                 try:
                     _apply_baseline(connection)
-                except Exception as error:
-                    if isinstance(error, sqlite3.DatabaseError):
-                        refusal = _schema_read_error(error, path)
+                except LegacyMigratorError as error:
+                    cause = _sqlite_cause(error)
+                    if cause is not None:
+                        refusal = _schema_read_error(cause, path)
                         if isinstance(refusal, SchemaRetryableError):
-                            raise refusal from error
+                            raise refusal from cause
                     raise MigrationFailedError(
-                        f"Baseline verification failed: {error}; restore "
-                        f"{backup_path or 'a known-good backup'} "
-                        f"(see docs/updating.md); database: {path}"
+                        f"Legacy schema step failed: {error}; the failed step may be partly applied, "
+                        "and earlier legacy steps of this start may already be committed. Retry; "
+                        "if it fails again, reinstall the CAO 3.x release run before this one; "
+                        "if this release applied the baseline, do not downgrade. Report this "
+                        "(see docs/updating.md); "
+                        f"database: {path}"
+                    ) from error
+                except Exception as error:
+                    cause = _sqlite_cause(error)
+                    if cause is not None:
+                        refusal = _schema_read_error(cause, path)
+                        if isinstance(refusal, SchemaRetryableError):
+                            raise refusal from cause
+                    raise MigrationFailedError(
+                        f"Baseline verification failed: {error}; do not replace the current "
+                        "database with an older backup. Retry, or reinstall the CAO 3.x release "
+                        "run before this one; if this release applied the baseline, do not downgrade. "
+                        f"Report this (see docs/updating.md); database: {path}"
                     ) from error
             from cli_agent_orchestrator.clients.database import _restrict_db_file_permissions
 
