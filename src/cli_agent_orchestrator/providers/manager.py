@@ -426,6 +426,15 @@ class ProviderManager:
                 logger.info(
                     "Cleaned up restored MiniMax Code provider for terminal: %s", terminal_id
                 )
+            elif metadata and metadata.get("provider") == ProviderType.VIBE.value:
+                # The agent file and the MCP overlay, which holds the servers' env.
+                VibeCliProvider(
+                    terminal_id,
+                    metadata["tmux_session"],
+                    metadata["tmux_window"],
+                    metadata.get("agent_profile"),
+                ).cleanup()
+                logger.info("Cleaned up restored Vibe provider for terminal: %s", terminal_id)
             elif metadata and metadata.get("provider") == ProviderType.KIMI_CLI.value:
                 # Kimi Code copies the operator's credentials, MCP configuration
                 # and Kimi state into a deterministic managed home, so a restart
