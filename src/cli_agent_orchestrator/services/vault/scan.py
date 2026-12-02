@@ -337,7 +337,7 @@ def _discover_candidates(
                         )
                     )
                     continue
-                if is_excluded_relpath(relpath, vault.exclude):
+                if is_excluded_relpath(relpath, vault.exclude, is_dir=True):
                     continue
                 if _first_symlink_component(Path(path), root_path) is not None:
                     notes.append(

@@ -524,7 +524,8 @@ generated packages drift from it — so this table, the packages, and the shippe
 skills cannot disagree for long.
 
 Each package also carries a small **Claude Code compatibility overlay**:
-`.claude-plugin/plugin.json` (identity only, mirrored from `plugin.json`) and,
+`.claude-plugin/plugin.json` (mirrors the `plugin.json` name, version, description and author; author comes
+from `PACKAGE_AUTHOR` because `claude plugin validate --strict` warns without it) and,
 for `cao`, a `.mcp.json` byte-identical to `mcp.json`. Claude Code (verified
 against 2.1.226) discovers `skills/` from the standard layout unchanged but
 reads identity and MCP servers only from those two files; every other client
@@ -618,9 +619,25 @@ codex plugin marketplace add awslabs/cli-agent-orchestrator
 codex plugin add cao@cli-agent-orchestrator
 ```
 
-The same commands work from a shell as `claude plugin marketplace add ...` and
-`claude plugin install ...`. Verified against Claude Code 2.1.328 and Codex CLI
-0.170.0, from a local checkout.
+Claude Code 2.1.275 or later also installs in one step, for example
+`/plugin install cao --marketplace awslabs/cli-agent-orchestrator`. On an older
+version, use the two commands above. Claude Code's
+[changelog](https://github.com/anthropics/claude-code/blob/main/CHANGELOG.md)
+lists the in-session form under 2.1.275 and the shell form,
+`claude plugin install <plugin> --marketplace <source>`, under 2.1.292.
+
+What was run, and where:
+
+- The two-step commands, from a shell as `claude plugin marketplace add ...` and
+  `claude plugin install ...`: Claude Code 2.1.328 and Codex CLI 0.170.0, from a
+  local checkout.
+- The shell form of the one-step command,
+  `claude plugin install cao --marketplace awslabs/cli-agent-orchestrator`, with
+  an empty home directory: Claude Code 2.1.332, from the GitHub repository. It
+  added the `cli-agent-orchestrator` marketplace and installed
+  `cao@cli-agent-orchestrator` 2.5.5.
+- Not run: the in-session `/plugin install ... --marketplace` form, and any
+  Claude Code older than 2.1.328, so the 2.1.275 floor rests on the changelog.
 
 The catalogs are `.claude-plugin/marketplace.json` (Claude Code) and
 `.agents/plugins/marketplace.json` (Codex). The Agent Plugins specification
@@ -721,12 +738,12 @@ a root `.mcp.json`. Both are generated into each package (see
 claude plugin validate ./agent-plugin/cao
 ```
 
-Install it through Claude Code's marketplace flow (see Claude Code's own plugin
-documentation for the current command names), then confirm two things
-independently: the four skills are discovered, and the `cao-ops` server appears
-with its tools callable. With no `cao-server` running, a tool call returns a
-structured error naming the operation and the cause rather than hanging; start
-one and the same call returns real data:
+Install it through Claude Code's marketplace flow (see
+[Install from the marketplace](#install-from-the-marketplace) for the commands),
+then confirm two things independently: the four skills are discovered, and the
+`cao-ops` server appears with its tools callable. With no `cao-server` running,
+a tool call returns a structured error naming the operation and the cause rather
+than hanging; start one and the same call returns real data:
 
 ```sh
 cao-server &                 # then, from the client, call cao-ops list_sessions
