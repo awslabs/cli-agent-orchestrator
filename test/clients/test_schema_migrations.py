@@ -603,6 +603,48 @@ def test_backfill_probe_import_failure_fails_safe(schema_db, monkeypatch):
         assert database_module._legacy_relationship_backfill_pending(connection) is True
 
 
+def test_backfill_import_failure_rolls_back_runner_and_remains_lazy_safe(
+    schema_db, monkeypatch, caplog
+):
+    database_module.init_db()
+    with sqlite3.connect(schema_db) as connection:
+        connection.execute("DROP TABLE memory_relationships")
+        for item, related in (("source", "target"), ("target", "")):
+            connection.execute(
+                "INSERT INTO memory_metadata "
+                "(id,key,memory_type,scope,scope_id,source_kind,file_path,tags,access_count,related_keys) "
+                "VALUES (?,?,?,?,?,?,?,?,0,?)",
+                (item, item, "project", "global", None, "native", f"/{item}", "", related),
+            )
+    monkeypatch.setitem(sys.modules, "cli_agent_orchestrator.services.memory_service", None)
+    with pytest.raises(migrations.MigrationFailedError, match="_migrate_memory_relationships"):
+        database_module.init_db()
+    with sqlite3.connect(schema_db) as connection:
+        assert connection.execute("SELECT count(*) FROM memory_relationships").fetchone()[0] == 0
+    assert records(schema_db)[0][1] == "applied"
+    caplog.set_level("DEBUG", logger=database_module.__name__)
+    with sqlite3.connect(schema_db) as connection:
+        database_module._backfill_legacy_related_keys(connection)
+    assert "backfill skipped (memory_service import)" in caplog.text
+
+
+@pytest.mark.parametrize("retryable", [True, False])
+def test_legacy_refusal_names_failed_step(schema_db, monkeypatch, retryable):
+    database_module.init_db()
+
+    def failing_step():
+        error = sqlite3.OperationalError("database is locked")
+        error.sqlite_errorcode = sqlite3.SQLITE_BUSY if retryable else sqlite3.SQLITE_ERROR
+        raise error
+
+    failing_step.__name__ = "_migrate_memory_indexes"
+    monkeypatch.setattr(database_module, "_migrate_memory_indexes", failing_step)
+    expected = migrations.SchemaRetryableError if retryable else migrations.MigrationFailedError
+    with pytest.raises(expected, match="_migrate_memory_indexes.*database is locked"):
+        database_module.init_db()
+    assert records(schema_db)[0][1] == "applied"
+
+
 def test_memory_metadata_read_failure_propagates_under_runner(schema_db):
     database_module.init_db()
 

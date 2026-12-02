@@ -95,8 +95,10 @@ def test_migrator_appended_last_in_registry():
     import inspect
 
     src = inspect.getsource(db_mod._apply_legacy_schema)
-    assert "_migrate_memory_relationships()" in src
-    assert src.index("_migrate_workflow_run_step()") < src.index("_migrate_memory_relationships()")
+    assert "run_step(_migrate_memory_relationships)" in src
+    assert src.index("run_step(_migrate_workflow_run_step)") < src.index(
+        "run_step(_migrate_memory_relationships)"
+    )
     # Must not issue SQL against the workflow tables. Parse the two functions
     # with ast and drop docstrings (which legitimately reference #504's
     # workflow_run* tables in prose), then assert no remaining code mentions

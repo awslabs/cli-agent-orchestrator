@@ -9,6 +9,7 @@ from datetime import datetime, timedelta, timezone
 from typing import (
     TYPE_CHECKING,
     Any,
+    Callable,
     Dict,
     List,
     NamedTuple,
@@ -1361,52 +1362,60 @@ SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
 
 def _apply_legacy_schema() -> None:
     """Initialize database tables and apply schema migrations."""
-    _migrate_project_aliases_schema()
+    from cli_agent_orchestrator.clients.schema_migrations import LegacyMigratorError
+
+    def run_step(step: Callable[[], None]) -> None:
+        try:
+            step()
+        except Exception as error:
+            raise LegacyMigratorError(f"{step.__name__}: {error}") from error
+
+    run_step(_migrate_project_aliases_schema)
     Base.metadata.create_all(bind=engine)
     _restrict_db_file_permissions()
-    _migrate_terminals_schema()
-    _migrate_add_access_count()
-    _migrate_add_last_compiled_at()
-    _migrate_add_related_keys()
+    run_step(_migrate_terminals_schema)
+    run_step(_migrate_add_access_count)
+    run_step(_migrate_add_last_compiled_at)
+    run_step(_migrate_add_related_keys)
     # Must run after additive legacy-column migrations and before the separate
     # index migrator, which recreates the three secondary indexes after a rebuild.
-    _migrate_memory_source_kind()
-    _migrate_memory_indexes()
-    _migrate_workflow_index()
-    _migrate_workflow_run()
-    _migrate_workflow_run_indexes()
-    _migrate_workflow_run_step()
-    _migrate_workflow_outcome_indexes()
-    _migrate_workflow_run_event()
-    _migrate_workflow_run_seq()
+    run_step(_migrate_memory_source_kind)
+    run_step(_migrate_memory_indexes)
+    run_step(_migrate_workflow_index)
+    run_step(_migrate_workflow_run)
+    run_step(_migrate_workflow_run_indexes)
+    run_step(_migrate_workflow_run_step)
+    run_step(_migrate_workflow_outcome_indexes)
+    run_step(_migrate_workflow_run_event)
+    run_step(_migrate_workflow_run_seq)
     # Appended LAST (issue #511). Disjoint from the workflow_run* tables that
     # #504 also migrates, so registry order is immaterial — never reorder the
     # entries above.
-    _migrate_memory_relationships()
+    run_step(_migrate_memory_relationships)
     # Appended LAST (issue #583 Bolt 2, ``approval-store``). Disjoint from every table above —
     # its own new table, no shared columns — so registry order is immaterial here too.
-    _migrate_workflow_plan_approval()
+    run_step(_migrate_workflow_plan_approval)
     # Add the nullable columns before the exclusion backfill so a pre-existing
     # excluded note can carry its provenance into the durable tombstone.
-    _migrate_vault_key_provenance()
+    run_step(_migrate_vault_key_provenance)
     # Appended LAST (PR #674). Disjoint from every table above except for the
     # one-time backfill read from vault_note.
-    _migrate_vault_exclusions()
+    run_step(_migrate_vault_exclusions)
     # Appended LAST (PR #674 S5). One additive receipt table; no backfill.
-    _migrate_vault_migration_receipts()
+    run_step(_migrate_vault_migration_receipts)
     # Appended LAST (issue #657). Runs after the source_kind table rebuild so
     # the partial index enforces the full PR #674 memory identity.
-    _migrate_memory_scope_null_uniqueness()
+    run_step(_migrate_memory_scope_null_uniqueness)
     # Appended LAST (issue #447, ``handoff_results``). Its own new table, no shared
     # columns with anything above, so registry order is immaterial here too.
-    _migrate_add_handoff_results()
+    run_step(_migrate_add_handoff_results)
     # Appended LAST (issue #1067). One nullable column on decision_records, which
     # create_all made above; no backfill, so registry order is immaterial here too.
-    _migrate_decision_records_target_kind()
+    run_step(_migrate_decision_records_target_kind)
     # Appended LAST (issue #1099). Three nullable decision_records columns, no backfill.
-    _migrate_decision_records_provider_route()
+    run_step(_migrate_decision_records_provider_route)
     # Appended LAST (issue #1199). Eight nullable decision_records columns, no backfill.
-    _migrate_decision_records_match()
+    run_step(_migrate_decision_records_match)
 
 
 def init_db(*, caller: str = "cli") -> None:
@@ -2288,6 +2297,8 @@ def _backfill_legacy_related_keys(conn: Any) -> None:
     try:
         from cli_agent_orchestrator.services.memory_service import MemoryService
     except Exception as e:  # pragma: no cover - import guard
+        if _RUNNING_LEGACY_MIGRATION.get():
+            raise
         logger.debug(f"backfill skipped (memory_service import): {e}")
         return
 
@@ -2465,7 +2476,7 @@ def _migrate_workflow_run() -> None:
     (INV-1/INV-2) and no back-fill is attempted — a manifest records how a run was
     LAUNCHED, which is not recoverable for a run that already started.
 
-    Because this body's failure is silent (see the ``except`` below), the column's
+    Because this body's failure is silent for lazy callers (see the ``except`` below), the column's
     existence is VERIFIED rather than assumed: ``test_workflow_run_columns`` in
     ``test/clients/test_workflow_run_migration.py`` asserts it on a fresh database,
     with its TEXT type and NULL default. A silent failure would otherwise surface
@@ -2558,36 +2569,15 @@ def _migrate_workflow_run_step() -> None:
     fingerprint is legacy-scheme or NULL, so FR-6 already keeps it off the replay
     path and the two guards agree instead of disagreeing.
 
-    Because the failure is silent, the column's existence is VERIFIED rather than
+    Because failure is silent for lazy callers, the column's existence is VERIFIED rather than
     assumed (BR-8): see ``test/services/test_step_result.py`` for the
     ``PRAGMA table_info`` assertion on a fresh database. A silent failure would
     otherwise surface far away as every settle losing its envelope, which the
     replay gate would read as crash-window rows and halt on.
 
-    MERGE NOTE (2026-08-17, #583 x #504). #583's original rationale for adding ONE
-    column rather than three read: "three statements would triple the chance of a
-    partial, silent migration", because this body is wrapped in
-    ``except Exception`` -> ``logger.debug``. **That argument is overtaken by the
-    merge** — #504 independently added three columns to the same silently-failing
-    block, so the combined body now issues FOUR guarded ``ALTER`` statements, not
-    one. The risk #583 minimised is materially larger than either change assumed
-    alone. #583's mitigation (assert the column exists on a fresh database) is
-    therefore MORE load-bearing after this merge. Flagged rather than silently
-    reconciled.
-
-    CORRECTION (2026-08-18, issue #583 Bolt 2, unit ``manifest-column``). The
-    sentence above previously ended by claiming that "#504's three columns have no
-    equivalent assertion". **That claim was false and has been removed.** All three
-    ARE asserted, in ``test/clients/test_workflow_run_migration.py``: ``terminal_id``,
-    ``reprompted`` and ``error_kind`` appear in ``test_workflow_run_step_columns``'s
-    exact ``set(cols) == {...}`` column set, and each carries a nullable check
-    (``[3] == 0``) plus a default check (``[4] == "NULL"``) in the same test. The
-    locations are named here so the denial cannot rot back: a reader who believed it
-    would add a duplicate assertion to close a gap that does not exist. What DOES
-    survive from the note above is the crowding itself — four guarded ``ALTER``
-    statements under one silent ``except`` is a real and growing risk, and adopting a
-    migration framework for it is recorded as a candidate decision (out of scope for
-    a single additive column).
+    All five additive columns are checked by the migration tests. Pending ALTERs
+    run in one transaction; errors propagate under the ordered runner, while
+    lazy callers retain their best-effort behavior.
     """
     import sqlite3
 
