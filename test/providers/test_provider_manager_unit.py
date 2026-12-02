@@ -105,6 +105,40 @@ def test_create_provider_minimax_code_forwards_launch_configuration():
     assert manager.get_provider("t1") is provider
 
 
+def test_create_provider_vibe_forwards_launch_configuration():
+    """The manager passes the model and the effort through to the Vibe provider."""
+    manager = ProviderManager()
+    provider = MagicMock()
+
+    with patch(
+        "cli_agent_orchestrator.providers.manager.VibeCliProvider", return_value=provider
+    ) as provider_cls:
+        result = manager.create_provider(
+            ProviderType.VIBE.value,
+            terminal_id="t1",
+            tmux_session="s1",
+            tmux_window="w1",
+            agent_profile="developer",
+            allowed_tools=["fs_read"],
+            skill_prompt="runtime skill catalog",
+            model="model-x",
+            effort="high",
+        )
+
+    assert result is provider
+    assert manager.get_provider("t1") is provider
+    provider_cls.assert_called_once_with(
+        "t1",
+        "s1",
+        "w1",
+        "developer",
+        ["fs_read"],
+        skill_prompt="runtime skill catalog",
+        model="model-x",
+        effort="high",
+    )
+
+
 def test_create_provider_claude_code_passes_the_ephemeral_flag():
     """Only the caller's flag marks a Claude Code helper's launch."""
     from cli_agent_orchestrator.providers.claude_code import ClaudeCodeProvider

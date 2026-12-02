@@ -342,6 +342,7 @@ As described in [How Tool Restrictions Are Enforced](#how-tool-restrictions-are-
 | **Kimi CLI** | Soft | Security system prompt only |
 | **Qwen Code** | Soft | Security system prompt only; tool calls auto-approved |
 | **MiniMax Code** | Soft | Security bootstrap prompt only |
+| **Mistral Vibe** | Soft | Security system prompt only; tool calls auto-approved |
 | **OMP** | Soft | Security system prompt only |
 | **Codex** | Soft | Security system prompt only |
 | **Antigravity CLI** | Soft | Security system prompt only |

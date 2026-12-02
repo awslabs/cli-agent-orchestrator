@@ -90,6 +90,7 @@ def test_start_prompt_provider_and_kill_switch_docs_match_runtime():
         "grok_cli": "Grok CLI",
         "mcode": "MiniMax Code",
         "qwen_cli": "Qwen Code",
+        "vibe": "Mistral Vibe",
     }
     assert set(expected_provider_names) == RUNTIME_SKILL_PROMPT_PROVIDERS
 

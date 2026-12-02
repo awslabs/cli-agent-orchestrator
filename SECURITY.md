@@ -674,6 +674,7 @@ CAO translates `allowedTools` into each provider's native restriction mechanism:
 | Antigravity CLI | Soft | Security system prompt (no native mechanism) |
 | OMP | Soft | Security system prompt (no native mechanism) |
 | MiniMax Code | Soft | Security bootstrap prompt (no native mechanism) |
+| Mistral Vibe | Soft | Security system prompt in the agent instructions (no native mechanism); launched `--auto-approve` |
 | Kiro CLI | Hard (install time) | `tools` (what the agent can use at all) is written at install time from the resolved `allowedTools`; `--trust-all-tools` only suppresses prompts for the tools that remain; launch-time `--allowed-tools` and role overrides do not change it. A profile installed before this change still carries `tools: ["*"]` until reinstalled, and the launch gate warns |
 | Hermes | None | Launched `--yolo --accept-hooks`; restrict tools inside the Hermes profile |
 | Cursor CLI | None | Launched `--force`; `allowedTools` is not applied |
