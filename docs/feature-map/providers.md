@@ -15,7 +15,7 @@ selection for the first CAO-delivered task. On a v2 launch, provider plugins
 remove existing CAO-managed project-file blocks even if legacy writes are opted
 in; tracked files can appear changed in `git status`.
 
-- **`ProviderType`** (`models/provider.py:4-21`): 13 real providers and `mock_cli`.
+- **`ProviderType`** (`models/provider.py:4-22`): 14 real providers and `mock_cli`.
   Each has one class under `src/cli_agent_orchestrator/providers/`.
 - **Statuses** a provider reports: `IDLE`, `PROCESSING`, `COMPLETED`,
   `WAITING_USER_ANSWER`, `ERROR`. A detector can also return `UNKNOWN`, which means "no
@@ -36,6 +36,7 @@ in; tracked files can appear changed in `git status`.
 | `omp` | `omp` | [omp-cli.md](../omp-cli.md) |
 | `grok_cli` | `grok` | [grok-cli.md](../grok-cli.md) |
 | `mcode` | `mcode` | [minimax-code.md](../minimax-code.md) |
+| `vibe` | `vibe` | [vibe-cli.md](../vibe-cli.md) |
 | `mock_cli` | `mock_cli` (test fixture) | [mock-cli-provider.md](../mock-cli-provider.md) |
 
 Binary names come from `GET /agents/providers` (`api/main.py:4192-4218`).
@@ -137,7 +138,7 @@ Unit tests replay captured screens in `test/providers/fixtures/*_output.txt`.
   fails outside a repo checkout until you add `test/providers/fixtures/bin`
   ([mock-cli-provider.md](../mock-cli-provider.md#design)). It also writes no MCP
   config, so it can't test MCP delivery. The opening list in mock-cli-provider.md names 9
-  providers; there are 13.
+  providers; there are 14.
 
 ## claude_code
 
@@ -220,6 +221,30 @@ Unit tests replay captured screens in `test/providers/fixtures/*_output.txt`.
 - **On a loaded machine, a v3 start can outlast the client's wait.** With
   `provider_init_timeout` above about 90 s, `cao launch` reports a failure while the
   server goes on to start the agent ([kiro-cli.md](../kiro-cli.md#known-limitations)).
+
+## vibe
+
+- **The status comes only from Vibe's OSC 7501 reports; the screen is not read.**
+  With no report yet the status is `unknown` (`providers/vibe_cli.py`,
+  `VibeCliProvider.get_status`). The launch line turns the reports on with
+  `VIBE_EXPERIMENTAL_ENABLE_TAB_STATUS=true`.
+- **After a `cao-server` restart, an idle Vibe terminal reads `unknown`.** Its
+  inbox stays `pending`, and `cao session send` refuses it ("is currently
+  unknown"). The rebuilt provider has seen no report, and Vibe sends one only when
+  its state changes. One `POST /terminals/<terminal-id>/input` starts a turn, and
+  then the pending messages are delivered (measured on 2026-12-02;
+  [vibe-cli.md](../vibe-cli.md#known-limitations)).
+- **A hook retry is not a completion.** When a `post_agent` hook sends a turn back,
+  the pane shows "Requested turn revision" (also in
+  `logs/terminal/<terminal-id>.log`) and the status stays `processing` until Vibe
+  reports `done` for the revised answer.
+- **`mode=last` reads the Vibe session journal, not the pane.** `mode=full` has
+  only Vibe's visible rows. The journal is under `logs/vibe/<terminal-id>/` in the
+  CAO home and stays after the terminal is deleted. After a hook retry, `mode=last`
+  can hold two answers with an empty line between them
+  (`VibeCliProvider.extract_last_message_from_script`).
+- **Tool restrictions are prompt-only.** CAO starts Vibe with `--auto-approve`
+  (`utils/enforcement.py`; [tool-restrictions.md](../tool-restrictions.md#provider-enforcement)).
 
 ## Other providers
 

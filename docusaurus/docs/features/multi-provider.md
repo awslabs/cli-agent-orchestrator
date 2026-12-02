@@ -20,6 +20,7 @@ CAO orchestrates AI coding CLI agents from multiple providers within the same se
 | **Oh My Pi** | `omp` | OMP authenticated model account | [Provider docs](https://github.com/awslabs/cli-agent-orchestrator/blob/main/docs/omp-cli.md) |
 | **Cursor CLI** | `cursor_cli` | Cursor subscription / API key | [Provider docs](https://github.com/awslabs/cli-agent-orchestrator/blob/main/docs/cursor-cli.md) |
 | **Antigravity CLI** | `antigravity_cli` | Google account | [Provider docs](https://github.com/awslabs/cli-agent-orchestrator/blob/main/docs/antigravity-cli.md) |
+| **Mistral Vibe** | `vibe` | Mistral API key (`vibe --setup`) | [Provider docs](https://github.com/awslabs/cli-agent-orchestrator/blob/main/docs/vibe-cli.md) |
 
 ## Specifying a Provider
 
@@ -30,7 +31,8 @@ CAO orchestrates AI coding CLI agents from multiple providers within the same se
 cao launch --agents code_supervisor --provider claude_code
 
 # Valid values: kiro_cli | claude_code | codex | antigravity_cli |
-#              hermes | kimi_cli | copilot_cli | opencode_cli | omp | cursor_cli
+#              hermes | kimi_cli | copilot_cli | opencode_cli | omp | cursor_cli |
+#              vibe
 ```
 
 ### In an agent profile (frontmatter)
@@ -119,6 +121,7 @@ Each provider preserves its native capabilities inside CAO:
 - **Copilot CLI** -- baked-in `.agent.md` skill delivery
 - **OpenCode** -- CAO-managed config root, temporary inbox polling fallback
 - **Oh My Pi** -- native `.omp` configuration and skills preserved; CAO context/MCP are additive
+- **Mistral Vibe** -- `~/.vibe` configuration, hooks and `AGENTS.md` preserved; CAO agent instructions and MCP servers are additive
 
 ## Status Detection
 

@@ -1,0 +1,190 @@
+# Mistral Vibe Provider
+
+CAO supports [Mistral Vibe](https://github.com/mistralai/mistral-vibe) through the
+provider name `vibe`. CAO starts the user's normal interactive Vibe and adds only
+CAO's agent instructions, the profile's MCP servers and a session store for each
+terminal.
+
+## Prerequisites
+
+- Mistral Vibe 3.2 on `PATH` (`vibe --version`); verified on 3.2.0
+- A working Vibe setup: run `vibe` once in a normal terminal (`vibe --setup`
+  sets the API key) and check that it answers
+- tmux, required by CAO's terminal backend
+
+CAO does not install Vibe and does not change `~/.vibe`.
+
+## Quick start
+
+```bash
+cao install developer --provider vibe
+uv run cao-server
+cao launch --agents developer --provider vibe
+```
+
+[`examples/cross-provider/developer_vibe.md`](../examples/cross-provider/developer_vibe.md)
+is the built-in `developer` profile with `provider: vibe`. A supervisor on any
+provider reaches it by name, for example with `handoff` and
+`agent_profile: developer_vibe`:
+
+```bash
+cao install examples/cross-provider/developer_vibe.md
+cao launch --agents code_supervisor --provider claude_code
+```
+
+`--auto-approve` on `cao launch` skips CAO's workspace confirmation only.
+
+### Model and thinking level
+
+The `--model` value of `cao launch`, else the profile's `model`, goes to
+`vibe --model`. Use a model alias from your Vibe configuration. With neither
+value, Vibe uses its `active_model`.
+
+When a launch carries a reasoning effort, CAO passes it to `vibe --thinking`
+(`off`, `low`, `medium`, `high`, `xhigh` or `max`). A plain `cao launch`
+passes no effort.
+
+## What CAO adds to Vibe
+
+The launch line has this form:
+
+```bash
+VIBE_EXPERIMENTAL_ENABLE_TAB_STATUS=true \
+VIBE_SESSION_LOGGING__ENABLED=true \
+VIBE_SESSION_LOGGING__SAVE_DIR=<CAO_HOME_DIR>/logs/vibe/<terminal-id> \
+VIBE_AGENT_PATHS='["<CAO_HOME_DIR>/tmp/vibe/<terminal-id>/agents"]' \
+VIBE_MCP_SERVERS="$(cat <CAO_HOME_DIR>/tmp/vibe/<terminal-id>/mcp.json)" \
+vibe --trust --auto-approve [--model <alias>] [--thinking <level>] --agent cao-<terminal-id>
+```
+
+- `--trust` trusts the working directory for this run only, so Vibe does not
+  ask about the folder.
+- `--auto-approve` runs tool calls without a prompt (see
+  [Tool restrictions](#tool-restrictions-and-approvals)).
+- `--agent cao-<terminal-id>` selects the agent file that CAO writes for the
+  terminal. Its `instructions` hold the profile's system prompt, the skill
+  catalog and, for a restricted profile, CAO's security prompt. Vibe adds them to
+  its own system prompt, so `~/.vibe/AGENTS.md` and the project context stay in
+  use.
+- `VIBE_EXPERIMENTAL_ENABLE_TAB_STATUS` turns on the status reports that CAO
+  reads (see [Status](#status)).
+- The session store moves into the terminal's directory under the CAO logs,
+  where CAO reads the answers (see [Output](#output)).
+- `VIBE_MCP_SERVERS` adds the profile's MCP servers. The shell reads the file
+  when the line runs, so server `env` values stay out of the shell history.
+
+Everything else comes from your normal Vibe setup: `config.toml`, API keys,
+`hooks.toml`, `AGENTS.md`, trusted folders, tools and skills. Your hooks also
+run for CAO workers.
+
+| Path under `CAO_HOME_DIR` | Content | When the terminal is deleted |
+| --- | --- | --- |
+| `tmp/vibe/<terminal-id>/agents/cao-<terminal-id>.toml` | Agent instructions (mode `0600`) | Deleted |
+| `tmp/vibe/<terminal-id>/mcp.json` | MCP servers with their `env` (mode `0600`) | Deleted |
+| `logs/vibe/<terminal-id>/` | Vibe session store, the agent's chat (mode `0700`) | Kept |
+| `logs/vibe/mcp-descriptors/` | Vibe's cache of MCP tool descriptions (no server `env`) | Kept |
+
+## MCP servers and terminal identity
+
+Each stdio server of the profile becomes a Vibe `mcp_servers` entry with
+`command`, `args`, `env` and `cwd`. CAO resolves the command and adds
+`CAO_TERMINAL_ID` and the address of the CAO server (`CAO_API_*`,
+`CAO_HOME_DIR`), so the CAO MCP server calls back the server that started the
+worker.
+
+Vibe merges this list with the servers in your `config.toml` by `name`. Give
+the profile's servers names that your own configuration does not use.
+
+MCP servers of installed [agent plugins](agent-plugins.md) are added at launch
+time, like the profile's own. Vibe's stdio entry has a `cwd` key, so an
+agent-plugin server's working directory is passed as is.
+
+A server with a `url` (HTTP) stops the launch with an error in this version.
+
+## Tool restrictions and approvals
+
+Vibe has no flag that takes CAO's tool vocabulary, so restrictions are
+**prompt-only** for `vibe`. A restricted profile gets CAO's security prompt and
+its allowed tools in the agent instructions, and Vibe runs every tool call
+without a prompt. Do not use `vibe` for security-critical restricted work.
+
+If your configuration still makes Vibe show a permission dialog, the terminal
+reads `WAITING_USER_ANSWER`. CAO holds inbox messages until you answer the
+dialog in the terminal, because an Enter in the dialog would allow the tool call.
+
+## Status
+
+CAO reads Vibe's OSC 7501 reports (`ESC ] 7501 ; state=… ST`) from the raw
+terminal output and keeps a report that is split across two reads. The screen
+text is not read.
+
+| Vibe `state` | CAO status |
+| --- | --- |
+| `idle` / `done` | `IDLE` before the first task, then `COMPLETED` |
+| `working` | `PROCESSING` |
+| `blocked` | `WAITING_USER_ANSWER` |
+| `error` | `ERROR` |
+| no report yet | `UNKNOWN` |
+
+After CAO sends a message, the status stays `PROCESSING` until Vibe reports
+`working`, because the last report belongs to the previous turn. If the pane
+is back at the shell, the status is `ERROR`.
+
+Vibe reports `done` only when the whole turn has ended. When a `post_agent`
+hook sends the turn back for a revision (the pane shows "Requested turn
+revision"), the turn continues and the status stays `PROCESSING`. CAO reports
+`COMPLETED` only after the revised answer.
+
+## Output
+
+The answer comes from the session journal under
+`logs/vibe/<terminal-id>/unified/<session-id>/journal/`, not from the pane.
+Vibe draws in the alternate screen, so the pane history holds only the visible
+rows. `GET /terminals/<terminal-id>/output?mode=last` returns the last assistant
+message after the last user message.
+
+When a hook sent the turn back, the answer of each discarded attempt comes
+first, then the final answer, with an empty line between them. A reply to the
+hook, such as a short status line, then does not hide the answer to the task.
+An answer that only repeats the answer before it is given once.
+
+## Known limitations
+
+- **After a `cao-server` restart, an idle Vibe terminal reads `UNKNOWN`.**
+  Vibe sends a report only when its state changes, and the new server has seen
+  none. Inbox messages to that terminal stay `pending`, and `cao session send`
+  refuses it. Send one message straight to the terminal API:
+
+  ```bash
+  curl -X POST -G "http://localhost:9889/terminals/<terminal-id>/input" \
+    --data-urlencode "message=<message>"
+  ```
+
+  Its turn sends new reports, and then the pending messages are delivered.
+- **The herdr backends are not tested.** If a backend passes no terminal output,
+  no report arrives and the status stays `UNKNOWN`.
+- **HTTP MCP servers are not supported yet.**
+- **No resume.** Each CAO terminal starts a new Vibe session.
+
+## Troubleshooting
+
+**`Mistral Vibe not found`**: install Vibe so that `vibe` is on the `PATH` of
+the shell that tmux starts, then check `vibe --version`.
+
+**The status stays `UNKNOWN`**: look for `ESC ] 7501` reports in the terminal
+log (`logs/terminal/<terminal-id>.log` in the CAO home). After a server
+restart, see [Known limitations](#known-limitations).
+
+**No answer** (`No Vibe session journal`, or `no answer to the last message`):
+look for the journal under `logs/vibe/<terminal-id>/unified/`.
+
+## Testing
+
+```bash
+uv run pytest test/providers/test_vibe_cli_unit.py -v -o "addopts="
+```
+
+The unit tests replay terminal output and session journals recorded from Vibe
+3.2.0. [`VIBE_FIXTURES.md`](../test/providers/fixtures/VIBE_FIXTURES.md) tells
+how they were captured. Record new fixtures before you change the parser for a
+new Vibe release.
