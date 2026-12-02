@@ -48,3 +48,14 @@ def test_recorded_native_id_keeps_only_a_real_string(monkeypatch):
     assert use(None) is None
     assert use(object()) is None
     assert recorded_native_terminal_id("") is None
+
+
+def test_recorded_native_id_skips_backends_without_the_method(monkeypatch):
+    class DuckBackend:
+        pass
+
+    monkeypatch.setattr(
+        "cli_agent_orchestrator.backends.registry.get_backend",
+        lambda: DuckBackend(),
+    )
+    assert recorded_native_terminal_id("abcd1234") is None
