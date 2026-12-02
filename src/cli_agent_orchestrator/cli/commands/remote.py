@@ -73,7 +73,16 @@ def remove_cmd(box: str, yes: bool) -> None:
             click.echo(f"Removed remote box '{box}'.")
             return
         home = Path.home()
-        if has_ssh_artifacts(remote_box, home):
+        try:
+            artifacts_present = has_ssh_artifacts(remote_box, home)
+        except OSError:
+            click.echo(
+                f"SSH config could not be checked; inspect {home / '.ssh' / 'config'} "
+                f"and CAO SSH artifacts for cao-{remote_box.name} manually.",
+                err=True,
+            )
+            artifacts_present = False
+        if artifacts_present:
             action = f"Remove managed SSH entries for cao-{remote_box.name}"
             click.echo(action)
             if not (yes or click.confirm(f"{action}?", default=False)):

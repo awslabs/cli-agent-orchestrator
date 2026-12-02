@@ -114,6 +114,25 @@ def box() -> RemoteBox:
     return RemoteBox("box-1", "i-0123456789abcdef", "us-east-1", "work")
 
 
+def test_managed_hosts_disable_update_host_keys_even_with_global_yes(box, tmp_path):
+    binary = shutil.which("ssh")
+    if binary is None:
+        pytest.skip("OpenSSH client unavailable")
+    config = tmp_path / ".ssh" / "config"
+    config.parent.mkdir()
+    config.write_text("Host *\n  UpdateHostKeys yes\n  HashKnownHosts no\n", encoding="utf-8")
+    update_ssh_config(box, tmp_path)
+    for alias in ("cao-box-1", "cao-box-1-dash"):
+        result = subprocess.run(
+            [binary, "-G", "-F", str(config), alias],
+            capture_output=True,
+            text=True,
+            check=True,
+            timeout=5,
+        )
+        assert "updatehostkeys false" in result.stdout.lower()
+
+
 def test_config_create_update_idempotence_backup_mode_and_preservation(box, tmp_path):
     ssh = tmp_path / ".ssh"
     ssh.mkdir()
@@ -289,13 +308,141 @@ def test_remove_reports_ssh_cleanup_errors(box, tmp_path, monkeypatch, invalid):
             encoding="utf-8",
         )
     result = CliRunner().invoke(cli, ["remote", "remove", box.name, "--yes"])
-    assert result.exit_code == 1
+    assert result.exit_code == (0 if invalid else 1)
     assert "Traceback" not in result.output
     if invalid:
-        assert "codec" in result.output
+        assert "Removed remote box" in result.output
     else:
         assert result.output.count("SSH config has") == 1
-    assert registry.load(box.name) == box
+    if not invalid:
+        assert registry.load(box.name) == box
+
+
+def test_remove_unreadable_config_still_unregisters(box, tmp_path, monkeypatch):
+    from cli_agent_orchestrator.services.remote import registry
+
+    monkeypatch.setattr(registry, "CAO_HOME_DIR", tmp_path / "cao")
+    monkeypatch.setattr("cli_agent_orchestrator.cli.commands.remote.Path.home", lambda: tmp_path)
+    registry.save(box)
+    config = tmp_path / ".ssh" / "config"
+    config.mkdir(parents=True)
+    result = CliRunner().invoke(cli, ["remote", "remove", box.name, "--yes"])
+    assert result.exit_code == 0
+    assert "could not be checked" in result.output
+    assert "config" in result.output
+    assert not registry.path_for(box.name).exists()
+
+
+def test_remove_latin1_managed_block_preserves_other_bytes(box, tmp_path, monkeypatch):
+    from cli_agent_orchestrator.services.remote import registry
+
+    monkeypatch.setattr(registry, "CAO_HOME_DIR", tmp_path / "cao")
+    monkeypatch.setattr("cli_agent_orchestrator.cli.commands.remote.Path.home", lambda: tmp_path)
+    registry.save(box)
+    config = tmp_path / ".ssh" / "config"
+    update_ssh_config(box, tmp_path)
+    config.write_bytes(config.read_bytes() + b"Host example\n  # caf\xe9\n")
+    result = CliRunner().invoke(cli, ["remote", "remove", box.name, "--yes"])
+    assert result.exit_code == 0
+    assert config.read_bytes() == b"Host example\n  # caf\xe9\n"
+    assert not registry.path_for(box.name).exists()
+
+
+@pytest.mark.parametrize("fail_health", [False, True])
+def test_cli_connect_exits_nonzero_on_decline_or_final_health_failure(
+    box, tmp_path, monkeypatch, fail_health
+):
+    from cli_agent_orchestrator.services.remote import registry
+
+    monkeypatch.setattr(registry, "CAO_HOME_DIR", tmp_path / "cao")
+    monkeypatch.setattr("cli_agent_orchestrator.cli.commands.remote.Path.home", lambda: tmp_path)
+    registry.save(box)
+    runner = CheckRunner(box, tmp_path)
+    original_run = runner.run
+
+    def health_failure(argv, timeout=15.0):
+        if fail_health and "http://127.0.0.1:9889/health" in argv:
+            return RunResult(1, stderr="example health failure")
+        return original_run(argv, timeout)
+
+    monkeypatch.setattr(runner, "run", health_failure)
+    monkeypatch.setattr("cli_agent_orchestrator.cli.commands.remote.Runner", lambda: runner)
+    arguments = ["remote", "connect", box.name, "--no-attach"]
+    if fail_health:
+        arguments.append("--yes")
+    result = CliRunner().invoke(cli, arguments, input="n\n")
+    assert result.exit_code == 1
+    assert "Ready:" not in result.output
+    if fail_health:
+        assert "FIX  cao-server /health:" in result.output
+        assert any("true" in argv and argv[0] == "ssh" for argv in runner.argv)
+    else:
+        assert not runner.interactive
+
+
+def test_missing_ssh_blocks_connect_before_changes(box, tmp_path):
+    runner = CheckRunner(box, tmp_path)
+    original_run = runner.run
+
+    def missing_ssh(argv, timeout=15.0):
+        if tuple(argv) == ("ssh", "-o", "ForwardAgent=no", "-V"):
+            return RunResult(1, stderr="not installed")
+        return original_run(argv, timeout)
+
+    runner.run = missing_ssh
+    messages = []
+    assert connect(box, runner, tmp_path, lambda _: True, messages.append, no_attach=True) == 1
+    assert any("install OpenSSH" in message for message in messages)
+    assert not (tmp_path / ".ssh").exists()
+    assert not runner.interactive
+    assert not any("send-command" in argv for argv in runner.argv)
+
+
+def test_ssm_failed_invocation_reports_stderr_and_response_code(box):
+    runner = FakeRunner()
+    original_run = runner.run
+
+    def failed(argv, timeout=15.0):
+        if "get-command-invocation" in argv:
+            return RunResult(
+                0,
+                json.dumps(
+                    {
+                        "Status": "Failed",
+                        "ResponseCode": 23,
+                        "StandardErrorContent": "example failure",
+                    }
+                ),
+            )
+        return original_run(argv, timeout)
+
+    runner.run = failed
+    with pytest.raises(ConnectError, match="example failure.*23|23.*example failure"):
+        _run_command(runner, box, "true")
+
+
+@pytest.mark.parametrize("cancel_fails", [False, True])
+def test_ssm_deadline_cancels_command_and_limits_delivery(box, monkeypatch, cancel_fails):
+    import cli_agent_orchestrator.services.remote.connect as writer
+
+    runner = FakeRunner()
+    original_run = runner.run
+    commands = []
+
+    def pending(argv, timeout=15.0):
+        commands.append(tuple(argv))
+        if "get-command-invocation" in argv:
+            return RunResult(0, json.dumps({"Status": "InProgress"}))
+        if "cancel-command" in argv:
+            return RunResult(1 if cancel_fails else 0, stderr="example cancel failure")
+        return original_run(argv, timeout)
+
+    runner.run = pending
+    monkeypatch.setattr(writer.time, "sleep", lambda _: None)
+    with pytest.raises(ConnectError, match="SSM Run Command timed out"):
+        _run_command(runner, box, "true", timeout=0.01)
+    assert any("--timeout-seconds" in command for command in commands if "send-command" in command)
+    assert any("cancel-command" in command and "cmd-1" in command for command in commands)
 
 
 def test_encrypted_key_prompts_for_agent_not_install(box, tmp_path, monkeypatch):
@@ -605,10 +752,14 @@ def test_remove_cleanup_file_errors_are_one_line(box, tmp_path, monkeypatch, exc
 
     monkeypatch.setattr("cli_agent_orchestrator.cli.commands.remote.has_ssh_artifacts", fail)
     result = CliRunner().invoke(cli, ["remote", "remove", box.name, "--yes"])
-    assert result.exit_code == 1
+    assert result.exit_code == (0 if isinstance(exception, OSError) else 1)
     assert "Traceback" not in result.output
-    assert str(exception) in result.output
-    assert registry.load(box.name) == box
+    if isinstance(exception, OSError):
+        assert "could not be checked" in result.output
+        assert not registry.path_for(box.name).exists()
+    else:
+        assert str(exception) in result.output
+        assert registry.load(box.name) == box
 
 
 @pytest.mark.parametrize("edit", ["blank", "missing_dash", "moved_main"])
@@ -1030,7 +1181,9 @@ def test_successful_key_install_runs_post_install_recheck(
         4 if recheck_succeeds else 2
     )
     assert any(
-        message.startswith(("OK   ssh: connected", "FIX  ssh: SSH connection failed"))
+        message.startswith(
+            ("OK   ssh-connect: connected", "FIX  ssh-connect: SSH connection failed")
+        )
         for message in messages
     )
 
@@ -1195,7 +1348,7 @@ def test_public_key_command_failure_is_clear_fix(box, tmp_path, monkeypatch, sta
     monkeypatch.setattr("cli_agent_orchestrator.services.remote.connect.check_box", lambda *_: [])
     messages: list[str] = []
     connect(box, runner, tmp_path, lambda _: True, messages.append, no_attach=True)
-    assert any(line == f"FIX  ssh key: SSM Run Command {expected}" for line in messages)
+    assert any(line.startswith(f"FIX  ssh key: SSM Run Command {status}") for line in messages)
 
 
 def test_remove_ssh_artifacts_preserves_other_blocks_and_is_idempotent(box, tmp_path):

@@ -26,6 +26,80 @@ from cli_agent_orchestrator.services.remote.registry import (
 from cli_agent_orchestrator.services.remote.runner import Runner, RunResult
 
 
+@pytest.mark.parametrize(
+    "profile", ["ExampleAccount/ExampleRole", "example:role", "a" * 128, "work"]
+)
+def test_profile_registration_round_trip(profile, tmp_path, monkeypatch):
+    monkeypatch.setattr(registry, "CAO_HOME_DIR", tmp_path / "cao")
+    box = RemoteBox("box-1", "i-0123456789abcdef", "us-east-1", profile)
+    if profile != "work":
+        added = CliRunner().invoke(
+            cli,
+            [
+                "remote",
+                "add",
+                box.name,
+                "--instance-id",
+                box.instance_id,
+                "--region",
+                box.region,
+                "--profile",
+                profile,
+            ],
+        )
+        assert added.exit_code == 0
+    else:
+        registry.save(box)
+    assert registry.load(box.name) == box
+    assert registry.list_boxes() == [box]
+    result = CliRunner().invoke(cli, ["remote", "list"])
+    assert result.exit_code == 0 and profile in result.output
+    monkeypatch.setattr("cli_agent_orchestrator.cli.commands.remote.check_box", lambda *_: [])
+    assert CliRunner().invoke(cli, ["remote", "check", box.name]).exit_code == 0
+
+
+def test_existing_registration_with_legacy_profile_loads(tmp_path, monkeypatch):
+    monkeypatch.setattr(registry, "CAO_HOME_DIR", tmp_path / "cao")
+    target = registry.path_for("box-1")
+    target.parent.mkdir(parents=True)
+    target.write_text(
+        json.dumps(
+            {
+                "name": "box-1",
+                "instance_id": "i-0123456789abcdef",
+                "region": "us-east-1",
+                "profile": ".example-old",
+                "mode": "herdr",
+                "user": "cao-herdr",
+            }
+        ),
+        encoding="utf-8",
+    )
+    assert registry.load("box-1").aws_profile == ".example-old"
+    assert ".example-old" in CliRunner().invoke(cli, ["remote", "list"]).output
+
+
+@pytest.mark.parametrize(
+    "profile",
+    [
+        "bad'quote",
+        'bad"quote',
+        "bad`tick",
+        "bad$var",
+        "bad\\slash",
+        "bad space",
+        "bad\nline",
+        "-leading",
+        "../escape",
+        "a..b",
+        "bad\x00nul",
+    ],
+)
+def test_profile_rejects_shell_and_path_tricks(profile):
+    with pytest.raises(RemoteConfigError):
+        RemoteBox("box-1", "i-0123456789abcdef", "us-east-1", profile)
+
+
 class FakeRunner:
     """Deterministic command seam which records, but never executes, argv."""
 
@@ -131,7 +205,7 @@ def test_every_check_ok_path(box, tmp_path):
     assert [check.name for check in checks] == [
         "aws-cli",
         "session-manager-plugin",
-        "ssh",
+        "ssh-client",
         "herdr",
         "aws-profile",
         "aws-credentials",
@@ -140,7 +214,7 @@ def test_every_check_ok_path(box, tmp_path):
         "ssm",
         "ssh-key",
         "ssh-config",
-        "ssh",
+        "ssh-connect",
         "herdr-version",
         "cao-server /health",
     ]
@@ -151,7 +225,7 @@ def test_every_check_ok_path(box, tmp_path):
     [
         (("aws", "--version"), "aws-cli"),
         (("session-manager-plugin", "--version"), "session-manager-plugin"),
-        (("ssh", "-o", "ForwardAgent=no", "-V"), "ssh"),
+        (("ssh", "-o", "ForwardAgent=no", "-V"), "ssh-client"),
         (("herdr", "--version"), "herdr"),
         (("aws", "configure", "list-profiles"), "aws-profile"),
         (("aws", "sts", "get-caller-identity", "--profile", "work"), "aws-login"),
@@ -249,7 +323,10 @@ def test_long_lived_key_is_fix_and_canary_never_reaches_text_or_json(box, tmp_pa
 @pytest.mark.parametrize(
     ("remote_command", "expected_name"),
     [
-        (("ssh", "-o", "BatchMode=yes", "-o", "ForwardAgent=no", "cao-box-1", "true"), "ssh"),
+        (
+            ("ssh", "-o", "BatchMode=yes", "-o", "ForwardAgent=no", "cao-box-1", "true"),
+            "ssh-connect",
+        ),
         (
             (
                 "ssh",
@@ -283,7 +360,7 @@ def test_remote_fix_paths(box, tmp_path, remote_command, expected_name):
     responses[remote_command] = RunResult(1, stderr="unavailable")
     checks = checks_by_name(check_box(box, FakeRunner(responses), ready_home(tmp_path, box)))
     assert checks[expected_name].status == "FIX"
-    if expected_name == "ssh":
+    if expected_name == "ssh-connect":
         assert checks["cao-server /health"].status == "SKIP"
 
 
@@ -292,7 +369,7 @@ def test_ssh_stage_skips_when_any_earlier_check_fails(box, tmp_path):
     responses[("aws", "--version")] = RunResult(1)
     runner = FakeRunner(responses)
     checks = checks_by_name(check_box(box, runner, ready_home(tmp_path, box)))
-    assert checks["ssh"].status == "SKIP"
+    assert checks["ssh-connect"].status == "SKIP"
     assert checks["cao-server /health"].status == "SKIP"
     assert all("BatchMode=yes" not in argv for argv in runner.argv)
 

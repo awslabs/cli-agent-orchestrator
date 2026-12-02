@@ -12,7 +12,7 @@ from pathlib import Path
 from cli_agent_orchestrator.constants import CAO_HOME_DIR
 
 NAME_RE = re.compile(r"^[a-z0-9-]{1,32}$")
-PROFILE_RE = re.compile(r"^[A-Za-z0-9_.@+-]{1,64}$")
+PROFILE_RE = re.compile(r"^[A-Za-z0-9_.@+][A-Za-z0-9_.@+:/-]{0,255}$")
 INSTANCE_RE = re.compile(r"^i-[0-9a-f]{8,17}$")
 REGION_RE = re.compile(r"^[a-z]{2}(?:-gov)?-[a-z]+-\d+$")
 USER_RE = re.compile(r"^[a-z_][a-z0-9_-]{0,31}$")
@@ -40,8 +40,10 @@ class RemoteBox:
             raise RemoteConfigError("instance id must look like i-0123456789abcdef")
         if not REGION_RE.fullmatch(self.region):
             raise RemoteConfigError("region must look like us-east-1")
-        if not PROFILE_RE.fullmatch(self.aws_profile):
-            raise RemoteConfigError("profile must match [A-Za-z0-9_.@+-]{1,64}")
+        if not PROFILE_RE.fullmatch(self.aws_profile) or ".." in self.aws_profile:
+            raise RemoteConfigError(
+                "profile must be 1-256 safe characters (letters, digits, _ . @ + : / -), without '..'"
+            )
         if self.mode not in {"herdr", "tmux"}:
             raise RemoteConfigError("mode must be herdr or tmux")
         if not self.user:

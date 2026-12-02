@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+import math
 import os
 import re
 import shlex
@@ -35,7 +36,7 @@ def _atomic_write(path: Path, content: str) -> None:
     fd, temporary = tempfile.mkstemp(prefix=f".{path.name}.", dir=path.parent)
     try:
         os.fchmod(fd, 0o600)
-        with os.fdopen(fd, "w", encoding="utf-8", newline="") as handle:
+        with os.fdopen(fd, "w", encoding="utf-8", errors="surrogateescape", newline="") as handle:
             handle.write(content)
             handle.flush()
             os.fsync(handle.fileno())
@@ -64,6 +65,7 @@ def _managed_blocks(box: RemoteBox, newline: str) -> str:
         "  IdentitiesOnly yes",
         "  UserKnownHostsFile ~/.ssh/cao_known_hosts",
         "  StrictHostKeyChecking yes",
+        "  UpdateHostKeys no",
         f"  {proxy}",
         "  ForwardAgent no",
         "  ServerAliveInterval 30",
@@ -210,6 +212,8 @@ def _run_command(runner: Runner, box: RemoteBox, command: str, timeout: float = 
             "send-command",
             "--document-name",
             "AWS-RunShellScript",
+            "--timeout-seconds",
+            str(max(30, math.ceil(timeout))),
             "--instance-ids",
             box.instance_id,
             "--parameters",
@@ -253,11 +257,31 @@ def _run_command(runner: Runner, box: RemoteBox, command: str, timeout: float = 
                 if payload.get("Status") == "Success":
                     return str(payload.get("StandardOutputContent", ""))
                 if payload.get("Status") in {"Failed", "Cancelled", "TimedOut"}:
-                    raise ConnectError("SSM Run Command failed")
+                    stderr = str(payload.get("StandardErrorContent") or "").strip()[:300]
+                    raise ConnectError(
+                        f"SSM Run Command {payload['Status']} (response code "
+                        f"{payload.get('ResponseCode', 'unknown')}): {stderr}"
+                    )
             except json.JSONDecodeError as exc:
                 raise ConnectError("SSM returned invalid command output") from exc
         time.sleep(0.2)
-    raise ConnectError("SSM Run Command timed out")
+    try:
+        runner.run(
+            [
+                "aws",
+                "ssm",
+                "cancel-command",
+                "--command-id",
+                command_id,
+                "--profile",
+                box.aws_profile,
+                "--region",
+                box.region,
+            ],
+        )
+    except Exception:
+        pass
+    raise ConnectError("SSM Run Command timed out (cancellation requested)")
 
 
 def _fingerprint(key: str) -> str:
@@ -339,8 +363,7 @@ def remove_ssh_artifacts(box: RemoteBox, home: Path) -> bool:
     changed = False
     config = (home / ".ssh" / "config").resolve()
     if config.exists():
-        with config.open(encoding="utf-8", newline="") as handle:
-            original = handle.read()
+        original = config.read_bytes().decode("utf-8", errors="surrogateescape")
         updated = _without_spans(original, _managed_spans(original, (host, f"{host}-dash")))
         if updated != original:
             _atomic_write(config.with_name("config.cao-backup"), original)
@@ -362,7 +385,7 @@ def has_ssh_artifacts(box: RemoteBox, home: Path) -> bool:
     host = f"cao-{box.name}"
     config = home / ".ssh" / "config"
     if config.exists():
-        config_text = config.read_text(encoding="utf-8")
+        config_text = config.read_bytes().decode("latin-1")
         if any(
             MARKER.format(host=managed_host) in config_text
             for managed_host in (host, f"{host}-dash")
@@ -407,7 +430,7 @@ def connect(
     for check in checks:
         tell(check.rendered())
     needs_login = any(check.name == "aws-login" and check.status == "FIX" for check in checks)
-    setup_checks = {"aws-login", "ssh-key", "ssh-config", "ssh"}
+    setup_checks = {"aws-login", "ssh-key", "ssh-config", "ssh-connect"}
     if needs_login:
         setup_checks.update({"instance", "ssm"})
     if any(check.status == "FIX" and check.name not in setup_checks for check in checks):
@@ -424,7 +447,7 @@ def connect(
         for check in checks:
             tell(check.rendered())
         if any(
-            check.status == "FIX" and check.name not in {"ssh-key", "ssh-config", "ssh"}
+            check.status == "FIX" and check.name not in {"ssh-key", "ssh-config", "ssh-connect"}
             for check in checks
         ):
             return 1
@@ -510,7 +533,7 @@ def connect(
             return 1
         checks = check_box(box, runner, home)
         for check in checks:
-            if check.name == "ssh":
+            if check.name == "ssh-connect":
                 tell(check.rendered())
                 if check.status == "FIX":
                     return 1

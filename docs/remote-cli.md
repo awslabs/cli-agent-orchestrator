@@ -21,6 +21,8 @@ cao remote remove box
 `add` records the instance, AWS region and profile in CAO's configuration
 directory with owner-only permissions. `--mode herdr` is the default; use
 `--mode tmux` for a tmux-backed box.
+Profile names may contain letters, digits, `_`, `.`, `@`, `+`, `:`, `/`, and `-`
+(up to 256 characters); leading `-` and `..` are not accepted.
 `--user` sets the box's Linux user (default `cao-herdr` or `cao-tmux` for the
 selected mode). `connect` logs in as this user and installs the SSH key in
 that user's `authorized_keys`; it must match `BOX_USER` on the box.
@@ -53,9 +55,13 @@ The first connect and an explicit `--rekey` read the box's host key through SSM
 Run Command; the AWS profile needs `ssm:SendCommand` and
 `ssm:GetCommandInvocation` for those actions. When a valid pin already exists,
 connect uses it without running a root host-key read unless `--rekey` is set.
+Managed SSH hosts disable `UpdateHostKeys` so OpenSSH cannot add other keys
+under the single pinned host-key alias.
 
 `cao remote remove <box>` unregisters the box. If its managed SSH blocks or
 CAO host-key entry exist, it first offers to remove only those entries; `--yes`
 accepts that cleanup. A corrupt registration can still be removed by its valid
 name; SSH cleanup is skipped for corrupt registrations, so inspect their
-artifacts manually.
+artifacts manually. Declining SSH cleanup leaves the registration in place.
+If the SSH config cannot be read, removal still unregisters the box and warns
+you to inspect its SSH artifacts manually.
