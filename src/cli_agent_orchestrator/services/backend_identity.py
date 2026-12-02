@@ -14,7 +14,10 @@ def recorded_native_terminal_id(terminal_id: str) -> Optional[str]:
         return None
     from cli_agent_orchestrator.backends.registry import get_backend
 
-    native_id = get_backend().native_terminal_id(str(terminal_id))
+    # Duck-typed test backends (and any other object that is not a
+    # TerminalBackend) may have no such method. Treat that as "no id".
+    lookup = getattr(get_backend(), "native_terminal_id", None)
+    native_id = lookup(str(terminal_id)) if callable(lookup) else None
     if not isinstance(native_id, str):
         return None
     native_id = native_id.strip()
