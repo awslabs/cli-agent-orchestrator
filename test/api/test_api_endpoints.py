@@ -208,7 +208,7 @@ class TestAgentProviders:
 
         assert response.status_code == 200
         data = response.json()
-        assert len(data) == 13
+        assert len(data) == 14
         names = [p["name"] for p in data]
         assert "kiro_cli" in names
         assert "claude_code" in names
@@ -223,6 +223,7 @@ class TestAgentProviders:
         assert "omp" in names
         assert "grok_cli" in names
         assert "mcode" in names
+        assert "vibe" in names
         for p in data:
             assert p["installed"] is True
 

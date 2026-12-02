@@ -1,0 +1,371 @@
+"""Unit tests for the Mistral Vibe provider.
+
+The status tests replay raw pane bytes recorded from Vibe 3.2.0; the extraction
+tests read a recorded session-journal segment. See ``fixtures/VIBE_FIXTURES.md``.
+"""
+
+import asyncio
+import json
+import re
+import shlex
+import stat
+import subprocess
+import tomllib
+from pathlib import Path
+from unittest.mock import AsyncMock, MagicMock, patch
+
+import pytest
+
+from cli_agent_orchestrator.constants import SECURITY_PROMPT
+from cli_agent_orchestrator.models.agent_profile import AgentProfile
+from cli_agent_orchestrator.models.terminal import TerminalStatus
+from cli_agent_orchestrator.providers.base import OutputExtractionError
+from cli_agent_orchestrator.providers.vibe_cli import ProviderError, VibeCliProvider
+
+MODULE = "cli_agent_orchestrator.providers.vibe_cli"
+FIXTURES_DIR = Path(__file__).parent / "fixtures"
+TWO_TURNS = "vibe_two_turns_hook_retry.raw.txt"
+JOURNAL = "vibe_hook_retry.journal.jsonl"
+REPORT = re.compile(r"\x1b\]7501;state=([a-z]+)[^\x07\x1b]*\x1b\\")
+SIZES = [37, 333, 4096]
+
+PROCESSING = TerminalStatus.PROCESSING
+COMPLETED = TerminalStatus.COMPLETED
+
+
+def load_fixture(name: str) -> str:
+    """Return a recorded fixture as text."""
+    return (FIXTURES_DIR / name).read_text(encoding="utf-8")
+
+
+def report_end(stream: str, state: str, nth: int = 1) -> int:
+    """Return the offset just after the ``nth`` OSC 7501 report of ``state``."""
+    return [m.end() for m in REPORT.finditer(stream) if m.group(1) == state][nth - 1]
+
+
+def make_provider(**kwargs) -> VibeCliProvider:
+    """Return a provider for terminal ``term-1``."""
+    return VibeCliProvider("term-1", "cao-session", "window-0", **kwargs)
+
+
+def make_profile(**kwargs) -> AgentProfile:
+    """Return a profile named ``developer_vibe``."""
+    return AgentProfile(name="developer_vibe", description="test profile", **kwargs)
+
+
+def replay(provider: VibeCliProvider, stream: str, size: int) -> list:
+    """Feed ``stream`` in ``size``-character chunks as StatusMonitor does; return the status changes."""
+    statuses: list = []
+    for start in range(0, len(stream), size):
+        provider.record_status_chunk(stream[start : start + size], epoch=1)
+        status = provider.get_status(stream[: start + size])
+        if not statuses or statuses[-1] != status:
+            statuses.append(status)
+    return statuses
+
+
+def launch(provider: VibeCliProvider, profile=None, which="/usr/bin/vibe") -> str:
+    """Run ``initialize()`` against a fake pane; return the command typed into it."""
+    backend = MagicMock()
+    backend.get_pane_current_command.return_value = "zsh"
+    with (
+        patch(f"{MODULE}.get_backend", return_value=backend),
+        patch(f"{MODULE}.wait_for_shell", AsyncMock(return_value=True)),
+        patch(f"{MODULE}.wait_until_status", AsyncMock(return_value=True)),
+        patch(f"{MODULE}.load_agent_profile", return_value=profile),
+        patch(f"{MODULE}.shutil.which", return_value=which),
+    ):
+        assert asyncio.run(provider.initialize()) is True
+    return backend.send_keys.call_args.args[2]
+
+
+def launch_env(command: str) -> dict:
+    """Run the environment part of a launch command in ``sh``; return the variables it sets."""
+    prefix = command.split(" vibe --", 1)[0]
+    out = subprocess.run(["sh", "-c", f"{prefix} env"], capture_output=True, text=True, check=True)
+    return dict(line.split("=", 1) for line in out.stdout.splitlines() if line.startswith("VIBE_"))
+
+
+@pytest.fixture(autouse=True)
+def native_status_is_unavailable():
+    """Exercise the OSC 7501 detector, not a backend-native shortcut."""
+    with patch.object(VibeCliProvider, "_resolve_native_status", return_value=None):
+        yield
+
+
+@pytest.fixture
+def cao_home(tmp_path, monkeypatch):
+    """Point the provider's ``CAO_HOME_DIR`` and ``LOG_DIR`` at a temporary directory."""
+    monkeypatch.setattr(f"{MODULE}.CAO_HOME_DIR", tmp_path)
+    monkeypatch.setattr(f"{MODULE}.LOG_DIR", tmp_path / "logs")
+    return tmp_path
+
+
+# -- Status from OSC 7501 reports -----------------------------------------
+
+
+@pytest.mark.parametrize("size", SIZES)
+def test_startup_reads_idle(size):
+    """Vibe's first ``idle`` report, before any dispatch, is IDLE."""
+    stream = load_fixture(TWO_TURNS)
+    provider = make_provider()
+    assert replay(provider, stream[: report_end(stream, "idle")], size)[-1] == TerminalStatus.IDLE
+
+
+@pytest.mark.parametrize("size", SIZES)
+def test_hook_retry_turn_completes_only_at_done(size):
+    """A turn that a post_agent hook sends back stays PROCESSING until Vibe reports ``done``."""
+    stream = load_fixture(TWO_TURNS)
+    idle, first_done = report_end(stream, "idle"), report_end(stream, "done", 1)
+    provider = make_provider()
+    provider.record_status_chunk(stream[:idle], epoch=0)
+    provider.mark_input_received()
+    assert replay(provider, stream[idle:first_done], size) == [PROCESSING, COMPLETED]
+
+    provider.mark_input_received()
+    # The first turn's ``done`` is still the last report: no verdict on the new message.
+    assert provider.get_status("") == PROCESSING
+    second = stream[first_done:]
+    done_start = second.index("\x1b]7501;state=done")
+    assert "Requested turn revision" in second[:done_start]
+    assert replay(provider, second[:done_start], size) == [PROCESSING]
+    assert replay(provider, second[done_start:], size)[-1] == COMPLETED
+
+
+@pytest.mark.parametrize("size", SIZES)
+def test_permission_dialog_reads_waiting_user_answer(size):
+    """The ``blocked`` report of the permission dialog is WAITING_USER_ANSWER."""
+    startup = load_fixture("vibe_two_turns_hook_retry.raw.txt")
+    provider = make_provider()
+    provider.record_status_chunk(startup[: report_end(startup, "idle")], epoch=0)
+    provider.mark_input_received()
+    assert replay(provider, load_fixture("vibe_approval_turn.raw.txt"), size) == [
+        PROCESSING,
+        TerminalStatus.WAITING_USER_ANSWER,
+        PROCESSING,
+        COMPLETED,
+    ]
+
+
+@pytest.mark.parametrize("size", SIZES)
+def test_failed_turn_reads_error(size):
+    """The ``error`` report of a failed turn (invalid API key) is ERROR."""
+    stream = load_fixture("vibe_error_turn.raw.txt")
+    idle = report_end(stream, "idle")
+    provider = make_provider()
+    provider.record_status_chunk(stream[:idle], epoch=0)
+    provider.mark_input_received()
+    assert replay(provider, stream[idle:], size) == [PROCESSING, TerminalStatus.ERROR]
+
+
+def test_report_split_at_any_character_is_read():
+    """A report cut by a FIFO read at any position is read once its rest arrives."""
+    stream = load_fixture("vibe_approval_turn.raw.txt")
+    report = re.search(r"\x1b\]7501;state=blocked[^\x1b]*\x1b\\", stream).group(0)
+    for cut in range(1, len(report)):
+        provider = make_provider()
+        provider.record_status_chunk("output" + report[:cut], epoch=1)
+        provider.record_status_chunk(report[cut:], epoch=1)
+        assert provider.get_status("") == TerminalStatus.WAITING_USER_ANSWER, cut
+
+
+def test_shell_prompt_after_vibe_exits_reads_error(cao_home):
+    """When the pane runs the launch shell again, Vibe has exited: ERROR."""
+    provider = make_provider()
+    launch(provider)
+    provider.record_status_chunk("\x1b]7501;state=idle:app=vibe\x1b\\", epoch=0)
+    backend = MagicMock()
+    with patch(f"{MODULE}.get_backend", return_value=backend):
+        backend.get_pane_current_command.return_value = "vibe-rs"
+        assert provider.get_status("") == TerminalStatus.IDLE
+        backend.get_pane_current_command.return_value = "zsh"
+        assert provider.get_status("") == TerminalStatus.ERROR
+
+
+# -- Launch command ----------------------------------------------------------
+
+
+def test_launch_scopes_cao_additions_to_the_terminal(cao_home):
+    """Agent file and MCP overlay live in the terminal's directory, the session next to its logs."""
+    profile = make_profile(
+        system_prompt="You are the developer.",
+        mcpServers={"cao-mcp-server": {"type": "stdio", "command": "cao-mcp-server", "args": []}},
+    )
+    provider = make_provider(agent_profile="developer_vibe", model="mistral-medium", effort="high")
+    command = launch(provider, profile)
+    root = cao_home / "tmp" / "vibe" / "term-1"
+
+    assert shlex.split(command.split(" vibe ", 1)[1]) == [
+        "--trust",
+        "--auto-approve",
+        "--model",
+        "mistral-medium",
+        "--thinking",
+        "high",
+        "--agent",
+        "cao-term-1",
+    ]
+    env = launch_env(command)
+    assert env["VIBE_EXPERIMENTAL_ENABLE_TAB_STATUS"] == "true"
+    assert env["VIBE_SESSION_LOGGING__ENABLED"] == "true"
+    sessions = cao_home / "logs" / "vibe" / "term-1"
+    assert env["VIBE_SESSION_LOGGING__SAVE_DIR"] == str(sessions)
+    assert json.loads(env["VIBE_AGENT_PATHS"]) == [str(root / "agents")]
+
+    agent_file = root / "agents" / "cao-term-1.toml"
+    agent = tomllib.loads(agent_file.read_text(encoding="utf-8"))
+    assert agent["display_name"] == "developer_vibe"
+    assert agent["instructions"] == "You are the developer."
+
+    [server] = json.loads(env["VIBE_MCP_SERVERS"])
+    assert server["name"] == "cao-mcp-server"
+    assert server["transport"] == "stdio"
+    assert server["env"]["CAO_TERMINAL_ID"] == "term-1"
+    # The server entry reaches Vibe through a private file, not the typed command.
+    assert "CAO_TERMINAL_ID" not in command
+    for private in (root, sessions):
+        assert stat.S_IMODE(private.stat().st_mode) == 0o700
+    for private in (agent_file, root / "mcp.json"):
+        assert stat.S_IMODE(private.stat().st_mode) == 0o600
+
+
+def test_launch_without_profile_adds_no_agent_or_servers(cao_home):
+    """Without a profile Vibe starts on the user's own agent and MCP servers."""
+    command = launch(make_provider())
+    assert command.endswith(" vibe --trust --auto-approve")
+    assert "VIBE_AGENT_PATHS" not in command
+    assert "VIBE_MCP_SERVERS" not in command
+
+
+def test_restricted_tools_put_the_security_prompt_first(cao_home):
+    """A restricted tool list reaches Vibe only as prompt text, before the profile prompt."""
+    provider = make_provider(agent_profile="developer_vibe", allowed_tools=["fs_read"])
+    launch(provider, make_profile(system_prompt="Body"))
+    agent_file = cao_home / "tmp" / "vibe" / "term-1" / "agents" / "cao-term-1.toml"
+    instructions = tomllib.loads(agent_file.read_text(encoding="utf-8"))["instructions"]
+    assert instructions.startswith(SECURITY_PROMPT)
+    assert instructions.endswith("Body")
+
+
+def test_url_mcp_server_is_refused(cao_home):
+    """The provider passes only stdio MCP servers and names the one it cannot pass."""
+    profile = make_profile(
+        mcpServers={"remote": {"type": "http", "url": "https://example.test/mcp"}}
+    )
+    with pytest.raises(ProviderError, match="remote"):
+        launch(make_provider(agent_profile="developer_vibe"), profile)
+
+
+def test_missing_binary_is_a_provider_error(cao_home):
+    """Without ``vibe`` on PATH the launch fails before anything is typed."""
+    with pytest.raises(ProviderError, match="not on \\$PATH"):
+        launch(make_provider(), which=None)
+
+
+# -- Answer extraction -------------------------------------------------------
+
+
+def install_journal(cao_home: Path, lines: list, tail: str = "") -> None:
+    """Write ``lines`` as the session journal of terminal ``term-1``, as Vibe lays it out.
+
+    ``tail`` is the start of a line that Vibe is still writing.
+    """
+    journal = cao_home / "logs" / "vibe" / "term-1" / "unified" / "74301e7c" / "journal"
+    journal.mkdir(parents=True)
+    (journal / "0000000000000022.jsonl").write_text("".join(lines) + tail, encoding="utf-8")
+    # Vibe opens the next, empty segment when the turn ends.
+    (journal / "0000000000000075.jsonl").write_text("", encoding="utf-8")
+
+
+def test_hook_retry_keeps_the_answer_it_replaced(cao_home):
+    """After a hook retry, the answer that Vibe discarded comes first, then the final one."""
+    install_journal(cao_home, load_fixture(JOURNAL).splitlines(keepends=True))
+    answer = make_provider().extract_last_message_from_script("pane text")
+    assert answer == "hello-from-probe\n\nSKIPPED"
+
+
+def final_answer_op() -> dict:
+    """Return the fixture's delta that appends the final answer (``SKIPPED``)."""
+    line = next(x for x in load_fixture(JOURNAL).splitlines() if '"SKIPPED"' in x)
+    delta = json.loads(line)["payload"]["delta"]
+    return next(op for op in delta if (op.get("entry") or {}).get("role") == "assistant")
+
+
+def journal_record(op: dict) -> str:
+    """Return one journal line that applies ``op``."""
+    return json.dumps({"type": "projection_delta", "payload": {"delta": [op]}}) + "\n"
+
+
+def later_answer(text: str) -> str:
+    """Return a journal line that appends a later assistant message with ``text``."""
+    op = final_answer_op()
+    op["entry"].update(id="assistant-later", content=[{"type": "text", "text": text}])
+    return journal_record(op)
+
+
+def test_a_line_that_vibe_is_still_writing_is_not_read(cao_home):
+    """The journal is read while Vibe appends to it: an unfinished last line is skipped."""
+    lines = load_fixture(JOURNAL).splitlines(keepends=True)
+    install_journal(cao_home, lines, tail=later_answer("partial")[:60])
+    assert make_provider().extract_last_message_from_script("pane text").endswith("SKIPPED")
+
+
+def test_an_answer_without_text_does_not_replace_the_answer(cao_home):
+    """An assistant message with no text after the answer leaves the answer as it is."""
+    lines = load_fixture(JOURNAL).splitlines(keepends=True)
+    install_journal(cao_home, [*lines, later_answer(" ")])
+    assert make_provider().extract_last_message_from_script("pane text").endswith("SKIPPED")
+
+
+def test_a_removed_answer_is_not_returned(cao_home):
+    """The journal is a projection: an entry that Vibe removes is no longer the answer."""
+    lines = load_fixture(JOURNAL).splitlines(keepends=True)
+    remove = {"op": "remove_entry", "id": final_answer_op()["entry"]["id"]}
+    install_journal(cao_home, [*lines, journal_record(remove)])
+    assert make_provider().extract_last_message_from_script("pane text") == "hello-from-probe"
+
+
+def test_turn_without_an_answer_is_an_extraction_error(cao_home):
+    """A journal that ends after the user message has no answer to return."""
+    lines = load_fixture(JOURNAL).splitlines(keepends=True)
+    user = next(i for i, line in enumerate(lines) if '"role":"user"' in line)
+    install_journal(cao_home, lines[: user + 1])
+    with pytest.raises(OutputExtractionError):
+        make_provider().extract_last_message_from_script("pane text")
+
+
+def test_new_message_after_an_answer_has_no_answer_yet(cao_home):
+    """An answer to an earlier message is never returned for a newer one."""
+    lines = load_fixture(JOURNAL).splitlines(keepends=True)
+    user = next(line for line in lines if '"role":"user"' in line)
+    install_journal(cao_home, [*lines, user])
+    with pytest.raises(OutputExtractionError):
+        make_provider().extract_last_message_from_script("pane text")
+
+
+def test_missing_journal_is_an_extraction_error(cao_home):
+    """Before Vibe writes a journal there is nothing to return."""
+    with pytest.raises(OutputExtractionError):
+        make_provider().extract_last_message_from_script("pane text")
+
+
+# -- Capabilities and lifecycle ----------------------------------------------
+
+
+def test_capabilities():
+    """Model and effort are applied; one Enter submits; input waits while Vibe asks."""
+    assert VibeCliProvider.honors_model(None, None, "mistral-medium") is True
+    assert VibeCliProvider.honors_effort(None, None) is True
+    provider = make_provider()
+    assert provider.paste_enter_count == 1
+    assert provider.blocks_orchestrated_input_while_waiting_user_answer is True
+    assert provider.exit_cli() == "/exit"
+
+
+def test_cleanup_keeps_the_session_and_removes_the_rest(cao_home):
+    """Cleanup deletes the agent file and MCP overlay; the session, the agent's chat, stays."""
+    provider = make_provider(agent_profile="developer_vibe")
+    launch(provider, make_profile(system_prompt="Body"))
+    provider.cleanup()
+    assert not (cao_home / "tmp" / "vibe" / "term-1").exists()
+    assert (cao_home / "logs" / "vibe" / "term-1").is_dir()

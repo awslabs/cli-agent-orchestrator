@@ -892,8 +892,8 @@ Opt into `v2` for task-ranked start notes described below.
 
 CAO normally injects memory without touching the project tree. Interactive
 `cao launch` sessions using a runtime start-prompt provider — Claude Code,
-Codex, Kimi CLI, Antigravity CLI, OMP, Grok CLI, MiniMax Code, or Qwen Code — receive the
-block through that prompt when the launch has no CAO-delivered first message.
+Codex, Kimi CLI, Antigravity CLI, OMP, Grok CLI, MiniMax Code, Qwen Code, or Mistral Vibe —
+receive the block through that prompt when the launch has no CAO-delivered first message.
 Orchestrated launches receive it on their first CAO-delivered message, which
 preserves task-aware context-manager selection in v1; workflow steps stay on the
 frozen first-message route. Providers without either prompt seam, including an

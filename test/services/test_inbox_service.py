@@ -2605,6 +2605,8 @@ class TestInboxRecoveryCoverageByProvider:
         # logged.
         "opencode_cli",
         "mcode",
+        # Vibe has no composer reader and no direct status probe.
+        "vibe",
     }
 
     def test_every_provider_either_reads_its_composer_or_is_listed(self):

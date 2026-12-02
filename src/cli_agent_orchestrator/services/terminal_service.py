@@ -897,6 +897,7 @@ RUNTIME_SKILL_PROMPT_PROVIDERS = {
     ProviderType.OMP.value,
     ProviderType.GROK_CLI.value,
     ProviderType.MINIMAX_CODE.value,
+    ProviderType.VIBE.value,
 }
 
 # Providers that cannot enforce a restricted tool policy natively: either the
