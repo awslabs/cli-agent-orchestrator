@@ -213,9 +213,10 @@ No in-depth entries yet. Facts checked so far:
 - `hermes`: CAO writes no MCP config for it. Configure the CAO MCP server in the Hermes
   profile yourself ([hermes.md](../hermes.md#mcp-configuration)).
 - `opencode_cli`: inbox delivery is polled, logged as `trigger: opencode-poll`
-  (`services/inbox_service.py:1016-1027`). On herdr and herdr-app, a native
-  idle report during init is not treated as ready while the launch shell is
-  still in the foreground; that pane is an in-progress start, not a failed one.
+  (`services/inbox_service.py:1016-1027`). On every backend, an idle report
+  during init is not treated as ready while the launch shell is still in the
+  foreground; that pane is an in-progress start, not a failed one. Once
+  OpenCode has taken the pane, a return to the shell fails immediately.
 - `cursor_cli`: the binary is called `agent` (see above).
 
 Entries for `kimi_cli`, `qwen_cli`, `copilot_cli`, `antigravity_cli`, `omp`, `grok_cli`
