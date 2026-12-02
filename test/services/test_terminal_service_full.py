@@ -389,6 +389,7 @@ class TestCreateTerminal:
             ["fs_read"],
             model=None,
             model_honored=True,
+            backend_native_id=None,
             caller_id=None,
             engine="v2",
             group=None,
