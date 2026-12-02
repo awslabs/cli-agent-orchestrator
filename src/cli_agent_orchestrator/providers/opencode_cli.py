@@ -263,19 +263,24 @@ class OpenCodeCliProvider(BaseProvider):
         output = await asyncio.to_thread(
             get_backend().get_history, self.session_name, self.window_name
         )
-        clean = strip_terminal_escapes(output or "")
+        pane = strip_terminal_escapes(output or "")
         # Shell prompt text may be extended by the echoed launch command, and
         # capture-pane may trim trailing blank rows. Remove unchanged leading
         # rows rather than requiring the entire old capture to be a prefix.
         before = self._startup_history.splitlines()
-        after = clean.splitlines()
+        after = pane.splitlines()
         common = 0
         for old, new in zip(before, after):
             if old.rstrip() != new.rstrip():
                 break
             common += 1
         clean = "\n".join(after[common:])
-        if await asyncio.to_thread(self._exited_to_shell) or self._startup_error(clean):
+        # Still sitting at the launch shell, with no ready frame and no error,
+        # is an in-progress start: herdr may report native IDLE before OpenCode
+        # replaces the shell (#1582). A ready frame on that shell is a veto
+        # (#1018). A recognized error always fails immediately.
+        exited = await asyncio.to_thread(self._exited_to_shell)
+        if self._startup_error(clean) or (exited and self._has_ready_frame(pane)):
             raise ProviderExitedError(
                 "OpenCode failed during initialization. Check the executable on PATH, "
                 "agent installation, model credentials and configuration. Pane tail: "
@@ -348,11 +353,25 @@ class OpenCodeCliProvider(BaseProvider):
         """
         # Native status (herdr): trust the backend's agent state when available;
         # on herdr the buffer is never fed, so buffer parsing can't leave UNKNOWN.
+        # During init, herdr can report IDLE while the launch shell is still in
+        # the foreground (#1582). That is not a ready OpenCode frame.
         native = self._resolve_native_status(output)
-        if native is not None:
-            return native
+        status = (
+            native if native is not None else self._guard_status(self._get_buffer_status(output))
+        )
+        if self._idle_on_launch_shell(status):
+            return TerminalStatus.UNKNOWN
+        return status
 
-        return self._guard_status(self._get_buffer_status(output))
+    def _idle_on_launch_shell(self, status: TerminalStatus) -> bool:
+        return (
+            not self._initialized
+            and status in {TerminalStatus.IDLE, TerminalStatus.COMPLETED}
+            and self._exited_to_shell()
+        )
+
+    def _has_ready_frame(self, output: str) -> bool:
+        return bool(re.search(self.get_idle_pattern_for_log(), output))
 
     def _get_buffer_status(self, output: str) -> TerminalStatus:
         # herdr never pushes a buffer (pipe_pane is a no-op there); read live
