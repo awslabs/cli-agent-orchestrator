@@ -73,10 +73,18 @@ Relevant dependency security controls include:
   exercises worker creation, task execution, cleanup, and the worker-data/state
   layout consumed by Docusaurus. Keep this override until Docusaurus selects a
   fixed version itself.
+- **`websocket-driver`** is overridden to `^0.8.1` (it resolves to `0.8.3`),
+  which fixes CVE-2026-140001 through CVE-2026-140005. `sockjs` 0.3.24, its
+  latest release, still declares `^0.7.4`. `webpack-dev-server` loads `sockjs`
+  only when `webSocketServer: 'sockjs'` is set, so the default dev server uses
+  `ws` instead. A direct `sockjs` echo check (raw and SockJS-framed endpoints,
+  large, fragmented and empty frames) passes on `0.8.3` as it does on `0.7.5`.
+  Keep this override until `sockjs` allows `0.8.x`.
 
 The lockfile also includes upstream security releases for `source-map-js`
-(`1.2.2`), `compression` (`1.8.2`), `proxy-addr` (`2.0.8`), and `joi`
-(`17.13.8`). Source-map regressions cover ordinary mappings, invalid offsets,
+(`1.2.2`), `compression` (`1.8.2`), `proxy-addr` (`2.0.8`), `joi`
+(`17.13.8`), `cross-spawn` (`7.1.2`), `http-proxy-middleware` (`2.0.12`) and
+`ws` (`7.5.14`, `8.23.1`). Source-map regressions cover ordinary mappings, invalid offsets,
 and direct/nested aggregate line limits. Update every affected toolchain rather
 than only the lockfile named by an individual Dependabot PR.
 
