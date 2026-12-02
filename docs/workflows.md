@@ -1189,7 +1189,7 @@ from what was reviewed and still match the same `plan_id`:
   JSON, the shared OpenCode `opencode.json`), they ARE bound: an agent-plugin install or uninstall
   rewrites those files for every installed profile, so it moves every `plan_id`. For the providers that
   receive agent-plugin MCP servers at launch instead (`with_plugin_mcp`: Claude Code, Codex, Copilot,
-  Kimi, Cursor, Grok, OMP, Antigravity, MiniMax), nothing on disk changes for the profile, so adding or
+  Kimi, Cursor, Grok, OMP, Antigravity, MiniMax, Vibe), nothing on disk changes for the profile, so adding or
   removing an agent plugin does not change the `plan_id` there.
 - **Kiro launch inputs `cao install` does not write.** The files a Kiro agent's `resources` point at,
   other than the installed context copy, and the global Kiro `mcp.json` when a profile opts in with

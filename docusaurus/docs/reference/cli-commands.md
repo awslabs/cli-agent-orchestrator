@@ -799,6 +799,7 @@ CAO supports multiple agent providers. Specify a provider with the `--provider` 
 | `hermes` | Hermes |
 | `cursor_cli` | Cursor CLI |
 | `antigravity_cli` | Antigravity CLI |
+| `vibe` | Mistral Vibe |
 
 ### Example
 
