@@ -64,6 +64,8 @@ Each region of the window has one job:
 
 A left sidebar narrower than 160 px draws its rail form, as Herdr's own sidebar does, whatever made it narrow: the fold button, which resizes it to 76 px on macOS and 44 px elsewhere, or a drag of its edge (the least width is 44 px). The fold button keeps the width it leaves. A second press of it, or the `»` at the bottom of the Agents block, gives that width back, or 268 px when none was kept.
 
+![The window with the left sidebar folded to the rail](docs/screenshots/25-rail-sidebar-dark.png)
+
 - **Sessions** is one row of 26 px for each session: its letter badge and its marks, with no header, no `+`, and no text. The tooltip says the name and the state, and a click opens the session as in the full list. The status bar's counts still filter the rows, and when a filter leaves none, one `×` row clears it. At 44 px a row has room for one mark besides the badge, the orange `!` or the green dot when the session has one, else the status mark of its first agent. From 60 px it shows both.
 - **Agents** is one row of 26 px for each agent of the selected session, in the order of the tree: the logo of its program and its status mark, with no name, age, pin, crown, or indentation. The tooltip says the name and the state. The row of the agent you are in is highlighted, and a click puts its terminal in the pane.
 - **The top-left of the window** draws the CAO mark only where it fits, with no text and no search. On macOS the traffic lights fill the 76 px rail, so the row is empty there, as in Herdr's own rail, and the fold button is not drawn on macOS at any rail width. Elsewhere at 44 px the row holds the mark, and from 62 px it holds the fold button too.
