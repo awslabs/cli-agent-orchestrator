@@ -273,7 +273,72 @@ test("extra props reach every CAO block, whatever their JSON type", () => {
   }
 });
 
-for (const anchor of ["sidebar-lists", "work", "work-body", "status"]) {
+// Herdr 0.1.20 redesigned `main`: the sidebar's top row is `sidebar-top` (mod `sheet-side`, part `top`), the lists and the
+// footer are parts of the same mod, the tabs block is `sheet-tabs`, the pane area is a rounded `sheet` row (with Herdr's own
+// `panel` inside it) between two margins, the bottom of `work` is an empty 8 px row `work-bottom`, and there is no `status` block.
+const V20 = JSON.parse(readFileSync(join(here, "test", "fixtures", "main-0.1.20.json"), "utf8"));
+const V20_DROPPED = ["spaces", "agents", "tabs", "work-bottom"];
+
+test("Herdr 0.1.20 main: the window derives, with the lists, the brand row, the top bar, the right sidebar and a status bar", () => {
+  const r = run(V20);
+  assert.equal(r.status, 0, r.stderr);
+  const { json } = r;
+  assert.deepEqual(find(json, "sidebar-lists").children.map((c) => c.id), ["cao-sessions", "cao-agents"]);
+  const top = find(json, "sidebar-top");
+  assert.deepEqual(top.content, { mod: "cao-window-brand", props: PROPS }, "the top-left row says CAO");
+  assert.deepEqual([top.size, top.window_drag], [find(V20, "sidebar-top").size, true], "it keeps Herdr's height and drag strip");
+  assert.deepEqual(find(json, "sidebar-footer"), find(V20, "sidebar-footer"), "the footer stays Herdr's");
+  assert.equal(find(json, "work").children[0].id, "cao-window-tabs");
+  const status = find(json, "status");
+  assert.deepEqual(placeOf(json, "status"), { parent: "work", at: 2, of: 3 }, "the status bar is the last row of work, where the empty bottom row was");
+  assert.deepEqual([status.type, status.size, status.content.mod], ["block", { px: 28 }, "cao-window-status"]);
+  const panel = placeOf(json, "cao-window-panel");
+  assert.equal(panel.parent, "sheet", "the right sidebar sits in the rounded sheet, next to Herdr's own panel");
+  assert.equal(find(json, "sheet").children[panel.at - 1].id, "panel");
+  assert.equal(find(json, "cao-window-panel").hidden, true);
+  for (const id of ["sidebar-top", ...CAO_BLOCKS.filter((i) => i !== "brand")]) {
+    const { section, ...rest } = find(json, id).content.props;
+    assert.deepEqual(rest, PROPS, id);
+  }
+  const out = ids(json);
+  for (const gone of V20_DROPPED) assert.ok(!out.includes(gone), gone);
+  for (const id of ids(V20).filter((i) => !V20_DROPPED.includes(i))) assert.ok(out.includes(id), `lost ${id}`);
+  assert.deepEqual(out.filter((id, i) => out.indexOf(id) !== i), [], "an id appears twice");
+  assert.deepEqual([find(json, "sidebar").min, find(json, "sidebar").max, find(json, "root").resizable], [200, 640, true]);
+  assert.deepEqual(json.options, V20.options, "the layout's own options are kept");
+});
+
+test("Herdr 0.1.20 main: a second run, other props and the toast switch behave as on the earlier shape", () => {
+  const once = run(V20).json;
+  assert.deepEqual(run(once).json, once, "a second run changes nothing");
+  assert.equal(count(once, "status"), 1);
+  const props = { ...PROPS, caoPort: 9777, machine: "box" };
+  const next = run(once, props).json;
+  for (const id of ["sidebar-top", "cao-sessions", "cao-window-panel", "cao-window-tabs", "status"]) assert.deepEqual(find(next, id).content.props.caoPort, 9777, id);
+  assert.deepEqual(ids(next), ids(once));
+  assert.equal(run(V20, PROPS, true).json.toast, "cao-window-toast");
+});
+
+test("Herdr 0.1.20 main: a top row of another part or another mod is left as it is, and only the top part is replaced", () => {
+  const other = structuredClone(V20);
+  find(other, "sidebar-top").content = { mod: "mine", props: { part: "top" } };
+  assert.deepEqual(find(run(other).json, "sidebar-top").content, { mod: "mine", props: { part: "top" } });
+  const part = structuredClone(V20);
+  find(part, "sidebar-top").content.props.part = "foot";
+  assert.deepEqual(find(run(part).json, "sidebar-top").content, { mod: "sheet-side", props: { part: "foot" } });
+  const { json } = run(V20);
+  assert.deepEqual(blocksOf(json).filter((b) => b.content.mod === "sheet-side").map((b) => b.id), ["sidebar-footer"], "only the footer stays on Herdr's sidebar mod");
+});
+
+test("a base with no status block gets one at the bottom of work; a base that has one keeps it where it stands", () => {
+  const noStatus = run(without(BASE, "status"));
+  assert.equal(noStatus.status, 0, noStatus.stderr);
+  assert.deepEqual(placeOf(noStatus.json, "status"), { parent: "work", at: 2, of: 3 });
+  assert.equal(find(noStatus.json, "status").content.mod, "cao-window-status");
+  assert.deepEqual(placeOf(run(BASE).json, "status"), placeOf(BASE, "status"));
+});
+
+for (const anchor of ["sidebar-lists", "work", "work-body"]) {
   test(`a layout without "${anchor}" exits 5, names it and prints nothing`, () => {
     const r = run(without(BASE, anchor));
     assert.equal(r.status, 5);
