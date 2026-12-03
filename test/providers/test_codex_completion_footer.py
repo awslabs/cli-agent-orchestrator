@@ -48,6 +48,7 @@ DISABLED_REFUSAL = [
     "ⓘ This content can’t be shown",
     "  Daybreak is currently off. If you’re doing authorized security work, turn it on and try",
     "  your request again.",
+    "  Learn more: https://help.openai.com/en/articles/20001326",
 ]
 
 
@@ -579,6 +580,41 @@ class TestStatusWithCompletionFooter:
         dismissed = screen(*TASK, *disabled_refusal)
         assert footer_provider().get_status_from_screen(dismissed) == TerminalStatus.COMPLETED
 
+    @pytest.mark.parametrize(
+        "hint",
+        [
+            "enter select · esc back",
+            "tab select · esc back",
+            "ctrl+j select · q back",
+            "^J select · ctrl+x g back",
+            "shift+back tab select · esc back",
+        ],
+    )
+    def test_daybreak_picker_with_remapped_keys_is_waiting_user_answer(self, hint):
+        """Codex draws the picker hint from the user's keymap."""
+        picker = [
+            "  Turn on Daybreak for your next request?",
+            "",
+            "",
+            "› 1. Enable Daybreak",
+            "  2. Not now",
+            "",
+            f"  {hint}",
+        ]
+        frame = [*TASK, *DISABLED_REFUSAL, "", *picker]
+        for rows in (frame, [*frame, STATUS_BAR]):
+            assert (
+                footer_provider().get_status_from_screen(rows) == TerminalStatus.WAITING_USER_ANSWER
+            )
+
+    def test_refusal_does_not_end_turn_while_picker_is_drawn(self):
+        """Codex draws the picker after the refusal, so a frame can show only its
+        title, or the start of a wrapped title. The turn has not ended there."""
+        tool = ["• Ran git diff --stat", "  └ 3 files changed", ""]
+        for title in ("  Turn on Daybreak for your next request?", "  Turn on Daybreak for your"):
+            frame = [*TASK, *tool, *DISABLED_REFUSAL, "", title]
+            assert footer_provider().get_status_from_screen(frame) != TerminalStatus.COMPLETED
+
     def test_clipped_status_bar_daybreak_extraction_and_trailing_notice_cutoff(self):
         """With the status bar clipped, extraction excludes the trailing idle composer
         while preserving genuine submitted prompts, and stops before trailing notices."""
@@ -617,6 +653,17 @@ class TestStatusWithCompletionFooter:
         assert extracted == "\n".join(daybreak)
         assert "Approaching weekly usage limit" not in extracted
         assert "Context compacted" not in extracted
+
+        # Nor is an indented bottom-pane row after a blank row
+        with_background = "\n".join(
+            screen(
+                *TASK,
+                *daybreak,
+                "",
+                "  1 background terminal running · /ps to view · /stop to close",
+            )
+        )
+        assert provider.extract_last_message_from_script(with_background) == "\n".join(daybreak)
 
         # Genuine submitted prompt after an earlier refusal must NOT be stripped as an idle composer
         pending_next_turn = "\n".join([*TASK, *daybreak, "› Follow-up question"])

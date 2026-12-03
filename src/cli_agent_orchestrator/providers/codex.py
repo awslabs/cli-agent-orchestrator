@@ -416,11 +416,14 @@ APPROVAL_PROMPT_PATTERN = (
 # 1-15 whitespace-separated tokens. The bound keeps a same-line prose sentence
 # from bridging an unrelated "Press" to a distant "to confirm".
 # Shared pickers in Codex's bottom pane (such as the Daybreak "Turn on Daybreak
-# for your next request?" picker) draw "enter select · esc back" instead of the
-# sentence (picker_hint_line_for_keymap in bottom_pane/popup_consts.rs).
+# for your next request?" picker) draw "<key> select · <key> back" instead of the
+# sentence, "enter select · esc back" by default (picker_hint_line_for_keymap in
+# bottom_pane/popup_consts.rs). Keys come from the user's keymap: a label is one
+# or two tokens ("back tab"), and a chord is two labels.
+_PICKER_KEY_LABEL = r"(?<!\S)\S+(?:[^\S\n]\S+){0,3}"
 APPROVAL_PROMPT_FOOTER = (
     r"(?:Press \S+(?:[^\S\n]+\S+){0,14} to (?:confirm|cancel|go back|open thread)\b"
-    r"|enter[^\S\n]+select[^\S\n]+·[^\S\n]+esc[^\S\n]+back\b)"
+    rf"|{_PICKER_KEY_LABEL}[^\S\n]+select[^\S\n]+·[^\S\n]+{_PICKER_KEY_LABEL}[^\S\n]+back\b)"
 )
 # One numbered menu option: "› 1. Yes, proceed (y)", "  2. No, ... (esc)". The
 # selection cursor is optional here because it sits on exactly one option at a
@@ -793,21 +796,42 @@ def _find_terminal_content_refusal(turn_text: str) -> Optional[re.Match[str]]:
 
 
 def _extract_content_refusal_cell(text: str, refusal_match: re.Match[str]) -> str:
-    """Return the refusal cell: the ``ⓘ`` row and its indented rows, up to the
-    next column-0 row (a later notice) or the composer."""
+    """Return the refusal cell: the ``ⓘ`` row and its indented rows, up to a
+    blank row, the next column-0 row (a later notice) or the composer."""
     tail = text[refusal_match.start() :]
     idle_after = _strict_idle_prompt_start(tail)
     end_pos = idle_after if idle_after is not None else len(tail)
     first_nl = tail.find("\n", 0, end_pos)
     if first_nl != -1:
         next_cell = re.search(
-            rf"^(?:[^\s]|[^\S\n]*+{IDLE_PROMPT_PATTERN})",
+            rf"^(?:[^\s]|[^\S\n]*+(?:{IDLE_PROMPT_PATTERN}|$))",
             tail[first_nl + 1 : end_pos],
             re.MULTILINE,
         )
         if next_cell is not None:
             end_pos = first_nl + 1 + next_cell.start()
     return tail[:end_pos].strip()
+
+
+# The picker Codex opens after a Disabled refusal (chatwidget/turn_runtime.rs).
+DAYBREAK_PICKER_TITLE = "Turn on Daybreak for your next request?"
+
+
+def _picker_title_under_refusal(frame: str) -> bool:
+    """Whether the Daybreak picker's title is drawn under the last refusal.
+
+    Codex draws the picker after the refusal, so a frame read mid-draw can show
+    the title before the options and hint. A narrow pane wraps the title, so a
+    start of it from "Turn on Daybreak" counts.
+    """
+    matches = list(re.finditer(CONTENT_REFUSAL_CELL_PATTERN, frame, re.MULTILINE))
+    if not matches:
+        return False
+    for row in frame[matches[-1].end() :].splitlines():
+        words = " ".join(row.split())
+        if words.startswith("Turn on Daybreak") and DAYBREAK_PICKER_TITLE.startswith(words):
+            return True
+    return False
 
 
 def _body_rows(text: str) -> list[str]:
@@ -2706,6 +2730,8 @@ class CodexProvider(BaseProvider):
         Without it the turn keeps waiting.
         """
         if _find_terminal_content_refusal(turn_text) is None:
+            return False
+        if _picker_title_under_refusal(frame):
             return False
         with self._dispatch_lock:
             baseline = self._pre_dispatch_body
