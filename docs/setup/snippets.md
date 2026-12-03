@@ -28,22 +28,44 @@ or `cat` a file that can hold a credential. Keep it that way when you adapt them
 Do this before the first settings write:
 
 ```bash
-SETTINGS="$(cao config path)"
-if [ -f "$SETTINGS" ]; then BAK="$SETTINGS.bak.$(date +%s)"; cp "$SETTINGS" "$BAK" && echo "backup: $BAK"; else echo "no settings.json yet: nothing to back up"; fi
+backup_cao_settings() {
+  if ! SETTINGS="$(cao config path)" || [ -z "$SETTINGS" ]; then
+    echo "cao config path failed or returned no path: stop and ask the user" >&2
+    return 1
+  fi
+  if [ -f "$SETTINGS" ]; then
+    BAK="$SETTINGS.bak.$(date +%s)"
+    cp "$SETTINGS" "$BAK" && echo "settings.json at $SETTINGS: backup: $BAK"
+  else
+    echo "no settings.json at $SETTINGS: nothing to back up"
+  fi
+}
+backup_cao_settings
 ```
 
-**What you should see:** `backup: <path>`, or `no settings.json yet: nothing to back up`. Keep the printed backup
-path for the guide's undo step. On a fresh install there's no file, so "restore the backup"
-later means removing the `settings.json` the setup created. Once the user confirms the setup is
-done, delete the `.bak.*` copies: they are plain copies of an operator-only file.
+**What you should see:** `settings.json at <path>: backup: <backup path>`, or
+`no settings.json at <path>: nothing to back up`. If `cao config path` fails or returns no path,
+stop here; do not proceed with setup. Keep the printed paths for the guide's undo step. Only
+when the backup step printed `no settings.json at <path>` may undo remove the file at that
+same path. Once the user confirms the setup is done, delete the `.bak.*` copies: they are plain
+copies of an operator-only file.
 
 **To restore it,** stop the server first (this needs the user's OK), then:
 
 ```bash
 SETTINGS="$(cao config path)"
-BAK='<path printed by the backup step>'
-cp "$BAK" "$SETTINGS"     # or, if there was no backup: rm "$SETTINGS"
+BAK='<backup path printed by the backup step>'
+cp "$BAK" "$SETTINGS"
 ```
+
+Stop if `cao config path` fails, returns nothing, or differs from the settings path printed
+by the backup step. If that step printed `no settings.json at <path>: nothing to back up`
+instead of a backup, remove only the file at that same printed path, and only after confirming
+the current `cao config path` still matches it; never remove a file based on memory alone.
+After any settings write, check through the relevant server API that the server sees it
+(for memory settings, `GET /settings/memory`):
+`cao config path` only reflects this shell, not the server's `CAO_HOME_DIR`. Ask the user
+whether the server was started with `CAO_HOME_DIR` if the API disagrees.
 
 Then start the server again and run the restart checks below.
 
@@ -65,7 +87,7 @@ elif curl -sf "http://127.0.0.1:${PORT}/health" >/dev/null; then
   echo "/health answers but lsof sees no listener: the server may run as another user: stop and ask"
 else
   echo "no cao-server on port $PORT: using the uv tool path, unconfirmed"
-  CAO_PY="$(uv tool dir)/cli-agent-orchestrator/bin/python3"
+  CAO_PY="$(uv tool dir)/cli-agent-orchestrator/bin/python"
 fi
 "$CAO_PY" -c 'import sys, cli_agent_orchestrator as c; print(sys.prefix); print(c.__file__)'
 readlink -f "$(command -v cao)"; readlink -f "$(dirname "$CAO_PY")/cao"
@@ -101,25 +123,31 @@ First, check the server runs from CAO's `uv tool` environment, which is the comm
 If it's another environment (a source checkout's `.venv`, pipx, a plain venv), there's no
 receipt: ask the user how it's managed, and install only the way they say.
 
-Then print the receipt's requirements. The `user:password@` part of a URL and any query string
-other than a lone `rev=<ref>` are hidden. Stop and ask before copying receipt output anywhere:
+Then print the receipt's requirements and the names (never values) of index options. The
+`user:password@` part of a URL and any query string other than a lone `rev=<ref>` are hidden.
+Stop and ask before copying receipt output anywhere:
 
 ```bash
 "$CAO_PY" - "$(uv tool dir)/cli-agent-orchestrator/uv-receipt.toml" <<'EOF'
 import re, sys, tomllib
 with open(sys.argv[1], "rb") as f:
-    requirements = tomllib.load(f)["tool"]["requirements"]
+    tool = tomllib.load(f)["tool"]
+requirements = tool["requirements"]
 for entry in requirements:
     print({k: re.sub(r"\?(?!rev=[^&#]+(?:#|$))[^#]*", "?<redacted>",
                      re.sub(r"//[^/@]*@", "//<redacted>@", v)) if isinstance(v, str) else v
            for k, v in entry.items()})
+index_options = ("index", "index-url", "extra-index-url", "find-links", "no-index")
+print("index options present:", [key for key in index_options if key in tool.get("options", {})])
 EOF
 ```
 
 **What you should see:** one line per requirement, such as
 `{'name': 'cli-agent-orchestrator', 'git': 'https://github.com/awslabs/cli-agent-orchestrator.git'}`.
 An extra is recorded on the `cli-agent-orchestrator` line; a package added with `--with` gets a
-line of its own. Don't `cat` the receipt: a source URL can
+line of its own. `index options present: []` means no index options were found; if any option
+name appears, stop: the reinstall is the user's to run because those settings would not be
+reused. Don't `cat` the receipt: a source URL can
 carry a credential. If any line shows `<redacted>`, stop: a reinstall that copies that source
 is the user's to run, because you can't copy it.
 

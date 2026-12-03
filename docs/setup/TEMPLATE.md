@@ -217,6 +217,10 @@ user step they did, any warning they must remember (for example "re-check after 
   repeat it.
 - **Every step ends with a check that a wrong setup would fail.** "It printed something" is
   not a check.
+- **After a settings write, check through the server API that the server sees it.** For memory
+  settings, use `GET /settings/memory`.
+  `cao config path` reflects the agent's shell, not the server's `CAO_HOME_DIR`; ask the user whether the
+  server was started with `CAO_HOME_DIR` if the API disagrees.
 - **Quote error text exactly**, so the agent can match it.
 - **Probe commands, don't trust versions.**
 - **Env var names only, never values.** Placeholders are `<...>`.

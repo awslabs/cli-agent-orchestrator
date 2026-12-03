@@ -116,8 +116,9 @@ patterns below only apply when that environment is CAO's `uv tool` environment, 
 common case. Follow [Check an add-on is in uv's receipt](setup/snippets.md#check-an-add-on-is-in-uvs-receipt):
 it checks the environment and prints the receipt's requirements, which pattern A copies. If it
 says the server isn't in the uv tool environment, ask the user how it's managed, and install
-only the way they say. If any receipt line shows `<redacted>`, stop: the user must run the
-pattern A reinstall themselves, because you can't copy that source.
+only the way they say. If any receipt line shows `<redacted>` or the receipt prints an index
+option name, stop: the user must run the pattern A reinstall themselves, because you can't
+copy that source or its index settings safely.
 
 **Always name the package together with its source**, as `"cao-decider-jev @ <source>"`. uv then
 refuses the install if the source turns out to be a different package (`Package metadata name …
@@ -407,9 +408,11 @@ Each of these writes settings or restarts the server, so get the user's OK.
    ```
    It stays in force until a point is set again.
 2. Put `settings.json` back the way it was. With the server stopped, restore the step 1 backup
-   ([restore it](setup/snippets.md#back-up-settingsjson)); if step 1 found no file, delete the
-   `settings.json` this setup created. If the user wants to keep later, unrelated settings changes, undo only this setup's keys
-   instead: `cao config set ephemeral.enabled false`, then
+   ([restore it](setup/snippets.md#back-up-settingsjson)); only if step 1 printed
+   `no settings.json at <path>: nothing to back up`, and the current `cao config path` matches
+   that printed path, delete the `settings.json` this setup created at that path. Otherwise,
+   never delete it. If the user wants to keep later, unrelated settings changes, undo only
+   this setup's keys instead: `cao config set ephemeral.enabled false`, then
    `cao decisions tier <provider> <tier> --unset` for each mapping this setup added.
 3. Start the server again (step 6's checks), and tell other connected agents that they keep
    seeing `create_ephemeral_agent` until they reconnect MCP.
