@@ -1338,21 +1338,28 @@ def _roll_back_failed_create(
        still writing it (Grok's updater can still be writing ``$GROK_HOME``
        while its initialization fails; its cleanup verifies no such process
        remains).
-    4. Registry row -- unless the provider deferred its cleanup (an explicit
-       ``False`` from ``cleanup_provider``), in which case the row is the only
-       retry handle and is retained so the failed terminal stays discoverable
-       and its deletion retryable rather than leaking credentials/config.
-       Idempotent (``DELETE ... WHERE id = ?``), a no-op when the failure
-       happened before the row was written.
+    4. Registry row -- unless a cleanup is incomplete: the provider deferred
+       its cleanup (an explicit ``False`` from ``cleanup_provider``), or
+       ``stop_reader`` returned ``False`` (its reader thread is still alive or
+       its FIFO is still on disk, and fifo_manager keeps it tracked for a
+       retry). In either case the row is the only retry handle and is retained
+       so the failed terminal stays discoverable and its deletion retryable
+       rather than leaking credentials/config, as ``dismantle_terminal_runtime``
+       and ``_roll_back_cancelled_create`` retain it. For both, only an explicit
+       ``False`` counts: a raised error does not keep the row (the provider's
+       error is logged; the reader's is ignored). Idempotent
+       (``DELETE ... WHERE id = ?``), a no-op when the failure happened before
+       the row was written.
     5. Worktree -- a worktree created before a later step failed would
        otherwise survive as an orphan worktree + branch with no CAO-side
        record pointing at it.
     """
+    reader_complete = True
     if terminal_id is not None:
         _clear_deferred_init_external_owner_active(terminal_id)
         _clear_identity_check_in_flight(terminal_id)
         try:
-            fifo_manager.stop_reader(terminal_id)
+            reader_complete = fifo_manager.stop_reader(terminal_id) is not False
         except Exception:
             pass  # Ignore cleanup errors
         try:
@@ -1384,7 +1391,7 @@ def _roll_back_failed_create(
         # provider-manager failure. Only an explicit False is a Grok
         # cleanup deferral with enough information to retry safely.
         cleanup_complete = True
-    if cleanup_complete:
+    if cleanup_complete and reader_complete:
         if terminal_id is not None:
             ephemeral_service.release(terminal_id, "launch_failed")
         try:
@@ -1393,10 +1400,17 @@ def _roll_back_failed_create(
         except Exception:
             pass  # Ignore cleanup errors
     elif terminal_id is not None:
-        logger.warning(
-            "Create rollback deferred Grok cleanup for %s; retaining terminal metadata for retry",
-            terminal_id,
-        )
+        if not cleanup_complete:
+            logger.warning(
+                "Create rollback deferred Grok cleanup for %s; retaining terminal metadata for retry",
+                terminal_id,
+            )
+        else:
+            logger.warning(
+                "Create rollback could not stop the FIFO reader for %s; "
+                "retaining terminal metadata for retry",
+                terminal_id,
+            )
     if worktree_repo_root is not None and terminal_id is not None:
         try:
             worktree_service.remove_worktree(worktree_repo_root, terminal_id)
