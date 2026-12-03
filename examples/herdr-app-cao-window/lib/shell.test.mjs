@@ -8,7 +8,7 @@ import { assert, finish, test } from "../test/harness.mjs";
 import { draftRequest } from "./draft.js";
 import { draftCall } from "./draft-view.js";
 import { HONESTY } from "./honesty.js";
-import { applyOutcome, barText, knownGapNote } from "./logic.js";
+import { applyOutcome, barText, knownGapNote, navStep } from "./logic.js";
 import { approvalRecord } from "./workflows-view.js";
 import * as S from "./shell.js";
 
@@ -163,6 +163,52 @@ test("The brand row's rail form: nothing fits beside the macOS traffic lights at
   assert.deepEqual(S.brandRail({ platform: "linux" }, 62), { left: 6, mark: true, fold: true }, "mark, gap and button fit from 62 px");
   assert.deepEqual(S.brandRail(undefined, 100), { left: 6, mark: true, fold: true });
   for (const px of [undefined, null, NaN]) assert.deepEqual(S.brandRail(MAC, px), { left: 76, mark: false, fold: false }, String(px));
+});
+
+// ---- the keyboard in the rail: no header to reach, no fold of a block from the keyboard ----
+// The rail draws no block header, so the keyboard's items hold none (`navHeadItems`). Before, Up from the first row moved the cursor to the
+// unseen header and Enter, or Left, sent the fold of the block, which shrank it to one row with nothing in the rail to undo it.
+const railRows = (section) => [{ kind: "row", section, id: "a", worker: false }, { kind: "row", section, id: "b", worker: false }];
+const keysFrom = (items, index, keys) => {
+  let state = { items, index, folded: { sessions: false } };
+  const actions = [];
+  for (const key of keys) {
+    const step = navStep(state, key);
+    actions.push(S.railKeyAction(step.action, items.every((i) => i.kind !== "header")));
+    state = { ...state, index: step.index };
+  }
+  return { index: state.index, actions };
+};
+
+test("Rail keyboard: the items of a block start with its header at full width and with its first row in the rail", () => {
+  assert.deepEqual(S.navHeadItems(false, "sessions"), [{ kind: "header", section: "sessions" }]);
+  assert.deepEqual(S.navHeadItems(true, "agents"), []);
+  for (const rail of [undefined, null, 0, "true"]) assert.deepEqual(S.navHeadItems(rail, "sessions"), [{ kind: "header", section: "sessions" }], String(rail));
+  assert.equal([...S.navHeadItems(true, "sessions"), ...railRows("sessions")][0].kind, "row", "the first item in the rail is a row");
+});
+
+test("Rail keyboard: Up and then Enter from the first row opens nothing and folds nothing, and Left folds nothing", () => {
+  const items = [...S.navHeadItems(true, "sessions"), ...railRows("sessions")];
+  const upEnter = keysFrom(items, 0, ["up", "enter"]);
+  assert.equal(upEnter.index, 0, "Up from the first row stays on it: there is no header above");
+  assert.deepEqual(upEnter.actions.map((a) => a?.type ?? null), [null, "open"], "Enter opens the row, as in the full list");
+  for (const keys of [["left"], ["left", "left"], ["up", "left"], ["right"], ["up", "up", "enter"]]) {
+    assert.ok(keysFrom(items, 0, keys).actions.every((a) => a?.type !== "fold"), keys.join(" "));
+  }
+  // the old item list, with the header first, did give the fold: the cases above would fail on it
+  const old = [{ kind: "header", section: "sessions" }, ...railRows("sessions")];
+  assert.equal(navStep({ items: old, index: 1, folded: { sessions: false } }, "up").index, 0, "the old list let the cursor reach the header");
+  assert.equal(navStep({ items: old, index: 0, folded: { sessions: false } }, "enter").action.type, "fold", "and Enter on it folded the block");
+});
+
+test("Rail keyboard: a fold action is dropped in the rail and kept at full width, and the other actions pass", () => {
+  const fold = { type: "fold", section: "sessions", folded: true };
+  assert.equal(S.railKeyAction(fold, true), null);
+  assert.deepEqual(S.railKeyAction(fold, false), fold);
+  assert.deepEqual(S.railKeyAction(fold, undefined), fold);
+  for (const a of [{ type: "open", id: "a", section: "sessions" }, { type: "pin", id: "w" }]) assert.deepEqual(S.railKeyAction(a, true), a);
+  assert.equal(S.railKeyAction(null, true), null);
+  assert.equal(S.railKeyAction(undefined, true), null);
 });
 
 test("Sidebar hidden: only a sidebar marked hidden", () => {

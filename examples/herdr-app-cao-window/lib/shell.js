@@ -446,6 +446,15 @@ export function brandRail(win, px) {
   };
 }
 
+// The keyboard's items of a block that come before its rows: the block's header, which can be folded with Enter, Left and Right. The
+// rail draws no header, so it has none: a cursor must not reach what cannot be seen, and a fold from the keyboard would shrink the
+// block with nothing in the rail to undo it. `rail` is sidebarIsRail's answer. -> a list of navStep items
+export const navHeadItems = (rail, section) => (rail === true ? [] : [{ kind: "header", section }]);
+
+// The action a key gives, as navStep returns it, with the fold of a block dropped in the rail for the same reason as navHeadItems
+// (navStep gives none there, as no header item exists; this keeps the rule in one place if an item list is ever built another way).
+export const railKeyAction = (action, rail) => (rail === true && action?.type === "fold" ? null : action ?? null);
+
 // Whether the left sidebar is hidden (Cmd-B; the fold button makes a rail, it does not hide).
 export const sidebarHidden = (root) => layoutNode(root, "sidebar")?.hidden === true;
 

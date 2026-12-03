@@ -485,6 +485,18 @@ test("Rail agents: a 26 px row of the program's logo and the mark, the focused f
   assert.equal(count(src.keep, /\bwindow\(\)\?\.platform/g), 0, "the platform's rail width is lib/shell.js's, not the mod's");
 });
 
+test("Rail keyboard: the rail's item list has no header, a fold key is dropped there, and a block folded at full width is opened in the rail", () => {
+  const src = side();
+  assert.match(flat(bodyOf(src, "render")), /this\.items = navHeadItems\(rail, this\.section\);/, "the header item is left out in the rail");
+  assert.equal(count(src.keep, /kind: "header"/g), 0, "the mod builds no header item of its own");
+  const key = flat(bodyOf(src, "onKey"));
+  assert.match(key, /const a = railKeyAction\(step\.action, sidebarIsRail\(layout\(\)\)\);/, "a fold action is dropped in the rail");
+  assert.ok(key.indexOf("railKeyAction(") < key.indexOf('a?.type === "fold"'), "before the fold is acted on");
+  assert.match(flat(bodyOf(src, "openInRail")), /if \(sidebarIsRail\(layout\(\)\) && this\.isFolded\(this\.section\)\) this\.setFold\(this\.section, false\);/);
+  for (const name of ["tick", "tickAgents"]) assert.match(bodyOf(src, name), /this\.openInRail\(\);/, `${name} gives a folded block its open size in the rail`);
+  assert.match(src.keep, /import \{[^}]*\bnavHeadItems\b[^}]*\brailKeyAction\b[^}]*\} from "\.\/shell\.js"|import \{[^}]*\brailKeyAction\b[^}]*\bnavHeadItems\b[^}]*\} from "\.\/shell\.js"/);
+});
+
 test("Quiet worker: the stuck click selects the session and does not focus a terminal", () => {
   const src = side();
   const body = bodyOf(src, "sessionLineView");

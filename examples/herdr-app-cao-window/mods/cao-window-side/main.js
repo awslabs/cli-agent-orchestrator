@@ -23,7 +23,7 @@ import { callCao, seg, AUTH_MESSAGE } from "./cao.js";
 import { createStore } from "./store.js";
 import { shapeMark, pinIcon, programMark, crownIcon, sessionBadge, focusTerminal, openDialog, dialogBusyNotice, foldSidebar } from "./ui.js";
 import { sessionLine, agentRows, pinMark, focusedRow, sessionSelection, agentsHeader, sessionsHeader, foldSummary, badgeColors, badgeFill, railSessions, railAgents, RAIL_ROW_PX, CROWN_MARK } from "./agents.js";
-import { rsideStep, sidebarIsRail, sidebarWidth } from "./shell.js";
+import { rsideStep, sidebarIsRail, sidebarWidth, navHeadItems, railKeyAction } from "./shell.js";
 import {
   buildModel, holdModel, sharedCache, cacheKey, shownBlock, fallbackPlan, markPending, fallbackResult, prunePins, initialObs, observe, quietHint,
   filterSessions, navStep, applyOutcome, writesDisabled, readOfThisTurn, repaintDue, contextRegexSet,
@@ -96,6 +96,7 @@ export default class CaoSide extends View {
 
   // Three things need time: the per-terminal fallback and health fetches, the pin prune, and the seen check.
   tick(cx) {
+    this.openInRail();
     const m = this.model();
     const now = Date.now();
     this.obs = observe(this.obs, m.terms, now);
@@ -121,6 +122,7 @@ export default class CaoSide extends View {
   // operator set contextPercentRegex (the read feeds the context percentage and nothing else), the profiles and callers the Sessions
   // copy has learned since (adoptCache), and a repaint now and then so the times in state age. No fetch and no write.
   tickAgents(cx) {
+    this.openInRail();
     const m = this.model();
     this.adoptCache(m, cx);
     const sel = sessionSelection(this.store.get(KEYS.selection));
@@ -292,13 +294,19 @@ export default class CaoSide extends View {
     run("layout.resize", { id: block.id, ...(block.open.weight ? block.open : { px: saved > COLLAPSED_MAX_PX ? saved : block.open.px }) });
   }
 
+  // A block folded at full width keeps its header height (34 px) in the layout, and the rail has no header to unfold it with, so its rows
+  // would sit in one row's room. In the rail each copy gives its own block its open size again (setFold, the unfold of the header).
+  openInRail() {
+    if (sidebarIsRail(layout()) && this.isFolded(this.section)) this.setFold(this.section, false);
+  }
+
   onKey(e, cx) {
     const m = e.modifiers ?? {};
     if (m.control || m.alt || m.platform || m.function) return;
     const index = Math.min(this.nav.index, Math.max(this.items.length - 1, 0));
     const step = navStep({ items: this.items, index, folded: { [this.section]: this.isFolded(this.section) } }, String(e.key ?? "").toLowerCase());
     this.nav = { index: step.index, active: true };
-    const a = step.action;
+    const a = railKeyAction(step.action, sidebarIsRail(layout()));   // no fold from the keyboard in the rail: it draws no header
     const item = a && this.items[step.index];
     if (a?.type === "fold") this.setFold(a.section, a.folded);
     else if (a?.type === "open" && item) this.openItem(item, this.model());
@@ -539,7 +547,7 @@ export default class CaoSide extends View {
     const m = this.model();
     const rail = sidebarIsRail(layout());
     const folded = !rail && this.isFolded(this.section);   // the rail has no header to fold: its block shows its rows at any height
-    this.items = [{ kind: "header", section: this.section }];
+    this.items = navHeadItems(rail, this.section);   // the rail has no header, so the keyboard has none to reach
     const ag = this.section === "agents" ? this.agentsModel(m) : null;
     const base = v_flex().id(`cao-side-${this.section}`).size_full().min_h(0).overflow_y_scrollbar().bg(t.chrome)
       .border_t(1).border_color(t.border).text_color(t.foreground).text_size(13)

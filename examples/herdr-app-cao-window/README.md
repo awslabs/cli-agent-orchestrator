@@ -70,6 +70,8 @@ A left sidebar narrower than 160 px draws its rail form, as Herdr's own sidebar 
 - **Agents** is one row of 26 px for each agent of the selected session, in the order of the tree: the logo of its program and its status mark, with no name, age, pin, crown, or indentation. The tooltip says the name and the state. The row of the agent you are in is highlighted, and a click puts its terminal in the pane.
 - **The top-left of the window** draws the CAO mark only where it fits, with no text and no search. On macOS the traffic lights fill the 76 px rail, so the row is empty there, as in Herdr's own rail, and the fold button is not drawn on macOS at any rail width. Elsewhere at 44 px the row holds the mark, and from 62 px it holds the fold button too.
 
+The rail has no block headers, so the keyboard there reaches the rows only and cannot fold a block. A block you folded at full width opens again when the sidebar becomes a rail, and stays open.
+
 A sidebar between 160 and 200 px, which the old 200 px minimum did not allow, shows the full lists with less room than before: names end in `…` sooner and an honesty label can be clipped.
 
 
