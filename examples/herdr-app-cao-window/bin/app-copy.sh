@@ -189,8 +189,25 @@ app_copy_heal() {
         return 1
     fi
     [ -f "$ah_icon" ] || { ac_err "$ah_why, and the icon $ah_icon is missing (run the installer again); opening $ah_app instead"; return 1; }
-    app_copy_build "$ah_app" "$ah_copy" "$ah_icon" "$ah_ver" || { ac_err "$ah_why, and it could not be rebuilt; opening $ah_app instead"; return 1; }
-    app_copy_place "$ah_copy" "$ah_epoch" || { ac_err "$ah_why, and the rebuilt copy could not be put in place; opening $ah_app instead"; return 1; }
+    # Signing takes seconds: an interrupt (Ctrl-C, a closed terminal) removes the half-built copy and leaves COPY as it was.
+    trap 'app_copy_drop_new; exit 130' INT
+    trap 'app_copy_drop_new; exit 143' TERM
+    trap 'app_copy_drop_new; exit 129' HUP
+    if ! app_copy_build "$ah_app" "$ah_copy" "$ah_icon" "$ah_ver"; then
+        trap - INT TERM HUP
+        ac_err "$ah_why, and it could not be rebuilt; opening $ah_app instead"; return 1
+    fi
+    # Another launch may have opened a window from COPY while this one built: that window keeps its bundle.
+    if app_copy_running "$ah_copy"; then
+        app_copy_drop_new; trap - INT TERM HUP
+        ac_err "$ah_why, but a window started from it meanwhile, so it was left as it is"
+        return 0
+    fi
+    if ! app_copy_place "$ah_copy" "$ah_epoch"; then
+        trap - INT TERM HUP
+        ac_err "$ah_why, and the rebuilt copy could not be put in place; opening $ah_app instead"; return 1
+    fi
+    trap - INT TERM HUP
     ac_err "$ah_why: rebuilt it as CAO from $ah_app${AC_ASIDE:+, and moved $ah_moved to $AC_ASIDE}"
     return 0
 }

@@ -127,6 +127,13 @@ if [ -n "$APP_COPY" ]; then
     else
         echo "uninstall: warning: the app copy $APP_COPY named in the manifest was not found; nothing to remove there" >&2
     fi
+    # What the launcher or install.sh set aside (Herdr bundles the updater put in place of the copy) and what the updater left next
+    # to the copy are Herdr downloads, not the installer's own files: they are named, not removed.
+    for left in "$APP_COPY".replaced-*.noindex "$APP_COPY".new.noindex "$APP_COPY".new.json.noindex "$APP_COPY".old.noindex; do
+        if [ -e "$left" ] || [ -L "$left" ]; then
+            echo "uninstall: note: left $left in place: Herdr update files next to the copy; delete it yourself if you do not want it" >&2
+        fi
+    done
 fi
 # A name that is taken (a second uninstall in the same second) would make mv move the home inside it.
 stamp=$(date +%s)

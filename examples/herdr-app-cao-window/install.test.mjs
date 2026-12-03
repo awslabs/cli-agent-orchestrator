@@ -129,9 +129,17 @@ case $op in
 esac
 `;
 // codesign and xattr: logged; codesign fails while stubs/codesign.fail exists.
+// codesign.interrupt makes the signing call do what Ctrl-C in a terminal does: SIGINT to the shell that runs it and to itself.
+// codesign.window holds a line that the signing call appends to ps.out (a window that another launch opened from the copy
+// while this one was building).
 const STUB_CODESIGN = `#!/bin/sh
 printf 'codesign %s\\n' "$*" >> "$CALLS"
-[ -f "$(dirname "$0")/codesign.fail" ] && { echo "codesign: stub failure" >&2; exit 1; }
+D=$(dirname "$0")
+[ -f "$D/codesign.fail" ] && { echo "codesign: stub failure" >&2; exit 1; }
+if [ "$1" = --force ]; then
+  [ ! -f "$D/codesign.interrupt" ] || { kill -INT "$PPID"; kill -INT $$; }
+  [ ! -f "$D/codesign.window" ] || cat "$D/codesign.window" >> "$D/ps.out"
+fi
 exit 0
 `;
 const JQ_DIR = dirname(spawnSync("sh", ["-c", "command -v jq"], { encoding: "utf8" }).stdout.trim());
@@ -3277,6 +3285,45 @@ test("launcher: staged update files next to an up-to-date copy are moved aside b
   assert.deepEqual(w.log().slice(mark).filter((l) => BUILD_CALL.test(l)), []);
   assert.deepEqual(readdirSync(join(w.copyDir, asideDirs(w)[0] ?? "none")).sort(), ["CAO.app.new.json.noindex", "CAO.app.new.noindex"]);
   assert.match(t.err, /moved the files of a Herdr update/);
+});
+
+test("launcher: an interrupt during a rebuild leaves no half-built copy next to CAO.app, and the replaced bundle stays", () => {
+  const w = world({ copy: true });
+  assert.equal(w.install(["--local"]).status, 0);
+  replaceByUpdater(w, { staged: false });
+  writeFileSync(join(w.stubs, "codesign.interrupt"), "");
+  const t = launcherArgv(w, w.launcher);
+  assert.notEqual(t.status, 0, "the interrupted launcher went on");
+  assert.equal(t.argv, null, "the launcher opened an app after it was interrupted");
+  assert.deepEqual(readdirSync(w.copyDir).filter((n) => n.startsWith(".CAO-new.")), [], "a half-built copy was left");
+  assert.equal(copyPlist(w).CFBundleIdentifier, "dev.herdr.app", "the replaced bundle was moved before the new one was ready");
+});
+
+test("launcher: a window opened from the copy by another launch while this one rebuilt keeps its bundle, and the copy is opened", () => {
+  const w = world({ copy: true });
+  assert.equal(w.install(["--local"]).status, 0);
+  replaceByUpdater(w, { staged: false });
+  writeFileSync(join(w.stubs, "codesign.window"), `${w.copyApp}/Contents/MacOS/Herdr\n`);
+  const before = snapshot(w.copyApp);
+  const t = launcherArgv(w, w.launcher);
+  assert.equal(t.argv[2], w.copyApp, t.err);
+  assert.deepEqual(snapshot(w.copyApp), before, "the bundle a window runs from was replaced");
+  assert.deepEqual(readdirSync(w.copyDir), ["CAO.app"], "a half-built copy or an aside folder was left");
+  assert.match(t.err, /a window started from it meanwhile/);
+});
+
+test("uninstall names the folders of set-aside Herdr bundles and the updater's files next to the copy, and leaves them", () => {
+  const w = world({ copy: true });
+  assert.equal(w.install(["--local"]).status, 0);
+  replaceByUpdater(w);
+  assert.equal(launcherArgv(w, w.launcher).argv[2], w.copyApp);
+  const aside = join(w.copyDir, asideDirs(w)[0]);
+  writeFileSync(`${w.copyApp}.new.json.noindex`, '{"version":"0.1.99"}\n');
+  const u = w.uninstall([]);
+  assert.equal(u.status, 0, u.text);
+  assert.ok(!existsSync(w.copyApp));
+  assert.ok(existsSync(aside) && existsSync(`${w.copyApp}.new.json.noindex`), "uninstall removed what it does not own");
+  assert.ok(u.err.includes(aside) && u.err.includes(`${w.copyApp}.new.json.noindex`), u.err);
 });
 
 test("launcher: a home without the launcher's app-copy files (an older install) still opens the copy while its folder exists", () => {
