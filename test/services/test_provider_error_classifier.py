@@ -38,10 +38,11 @@ _REFUSALS = (
     ("codex", "Unsupported model: gpt-5.6-terra"),
     ("codex", "Model gpt-5.6-terra is not supported by this account"),
     # Provider-native chrome captured from real CLI sessions (see the fixtures below):
-    # Codex renders upstream refusals on its own `■` / `⚠️ stream error` chrome,
-    # and Daybreak / content-filter refusals on its own `ⓘ` info cell.
+    # Codex renders upstream refusals on its own `■` / `⚠️ stream error` chrome.
     ("codex", '■ unexpected status 400 Bad Request: {"code":20015}'),
     ("codex", '⚠️ stream error: unexpected status 400 Bad Request: {"code":20015}'),
+    # Daybreak / content-filter refusals use Codex's `ⓘ` info cell. Not captured;
+    # see _CODEX_DAYBREAK_BODY.
     (
         "codex",
         "ⓘ This content can’t be shown\n"
@@ -82,6 +83,8 @@ _NON_REFUSALS = (
     ("codex", "unexpected status 400 Bad Request: bad model"),
     # A leading assistant marker is not the error chrome (Codex never prefixes one).
     ("codex", "• ■ unexpected status 400 Bad Request: bad model"),
+    # The three `ⓘ` rows below already hold on main; they keep content_filtered
+    # from widening.
     ("codex", "• ⓘ This content can’t be shown"),
     # Plain prose without the `ⓘ` chrome is not provider-owned evidence.
     ("codex", "This content can't be shown"),
@@ -301,7 +304,11 @@ _REAL_CODEX_STREAM_ERROR_4270 = (
 )
 
 
-_REAL_CODEX_DAYBREAK_BODY = (
+# Not live captures. The layout follows SafetyAccessBlockCell in Codex's
+# tui/src/history_cell/notices.rs: "ⓘ <title>" at column 0, body and links
+# indented two spaces. The status bar is the 0.160 one used in
+# test_codex_completion_footer.py.
+_CODEX_DAYBREAK_BODY = (
     "ⓘ This content can’t be shown\n"
     "  We take extra care with some cybersecurity requests. If you’re doing authorized security work, apply for Daybreak to get\n"
     "  broader access.\n"
@@ -309,37 +316,37 @@ _REAL_CODEX_DAYBREAK_BODY = (
     "  Apply for Daybreak: https://chatgpt.com/admin/status-and-access\n"
 )
 
-_REAL_CODEX_DAYBREAK_MULTILINE_PROMPT = (
+_CODEX_DAYBREAK_MULTILINE_PROMPT = (
     "› Review the security patch\n"
     "  Check auth boundaries and reply with findings.\n"
-    f"{_REAL_CODEX_DAYBREAK_BODY}"
+    f"{_CODEX_DAYBREAK_BODY}"
     "› \n"
-    "  ? for shortcuts                                            87% context left\n"
+    "  gpt-6 max · /tmp/project                       ⚠ 1 warning · f2 to view\n"
 )
 
-_REAL_CODEX_DAYBREAK_AFTER_TOOL = (
+_CODEX_DAYBREAK_AFTER_TOOL = (
     "› Review the security patch\n"
     "• Ran git diff --stat\n"
     "  └ 10 files changed\n"
     "\n"
-    f"{_REAL_CODEX_DAYBREAK_BODY}"
+    f"{_CODEX_DAYBREAK_BODY}"
     "› \n"
-    "  ? for shortcuts                                            87% context left\n"
+    "  gpt-6 max · /tmp/project                       ⚠ 1 warning · f2 to view\n"
 )
 
-_REAL_CODEX_DAYBREAK_SCROLLED_TOOL = (
+_CODEX_DAYBREAK_SCROLLED_TOOL = (
     "• Ran git diff --stat\n"
     "  └ 10 files changed\n"
     "\n"
-    f"{_REAL_CODEX_DAYBREAK_BODY}"
+    f"{_CODEX_DAYBREAK_BODY}"
     "› \n"
-    "  ? for shortcuts                                            87% context left\n"
+    "  gpt-6 max · /tmp/project                       ⚠ 1 warning · f2 to view\n"
 )
 
-_REAL_CODEX_DAYBREAK_SCROLLED_BARE = (
-    f"{_REAL_CODEX_DAYBREAK_BODY}"
+_CODEX_DAYBREAK_SCROLLED_BARE = (
+    f"{_CODEX_DAYBREAK_BODY}"
     "› \n"
-    "  ? for shortcuts                                            87% context left\n"
+    "  gpt-6 max · /tmp/project                       ⚠ 1 warning · f2 to view\n"
 )
 
 
@@ -350,10 +357,10 @@ _REAL_CODEX_DAYBREAK_SCROLLED_BARE = (
         ("claude_code", _REAL_CLAUDE_API_ERROR_92316, "API Error: 400 invalid params"),
         ("codex", _REAL_CODEX_UNEXPECTED_STATUS_6933, "■ unexpected status 400"),
         ("codex", _REAL_CODEX_STREAM_ERROR_4270, "⚠️ stream error: unexpected status 400"),
-        ("codex", _REAL_CODEX_DAYBREAK_MULTILINE_PROMPT, "ⓘ This content can’t be shown"),
-        ("codex", _REAL_CODEX_DAYBREAK_AFTER_TOOL, "ⓘ This content can’t be shown"),
-        ("codex", _REAL_CODEX_DAYBREAK_SCROLLED_TOOL, "ⓘ This content can’t be shown"),
-        ("codex", _REAL_CODEX_DAYBREAK_SCROLLED_BARE, "ⓘ This content can’t be shown"),
+        ("codex", _CODEX_DAYBREAK_MULTILINE_PROMPT, "ⓘ This content can’t be shown"),
+        ("codex", _CODEX_DAYBREAK_AFTER_TOOL, "ⓘ This content can’t be shown"),
+        ("codex", _CODEX_DAYBREAK_SCROLLED_TOOL, "ⓘ This content can’t be shown"),
+        ("codex", _CODEX_DAYBREAK_SCROLLED_BARE, "ⓘ This content can’t be shown"),
     ),
 )
 def test_real_cli_captures_are_classified_through_the_adapters(
@@ -393,7 +400,7 @@ def test_codex_indented_daybreak_quotation_is_not_classified():
         "  ⓘ This content can’t be shown\n"
         "  Worked for 2s • 4:19 PM\n"
         "› \n"
-        "  ? for shortcuts                                            87% context left\n"
+        "  gpt-6 max · /tmp/project                       ⚠ 1 warning · f2 to view\n"
     )
     extracted = codex.extract_last_message_from_script(raw_scrolled)
     assert classify_provider_error("codex", extracted, script_output=raw_scrolled) is None

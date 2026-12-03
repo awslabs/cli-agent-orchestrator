@@ -8,7 +8,7 @@ import shlex
 import threading
 import time
 from pathlib import Path
-from typing import Any, Dict, Optional, Sequence
+from typing import Any, Dict, Optional
 
 from wcwidth import wcswidth
 
@@ -209,10 +209,8 @@ EXIT_CHECK_INTERVAL_S = 2.0
 BANNER_VERSION_PATTERN = r"OpenAI Codex \(v(\d+)\.(\d+)\.(\d+)"
 # A failed or interrupted turn ends with an error cell, not with the footer.
 ERROR_CELL_PATTERN = r"^■\s"
-# A content-filter / Daybreak policy refusal ends the turn on Codex's info cell
-# ("ⓘ This content can’t be shown") without drawing COMPLETION_FOOTER_PATTERN.
-# Narrowly anchored to column 0 and the refusal heading so ordinary ⓘ notices
-# or quoted text inside an assistant bullet cannot end a live turn early.
+# A Daybreak or content-filter refusal ends the turn on this info cell, with no
+# footer. Column 0 only, so other ⓘ notices and quoted text can't end a turn.
 CONTENT_REFUSAL_CELL_PATTERN = r"^ⓘ\s+This content can['\u2019]t be shown\b"
 # A row that Codex draws for a turn: the spinner, a tool row and its output
 # ("• Ran ...", "└ ..."), the reply, or an error cell.
@@ -417,12 +415,12 @@ APPROVAL_PROMPT_PATTERN = (
 # ctrl+shift+alt: 7 tokens per stroke, 14 in total, so a label is matched as
 # 1-15 whitespace-separated tokens. The bound keeps a same-line prose sentence
 # from bridging an unrelated "Press" to a distant "to confirm".
-# Selection popups rendered by Codex's bottom pane (such as the Daybreak
-# "Turn on Daybreak for your next request?" picker) use a compact dot-separated
-# hint ("enter select · esc back") instead of the "Press ... to ..." sentence.
+# Shared pickers in Codex's bottom pane (such as the Daybreak "Turn on Daybreak
+# for your next request?" picker) draw "enter select · esc back" instead of the
+# sentence (picker_hint_line_for_keymap in bottom_pane/popup_consts.rs).
 APPROVAL_PROMPT_FOOTER = (
     r"(?:Press \S+(?:[^\S\n]+\S+){0,14} to (?:confirm|cancel|go back|open thread)\b"
-    r"|enter[^\S\n]+select[^\S\n]+·[^\S\n]+esc[^\S\n]+(?:back|cancel|quit)\b)"
+    r"|enter[^\S\n]+select[^\S\n]+·[^\S\n]+esc[^\S\n]+back\b)"
 )
 # One numbered menu option: "› 1. Yes, proceed (y)", "  2. No, ... (esc)". The
 # selection cursor is optional here because it sits on exactly one option at a
@@ -784,13 +782,7 @@ def _turn_ended_with_footer(
 
 
 def _find_terminal_content_refusal(turn_text: str) -> Optional[re.Match[str]]:
-    """Return the last column-0 content-refusal cell if no turn activity follows it.
-
-    A Daybreak / content-filter refusal ends a turn on Codex's ``ⓘ`` notice
-    cell without drawing COMPLETION_FOOTER_PATTERN. Requiring no subsequent
-    TURN_ACTIVITY_PATTERN row prevents an earlier refusal from ending a later
-    streaming turn prematurely.
-    """
+    """Return the last refusal cell, unless turn activity follows it."""
     matches = list(re.finditer(CONTENT_REFUSAL_CELL_PATTERN, turn_text, re.MULTILINE))
     if not matches:
         return None
@@ -801,13 +793,8 @@ def _find_terminal_content_refusal(turn_text: str) -> Optional[re.Match[str]]:
 
 
 def _extract_content_refusal_cell(text: str, refusal_match: re.Match[str]) -> str:
-    """Extract only the column-0 refusal cell and its indented body lines.
-
-    Codex renders ``SafetyAccessBlockCell`` with ``ⓘ <title>`` at column 0 and
-    its body/link lines indented by two spaces. Stopping at the first subsequent
-    column-0 non-blank line (or idle prompt) prevents trailing ``⚠``/``ⓘ``
-    notices or a clipped composer row from being concatenated onto the refusal.
-    """
+    """Return the refusal cell: the ``ⓘ`` row and its indented rows, up to the
+    next column-0 row (a later notice) or the composer."""
     tail = text[refusal_match.start() :]
     idle_after = _strict_idle_prompt_start(tail)
     end_pos = idle_after if idle_after is not None else len(tail)
@@ -821,57 +808,6 @@ def _extract_content_refusal_cell(text: str, refusal_match: re.Match[str]) -> st
         if next_cell is not None:
             end_pos = first_nl + 1 + next_cell.start()
     return tail[:end_pos].strip()
-
-
-def _compact_cell_text(cell_rows: Sequence[str]) -> str:
-    """Collapse all whitespace so soft wraps (including mid-word URL wraps) compare equal."""
-    return "".join("".join(cell_rows).split())
-
-
-def _refusal_cell_compact(rows: Sequence[str], refusal_idx: int) -> str:
-    """Return whitespace-stripped text for the refusal cell starting at ``refusal_idx``."""
-    if refusal_idx < 0 or refusal_idx >= len(rows):
-        return ""
-    cell = [rows[refusal_idx]]
-    for row in rows[refusal_idx + 1 :]:
-        if not row.strip() or not row[0].isspace():
-            break
-        cell.append(row)
-    return _compact_cell_text(cell)
-
-
-def _preceding_cell_compact(rows: Sequence[str], boundary_idx: int) -> tuple[str, bool]:
-    """Return ``(compact_text, clipped_top)`` for the cell immediately above ``boundary_idx``.
-
-    ``clipped_top`` is True when the cell starts with an indented continuation row
-    at the top of the viewport (its column-0 header was scrolled out of view).
-    """
-    idx = boundary_idx - 1
-    while idx >= 0 and not rows[idx].strip():
-        idx -= 1
-    if idx < 0:
-        return "", False
-    cell: list[str] = []
-    found_header = False
-    while idx >= 0 and rows[idx].strip():
-        cell.append(rows[idx])
-        if not rows[idx][0].isspace():
-            found_header = True
-            break
-        idx -= 1
-    cell.reverse()
-    return _compact_cell_text(cell), not found_header
-
-
-def _preceding_cell_matches(curr_text: str, base_text: str, base_clipped: bool) -> bool:
-    """Return True when ``curr_text`` is consistent with ``base_text`` across scroll or resize."""
-    if not curr_text:
-        return True
-    if not base_text:
-        return False
-    if base_text.endswith(curr_text):
-        return True
-    return base_clipped and curr_text.endswith(base_text)
 
 
 def _body_rows(text: str) -> list[str]:
@@ -1763,7 +1699,6 @@ class CodexProvider(BaseProvider):
                     i
                     for i in range(prior_end, len(baseline))
                     if _is_completion_footer(baseline[i], self._codex_version)
-                    or re.match(CONTENT_REFUSAL_CELL_PATTERN, baseline[i])
                 ),
                 None,
             )
@@ -1773,38 +1708,8 @@ class CodexProvider(BaseProvider):
                 else None
             )
             if mapped_footer is None:
-                # Unlike timestamped completion footers, content-refusal cells are
-                # identical across turns. When the same prompt is retried after a
-                # refusal, _map_baseline_row can return None either because identical
-                # blocks tie after unique history scrolls off or because the prior
-                # refusal scrolled completely out of view. Attribute the newest echo
-                # when the visible count grew by one and ended, or when it ends with
-                # a fresh completion footer not present in the baseline.
-                if prior_footer is not None and re.match(
-                    CONTENT_REFUSAL_CELL_PATTERN, baseline[prior_footer]
-                ):
-                    last_echo_tail = [row for row in rows[echoes[-1][1] :] if row.strip()]
-                    fresh_completion_footer = bool(
-                        last_echo_tail
-                        and _is_completion_footer(last_echo_tail[-1], self._codex_version)
-                        and last_echo_tail[-1] not in baseline
-                    )
-                    repeated_count_ended = len(echoes) == len(baseline_echoes) + 1 and (
-                        _find_terminal_content_refusal("\n".join(rows[echoes[-1][1] :])) is not None
-                        or _turn_ended_with_footer(
-                            "\n".join(rows[echoes[-1][0] :]),
-                            self._codex_version,
-                            from_user_message=True,
-                        )
-                    )
-                    if repeated_count_ended or fresh_completion_footer:
-                        current_echoes = [echoes[-1]]
-                    else:
-                        return None
-                else:
-                    return None
-            else:
-                current_echoes = [item for item in echoes if item[0] > mapped_footer]
+                return None
+            current_echoes = [item for item in echoes if item[0] > mapped_footer]
         else:
             current_echoes = echoes
         if len(current_echoes) != 1:
@@ -2787,14 +2692,26 @@ class CodexProvider(BaseProvider):
         for user in re.finditer(USER_PREFIX_PATTERN, body, re.IGNORECASE | re.MULTILINE):
             pass
         turn_slice = body[user.start() if user else 0 :]
-        return (
-            _turn_ended_with_footer(
-                turn_slice,
-                self._codex_version,
-                from_user_message=user is not None,
-            )
-            or _find_terminal_content_refusal(turn_slice) is not None
-        )
+        return _turn_ended_with_footer(
+            turn_slice,
+            self._codex_version,
+            from_user_message=user is not None,
+        ) or self._refusal_ended_turn(turn_slice, clean_output)
+
+    def _refusal_ended_turn(self, turn_text: str, frame: str) -> bool:
+        """Whether the turn ends on a refusal that belongs to this dispatch.
+
+        Refusal cells look the same on every turn. If one was on screen before
+        the dispatch, only this message's echo tells a new one from the old.
+        Without it the turn keeps waiting.
+        """
+        if _find_terminal_content_refusal(turn_text) is None:
+            return False
+        with self._dispatch_lock:
+            baseline = self._pre_dispatch_body
+        if baseline and any(re.match(CONTENT_REFUSAL_CELL_PATTERN, row) for row in baseline):
+            return self._current_dispatch_echo_end(frame) is not None
+        return True
 
     def _has_visible_unattributed_reply(
         self, output: str, baseline: Optional[tuple[str, ...]]
@@ -2807,54 +2724,21 @@ class CodexProvider(BaseProvider):
         # composer, so the body can end with blank rows (#1390).
         while rows and not rows[-1].strip():
             rows.pop()
-        if not rows:
+        if not rows or not _is_completion_footer(rows[-1], self._codex_version):
             return False
         baseline_rows = set(baseline or ())
-        if _is_completion_footer(rows[-1], self._codex_version):
-            return rows[-1] not in baseline_rows and any(
-                row.strip() and row not in baseline_rows for row in rows[:-1]
-            )
-        last_refusal = next(
-            (
-                index
-                for index in range(len(rows) - 1, -1, -1)
-                if re.match(CONTENT_REFUSAL_CELL_PATTERN, rows[index])
-            ),
-            None,
-        )
-        if last_refusal is None:
-            return False
-        base_seq = baseline or ()
-        base_refusal_cells = {
-            _refusal_cell_compact(base_seq, index)
-            for index, row in enumerate(base_seq)
-            if re.match(CONTENT_REFUSAL_CELL_PATTERN, row)
-        }
-        curr_refusal_compact = _refusal_cell_compact(rows, last_refusal)
-        if curr_refusal_compact not in base_refusal_cells:
-            return True
-        curr_prev_compact, _ = _preceding_cell_compact(rows, last_refusal)
-        if not curr_prev_compact:
-            return False
-        base_prev_cells = [
-            _preceding_cell_compact(base_seq, index)
-            for index, row in enumerate(base_seq)
-            if re.match(CONTENT_REFUSAL_CELL_PATTERN, row)
-        ]
-        return not any(
-            _preceding_cell_matches(curr_prev_compact, base_prev, base_clipped)
-            for base_prev, base_clipped in base_prev_cells
+        return rows[-1] not in baseline_rows and any(
+            row.strip() and row not in baseline_rows for row in rows[:-1]
         )
 
     def _has_current_turn_activity(self, frame: str) -> bool:
         """Apply the shared activity policy for attributed footer completions.
 
         A visible dispatch echo is direct evidence. Without one, ordinary reply
-        evidence is accepted unless the previous turn's footer (or terminal
-        content-refusal cell) can be aligned in this frame; in that case only
-        activity after that boundary can belong to the current turn. If the
-        boundary is no longer visible, retain the existing permissive behavior
-        for long replies whose echo scrolled off.
+        evidence is accepted unless the previous turn's footer can be aligned in
+        this frame; in that case only assistant activity after that boundary can
+        belong to the current turn. If the boundary is no longer visible, retain
+        the existing permissive behavior for long replies whose echo scrolled off.
         """
         if not self._has_dispatch_attribution():
             return True
@@ -2865,51 +2749,26 @@ class CodexProvider(BaseProvider):
             baseline = self._pre_dispatch_body
         has_activity = self._has_visible_unattributed_reply(frame, baseline)
 
-        prior_boundary = None
+        prior_footer = None
         if baseline:
-            prior_boundary = next(
+            prior_footer = next(
                 (
                     index
                     for index in range(len(baseline) - 1, -1, -1)
                     if _is_completion_footer(baseline[index], self._codex_version)
-                    or re.match(CONTENT_REFUSAL_CELL_PATTERN, baseline[index])
                 ),
                 None,
             )
         current_rows = _body_rows(frame)
-        mapped_boundary = (
-            self._map_baseline_row(baseline, current_rows, prior_boundary)
-            if baseline is not None and prior_boundary is not None
+        mapped_footer = (
+            self._map_baseline_row(baseline, current_rows, prior_footer)
+            if baseline is not None and prior_footer is not None
             else None
         )
-        # A content-refusal heading is constant across turns (unlike a timestamped
-        # completion footer), so a radius-0 match can misalign a new refusal onto
-        # an old scrolled-off refusal. Compare compact (whitespace-stripped) text
-        # of the full refusal cell and its preceding cell so both mid-word reflow
-        # and viewport expansion preserve the historical boundary, while changed
-        # tool calls, changed refusal bodies, or fresh activity above a row-0
-        # baseline refusal clear the stale mapping.
-        if (
-            mapped_boundary is not None
-            and baseline is not None
-            and prior_boundary is not None
-            and re.match(CONTENT_REFUSAL_CELL_PATTERN, baseline[prior_boundary])
-        ):
-            base_refusal_compact = _refusal_cell_compact(baseline, prior_boundary)
-            curr_refusal_compact = _refusal_cell_compact(current_rows, mapped_boundary)
-            base_prev_compact, base_prev_clipped = _preceding_cell_compact(baseline, prior_boundary)
-            curr_prev_compact, _ = _preceding_cell_compact(current_rows, mapped_boundary)
-            refusal_changed = curr_refusal_compact != base_refusal_compact
-            prev_changed = not _preceding_cell_matches(
-                curr_prev_compact, base_prev_compact, base_prev_clipped
-            )
-            if refusal_changed or prev_changed:
-                mapped_boundary = None
-        if mapped_boundary is not None:
+        if mapped_footer is not None:
             has_activity = any(
                 re.match(ASSISTANT_PREFIX_PATTERN, row, re.MULTILINE)
-                or re.match(CONTENT_REFUSAL_CELL_PATTERN, row)
-                for row in current_rows[mapped_boundary + 1 :]
+                for row in current_rows[mapped_footer + 1 :]
             )
         return has_activity
 
@@ -3048,7 +2907,7 @@ class CodexProvider(BaseProvider):
                         self._codex_version,
                         from_user_message=last_user is not None,
                     )
-                    or _find_terminal_content_refusal(turn_text) is not None
+                    or self._refusal_ended_turn(turn_text, clean_output)
                 )
             )
         )
@@ -3254,9 +3113,8 @@ class CodexProvider(BaseProvider):
 
         # Primary: find last user message, extract response between it and idle prompt.
         # Exclude the Codex TUI footer from user-message matching when detected.
-        # When the status bar is clipped from a small viewport, also exclude a
-        # trailing idle composer row (empty prompt or built-in placeholder hint)
-        # while keeping genuine submitted prompts intact.
+        # With the status bar clipped, also cut a trailing idle composer row
+        # (empty or a placeholder hint), but keep a submitted prompt.
         all_lines = clean_output.splitlines()
         tui_footer_detected = any(
             re.search(TUI_FOOTER_PATTERN, line) for line in all_lines[-IDLE_PROMPT_TAIL_LINES:]
