@@ -5,6 +5,7 @@ import hashlib
 import inspect
 import multiprocessing
 import os
+import re
 import signal
 import sqlite3
 import sys
@@ -171,7 +172,9 @@ def test_baseline_propagates_legacy_migrator_sql_failure(schema_db, monkeypatch,
             monkeypatch.setattr(database_module, "closing_transaction", original_transaction)
 
     monkeypatch.setattr(database_module, migrator_name, failing_migrator)
-    with pytest.raises(migrations.MigrationFailedError, match=migrator_name):
+    with pytest.raises(
+        migrations.MigrationFailedError, match=rf"failed: {re.escape(migrator_name)}: "
+    ):
         database_module.init_db()
     if migrator_name not in DIRECT_FAILURE_MIGRATORS:
         assert ddl_attempted
@@ -186,7 +189,7 @@ def test_create_all_failure_names_legacy_step(schema_db, monkeypatch):
         raise sqlite3.OperationalError("injected create_all failure")
 
     monkeypatch.setattr(database_module.Base.metadata, "create_all", fail_create_all)
-    with pytest.raises(migrations.SchemaRetryableError, match="_create_orm_tables"):
+    with pytest.raises(migrations.SchemaRetryableError, match=r"legacy step: _create_orm_tables: "):
         database_module.init_db()
 
 
@@ -407,7 +410,7 @@ def test_upgrade_locked_migrator_retries_without_restoring(schema_db, monkeypatc
         migrations.SchemaRetryableError, match="retry when SQLite is available"
     ) as caught:
         database_module.init_db()
-    assert migrator_name in str(caught.value)
+    assert f"legacy step: {migrator_name}: " in str(caught.value)
     assert "restore" not in str(caught.value).lower()
     assert [(version, state) for version, state, _ in records(schema_db)] == [(1, "started")]
     assert len(list((schema_db.parent / "backups").glob("*.db"))) == 1
