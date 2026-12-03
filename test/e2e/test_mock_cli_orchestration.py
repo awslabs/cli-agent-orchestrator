@@ -1,5 +1,6 @@
 """Keyless orchestration through a real cao-server, tmux, and mock_cli."""
 
+import json
 import os
 import sqlite3
 import subprocess
@@ -39,33 +40,41 @@ def test_handoff_worker_round_trip(cao_server, tmp_path):
     message = f"handoff-{uuid.uuid4().hex}"
     session = f"mock-handoff-{uuid.uuid4().hex[:12]}"
     base = cao_server.url
-    created = _post(
-        f"{base}/sessions",
-        params={"provider": "mock_cli", "agent_profile": "developer", "session_name": session},
-    )
-    supervisor = created["id"]
-    session = created["session_name"]
+    settings_overwritten = False
     settings = cao_server.home_dir / ".aws" / "cli-agent-orchestrator" / "settings.json"
-    original_settings = settings.read_bytes() if settings.exists() else None
-    with closing(sqlite3.connect(cao_server.db_path)) as database:
-        before = database.execute(
-            "SELECT COUNT(*) FROM decision_records WHERE kind = ? AND provider = ?",
-            ("handoff", "mock_cli"),
-        ).fetchone()
-    settings.write_text('{"decisions":{"points":{"model.route":{"state":"shadow"}}}}')
+    original_settings = None
     try:
+        created = _post(
+            f"{base}/sessions",
+            params={"provider": "mock_cli", "agent_profile": "developer", "session_name": session},
+        )
+        supervisor = created["id"]
+        session = created["session_name"]
+        original_settings = settings.read_bytes() if settings.exists() else None
+        with closing(sqlite3.connect(cao_server.db_path)) as database:
+            before = database.execute(
+                "SELECT COUNT(*) FROM decision_records WHERE kind = ? AND provider = ?",
+                ("handoff", "mock_cli"),
+            ).fetchone()
+        configured = json.loads(original_settings) if original_settings is not None else {}
+        configured.setdefault("decisions", {}).setdefault("points", {}).setdefault(
+            "model.route", {}
+        )["state"] = "shadow"
+        settings_overwritten = True
+        settings.write_text(json.dumps(configured))
+        handoff_body = {
+            "provider": "mock_cli",
+            "agent": "developer",
+            "prompt": message,
+            "delegation_message": message,
+            "orchestration_type": "handoff",
+            "caller_id": supervisor,
+            "working_directory": str(tmp_path),
+            "timeout": 30,
+        }
         response = _post(
             f"{base}/terminals/run-step",
-            json={
-                "provider": "mock_cli",
-                "agent": "developer",
-                "prompt": message,
-                "delegation_message": message,
-                "orchestration_type": "handoff",
-                "caller_id": supervisor,
-                "working_directory": str(tmp_path),
-                "timeout": 30,
-            },
+            json=handoff_body,
         )
         assert response["status"].lower() == "completed"
         assert message in response["last_message"]
@@ -76,12 +85,22 @@ def test_handoff_worker_round_trip(cao_server, tmp_path):
                 ("handoff", "mock_cli"),
             ).fetchone()
         assert before is not None and decisions is not None and decisions[0] > before[0]
+        invalid_caller = requests.post(
+            f"{base}/terminals/run-step",
+            json={**handoff_body, "caller_id": "deadbeef"},
+            timeout=45,
+        )
+        assert invalid_caller.status_code == 403, invalid_caller.text
+        assert "caller terminal deadbeef" in invalid_caller.text
     finally:
-        if original_settings is None:
-            settings.unlink()
-        else:
-            settings.write_bytes(original_settings)
-        requests.delete(f"{base}/sessions/{session}", timeout=45)
+        try:
+            if settings_overwritten:
+                if original_settings is None:
+                    settings.unlink(missing_ok=True)
+                else:
+                    settings.write_bytes(original_settings)
+        finally:
+            requests.delete(f"{base}/sessions/{session}", timeout=45)
 
 
 def test_assign_and_send_message_in_shared_session(cao_server):

@@ -142,9 +142,11 @@ the controller's decision, so `-n` with E2E keeps the real `HOME` too.
 Install `tmux`, then run the same keyless `mock_cli` suite as CI:
 
 ```bash
+(
 PRIVATE_TMUX=$(mktemp -d /tmp/cao-e2e.XXXXXX)
-trap 'env -u TMUX -u TMUX_PANE TMUX_TMPDIR="$PRIVATE_TMUX" tmux kill-server 2>/dev/null || true; rmdir "$PRIVATE_TMUX"/tmux-"$(id -u)" "$PRIVATE_TMUX" 2>/dev/null || true' EXIT
+trap 'env -u TMUX -u TMUX_PANE TMUX_TMPDIR="$PRIVATE_TMUX" tmux kill-server 2>/dev/null || true; rm -f "$PRIVATE_TMUX/tmux-$(id -u)/default"; rmdir "$PRIVATE_TMUX/tmux-$(id -u)" "$PRIVATE_TMUX"' EXIT
 env -u TMUX -u TMUX_PANE -u PYTEST_ADDOPTS TMUX_TMPDIR="$PRIVATE_TMUX" CAO_MUST_RUN=e2e-mock uv run pytest -p no:cacheprovider -q --no-cov -o 'addopts=' -m e2e test/e2e/test_mock_cli_orchestration.py
+)
 ```
 
 The tests start an isolated `cao-server` and use a real tmux session with the
