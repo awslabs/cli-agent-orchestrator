@@ -22,7 +22,7 @@ cao remote remove box
 directory with owner-only permissions. `--mode herdr` is the default; use
 `--mode tmux` for a tmux-backed box.
 Profile names may contain letters, digits, `_`, `.`, `@`, `+`, `:`, `/`, and `-`
-(up to 256 characters); leading `-` and `..` are not accepted.
+(up to 256 characters); a leading `-`, `:` or `/`, and `..` are not accepted.
 `--user` sets the box's Linux user (default `cao-herdr` or `cao-tmux` for the
 selected mode). `connect` logs in as this user and installs the SSH key in
 that user's `authorized_keys`; it must match `BOX_USER` on the box.
@@ -59,12 +59,12 @@ unless `--rekey` is set.
 Managed SSH hosts disable `UpdateHostKeys` so OpenSSH cannot add other keys
 under the single pinned host-key alias.
 
-A marker is a `# >>> cao remote:` / `# <<< cao remote:` pair delimiting CAO's entries in `~/.ssh/config`. A pin is the box's trusted host key in `~/.ssh/cao_known_hosts`. Fail closed means malformed markers stop setup rather than risking edits to unrelated SSH entries. The key files are `~/.ssh/cao-<box>_ed25519` and `~/.ssh/cao-<box>_ed25519.pub`; `~/.ssh/config.cao-backup` holds the previous SSH config when CAO replaces marked blocks.
+A marker is a `# >>> cao remote:` / `# <<< cao remote:` pair delimiting CAO's entries in `~/.ssh/config`. A pin is the box's trusted host key in `~/.ssh/cao_known_hosts`. Fail closed means malformed markers stop setup rather than risking edits to unrelated SSH entries. The key files are `~/.ssh/cao-<box>_ed25519` and `~/.ssh/cao-<box>_ed25519.pub`. Whenever CAO changes a non-empty SSH config, `config.cao-backup` holds its previous contents next to that config file (next to the resolved target if `~/.ssh/config` is a symlink).
 
 `cao remote remove <box>` unregisters the box. If its managed SSH blocks or
 CAO host-key entry exist, it first offers to remove only those entries; `--yes`
 accepts that cleanup. A corrupt registration can still be removed by its valid
 name; SSH cleanup is skipped for corrupt registrations without a warning, so inspect
-the marker lines in `~/.ssh/config`, `~/.ssh/cao_known_hosts`, the CAO key files and `~/.ssh/config.cao-backup` manually. Declining SSH cleanup leaves the registration in place.
+the marker lines in `~/.ssh/config`, `~/.ssh/cao_known_hosts`, the CAO key files and `config.cao-backup` next to the config file or its symlink target manually. Declining SSH cleanup leaves the registration in place.
 If the SSH config cannot be read, removal still unregisters the box and warns
 you to inspect those SSH artifacts manually.

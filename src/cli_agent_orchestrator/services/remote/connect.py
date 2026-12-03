@@ -47,7 +47,6 @@ def _atomic_write(path: Path, content: str) -> None:
             handle.flush()
             os.fsync(handle.fileno())
         os.replace(temporary, path)
-        os.chmod(path, 0o600)
     finally:
         if os.path.exists(temporary):
             os.unlink(temporary)
@@ -171,6 +170,7 @@ def update_ssh_config(
     if updated == original:
         return False
     previous = original.encode("utf-8", errors="surrogateescape") if existed else None
+    # Best-effort only: another writer can change config after this compare, before replace.
     if (path.read_bytes() if path.exists() else None) != previous:
         raise ConnectError("SSH config changed during update; retry without overwriting it")
     backup = path.with_name("config.cao-backup")

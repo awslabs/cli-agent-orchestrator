@@ -291,6 +291,46 @@ def test_config_backup_restored_after_late_write_failure(box, tmp_path, monkeypa
     assert not (config.parent / "cao_known_hosts").exists()
 
 
+def test_config_write_does_not_require_chmod_after_replace(box, tmp_path, monkeypatch):
+    from cli_agent_orchestrator.services.remote import connect as writer
+
+    monkeypatch.setattr(writer, "check_box", lambda *_: [])
+    config = tmp_path / ".ssh" / "config"
+    config.parent.mkdir()
+    config.write_text("Host personal\n", encoding="utf-8")
+    original_chmod = writer.os.chmod
+
+    def fail_config_chmod(path, mode):
+        if path == config:
+            raise PermissionError("post-replace chmod failed")
+        original_chmod(path, mode)
+
+    monkeypatch.setattr(writer.os, "chmod", fail_config_chmod)
+    assert connect(box, FakeRunner(), tmp_path, lambda _: True, lambda _: None, no_attach=True) == 0
+    assert "Host cao-box-1" in config.read_text(encoding="utf-8")
+    assert stat.S_IMODE(config.stat().st_mode) == 0o600
+    assert (config.parent / "cao_known_hosts").exists()
+
+
+def test_edit_before_config_write_is_not_overwritten(box, tmp_path, monkeypatch):
+    from cli_agent_orchestrator.services.remote import connect as writer
+
+    config = tmp_path / ".ssh" / "config"
+    config.parent.mkdir()
+    config.write_text("Host initial\n", encoding="utf-8")
+    original_insert = writer._insert_before_hosts
+
+    def edit_during_update(content, block, newline):
+        config.write_text("Host concurrent\n", encoding="utf-8")
+        return original_insert(content, block, newline)
+
+    monkeypatch.setattr(writer, "_insert_before_hosts", edit_during_update)
+    with pytest.raises(ConnectError, match="SSH config changed during update"):
+        update_ssh_config(box, tmp_path)
+    assert config.read_text(encoding="utf-8") == "Host concurrent\n"
+    assert not config.with_name("config.cao-backup").exists()
+
+
 def test_config_edit_during_pin_survives_failed_update(box, tmp_path, monkeypatch):
     from cli_agent_orchestrator.services.remote import connect as writer
 
@@ -340,6 +380,34 @@ def test_rollback_restores_edit_made_during_pin(box, tmp_path, monkeypatch):
     assert config.read_text(encoding="utf-8") == "Host edited\n"
 
 
+def test_rollback_restores_non_utf8_edit_made_during_pin(box, tmp_path, monkeypatch):
+    from cli_agent_orchestrator.services.remote import connect as writer
+
+    monkeypatch.setattr(writer, "check_box", lambda *_: [])
+    monkeypatch.setattr(writer, "_check_ssh_config", lambda *_: None)
+    config = tmp_path / ".ssh" / "config"
+    config.parent.mkdir()
+    config.write_text("Host initial\n", encoding="utf-8")
+    original_pin = writer.ensure_host_key
+    original_update = writer.update_ssh_config
+
+    def edit_during_pin(*args):
+        result = original_pin(*args)
+        config.write_bytes(b"Host changed\n\xff")
+        return result
+
+    def write_then_fail(*args, **kwargs):
+        original_update(*args, **kwargs)
+        raise OSError("late failure")
+
+    monkeypatch.setattr(writer, "ensure_host_key", edit_during_pin)
+    monkeypatch.setattr(writer, "update_ssh_config", write_then_fail)
+    with pytest.raises(OSError, match="late failure"):
+        connect(box, FakeRunner(), tmp_path, lambda _: True, lambda _: None)
+    assert config.read_bytes() == b"Host changed\n\xff"
+    assert not (config.parent / "cao_known_hosts").exists()
+
+
 def test_failed_update_does_not_remove_unwritten_config(box, tmp_path, monkeypatch):
     from cli_agent_orchestrator.services.remote import connect as writer
 
@@ -371,6 +439,26 @@ def test_failed_update_restores_created_config_only_if_unchanged(box, tmp_path, 
     with pytest.raises(OSError, match="late failure"):
         connect(box, FakeRunner(), tmp_path, lambda _: True, lambda _: None)
     assert not config.exists()
+
+
+def test_failed_update_preserves_edited_new_config(box, tmp_path, monkeypatch):
+    from cli_agent_orchestrator.services.remote import connect as writer
+
+    monkeypatch.setattr(writer, "check_box", lambda *_: [])
+    original_update = writer.update_ssh_config
+    config = tmp_path / ".ssh" / "config"
+    notices = []
+
+    def write_edit_then_fail(*args, **kwargs):
+        original_update(*args, **kwargs)
+        config.write_bytes(config.read_bytes() + b"Host concurrent\n")
+        raise OSError("late failure")
+
+    monkeypatch.setattr(writer, "update_ssh_config", write_edit_then_fail)
+    with pytest.raises(OSError, match="late failure"):
+        connect(box, FakeRunner(), tmp_path, lambda _: True, notices.append)
+    assert config.read_bytes().endswith(b"Host concurrent\n")
+    assert any("changed" in notice for notice in notices)
 
 
 def test_concurrent_edit_after_written_config_is_not_rolled_back(box, tmp_path, monkeypatch):
