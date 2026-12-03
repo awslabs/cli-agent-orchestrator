@@ -30,7 +30,7 @@ export default class CaoBrand extends View {
     const mark = () => image(brandMark(t)).size(BRAND_MARK_SIZE).rounded(BRAND_MARK_RADIUS);
     if (sidebarIsRail(layout())) {
       // workspace-chrome/main.js:34,49,52-53, the rail form (narrower than 160 px): no text and no search, and on macOS no fold button, the
-      // traffic lights fill the row (the Agents block's `\u00bb` unfolds). This row keeps the mark where it fits (brandRail).
+      // traffic lights fill the row (the Agents block's `\u00bb` unfolds). Off macOS the fold button comes first, and the mark joins it where both fit (brandRail).
       const rail = brandRail(window(), sidebarWidth(layout()));
       return h_flex().size_full().bg(t.chrome).pl(rail.left).pr(6).gap(4).items_center().text_size(13.5)
         .when(rail.mark, el => el.child(mark()))

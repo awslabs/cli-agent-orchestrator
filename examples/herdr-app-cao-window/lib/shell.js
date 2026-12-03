@@ -427,23 +427,23 @@ export function sidebarFold(root, saved, platform) {
 }
 
 // What the brand row draws in the rail form. Herdr's own rail row has no logo, no text and no search; on macOS the traffic lights fill it and
-// there is no fold button (the Agents block's `\u00bb` unfolds), elsewhere only the fold button is left (workspace-chrome/main.js:34-53). This
-// window keeps its mark where it fits, and nothing else. `left` is the padding before the first part: 76 px on macOS outside fullscreen (the
-// traffic lights are 64 px wide at x 12), else 6 px. The mark (20 px) needs `left` + 20 + 6 px of room, so at the 76 px macOS rail it has
-// none and the row stays empty, as Herdr's does. The fold button (26 px, after a 4 px gap) is drawn only off macOS, and only when it fits
-// after the mark. `win` is Herdr's window(), `px` the sidebar's width.
+// there is no fold button (the Agents block's `\u00bb` unfolds), elsewhere only the fold button is left (workspace-chrome/main.js:34-53).
+// This window keeps Herdr's rule and adds its mark where there is room for it too. `left` is the padding before the first part: 76 px on
+// macOS outside fullscreen (the traffic lights are 64 px wide at x 12), else 6 px. On macOS the row never has a fold button, and the
+// mark (20 px) needs `left` + 20 + 6 px of room, so at the 76 px rail it has none and the row stays empty, as Herdr's does. Elsewhere the
+// fold button (26 px) comes first: it is drawn whenever it fits, so the 44 px rail has it, and the mark joins it (after a 4 px gap)
+// only when both fit, from 62 px. The mark never takes the button's place. `win` is Herdr's window(), `px` the sidebar's width.
 // -> {left, mark, fold}
 const SH_RAIL_PAD = 6;
 const SH_FOLD_BUTTON_PX = 26;
 export function brandRail(win, px) {
-  const lights = win?.platform === "macos" && win?.fullscreen !== true;
+  const mac = win?.platform === "macos";
+  const lights = mac && win?.fullscreen !== true;
   const left = lights ? 76 : SH_RAIL_PAD;
   const room = Number.isFinite(px) ? px : 0;
-  return {
-    left,
-    mark: left + BRAND_MARK_SIZE + SH_RAIL_PAD <= room,
-    fold: win?.platform !== "macos" && left + BRAND_MARK_SIZE + 4 + SH_FOLD_BUTTON_PX + SH_RAIL_PAD <= room,
-  };
+  const fold = !mac && left + SH_FOLD_BUTTON_PX + SH_RAIL_PAD <= room;
+  const both = fold && left + BRAND_MARK_SIZE + 4 + SH_FOLD_BUTTON_PX + SH_RAIL_PAD <= room;
+  return { left, mark: mac ? left + BRAND_MARK_SIZE + SH_RAIL_PAD <= room : both, fold };
 }
 
 // The keyboard's items of a block that come before its rows: the block's header, which can be folded with Enter, Left and Right. The

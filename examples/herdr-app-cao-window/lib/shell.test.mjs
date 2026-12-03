@@ -152,16 +152,21 @@ test("The rail goes by the width alone, under 160 px, like Herdr's own narrow: a
   assert.deepEqual([S.sidebarWidth(tree({ size: { px: 76 } })), S.sidebarWidth(tree({})), S.sidebarWidth(null)], [76, null, null]);
 });
 
-test("The brand row's rail form: nothing fits beside the macOS traffic lights at 76 px, the mark fits at 44 px elsewhere, and the fold button only off macOS", () => {
+test("The brand row's rail form: nothing fits beside the macOS traffic lights at 76 px, the fold button comes first elsewhere and the mark joins it from 62 px", () => {
   assert.deepEqual(S.brandRail(MAC, 76), { left: 76, mark: false, fold: false }, "the lights fill the row, as in Herdr's own rail");
   assert.deepEqual(S.brandRail(MAC, 44), { left: 76, mark: false, fold: false });
   assert.deepEqual(S.brandRail(MAC, 102), { left: 76, mark: true, fold: false }, "a wider rail leaves room after the lights, and still no fold button on macOS");
   assert.deepEqual(S.brandRail(MAC, 159), { left: 76, mark: true, fold: false });
   assert.deepEqual(S.brandRail({ platform: "macos", fullscreen: true }, 76), { left: 6, mark: true, fold: false }, "no lights in fullscreen, but Herdr's rule: no fold button on macOS");
-  assert.deepEqual(S.brandRail({ platform: "linux" }, 44), { left: 6, mark: true, fold: false }, "44 px: the mark only");
-  assert.deepEqual(S.brandRail({ platform: "linux" }, 61), { left: 6, mark: true, fold: false });
+  assert.deepEqual(S.brandRail({ platform: "linux" }, 44), { left: 6, mark: false, fold: true }, "44 px: the fold button, as Herdr's own rail, not the mark");
+  assert.deepEqual(S.brandRail({ platform: "windows" }, 44), { left: 6, mark: false, fold: true });
+  assert.deepEqual(S.brandRail({ platform: "linux" }, 38), { left: 6, mark: false, fold: true }, "the button needs 6 + 26 + 6");
+  assert.deepEqual(S.brandRail({ platform: "linux" }, 37), { left: 6, mark: false, fold: false });
+  assert.deepEqual(S.brandRail({ platform: "linux" }, 61), { left: 6, mark: false, fold: true }, "the mark does not fit beside the button yet");
   assert.deepEqual(S.brandRail({ platform: "linux" }, 62), { left: 6, mark: true, fold: true }, "mark, gap and button fit from 62 px");
+  assert.deepEqual(S.brandRail({ platform: "linux" }, 76), { left: 6, mark: true, fold: true });
   assert.deepEqual(S.brandRail(undefined, 100), { left: 6, mark: true, fold: true });
+  for (const px of [38, 44, 50, 61, 62, 76, 159]) assert.equal(S.brandRail({ platform: "linux" }, px).fold, true, `off macOS the button is drawn at ${px} px, never the mark alone`);
   for (const px of [undefined, null, NaN]) assert.deepEqual(S.brandRail(MAC, px), { left: 76, mark: false, fold: false }, String(px));
 });
 
