@@ -188,7 +188,9 @@ Both must agree before you call the setup done.
 Each of these writes settings or restarts the server, so get the user's OK.
 
 1. <reverse each change, newest first>.
-2. Restore the step 1 backup, or remove the file this setup created.
+2. Follow [Restore `settings.json`](snippets.md#back-up-settingsjson) to restore the step 1
+   backup. Remove a file only if step 1 printed that same path as missing and the current
+   `cao config path` still matches it.
 
 These are **the user's** steps: <revoke consent, delete keys, uninstall>.
 

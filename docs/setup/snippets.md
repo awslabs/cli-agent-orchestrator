@@ -53,15 +53,31 @@ copies of an operator-only file.
 **To restore it,** stop the server first (this needs the user's OK), then:
 
 ```bash
-SETTINGS="$(cao config path)"
+WAS='<settings path printed by the backup step>'
 BAK='<backup path printed by the backup step>'
-cp "$BAK" "$SETTINGS"
+if ! SETTINGS="$(cao config path)" || [ -z "$SETTINGS" ] || [ "$SETTINGS" != "$WAS" ]; then
+  echo "settings path did not match $WAS: stop; nothing restored" >&2
+else
+  cp "$BAK" "$SETTINGS" && echo "restored settings.json at $SETTINGS"
+fi
 ```
 
-Stop if `cao config path` fails, returns nothing, or differs from the settings path printed
-by the backup step. If that step printed `no settings.json at <path>: nothing to back up`
-instead of a backup, remove only the file at that same printed path, and only after confirming
-the current `cao config path` still matches it; never remove a file based on memory alone.
+If the backup step instead printed `no settings.json at <path>: nothing to back up`, use
+this block **instead of** the restore block, with that printed path:
+
+```bash
+WAS='<missing settings path printed by the backup step>'
+if ! SETTINGS="$(cao config path)" || [ -z "$SETTINGS" ] || [ "$SETTINGS" != "$WAS" ]; then
+  echo "settings path did not match $WAS: stop; nothing removed" >&2
+elif [ -f "$SETTINGS" ]; then
+  rm "$SETTINGS" && echo "removed settings.json at $SETTINGS"
+else
+  echo "no settings.json at $SETTINGS: nothing to remove"
+fi
+```
+
+In either case, stop if the current path fails, is empty, or differs from the path printed
+by the backup step; never use a path from memory alone.
 After any settings write, check through the relevant server API that the server sees it
 (for memory settings, `GET /settings/memory`):
 `cao config path` only reflects this shell, not the server's `CAO_HOME_DIR`. Ask the user

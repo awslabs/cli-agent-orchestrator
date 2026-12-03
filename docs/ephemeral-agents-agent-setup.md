@@ -305,8 +305,9 @@ its key.
 
 `cao-server` only looks for deciders when it starts. Get the user's OK, then follow
 [Restart the server and wait for `/health`](setup/snippets.md#restart-the-server-and-wait-for-health),
-restarting it the way step 2 found it running. Its `ps` line must match step 2's, so the server
-still runs the Python you installed into. Then check the server loaded the decider:
+restarting it the way step 2 found it running. If step 2 printed a `ps` line, the new line
+must match it. Otherwise, follow the snippet's no-server check against `"$CAO_PY"` to confirm
+the server runs the Python you installed into. Then check the server loaded the decider:
 
 ```bash
 "$(dirname "$CAO_PY")/cao" decisions status | "$CAO_PY" -c "import json,sys; print([d['name'] for d in json.load(sys.stdin)['installed_deciders']])"
@@ -407,12 +408,12 @@ Each of these writes settings or restarts the server, so get the user's OK.
    cao decisions off
    ```
    It stays in force until a point is set again.
-2. Put `settings.json` back the way it was. With the server stopped, restore the step 1 backup
-   ([restore it](setup/snippets.md#back-up-settingsjson)); only if step 1 printed
-   `no settings.json at <path>: nothing to back up`, and the current `cao config path` matches
-   that printed path, delete the `settings.json` this setup created at that path. Otherwise,
-   never delete it. If the user wants to keep later, unrelated settings changes, undo only
-   this setup's keys instead: `cao config set ephemeral.enabled false`, then
+2. Put `settings.json` back the way it was. With the server stopped, follow the guarded
+   [restore or removal blocks](setup/snippets.md#back-up-settingsjson). Remove only if step 1
+   printed `no settings.json at <path>: nothing to back up` and the current `cao config path`
+   matches that printed path. Otherwise, never delete it. If the user wants to keep later,
+   unrelated settings changes, undo only this setup's keys instead:
+   `cao config set ephemeral.enabled false`, then
    `cao decisions tier <provider> <tier> --unset` for each mapping this setup added.
 3. Start the server again (step 6's checks), and tell other connected agents that they keep
    seeing `create_ephemeral_agent` until they reconnect MCP.
