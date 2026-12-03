@@ -816,17 +816,19 @@ def _is_daybreak_picker_row(row: str) -> bool:
     return len(text) >= 2 and any(option.startswith(text) for option in _DAYBREAK_PICKER_OPTIONS)
 
 
-def _picker_under_refusal(clean_output: str) -> bool:
-    """Whether the Daybreak picker is drawn, or being drawn, under the last refusal.
+def _composer_under_refusal(clean_output: str) -> bool:
+    """Whether the composer, and not the Daybreak picker, is drawn under the last refusal.
 
-    A frame read mid-draw can end on the title or the first option, which
-    also reads as a composer row.
+    A frame read mid-draw can end on the picker's title or first option, which
+    also reads as a composer row. The echo above the refusal doesn't count.
     """
     matches = list(re.finditer(CONTENT_REFUSAL_CELL_PATTERN, clean_output, re.MULTILINE))
     if not matches:
         return False
-    below = clean_output[matches[-1].end() :]
-    return any(_is_daybreak_picker_row(row) for row in below.splitlines())
+    below = clean_output[matches[-1].end() :].splitlines()
+    if any(_is_daybreak_picker_row(row) for row in below):
+        return False
+    return any(re.match(rf"[^\S\n]*{IDLE_PROMPT_PATTERN}", row) for row in below)
 
 
 def _extract_content_refusal_cell(text: str, refusal_match: re.Match[str]) -> str:
@@ -1631,8 +1633,9 @@ class CodexProvider(BaseProvider):
         self._dispatch_message: Optional[str] = None
         self._pre_dispatch_body: Optional[tuple[str, ...]] = None
         self._attribution_available = False
-        # The pre-dispatch capture failed, so a refusal can't be dated.
-        self._baseline_failed = False
+        # Whether the read taken before this dispatch shows a refusal; None
+        # until that read is in.
+        self._refusal_before: Optional[bool] = None
 
     @property
     def blocks_orchestrated_input_while_waiting_user_answer(self) -> bool:
@@ -1665,7 +1668,7 @@ class CodexProvider(BaseProvider):
             self._dispatch_message = None
             self._pre_dispatch_body = None
             self._attribution_available = False
-            self._baseline_failed = False
+            self._refusal_before = None
 
     def mark_input_received(self) -> None:
         """Start a logical dispatch and reset stale-screen attribution."""
@@ -1675,7 +1678,7 @@ class CodexProvider(BaseProvider):
             self._dispatch_message = None
             self._pre_dispatch_body = None
             self._attribution_available = False
-            self._baseline_failed = False
+            self._refusal_before = None
 
     def mark_redelivery_received(self) -> None:
         """Start another delivery attempt without changing the logical ID."""
@@ -1684,7 +1687,7 @@ class CodexProvider(BaseProvider):
             self._dispatch_message = None
             self._pre_dispatch_body = None
             self._attribution_available = False
-            self._baseline_failed = False
+            self._refusal_before = None
 
     def record_dispatched_message(self, message: str) -> None:
         """Record the effective dispatch and a pre-send rendered baseline."""
@@ -1696,7 +1699,7 @@ class CodexProvider(BaseProvider):
             self._dispatch_message = None
             self._pre_dispatch_body = None
             self._attribution_available = False
-            self._baseline_failed = False
+            self._refusal_before = None
         try:
             baseline_text = get_backend().get_history(
                 self.session_name,
@@ -1705,11 +1708,14 @@ class CodexProvider(BaseProvider):
                 visible_only=True,
             )
             baseline = tuple(_body_rows(baseline_text))
+            # From the whole capture: its body can come out short mid-redraw.
+            refusal_before = (
+                re.search(CONTENT_REFUSAL_CELL_PATTERN, baseline_text, re.MULTILINE) is not None
+                if baseline_text.strip()
+                else None
+            )
         except Exception:
             logger.debug("Could not capture Codex pre-dispatch baseline", exc_info=True)
-            with self._dispatch_lock:
-                if dispatch_id == self._logical_dispatch_id and epoch == self._buffer_epoch:
-                    self._baseline_failed = True
             return
         with self._dispatch_lock:
             if dispatch_id != self._logical_dispatch_id or epoch != self._buffer_epoch:
@@ -1717,6 +1723,7 @@ class CodexProvider(BaseProvider):
             self._dispatch_message = message
             self._pre_dispatch_body = baseline
             self._attribution_available = True
+            self._refusal_before = refusal_before
 
     def _current_dispatch_echo_end(self, output: str) -> Optional[int]:
         """Return the end row of a fresh, complete echo for this dispatch."""
@@ -2749,21 +2756,23 @@ class CodexProvider(BaseProvider):
     def _refusal_ended_turn(self, turn_text: str, frame: str) -> bool:
         """Whether the turn ends on a refusal that belongs to this dispatch.
 
-        Refusal cells look the same on every turn. With none on screen before
-        the dispatch, one on screen now is new. With one, only this message's
-        echo tells a new one from the old; without it the turn keeps waiting.
-        A picker drawn under the refusal means the turn hasn't ended yet, and
-        a dispatch whose capture failed waits too.
+        A new refusal can look exactly like an old one, so the read taken
+        before the dispatch decides. With no refusal in it, one on screen now
+        is new. With one, only this message's echo tells a new one from the
+        old. Until that read is in, or if it failed or came back empty, the
+        turn waits; a pane CAO never sent to ends on the refusal.
         """
         if _find_terminal_content_refusal(turn_text) is None:
             return False
-        if _picker_under_refusal(frame):
+        if not _composer_under_refusal(frame):
             return False
         with self._dispatch_lock:
-            if self._baseline_failed:
-                return False
-            baseline = self._pre_dispatch_body
-        if baseline and any(re.match(CONTENT_REFUSAL_CELL_PATTERN, row) for row in baseline):
+            if self._logical_dispatch_id == 0:
+                return True
+            refusal_before = self._refusal_before
+        if refusal_before is None:
+            return False
+        if refusal_before:
             return self._current_dispatch_echo_end(frame) is not None
         return True
 
@@ -3196,8 +3205,10 @@ class CodexProvider(BaseProvider):
                     dispatched_message and _dispatched_echoes([last_line], dispatched_message)
                 )
                 is_strict_idle = re.match(IDLE_PROMPT_STRICT_PATTERN, last_line) is not None
+                # The composer is drawn at column 0; an indented row is reply text.
                 is_idle_placeholder = (
                     not matches_dispatched
+                    and not last_line[:1].isspace()
                     and re.match(STARTUP_IDLE_PLACEHOLDER_PATTERN, last_line) is not None
                 )
                 if is_strict_idle or is_idle_placeholder:
@@ -3316,7 +3327,7 @@ class CodexProvider(BaseProvider):
             self._dispatch_message = None
             self._pre_dispatch_body = None
             self._attribution_available = False
-            self._baseline_failed = False
+            self._refusal_before = None
         # Remove the developer_instructions temp file written by _build_codex_command, if any --
         # same convention claude_code.py's own cleanup() uses for its analogous .prompt file.
         # Path comes from _developer_instructions_file_path() (single source of truth shared
