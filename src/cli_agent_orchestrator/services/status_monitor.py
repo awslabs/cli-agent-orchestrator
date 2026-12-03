@@ -128,6 +128,13 @@ class StatusObservation(NamedTuple):
     output_generation: Optional[int]
 
 
+class _ScreenReadMark(NamedTuple):
+    """The counters a screen read started under (see ``StatusMonitor._screen_read_mark``)."""
+
+    output_generation: int
+    buffer_epoch: int
+
+
 _STICKY_READY_STATUSES = frozenset(
     {
         TerminalStatus.IDLE,
@@ -312,7 +319,7 @@ class StatusMonitor:
         # The last screen re-check of a poller, per terminal: (output generation,
         # verdict). A poll on the same output reuses the verdict instead of
         # rendering the screen again under the lock (see _redetect).
-        self._recheck_cache: Dict[str, Tuple[int, TerminalStatus]] = {}
+        self._recheck_cache: Dict[str, Tuple[_ScreenReadMark, TerminalStatus]] = {}
         # Pending quiescence-detect timer handle per terminal (loop.call_later).
         self._quiesce_handle: Dict[str, asyncio.TimerHandle] = {}
         # The event loop that owns the quiescence timers. Captured when the
@@ -433,6 +440,7 @@ class StatusMonitor:
         processing_evidence: bool = True,
         output_generation: Optional[int] = None,
         capture_generation: Optional[int] = None,
+        buffer_epoch: Optional[int] = None,
         expected_status: Optional[TerminalStatus] = None,
         check_status: bool = False,
     ) -> bool:
@@ -442,6 +450,8 @@ class StatusMonitor:
         ``output_generation`` is the output generation that the verdict was
         read from. When newer output has landed since, the verdict is stale and
         is not applied; the return value is False. Otherwise it is True.
+        ``capture_generation`` does the same for output or a dispatch since
+        the read, and ``buffer_epoch`` for a rolling-buffer clear.
 
         Stickiness: once a ready status is latched, refuse downgrades unless
         notify_input_sent() armed a revert. Two kinds of downgrade are blocked:
@@ -462,6 +472,8 @@ class StatusMonitor:
                 capture_generation is not None
                 and self._capture_generation.get(terminal_id, 0) != capture_generation
             ):
+                return False
+            if buffer_epoch is not None and self._buffer_epochs.get(terminal_id, 0) != buffer_epoch:
                 return False
             if check_status and self._last_status.get(terminal_id) != expected_status:
                 return False
@@ -755,6 +767,37 @@ class StatusMonitor:
             logger.exception(f"Error detecting screen status for {terminal_id}")
             return TerminalStatus.UNKNOWN
 
+    def _screen_read_mark(self, terminal_id: str) -> _ScreenReadMark:
+        """What a screen read starting now reflects. Take it before reading.
+
+        A verdict applied with it is dropped if output arrived or the rolling
+        buffer was cleared in between. New output can change what the provider
+        knows about the frame (for Codex, which turn a refusal belongs to), and
+        the clear is where a dispatch resets the provider. The next read
+        decides. Input that neither draws nor clears, such as a special key,
+        leaves the verdict standing, as the poll re-check always has.
+        """
+        with self._lock:
+            return _ScreenReadMark(
+                self._output_generation.get(terminal_id, 0),
+                self._buffer_epochs.get(terminal_id, 0),
+            )
+
+    def _apply_screen_verdict(
+        self, terminal_id: str, detected: TerminalStatus, mark: _ScreenReadMark
+    ) -> bool:
+        return self._apply_detection(
+            terminal_id,
+            detected,
+            output_generation=mark.output_generation,
+            buffer_epoch=mark.buffer_epoch,
+        )
+
+    def _detect_screen_and_apply(self, terminal_id: str, provider) -> None:
+        mark = self._screen_read_mark(terminal_id)
+        detected = self._detect_screen(terminal_id, provider)
+        self._apply_screen_verdict(terminal_id, detected, mark)
+
     def _schedule_screen_detection(self, terminal_id: str, provider) -> None:
         """Edge-debounce detection on the pyte screen.
 
@@ -769,7 +812,7 @@ class StatusMonitor:
         if loop is None:
             # No event loop (unit tests / offline replay): detect immediately
             # on the current screen — deterministic, no timing.
-            self._apply_detection(terminal_id, self._detect_screen(terminal_id, provider))
+            self._detect_screen_and_apply(terminal_id, provider)
             return
 
         with self._lock:
@@ -779,7 +822,7 @@ class StatusMonitor:
         self._cancel_quiesce_handle(handle)
 
         if not was_bursting:
-            self._apply_detection(terminal_id, self._detect_screen(terminal_id, provider))
+            self._detect_screen_and_apply(terminal_id, provider)
         else:
             self._midburst_processing_probe(terminal_id, provider)
 
@@ -879,12 +922,13 @@ class StatusMonitor:
             self._quiesce_handle.pop(terminal_id, None)
 
         async def _detect_and_apply() -> None:
+            mark = self._screen_read_mark(terminal_id)
             detected = await asyncio.to_thread(self._detect_screen, terminal_id, provider)
-            self._apply_detection(terminal_id, detected)
+            self._apply_screen_verdict(terminal_id, detected, mark)
 
         loop = self._loop or self._running_loop()
         if loop is None:
-            self._apply_detection(terminal_id, self._detect_screen(terminal_id, provider))
+            self._detect_screen_and_apply(terminal_id, provider)
         else:
             self._spawn_tracked(loop, _detect_and_apply())
 
@@ -1321,7 +1365,9 @@ class StatusMonitor:
             if provider is not None:
                 provider.notify_status_buffer_reset(epoch)
 
-    def _redetect(self, terminal_id: str, buffer: str) -> Tuple[TerminalStatus, Optional[int]]:
+    def _redetect(
+        self, terminal_id: str, buffer: str
+    ) -> Tuple[TerminalStatus, Optional[_ScreenReadMark]]:
         """Detect status again for a poller, from the input that the provider reads.
 
         A provider that sets ``status_recheck_uses_screen`` reads the
@@ -1329,10 +1375,10 @@ class StatusMonitor:
         render holds the lock that the output consumer needs, so a poll on
         output that has not changed reuses the last verdict.
 
-        Returns the verdict and, for the screen, the output generation that it
-        was read from, so that the caller applies it only while that output is
-        current. A chunk that lands during the read makes the sample stale:
-        UNKNOWN, which keeps the cached status. (The raw re-check keeps its
+        Returns the verdict and, for the screen, the mark it was read under
+        (``_screen_read_mark``), so the caller applies it only while no output
+        or buffer clear has come since. One during the read makes the sample
+        stale: UNKNOWN, which keeps the cached status. (The raw re-check keeps its
         older behavior: a TUI that keeps sending escape sequences while idle,
         such as kiro-cli, never stops advancing the generation.)
         """
@@ -1344,17 +1390,17 @@ class StatusMonitor:
             and getattr(provider, "status_recheck_uses_screen", False) is True
         ):
             return self._detect_status(terminal_id, buffer), None
+        mark = self._screen_read_mark(terminal_id)
         with self._lock:
-            generation = self._output_generation.get(terminal_id, 0)
             cached = self._recheck_cache.get(terminal_id)
-        if cached is not None and cached[0] == generation:
-            return cached[1], generation
+        if cached is not None and cached[0] == mark:
+            return cached[1], mark
         verdict = self._detect_screen(terminal_id, provider)
+        if self._screen_read_mark(terminal_id) != mark:
+            return TerminalStatus.UNKNOWN, mark
         with self._lock:
-            if self._output_generation.get(terminal_id, 0) != generation:
-                return TerminalStatus.UNKNOWN, generation
-            self._recheck_cache[terminal_id] = (generation, verdict)
-        return verdict, generation
+            self._recheck_cache[terminal_id] = (mark, verdict)
+        return verdict, mark
 
     def _detect_status(self, terminal_id: str, buffer: str) -> TerminalStatus:
         """Detect status: provider-specific patterns or UNKNOWN if no provider."""
@@ -1501,15 +1547,21 @@ class StatusMonitor:
             _wait_for_status_write_off_loop(revoke_write)
 
         if cached == TerminalStatus.PROCESSING and buffer:
-            fresh, generation = self._redetect(terminal_id, buffer)
+            fresh, mark = self._redetect(terminal_id, buffer)
             logger.debug(
                 f"get_status [{terminal_id}]: cached=PROCESSING, "
                 f"fresh={fresh.value}, buffer_len={len(buffer)}"
             )
             if fresh != TerminalStatus.PROCESSING and fresh != TerminalStatus.UNKNOWN:
-                if self._apply_detection(terminal_id, fresh, output_generation=generation):
+                applied = (
+                    self._apply_detection(terminal_id, fresh)
+                    if mark is None
+                    else self._apply_screen_verdict(terminal_id, fresh, mark)
+                )
+                if applied:
                     return fresh
-                # Newer output landed after the read: the verdict is stale.
+                # Output or a dispatch's buffer clear came after the read: the
+                # verdict is stale.
                 with self._lock:
                     return self._last_status.get(terminal_id, TerminalStatus.UNKNOWN)
 

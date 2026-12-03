@@ -80,6 +80,7 @@ REGISTRY: dict[str, tuple[str, int]] = {
     "codex.UPDATE_DIALOG_PATTERN": ("search", 0),
     "codex.STARTUP_ACTIVITY_PATTERN": ("search", re.MULTILINE),
     "codex._CONFIG_PROFILE_ERROR_COMPACT": ("search", 0),
+    "codex.PICKER_HINT_ROW_PATTERN": ("match", 0),
     "codex.COMPLETION_FOOTER_PATTERN": ("match", 0),
     "codex.LAUNCH_COMMAND_PATTERN": ("match", 0),
     "codex.STARTUP_IDLE_PLACEHOLDER_PATTERN": ("match", 0),

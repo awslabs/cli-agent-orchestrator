@@ -7,6 +7,7 @@ import re
 import shlex
 import threading
 import time
+import unicodedata
 from pathlib import Path
 from typing import Any, Dict, Optional
 
@@ -210,8 +211,9 @@ BANNER_VERSION_PATTERN = r"OpenAI Codex \(v(\d+)\.(\d+)\.(\d+)"
 # A failed or interrupted turn ends with an error cell, not with the footer.
 ERROR_CELL_PATTERN = r"^■\s"
 # A Daybreak or content-filter refusal ends the turn on this info cell, with no
-# footer. Column 0 only, so other ⓘ notices and quoted text can't end a turn.
-CONTENT_REFUSAL_CELL_PATTERN = r"^ⓘ\s+This content can['\u2019]t be shown\b"
+# footer. Column 0 and the title on the same row only, so other ⓘ notices and
+# quoted text can't end a turn.
+CONTENT_REFUSAL_CELL_PATTERN = r"^ⓘ[^\S\n]+This content can['\u2019]t be shown\b"
 # A row that Codex draws for a turn: the spinner, a tool row and its output
 # ("• Ran ...", "└ ..."), the reply, or an error cell.
 TURN_ACTIVITY_PATTERN = r"^[^\S\n]*[•◦└■]"
@@ -415,12 +417,25 @@ APPROVAL_PROMPT_PATTERN = (
 # ctrl+shift+alt: 7 tokens per stroke, 14 in total, so a label is matched as
 # 1-15 whitespace-separated tokens. The bound keeps a same-line prose sentence
 # from bridging an unrelated "Press" to a distant "to confirm".
-# Shared pickers in Codex's bottom pane (such as the Daybreak "Turn on Daybreak
-# for your next request?" picker) draw "enter select · esc back" instead of the
-# sentence (picker_hint_line_for_keymap in bottom_pane/popup_consts.rs).
 APPROVAL_PROMPT_FOOTER = (
-    r"(?:Press \S+(?:[^\S\n]+\S+){0,14} to (?:confirm|cancel|go back|open thread)\b"
-    r"|enter[^\S\n]+select[^\S\n]+·[^\S\n]+esc[^\S\n]+back\b)"
+    r"Press \S+(?:[^\S\n]+\S+){0,14} to (?:confirm|cancel|go back|open thread)\b"
+)
+# Shared pickers in Codex's bottom pane, such as the Daybreak one, draw a short
+# hint instead: "<key> select · <key> back", "enter select · esc back" by
+# default (bottom_pane/popup_consts.rs). A half is left out when its action has
+# no key. A key label is optional modifiers and a key name or printable
+# character, as key_hint.rs draws them; a chord is two labels. Only
+# _has_approval_prompt_in_bottom uses this, after its menu checks.
+_PICKER_MODIFIERS = r"(?:⌃?⇧?⌥?|(?:\^|ctrl\+)?(?:shift\+)?(?:alt\+)?)"
+_PICKER_KEY = (
+    rf"(?:{_PICKER_MODIFIERS}(?:enter|esc|back[^\S\n]tab|tab|space|backspace|delete"
+    rf"|fwd[^\S\n]del|del|insert|home|end|pgup|pgdn|f(?:2[0-4]|1[0-9]|[1-9])|[←→↑↓]|[!-~]))"
+)
+_PICKER_KEY_LABEL = rf"{_PICKER_KEY}(?:[^\S\n]{_PICKER_KEY})?"
+PICKER_HINT_ROW_PATTERN = (
+    rf"^[^\S\n]{{2,}}(?:{_PICKER_KEY_LABEL}[^\S\n]select"
+    rf"(?:[^\S\n]·[^\S\n]{_PICKER_KEY_LABEL}[^\S\n]back)?"
+    rf"|{_PICKER_KEY_LABEL}[^\S\n]back)[^\S\n]*$"
 )
 # One numbered menu option: "› 1. Yes, proceed (y)", "  2. No, ... (esc)". The
 # selection cursor is optional here because it sits on exactly one option at a
@@ -792,22 +807,370 @@ def _find_terminal_content_refusal(turn_text: str) -> Optional[re.Match[str]]:
     return last
 
 
+# The picker Codex draws after a Disabled refusal (chatwidget/turn_runtime.rs).
+_DAYBREAK_PICKER_TITLE = "Turn on Daybreak for your next request?"
+_DAYBREAK_PICKER_OPTIONS = ("1. Enable Daybreak", "2. Not now")
+
+
+def _is_daybreak_picker_row(row: str) -> bool:
+    """Whether ``row`` is a row of the Daybreak picker.
+
+    A narrow pane wraps the title, and a frame read mid-draw can cut an option
+    short, so a start of either counts: from "Turn on Daybreak", or from an
+    option's number and period. A numbered draft in the composer doesn't.
+    """
+    text = " ".join(row.split())
+    if text.startswith("Turn on Daybreak") and _DAYBREAK_PICKER_TITLE.startswith(text):
+        return True
+    if text.startswith("› "):
+        text = text[2:]
+    return len(text) >= 2 and any(option.startswith(text) for option in _DAYBREAK_PICKER_OPTIONS)
+
+
+def _picker_under_refusal(clean_output: str) -> bool:
+    """Whether the Daybreak picker is drawn, or being drawn, under the last refusal.
+
+    A frame read mid-draw can end on the title or the first option, which
+    also reads as a composer row.
+    """
+    matches = list(re.finditer(CONTENT_REFUSAL_CELL_PATTERN, clean_output, re.MULTILINE))
+    if not matches:
+        return False
+    below = clean_output[matches[-1].end() :]
+    return any(_is_daybreak_picker_row(row) for row in below.splitlines())
+
+
 def _extract_content_refusal_cell(text: str, refusal_match: re.Match[str]) -> str:
-    """Return the refusal cell: the ``ⓘ`` row and its indented rows, up to the
-    next column-0 row (a later notice) or the composer."""
+    """Return the refusal cell: the ``ⓘ`` row and its indented rows, up to a
+    blank row, the next column-0 row or the composer."""
     tail = text[refusal_match.start() :]
     idle_after = _strict_idle_prompt_start(tail)
     end_pos = idle_after if idle_after is not None else len(tail)
     first_nl = tail.find("\n", 0, end_pos)
     if first_nl != -1:
         next_cell = re.search(
-            rf"^(?:[^\s]|[^\S\n]*+{IDLE_PROMPT_PATTERN})",
+            rf"^(?:[^\s]|[^\S\n]*+(?:{IDLE_PROMPT_PATTERN}|$))",
             tail[first_nl + 1 : end_pos],
             re.MULTILINE,
         )
         if next_cell is not None:
             end_pos = first_nl + 1 + next_cell.start()
     return tail[:end_pos].strip()
+
+
+# How Codex writes history, which _RefusalWriteScanner relies on. Running
+# inline (--no-alt-screen), Codex writes each finished cell once, above the
+# viewport, each row as "\r\n", styling, an erase to end of line and the text
+# (insert_history.rs). A blank row separates cells, and a user message cell
+# also ends with one. Anything that writes old history again first clears the
+# screen and scrollback (resize reflow, /clear, a thread switch) or uses the
+# alternate screen.
+#
+# One token of pane output: a CSI sequence, the start of an OSC/DCS/SOS/PM/APC
+# string, an escape sequence cut off at the end of a read, another escape
+# sequence, a lone ESC, a C0 control, or a run of text.
+_WRITE_TOKEN_PATTERN = re.compile(
+    r"\x1b\[(?P<csi>[0-?]*)(?P<csi_inter>[ -/]*)(?P<final>[@-~])"
+    r"|(?P<string>\x1b[\]P_^X])"
+    r"|(?P<cut>\x1b(?:\[[0-?]*[ -/]*|[ -/]*)\Z)"
+    r"|\x1b(?P<esc_inter>[ -/]*)(?P<esc>[0-Z\\-~])"
+    r"|(?P<lone>\x1b)"
+    r"|(?P<control>[\x00-\x1a\x1c-\x1f\x7f])"
+    r"|[^\x00-\x1f\x7f]+"
+)
+# The refusal heading row: "ⓘ " and the title, two styled spans.
+_WRITE_REFUSAL_HEADING_PATTERN = re.compile(r"ⓘ[^\S\n]+This content can['’]t be shown")
+# Codex drops CSI sequences and control characters other than newline and tab
+# from a user message before drawing it (messages.rs).
+_USER_TEXT_CSI_PATTERN = re.compile(r"\x1b\[[^@-~]*[@-~]?")
+
+
+def _user_cell_text(message: str) -> str:
+    """Return the text Codex shows in the user cell of ``message``, without whitespace."""
+    text = _USER_TEXT_CSI_PATTERN.sub("", message)
+    text = "".join(ch for ch in text if ch in "\n\t" or unicodedata.category(ch) != "Cc")
+    return _without_whitespace(text)
+
+
+def _csi_numbers(parameters: str) -> list[int]:
+    """Return the numeric parameters of a CSI sequence ("" counts as 0)."""
+    numbers = []
+    for part in parameters.lstrip("?<=>").split(";"):
+        digits = part.split(":")[0]
+        numbers.append(int(digits) if digits.isdigit() else 0)
+    return numbers
+
+
+class _RefusalWriteScanner:
+    """Watch pane output after a dispatch for a refusal written for it.
+
+    Fed all pane output in order, so escape sequences and rows split across
+    reads stay whole. Once armed with the dispatched message, it sets
+    ``refusal_written`` when Codex writes that message's user cell to history
+    and then a refusal cell. If something that can redraw old history comes
+    first (a screen or scrollback clear, a reset, the alternate screen), it
+    sets ``history_redrawn`` instead. Either flag holds until the next
+    ``reset`` or ``arm``.
+
+    A history row starts at column 0 with an erase to end of line, and a cell
+    starts with a history row after a blank one written by a line feed.
+    Quoted headings are indented, and the viewport and capture-pane replays
+    draw rows without that erase, so none of them count. Late output for an
+    earlier message carries that message's cell, not this one. A missed row
+    leaves the turn waiting.
+    """
+
+    # Enough of a row for the heading, and for a row of a wide pane.
+    _ROW_TEXT_LIMIT = 4096
+    # Longer than any escape sequence Codex writes, apart from strings.
+    _PENDING_LIMIT = 64
+
+    def __init__(self) -> None:
+        # Framing: kept across reset() and arm().
+        self._pending = ""  # an escape sequence cut off at the end of a read
+        self._in_string = False  # inside an OSC/DCS/SOS/PM/APC payload
+        self._string_escape = False  # ... whose last character read was ESC
+        self._at_column_zero = False
+        self._by_line_feed = False  # column 0 was reached by a line feed
+        self._erased = False  # the row was erased from column 0: a history row
+        self._row: Optional[list[str]] = None  # a history row's text, once it has some
+        self._row_length = 0
+        self._after_blank = False  # the last history row was blank
+        self._saved: Optional[tuple[bool, bool, bool, bool]] = None
+        self.reset()
+
+    def reset(self) -> None:
+        """Stop watching: no message is armed, and no flag is set."""
+        self._message: Optional[str] = None
+        self._cell_position: Optional[int] = None  # into _message, inside a user cell
+        self._user_cell_written = False
+        self.refusal_written = False
+        self.history_redrawn = False
+        # A row already under way began before this point: it is not counted.
+        self._row = None
+        self._erased = False
+        self._after_blank = False
+
+    def arm(self, message: str) -> None:
+        """Start watching for the cell of ``message`` and a refusal after it."""
+        self.reset()
+        self._message = _user_cell_text(message) or None
+
+    @property
+    def message(self) -> Optional[str]:
+        """The armed message as its user cell shows it, without whitespace."""
+        return self._message
+
+    def feed(self, chunk: str) -> None:
+        if not chunk:
+            return
+        text = self._pending + chunk
+        self._pending = ""
+        if self._string_escape:
+            # The last read ended on an ESC inside a string: ST, a doubled ESC
+            # (tmux passthrough), or the start of a sequence that ends it.
+            self._string_escape = False
+            if text.startswith("\\"):
+                self._in_string = False
+                text = text[1:]
+            elif text.startswith("\x1b"):
+                text = text[1:]
+            else:
+                self._in_string = False
+                text = "\x1b" + text
+        position = 0
+        while position < len(text):
+            if self._in_string:
+                position = self._skip_string(text, position)
+                continue
+            token = _WRITE_TOKEN_PATTERN.match(text, position)
+            assert token is not None  # the last alternative takes any other character
+            position = token.end()
+            if token.group("cut") is not None:
+                if len(token.group()) <= self._PENDING_LIMIT:
+                    self._pending = token.group()
+                else:
+                    self._move(column_zero=False)
+            elif token.group("string") is not None:
+                self._in_string = True  # styling, such as a hyperlink
+            else:
+                self._token(token)
+
+    def _skip_string(self, text: str, position: int) -> int:
+        """Skip a string's payload; return where the output after it starts.
+
+        The payload ends at BEL or ST (ESC \\). A doubled ESC is part of it
+        (tmux passthrough); any other ESC ends it and starts a new sequence.
+        """
+        bel = text.find("\x07", position)
+        while True:
+            escape = text.find("\x1b", position, len(text) if bel == -1 else bel)
+            if escape == -1:
+                if bel == -1:
+                    return len(text)
+                self._in_string = False
+                return bel + 1
+            if escape + 1 == len(text):
+                self._string_escape = True
+                return len(text)
+            following = text[escape + 1]
+            if following == "\x1b":
+                position = escape + 2
+                continue
+            self._in_string = False
+            return escape + 2 if following == "\\" else escape
+
+    def _token(self, token: re.Match[str]) -> None:
+        final = token.group("final")
+        if final is not None:
+            if not token.group("csi_inter"):
+                # With intermediates (a cursor shape, ESC [ 2 SP q) the
+                # cursor stays.
+                self._control(token.group("csi"), final)
+        elif token.group("esc") is not None:
+            if token.group("esc_inter"):
+                return  # a character set designation, such as ESC ( B
+            self._escape(token.group("esc"))
+        elif token.group("lone") is not None:
+            self._move(column_zero=False)
+        elif token.group("control") is not None:
+            self._c0(token.group())
+        else:
+            self._text(token.group())
+
+    def _c0(self, character: str) -> None:
+        if character == "\r":
+            self._move(column_zero=True)
+        elif character in "\n\x0b\x0c":
+            self._move(column_zero=self._at_column_zero, line_feed=self._at_column_zero)
+        elif character == "\b":
+            self._move(column_zero=self._at_column_zero)
+        elif character == "\t":
+            self._text("\t")
+        # Other C0 controls (BEL, NUL, ...) do not move the cursor.
+
+    def _text(self, text: str) -> None:
+        if self._row is not None or (self._at_column_zero and self._erased):
+            if self._row is None:
+                self._row = []
+                self._row_length = 0
+            room = self._ROW_TEXT_LIMIT - self._row_length
+            if room > 0:
+                self._row.append(text[:room])
+                self._row_length += min(room, len(text))
+        else:
+            self._after_blank = False  # the viewport drew between history rows
+        self._at_column_zero = False
+
+    def _control(self, parameters: str, final: str) -> None:
+        if final in "mXP@":
+            return  # styling, erase, delete or insert characters: the cursor stays
+        if final == "K":
+            if parameters in ("", "0") and self._at_column_zero and self._row is None:
+                self._erased = True
+            return
+        if final == "J":
+            if any(number in (2, 3) for number in _csi_numbers(parameters)):
+                self._redraw()
+            return
+        if final in "hl":
+            if (
+                final == "h"
+                and parameters.startswith("?")
+                and any(number in (47, 1047, 1049) for number in _csi_numbers(parameters))
+            ):
+                self._redraw()
+            return
+        if final in "Hf":
+            numbers = _csi_numbers(parameters)
+            self._move(column_zero=len(numbers) < 2 or numbers[1] <= 1)
+        elif final in "G`":
+            self._move(column_zero=_csi_numbers(parameters)[0] <= 1)
+        elif final in "EFr":
+            self._move(column_zero=True)
+        elif final in "ABdeST":
+            self._move(column_zero=self._at_column_zero)
+        elif final == "s" and not parameters:
+            self._save()
+        elif final == "u" and not parameters:
+            self._restore()
+        else:
+            self._move(column_zero=False)
+
+    def _escape(self, code: str) -> None:
+        if code == "7":
+            self._save()
+        elif code == "8":
+            self._restore()
+        elif code == "c":
+            self._redraw()
+        elif code in "DM":
+            self._move(column_zero=self._at_column_zero)
+        elif code == "E":
+            self._move(column_zero=True, line_feed=True)
+        elif code not in "=>\\":
+            self._move(column_zero=False)
+
+    def _save(self) -> None:
+        self._saved = (self._at_column_zero, self._by_line_feed, self._erased, self._after_blank)
+
+    def _restore(self) -> None:
+        self._end_row()
+        saved = self._saved or (False, False, False, False)
+        self._at_column_zero, self._by_line_feed, self._erased, self._after_blank = saved
+
+    def _move(self, *, column_zero: bool, line_feed: bool = False) -> None:
+        self._end_row()
+        self._at_column_zero = column_zero
+        self._by_line_feed = column_zero and line_feed
+        self._erased = False
+
+    def _redraw(self) -> None:
+        self._end_row()
+        self._erased = False
+        self._after_blank = False
+        if self._message and not self.refusal_written:
+            self.history_redrawn = True
+
+    def _end_row(self) -> None:
+        row = self._row
+        self._row = None
+        if row is None:
+            if self._erased:
+                # A blank history row; one erased after a cursor move instead
+                # of a line feed is the viewport clearing a row. A blank row
+                # does not end a user cell: Codex can draw a blank line of the
+                # message with no text at all when it rewraps the cell.
+                self._after_blank = self._by_line_feed
+            return
+        cell_start = self._after_blank
+        self._after_blank = False
+        if self._message and not (self.refusal_written or self.history_redrawn):
+            self._history_row("".join(row), cell_start=cell_start)
+
+    def _history_row(self, text: str, *, cell_start: bool) -> None:
+        message = self._message or ""
+        if self._cell_position is not None:
+            if text[:1].isspace():
+                # A row of the user cell: its rows after the first are
+                # indented. The cell ends at the next row that is not, which
+                # starts the next cell.
+                written = _without_whitespace(text)
+                if self._cell_position >= 0 and message.startswith(written, self._cell_position):
+                    self._cell_position += len(written)
+                else:
+                    self._cell_position = -1
+                return
+            if self._cell_position == len(message):
+                self._user_cell_written = True
+            self._cell_position = None
+        if not cell_start:
+            return
+        if not self._user_cell_written and text.startswith("›"):
+            written = _without_whitespace(text[1:])
+            self._cell_position = len(written) if message.startswith(written) else -1
+        elif self._user_cell_written and _WRITE_REFUSAL_HEADING_PATTERN.match(text):
+            self.refusal_written = True
 
 
 def _body_rows(text: str) -> list[str]:
@@ -1352,6 +1715,7 @@ def _has_approval_prompt_in_bottom(clean_output: str) -> bool:
 
     options = 1  # the anchor row
     footer_seen = False
+    picker_hint_seen = False
     in_option = True  # the anchor row itself may wrap onto the next line
     for line in lines[anchor + 1 :]:
         if not footer_seen and re.match(APPROVAL_MENU_OPTION_PATTERN, line):
@@ -1364,7 +1728,16 @@ def _has_approval_prompt_in_bottom(clean_output: str) -> bool:
             footer_seen = True
             in_option = False
             continue
+        if not footer_seen and re.match(PICKER_HINT_ROW_PATTERN, line):
+            footer_seen = picker_hint_seen = True
+            in_option = False
+            continue
         if _is_chrome_only(line):
+            # A live picker replaces the composer, so an empty composer row
+            # under the compact hint means the rows above it are history,
+            # for example a numbered user message.
+            if picker_hint_seen and re.fullmatch(rf"\s*{IDLE_PROMPT_PATTERN}\s*", line):
+                return False
             in_option = False
             continue
         return False
@@ -1594,6 +1967,8 @@ class CodexProvider(BaseProvider):
         self._dispatch_message: Optional[str] = None
         self._pre_dispatch_body: Optional[tuple[str, ...]] = None
         self._attribution_available = False
+        # Watches pane output after the dispatch for a refusal written for it.
+        self._refusal_writes = _RefusalWriteScanner()
 
     @property
     def blocks_orchestrated_input_while_waiting_user_answer(self) -> bool:
@@ -1626,6 +2001,16 @@ class CodexProvider(BaseProvider):
             self._dispatch_message = None
             self._pre_dispatch_body = None
             self._attribution_available = False
+            self._refusal_writes.reset()
+
+    def record_status_chunk(self, chunk: str, epoch: int) -> None:
+        """Feed pane output, in order, to the refusal scanner.
+
+        Late output for an earlier message can arrive after the dispatch, so
+        the scanner orders a refusal by the message's own row, not by arrival.
+        """
+        with self._dispatch_lock:
+            self._refusal_writes.feed(chunk)
 
     def mark_input_received(self) -> None:
         """Start a logical dispatch and reset stale-screen attribution."""
@@ -1635,6 +2020,7 @@ class CodexProvider(BaseProvider):
             self._dispatch_message = None
             self._pre_dispatch_body = None
             self._attribution_available = False
+            self._refusal_writes.reset()
 
     def mark_redelivery_received(self) -> None:
         """Start another delivery attempt without changing the logical ID."""
@@ -1643,6 +2029,7 @@ class CodexProvider(BaseProvider):
             self._dispatch_message = None
             self._pre_dispatch_body = None
             self._attribution_available = False
+            self._refusal_writes.reset()
 
     def record_dispatched_message(self, message: str) -> None:
         """Record the effective dispatch and a pre-send rendered baseline."""
@@ -1654,6 +2041,7 @@ class CodexProvider(BaseProvider):
             self._dispatch_message = None
             self._pre_dispatch_body = None
             self._attribution_available = False
+        baseline: Optional[tuple[str, ...]] = None
         try:
             baseline_text = get_backend().get_history(
                 self.session_name,
@@ -1664,9 +2052,12 @@ class CodexProvider(BaseProvider):
             baseline = tuple(_body_rows(baseline_text))
         except Exception:
             logger.debug("Could not capture Codex pre-dispatch baseline", exc_info=True)
-            return
         with self._dispatch_lock:
             if dispatch_id != self._logical_dispatch_id or epoch != self._buffer_epoch:
+                return
+            # Armed just before the message is sent; earlier output can't be its.
+            self._refusal_writes.arm(message)
+            if baseline is None:
                 return
             self._dispatch_message = message
             self._pre_dispatch_body = baseline
@@ -2672,6 +3063,23 @@ class CodexProvider(BaseProvider):
             self._exit_checked_at = now
         return self._exited
 
+    def _refusal_ended_turn(self, turn_text: str) -> bool:
+        """Whether a refusal written for this dispatch ends the turn.
+
+        Refusal cells look the same on every turn, so the screen can't tell a
+        new one from the old; the order of the pane output can. Without that
+        (no dispatch on record, or a screen clear first, as a resize reflow
+        does) the turn waits for its timeout.
+
+        The flag comes from the output, not the frame. StatusMonitor drops a
+        verdict if output arrived or a dispatch began during the read, so a
+        frame from before the flag was set isn't judged with it.
+        """
+        if _find_terminal_content_refusal(turn_text) is None:
+            return False
+        with self._dispatch_lock:
+            return self._refusal_writes.refusal_written
+
     def _turn_ended_above_composer(self, clean_output: str) -> bool:
         """Return True when a frame without the status bar ends with footer and composer.
 
@@ -2686,32 +3094,19 @@ class CodexProvider(BaseProvider):
         body = clean_output[:body_end]
         if self._empty_current_dispatch(body):
             return True
-        if not self._has_current_turn_activity(clean_output):
-            return False
         user = None
         for user in re.finditer(USER_PREFIX_PATTERN, body, re.IGNORECASE | re.MULTILINE):
             pass
         turn_slice = body[user.start() if user else 0 :]
+        if not _picker_under_refusal(clean_output) and self._refusal_ended_turn(turn_slice):
+            return True
+        if not self._has_current_turn_activity(clean_output):
+            return False
         return _turn_ended_with_footer(
             turn_slice,
             self._codex_version,
             from_user_message=user is not None,
-        ) or self._refusal_ended_turn(turn_slice, clean_output)
-
-    def _refusal_ended_turn(self, turn_text: str, frame: str) -> bool:
-        """Whether the turn ends on a refusal that belongs to this dispatch.
-
-        Refusal cells look the same on every turn. If one was on screen before
-        the dispatch, only this message's echo tells a new one from the old.
-        Without it the turn keeps waiting.
-        """
-        if _find_terminal_content_refusal(turn_text) is None:
-            return False
-        with self._dispatch_lock:
-            baseline = self._pre_dispatch_body
-        if baseline and any(re.match(CONTENT_REFUSAL_CELL_PATTERN, row) for row in baseline):
-            return self._current_dispatch_echo_end(frame) is not None
-        return True
+        )
 
     def _has_visible_unattributed_reply(
         self, output: str, baseline: Optional[tuple[str, ...]]
@@ -2892,28 +3287,32 @@ class CodexProvider(BaseProvider):
                 return TerminalStatus.WAITING_USER_ANSWER
             if re.search(ERROR_PATTERN, tail_output, re.IGNORECASE | re.MULTILINE):
                 return TerminalStatus.ERROR
-        # On a release that draws COMPLETION_FOOTER_PATTERN, only the footer
-        # (or an error cell) ends a turn. The text before the composer is the
-        # current turn: from the last user message, or the whole frame when
-        # that message has scrolled away.
+        # On a release that draws COMPLETION_FOOTER_PATTERN, only the footer,
+        # an error cell, or a refusal written for this dispatch ends a turn. The text before the
+        # composer is the current turn: from the last user message, or the
+        # whole frame when that message has scrolled away.
         turn_text = clean_output[last_user.start() if last_user else 0 : cutoff_pos]
         turn_ended = footer_mode and (
             self._empty_current_dispatch(clean_output)
             or (
                 self._has_current_turn_activity(clean_output)
-                and (
-                    _turn_ended_with_footer(
-                        turn_text,
-                        self._codex_version,
-                        from_user_message=last_user is not None,
-                    )
-                    or self._refusal_ended_turn(turn_text, clean_output)
+                and _turn_ended_with_footer(
+                    turn_text,
+                    self._codex_version,
+                    from_user_message=last_user is not None,
                 )
             )
         )
+        # A Disabled refusal opens a picker in the composer's place, drawn after
+        # the refusal, so a refusal ends the turn only with no picker under it.
+        refusal_ended = (
+            footer_mode
+            and not _picker_under_refusal(clean_output)
+            and self._refusal_ended_turn(turn_text)
+        )
         # A spinner above the footer of a finished turn is history, for example
         # a spinner line that a tool result quotes.
-        live_spinner = not turn_ended and (
+        live_spinner = not (turn_ended or refusal_ended) and (
             re.search(TUI_PROGRESS_PATTERN, tail_output, re.MULTILINE) is not None
         )
         if footer_mode and not tui_footer_detected:
@@ -2937,7 +3336,7 @@ class CodexProvider(BaseProvider):
             if live_spinner:
                 return TerminalStatus.PROCESSING
 
-            if turn_ended:
+            if turn_ended or refusal_ended:
                 return TerminalStatus.COMPLETED
             if footer_mode and not re.search(ERROR_CELL_PATTERN, turn_text, re.MULTILINE):
                 if last_user is not None:
@@ -3113,8 +3512,10 @@ class CodexProvider(BaseProvider):
 
         # Primary: find last user message, extract response between it and idle prompt.
         # Exclude the Codex TUI footer from user-message matching when detected.
-        # With the status bar clipped, also cut a trailing idle composer row
-        # (empty or a placeholder hint), but keep a submitted prompt.
+        # With the status bar clipped, also cut a trailing composer row: an
+        # empty prompt, or a placeholder hint once the turn has ended (a refusal
+        # written for this dispatch, or a footer right above that isn't the
+        # dispatched echo). Otherwise it may be a submitted prompt, so it stays.
         all_lines = clean_output.splitlines()
         tui_footer_detected = any(
             re.search(TUI_FOOTER_PATTERN, line) for line in all_lines[-IDLE_PROMPT_TAIL_LINES:]
@@ -3135,15 +3536,28 @@ class CodexProvider(BaseProvider):
             if last_non_blank_idx is not None:
                 last_line = lines_with_ends[last_non_blank_idx].rstrip("\r\n")
                 with self._dispatch_lock:
+                    refusal_written = self._refusal_writes.refusal_written
                     dispatched_message = self._dispatch_message
-                matches_dispatched = bool(
-                    dispatched_message and _dispatched_echoes([last_line], dispatched_message)
+                row_above = next(
+                    (
+                        lines_with_ends[idx].rstrip("\r\n")
+                        for idx in range(last_non_blank_idx - 1, -1, -1)
+                        if lines_with_ends[idx].strip()
+                    ),
+                    None,
+                )
+                ended_by_footer = (
+                    row_above is not None
+                    and _is_completion_footer(row_above, self._codex_version)
+                    and not (
+                        dispatched_message is not None
+                        and _dispatched_echoes([last_line], dispatched_message)
+                    )
                 )
                 is_strict_idle = re.match(IDLE_PROMPT_STRICT_PATTERN, last_line) is not None
-                is_idle_placeholder = (
-                    not matches_dispatched
-                    and re.match(STARTUP_IDLE_PLACEHOLDER_PATTERN, last_line) is not None
-                )
+                is_idle_placeholder = re.match(
+                    STARTUP_IDLE_PLACEHOLDER_PATTERN, last_line
+                ) is not None and (refusal_written or ended_by_footer)
                 if is_strict_idle or is_idle_placeholder:
                     cutoff_pos = sum(len(line) for line in lines_with_ends[:last_non_blank_idx])
 
@@ -3260,6 +3674,7 @@ class CodexProvider(BaseProvider):
             self._dispatch_message = None
             self._pre_dispatch_body = None
             self._attribution_available = False
+            self._refusal_writes.reset()
         # Remove the developer_instructions temp file written by _build_codex_command, if any --
         # same convention claude_code.py's own cleanup() uses for its analogous .prompt file.
         # Path comes from _developer_instructions_file_path() (single source of truth shared

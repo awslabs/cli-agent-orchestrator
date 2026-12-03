@@ -83,8 +83,8 @@ _NON_REFUSALS = (
     ("codex", "unexpected status 400 Bad Request: bad model"),
     # A leading assistant marker is not the error chrome (Codex never prefixes one).
     ("codex", "• ■ unexpected status 400 Bad Request: bad model"),
-    # The three `ⓘ` rows below already hold on main; they keep content_filtered
-    # from widening.
+    # The three refusal-heading rows below already hold on main; they keep
+    # content_filtered from widening.
     ("codex", "• ⓘ This content can’t be shown"),
     # Plain prose without the `ⓘ` chrome is not provider-owned evidence.
     ("codex", "This content can't be shown"),
@@ -357,10 +357,6 @@ _CODEX_DAYBREAK_SCROLLED_BARE = (
         ("claude_code", _REAL_CLAUDE_API_ERROR_92316, "API Error: 400 invalid params"),
         ("codex", _REAL_CODEX_UNEXPECTED_STATUS_6933, "■ unexpected status 400"),
         ("codex", _REAL_CODEX_STREAM_ERROR_4270, "⚠️ stream error: unexpected status 400"),
-        ("codex", _CODEX_DAYBREAK_MULTILINE_PROMPT, "ⓘ This content can’t be shown"),
-        ("codex", _CODEX_DAYBREAK_AFTER_TOOL, "ⓘ This content can’t be shown"),
-        ("codex", _CODEX_DAYBREAK_SCROLLED_TOOL, "ⓘ This content can’t be shown"),
-        ("codex", _CODEX_DAYBREAK_SCROLLED_BARE, "ⓘ This content can’t be shown"),
     ),
 )
 def test_real_cli_captures_are_classified_through_the_adapters(
@@ -371,7 +367,7 @@ def test_real_cli_captures_are_classified_through_the_adapters(
     This is the regression the review reproduced: the refusal text sits where the
     model's answer belongs, so an ownership guard keyed on marker ABSENCE misses the
     real renderings.  Claude Code marks the error on its response bullet; Codex uses
-    its own ``■`` / ``⚠️ stream error`` / ``ⓘ`` chrome.  Both must classify.
+    its own ``■`` / ``⚠️ stream error`` chrome.  Both must classify.
     """
     from cli_agent_orchestrator.providers.claude_code import ClaudeCodeProvider
     from cli_agent_orchestrator.providers.codex import CodexProvider
@@ -386,8 +382,97 @@ def test_real_cli_captures_are_classified_through_the_adapters(
     match = classify_provider_error(provider, extracted, script_output=raw_capture)
 
     assert match is not None
-    assert match.slug in ("api_error", "unexpected_status", "content_filtered")
+    assert match.slug in ("api_error", "unexpected_status")
     assert match.line.startswith(expected_line_start)
+
+
+@pytest.mark.parametrize(
+    "frame",
+    (
+        _CODEX_DAYBREAK_MULTILINE_PROMPT,
+        _CODEX_DAYBREAK_AFTER_TOOL,
+        _CODEX_DAYBREAK_SCROLLED_TOOL,
+        _CODEX_DAYBREAK_SCROLLED_BARE,
+    ),
+)
+def test_codex_daybreak_frames_are_classified_through_the_adapter(frame):
+    """Cross the real Codex extractor with Daybreak frames written from Codex's
+    renderer (see _CODEX_DAYBREAK_BODY): the refusal cell must classify."""
+    from cli_agent_orchestrator.providers.codex import CodexProvider
+
+    codex = CodexProvider("terminal", "session", "window")
+    extracted = codex.extract_last_message_from_script(frame)
+
+    match = classify_provider_error("codex", extracted, script_output=frame)
+
+    assert match is not None
+    assert match.slug == "content_filtered"
+    assert match.line.startswith("ⓘ This content can’t be shown")
+
+
+def _rendered(stream: str, columns: int = 100, lines: int = 12) -> str:
+    """The screen a terminal shows after ``stream``: what a pane read returns."""
+    import pyte
+
+    screen = pyte.Screen(columns, lines)
+    pyte.Stream(screen).feed(stream)
+    return "\n".join(row.rstrip() for row in screen.display).rstrip("\n") + "\n"
+
+
+_BAR = "  gpt-6 max · /tmp/project                       ⚠ 1 warning · f2 to view"
+# Codex positions the cursor instead of writing every space. Escape stripping
+# drops an absolute cursor position to a column past 1 (ESC[row;colH): the glyph
+# and a title written after one are joined, and a row that reaches its indent by
+# one loses the indent. The rendered screen keeps both columns.
+_RAW_REFUSAL_SPLIT_WRITE = (
+    "› Audit auth\r\n"
+    "ⓘ\x1b[2;3HThis content can’t be shown\r\n"
+    "  Apply for Daybreak: https://chatgpt.com/admin/status-and-access\r\n"
+    f"› \r\n{_BAR}"
+)
+_RAW_QUOTED_HEADING_MOVED = (
+    "•\r\n"
+    "\x1b[2;3Hⓘ This content can’t be shown\r\n"
+    "  Worked for 2s • 4:19 PM\r\n"
+    f"› \r\n{_BAR}"
+)
+
+
+def test_codex_daybreak_ownership_is_read_from_the_rendered_screen():
+    """The raw stream and the screen disagree on columns, in both directions; the
+    rendered read used for extraction decides (needs_rendered_context)."""
+    from cli_agent_orchestrator.providers.codex import CodexProvider
+    from cli_agent_orchestrator.services.provider_error_classifier import (
+        needs_rendered_context,
+    )
+    from cli_agent_orchestrator.utils.text import strip_terminal_escapes
+
+    assert needs_rendered_context("codex", "content_filtered")
+    assert not needs_rendered_context("codex", "api_error")
+    codex = CodexProvider("terminal", "session", "window")
+
+    # A real refusal: on screen its heading is one column-0 row.
+    rendered = _rendered(_RAW_REFUSAL_SPLIT_WRITE)
+    assert "\nⓘ This content can’t be shown\n" in rendered
+    extracted = codex.extract_last_message_from_script(rendered)
+    match = classify_provider_error("codex", extracted, script_output=rendered)
+    assert match is not None and match.slug == "content_filtered"
+    # Stripped, the raw stream joins glyph and title, and the refusal is lost.
+    assert "ⓘThis content" in strip_terminal_escapes(_RAW_REFUSAL_SPLIT_WRITE)
+    assert (
+        classify_provider_error("codex", extracted, script_output=_RAW_REFUSAL_SPLIT_WRITE) is None
+    )
+
+    # A quoted heading in a reply: on screen it is indented under a bare bullet.
+    rendered = _rendered(_RAW_QUOTED_HEADING_MOVED)
+    assert "\n  ⓘ This content can’t be shown\n" in rendered
+    extracted = codex.extract_last_message_from_script(rendered)
+    assert classify_provider_error("codex", extracted, script_output=rendered) is None
+    # Stripped, the raw stream puts the heading at column 0: an answer reads as chrome.
+    assert (
+        classify_provider_error("codex", extracted, script_output=_RAW_QUOTED_HEADING_MOVED)
+        is not None
+    )
 
 
 def test_codex_indented_daybreak_quotation_is_not_classified():
@@ -516,7 +601,16 @@ def test_codex_clipped_bar_and_trailing_warning_daybreak_classify():
         "  Learn more: https://help.openai.com/en/articles/20001326\n"
         "  Apply for Daybreak: https://chatgpt.com/admin/status-and-access"
     )
-    # 1. Bare refusal with clipped status bar (trailing idle composer only)
+    # 1. Bare refusal with clipped status bar (trailing idle composer only). The
+    #    placeholder row is dropped as the composer because Codex wrote the
+    #    dispatched message's cell and then a refusal (a prompt typed in the pane
+    #    could read the same).
+    codex._refusal_writes.arm("Audit auth")
+    codex.record_status_chunk(
+        "\r\n\x1b[K\r\n\x1b[K\x1b[2m› \x1b[22mAudit auth\r\n\x1b[K\r\n\x1b[K"
+        "\r\n\x1b[K\x1b[1mⓘ This content can’t be shown\x1b[22m\r\n",
+        0,
+    )
     bare_clipped = f"› Audit auth\n{daybreak_apply}\n› Ask Codex to do anything\n"
     extracted_bare = codex.extract_last_message_from_script(bare_clipped)
     assert extracted_bare == daybreak_apply

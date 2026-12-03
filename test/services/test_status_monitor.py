@@ -3041,3 +3041,136 @@ class TestStartedOnLastInput:
 
         sm.notify_input_sent("h1")
         assert sm.started_on_last_input("h1") is False
+
+
+class TestScreenVerdictIsAppliedToItsOwnOutput:
+    """A screen verdict is read on a worker thread or in a poll and applied
+    later. It is dropped when output arrived or a dispatch cleared the rolling
+    buffer in between: the frame it was read from no longer describes the
+    terminal, or the provider has since reset for a new turn (Codex: which
+    turn a refusal belongs to), and the read that follows decides. A key that
+    neither draws nor clears leaves it standing, since no read would follow."""
+
+    @staticmethod
+    async def _quiescence_with(sm, between) -> list:
+        """Run one quiescence read, doing ``between`` while it reads."""
+        reading = threading.Event()
+        release = threading.Event()
+        calls: list = []
+
+        def slow_detect(terminal_id, provider):
+            calls.append(terminal_id)
+            reading.set()
+            release.wait(5)
+            return TerminalStatus.COMPLETED
+
+        sm._detect_screen = slow_detect  # type: ignore[method-assign]
+        sm._loop = asyncio.get_running_loop()
+        sm._on_screen_quiescent("t1", MagicMock())
+        await asyncio.to_thread(reading.wait, 5)
+        between()
+        release.set()
+        while sm._detect_tasks:
+            await asyncio.sleep(0.01)
+        return calls
+
+    @staticmethod
+    def _output(sm):
+        with sm._lock:
+            sm._capture_generation["t1"] = sm._capture_generation.get("t1", 0) + 1
+            sm._output_generation["t1"] = sm._output_generation.get("t1", 0) + 1
+
+    @pytest.mark.parametrize("between", ["output", "dispatch"])
+    def test_a_verdict_read_before_new_output_or_a_dispatch_is_dropped(self, between):
+        sm = StatusMonitor()
+        sm._last_status["t1"] = TerminalStatus.WAITING_USER_ANSWER
+
+        def advance():
+            if between == "dispatch":
+                sm.notify_input_sent("t1")
+                sm.clear_rolling_buffer("t1", MagicMock())
+            else:
+                self._output(sm)
+
+        asyncio.run(self._quiescence_with(sm, advance))
+        assert sm._last_status["t1"] == TerminalStatus.WAITING_USER_ANSWER
+
+    def test_a_verdict_read_before_the_dispatch_clears_the_buffer_is_dropped(self):
+        """The send path notes the dispatch, then clears the rolling buffer,
+        which is when a provider resets what it knew of the last turn. A read
+        that starts between the two is of that last turn."""
+        sm = StatusMonitor()
+        sm._last_status["t1"] = TerminalStatus.PROCESSING
+        sm.notify_input_sent("t1")
+        asyncio.run(self._quiescence_with(sm, lambda: sm.clear_rolling_buffer("t1", MagicMock())))
+        assert sm._last_status["t1"] == TerminalStatus.PROCESSING
+
+    def test_a_key_leaves_the_verdict_standing(self):
+        """A special key such as Esc can draw nothing at all, and then no
+        chunk comes to schedule another read."""
+        sm = StatusMonitor()
+        sm._last_status["t1"] = TerminalStatus.WAITING_USER_ANSWER
+        asyncio.run(self._quiescence_with(sm, lambda: sm.notify_input_sent("t1")))
+        assert sm._last_status["t1"] == TerminalStatus.COMPLETED
+
+    def test_a_verdict_with_nothing_in_between_is_applied(self):
+        sm = StatusMonitor()
+        sm._last_status["t1"] = TerminalStatus.PROCESSING
+        asyncio.run(self._quiescence_with(sm, lambda: None))
+        assert sm._last_status["t1"] == TerminalStatus.COMPLETED
+
+    class _Screen:
+        def __init__(self, rows):
+            self.display = rows
+
+    @pytest.mark.parametrize("when", ["during the read", "before the apply"])
+    @pytest.mark.parametrize("between", ["dispatch", "buffer clear", "key", "nothing"])
+    @patch("cli_agent_orchestrator.services.status_monitor.CAO_PYTE_STATUS", True)
+    @patch("cli_agent_orchestrator.backends.registry.get_backend")
+    @patch("cli_agent_orchestrator.services.status_monitor.provider_manager")
+    def test_a_poll_verdict(self, mock_pm, mock_get_backend, between, when):
+        provider = MagicMock()
+        provider.supports_screen_detection = True
+        provider.supports_direct_status_probe = False
+        provider.supports_stale_processing_capture = False
+        provider.status_recheck_uses_screen = True
+        mock_pm.get_provider.return_value = provider
+        mock_get_backend.return_value = _backend(event_inbox=False)
+        sm = StatusMonitor()
+        sm._last_status["t1"] = TerminalStatus.PROCESSING
+        sm._buffers["t1"] = "raw redraw fragments"
+        sm._buffer_changed_at["t1"] = time.monotonic()
+        sm._screens["t1"] = (self._Screen(["• done", "› "]), MagicMock())
+        if between == "buffer clear":
+            # The read starts after the generation moved and before the clear.
+            sm.notify_input_sent("t1")
+
+        def advance():
+            if between == "dispatch":
+                sm.notify_input_sent("t1")
+                sm.clear_rolling_buffer("t1", provider)
+            elif between == "buffer clear":
+                sm.clear_rolling_buffer("t1", provider)
+            elif between == "key":
+                sm.notify_input_sent("t1")
+
+        def read(lines):
+            if when == "during the read":
+                advance()
+            return TerminalStatus.COMPLETED
+
+        provider.get_status_from_screen.side_effect = read
+        redetect = sm._redetect
+
+        def redetect_then_advance(terminal_id, buffer):
+            result = redetect(terminal_id, buffer)
+            if when == "before the apply":
+                advance()
+            return result
+
+        sm._redetect = redetect_then_advance  # type: ignore[method-assign]
+        expected = (
+            TerminalStatus.COMPLETED if between in ("key", "nothing") else TerminalStatus.PROCESSING
+        )
+        assert sm.get_status("t1") == expected
+        assert sm._last_status["t1"] == expected
