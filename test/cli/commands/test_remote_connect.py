@@ -280,8 +280,8 @@ def test_config_backup_restored_after_late_write_failure(box, tmp_path, monkeypa
     config.write_text("Host personal\n", encoding="utf-8")
     original_update = writer.update_ssh_config
 
-    def write_then_fail(*args):
-        original_update(*args)
+    def write_then_fail(*args, **kwargs):
+        original_update(*args, **kwargs)
         raise OSError("late write failure")
 
     monkeypatch.setattr(writer, "update_ssh_config", write_then_fail)
@@ -289,6 +289,123 @@ def test_config_backup_restored_after_late_write_failure(box, tmp_path, monkeypa
         connect(box, FakeRunner(), tmp_path, lambda _: True, lambda _: None)
     assert config.read_text(encoding="utf-8") == "Host personal\n"
     assert not (config.parent / "cao_known_hosts").exists()
+
+
+def test_config_edit_during_pin_survives_failed_update(box, tmp_path, monkeypatch):
+    from cli_agent_orchestrator.services.remote import connect as writer
+
+    monkeypatch.setattr(writer, "check_box", lambda *_: [])
+    config = tmp_path / ".ssh" / "config"
+    config.parent.mkdir()
+    config.write_text("Host initial\n", encoding="utf-8")
+    original_pin = writer.ensure_host_key
+
+    def edit_during_pin(*args):
+        result = original_pin(*args)
+        config.write_text("Host edited\n", encoding="utf-8")
+        return result
+
+    monkeypatch.setattr(writer, "ensure_host_key", edit_during_pin)
+    monkeypatch.setattr(
+        writer, "update_ssh_config", lambda *_, **__: (_ for _ in ()).throw(OSError("no write"))
+    )
+    with pytest.raises(OSError, match="no write"):
+        connect(box, FakeRunner(), tmp_path, lambda _: True, lambda _: None)
+    assert config.read_text(encoding="utf-8") == "Host edited\n"
+
+
+def test_rollback_restores_edit_made_during_pin(box, tmp_path, monkeypatch):
+    from cli_agent_orchestrator.services.remote import connect as writer
+
+    monkeypatch.setattr(writer, "check_box", lambda *_: [])
+    config = tmp_path / ".ssh" / "config"
+    config.parent.mkdir()
+    config.write_text("Host initial\n", encoding="utf-8")
+    original_pin = writer.ensure_host_key
+    original_update = writer.update_ssh_config
+
+    def edit_during_pin(*args):
+        result = original_pin(*args)
+        config.write_text("Host edited\n", encoding="utf-8")
+        return result
+
+    def write_then_fail(*args, **kwargs):
+        original_update(*args, **kwargs)
+        raise OSError("late failure")
+
+    monkeypatch.setattr(writer, "ensure_host_key", edit_during_pin)
+    monkeypatch.setattr(writer, "update_ssh_config", write_then_fail)
+    with pytest.raises(OSError, match="late failure"):
+        connect(box, FakeRunner(), tmp_path, lambda _: True, lambda _: None)
+    assert config.read_text(encoding="utf-8") == "Host edited\n"
+
+
+def test_failed_update_does_not_remove_unwritten_config(box, tmp_path, monkeypatch):
+    from cli_agent_orchestrator.services.remote import connect as writer
+
+    monkeypatch.setattr(writer, "check_box", lambda *_: [])
+    config = tmp_path / ".ssh" / "config"
+
+    def create_then_fail(*args, **kwargs):
+        config.write_text("Host concurrent\n", encoding="utf-8")
+        raise OSError("no write")
+
+    monkeypatch.setattr(writer, "update_ssh_config", create_then_fail)
+    with pytest.raises(OSError, match="no write"):
+        connect(box, FakeRunner(), tmp_path, lambda _: True, lambda _: None)
+    assert config.read_text(encoding="utf-8") == "Host concurrent\n"
+
+
+def test_failed_update_restores_created_config_only_if_unchanged(box, tmp_path, monkeypatch):
+    from cli_agent_orchestrator.services.remote import connect as writer
+
+    monkeypatch.setattr(writer, "check_box", lambda *_: [])
+    original_update = writer.update_ssh_config
+    config = tmp_path / ".ssh" / "config"
+
+    def write_then_fail(*args, **kwargs):
+        original_update(*args, **kwargs)
+        raise OSError("late failure")
+
+    monkeypatch.setattr(writer, "update_ssh_config", write_then_fail)
+    with pytest.raises(OSError, match="late failure"):
+        connect(box, FakeRunner(), tmp_path, lambda _: True, lambda _: None)
+    assert not config.exists()
+
+
+def test_concurrent_edit_after_written_config_is_not_rolled_back(box, tmp_path, monkeypatch):
+    from cli_agent_orchestrator.services.remote import connect as writer
+
+    monkeypatch.setattr(writer, "check_box", lambda *_: [])
+    original_update = writer.update_ssh_config
+    config = tmp_path / ".ssh" / "config"
+    config.parent.mkdir()
+    config.write_text("Host initial\n", encoding="utf-8")
+    notices = []
+
+    def write_edit_then_fail(*args, **kwargs):
+        original_update(*args, **kwargs)
+        config.write_text("Host later edit\n", encoding="utf-8")
+        raise OSError("late failure")
+
+    monkeypatch.setattr(writer, "update_ssh_config", write_edit_then_fail)
+    with pytest.raises(OSError, match="late failure"):
+        connect(box, FakeRunner(), tmp_path, lambda _: True, notices.append)
+    assert config.read_text(encoding="utf-8") == "Host later edit\n"
+    assert any("changed" in notice for notice in notices)
+
+
+def test_managed_block_routes_registered_box(box, tmp_path, monkeypatch):
+    monkeypatch.setattr("cli_agent_orchestrator.services.remote.connect.check_box", lambda *_: [])
+    config = tmp_path / ".ssh" / "config"
+    assert connect(box, FakeRunner(), tmp_path, lambda _: True, lambda _: None, no_attach=True) == 0
+    block = config.read_text(encoding="utf-8").split("# <<< cao remote: cao-box-1 ")[0]
+    assert "HostName i-0123456789abcdef" in block
+    assert "User cao-herdr" in block
+    assert "IdentityFile ~/.ssh/cao-box-1_ed25519" in block
+    proxy = next(line for line in block.splitlines() if line.strip().startswith("ProxyCommand "))
+    assert "--profile work" in proxy
+    assert "--region us-east-1" in proxy
 
 
 @pytest.mark.parametrize("invalid", [False, True])
@@ -873,6 +990,8 @@ def test_written_blocks_precede_user_hosts_and_share_dashboard_settings(box, tmp
             assert "forwardagent no" in output
             assert "hostkeyalias cao-box-1" in output
             assert "proxycommand sh -c" in output
+            assert "--profile work" in output
+            assert "--region us-east-1" in output
             assert "userknownhostsfile " in output and "/cao_known_hosts" in output
             if host.endswith("-dash"):
                 assert "gatewayports no" in output

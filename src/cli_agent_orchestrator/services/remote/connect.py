@@ -152,11 +152,14 @@ def _check_ssh_config(box: RemoteBox, home: Path) -> None:
         raise ConnectError("SSH config directory is not writable")
 
 
-def update_ssh_config(box: RemoteBox, home: Path) -> bool:
+def update_ssh_config(
+    box: RemoteBox, home: Path, on_write: Callable[[bytes | None, bytes], None] | None = None
+) -> bool:
     """Idempotently replace only this box's marked SSH blocks."""
     path = (home / ".ssh" / "config").resolve()
-    if path.exists():
-        with path.open(encoding="utf-8", newline="") as handle:
+    existed = path.exists()
+    if existed:
+        with path.open(encoding="utf-8", errors="surrogateescape", newline="") as handle:
             original = handle.read()
     else:
         original = ""
@@ -167,10 +170,15 @@ def update_ssh_config(box: RemoteBox, home: Path) -> bool:
     updated = _insert_before_hosts(_without_spans(original, spans), replacement, newline)
     if updated == original:
         return False
+    previous = original.encode("utf-8", errors="surrogateescape") if existed else None
+    if (path.read_bytes() if path.exists() else None) != previous:
+        raise ConnectError("SSH config changed during update; retry without overwriting it")
     backup = path.with_name("config.cao-backup")
     if original:
         _atomic_write(backup, original)
     _atomic_write(path, updated)
+    if on_write is not None:
+        on_write(previous, updated.encode("utf-8", errors="surrogateescape"))
     return True
 
 
@@ -485,7 +493,6 @@ def connect(
     known_hosts = home / ".ssh" / "cao_known_hosts"
     previous_pin = known_hosts.read_bytes() if known_hosts.exists() else None
     config = (home / ".ssh" / "config").resolve()
-    previous_config = config.read_bytes() if config.exists() else None
     try:
         pin_changed = ensure_host_key(box, runner, home, rekey, ask, tell)
     except ConnectError as exc:
@@ -493,17 +500,24 @@ def connect(
             tell(f"FIX  host key: {exc}")
             return 1
         raise
+    written_config: tuple[bytes | None, bytes] | None = None
+
+    def record_config_write(previous: bytes | None, written: bytes) -> None:
+        nonlocal written_config
+        written_config = (previous, written)
+
     try:
-        update_ssh_config(box, home)
+        update_ssh_config(box, home, on_write=record_config_write)
     except Exception:
-        if previous_config is None:
-            config.unlink(missing_ok=True)
-        elif config.read_bytes() != previous_config:
-            backup = config.with_name("config.cao-backup")
-            if backup.exists() and backup.read_bytes() == previous_config:
-                os.replace(backup, config)
+        if written_config is not None:
+            previous_config, written = written_config
+            if config.exists() and config.read_bytes() == written:
+                if previous_config is None:
+                    config.unlink()
+                else:
+                    _atomic_write(config, previous_config.decode("utf-8", errors="surrogateescape"))
             else:
-                _atomic_write(config, previous_config.decode("utf-8"))
+                tell("Warning: SSH config changed after CAO wrote it; leaving it untouched")
         if pin_changed:
             if previous_pin is None:
                 known_hosts.unlink(missing_ok=True)

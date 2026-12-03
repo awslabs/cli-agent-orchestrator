@@ -59,10 +59,12 @@ unless `--rekey` is set.
 Managed SSH hosts disable `UpdateHostKeys` so OpenSSH cannot add other keys
 under the single pinned host-key alias.
 
+A marker is a `# >>> cao remote:` / `# <<< cao remote:` pair delimiting CAO's entries in `~/.ssh/config`. A pin is the box's trusted host key in `~/.ssh/cao_known_hosts`. Fail closed means malformed markers stop setup rather than risking edits to unrelated SSH entries. The key files are `~/.ssh/cao-<box>_ed25519` and `~/.ssh/cao-<box>_ed25519.pub`; `~/.ssh/config.cao-backup` holds the previous SSH config when CAO replaces marked blocks.
+
 `cao remote remove <box>` unregisters the box. If its managed SSH blocks or
 CAO host-key entry exist, it first offers to remove only those entries; `--yes`
 accepts that cleanup. A corrupt registration can still be removed by its valid
-name; SSH cleanup is skipped for corrupt registrations, so inspect their
-artifacts manually. Declining SSH cleanup leaves the registration in place.
+name; SSH cleanup is skipped for corrupt registrations without a warning, so inspect
+the marker lines in `~/.ssh/config`, `~/.ssh/cao_known_hosts`, the CAO key files and `~/.ssh/config.cao-backup` manually. Declining SSH cleanup leaves the registration in place.
 If the SSH config cannot be read, removal still unregisters the box and warns
-you to inspect its SSH artifacts manually.
+you to inspect those SSH artifacts manually.
