@@ -17,6 +17,7 @@
 # Requires: cao-server already running, ci_developer profile installed.
 
 set -euo pipefail
+export LC_ALL=C
 
 PROMPT="${1:-Print the current date and exit.}"
 SESSION_NAME="ci-$$"

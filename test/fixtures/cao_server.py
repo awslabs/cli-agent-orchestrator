@@ -72,7 +72,7 @@ import requests
 # ---------------------------------------------------------------------------
 
 _HEALTH_POLL_INTERVAL = 0.05
-_HEALTH_TIMEOUT_DEFAULT = 8.0
+_HEALTH_TIMEOUT_DEFAULT = 30.0
 _STOP_GRACE_SECONDS = 5.0
 _LOG_TAIL_LINES = 80
 

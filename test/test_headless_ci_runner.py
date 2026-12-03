@@ -10,22 +10,24 @@ RUNNER = Path(__file__).resolve().parents[1] / "examples/headless-ci/run.sh"
 
 
 @pytest.mark.parametrize(
-    ("statuses", "expected_code"),
+    ("statuses", "expected_code", "caller_locale"),
     [
-        (["idle"], 0),
-        (["error"], 1),
-        (["waiting_user_answer"], 1),
-        (["", "completed"], 0),
-        (["processing", "completed"], 0),
+        (["idle"], 0, None),
+        (["error"], 1, None),
+        (["waiting_user_answer"], 1, None),
+        (["", "completed"], 0, None),
+        (["processing", "completed"], 0, None),
+        (["idle"], 0, "tr_TR.ISO8859-9"),
     ],
 )
 def test_headless_runner_handles_locale_and_transient_status_failures(
-    tmp_path: Path, statuses: list[str], expected_code: int
+    tmp_path: Path, statuses: list[str], expected_code: int, caller_locale: str | None
 ):
     calls = tmp_path / "calls"
     fake_cao = tmp_path / "cao"
     fake_cao.write_text(
         "#!/bin/sh\n"
+        '[ "$LC_ALL" = C ] || exit 17\n'
         'case "$1 $2" in\n'
         '  "session status")\n'
         '    case " $* " in *" --json "*)\n'
@@ -35,10 +37,15 @@ def test_headless_runner_handles_locale_and_transient_status_failures(
         '      case "$count" in\n'
         + "".join(
             f"        {index}) "
-            + (f'echo \'{{"status":"{status}"}}\' ;;\n' if status else "exit 1 ;;\n")
+            + (
+                f'echo \'{{"conductor":{{"status":"{status}"}},'
+                '"workers":[{"status":"error"}]}\' ;;\n'
+                if status
+                else "exit 1 ;;\n"
+            )
             for index, status in enumerate(statuses, 1)
         )
-        + '        *) echo \'{"status":"completed"}\' ;;\n'
+        + '        *) echo \'{"conductor":{"status":"completed"},"workers":[]}\' ;;\n'
         "      esac ;;\n"
         "    esac ;;\n"
         "esac\n"
@@ -53,7 +60,7 @@ def test_headless_runner_handles_locale_and_transient_status_failures(
         env={
             **os.environ,
             "PATH": f"{tmp_path}:{os.environ['PATH']}",
-            "LC_ALL": "tr_TR.ISO8859-9",
+            **({"LC_ALL": caller_locale} if caller_locale else {}),
             "CAO_CI_TIMEOUT": "3",
             "CAO_CI_POLL_INTERVAL": "0",
         },
@@ -62,5 +69,9 @@ def test_headless_runner_handles_locale_and_transient_status_failures(
         timeout=8,
     )
     assert result.returncode == expected_code, result.stderr
+    if statuses[0] == "error":
+        assert "agent reached error" in result.stderr
+    elif statuses[0] == "waiting_user_answer":
+        assert "agent is waiting for input" in result.stderr
     if not statuses[0] or statuses[0] == "processing":
         assert calls.read_text().strip() == "2"

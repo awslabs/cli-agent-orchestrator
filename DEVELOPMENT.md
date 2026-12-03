@@ -142,7 +142,9 @@ the controller's decision, so `-n` with E2E keeps the real `HOME` too.
 Install `tmux`, then run the same keyless `mock_cli` suite as CI:
 
 ```bash
-env -u PYTEST_ADDOPTS CAO_MUST_RUN=e2e-mock uv run pytest -p no:cacheprovider -q --no-cov -o 'addopts=' -m e2e test/e2e/test_mock_cli_orchestration.py
+PRIVATE_TMUX=$(mktemp -d /tmp/cao-e2e.XXXXXX)
+trap 'env -u TMUX -u TMUX_PANE TMUX_TMPDIR="$PRIVATE_TMUX" tmux kill-server 2>/dev/null || true; rmdir "$PRIVATE_TMUX"/tmux-"$(id -u)" "$PRIVATE_TMUX" 2>/dev/null || true' EXIT
+env -u TMUX -u TMUX_PANE -u PYTEST_ADDOPTS TMUX_TMPDIR="$PRIVATE_TMUX" CAO_MUST_RUN=e2e-mock uv run pytest -p no:cacheprovider -q --no-cov -o 'addopts=' -m e2e test/e2e/test_mock_cli_orchestration.py
 ```
 
 The tests start an isolated `cao-server` and use a real tmux session with the
@@ -199,7 +201,9 @@ if you want the narrower, mocked-only loop.
 
 ### E2E Tests
 
-E2E tests require a running CAO server, authenticated CLI tools, and tmux:
+Most E2E tests require a running CAO server, authenticated CLI tools, and tmux.
+The keyless `test_mock_cli_orchestration.py` starts its own server and needs only tmux;
+use the private-socket command in [Keyless Orchestration E2E](#keyless-orchestration-e2e).
 
 ```bash
 # Run all E2E tests
@@ -226,10 +230,10 @@ uv run pytest -n auto
 
 Run this before opening a PR — it is the exact command in `.github/workflows/ci.yml`. It
 uses the same `-m "not e2e"` marker filter as the default unit-test command above, but is
-not a superset of it: it additionally `--ignore`s the two paths below (needing an
-authenticated external CLI, or live providers), so over `test/` it collects a slightly
-*smaller* population, with coverage scoped to `src/cli_agent_orchestrator` instead of all
-of `src`:
+not a superset of it: it additionally `--ignore`s the authenticated Kiro provider
+test and `test/e2e` (which includes both live-provider and keyless tests). Over
+`test/` it collects a slightly *smaller* population, with coverage scoped to
+`src/cli_agent_orchestrator` instead of all of `src`:
 
 ```bash
 uv run pytest test/ \
@@ -240,6 +244,9 @@ uv run pytest test/ \
 
 uv run python scripts/validate_markdown_links.py
 ```
+
+The separate **E2E (mock_cli)** CI job runs the keyless suite using the private
+tmux socket command in [Keyless Orchestration E2E](#keyless-orchestration-e2e).
 
 ### Test Markers
 
@@ -373,7 +380,8 @@ Create a pull request on GitHub. CI will automatically run tests and code qualit
 ### Comprehensive Workflow (`ci.yml`)
 
 Runs on pushes to `main`, PRs targeting `main`, and merge queue groups:
-- **Unit tests**: Python 3.11, 3.12 matrix with coverage
+- **Unit tests**: Python 3.11, 3.12 matrix with coverage; provider-authenticated E2E tests are excluded
+- **E2E (mock_cli)**: keyless API handoff, assigned worker replies, bidirectional inbox delivery, and headless runner on real tmux (no MCP tool calls)
 - **Code quality**: black, isort, ruff, mypy — all blocking; mypy via a per-file ratchet (see [SKILL.md](skills/cao-contributing/SKILL.md))
 - **Security scan**: Trivy filesystem scan — fails on a committed secret of any severity, or on a fixable CRITICAL, HIGH or UNKNOWN (not yet scored) vulnerability; fixable MEDIUM and LOW vulnerabilities are uploaded to the Security tab without failing (see [SECURITY.md](SECURITY.md#running-security-scans-locally))
 - **Dependency Security**: Full locked npm, Bun, uv, and Cargo graphs, including dev dependencies and unfixed advisories, scanned; every HIGH/CRITICAL finding in the shipped set (measured from the builds) a malware advisory anywhere, a toolchain HIGH/CRITICAL with a fix that the PR adds or changes, or any scan/producer/completeness error blocks, while other toolchain-only findings are reported without blocking. Also verifies the installed dependency mitigations. The Python 3.12 unit job runs a real-Trivy dev-inventory regression; see [SECURITY.md](SECURITY.md#full-dependency-gate).

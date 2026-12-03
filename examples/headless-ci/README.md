@@ -21,7 +21,7 @@ sequenceDiagram
         CI->>CAO: cao session status --workers --json
         CAO-->>CI: status JSON
     end
-    Note over Agent: works, then becomes IDLE/COMPLETED
+    Note over Agent: works, then becomes idle/completed
     CI->>CAO: cao session status (final)
     CI->>CAO: cao shutdown --session (cleanup)
     CI->>CI: exit 0
@@ -59,8 +59,8 @@ CAO_CI_TIMEOUT=60 ./examples/headless-ci/run.sh "Quick task"
 
 | Code | Meaning |
 |------|---------|
-| `0` | Agent reached `IDLE` or `COMPLETED`. |
-| `1` | Agent reached `ERROR`, or stalled at `WAITING_USER_ANSWER` (CI cannot answer). |
+| `0` | Agent reached `idle` or `completed`. |
+| `1` | Agent reached `error`, or stalled at `waiting_user_answer` (CI cannot answer). |
 | `124` | Polling exceeded `CAO_CI_TIMEOUT` seconds (default 600). |
 
 ## Use in GitHub Actions
