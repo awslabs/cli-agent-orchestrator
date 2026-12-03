@@ -87,8 +87,7 @@ _ROWS = (
         r"(?:\u25a0|\u26a0\ufe0f?)\s*(?:stream error\s*:\s*)?unexpected status\s+[45]\d{2}\b.*",
         ("codex",),
     ),
-    # Codex content-filter / Daybreak refusal rendered on Codex's own info cell
-    # (``ⓘ This content can’t be shown``), never on the ``•`` assistant marker.
+    # Codex Daybreak / content-filter refusal, drawn on its own ``ⓘ`` info cell.
     (
         "content_filtered",
         r"\u24d8\s+This content can['\u2019]t be shown\b.*",
@@ -165,10 +164,8 @@ _ASSISTANT_MARKERS = {
 # and a marked occurrence stays an ordinary answer. Every non-Claude adapter also keeps
 # the marker veto, where a marker-owned occurrence is an ordinary answer.
 _ERRORS_RENDERED_ON_ASSISTANT_MARKER = frozenset({("claude_code", "api_error")})
-# Signatures whose provider chrome always begins at column 0 in the rendered
-# terminal. Rejecting indented lines prevents an assistant reply that quotes
-# the notice on a continuation line under a bare ``•`` bullet from being
-# misclassified as provider chrome.
+# Signatures whose chrome Codex always draws at column 0. An indented copy, such
+# as a reply quoting the notice, is not provider chrome.
 _COLUMN_ZERO_OWNED_ERRORS = frozenset({("codex", "content_filtered")})
 _CONTEXT_UNSET: Any = object()
 
