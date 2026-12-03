@@ -1360,6 +1360,10 @@ engine = create_engine(DATABASE_URL, connect_args={"check_same_thread": False})
 SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
 
 
+def _create_orm_tables() -> None:
+    Base.metadata.create_all(bind=engine)
+
+
 def _apply_legacy_schema() -> None:
     """Initialize database tables and apply schema migrations."""
     from cli_agent_orchestrator.clients.schema_migrations import LegacyMigratorError
@@ -1371,7 +1375,7 @@ def _apply_legacy_schema() -> None:
             raise LegacyMigratorError(f"{step.__name__}: {error}") from error
 
     run_step(_migrate_project_aliases_schema)
-    Base.metadata.create_all(bind=engine)
+    run_step(_create_orm_tables)
     _restrict_db_file_permissions()
     run_step(_migrate_terminals_schema)
     run_step(_migrate_add_access_count)
@@ -2012,7 +2016,9 @@ def _migrate_memory_scope_null_uniqueness(engine: Any = None, *, strict: bool = 
     that re-invocation honest: DDL failure — e.g. a competing SQLite write
     lock — propagates instead of being logged at debug, and the named index
     is verified present before returning, so repair can no longer report
-    success while the index is absent; the startup default stays fail-soft.
+    success while the index is absent. Only duplicate NULL-scope rows are
+    skipped with a warning; other failures propagate under the ordered runner
+    and with ``strict=True``.
     """
     import sqlite3
 

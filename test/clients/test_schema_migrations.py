@@ -1,6 +1,8 @@
 """Schema record, refusal, backup, and transaction boundaries (#775)."""
 
+import ast
 import hashlib
+import inspect
 import multiprocessing
 import os
 import signal
@@ -8,6 +10,7 @@ import sqlite3
 import sys
 from contextlib import contextmanager
 from dataclasses import replace
+from functools import wraps
 from test.clients.test_schema_upgrade_from_releases import SCHEMAS, assert_seeded, seed_all_tables
 from unittest.mock import AsyncMock, MagicMock
 
@@ -26,6 +29,7 @@ SWALLOWING_MIGRATORS = (
     "_migrate_add_access_count",
     "_migrate_add_last_compiled_at",
     "_migrate_add_related_keys",
+    "_migrate_memory_source_kind",
     "_migrate_memory_indexes",
     "_migrate_workflow_index",
     "_migrate_workflow_run",
@@ -36,6 +40,10 @@ SWALLOWING_MIGRATORS = (
     "_migrate_workflow_run_seq",
     "_migrate_memory_relationships",
     "_migrate_workflow_plan_approval",
+    "_migrate_vault_key_provenance",
+    "_migrate_vault_exclusions",
+    "_migrate_vault_migration_receipts",
+    "_migrate_memory_scope_null_uniqueness",
     "_migrate_add_handoff_results",
     "_migrate_decision_records_target_kind",
     "_migrate_decision_records_provider_route",
@@ -51,6 +59,29 @@ MISSING_DDL_COLUMNS = {
     "_migrate_decision_records_provider_route": "options",
     "_migrate_decision_records_match": "match_rule",
 }
+
+DIRECT_FAILURE_MIGRATORS = {
+    "_migrate_memory_source_kind",
+    "_migrate_vault_key_provenance",
+    "_migrate_vault_exclusions",
+    "_migrate_vault_migration_receipts",
+    "_migrate_memory_scope_null_uniqueness",
+}
+
+
+def test_legacy_step_registry_is_covered():
+    source = inspect.getsource(database_module._apply_legacy_schema)
+    tree = ast.parse(source)
+    steps = {
+        node.args[0].id
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Name)
+        and node.func.id == "run_step"
+        and node.args
+        and isinstance(node.args[0], ast.Name)
+    }
+    assert steps == set(SWALLOWING_MIGRATORS) | {"_create_orm_tables"}
 
 
 @pytest.mark.parametrize(
@@ -127,7 +158,12 @@ def test_baseline_propagates_legacy_migrator_sql_failure(schema_db, monkeypatch,
 
     original_migrator = getattr(database_module, migrator_name)
 
+    @wraps(original_migrator)
     def failing_migrator():
+        if migrator_name in DIRECT_FAILURE_MIGRATORS:
+            error = sqlite3.OperationalError("injected legacy migrator DDL failure")
+            error.sqlite_errorcode = sqlite3.SQLITE_ERROR
+            raise error
         monkeypatch.setattr(database_module, "closing_transaction", fail_inside_sql)
         try:
             original_migrator()
@@ -135,13 +171,23 @@ def test_baseline_propagates_legacy_migrator_sql_failure(schema_db, monkeypatch,
             monkeypatch.setattr(database_module, "closing_transaction", original_transaction)
 
     monkeypatch.setattr(database_module, migrator_name, failing_migrator)
-    with pytest.raises(
-        migrations.MigrationFailedError, match="injected legacy migrator DDL failure"
-    ):
+    with pytest.raises(migrations.MigrationFailedError, match=migrator_name):
         database_module.init_db()
-    assert ddl_attempted
+    if migrator_name not in DIRECT_FAILURE_MIGRATORS:
+        assert ddl_attempted
     assert records(schema_db)[0][1] == "started"
     assert records(schema_db)[0][-1] is not None
+
+
+def test_create_all_failure_names_legacy_step(schema_db, monkeypatch):
+    database_module.init_db()
+
+    def fail_create_all(*args, **kwargs):
+        raise sqlite3.OperationalError("injected create_all failure")
+
+    monkeypatch.setattr(database_module.Base.metadata, "create_all", fail_create_all)
+    with pytest.raises(migrations.SchemaRetryableError, match="_create_orm_tables"):
+        database_module.init_db()
 
 
 def test_terminal_multi_alter_rolls_back_on_second_ddl(schema_db, monkeypatch):
@@ -346,6 +392,7 @@ def test_upgrade_locked_migrator_retries_without_restoring(schema_db, monkeypatc
         snapshots = seed_all_tables(connection)
     original_migrator = getattr(database_module, migrator_name)
 
+    @wraps(original_migrator)
     def locked_migrator():
         holder = sqlite3.connect(schema_db, isolation_level=None)
         try:
@@ -360,6 +407,7 @@ def test_upgrade_locked_migrator_retries_without_restoring(schema_db, monkeypatc
         migrations.SchemaRetryableError, match="retry when SQLite is available"
     ) as caught:
         database_module.init_db()
+    assert migrator_name in str(caught.value)
     assert "restore" not in str(caught.value).lower()
     assert [(version, state) for version, state, _ in records(schema_db)] == [(1, "started")]
     assert len(list((schema_db.parent / "backups").glob("*.db"))) == 1
@@ -620,7 +668,9 @@ def test_backfill_import_failure_rolls_back_runner_and_remains_lazy_safe(
     with pytest.raises(migrations.MigrationFailedError, match="_migrate_memory_relationships"):
         database_module.init_db()
     with sqlite3.connect(schema_db) as connection:
-        assert connection.execute("SELECT count(*) FROM memory_relationships").fetchone()[0] == 0
+        assert not connection.execute(
+            "SELECT name FROM sqlite_master WHERE name IN ('uq_memory_rel', 'idx_memory_rel_lookup')"
+        ).fetchall()
     assert records(schema_db)[0][1] == "applied"
     caplog.set_level("DEBUG", logger=database_module.__name__)
     with sqlite3.connect(schema_db) as connection:

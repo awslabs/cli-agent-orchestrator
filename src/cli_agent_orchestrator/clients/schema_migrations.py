@@ -449,6 +449,10 @@ def migrate(*, caller: str = "cli") -> None:
                     if cause is not None:
                         refusal = _schema_read_error(cause, path)
                         if isinstance(refusal, SchemaRetryableError):
+                            if isinstance(error, LegacyMigratorError):
+                                raise SchemaRetryableError(
+                                    f"{refusal}; legacy step: {error}"
+                                ) from cause
                             raise refusal from cause
                     raise MigrationFailedError(
                         f"Migration {step.version} ({step.name}) failed: {error}; "

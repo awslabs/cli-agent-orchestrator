@@ -71,8 +71,9 @@ server is running: restart `cao-server` to let it complete the upgrade.
 
 If a legacy schema step fails on a routine restart after the baseline was
 already applied, the failed step may be partly applied, and earlier legacy steps
-of this start may already be committed. The refusal names the failing migrator;
-include that name when reporting the failure. Retry after resolving temporary SQLite
+of this start may already be committed. The refusal names the failing step,
+for example `_migrate_memory_indexes`; include that name when you report the failure.
+Retry after resolving temporary SQLite
 problems; if it fails again, reinstall the CAO 3.x release run before this one;
 if this release applied the baseline, do not downgrade. Report the failure. The
 recorded `cao_version` in `cao_schema_migrations` names the release
