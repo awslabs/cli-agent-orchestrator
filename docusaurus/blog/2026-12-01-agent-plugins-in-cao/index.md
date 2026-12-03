@@ -19,10 +19,10 @@ That needs three things at once: diversity, real CLIs from different vendors; ca
 
 :::tip[TL;DR]
 
-- **What it is:** one package of skills and MCP server settings, installed the same way on every agent CLI that supports the format.
-- **Why it matters:** CAO runs real CLIs from different vendors, each at full strength; a package gives supported CLIs the same skills.
-- **Try it:** install CAO's `cao` package from the Claude Code or Codex marketplace, or run `cao plugin add` with `CAO_AGENT_PLUGINS_ENABLED=1`.
-- **Limits:** off by default. CAO checks the files on disk, not that a CLI loaded them. In my one-machine timing test, `cao plugin add` was fastest in none of the four tests.
+- What it is: one package of skills and MCP server settings, installed the same way on every agent CLI that supports the format.
+- Why it matters: CAO runs real CLIs from different vendors, each at full strength; a package gives supported CLIs the same skills.
+- Try it: install CAO's `cao` package from the Claude Code or Codex marketplace, or run `cao plugin add` with `CAO_AGENT_PLUGINS_ENABLED=1`.
+- Limits: off by default. CAO checks the files on disk, not that a CLI loaded them. In my one-machine timing test, the CAO route was fastest in none of the four tests.
 
 :::
 
@@ -75,7 +75,7 @@ CAO ships four packages from its own repository, including the skills the fleet 
 CAO tests the install path on itself: the CI job "Agent Plugins dog-food (shift-left recording)" ([`ci.yml`](https://github.com/awslabs/cli-agent-orchestrator/blob/main/.github/workflows/ci.yml)) installs the `cao` package through CAO's own commands, asserts each step, and records only when every assertion passes.
 
 ![CAO installing its own cao package through its own cao plugin commands, asserting each step](https://raw.githubusercontent.com/awslabs/cli-agent-orchestrator/main/docs/media/agent-plugins-dogfood-demo.gif)
-*The dog-food recording committed on `main`; CI re-records it on each run ([`docs/media/agent-plugins-dogfood-demo.gif`](https://github.com/awslabs/cli-agent-orchestrator/blob/main/docs/media/agent-plugins-dogfood-demo.gif)), as described in [`docs/agent-plugins.md`](https://github.com/awslabs/cli-agent-orchestrator/blob/main/docs/agent-plugins.md).*
+*The dog-food recording committed on `main` ([`docs/media/agent-plugins-dogfood-demo.gif`](https://github.com/awslabs/cli-agent-orchestrator/blob/main/docs/media/agent-plugins-dogfood-demo.gif)), as described in [`docs/agent-plugins.md`](https://github.com/awslabs/cli-agent-orchestrator/blob/main/docs/agent-plugins.md); CI re-runs the recorder and uploads an artifact without updating this file.*
 
 ## Install one package first
 
@@ -83,7 +83,7 @@ CAO tests the install path on itself: the CI job "Agent Plugins dog-food (shift-
 
 Commands as given in [`docs/agent-plugins.md`](https://github.com/awslabs/cli-agent-orchestrator/blob/main/docs/agent-plugins.md): these commands install the `cao` operator package; the catalog lists `cao-contributor`, `cao-agent-plugin-lifecycle` and `cao-ag-ui-builder` separately. The `cao` package needs `uv` on PATH (its MCP server launches through `uvx`) and a running `cao-server` at `http://127.0.0.1:9889`. If the CAO API has authentication enabled, the client that launches the package must also export `CAO_AUTH_LOCAL_TOKEN`; with authentication off, no variable is needed. Installing needs no CAO install; using the operator tools does.
 
-In Claude Code, type these at its prompt (they are slash commands, not shell commands; I ran them on 2026-12-03 with Claude Code 2.1.335, and the install asks for a scope; I chose user scope):
+In Claude Code, type these at its prompt (they are slash commands, not shell commands; updated 2026-12-03: I ran them with Claude Code 2.1.335, and the install asks for a scope; I chose user scope):
 
 ```text
 /plugin marketplace add awslabs/cli-agent-orchestrator
@@ -132,7 +132,7 @@ What I saw on macOS arm64 on 2026-11-29 (author-reported), with CAO 2.5.5 and ev
 
 ## A worked example
 
-These measurements are author-reported, from one run on my machine on 2026-12-01 (UTC). The package is CAO's own public `cao` package (4 skills and the `cao-ops` MCP server) at `main` c9f2d25b, so anyone can test the same package. Both CLIs, Claude Code 2.1.333 and Kiro CLI 3.8.0, got it three ways. By median time, `cao plugin add` was the fastest in none of the four tests (fresh install, update, remove and conflict). Per CAO's documentation, Claude Code gets a package's skills injected into its prompt and its MCP servers at launch, not as files on disk; no session was launched, so that result is untested.
+These measurements are author-reported, from one run on my machine on 2026-12-01 (UTC). The package is CAO's own public `cao` package (4 skills and the `cao-ops` MCP server) at `main` c9f2d25b, so anyone can test the same package. Both CLIs, Claude Code 2.1.333 and Kiro CLI 3.8.0, got it three ways. By median time, the CAO route was the fastest in none of the four tests (fresh install, update, remove and conflict). Per CAO's documentation, Claude Code gets a package's skills injected into its prompt and its MCP servers at launch, not as files on disk; no session was launched, so that result is untested.
 
 ### Setup
 
@@ -161,9 +161,9 @@ The legs were a fresh install, an update to one skill, a remove, and a conflict 
 
 - "Matches package" is a content-hash check of the files on disk, not proof that a CLI loaded the skills; on remove, a match means no package skill is left. Kiro's 3 of 3 for arm c comes from the `skill://` glob in the `developer` agent that `cao install` writes.
 - The update arms do different work: arm a copies one skill, arm b re-runs the whole install, and arm c runs `cao plugin add --force`.
-- In the conflict leg, `cao plugin add` exited 0 and skipped the colliding skill (`projection.preexisting_collision`), and `cao install` refused to overwrite the hand-written Kiro agent. Arm a's `claude mcp add` exited 1 and kept the 2.5.4 entry, and its copy overwrote the local skill's `SKILL.md` but left the local skill's other file, so neither CLI matches.
+- In the conflict leg, `cao plugin add` exited 0 and skipped the colliding skill (`projection.preexisting_collision`), and `cao install` refused to overwrite the hand-written Kiro agent. Arm a's `claude mcp add` exited 1 and kept the 2.5.4 entry, and its copy overwrote the local skill's `SKILL.md` but left the local skill's other file, so neither CLI matches. Arm b matches because it deletes the local skill, `notes.md` included.
 - After remove, arms a and b each left 3 files (MCP settings) and arm c left 6 (the Kiro agent, its copies and lock files).
-- An earlier run on CAO 2.5.4, with a private 39-skill package on a less busy machine, showed the same results for arm c and the same refusals in the conflict leg; its times do not compare with these.
+- An earlier run (CAO 2.5.4, a private 39-skill package, a less busy machine) showed the same arm c results and conflict-leg refusals; its times do not compare.
 
 The marketplace route (Route 1) is a fourth install path; I did not measure it, so it has no row here.
 

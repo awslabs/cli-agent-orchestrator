@@ -4,7 +4,7 @@
   <defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path d="M0 0L10 5L0 10Z" fill="#2563eb"/></marker><marker id="g" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path d="M0 0L10 5L0 10Z" fill="#94a3b8"/></marker><style>text{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}.t{font-size:15px;font-weight:700;fill:#0f172a}.c{font-size:12px;fill:#475569}.h{font-size:17px;font-weight:700;fill:#0f172a}.m{font-size:12px;fill:#475569;font-style:italic}.k{font-size:13px;font-weight:700;fill:#2563eb}</style></defs>
   <rect width="1000" height="560" fill="#ffffff"/>
   <rect x="10" y="10" width="420" height="540" rx="12" fill="#f8fafc" stroke="#94a3b8" stroke-width="1"/>
-  <text class="h" x="220" y="42" text-anchor="middle">AI as the writer</text>
+  <text class="h" x="220" y="42" text-anchor="middle">AI as one writer</text>
   <rect x="120" y="70" width="200" height="52" rx="10" fill="#ffffff" stroke="#94a3b8" stroke-width="1.5"/>
   <text class="t" x="220.0" y="93.0" text-anchor="middle">Person</text>
   <text class="c" x="220.0" y="113.0" text-anchor="middle">writes the prompt</text>
@@ -24,7 +24,7 @@
   <text class="c" x="220.0" y="443.0" text-anchor="middle">passed review, boring</text>
   <text class="m" x="220" y="512" text-anchor="middle">More models and more rounds did not change it.</text>
   <rect x="450" y="10" width="540" height="540" rx="12" fill="#ffffff" stroke="#2563eb" stroke-width="1.5"/>
-  <text class="h" x="720" y="42" text-anchor="middle">AI as the checker (run with CAO)</text>
+  <text class="h" x="720" y="42" text-anchor="middle">Drafters and checkers (run with CAO)</text>
   <rect x="600" y="60" width="240" height="52" rx="10" fill="#eff6ff" stroke="#2563eb" stroke-width="2.5"/>
   <text class="t" x="720.0" y="83.0" text-anchor="middle">Person</text>
   <text class="c" x="720.0" y="103.0" text-anchor="middle">sets intent, holds the gate</text>

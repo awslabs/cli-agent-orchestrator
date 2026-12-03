@@ -858,7 +858,7 @@ A checklist item is split into more than one row where CAO's status differs betw
 its parts.
 
 The Agent Plugins project's [conformance suite](https://github.com/agentplugins/agent-plugins-conformance)
-does not certify a client. This table is CAO's own record. Each test it names asserts the requirement on its row.
+does not certify a client. This table is CAO's own record. Each test it names pins the behaviour on its row; for a row marked Not implemented, that is the current behaviour, not the requirement.
 
 Statuses:
 
