@@ -275,6 +275,26 @@ class TestCompletionFooterPattern:
         assert _is_completion_footer(line, version) is expected
 
 
+_MESSAGE = "Review the security patch."
+_HISTORY = ("› earlier task", "• earlier answer", "  Worked for 2s • 4:10 PM", "")
+_BLOCK = (
+    f"› {_MESSAGE}",
+    "ⓘ This content can’t be shown",
+    "  Learn more: https://help.openai.com/en/articles/20001326",
+)
+
+
+def _attributed(baseline_frame: list[str], message: str = _MESSAGE) -> CodexProvider:
+    """A footer-mode provider that recorded ``message`` over ``baseline_frame``."""
+    provider = footer_provider()
+    with patch("cli_agent_orchestrator.providers.codex.get_backend") as get_backend:
+        get_backend.return_value.get_history.return_value = "\n".join(baseline_frame)
+        provider.notify_status_buffer_reset(1)
+        provider.mark_input_received()
+        provider.record_dispatched_message(message)
+    return provider
+
+
 class TestStatusWithCompletionFooter:
     def test_fresh_terminal_is_idle(self):
         assert footer_provider().get_status_from_screen(screen(*BANNER)) == TerminalStatus.IDLE
@@ -420,12 +440,15 @@ class TestStatusWithCompletionFooter:
 
     def test_quoted_or_unrelated_info_cell_does_not_end_turn(self):
         """Only a terminal column-0 content-refusal cell ends a footer-mode turn early.
-        Both frames already read PROCESSING on main; this pins that."""
+        These frames already read PROCESSING on main; this pins that."""
         quoted = screen(*TASK, "• ⓘ This content can’t be shown")
         assert footer_provider().get_status_from_screen(quoted) == TerminalStatus.PROCESSING
 
         unrelated = screen(*TASK, "• Ran pytest", "ⓘ Context compacted")
         assert footer_provider().get_status_from_screen(unrelated) == TerminalStatus.PROCESSING
+
+        split = screen(*TASK, "• Ran pytest", "ⓘ", "This content can’t be shown")
+        assert footer_provider().get_status_from_screen(split) == TerminalStatus.PROCESSING
 
         # Streaming activity after an earlier refusal line must stay PROCESSING
         continuing = screen(*TASK, "ⓘ This content can’t be shown", "• Continuing next step")
@@ -607,13 +630,61 @@ class TestStatusWithCompletionFooter:
                 footer_provider().get_status_from_screen(rows) == TerminalStatus.WAITING_USER_ANSWER
             )
 
-    def test_refusal_does_not_end_turn_while_picker_is_drawn(self):
-        """Codex draws the picker after the refusal, so a frame can show only its
-        title, or the start of a wrapped title. The turn has not ended there."""
-        tool = ["• Ran git diff --stat", "  └ 3 files changed", ""]
-        for title in ("  Turn on Daybreak for your next request?", "  Turn on Daybreak for your"):
-            frame = [*TASK, *tool, *DISABLED_REFUSAL, "", title]
-            assert footer_provider().get_status_from_screen(frame) != TerminalStatus.COMPLETED
+    @pytest.mark.parametrize(
+        "rows",
+        [
+            ("  Turn on Daybreak for your next request?",),
+            ("  Turn on Daybreak for your next request?", "", "", "› 1. Enable Daybreak"),
+            ("  Turn on Daybreak for your next",),
+            ("  Turn on Daybreak for your next", "  request?", "", "", "› 1. Enable Day"),
+            ("› 1. Enable Daybreak",),
+            ("› 1. Enable Daybreak", "  2. Not now"),
+            ("› 1.",),
+        ],
+    )
+    def test_refusal_does_not_end_turn_while_picker_is_drawn(self, rows):
+        """Codex draws the picker after the refusal, so a frame can end on its
+        title or first option, which also reads as a composer row."""
+        provider = _attributed(screen(*_HISTORY))
+        frame = [*_HISTORY, *_BLOCK, "", *rows]
+        assert provider.get_status_from_screen(frame) != TerminalStatus.COMPLETED
+        assert provider.get_status_from_screen([*frame, STATUS_BAR]) != TerminalStatus.COMPLETED
+
+    @pytest.mark.parametrize(
+        "rows",
+        [
+            ("› 1. Next step",),
+            ("› Turn on Daybreak",),
+            ("› 2",),
+            ("  1. Check the scope.", "  Turn on Daybreak to continue.", "", "›"),
+        ],
+    )
+    def test_only_the_pickers_own_rows_hold_a_refusal_back(self, rows):
+        """A draft in the composer, or a refusal body row that numbers or
+        mentions Daybreak, is not the picker."""
+        provider = _attributed(screen(*_HISTORY))
+        frame = [*_HISTORY, *_BLOCK, "", *rows]
+        assert provider.get_status_from_screen(frame) == TerminalStatus.COMPLETED
+        assert provider.get_status_from_screen([*frame, STATUS_BAR]) == TerminalStatus.COMPLETED
+
+    def test_first_refusal_with_the_echo_scrolled_off_completes(self):
+        """With no refusal on screen before the dispatch, a refusal on screen
+        now is new even when the echo above it has scrolled off."""
+        provider = _attributed(screen(*_HISTORY))
+        assert provider.get_status_from_screen(screen(*_HISTORY)) == TerminalStatus.PROCESSING
+        refusal = list(_BLOCK[1:])
+        assert provider.get_status_from_screen(screen(*refusal)) == TerminalStatus.COMPLETED
+        assert provider.get_status_from_screen([*refusal, COMPOSER]) == TerminalStatus.COMPLETED
+
+    def test_refusal_needs_the_composer_under_it(self):
+        """Codex writes the refusal before it draws the bottom pane, which may be
+        the picker, so a frame with nothing under the refusal has not ended."""
+        provider = _attributed(screen(*_HISTORY))
+        assert provider.get_status_from_screen([*_HISTORY, *_BLOCK]) != TerminalStatus.COMPLETED
+        assert (
+            provider.get_status_from_screen([*_HISTORY, *_BLOCK, COMPOSER])
+            == TerminalStatus.COMPLETED
+        )
 
     def test_clipped_status_bar_daybreak_extraction_and_trailing_notice_cutoff(self):
         """With the status bar clipped, extraction excludes the trailing idle composer

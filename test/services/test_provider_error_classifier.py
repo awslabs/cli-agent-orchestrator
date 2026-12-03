@@ -410,6 +410,71 @@ def test_codex_daybreak_frames_are_classified_through_the_adapter(frame):
     assert match.line.startswith("ⓘ This content can’t be shown")
 
 
+def _rendered(stream: str, columns: int = 100, lines: int = 12) -> str:
+    """The screen a terminal shows after ``stream``: what a pane read returns."""
+    import pyte
+
+    screen = pyte.Screen(columns, lines)
+    pyte.Stream(screen).feed(stream)
+    return "\n".join(row.rstrip() for row in screen.display).rstrip("\n") + "\n"
+
+
+_BAR = "  gpt-6 max · /tmp/project                       ⚠ 1 warning · f2 to view"
+# Codex positions the cursor instead of writing every space. Escape stripping
+# drops an absolute cursor position to a column past 1 (ESC[row;colH): the glyph
+# and a title written after one are joined, and a row that reaches its indent by
+# one loses the indent. The rendered screen keeps both columns.
+_RAW_REFUSAL_SPLIT_WRITE = (
+    "› Audit auth\r\n"
+    "ⓘ\x1b[2;3HThis content can’t be shown\r\n"
+    "  Learn more: https://help.openai.com/en/articles/20001326\r\n"
+    f"› \r\n{_BAR}"
+)
+_RAW_QUOTED_HEADING_MOVED = (
+    "•\r\n"
+    "\x1b[2;3Hⓘ This content can’t be shown\r\n"
+    "  Worked for 2s • 4:19 PM\r\n"
+    f"› \r\n{_BAR}"
+)
+
+
+def test_codex_daybreak_ownership_is_read_from_the_rendered_screen():
+    """The raw stream and the screen disagree on columns, in both directions; the
+    rendered read decides (needs_rendered_context)."""
+    from cli_agent_orchestrator.providers.codex import CodexProvider
+    from cli_agent_orchestrator.services.provider_error_classifier import (
+        needs_rendered_context,
+    )
+    from cli_agent_orchestrator.utils.text import strip_terminal_escapes
+
+    assert needs_rendered_context("codex", "content_filtered")
+    assert not needs_rendered_context("codex", "api_error")
+    codex = CodexProvider("terminal", "session", "window")
+
+    # A real refusal: on screen its heading is one column-0 row.
+    rendered = _rendered(_RAW_REFUSAL_SPLIT_WRITE)
+    assert "\nⓘ This content can’t be shown\n" in rendered
+    extracted = codex.extract_last_message_from_script(rendered)
+    match = classify_provider_error("codex", extracted, script_output=rendered)
+    assert match is not None and match.slug == "content_filtered"
+    # Stripped, the raw stream joins glyph and title, and the refusal is lost.
+    assert "ⓘThis content" in strip_terminal_escapes(_RAW_REFUSAL_SPLIT_WRITE)
+    assert (
+        classify_provider_error("codex", extracted, script_output=_RAW_REFUSAL_SPLIT_WRITE) is None
+    )
+
+    # A quoted heading in a reply: on screen it is indented under a bare bullet.
+    rendered = _rendered(_RAW_QUOTED_HEADING_MOVED)
+    assert "\n  ⓘ This content can’t be shown\n" in rendered
+    extracted = codex.extract_last_message_from_script(rendered)
+    assert classify_provider_error("codex", extracted, script_output=rendered) is None
+    # Stripped, the raw stream puts the heading at column 0: an answer reads as chrome.
+    assert (
+        classify_provider_error("codex", extracted, script_output=_RAW_QUOTED_HEADING_MOVED)
+        is not None
+    )
+
+
 def test_codex_indented_daybreak_quotation_is_not_classified():
     """An indented Daybreak heading under a bare ``•`` bullet is an answer, not chrome."""
     from cli_agent_orchestrator.providers.codex import CodexProvider

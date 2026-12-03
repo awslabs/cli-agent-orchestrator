@@ -6895,6 +6895,24 @@ def get_output_context(terminal_id: str) -> Optional[str]:
         return None
 
 
+def get_rendered_output_context(terminal_id: str) -> Optional[str]:
+    """Return a rendered pane read for classifying provider-owned errors.
+
+    :func:`get_output_context` prefers the raw buffer, where cursor moves stand
+    in for a row's indent. Families told apart by their column
+    (``needs_rendered_context``) are judged on the rendered history instead.
+    Best-effort: ``None`` means don't classify.
+    """
+    try:
+        metadata = get_terminal_metadata(terminal_id)
+        if not metadata:
+            return None
+        return get_backend().get_history(metadata["tmux_session"], metadata["tmux_window"])
+    except Exception as exc:  # noqa: BLE001 — classifier context is best-effort
+        logger.debug("get_rendered_output_context: %s unavailable: %s", terminal_id, exc)
+        return None
+
+
 def _backend_read_cap(backend: Any) -> Optional[int]:
     """How many lines one ``get_history`` call can return on ``backend``, or ``None``.
 

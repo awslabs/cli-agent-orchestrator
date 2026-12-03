@@ -210,8 +210,9 @@ BANNER_VERSION_PATTERN = r"OpenAI Codex \(v(\d+)\.(\d+)\.(\d+)"
 # A failed or interrupted turn ends with an error cell, not with the footer.
 ERROR_CELL_PATTERN = r"^■\s"
 # A Daybreak or content-filter refusal ends the turn on this info cell, with no
-# footer. Column 0 only, so other ⓘ notices and quoted text can't end a turn.
-CONTENT_REFUSAL_CELL_PATTERN = r"^ⓘ\s+This content can['\u2019]t be shown\b"
+# footer. Column 0 and the title on the same row only, so other ⓘ notices and
+# quoted text can't end a turn.
+CONTENT_REFUSAL_CELL_PATTERN = r"^ⓘ[^\S\n]+This content can['\u2019]t be shown\b"
 # A row that Codex draws for a turn: the spinner, a tool row and its output
 # ("• Ran ...", "└ ..."), the reply, or an error cell.
 TURN_ACTIVITY_PATTERN = r"^[^\S\n]*[•◦└■]"
@@ -795,6 +796,39 @@ def _find_terminal_content_refusal(turn_text: str) -> Optional[re.Match[str]]:
     return last
 
 
+# The picker Codex draws after a Disabled refusal (chatwidget/turn_runtime.rs).
+_DAYBREAK_PICKER_TITLE = "Turn on Daybreak for your next request?"
+_DAYBREAK_PICKER_OPTIONS = ("1. Enable Daybreak", "2. Not now")
+
+
+def _is_daybreak_picker_row(row: str) -> bool:
+    """Whether ``row`` is a row of the Daybreak picker.
+
+    A narrow pane wraps the title, and a frame read mid-draw can cut an option
+    short, so a start of either counts: from "Turn on Daybreak", or from an
+    option's number and period. A numbered draft in the composer doesn't.
+    """
+    text = " ".join(row.split())
+    if text.startswith("Turn on Daybreak") and _DAYBREAK_PICKER_TITLE.startswith(text):
+        return True
+    if text.startswith("› "):
+        text = text[2:]
+    return len(text) >= 2 and any(option.startswith(text) for option in _DAYBREAK_PICKER_OPTIONS)
+
+
+def _picker_under_refusal(clean_output: str) -> bool:
+    """Whether the Daybreak picker is drawn, or being drawn, under the last refusal.
+
+    A frame read mid-draw can end on the title or the first option, which
+    also reads as a composer row.
+    """
+    matches = list(re.finditer(CONTENT_REFUSAL_CELL_PATTERN, clean_output, re.MULTILINE))
+    if not matches:
+        return False
+    below = clean_output[matches[-1].end() :]
+    return any(_is_daybreak_picker_row(row) for row in below.splitlines())
+
+
 def _extract_content_refusal_cell(text: str, refusal_match: re.Match[str]) -> str:
     """Return the refusal cell: the ``ⓘ`` row and its indented rows, up to a
     blank row, the next column-0 row (a later notice) or the composer."""
@@ -811,27 +845,6 @@ def _extract_content_refusal_cell(text: str, refusal_match: re.Match[str]) -> st
         if next_cell is not None:
             end_pos = first_nl + 1 + next_cell.start()
     return tail[:end_pos].strip()
-
-
-# The picker Codex opens after a Disabled refusal (chatwidget/turn_runtime.rs).
-DAYBREAK_PICKER_TITLE = "Turn on Daybreak for your next request?"
-
-
-def _picker_title_under_refusal(frame: str) -> bool:
-    """Whether the Daybreak picker's title is drawn under the last refusal.
-
-    Codex draws the picker after the refusal, so a frame read mid-draw can show
-    the title before the options and hint. A narrow pane wraps the title, so a
-    start of it from "Turn on Daybreak" counts.
-    """
-    matches = list(re.finditer(CONTENT_REFUSAL_CELL_PATTERN, frame, re.MULTILINE))
-    if not matches:
-        return False
-    for row in frame[matches[-1].end() :].splitlines():
-        words = " ".join(row.split())
-        if words.startswith("Turn on Daybreak") and DAYBREAK_PICKER_TITLE.startswith(words):
-            return True
-    return False
 
 
 def _body_rows(text: str) -> list[str]:
@@ -2710,28 +2723,31 @@ class CodexProvider(BaseProvider):
         body = clean_output[:body_end]
         if self._empty_current_dispatch(body):
             return True
-        if not self._has_current_turn_activity(clean_output):
-            return False
         user = None
         for user in re.finditer(USER_PREFIX_PATTERN, body, re.IGNORECASE | re.MULTILINE):
             pass
         turn_slice = body[user.start() if user else 0 :]
+        if self._refusal_ended_turn(turn_slice, clean_output):
+            return True
+        if not self._has_current_turn_activity(clean_output):
+            return False
         return _turn_ended_with_footer(
             turn_slice,
             self._codex_version,
             from_user_message=user is not None,
-        ) or self._refusal_ended_turn(turn_slice, clean_output)
+        )
 
     def _refusal_ended_turn(self, turn_text: str, frame: str) -> bool:
         """Whether the turn ends on a refusal that belongs to this dispatch.
 
-        Refusal cells look the same on every turn. If one was on screen before
-        the dispatch, only this message's echo tells a new one from the old.
-        Without it the turn keeps waiting.
+        Refusal cells look the same on every turn. With none on screen before
+        the dispatch, one on screen now is new. With one, only this message's
+        echo tells a new one from the old; without it the turn keeps waiting.
+        A picker drawn under the refusal means the turn hasn't ended yet.
         """
         if _find_terminal_content_refusal(turn_text) is None:
             return False
-        if _picker_title_under_refusal(frame):
+        if _picker_under_refusal(frame):
             return False
         with self._dispatch_lock:
             baseline = self._pre_dispatch_body
@@ -2927,19 +2943,21 @@ class CodexProvider(BaseProvider):
             self._empty_current_dispatch(clean_output)
             or (
                 self._has_current_turn_activity(clean_output)
-                and (
-                    _turn_ended_with_footer(
-                        turn_text,
-                        self._codex_version,
-                        from_user_message=last_user is not None,
-                    )
-                    or self._refusal_ended_turn(turn_text, clean_output)
+                and _turn_ended_with_footer(
+                    turn_text,
+                    self._codex_version,
+                    from_user_message=last_user is not None,
                 )
             )
         )
+        # A refusal brings its own evidence that it is new (see
+        # _refusal_ended_turn), so it skips the activity check. It needs the
+        # composer under it, though: Codex writes the refusal before it draws
+        # the bottom pane, which may be the picker.
+        refusal_ended = footer_mode and self._refusal_ended_turn(turn_text, clean_output)
         # A spinner above the footer of a finished turn is history, for example
         # a spinner line that a tool result quotes.
-        live_spinner = not turn_ended and (
+        live_spinner = not (turn_ended or refusal_ended) and (
             re.search(TUI_PROGRESS_PATTERN, tail_output, re.MULTILINE) is not None
         )
         if footer_mode and not tui_footer_detected:
@@ -2963,7 +2981,7 @@ class CodexProvider(BaseProvider):
             if live_spinner:
                 return TerminalStatus.PROCESSING
 
-            if turn_ended:
+            if turn_ended or refusal_ended:
                 return TerminalStatus.COMPLETED
             if footer_mode and not re.search(ERROR_CELL_PATTERN, turn_text, re.MULTILINE):
                 if last_user is not None:

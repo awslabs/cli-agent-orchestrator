@@ -90,7 +90,7 @@ _ROWS = (
     # Codex Daybreak / content-filter refusal, drawn on its own ``ⓘ`` info cell.
     (
         "content_filtered",
-        r"\u24d8\s+This content can['\u2019]t be shown\b.*",
+        r"\u24d8[^\S\n]+This content can['\u2019]t be shown\b.*",
         ("codex",),
     ),
     # Model rejection, with or without the leading HTTP status code.
@@ -165,7 +165,9 @@ _ASSISTANT_MARKERS = {
 # the marker veto, where a marker-owned occurrence is an ordinary answer.
 _ERRORS_RENDERED_ON_ASSISTANT_MARKER = frozenset({("claude_code", "api_error")})
 # Signatures whose chrome Codex always draws at column 0. An indented copy, such
-# as a reply quoting the notice, is not provider chrome.
+# as a reply quoting the notice, is not provider chrome. The column only shows
+# on a rendered screen, so these need a rendered ``script_output``
+# (needs_rendered_context), not the raw stream.
 _COLUMN_ZERO_OWNED_ERRORS = frozenset({("codex", "content_filtered")})
 _CONTEXT_UNSET: Any = object()
 
@@ -260,10 +262,20 @@ def classify_provider_error(
     return None
 
 
+def needs_rendered_context(provider: str, slug: str) -> bool:
+    """Whether this family's ownership must be read from a rendered capture.
+
+    The raw stream moves the cursor instead of writing a row's indent, so it
+    doesn't show the column.
+    """
+    return (provider, slug) in _COLUMN_ZERO_OWNED_ERRORS
+
+
 __all__ = [
     "KIND_PROVIDER_ERROR",
     "PROVIDER_ERROR_MAX_CHARS",
     "ProviderErrorMatch",
     "ProviderErrorSignature",
     "classify_provider_error",
+    "needs_rendered_context",
 ]
