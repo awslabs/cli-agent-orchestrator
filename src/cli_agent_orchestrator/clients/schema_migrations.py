@@ -101,6 +101,8 @@ def _apply_baseline(connection: sqlite3.Connection) -> None:
         try:
             database._apply_legacy_schema()
         except Exception as error:
+            if isinstance(error, LegacyMigratorError):
+                raise
             raise LegacyMigratorError(str(error)) from error
     finally:
         database._RUNNING_LEGACY_MIGRATION.reset(token)
@@ -447,6 +449,10 @@ def migrate(*, caller: str = "cli") -> None:
                     if cause is not None:
                         refusal = _schema_read_error(cause, path)
                         if isinstance(refusal, SchemaRetryableError):
+                            if isinstance(error, LegacyMigratorError):
+                                raise SchemaRetryableError(
+                                    f"{refusal}; legacy step: {error}"
+                                ) from cause
                             raise refusal from cause
                     raise MigrationFailedError(
                         f"Migration {step.version} ({step.name}) failed: {error}; "
@@ -461,7 +467,9 @@ def migrate(*, caller: str = "cli") -> None:
                     if cause is not None:
                         refusal = _schema_read_error(cause, path)
                         if isinstance(refusal, SchemaRetryableError):
-                            raise refusal from cause
+                            raise SchemaRetryableError(
+                                f"{refusal}; legacy step: {error}"
+                            ) from cause
                     raise MigrationFailedError(
                         f"Legacy schema step failed: {error}; the failed step may be partly applied, "
                         "and earlier legacy steps of this start may already be committed. Retry; "
