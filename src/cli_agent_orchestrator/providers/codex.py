@@ -1631,6 +1631,8 @@ class CodexProvider(BaseProvider):
         self._dispatch_message: Optional[str] = None
         self._pre_dispatch_body: Optional[tuple[str, ...]] = None
         self._attribution_available = False
+        # The pre-dispatch capture failed, so a refusal can't be dated.
+        self._baseline_failed = False
 
     @property
     def blocks_orchestrated_input_while_waiting_user_answer(self) -> bool:
@@ -1663,6 +1665,7 @@ class CodexProvider(BaseProvider):
             self._dispatch_message = None
             self._pre_dispatch_body = None
             self._attribution_available = False
+            self._baseline_failed = False
 
     def mark_input_received(self) -> None:
         """Start a logical dispatch and reset stale-screen attribution."""
@@ -1672,6 +1675,7 @@ class CodexProvider(BaseProvider):
             self._dispatch_message = None
             self._pre_dispatch_body = None
             self._attribution_available = False
+            self._baseline_failed = False
 
     def mark_redelivery_received(self) -> None:
         """Start another delivery attempt without changing the logical ID."""
@@ -1680,6 +1684,7 @@ class CodexProvider(BaseProvider):
             self._dispatch_message = None
             self._pre_dispatch_body = None
             self._attribution_available = False
+            self._baseline_failed = False
 
     def record_dispatched_message(self, message: str) -> None:
         """Record the effective dispatch and a pre-send rendered baseline."""
@@ -1691,6 +1696,7 @@ class CodexProvider(BaseProvider):
             self._dispatch_message = None
             self._pre_dispatch_body = None
             self._attribution_available = False
+            self._baseline_failed = False
         try:
             baseline_text = get_backend().get_history(
                 self.session_name,
@@ -1701,6 +1707,9 @@ class CodexProvider(BaseProvider):
             baseline = tuple(_body_rows(baseline_text))
         except Exception:
             logger.debug("Could not capture Codex pre-dispatch baseline", exc_info=True)
+            with self._dispatch_lock:
+                if dispatch_id == self._logical_dispatch_id and epoch == self._buffer_epoch:
+                    self._baseline_failed = True
             return
         with self._dispatch_lock:
             if dispatch_id != self._logical_dispatch_id or epoch != self._buffer_epoch:
@@ -2743,13 +2752,16 @@ class CodexProvider(BaseProvider):
         Refusal cells look the same on every turn. With none on screen before
         the dispatch, one on screen now is new. With one, only this message's
         echo tells a new one from the old; without it the turn keeps waiting.
-        A picker drawn under the refusal means the turn hasn't ended yet.
+        A picker drawn under the refusal means the turn hasn't ended yet, and
+        a dispatch whose capture failed waits too.
         """
         if _find_terminal_content_refusal(turn_text) is None:
             return False
         if _picker_under_refusal(frame):
             return False
         with self._dispatch_lock:
+            if self._baseline_failed:
+                return False
             baseline = self._pre_dispatch_body
         if baseline and any(re.match(CONTENT_REFUSAL_CELL_PATTERN, row) for row in baseline):
             return self._current_dispatch_echo_end(frame) is not None
@@ -3304,6 +3316,7 @@ class CodexProvider(BaseProvider):
             self._dispatch_message = None
             self._pre_dispatch_body = None
             self._attribution_available = False
+            self._baseline_failed = False
         # Remove the developer_instructions temp file written by _build_codex_command, if any --
         # same convention claude_code.py's own cleanup() uses for its analogous .prompt file.
         # Path comes from _developer_instructions_file_path() (single source of truth shared

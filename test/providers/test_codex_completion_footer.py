@@ -676,6 +676,23 @@ class TestStatusWithCompletionFooter:
         assert provider.get_status_from_screen(screen(*refusal)) == TerminalStatus.COMPLETED
         assert provider.get_status_from_screen([*refusal, COMPOSER]) == TerminalStatus.COMPLETED
 
+    def test_refusal_waits_when_the_pre_dispatch_capture_fails(self):
+        """Without a baseline the old refusal on screen can't be told from a new
+        one, so a dispatch whose capture failed waits. A pane CAO never sent to
+        still completes on a refusal."""
+        frame = screen(*_HISTORY, *_BLOCK)
+        provider = footer_provider()
+        with patch("cli_agent_orchestrator.providers.codex.get_backend") as get_backend:
+            get_backend.return_value.get_history.side_effect = RuntimeError("tmux gone")
+            provider.notify_status_buffer_reset(1)
+            provider.mark_input_received()
+            provider.record_dispatched_message("Run the auth tests.")
+        assert provider.get_status_from_screen(frame) != TerminalStatus.COMPLETED
+        assert footer_provider().get_status_from_screen(frame) == TerminalStatus.COMPLETED
+        # The next dispatch starts over.
+        provider.mark_input_received()
+        assert provider.get_status_from_screen(frame) == TerminalStatus.COMPLETED
+
     def test_refusal_needs_the_composer_under_it(self):
         """Codex writes the refusal before it draws the bottom pane, which may be
         the picker, so a frame with nothing under the refusal has not ended."""
