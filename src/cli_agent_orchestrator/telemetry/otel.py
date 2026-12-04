@@ -174,10 +174,10 @@ def init_telemetry(service_name: str) -> None:
             "pip install cli-agent-orchestrator[otel]",
             _missing_part(exc, metrics_protocol),
         )
-    except Exception:  # pragma: no cover - SDK extras may not be installed
-        # Metrics are opt-in; missing the OTLP metrics extra shouldn't
-        # break tracing. Operators that want metrics install the extra.
-        logger.info("OTel metrics SDK unavailable; tracer-only mode")
+    except Exception:
+        # Building the metrics pipeline failed for a reason other than a
+        # missing package; tracing is already installed and keeps running.
+        logger.warning("OTel metrics setup failed; tracing continues", exc_info=True)
 
     logger.info(
         "OTel telemetry enabled (service=%s, traces=%s, metrics=%s)",

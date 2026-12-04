@@ -17,6 +17,8 @@ from __future__ import annotations
 import logging
 import os
 import sys
+from contextlib import contextmanager
+from importlib.abc import MetaPathFinder
 from unittest.mock import patch
 
 import pytest
@@ -25,10 +27,22 @@ from cli_agent_orchestrator.telemetry import init_telemetry
 from cli_agent_orchestrator.telemetry import otel as otel_module
 from cli_agent_orchestrator.telemetry import shutdown_telemetry
 
+_PROTOCOL_ENV_VARS = (
+    "OTEL_EXPORTER_OTLP_PROTOCOL",
+    "OTEL_EXPORTER_OTLP_TRACES_PROTOCOL",
+    "OTEL_EXPORTER_OTLP_METRICS_PROTOCOL",
+)
+
 
 @pytest.fixture(autouse=True)
-def _reset_provider():
-    """Ensure each test starts with no installed provider."""
+def _reset_provider(monkeypatch):
+    """Ensure each test starts with no installed provider and the gRPC default.
+
+    The protocol variables are cleared so a value exported in the developer's
+    shell cannot change which exporter a test builds.
+    """
+    for name in _PROTOCOL_ENV_VARS:
+        monkeypatch.delenv(name, raising=False)
     otel_module._provider = None
     otel_module._meter_provider = None
     yield
@@ -123,13 +137,6 @@ class TestInitDegradesWhenSdkMissing:
         assert otel_module._provider is None  # no provider installed on degrade
 
 
-_PROTOCOL_ENV_VARS = (
-    "OTEL_EXPORTER_OTLP_PROTOCOL",
-    "OTEL_EXPORTER_OTLP_TRACES_PROTOCOL",
-    "OTEL_EXPORTER_OTLP_METRICS_PROTOCOL",
-)
-
-
 @pytest.fixture
 def built_exporters(monkeypatch):
     """Replace the four OTLP exporter classes with recording fakes.
@@ -178,8 +185,6 @@ def built_exporters(monkeypatch):
         monkeypatch.setattr(
             f"{base}.metric_exporter.OTLPMetricExporter", metric_exporter(transport)
         )
-    for name in _PROTOCOL_ENV_VARS:
-        monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("OTEL_SDK_DISABLED", "false")
     monkeypatch.setattr("opentelemetry.trace.set_tracer_provider", lambda provider: None)
     monkeypatch.setattr("opentelemetry.metrics.set_meter_provider", lambda provider: None)
@@ -258,11 +263,38 @@ class TestOtlpProtocolSelection:
         assert otel_module._meter_provider is None
 
 
-def _uninstalled(package: str) -> dict:
-    """sys.modules entries that make ``package`` and its exporters fail to import."""
-    return {
-        name: None for name in (package, f"{package}.trace_exporter", f"{package}.metric_exporter")
-    }
+_HTTP_PACKAGE = "opentelemetry.exporter.otlp.proto.http"
+
+
+class _NotInstalled(MetaPathFinder):
+    """Finds nothing for one package, as when its distribution is not installed."""
+
+    def __init__(self, package: str) -> None:
+        self.package = package
+
+    def find_spec(self, name, path=None, target=None):
+        if name == self.package:
+            raise ModuleNotFoundError(f"No module named {name!r}", name=name)
+        return None
+
+
+@contextmanager
+def _http_exporter_missing(how: str):
+    """Make the OTLP HTTP exporter fail to import.
+
+    ``"package"``: the package is not installed, as on an ``[otel]`` install from
+    before it joined the extra, so the import fails on the package itself.
+    ``"module"``: the package is there but an exporter module fails to import.
+    """
+    with patch.dict(sys.modules), patch.object(sys, "meta_path", list(sys.meta_path)):
+        if how == "package":
+            for name in [n for n in sys.modules if n.startswith(_HTTP_PACKAGE)]:
+                del sys.modules[name]
+            sys.meta_path.insert(0, _NotInstalled(_HTTP_PACKAGE))
+        else:
+            sys.modules[f"{_HTTP_PACKAGE}.trace_exporter"] = None
+            sys.modules[f"{_HTTP_PACKAGE}.metric_exporter"] = None
+        yield
 
 
 class TestMissingExporterPackage:
@@ -271,11 +303,12 @@ class TestMissingExporterPackage:
     are on when they are not.
     """
 
+    @pytest.mark.parametrize("how", ["package", "module"])
     def test_metrics_over_http_without_http_exporter_warns_and_reports_off(
-        self, built_exporters, monkeypatch, caplog
+        self, built_exporters, monkeypatch, caplog, how
     ):
         monkeypatch.setenv("OTEL_EXPORTER_OTLP_METRICS_PROTOCOL", "http/protobuf")
-        with patch.dict(sys.modules, _uninstalled("opentelemetry.exporter.otlp.proto.http")):
+        with _http_exporter_missing(how):
             with caplog.at_level(logging.INFO, logger=otel_module.__name__):
                 init_telemetry("cao")
         assert built_exporters == ["trace:grpc"]
@@ -289,11 +322,12 @@ class TestMissingExporterPackage:
         ), warnings
         assert "OTel telemetry enabled (service=cao, traces=grpc, metrics=off)" in caplog.text
 
+    @pytest.mark.parametrize("how", ["package", "module"])
     def test_traces_over_http_without_http_exporter_names_the_exporter(
-        self, built_exporters, monkeypatch, caplog
+        self, built_exporters, monkeypatch, caplog, how
     ):
         monkeypatch.setenv("OTEL_EXPORTER_OTLP_PROTOCOL", "http/protobuf")
-        with patch.dict(sys.modules, _uninstalled("opentelemetry.exporter.otlp.proto.http")):
+        with _http_exporter_missing(how):
             with caplog.at_level(logging.INFO, logger=otel_module.__name__):
                 init_telemetry("cao")
         assert built_exporters == []
@@ -314,3 +348,24 @@ class TestMissingExporterPackage:
             "OTEL_SDK_DISABLED=false but the OpenTelemetry SDK is not installed; "
             "telemetry stays off"
         ) in caplog.text
+
+
+class TestMetricsSetupFailure:
+    def test_metrics_setup_error_warns_and_keeps_tracing(
+        self, built_exporters, monkeypatch, caplog
+    ):
+        class _Broken:
+            def __init__(self) -> None:
+                raise RuntimeError("bad metrics config")
+
+        monkeypatch.setattr(
+            "opentelemetry.exporter.otlp.proto.grpc.metric_exporter.OTLPMetricExporter", _Broken
+        )
+        with caplog.at_level(logging.INFO, logger=otel_module.__name__):
+            init_telemetry("cao")
+        assert otel_module._provider is not None
+        assert otel_module._meter_provider is None
+        [record] = [r for r in caplog.records if r.levelno == logging.WARNING]
+        assert record.getMessage() == "OTel metrics setup failed; tracing continues"
+        assert record.exc_info is not None and "bad metrics config" in str(record.exc_info[1])
+        assert "OTel telemetry enabled (service=cao, traces=grpc, metrics=off)" in caplog.text

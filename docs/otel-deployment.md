@@ -144,12 +144,14 @@ for the API key. For multi-environment setups, set
 export OTEL_SDK_DISABLED=false
 export OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf
 export OTEL_EXPORTER_OTLP_ENDPOINT=https://otlp-gateway-prod-us-central-0.grafana.net/otlp
-export OTEL_EXPORTER_OTLP_HEADERS="authorization=Basic $(echo -n "$GRAFANA_INSTANCE_ID:$GRAFANA_API_KEY" | base64)"
+export OTEL_EXPORTER_OTLP_HEADERS="authorization=Basic $(printf '%s' "$GRAFANA_INSTANCE_ID:$GRAFANA_API_KEY" | base64 | tr -d '\n')"
 ```
 
 Grafana Cloud requires HTTP/protobuf in the standard signal pipeline.
 Auth is HTTP Basic with the instance id as username and API key as
-password.
+password. The `tr -d '\n'` matters on Linux: GNU `base64` breaks its output
+every 76 characters, and the SDK drops a header whose value holds a newline,
+logging a warning that quotes the header, credential included.
 
 ### Local OpenTelemetry Collector (sidecar)
 
@@ -230,7 +232,10 @@ If nothing arrives, check `cao-server` stderr — the OTel SDK logs
 exporter retry attempts inline. The most common failures are:
 
 - **Wrong endpoint protocol** — `localhost:4317` is gRPC, `localhost:4318`
-  is HTTP. Mixing them yields `StatusCode.UNAVAILABLE` errors.
+  is HTTP. The gRPC exporter aimed at the HTTP port logs
+  `StatusCode.UNAVAILABLE` errors. The `http/protobuf` exporter aimed at the
+  gRPC port logs `Connection aborted.` with `BadStatusLine`, then
+  `Failed to export spans batch due to timeout, max retries or shutdown`.
 - **Missing auth header** — Datadog / Honeycomb / Grafana refuse silently
   on bad keys; check the backend's ingest log for 401/403.
 - **TLS cert validation** — set `OTEL_EXPORTER_OTLP_CERTIFICATE` to a CA
