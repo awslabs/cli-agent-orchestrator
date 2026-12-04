@@ -118,7 +118,7 @@ export default class CaoSide extends View {
     }
   }
 
-  // The Agents copy's own tick: the screen of the selected session's talkable agent, read once per finished turn and only when the
+  // The Agents copy's own tick: the screen of the selected session's main agent (its first talkable one), read once per finished turn and only when the
   // operator set contextPercentRegex (the read feeds the context percentage and nothing else), the profiles and callers the Sessions
   // copy has learned since (adoptCache), and a repaint now and then so the times in state age. No fetch and no write.
   tickAgents(cx) {
@@ -127,11 +127,8 @@ export default class CaoSide extends View {
     this.adoptCache(m, cx);
     const sel = sessionSelection(this.store.get(KEYS.selection));
     const s = sel ? m.sessions.find((x) => x.name === sel.name) : undefined;
-    if (contextRegexSet(m.props?.contextPercentRegex)) {
-      for (const t of s?.talkable ?? []) {
-        if (finishedTurn(t) && t.turn >= 1 && this.reads[t.id]?.turn !== t.turn) this.readScreen(cx, t);
-      }
-    }
+    const root = s?.talkable[0];   // the session's main agent: the only one whose read the block shows (agentsModel)
+    if (contextRegexSet(m.props?.contextPercentRegex) && root && finishedTurn(root) && root.turn >= 1 && this.reads[root.id]?.turn !== root.turn) this.readScreen(cx, root);
     if (focusKey() !== this.paintedFocus) cx.notify();      // the focus moved (agent.next, space.select, a click elsewhere): the highlighted row follows
     if (repaintDue(this.paintedAt, Date.now(), REPAINT_MS)) { this.paintedAt = Date.now(); cx.notify(); }
   }

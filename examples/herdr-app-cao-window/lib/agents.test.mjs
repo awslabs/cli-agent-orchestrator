@@ -1364,6 +1364,17 @@ test("Crown slot: one crown at most per session, a tab still says main, and the 
   for (const t of A.tabViews(s, ["w1"])) assert.ok(!("slot" in t), "the bar keeps the crown after the name, as before");
 });
 
+// ---- a schedule's live run: its row has no state mark for an idle or done session, so its tooltip says the state ----
+test("Live run tooltip: the session's name and its agent's state in the words the Sessions line uses, for every state", () => {
+  for (const over of [{ state: "idle" }, { state: "done", turn: 2, seen: 2 }, { state: "working" }, { state: "blocked", kind: "permission" }, { state: "error" }, { state: "unknown" }, { state: "done", waiting: 2 }]) {
+    const s = freeze(sess("cao-flow-x", [T("c1", "cao-flow-x", over)]));
+    assert.equal(A.liveRunTip("cao-flow-x", s.terms[0]), A.sessionLine(s, { replied: never }).tip, JSON.stringify(over));
+  }
+  assert.equal(A.liveRunTip("cao-flow-x", T("c1", "cao-flow-x", { state: "idle" })), "cao-flow-x: idle");
+  assert.equal(A.liveRunTip("cao-flow-x", T("c1", "cao-flow-x", { state: "done" })), "cao-flow-x: done", "a done run is the empty mark and these words");
+  assert.equal(A.liveRunTip("cao-flow-x", T("c1", "cao-flow-x", { state: "done", turn: 3, seen: 1 })), "cao-flow-x: done", "no reply is counted on this row");
+});
+
 // ---- the rail's notices: one "!" row for each notice the full block would write as a line ----
 test("Rail notices: one row for each non-empty text, in order, with the text as its tip, and none for no notice", () => {
   assert.deepEqual(A.railNotices(["CAO machine not connected", "settings are not being saved"]), [{ id: 0, tip: "CAO machine not connected" }, { id: 1, tip: "settings are not being saved" }]);

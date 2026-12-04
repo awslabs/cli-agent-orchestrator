@@ -497,6 +497,12 @@ test("Rail keyboard: the rail's item list has no header, a fold key is dropped t
   assert.match(src.keep, /import \{[^}]*\bnavHeadItems\b[^}]*\brailKeyAction\b[^}]*\} from "\.\/shell\.js"|import \{[^}]*\brailKeyAction\b[^}]*\bnavHeadItems\b[^}]*\} from "\.\/shell\.js"/);
 });
 
+test("A schedule's live run row says its state in a tooltip, because an idle or done session draws no mark there", () => {
+  const src = read("mods", "cao-window-panel", "sidebar.js");
+  assert.match(flat(src.keep), /sbRow\(\)\.id\("cao-flow-run"\)[^;]*\.tooltip\(liveRunTip\(v\.session, live\.terms\[0\]\)\)/, "the row's tooltip is the session's name and the state's words");
+  assert.match(src.keep, /import \{ liveRunTip \} from "\.\/agents\.js";/, "the words are the view model's");
+});
+
 test("Rail notices: the rail draws a \"!\" row for each notice of its block, from the same texts the full block writes, with the words as the tooltip", () => {
   const src = side();
   assert.match(flat(bodyOf(src, "noticeLines")), /return this\.noticeTexts\(m\)\.map\(/, "the full block's lines come from the texts");
@@ -522,7 +528,9 @@ test("Only the Sessions copy runs tick: the Agents copy's own tick does none of 
   assert.ok(agents !== null);
   assert.equal(count(agents, /watchSeen|fetchTerminal|fetchHealth|syncCache|prunePins|fallbackPlan|seenWrite|observe\(|markPending/g), 0);
   assert.ok(lineCount(src, /tickAgents/) >= 2, "defined and started by a timer");
-  assert.match(agents, /if \(contextRegexSet\(m\.props\?\.contextPercentRegex\)\) \{[^}]*this\.readScreen\(/, "the screen is read only when the operator set contextPercentRegex: the read feeds the context percentage and nothing else");
+  assert.match(flat(agents), /const root = s\?\.talkable\[0\];/, "only the session's main agent is read: agentsModel shows no other read");
+  assert.match(flat(agents), /if \(contextRegexSet\(m\.props\?\.contextPercentRegex\) && root && finishedTurn\(root\)[^;]*this\.readScreen\(cx, root\);/, "the screen is read only when the operator set contextPercentRegex: the read feeds the context percentage and nothing else");
+  assert.equal(count(agents, /talkable\b/g), 1, "no loop over every talkable agent");
   assert.equal(count(src.keep, /\breadScreen\(/g), 2, "one definition and the one gated call");
   assert.match(src.keep, /import \{[^}]*\breadOfThisTurn\b[^}]*\bcontextRegexSet\b[^}]*\} from "\.\/logic\.js"|import \{[^}]*\bcontextRegexSet\b[^}]*\} from "\.\/logic\.js"/, "the rule is lib/logic.js's");
   const reader = bodyOf(src, "readScreen");

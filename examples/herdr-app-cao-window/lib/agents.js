@@ -43,6 +43,11 @@ function agWord(state, t) {
   return `waiting on ${n} worker${n === 1 ? "" : "s"}`;
 }
 
+// The tooltip of a live session's row where the row has no state mark to read, such as a schedule's Runs row: the session's name and the
+// words of its agent's state, as the Sessions line says them ("cao-flow-x: idle"). Idle and done draw no mark, so these words are the
+// only place such a row shows its state. `term` is the session's first terminal; no reply is counted (the row marks no reply).
+export const liveRunTip = (name, term) => `${name}: ${agWord(displayState(term, { replied: false }), term)}`;
+
 // ---------- the session's letter badge ----------
 
 // The Sessions block is styled like Herdr's own spaces list (mods/spaces/main.js of Herdr 0.1.17). A space there is an 18 px badge
