@@ -131,13 +131,16 @@ def test_no_token_in_the_environment_sends_no_header(monkeypatch, script_env, va
     assert sent == [{"Content-Type": "application/json"}]
 
 
+# Built at run time (REVIEW.md, "Test credentials"). ``_MARK`` stands for the
+# secret part: the tests assert that it reaches no header and no error.
+_MARK = secrets.token_hex(8)
 _NOT_A_BEARER = {
-    "newline": "cao-run-SECRETVALUE\nX-Evil: 1",
-    "carriage-return": "cao-run-SECRETVALUE\r\nX-Evil: 1",
-    "inner-space": "cao-run-SECRET VALUE",
-    "non-latin-1": "cao-run-SECRET☃VALUE",
-    "non-ascii-latin-1": "cao-run-SECRÉTVALUE",
-    "control-character": "cao-run-SECRET\x7fVALUE",
+    "newline": f"cao-run-{_MARK}\nX-Evil: 1",
+    "carriage-return": f"cao-run-{_MARK}\r\nX-Evil: 1",
+    "inner-space": f"cao-run-{_MARK} {_MARK}",
+    "non-latin-1": f"cao-run-{_MARK}\u2603",
+    "non-ascii-latin-1": f"cao-run-{_MARK}\u00c9",
+    "control-character": f"cao-run-{_MARK}\x7f",
     "whitespace-only": "  \t ",
 }
 
@@ -169,8 +172,13 @@ def test_surrounding_whitespace_is_stripped_from_the_token(monkeypatch, script_e
 
 @pytest.mark.parametrize(
     "value",
-    ["cao-run-abc_DEF-123", "eyJhbGciOi.eyJzdWIi.c2ln", "YWJjZA==", "a.b~c+d/e"],
-    ids=["minted-shape", "jwt-shape", "base64-padding", "rfc6750-symbols"],
+    [
+        "cao-run-" + secrets.token_urlsafe(32),
+        ".".join(secrets.token_urlsafe(9) for _ in range(3)),
+        secrets.token_hex(3) + "==",
+        "a.b~c+d/e",
+    ],
+    ids=["minted-shape", "three-dotted-parts", "padding", "rfc6750-symbols"],
 )
 def test_any_rfc_6750_bearer_token_is_sent_as_given(monkeypatch, script_env, value) -> None:
     """The check is the bearer-token syntax, not today's ``cao-run-`` format, so
@@ -202,8 +210,8 @@ def test_a_malformed_token_does_not_surface_in_an_error_on_a_real_socket(
     with pytest.raises(cao_workflow.ShimTransportError) as raised:
         cao_workflow.run_step("kiro_cli", "reviewer", "hi")
 
-    assert "SECRET" not in str(raised.value)
-    assert "SECRET" not in repr(raised.value.__cause__)
+    assert _MARK not in str(raised.value)
+    assert _MARK not in repr(raised.value.__cause__)
 
 
 def test_the_token_is_read_at_call_time_not_at_import(monkeypatch, script_env, token) -> None:

@@ -327,3 +327,165 @@ async def test_cancel_revokes_the_token_before_it_signals_the_script(
     assert record.state == RunState.CANCELLED
     assert seen == {"grant_at_bump": None, "grant_at_terminate": None}
     assert run_tokens.resolve(token) is None
+
+
+# ---------------------------------------------------------------------------
+# A drive that starts late: its run was cancelled, or cancelled and resumed,
+# while it waited for a drive slot
+# ---------------------------------------------------------------------------
+def _spawn_recording(monkeypatch: pytest.MonkeyPatch) -> Dict[str, Any]:
+    """Patch the spawn; the returned dict gains ``env`` only if a script starts."""
+    _proc, captured = _spawn_watching(monkeypatch, exit_rc=0)
+    spawned: Dict[str, Any] = captured
+    return spawned
+
+
+@pytest.mark.asyncio
+async def test_a_run_cancelled_while_queued_gets_no_token_and_no_script(
+    monkeypatch: pytest.MonkeyPatch, operator_token: str
+) -> None:
+    """Submit, cancel while the drive still waits for a slot, then let the drive
+    run. Before the check the script was spawned at its old generation with a
+    token minted, after the cancel, for the bumped one."""
+    spawned = _spawn_recording(monkeypatch)
+    _seed_script_run("run-queued")
+    record = _make_record("run-queued", process=None, generation="1")
+    workflow_service.run_registry["run-queued"] = record
+    env = build_env("run-queued", "1", {})
+
+    await cancel_script_run(record)
+    assert record.cancelled and record.generation == "2"
+
+    result = await run_script_workflow_prepared(record, source="print('x')\n", env=env)
+
+    assert result.state == RunState.CANCELLED
+    assert result.kind == "cancelled"
+    assert "env" not in spawned, "no script is spawned for a cancelled run"
+    assert run_tokens._grant_by_digest == {}
+    assert "run-queued" not in script_runner._active_drives
+    assert workflow_journal.get_run("run-queued").state == "cancelled"
+
+
+@pytest.mark.asyncio
+async def test_a_queued_drive_does_not_take_a_resumed_drives_token(
+    monkeypatch: pytest.MonkeyPatch, operator_token: str
+) -> None:
+    """Cancel a queued run, resume it, then let the queued drive run. A run has
+    one live token, so a mint by the stale drive would drop the resumed drive's
+    token and fail its next step with 401. The stale drive must also leave the
+    resumed drive's liveness mark and journal row alone."""
+    spawned = _spawn_recording(monkeypatch)
+    _seed_script_run("run-requeued")
+    stale = _make_record("run-requeued", process=None, generation="1")
+    workflow_service.run_registry["run-requeued"] = stale
+    stale_env = build_env("run-requeued", "1", {})
+    await cancel_script_run(stale)
+
+    # What a resume leaves behind while its script runs.
+    resumed = _make_record("run-requeued", process=None, generation="3")
+    workflow_service.run_registry["run-requeued"] = resumed
+    workflow_journal.update_run_state("run-requeued", "running", None)
+    script_runner._active_drives.add("run-requeued")
+    resumed_token = run_tokens.mint("run-requeued", "3")
+    try:
+        result = await run_script_workflow_prepared(stale, source="print('x')\n", env=stale_env)
+
+        assert result.state == RunState.CANCELLED
+        assert "env" not in spawned, "the stale drive spawns nothing"
+        assert run_tokens.resolve(resumed_token) == RunTokenGrant(
+            run_id="run-requeued", generation="3"
+        )
+        assert "run-requeued" in script_runner._active_drives
+        assert workflow_journal.get_run("run-requeued").state == "running"
+        assert resumed.state == RunState.RUNNING
+    finally:
+        script_runner._active_drives.discard("run-requeued")
+
+
+@pytest.mark.asyncio
+async def test_the_shared_drive_itself_refuses_a_cancelled_record(
+    monkeypatch: pytest.MonkeyPatch, operator_token: str
+) -> None:
+    """The check sits on the one path all three callers share, so a caller that
+    forgets its own check still cannot mint for a cancelled run."""
+    spawned = _spawn_recording(monkeypatch)
+    _seed_script_run("run-direct")
+    record = _make_record("run-direct", process=None, generation="1")
+    workflow_service.run_registry["run-direct"] = record
+    await cancel_script_run(record)
+
+    result = await script_runner._drive_process(
+        record, "/nonexistent/script.py", build_env("run-direct", "1", {})
+    )
+
+    assert result.state == RunState.CANCELLED
+    assert "env" not in spawned
+    assert run_tokens._grant_by_digest == {}
+
+
+@pytest.mark.asyncio
+async def test_the_token_is_bound_to_the_generation_the_script_is_told(
+    monkeypatch: pytest.MonkeyPatch, operator_token: str
+) -> None:
+    """The script sends ``CAO_WORKFLOW_GENERATION`` from its environment on every
+    call, and the route compares it with the token's. Both come from the same
+    value, so they cannot differ even if the record has moved on."""
+    proc, captured = _spawn_watching(monkeypatch, exit_rc=0)
+    _seed_script_run("run-bound", generation="4")
+    record = _make_record("run-bound", process=None, generation="5")
+
+    await script_runner._drive_process(
+        record, "/nonexistent/script.py", build_env("run-bound", "4", {})
+    )
+
+    assert captured["env"]["CAO_WORKFLOW_GENERATION"] == "4"
+    assert proc.grant_while_running == RunTokenGrant(run_id="run-bound", generation="4")
+
+
+# ---------------------------------------------------------------------------
+# The token dies when the script does, not when the drive is finished with it
+# ---------------------------------------------------------------------------
+@pytest.mark.asyncio
+@pytest.mark.parametrize("exit_rc", [0, 3], ids=["clean-exit", "crash"])
+async def test_the_token_is_dead_before_the_drive_drains_and_sweeps(
+    monkeypatch: pytest.MonkeyPatch, operator_token: str, exit_rc: int
+) -> None:
+    """After the script exits the drive still waits for the pipes (up to the
+    grace, when a process the script started holds them), and on a crash sweeps
+    and journals. A process the script left behind inherited the token; it must
+    not be able to launch a step in that window."""
+    _proc, captured = _spawn_watching(monkeypatch, exit_rc=exit_rc)
+    seen: Dict[str, Any] = {}
+    real_wait_for = asyncio.wait_for
+
+    async def _watching_wait_for(awaitable: Any, timeout: Optional[float] = None) -> Any:
+        token = captured.get("env", {}).get(RUN_TOKEN_ENV_VAR)
+        if token is not None and timeout == script_runner.WORKFLOW_SCRIPT_TERM_GRACE:
+            seen.setdefault("grant_at_drain", run_tokens.resolve(token))
+        return await real_wait_for(awaitable, timeout)
+
+    monkeypatch.setattr(script_runner.asyncio, "wait_for", _watching_wait_for)
+
+    await run_script_workflow(_FakeScriptSpec(), {}, f"run-exit-{exit_rc}")
+
+    assert seen == {"grant_at_drain": None}
+
+
+@pytest.mark.asyncio
+async def test_the_token_is_dead_before_a_timed_out_run_is_swept(
+    monkeypatch: pytest.MonkeyPatch, operator_token: str
+) -> None:
+    monkeypatch.setattr(script_runner, "WORKFLOW_SCRIPT_TIMEOUT", 0.05)
+    monkeypatch.setattr(script_runner, "WORKFLOW_SCRIPT_TERM_GRACE", 0.05)
+    _proc, captured = _spawn_watching(monkeypatch, exit_rc=0, hang=True)
+    seen: Dict[str, Any] = {}
+
+    async def _watching_sweep(run_id: str) -> None:
+        seen["grant_at_sweep"] = run_tokens.resolve(captured["env"][RUN_TOKEN_ENV_VAR])
+
+    monkeypatch.setattr(script_runner, "_reconcile_orphans", _watching_sweep)
+
+    result = await run_script_workflow(_FakeScriptSpec(), {}, "run-timeout-sweep")
+
+    assert result.kind == "timeout"
+    assert seen == {"grant_at_sweep": None}

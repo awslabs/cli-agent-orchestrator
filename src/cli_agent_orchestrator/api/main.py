@@ -6391,6 +6391,38 @@ async def run_step(
                     "must carry that CAO_WORKFLOW_RUN_ID and CAO_WORKFLOW_GENERATION"
                 ),
             )
+        # The token also fixes WHO is calling: the run's own starter, recorded
+        # on the live record when the run began. ``caller_id`` in the body is an
+        # assertion, and ``create_terminal`` bounds a new terminal by it ahead
+        # of the run's recorded starter, so a script could otherwise name a
+        # terminal with a wider delegation ceiling and launch its step under
+        # that ceiling, with that terminal as the step's supervisor. Under a run
+        # token it may only repeat the recorded starter. The handoff-only fields
+        # are refused too: a script step is not a handoff, and none of them is
+        # sent by the ``cao_workflow`` package.
+        from cli_agent_orchestrator.services.script_runner import (
+            fields_refused_under_run_token,
+        )
+
+        refused = fields_refused_under_run_token(
+            run_grant.run_id,
+            caller_id=body.caller_id,
+            caller_ceiling=body.caller_ceiling,
+            handoff_fields={
+                "orchestration_type": body.orchestration_type,
+                "delegation_message": body.delegation_message,
+                "claim_id": body.claim_id,
+                "job_id": body.job_id,
+            },
+        )
+        if refused:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=(
+                    "run token serves its own run's steps only; the request must not set "
+                    + ", ".join(refused)
+                ),
+            )
 
     # BR-31: for a script-tier run-step call, record the live terminal into the
     # shared ScriptRunRecord's step_states as soon as it exists, so U4's orphan sweep

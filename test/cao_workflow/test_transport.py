@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import io
 import json
+import secrets
 import threading
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from typing import Iterator, List, Optional, Tuple
@@ -147,12 +148,13 @@ def test_a_redirect_is_not_followed_and_the_bearer_goes_nowhere_else(two_origins
     contacted."""
     cao, _other, seen = two_origins
     cao.status = status
+    bearer = "cao-run-" + secrets.token_urlsafe(8)
 
-    response = _post(f"{cao.url}/terminals/run-step", {"a": 1}, timeout=5, bearer="cao-run-tok")
+    response = _post(f"{cao.url}/terminals/run-step", {"a": 1}, timeout=5, bearer=bearer)
 
     assert response.status == status
     assert json.loads(response.body) == {"from": "cao"}
-    assert seen == [("cao", "POST", "Bearer cao-run-tok")]
+    assert seen == [("cao", "POST", f"Bearer {bearer}")]
 
 
 def test_the_default_opener_would_have_forwarded_the_bearer(two_origins):
@@ -162,16 +164,17 @@ def test_the_default_opener_would_have_forwarded_the_bearer(two_origins):
     import urllib.request
 
     cao, _other, seen = two_origins
+    bearer = "cao-run-" + secrets.token_urlsafe(8)
     request = urllib.request.Request(
         f"{cao.url}/terminals/run-step",
         data=b"{}",
-        headers={"Authorization": "Bearer cao-run-tok", "Content-Type": "application/json"},
+        headers={"Authorization": f"Bearer {bearer}", "Content-Type": "application/json"},
         method="POST",
     )
     with urllib.request.urlopen(request, timeout=5) as response:  # noqa: S310 - loopback
         assert json.loads(response.read()) == {"from": "other"}
 
-    assert ("other", "GET", "Bearer cao-run-tok") in seen
+    assert ("other", "GET", f"Bearer {bearer}") in seen
 
 
 def test_the_shim_opener_is_the_no_redirect_one():

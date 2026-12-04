@@ -509,7 +509,11 @@ The spec-route scope checks apply when authentication is enabled.
   the server gave it (`CAO_WORKFLOW_RUN_TOKEN`) as its bearer. That token is valid
   on this route only and for its own run and generation only: a request that names
   another run is refused with 403, and a token that is no longer valid (the script
-  exited, the run was cancelled or resumed, or the server restarted) with 401. See
+  exited, the run was cancelled or resumed, or the server restarted) with 401. Under
+  a run token the body cannot change the caller either: a `caller_id` other than the
+  run's own starter, a `caller_ceiling` on a run that has a starter, and the handoff
+  fields (`orchestration_type`, `delegation_message`, `claim_id`, `job_id`) are
+  refused with 403. See
   [Servers with API authentication](workflow-scripts-authoring-guide.md#servers-with-api-authentication).
 - `POST /workflows/runs:submit` starts a run **asynchronously**: it returns `202` with
   `{run_id, state, links}` as soon as the run is durably journaled, then drives the run in

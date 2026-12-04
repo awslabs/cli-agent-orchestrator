@@ -43,7 +43,7 @@ from cli_agent_orchestrator.models.terminal import AgentStepResult, TerminalStat
 from cli_agent_orchestrator.models.workflow_runtime import RunState
 from cli_agent_orchestrator.plugins import PluginRegistry
 from cli_agent_orchestrator.security import auth, run_tokens
-from cli_agent_orchestrator.services import workflow_journal, workflow_service
+from cli_agent_orchestrator.services import script_runner, workflow_journal, workflow_service
 from cli_agent_orchestrator.services.script_runner import ScriptRunRecord
 
 _RUN_AGENT_STEP = "cli_agent_orchestrator.api.main.run_agent_step"
@@ -184,6 +184,11 @@ def _bearer(token: str) -> Dict[str, str]:
     return {"Authorization": f"Bearer {token}"}
 
 
+def _not_live_run_token() -> str:
+    """An ``Authorization`` value written like a run token that was never minted."""
+    return _bearer(run_tokens.RUN_TOKEN_PREFIX + secrets.token_urlsafe(8))["Authorization"]
+
+
 def _stub_launch() -> Any:
     return patch(
         _RUN_AGENT_STEP,
@@ -299,6 +304,153 @@ def test_run_token_cannot_make_a_call_that_names_no_run(client, operator_token, 
 
     assert response.status_code == 403
     launch.assert_not_awaited()
+
+
+# ---------------------------------------------------------------------------
+# ... and it cannot say it is some other caller
+# ---------------------------------------------------------------------------
+@pytest.mark.parametrize("starter", ["starter-terminal", None], ids=["has-starter", "no-starter"])
+def test_run_token_cannot_name_another_terminal_as_its_caller(
+    client, operator_token, starter
+) -> None:
+    """``create_terminal`` bounds a new terminal by ``caller_id`` ahead of the
+    run's recorded starter. A script that could set it would launch its step
+    under another terminal's delegation ceiling, with that terminal as the
+    supervisor. Under a run token only the run's own starter may be named, and a
+    run with no starter may name nobody."""
+    _register_run("run-a").caller_id = starter
+    token = run_tokens.mint("run-a", "1")
+    other = "terminal-" + secrets.token_hex(4)
+
+    with _stub_launch() as launch:
+        response = client.post(
+            TERMINALS_RUN_STEP_ROUTE,
+            json=_body(_env("run-a"), caller_id=other),
+            headers=_bearer(token),
+        )
+
+    assert response.status_code == 403
+    assert "caller_id" in response.json()["detail"]
+    assert other not in response.text, "the refused value is not echoed"
+    launch.assert_not_awaited()
+
+
+def test_run_token_may_repeat_the_runs_own_starter(client, operator_token) -> None:
+    starter = "terminal-" + secrets.token_hex(4)
+    _register_run("run-a").caller_id = starter
+    token = run_tokens.mint("run-a", "1")
+
+    with _stub_launch() as launch:
+        response = client.post(
+            TERMINALS_RUN_STEP_ROUTE,
+            json=_body(_env("run-a"), caller_id=starter, working_directory="/tmp"),
+            headers=_bearer(token),
+        )
+
+    assert response.status_code == 200, response.text
+    assert launch.await_args.kwargs["caller_id"] == starter
+
+
+def _handoff_only_bodies() -> List[Any]:
+    return [
+        pytest.param(
+            {"orchestration_type": "handoff", "delegation_message": "take this"},
+            ["orchestration_type", "delegation_message"],
+            id="orchestration_type+delegation_message",
+        ),
+        pytest.param({"claim_id": secrets.token_hex(16)}, ["claim_id"], id="claim_id"),
+        pytest.param({"job_id": secrets.token_hex(16)}, ["job_id"], id="job_id"),
+    ]
+
+
+@pytest.mark.parametrize("extra, named", _handoff_only_bodies())
+def test_run_token_cannot_send_a_handoff_only_field(client, operator_token, extra, named) -> None:
+    """A script step is not a handoff. The ``cao_workflow`` package sends none of
+    these fields, so refusing them costs a script nothing."""
+    _register_run("run-a")
+    token = run_tokens.mint("run-a", "1")
+
+    with (
+        _stub_launch() as launch,
+        patch.object(api_main, "_record_job_state", new=AsyncMock()) as record_job_state,
+    ):
+        response = client.post(
+            TERMINALS_RUN_STEP_ROUTE, json=_body(_env("run-a"), **extra), headers=_bearer(token)
+        )
+
+    assert response.status_code == 403
+    for name in named:
+        assert name in response.json()["detail"]
+    launch.assert_not_awaited()
+    record_job_state.assert_not_awaited()
+
+
+def test_run_token_cannot_assert_a_ceiling_when_the_run_has_a_starter(
+    client, operator_token
+) -> None:
+    """A run with a starter is bounded by that starter's stored row, never by a
+    ceiling the request asserts."""
+    _register_run("run-a").caller_id = "terminal-" + secrets.token_hex(4)
+    token = run_tokens.mint("run-a", "1")
+
+    with _stub_launch() as launch:
+        response = client.post(
+            TERMINALS_RUN_STEP_ROUTE,
+            json=_body(_env("run-a"), caller_ceiling=["fs_read"]),
+            headers=_bearer(token),
+        )
+
+    assert response.status_code == 403
+    assert "caller_ceiling" in response.json()["detail"]
+    launch.assert_not_awaited()
+
+
+def test_the_caller_check_names_fields_and_reads_only_the_live_record() -> None:
+    """The rule itself, without the route: which fields are refused for which
+    record. A run with no live record has no starter, so any ``caller_id`` is
+    refused."""
+    refused = script_runner.fields_refused_under_run_token
+    none: Dict[str, Any] = {}
+    record = _register_run("run-a")
+
+    assert refused("run-a", caller_id=None, caller_ceiling=None, handoff_fields=none) == []
+    assert refused("run-a", caller_id=None, caller_ceiling=["x"], handoff_fields=none) == []
+    assert refused("run-a", caller_id="t", caller_ceiling=None, handoff_fields=none) != []
+
+    record.caller_id = "t"
+    assert refused("run-a", caller_id="t", caller_ceiling=None, handoff_fields=none) == []
+    assert refused("run-a", caller_id="u", caller_ceiling=None, handoff_fields=none) != []
+    assert refused("run-a", caller_id=None, caller_ceiling=["x"], handoff_fields=none) == [
+        "caller_ceiling"
+    ]
+    assert refused(
+        "run-a",
+        caller_id=None,
+        caller_ceiling=None,
+        handoff_fields={"job_id": "j", "claim_id": None},
+    ) == ["job_id"]
+
+    assert refused("not-live", caller_id="t", caller_ceiling=None, handoff_fields=none) != []
+
+
+def test_an_operator_bearer_is_not_subject_to_the_caller_check(client, operator_token) -> None:
+    """The check is what a run token adds. An operator's ``caller_id`` stays the
+    unauthenticated assertion it is on ``main`` (``docs/tool-restrictions.md``)."""
+    _register_run("run-a").caller_id = "terminal-" + secrets.token_hex(4)
+
+    with _stub_launch() as launch:
+        response = client.post(
+            TERMINALS_RUN_STEP_ROUTE,
+            json=_body(
+                _env("run-a"),
+                caller_id="terminal-" + secrets.token_hex(4),
+                working_directory="/tmp",
+            ),
+            headers=_bearer(operator_token),
+        )
+
+    assert response.status_code != 403, response.text
+    launch.assert_awaited_once()
 
 
 def test_a_refused_run_token_call_records_no_job(client, operator_token) -> None:
@@ -500,12 +652,13 @@ async def test_every_bearer_but_a_live_run_token_goes_through_the_general_verifi
         return ["from-the-general-verifier"]
 
     monkeypatch.setattr(auth, "get_current_scopes", general_verifier)
+    presented = [None, _bearer(secrets.token_hex(8))["Authorization"], _not_live_run_token()]
 
-    for authorization in (None, "Bearer operator-or-anything", "Bearer cao-run-not-live"):
+    for authorization in presented:
         caller = await auth.get_run_step_caller(authorization=authorization)
         assert caller.scopes == ["from-the-general-verifier"]
         assert caller.run_grant is None
-    assert seen == [None, "Bearer operator-or-anything", "Bearer cao-run-not-live"]
+    assert seen == presented
 
     if auth_on:
         live = run_tokens.mint("run-a", "1")
@@ -528,18 +681,18 @@ async def test_only_a_401_for_a_run_token_shaped_bearer_gets_the_run_token_messa
     monkeypatch.setattr(auth, "get_current_scopes", general_verifier)
 
     with pytest.raises(HTTPException) as shaped:
-        await auth.get_run_step_caller(authorization="Bearer cao-run-not-live")
+        await auth.get_run_step_caller(authorization=_not_live_run_token())
     assert shaped.value.status_code == 401
     assert shaped.value.detail == auth._RUN_TOKEN_REFUSED
     assert shaped.value.headers == {"X-From": "v"}
 
     with pytest.raises(HTTPException) as other:
-        await auth.get_run_step_caller(authorization="Bearer some-other-bearer")
+        await auth.get_run_step_caller(authorization=_bearer(secrets.token_hex(8))["Authorization"])
     assert other.value is refusal
 
     refusal = HTTPException(status_code=403, detail="a later check refused it")
     with pytest.raises(HTTPException) as forbidden:
-        await auth.get_run_step_caller(authorization="Bearer cao-run-not-live")
+        await auth.get_run_step_caller(authorization=_not_live_run_token())
     assert forbidden.value is refusal
 
 
