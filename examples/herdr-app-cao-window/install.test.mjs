@@ -3,7 +3,7 @@
 // stubs come first on PATH and every call is logged. (cao-window-install: the home and core session,
 // idempotence and backups, offline, version and layout drift, fresh-home settings, the launcher,
 // uninstall, the two environment switches.)
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
   accessSync, chmodSync, constants, cpSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync,
@@ -3324,6 +3324,112 @@ test("uninstall names the folders of set-aside Herdr bundles and the updater's f
   assert.ok(!existsSync(w.copyApp));
   assert.ok(existsSync(aside) && existsSync(`${w.copyApp}.new.json.noindex`), "uninstall removed what it does not own");
   assert.ok(u.err.includes(aside) && u.err.includes(`${w.copyApp}.new.json.noindex`), u.err);
+});
+
+// An interrupt while the launcher swaps a rebuilt copy in must leave a whole copy at CAO.app (the old one or the new one), never a
+// half-removed bundle that every later run refuses as not ours.
+const REAL_RM = spawnSync("sh", ["-c", "command -v rm"], { encoding: "utf8" }).stdout.trim();
+// rm.interrupt: the first `rm` of the copy (CAO.app or a .CAO-old.*.app) removes the bundle's plist and marker, then does what
+// Ctrl-C does (SIGINT to the shell that ran it and to itself). One shot: the flag goes with it.
+const STUB_RM_INTERRUPT = `#!/bin/sh
+D=$(dirname "$0")
+if [ -f "$D/rm.interrupt" ]; then
+  for a in "$@"; do
+    case $a in */CAO.app|*/.CAO-old.*.app)
+      ${REAL_RM} -f "$D/rm.interrupt" "$a/Contents/Info.plist" "$a/Contents/Resources/cao-window-copy"
+      kill -INT "$PPID"; kill -INT $$ ;;
+    esac
+  done
+fi
+exec ${REAL_RM} "$@"
+`;
+// The pid of a process that has exited, for the name of a folder a killed run left (a live pid marks a run in progress).
+const deadPid = () => spawnSync("sh", ["-c", "exit 0"]).pid;
+const bumpHerdr = (w, to = "0.1.17") => {
+  const plist = join(w.sourceApp, "Contents", "Info.plist");
+  writeFileSync(plist, readFileSync(plist, "utf8").replace(/^CFBundleShortVersionString=.*$/m, `CFBundleShortVersionString=${to}`));
+};
+// What an interrupted run may leave: CAO.app is a whole copy of ours, and the next launch opens it, rebuilt from the new
+// Herdr, with no .CAO-old or .CAO-new folder left next to it.
+function assertWholeCopyAfterInterrupt(w, label) {
+  if (existsSync(w.copyApp)) {
+    const info = copyPlist(w);
+    assert.equal(info.CFBundleIdentifier, "dev.herdr.app.cao", `${label}: CAO.app is not a whole copy of ours`);
+    assert.ok(["0.1.16", "0.1.17"].includes(info.CAOWindowSourceVersion), `${label}: mark ${info.CAOWindowSourceVersion}`);
+    assert.ok(existsSync(join(w.copyApp, "Contents", "Resources", "cao-window-copy")), `${label}: the marker is gone`);
+  }
+  const next = launcherArgv(w, w.launcher);
+  assert.equal(next.argv?.[2], w.copyApp, `${label}: the next launch did not open the copy: ${next.err}`);
+  assert.equal(copyPlist(w).CAOWindowSourceVersion, "0.1.17", label);
+  assert.deepEqual(readdirSync(w.copyDir).filter((n) => /^\.CAO-(old|new)\./.test(n)), [], `${label}: a build or old folder was left`);
+}
+
+test("launcher: an interrupt while the old copy is being removed leaves a whole copy, and the next launch opens it", () => {
+  const w = world({ copy: true });
+  assert.equal(w.install(["--local"]).status, 0);
+  bumpHerdr(w);
+  w.put("rm", STUB_RM_INTERRUPT);
+  writeFileSync(join(w.stubs, "rm.interrupt"), "");
+  const t = launcherArgv(w, w.launcher);
+  assert.notEqual(t.status, 0, "the interrupted launcher went on");
+  assert.ok(!existsSync(join(w.stubs, "rm.interrupt")), "the interrupt never fired");
+  assertWholeCopyAfterInterrupt(w, "rm interrupted");
+});
+
+// The same with a real interrupt: a large old copy (so its removal takes a while) and SIGINT to the launcher's process group,
+// as Ctrl-C in a terminal sends it, at several times after the start.
+function launchAndInterrupt(w, ms) {
+  return new Promise((resolve) => {
+    const dir = mkTmp("cao-window-argv-");
+    mkdirSync(join(dir, "bin"));
+    writeFileSync(join(dir, "bin", "open"), STUB_OPEN_ARGV);
+    chmodSync(join(dir, "bin", "open"), 0o755);
+    const child = spawn("sh", [w.launcher], { env: { ...w.env, PATH: `${join(dir, "bin")}:${w.env.PATH}`, ARGV_OUT: join(dir, "argv.json") }, detached: true, stdio: "ignore" });
+    const timer = setTimeout(() => { try { process.kill(-child.pid, "SIGINT"); } catch { /* already gone */ } }, ms);
+    child.on("exit", (code, signal) => { clearTimeout(timer); resolve({ code, signal }); });
+  });
+}
+for (const ms of [150, 300, 500, 800]) {
+  test(`launcher: SIGINT ${ms} ms into a rebuild over a large old copy leaves a whole copy at CAO.app`, async () => {
+    const w = world({ copy: true });
+    assert.equal(w.install(["--local"]).status, 0);
+    const bulk = join(w.copyApp, "Contents", "Resources", "bulk");
+    for (let d = 0; d < 40; d++) {
+      mkdirSync(join(bulk, String(d)), { recursive: true });
+      for (let f = 0; f < 500; f++) writeFileSync(join(bulk, String(d), String(f)), "");
+    }
+    bumpHerdr(w);
+    await launchAndInterrupt(w, ms);
+    assertWholeCopyAfterInterrupt(w, `SIGINT at ${ms} ms`);
+  });
+}
+
+test("launcher: a run killed between its renames is recovered: a whole old copy comes back to CAO.app, a stale one is removed", () => {
+  const w = world({ copy: true });
+  assert.equal(w.install(["--local"]).status, 0);
+  const left = join(w.copyDir, `.CAO-old.${deadPid()}.app`);
+  REAL_MV && spawnSync(REAL_MV, [w.copyApp, left]);
+  const t = launcherArgv(w, w.launcher);
+  assert.equal(t.argv?.[2], w.copyApp, t.err);
+  assert.equal(copyPlist(w).CAOWindowSourceVersion, "0.1.16", "the old copy was not put back");
+  assert.deepEqual(readdirSync(w.copyDir), ["CAO.app"]);
+  mkdirSync(join(w.copyDir, `.CAO-old.${deadPid()}.app`, "Contents", "MacOS"), { recursive: true });   // half removed: no plist
+  const again = launcherArgv(w, w.launcher);
+  assert.equal(again.argv?.[2], w.copyApp, again.err);
+  assert.deepEqual(readdirSync(w.copyDir), ["CAO.app"], "the stale old copy was left");
+});
+
+test("uninstall names a .CAO-old or .CAO-new folder a killed run left next to the copy", () => {
+  const w = world({ copy: true });
+  assert.equal(w.install(["--local"]).status, 0);
+  const LEFT = [`.CAO-old.${deadPid()}.app`, `.CAO-new.${deadPid()}.app`];
+  for (const n of LEFT) mkdirSync(join(w.copyDir, n, "Contents"), { recursive: true });
+  const u = w.uninstall([]);
+  assert.equal(u.status, 0, u.text);
+  for (const n of LEFT) {
+    assert.ok(existsSync(join(w.copyDir, n)), `${n} was removed`);
+    assert.ok(u.err.includes(join(w.copyDir, n)), u.err);
+  }
 });
 
 test("launcher: a home without the launcher's app-copy files (an older install) still opens the copy while its folder exists", () => {

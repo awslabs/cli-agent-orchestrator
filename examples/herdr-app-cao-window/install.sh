@@ -261,8 +261,9 @@ fi
 # --- stage everything in a temp folder; write only at the end ---
 WORK=$(mktemp -d); STAGE=$WORK/stage
 OWN_TMP=
-# APP_NEW (app-copy.sh) is the folder a copy is built in; app_copy_drop_new removes only a folder of exactly that name.
-trap 'rm -rf "$WORK"; [ -z "$OWN_TMP" ] || rm -f -- "$OWN_TMP"; app_copy_drop_new' EXIT
+# APP_NEW (app-copy.sh) is the folder a copy is built in and APP_OLD the old copy while it is swapped out; app_copy_cleanup puts
+# the old one back or removes it, and removes only folders of exactly those names.
+trap 'rm -rf "$WORK"; [ -z "$OWN_TMP" ] || rm -f -- "$OWN_TMP"; app_copy_cleanup' EXIT
 trap 'exit 1' HUP INT TERM
 mkdir -p "$STAGE/layouts"
 
@@ -450,6 +451,8 @@ elif [ "$COPY_STAGED" = 1 ]; then
     app_copy_set_aside "$COPY" "$(date +%s)" 0 || exit 1
     CHANGED=1; echo "install: moved the files of a Herdr update staged next to $COPY to $AC_ASIDE, so the update does not replace the copy"
 fi
+# Folders a killed rebuild left next to the copy (app-copy.sh); the place step above has dealt with them when it ran.
+[ -z "$COPY" ] || [ "$COPY_BUILD" = 1 ] || AC_WHO=install app_copy_leftovers "$COPY"
 # The window's home is private to its owner whatever the umask: its manifest names the launcher and the core session
 # that uninstall acts on. It is made before anything is written into it and fixed on every run, so a home an earlier
 # run left readable by others is closed again even when nothing else changes. No "--" after the mode: macOS chmod

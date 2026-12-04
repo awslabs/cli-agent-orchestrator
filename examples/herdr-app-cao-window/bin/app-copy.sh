@@ -101,6 +101,45 @@ app_copy_drop_new() {
 }
 ac_fail() { ac_err "$*"; app_copy_drop_new; return 1; }
 
+# While a copy is swapped in, the old one is first renamed APP_OLD (<folder>/.CAO-old.<pid>.app), so CAO.app is always a whole
+# bundle or briefly absent, never half removed. app_copy_cleanup is what an interrupt or the installer's exit runs: an old copy
+# this shell renamed goes back to APP_OLD_FOR when the new one never arrived there, and is removed when it did; then the build
+# folder goes.
+APP_OLD= APP_OLD_FOR=
+app_copy_cleanup() {
+    case $APP_OLD in
+        /*/.CAO-old.*.app)
+            if [ -d "$APP_OLD" ] && [ ! -L "$APP_OLD" ]; then
+                if [ -e "$APP_OLD_FOR" ] || [ -L "$APP_OLD_FOR" ]; then rm -r -- "$APP_OLD" 2>/dev/null || true
+                else mv -- "$APP_OLD" "$APP_OLD_FOR" 2>/dev/null || true; fi
+            fi ;;
+    esac
+    APP_OLD= APP_OLD_FOR=
+    app_copy_drop_new
+}
+
+# app_copy_leftovers COPY: deals with the .CAO-old.<pid>.app and .CAO-new.<pid>.app folders that a run killed outright (no trap
+# ran) left next to COPY. Only folders of exactly those names, whose process is gone, are touched: a whole old copy of ours
+# goes back to COPY when COPY is missing; with a copy of ours at COPY, the leftovers are removed. Anything else stays (and
+# uninstall.sh names it).
+app_copy_leftovers() {
+    al_dir=${1%/*}; [ -n "$al_dir" ] || al_dir=/
+    for al_f in "$al_dir"/.CAO-old.*.app "$al_dir"/.CAO-new.*.app; do
+        [ -d "$al_f" ] && [ ! -L "$al_f" ] || continue
+        al_pid=${al_f##*/.CAO-???.}; al_pid=${al_pid%.app}
+        case $al_pid in ''|*[!0-9]*) continue ;; esac
+        [ "$al_pid" != "$$" ] || continue
+        ! kill -0 "$al_pid" 2>/dev/null || continue     # a run in progress owns it
+        if [ ! -e "$1" ] && [ ! -L "$1" ]; then
+            case $al_f in */.CAO-old.*) app_copy_is_ours "$al_f" || continue
+                mv -- "$al_f" "$1" && ac_err "put back $1 from $al_f, which an interrupted rebuild left" ;; esac
+        elif app_copy_is_ours "$1"; then
+            rm -r -- "$al_f" && ac_err "removed $al_f, which an interrupted rebuild left"
+        fi
+    done
+    return 0
+}
+
 # app_copy_build APP COPY ICON VERSION: builds a new copy of APP next to COPY (same folder, so the clone is cheap and the
 # final move is a rename), as APP_NEW: the name CAO, our bundle id and icon, VERSION as our key and in the marker file,
 # no extended attributes, signed ad hoc and verified. On failure it says why, removes what it built and returns 1;
@@ -131,14 +170,16 @@ app_copy_build() {
     codesign -v "$APP_NEW" || { ac_fail "codesign could not verify $APP_NEW"; return 1; }
 }
 
-# app_copy_place COPY EPOCH: puts APP_NEW (built by app_copy_build) at COPY. A copy of ours there is removed (it holds
-# nothing but what the build makes); a copy the updater replaced is moved aside with the updater's files; anything else
+# app_copy_place COPY EPOCH: puts APP_NEW (built by app_copy_build) at COPY. A copy of ours there is renamed out of the way,
+# the new one is moved in, and only then the old one is removed (it holds nothing but what the build makes); an interrupt in
+# between is undone by app_copy_cleanup. A copy the updater replaced is moved aside with the updater's files; anything else
 # stops the move and is left in place.
 app_copy_place() {
     if [ -e "$1" ] || [ -L "$1" ]; then
         if app_copy_is_ours "$1"; then
             app_copy_set_aside "$1" "$2" 0 || { app_copy_drop_new; return 1; }
-            rm -r -- "$1" || { ac_fail "cannot remove the old $1"; return 1; }
+            APP_OLD_FOR=$1 APP_OLD=${1%/*}/.CAO-old.$$.app
+            mv -- "$1" "$APP_OLD" || { APP_OLD= APP_OLD_FOR=; ac_fail "cannot move the old $1 out of the way"; return 1; }
         elif app_copy_replaced "$1"; then
             app_copy_set_aside "$1" "$2" 1 || { app_copy_drop_new; return 1; }
         else
@@ -147,8 +188,16 @@ app_copy_place() {
     else
         app_copy_set_aside "$1" "$2" 0 || { app_copy_drop_new; return 1; }
     fi
-    mv -- "$APP_NEW" "$1" || { ac_fail "cannot move the new copy to $1"; return 1; }
+    # mv into an existing folder would put the new copy inside it.
+    if [ -e "$1" ] || [ -L "$1" ] || ! mv -- "$APP_NEW" "$1"; then
+        app_copy_cleanup; ac_err "cannot move the new copy to $1"; return 1
+    fi
     APP_NEW=
+    if [ -n "$APP_OLD" ]; then
+        rm -r -- "$APP_OLD" || ac_err "could not remove the old copy $APP_OLD; delete it yourself"
+        APP_OLD= APP_OLD_FOR=
+    fi
+    app_copy_leftovers "$1"
 }
 
 # app_copy_running COPY: true while a process runs a program from inside COPY (macOS ps prints each program's path).
@@ -167,6 +216,7 @@ app_copy_running() {
 #   - anything else: false, untouched.
 app_copy_heal() {
     ah_copy=$1 ah_app=$2 ah_icon=$3
+    app_copy_running "$ah_copy" || app_copy_leftovers "$ah_copy"
     [ -d "$ah_copy" ] && [ ! -L "$ah_copy" ] || return 1
     if app_copy_running "$ah_copy"; then return 0; fi
     ah_ver=$(plist_get "$ah_app/Contents/Info.plist" CFBundleShortVersionString || true)
@@ -190,10 +240,11 @@ app_copy_heal() {
         return 1
     fi
     [ -f "$ah_icon" ] || { ac_err "$ah_why, and the icon $ah_icon is missing (run the installer again); opening $ah_app instead"; return 1; }
-    # Signing takes seconds: an interrupt (Ctrl-C, a closed terminal) removes the half-built copy and leaves COPY as it was.
-    trap 'app_copy_drop_new; exit 130' INT
-    trap 'app_copy_drop_new; exit 143' TERM
-    trap 'app_copy_drop_new; exit 129' HUP
+    # Signing takes seconds: an interrupt (Ctrl-C, a closed terminal) removes the half-built copy and leaves a whole copy at
+    # COPY, the old one or the new one.
+    trap 'app_copy_cleanup; exit 130' INT
+    trap 'app_copy_cleanup; exit 143' TERM
+    trap 'app_copy_cleanup; exit 129' HUP
     if ! app_copy_build "$ah_app" "$ah_copy" "$ah_icon" "$ah_ver"; then
         trap - INT TERM HUP
         ac_err "$ah_why, and it could not be rebuilt; opening $ah_app instead"; return 1

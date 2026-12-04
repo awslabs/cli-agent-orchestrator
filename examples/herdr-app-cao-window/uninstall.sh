@@ -134,6 +134,11 @@ if [ -n "$APP_COPY" ]; then
             echo "uninstall: note: left $left in place: Herdr update files next to the copy; delete it yourself if you do not want it" >&2
         fi
     done
+    for left in "${APP_COPY%/*}"/.CAO-old.*.app "${APP_COPY%/*}"/.CAO-new.*.app; do
+        if [ -e "$left" ] || [ -L "$left" ]; then
+            echo "uninstall: note: left $left in place: a folder an interrupted rebuild of the copy left; delete it yourself if you do not want it" >&2
+        fi
+    done
 fi
 # A name that is taken (a second uninstall in the same second) would make mv move the home inside it.
 stamp=$(date +%s)
