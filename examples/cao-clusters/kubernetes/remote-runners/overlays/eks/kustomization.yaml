@@ -81,10 +81,12 @@ patches:
               - name: runner
                 # Measured: an idle agent holds about 600 MiB, an agent at
                 # work peaked near 1.5 GiB. The request is what the scheduler
-                # packs by; the limit lets a runner burst to 2Gi.
+                # packs by; the limit, which deploy.sh renders from
+                # CAO_RUNNER_MEMORY (default 2Gi, at least the request), lets a
+                # runner burst.
                 resources:
                   requests: {memory: 1Gi}
-                  limits: {memory: 2Gi}
+                  limits: {memory: <runner-memory>}
                 env:
                   - {name: CAO_RUNNER_SERVER_URL, value: "wss://cao-server.cao-remote.svc:9891"}
                   - {name: CAO_RUNNER_CA_FILE, value: /var/run/cao-hub-ca/ca.crt}

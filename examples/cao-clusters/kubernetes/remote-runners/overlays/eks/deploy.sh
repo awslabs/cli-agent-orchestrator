@@ -24,11 +24,12 @@
 #                      both checked on the live cluster, and the stack's
 #                      WorkspaceMountTargetIpA/B outputs. cao-server stays an
 #                      ordinary pod either way.
-#   CAO_RUNNER_MEMORY  a sandboxed runner's memory, request and limit, in
-#                      Mi or Gi (default 2Gi; only with CAO_EKS_SANDBOX=1).
-#                      The VM is sized from the request, so this is all the
-#                      memory the guest has; the RuntimeClass adds 256Mi on
-#                      top for the sandbox itself.
+#   CAO_RUNNER_MEMORY  the runner's memory, in whole Mi or Gi (default 2Gi).
+#                      On plain EKS it is the limit over a 1Gi request, so at
+#                      least 1Gi. With CAO_EKS_SANDBOX=1 it is the request and
+#                      the limit: the VM is sized from the request, so this is
+#                      all the memory the guest has, and the RuntimeClass adds
+#                      256Mi on top for the sandbox itself.
 #   CAO_ARCH           amd64 or arm64: the image's platform and the nodes both
 #                      workloads run on (default arm64 with CAO_EKS_SANDBOX=1,
 #                      amd64 otherwise). arm64 applies nodepool-arm64.yaml,
@@ -50,7 +51,8 @@
 # all go to that daemon. The selected docker context (DOCKER_CONTEXT or the
 # current one) is followed by exporting its endpoint as DOCKER_HOST (the login
 # and push use a private DOCKER_CONFIG, which has no contexts); a tcp://
-# context is refused. The image is ready before anything in the cluster changes.
+# context is refused. docker is needed only when the image is built; the image
+# is ready before anything in the cluster changes.
 set -euo pipefail
 
 if [ "$#" -ne 1 ]; then
@@ -72,14 +74,21 @@ case "${CAO_EKS_SANDBOX:-}" in
   ""|0|1) ;;
   *) echo "CAO_EKS_SANDBOX must be 1, 0 or unset" >&2; exit 2 ;;
 esac
-if [ -n "${CAO_RUNNER_MEMORY:-}" ] && [ "${CAO_EKS_SANDBOX:-}" != 1 ]; then
-  echo "CAO_RUNNER_MEMORY sizes a sandboxed runner: set it only with CAO_EKS_SANDBOX=1" >&2
-  exit 2
-fi
 RUNNER_MEMORY="${CAO_RUNNER_MEMORY:-2Gi}"
-if ! [[ "${RUNNER_MEMORY}" =~ ^[1-9][0-9]*(Mi|Gi)$ ]]; then
+if ! [[ "${RUNNER_MEMORY}" =~ ^([1-9][0-9]*)(Mi|Gi)$ ]]; then
   echo "CAO_RUNNER_MEMORY must be a whole number of Mi or Gi, such as 2Gi or 1536Mi" >&2
   exit 2
+fi
+# On plain EKS it is the limit over a fixed 1Gi request (../eks), and a limit
+# below the request is invalid.
+if [ "${CAO_EKS_SANDBOX:-}" != 1 ]; then
+  mib="${BASH_REMATCH[1]}"
+  if [ "${BASH_REMATCH[2]}" = Gi ]; then mib=$(( mib * 1024 )); fi
+  if (( mib < 1024 )); then
+    echo "CAO_RUNNER_MEMORY is the runner's memory limit on plain EKS and must be at least" >&2
+    echo "its 1Gi request, such as 1Gi, 1536Mi or 3Gi" >&2
+    exit 2
+  fi
 fi
 # Graviton by default in a sandbox: one thread per core, so a sandbox's vCPUs
 # are whole cores (on two-thread instances, core scheduling halves them).
@@ -169,31 +178,6 @@ if [ "${CAO_EKS_SANDBOX:-}" = 1 ]; then
   fi
 fi
 
-# The registry login and push (step 1) use a private DOCKER_CONFIG, which has
-# none of the user's docker contexts, while the build uses the user's own
-# config. Left to themselves the two could pick different daemons: the build
-# the user's current context, the push the private config's default. So the
-# selected context (DOCKER_CONTEXT, or the current one, `default` included) is
-# always resolved, here, to an explicit endpoint, which is exported as
-# DOCKER_HOST for all three; DOCKER_CONTEXT is then unset, so nothing can pick
-# another daemon from it. An explicit DOCKER_HOST is kept as given (docker
-# itself prefers it to DOCKER_CONTEXT). A tcp:// endpoint may need the
-# context's TLS settings, which DOCKER_HOST does not carry: refused, before
-# anything is built or applied.
-if [ -z "${DOCKER_HOST:-}" ]; then
-  context="$(docker context show)"
-  endpoint="$(docker context inspect "${context}" --format '{{.Endpoints.docker.Host}}')"
-  case "${endpoint}" in
-    unix://*|npipe://*|ssh://*) export DOCKER_HOST="${endpoint}" ;;
-    *)
-      echo "refusing: the docker context ${context} uses ${endpoint:-no endpoint}, which may need" >&2
-      echo "the context's TLS settings; the registry login and push cannot use them." >&2
-      echo "Set DOCKER_HOST (and DOCKER_TLS_VERIFY, DOCKER_CERT_PATH) instead." >&2
-      exit 1 ;;
-  esac
-fi
-unset DOCKER_CONTEXT
-
 CTX="$(mktemp -d)"
 trap 'rm -rf "${CTX}"' EXIT
 export KUBECONFIG="${CTX}/kubeconfig"
@@ -231,6 +215,31 @@ else
   # it the old packages, would be kept.
   fresh=()
   if [ "${CAO_IMAGE_REBUILD:-}" = 1 ]; then fresh=(--pull --no-cache); fi
+  # The registry login and push below use a private DOCKER_CONFIG, which has
+  # none of the user's docker contexts, while the build uses the user's own
+  # config. Left to themselves the two could pick different daemons: the build
+  # the user's current context, the push the private config's default. So the
+  # selected context (DOCKER_CONTEXT, or the current one, `default` included) is
+  # always resolved, here, to an explicit endpoint, which is exported as
+  # DOCKER_HOST for all three; DOCKER_CONTEXT is then unset, so nothing can pick
+  # another daemon from it. An explicit DOCKER_HOST is kept as given (docker
+  # itself prefers it to DOCKER_CONTEXT). A tcp:// endpoint may need the
+  # context's TLS settings, which DOCKER_HOST does not carry: refused, before
+  # anything is built or applied. Only here, where an image is built: a run
+  # whose image is already pushed needs no docker at all.
+  if [ -z "${DOCKER_HOST:-}" ]; then
+    context="$(docker context show)"
+    endpoint="$(docker context inspect "${context}" --format '{{.Endpoints.docker.Host}}')"
+    case "${endpoint}" in
+      unix://*|npipe://*|ssh://*) export DOCKER_HOST="${endpoint}" ;;
+      *)
+        echo "refusing: the docker context ${context} uses ${endpoint:-no endpoint}, which may need" >&2
+        echo "the context's TLS settings; the registry login and push cannot use them." >&2
+        echo "Set DOCKER_HOST (and DOCKER_TLS_VERIFY, DOCKER_CERT_PATH) instead." >&2
+        exit 1 ;;
+    esac
+  fi
+  unset DOCKER_CONTEXT
   docker build -q --platform "linux/${ARCH}" ${fresh[@]+"${fresh[@]}"} \
     -f "${REPO}/examples/cao-clusters/kubernetes/eks/Dockerfile" -t "${REPO_URI}:${TAG}" "${REPO}"
   mkdir "${CTX}/docker"

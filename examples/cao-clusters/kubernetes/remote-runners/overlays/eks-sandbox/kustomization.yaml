@@ -50,6 +50,14 @@ patches:
               # 4096 per address family is ample and keeps one runner from
               # filling the node's connection table.
               sandbox.amazonaws.com/conntrack-limit: "4096"
+              # Defaults 400M (bps, about 50 MBps) and 1500 IOPS. The overlay
+              # disk backs the container's writable layer and the ~/.cao
+              # emptyDir, where an agent's package caches and tool installs
+              # land (npm, pip, git checkouts outside the workspace). Raised
+              # to about 125 MBps and 3000 IOPS; the page documents no
+              # maximum for either ("Resource isolation and throttling").
+              sandbox.amazonaws.com/overlay-disk-bandwidth: "1G"
+              sandbox.amazonaws.com/overlay-disk-iops: "3000"
           spec:
             runtimeClassName: isolated-sandbox
             containers:

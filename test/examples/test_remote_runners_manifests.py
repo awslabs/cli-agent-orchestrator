@@ -1443,6 +1443,8 @@ _SANDBOX_ANNOTATIONS = {
     "sandbox.amazonaws.com/ingress-packets-per-second": "15000",
     "sandbox.amazonaws.com/egress-packets-per-second": "15000",
     "sandbox.amazonaws.com/conntrack-limit": "4096",
+    "sandbox.amazonaws.com/overlay-disk-bandwidth": "1G",
+    "sandbox.amazonaws.com/overlay-disk-iops": "3000",
 }
 # deploy.sh renders the memory from CAO_RUNNER_MEMORY (default 2Gi).
 _SANDBOX_RESOURCES = {"cpu": "2", "memory": "<runner-memory>", "ephemeral-storage": "4Gi"}
@@ -1682,10 +1684,16 @@ def _runner_memory(state):
 
 
 @needs_kubectl
-def test_a_plain_eks_runner_requests_1gi_and_may_burst_to_2gi():
+def test_a_plain_eks_runner_requests_1gi_and_its_limit_is_rendered():
     resources = _container(_runner(_render(EKS)), "runner")["resources"]
     assert resources["requests"] == {"cpu": "250m", "memory": "1Gi"}
-    assert resources["limits"] == {"memory": "2Gi"}
+    assert resources["limits"] == {"memory": "<runner-memory>"}
+
+
+def test_a_plain_eks_runner_requests_1gi_and_may_burst_to_2gi(deploy):
+    done = deploy()
+    assert done.returncode == 0, done.stderr
+    assert _runner_memory(deploy.state) == ("1Gi", "2Gi")
 
 
 def test_a_sandboxed_runner_gets_2gi_by_default(deploy):
@@ -1711,12 +1719,26 @@ def test_an_unknown_runner_memory_is_refused(deploy, memory):
 
 
 @pytest.mark.parametrize("sandbox", ["", "0"])
-def test_runner_memory_without_a_sandbox_is_refused(deploy, sandbox):
-    done = deploy(CAO_EKS_SANDBOX=sandbox, CAO_RUNNER_MEMORY="2Gi")
+@pytest.mark.parametrize("memory", ["3Gi", "1536Mi", "1Gi", "1024Mi"])
+def test_runner_memory_sets_the_plain_eks_limit(deploy, sandbox, memory):
+    done = deploy(CAO_EKS_SANDBOX=sandbox, CAO_RUNNER_MEMORY=memory)
+    assert done.returncode == 0, done.stderr
+    assert _runner_memory(deploy.state) == ("1Gi", memory)
+
+
+@pytest.mark.parametrize("memory", ["512Mi", "1023Mi", "1Mi"])
+def test_a_plain_eks_limit_below_the_request_is_refused(deploy, memory):
+    done = deploy(CAO_RUNNER_MEMORY=memory)
     assert done.returncode == 2, done.stderr
-    assert "CAO_EKS_SANDBOX=1" in done.stderr
+    assert "at least" in done.stderr and "1Gi request" in done.stderr
     assert not (deploy.state / "kubectl.argv").exists()
     assert _docker_work(deploy.state) == []
+
+
+def test_a_sandboxed_runner_may_ask_for_less_than_1gi(deploy):
+    done = deploy(CAO_EKS_SANDBOX="1", CAO_RUNNER_MEMORY="768Mi")
+    assert done.returncode == 0, done.stderr
+    assert _runner_memory(deploy.state) == ("768Mi", "768Mi")
 
 
 @pytest.mark.parametrize("version", ["1.35", "1.9", "0.40", "None", "", "1.36.1", "v1.37"])
@@ -1876,7 +1898,8 @@ def test_docker_context_that_may_need_tls_is_refused_before_anything(deploy):
     done = deploy(DOCKER_CONTEXT="remote-tls", STUB_DOCKER_CONTEXT_HOST="tcp://builder:2376")
     assert done.returncode == 1
     assert "docker context remote-tls" in done.stderr
-    assert not (deploy.state / "kubectl.argv").exists()
+    assert _cluster_changes(deploy.state) == []
+    assert not (deploy.state / "applied.yaml").exists()
 
 
 def test_an_active_docker_context_is_followed_by_build_login_and_push(deploy):
@@ -1896,7 +1919,8 @@ def test_a_docker_context_that_may_need_tls_is_refused_before_anything_is_applie
     done = deploy(STUB_DOCKER_CONTEXT="remote-tls", STUB_DOCKER_CONTEXT_HOST=endpoint)
     assert done.returncode == 1
     assert "docker context remote-tls" in done.stderr and "DOCKER_HOST" in done.stderr
-    assert not (deploy.state / "kubectl.argv").exists()
+    assert _cluster_changes(deploy.state) == []
+    assert not (deploy.state / "applied.yaml").exists()
     docker = _argv(deploy.state, "docker")
     assert "build" not in docker and "push" not in docker
 
@@ -2062,3 +2086,50 @@ def test_a_sandbox_deploy_refuses_missing_or_bad_mount_target_addresses(deploy, 
     assert "WorkspaceMountTargetIp" in done.stderr or "not an IPv4 address" in done.stderr
     assert not (deploy.state / "kubectl.argv").exists()
     assert _docker_work(deploy.state) == []
+
+
+def _context_calls(state):
+    return [ln for ln in _argv(state, "docker").splitlines() if ln.startswith("context ")]
+
+
+def _without_docker(deploy, tmp_path):
+    """A PATH with the aws and kubectl stubs and every system tool but docker."""
+    bin_dir = tmp_path / "bin-no-docker"
+    bin_dir.mkdir()
+    for name in ("aws", "kubectl"):
+        (bin_dir / name).symlink_to(STUBS / name)
+    (bin_dir / "openssl").symlink_to(deploy.openssl)
+    for system in (Path("/usr/bin"), Path("/bin")):
+        for tool in system.iterdir():
+            target = bin_dir / tool.name
+            if tool.name != "docker" and not target.exists() and not target.is_symlink():
+                target.symlink_to(tool)
+    assert not (bin_dir / "docker").exists()
+    return str(bin_dir)
+
+
+def test_a_pushed_image_with_a_tcp_context_needs_no_docker_context(deploy):
+    (deploy.state / "images").write_text("abc1234\n")
+    done = deploy(STUB_DOCKER_CONTEXT="remote-tls", STUB_DOCKER_CONTEXT_HOST="tcp://builder:2376")
+    assert done.returncode == 0, done.stderr
+    assert "already pushed" in done.stdout
+    assert _context_calls(deploy.state) == []
+    assert _docker_work(deploy.state) == []
+    assert {d["kind"] for d in _applied_docs(deploy.state)} >= {"Deployment", "StatefulSet"}
+
+
+@pytest.mark.parametrize("sandbox", ["", "1"])
+def test_a_pushed_image_deploys_without_docker_installed(deploy, tmp_path, sandbox):
+    (deploy.state / "images").write_text("abc1234\n")
+    done = deploy(PATH=_without_docker(deploy, tmp_path), CAO_EKS_SANDBOX=sandbox)
+    assert done.returncode == 0, done.stderr
+    assert "already pushed" in done.stdout
+    assert _argv(deploy.state, "docker") == ""
+    assert {d["kind"] for d in _applied_docs(deploy.state)} >= {"Deployment", "StatefulSet"}
+
+
+def test_without_docker_a_needed_build_fails_before_the_cluster_changes(deploy, tmp_path):
+    done = deploy(PATH=_without_docker(deploy, tmp_path))
+    assert done.returncode != 0
+    assert "docker" in done.stderr
+    assert _cluster_changes(deploy.state) == []

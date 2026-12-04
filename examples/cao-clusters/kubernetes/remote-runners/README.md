@@ -203,12 +203,15 @@ examples/cao-clusters/kubernetes/remote-runners/overlays/eks/deploy.sh cao-remot
   so for arm64 `deploy.sh` first applies `nodepool-arm64.yaml`: a `cao-arm64`
   node pool on the `default` NodeClass, on-demand, Graviton C, M and R
   families with 4 to 32 vCPUs, which consolidates only empty nodes.
-- **Runner memory:** on plain EKS a runner requests 1Gi and may use up to 2Gi.
+- **Runner memory:** on plain EKS a runner requests 1Gi and may use up to
+  `CAO_RUNNER_MEMORY` (default 2Gi; whole Mi or Gi, at least the 1Gi request;
+  before this, a 768Mi request and a 3Gi limit, so set `CAO_RUNNER_MEMORY=3Gi`
+  to keep the old ceiling).
   On a cao-runner pod (measured on Graviton), an idle `claude_code` agent holds
   about 600 MiB, and an agent cloning a repository, installing it and running
   its tests peaked near 1.5 GiB. The scheduler packs nodes by the request, and
-  the limit lets a runner burst above it while the node has room; above 2Gi
-  the runner's processes are OOM-killed. In a Nitro Sandbox a limit above the
+  the limit lets a runner burst above it while the node has room; above the
+  limit the runner's processes are OOM-killed. In a Nitro Sandbox a limit above the
   request does not help, see *Sizing* below.
 - **Building on another host:** the image is built by the daemon `docker`
   talks to. On an amd64 machine without arm64 emulation, build arm64 on an
@@ -368,7 +371,10 @@ overlay with each runner pod in its own
 (`runtimeClassName: isolated-sandbox`), a lightweight VM with its own kernel,
 isolated by the Nitro hypervisor. Only the runners change; `cao-server` stays
 an ordinary pod. Without the variable, `deploy.sh` renders the plain EKS
-overlay as before; only the default image tag now ends with the architecture.
+overlay as before, with two changes: the default image tag now ends with the
+architecture, and the runner's memory moved from a 768Mi request and a 3Gi
+limit to a 1Gi request and a 2Gi limit, which `CAO_RUNNER_MEMORY` sets (see
+*Runner memory* above).
 
 ```bash
 CAO_EKS_SANDBOX=1 examples/cao-clusters/kubernetes/remote-runners/overlays/eks/deploy.sh cao-remote
@@ -423,6 +429,20 @@ Sandboxes (EC2 User Guide,
 and its 4 to 32 vCPUs leave out the sizes that list excludes (`medium`,
 `metal`) and the large multi-NUMA ones Auto Mode does not put sandboxes on.
 
+On either pool, Auto Mode itself picks an instance type that supports Nitro
+Sandboxes for a pod with `runtimeClassName: isolated-sandbox`: "Auto Mode
+provisions a compatible node and runs the pod in a sandbox"
+([isolated mode](https://docs.aws.amazon.com/eks/latest/userguide/sandboxing-isolated-setup.html)).
+The `cao-arm64` pool exists only because `general-purpose` launches amd64
+nodes alone, not to restrict instance types for the sandbox. When Auto Mode
+cannot provision a sandbox node (a FIPS NodeClass, a GPU or Neuron AMI, a
+multi-NUMA or not yet validated instance type, or, for now, the r5a, r5ad
+and m5ad types), the runner stays `Pending`
+([Auto Mode sandbox provisioning constraints](https://docs.aws.amazon.com/eks/latest/userguide/sandboxing-limitations.html));
+`kubectl -n cao-remote describe pod` and `kubectl get nodeclaims` show why.
+The amd64 sandbox path (`CAO_EKS_SANDBOX=1 CAO_ARCH=amd64`) has not been run
+on a live cluster; the live test used arm64.
+
 **The workspace mount:** in a sandbox the EFS mount is made inside the
 VM, which terminates TLS to the mount target itself
 ([storage](https://docs.aws.amazon.com/eks/latest/userguide/sandboxing-storage.html)),
@@ -432,11 +452,11 @@ default-deny would refuse it. `overlays/eks-sandbox` adds one rule to
 each, which `deploy.sh` renders from the stack's outputs. Nothing else on
 2049 is reachable. The mount targets' security group admits 2049 from the
 cluster security group; the default NodeClass gives pods no security
-groups of their own, so a runner's traffic carries the node's. Whether
-`efs-utils` in the guest needs more than 2049 (for example the EFS API on
-443 when the file system's DNS name does not resolve, which `runner-egress`
-already allows to public addresses) is not documented; it is a live-test
-item.
+groups of their own, so a runner's traffic carries the node's. On a live
+cluster the workspace mounted through this rule alone, and a sandboxed pod
+without it got no working mount; `efs-utils` in the guest needed nothing
+beyond 2049, since the file system's DNS name resolves to the mount target
+in the runner's zone.
 
 **Sizing:** the VM is sized from the pod's requests when it boots and cannot
 be resized, so the runner's limits equal its requests. A larger limit gives
@@ -448,7 +468,7 @@ sandbox itself, so a 2Gi runner takes 2304Mi of a node:
 | Resource | Request and limit | Why |
 |---|---|---|
 | CPU | `2` | Two whole cores on Graviton. On two-thread instances, ask in multiples of two. |
-| Memory | `2Gi` (`CAO_RUNNER_MEMORY`) | Measured in a sandbox: an agent at work peaked near 1.5 GiB, and this repository's test suite on 2 workers at 1.3 GiB, which was OOM-killed at 512Mi, 768Mi and 1Gi. Set `CAO_RUNNER_MEMORY` (Mi or Gi, sandbox only) for heavier or lighter work. |
+| Memory | `2Gi` (`CAO_RUNNER_MEMORY`) | Measured in a sandbox: an agent at work peaked near 1.5 GiB, and this repository's test suite on 2 workers at 1.3 GiB, which was OOM-killed at 512Mi, 768Mi and 1Gi. Set `CAO_RUNNER_MEMORY` (whole Mi or Gi) for heavier or lighter work; in a sandbox it sets the request and the limit. |
 | Ephemeral storage | `4Gi` | kubelet cannot measure what is written inside the VM (the `~/.cao` emptyDir, the writable layer), so it is requested explicitly. |
 
 A runner per node is preferred, not required: two sandboxes on one node share
@@ -472,6 +492,11 @@ once when a pod is created
 | `ingress-bandwidth`, `egress-bandwidth` | 100M | 1G | The NFS mount of the EFS workspace runs inside the sandbox, so every workspace file read and write counts. |
 | `ingress-packets-per-second`, `egress-packets-per-second` | 1500 | 15000 | Raised with the bandwidth: they are separate token buckets, and raising one alone has no effect. |
 | `conntrack-limit` | 4096 | 4096 | Set to show it was chosen: one hub connection, the NFS mount and the agent's HTTPS connections fit, and one runner cannot fill the node's table. |
+| `overlay-disk-bandwidth` | 400M (about 50 MBps) | 1G (about 125 MBps) | The overlay disk backs the container's writable layer and the `~/.cao` emptyDir, where an agent's package caches and tool installs land. The page gives no maximum. |
+| `overlay-disk-iops` | 1500 | 3000 | Raised with the bandwidth, for the many small files an install writes. |
+
+The two overlay-disk values are still to be confirmed on a live cluster: that a
+pod starts with them, and the write throughput to `~/.cao` they give.
 
 **Upgrading an existing stack:** `aws cloudformation deploy` keeps the
 current value of every parameter not overridden, so an existing stack stays
@@ -501,17 +526,22 @@ aws eks update-addon --cluster-name "$CLUSTER" --addon-name aws-efs-csi-driver \
 aws eks wait addon-active --cluster-name "$CLUSTER" --addon-name aws-efs-csi-driver
 ```
 
-**Not yet verified on a live cluster:** the rendering, the `deploy.sh` checks
-and the defaults are tested offline, against stub `aws`, `kubectl` and
-`docker`; the arm64 image build is not. On a cluster it remains to confirm
-that, inside a sandbox, `shareProcessNamespace` still lets the pause process
-reap orphans; that a runner reaches cluster DNS at the `.10` address and Pod
-Identity under the NetworkPolicy; that the EFS `iam` mount works and the
-workspace is owned by uid/gid 1000; how long a sandboxed runner takes to
-start; which instance types Auto Mode picks for `cao-arm64`; that the
-workspace mounts with only the 2049 rule (and the cluster security group)
-allowing it; and that runners spread across nodes and reconnect to the hub
-after a rollout.
+**Verified on a live cluster** (EKS 1.37, Auto Mode, arm64, with `deploy.sh`
+at commit `8684704b`): the arm64 image built on a remote daemon; inside a
+sandbox, the pause process reaps orphans with `shareProcessNamespace`; a
+runner reaches cluster DNS at the `.10` address and Pod Identity under the
+NetworkPolicy; the EFS `iam` mount works, owned by uid/gid 1000; the
+workspace mounts with only the 2049 rule and not without it; runners spread
+across nodes, scale past the node count, and reconnect to the hub after a
+rollout and after a pod is deleted. Auto Mode picked `c6g.xlarge` for
+`cao-arm64`. A sandboxed runner was Ready about 30 seconds after creation on
+an existing node, and about 70 seconds when a new node was needed.
+
+**Still to confirm on a live cluster:** the runner memory sizing
+(`CAO_RUNNER_MEMORY`, 2Gi by default, both overlays), the overlay-disk
+limits, the amd64 sandbox path, and that a re-run whose image is already
+pushed needs no docker. Verified on: _(date and commit, to be filled in by
+the tester)_.
 
 ## Placement
 
