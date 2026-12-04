@@ -24,6 +24,11 @@
 #                      both checked on the live cluster, and the stack's
 #                      WorkspaceMountTargetIpA/B outputs. cao-server stays an
 #                      ordinary pod either way.
+#   CAO_RUNNER_MEMORY  a sandboxed runner's memory, request and limit, in
+#                      Mi or Gi (default 2Gi; only with CAO_EKS_SANDBOX=1).
+#                      The VM is sized from the request, so this is all the
+#                      memory the guest has; the RuntimeClass adds 256Mi on
+#                      top for the sandbox itself.
 #   CAO_ARCH           amd64 or arm64: the image's platform and the nodes both
 #                      workloads run on (default arm64 with CAO_EKS_SANDBOX=1,
 #                      amd64 otherwise). arm64 applies nodepool-arm64.yaml,
@@ -67,6 +72,15 @@ case "${CAO_EKS_SANDBOX:-}" in
   ""|0|1) ;;
   *) echo "CAO_EKS_SANDBOX must be 1, 0 or unset" >&2; exit 2 ;;
 esac
+if [ -n "${CAO_RUNNER_MEMORY:-}" ] && [ "${CAO_EKS_SANDBOX:-}" != 1 ]; then
+  echo "CAO_RUNNER_MEMORY sizes a sandboxed runner: set it only with CAO_EKS_SANDBOX=1" >&2
+  exit 2
+fi
+RUNNER_MEMORY="${CAO_RUNNER_MEMORY:-2Gi}"
+if ! [[ "${RUNNER_MEMORY}" =~ ^[1-9][0-9]*(Mi|Gi)$ ]]; then
+  echo "CAO_RUNNER_MEMORY must be a whole number of Mi or Gi, such as 2Gi or 1536Mi" >&2
+  exit 2
+fi
 # Graviton by default in a sandbox: one thread per core, so a sandbox's vCPUs
 # are whole cores (on two-thread instances, core scheduling halves them).
 if [ "${CAO_EKS_SANDBOX:-}" = 1 ]; then
@@ -344,7 +358,7 @@ k apply -f "${CTX}/provider-env.yaml"
 PROVIDER_HASH="$(sha256sum "${CTX}/provider-env.yaml" | cut -c1-16)"
 
 # 6. The overlay (../eks-sandbox with CAO_EKS_SANDBOX=1), with the stack's
-#    values and the architecture rendered in.
+#    values, the architecture and the runner memory rendered in.
 k kustomize "${OVERLAY}" \
   | sed -e "s|<server-repository-uri>:<image-tag>|${REPO_URI}:${TAG}|" \
         -e "s|<workspace-volume-handle>|${VOLUME_HANDLE}|" \
@@ -352,6 +366,7 @@ k kustomize "${OVERLAY}" \
         -e "s|<provider-env-hash>|${PROVIDER_HASH}|" \
         -e "s|<hub-tls-hash>|${TLS_HASH}|" \
         -e "s|<node-arch>|${ARCH}|g" \
+        -e "s|<runner-memory>|${RUNNER_MEMORY}|g" \
         -e "s|<efs-mount-target-ip-a>|${MOUNT_IP_A:-}|" \
         -e "s|<efs-mount-target-ip-b>|${MOUNT_IP_B:-}|" \
   > "${CTX}/rendered.yaml"

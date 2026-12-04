@@ -79,6 +79,12 @@ patches:
             nodeSelector: {kubernetes.io/arch: <node-arch>}
             containers:
               - name: runner
+                # Measured: an idle agent holds about 600 MiB, an agent at
+                # work peaked near 1.5 GiB. The request is what the scheduler
+                # packs by; the limit lets a runner burst to 2Gi.
+                resources:
+                  requests: {memory: 1Gi}
+                  limits: {memory: 2Gi}
                 env:
                   - {name: CAO_RUNNER_SERVER_URL, value: "wss://cao-server.cao-remote.svc:9891"}
                   - {name: CAO_RUNNER_CA_FILE, value: /var/run/cao-hub-ca/ca.crt}

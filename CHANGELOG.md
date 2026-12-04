@@ -10,9 +10,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Remote runners on EKS in Nitro Sandboxes, and on Graviton [EXPERIMENTAL]** (#745). In
   `examples/cao-clusters/kubernetes/remote-runners/`, `CAO_EKS_SANDBOX=1 overlays/eks/deploy.sh`
   applies the new `overlays/eks-sandbox`: each runner pod runs in its own Nitro Sandbox
-  (`runtimeClassName: isolated-sandbox`) with requests sized for the sandbox VM (2 vCPUs,
-  4224Mi, limits equal), `sandbox.amazonaws.com/` limits on the pod template, and spread
-  instead of required one-runner-per-node; `cao-server` stays an ordinary pod. `deploy.sh`
+  (`runtimeClassName: isolated-sandbox`) with requests sized for the sandbox VM (2 vCPUs and
+  2Gi, limits equal; `CAO_RUNNER_MEMORY` sets the memory), `sandbox.amazonaws.com/` limits on
+  the pod template, and spread instead of required one-runner-per-node; `cao-server` stays an ordinary pod. `deploy.sh`
   refuses it on a cluster older than Kubernetes 1.36 or with an `aws-efs-csi-driver` add-on
   older than 3.5.0, and the stack's default `KubernetesVersion` is now 1.37 (an existing stack
   keeps its version; the README gives the upgrade steps). `CAO_ARCH=amd64|arm64` sets the image
@@ -28,7 +28,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   runners reach the stack's two mount targets on TCP 2049, from the new
   `WorkspaceMountTargetIpA` and `WorkspaceMountTargetIpB` stack outputs.
   Without the new variables, the EKS overlay applies the same manifests as before apart from
-  that image tag.
+  that image tag and the runner's memory, now a 1Gi request and a 2Gi limit (was 768Mi and
+  3Gi), sized from agent runs measured on a live cluster.
 
 - **Schema migration safety (#775):** startup records and verifies the 2.5
   baseline, refuses unknown or newer schema versions, serializes upgrades and

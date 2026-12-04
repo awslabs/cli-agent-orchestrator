@@ -58,20 +58,23 @@ patches:
                 # resized ("Considerations": in-place resource resize), so the
                 # limits equal them. 2 vCPUs: a whole core each on Graviton,
                 # which has one thread per core; on an instance with two, ask
-                # in multiples of two ("CPU on SMT instances"). Memory is 4 GiB
-                # for the agent plus 128 MiB, since the guest kernel takes
-                # 1-2% of a request over 1 GiB and each image 16 MiB ("Usable
-                # memory"). kubelet cannot measure what is written inside the
+                # in multiples of two ("CPU on SMT instances"). Memory is
+                # rendered by deploy.sh from CAO_RUNNER_MEMORY (default 2Gi):
+                # a limit above the request gives the VM nothing more, so the
+                # request is the whole memory the guest has. Measured on
+                # Graviton, an agent at work peaked near 1.5 GiB and the
+                # repository's test suite at 1.3 GiB, which 1Gi did not hold.
+                # kubelet cannot measure what is written inside the
                 # VM, so ephemeral storage is requested explicitly ("emptyDir
                 # and ephemeral storage usage").
                 resources:
                   requests:
                     cpu: "2"
-                    memory: 4224Mi
+                    memory: <runner-memory>
                     ephemeral-storage: 4Gi
                   limits:
                     cpu: "2"
-                    memory: 4224Mi
+                    memory: <runner-memory>
                     ephemeral-storage: 4Gi
   # A sandbox is its own VM with its own kernel, so two runners on one node do
   # not share one: spread them across nodes, but do not require it, so a pool

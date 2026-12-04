@@ -203,6 +203,13 @@ examples/cao-clusters/kubernetes/remote-runners/overlays/eks/deploy.sh cao-remot
   so for arm64 `deploy.sh` first applies `nodepool-arm64.yaml`: a `cao-arm64`
   node pool on the `default` NodeClass, on-demand, Graviton C, M and R
   families with 4 to 32 vCPUs, which consolidates only empty nodes.
+- **Runner memory:** on plain EKS a runner requests 1Gi and may use up to 2Gi.
+  On a cao-runner pod (measured on Graviton), an idle `claude_code` agent holds
+  about 600 MiB, and an agent cloning a repository, installing it and running
+  its tests peaked near 1.5 GiB. The scheduler packs nodes by the request, and
+  the limit lets a runner burst above it while the node has room; above 2Gi
+  the runner's processes are OOM-killed. In a Nitro Sandbox a limit above the
+  request does not help, see *Sizing* below.
 - **Building on another host:** the image is built by the daemon `docker`
   talks to. On an amd64 machine without arm64 emulation, build arm64 on an
   arm64 host over ssh with `DOCKER_HOST=ssh://<user>@<host>`. The build,
@@ -432,12 +439,16 @@ already allows to public addresses) is not documented; it is a live-test
 item.
 
 **Sizing:** the VM is sized from the pod's requests when it boots and cannot
-be resized, so the runner's limits equal its requests:
+be resized, so the runner's limits equal its requests. A larger limit gives
+the guest nothing: a pod requesting 1Gi with a 4Gi limit booted with 1.13 GiB
+of `MemTotal`. The `isolated-sandbox` RuntimeClass adds 256Mi and one
+`eks.amazonaws.com/nitro-sandbox` to every pod's requests and limits for the
+sandbox itself, so a 2Gi runner takes 2304Mi of a node:
 
 | Resource | Request and limit | Why |
 |---|---|---|
 | CPU | `2` | Two whole cores on Graviton. On two-thread instances, ask in multiples of two. |
-| Memory | `4224Mi` | 4 GiB for the agent, plus 128 MiB: the guest kernel takes 1-2% of a request over 1 GiB, and each image 16 MiB. |
+| Memory | `2Gi` (`CAO_RUNNER_MEMORY`) | Measured in a sandbox: an agent at work peaked near 1.5 GiB, and this repository's test suite on 2 workers at 1.3 GiB, which was OOM-killed at 512Mi, 768Mi and 1Gi. Set `CAO_RUNNER_MEMORY` (Mi or Gi, sandbox only) for heavier or lighter work. |
 | Ephemeral storage | `4Gi` | kubelet cannot measure what is written inside the VM (the `~/.cao` emptyDir, the writable layer), so it is requested explicitly. |
 
 A runner per node is preferred, not required: two sandboxes on one node share
@@ -446,7 +457,9 @@ surges one runner and keeps every runner until its replacement is ready
 (`maxSurge: 1`, `maxUnavailable: 0`); the base cannot surge, because with
 required anti-affinity a surge pod has no node to go to. The node caps (at
 most 5 sandboxes per node vCPU, and sandbox vCPUs at most 5 times the node's)
-are above what these requests let the scheduler place.
+are above what these requests let the scheduler place. CPU, not memory,
+then decides how many runners a node holds: a `c6g.xlarge` (4 vCPUs) fits one
+2-vCPU runner beside the node's own pods, a `c6g.2xlarge` three.
 
 **Per-pod limits:** set as `sandbox.amazonaws.com/` annotations on the runner
 pod template (on the Deployment's own metadata they would be ignored), read

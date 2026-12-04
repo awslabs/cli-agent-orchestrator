@@ -1444,7 +1444,8 @@ _SANDBOX_ANNOTATIONS = {
     "sandbox.amazonaws.com/egress-packets-per-second": "15000",
     "sandbox.amazonaws.com/conntrack-limit": "4096",
 }
-_SANDBOX_RESOURCES = {"cpu": "2", "memory": "4224Mi", "ephemeral-storage": "4Gi"}
+# deploy.sh renders the memory from CAO_RUNNER_MEMORY (default 2Gi).
+_SANDBOX_RESOURCES = {"cpu": "2", "memory": "<runner-memory>", "ephemeral-storage": "4Gi"}
 
 
 def _without_sandbox_changes(docs):
@@ -1671,6 +1672,49 @@ def test_an_unknown_sandbox_or_arch_value_is_refused(deploy, variable, value):
     done = deploy(**{variable: value})
     assert done.returncode == 2, done.stderr
     assert variable in done.stderr
+    assert not (deploy.state / "kubectl.argv").exists()
+    assert _docker_work(deploy.state) == []
+
+
+def _runner_memory(state):
+    resources = _container(_last_workloads(state)["cao-runner"], "runner")["resources"]
+    return resources["requests"].get("memory"), resources["limits"].get("memory")
+
+
+@needs_kubectl
+def test_a_plain_eks_runner_requests_1gi_and_may_burst_to_2gi():
+    resources = _container(_runner(_render(EKS)), "runner")["resources"]
+    assert resources["requests"] == {"cpu": "250m", "memory": "1Gi"}
+    assert resources["limits"] == {"memory": "2Gi"}
+
+
+def test_a_sandboxed_runner_gets_2gi_by_default(deploy):
+    done = deploy(CAO_EKS_SANDBOX="1")
+    assert done.returncode == 0, done.stderr
+    assert _runner_memory(deploy.state) == ("2Gi", "2Gi")
+
+
+@pytest.mark.parametrize("memory", ["1536Mi", "3Gi"])
+def test_runner_memory_sizes_a_sandboxed_runner(deploy, memory):
+    done = deploy(CAO_EKS_SANDBOX="1", CAO_RUNNER_MEMORY=memory)
+    assert done.returncode == 0, done.stderr
+    assert _runner_memory(deploy.state) == (memory, memory)
+
+
+@pytest.mark.parametrize("memory", ["2G", "2", "0Gi", "02Gi", "1.5Gi", "2gi", "2Gi ", "-1Gi"])
+def test_an_unknown_runner_memory_is_refused(deploy, memory):
+    done = deploy(CAO_EKS_SANDBOX="1", CAO_RUNNER_MEMORY=memory)
+    assert done.returncode == 2, done.stderr
+    assert "CAO_RUNNER_MEMORY" in done.stderr
+    assert not (deploy.state / "kubectl.argv").exists()
+    assert _docker_work(deploy.state) == []
+
+
+@pytest.mark.parametrize("sandbox", ["", "0"])
+def test_runner_memory_without_a_sandbox_is_refused(deploy, sandbox):
+    done = deploy(CAO_EKS_SANDBOX=sandbox, CAO_RUNNER_MEMORY="2Gi")
+    assert done.returncode == 2, done.stderr
+    assert "CAO_EKS_SANDBOX=1" in done.stderr
     assert not (deploy.state / "kubectl.argv").exists()
     assert _docker_work(deploy.state) == []
 
