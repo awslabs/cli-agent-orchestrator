@@ -498,8 +498,9 @@ once when a pod is created
 | `overlay-disk-bandwidth` | 400M (about 50 MBps) | 1G (about 125 MBps) | The overlay disk backs the container's writable layer and the `~/.cao` emptyDir, where an agent's package caches and tool installs land. The page gives no maximum. |
 | `overlay-disk-iops` | 1500 | 3000 | Raised with the bandwidth, for the many small files an install writes. |
 
-The two overlay-disk values are still to be confirmed on a live cluster: that a
-pod starts with them, and the write throughput to `~/.cao` they give.
+Verified on a live cluster: runners start with both values, and a 1 GiB
+`dd ... conv=fsync` to `~/.cao` ran at 139-160 MB/s (the default allows about
+50 MBps; the excess over 125 MBps is the token bucket's initial burst).
 
 **Upgrading an existing stack:** `aws cloudformation deploy` keeps the
 current value of every parameter not overridden, so an existing stack stays
@@ -540,11 +541,16 @@ rollout and after a pod is deleted. Auto Mode picked `c6g.xlarge` for
 `cao-arm64`. A sandboxed runner was Ready about 30 seconds after creation on
 an existing node, and about 70 seconds when a new node was needed.
 
-**Still to confirm on a live cluster:** the runner memory sizing
-(`CAO_RUNNER_MEMORY`, 2Gi by default, both overlays), the overlay-disk
-limits, the amd64 sandbox path, and that a re-run whose image is already
-pushed needs no docker. Verified on: _(date and commit, to be filled in by
-the tester)_.
+Also verified on 2026-12-04 at `a903311d` (EKS 1.37, Auto Mode, arm64): the
+runner memory, a sandboxed runner at a 2Gi request and limit (2304Mi with the
+overhead, 2.1 GiB of `MemTotal` in the guest) and a plain runner at a 1Gi
+request with a 2Gi limit, or 3Gi with `CAO_RUNNER_MEMORY=3Gi`; a `claude_code`
+agent creating a venv and installing a package peaked at 686 MiB in the guest;
+the overlay-disk limits above; and a re-run whose image is already pushed, with
+no docker on the PATH, which built nothing and rolled nothing.
+
+**Still to confirm on a live cluster:** the amd64 sandbox path
+(`CAO_EKS_SANDBOX=1 CAO_ARCH=amd64` on the `general-purpose` pool).
 
 ## Placement
 
