@@ -1,0 +1,98 @@
+# EKS Auto Mode with every runner in its own Nitro Sandbox (CAO_EKS_SANDBOX=1;
+# ../eks/deploy.sh renders and applies this instead of ../eks). Exactly the
+# EKS overlay, plus, on the runner pod template only:
+# - runtimeClassName: isolated-sandbox. cao-server stays an ordinary pod: it
+#   runs no agent, and the runners are where model-driven commands run;
+# - requests sized for the sandbox VM, limits equal to them;
+# - sandbox.amazonaws.com/ limits chosen for a runner;
+# - spread instead of one runner per node, and a rollout that surges.
+#
+# References are to the Amazon EKS User Guide, "Isolated and confidential
+# pods" (Nitro Sandboxes), unless they say otherwise.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - ../eks
+patches:
+  - target: {kind: Deployment, name: cao-runner}
+    patch: |-
+      apiVersion: apps/v1
+      kind: Deployment
+      metadata: {name: cao-runner}
+      spec:
+        template:
+          metadata:
+            # On the pod template: on the Deployment's own metadata they are
+            # accepted and ignored ("Run pods created by a workload
+            # controller"). Read once, when the pod is created ("Resource
+            # isolation and throttling").
+            annotations:
+              # Default 100 queries/s, maximum 512. Each name a runner looks up
+              # goes through the pod's DNS search path (ndots 5: up to four
+              # names tried, A and AAAA each), so one lookup by git, npm or
+              # pip can cost about ten queries, and an agent's install step
+              # makes many. 512 keeps a throttle on the node's resolver.
+              sandbox.amazonaws.com/dns-packets-per-second: "512"
+              # Defaults 100 Mbps and 1500 packets/s each way. The workspace is
+              # EFS, and the NFS mount runs inside the sandbox ("Storage with
+              # Nitro Sandboxes"), so every file an agent reads or writes there
+              # counts. About 1 Gbps needs both raised: bandwidth and packet
+              # rate are separate token buckets, and raising one alone has no
+              # effect ("Raising network bandwidth").
+              sandbox.amazonaws.com/ingress-bandwidth: "1G"
+              sandbox.amazonaws.com/egress-bandwidth: "1G"
+              sandbox.amazonaws.com/ingress-packets-per-second: "15000"
+              sandbox.amazonaws.com/egress-packets-per-second: "15000"
+              # The default, set to show it was chosen: a runner holds one
+              # connection to the hub, its NFS mount and the HTTPS connections
+              # its agent opens, which runner-egress limits to port 443.
+              # 4096 per address family is ample and keeps one runner from
+              # filling the node's connection table.
+              sandbox.amazonaws.com/conntrack-limit: "4096"
+          spec:
+            runtimeClassName: isolated-sandbox
+            containers:
+              - name: runner
+                # The VM is sized from the requests at boot and cannot be
+                # resized ("Considerations": in-place resource resize), so the
+                # limits equal them. 2 vCPUs: a whole core each on Graviton,
+                # which has one thread per core; on an instance with two, ask
+                # in multiples of two ("CPU on SMT instances"). Memory is 4 GiB
+                # for the agent plus 128 MiB, since the guest kernel takes
+                # 1-2% of a request over 1 GiB and each image 16 MiB ("Usable
+                # memory"). kubelet cannot measure what is written inside the
+                # VM, so ephemeral storage is requested explicitly ("emptyDir
+                # and ephemeral storage usage").
+                resources:
+                  requests:
+                    cpu: "2"
+                    memory: 4224Mi
+                    ephemeral-storage: 4Gi
+                  limits:
+                    cpu: "2"
+                    memory: 4224Mi
+                    ephemeral-storage: 4Gi
+  # A sandbox is its own VM with its own kernel, so two runners on one node do
+  # not share one: spread them across nodes, but do not require it, so a pool
+  # larger than the node count still schedules. The node caps (sandboxes and
+  # their vCPUs each at most 5 times the node's vCPUs, "Pod density") are
+  # above what the requests let the scheduler place.
+  #
+  # The base never surges because, with required anti-affinity and a runner
+  # on every node, a surge pod has nowhere to go. With a preference it does:
+  # surge one and keep every runner until its replacement is ready.
+  - target: {kind: Deployment, name: cao-runner}
+    patch: |-
+      - op: replace
+        path: /spec/template/spec/affinity/podAntiAffinity
+        value:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              podAffinityTerm:
+                topologyKey: kubernetes.io/hostname
+                labelSelector:
+                  matchLabels:
+                    app.kubernetes.io/name: cao-runner
+      - op: replace
+        path: /spec/strategy/rollingUpdate
+        value: {maxSurge: 1, maxUnavailable: 0}

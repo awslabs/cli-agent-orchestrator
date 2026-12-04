@@ -1,7 +1,8 @@
 #!/bin/sh
-# Stub aws for the EKS deploy.sh test: stack outputs, the endpoint check, an
-# image that exists once pushed (each tag pushed stays), a registry password. Only the exact calls
-# deploy.sh makes are answered; anything else fails. Nothing reaches AWS.
+# Stub aws for the EKS deploy.sh test: stack outputs, the endpoint check, the
+# cluster and EFS add-on versions, an image that exists once pushed (each tag
+# pushed stays), a registry password. Only the exact calls deploy.sh makes are
+# answered; anything else fails. Nothing reaches AWS.
 printf '%s\n' "$*" >> "$STATE/aws.argv"
 query="contains(cluster.resourcesVpcConfig.publicAccessCidrs, '0.0.0.0/0')"
 outputs() { echo "Stacks[0].Outputs[?OutputKey=='$1'].OutputValue"; }
@@ -23,6 +24,14 @@ case "$*" in
     # endpoint settings the query cannot read.
     if [ -n "${STUB_ENDPOINT_ANSWER:-}" ]; then echo "$STUB_ENDPOINT_ANSWER"
     elif [ -n "${STUB_OPEN_ENDPOINT:-}" ]; then echo True; else echo False; fi ;;
+  # STUB_K8S_VERSION, STUB_EFS_ADDON_VERSION: the cluster's Kubernetes and EFS
+  # CSI add-on versions (default: ones a sandbox can use); *_FAILS: the call fails.
+  "eks describe-cluster --name cao-test --query cluster.version --output text")
+    if [ -n "${STUB_K8S_VERSION_FAILS:-}" ]; then echo "AccessDeniedException" >&2; exit 254; fi
+    echo "${STUB_K8S_VERSION-1.37}" ;;
+  "eks describe-addon --cluster-name cao-test --addon-name aws-efs-csi-driver --query addon.addonVersion --output text")
+    if [ -n "${STUB_EFS_ADDON_FAILS:-}" ]; then echo "ResourceNotFoundException" >&2; exit 254; fi
+    echo "${STUB_EFS_ADDON_VERSION-v3.5.0-eksbuild.1}" ;;
   "eks update-kubeconfig --name cao-test --kubeconfig "*) : ;;
   "ecr describe-images --repository-name cao-test/cao-server --image-ids imageTag="*)
     if [ -n "${STUB_ECR_FAILS:-}" ]; then

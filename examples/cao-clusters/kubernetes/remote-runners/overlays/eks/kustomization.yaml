@@ -1,7 +1,8 @@
 # EKS Auto Mode overlay (iac/cfn-auto-mode.yaml creates the AWS side; deploy.sh
 # renders the placeholders and applies this). Over the cluster-neutral base it
 # adds:
-# - the image from the stack's ECR repository;
+# - the image from the stack's ECR repository, and nodes of the architecture
+#   it was built for;
 # - server state on gp3 (Auto Mode's EBS driver), the workspace on EFS;
 # - wss:// between runners and the hub: the hub serves TLS itself with a
 #   certificate deploy.sh issues; the runners get only the CA certificate, and
@@ -42,8 +43,8 @@ patches:
               # material rolls the server.
               cao.awslabs.com/hub-tls: <hub-tls-hash>
           spec:
-            # The image is built for amd64.
-            nodeSelector: {kubernetes.io/arch: amd64}
+            # The image is built for one architecture (deploy.sh: CAO_ARCH).
+            nodeSelector: {kubernetes.io/arch: <node-arch>}
             containers:
               - name: cao-server
                 env:
@@ -75,7 +76,7 @@ patches:
               cao.awslabs.com/hub-tls: <hub-tls-hash>
           spec:
             serviceAccountName: cao-runner
-            nodeSelector: {kubernetes.io/arch: amd64}
+            nodeSelector: {kubernetes.io/arch: <node-arch>}
             containers:
               - name: runner
                 env:

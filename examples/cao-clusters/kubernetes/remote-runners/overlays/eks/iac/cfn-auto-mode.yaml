@@ -56,8 +56,11 @@ Parameters:
 
   KubernetesVersion:
     Type: String
-    Default: "1.35"
-    Description: EKS Kubernetes version.
+    # 1.36 or later for Nitro Sandboxes (deploy.sh CAO_EKS_SANDBOX=1). EKS
+    # upgrades one minor version at a time: a stack created with an older
+    # default must step through each version (see the README).
+    Default: "1.37"
+    Description: EKS Kubernetes version (1.36 or later for Nitro Sandboxes).
 
   VpcCidr:
     Type: String

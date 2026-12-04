@@ -7,6 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- **Remote runners on EKS in Nitro Sandboxes, and on Graviton [EXPERIMENTAL]** (#745). In
+  `examples/cao-clusters/kubernetes/remote-runners/`, `CAO_EKS_SANDBOX=1 overlays/eks/deploy.sh`
+  applies the new `overlays/eks-sandbox`: each runner pod runs in its own Nitro Sandbox
+  (`runtimeClassName: isolated-sandbox`) with requests sized for the sandbox VM (2 vCPUs,
+  4224Mi, limits equal), `sandbox.amazonaws.com/` limits on the pod template, and spread
+  instead of required one-runner-per-node; `cao-server` stays an ordinary pod. `deploy.sh`
+  refuses it on a cluster older than Kubernetes 1.36 or with an `aws-efs-csi-driver` add-on
+  older than 3.5.0, and the stack's default `KubernetesVersion` is now 1.37 (an existing stack
+  keeps its version; the README gives the upgrade steps). `CAO_ARCH=amd64|arm64` sets the image
+  platform and both workloads' node selector (default arm64 in a sandbox, amd64 otherwise);
+  arm64 adds a `cao-arm64` Auto Mode node pool of Graviton families. The default image tag now
+  ends with the architecture, so it differs from earlier tags and the first run after upgrading
+  builds a new image. `DOCKER_HOST=ssh://...` builds on a remote daemon; the endpoint of an
+  active `docker context` is now used for the build, the registry login and the push alike
+  (before, the login and push went to the default daemon), and a `tcp://` context is refused.
+  Without the new variables, the EKS overlay applies the same manifests as before apart from
+  that image tag.
+
 - **Schema migration safety (#775):** startup records and verifies the 2.5
   baseline, refuses unknown or newer schema versions, serializes upgrades and
   snapshots an existing database before applying a pending upgrade. See

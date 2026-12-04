@@ -36,6 +36,7 @@ EXAMPLE = REPO / "examples/cao-clusters/kubernetes/remote-runners"
 BASE = EXAMPLE / "base"
 KIND = EXAMPLE / "overlays/kind"
 EKS = EXAMPLE / "overlays/eks"
+EKS_SANDBOX = EXAMPLE / "overlays/eks-sandbox"
 HUB_PORT = 9891
 API_PORT = 9889
 
@@ -679,6 +680,7 @@ def test_the_eks_deploy_script_turns_on_network_policy_first_and_keeps_secrets_o
         "<cluster-dns-ip>",
         "<provider-env-hash>",
         "<hub-tls-hash>",
+        "<node-arch>",
     ):
         assert placeholder in text
     assert "unrendered placeholder" in text
@@ -717,11 +719,12 @@ def test_the_rendered_eks_overlay_serves_wss_and_changes_only_what_eks_needs():
         "secretName": "cao-hub-tls",
         "defaultMode": 0o440,
     }
-    # The image is built for amd64 only.
+    # The image is built for one architecture, which deploy.sh renders in.
     for workload in (server, runner):
         assert workload["spec"]["template"]["spec"]["nodeSelector"] == {
-            "kubernetes.io/arch": "amd64"
+            "kubernetes.io/arch": "<node-arch>"
         }, workload["metadata"]["name"]
+    assert "runtimeClassName" not in runner["spec"]["template"]["spec"]
     assert not [n for n in server_env if n.startswith(("AWS_", "ANTHROPIC_", "CLAUDE_"))]
     (state,) = server["spec"]["volumeClaimTemplates"]
     assert state["spec"]["storageClassName"] == "cao-gp3"
@@ -814,6 +817,11 @@ def _argv(state, name):
     return path.read_text() if path.exists() else ""
 
 
+def _docker_work(state):
+    """The docker calls that build, log in or push (not the context lookup)."""
+    return [ln for ln in _argv(state, "docker").splitlines() if not ln.startswith("context ")]
+
+
 def _rendered_hashes(state):
     """The hub-tls hash on the server and on the runners as last applied."""
     hashes = {}
@@ -860,6 +868,7 @@ def test_deploy_renders_everything_and_keeps_secrets_off_command_lines(deploy):
         "<cluster-dns-ip>",
         "<provider-env-hash>",
         "<hub-tls-hash>",
+        "<node-arch>",
     ):
         assert placeholder not in applied, placeholder
     assert (
@@ -903,7 +912,7 @@ def test_a_second_deploy_reissues_nothing_and_changes_no_pod_template(deploy):
     assert "create secret generic cao-runner-token" not in kubectl
     assert not _issued(deploy.state)
     assert _rendered_hashes(deploy.state) == before
-    assert _argv(deploy.state, "docker") == ""  # the image is already pushed
+    assert _docker_work(deploy.state) == []  # the image is already pushed
 
 
 _HUB_NAMES = ("cao-server.cao-remote.svc", "cao-server.cao-remote", "cao-server")
@@ -1235,10 +1244,10 @@ def test_the_default_tag_names_the_build_content_and_is_stable(deploy):
         check=True,
     ).stdout.strip()
     tag = (deploy.state / "image").read_text()
-    assert re.fullmatch(rf"{commit}-[0-9a-f]{{12}}", tag), tag
+    assert re.fullmatch(rf"{commit}-[0-9a-f]{{12}}-amd64", tag), tag
     _fresh_argv(deploy.state)
     assert deploy(CAO_IMAGE_TAG="").returncode == 0
-    assert _argv(deploy.state, "docker") == ""  # same content, same tag, no new build
+    assert _docker_work(deploy.state) == []  # same content, same tag, no new build
     assert f"imageTag={tag}" in _argv(deploy.state, "aws")
 
 
@@ -1277,7 +1286,7 @@ def test_a_plain_run_after_a_rebuild_keeps_the_rebuilt_image(deploy):
     (deploy.state / "obj-cao-hub-tls").unlink()
     done = deploy(CAO_IMAGE_TAG="")
     assert done.returncode == 0, done.stderr
-    assert _argv(deploy.state, "docker") == ""
+    assert _docker_work(deploy.state) == []
     assert f"imageTag={rebuilt}" in _argv(deploy.state, "aws")
     assert {i.rsplit(":", 1)[1] for i in _images(deploy.state).values()} == {rebuilt}
     # An explicit tag still wins over the live image.
@@ -1292,6 +1301,8 @@ def test_a_live_image_of_other_content_or_tag_is_not_kept(deploy):
     applied = deploy.state / "applied.yaml"
     for live in (
         f"{repo}:abc1234-000000000000-r20260101000000",  # a rebuild of other content
+        # a rebuild of the same content for the other architecture
+        f"{repo}:{content_tag.removesuffix('-amd64')}-arm64-r20260101000000",
         f"{repo}:{content_tag}-r2026",  # not a rebuild suffix
         f"{repo}:{content_tag}-r20260101000000x",
         f"other.example/cao-server:{content_tag}-r20260101000000",  # another repository
@@ -1388,7 +1399,7 @@ def test_an_image_lookup_error_stops_the_deploy_before_any_build(deploy):
     done = deploy(STUB_ECR_FAILS="1")
     assert done.returncode == 1
     assert "could not look up image" in done.stderr and "AccessDeniedException" in done.stderr
-    assert _argv(deploy.state, "docker") == ""
+    assert _docker_work(deploy.state) == []
 
 
 def test_deploy_checks_the_endpoint_with_the_exact_query(deploy):
@@ -1421,3 +1432,358 @@ def test_deploy_stops_when_the_endpoint_cannot_be_read(deploy):
     assert done.returncode == 1
     assert "could not read cluster cao-test" in done.stderr
     assert not (deploy.state / "kubectl.argv").exists()
+
+
+# --- Nitro Sandboxes (overlays/eks-sandbox) and the node architecture ----------------
+
+_SANDBOX_ANNOTATIONS = {
+    "sandbox.amazonaws.com/dns-packets-per-second": "512",
+    "sandbox.amazonaws.com/ingress-bandwidth": "1G",
+    "sandbox.amazonaws.com/egress-bandwidth": "1G",
+    "sandbox.amazonaws.com/ingress-packets-per-second": "15000",
+    "sandbox.amazonaws.com/egress-packets-per-second": "15000",
+    "sandbox.amazonaws.com/conntrack-limit": "4096",
+}
+_SANDBOX_RESOURCES = {"cpu": "2", "memory": "4224Mi", "ephemeral-storage": "4Gi"}
+
+
+def _without_sandbox_changes(docs):
+    """The documents with the fields the sandbox overlay sets taken out."""
+    out = []
+    for doc in docs:
+        doc = yaml.safe_load(yaml.safe_dump(doc))
+        if doc["kind"] == "Deployment":
+            template = doc["spec"]["template"]
+            annotations = template["metadata"]["annotations"]
+            for key in [k for k in annotations if k.startswith("sandbox.amazonaws.com/")]:
+                del annotations[key]
+            template["spec"].pop("runtimeClassName", None)
+            template["spec"].pop("affinity")
+            doc["spec"].pop("strategy")
+            for container in template["spec"]["containers"]:
+                container.pop("resources")
+        out.append(doc)
+    return out
+
+
+@needs_kubectl
+def test_the_sandbox_overlay_isolates_only_the_runners_and_changes_nothing_else():
+    eks, sandbox = _render(EKS), _render(EKS_SANDBOX)
+    runner, server = _runner(sandbox), _server(sandbox)
+    spec = runner["spec"]["template"]["spec"]
+    assert spec["runtimeClassName"] == "isolated-sandbox"
+    # cao-server stays an ordinary pod, and nothing else gets a runtime class.
+    assert "runtimeClassName" not in server["spec"]["template"]["spec"]
+    assert [
+        w["metadata"]["name"]
+        for w in _workloads(sandbox)
+        if "runtimeClassName" in w["spec"]["template"]["spec"]
+    ] == ["cao-runner"]
+    # The VM is sized from the requests and cannot be resized: limits equal them.
+    resources = _container(runner, "runner")["resources"]
+    assert resources == {"requests": _SANDBOX_RESOURCES, "limits": _SANDBOX_RESOURCES}
+    # Everything outside what the overlay sets is the EKS overlay's.
+    assert _without_sandbox_changes(sandbox) == _without_sandbox_changes(eks)
+    assert server == _server(eks)
+
+
+@needs_kubectl
+def test_the_sandbox_limits_are_on_the_pod_template_not_the_deployment():
+    runner = _runner(_render(EKS_SANDBOX))
+    annotations = runner["spec"]["template"]["metadata"]["annotations"]
+    assert {k: v for k, v in annotations.items() if k.startswith("sandbox.")} == (
+        _SANDBOX_ANNOTATIONS
+    )
+    # On the Deployment's own metadata they would be accepted and ignored.
+    assert not [k for k in runner["metadata"].get("annotations", {}) if k.startswith("sandbox.")]
+    # Bandwidth and packet rate are separate buckets: both raised, or neither helps.
+    for way in ("ingress", "egress"):
+        assert annotations[f"sandbox.amazonaws.com/{way}-bandwidth"] != "100M"
+        assert annotations[f"sandbox.amazonaws.com/{way}-packets-per-second"] != "1500"
+    assert int(annotations["sandbox.amazonaws.com/dns-packets-per-second"]) <= 512
+
+
+@needs_kubectl
+def test_sandboxed_runners_spread_and_the_rollout_can_surge():
+    runner = _runner(_render(EKS_SANDBOX))
+    anti = runner["spec"]["template"]["spec"]["affinity"]["podAntiAffinity"]
+    assert "requiredDuringSchedulingIgnoredDuringExecution" not in anti
+    (term,) = anti["preferredDuringSchedulingIgnoredDuringExecution"]
+    assert term["weight"] == 100
+    assert term["podAffinityTerm"] == {
+        "topologyKey": "kubernetes.io/hostname",
+        "labelSelector": {"matchLabels": {"app.kubernetes.io/name": "cao-runner"}},
+    }
+    # With a preference a surge pod can schedule, so keep every runner until
+    # its replacement is ready.
+    assert runner["spec"]["strategy"] == {
+        "type": "RollingUpdate",
+        "rollingUpdate": {"maxSurge": 1, "maxUnavailable": 0},
+    }
+
+
+def test_the_arm64_node_pool_allows_only_graviton_families_that_run_sandboxes():
+    (pool,) = _docs([EKS / "nodepool-arm64.yaml"])
+    assert (pool["apiVersion"], pool["kind"], pool["metadata"]["name"]) == (
+        "karpenter.sh/v1",
+        "NodePool",
+        "cao-arm64",
+    )
+    assert "namespace" not in pool["metadata"]  # cluster-scoped
+    template = pool["spec"]["template"]["spec"]
+    assert template["nodeClassRef"] == {
+        "group": "eks.amazonaws.com",
+        "kind": "NodeClass",
+        "name": "default",
+    }
+    requirements = {r["key"]: r for r in template["requirements"]}
+    assert requirements["kubernetes.io/arch"] == {
+        "key": "kubernetes.io/arch",
+        "operator": "In",
+        "values": ["arm64"],
+    }
+    assert requirements["karpenter.sh/capacity-type"]["values"] == ["on-demand"]
+    families = requirements["eks.amazonaws.com/instance-family"]
+    assert families["operator"] == "In"
+    # Exactly the Graviton C, M and R families in the EC2 list of instance
+    # types that support Nitro Sandboxes.
+    assert sorted(families["values"]) == sorted(
+        [f"{c}6g{s}" for c in "cmr" for s in ("", "d")]
+        + ["c6gn"]
+        + [f"{c}7g{s}" for c in "cmr" for s in ("", "d")]
+        + ["c7gn"]
+        + [f"{c}8g{s}" for c in "cmr" for s in ("", "b", "d", "n")]
+        + [f"{c}9g{s}" for c in "cmr" for s in ("", "d")]
+    )
+    # medium (1 vCPU) and metal are not supported; a 2-vCPU sandbox needs 4.
+    cpus = requirements["eks.amazonaws.com/instance-cpu"]
+    assert cpus["operator"] == "In" and sorted(int(c) for c in cpus["values"]) == [4, 8, 16, 32]
+    assert pool["spec"]["disruption"]["consolidationPolicy"] == "WhenEmpty"
+    assert pool["spec"]["limits"]
+
+
+def test_the_stack_defaults_to_a_kubernetes_version_that_runs_sandboxes():
+    default = _cfn()["Parameters"]["KubernetesVersion"]["Default"]
+    major, minor = (int(p) for p in default.split("."))
+    assert (major, minor) >= (1, 36)
+
+
+def _applied_docs(state):
+    return [d for d in yaml.safe_load_all(state.joinpath("applied.yaml").read_text()) if d]
+
+
+def _last_workloads(state):
+    workloads = {}
+    for doc in _applied_docs(state):
+        if doc["kind"] in ("StatefulSet", "Deployment"):
+            workloads[doc["metadata"]["name"]] = doc
+    return workloads
+
+
+def _build_line(state):
+    (build,) = [ln for ln in _argv(state, "docker").splitlines() if ln.startswith("build")]
+    return build.split()
+
+
+def test_a_plain_deploy_stays_ordinary_amd64_pods_with_no_node_pool(deploy):
+    done = deploy(CAO_IMAGE_TAG="")
+    assert done.returncode == 0, done.stderr
+    workloads = _last_workloads(deploy.state)
+    for workload in workloads.values():
+        spec = workload["spec"]["template"]["spec"]
+        assert spec["nodeSelector"] == {"kubernetes.io/arch": "amd64"}
+        assert "runtimeClassName" not in spec
+    assert "requiredDuringSchedulingIgnoredDuringExecution" in (
+        workloads["cao-runner"]["spec"]["template"]["spec"]["affinity"]["podAntiAffinity"]
+    )
+    assert not [d for d in _applied_docs(deploy.state) if d["kind"] == "NodePool"]
+    assert "linux/amd64" in _build_line(deploy.state)
+    # No sandbox check is made, so plain EKS works on any version.
+    aws = _argv(deploy.state, "aws")
+    assert "cluster.version" not in aws and "describe-addon" not in aws
+
+
+def test_a_plain_deploy_ignores_the_cluster_version(deploy):
+    done = deploy(STUB_K8S_VERSION="1.30", STUB_EFS_ADDON_VERSION="v2.0.0-eksbuild.1")
+    assert done.returncode == 0, done.stderr
+
+
+def test_a_sandbox_deploy_isolates_the_runners_on_graviton_by_default(deploy):
+    done = deploy(CAO_EKS_SANDBOX="1", CAO_IMAGE_TAG="")
+    assert done.returncode == 0, done.stderr
+    workloads = _last_workloads(deploy.state)
+    runner = workloads["cao-runner"]["spec"]["template"]
+    server = workloads["cao-server"]["spec"]["template"]
+    assert runner["spec"]["runtimeClassName"] == "isolated-sandbox"
+    assert "runtimeClassName" not in server["spec"]
+    assert {
+        k: v for k, v in runner["metadata"]["annotations"].items() if k.startswith("sandbox.")
+    } == _SANDBOX_ANNOTATIONS
+    for template in (runner, server):
+        assert template["spec"]["nodeSelector"] == {"kubernetes.io/arch": "arm64"}
+    assert "linux/arm64" in _build_line(deploy.state)
+    assert (deploy.state / "image").read_text().endswith("-arm64")
+    # The node pool goes in before the overlay that needs it.
+    applied = (deploy.state / "applied.yaml").read_text()
+    assert applied.index("kind: NodePool") < applied.index("kind: Deployment")
+
+
+def test_a_sandbox_on_amd64_uses_the_built_in_pool(deploy):
+    done = deploy(CAO_EKS_SANDBOX="1", CAO_ARCH="amd64", CAO_IMAGE_TAG="")
+    assert done.returncode == 0, done.stderr
+    runner = _last_workloads(deploy.state)["cao-runner"]["spec"]["template"]["spec"]
+    assert runner["runtimeClassName"] == "isolated-sandbox"
+    assert runner["nodeSelector"] == {"kubernetes.io/arch": "amd64"}
+    assert not [d for d in _applied_docs(deploy.state) if d["kind"] == "NodePool"]
+    assert "linux/amd64" in _build_line(deploy.state)
+    assert (deploy.state / "image").read_text().endswith("-amd64")
+
+
+def test_arm64_without_a_sandbox_gets_the_node_pool_and_ordinary_pods(deploy):
+    done = deploy(CAO_ARCH="arm64", CAO_IMAGE_TAG="")
+    assert done.returncode == 0, done.stderr
+    for workload in _last_workloads(deploy.state).values():
+        spec = workload["spec"]["template"]["spec"]
+        assert spec["nodeSelector"] == {"kubernetes.io/arch": "arm64"}
+        assert "runtimeClassName" not in spec
+    assert [d["metadata"]["name"] for d in _applied_docs(deploy.state) if d["kind"] == "NodePool"]
+    assert "linux/arm64" in _build_line(deploy.state)
+    assert "cluster.version" not in _argv(deploy.state, "aws")
+
+
+@pytest.mark.parametrize(
+    "variable,value",
+    [
+        ("CAO_EKS_SANDBOX", "yes"),
+        ("CAO_EKS_SANDBOX", "true"),
+        ("CAO_EKS_SANDBOX", "2"),
+        ("CAO_ARCH", "x86_64"),
+        ("CAO_ARCH", "aarch64"),
+        ("CAO_ARCH", "ARM64"),
+        ("CAO_ARCH", "arm64 "),
+    ],
+)
+def test_an_unknown_sandbox_or_arch_value_is_refused(deploy, variable, value):
+    done = deploy(**{variable: value})
+    assert done.returncode == 2, done.stderr
+    assert variable in done.stderr
+    assert not (deploy.state / "kubectl.argv").exists()
+    assert _docker_work(deploy.state) == []
+
+
+@pytest.mark.parametrize("version", ["1.35", "1.9", "0.40", "None", "", "1.36.1", "v1.37"])
+def test_a_sandbox_deploy_refuses_a_cluster_older_than_1_36(deploy, version):
+    done = deploy(CAO_EKS_SANDBOX="1", STUB_K8S_VERSION=version)
+    assert done.returncode == 1, (version, done.stderr)
+    assert "1.36 or later" in done.stderr
+    assert not (deploy.state / "kubectl.argv").exists()
+    assert _docker_work(deploy.state) == []
+
+
+@pytest.mark.parametrize("version", ["1.36", "1.37", "1.40", "2.0"])
+def test_a_sandbox_deploy_takes_1_36_or_later(deploy, version):
+    done = deploy(CAO_EKS_SANDBOX="1", STUB_K8S_VERSION=version)
+    assert done.returncode == 0, (version, done.stderr)
+    assert (
+        "eks describe-cluster --name cao-test --query cluster.version --output text"
+        in _argv(deploy.state, "aws").splitlines()
+    )
+
+
+def test_a_sandbox_deploy_stops_when_the_version_cannot_be_read(deploy):
+    done = deploy(CAO_EKS_SANDBOX="1", STUB_K8S_VERSION_FAILS="1")
+    assert done.returncode == 1
+    assert "could not read cluster cao-test's Kubernetes version" in done.stderr
+    assert not (deploy.state / "kubectl.argv").exists()
+
+
+@pytest.mark.parametrize(
+    "version", ["v3.4.9-eksbuild.1", "v2.9.0-eksbuild.1", "v0.5.0", "3.5.0", "None", ""]
+)
+def test_a_sandbox_deploy_refuses_an_efs_driver_older_than_3_5(deploy, version):
+    done = deploy(CAO_EKS_SANDBOX="1", STUB_EFS_ADDON_VERSION=version)
+    assert done.returncode == 1, (version, done.stderr)
+    assert "3.5.0 or later" in done.stderr
+    assert not (deploy.state / "kubectl.argv").exists()
+
+
+@pytest.mark.parametrize("version", ["v3.5.0-eksbuild.1", "v3.10.2-eksbuild.1", "v4.0.0"])
+def test_a_sandbox_deploy_takes_an_efs_driver_of_3_5_or_later(deploy, version):
+    done = deploy(CAO_EKS_SANDBOX="1", STUB_EFS_ADDON_VERSION=version)
+    assert done.returncode == 0, (version, done.stderr)
+
+
+def test_a_sandbox_deploy_stops_when_the_efs_driver_cannot_be_read(deploy):
+    done = deploy(CAO_EKS_SANDBOX="1", STUB_EFS_ADDON_FAILS="1")
+    assert done.returncode == 1
+    assert "could not read cluster cao-test's aws-efs-csi-driver add-on version" in done.stderr
+    assert not (deploy.state / "kubectl.argv").exists()
+
+
+def _docker_hosts(state):
+    path = state / "docker.host"
+    lines = path.read_text().splitlines() if path.exists() else []
+    return {ln.split()[0]: ln.split("DOCKER_HOST=")[1] for ln in lines}
+
+
+def test_an_active_docker_context_is_followed_by_build_login_and_push(deploy):
+    done = deploy(
+        CAO_IMAGE_TAG="",
+        STUB_DOCKER_CONTEXT="desktop-linux",
+        STUB_DOCKER_CONTEXT_HOST="unix:///home/u/.docker/run/docker.sock",
+    )
+    assert done.returncode == 0, done.stderr
+    hosts = _docker_hosts(deploy.state)
+    for command in ("build", "login", "push"):
+        assert hosts[command] == "unix:///home/u/.docker/run/docker.sock", command
+
+
+@pytest.mark.parametrize("endpoint", ["tcp://builder:2376", ""])
+def test_a_docker_context_that_may_need_tls_is_refused_before_anything_is_applied(deploy, endpoint):
+    done = deploy(STUB_DOCKER_CONTEXT="remote-tls", STUB_DOCKER_CONTEXT_HOST=endpoint)
+    assert done.returncode == 1
+    assert "docker context remote-tls" in done.stderr and "DOCKER_HOST" in done.stderr
+    assert not (deploy.state / "kubectl.argv").exists()
+    docker = _argv(deploy.state, "docker")
+    assert "build" not in docker and "push" not in docker
+
+
+def test_the_default_context_leaves_docker_host_alone(deploy):
+    assert deploy(CAO_IMAGE_TAG="").returncode == 0
+    assert set(_docker_hosts(deploy.state).values()) == {""}
+    assert "context inspect" not in _argv(deploy.state, "docker")
+
+
+def test_a_remote_daemon_through_docker_host_builds_logs_in_and_pushes(deploy):
+    done = deploy(
+        CAO_IMAGE_TAG="",
+        CAO_ARCH="arm64",
+        DOCKER_HOST="ssh://builder@arm-host",
+        STUB_DOCKER_CONTEXT="remote-tls",  # not consulted: DOCKER_HOST is set
+        STUB_DOCKER_CONTEXT_HOST="tcp://builder:2376",
+    )
+    assert done.returncode == 0, done.stderr
+    docker = _argv(deploy.state, "docker").splitlines()
+    assert [ln.split()[0] for ln in docker] == ["build", "login", "push"]
+    assert "linux/arm64" in docker[0].split()
+    assert set(_docker_hosts(deploy.state).values()) == {"ssh://builder@arm-host"}
+
+
+def test_a_rebuild_is_kept_only_for_the_same_architecture(deploy):
+    assert deploy(CAO_IMAGE_TAG="", CAO_ARCH="arm64").returncode == 0
+    arm_tag = (deploy.state / "image").read_text()
+    assert deploy(CAO_IMAGE_TAG="", CAO_ARCH="arm64", CAO_IMAGE_REBUILD="1").returncode == 0
+    rebuilt = (deploy.state / "image").read_text()
+    assert re.fullmatch(rf"{re.escape(arm_tag)}-r[0-9]{{14}}", rebuilt), rebuilt
+    # The same architecture keeps the rebuild.
+    done = deploy(CAO_IMAGE_TAG="", CAO_ARCH="arm64")
+    assert done.returncode == 0, done.stderr
+    assert "keeping the rebuilt image" in done.stdout
+    assert {i.rsplit(":", 1)[1] for i in _images(deploy.state).values()} == {rebuilt}
+    # The other architecture is another image: built, not kept from arm64.
+    _fresh_argv(deploy.state)
+    done = deploy(CAO_IMAGE_TAG="")
+    assert done.returncode == 0, done.stderr
+    amd_tag = arm_tag.removesuffix("-arm64") + "-amd64"
+    assert {i.rsplit(":", 1)[1] for i in _images(deploy.state).values()} == {amd_tag}
+    assert "linux/amd64" in _build_line(deploy.state)
