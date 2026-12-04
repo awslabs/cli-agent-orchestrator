@@ -19,9 +19,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   platform and both workloads' node selector (default arm64 in a sandbox, amd64 otherwise);
   arm64 adds a `cao-arm64` Auto Mode node pool of Graviton families. The default image tag now
   ends with the architecture, so it differs from earlier tags and the first run after upgrading
-  builds a new image. `DOCKER_HOST=ssh://...` builds on a remote daemon; the endpoint of an
-  active `docker context` is now used for the build, the registry login and the push alike
-  (before, the login and push went to the default daemon), and a `tcp://` context is refused.
+  builds a new image. `DOCKER_HOST=ssh://...` builds on a remote daemon; the endpoint of the
+  selected `docker context` (`DOCKER_CONTEXT` or the current one) is now used for the build,
+  the registry login and the push alike (before, the login and push went to the default
+  daemon), and a `tcp://` context is refused. The image is now looked up, built and pushed
+  before `deploy.sh` changes anything in the cluster, so a failed image step leaves the cluster
+  as it was. In a sandbox the runner makes the EFS mount itself, so the sandbox overlay lets
+  runners reach the stack's two mount targets on TCP 2049, from the new
+  `WorkspaceMountTargetIpA` and `WorkspaceMountTargetIpB` stack outputs.
   Without the new variables, the EKS overlay applies the same manifests as before apart from
   that image tag.
 

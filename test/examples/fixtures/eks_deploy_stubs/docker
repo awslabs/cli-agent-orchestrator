@@ -4,19 +4,27 @@
 # that config and records the tag pushed ($STATE/image is the last one,
 # $STATE/images keeps each, as the registry does).
 printf '%s DOCKER_CONFIG=%s\n' "$*" "${DOCKER_CONFIG:-}" >> "$STATE/docker.argv"
-printf '%s DOCKER_HOST=%s\n' "$1" "${DOCKER_HOST:-}" >> "$STATE/docker.host"
+printf 'docker %s\n' "$*" >> "$STATE/calls"  # every stub call, in order
+printf '%s DOCKER_HOST=%s DOCKER_CONTEXT=%s\n' "$1" "${DOCKER_HOST:-}" "${DOCKER_CONTEXT:-}" >> "$STATE/docker.host"
 case "$1" in
   # STUB_DOCKER_CONTEXT: the active context (default: default), and
   # STUB_DOCKER_CONTEXT_HOST its endpoint.
   context)
     case "$2" in
-      show) echo "${STUB_DOCKER_CONTEXT:-default}" ;;
+      # As docker does, DOCKER_CONTEXT selects the context unless DOCKER_HOST is set.
+      show)
+        if [ -n "${DOCKER_HOST:-}" ]; then echo default
+        else echo "${DOCKER_CONTEXT:-${STUB_DOCKER_CONTEXT:-default}}"; fi ;;
       inspect) echo "${STUB_DOCKER_CONTEXT_HOST-unix:///var/run/docker.sock}" ;;
     esac ;;
   login)
     cat > /dev/null
     if [ -n "${DOCKER_CONFIG:-}" ]; then echo '{"auths":{"r":{"auth":"x"}}}' > "$DOCKER_CONFIG/config.json"; fi ;;
+  # STUB_DOCKER_BUILD_FAILS, STUB_DOCKER_PUSH_FAILS: the build or push fails.
+  build)
+    if [ -n "${STUB_DOCKER_BUILD_FAILS:-}" ]; then echo "stub docker: build failed" >&2; exit 1; fi ;;
   push)
+    if [ -n "${STUB_DOCKER_PUSH_FAILS:-}" ]; then echo "stub docker: push failed" >&2; exit 1; fi
     # As docker does, a push to the registry needs the login's config.
     if [ ! -s "${DOCKER_CONFIG:-$HOME/.docker}/config.json" ]; then
       echo "stub docker: no basic auth credentials" >&2; exit 1

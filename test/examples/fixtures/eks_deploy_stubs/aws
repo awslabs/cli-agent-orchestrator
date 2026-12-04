@@ -15,6 +15,12 @@ case "$*" in
     echo fs-0123::fsap-0456 ;;
   "cloudformation describe-stacks --stack-name cao-test --query $(outputs ClusterDnsIp) --output text")
     echo 10.100.0.10 ;;
+  # STUB_MOUNT_IP_A, STUB_MOUNT_IP_B: the mount targets' addresses ("None", as
+  # the CLI prints a missing output, for a stack from before the outputs).
+  "cloudformation describe-stacks --stack-name cao-test --query $(outputs WorkspaceMountTargetIpA) --output text")
+    echo "${STUB_MOUNT_IP_A-10.42.10.25}" ;;
+  "cloudformation describe-stacks --stack-name cao-test --query $(outputs WorkspaceMountTargetIpB) --output text")
+    echo "${STUB_MOUNT_IP_B-10.42.11.37}" ;;
   "eks describe-cluster --name cao-test --query $query --output text")
     if [ -n "${STUB_DESCRIBE_CLUSTER_FAILS:-}" ]; then
       echo "An error occurred (AccessDeniedException) when calling the DescribeCluster operation" >&2

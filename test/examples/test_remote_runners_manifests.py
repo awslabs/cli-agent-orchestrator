@@ -1452,6 +1452,10 @@ def _without_sandbox_changes(docs):
     out = []
     for doc in docs:
         doc = yaml.safe_load(yaml.safe_dump(doc))
+        if doc["kind"] == "NetworkPolicy" and doc["metadata"]["name"] == "runner-egress":
+            egress = doc["spec"]["egress"]
+            if {"port": 2049, "protocol": "TCP"} in egress[-1].get("ports", []):
+                egress.pop()
         if doc["kind"] == "Deployment":
             template = doc["spec"]["template"]
             annotations = template["metadata"]["annotations"]
@@ -1720,10 +1724,62 @@ def test_a_sandbox_deploy_stops_when_the_efs_driver_cannot_be_read(deploy):
     assert not (deploy.state / "kubectl.argv").exists()
 
 
-def _docker_hosts(state):
+def _docker_env(state):
+    """Per docker command, its DOCKER_HOST and DOCKER_CONTEXT (the last call wins)."""
     path = state / "docker.host"
     lines = path.read_text().splitlines() if path.exists() else []
-    return {ln.split()[0]: ln.split("DOCKER_HOST=")[1] for ln in lines}
+    out = {}
+    for line in lines:
+        command, host, context = line.split(" ", 2)
+        out[command] = (host.removeprefix("DOCKER_HOST="), context.removeprefix("DOCKER_CONTEXT="))
+    return out
+
+
+def _docker_hosts(state):
+    return {command: host for command, (host, _) in _docker_env(state).items()}
+
+
+def _image_commands_use_one_daemon(state, host):
+    env = _docker_env(state)
+    for command in ("build", "login", "push"):
+        assert env[command] == (host, ""), (command, env[command])
+
+
+def test_docker_context_selects_the_daemon_for_build_login_and_push(deploy):
+    done = deploy(
+        CAO_IMAGE_TAG="",
+        DOCKER_CONTEXT="arm-builder",
+        STUB_DOCKER_CONTEXT_HOST="ssh://builder@arm-host",
+    )
+    assert done.returncode == 0, done.stderr
+    assert "context inspect arm-builder" in _argv(deploy.state, "docker")
+    _image_commands_use_one_daemon(deploy.state, "ssh://builder@arm-host")
+
+
+def test_an_explicit_docker_host_wins_over_docker_context(deploy):
+    done = deploy(
+        CAO_IMAGE_TAG="",
+        DOCKER_HOST="ssh://builder@arm-host",
+        DOCKER_CONTEXT="remote-tls",
+        STUB_DOCKER_CONTEXT_HOST="tcp://builder:2376",
+    )
+    assert done.returncode == 0, done.stderr
+    assert "context inspect" not in _argv(deploy.state, "docker")
+    _image_commands_use_one_daemon(deploy.state, "ssh://builder@arm-host")
+
+
+def test_docker_context_default_uses_the_default_daemon(deploy):
+    done = deploy(CAO_IMAGE_TAG="", DOCKER_CONTEXT="default")
+    assert done.returncode == 0, done.stderr
+    assert "context inspect" not in _argv(deploy.state, "docker")
+    _image_commands_use_one_daemon(deploy.state, "")
+
+
+def test_docker_context_that_may_need_tls_is_refused_before_anything(deploy):
+    done = deploy(DOCKER_CONTEXT="remote-tls", STUB_DOCKER_CONTEXT_HOST="tcp://builder:2376")
+    assert done.returncode == 1
+    assert "docker context remote-tls" in done.stderr
+    assert not (deploy.state / "kubectl.argv").exists()
 
 
 def test_an_active_docker_context_is_followed_by_build_login_and_push(deploy):
@@ -1787,3 +1843,124 @@ def test_a_rebuild_is_kept_only_for_the_same_architecture(deploy):
     amd_tag = arm_tag.removesuffix("-arm64") + "-amd64"
     assert {i.rsplit(":", 1)[1] for i in _images(deploy.state).values()} == {amd_tag}
     assert "linux/amd64" in _build_line(deploy.state)
+
+
+def _cluster_changes(state):
+    """kubectl calls that change the cluster (apply, create, delete, patch...)."""
+    return [
+        ln
+        for ln in _argv(state, "kubectl").splitlines()
+        if not ln.startswith(("kustomize", "get ", "-n cao-remote get ", "rollout status"))
+        and " get " not in f" {ln} "
+        and "--dry-run=client" not in ln
+    ]
+
+
+@pytest.mark.parametrize(
+    "failure",
+    ["STUB_ECR_FAILS", "STUB_DOCKER_BUILD_FAILS", "STUB_DOCKER_PUSH_FAILS"],
+)
+@pytest.mark.parametrize("arch", ["amd64", "arm64"])
+def test_an_image_failure_changes_nothing_in_the_cluster(deploy, failure, arch):
+    done = deploy(CAO_IMAGE_TAG="", CAO_ARCH=arch, **{failure: "1"})
+    assert done.returncode == 1, done.stderr
+    assert _cluster_changes(deploy.state) == []
+    assert not (deploy.state / "applied.yaml").exists()
+
+
+def test_a_successful_deploy_changes_the_cluster_only_after_the_push(deploy):
+    """The ordering the image-failure test relies on, seen from a good run."""
+    done = deploy(CAO_IMAGE_TAG="", CAO_ARCH="arm64")
+    assert done.returncode == 0, done.stderr
+    assert _cluster_changes(deploy.state)  # the helper does see applies
+    # The stubs log every call in order: the push precedes the first change.
+    calls = (deploy.state / "calls").read_text().splitlines()
+    push = next(i for i, ln in enumerate(calls) if ln.startswith("docker push"))
+    first_change = next(
+        i
+        for i, ln in enumerate(calls)
+        if ln.startswith("kubectl ")
+        and " get " not in ln
+        and not ln.startswith("kubectl kustomize")
+    )
+    assert push < first_change, calls
+
+
+@needs_kubectl
+def test_the_sandboxed_runners_may_reach_only_the_stacks_mount_targets_on_2049():
+    policies = {
+        d["metadata"]["name"]: d["spec"]
+        for d in _render(EKS_SANDBOX)
+        if d["kind"] == "NetworkPolicy"
+    }
+    eks = {d["metadata"]["name"]: d["spec"] for d in _render(EKS) if d["kind"] == "NetworkPolicy"}
+    assert set(policies) == set(eks)
+    assert {n for n in policies if policies[n] != eks[n]} == {"runner-egress"}
+    egress = policies["runner-egress"]["egress"]
+    assert egress[:-1] == eks["runner-egress"]["egress"]
+    assert egress[-1] == {
+        "to": [
+            {"ipBlock": {"cidr": "<efs-mount-target-ip-a>/32"}},
+            {"ipBlock": {"cidr": "<efs-mount-target-ip-b>/32"}},
+        ],
+        "ports": [{"port": 2049, "protocol": "TCP"}],
+    }
+    # The plain EKS runners mount nothing themselves: no NFS rule there.
+    assert not [
+        r
+        for r in eks["runner-egress"]["egress"]
+        if {"port": 2049, "protocol": "TCP"} in r.get("ports", [])
+    ]
+
+
+def test_the_stack_outputs_the_mount_target_addresses():
+    outputs = _cfn()["Outputs"]
+    targets = _resources("AWS::EFS::MountTarget")
+    assert len(targets) == 2
+    rendered = {outputs[n]["Value"] for n in ("WorkspaceMountTargetIpA", "WorkspaceMountTargetIpB")}
+    assert rendered == {f"{name}.IpAddress" for name in targets}
+
+
+@pytest.mark.parametrize("a,b", [("10.42.10.25", "10.42.11.37"), ("192.168.3.4", "172.16.200.1")])
+def test_a_sandbox_deploy_allows_nfs_to_the_stacks_mount_targets(deploy, a, b):
+    done = deploy(CAO_EKS_SANDBOX="1", STUB_MOUNT_IP_A=a, STUB_MOUNT_IP_B=b)
+    assert done.returncode == 0, done.stderr
+    (policy,) = [
+        d
+        for d in _applied_docs(deploy.state)
+        if d["kind"] == "NetworkPolicy" and d["metadata"]["name"] == "runner-egress"
+    ]
+    assert policy["spec"]["egress"][-1] == {
+        "to": [
+            {"ipBlock": {"cidr": f"{a}/32"}},
+            {"ipBlock": {"cidr": f"{b}/32"}},
+        ],
+        "ports": [{"port": 2049, "protocol": "TCP"}],
+    }
+
+
+def test_a_plain_deploy_does_not_read_the_mount_targets(deploy):
+    done = deploy(STUB_MOUNT_IP_A="None")
+    assert done.returncode == 0, done.stderr
+    assert "WorkspaceMountTargetIp" not in _argv(deploy.state, "aws")
+
+
+@pytest.mark.parametrize(
+    "outputs",
+    [
+        {"STUB_MOUNT_IP_A": "None"},
+        {"STUB_MOUNT_IP_B": "None"},
+        {"STUB_MOUNT_IP_A": ""},
+        {"STUB_MOUNT_IP_B": "10.42.11"},
+        {"STUB_MOUNT_IP_A": "10.42.10.256"},
+        {"STUB_MOUNT_IP_A": "10.42.10.25/32"},
+        {"STUB_MOUNT_IP_B": "0.0.0.0/0"},
+        {"STUB_MOUNT_IP_A": "10.42.10.25 10.42.10.26"},
+    ],
+)
+def test_a_sandbox_deploy_refuses_missing_or_bad_mount_target_addresses(deploy, outputs):
+    done = deploy(CAO_EKS_SANDBOX="1", **outputs)
+    assert done.returncode == 1, (outputs, done.stderr)
+    assert "WorkspaceMountTargetIp" in done.stderr or "not an IPv4 address" in done.stderr
+    assert not (deploy.state / "kubectl.argv").exists()
+    assert _docker_work(deploy.state) == []

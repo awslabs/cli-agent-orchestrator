@@ -21,7 +21,8 @@
 #                      (runtimeClassName isolated-sandbox, ../eks-sandbox);
 #                      0 or unset for ordinary pods. Needs Kubernetes 1.36 or
 #                      later and the aws-efs-csi-driver add-on 3.5.0 or later,
-#                      both checked on the live cluster. cao-server stays an
+#                      both checked on the live cluster, and the stack's
+#                      WorkspaceMountTargetIpA/B outputs. cao-server stays an
 #                      ordinary pod either way.
 #   CAO_ARCH           amd64 or arm64: the image's platform and the nodes both
 #                      workloads run on (default arm64 with CAO_EKS_SANDBOX=1,
@@ -41,9 +42,10 @@
 #
 # The image is built by whatever daemon docker talks to. To build arm64 on an
 # arm64 host, set DOCKER_HOST=ssh://<user>@<host>: the build, login and push
-# all go to that daemon. An active docker context is followed by exporting
-# its endpoint as DOCKER_HOST (the login and push use a private DOCKER_CONFIG,
-# which has no contexts); a tcp:// context is refused.
+# all go to that daemon. The selected docker context (DOCKER_CONTEXT or the
+# current one) is followed by exporting its endpoint as DOCKER_HOST (the login
+# and push use a private DOCKER_CONFIG, which has no contexts); a tcp://
+# context is refused. The image is ready before anything in the cluster changes.
 set -euo pipefail
 
 if [ "$#" -ne 1 ]; then
@@ -56,19 +58,6 @@ NS=cao-remote
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO="$(cd "${HERE}/../../../../../.." && pwd)"
 MODEL="${CAO_BEDROCK_MODEL:-global.anthropic.claude-sonnet-4-6}"
-
-output() {
-  local value
-  value="$(aws cloudformation describe-stacks --stack-name "${STACK}" \
-    --query "Stacks[0].Outputs[?OutputKey=='$1'].OutputValue" --output text)"
-  [ -n "${value}" ] && [ "${value}" != "None" ] || { echo "stack ${STACK} has no output $1" >&2; exit 1; }
-  printf '%s' "${value}"
-}
-
-CLUSTER="$(output ClusterName)"
-REPO_URI="$(output ServerRepositoryUri)"
-VOLUME_HANDLE="$(output WorkspaceVolumeHandle)"
-DNS_IP="$(output ClusterDnsIp)"
 
 case "${CAO_IMAGE_REBUILD:-}" in
   ""|0|1) ;;
@@ -91,6 +80,30 @@ case "${ARCH}" in
   amd64|arm64) ;;
   *) echo "CAO_ARCH must be amd64 or arm64" >&2; exit 2 ;;
 esac
+
+output() {
+  local value
+  value="$(aws cloudformation describe-stacks --stack-name "${STACK}" \
+    --query "Stacks[0].Outputs[?OutputKey=='$1'].OutputValue" --output text)"
+  [ -n "${value}" ] && [ "${value}" != "None" ] || { echo "stack ${STACK} has no output $1" >&2; exit 1; }
+  printf '%s' "${value}"
+}
+
+CLUSTER="$(output ClusterName)"
+REPO_URI="$(output ServerRepositoryUri)"
+VOLUME_HANDLE="$(output WorkspaceVolumeHandle)"
+DNS_IP="$(output ClusterDnsIp)"
+# The workspace's mount targets, for the sandboxed runners' NFS egress rule.
+if [ "${CAO_EKS_SANDBOX:-}" = 1 ]; then
+  MOUNT_IP_A="$(output WorkspaceMountTargetIpA)"
+  MOUNT_IP_B="$(output WorkspaceMountTargetIpB)"
+  ipv4='^(25[0-5]|2[0-4][0-9]|1?[0-9]?[0-9])(\.(25[0-5]|2[0-4][0-9]|1?[0-9]?[0-9])){3}$'
+  for ip in "${MOUNT_IP_A}" "${MOUNT_IP_B}"; do
+    [[ "${ip}" =~ ${ipv4} ]] \
+      || { echo "stack ${STACK}'s mount target address ${ip} is not an IPv4 address" >&2; exit 1; }
+  done
+fi
+
 if [ -n "${CAO_IMAGE_TAG:-}" ]; then
   TAG="${CAO_IMAGE_TAG}"
 else
@@ -142,12 +155,15 @@ if [ "${CAO_EKS_SANDBOX:-}" = 1 ]; then
   fi
 fi
 
-# The registry login and push (step 2) use a private DOCKER_CONFIG, which has
+# The registry login and push (step 1) use a private DOCKER_CONFIG, which has
 # none of the user's docker contexts: with a context, the build would go to its
-# daemon and the push to the default one. So the active context's endpoint is
-# exported as DOCKER_HOST, which all three use. A tcp:// endpoint may need the
-# context's TLS settings, which DOCKER_HOST does not carry: refused, before
-# anything is applied.
+# daemon and the push to the default one. So the selected context
+# (DOCKER_CONTEXT, or the current one) is resolved once, here, to its endpoint,
+# which is exported as DOCKER_HOST for all three; DOCKER_CONTEXT is then unset,
+# so no docker version can pick another daemon from it. An explicit DOCKER_HOST
+# is kept as given (docker itself prefers it to DOCKER_CONTEXT). A tcp://
+# endpoint may need the context's TLS settings, which DOCKER_HOST does not
+# carry: refused, before anything is built or applied.
 if [ -z "${DOCKER_HOST:-}" ]; then
   context="$(docker context show)"
   if [ "${context}" != default ]; then
@@ -162,6 +178,7 @@ if [ -z "${DOCKER_HOST:-}" ]; then
     esac
   fi
 fi
+unset DOCKER_CONTEXT
 
 CTX="$(mktemp -d)"
 trap 'rm -rf "${CTX}"' EXIT
@@ -183,27 +200,11 @@ if [ -z "${CAO_IMAGE_TAG:-}" ] && [ "${CAO_IMAGE_REBUILD:-}" != 1 ]; then
   fi
 fi
 
-# 1. NetworkPolicy enforcement. In Auto Mode it is off until this ConfigMap
-#    exists, and NetworkPolicy objects are accepted and ignored meanwhile. It
-#    goes first, before any CAO object.
-k apply -f - <<'YAML'
-apiVersion: v1
-kind: ConfigMap
-metadata:
-  name: amazon-vpc-cni
-  namespace: kube-system
-data:
-  enable-network-policy-controller: "true"
-YAML
-
-# Auto Mode's general-purpose pool launches amd64 nodes only.
-if [ "${ARCH}" = arm64 ]; then
-  k apply -f "${HERE}/nodepool-arm64.yaml"
-fi
-
-# 2. The image. Pushed once per tag (the repository's tags are immutable). The
-#    registry login goes to a docker config under CTX, so the user's own
-#    config is never written and the token goes with CTX on any exit.
+# 1. The image, before any change to the cluster, so a failed lookup, build
+#    or push leaves the cluster as it was. Pushed once per tag (the
+#    repository's tags are immutable). The registry login goes to a docker
+#    config under CTX, so the user's own config is never written and the
+#    token goes with CTX on any exit.
 REGISTRY="${REPO_URI%%/*}"
 if lookup="$(aws ecr describe-images --repository-name "${REPO_URI#*/}" \
   --image-ids "imageTag=${TAG}" 2>&1 >/dev/null)"; then
@@ -222,6 +223,24 @@ else
   aws ecr get-login-password \
     | DOCKER_CONFIG="${CTX}/docker" docker login --username AWS --password-stdin "${REGISTRY}" >/dev/null
   DOCKER_CONFIG="${CTX}/docker" docker push -q "${REPO_URI}:${TAG}"
+fi
+
+# 2. NetworkPolicy enforcement. In Auto Mode it is off until this ConfigMap
+#    exists, and NetworkPolicy objects are accepted and ignored meanwhile. It
+#    goes first, before any CAO object.
+k apply -f - <<'YAML'
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: amazon-vpc-cni
+  namespace: kube-system
+data:
+  enable-network-policy-controller: "true"
+YAML
+
+# Auto Mode's general-purpose pool launches amd64 nodes only.
+if [ "${ARCH}" = arm64 ]; then
+  k apply -f "${HERE}/nodepool-arm64.yaml"
 fi
 
 k apply -f "${HERE}/../../base/namespace.yaml"
@@ -333,6 +352,8 @@ k kustomize "${OVERLAY}" \
         -e "s|<provider-env-hash>|${PROVIDER_HASH}|" \
         -e "s|<hub-tls-hash>|${TLS_HASH}|" \
         -e "s|<node-arch>|${ARCH}|g" \
+        -e "s|<efs-mount-target-ip-a>|${MOUNT_IP_A:-}|" \
+        -e "s|<efs-mount-target-ip-b>|${MOUNT_IP_B:-}|" \
   > "${CTX}/rendered.yaml"
 if grep -n '<[a-z-]*>' "${CTX}/rendered.yaml"; then
   echo "unrendered placeholder in the overlay" >&2

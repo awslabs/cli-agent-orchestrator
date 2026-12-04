@@ -209,9 +209,11 @@ examples/cao-clusters/kubernetes/remote-runners/overlays/eks/deploy.sh cao-remot
   the registry login and the push all go to that daemon, which therefore
   needs to reach ECR, and the registry token passes to it for the push. The
   login and push use a private docker config, which has no contexts, so
-  `deploy.sh` exports the active context's endpoint as `DOCKER_HOST`; it
-  refuses a `tcp://` context, whose TLS settings would be lost, before it
-  applies anything. Set `DOCKER_HOST` (and `DOCKER_TLS_VERIFY`,
+  `deploy.sh` resolves the selected context (`DOCKER_CONTEXT`, or the current
+  one) once, exports its endpoint as `DOCKER_HOST` and unsets
+  `DOCKER_CONTEXT`. An explicit `DOCKER_HOST` is kept, as docker itself
+  prefers it. A `tcp://` context, whose TLS settings would be lost, is
+  refused before anything is built or applied. Set `DOCKER_HOST` (and `DOCKER_TLS_VERIFY`,
   `DOCKER_CERT_PATH`) for such a daemon.
 
   ```bash
@@ -365,9 +367,11 @@ overlay as before; only the default image tag now ends with the architecture.
 CAO_EKS_SANDBOX=1 examples/cao-clusters/kubernetes/remote-runners/overlays/eks/deploy.sh cao-remote
 ```
 
-It needs Kubernetes 1.36 or later and the `aws-efs-csi-driver` add-on 3.5.0
-or later. `deploy.sh` reads both from the live cluster and refuses before it
-builds or applies anything otherwise. The stack's default `KubernetesVersion`
+It needs Kubernetes 1.36 or later, the `aws-efs-csi-driver` add-on 3.5.0
+or later, and the stack's `WorkspaceMountTargetIpA` and `WorkspaceMountTargetIpB`
+outputs (a stack from before them needs an update with this template).
+`deploy.sh` reads all of them and refuses before it builds or applies
+anything otherwise. The stack's default `KubernetesVersion`
 is 1.37, and a new cluster gets the add-on's default version, which is above
 3.5.0.
 
@@ -389,7 +393,8 @@ probe work as before.
 - The workspace is still shared. Every runner mounts the same EFS workspace,
   so code in one runner can read and change what the others work on.
 - Egress is still NetworkPolicy's job (see [Network paths](#network-paths)):
-  the sandbox adds no network restriction. `sandbox.amazonaws.com/network-isolated`
+  the sandbox adds no network restriction. Network policies are enforced on
+  the node, outside the sandbox, so the sandbox cannot turn them off. `sandbox.amazonaws.com/network-isolated`
   would remove the network device, and with it Bedrock, EFS and the hub, so it
   is not used.
 - Not confidential mode: whoever administers the cluster or its nodes can
@@ -410,6 +415,21 @@ Sandboxes (EC2 User Guide,
 [supported instance types](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/amazon-ec2-nitro-sandboxes.html#nitro-sandboxes-considerations)),
 and its 4 to 32 vCPUs leave out the sizes that list excludes (`medium`,
 `metal`) and the large multi-NUMA ones Auto Mode does not put sandboxes on.
+
+**The workspace mount:** in a sandbox the EFS mount is made inside the
+VM, which terminates TLS to the mount target itself
+([storage](https://docs.aws.amazon.com/eks/latest/userguide/sandboxing-storage.html)),
+so the NFS connection is the runner's own traffic, and the base
+default-deny would refuse it. `overlays/eks-sandbox` adds one rule to
+`runner-egress`: TCP 2049 to the stack's two mount targets, as a `/32`
+each, which `deploy.sh` renders from the stack's outputs. Nothing else on
+2049 is reachable. The mount targets' security group admits 2049 from the
+cluster security group; the default NodeClass gives pods no security
+groups of their own, so a runner's traffic carries the node's. Whether
+`efs-utils` in the guest needs more than 2049 (for example the EFS API on
+443 when the file system's DNS name does not resolve, which `runner-egress`
+already allows to public addresses) is not documented; it is a live-test
+item.
 
 **Sizing:** the VM is sized from the pod's requests when it boots and cannot
 be resized, so the runner's limits equal its requests:
@@ -475,8 +495,10 @@ that, inside a sandbox, `shareProcessNamespace` still lets the pause process
 reap orphans; that a runner reaches cluster DNS at the `.10` address and Pod
 Identity under the NetworkPolicy; that the EFS `iam` mount works and the
 workspace is owned by uid/gid 1000; how long a sandboxed runner takes to
-start; which instance types Auto Mode picks for `cao-arm64`; and that runners
-spread across nodes and reconnect to the hub after a rollout.
+start; which instance types Auto Mode picks for `cao-arm64`; that the
+workspace mounts with only the 2049 rule (and the cluster security group)
+allowing it; and that runners spread across nodes and reconnect to the hub
+after a rollout.
 
 ## Placement
 

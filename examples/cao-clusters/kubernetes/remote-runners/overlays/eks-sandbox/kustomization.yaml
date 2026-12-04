@@ -5,7 +5,8 @@
 #   runs no agent, and the runners are where model-driven commands run;
 # - requests sized for the sandbox VM, limits equal to them;
 # - sandbox.amazonaws.com/ limits chosen for a runner;
-# - spread instead of one runner per node, and a rollout that surges.
+# - spread instead of one runner per node, and a rollout that surges;
+# - NFS from the runners to the workspace's mount targets (runner-egress).
 #
 # References are to the Amazon EKS User Guide, "Isolated and confidential
 # pods" (Nitro Sandboxes), unless they say otherwise.
@@ -96,3 +97,23 @@ patches:
       - op: replace
         path: /spec/strategy/rollingUpdate
         value: {maxSurge: 1, maxUnavailable: 0}
+  # The sandbox performs the EFS mount itself and terminates TLS to the mount
+  # target inside the guest ("Storage with Nitro Sandboxes"; "Security model":
+  # the parent instance cannot read NFS traffic between the sandbox and the
+  # mount targets), so the mount is the runner's own traffic, and network
+  # policies are enforced on the parent instance, outside the sandbox
+  # ("Security model", Manipulate network traffic). Without this rule the base
+  # default-deny refuses it and the workspace never mounts. NFS over TLS is
+  # port 2049 only (efs-utils' TLS tunnel runs inside the guest), to the
+  # stack's two mount targets and nothing else on 2049; deploy.sh renders
+  # their addresses from the stack (WorkspaceMountTargetIpA/B).
+  - target: {kind: NetworkPolicy, name: runner-egress}
+    patch: |-
+      - op: add
+        path: /spec/egress/-
+        value:
+          to:
+            - ipBlock: {cidr: <efs-mount-target-ip-a>/32}
+            - ipBlock: {cidr: <efs-mount-target-ip-b>/32}
+          ports:
+            - {port: 2049, protocol: TCP}
