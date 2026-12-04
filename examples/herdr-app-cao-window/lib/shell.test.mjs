@@ -193,7 +193,7 @@ test("Rail keyboard: the items of a block start with its header at full width an
   assert.equal([...S.navHeadItems(true, "sessions"), ...railRows("sessions")][0].kind, "row", "the first item in the rail is a row");
 });
 
-test("Rail keyboard: Up and then Enter from the first row opens nothing and folds nothing, and Left folds nothing", () => {
+test("Rail keyboard: Up and then Enter from the first row opens the row and folds nothing, and Left folds nothing", () => {
   const items = [...S.navHeadItems(true, "sessions"), ...railRows("sessions")];
   const upEnter = keysFrom(items, 0, ["up", "enter"]);
   assert.equal(upEnter.index, 0, "Up from the first row stays on it: there is no header above");

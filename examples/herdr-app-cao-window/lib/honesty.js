@@ -1,4 +1,4 @@
-// Honesty labels: every surface whose content is a guess, a heuristic, inferred, the
+// Honesty labels: every surface whose content is a guess, a heuristic, inferred,
 // proposed or missing in CAO carries one fixed label. HONESTY is the table of label
 // texts; HONESTY_SOURCES names, for each surface, the function whose view model must contain that label
 // and a fixture to call it with; HONESTY_PENDING lists the surfaces whose function is not built yet.
