@@ -392,10 +392,12 @@ export function layoutNode(node, id) {
   return null;
 }
 
-// Herdr's mods draw their rail when the sidebar's width is under 160 px (workspace-chrome/main.js:15, `narrow`), whatever made it that
-// narrow: the fold button or a drag of the sidebar's edge. This window's mods go by the same rule, so a sidebar dragged narrow gets the
-// rail too. The width is the layout's `size.px` of the `sidebar` column; a sidebar sized in another way is not a rail.
-export const SIDEBAR_RAIL_PX = 160;
+// This window draws its rail form when the sidebar's width is under 200 px, whatever made it that narrow: the fold button or a drag of the
+// sidebar's edge. Herdr's own mods draw theirs under 160 px (workspace-chrome/main.js:15, `narrow`); this window's lists do not fit
+// there. Its honesty labels are drawn whole and the one `inferred from the session name` already clips at 200 px, so the full lists keep
+// exactly the room they had before the minimum came down (it was 200 px): the sidebar's own minimum is 44 px now, and nothing between 44 and
+// 200 px draws the full lists. The width is the layout's `size.px` of the `sidebar` column; a sidebar sized in another way is not a rail.
+export const SIDEBAR_RAIL_PX = 200;
 
 // The width the sidebar returns to when no earlier width was kept (the layout's own 268 px).
 export const SIDEBAR_DEFAULT_PX = 268;
@@ -412,7 +414,7 @@ export const sidebarIsRail = (root) => (sidebarWidth(root) ?? Infinity) < SIDEBA
 // What the fold button asks for. Herdr's own fold resizes the sidebar to a rail, 76 px on macOS (wide enough for the traffic lights) and
 // 44 px elsewhere, and keeps the width it had to give back (workspace-chrome/main.js:18-24, mods/agents/main.js:16-25); this window's
 // button and its `\u00bb` do the same. A sidebar wider than the rail is resized to the rail and `remember` is the width to keep under the shared
-// key `sidebar.width`; a rail is resized to `saved` when that is a width of a full sidebar (160 px or more), else to 268 px. The layout's
+// key `sidebar.width`; a rail is resized to `saved` when that is a width of a full sidebar (200 px or more), else to 268 px. The layout's
 // minimum for the sidebar is 44 px (make-window.jq), so the 76 px is not clamped. `folded` is what Herdr's own fold writes to the older
 // `sidebar.collapsed` flag. Cmd-B (Herdr's layout.toggle:sidebar) is a separate command and still hides the whole column.
 // -> {command, args, remember, folded}

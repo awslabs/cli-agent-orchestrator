@@ -10,7 +10,7 @@
 // and a repaint) and none of the Sessions duties, so herdr.seen is written once per focus and the fallback
 // fetches do not double.
 //
-// Narrower than 160 px (the rail, sidebarIsRail in lib/shell.js, Herdr's own rule) each block draws its rail form instead: one 26 px
+// Narrower than 200 px (the rail, sidebarIsRail in lib/shell.js, Herdr's rule with this window's own width) each block draws its rail form instead: one 26 px
 // row for each session (railSessions: its badge and its marks) or each agent of the selected session (railAgents: its program's logo and
 // its mark), no header and no text, and in the Agents block a `\u00bb` at the bottom that shows the full sidebar again.
 //
@@ -413,7 +413,7 @@ export default class CaoSide extends View {
       .when(line.shape !== null, (e) => e.child(shapeMark(line.shape, t)));
   }
 
-  // ---------- the rail form (the sidebar narrower than 160 px) ----------
+  // ---------- the rail form (the sidebar narrower than 200 px) ----------
 
   // The Sessions block as the rail: one row for each session, a letter badge and its marks, as the compact rows of Herdr's spaces list
   // (mods/spaces/main.js:522-536: 26 px high, rounded 6, the selected fill, the hover fill). The status bar's counts still filter the list.

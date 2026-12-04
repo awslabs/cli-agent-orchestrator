@@ -109,7 +109,7 @@ const MARK_DARK = "mods/cao-window-brand/cao-mark-dark.svg";
 
 // ---- folding the left sidebar to a rail, and the traffic lights ----
 // The fold button resizes the column to Herdr's own rail, 76 px on macOS and 44 px elsewhere, and back to the width it kept (`sidebarFold`).
-// The rail goes by the width alone, under 160 px, as Herdr's `narrow` does (`sidebarIsRail`), so a drag of the edge gives it too. Cmd-B still
+// The rail goes by the width alone, under 200 px (Herdr's own is 160; the full lists of this window need the 200 px they had), (`sidebarIsRail`), so a drag of the edge gives it too. Cmd-B still
 // hides the column (`sidebarHidden`). The top bar leaves the macOS traffic lights the room Herdr's own tabs leave (`topBarInset`,
 // mods/tabs/main.js:128-130 of Herdr).
 const tree = (sidebar) => freeze({ id: "root", traffic_lights: [12, 16], children: [{ id: "sidebar", ...sidebar, children: [{ id: "brand" }] }, { id: "work" }] });
@@ -117,7 +117,7 @@ const MAC = freeze({ platform: "macos", titlebar: "none", fullscreen: false });
 const resize = (px, extra = {}) => ({ command: "layout.resize", args: { id: "sidebar", px }, ...extra });
 
 test("Fold from a wide sidebar: a rail of 76 px on macOS and 44 px elsewhere, and the width it had is kept to come back to", () => {
-  for (const px of [160, 200, 268, 299, 640]) {
+  for (const px of [200, 268, 299, 640]) {
     assert.deepEqual(S.sidebarFold(tree({ size: { px }, min: 44 }), undefined, "macos"), resize(76, { remember: px, folded: true }), `${px} px on macOS`);
     assert.deepEqual(S.sidebarFold(tree({ size: { px }, min: 44 }), 500, "linux"), resize(44, { remember: px, folded: true }), `${px} px elsewhere`);
   }
@@ -128,11 +128,12 @@ test("Fold from a wide sidebar: a rail of 76 px on macOS and 44 px elsewhere, an
 });
 
 test("Fold from a rail: the width kept comes back, 268 when none was kept or the kept one is itself a rail", () => {
-  for (const px of [44, 76, 100, 159]) {
+  for (const px of [44, 76, 100, 159, 160, 199]) {
     assert.deepEqual(S.sidebarFold(tree({ size: { px }, min: 44 }), 299, "macos"), resize(299, { remember: null, folded: false }), `${px} px`);
     for (const saved of [undefined, null, NaN, 76, 159, "299"]) assert.deepEqual(S.sidebarFold(tree({ size: { px } }), saved, "macos"), resize(268, { remember: null, folded: false }), `${px} px, saved ${String(saved)}`);
   }
-  assert.deepEqual(S.sidebarFold(tree({ size: { px: 76 } }), 160, "macos"), resize(160, { remember: null, folded: false }), "160 px is a full sidebar");
+  assert.deepEqual(S.sidebarFold(tree({ size: { px: 76 } }), 200, "macos"), resize(200, { remember: null, folded: false }), "200 px is a full sidebar");
+  assert.deepEqual(S.sidebarFold(tree({ size: { px: 76 } }), 199, "macos"), resize(268, { remember: null, folded: false }), "199 px is still a rail");
 });
 
 test("Fold never hides: the button resizes, and only Cmd-B's layout.hide hides the column", () => {
@@ -141,11 +142,11 @@ test("Fold never hides: the button resizes, and only Cmd-B's layout.hide hides t
   }
 });
 
-test("The rail goes by the width alone, under 160 px, like Herdr's own narrow: a drag of the edge gives it, a sidebar with no px width does not", () => {
-  assert.equal(S.SIDEBAR_RAIL_PX, 160, "Herdr's rail rule (workspace-chrome/main.js:15)");
+test("The rail goes by the width alone, under 200 px: a drag of the edge gives it, a sidebar with no px width does not, and no width has the full lists below 200", () => {
+  assert.equal(S.SIDEBAR_RAIL_PX, 200, "the old minimum: the full lists keep exactly the room they had (Herdr's own rail rule is 160 px, workspace-chrome/main.js:15)");
   assert.equal(S.SIDEBAR_DEFAULT_PX, 268);
-  for (const px of [44, 76, 100, 159.9]) assert.equal(S.sidebarIsRail(tree({ size: { px } })), true, `${px} px`);
-  for (const px of [160, 200, 268, 640]) assert.equal(S.sidebarIsRail(tree({ size: { px } })), false, `${px} px`);
+  for (const px of [44, 76, 100, 160, 199, 199.9]) assert.equal(S.sidebarIsRail(tree({ size: { px } })), true, `${px} px`);
+  for (const px of [200, 268, 640]) assert.equal(S.sidebarIsRail(tree({ size: { px } })), false, `${px} px`);
   for (const sb of [{ size: { weight: 1 } }, {}, { size: { px: "76" } }, { size: { px: NaN } }]) assert.equal(S.sidebarIsRail(tree(sb)), false, JSON.stringify(sb));
   assert.equal(S.sidebarIsRail(null), false);
   assert.equal(S.sidebarIsRail({ id: "root", children: [] }), false, "no sidebar in the layout");

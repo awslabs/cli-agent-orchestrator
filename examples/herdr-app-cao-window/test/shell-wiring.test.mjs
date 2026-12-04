@@ -328,7 +328,7 @@ test("Fold button folds the sidebar to Herdr's rail: both buttons run foldSideba
   assert.match(read("lib", "ui.js").keep, /import \{[^}]*\bsidebarFold\b[^}]*\} from "\.\/shell\.js";/, "the step is pure code of lib/shell.js");
 });
 
-test("Rail form of the brand row: under 160 px it draws brandRail's parts, with no text and no search, and the whole row is as before", () => {
+test("Rail form of the brand row: under 200 px it draws brandRail's parts, with no text and no search, and the whole row is as before", () => {
   const src = brand();
   const render = flat(bodyOf(src, "render"));
   const at = render.indexOf("if (sidebarIsRail(layout())) {");
@@ -431,7 +431,7 @@ test("Selecting a session: one writer of the selection, and it takes the session
   assert.equal(count(src.keep, /unfold/gi), 0, "the side mod has no unfold key, writer or reader");
 });
 // ---- the rail form of the left sidebar ----------------------------------------------------------------
-// Under 160 px (sidebarIsRail, Herdr's own `narrow`) both blocks draw one 26 px row for each session or agent and no header or text
+// Under 200 px (sidebarIsRail, Herdr's `narrow` with this window's width) both blocks draw one 26 px row for each session or agent and no header or text
 // (mods/spaces/main.js `compact`, mods/agents/main.js rail rows and `\u00bb`). The rows are the view models railSessions and railAgents.
 
 test("Rail form: render picks it by the width alone, before the header, and the rail draws no header, plus, filter control, notice or text row", () => {

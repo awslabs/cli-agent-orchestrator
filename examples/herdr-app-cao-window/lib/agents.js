@@ -278,7 +278,7 @@ export function focusedRow(view, focus) {
 
 // ---------- the rail form of the two blocks ----------
 
-// When the sidebar is narrower than 160 px (sidebarIsRail, lib/shell.js) both blocks draw Herdr's rail form instead of their lists: one 26 px
+// When the sidebar is narrower than 200 px (sidebarIsRail, lib/shell.js) both blocks draw Herdr's rail form instead of their lists: one 26 px
 // row for each session or agent, with no text, as the rail rows of Herdr's own lists (mods/spaces/main.js `compact`, :522-536, and
 // mods/agents/main.js :300-322 of the 0.1.17 mods). The view models below are the rows; the mods only draw them.
 export const RAIL_ROW_PX = 26;

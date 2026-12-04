@@ -1365,7 +1365,7 @@ test("Crown slot: one crown at most per session, a tab still says main, and the 
 });
 
 // ---- the rail form: one row for each session or agent, marks only ----
-// Under 160 px the sidebar draws Herdr's rail (mods/spaces/main.js `compact`, mods/agents/main.js rail rows): no header, no text. These are the
+// Under 200 px the sidebar draws Herdr's rail (mods/spaces/main.js `compact`, mods/agents/main.js rail rows): no header, no text. These are the
 // rows of the two blocks; the mods only draw them.
 
 const RAIL_COLORS = { "cao-a": "ansi3", "cao-b": "ansi5" };
