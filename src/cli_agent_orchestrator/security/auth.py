@@ -22,6 +22,13 @@ Two opt-in modes turn enforcement on:
   local users or agents: one exported variable both enables enforcement and is
   the credential CAO's clients forward, so nothing else needs configuring.
 
+In either mode there is one more credential, on one route (issue #829):
+``POST /terminals/run-step`` also accepts the **run token** of a script-tier
+workflow run (``security/run_tokens.py``), for that run and generation only and
+with write scope. :func:`get_run_step_caller` is the only place that resolves
+it; every other route goes through :func:`get_current_scopes`, which does not
+know run tokens and answers one with 401.
+
 The implementation is a **generic OAuth 2.1** one:
 all load-bearing standards (RFC 9728 Protected Resource Metadata, RFC 8693 Token
 Exchange, RFC 8707 Resource Indicators) are established IETF RFCs. Auth0 is
@@ -31,7 +38,8 @@ Auth0-specific behavior is hard-depended on.
 
 **Boundary note:** this module must NOT import ``clients.tmux`` or
 ``clients.database`` (it is imported by ``mcp_server/app_tools.py``, which sits
-behind the HTTP-only guard). It depends only on ``constants`` and ``pyjwt``.
+behind the HTTP-only guard). It depends only on ``constants``, ``pyjwt`` and
+``security.run_tokens``, which itself imports nothing from CAO.
 
 **Config note (issue #357):** ``AUTH0_DOMAIN``/``CAO_AUTH_JWKS_URI``/
 ``CAO_AUTH_AUDIENCE``/``CAO_AUTH_ISSUER`` are **env-var only** here — the
@@ -539,7 +547,10 @@ async def get_run_step_caller(
 
     Everything except the run token goes through :func:`get_current_scopes`
     itself, not a copy of it: a check added there (a revocation list, audit
-    logging, a new mode) then applies to run-step as well.
+    logging, a new mode) then applies to run-step as well. It is called as a
+    plain function, not through ``Depends``, so an entry for it in
+    ``app.dependency_overrides`` does not reach run-step; a test that needs to
+    replace the verifier for this route overrides this dependency instead.
     """
 
     # Run tokens exist only while authentication is on, so with it off the

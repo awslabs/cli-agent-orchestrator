@@ -327,7 +327,12 @@ What the run token allows:
 - It stops working when the script exits, when the run is cancelled and when
   the run is resumed (the resumed script gets a new one). It also stops working
   if the server restarts. A call with a token that is no longer valid gets
-  `401`; `cao workflow resume` starts the run again with a new token.
+  `401`; `cao workflow resume` starts the run again with a new token. A call
+  the server had already accepted when the token stopped working still runs.
+- It cannot change who the step runs as. `caller_id` may only repeat the
+  terminal that started the run, and the fields a handoff uses
+  (`orchestration_type`, `delegation_message`, `claim_id`, `job_id`) are refused
+  with `403`.
 
 The token is a credential. Do not print it, write it to a file or pass it to an
 agent in a prompt. Processes your script starts inherit its environment, so they
