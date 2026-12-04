@@ -28,8 +28,9 @@ and runs without telemetry.
 An install made before the HTTP exporter joined the extra has the first three
 packages only. gRPC export still works, but asking for `http/protobuf` makes
 `cao-server` log a warning that the OTLP http/protobuf exporter
-(`opentelemetry-exporter-otlp-proto-http`) is not installed, and that signal
-stays off. Reinstall the extra as below to fix it.
+(`opentelemetry-exporter-otlp-proto-http`) is not installed. If metrics ask for
+it, metrics stay off and tracing continues. If traces ask for it, telemetry
+stays off, gRPC metrics included. Reinstall the extra as below to fix it.
 
 If `cao-server` runs from CAO's uv tool environment (its Python's `sys.prefix`
 equals `$(uv tool dir)/cli-agent-orchestrator`), reinstall that tool with the
