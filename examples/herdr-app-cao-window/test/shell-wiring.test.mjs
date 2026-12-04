@@ -497,6 +497,17 @@ test("Rail keyboard: the rail's item list has no header, a fold key is dropped t
   assert.match(src.keep, /import \{[^}]*\bnavHeadItems\b[^}]*\brailKeyAction\b[^}]*\} from "\.\/shell\.js"|import \{[^}]*\brailKeyAction\b[^}]*\bnavHeadItems\b[^}]*\} from "\.\/shell\.js"/);
 });
 
+test("Rail notices: the rail draws a \"!\" row for each notice of its block, from the same texts the full block writes, with the words as the tooltip", () => {
+  const src = side();
+  assert.match(flat(bodyOf(src, "noticeLines")), /return this\.noticeTexts\(m\)\.map\(/, "the full block's lines come from the texts");
+  assert.match(flat(bodyOf(src, "railSessionsBody")), /\.children\(railNotices\(this\.noticeTexts\(m\)\)\.map\(\(n\) => this\.railNoticeView\(t, n\)\)\)/, "the Sessions rail: auth, not connected, settings not saved, and the busy notice");
+  assert.match(flat(bodyOf(src, "railAgentsBody")), /\.children\(railNotices\(\[\.\.\.this\.noticeTexts\(m\), ag\.head\.note\]\)\.map\(\(n\) => this\.railNoticeView\(t, n\)\)\)/, "the Agents rail also draws the note that the session may have ended");
+  const view = flat(bodyOf(src, "railNoticeView"));
+  assert.match(view, /\.tooltip\(n\.tip\)\.child\(shapeMark\("bang", t\)\)/, "the words are the tooltip and the mark is the needs-you square");
+  assert.equal(count(view, /\.child\(div\(\)|\.child\(n\.tip\)/g), 0, "no text in the rail");
+  assert.equal(count(bodyOf(src, "noticeTexts"), /AUTH_MESSAGE|headerNote\(/g), 2, "the notice texts are built in one place");
+});
+
 test("Quiet worker: the stuck click selects the session and does not focus a terminal", () => {
   const src = side();
   const body = bodyOf(src, "sessionLineView");

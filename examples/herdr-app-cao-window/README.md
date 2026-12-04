@@ -70,7 +70,7 @@ A left sidebar narrower than 200 px draws its rail form, whatever made it narrow
 - **Agents** is one row of 26 px for each agent of the selected session, in the order of the tree: the logo of its program and its status mark, with no name, age, pin, crown, or indentation. The tooltip says the name and the state. The row of the agent you are in is highlighted, and a click puts its terminal in the pane.
 - **The top-left of the window** has no text and no search, and draws the CAO mark only where it fits. On macOS the traffic lights fill the 76 px rail, so the row is empty there, as in Herdr's own rail, and the fold button is not drawn on macOS at any rail width. Elsewhere the row holds the fold button, as Herdr's own rail does, and from 62 px it holds the mark too.
 
-The rail has no block headers, so the keyboard there reaches the rows only and cannot fold a block. A block you folded at full width opens again when the sidebar becomes a rail, and stays open.
+A notice that the full block writes under its header (the auth message, `CAO machine not connected`, `settings are not being saved`, a note that the selected session may have ended) is one orange `!` row at the top of the block in the rail, with the words as its tooltip. The rail has no block headers, so the keyboard there reaches the rows only and cannot fold a block. A block you folded at full width opens again when the sidebar becomes a rail, and stays open.
 
 
 [Screenshots of the window](docs/screenshots/README.md) show these regions with demo data.

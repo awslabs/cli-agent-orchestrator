@@ -310,6 +310,21 @@ export function railSessions(sessions, { replied = () => false, colors = null } 
   });
 }
 
+// The notices of a block as rail rows: {id, tip} for each text, in the order given. The full block draws each notice as a line of text under
+// its header (the auth message, "CAO machine not connected", "settings are not being saved", a note that the selected session may have
+// ended); the rail has no room for a line, so each is one row with the orange "!" square and the text as its tooltip. Anything that is not a
+// non-empty string (no notice) gives no row, and the same text twice gives one.
+export function railNotices(texts) {
+  const seen = new Set();
+  const rows = [];
+  for (const text of Array.isArray(texts) ? texts : []) {
+    if (typeof text !== "string" || text.trim() === "" || seen.has(text)) continue;
+    seen.add(text);
+    rows.push({ id: rows.length, tip: text });
+  }
+  return rows;
+}
+
 // The selected session's agents as rail rows, in the order of the tree (agentRows): {id, name, icon, shape, tip, term} each, the program's
 // logo and the status shape, nothing else. No block title, no pins and no indentation: the tree's depth is not drawn. The same
 // inputs as agentRows (`ctx` is its {now, replied, local}), and no session lists no agent. The result has `rows` as agentRows' does, so

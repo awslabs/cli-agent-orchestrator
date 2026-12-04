@@ -22,7 +22,7 @@ import { exec, hc, spaces, machines, terminals, focused, layout, run, theme, pro
 import { callCao, seg, AUTH_MESSAGE } from "./cao.js";
 import { createStore } from "./store.js";
 import { shapeMark, pinIcon, programMark, crownIcon, sessionBadge, focusTerminal, openDialog, dialogBusyNotice, foldSidebar } from "./ui.js";
-import { sessionLine, agentRows, pinMark, focusedRow, sessionSelection, agentsHeader, sessionsHeader, foldSummary, badgeColors, badgeFill, railSessions, railAgents, RAIL_ROW_PX, CROWN_MARK } from "./agents.js";
+import { sessionLine, agentRows, pinMark, focusedRow, sessionSelection, agentsHeader, sessionsHeader, foldSummary, badgeColors, badgeFill, railSessions, railAgents, railNotices, RAIL_ROW_PX, CROWN_MARK } from "./agents.js";
 import { rsideStep, sidebarIsRail, sidebarWidth, navHeadItems, railKeyAction } from "./shell.js";
 import {
   buildModel, holdModel, sharedCache, cacheKey, shownBlock, fallbackPlan, markPending, fallbackResult, prunePins, initialObs, observe, quietHint,
@@ -353,11 +353,21 @@ export default class CaoSide extends View {
 
   // The lines under the header: what is wrong, in the words of lib/logic.js and lib/cao.js.
   noticeLines(t, m) {
+    return this.noticeTexts(m).map((line) => div().flex_none().px(12).pb(4).text_size(11).text_color(t.blocked).child(line));
+  }
+
+  // The texts of this block's notices, for the full block's lines and for the rail's rows (railNotices): the same set in both forms.
+  noticeTexts(m) {
     const cao = this.store.get(KEYS.cao);
-    if (this.section === "agents") return [this.store.notice(), dialogBusyNotice()].filter(Boolean).map((line) => div().flex_none().px(12).pb(4).text_size(11).text_color(t.blocked).child(line));
+    if (this.section === "agents") return [this.store.notice(), dialogBusyNotice()].filter(Boolean);
     const note = headerNote({ connected: m.connected, unreachable: cao?.unreachable === true });
-    return [cao?.auth === true ? AUTH_MESSAGE : null, note, this.store.notice(), dialogBusyNotice()].filter(Boolean)
-      .map((line) => div().flex_none().px(12).pb(4).text_size(11).text_color(t.blocked).child(line));
+    return [cao?.auth === true ? AUTH_MESSAGE : null, note, this.store.notice(), dialogBusyNotice()].filter(Boolean);
+  }
+
+  // One notice in the rail: the orange "!" square, and the notice's words as the tooltip.
+  railNoticeView(t, n) {
+    return h_flex().id(`cao-rail-notice-${n.id}`).h(RAIL_ROW_PX).mx(3).flex_none().items_center().justify_center().rounded(6)   // fixed: a notice is one mark, its words are the tooltip
+      .tooltip(n.tip).child(shapeMark("bang", t));
   }
 
   renderBody(t, m, ag) {
@@ -425,6 +435,7 @@ export default class CaoSide extends View {
     const rows = railSessions(sessions, { replied: m.replied, colors }, sidebarWidth(layout()));
     return v_flex().id("cao-sessions-rail").flex_1().min_h(0).overflow_y_scrollbar().py(6).gap(2)
       .when(m.dimmed, (e) => e.opacity(0.5))
+      .children(railNotices(this.noticeTexts(m)).map((n) => this.railNoticeView(t, n)))
       .children(rows.map((r, i) => this.railSessionView(t, r, sessions[i])))
       .when(sessions.length === 0 && filter !== null, (e) => e.child(h_flex().id("cao-clear-filter-rail").h(RAIL_ROW_PX).mx(3).items_center().justify_center().rounded(6)   // fixed: a one-character control, its words are the tooltip
         .text_color(t.dim).cursor_pointer().hover((st) => st.bg(t.hover)).tooltip("No session matches this filter. Click to clear it.")
@@ -454,6 +465,7 @@ export default class CaoSide extends View {
     return v_flex().id("cao-agents-rail").flex_1().min_h(0)
       .child(v_flex().id("cao-agents-rail-list").flex_1().min_h(0).overflow_y_scrollbar().py(6).gap(2)
         .when(m.dimmed, (e) => e.opacity(0.5))
+        .children(railNotices([...this.noticeTexts(m), ag.head.note]).map((n) => this.railNoticeView(t, n)))
         .children(view.rows.map((r) => this.railAgentView(t, r, ag.found, focus))))
       .child(h_flex().h(28).flex_none().items_center().justify_center()   // fixed: Herdr's own height for its `\u00bb` row
         .child(div().id("cao-rail-expand").text_size(13).text_color(t.dim).cursor_pointer().hover((st) => st.text_color(t.foreground))

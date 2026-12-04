@@ -1364,6 +1364,14 @@ test("Crown slot: one crown at most per session, a tab still says main, and the 
   for (const t of A.tabViews(s, ["w1"])) assert.ok(!("slot" in t), "the bar keeps the crown after the name, as before");
 });
 
+// ---- the rail's notices: one "!" row for each notice the full block would write as a line ----
+test("Rail notices: one row for each non-empty text, in order, with the text as its tip, and none for no notice", () => {
+  assert.deepEqual(A.railNotices(["CAO machine not connected", "settings are not being saved"]), [{ id: 0, tip: "CAO machine not connected" }, { id: 1, tip: "settings are not being saved" }]);
+  assert.deepEqual(A.railNotices([null, undefined, "", "   ", 5, {}, "cao-a is not listed and may have ended."]), [{ id: 0, tip: "cao-a is not listed and may have ended." }], "only a text is a notice, and the ids count the rows");
+  assert.deepEqual(A.railNotices(["same", "same", "other"]).map((n) => n.tip), ["same", "other"], "one row for a repeated text");
+  for (const none of [[], null, undefined, "text", {}, [null]]) assert.deepEqual(A.railNotices(none), [], String(none));
+});
+
 // ---- the rail form: one row for each session or agent, marks only ----
 // Under 200 px the sidebar draws Herdr's rail (mods/spaces/main.js `compact`, mods/agents/main.js rail rows): no header, no text. These are the
 // rows of the two blocks; the mods only draw them.
