@@ -20,6 +20,7 @@ from cli_agent_orchestrator.services.remote.connect import (
     attach_argv,
     connect,
     ensure_host_key,
+    has_ssh_artifacts,
     install_public_key,
     parse_host_key,
     parse_public_key,
@@ -888,11 +889,18 @@ def test_stale_managed_block_does_not_hide_custom_user(box, tmp_path):
     (ssh / f"cao-{box.name}_ed25519").write_text("private", encoding="utf-8")
     runner = CheckRunner(box, tmp_path)
     original_run = runner.run
+    temporary = []
 
     def resolved_user(argv, timeout=15.0):
         result = original_run(argv, timeout)
         if tuple(argv[:4]) == ("ssh", "-o", "ForwardAgent=no", "-G"):
-            user = "custom-user" if "-F" in argv else box.user
+            if "-F" in argv:
+                path = Path(argv[argv.index("-F") + 1])
+                temporary.append(path)
+                assert "# >>> cao remote:" not in path.read_text(encoding="utf-8")
+                user = "custom-user"
+            else:
+                user = box.user
             return RunResult(0, result.stdout + f"user {user}\n")
         return result
 
@@ -900,8 +908,170 @@ def test_stale_managed_block_does_not_hide_custom_user(box, tmp_path):
     messages = []
     assert connect(box, runner, tmp_path, lambda _: True, messages.append, no_attach=True) == 1
     assert any("custom-user" in message and "--user" in message for message in messages)
+    assert any("Host cao-box-1 entry" in message for message in messages)
     assert config.read_bytes() == before
     assert not (ssh / "cao_known_hosts").exists()
+    assert temporary and all(not path.exists() for path in temporary)
+
+
+def test_stale_managed_user_resolves_from_clean_config_with_openssh(box, tmp_path):
+    binary = shutil.which("ssh")
+    if binary is None:
+        pytest.skip("OpenSSH client unavailable")
+    ssh = tmp_path / ".ssh"
+    ssh.mkdir()
+    config = ssh / "config"
+    config.write_text(
+        f"Host cao-{box.name}\n  HostName {box.instance_id}\n  User custom-user\n",
+        encoding="utf-8",
+    )
+    update_ssh_config(box, tmp_path)
+    before = config.read_bytes()
+    (ssh / f"cao-{box.name}_ed25519").write_text("private", encoding="utf-8")
+    runner = CheckRunner(box, tmp_path)
+    original_run = runner.run
+    temporary = []
+
+    def resolve_without_managed_blocks(argv, timeout=15.0):
+        if "-F" in argv:
+            path = Path(argv[argv.index("-F") + 1])
+            temporary.append(path)
+            result = subprocess.run(
+                [binary, "-G", "-F", str(path), f"cao-{box.name}"],
+                capture_output=True,
+                text=True,
+                timeout=5,
+                check=False,
+            )
+            return RunResult(result.returncode, result.stdout, result.stderr)
+        return original_run(argv, timeout)
+
+    runner.run = resolve_without_managed_blocks
+    messages = []
+    assert connect(box, runner, tmp_path, lambda _: True, messages.append, no_attach=True) == 1
+    assert any("custom-user" in message and "--user" in message for message in messages)
+    assert temporary and all(not path.exists() for path in temporary)
+    assert config.read_bytes() == before
+    assert not (ssh / "cao_known_hosts").exists()
+
+
+def test_failed_ssh_config_resolution_cleans_temporary_file(box, tmp_path):
+    ssh = tmp_path / ".ssh"
+    ssh.mkdir()
+    config = ssh / "config"
+    config.write_text(
+        f"Host cao-{box.name}\n  HostName {box.instance_id}\n  User another\n",
+        encoding="utf-8",
+    )
+    update_ssh_config(box, tmp_path)
+    before = config.read_bytes()
+    (ssh / f"cao-{box.name}_ed25519").write_text("private", encoding="utf-8")
+    runner = CheckRunner(box, tmp_path)
+    original_run = runner.run
+    temporary = []
+
+    def fail_resolution(argv, timeout=15.0):
+        if "-F" in argv:
+            temporary.append(Path(argv[argv.index("-F") + 1]))
+            return RunResult(1, stderr="invalid SSH config")
+        return original_run(argv, timeout)
+
+    runner.run = fail_resolution
+    with pytest.raises(ConnectError, match="cannot resolve SSH config"):
+        connect(box, runner, tmp_path, lambda _: True, lambda _: None, no_attach=True)
+    assert temporary and all(not path.exists() for path in temporary)
+    assert config.read_bytes() == before
+    assert not (ssh / "cao_known_hosts").exists()
+
+
+def test_different_hostname_does_not_block_connect(box, tmp_path):
+    ssh = tmp_path / ".ssh"
+    ssh.mkdir()
+    config = ssh / "config"
+    config.write_text("Host cao-box-1\n  HostName other-box\n  User custom\n", encoding="utf-8")
+    update_ssh_config(box, tmp_path)
+    (ssh / f"cao-{box.name}_ed25519").write_text("private", encoding="utf-8")
+    runner = CheckRunner(box, tmp_path)
+    original_run = runner.run
+
+    def resolve_other(argv, timeout=15.0):
+        result = original_run(argv, timeout)
+        if tuple(argv[:4]) == ("ssh", "-o", "ForwardAgent=no", "-G"):
+            if "-F" in argv:
+                return RunResult(
+                    0,
+                    result.stdout.replace(f"hostname {box.instance_id}", "hostname other-box")
+                    + "user custom\n",
+                )
+            return RunResult(0, result.stdout + f"user {box.user}\n")
+        return result
+
+    runner.run = resolve_other
+    messages = []
+    assert connect(box, runner, tmp_path, lambda _: True, messages.append, no_attach=True) == 0
+    assert not any("FIX  ssh user" in message for message in messages)
+
+
+def test_successful_probe_final_health_failure_keeps_ssh_setup(box, tmp_path, monkeypatch):
+    from cli_agent_orchestrator.services.remote.checks import Check
+
+    ssh = tmp_path / ".ssh"
+    config = ssh / "config"
+
+    def check_after_write(*_):
+        if config.exists():
+            return [Check("FIX", "cao-server /health", "check cao-server.service on the box")]
+        return []
+
+    monkeypatch.setattr(
+        "cli_agent_orchestrator.services.remote.connect.check_box", check_after_write
+    )
+    messages = []
+    assert (
+        connect(box, FakeRunner(), tmp_path, lambda _: True, messages.append, no_attach=True) == 1
+    )
+    assert any("FIX  cao-server /health" in message for message in messages)
+    assert config.exists() and "(managed by CAO" in config.read_text(encoding="utf-8")
+    assert (ssh / "cao_known_hosts").exists()
+
+
+def test_attach_interrupt_after_ssh_probe_keeps_setup(box, tmp_path, monkeypatch):
+    monkeypatch.setattr("cli_agent_orchestrator.services.remote.connect.check_box", lambda *_: [])
+    runner = FakeRunner()
+
+    def interrupted(_):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(runner, "run_interactive", interrupted)
+    (tmp_path / ".ssh").mkdir()
+    (tmp_path / ".ssh" / f"cao-{box.name}_ed25519").write_text("private", encoding="utf-8")
+    with pytest.raises(KeyboardInterrupt):
+        connect(box, runner, tmp_path, lambda _: True, lambda _: None)
+    assert (tmp_path / ".ssh" / "config").exists()
+    assert (tmp_path / ".ssh" / "cao_known_hosts").exists()
+
+
+def test_changed_pin_after_write_is_not_rolled_back(box, tmp_path, monkeypatch):
+    monkeypatch.setattr("cli_agent_orchestrator.services.remote.connect.check_box", lambda *_: [])
+    ssh = tmp_path / ".ssh"
+    ssh.mkdir()
+    (ssh / f"cao-{box.name}_ed25519").write_text("private", encoding="utf-8")
+    known = ssh / "cao_known_hosts"
+    runner = FakeRunner()
+    original_run = runner.run
+    external = "other ssh-ed25519 b3RoZXI=\n"
+
+    def edit_pin(argv, timeout=15.0):
+        if argv[0] == "ssh" and "true" in argv:
+            known.write_text(external, encoding="utf-8")
+            return RunResult(255, stderr="Connection refused")
+        return original_run(argv, timeout)
+
+    runner.run = edit_pin
+    messages = []
+    assert connect(box, runner, tmp_path, lambda _: True, messages.append, no_attach=True) == 1
+    assert known.read_text(encoding="utf-8") == external
+    assert any("pin changed" in message for message in messages)
 
 
 def test_non_utf8_config_cli_connects(box, tmp_path, monkeypatch):
@@ -1755,6 +1925,43 @@ def test_remove_ssh_artifacts_preserves_other_blocks_and_is_idempotent(box, tmp_
 
 def test_remove_ssh_artifacts_handles_missing_files(box, tmp_path):
     assert not remove_ssh_artifacts(box, tmp_path)
+
+
+@pytest.mark.parametrize("separator", ["\x0c", "\x1c", "\x1d", "\x1e", "\x85", "\u2028", "\u2029"])
+def test_remove_keeps_other_host_comment_with_linebreak_characters(box, tmp_path, separator):
+    ssh = tmp_path / ".ssh"
+    ssh.mkdir()
+    known = ssh / "cao_known_hosts"
+    original = f"other ssh-ed25519 QQ== comment{separator}cao-{box.name} x\nnext ssh-ed25519 QQ==\n"
+    known.write_text(original, encoding="utf-8", newline="")
+    assert not has_ssh_artifacts(box, tmp_path)
+    assert not remove_ssh_artifacts(box, tmp_path)
+    assert known.read_text(encoding="utf-8") == original
+
+
+def test_remove_preserves_other_host_bytes_and_crlf(box, tmp_path):
+    ssh = tmp_path / ".ssh"
+    ssh.mkdir()
+    known = ssh / "cao_known_hosts"
+    other = "other ssh-ed25519 QQ== comment\x0ccao-box-1 x\r\n"
+    bare = "cao-box-1\r\n"
+    nbsp = "cao-box-1\u00a0ssh-ed25519 QQ==\r\n"
+    target = "cao-box-1\tssh-ed25519 c2FmZS1rZXk=\r\n"
+    known.write_text(other + bare + nbsp + target, encoding="utf-8", newline="")
+    assert has_ssh_artifacts(box, tmp_path)
+    assert remove_ssh_artifacts(box, tmp_path)
+    assert known.read_bytes() == (other + bare + nbsp).encode("utf-8")
+
+
+def test_pin_rekey_preserves_other_host_comment_and_crlf(box, tmp_path):
+    ssh = tmp_path / ".ssh"
+    ssh.mkdir()
+    known = ssh / "cao_known_hosts"
+    other = "other ssh-ed25519 QQ== comment\x0ccao-box-1 x\r\n"
+    known.write_text(other, encoding="utf-8", newline="")
+    assert ensure_host_key(box, FakeRunner(), tmp_path)
+    assert known.read_bytes() == (other + "cao-box-1 ssh-ed25519 c2FmZS1rZXk=\r\n").encode("utf-8")
+    assert not ensure_host_key(box, FakeRunner(), tmp_path)
 
 
 @pytest.mark.parametrize(

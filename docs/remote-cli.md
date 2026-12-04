@@ -52,14 +52,17 @@ prompts; `--no-attach` stops after setup and prints the attach and dashboard
 commands. A changed pinned host key stops safely; verify it and use `--rekey`
 to replace it. `connect` never changes text outside its marked SSH blocks and
 does not alter the user's normal `known_hosts`. If an existing box rejects the
-key, it prints the exact public-key environment value needed for manual setup,
+key, it prints the exact `box-settings.env` line needed for manual setup,
 then can install that public key through SSM after confirmation. The remote
 script runs as the box user and appends an absent key only.
 If an existing SSH entry resolves to a different user from the registration,
 connect stops before writing the config or pin. Register with the matching
-`--user` or fix the registration. If the probe or key installation fails after
-writing, connect restores the config and pin it wrote unless another process
-has changed them.
+`--user`, fix the registration, or fix the `Host cao-<box>` entry in
+`~/.ssh/config`. If the SSH probe or key installation fails or you decline
+installation after writing, connect restores only the config and pin it wrote,
+unless another process has changed them. A public key already installed on the
+box stays in `authorized_keys`. If SSH works but a final remote health or
+version check fails, connect keeps the working SSH config and pin.
 
 The first connect and an explicit `--rekey` read the box's host key through SSM
 Run Command; the AWS profile needs `ssm:SendCommand`,

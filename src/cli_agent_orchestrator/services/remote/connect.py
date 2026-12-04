@@ -308,7 +308,11 @@ def _fingerprint(key: str) -> str:
 
 
 def _pin_line(host: str, line: str) -> bool:
-    return re.match(rf"^{re.escape(host)}\s", line) is not None
+    return re.match(rf"^{re.escape(host)}[ \t]", line) is not None
+
+
+def _pin_lines(content: str) -> list[str]:
+    return re.findall(r"[^\n]*\n|[^\n]+\Z", content)
 
 
 def _existing_user(box: RemoteBox, runner: Runner, home: Path) -> str | None:
@@ -349,15 +353,19 @@ def ensure_host_key(
     """Pin one SSM-obtained key, refusing an unexpected replacement."""
     path = home / ".ssh" / "cao_known_hosts"
     host = f"cao-{box.name}"
-    old = path.read_text(encoding="utf-8") if path.exists() else ""
-    matching = [line for line in old.splitlines() if _pin_line(host, line)]
+    if path.exists():
+        with path.open(encoding="utf-8", newline="") as handle:
+            old = handle.read()
+    else:
+        old = ""
+    matching = [line for line in _pin_lines(old) if _pin_line(host, line)]
     if len(matching) > 1:
         raise ConnectError(f"multiple pinned host keys for {host}")
     pinned = None
     if matching:
         try:
             parsed = parse_host_key(matching[0][len(host) + 1 :])
-            if matching[0] == f"{host} {parsed}":
+            if matching[0].rstrip("\r\n") == f"{host} {parsed}":
                 pinned = parsed
         except ConnectError:
             pass
@@ -370,7 +378,7 @@ def ensure_host_key(
         return False
     key = parse_host_key(_run_command(runner, box, "cat /etc/ssh/ssh_host_ed25519_key.pub"))
     desired = f"{host} {key}"
-    if matching and matching[0] == desired:
+    if matching and matching[0].rstrip("\r\n") == desired:
         return False
     if pinned and rekey:
         if tell is None or ask is None:
@@ -379,9 +387,11 @@ def ensure_host_key(
         tell(f"New host key fingerprint for {host}: {_fingerprint(desired)}")
         if not ask(f"Replace changed host key for {host}"):
             raise ConnectError(f"host key replacement for {host} declined")
-    lines = [line for line in old.splitlines() if not _pin_line(host, line)]
-    lines.append(desired)
-    _atomic_write(path, "\n".join(lines) + "\n")
+    remaining = "".join(line for line in _pin_lines(old) if not _pin_line(host, line))
+    newline = "\r\n" if "\r\n" in old else "\n"
+    if remaining and not remaining.endswith("\n"):
+        remaining += newline
+    _atomic_write(path, remaining + desired + newline)
     return True
 
 
@@ -422,9 +432,7 @@ def remove_ssh_artifacts(box: RemoteBox, home: Path) -> bool:
     if known_hosts.exists():
         with known_hosts.open(encoding="utf-8", newline="") as handle:
             original = handle.read()
-        updated = "".join(
-            line for line in original.splitlines(keepends=True) if not _pin_line(host, line)
-        )
+        updated = "".join(line for line in _pin_lines(original) if not _pin_line(host, line))
         if updated != original:
             _atomic_write(known_hosts, updated)
             changed = True
@@ -443,9 +451,10 @@ def has_ssh_artifacts(box: RemoteBox, home: Path) -> bool:
         ):
             return True
     known_hosts = home / ".ssh" / "cao_known_hosts"
-    return known_hosts.exists() and any(
-        _pin_line(host, line) for line in known_hosts.read_text(encoding="utf-8").splitlines()
-    )
+    if not known_hosts.exists():
+        return False
+    with known_hosts.open(encoding="utf-8", newline="") as handle:
+        return any(_pin_line(host, line) for line in _pin_lines(handle.read()))
 
 
 def attach_argv(box: RemoteBox) -> list[str]:
@@ -508,7 +517,8 @@ def connect(
         if existing_user is not None and existing_user != box.user:
             tell(
                 f"FIX  ssh user: cao-{box.name} resolves to {existing_user}, but registration "
-                f"uses {box.user}; pass --user when registering or fix the registration"
+                f"uses {box.user}; pass --user when registering, fix the registration, "
+                f"or fix the Host cao-{box.name} entry in ~/.ssh/config"
             )
             return 1
     key = home / ".ssh" / f"cao-{box.name}_ed25519"
@@ -658,6 +668,7 @@ def _probe(
             )
         tell("FIX  ssh: connection failed")
         return 1
+    mark_ready()
     final_checks = check_box(box, runner, home)
     if any(check.status == "FIX" for check in final_checks):
         for check in final_checks:
@@ -665,9 +676,7 @@ def _probe(
                 tell(check.rendered())
         return 1
     if no_attach:
-        mark_ready()
         for line in ready_lines(box):
             tell(line)
         return 0
-    mark_ready()
     return runner.run_interactive(attach_argv(box)).returncode
