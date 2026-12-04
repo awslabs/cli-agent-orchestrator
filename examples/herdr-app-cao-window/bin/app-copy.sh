@@ -12,8 +12,9 @@ COPY_MARK_KEY=CAOWindowSourceVersion
 COPY_MARKER_FILE=Contents/Resources/cao-window-copy
 COPY_BUNDLE_ID=dev.herdr.app.cao
 HERDR_BUNDLE_ID=dev.herdr.app
-# What Herdr's updater leaves next to the bundle it runs from (seen with Herdr 0.1.19 and 0.1.20): the verified download
+# What Herdr's updater leaves next to the bundle it runs from (seen with Herdr 0.1.19 staging 0.1.20): the verified download
 # and its manifest, which it swaps in when the app quits or installs at the next start, and the bundle it swapped out.
+# With the first two moved away while the app runs, its quit swaps nothing.
 COPY_STAGING_SUFFIXES=".new.noindex .new.json.noindex .old.noindex"
 
 # PlistBuddy lives in /usr/libexec, which is not on PATH; a PlistBuddy on PATH wins (the tests put a stub there).
