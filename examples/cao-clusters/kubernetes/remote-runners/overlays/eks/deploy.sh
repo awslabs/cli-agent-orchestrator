@@ -5,9 +5,11 @@
 #
 # Usage: examples/cao-clusters/kubernetes/remote-runners/overlays/eks/deploy.sh <stack-name>
 #
-# Requires aws, docker, git, kubectl, openssl, python3 and sha256sum, with
-# credentials for the stack's account and region (AWS_REGION) and cluster admin
-# on the cluster (the stack grants it to whoever deployed it).
+# Requires aws, git, kubectl, openssl, python3 and sha256sum, with credentials
+# for the stack's account and region (AWS_REGION) and cluster admin on the
+# cluster (the stack grants it to whoever deployed it). docker is needed only
+# when the image has to be built, that is when the stack's ECR repository has
+# no image with the tag yet; a re-run with an already-pushed tag needs none.
 #
 # Optional:
 #   CAO_BEDROCK_MODEL  model or inference profile for claude_code (default

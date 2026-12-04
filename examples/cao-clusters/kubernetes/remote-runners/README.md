@@ -154,8 +154,11 @@ kubectl --context kind-cao-remote -n cao-remote rollout restart deployment/cao-r
 two-AZ VPC with one NAT gateway, an EKS Auto Mode cluster with Secrets
 encrypted by KMS, the EFS workspace (NFS only from the cluster's nodes), the
 Bedrock role the runners assume through EKS Pod Identity, and a private ECR
-repository. `overlays/eks/deploy.sh` then builds and pushes the image and
-applies the overlay.
+repository. `overlays/eks/deploy.sh` then builds and pushes the image, when
+the repository has no image with its tag yet, and applies the overlay. It
+needs `aws`, `git`, `kubectl`, `openssl`, `python3` and `sha256sum`, and
+`docker` only when it builds the image: a re-run whose image is already
+pushed needs no docker.
 
 ```bash
 export AWS_REGION=ap-southeast-2
