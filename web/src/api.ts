@@ -291,6 +291,7 @@ export interface Terminal {
   session_name: string
   agent_profile: string | null
   status: string | null
+  status_generation?: number | null
   last_active: string | null
 }
 
@@ -1188,10 +1189,19 @@ export const api = {
   },
   getTerminalStatus: (id: string) =>
     fetchJSON<Terminal>(`/terminals/${id}`).then(t => t.status),
+  /** One terminal's record, including its status (the phone agent screen). */
+  getTerminal: (id: string) =>
+    fetchJSON<Terminal>(`/terminals/${encodeURIComponent(id)}`),
   getTerminalOutput: (id: string, mode: 'full' | 'last' = 'full') =>
     fetchJSON<{ output: string; mode: string }>(`/terminals/${id}/output?mode=${mode}`),
-  sendInput: (id: string, message: string) =>
-    fetchJSON<{ success: boolean }>(`/terminals/${id}/input?message=${encodeURIComponent(message)}`, { method: 'POST' }),
+  sendInput: (id: string, message: string, refuseIfWaiting = false) =>
+    fetchJSON<{ success: boolean }>(`/terminals/${id}/input?message=${encodeURIComponent(message)}${refuseIfWaiting ? '&refuse_if_waiting=true' : ''}`, { method: 'POST' }),
+  getPromptOptions: (id: string) =>
+    fetchJSON<{ answers: string[] }>(`/terminals/${encodeURIComponent(id)}/answer-options`),
+  answerPrompt: (id: string, action: { answer: string } | { key: string }, statusGeneration: number) =>
+    fetchJSON<{ success: boolean }>(`/terminals/${encodeURIComponent(id)}/answer`, { method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ...action, status_generation: statusGeneration }),
+    }),
   exitTerminal: (id: string) =>
     fetchJSON<{ success: boolean }>(`/terminals/${id}/exit`, { method: 'POST' }),
   deleteTerminal: async (id: string) => {

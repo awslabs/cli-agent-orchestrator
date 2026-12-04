@@ -218,3 +218,71 @@ def test_the_two_create_calls_are_the_only_opt_ins_to_directory_creation():
 def test_the_parser_fails_loudly_on_an_unknown_client_function():
     with pytest.raises(AssertionError, match="not found"):
         client_request("noSuchClientFunction")
+
+
+# The keys the phone answer bar sends, read from the component itself so a
+# renamed or added key is checked against the route's allowlist here.
+MESSAGE_BAR_TSX = API_TS.parent / "components" / "mobile" / "MessageBar.tsx"
+PHONE_KEYS = re.findall(r"key: '([A-Za-z0-9-]+)'", MESSAGE_BAR_TSX.read_text(encoding="utf-8"))
+
+
+class TestPhoneAnswerBarKeys:
+    """``MessageBar``'s guarded key replies -> ``api.answerPrompt`` -> ``/answer``."""
+
+    def test_the_client_posts_the_key_route(self):
+        method, template = client_request("answerPrompt")
+        assert method == "POST"
+        assert template == "/terminals/${encodeURIComponent(id)}/answer"
+        source = API_TS.read_text(encoding="utf-8")
+        assert "body: JSON.stringify({ ...action, status_generation: statusGeneration })" in source
+        assert (
+            "api.answerPrompt(terminalId, { key: k.key }, statusGeneration)"
+            in MESSAGE_BAR_TSX.read_text(encoding="utf-8")
+        )
+
+    def test_the_options_route_is_the_bars_only_chip_source(self, client):
+        method, template = client_request("getPromptOptions")
+        assert (method, template) == ("GET", "/terminals/${encodeURIComponent(id)}/answer-options")
+        assert "api.getPromptOptions(terminalId)" in MESSAGE_BAR_TSX.read_text(encoding="utf-8")
+        with patch("cli_agent_orchestrator.api.main.terminal_service") as service:
+            service.get_terminal.return_value = {
+                "status": "waiting_user_answer",
+                "provider": "unknown",
+                "status_generation": 7,
+            }
+            response = client.get(render(template, {"id": "c0ffee01"}))
+            assert response.status_code == 200
+            assert response.json() == {"answers": []}
+
+    def test_the_answer_bar_sends_the_keys_a_phone_keyboard_lacks(self):
+        # Guards the regex above: if it stops matching, the route test below
+        # would silently check nothing.
+        assert sorted(PHONE_KEYS) == ["Down", "Enter", "Escape", "Up"]
+
+    @pytest.mark.parametrize("key", PHONE_KEYS)
+    def test_the_shipped_request_is_accepted_by_the_real_route(self, client, key):
+        from cli_agent_orchestrator.api.main import _answered_generations
+
+        _answered_generations.pop("c0ffee01", None)
+        method, template = client_request("answerPrompt")
+        url = render(template, {"id": "c0ffee01"})
+        with patch("cli_agent_orchestrator.api.main.terminal_service") as service:
+            service.get_terminal.return_value = {
+                "status": "waiting_user_answer",
+                "provider": "hermes",
+                "status_generation": 7,
+            }
+            response = client.request(method, url, json={"key": key, "status_generation": 7})
+        assert response.status_code == 200, (url, response.text)
+        assert response.json()["success"] is True
+        service.send_special_key.assert_called_once_with("c0ffee01", key)
+
+    def test_a_key_outside_the_tmux_names_is_refused(self, client):
+        # Why the bar sends "Escape", not the "Esc" it shows: the route takes
+        # tmux key names only and refuses anything else before touching tmux.
+        method, template = client_request("answerPrompt")
+        url = render(template, {"id": "c0ffee01"})
+        with patch("cli_agent_orchestrator.api.main.terminal_service") as service:
+            response = client.request(method, url, json={"key": "Esc", "status_generation": 7})
+        assert response.status_code == 400, response.text
+        service.send_special_key.assert_not_called()
