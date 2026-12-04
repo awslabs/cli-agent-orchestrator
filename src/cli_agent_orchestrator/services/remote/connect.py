@@ -15,7 +15,7 @@ import time
 from pathlib import Path
 from typing import Callable
 
-from .checks import check_box
+from .checks import _ssh_options, check_box
 from .registry import RemoteBox
 from .runner import Runner, RunResult
 
@@ -141,7 +141,7 @@ def _check_ssh_config(box: RemoteBox, home: Path) -> None:
     if config.is_symlink() and not path.exists():
         raise ConnectError("SSH config link has no target")
     if path.exists():
-        with path.open(encoding="utf-8", newline="") as handle:
+        with path.open(encoding="utf-8", errors="surrogateescape", newline="") as handle:
             content = handle.read()
         host = f"cao-{box.name}"
         _managed_spans(content, (host, f"{host}-dash"))
@@ -307,6 +307,37 @@ def _fingerprint(key: str) -> str:
     return "SHA256:" + base64.b64encode(digest).decode("ascii").rstrip("=")
 
 
+def _pin_line(host: str, line: str) -> bool:
+    return re.match(rf"^{re.escape(host)}\s", line) is not None
+
+
+def _existing_user(box: RemoteBox, runner: Runner, home: Path) -> str | None:
+    config = home / ".ssh" / "config"
+    if not config.exists():
+        return None
+    content = config.read_bytes().decode("utf-8", errors="surrogateescape")
+    host = f"cao-{box.name}"
+    spans = _managed_spans(content, (host, f"{host}-dash"))
+    temporary = None
+    try:
+        command = ["ssh", "-o", "ForwardAgent=no", "-G"]
+        if spans:
+            fd, temporary = tempfile.mkstemp(prefix=".cao-check-", dir=config.resolve().parent)
+            with os.fdopen(fd, "w", encoding="utf-8", errors="surrogateescape") as handle:
+                handle.write(_without_spans(content, spans))
+            command.extend(["-F", temporary])
+        result = runner.run([*command, host])
+        options = _ssh_options(result)
+        if result.returncode or not options.get("hostname"):
+            raise ConnectError(f"cannot resolve SSH config for {host} without CAO's managed blocks")
+        if options["hostname"] != [box.instance_id]:
+            return None
+        return options.get("user", [None])[0]
+    finally:
+        if temporary is not None:
+            os.unlink(temporary)
+
+
 def ensure_host_key(
     box: RemoteBox,
     runner: Runner,
@@ -319,7 +350,7 @@ def ensure_host_key(
     path = home / ".ssh" / "cao_known_hosts"
     host = f"cao-{box.name}"
     old = path.read_text(encoding="utf-8") if path.exists() else ""
-    matching = [line for line in old.splitlines() if re.match(rf"^{re.escape(host)}\s", line)]
+    matching = [line for line in old.splitlines() if _pin_line(host, line)]
     if len(matching) > 1:
         raise ConnectError(f"multiple pinned host keys for {host}")
     pinned = None
@@ -348,7 +379,7 @@ def ensure_host_key(
         tell(f"New host key fingerprint for {host}: {_fingerprint(desired)}")
         if not ask(f"Replace changed host key for {host}"):
             raise ConnectError(f"host key replacement for {host} declined")
-    lines = [line for line in old.splitlines() if not re.match(rf"^{re.escape(host)}\s", line)]
+    lines = [line for line in old.splitlines() if not _pin_line(host, line)]
     lines.append(desired)
     _atomic_write(path, "\n".join(lines) + "\n")
     return True
@@ -391,7 +422,9 @@ def remove_ssh_artifacts(box: RemoteBox, home: Path) -> bool:
     if known_hosts.exists():
         with known_hosts.open(encoding="utf-8", newline="") as handle:
             original = handle.read()
-        updated = re.sub(rf"(?m)^{re.escape(host)} [^\r\n]*(?:\r?\n|$)", "", original)
+        updated = "".join(
+            line for line in original.splitlines(keepends=True) if not _pin_line(host, line)
+        )
         if updated != original:
             _atomic_write(known_hosts, updated)
             changed = True
@@ -411,7 +444,7 @@ def has_ssh_artifacts(box: RemoteBox, home: Path) -> bool:
             return True
     known_hosts = home / ".ssh" / "cao_known_hosts"
     return known_hosts.exists() and any(
-        line.startswith(f"{host} ") for line in known_hosts.read_text(encoding="utf-8").splitlines()
+        _pin_line(host, line) for line in known_hosts.read_text(encoding="utf-8").splitlines()
     )
 
 
@@ -470,6 +503,14 @@ def connect(
         ):
             return 1
     _check_ssh_config(box, home)
+    if any(check.name == "ssh-config" and check.status == "OK" for check in checks):
+        existing_user = _existing_user(box, runner, home)
+        if existing_user is not None and existing_user != box.user:
+            tell(
+                f"FIX  ssh user: cao-{box.name} resolves to {existing_user}, but registration "
+                f"uses {box.user}; pass --user when registering or fix the registration"
+            )
+            return 1
     key = home / ".ssh" / f"cao-{box.name}_ed25519"
     if not key.exists():
         action = f"Create SSH key {key.name}"
@@ -501,14 +542,13 @@ def connect(
             return 1
         raise
     written_config: tuple[bytes | None, bytes] | None = None
+    written_pin = known_hosts.read_bytes() if pin_changed else None
 
     def record_config_write(previous: bytes | None, written: bytes) -> None:
         nonlocal written_config
         written_config = (previous, written)
 
-    try:
-        update_ssh_config(box, home, on_write=record_config_write)
-    except Exception:
+    def restore_files() -> None:
         if written_config is not None:
             previous_config, written = written_config
             if config.exists() and config.read_bytes() == written:
@@ -519,11 +559,55 @@ def connect(
             else:
                 tell("Warning: SSH config changed after CAO wrote it; leaving it untouched")
         if pin_changed:
-            if previous_pin is None:
-                known_hosts.unlink(missing_ok=True)
+            if known_hosts.exists() and known_hosts.read_bytes() == written_pin:
+                if previous_pin is None:
+                    known_hosts.unlink()
+                else:
+                    _atomic_write(known_hosts, previous_pin.decode("utf-8"))
             else:
-                _atomic_write(known_hosts, previous_pin.decode("utf-8"))
+                tell("Warning: host key pin changed after CAO wrote it; leaving it untouched")
+
+    try:
+        update_ssh_config(box, home, on_write=record_config_write)
+    except Exception:
+        restore_files()
         raise
+    return _probe_and_attach(box, runner, home, ask, tell, no_attach, key, restore_files)
+
+
+def _probe_and_attach(
+    box: RemoteBox,
+    runner: Runner,
+    home: Path,
+    ask: Ask,
+    tell: Tell,
+    no_attach: bool,
+    key: Path,
+    restore_files: Callable[[], None],
+) -> int:
+    successful = False
+
+    def mark_ready() -> None:
+        nonlocal successful
+        successful = True
+
+    try:
+        return _probe(box, runner, home, ask, tell, no_attach, key, mark_ready)
+    finally:
+        if not successful:
+            restore_files()
+
+
+def _probe(
+    box: RemoteBox,
+    runner: Runner,
+    home: Path,
+    ask: Ask,
+    tell: Tell,
+    no_attach: bool,
+    key: Path,
+    mark_ready: Callable[[], None],
+) -> int:
     ssh = runner.run(
         ["ssh", "-o", "ForwardAgent=no", "-o", "BatchMode=yes", f"cao-{box.name}", "true"]
     )
@@ -545,7 +629,7 @@ def connect(
             tell(f"FIX  ssh key: public key {public_path.name} is missing")
             return 1
         public_key = parse_public_key(public_path.read_text(encoding="utf-8"))
-        tell(f"BOX_SSH_PUBLIC_KEY='{public_key}'")
+        tell(f"BOX_SSH_PUBLIC_KEY={public_key}")
         action = f"Install SSH public key for {box.user} through SSM Run Command"
         tell(action)
         if not ask(action):
@@ -581,7 +665,9 @@ def connect(
                 tell(check.rendered())
         return 1
     if no_attach:
+        mark_ready()
         for line in ready_lines(box):
             tell(line)
         return 0
+    mark_ready()
     return runner.run_interactive(attach_argv(box)).returncode

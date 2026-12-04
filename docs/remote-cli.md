@@ -37,6 +37,11 @@ Its AWS and SSH calls are read-only. It does not run `aws sso login`,
 
 ## Connect (experimental)
 
+A marker is a `# >>> cao remote:` / `# <<< cao remote:` pair delimiting CAO's
+entries in `~/.ssh/config`. A pin is the box's trusted host key in
+`~/.ssh/cao_known_hosts`. Fail closed means malformed markers stop setup rather
+than risking edits to unrelated SSH entries.
+
 `cao remote connect <box>` first prints the same checks as `check`, then asks
 before it runs AWS SSO login, creates a missing SSH key, writes CAO-owned SSH
 config blocks, or pins a host key obtained through SSM. The shared dashboard host
@@ -50,6 +55,11 @@ does not alter the user's normal `known_hosts`. If an existing box rejects the
 key, it prints the exact public-key environment value needed for manual setup,
 then can install that public key through SSM after confirmation. The remote
 script runs as the box user and appends an absent key only.
+If an existing SSH entry resolves to a different user from the registration,
+connect stops before writing the config or pin. Register with the matching
+`--user` or fix the registration. If the probe or key installation fails after
+writing, connect restores the config and pin it wrote unless another process
+has changed them.
 
 The first connect and an explicit `--rekey` read the box's host key through SSM
 Run Command; the AWS profile needs `ssm:SendCommand`,
@@ -59,12 +69,17 @@ unless `--rekey` is set.
 Managed SSH hosts disable `UpdateHostKeys` so OpenSSH cannot add other keys
 under the single pinned host-key alias.
 
-A marker is a `# >>> cao remote:` / `# <<< cao remote:` pair delimiting CAO's entries in `~/.ssh/config`. A pin is the box's trusted host key in `~/.ssh/cao_known_hosts`. Fail closed means malformed markers stop setup rather than risking edits to unrelated SSH entries. The key files are `~/.ssh/cao-<box>_ed25519` and `~/.ssh/cao-<box>_ed25519.pub`. Whenever CAO changes a non-empty SSH config, `config.cao-backup` holds its previous contents next to that config file (next to the resolved target if `~/.ssh/config` is a symlink).
+The key files are `~/.ssh/cao-<box>_ed25519` and
+`~/.ssh/cao-<box>_ed25519.pub`. Whenever CAO changes a non-empty SSH config,
+`config.cao-backup` holds its previous contents next to that config file
+(next to the resolved target if `~/.ssh/config` is a symlink).
 
 `cao remote remove <box>` unregisters the box. If its managed SSH blocks or
 CAO host-key entry exist, it first offers to remove only those entries; `--yes`
 accepts that cleanup. A corrupt registration can still be removed by its valid
-name; SSH cleanup is skipped for corrupt registrations without a warning, so inspect
-the marker lines in `~/.ssh/config`, `~/.ssh/cao_known_hosts`, the CAO key files and `config.cao-backup` next to the config file or its symlink target manually. Declining SSH cleanup leaves the registration in place.
+name. SSH cleanup is skipped for corrupt registrations without a warning.
+Inspect the marker lines in `~/.ssh/config`, `~/.ssh/cao_known_hosts`, the CAO
+key files and `config.cao-backup` next to the config file or its symlink target
+manually. Declining SSH cleanup leaves the registration in place.
 If the SSH config cannot be read, removal still unregisters the box and warns
 you to inspect those SSH artifacts manually.

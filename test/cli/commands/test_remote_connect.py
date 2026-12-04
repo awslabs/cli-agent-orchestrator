@@ -779,7 +779,150 @@ def test_pinned_host_skips_root_ssm_read(box, tmp_path):
     assert any("send-command" in command for command in runner.argv)
 
 
-@pytest.mark.parametrize("damage", ["markers", "encoding", "read_only_symlink"])
+def test_existing_custom_user_stops_before_writing(box, tmp_path):
+    ssh = tmp_path / ".ssh"
+    ssh.mkdir()
+    config = ssh / "config"
+    original = f"Host cao-{box.name}\n  HostName {box.instance_id}\n  User custom-user\n"
+    config.write_text(original, encoding="utf-8")
+    (ssh / f"cao-{box.name}_ed25519").write_text("private", encoding="utf-8")
+    runner = CheckRunner(box, tmp_path)
+    original_run = runner.run
+
+    def resolved_user(argv, timeout=15.0):
+        result = original_run(argv, timeout)
+        if tuple(argv[:4]) == ("ssh", "-o", "ForwardAgent=no", "-G"):
+            first_user = "cao-herdr" if "(managed by CAO" in config.read_text() else "custom-user"
+            return RunResult(0, result.stdout + f"user {first_user}\n")
+        if argv[0] == "ssh" and "true" in argv and "(managed by CAO" in config.read_text():
+            return RunResult(255, stderr="Permission denied (publickey).")
+        return result
+
+    runner.run = resolved_user
+    messages = []
+    assert connect(box, runner, tmp_path, lambda _: True, messages.append, no_attach=True) == 1
+    assert any("custom-user" in line and box.user in line and "--user" in line for line in messages)
+    assert config.read_text(encoding="utf-8") == original
+    assert not (ssh / "cao_known_hosts").exists()
+
+
+@pytest.mark.parametrize("failure", ["probe", "install"])
+def test_post_write_failure_restores_config_and_pin(box, tmp_path, monkeypatch, failure):
+    monkeypatch.setattr("cli_agent_orchestrator.services.remote.connect.check_box", lambda *_: [])
+    ssh = tmp_path / ".ssh"
+    ssh.mkdir()
+    config = ssh / "config"
+    original = "Host personal\n  HostName example.test\n"
+    config.write_text(original, encoding="utf-8")
+    known = ssh / "cao_known_hosts"
+    original_pin = "other ssh-ed25519 c2FmZS1rZXk=\n"
+    known.write_text(original_pin, encoding="utf-8")
+    (ssh / f"cao-{box.name}_ed25519").write_text("private", encoding="utf-8")
+    (ssh / f"cao-{box.name}_ed25519.pub").write_text(
+        "ssh-ed25519 cHVibGljLWtleQ== workstation", encoding="utf-8"
+    )
+    runner = FakeRunner()
+    original_run = runner.run
+
+    def failing(argv, timeout=15.0):
+        if argv[0] == "ssh" and "true" in argv:
+            return RunResult(
+                255,
+                stderr=(
+                    "Permission denied (publickey)."
+                    if failure == "install"
+                    else "Connection refused"
+                ),
+            )
+        return original_run(argv, timeout)
+
+    monkeypatch.setattr(runner, "run", failing)
+    if failure == "install":
+
+        def install_failed(*_):
+            raise ConnectError("install failed")
+
+        monkeypatch.setattr(
+            "cli_agent_orchestrator.services.remote.connect.install_public_key", install_failed
+        )
+    messages = []
+    assert connect(box, runner, tmp_path, lambda _: True, messages.append, no_attach=True) == 1
+    assert config.read_text(encoding="utf-8") == original
+    assert known.read_text(encoding="utf-8") == original_pin
+
+
+def test_matching_existing_user_connects(box, tmp_path):
+    ssh = tmp_path / ".ssh"
+    ssh.mkdir()
+    config = ssh / "config"
+    config.write_text(
+        f"Host cao-{box.name}\n  HostName {box.instance_id}\n  User {box.user}\n",
+        encoding="utf-8",
+    )
+    (ssh / f"cao-{box.name}_ed25519").write_text("private", encoding="utf-8")
+    runner = CheckRunner(box, tmp_path)
+    original_run = runner.run
+
+    def resolved_user(argv, timeout=15.0):
+        result = original_run(argv, timeout)
+        if tuple(argv[:4]) == ("ssh", "-o", "ForwardAgent=no", "-G"):
+            return RunResult(0, result.stdout + f"user {box.user}\n")
+        return result
+
+    runner.run = resolved_user
+    assert connect(box, runner, tmp_path, lambda _: True, lambda _: None, no_attach=True) == 0
+    assert "(managed by CAO" in config.read_text(encoding="utf-8")
+    assert (ssh / "cao_known_hosts").exists()
+
+
+def test_stale_managed_block_does_not_hide_custom_user(box, tmp_path):
+    ssh = tmp_path / ".ssh"
+    ssh.mkdir()
+    config = ssh / "config"
+    config.write_text(
+        f"Host cao-{box.name}\n  HostName {box.instance_id}\n  User custom-user\n",
+        encoding="utf-8",
+    )
+    update_ssh_config(box, tmp_path)
+    before = config.read_bytes()
+    (ssh / f"cao-{box.name}_ed25519").write_text("private", encoding="utf-8")
+    runner = CheckRunner(box, tmp_path)
+    original_run = runner.run
+
+    def resolved_user(argv, timeout=15.0):
+        result = original_run(argv, timeout)
+        if tuple(argv[:4]) == ("ssh", "-o", "ForwardAgent=no", "-G"):
+            user = "custom-user" if "-F" in argv else box.user
+            return RunResult(0, result.stdout + f"user {user}\n")
+        return result
+
+    runner.run = resolved_user
+    messages = []
+    assert connect(box, runner, tmp_path, lambda _: True, messages.append, no_attach=True) == 1
+    assert any("custom-user" in message and "--user" in message for message in messages)
+    assert config.read_bytes() == before
+    assert not (ssh / "cao_known_hosts").exists()
+
+
+def test_non_utf8_config_cli_connects(box, tmp_path, monkeypatch):
+    from cli_agent_orchestrator.services.remote import registry
+
+    monkeypatch.setattr(registry, "CAO_HOME_DIR", tmp_path / "cao")
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    registry.save(box)
+    runner = CheckRunner(box, tmp_path)
+    monkeypatch.setattr("cli_agent_orchestrator.cli.commands.remote.Runner", lambda: runner)
+    ssh = tmp_path / ".ssh"
+    ssh.mkdir()
+    config = ssh / "config"
+    config.write_bytes(b"Host personal\n  HostName caf\xe9.test\n")
+    (ssh / f"cao-{box.name}_ed25519").write_text("private", encoding="utf-8")
+    result = CliRunner().invoke(cli, ["remote", "connect", box.name, "--yes", "--no-attach"])
+    assert result.exit_code == 0, result.output
+    assert b"caf\xe9.test" in config.read_bytes()
+
+
+@pytest.mark.parametrize("damage", ["markers", "read_only_symlink"])
 def test_unusable_config_stops_before_root_read(box, tmp_path, damage):
     ssh = tmp_path / ".ssh"
     ssh.mkdir()
@@ -809,19 +952,16 @@ def test_unusable_config_stops_before_root_read(box, tmp_path, damage):
     assert not (ssh / "config.cao-backup").exists()
 
 
-def test_unusable_config_does_not_create_missing_key(box, tmp_path):
+def test_non_utf8_config_preserved_on_connect(box, tmp_path):
     ssh = tmp_path / ".ssh"
     ssh.mkdir()
     (ssh / "config").write_bytes(b"\xff")
     runner = CheckRunner(box, tmp_path)
-    with pytest.raises(UnicodeError):
-        connect(box, runner, tmp_path, lambda _: True, lambda _: None, no_attach=True)
-    assert runner.interactive == []
-    assert not any("send-command" in command for command in runner.argv)
-    assert sorted(path.name for path in ssh.iterdir()) == ["config"]
+    assert connect(box, runner, tmp_path, lambda _: True, lambda _: None, no_attach=True) == 0
+    assert (ssh / "config").read_bytes().endswith(b"\xff")
 
 
-@pytest.mark.parametrize("damage", ["markers", "encoding", "read_only_symlink"])
+@pytest.mark.parametrize("damage", ["markers", "read_only_symlink"])
 def test_unusable_config_cli_exits_cleanly(box, tmp_path, monkeypatch, damage):
     from cli_agent_orchestrator.services.remote import registry
 
@@ -1546,7 +1686,7 @@ def test_public_key_denial_prints_key_and_no_consent_does_not_send_command(
         messages.append,
         no_attach=True,
     )
-    assert f"BOX_SSH_PUBLIC_KEY='{public}'" in messages
+    assert f"BOX_SSH_PUBLIC_KEY={public}" in messages
     assert not any("authorized_keys" in " ".join(argv) for argv in runner.argv)
 
 
@@ -1661,6 +1801,30 @@ def test_remote_remove_no_input_keeps_registration_and_entries(box, tmp_path, mo
     assert result.exit_code == 1
     assert registry.load(box.name) == box
     assert config.read_bytes() == before
+
+
+@pytest.mark.parametrize("separator", [" ", "\t"])
+def test_remote_remove_pin_only_requires_consent(box, tmp_path, monkeypatch, separator):
+    from cli_agent_orchestrator.services.remote import registry
+
+    monkeypatch.setattr(registry, "CAO_HOME_DIR", tmp_path / "cao")
+    monkeypatch.setattr("cli_agent_orchestrator.cli.commands.remote.Path.home", lambda: tmp_path)
+    registry.save(box)
+    ssh = tmp_path / ".ssh"
+    ssh.mkdir()
+    (ssh / "config").write_text("Host personal\n  User me\n", encoding="utf-8")
+    known = ssh / "cao_known_hosts"
+    original = f"cao-{box.name}{separator}ssh-ed25519 c2FmZS1rZXk=\nother ssh-ed25519 b3RoZXI=\n"
+    known.write_text(original, encoding="utf-8")
+    declined = CliRunner().invoke(cli, ["remote", "remove", box.name], input="n\n")
+    assert declined.exit_code == 1
+    assert "remove" in declined.output.lower()
+    assert registry.load(box.name) == box
+    assert known.read_text(encoding="utf-8") == original
+    approved = CliRunner().invoke(cli, ["remote", "remove", box.name, "--yes"])
+    assert approved.exit_code == 0
+    assert known.read_text(encoding="utf-8") == "other ssh-ed25519 b3RoZXI=\n"
+    assert (ssh / "config").read_text(encoding="utf-8") == "Host personal\n  User me\n"
 
 
 def test_runtime_connect_error_is_exit_one(box, tmp_path, monkeypatch):
