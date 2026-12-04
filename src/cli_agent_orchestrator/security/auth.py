@@ -22,6 +22,13 @@ Two opt-in modes turn enforcement on:
   local users or agents: one exported variable both enables enforcement and is
   the credential CAO's clients forward, so nothing else needs configuring.
 
+In either mode there is one more credential, on one route (issue #829):
+``POST /terminals/run-step`` also accepts the **run token** of a script-tier
+workflow run (``security/run_tokens.py``), for that run and generation only and
+with write scope. :func:`get_run_step_caller` is the only place that resolves
+it; every other route goes through :func:`get_current_scopes`, which does not
+know run tokens and answers one with 401.
+
 The implementation is a **generic OAuth 2.1** one:
 all load-bearing standards (RFC 9728 Protected Resource Metadata, RFC 8693 Token
 Exchange, RFC 8707 Resource Indicators) are established IETF RFCs. Auth0 is
@@ -31,7 +38,8 @@ Auth0-specific behavior is hard-depended on.
 
 **Boundary note:** this module must NOT import ``clients.tmux`` or
 ``clients.database`` (it is imported by ``mcp_server/app_tools.py``, which sits
-behind the HTTP-only guard). It depends only on ``constants`` and ``pyjwt``.
+behind the HTTP-only guard). It depends only on ``constants``, ``pyjwt`` and
+``security.run_tokens``, which itself imports nothing from CAO.
 
 **Config note (issue #357):** ``AUTH0_DOMAIN``/``CAO_AUTH_JWKS_URI``/
 ``CAO_AUTH_AUDIENCE``/``CAO_AUTH_ISSUER`` are **env-var only** here — the
@@ -46,6 +54,7 @@ import hmac
 import logging
 import os
 import threading
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, List, Optional, cast
 
@@ -54,6 +63,8 @@ from fastapi import Depends, Header, HTTPException, status
 from jwt import PyJWKClient, PyJWKClientError
 
 from cli_agent_orchestrator.constants import API_BASE_URL
+from cli_agent_orchestrator.security import run_tokens
+from cli_agent_orchestrator.security.run_tokens import RunTokenGrant
 
 logger = logging.getLogger(__name__)
 
@@ -495,7 +506,90 @@ async def get_current_scopes(
         )
 
 
-def require_any_scope(*required: str) -> Callable[..., Any]:
+# --- run-step caller: operator bearer or run token (issue #829) -----------
+
+_RUN_TOKEN_REFUSED = (
+    "run token is not valid: its workflow run ended, was resumed or cancelled, "
+    "or the server restarted"
+)
+
+
+@dataclass(frozen=True)
+class RunStepCaller:
+    """Who is calling ``POST /terminals/run-step``.
+
+    ``run_grant`` is set when the caller presented a run token. The route then
+    serves the request only for the run and generation the grant names.
+    """
+
+    scopes: List[str]
+    run_grant: Optional[RunTokenGrant] = None
+
+
+async def get_run_step_caller(
+    authorization: Optional[str] = Header(default=None),
+) -> RunStepCaller:
+    """FastAPI dependency for ``POST /terminals/run-step`` ONLY.
+
+    It authenticates like :func:`get_current_scopes`, with one addition: a live
+    run token (``security/run_tokens.py``) is accepted and grants write scope.
+    That token is what the script of a script-tier workflow run holds in place
+    of the operator's bearer.
+
+    Do not use this on another route. Every other route resolves its caller
+    through :func:`get_current_scopes`, which does not know run tokens and so
+    answers one with 401. That is what keeps a run token from reading state,
+    approving a plan or deleting a terminal.
+
+    A bearer that is written like a run token but is not live gets a 401 that
+    says so. A request with no bearer or with any other invalid bearer gets the
+    same 401 as on every other route.
+
+    Everything except the run token goes through :func:`get_current_scopes`
+    itself, not a copy of it: a check added there (a revocation list, audit
+    logging, a new mode) then applies to run-step as well. It is called as a
+    plain function, not through ``Depends``, so an entry for it in
+    ``app.dependency_overrides`` does not reach run-step; a test that needs to
+    replace the verifier for this route overrides this dependency instead.
+    """
+
+    # Run tokens exist only while authentication is on, so with it off the
+    # bearer is not read here at all.
+    token = _extract_bearer(authorization) if is_auth_enabled() else None
+    if token:
+        grant = run_tokens.resolve(token)
+        if grant is not None:
+            return RunStepCaller(scopes=[SCOPE_WRITE], run_grant=grant)
+    try:
+        return RunStepCaller(scopes=await get_current_scopes(authorization))
+    except HTTPException as exc:
+        # The general verifier has refused the bearer. If it is written like a
+        # run token, say why a run token stops working instead of reporting a
+        # local-token or JWT mismatch. Status and headers stay the verifier's.
+        if (
+            exc.status_code == status.HTTP_401_UNAUTHORIZED
+            and token
+            and run_tokens.has_run_token_shape(token)
+        ):
+            raise HTTPException(
+                status_code=exc.status_code,
+                detail=_RUN_TOKEN_REFUSED,
+                headers=exc.headers,
+            ) from None
+        raise
+
+
+async def get_run_step_scopes(
+    caller: RunStepCaller = Depends(get_run_step_caller),
+) -> List[str]:
+    """The scope set of the run-step caller, for :func:`require_any_scope`."""
+
+    return caller.scopes
+
+
+def require_any_scope(
+    *required: str, scopes_from: Callable[..., Any] = get_current_scopes
+) -> Callable[..., Any]:
     """FastAPI dependency factory enforcing the caller holds >=1 of ``required``.
 
     Returns a dependency that resolves the caller's scopes via
@@ -504,11 +598,15 @@ def require_any_scope(*required: str) -> Callable[..., Any]:
     already returns 401 on a missing/invalid token, so this adds the missing
     *authorization* layer on top of authentication.
 
+    ``scopes_from`` replaces ``get_current_scopes`` as the source of the scope
+    set. The run-step route passes :func:`get_run_step_scopes`; no other route
+    passes anything.
+
     Default-off: when auth is disabled the granted set is the full taxonomy, so
     the check always passes and behavior is byte-for-byte unchanged.
     """
 
-    async def _dep(scopes: List[str] = Depends(get_current_scopes)) -> List[str]:
+    async def _dep(scopes: List[str] = Depends(scopes_from)) -> List[str]:
         if is_auth_enabled() and not any(scope in scopes for scope in required):
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
