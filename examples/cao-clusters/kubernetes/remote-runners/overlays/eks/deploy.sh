@@ -156,27 +156,27 @@ if [ "${CAO_EKS_SANDBOX:-}" = 1 ]; then
 fi
 
 # The registry login and push (step 1) use a private DOCKER_CONFIG, which has
-# none of the user's docker contexts: with a context, the build would go to its
-# daemon and the push to the default one. So the selected context
-# (DOCKER_CONTEXT, or the current one) is resolved once, here, to its endpoint,
-# which is exported as DOCKER_HOST for all three; DOCKER_CONTEXT is then unset,
-# so no docker version can pick another daemon from it. An explicit DOCKER_HOST
-# is kept as given (docker itself prefers it to DOCKER_CONTEXT). A tcp://
-# endpoint may need the context's TLS settings, which DOCKER_HOST does not
-# carry: refused, before anything is built or applied.
+# none of the user's docker contexts, while the build uses the user's own
+# config. Left to themselves the two could pick different daemons: the build
+# the user's current context, the push the private config's default. So the
+# selected context (DOCKER_CONTEXT, or the current one, `default` included) is
+# always resolved, here, to an explicit endpoint, which is exported as
+# DOCKER_HOST for all three; DOCKER_CONTEXT is then unset, so nothing can pick
+# another daemon from it. An explicit DOCKER_HOST is kept as given (docker
+# itself prefers it to DOCKER_CONTEXT). A tcp:// endpoint may need the
+# context's TLS settings, which DOCKER_HOST does not carry: refused, before
+# anything is built or applied.
 if [ -z "${DOCKER_HOST:-}" ]; then
   context="$(docker context show)"
-  if [ "${context}" != default ]; then
-    endpoint="$(docker context inspect "${context}" --format '{{.Endpoints.docker.Host}}')"
-    case "${endpoint}" in
-      unix://*|npipe://*|ssh://*) export DOCKER_HOST="${endpoint}" ;;
-      *)
-        echo "refusing: the docker context ${context} uses ${endpoint:-no endpoint}, which may need" >&2
-        echo "the context's TLS settings; the registry login and push cannot use them." >&2
-        echo "Set DOCKER_HOST (and DOCKER_TLS_VERIFY, DOCKER_CERT_PATH) instead." >&2
-        exit 1 ;;
-    esac
-  fi
+  endpoint="$(docker context inspect "${context}" --format '{{.Endpoints.docker.Host}}')"
+  case "${endpoint}" in
+    unix://*|npipe://*|ssh://*) export DOCKER_HOST="${endpoint}" ;;
+    *)
+      echo "refusing: the docker context ${context} uses ${endpoint:-no endpoint}, which may need" >&2
+      echo "the context's TLS settings; the registry login and push cannot use them." >&2
+      echo "Set DOCKER_HOST (and DOCKER_TLS_VERIFY, DOCKER_CERT_PATH) instead." >&2
+      exit 1 ;;
+  esac
 fi
 unset DOCKER_CONTEXT
 

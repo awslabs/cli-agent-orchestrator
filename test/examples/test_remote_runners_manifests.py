@@ -1724,15 +1724,30 @@ def test_a_sandbox_deploy_stops_when_the_efs_driver_cannot_be_read(deploy):
     assert not (deploy.state / "kubectl.argv").exists()
 
 
-def _docker_env(state):
-    """Per docker command, its DOCKER_HOST and DOCKER_CONTEXT (the last call wins)."""
+def _docker_calls(state):
+    """Per docker command, its DOCKER_HOST, DOCKER_CONTEXT and the daemon it
+    reached as the stub resolves it (the last call of each command wins)."""
     path = state / "docker.host"
     lines = path.read_text().splitlines() if path.exists() else []
     out = {}
     for line in lines:
-        command, host, context = line.split(" ", 2)
-        out[command] = (host.removeprefix("DOCKER_HOST="), context.removeprefix("DOCKER_CONTEXT="))
+        command, host, context, daemon = line.split(" ", 3)
+        out[command] = (
+            host.removeprefix("DOCKER_HOST="),
+            context.removeprefix("DOCKER_CONTEXT="),
+            daemon.removeprefix("daemon="),
+        )
     return out
+
+
+def _docker_env(state):
+    return {c: (host, context) for c, (host, context, _) in _docker_calls(state).items()}
+
+
+def _daemons(state):
+    """The daemon each of build, login and push reached."""
+    calls = _docker_calls(state)
+    return {c: calls[c][2] for c in ("build", "login", "push")}
 
 
 def _docker_hosts(state):
@@ -1771,8 +1786,46 @@ def test_an_explicit_docker_host_wins_over_docker_context(deploy):
 def test_docker_context_default_uses_the_default_daemon(deploy):
     done = deploy(CAO_IMAGE_TAG="", DOCKER_CONTEXT="default")
     assert done.returncode == 0, done.stderr
-    assert "context inspect" not in _argv(deploy.state, "docker")
-    _image_commands_use_one_daemon(deploy.state, "")
+    assert "context inspect default" in _argv(deploy.state, "docker")
+    _image_commands_use_one_daemon(deploy.state, "unix:///var/run/docker.sock")
+
+
+def test_docker_context_default_wins_over_a_remote_current_context(deploy):
+    """DOCKER_CONTEXT=default, while the user's config has a remote current
+    context: build, login and push all reach the default daemon."""
+    done = deploy(
+        CAO_IMAGE_TAG="",
+        DOCKER_CONTEXT="default",
+        STUB_DOCKER_CONTEXT="remote-ssh",  # the current context in the user's config
+        STUB_DOCKER_CONTEXT_HOST="ssh://builder@arm-host",
+        STUB_DOCKER_DEFAULT_HOST="unix:///run/user/1000/docker.sock",
+    )
+    assert done.returncode == 0, done.stderr
+    assert _daemons(deploy.state) == dict.fromkeys(
+        ("build", "login", "push"), "unix:///run/user/1000/docker.sock"
+    )
+
+
+@pytest.mark.parametrize(
+    "env,daemon",
+    [
+        ({}, "unix:///var/run/docker.sock"),  # default current context
+        ({"STUB_DOCKER_CONTEXT": "remote-ssh"}, "ssh://builder@arm-host"),
+        ({"DOCKER_CONTEXT": "remote-ssh"}, "ssh://builder@arm-host"),
+        (
+            {"DOCKER_CONTEXT": "default", "STUB_DOCKER_CONTEXT": "remote-ssh"},
+            "unix:///var/run/docker.sock",
+        ),
+        (
+            {"DOCKER_HOST": "ssh://other@host", "STUB_DOCKER_CONTEXT": "remote-ssh"},
+            "ssh://other@host",
+        ),
+    ],
+)
+def test_build_login_and_push_reach_one_daemon(deploy, env, daemon):
+    done = deploy(CAO_IMAGE_TAG="", STUB_DOCKER_CONTEXT_HOST="ssh://builder@arm-host", **env)
+    assert done.returncode == 0, done.stderr
+    assert _daemons(deploy.state) == dict.fromkeys(("build", "login", "push"), daemon)
 
 
 def test_docker_context_that_may_need_tls_is_refused_before_anything(deploy):
@@ -1804,10 +1857,11 @@ def test_a_docker_context_that_may_need_tls_is_refused_before_anything_is_applie
     assert "build" not in docker and "push" not in docker
 
 
-def test_the_default_context_leaves_docker_host_alone(deploy):
+def test_the_default_context_is_pinned_as_docker_host(deploy):
     assert deploy(CAO_IMAGE_TAG="").returncode == 0
-    assert set(_docker_hosts(deploy.state).values()) == {""}
-    assert "context inspect" not in _argv(deploy.state, "docker")
+    hosts = _docker_hosts(deploy.state)
+    assert {hosts[c] for c in ("build", "login", "push")} == {"unix:///var/run/docker.sock"}
+    assert "context inspect default" in _argv(deploy.state, "docker")
 
 
 def test_a_remote_daemon_through_docker_host_builds_logs_in_and_pushes(deploy):

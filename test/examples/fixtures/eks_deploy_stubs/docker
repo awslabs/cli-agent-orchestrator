@@ -5,17 +5,28 @@
 # $STATE/images keeps each, as the registry does).
 printf '%s DOCKER_CONFIG=%s\n' "$*" "${DOCKER_CONFIG:-}" >> "$STATE/docker.argv"
 printf 'docker %s\n' "$*" >> "$STATE/calls"  # every stub call, in order
-printf '%s DOCKER_HOST=%s DOCKER_CONTEXT=%s\n' "$1" "${DOCKER_HOST:-}" "${DOCKER_CONTEXT:-}" >> "$STATE/docker.host"
+# The daemon a call reaches, resolved as docker does: DOCKER_HOST, else the
+# context DOCKER_CONTEXT names, else the config's current context. The user's
+# config has STUB_DOCKER_CONTEXT as its current context (default: default); a
+# private DOCKER_CONFIG has no contexts, so its current one is default. The
+# default context's endpoint is STUB_DOCKER_DEFAULT_HOST, every other
+# context's STUB_DOCKER_CONTEXT_HOST.
+endpoint_of() {
+  if [ "$1" = default ]; then echo "${STUB_DOCKER_DEFAULT_HOST:-unix:///var/run/docker.sock}"
+  else echo "${STUB_DOCKER_CONTEXT_HOST-unix:///var/run/docker.sock}"; fi
+}
+if [ -n "${DOCKER_HOST:-}" ]; then selected=default
+elif [ -n "${DOCKER_CONTEXT:-}" ]; then selected="$DOCKER_CONTEXT"
+elif [ -n "${DOCKER_CONFIG:-}" ]; then selected=default
+else selected="${STUB_DOCKER_CONTEXT:-default}"; fi
+daemon="${DOCKER_HOST:-$(endpoint_of "$selected")}"
+printf '%s DOCKER_HOST=%s DOCKER_CONTEXT=%s daemon=%s\n' \
+  "$1" "${DOCKER_HOST:-}" "${DOCKER_CONTEXT:-}" "$daemon" >> "$STATE/docker.host"
 case "$1" in
-  # STUB_DOCKER_CONTEXT: the active context (default: default), and
-  # STUB_DOCKER_CONTEXT_HOST its endpoint.
   context)
     case "$2" in
-      # As docker does, DOCKER_CONTEXT selects the context unless DOCKER_HOST is set.
-      show)
-        if [ -n "${DOCKER_HOST:-}" ]; then echo default
-        else echo "${DOCKER_CONTEXT:-${STUB_DOCKER_CONTEXT:-default}}"; fi ;;
-      inspect) echo "${STUB_DOCKER_CONTEXT_HOST-unix:///var/run/docker.sock}" ;;
+      show) echo "$selected" ;;
+      inspect) endpoint_of "$3" ;;
     esac ;;
   login)
     cat > /dev/null
