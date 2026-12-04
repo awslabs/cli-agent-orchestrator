@@ -35,6 +35,7 @@ from cli_agent_orchestrator.clients import database
 from cli_agent_orchestrator.models.terminal import TerminalStatus
 from cli_agent_orchestrator.plugins import PluginRegistry
 from cli_agent_orchestrator.services import terminal_service
+from cli_agent_orchestrator.services.backend_identity import bind_stored_native_terminal_id
 from cli_agent_orchestrator.services.settings_service import (
     KEEP_FINISHED_DEFAULTS,
     KEEP_FINISHED_SETTING,
@@ -162,6 +163,7 @@ def _runtime_is_live(metadata: Dict[str, Any]) -> bool:
     ):
         return False
     try:
+        bind_stored_native_terminal_id(str(metadata["id"]))
         result = backend_registry.get_backend().cleanup_terminal_exact(
             str(metadata["id"]),
             metadata.get("tmux_session"),

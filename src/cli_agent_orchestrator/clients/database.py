@@ -267,6 +267,11 @@ class TerminalModel(Base):
     # row that predates the column. A kiro_cli terminal takes typed input only when
     # this is True (terminal_service.terminal_input_refusal).
     identity_verified = Column(Boolean, nullable=True)
+    # Backend-assigned identity that must survive a cao-server restart.
+    # On herdr this is the pane's ``terminal_id`` (for example ``term_…``),
+    # which is what ``api snapshot`` reports and what exact cleanup matches
+    # (#1565). Server-owned, not user metadata: a PATCH must not erase it.
+    backend_native_id = Column(String, nullable=True)
     last_active = Column(UTCDateTime, default=_utcnow)
 
     # ORDERING CONTRACT: the two session-scoped reads -- ``list_terminals_by_session``
@@ -2797,6 +2802,12 @@ def _migrate_terminals_schema() -> None:
                 conn.execute("ALTER TABLE terminals ADD COLUMN identity_verified BOOLEAN")
                 conn.commit()
                 logger.info("Migration: added identity_verified column to terminals table")
+            if "backend_native_id" not in columns:
+                # Herdr-assigned pane identity (and any future backend equivalent)
+                # recorded at create so exact cleanup still works after restart (#1565).
+                conn.execute("ALTER TABLE terminals ADD COLUMN backend_native_id TEXT")
+                conn.commit()
+                logger.info("Migration: added backend_native_id column to terminals table")
     except Exception as e:
         logger.warning(f"Migration check for terminals schema failed: {e}")
 
@@ -2861,6 +2872,7 @@ def create_terminal(
     description: Optional[str] = None,
     delegate_tools: Optional[List[str]] = None,
     identity_verified: Optional[bool] = None,
+    backend_native_id: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Create terminal metadata record.
 
@@ -2871,6 +2883,10 @@ def create_terminal(
     ``identity_verified`` is stored as given (#1074). ``terminal_service`` passes
     False for every kiro_cli row; the default None is the value a row from before
     the column reads, so a caller that leaves it out writes such a row.
+
+    ``backend_native_id`` is the identity the terminal backend assigned at
+    create time (on herdr, the snapshot ``terminal_id``). Blank values are
+    stored as NULL (#1565).
 
     ``idempotency_key``, when given, is persisted in the SAME ``SessionLocal``
     session as the terminal row -- one ``commit()``, so SQLite's single-writer
@@ -2931,6 +2947,7 @@ def create_terminal(
             session_incarnation_id=session_incarnation_id,
             initial_delivery_json=_json.dumps(initial_delivery) if initial_delivery else None,
             identity_verified=identity_verified,
+            backend_native_id=backend_native_id or None,
         )
         db.add(terminal)
         if idempotency_key:
@@ -2978,7 +2995,27 @@ def create_terminal(
             "deferred_init_runtime_reclaimed": False,
             "session_incarnation_id": session_incarnation_id,
             "identity_verified": identity_verified,
+            "backend_native_id": backend_native_id or None,
         }
+
+
+def get_terminal_backend_native_id(terminal_id: str) -> Optional[str]:
+    """Return the backend-assigned identity stored for this terminal, if any (#1565)."""
+    if not terminal_id:
+        return None
+    with SessionLocal() as db:
+        row = (
+            db.query(TerminalModel.backend_native_id)
+            .filter(TerminalModel.id == terminal_id)
+            .first()
+        )
+        if row is None:
+            return None
+        value = row[0]
+        if not isinstance(value, str):
+            return None
+        value = value.strip()
+        return value or None
 
 
 class IdempotencyRecord(NamedTuple):

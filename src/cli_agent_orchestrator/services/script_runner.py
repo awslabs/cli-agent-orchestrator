@@ -63,6 +63,7 @@ from cli_agent_orchestrator.services import (
     terminal_service,
     workflow_journal,
 )
+from cli_agent_orchestrator.services.backend_identity import bind_stored_native_terminal_id
 from cli_agent_orchestrator.services.script_lint import lint_script
 from cli_agent_orchestrator.services.secret_gate import redact_json_leaves, redact_secrets
 from cli_agent_orchestrator.services.session_lock import session_lifecycle_lock
@@ -475,7 +476,7 @@ def _close_journal_terminal(run_id: str, terminal_id: str) -> bool:
     The probe and the teardown run under one ``session_lifecycle_lock``. A create
     takes the same lock, so no terminal can take over the names between them.
     Anything not proven fails closed: the sweep leaves that terminal alone. On herdr
-    the probe cannot yet prove a CAO terminal live (#1565), so this closes nothing.
+    the probe matches the herdr-assigned terminal id recorded at create (#1565).
     Returns whether this call closed the terminal.
     """
     metadata = get_terminal_metadata(terminal_id)
@@ -488,6 +489,7 @@ def _close_journal_terminal(run_id: str, terminal_id: str) -> bool:
             metadata = get_terminal_metadata(terminal_id)
             if not metadata:
                 return False
+            bind_stored_native_terminal_id(terminal_id)
             outcome = (
                 get_backend()
                 .cleanup_terminal_exact(
