@@ -832,6 +832,8 @@ export interface WorkflowDefRow {
   step_count: number | null
   description: string
   indexed_at: string
+  /** The YAML format the file is written in, or null for a Python workflow. */
+  format_version?: number | null
 }
 
 /**
@@ -866,7 +868,8 @@ export interface WorkflowLintFinding {
 
 /** `POST /workflows/validate` result (server ValidationResult / ScriptValidationResult). */
 export interface WorkflowValidation {
-  status: 'pass' | 'pass_reserved' | 'fail'
+  /** `upgrade_required`: valid, but written in an older spec format, so it cannot run until upgraded. */
+  status: 'pass' | 'pass_reserved' | 'upgrade_required' | 'fail'
   errors: string[]
   reserved_notes?: string[]
   findings?: WorkflowLintFinding[]
@@ -913,6 +916,24 @@ export interface WorkflowInputDecl {
 }
 
 /**
+ * One case of a step's `next` list (server NextCase), as `model_dump()` writes
+ * it: every key present, an unset one null. A case with a `when` routes on that
+ * comparison and names its target in `to`; the closing case has no `when` and
+ * names its target in `else`. A target written empty (null) ends the run.
+ */
+export interface WorkflowSpecNextCase {
+  when?: string | null
+  to?: string | null
+  else?: string | null
+}
+
+/**
+ * Where a run goes after a step (server StepNext): a step id lower in the list,
+ * a list of cases, or null (written empty), which ends the run.
+ */
+export type WorkflowSpecNext = string | null | WorkflowSpecNextCase[]
+
+/**
  * One step of a YAML spec as the server parsed it (server WorkflowStep). The
  * response is a `model_dump()`, so an unset field arrives as null.
  */
@@ -930,6 +951,8 @@ export interface WorkflowSpecStep {
   engine?: string | null
   output_schema?: Record<string, unknown> | null
   when?: string | null
+  /** Required in format 2. Absent only in data written before the format existed. */
+  next?: WorkflowSpecNext
   until?: string | null
   max_iterations?: number | null
   on_stall?: string | null
@@ -952,7 +975,34 @@ export interface WorkflowSpec {
   findings?: WorkflowLintFinding[]
   inputs?: Record<string, WorkflowInputDecl>
   steps?: WorkflowSpecStep[]
+  /** The format of the spec in this body, which is always the current one. */
+  version?: number
+  /** The format the FILE is written in, which can be older. */
+  format_version?: number
+  /** True when the file is older than the current format: Run is refused until it is upgraded. */
+  needs_upgrade?: boolean
   [key: string]: unknown
+}
+
+/**
+ * `GET /workflows/{name}/upgrade`: a YAML workflow's upgrade to the current
+ * format, without writing it. A file already current returns its own text as
+ * `upgraded_source` with `needs_upgrade` false. `content_hash` is what the
+ * POST requires, so a file edited since the preview is refused with a 409.
+ */
+export interface WorkflowUpgradePreview {
+  name: string
+  path: string
+  from_version: number
+  to_version: number
+  needs_upgrade: boolean
+  source: string
+  upgraded_source: string
+  /** Keys the upgrade drops, as `step 'x': key` or a bare top-level key. */
+  removed_keys: string[]
+  /** The file has comments, which the rewritten file does not keep. */
+  has_comments: boolean
+  content_hash: string
 }
 
 /**
@@ -1477,6 +1527,23 @@ export const api = {
   // A stored workflow's spec (the `cao workflow get` equivalent): source, hash, findings.
   getWorkflowSpec: (name: string) =>
     fetchJSON<WorkflowSpec>(`/workflows/${encodeURIComponent(name)}`),
+
+  // The upgrade of a YAML workflow to the current format, without writing it
+  // (the `cao workflow upgrade --dry-run` equivalent). 404 unknown name, 400 a
+  // Python workflow or an upgrade that does not validate.
+  previewWorkflowUpgrade: (name: string) =>
+    fetchJSON<WorkflowUpgradePreview>(`/workflows/${encodeURIComponent(name)}/upgrade`),
+
+  // Write the upgrade the preview showed. The server recomputes the upgraded
+  // text from the file itself, so only the hash travels: `expectedHash` is the
+  // preview's content_hash, and a file changed since then is a 409.
+  upgradeWorkflow: (name: string, expectedHash: string) =>
+    fetchJSON<WorkflowWriteResult>(`/workflows/${encodeURIComponent(name)}/upgrade`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ expected_hash: expectedHash }),
+      timeoutMs: 30000,
+    }),
 
   // Workflow authoring, for the builder. `tier` picks the spec format and is
   // always sent: the server defaults to python. Each write validates the spec

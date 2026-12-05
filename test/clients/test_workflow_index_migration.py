@@ -37,12 +37,16 @@ def test_creates_table_with_expected_columns(patched_db):
         "step_count",
         "description",
         "indexed_at",
+        "format_version",
     }
     # name is the primary key.
     assert cols["name"][5] == 1
     # NOT NULL on the required columns.
     assert cols["source_path"][3] == 1
     assert cols["mode"][3] == 1
+    # format_version is nullable: a script-tier row carries NULL (no YAML format),
+    # a YAML row carries the file's format number.
+    assert cols["format_version"][3] == 0
     # step_count is additively widened to NULLABLE (U5, A2/BR-4): script-tier
     # rows carry NULL — step count is run-time-determined, unknowable at
     # index time; YAML rows keep populating an int (unchanged write path).

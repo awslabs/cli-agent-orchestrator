@@ -35,6 +35,58 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   configuration; root gate configuration files are owned before they exist, and
   the ruff gate reads only `pyproject.toml` and ignores `.gitignore` and `.ignore`
   files; nested ruff configs are owned and ignored.
+- **YAML workflows: a step can run only when an earlier step's answer matches, with `when:`** (#1372).
+  `when:` holds one comparison: `steps.<id>.output.<field>`, then `==`, `!=`, `contains` or
+  `!contains`, then a quoted string, a whole number, `true` or `false`. The named step must come
+  earlier and declare the field in its `output_schema`, under `properties` and `required`, with one
+  type. `contains` and `!contains` look for text and ignore case. A false condition skips the step
+  with the reason `condition_false`, and a step whose prompt uses a skipped step's answer is skipped
+  too, with the reason `upstream_skipped`. A condition on a step with no validated answer fails the
+  step with error kind `condition`. In the workflow builder, each step gets an Answer format, which
+  writes its `output_schema`, and each step after the first gets Run this step, which writes its
+  `when`. The run page says why a step was skipped.
+- **YAML runs that set a loop field are refused** (#1372). A run with `until`, `max_iterations`,
+  `on_stall` or `on_no_progress` now gets `501` at start, on submit and on resume, before any
+  terminal or journal row. Before, the engine ran the step once as if the fields were absent. A
+  reserved `when:` was ignored the same way, and now it is decided. A run journaled with a `when`
+  that does not parse cannot be resumed: its snapshot reads as corrupt.
+- **A YAML step with an `output_schema` now asks for its answer in its first prompt** (#1372). The
+  prompt ends with an instruction to return the answer through `workflow_return`, with the schema.
+  Before, only the reprompt after an attempt without a valid answer said so. Prompts of steps with
+  no `output_schema` are unchanged. The step's profile must declare `cao-mcp-server`, which
+  provides the tool.
+- **BREAKING: YAML workflows have a format version, and every step names its `next`**. A YAML
+  workflow now starts with `version: 2`, and every step has a required `next`: a step id lower
+  in the list, empty to end the run, or a list of `when`/`to` cases with an optional `else` that
+  makes the step a decision. A step no `next` leads to is skipped with the reason `not_on_path`.
+  A step or top-level key the spec does not know is now an error, so a typo such as `whn:` no
+  longer makes a step run every time. A file with no `version` is format 1: it still lists and
+  validates, as `upgrade_required`, but a run from it is refused with `409` until it is
+  upgraded with the Upgrade button on the Workflows page, `cao workflow upgrade <name>`,
+  `cao workflow upgrade --all`, or `GET`/`POST /workflows/{name}/upgrade`. The upgrade adds
+  `version: 2` and a `next` to each step, so the workflow runs in the same order, and drops
+  comments, because CAO rewrites the file. A run journaled before the upgrade still resumes: its
+  saved spec is upgraded in memory. A file with a newer `version` is refused with a message to
+  upgrade CAO. The workflow builder writes format 2, with a Then control on each step (go to a
+  step, end the run, or decide).
+- **YAML conditions compare whole numbers**. `when:` and `next` cases accept `>`, `>=`, `<` and
+  `<=` on an `integer` field, such as `steps.count.output.n > 1`. The builder offers them as is
+  more than, is at least, is less than and is at most.
+- **The Workflows page keeps its workflow list on screen**. The home view's left column is now
+  a library of every stored workflow, with a search box, filters (Last run failed, Needs
+  upgrade, YAML, Python) and each workflow's last run. Picking one shows a flow diagram drawn
+  from each step's `next`, with a decision as a diamond; clicking it or pressing F opens a full flow
+  with What if (pick a value, see which steps run) and Run history (the path a recent run
+  took). The detail also has Edit and Delete, the run form, its run numbers and its last 5 runs. The page-wide list of
+  every run is gone; runs of a workflow that is no longer stored are under Other runs. The
+  page also stops re-reading each run's progress on every render.
+- **Workflow messages show in a bar under the tab row**. On the Workflows page, the messages
+  that used to pop up at the bottom right (a run started, cancelled or resumed, a workflow
+  saved or deleted, a diagnostics export, and the errors of those actions and of loading runs)
+  now show in a bar at the top of the page, under the tab row. It hides after 3 seconds like
+  the toast did, can be dismissed, and stays readable above the builder's backdrop. Inline
+  messages in the page are unchanged. When the Workflows page is not on screen, a workflow
+  message still uses the app-wide toast, and other tabs keep the toast.
 
 - **Workflow specs open in a large, readable viewer**. The Workflows page now shows
   Python syntax colouring, line numbers and lint findings in a near-window-size dialog,

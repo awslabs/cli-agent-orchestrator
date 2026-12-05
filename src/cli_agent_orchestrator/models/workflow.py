@@ -25,16 +25,19 @@ Bolt 3) when sequencing reaches a reserved construct. Bolt 1 never raises it.
 
 from __future__ import annotations
 
+import json
 import logging
 import re
+from dataclasses import dataclass
 from enum import Enum
-from typing import Any, Dict, List, Literal, Optional, Union
+from typing import Any, Dict, List, Literal, Optional, Union, cast
 
 import jsonschema  # type: ignore[import-untyped]  # no bundled stubs; meta-schema API is stable
 import yaml
-from pydantic import BaseModel, Field, SkipValidation, model_validator
+from pydantic import BaseModel, ConfigDict, Field, SkipValidation, model_validator
 
 from cli_agent_orchestrator.constants import (
+    WORKFLOW_FORMAT_VERSION,
     WORKFLOW_MAX_INPUTS,
     WORKFLOW_MAX_RETRIES,
     WORKFLOW_MAX_SPEC_BYTES,
@@ -92,6 +95,8 @@ _WHITESPACE_RUN_RE = re.compile(r"\s+")
 # ``assign`` and ``send_message`` are step ``call`` types. ``handoff`` (or no
 # ``call``) is the only one the engine runs, so it has no entry; the other two
 # validate as reserved and are refused at run start.
+#
+# ``when`` has no entry: the engine runs it (one comparison, see ``parse_condition``).
 TIER_REGISTRY: Dict[str, str] = {
     "parallel": "N7",
     "pipeline": "N7",
@@ -100,7 +105,6 @@ TIER_REGISTRY: Dict[str, str] = {
     "max_iterations": "N8",
     "on_stall": "N8",
     "on_no_progress": "N8",
-    "when": "reserved",
     "rich_templating": "reserved",
     "assign": "reserved",
     "send_message": "reserved",
@@ -191,6 +195,24 @@ class StepParamError(ValueError):
         self.errors = list(errors)
 
 
+class UpgradeRequired(ValueError):
+    """A workflow file is in an older YAML format, so it cannot run until it is upgraded.
+
+    Raised when a file is loaded for a run. The run routes map it to 409 ahead of their
+    broad ``ValueError`` arm. A run snapshot is never refused this way: it is upgraded in
+    memory (``spec_from_snapshot``), so a run journaled before an upgrade still resumes.
+    """
+
+    def __init__(self, name: str, from_version: int) -> None:
+        super().__init__(
+            f"workflow '{name}' uses YAML format {from_version}; this CAO runs format "
+            f"{WORKFLOW_FORMAT_VERSION}. Upgrade it first: the Upgrade button on the "
+            f"Workflows page, or `cao workflow upgrade {name}`."
+        )
+        self.name = name
+        self.from_version = from_version
+
+
 # ---------------------------------------------------------------------------
 # Spec entities
 # ---------------------------------------------------------------------------
@@ -207,16 +229,55 @@ class InputDecl(BaseModel):
     default: Optional[Union[str, int, bool]] = None
 
 
+class NextCase(BaseModel):
+    """One case of a step's ``next`` list: ``when`` and ``to``, or the closing ``else``.
+
+    ``to`` and ``else`` name a step lower in the list. Written empty, they end the run.
+    Written empty and left out are different: a ``when`` case must write ``to``, so a
+    missing target is a validation error, never an accidental end. ``model_fields_set``
+    tells the two apart.
+    """
+
+    model_config = ConfigDict(extra="forbid", populate_by_name=True, serialize_by_alias=True)
+
+    when: Optional[str] = None
+    to: Optional[str] = None
+    else_: Optional[str] = Field(default=None, alias="else")
+
+    @property
+    def is_else(self) -> bool:
+        """Whether this is the ``else`` case: no ``when``, and ``else`` written."""
+        return self.when is None and "else_" in self.model_fields_set
+
+    @property
+    def target(self) -> Optional[str]:
+        """The step this case goes to, or ``None`` when it ends the run."""
+        return self.else_ if self.is_else else self.to
+
+
+#: A step's ``next``: a step id, a list of cases, or ``None`` (written empty), which ends
+#: the run after the step.
+StepNext = Optional[Union[str, List[NextCase]]]
+
+
 class WorkflowStep(BaseModel):
     """A single agent step in a workflow DAG.
 
-    Reserved fields (``when`` and the loop fields) validate structurally in
-    Bolt 1 but never execute; the engine (N5/N8) animates them later.
+    The loop fields are reserved: they validate structurally, and a run that sets
+    one is refused at start (``workflow_service._refuse_reserved_step_fields``).
+    ``when`` runs the step only if one comparison against an earlier step's answer
+    holds (``parse_condition``).
 
     ``call`` and ``params`` come from the workflow builder. Both are optional and
     default to ``None``, so a spec that omits them, and a run journaled before they
     existed, behaves exactly as before.
+
+    ``next`` is required and has no default: every step says where the run goes after
+    it. A key the model does not know is an error, so a typo such as ``whn:`` cannot
+    quietly make a step run every time.
     """
+
+    model_config = ConfigDict(extra="forbid")
 
     id: str
     provider: str
@@ -224,9 +285,13 @@ class WorkflowStep(BaseModel):
     prompt: str
     engine: Optional[KiroEngine] = None
     output_schema: Optional[Dict[str, Any]] = None
-    # RESERVED — conditional execution (no MVP unit). Validates, never runs.
+    # Run the step only if this comparison holds: ``steps.<id>.output.<field>``, then
+    # ``==``, ``!=``, ``contains`` or ``!contains``, then a value, against an earlier
+    # step's answer (``parse_condition``). The engine decides before the step starts. A
+    # false condition skips the step.
     when: Optional[str] = None
     # RESERVED loop fields (N8). Validate-but-inert; BR-4 requires all-three if any.
+    # A run that sets one is refused at start, like a reserved ``call``.
     until: Optional[str] = None
     max_iterations: Optional[int] = None
     on_stall: Optional[str] = None
@@ -251,6 +316,10 @@ class WorkflowStep(BaseModel):
     # the grammar check names the step and the key, aggregated with every other error
     # (BR-7), where a field error would say only "Input should be a valid string".
     params: Optional[SkipValidation[Dict[str, str]]] = None
+    # Where the run goes after this step: a step id lower in the list, a list of cases
+    # (the first ``when`` that holds, else the ``else``), or empty to end the run.
+    # Required, with no default: ``next:`` written empty and ``next`` left out differ.
+    next: StepNext
 
     def is_loop(self) -> bool:
         """True if this step declares ANY loop field (so BR-4 applies)."""
@@ -266,8 +335,14 @@ class WorkflowSpec(BaseModel):
     Construction triggers ``validate_grammar`` (a Pydantic ``mode="after"``
     model validator) which aggregates ALL structural violations into one
     ``ValueError`` (BR-7). Reserved-ness is NOT a grammar error (BR-3).
+
+    The model is the current YAML format only. Older data reaches it through
+    ``upgrade_spec_data`` first.
     """
 
+    model_config = ConfigDict(extra="forbid")
+
+    version: Literal[2]
     name: str
     description: str = ""
     mode: Literal["sequential", "parallel", "pipeline", "loop"] = "sequential"
@@ -344,6 +419,18 @@ class WorkflowSpec(BaseModel):
         for step in self.steps:
             errors.extend(_param_errors(step))
 
+        # 4d. ``when``: one comparison against a field of an EARLIER step's answer that
+        # the step's output_schema declares, types and requires. Earlier only, so a
+        # condition can never wait on itself or on a step that runs after it.
+        for index, step in enumerate(self.steps):
+            errors.extend(_condition_errors(step, self.steps[:index]))
+
+        # 4e. ``next``: targets point down the list, case lists are complete, every step
+        # is reachable, and a step reads only answers from steps on every path to it.
+        # Only with unique ids, since the checks look steps up by id.
+        if len(seen) == len(self.steps):
+            errors.extend(_routing_errors(self.steps))
+
         # 5. Loop guardrail completeness — structural floor (BR-4/FR-8.2).
         for step in self.steps:
             if step.is_loop():
@@ -379,9 +466,16 @@ class ValidationResult(BaseModel):
     ``fail`` — structural/name/guard/schema/parse error; ``errors`` has reasons.
     """
 
-    status: Literal["pass", "pass_reserved", "fail"]
+    status: Literal["pass", "pass_reserved", "upgrade_required", "fail"]
     reserved_notes: List[str] = Field(default_factory=list)
     errors: List[str] = Field(default_factory=list)
+    #: The YAML format the text was written in. ``upgrade_required`` means it is older
+    #: than ``WORKFLOW_FORMAT_VERSION`` and its upgraded form validates; the parsed spec
+    #: returned with this result is that upgraded form.
+    format_version: int = WORKFLOW_FORMAT_VERSION
+    #: Keys the upgrade removed because this CAO does not know them ("step 'a': whn").
+    #: CAO ignored them before, so removing them does not change how the workflow runs.
+    removed_keys: List[str] = Field(default_factory=list)
 
 
 class LintFinding(BaseModel):
@@ -688,6 +782,422 @@ def _check_output_schema(schema: Dict[str, Any]) -> Optional[str]:
     return None
 
 
+# ---------------------------------------------------------------------------
+# ``when``: one comparison against a field of an earlier step's answer
+# ---------------------------------------------------------------------------
+# ``steps.<id>.output.<field>``, an operator and a value. The id and field use the
+# characters the engine's ``{{steps.<id>.output.<field>}}`` placeholder accepts. The
+# operators are ``==``, ``!=``, ``contains`` and ``!contains``. A word operator needs a
+# space on each side. The value is a string in single or double quotes with no quote of
+# the same kind inside, a whole number of at most 18 digits, ``true`` or ``false``.
+# ``contains`` and ``!contains`` take a string and ignore case. One anchored pattern:
+# nothing else parses, and the text is never evaluated.
+_CONDITION_RE = re.compile(
+    r"\s*steps\.(?P<step>[A-Za-z0-9_-]+)\.output\.(?P<field>[A-Za-z0-9_-]+)"
+    r"(?:\s*(?P<op>==|!=|>=|<=|>|<)\s*|\s+(?P<word>!?contains)\s+)"
+    r"(?P<value>'[^'\n]*'|\"[^\"\n]*\"|-?[0-9]{1,18}|true|false)\s*"
+)
+
+#: How the condition grammar reads in a validation message.
+CONDITION_FORM = (
+    "steps.<id>.output.<field>, then ==, !=, >, >=, <, <=, contains or !contains, then a "
+    "value: a quoted string, a whole number, true or false"
+)
+
+#: The operators that look for text inside a string answer.
+_TEXT_OPS = ("contains", "!contains")
+
+#: The operators that compare a whole-number answer. Each needs an integer field and an
+#: integer value, so ``steps.x.output.count > 1`` runs the step when the count is above 1.
+_NUMERIC_OPS = (">", ">=", "<", "<=")
+
+#: The JSON-Schema type a condition's field declares, by the Python type of its value.
+_CONDITION_TYPES: Dict[type, str] = {str: "string", int: "integer", bool: "boolean"}
+
+#: Each type with its article, for messages.
+_TYPE_NOUNS: Dict[str, str] = {
+    "string": "a string",
+    "integer": "an integer",
+    "boolean": "a boolean",
+}
+
+ConditionOp = Literal["==", "!=", ">", ">=", "<", "<=", "contains", "!contains"]
+
+
+@dataclass(frozen=True)
+class Condition:
+    """A parsed ``when``: one field of an earlier step's answer, compared with a value."""
+
+    step_id: str
+    field: str
+    op: ConditionOp
+    value: Union[str, int, bool]
+    #: The value as written, for messages (``true``, ``'pass'``, ``3``).
+    literal: str
+
+    @property
+    def ref(self) -> str:
+        """The field the condition reads, as written: ``steps.<id>.output.<field>``."""
+        return f"steps.{self.step_id}.output.{self.field}"
+
+    def holds(self, answer: Any) -> bool:
+        """Whether the comparison holds for ``answer``, the field's value in the answer.
+
+        ``==`` and ``!=`` compare exactly, with types never mixed. ``contains`` and
+        ``!contains`` look for the text inside a string answer and ignore case, as
+        GitHub Actions' ``contains()`` does, because an agent's wording varies.
+        """
+        if self.op in _TEXT_OPS:
+            found = isinstance(answer, str) and str(self.value).casefold() in answer.casefold()
+            return found if self.op == "contains" else not found
+        if self.op in _NUMERIC_OPS:
+            return _numeric_holds(answer, self.value, self.op)
+        equal = _typed_equal(answer, self.value)
+        return equal if self.op == "==" else not equal
+
+
+def parse_condition(text: str) -> Optional[Condition]:
+    """Parse a ``when`` text, or return None when it is not one supported comparison."""
+    match = _CONDITION_RE.fullmatch(text)
+    if match is None:
+        return None
+    literal = match.group("value")
+    value: Union[str, int, bool]
+    if literal in ("true", "false"):
+        value = literal == "true"
+    elif literal[0] in "'\"":
+        value = literal[1:-1]
+    else:
+        value = int(literal)
+    op = cast(ConditionOp, match.group("op") or match.group("word"))
+    return Condition(match.group("step"), match.group("field"), op, value, literal)
+
+
+def answer_matches_schema(answer: Any, schema: Optional[Dict[str, Any]]) -> bool:
+    """Whether a step's answer validates against the step's own ``output_schema``.
+
+    The output route validates an answer against the schema the WORKER sends with it,
+    and stores it as valid when the worker sends none. A condition must not trust that,
+    so the engine checks the answer against the step's declared schema itself before a
+    ``when`` reads it. True when the step declares no schema.
+    """
+    if schema is None:
+        return True
+    try:
+        jsonschema.validate(answer, schema, cls=jsonschema.Draft202012Validator)
+    except (jsonschema.ValidationError, jsonschema.SchemaError):
+        return False
+    return True
+
+
+def _numeric_holds(actual: Any, expected: Union[str, int, bool], op: str) -> bool:
+    """Whether a whole-number ``actual`` stands in relation ``op`` to ``expected``.
+
+    Validation guarantees ``expected`` is an ``int`` and the field is ``integer``, so a
+    completed step's answer is a whole number. ``bool`` is rejected even though it is an
+    ``int`` subclass, and a whole-number float such as ``3.0`` compares as the integer it
+    is. A non-number answer never holds.
+    """
+    if isinstance(actual, bool) or not isinstance(expected, int):
+        return False
+    if isinstance(actual, float) and actual.is_integer():
+        actual = int(actual)
+    if not isinstance(actual, int):
+        return False
+    if op == ">":
+        return actual > expected
+    if op == ">=":
+        return actual >= expected
+    if op == "<":
+        return actual < expected
+    return actual <= expected
+
+
+def _typed_equal(actual: Any, expected: Union[str, int, bool]) -> bool:
+    """Equality that never mixes types: ``1`` is not ``true``, and ``"1"`` is not ``1``.
+
+    ``bool`` is a subclass of ``int`` in Python, so it is checked first. A whole-number
+    float such as ``3.0`` compares as the integer it is, because JSON-Schema (draft 6
+    and later) accepts it as an ``integer`` when the answer is validated.
+    """
+    if isinstance(expected, bool):
+        return isinstance(actual, bool) and actual is expected
+    if isinstance(expected, int):
+        if isinstance(actual, bool):
+            return False
+        if isinstance(actual, float) and actual.is_integer():
+            actual = int(actual)
+        return isinstance(actual, int) and actual == expected
+    return isinstance(actual, str) and actual == expected
+
+
+def _condition_errors(step: "WorkflowStep", earlier: List["WorkflowStep"]) -> List[str]:
+    """Grammar errors for ``step.when``, read against the steps before it.
+
+    The named step must be earlier in the list, and its ``output_schema`` must list
+    the field under ``properties`` and ``required``, with one type: string, integer
+    or boolean. Then a completed step always has the field, with that type, and a
+    typo in the id, the field or the value fails here rather than in a run. For ``==``
+    and ``!=`` the value must have the field's type and, when the field has an
+    ``enum``, be one of its values. ``contains`` and ``!contains`` need a string field
+    and a non-empty quoted string, which, when the field has an ``enum``, must appear in
+    one of its values. Messages hold no ``"; "``, which ``validate_spec_text`` splits on.
+    """
+    if step.when is None:
+        return []
+    return _comparison_errors(f"step '{step.id}'", "when", step.when, earlier, "an earlier step")
+
+
+def _comparison_errors(
+    where: str, what: str, text: str, readable: List["WorkflowStep"], scope: str
+) -> List[str]:
+    """Grammar errors for one comparison ``text``, labelled ``what`` in messages.
+
+    ``readable`` holds the steps the comparison may name, and ``scope`` says which they
+    are ("an earlier step"). ``when`` reads earlier steps. A ``next`` case also reads the
+    deciding step itself, since a step usually decides on its own answer.
+    """
+    condition = parse_condition(text)
+    if condition is None:
+        return [f"{where}: {what} must be one comparison, {CONDITION_FORM} (got {text!r})"]
+    named = next((s for s in readable if s.id == condition.step_id), None)
+    if named is None:
+        return [f"{where}: {what} names step '{condition.step_id}', which is not {scope}"]
+    schema = named.output_schema if isinstance(named.output_schema, dict) else {}
+    properties = schema.get("properties")
+    if not isinstance(properties, dict) or condition.field not in properties:
+        return [
+            f"{where}: {what} reads {condition.ref}, but the output_schema of step "
+            f"'{named.id}' has no property '{condition.field}'"
+        ]
+    required = schema.get("required")
+    if not isinstance(required, list) or condition.field not in required:
+        return [
+            f"{where}: {what} reads {condition.ref}, but the output_schema of step "
+            f"'{named.id}' does not list '{condition.field}' under required"
+        ]
+    field = properties[condition.field]
+    declared = field.get("type") if isinstance(field, dict) else None
+    if declared not in ("string", "integer", "boolean"):
+        return [
+            f"{where}: {what} reads {condition.ref}, which must declare one type: "
+            "string, integer or boolean"
+        ]
+    allowed = field.get("enum")
+    shown = ", ".join(json.dumps(v) for v in allowed) if isinstance(allowed, list) else ""
+    if condition.op in _TEXT_OPS:
+        if not isinstance(condition.value, str):
+            return [f"{where}: {condition.op} needs a quoted string, not {condition.literal}"]
+        if declared != "string":
+            return [
+                f"{where}: {what} uses {condition.op} on {condition.ref}, which is "
+                f"{_TYPE_NOUNS[declared]}, not a string"
+            ]
+        if condition.value == "":
+            return [f"{where}: {what} looks for an empty string, which every answer contains"]
+        needle = condition.value.casefold()
+        if isinstance(allowed, list) and not any(
+            isinstance(v, str) and needle in v.casefold() for v in allowed
+        ):
+            return [
+                f"{where}: {what} looks for {condition.literal} in {condition.ref}, but none of "
+                f"its enum values ({shown}) contains it"
+            ]
+        return []
+    if condition.op in _NUMERIC_OPS:
+        # A whole-number comparison: the field must be an integer and the value a whole
+        # number. An enum is not checked, because the value is a threshold, not a member.
+        if declared != "integer":
+            return [
+                f"{where}: {what} uses {condition.op} on {condition.ref}, which is "
+                f"{_TYPE_NOUNS[declared]}, not a whole number"
+            ]
+        if not isinstance(condition.value, int) or isinstance(condition.value, bool):
+            return [f"{where}: {condition.op} needs a whole number, not {condition.literal}"]
+        return []
+    given = _CONDITION_TYPES[type(condition.value)]
+    if given != declared:
+        return [
+            f"{where}: {what} compares {condition.ref}, {_TYPE_NOUNS[declared]}, with "
+            f"{condition.literal}, {_TYPE_NOUNS[given]}"
+        ]
+    if isinstance(allowed, list) and not any(_typed_equal(v, condition.value) for v in allowed):
+        return [
+            f"{where}: {what} compares {condition.ref} with {condition.literal}, which is not "
+            f"one of its enum values ({shown})"
+        ]
+    return []
+
+
+# ---------------------------------------------------------------------------
+# ``next``: where the run goes after a step
+# ---------------------------------------------------------------------------
+_STEP_REF_RE = re.compile(r"^steps\.([A-Za-z0-9_-]+)\.output\.([A-Za-z0-9_-]+)$")
+
+
+def next_targets(step: "WorkflowStep") -> List[Optional[str]]:
+    """Every place ``step.next`` can send the run: step ids, and ``None`` for the end."""
+    if step.next is None:
+        return [None]
+    if isinstance(step.next, str):
+        return [step.next]
+    return [case.target for case in step.next]
+
+
+def _case_list_errors(step: "WorkflowStep", readable: List["WorkflowStep"]) -> List[str]:
+    """Grammar errors for a ``next`` case list: its shape, its comparisons, completeness.
+
+    Every case but the last is a ``when`` with a ``to``. The last is a ``when`` case or
+    the ``else``. A list with no ``else`` must cover every allowed value of one field with
+    ``==`` cases, so a decision always finds a path: an ``enum`` field, or a boolean.
+    A step that decides may not also have ``when`` or ``on_failure: continue`` for now:
+    each would add a way to reach the decision with no answer to decide on.
+    """
+    assert isinstance(step.next, list)
+    where = f"step '{step.id}'"
+    errors: List[str] = []
+    if not step.next:
+        # No "; " in a grammar message: validate_spec_text splits on it.
+        return [
+            f"{where}: next is an empty list, so write next: with nothing after it to end the run"
+        ]
+    if step.when is not None:
+        errors.append(f"{where}: a step whose next is a list of cases cannot also have when")
+    if step.on_failure == "continue":
+        errors.append(
+            f"{where}: a step whose next is a list of cases cannot use on_failure: continue"
+        )
+    last = len(step.next) - 1
+    for number, case in enumerate(step.next, start=1):
+        label = f"next case {number}"
+        if case.when is None and not case.is_else:
+            errors.append(f"{where}: {label} needs when and to, or else")
+            continue
+        if case.is_else:
+            if case.to is not None:
+                errors.append(f"{where}: {label} is else, so it cannot also have to")
+            if number - 1 != last:
+                errors.append(f"{where}: else must be the last case of next")
+            continue
+        if case.else_ is not None:
+            errors.append(f"{where}: {label} has both when and else")
+        if "to" not in case.model_fields_set:
+            errors.append(
+                f"{where}: {label} needs to: a step id, or to: with nothing after it "
+                "to end the run"
+            )
+        # A when case reaches here: the else case and a case with neither continued above.
+        when = case.when or ""
+        errors.extend(
+            _comparison_errors(where, label, when, readable, "this step or an earlier step")
+        )
+    if not errors and not step.next[-1].is_else:
+        gap = _uncovered_values(step.next, readable)
+        if gap is not None:
+            errors.append(f"{where}: next {gap}, so add an else case")
+    return errors
+
+
+def _uncovered_values(cases: List[NextCase], readable: List["WorkflowStep"]) -> Optional[str]:
+    """Why ``cases`` with no ``else`` can find no path, or None when they cover every value."""
+    conditions = [parse_condition(case.when or "") for case in cases]
+    if any(c is None or c.op != "==" for c in conditions):
+        return "has cases other than ==, which may all be false"
+    refs = {c.ref for c in conditions if c is not None}
+    if len(refs) != 1:
+        return "has cases on more than one field, which may all be false"
+    first = conditions[0]
+    assert first is not None
+    named = next(s for s in readable if s.id == first.step_id)
+    field = (named.output_schema or {}).get("properties", {}).get(first.field, {})
+    if field.get("type") == "boolean":
+        allowed: List[Any] = [True, False]
+    elif isinstance(field.get("enum"), list):
+        allowed = list(field["enum"])
+    else:
+        return f"does not cover every value of {first.ref}, which has no enum"
+    missing = [
+        v for v in allowed if not any(_typed_equal(v, c.value) for c in conditions if c is not None)
+    ]
+    if missing:
+        shown = ", ".join(json.dumps(v) for v in missing)
+        return f"does not cover every value of {first.ref} (missing {shown})"
+    return None
+
+
+def _routing_errors(steps: List["WorkflowStep"]) -> List[str]:
+    """Grammar errors for every ``next``, then reachability and what each step may read.
+
+    A target must be a step lower in the list, so the list is always a valid run order,
+    the engine keeps one pass over it, and no ``next`` can loop. Every step must be
+    reachable from the first. A step may read only the answers of steps on every path to
+    it (its dominators): in a prompt, in its ``when``, or in a ``next`` case, which may
+    also read the step itself. Otherwise a step after two paths join could read a step
+    on the path not taken.
+    """
+    errors: List[str] = []
+    index = {step.id: i for i, step in enumerate(steps)}
+    for i, step in enumerate(steps):
+        if isinstance(step.next, list):
+            errors.extend(_case_list_errors(step, steps[: i + 1]))
+        for target in next_targets(step):
+            if target is None:
+                continue
+            if target not in index:
+                errors.append(f"step '{step.id}': next names step '{target}', which does not exist")
+            elif index[target] <= i:
+                errors.append(
+                    f"step '{step.id}': next names step '{target}', which is not below it "
+                    "(next only points down the list)"
+                )
+    if errors:
+        return errors
+
+    preds: Dict[str, List[str]] = {step.id: [] for step in steps}
+    for step in steps:
+        for target in next_targets(step):
+            if target is not None and step.id not in preds[target]:
+                preds[target].append(step.id)
+    # Declaration order is a topological order, since every edge points down.
+    dominators: Dict[str, set[str]] = {}
+    for i, step in enumerate(steps):
+        reached = [p for p in preds[step.id] if p in dominators]
+        if i == 0:
+            dominators[step.id] = {step.id}
+        elif reached:
+            dominators[step.id] = set.intersection(*(dominators[p] for p in reached)) | {step.id}
+        else:
+            errors.append(f"step '{step.id}' cannot be reached: no next leads to it")
+    for step in steps:
+        if step.id not in dominators:
+            continue
+        before = dominators[step.id] - {step.id}
+        for read in _steps_read(step):
+            if read in index and index[read] < index[step.id] and read not in before:
+                errors.append(
+                    f"step '{step.id}' reads the answer of step '{read}', which is not on "
+                    "every path to it"
+                )
+    return errors
+
+
+def _steps_read(step: "WorkflowStep") -> List[str]:
+    """The step ids whose answers ``step`` reads in its prompt, ``when`` and cases, in order."""
+    found: List[str] = []
+    for match in _PLACEHOLDER_RE.finditer(step.prompt):
+        ref = _STEP_REF_RE.match(match.group(1).strip())
+        if ref is not None:
+            found.append(ref.group(1))
+    texts = [step.when] if step.when is not None else []
+    if isinstance(step.next, list):
+        texts.extend(case.when for case in step.next if case.when is not None)
+    for text in texts:
+        condition = parse_condition(text)
+        if condition is not None and condition.step_id != step.id:
+            found.append(condition.step_id)
+    return list(dict.fromkeys(found))
+
+
 def _constructs_used(spec: WorkflowSpec) -> List[str]:
     """Collect the construct tokens a spec actually uses (stable order).
 
@@ -704,7 +1214,6 @@ def _constructs_used(spec: WorkflowSpec) -> List[str]:
         if step.call is not None and step.call != "handoff" and step.call not in used:
             used.append(step.call)
         for token, value in (
-            ("when", step.when),
             ("until", step.until),
             ("max_iterations", step.max_iterations),
             ("on_stall", step.on_stall),
@@ -721,6 +1230,214 @@ def _reserved_note(construct: str) -> str:
     if unit == "reserved":
         return f"construct '{construct}' is reserved (not built yet)"
     return f"construct '{construct}' is reserved (not built yet; implemented by unit {unit})"
+
+
+# ---------------------------------------------------------------------------
+# YAML format versions and the upgrade between them
+# ---------------------------------------------------------------------------
+#: The top-level keys and step keys of format 1, the format before ``version`` existed.
+#: The format 1 to 2 upgrade removes any other key, which format 1 silently ignored.
+_V1_SPEC_KEYS = ("name", "description", "mode", "inputs", "steps")
+_V1_STEP_KEYS = (
+    "id",
+    "provider",
+    "agent",
+    "prompt",
+    "engine",
+    "output_schema",
+    "when",
+    "until",
+    "max_iterations",
+    "on_stall",
+    "on_no_progress",
+    "on_failure",
+    "retries",
+    "call",
+    "params",
+)
+
+
+def format_version(data: Dict[str, Any]) -> int:
+    """The YAML format ``data`` is written in. No ``version`` means format 1.
+
+    Raises:
+        ValueError: ``version`` is not a whole number, is below 1, is newer than this
+            CAO, or is format 1 while a step already uses ``next``.
+    """
+    if "version" not in data:
+        version = 1
+    else:
+        version = data["version"]
+        if isinstance(version, bool) or not isinstance(version, int) or version < 1:
+            raise ValueError(f"version must be a whole number from 1 to {WORKFLOW_FORMAT_VERSION}")
+    if version > WORKFLOW_FORMAT_VERSION:
+        raise ValueError(
+            f"this workflow uses YAML format {version}, which needs a newer CAO "
+            f"(this CAO reads format {WORKFLOW_FORMAT_VERSION})"
+        )
+    if version == 1:
+        steps = data.get("steps")
+        if isinstance(steps, list) and any(isinstance(s, dict) and "next" in s for s in steps):
+            raise ValueError(
+                f"next needs version: {WORKFLOW_FORMAT_VERSION} at the top of the workflow"
+            )
+    return version
+
+
+def _v1_to_v2(data: Dict[str, Any], removed: List[str]) -> Dict[str, Any]:
+    """Format 1 to 2: add ``version: 2``, and give every step ``next``.
+
+    Each step's ``next`` is the step below it, and the last step's is empty, so the
+    workflow runs in the same order with the same skips. Keys format 1 did not know are
+    removed and listed in ``removed``. Anything that is not the expected shape is left
+    as it is, for validation to name.
+    """
+    upgraded: Dict[str, Any] = {"version": 2}
+    for key, value in data.items():
+        if key == "version":
+            continue
+        if key not in _V1_SPEC_KEYS:
+            # ``str()`` because YAML admits a non-string mapping key (``1: foo``), and
+            # ``removed`` feeds ``ValidationResult.removed_keys: List[str]``, which would
+            # raise on a raw non-string and break the never-raise contract of validate.
+            removed.append(str(key))
+            continue
+        upgraded[key] = value
+    steps = upgraded.get("steps")
+    if not isinstance(steps, list):
+        return upgraded
+    new_steps: List[Any] = []
+    for i, step in enumerate(steps):
+        if not isinstance(step, dict):
+            new_steps.append(step)
+            continue
+        label = f"step '{step.get('id', i + 1)}'"
+        new_step = {}
+        for key, value in step.items():
+            if key in _V1_STEP_KEYS:
+                new_step[key] = value
+            else:
+                removed.append(f"{label}: {str(key)}")
+        below = steps[i + 1] if i + 1 < len(steps) else None
+        new_step["next"] = below.get("id") if isinstance(below, dict) else None
+        new_steps.append(new_step)
+    upgraded["steps"] = new_steps
+    return upgraded
+
+
+#: One step per format: ``UPGRADES[n]`` turns format ``n`` into format ``n + 1``.
+UPGRADES = {1: _v1_to_v2}
+
+
+@dataclass(frozen=True)
+class SpecUpgrade:
+    """``data`` in the current format, the format it was in, and the keys removed."""
+
+    data: Dict[str, Any]
+    from_version: int
+    removed_keys: List[str]
+
+
+def upgrade_spec_data(data: Dict[str, Any]) -> SpecUpgrade:
+    """Bring raw spec data to ``WORKFLOW_FORMAT_VERSION``, one format at a time.
+
+    Data already in the current format comes back unchanged. Pure: it never touches a
+    file, so the caller decides whether the result is written, shown or only run.
+
+    Raises:
+        ValueError: as :func:`format_version`.
+    """
+    version = format_version(data)
+    removed: List[str] = []
+    current = data
+    for step in range(version, WORKFLOW_FORMAT_VERSION):
+        current = UPGRADES[step](current, removed)
+    return SpecUpgrade(current, version, removed)
+
+
+def spec_from_snapshot(snapshot_json: str) -> WorkflowSpec:
+    """Rebuild a run's spec from its journal snapshot, upgrading an older format in memory.
+
+    A snapshot is the spec model's JSON at run start. One written before a format change
+    is upgraded here and never rewritten, so a run journaled under format 1 still
+    resumes, replays and shows on the run page.
+
+    Raises:
+        ValueError: the snapshot is not JSON, or does not build a valid spec (Pydantic's
+            ``ValidationError`` is a ``ValueError``).
+    """
+    data = json.loads(snapshot_json)
+    if not isinstance(data, dict):
+        raise ValueError("spec snapshot is not an object")
+    return WorkflowSpec.model_validate(upgrade_spec_data(data).data)
+
+
+class _SpecDumper(yaml.SafeDumper):
+    """Writes an upgraded spec readably: empty values as nothing, long text as a block."""
+
+
+def _represent_none(dumper: yaml.SafeDumper, _value: None) -> yaml.Node:
+    return dumper.represent_scalar("tag:yaml.org,2002:null", "")
+
+
+def _represent_str(dumper: yaml.SafeDumper, value: str) -> yaml.Node:
+    style = "|" if "\n" in value else None
+    return dumper.represent_scalar("tag:yaml.org,2002:str", value, style=style)
+
+
+_SpecDumper.add_representer(type(None), _represent_none)
+_SpecDumper.add_representer(str, _represent_str)
+
+
+def dump_spec_yaml(data: Dict[str, Any]) -> str:
+    """Write spec data as YAML in the key order it has, with ``next:`` left empty to end."""
+    return str(
+        yaml.dump(
+            data,
+            Dumper=_SpecDumper,
+            sort_keys=False,
+            allow_unicode=True,
+            default_flow_style=False,
+            width=100,
+        )
+    )
+
+
+def _key_errors(data: Dict[str, Any]) -> List[str]:
+    """Unknown keys and missing ``next``, named by step, before the model is built.
+
+    Pydantic reports these as "Extra inputs are not permitted" and "Field required" with
+    no step named, so they are found here first, every one of them, in file order.
+    """
+    errors: List[str] = []
+    spec_keys = set(WorkflowSpec.model_fields)
+    step_keys = set(WorkflowStep.model_fields)
+    case_keys = {"when", "to", "else"}
+    for key in data:
+        if key not in spec_keys:
+            errors.append(f"unknown key '{key}' at the top of the workflow")
+    steps = data.get("steps")
+    if not isinstance(steps, list):
+        return errors
+    for i, step in enumerate(steps):
+        if not isinstance(step, dict):
+            continue
+        where = f"step '{step.get('id', i + 1)}'"
+        for key in step:
+            if key not in step_keys:
+                errors.append(f"{where}: unknown key '{key}'")
+        if "next" not in step:
+            errors.append(
+                f"{where}: next is required (a step id, a list of cases, or next: with "
+                "nothing after it to end the run)"
+            )
+        elif isinstance(step["next"], list):
+            for number, case in enumerate(step["next"], start=1):
+                if isinstance(case, dict):
+                    for key in case:
+                        if key not in case_keys:
+                            errors.append(f"{where}: next case {number} has unknown key '{key}'")
+    return errors
 
 
 def validate_only(text: str) -> ValidationResult:
@@ -777,6 +1494,29 @@ def validate_spec_text(text: str) -> tuple[ValidationResult, Optional[WorkflowSp
             None,
         )
 
+    # An older format is validated in its upgraded form. It passes as
+    # ``upgrade_required``, which lists it and shows it but refuses to run it.
+    try:
+        upgrade = upgrade_spec_data(data)
+    except ValueError as exc:
+        return ValidationResult(status="fail", errors=[str(exc)]), None
+    data = upgrade.data
+    key_errors = _key_errors(data)
+    if key_errors:
+        return (
+            ValidationResult(
+                status="fail",
+                errors=key_errors,
+                format_version=upgrade.from_version,
+                removed_keys=upgrade.removed_keys,
+            ),
+            None,
+        )
+    version_fields: Dict[str, Any] = {
+        "format_version": upgrade.from_version,
+        "removed_keys": upgrade.removed_keys,
+    }
+
     try:
         spec = WorkflowSpec(**data)
     except (ValueError, TypeError) as exc:
@@ -790,9 +1530,22 @@ def validate_spec_text(text: str) -> tuple[ValidationResult, Optional[WorkflowSp
         message = _extract_validation_message(exc)
         reasons = [r for r in (part.strip() for part in message.split("; ")) if r]
         logger.debug("validate_only: spec failed grammar: %s", reasons)
-        return ValidationResult(status="fail", errors=reasons or [message]), None
+        return ValidationResult(status="fail", errors=reasons or [message], **version_fields), None
 
     reserved = [_reserved_note(c) for c in _constructs_used(spec) if is_reserved(c)]
+    if upgrade.from_version < WORKFLOW_FORMAT_VERSION:
+        return (
+            ValidationResult(
+                status="upgrade_required",
+                reserved_notes=reserved,
+                errors=[
+                    f"this workflow uses YAML format {upgrade.from_version}; upgrade it to "
+                    f"format {WORKFLOW_FORMAT_VERSION} before running it"
+                ],
+                **version_fields,
+            ),
+            spec,
+        )
     if reserved:
         return ValidationResult(status="pass_reserved", reserved_notes=reserved), spec
     return ValidationResult(status="pass"), spec

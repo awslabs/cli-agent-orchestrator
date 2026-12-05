@@ -30,7 +30,7 @@ import re
 import uuid
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from typing import TYPE_CHECKING, Any, Dict, List, Optional, Protocol, Set, Union
+from typing import TYPE_CHECKING, Any, Dict, List, Literal, Optional, Protocol, Set, Tuple, Union
 
 if TYPE_CHECKING:  # avoid a runtime circular import (script_runner imports this module)
     from cli_agent_orchestrator.services.script_runner import ScriptRunRecord
@@ -48,6 +48,9 @@ from cli_agent_orchestrator.models.workflow import (
     StepState,
     WorkflowSpec,
     WorkflowStep,
+    answer_matches_schema,
+    parse_condition,
+    spec_from_snapshot,
 )
 from cli_agent_orchestrator.models.workflow_runtime import (
     RunStatus,
@@ -638,17 +641,40 @@ def _build_step_prompt(
         Parameters for this step:
         - <key>: <value>
 
+    Then, only when the step declares an ``output_schema``, a blank line and the
+    answer instruction (``_answer_instruction``): the worker is told to return its
+    answer through ``workflow_return``, with the schema, so its first attempt can
+    already produce the structured answer a later ``when`` reads, instead of only
+    after the reprompt.
+
     Param values are literal text: they get no ``{{...}}`` substitution, so a value
-    can never pull in an input or another step's output. With no params the prompt
-    is byte-identical to the one the engine sent before params existed.
+    can never pull in an input or another step's output. With no params and no
+    output_schema the prompt is byte-identical to the one the engine sent before
+    params existed.
 
     Raises ``WorkflowEngineError`` from ``_substitute`` for an unresolvable reference.
     """
     prompt = _substitute(step.prompt if template is None else template, record)
-    if not step.params:
-        return prompt
-    lines = "\n".join(f"- {key}: {value}" for key, value in step.params.items())
-    return f"{prompt}\n\nParameters for this step:\n{lines}"
+    if step.params:
+        lines = "\n".join(f"- {key}: {value}" for key, value in step.params.items())
+        prompt = f"{prompt}\n\nParameters for this step:\n{lines}"
+    if step.output_schema is not None:
+        prompt = f"{prompt}\n\n{_answer_instruction(step)}"
+    return prompt
+
+
+def _answer_instruction(step: WorkflowStep) -> str:
+    """The end of a structured step's prompt: return the answer through ``workflow_return``.
+
+    The schema is written as JSON. Passing it back as ``output_schema`` lets the output
+    route validate the answer (the route checks only the schema it is sent).
+    """
+    schema = json.dumps(step.output_schema, indent=2)
+    return (
+        "When you finish, return your answer for this workflow step by calling the "
+        "`workflow_return` tool. Set `output` to an object that matches this JSON-Schema, "
+        f"and set `output_schema` to the schema itself:\n{schema}"
+    )
 
 
 def _reprompt_prompt(step: WorkflowStep, prompt: str) -> str:
@@ -1198,10 +1224,23 @@ async def _run_step(record: RunRecord, step: WorkflowStep) -> None:
         return
 
     # Attempts exhausted: every attempt raised StepExecutionError.
+    await _settle_step_failed(record, step, last_error_kind)
+
+
+async def _settle_step_failed(
+    record: RunRecord, step: WorkflowStep, error_kind: Optional[str]
+) -> None:
+    """Settle ``step`` FAILED: its row, its empty answer, ``step.failed``, then ``on_failure``.
+
+    Reached when every attempt failed (``_run_step``), and when a step's ``when``
+    cannot be decided because the answer it reads does not exist (``_drive``, error
+    kind ``condition``, with no attempt made). The caller sets ``st.error`` first.
+    """
+    st = record.step_states[step.id]
     st.state = StepState.FAILED
     # §1: persist FAILED state + last error + attempts + the structured error kind
     # (BR-6, so a cold read surfaces the kind with no event replay).
-    await _ajournal(_journal_step, record, step.id, last_error_kind)
+    await _ajournal(_journal_step, record, step.id, error_kind)
     # The run view's answer: empty text with status ``failed``, matching what the script
     # tier stores for a failed step (its failure arms carry no ``last_message``).
     await _ajournal(_journal_step_result, record, step.id, st.state.value, None)
@@ -1212,7 +1251,7 @@ async def _run_step(record: RunRecord, step: WorkflowStep) -> None:
         step_id=step.id,
         attempt=st.attempts,
         state=st.state.value,
-        error_kind=last_error_kind,
+        error_kind=error_kind,
         terminal_id=st.terminal_id,
         provider=step.provider,
         agent_profile=step.agent,
@@ -1223,27 +1262,182 @@ async def _run_step(record: RunRecord, step: WorkflowStep) -> None:
         record.state = RunState.FAILED
 
 
+ConditionDecision = Literal["run", "skip", "fail"]
+
+
+def _decide_condition(record: RunRecord, step: WorkflowStep) -> Tuple[ConditionDecision, str]:
+    """Decide a step's ``when`` before the step starts: ``run``, ``skip`` or ``fail``.
+
+    Returns the decision and, for ``fail``, the reason, which becomes the step's error.
+
+    The condition reads the named step only once it has settled ``completed``: its
+    answer was validated against its output_schema, which declares, types and requires
+    the field (``validate_grammar``). The STATE is checked, not the answer's
+    ``validated`` flag, because resume rebuilds every kept answer as validated
+    (``_record_from_json``), a ``completed_unvalidated`` one included. Checking the
+    state keeps a resumed run's decisions the same as the first run's.
+
+    A named step that was skipped (by its own condition) reads as false, so a branch can
+    follow a branch. Any other state means the answer the decision needs does not exist,
+    so the step fails and its own ``on_failure`` applies. Skipping it instead could let
+    a run finish ``completed`` with every branch skipped.
+    """
+    return _decide_comparison(record, step.id, step.when or "", "when")
+
+
+def _decide_comparison(
+    record: RunRecord, step_id: str, text: str, what: str
+) -> Tuple[ConditionDecision, str]:
+    """Decide one comparison for step ``step_id``: ``run`` (it holds), ``skip`` or ``fail``.
+
+    The rules of :func:`_decide_condition`, for a ``when`` and for a ``next`` case alike.
+    ``what`` names the comparison in a failure reason ("when", "next case 2").
+    """
+    condition = parse_condition(text)
+    if condition is None:  # validate_grammar refuses this, so only a hand-built record
+        return "fail", f"step '{step_id}': its {what} does not parse ({text!r})"
+    named = record.step_states.get(condition.step_id)
+    if named is not None and named.state == StepState.SKIPPED:
+        return "skip", ""
+    if named is None or named.state != StepState.COMPLETED:
+        settled = named.state.value if named is not None else "unknown"
+        return "fail", (
+            f"step '{step_id}': {what} reads {condition.ref}, but step "
+            f"'{condition.step_id}' has no validated answer (it settled {settled})"
+        )
+    answer = named.output.output if named.output is not None else None
+    if not isinstance(answer, dict) or condition.field not in answer:
+        return "fail", (
+            f"step '{step_id}': {what} reads {condition.ref}, but the answer of step "
+            f"'{condition.step_id}' has no field '{condition.field}'"
+        )
+    # The output route validates an answer against the schema the worker sends, and
+    # stores it as valid when the worker sends none. So check it against the named
+    # step's own output_schema here, before a decision rests on it.
+    source = next((s for s in record.spec.steps if s.id == condition.step_id), None)
+    if source is not None and not answer_matches_schema(answer, source.output_schema):
+        return "fail", (
+            f"step '{step_id}': {what} reads {condition.ref}, but the answer of step "
+            f"'{condition.step_id}' does not match its output_schema"
+        )
+    return ("run", "") if condition.holds(answer[condition.field]) else ("skip", "")
+
+
+def _reads_skipped_answer(record: RunRecord, step: WorkflowStep) -> Optional[str]:
+    """The id of a skipped step whose answer ``step``'s prompt reads, or None.
+
+    A prompt reads an answer through ``{{steps.<id>.output.<field>}}``, parsed here as
+    ``_substitute`` parses it. A skipped step has no answer, so the prompt cannot be
+    built: ``_substitute`` would raise and stop the run with an engine error. The step
+    is skipped instead, as a ``when`` that names a skipped step is false. Only SKIPPED
+    counts. A reference to a step in any other state without an answer still raises.
+    """
+    for match in _PLACEHOLDER_RE.finditer(step.prompt):
+        ref = _STEP_REF_RE.match(match.group(1).strip())
+        if ref is None:
+            continue
+        named = record.step_states.get(ref.group(1))
+        if named is not None and named.state == StepState.SKIPPED:
+            return ref.group(1)
+    return None
+
+
+def _plain_next(step: WorkflowStep) -> Optional[str]:
+    """``step.next`` when it is a step id or empty. A case list gives None."""
+    return None if isinstance(step.next, list) else step.next
+
+
+def _choose_next(record: RunRecord, step: WorkflowStep) -> Tuple[bool, Optional[str], str]:
+    """Where the run goes after ``step``: ``(ok, target, reason)``.
+
+    ``target`` is a step id, or ``None`` to end the run. A step id or an empty ``next``
+    is taken as written. A case list takes the first case whose ``when`` holds, else its
+    ``else``. A case that names a skipped step is false, as a ``when`` is. When a case
+    cannot be decided, because the answer it reads does not exist or does not match its
+    schema, ``ok`` is False and ``reason`` says why: the run must not guess a path. The
+    same answers always give the same choice, so a resumed run takes the same path.
+    """
+    if not isinstance(step.next, list):
+        return True, step.next, ""
+    for number, case in enumerate(step.next, start=1):
+        if case.is_else:
+            return True, case.else_, ""
+        decision, reason = _decide_comparison(
+            record, step.id, case.when or "", f"next case {number}"
+        )
+        if decision == "fail":
+            return False, None, reason
+        if decision == "run":
+            return True, case.to, ""
+    # Only a list with no else reaches here, and validate_grammar requires that such a
+    # list covers every allowed value, so a valid answer always matches a case.
+    return False, None, f"step '{step.id}': no case of its next holds for its answer"
+
+
+async def _fail_decision(record: RunRecord, step: WorkflowStep, reason: str) -> None:
+    """Fail a step whose ``next`` cannot be decided, and halt the run.
+
+    The step ran, so its answer row is kept for the run view, unlike a step that failed
+    every attempt. A step with a case list cannot use ``on_failure: continue``
+    (``validate_grammar``), so the run always halts here.
+    """
+    st = record.step_states[step.id]
+    st.state = StepState.FAILED
+    st.error = reason
+    st.error_kind = "condition"
+    await _ajournal(_journal_step, record, step.id, "condition")
+    await _journal_event(
+        record,
+        "step.failed",
+        step_id=step.id,
+        attempt=st.attempts,
+        state=st.state.value,
+        error_kind="condition",
+        terminal_id=st.terminal_id,
+        provider=step.provider,
+        agent_profile=step.agent,
+    )
+    record.state = RunState.FAILED
+
+
 async def _skip_remaining(record: RunRecord, order: List[WorkflowStep], from_index: int) -> None:
     """Mark every still-PENDING step at/after ``from_index`` SKIPPED (§1).
 
-    The SINGLE producer of ``SKIPPED`` — reached on a halt (successors of the
-    failed step) and on a cancel (remaining PENDING steps). A halted step itself
-    is ``FAILED``, never ``SKIPPED`` (B3-BR-4 / B3-BR-7).
+    Reached on a halt (successors of the failed step) and on a cancel (remaining
+    PENDING steps). A halted step itself is ``FAILED``, never ``SKIPPED`` (B3-BR-4 /
+    B3-BR-7). A step whose ``when`` does not hold is skipped one at a time, by
+    ``_drive`` through ``_skip_step``.
     """
     for step in order[from_index:]:
         st = record.step_states[step.id]
         if st.state == StepState.PENDING:
-            st.state = StepState.SKIPPED
-            await _ajournal(_journal_step, record, step.id)  # §1: persist the skip
-            # U2 emission (BR-1, after the in-memory skip): the halt/cancel reason
-            # distinguishes a halted-successor skip from a cancelled-remainder skip.
-            await _journal_event(
-                record,
-                "step.skipped",
-                step_id=step.id,
-                state=st.state.value,
-                reason=("cancelled" if record.cancelled else "upstream_halt"),
-            )
+            # The halt/cancel reason distinguishes a halted-successor skip from a
+            # cancelled-remainder skip.
+            await _skip_step(record, step.id, "cancelled" if record.cancelled else "upstream_halt")
+
+
+async def _skip_step(record: RunRecord, step_id: str, reason: str) -> None:
+    """Settle one step SKIPPED, journal it, and emit ``step.skipped`` with ``reason``.
+
+    Reasons: ``upstream_halt`` (an earlier step halted the run), ``cancelled`` (the
+    run was cancelled), ``condition_false`` (the step's ``when`` did not hold), and
+    ``upstream_skipped`` (its prompt reads the answer of a skipped step). The
+    event carries the reason only, never answer text, so
+    ``workflow_journal_capture_output`` keeps its meaning. The condition itself is in
+    the run's spec snapshot. The skipped step never started: it has no
+    ``step.started`` event, no terminal and no attempt.
+    """
+    st = record.step_states[step_id]
+    st.state = StepState.SKIPPED
+    await _ajournal(_journal_step, record, step_id)  # §1: persist the skip
+    # U2 emission (BR-1, after the in-memory skip).
+    await _journal_event(
+        record,
+        "step.skipped",
+        step_id=step_id,
+        state=st.state.value,
+        reason=reason,
+    )
 
 
 def _build_result(record: RunRecord, order: List[WorkflowStep]) -> WorkflowRunResult:
@@ -1289,6 +1483,15 @@ async def _drive(record: RunRecord, order: List[WorkflowStep]) -> WorkflowRunRes
     the registry is always left consistent (domain-entities lifecycle,
     B3-RD-3/RD-5).
     """
+    # The steps some ``next`` that ran has led to. The run starts at the first step. Every
+    # ``next`` points down the list (``validate_grammar``), so one pass in list order sees
+    # every step after all the steps that can lead to it.
+    on_path: Set[str] = {order[0].id} if order else set()
+
+    def _follow(target: Optional[str]) -> None:
+        if target is not None:
+            on_path.add(target)
+
     try:
         for index, step in enumerate(order):
             if record.cancelled:  # B3-BR-7 — cancel observed at a step boundary
@@ -1296,12 +1499,66 @@ async def _drive(record: RunRecord, order: List[WorkflowStep]) -> WorkflowRunRes
                 record.state = RunState.CANCELLED
                 break
             st = record.step_states[step.id]
+            if step.id not in on_path:
+                # No step that ran sends the run here: a decision chose another path,
+                # or the path ended with an empty next.
+                await _skip_step(record, step.id, "not_on_path")
+                continue
             if st.state in (StepState.COMPLETED, StepState.COMPLETED_UNVALIDATED):
-                continue  # kept on resume (B4-BR-9) — do not re-run a done step
+                # Kept on resume (B4-BR-9): do not re-run a done step. Its next is
+                # decided again from its kept answer, so the run takes the same path.
+                ok, target, reason = _choose_next(record, step)
+                if not ok:
+                    await _fail_decision(record, step, reason)
+                    await _skip_remaining(record, order, from_index=index + 1)
+                    break
+                _follow(target)
+                continue
+            if step.when is not None:
+                # Decided before the step starts, against the answers settled so far.
+                # On resume the kept answers are the same, so the decision is too.
+                decision, reason = _decide_condition(record, step)
+                if decision == "skip":
+                    # A guarded step that does not run still passes the run on: a step
+                    # with when has a plain next (validate_grammar).
+                    await _skip_step(record, step.id, "condition_false")
+                    _follow(_plain_next(step))
+                    continue
+                if decision == "fail":
+                    st.error = reason
+                    st.error_kind = "condition"
+                    await _settle_step_failed(record, step, "condition")
+                    if record.state == RunState.FAILED:  # its on_failure is halt
+                        await _skip_remaining(record, order, from_index=index + 1)
+                        break
+                    _follow(_plain_next(step))
+                    continue
+            if _reads_skipped_answer(record, step) is not None:
+                # Its prompt needs the answer of a step that was skipped, so it cannot be
+                # built. The step is off this path too. A step that decides has no answer
+                # to decide on, so each case naming it reads as false.
+                await _skip_step(record, step.id, "upstream_skipped")
+                ok, target, reason = _choose_next(record, step)
+                if not ok:
+                    await _fail_decision(record, step, reason)
+                    await _skip_remaining(record, order, from_index=index + 1)
+                    break
+                _follow(target)
+                continue
             await _run_step(record, step)
             if record.state == RunState.FAILED:  # halt (B3-BR-4 on_failure=halt)
                 await _skip_remaining(record, order, from_index=index + 1)
                 break
+            if st.state == StepState.FAILED:
+                # on_failure: continue. Only a step with a plain next can continue.
+                _follow(_plain_next(step))
+                continue
+            ok, target, reason = _choose_next(record, step)
+            if not ok:
+                await _fail_decision(record, step, reason)
+                await _skip_remaining(record, order, from_index=index + 1)
+                break
+            _follow(target)
     except WorkflowEngineError:
         # Settle the registered record into a terminal FAILED state before the
         # error propagates to the boundary (-> 500). Mark the in-flight step FAILED
@@ -1449,6 +1706,8 @@ async def start_run(
     # Likewise a reserved step call type: refused before the RunRecord exists, so
     # no journal row is written, rather than run as a handoff.
     _refuse_reserved_calls(spec)
+    # And a reserved step field (the loop fields), rather than run once as if absent.
+    _refuse_reserved_step_fields(spec)
     # Step params against the params each step's profile declares: refused here too,
     # before any journal row. Off the loop, since it reads profile files.
     await asyncio.to_thread(step_params.refuse_step_param_errors, spec)
@@ -1632,7 +1891,8 @@ def _rebuild_record_from_journal(run_id: str) -> Optional[RunRecord]:
         return None
 
     try:
-        spec = WorkflowSpec.model_validate_json(row.spec_snapshot)
+        # A snapshot in an older YAML format is upgraded in memory, never rewritten.
+        spec = spec_from_snapshot(row.spec_snapshot)
         inputs = json.loads(row.inputs_json)
         if not isinstance(inputs, dict):
             # "null" / arrays parse fine but leave record.inputs non-dict, which
@@ -1854,6 +2114,29 @@ def _refuse_reserved_calls(spec: WorkflowSpec) -> None:
             )
 
 
+#: Step fields that validate as reserved constructs and do not run: the loop fields (N8).
+_RESERVED_STEP_FIELDS = ("until", "max_iterations", "on_stall", "on_no_progress")
+
+
+def _refuse_reserved_step_fields(spec: WorkflowSpec) -> None:
+    """Refuse a spec with a step that sets a loop field, which the engine does not run.
+
+    The loop fields validate as ``pass_reserved``, and the builder says a run that uses
+    them is refused. Before this check the engine ran such a step once, as if the
+    fields were absent. Like ``_refuse_reserved_calls``, it runs before any journal row
+    on both run paths, and on resume too, because a run journaled before this check
+    can carry one.
+
+    Raises ``NotBuiltYetError`` (-> 501) naming the first such step and field.
+    """
+    for step in spec.steps:
+        for name in _RESERVED_STEP_FIELDS:
+            if getattr(step, name) is not None:
+                raise NotBuiltYetError(
+                    f"step '{step.id}' uses '{name}', which is reserved (not built yet)"
+                )
+
+
 async def resume_from_last_completed(
     run_id: str, caller_id: Optional[str] = None
 ) -> WorkflowRunResult:
@@ -1928,11 +2211,16 @@ async def resume_from_last_completed(
     if state in (RunState.COMPLETED, RunState.CANCELLED):
         raise ResumeNotAllowedError(f"run '{run_id}' is {state.value}; not resumable")
 
-    # 5. Deserialize the snapshotted spec (Q2=B, B4-BR-8); corrupt -> 422.
+    # 5. Deserialize the snapshotted spec (Q2=B, B4-BR-8); corrupt -> 422. A run journaled
+    # under an older YAML format resumes: its snapshot is upgraded in memory, and the
+    # journal keeps the snapshot as it was written.
     try:
-        spec = WorkflowSpec.model_validate_json(row.spec_snapshot)
-    except ValidationError as e:
+        spec = spec_from_snapshot(row.spec_snapshot)
+    except ValueError as e:
         raise ResumeCorruptError(f"run '{run_id}' snapshot is corrupt: {e}") from e
+    # 5b. A snapshot journaled before the loop-field check can still carry one: refuse
+    # it here as a new run would be (-> 501), rather than re-drive it as if absent.
+    _refuse_reserved_step_fields(spec)
 
     # 6. Rebuild the cache (§2) and apply the Q3=A skip/re-run boundary (B4-BR-9).
     # Rebuild reads stay on-loop deliberately: small point reads via the sync

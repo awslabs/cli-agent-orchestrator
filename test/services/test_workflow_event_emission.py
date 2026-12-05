@@ -91,14 +91,27 @@ def _step(step_id: str, *, schema=None) -> WorkflowStep:
         agent="dev",
         prompt="go",
         output_schema=schema,
+        next=None,
     )
+
+
+def _chain(steps: List[WorkflowStep]) -> List[WorkflowStep]:
+    """Point each step at the one below it, and the last at nothing (YAML format 2).
+
+    This is the declaration order the engine walked before ``next`` existed, so the
+    sequencing every test below asserts on is unchanged.
+    """
+    for step, below in zip(steps, steps[1:]):
+        step.next = below.id
+    return steps
 
 
 def _spec(name: str = "wf", *, step_ids=("s1",), schema=None) -> WorkflowSpec:
     return WorkflowSpec(
+        version=2,
         name=name,
         mode="sequential",
-        steps=[_step(sid, schema=schema) for sid in step_ids],
+        steps=_chain([_step(sid, schema=schema) for sid in step_ids]),
     )
 
 
@@ -273,8 +286,10 @@ async def test_failure_carries_error_kind_on_event_and_projection(monkeypatch):
         raise StepExecutionError("boom", kind="error", terminal_id="term-crash")
 
     monkeypatch.setattr(ws, "run_agent_step", AsyncMock(side_effect=_crash))
-    step = WorkflowStep(id="s1", provider="kiro_cli", agent="dev", prompt="go", retries=0)
-    spec = WorkflowSpec(name="wf", mode="sequential", steps=[step])
+    step = WorkflowStep(
+        id="s1", provider="kiro_cli", agent="dev", prompt="go", retries=0, next=None
+    )
+    spec = WorkflowSpec(version=2, name="wf", mode="sequential", steps=[step])
     res = await ws.start_run(spec, {}, "runErr")
     assert res.state == RunState.FAILED
 
@@ -304,8 +319,10 @@ async def test_timeout_kind_distinguished_from_error(monkeypatch):
         raise StepExecutionError("slow", kind="timeout", terminal_id="term-slow")
 
     monkeypatch.setattr(ws, "run_agent_step", AsyncMock(side_effect=_timeout))
-    step = WorkflowStep(id="s1", provider="kiro_cli", agent="dev", prompt="go", retries=0)
-    spec = WorkflowSpec(name="wf", mode="sequential", steps=[step])
+    step = WorkflowStep(
+        id="s1", provider="kiro_cli", agent="dev", prompt="go", retries=0, next=None
+    )
+    spec = WorkflowSpec(version=2, name="wf", mode="sequential", steps=[step])
     await ws.start_run(spec, {}, "runTo")
 
     events = {e.event_type: e for e in workflow_journal.read_events("runTo")}
@@ -329,8 +346,10 @@ async def test_retry_then_success_clears_error_kind_on_projection(monkeypatch):
         return _ok()
 
     monkeypatch.setattr(ws, "run_agent_step", AsyncMock(side_effect=_side))
-    step = WorkflowStep(id="s1", provider="kiro_cli", agent="dev", prompt="go", retries=3)
-    spec = WorkflowSpec(name="wf", mode="sequential", steps=[step])
+    step = WorkflowStep(
+        id="s1", provider="kiro_cli", agent="dev", prompt="go", retries=3, next=None
+    )
+    spec = WorkflowSpec(version=2, name="wf", mode="sequential", steps=[step])
     res = await ws.start_run(spec, {}, "runRetry")
     assert res.state == RunState.COMPLETED
 
