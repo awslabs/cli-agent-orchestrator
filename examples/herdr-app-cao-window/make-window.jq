@@ -11,10 +11,13 @@
 #   3. removes only Herdr's own `spaces`, `agents` and `tabs` blocks, sets the root `toast` key only with
 #      `--argjson toast true`, and stamps `props` on every CAO block;
 #   4. lets the user drag the left sidebar's edge: the `sidebar` column keeps its width (the base's 268 px)
-#      and gets the range `min` 200 and `max` 640. What lets the edge drag is the ROOT row's `resizable` (default
-#      true: the boundaries between its children drag), so the root is set to true; the sidebar column's own
-#      `resizable: false` stays, because it locks only the boundaries between its own children (brand, lists,
-#      footer), which are fixed blocks.
+#      and gets the range `min` 44 and `max` 640. The minimum is the rail: Herdr's own fold asks for a 76 px
+#      rail on macOS and 44 px elsewhere (workspace-chrome/main.js:23), and a larger minimum would clamp it. Under
+#      200 px the window's mods draw their rail form (Herdr's own draw theirs under 160 px; this window's lists need the 200 px
+#      they had). What lets the edge drag is the ROOT row's `resizable`
+#      (default true: the boundaries between its children drag), so the root is set to true; the sidebar
+#      column's own `resizable: false` stays, because it locks only the boundaries between its own children
+#      (brand, lists, footer), which are fixed blocks.
 #   5. points the sidebar's `brand` block, the top-left row that Herdr draws as its logo and the text "Herdr" with its
 #      `workspace-chrome` mod, at the window's own `cao-window-brand` mod, which draws the same row with "CAO". Only
 #      that block, and only when its mod is Herdr's `workspace-chrome` or already ours: the sidebar footer (the same Herdr
@@ -46,7 +49,7 @@ def right_sidebar:
   {id: "cao-window-panel", type: "block", size: {px: 368}, hidden: true, min: 280, max: 900,
    content: {mod: "cao-window-panel", props: $props}};
 def at_id($i; f): if type == "object" and (.id? // "") == $i then f else . end;
-def drag_range: .min = 200 | .max = 640;
+def drag_range: .min = 44 | .max = 640;
 
 (if ($props | type) == "object" then .
  else error("make-window.jq: --argjson props must be a JSON object")

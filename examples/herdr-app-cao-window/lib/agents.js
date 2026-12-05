@@ -7,7 +7,7 @@
 // prefixed `ag`. Source stays ASCII: the middle dot is written as an escape.
 import { HONESTY } from "./honesty.js";
 import { cronHuman } from "./flows.js";
-import { ageWords, askingKind, contextPercent, displayState, flowOfSession, olderFirst, parseRecap, rowShowsReplied, seenState, sessionTree, statusShape, tabsFor, waitingCount } from "./logic.js";
+import { ageWords, askingKind, contextPercent, displayState, flowOfSession, olderFirst, rowShowsReplied, seenState, sessionTree, statusShape, tabsFor, waitingCount } from "./logic.js";
 
 // ---------- names, words and ages ----------
 
@@ -42,6 +42,11 @@ function agWord(state, t) {
   const n = waitingCount(t);
   return `waiting on ${n} worker${n === 1 ? "" : "s"}`;
 }
+
+// The tooltip of a live session's row where the row has no state mark to read, such as a schedule's Runs row: the session's name and the
+// words of its agent's state, as the Sessions line says them ("cao-flow-x: idle"). Idle and done draw no mark, so these words are the
+// only place such a row shows its state. `term` is the session's first terminal; no reply is counted (the row marks no reply).
+export const liveRunTip = (name, term) => `${name}: ${agWord(displayState(term, { replied: false }), term)}`;
 
 // ---------- the session's letter badge ----------
 
@@ -276,6 +281,64 @@ export function focusedRow(view, focus) {
   return view.rows.find((r) => agIsAddress(r.term?.address, f))?.id ?? null;
 }
 
+// ---------- the rail form of the two blocks ----------
+
+// When the sidebar is narrower than 200 px (sidebarIsRail, lib/shell.js) both blocks draw Herdr's rail form instead of their lists: one 26 px
+// row for each session or agent, with no text, as the rail rows of Herdr's own lists (mods/spaces/main.js `compact`, :522-536, and
+// mods/agents/main.js :300-322 of the 0.1.17 mods). The view models below are the rows; the mods only draw them.
+export const RAIL_ROW_PX = 26;
+// Two marks beside a session's badge (18 + 14 + 14 px and the gaps and padding of a row) need this much width; the 44 px rail has room for one.
+export const RAIL_TWO_MARKS_PX = 60;
+
+// How many state marks fit beside a session's badge at the sidebar's width: 2 from RAIL_TWO_MARKS_PX, else 1. A width that is not a number is
+// the narrowest rail.
+export const railMarkSlots = (width) => (typeof width === "number" && width >= RAIL_TWO_MARKS_PX ? 2 : 1);
+
+// The marks of a session's rail row, one name for each slot, in drawing order, "none" for an empty one (shapeMark draws it as the empty slot,
+// so every row of the rail has the same width). With two slots they are the line's extra mark, then the status mark of its first talkable
+// agent, as in the full row. With one slot the extra mark takes it when there is one: it exists only because it says what the status mark
+// does not (a blocked terminal, or a reply the first agent's own mark does not show), and the tooltip has both words.
+export function railMarks(line, slots) {
+  const extra = line.extra ?? "none";
+  const shape = line.shape ?? "none";
+  return slots >= 2 ? [extra, shape] : [line.extra ?? shape];
+}
+
+// The sessions as rail rows: {name, badge, marks, draft, tip}, in the order given. The badge and the tip are the full row's (sessionLine): the
+// letter on its colour and the name with the words of the state. `ctx` is sessionLine's {replied, colors}; `width` is the sidebar's.
+// No filter chip, no header, no text and no "stuck?" hint: the status bar's counts are the filter's control, and the rail has no room for a word.
+export function railSessions(sessions, { replied = () => false, colors = null } = {}, width) {
+  const slots = railMarkSlots(width);
+  return (Array.isArray(sessions) ? sessions : []).map((session) => {
+    const line = sessionLine(session, { replied, colors });
+    return { name: line.name, badge: line.badge, marks: railMarks(line, slots), draft: line.draft, tip: line.tip };
+  });
+}
+
+// The notices of a block as rail rows: {id, tip} for each text, in the order given. The full block draws each notice as a line of text under
+// its header (the auth message, "CAO machine not connected", "settings are not being saved", a note that the selected session may have
+// ended); the rail has no room for a line, so each is one row with the orange "!" square and the text as its tooltip. Anything that is not a
+// non-empty string (no notice) gives no row, and the same text twice gives one.
+export function railNotices(texts) {
+  const seen = new Set();
+  const rows = [];
+  for (const text of Array.isArray(texts) ? texts : []) {
+    if (typeof text !== "string" || text.trim() === "" || seen.has(text)) continue;
+    seen.add(text);
+    rows.push({ id: rows.length, tip: text });
+  }
+  return rows;
+}
+
+// The selected session's agents as rail rows, in the order of the tree (agentRows): {id, name, icon, shape, tip, term} each, the program's
+// logo and the status shape, nothing else. No block title, no pins and no indentation: the tree's depth is not drawn. The same
+// inputs as agentRows (`ctx` is its {now, replied, local}), and no session lists no agent. The result has `rows` as agentRows' does, so
+// focusedRow works on it.
+// -> {rows: [{id, name, icon, shape, tip, term}]}
+export function railAgents(session, ctx = {}) {
+  return { rows: agentRows(session, [], ctx).rows.map((r) => ({ id: r.id, name: r.name, icon: r.icon, shape: r.shape, tip: r.tip, term: r.term })) };
+}
+
 // ---------- selection and the Agents header ----------
 
 // A stored selection -> {kind: "session", name}, or null. Anything else the shipped window stored there
@@ -289,13 +352,12 @@ export function sessionSelection(raw) {
 // selection names a session the list no longer has, the selection itself ({kind, name}, no terms), or null
 // when nothing is selected. `flows` is the trimmed flow list ({name, schedule, enabled}); `props.
 // contextPercentRegex` turns the context percentage on; `reads` is what was read for the session: the screen
-// text of its talkable root once that root's turn ended ({text}). The block carries no "done means" sentence
-// and no known-gap note (the status bar help has both) and no working directory (a path
-// in the Agents list was not helpful).
-// -> {title, note, flow: {flow, text, label, schedule} | null, recap: {text, label} | null,
-//     context: {percent, label} | null}
+// text of its talkable root once that root's turn ended ({text}); only the context percentage reads it. The block carries no recap
+// of the agent's own words, no "done means" sentence and no known-gap note (the status bar help has both) and no working directory
+// (a path in the Agents list was not helpful).
+// -> {title, note, flow: {flow, text, label, schedule} | null, context: {percent, label} | null}
 export function agentsHeader(session, flows, props, reads) {
-  const bare = { note: null, flow: null, recap: null, context: null };
+  const bare = { note: null, flow: null, context: null };
   if (!session || typeof session.name !== "string") return { ...bare, title: "Select a session" };
   const title = `Agents \u00b7 ${session.name}`;
   if (!Array.isArray(session.terms)) return { ...bare, title, note: `${session.name} is not listed and may have ended.` };
@@ -307,51 +369,14 @@ export function agentsHeader(session, flows, props, reads) {
     ...bare,
     title,
     flow: started ? { ...started, schedule: row?.schedule ? (cronHuman(row.schedule) ?? row.schedule) : null } : null,
-    recap: parseRecap(text),
     context: contextPercent(text, props?.contextPercentRegex),
   };
 }
 
-// ---------- the goal text, wrapped ----------
-
-// The recap of the session's main agent (labelled "the agent's own words") is the one text of the left sidebar that is not cut to one
-// line: it wraps up to three lines at the size of the agent rows, and an ellipsis ends the third when words are left (the full text is the
-// tooltip). The toolkit has no line clamp (gpui-kit.d.ts has `truncate()` for one line and no `line_clamp` or `max_lines`), so the clamp is
-// a pure function. `goalChars(width)` is the characters one line holds, from the block's width in px: 7 px a character at the 12.5 px
-// size (an estimate on the safe side of the proportional font's average) after 40 px of padding and scrollbar, never under 8; a width
-// that is not a finite number is the sidebar's default 268 px. `goalLines(text, width)` is the greedy word wrap of the text into that
-// budget, at most GOAL_LINES lines, a word longer than a line broken at the budget, blanks folded; it gives [] for no text. When more
-// than GOAL_LINES lines come out, the third is cut so that the ellipsis fits in the budget.
-export const GOAL_LINES = 3;
-const AG_GOAL_DEFAULT_WIDTH = 268;
-export function goalChars(width) {
-  const w = typeof width === "number" && Number.isFinite(width) ? width : AG_GOAL_DEFAULT_WIDTH;
-  return Math.max(8, Math.floor((w - 40) / 7));
-}
-export function goalLines(text, width) {
-  if (typeof text !== "string") return [];
-  const per = goalChars(width);
-  const lines = [];
-  let cur = "";
-  for (const word of text.split(/\s+/).filter(Boolean)) {
-    if ([...word].length > per) {
-      if (cur !== "") lines.push(cur);
-      const chars = [...word];
-      while (chars.length > per) lines.push(chars.splice(0, per).join(""));
-      cur = chars.join("");
-    } else if (cur === "") cur = word;
-    else if ([...cur].length + 1 + [...word].length <= per) cur += ` ${word}`;
-    else { lines.push(cur); cur = word; }
-  }
-  if (cur !== "") lines.push(cur);
-  if (lines.length <= GOAL_LINES) return lines;
-  const last = [...lines[GOAL_LINES - 1]];
-  const kept = last.length + 1 <= per ? last : last.slice(0, per - 1);
-  return [...lines.slice(0, GOAL_LINES - 1), `${kept.join("").trimEnd()}\u2026`];
-}
-
 // ---------- the Sessions header and the folded summaries ----------
 
+// The sidebar's width when a caller gives none: the layout's own 268 px.
+const AG_DEFAULT_WIDTH = 268;
 const AG_FILTERS = ["asking", "replied", "working"];
 const agLive = (sessions) => (Array.isArray(sessions) ? sessions : []).filter((s) => !s.draft);
 
@@ -367,7 +392,7 @@ const agLive = (sessions) => (Array.isArray(sessions) ? sessions : []).filter((s
 // -> {text, full, clearable}
 const AG_HEAD_FIXED_PX = 130;
 export function headChars(width) {
-  const w = typeof width === "number" && Number.isFinite(width) ? width : AG_GOAL_DEFAULT_WIDTH;
+  const w = typeof width === "number" && Number.isFinite(width) ? width : AG_DEFAULT_WIDTH;
   return Math.max(1, Math.floor((w - AG_HEAD_FIXED_PX) / 7));
 }
 export function sessionsHeader(total, shown, filter, width) {

@@ -42,7 +42,7 @@ test("One line per session: name, an extra mark and the state of the first talka
   assert.equal(la.shape, "spinner");
   assert.equal(lb.name, "cao-b");
   assert.equal(lb.extra, null);
-  assert.equal(lb.shape, "ring");
+  assert.equal(lb.shape, "none");
   for (const line of [la, lb]) {
     assert.deepEqual(Object.keys(line).sort(), ["badge", "draft", "extra", "hint", "name", "shape", "tip"], "no pill field");
     assert.ok(Object.values(line).every((v) => !Array.isArray(v)), "no list of agents or workers");
@@ -54,9 +54,9 @@ test("Selecting a session: the line carries the session's name and the state of 
   assert.deepEqual(s.talkable.map((t) => t.id), ["c1"]);
   const line = A.sessionLine(s, { replied: never, quiet: null });
   assert.equal(line.name, "cao-a");
-  assert.deepEqual([line.shape, line.tip], ["ring", "cao-a: idle"]);
+  assert.deepEqual([line.shape, line.tip], ["none", "cao-a: idle"]);
   const two = freeze(sess("cao-b", [T("c1", "cao-b", { state: "done" }), T("c2", "cao-b", { state: "working" })]));
-  assert.deepEqual([A.sessionLine(two, { replied: never }).shape, A.sessionLine(two, { replied: never }).tip], ["dot", "cao-b: done"]);
+  assert.deepEqual([A.sessionLine(two, { replied: never }).shape, A.sessionLine(two, { replied: never }).tip], ["none", "cao-b: done"]);
 });
 
 test("Asking session: the asking session gets the needs-you mark, and sorts by its age like any other, not above the older working one", () => {
@@ -116,7 +116,7 @@ test("Replied mark: a talkable agent that replied draws the done dot in the high
   const s = freeze(sess("cao-a", [T("c1", "cao-a", { state: "done", turn: 3, seen: 2 })]));
   const line = A.sessionLine(s, { replied: (t) => t.id === "c1" });
   assert.deepEqual([line.shape, line.extra, line.tip], ["dot-hi", null, "cao-a: replied"], "the first agent's own mark is the highlighted dot: no second mark");
-  assert.deepEqual([A.sessionLine(s, { replied: never }).shape, A.sessionLine(s, { replied: never }).extra, A.sessionLine(s, { replied: never }).tip], ["dot", null, "cao-a: done"]);
+  assert.deepEqual([A.sessionLine(s, { replied: never }).shape, A.sessionLine(s, { replied: never }).extra, A.sessionLine(s, { replied: never }).tip], ["none", null, "cao-a: done"]);
   const both = freeze(sess("cao-a", [T("c1", "cao-a", { state: "done", turn: 3, seen: 2 }), worker("w1", "cao-a", "c1", { state: "blocked" })]));
   const asked = A.sessionLine(both, { replied: () => true });
   assert.deepEqual([asked.shape, asked.extra, asked.tip], ["dot-hi", "bang", "cao-a: replied, needs you"], "the square is the extra mark; the reply stays in the agent's own");
@@ -128,11 +128,11 @@ test("Replied mark comes from a talkable agent: a worker that replied gives the 
   assert.deepEqual(s.talkable.map((t) => t.id), ["c1"]);
   const line = A.sessionLine(s, { replied: (t) => t.id === "w1" });
   assert.equal(line.extra, null, "only the worker replied");
-  assert.deepEqual([line.shape, line.tip], ["ring", "cao-a: idle"]);
+  assert.deepEqual([line.shape, line.tip], ["none", "cao-a: idle"]);
   // a second talkable agent that replied does give it, though the first is not the one
   const two = freeze(sess("cao-b", [T("c1", "cao-b", { state: "idle", createdMs: 1 }), T("c2", "cao-b", { state: "done", turn: 2, seen: 1, createdMs: 2 })]));
   const second = A.sessionLine(two, { replied: (t) => t.id === "c2" });
-  assert.deepEqual([second.shape, second.extra, second.tip], ["ring", "dot-hi", "cao-b: idle, replied"], "the glyph is the first talkable agent's, the highlighted dot beside it says another agent replied, and the tooltip says both");
+  assert.deepEqual([second.shape, second.extra, second.tip], ["none", "dot-hi", "cao-b: idle, replied"], "the glyph is the first talkable agent's, the highlighted dot beside it says another agent replied, and the tooltip says both");
 });
 
 // ---- agentRows ----
@@ -229,7 +229,7 @@ test("A blocked worker among many is its own row with the needs-you square and i
   assert.match(asking.rows[1].tip, /^developer: needs you, turn/);
   assert.ok(!("pill" in asking.rows[1]), "no pill field");
   assert.match(A.agentRows(mk("blocked", "permission"), []).rows[1].tip, /^developer: needs you: permission, turn/);
-  assert.equal(asking.rows[0].shape, "ring");
+  assert.equal(asking.rows[0].shape, "none");
   const after = A.agentRows(mk("working"), []);
   assert.equal(after.rows.length, 13, "it stays a row when it leaves blocked");
   assert.notEqual(after.rows[1].shape, "bang");
@@ -273,7 +273,7 @@ test("A worker row never shows replied: only a talkable agent's reply shows, wha
   const s = freeze(sess("s", [T("c1", "s", { state: "done", turn: 3, seen: 1 }), worker("w1", "s", "c1", { state: "done", turn: 3, seen: 1 })]));
   const [c, w] = A.agentRows(s, [], { now: 1, replied: () => true }).rows;
   assert.deepEqual([c.id, c.shape], ["c1", "dot-hi"]);
-  assert.deepEqual([w.id, w.shape], ["w1", "dot"]);
+  assert.deepEqual([w.id, w.shape], ["w1", "none"]);
   assert.match(c.tip, /^conductor: replied/);
   assert.match(w.tip, /^developer: done/);
 });
@@ -335,7 +335,7 @@ test("Row fields: name, glyph, pin flag and tooltip, the terminal for the click,
   const view = A.agentRows(s, ["w1"]);
   const [c, w1, w2] = view.rows;
   assert.deepEqual([c.name, c.shape, c.worker, c.pinned], ["conductor", "spinner", false, false]);
-  assert.deepEqual([w1.name, w1.shape, w1.worker, w1.pinned], ["developer", "ring", true, true]);
+  assert.deepEqual([w1.name, w1.shape, w1.worker, w1.pinned], ["developer", "none", true, true]);
   assert.equal(w2.name, "w2", "no tab name and no profile: a short id stands in, as the last resort");
   assert.equal(c.term, s.terms[0]);
   for (const r of view.rows) {
@@ -344,18 +344,19 @@ test("Row fields: name, glyph, pin flag and tooltip, the terminal for the click,
   }
 });
 
-// ---- the glyph of a state: Herdr's own marks, one per Herdr status, no word ----
+// ---- the glyph of a state: Herdr's spinner and needs-you square, the reply dot, and nothing for a finished turn you have seen ----
 //
 // What Herdr's shipped Agents list draws (mods/agents/main.js `status()`, lines 212-219 of the 0.1.17 mod): working a
-// spinner (spinner.svg, 12 px, t.working), idle a ring (7 px, 1.5 border, t.idle), done a filled dot (7 px, t.done),
-// blocked a 14 px square tinted t.blocked with a "!", and anything else a transparent 7 px slot. It has no mark of
-// its own for the states only this window knows: error counts as blocked there (line 60), and a state it does not know draws nothing.
+// spinner (spinner.svg, 12 px, t.working), idle a ring, done a filled dot, blocked a 14 px square tinted t.blocked with a "!", and
+// anything else a transparent 7 px slot. This window keeps the spinner and the square and draws an empty slot for idle and done, so the
+// reply dot (the done dot in a highlight token of its own) is the one visible mark of a finished turn. It has no mark of its own for the
+// states only this window knows: error counts as blocked (line 60), and a state it does not know draws nothing.
 
 const STATE_FIXTURES = [
   // [display state, terminal over, replied?, mark, tooltip word]
   ["working", { state: "working" }, false, "spinner", "working"],
-  ["idle", { state: "idle" }, false, "ring", "idle"],
-  ["done", { state: "done", turn: 2, seen: 2 }, false, "dot", "done"],
+  ["idle", { state: "idle" }, false, "none", "idle"],
+  ["done", { state: "done", turn: 2, seen: 2 }, false, "none", "done"],
   ["replied", { state: "done", turn: 2, seen: 1 }, true, "dot-hi", "replied"],
   ["blocked", { state: "blocked" }, false, "bang", "needs you"],
   ["error", { state: "error" }, false, "bang", "error"],
@@ -375,16 +376,31 @@ test("Glyph per state: each state gets Herdr's mark in the session line and the 
   assert.equal(statusShape("quiet"), "spinner", "quiet is a working agent that went silent; the 'stuck?' hint says so");
 });
 
-test("Herdr's four marks are distinct, and the states only this window knows borrow the mark of the Herdr status they refine", () => {
+test("A finished turn draws nothing unless it is a reply, and the states only this window knows borrow the mark of the Herdr status they refine", () => {
   const mark = Object.fromEntries(["working", "idle", "done", "blocked"].map((s) => [s, statusShape(s)]));
-  assert.deepEqual(mark, { working: "spinner", idle: "ring", done: "dot", blocked: "bang" });
-  assert.equal(new Set(Object.values(mark)).size, 4, "working, idle, done and needs-you look different");
+  assert.deepEqual(mark, { working: "spinner", idle: "none", done: "none", blocked: "bang" });
   assert.equal(statusShape("replied"), "dot-hi", "a reply is a finished turn: the done dot, in a highlight colour and with no word");
-  assert.notEqual(statusShape("replied"), mark.done, "told apart from the plain done dot by its colour");
+  assert.notEqual(statusShape("replied"), mark.done, "replied is the only visible mark of a finished turn: idle and done draw nothing");
   assert.equal(statusShape("error"), mark.blocked, "Herdr counts an error as blocked (mods/agents/main.js:60)");
   assert.equal(statusShape("quiet"), mark.working, "a quiet worker still works, as far as Herdr's status knows");
   assert.equal(statusShape("starting"), "none", "Herdr draws a transparent slot for a state it does not know");
   for (const junk of ["nonsense", "", undefined, null, 7]) assert.equal(statusShape(junk), "none", String(junk));
+});
+
+test("A reply and a seen turn: the line draws the highlight dot for a finished turn you have not seen, and nothing once you have", () => {
+  const s = (seen) => freeze(sess("cao-a", [T("c1", "cao-a", { state: "done", turn: 3, seen })]));
+  const unseen = A.sessionLine(s(2), { replied: (t) => t.seen < t.turn });
+  assert.deepEqual([unseen.shape, unseen.extra, unseen.tip], ["dot-hi", null, "cao-a: replied"]);
+  const seen = A.sessionLine(s(3), { replied: (t) => t.seen < t.turn });
+  assert.deepEqual([seen.shape, seen.extra, seen.tip], ["none", null, "cao-a: done"], "seen: no mark, the word stays in the tooltip");
+});
+
+test("Session line extra mark with a first agent that draws nothing: the reply dot or the needs-you square still stands beside the empty slot", () => {
+  const idle = (extra) => freeze(sess("cao-a", [T("c1", "cao-a", { state: "idle", createdMs: 1 }), extra]));
+  const replied = A.sessionLine(idle(T("c2", "cao-a", { state: "done", turn: 2, seen: 1, createdMs: 2 })), { replied: (t) => t.id === "c2" });
+  assert.deepEqual([replied.shape, replied.extra], ["none", "dot-hi"], "another talkable agent replied: the green dot is the only mark");
+  const asking = A.sessionLine(idle(worker("w1", "cao-a", "c1", { state: "blocked", createdMs: 3 })), { replied: never });
+  assert.deepEqual([asking.shape, asking.extra, asking.tip], ["none", "bang", "cao-a: idle, needs you"], "a blocked worker: the orange square beside the empty slot");
 });
 
 test("No state word on the row: the session line and the agent row draw marks and a name, no pill, and the words are in the tooltip only", () => {
@@ -417,14 +433,13 @@ test("The marks are drawn as Herdr's Agents list draws them: the same spinner fi
   assert.ok(body.length > 300, "fixture: found the function");
   assert.doesNotMatch(body, /#[0-9a-fA-F]{3,8}\b|rgba?\(|hsla?\(/, "no hex, rgb or hsl colour literal");
   const tokens = [...new Set([...body.matchAll(/\bc\.([a-z_0-9]+)/g)].map((m) => m[1]))].sort();
-  assert.deepEqual(tokens, ["ansi2", "blocked", "dim", "done", "idle", "working"], "the tokens Herdr's status() reads, and ansi2 for the replied dot, and no other");
+  assert.deepEqual(tokens, ["ansi2", "blocked", "dim", "done", "working"], "the tokens Herdr's status() reads for the marks this window draws, and ansi2 for the replied dot, and no other (no idle token: no ring)");
   // working: mods/agents/main.js:214
   assert.match(body, /uiSvg\("mods\/workspace-chrome\/spinner\.svg"\)\.size\(12\)\.mx\(1\)\.flex_none\(\)\.text_color\(c\.working\)\.spin\(900\)/);
   // blocked, compact: :215
   assert.match(body, /size\(14\)\.flex_none\(\)\.rounded\(4\)\.bg\(c\.blocked \+ "26"\)\.text_size\(10\.5\)\.font_bold\(\)\.text_color\(c\.blocked\)/);
-  // idle: :218, done: :219
-  assert.match(body, /size\(7\)\.mx\(3\)\.flex_none\(\)\.rounded\(4\)\.border\(1\.5\)\.border_color\(c\.idle \?\? c\.dim\)/);
-  assert.match(body, /size\(7\)\.mx\(3\)\.flex_none\(\)\.rounded\(4\)\.bg\(c\.done \?\? c\.dim\)/);
+  // idle (:218) and done (:219) draw no ring and no plain dot here: "none" is the empty slot of the same width
+  assert.doesNotMatch(body, /border\(1\.5\)|\bring\b|\bdot:/, "no ring for idle and no plain dot for done");
   // replied: the done dot's shape (:219) in the highlight token ansi2, the one addition of this window
   assert.match(body, /"dot-hi": \(\) => uiDiv\(\)\.size\(7\)\.mx\(3\)\.flex_none\(\)\.rounded\(4\)\.bg\(c\.ansi2 \?\? c\.done \?\? c\.dim\)/);
   for (const own of ["\\u2713", "check", "dashed", "dotted", "ansi1", "accent", "muted"]) assert.ok(!body.includes(own), `no mark of our own: ${own}`);
@@ -569,7 +584,7 @@ test("Nothing selected: the header reads 'Select a session' and carries no lines
   for (const none of [null, undefined]) {
     const head = A.agentsHeader(none, FLOWS, { contextPercentRegex: "ctx (\\d+)%" }, { text: `${TAIL} recap: x\nctx 4%` });
     assert.equal(head.title, "Select a session");
-    assert.deepEqual([head.note, head.flow, head.recap, head.context].map((v) => v ?? null), [null, null, null, null]);
+    assert.deepEqual([head.note, head.flow, head.context].map((v) => v ?? null), [null, null, null]);
   }
 });
 
@@ -579,7 +594,7 @@ test("Selected session gone: a stored selection no session answers to says it is
   assert.match(head.note, /cao-a/);
   assert.match(head.note, /not listed/);
   assert.match(head.note, /may have ended/);
-  assert.deepEqual([head.flow, head.recap, head.context].map((v) => v ?? null), [null, null, null], "no lines for a session that is not there");
+  assert.deepEqual([head.flow, head.context].map((v) => v ?? null), [null, null], "no lines for a session that is not there");
 });
 
 test("Flow session: 'Started by schedule daily-report', labelled, with the schedule in words; no such flow, no line", () => {
@@ -593,16 +608,15 @@ test("Flow session: 'Started by schedule daily-report', labelled, with the sched
   assert.ok(nothing(A.agentsHeader(mkA(), FLOWS, {}, {}).flow), "not a flow session");
 });
 
-test("Recap present: the root's recap line is shown labelled as the agent's own words", () => {
-  const head = A.agentsHeader(mkA(), NO_FLOWS, {}, { text: `some output\n${TAIL} recap: Tests pass; waiting for review.\n> ` });
-  assert.deepEqual(head.recap, { text: "Tests pass; waiting for review.", label: "the agent's own words" });
-  assert.equal(head.recap.label, HONESTY.recap);
-});
-
-test("No recap: no recap line, and nothing is inferred from other text", () => {
-  for (const reads of [{ text: "Tests pass; waiting for review.\n> " }, { text: "" }, {}, undefined]) {
-    assert.ok(nothing(A.agentsHeader(mkA(), NO_FLOWS, {}, reads).recap), JSON.stringify(reads));
+test("No recap: the header has no recap field, whatever the screen holds, and a recap line shows nowhere", () => {
+  for (const reads of [{ text: `some output\n${TAIL} recap: Tests pass; waiting for review.\n> ` }, { text: "Tests pass; waiting for review.\n> " }, { text: "" }, {}, undefined]) {
+    const head = A.agentsHeader(mkA(), NO_FLOWS, {}, reads);
+    assert.ok(!("recap" in head), JSON.stringify(reads));
+    assert.ok(!JSON.stringify(head).includes("waiting for review"), "the agent's own words are not drawn");
   }
+  assert.equal(A.goalLines, undefined, "the recap's wrap is gone");
+  assert.equal(A.goalChars, undefined);
+  assert.equal(A.GOAL_LINES, undefined);
 });
 
 test("Context percentage off by default: shown, as a heuristic, only when contextPercentRegex is set and matches", () => {
@@ -614,19 +628,19 @@ test("Context percentage off by default: shown, as a heuristic, only when contex
 });
 
 // Showing the directory in the Agents list was judged not helpful, so the header has none.
-test("No folder line: the header has no working directory, whatever was read, and keeps its title, note, flow, recap and context", () => {
+test("No folder line: the header has no working directory, whatever was read, and keeps its title, note, flow and context", () => {
   const reads = { cwd: "/work/repo", text: `${TAIL} recap: Done.\nctx 40%` };
   const flowSession = freeze(sess("cao-flow-daily-report", [T("c1", "cao-flow-daily-report")]));
   const gone = freeze({ kind: "session", name: "cao-a" });
   for (const [what, session] of [["a session", mkA()], ["a flow session", flowSession], ["a session that is gone", gone], ["no session", null]]) {
     const head = A.agentsHeader(session, FLOWS, { contextPercentRegex: "ctx (\\d+)%" }, reads);
-    assert.deepEqual(Object.keys(head).sort(), ["context", "flow", "note", "recap", "title"], `${what}: the fields of the header`);
+    assert.deepEqual(Object.keys(head).sort(), ["context", "flow", "note", "title"], `${what}: the fields of the header`);
     assert.ok(!JSON.stringify(head).includes("/work/repo"), `${what}: the folder is nowhere in the header`);
   }
   const head = A.agentsHeader(flowSession, FLOWS, { contextPercentRegex: "ctx (\\d+)%" }, reads);
   assert.equal(head.title, `Agents ${DOT} cao-flow-daily-report`);
   assert.equal(head.flow.text, "Started by schedule daily-report");
-  assert.deepEqual(head.recap, { text: "Done.", label: HONESTY.recap });
+  assert.ok(!("recap" in head));
   assert.deepEqual(head.context, { percent: 40, label: "heuristic" });
 });
 
@@ -634,7 +648,7 @@ const everything = () => {
   const s = freeze(sess("cao-flow-daily-report", [T("c1", "cao-flow-daily-report", { state: "done", turn: 2 }), worker("w1", "cao-flow-daily-report", "c1", { state: "blocked" })]));
   const head = A.agentsHeader(s, FLOWS, { contextPercentRegex: "ctx (\\d+)%" }, { text: `${TAIL} recap: Done.\nctx 40%` });
   const text = JSON.stringify([head, A.agentRows(s, [], { now: 1, replied: () => true })]);
-  assert.ok(text.includes("Started by schedule daily-report") && text.includes("recap") && text.includes("40"), "fixture check: the header did build its lines");
+  assert.ok(text.includes("Started by schedule daily-report") && text.includes("40"), "fixture check: the header did build its lines");
   return text;
 };
 
@@ -1165,7 +1179,7 @@ test("Working, blocked and error keep their marks and words whatever the label s
 test("No label, a zero count or a count termOf rejected: the agent is drawn exactly as before", () => {
   for (const waiting of [undefined, 0]) {
     const idle = freeze(sess("cao-a", [T("c1", "cao-a", { state: "idle", waiting })]));
-    assert.deepEqual([A.sessionLine(idle, { replied: repliedOf }).shape, A.sessionLine(idle, { replied: repliedOf }).tip], ["ring", "cao-a: idle"]);
+    assert.deepEqual([A.sessionLine(idle, { replied: repliedOf }).shape, A.sessionLine(idle, { replied: repliedOf }).tip], ["none", "cao-a: idle"]);
     const replied = freeze(sess("cao-b", [T("c2", "cao-b", { state: "done", turn: 4, seen: 3, waiting })]));
     const line = A.sessionLine(replied, { replied: repliedOf });
     assert.deepEqual([line.shape, line.extra, line.tip], ["dot-hi", null, "cao-b: replied"]);
@@ -1180,7 +1194,7 @@ test("The reply arrives: the count goes, the conductor works and then shows the 
 test("A worker that went idle without replying needs nothing new: it is an ordinary idle agent", () => {
   const s = freeze(sess("cao-a", [T("c1", "cao-a", { state: "done", turn: 5, seen: 3 }), worker("w1", "cao-a", "c1", { state: "idle" })]));
   const w = A.agentRows(s, ["w1"], { replied: repliedOf }).rows.find((r) => r.id === "w1");
-  assert.equal(w.shape, "ring");
+  assert.equal(w.shape, "none");
   assert.match(w.tip, /^developer: idle\b/);
   assert.deepEqual([A.sessionLine(s, { replied: repliedOf }).shape, A.sessionLine(s, { replied: repliedOf }).tip], ["dot-hi", "cao-a: replied"]);
 });
@@ -1288,7 +1302,7 @@ test("Waiting from the tree: ROOTB's conductor and supervisor draw the muted spi
   const m = rootbModel();
   const session = m.sessions[0];
   const rows = A.agentRows(session, [], { replied: m.replied }).rows;
-  assert.deepEqual(rows.map((r) => [r.name, r.shape]), [["conductor-61d0", "spinner-dim"], ["supervisor-d6ac", "spinner-dim"], ["sherlock-1111", "dot"], ["socrates-5555", "spinner"]]);
+  assert.deepEqual(rows.map((r) => [r.name, r.shape]), [["conductor-61d0", "spinner-dim"], ["supervisor-d6ac", "spinner-dim"], ["sherlock-1111", "none"], ["socrates-5555", "spinner"]]);
   assert.match(rows[0].tip, /^conductor-61d0: waiting on 2 workers, turn 3, talkable$/);
   assert.match(rows[1].tip, /^supervisor-d6ac: waiting on 1 worker, turn 0, worker$/);
   assert.doesNotMatch(rows[0].tip, /seen:/, "a waiting agent has no seen state");
@@ -1302,7 +1316,7 @@ test("Waiting from the tree: ROOTB's conductor and supervisor draw the muted spi
 test("Waiting from the tree: when the last worker finishes the wait ends and the conductor's reply shows", () => {
   const m = rootbModel("done");
   const rows = A.agentRows(m.sessions[0], [], { replied: m.replied }).rows;
-  assert.deepEqual(rows.map((r) => r.shape), ["dot-hi", "ring", "dot", "dot"]);
+  assert.deepEqual(rows.map((r) => r.shape), ["dot-hi", "none", "none", "none"]);
   assert.deepEqual([A.sessionLine(m.sessions[0], { replied: m.replied }).shape, A.sessionLine(m.sessions[0], { replied: m.replied }).tip], ["dot-hi", "ROOTB: replied"]);
 });
 
@@ -1350,54 +1364,110 @@ test("Crown slot: one crown at most per session, a tab still says main, and the 
   for (const t of A.tabViews(s, ["w1"])) assert.ok(!("slot" in t), "the bar keeps the crown after the name, as before");
 });
 
-// ---- the goal text, the agent's recap, readable: wrapped up to three lines ----
-// The toolkit has no line clamp (no `line_clamp`, `max_lines` or multi-line `text_ellipsis` in gpui-kit.d.ts: `truncate()` is one line), so the
-// clamp is a pure function: a character budget per line from the block's width (`goalChars`), a greedy word wrap into that budget, at most
-// three lines, and an ellipsis at the end of the third when words are left over (`goalLines`). The view draws each line on its own.
-
-test("Goal budget: characters per line from the block's width, 7 px a character after 40 px of padding and scrollbar, never under 8", () => {
-  assert.deepEqual([268, 200, 160, 1000, 47, 40, 0, -5].map((w) => A.goalChars(w)), [32, 22, 17, 137, 8, 8, 8, 8]);
-  assert.deepEqual([undefined, null, NaN, Infinity, "268", {}].map((w) => A.goalChars(w)), [32, 32, 32, 32, 32, 32], "an unknown width is the sidebar's default 268 px");
-});
-
-test("Goal lines: three lines at 32 characters with the ellipsis after the third, the words not cut", () => {
-  const goal = "We're getting the first draft of the migration plan reviewed and then the workers start on the schema changes while socrates reviews the tests";
-  assert.deepEqual(A.goalLines(goal, 268), ["We're getting the first draft of", "the migration plan reviewed and", "then the workers start on the\u2026"]);
-  assert.deepEqual(A.goalLines(goal, 200), ["We're getting the", "first draft of the", "migration plan\u2026"], "a narrower block gives other lines at 22 characters");
-});
-
-test("Goal lines: exact clamp values at a budget of 10 and 9 characters", () => {
-  const at = (text, perLine) => A.goalLines(text, 40 + 7 * perLine).slice();   // the width that gives `perLine`
-  assert.equal(A.goalChars(40 + 7 * 10), 10);
-  assert.deepEqual(at("aaaa bbbb cccc dddd eeee ffff gggg", 10), ["aaaa bbbb", "cccc dddd", "eeee ffff\u2026"], "a fourth line is cut; the ellipsis fits after the third");
-  assert.deepEqual(at("aaaa bbbb cccc dddd eeee ffff", 10), ["aaaa bbbb", "cccc dddd", "eeee ffff"], "exactly three lines: no ellipsis");
-  assert.deepEqual(at("aaaa bbbb cccc dddd eeee ffff gggg", 9).length, 3);
-  assert.equal(A.goalChars(40 + 7 * 9), 9);
-  assert.deepEqual(at("aaaa bbbb cccc dddd eeee ffff gggg", 9), ["aaaa bbbb", "cccc dddd", "eeee fff\u2026"], "a full third line gives up its last character for the ellipsis");
-});
-
-test("Goal lines: a word longer than a line is broken at the budget, a short text is one line, blanks fold", () => {
-  assert.deepEqual(A.goalLines("abcdefghijkl", 40 + 7 * 8), ["abcdefgh", "ijkl"], "a long word breaks at 8");
-  assert.deepEqual(A.goalLines("x".repeat(100), 40 + 7 * 10), ["xxxxxxxxxx", "xxxxxxxxxx", "xxxxxxxxx\u2026"], "a word of 100 characters: three lines and the ellipsis");
-  assert.deepEqual(A.goalLines("Tests pass; waiting for review.", 268), ["Tests pass; waiting for review."]);
-  assert.deepEqual(A.goalLines("  a \n b\t\tc  ", 268), ["a b c"]);
-});
-
-test("Goal lines: nothing to show is no line, and the text is not changed", () => {
-  for (const v of ["", "   ", "\n", undefined, null, 5, {}, []]) assert.deepEqual(A.goalLines(v, 268), [], JSON.stringify(v));
-  assert.equal(A.goalLines("a b", 268).length, 1);
-});
-
-test("Goal lines: never more than three lines and no line over the budget, whatever the text", () => {
-  const words = ["a", "bb", "ccc", "dddd", "eeeee", "ffffff", "ggggggg", "x".repeat(40)];
-  for (let n = 1; n <= 60; n += 7) {
-    const text = Array.from({ length: n }, (_, i) => words[(i * 5) % words.length]).join(" ");
-    for (const width of [160, 200, 268, 400]) {
-      const lines = A.goalLines(text, width);
-      assert.ok(lines.length >= 1 && lines.length <= 3, `${n} words at ${width}: ${lines.length} lines`);
-      for (const l of lines) assert.ok([...l].length <= A.goalChars(width), `a line of ${[...l].length} characters at ${width}`);
-    }
+// ---- a schedule's live run: its row has no state mark for an idle or done session, so its tooltip says the state ----
+test("Live run tooltip: the session's name and its agent's state in the words the Sessions line uses, for every state", () => {
+  for (const over of [{ state: "idle" }, { state: "done", turn: 2, seen: 2 }, { state: "working" }, { state: "blocked", kind: "permission" }, { state: "error" }, { state: "unknown" }, { state: "done", waiting: 2 }]) {
+    const s = freeze(sess("cao-flow-x", [T("c1", "cao-flow-x", over)]));
+    assert.equal(A.liveRunTip("cao-flow-x", s.terms[0]), A.sessionLine(s, { replied: never }).tip, JSON.stringify(over));
   }
+  assert.equal(A.liveRunTip("cao-flow-x", T("c1", "cao-flow-x", { state: "idle" })), "cao-flow-x: idle");
+  assert.equal(A.liveRunTip("cao-flow-x", T("c1", "cao-flow-x", { state: "done" })), "cao-flow-x: done", "a done run is the empty mark and these words");
+  assert.equal(A.liveRunTip("cao-flow-x", T("c1", "cao-flow-x", { state: "done", turn: 3, seen: 1 })), "cao-flow-x: done", "no reply is counted on this row");
+});
+
+// ---- the rail's notices: one "!" row for each notice the full block would write as a line ----
+test("Rail notices: one row for each non-empty text, in order, with the text as its tip, and none for no notice", () => {
+  assert.deepEqual(A.railNotices(["CAO machine not connected", "settings are not being saved"]), [{ id: 0, tip: "CAO machine not connected" }, { id: 1, tip: "settings are not being saved" }]);
+  assert.deepEqual(A.railNotices([null, undefined, "", "   ", 5, {}, "cao-a is not listed and may have ended."]), [{ id: 0, tip: "cao-a is not listed and may have ended." }], "only a text is a notice, and the ids count the rows");
+  assert.deepEqual(A.railNotices(["same", "same", "other"]).map((n) => n.tip), ["same", "other"], "one row for a repeated text");
+  for (const none of [[], null, undefined, "text", {}, [null]]) assert.deepEqual(A.railNotices(none), [], String(none));
+});
+
+// ---- the rail form: one row for each session or agent, marks only ----
+// Under 200 px the sidebar draws Herdr's rail (mods/spaces/main.js `compact`, mods/agents/main.js rail rows): no header, no text. These are the
+// rows of the two blocks; the mods only draw them.
+
+const RAIL_COLORS = { "cao-a": "ansi3", "cao-b": "ansi5" };
+
+test("Rail marks: two slots hold the extra mark and the status mark, one slot holds the extra mark when there is one, and 'none' fills an empty slot", () => {
+  assert.equal(A.RAIL_ROW_PX, 26, "Herdr's rail row height");
+  assert.deepEqual([44, 59, 59.9, undefined, null, NaN, "76"].map(A.railMarkSlots), [1, 1, 1, 1, 1, 1, 1]);
+  assert.deepEqual([60, 76, 159].map(A.railMarkSlots), [2, 2, 2]);
+  assert.deepEqual(A.railMarks({ extra: "bang", shape: "spinner" }, 2), ["bang", "spinner"]);
+  assert.deepEqual(A.railMarks({ extra: "dot-hi", shape: "none" }, 2), ["dot-hi", "none"]);
+  assert.deepEqual(A.railMarks({ extra: null, shape: "spinner" }, 2), ["none", "spinner"]);
+  assert.deepEqual(A.railMarks({ extra: null, shape: null }, 2), ["none", "none"], "a session with no talkable agent has no shape");
+  assert.deepEqual(A.railMarks({ extra: "bang", shape: "spinner" }, 1), ["bang"], "the one slot shows what the status mark does not");
+  assert.deepEqual(A.railMarks({ extra: null, shape: "spinner" }, 1), ["spinner"]);
+  assert.deepEqual(A.railMarks({ extra: null, shape: "none" }, 1), ["none"]);
+  assert.deepEqual(A.railMarks({ extra: null, shape: null }, 1), ["none"]);
+});
+
+test("Rail sessions: a badge, the marks and the tooltip of the full line, and no text, header or hint of the full row", () => {
+  const a = freeze(sess("cao-a", [T("c1", "cao-a", { state: "working" }), worker("w1", "cao-a", "c1", { state: "blocked" })]));
+  const b = freeze(sess("cao-b", [T("c2", "cao-b", { state: "idle" })]));
+  const rows = A.railSessions([a, b], { replied: never, colors: RAIL_COLORS }, 76);
+  assert.equal(rows.length, 2);
+  for (const [row, s] of [[rows[0], a], [rows[1], b]]) {
+    const line = A.sessionLine(s, { replied: never, colors: RAIL_COLORS });
+    assert.deepEqual([row.name, row.badge, row.tip, row.draft], [line.name, line.badge, line.tip, line.draft], "the badge and the tooltip are the full line's");
+    assert.deepEqual(Object.keys(row).sort(), ["badge", "draft", "marks", "name", "tip"], "no hint, no extra and no shape field to draw");
+  }
+  assert.deepEqual(rows[0].badge, { letter: "A", color: "ansi3" });
+  assert.deepEqual(rows[1].badge, { letter: "B", color: "ansi5" });
+  assert.deepEqual(rows[0].marks, ["bang", "spinner"], "76 px: the needs-you square beside the working spinner");
+  assert.deepEqual(rows[1].marks, ["none", "none"], "an idle agent whose turn was seen: both slots empty");
+  assert.equal(rows[0].tip, "cao-a: working, needs you", "the tooltip says what the marks show");
+});
+
+test("Rail sessions at 44 px: one mark, the orange square or the green dot when the line has one, else the status mark", () => {
+  const asking = freeze(sess("cao-a", [T("c1", "cao-a", { state: "working" }), worker("w1", "cao-a", "c1", { state: "blocked" })]));
+  const replied = freeze(sess("cao-b", [T("c1", "cao-b", { state: "idle", createdMs: 1 }), T("c2", "cao-b", { state: "done", turn: 2, seen: 1, createdMs: 2 })]));
+  const working = freeze(sess("cao-c", [T("c3", "cao-c", { state: "working" })]));
+  const done = freeze(sess("cao-d", [T("c4", "cao-d", { state: "done", turn: 2, seen: 2 })]));
+  const rows = A.railSessions([asking, replied, working, done], { replied: (t) => t.id === "c2" }, 44);
+  assert.deepEqual(rows.map((r) => r.marks), [["bang"], ["dot-hi"], ["spinner"], ["none"]]);
+  assert.ok(rows.every((r) => r.marks.length === 1), "one slot, so every row has the same width");
+  const two = A.railSessions([asking, replied, working, done], { replied: (t) => t.id === "c2" }, 76);
+  assert.ok(two.every((r) => r.marks.length === 2), "two slots at 76 px");
+  assert.deepEqual(two.map((r) => r.marks), [["bang", "spinner"], ["dot-hi", "none"], ["none", "spinner"], ["none", "none"]]);
+});
+
+test("Rail sessions: the order and the count are the list's, and nothing gives no row", () => {
+  const list = [freeze(sess("cao-z", [T("c1", "cao-z")])), freeze(sess("cao-a", [T("c2", "cao-a")]))];
+  assert.deepEqual(A.railSessions(list, {}, 76).map((r) => r.name), ["cao-z", "cao-a"]);
+  for (const none of [[], null, undefined, "x", {}]) assert.deepEqual(A.railSessions(none, {}, 76), [], String(none));
+  assert.deepEqual(A.railSessions(list, undefined, 76).map((r) => r.badge.color), ["ansi6", "ansi6"], "no stored colours: the default colour");
+});
+
+test("Rail agents: the tree in its order, each as the program's logo and a status shape, with the row's tooltip, and no pin, depth, label or age", () => {
+  const prog = { icon: "icons/claude.svg", tint: false };
+  const s = freeze(sess("cao-a", [
+    T("c1", "cao-a", { state: "done", turn: 3, seen: 1, program: prog, createdMs: 1 }),
+    worker("w1", "cao-a", "c1", { state: "working", createdMs: 2 }),
+    worker("w2", "cao-a", "w1", { state: "blocked", createdMs: 3 }),
+    worker("w3", "cao-a", "c1", { state: "idle", createdMs: 4 }),
+  ]));
+  const full = A.agentRows(s, ["w1"], { now: 10 * MIN, replied: (t) => t.id === "c1" }).rows;
+  const view = A.railAgents(s, { now: 10 * MIN, replied: (t) => t.id === "c1" });
+  assert.deepEqual(view.rows.map((r) => r.id), full.map((r) => r.id), "the tree's order");
+  assert.deepEqual(view.rows.map((r) => r.id), ["c1", "w1", "w2", "w3"]);
+  assert.deepEqual(view.rows.map((r) => r.shape), ["dot-hi", "spinner", "bang", "none"]);
+  for (const [r, f] of view.rows.map((r, i) => [r, full[i]])) {
+    assert.deepEqual([r.name, r.icon, r.shape, r.tip, r.term], [f.name, f.icon, f.shape, f.tip, f.term], `${r.id}: the full row's logo, mark and tooltip`);
+    assert.deepEqual(Object.keys(r).sort(), ["icon", "id", "name", "shape", "term", "tip"], `${r.id}: no pin, depth, label, note or age`);
+  }
+  assert.deepEqual(view.rows[0].icon, { path: "icons/claude.svg", tint: false });
+  assert.deepEqual(view.rows[1].icon, { path: "icons/agent.svg", tint: true }, "a program with no icon gets Herdr's generic glyph");
+  assert.deepEqual(A.railAgents(s, { now: 10 * MIN, replied: (t) => t.id === "c1" }), view, "pins change nothing: the rail takes none");
+});
+
+test("Rail agents: the focused terminal's row is found with focusedRow, and no session, a gone session or a null gives no row", () => {
+  const s = freeze(sess("cao-a", [T("c1", "cao-a"), worker("w1", "cao-a", "c1")]));
+  const view = A.railAgents(s);
+  assert.equal(A.focusedRow(view, { terminal: "cao/w1" }), "w1");
+  assert.equal(A.focusedRow(view, { terminal: "cao/other" }), null);
+  for (const none of [null, undefined, { kind: "session", name: "cao-gone" }, {}]) assert.deepEqual(A.railAgents(none), { rows: [] }, String(none));
 });
 
 await finish();
