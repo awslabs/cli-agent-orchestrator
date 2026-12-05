@@ -56,8 +56,11 @@ Parameters:
 
   KubernetesVersion:
     Type: String
-    Default: "1.35"
-    Description: EKS Kubernetes version.
+    # 1.36 or later for Nitro Sandboxes (deploy.sh CAO_EKS_SANDBOX=1). EKS
+    # upgrades one minor version at a time: a stack created with an older
+    # default must step through each version (see the README).
+    Default: "1.37"
+    Description: EKS Kubernetes version (1.36 or later for Nitro Sandboxes).
 
   VpcCidr:
     Type: String
@@ -770,6 +773,15 @@ Outputs:
   WorkspaceVolumeHandle:
     Description: spec.csi.volumeHandle of the workspace volume; ../deploy.sh renders it.
     Value: !Sub "${WorkspaceFileSystem}::${WorkspaceAccessPoint}"
+  # In a Nitro Sandbox the NFS mount runs inside the guest, so the runners'
+  # NetworkPolicy must allow it; ../deploy.sh renders these for
+  # CAO_EKS_SANDBOX=1 (one /32 each, port 2049).
+  WorkspaceMountTargetIpA:
+    Description: The workspace mount target's address in PrivateSubnetA.
+    Value: !GetAtt WorkspaceMountTargetA.IpAddress
+  WorkspaceMountTargetIpB:
+    Description: The workspace mount target's address in PrivateSubnetB.
+    Value: !GetAtt WorkspaceMountTargetB.IpAddress
   ServerRepositoryUri:
     Value: !GetAtt ServerRepository.RepositoryUri
   RunnerBedrockRoleArn:

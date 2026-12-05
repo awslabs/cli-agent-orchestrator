@@ -5,9 +5,11 @@
 #
 # Usage: examples/cao-clusters/kubernetes/remote-runners/overlays/eks/deploy.sh <stack-name>
 #
-# Requires aws, docker, git, kubectl, openssl, python3 and sha256sum, with
-# credentials for the stack's account and region (AWS_REGION) and cluster admin
-# on the cluster (the stack grants it to whoever deployed it).
+# Requires aws, git, kubectl, openssl, python3 and sha256sum, with credentials
+# for the stack's account and region (AWS_REGION) and cluster admin on the
+# cluster (the stack grants it to whoever deployed it). docker is needed only
+# when the image has to be built, that is when the stack's ECR repository has
+# no image with the tag yet; a re-run with an already-pushed tag needs none.
 #
 # Optional:
 #   CAO_BEDROCK_MODEL  model or inference profile for claude_code (default
@@ -17,8 +19,26 @@
 #                      region; set a geographic profile such as
 #                      us.anthropic.claude-sonnet-4-6 to keep requests in one
 #                      geography)
-#   CAO_IMAGE_TAG      tag to push (default: the checkout's short commit id and
-#                      a digest of the files the image is built from)
+#   CAO_EKS_SANDBOX    1 to run every runner in its own Nitro Sandbox
+#                      (runtimeClassName isolated-sandbox, ../eks-sandbox);
+#                      0 or unset for ordinary pods. Needs Kubernetes 1.36 or
+#                      later and the aws-efs-csi-driver add-on 3.5.0 or later,
+#                      both checked on the live cluster, and the stack's
+#                      WorkspaceMountTargetIpA/B outputs. cao-server stays an
+#                      ordinary pod either way.
+#   CAO_RUNNER_MEMORY  the runner's memory, in whole Mi or Gi (default 2Gi).
+#                      On plain EKS it is the limit over a 1Gi request, so at
+#                      least 1Gi. With CAO_EKS_SANDBOX=1 it is the request and
+#                      the limit: the VM is sized from the request, so this is
+#                      all the memory the guest has, and the RuntimeClass adds
+#                      256Mi on top for the sandbox itself.
+#   CAO_ARCH           amd64 or arm64: the image's platform and the nodes both
+#                      workloads run on (default arm64 with CAO_EKS_SANDBOX=1,
+#                      amd64 otherwise). arm64 applies nodepool-arm64.yaml,
+#                      since Auto Mode's general-purpose pool is amd64 only.
+#   CAO_IMAGE_TAG      tag to push, used as given (default: the checkout's
+#                      short commit id, a digest of the files the image is
+#                      built from, and CAO_ARCH)
 #   CAO_IMAGE_REBUILD  1 to build and push a new image even if the content has
 #                      not changed, with no cached layers, so it takes the OS
 #                      package fixes published since the last build (the
@@ -27,6 +47,14 @@
 #                      it keeps the rebuilt image cao-server runs, as long as
 #                      the files are the same; set CAO_IMAGE_TAG to go back to
 #                      another pushed image.
+#
+# The image is built by whatever daemon docker talks to. To build arm64 on an
+# arm64 host, set DOCKER_HOST=ssh://<user>@<host>: the build, login and push
+# all go to that daemon. The selected docker context (DOCKER_CONTEXT or the
+# current one) is followed by exporting its endpoint as DOCKER_HOST (the login
+# and push use a private DOCKER_CONFIG, which has no contexts); a tcp://
+# context is refused. docker is needed only when the image is built; the image
+# is ready before anything in the cluster changes.
 set -euo pipefail
 
 if [ "$#" -ne 1 ]; then
@@ -40,6 +68,44 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO="$(cd "${HERE}/../../../../../.." && pwd)"
 MODEL="${CAO_BEDROCK_MODEL:-global.anthropic.claude-sonnet-4-6}"
 
+case "${CAO_IMAGE_REBUILD:-}" in
+  ""|0|1) ;;
+  *) echo "CAO_IMAGE_REBUILD must be 1, 0 or unset" >&2; exit 2 ;;
+esac
+case "${CAO_EKS_SANDBOX:-}" in
+  ""|0|1) ;;
+  *) echo "CAO_EKS_SANDBOX must be 1, 0 or unset" >&2; exit 2 ;;
+esac
+RUNNER_MEMORY="${CAO_RUNNER_MEMORY:-2Gi}"
+if ! [[ "${RUNNER_MEMORY}" =~ ^([1-9][0-9]*)(Mi|Gi)$ ]]; then
+  echo "CAO_RUNNER_MEMORY must be a whole number of Mi or Gi, such as 2Gi or 1536Mi" >&2
+  exit 2
+fi
+# On plain EKS it is the limit over a fixed 1Gi request (../eks), and a limit
+# below the request is invalid.
+if [ "${CAO_EKS_SANDBOX:-}" != 1 ]; then
+  mib="${BASH_REMATCH[1]}"
+  if [ "${BASH_REMATCH[2]}" = Gi ]; then mib=$(( mib * 1024 )); fi
+  if (( mib < 1024 )); then
+    echo "CAO_RUNNER_MEMORY is the runner's memory limit on plain EKS and must be at least" >&2
+    echo "its 1Gi request, such as 1Gi, 1536Mi or 3Gi" >&2
+    exit 2
+  fi
+fi
+# Graviton by default in a sandbox: one thread per core, so a sandbox's vCPUs
+# are whole cores (on two-thread instances, core scheduling halves them).
+if [ "${CAO_EKS_SANDBOX:-}" = 1 ]; then
+  OVERLAY="$(cd "${HERE}/../eks-sandbox" && pwd)"
+  ARCH="${CAO_ARCH:-arm64}"
+else
+  OVERLAY="${HERE}"
+  ARCH="${CAO_ARCH:-amd64}"
+fi
+case "${ARCH}" in
+  amd64|arm64) ;;
+  *) echo "CAO_ARCH must be amd64 or arm64" >&2; exit 2 ;;
+esac
+
 output() {
   local value
   value="$(aws cloudformation describe-stacks --stack-name "${STACK}" \
@@ -52,18 +118,25 @@ CLUSTER="$(output ClusterName)"
 REPO_URI="$(output ServerRepositoryUri)"
 VOLUME_HANDLE="$(output WorkspaceVolumeHandle)"
 DNS_IP="$(output ClusterDnsIp)"
+# The workspace's mount targets, for the sandboxed runners' NFS egress rule.
+if [ "${CAO_EKS_SANDBOX:-}" = 1 ]; then
+  MOUNT_IP_A="$(output WorkspaceMountTargetIpA)"
+  MOUNT_IP_B="$(output WorkspaceMountTargetIpB)"
+  ipv4='^(25[0-5]|2[0-4][0-9]|1?[0-9]?[0-9])(\.(25[0-5]|2[0-4][0-9]|1?[0-9]?[0-9])){3}$'
+  for ip in "${MOUNT_IP_A}" "${MOUNT_IP_B}"; do
+    [[ "${ip}" =~ ${ipv4} ]] \
+      || { echo "stack ${STACK}'s mount target address ${ip} is not an IPv4 address" >&2; exit 1; }
+  done
+fi
 
-case "${CAO_IMAGE_REBUILD:-}" in
-  ""|0|1) ;;
-  *) echo "CAO_IMAGE_REBUILD must be 1, 0 or unset" >&2; exit 2 ;;
-esac
 if [ -n "${CAO_IMAGE_TAG:-}" ]; then
   TAG="${CAO_IMAGE_TAG}"
 else
   # Immutable tags: the tag names the content the image is built from, so the
   # same files always give the same tag and any change, committed or not,
   # gives a new one. The OS packages the build upgrades are not part of it.
-  TAG="$(git -C "${REPO}" rev-parse --short HEAD)-$(python3 "${HERE}/context-digest.py" "${REPO}")"
+  # The image is single-architecture, so the tag names that too.
+  TAG="$(git -C "${REPO}" rev-parse --short HEAD)-$(python3 "${HERE}/context-digest.py" "${REPO}")-${ARCH}"
 fi
 if [ "${CAO_IMAGE_REBUILD:-}" = 1 ]; then
   TAG="${TAG}-r$(date -u +%Y%m%d%H%M%S)"
@@ -82,6 +155,29 @@ if [ "${OPEN}" != "False" ]; then
   echo "refusing: cluster ${CLUSTER}'s API endpoint allows 0.0.0.0/0." >&2
   echo "Set PublicAccessCidrs on the stack to your own source ranges." >&2
   exit 1
+fi
+
+# Nitro Sandboxes need Kubernetes 1.36 or later, and EFS inside a sandbox the
+# aws-efs-csi-driver add-on 3.5.0 or later. On an older cluster sandbox pods
+# would stay Pending, so refuse before anything is built or applied.
+if [ "${CAO_EKS_SANDBOX:-}" = 1 ]; then
+  version="$(aws eks describe-cluster --name "${CLUSTER}" --query cluster.version --output text)" \
+    || { echo "could not read cluster ${CLUSTER}'s Kubernetes version" >&2; exit 1; }
+  if ! [[ "${version}" =~ ^([0-9]+)\.([0-9]+)$ ]] \
+    || (( BASH_REMATCH[1] < 1 || (BASH_REMATCH[1] == 1 && BASH_REMATCH[2] < 36) )); then
+    echo "refusing CAO_EKS_SANDBOX=1: cluster ${CLUSTER} runs Kubernetes ${version}," >&2
+    echo "and Nitro Sandboxes need 1.36 or later. Upgrade the cluster first (README)." >&2
+    exit 1
+  fi
+  efs="$(aws eks describe-addon --cluster-name "${CLUSTER}" --addon-name aws-efs-csi-driver \
+    --query addon.addonVersion --output text)" \
+    || { echo "could not read cluster ${CLUSTER}'s aws-efs-csi-driver add-on version" >&2; exit 1; }
+  if ! [[ "${efs}" =~ ^v([0-9]+)\.([0-9]+)\.[0-9]+(-|$) ]] \
+    || (( BASH_REMATCH[1] < 3 || (BASH_REMATCH[1] == 3 && BASH_REMATCH[2] < 5) )); then
+    echo "refusing CAO_EKS_SANDBOX=1: cluster ${CLUSTER}'s aws-efs-csi-driver add-on is ${efs}," >&2
+    echo "and EFS in a Nitro Sandbox needs 3.5.0 or later. Update the add-on first." >&2
+    exit 1
+  fi
 fi
 
 CTX="$(mktemp -d)"
@@ -104,22 +200,11 @@ if [ -z "${CAO_IMAGE_TAG:-}" ] && [ "${CAO_IMAGE_REBUILD:-}" != 1 ]; then
   fi
 fi
 
-# 1. NetworkPolicy enforcement. In Auto Mode it is off until this ConfigMap
-#    exists, and NetworkPolicy objects are accepted and ignored meanwhile. It
-#    goes first, before any CAO object.
-k apply -f - <<'YAML'
-apiVersion: v1
-kind: ConfigMap
-metadata:
-  name: amazon-vpc-cni
-  namespace: kube-system
-data:
-  enable-network-policy-controller: "true"
-YAML
-
-# 2. The image. Pushed once per tag (the repository's tags are immutable). The
-#    registry login goes to a docker config under CTX, so the user's own
-#    config is never written and the token goes with CTX on any exit.
+# 1. The image, before any change to the cluster, so a failed lookup, build
+#    or push leaves the cluster as it was. Pushed once per tag (the
+#    repository's tags are immutable). The registry login goes to a docker
+#    config under CTX, so the user's own config is never written and the
+#    token goes with CTX on any exit.
 REGISTRY="${REPO_URI%%/*}"
 if lookup="$(aws ecr describe-images --repository-name "${REPO_URI#*/}" \
   --image-ids "imageTag=${TAG}" 2>&1 >/dev/null)"; then
@@ -132,12 +217,55 @@ else
   # it the old packages, would be kept.
   fresh=()
   if [ "${CAO_IMAGE_REBUILD:-}" = 1 ]; then fresh=(--pull --no-cache); fi
-  docker build -q --platform linux/amd64 ${fresh[@]+"${fresh[@]}"} \
+  # The registry login and push below use a private DOCKER_CONFIG, which has
+  # none of the user's docker contexts, while the build uses the user's own
+  # config. Left to themselves the two could pick different daemons: the build
+  # the user's current context, the push the private config's default. So the
+  # selected context (DOCKER_CONTEXT, or the current one, `default` included) is
+  # always resolved, here, to an explicit endpoint, which is exported as
+  # DOCKER_HOST for all three; DOCKER_CONTEXT is then unset, so nothing can pick
+  # another daemon from it. An explicit DOCKER_HOST is kept as given (docker
+  # itself prefers it to DOCKER_CONTEXT). A tcp:// endpoint may need the
+  # context's TLS settings, which DOCKER_HOST does not carry: refused, before
+  # anything is built or applied. Only here, where an image is built: a run
+  # whose image is already pushed needs no docker at all.
+  if [ -z "${DOCKER_HOST:-}" ]; then
+    context="$(docker context show)"
+    endpoint="$(docker context inspect "${context}" --format '{{.Endpoints.docker.Host}}')"
+    case "${endpoint}" in
+      unix://*|npipe://*|ssh://*) export DOCKER_HOST="${endpoint}" ;;
+      *)
+        echo "refusing: the docker context ${context} uses ${endpoint:-no endpoint}, which may need" >&2
+        echo "the context's TLS settings; the registry login and push cannot use them." >&2
+        echo "Set DOCKER_HOST (and DOCKER_TLS_VERIFY, DOCKER_CERT_PATH) instead." >&2
+        exit 1 ;;
+    esac
+  fi
+  unset DOCKER_CONTEXT
+  docker build -q --platform "linux/${ARCH}" ${fresh[@]+"${fresh[@]}"} \
     -f "${REPO}/examples/cao-clusters/kubernetes/eks/Dockerfile" -t "${REPO_URI}:${TAG}" "${REPO}"
   mkdir "${CTX}/docker"
   aws ecr get-login-password \
     | DOCKER_CONFIG="${CTX}/docker" docker login --username AWS --password-stdin "${REGISTRY}" >/dev/null
   DOCKER_CONFIG="${CTX}/docker" docker push -q "${REPO_URI}:${TAG}"
+fi
+
+# 2. NetworkPolicy enforcement. In Auto Mode it is off until this ConfigMap
+#    exists, and NetworkPolicy objects are accepted and ignored meanwhile. It
+#    goes first, before any CAO object.
+k apply -f - <<'YAML'
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: amazon-vpc-cni
+  namespace: kube-system
+data:
+  enable-network-policy-controller: "true"
+YAML
+
+# Auto Mode's general-purpose pool launches amd64 nodes only.
+if [ "${ARCH}" = arm64 ]; then
+  k apply -f "${HERE}/nodepool-arm64.yaml"
 fi
 
 k apply -f "${HERE}/../../base/namespace.yaml"
@@ -240,13 +368,18 @@ k -n "${NS}" create configmap cao-provider-env \
 k apply -f "${CTX}/provider-env.yaml"
 PROVIDER_HASH="$(sha256sum "${CTX}/provider-env.yaml" | cut -c1-16)"
 
-# 6. The overlay, with the stack's values rendered in.
-k kustomize "${HERE}" \
+# 6. The overlay (../eks-sandbox with CAO_EKS_SANDBOX=1), with the stack's
+#    values, the architecture and the runner memory rendered in.
+k kustomize "${OVERLAY}" \
   | sed -e "s|<server-repository-uri>:<image-tag>|${REPO_URI}:${TAG}|" \
         -e "s|<workspace-volume-handle>|${VOLUME_HANDLE}|" \
         -e "s|<cluster-dns-ip>|${DNS_IP}|" \
         -e "s|<provider-env-hash>|${PROVIDER_HASH}|" \
         -e "s|<hub-tls-hash>|${TLS_HASH}|" \
+        -e "s|<node-arch>|${ARCH}|g" \
+        -e "s|<runner-memory>|${RUNNER_MEMORY}|g" \
+        -e "s|<efs-mount-target-ip-a>|${MOUNT_IP_A:-}|" \
+        -e "s|<efs-mount-target-ip-b>|${MOUNT_IP_B:-}|" \
   > "${CTX}/rendered.yaml"
 if grep -n '<[a-z-]*>' "${CTX}/rendered.yaml"; then
   echo "unrendered placeholder in the overlay" >&2

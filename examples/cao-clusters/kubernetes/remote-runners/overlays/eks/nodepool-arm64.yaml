@@ -1,0 +1,84 @@
+# Graviton (arm64) nodes for CAO_ARCH=arm64. deploy.sh applies this before the
+# overlay, and only for arm64. It is not part of the kustomization: a NodePool
+# is cluster-scoped, and the overlay's namespace would be set on it.
+#
+# Auto Mode's built-in general-purpose pool launches amd64 nodes only, and the
+# system pool, which has arm64, is tainted CriticalAddonsOnly (EKS User Guide,
+# "Enable or Disable Built-in NodePools"). Like the built-in pools, this one
+# uses the default NodeClass and on-demand capacity.
+#
+# The families are the Graviton C, M and R families that support Nitro
+# Sandboxes (EC2 User Guide, Nitro Sandboxes, "Supported instance types"), so
+# the same pool serves CAO_EKS_SANDBOX=1. 4 to 32 vCPUs leaves out the sizes
+# the EC2 list excludes (medium, metal) and the large multi-NUMA sizes Auto
+# Mode does not provision sandbox nodes on (EKS User Guide, Nitro Sandboxes
+# "Considerations", Auto Mode sandbox provisioning constraints), and a 4-vCPU
+# node is the smallest a sandboxed runner (2 vCPUs requested) fits on next to
+# the node's own pods.
+apiVersion: karpenter.sh/v1
+kind: NodePool
+metadata:
+  name: cao-arm64
+  labels:
+    app.kubernetes.io/part-of: cao-remote
+spec:
+  template:
+    spec:
+      nodeClassRef:
+        group: eks.amazonaws.com
+        kind: NodeClass
+        name: default
+      requirements:
+        - key: kubernetes.io/arch
+          operator: In
+          values: ["arm64"]
+        - key: karpenter.sh/capacity-type
+          operator: In
+          values: ["on-demand"]
+        - key: eks.amazonaws.com/instance-family
+          operator: In
+          values:
+            - c6g
+            - c6gd
+            - c6gn
+            - c7g
+            - c7gd
+            - c7gn
+            - c8g
+            - c8gb
+            - c8gd
+            - c8gn
+            - c9g
+            - c9gd
+            - m6g
+            - m6gd
+            - m7g
+            - m7gd
+            - m8g
+            - m8gb
+            - m8gd
+            - m8gn
+            - m9g
+            - m9gd
+            - r6g
+            - r6gd
+            - r7g
+            - r7gd
+            - r8g
+            - r8gb
+            - r8gd
+            - r8gn
+            - r9g
+            - r9gd
+        - key: eks.amazonaws.com/instance-cpu
+          operator: In
+          values: ["4", "8", "16", "32"]
+  # A runner holds live agent sessions, and repacking it onto another node
+  # ends them: consolidate only nodes that have nothing left on them.
+  disruption:
+    consolidationPolicy: WhenEmpty
+    consolidateAfter: 5m
+  # A ceiling on what this pool can launch, not a reservation.
+  limits:
+    cpu: "128"
+    memory: 512Gi

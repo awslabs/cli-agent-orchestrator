@@ -7,6 +7,38 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- **Remote runners on EKS in Nitro Sandboxes, and on Graviton [EXPERIMENTAL]** (#745). In
+  `examples/cao-clusters/kubernetes/remote-runners/`, `CAO_EKS_SANDBOX=1 overlays/eks/deploy.sh`
+  applies the new `overlays/eks-sandbox`: each runner pod runs in its own Nitro Sandbox
+  (`runtimeClassName: isolated-sandbox`) with requests sized for the sandbox VM (2 vCPUs and
+  2Gi, limits equal; `CAO_RUNNER_MEMORY` sets the memory), `sandbox.amazonaws.com/` limits on
+  the pod template (network, DNS, conntrack, and the overlay disk raised to 1G and 3000
+  IOPS), and spread instead of required one-runner-per-node; `cao-server` stays an ordinary
+  pod. `deploy.sh`
+  refuses it on a cluster older than Kubernetes 1.36 or with an `aws-efs-csi-driver` add-on
+  older than 3.5.0, and the stack's default `KubernetesVersion` is now 1.37 (an existing stack
+  keeps its version; the README gives the upgrade steps). `CAO_ARCH=amd64|arm64` sets the image
+  platform and both workloads' node selector (default arm64 in a sandbox, amd64 otherwise);
+  arm64 adds a `cao-arm64` Auto Mode node pool of Graviton families. The default image tag now
+  ends with the architecture, so it differs from earlier tags and the first run after upgrading
+  builds a new image. `DOCKER_HOST=ssh://...` builds on a remote daemon; the endpoint of the
+  selected `docker context` (`DOCKER_CONTEXT` or the current one) is now used for the build,
+  the registry login and the push alike (before, the login and push went to the default
+  daemon), and a `tcp://` context is refused; docker is used only when an image is built, so
+  a re-run whose image is already pushed needs none. The image is now looked up, built and pushed
+  before `deploy.sh` changes anything in the cluster, so a failed image step leaves the cluster
+  as it was. In a sandbox the runner makes the EFS mount itself, so the sandbox overlay lets
+  runners reach the stack's two mount targets on TCP 2049, from the new
+  `WorkspaceMountTargetIpA` and `WorkspaceMountTargetIpB` stack outputs.
+  Without the new variables, the EKS overlay applies the same manifests as before apart from
+  that image tag and the runner's memory, now a 1Gi request and a 2Gi limit (was 768Mi and
+  3Gi), sized from agent runs measured on a live cluster; `CAO_RUNNER_MEMORY` sets that limit
+  (at least 1Gi; `3Gi` restores the old one). **Upgrade note:** this lowers the plain-EKS
+  runner's memory ceiling from 3Gi to 2Gi. 2Gi clears every workload measured (an agent
+  at work peaked near 1.5 GiB), but heavier ones, such as large compiles or several test
+  workers at once, can pass 2 GiB and would now be OOM-killed. If yours may, set
+  `CAO_RUNNER_MEMORY=3Gi` before running the new `deploy.sh`.
+
 - **Schema migration safety (#775):** startup records and verifies the 2.5
   baseline, refuses unknown or newer schema versions, serializes upgrades and
   snapshots an existing database before applying a pending upgrade. See
