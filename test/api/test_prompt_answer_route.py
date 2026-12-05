@@ -51,6 +51,88 @@ def test_hermes_digit_from_second_row_selects_tapped_row(client):
         assert [call.args[1] for call in service.send_special_key.call_args_list] == ["Enter"]
 
 
+def test_hermes_partial_redraw_refuses_stale_cursor(client):
+    terminal_id = "a" * 8
+    with patch("cli_agent_orchestrator.api.main.terminal_service") as service:
+        service.get_terminal.return_value = {
+            "status": "waiting_user_answer",
+            "provider": "hermes",
+            "status_generation": 7,
+        }
+        service.get_output.return_value = (
+            "Hermes needs your input\n❯ 1. One\n  2. Two\n  3. Three\n"
+            "\x1b[5A\x1b[2C \x1b[1B\x1b[1D❯"
+        )
+        response = client.post(
+            f"/terminals/{terminal_id}/answer", json={"answer": "2", "status_generation": 7}
+        )
+        assert response.status_code == 409
+        service.send_special_key.assert_not_called()
+
+
+def test_hermes_cursor_glyph_after_footer_refuses_redraw(client):
+    terminal_id = "a" * 8
+    with patch("cli_agent_orchestrator.api.main.terminal_service") as service:
+        service.get_terminal.return_value = {
+            "status": "waiting_user_answer",
+            "provider": "hermes",
+            "status_generation": 7,
+        }
+        service.get_output.return_value = HERMES_WAITING_CLARIFY_OUTPUT + "\n❯"
+        response = client.post(
+            f"/terminals/{terminal_id}/answer", json={"answer": "2", "status_generation": 7}
+        )
+        assert response.status_code == 409
+        service.send_special_key.assert_not_called()
+
+
+def test_hermes_partial_window_ghost_refuses_cursor(client):
+    terminal_id = "a" * 8
+    rows = "❯ 1. ghost\n1. One\n2. Two\n3. Three\n"
+    tail = rows + "z" * (32768 - len(rows))
+    output = "Hermes needs your input\n" + "z" * 100 + tail
+    assert output[-32768:].startswith("❯ 1. ghost")
+    assert prompt_chip_answers("hermes", output) == ["1", "2", "3"]
+    with patch("cli_agent_orchestrator.api.main.terminal_service") as service:
+        service.get_terminal.return_value = {
+            "status": "waiting_user_answer",
+            "provider": "hermes",
+            "status_generation": 7,
+        }
+        service.get_output.return_value = output
+        response = client.post(
+            f"/terminals/{terminal_id}/answer", json={"answer": "3", "status_generation": 7}
+        )
+        assert response.status_code == 409
+        service.send_special_key.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "output,answer,keys",
+    [
+        ("Hermes needs your input\n❯ 1. One\n2. Two\n3. Three", "3", ["Down", "Down", "Enter"]),
+        ("Hermes needs your input\n1. One\n❯ 2. Two\n3. Three", "1", ["Up", "Enter"]),
+        ("Hermes needs your input\n1. One\n2. Two\n❯ 3. Three", "2", ["Up", "Enter"]),
+        ("1. One\n❯ 2. Two\n↑/↓ to select", "1", ["Up", "Enter"]),
+    ],
+)
+def test_hermes_full_repaint_moves_from_visible_row(client, output, answer, keys):
+    terminal_id = "a" * 8
+    with patch("cli_agent_orchestrator.api.main.terminal_service") as service:
+        service.get_terminal.return_value = {
+            "status": "waiting_user_answer",
+            "provider": "hermes",
+            "status_generation": 7,
+        }
+        service.get_output.return_value = output
+        response = client.post(
+            f"/terminals/{terminal_id}/answer", json={"answer": answer, "status_generation": 7}
+        )
+        assert response.status_code == 200
+        assert [call.args[1] for call in service.send_special_key.call_args_list] == keys
+        _answered_generations.clear()
+
+
 def test_hermes_digit_without_cursor_refuses_to_guess(client):
     terminal_id = "a" * 8
     with patch("cli_agent_orchestrator.api.main.terminal_service") as service:

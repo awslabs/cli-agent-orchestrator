@@ -98,7 +98,7 @@ export function MessageBar({ terminalId, waiting, statusGeneration, onSent, onWa
     } catch (e) {
       const err = e as ApiError
       if (err.status === 409 && err.kind === 'terminal_waiting_for_answer') {
-        setError('The agent is waiting for an answer: use the arrow keys and Enter, or Esc to refuse.')
+        setError('The agent is waiting for an answer: answer below or in the live terminal.')
         onWaiting?.()
         return
       }

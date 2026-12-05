@@ -26,6 +26,20 @@ describe('MessageBar', () => {
     expect(screen.getByRole('alert')).toHaveTextContent('waiting for an answer')
     expect(screen.getByRole('textbox')).toHaveValue('hello')
   })
+  it('keeps a backend-neutral waiting alert when no phone controls are available', async () => {
+    const onWaiting = vi.fn()
+    vi.spyOn(api, 'sendInput').mockRejectedValue(Object.assign(new Error('waiting'), { status: 409, kind: 'terminal_waiting_for_answer' }))
+    const { rerender } = render(<MessageBar terminalId="alpha001" waiting={false} onWaiting={onWaiting} />)
+    fireEvent.change(screen.getByRole('textbox'), { target: { value: 'hello' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+    await settle()
+    rerender(<MessageBar terminalId="alpha001" waiting statusGeneration={null} onWaiting={onWaiting} />)
+    await settle()
+    expect(onWaiting).toHaveBeenCalledOnce()
+    expect(screen.getByRole('alert')).toHaveTextContent('answer below or in the live terminal')
+    expect(screen.queryByText(/use the arrow keys and Enter, or Esc/)).toBeNull()
+    expect(screen.getByText(/Answering from the phone is not available on this backend/)).toBeInTheDocument()
+  })
   beforeEach(() => {
     vi.spyOn(api, 'getPromptOptions').mockResolvedValue({ answers: ['1', '2', '3', '4', 'o'] })
   })
@@ -236,6 +250,19 @@ describe('MessageBar', () => {
     render(<MessageBar terminalId="review01" waiting statusGeneration={7} />)
     await settle()
     expect(screen.getByRole('button', { name: 'Answer 4' })).toBeInTheDocument()
+  })
+
+  it('shows the Hermes cursor conflict and keeps the chips available', async () => {
+    vi.spyOn(api, 'answerPrompt').mockRejectedValue(Object.assign(new Error('conflict'), {
+      status: 409,
+      detail: 'Cannot verify the Hermes picker cursor; open the live terminal',
+    }))
+    render(<MessageBar terminalId="review01" waiting statusGeneration={7} />)
+    await settle()
+    fireEvent.click(screen.getByRole('button', { name: 'Answer 2' }))
+    await settle()
+    expect(screen.getByRole('alert')).toHaveTextContent('Could not send: Cannot verify the Hermes picker cursor; open the live terminal')
+    expect(screen.getByRole('button', { name: 'Answer 2' })).toBeInTheDocument()
   })
 
   it('becomes an answer bar with quick replies while the agent waits', async () => {
