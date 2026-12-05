@@ -529,6 +529,15 @@ class TestTheRepinRunsFromMain:
     def test_the_jobs_are_the_gate_and_the_repin(self):
         assert set(REPIN["jobs"]) == {"published", "regenerate-agent-plugin"}
 
+    def test_the_gate_output_reaches_the_repin_job(self):
+        gate = REPIN["jobs"]["published"]
+        assert gate["outputs"] == {"published": "${{ steps.ask.outputs.published }}"}
+        (step,) = gate["steps"]
+        assert step["id"] == "ask"
+        repin = REPIN["jobs"]["regenerate-agent-plugin"]
+        assert repin["needs"] == "published"
+        assert repin["if"] == "needs.published.outputs.published == 'true'"
+
     def test_the_gate_holds_no_secret_and_no_write(self):
         gate = REPIN["jobs"]["published"]
         assert gate["permissions"] == {"actions": "read"}

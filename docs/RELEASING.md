@@ -115,18 +115,24 @@ In GitHub: **Settings → Environments**.
 - **The old repository-level secret:** `RELEASE_DEPLOY_KEY` used to be a repository
   secret, which any workflow run in the repository can read, a workflow pushed on a branch
   included. It is deleted once both of these hold:
-  - the key has pushed from the environment on `main`;
+  - the `release-deploy` environment lists `RELEASE_DEPLOY_KEY`, and the key has pushed
+    from that environment on `main` after the secret was added;
   - every tag cut before the move has been published. A publish dispatched from an older
     tag runs that tag's workflow file, which still reads the repository secret.
 
   A repository admin then deletes it.
-- **What proves the key can push:**
+- **What proves the key can push:** before deleting the repository secret, a repository
+  admin runs `gh secret list --env release-deploy -R awslabs/cli-agent-orchestrator` and
+  confirms that `RELEASE_DEPLOY_KEY` is listed (names only, never values). After the
+  environment secret is present, either of these pushes proves the key works:
   - a green `release` job of `release.yml`, which pushes the release commit and its tag;
   - a green `regenerate-agent-plugin` run that pushed a repin commit.
 
   A repin with nothing to commit checks out with the key but never pushes, so it shows
-  only that the key can read. A dispatch-only key proof is proposed in #1526. Once it is on
-  `main`, a green run of it counts as well.
+  only that the key can read. A green push alone does not prove the environment secret
+  exists while a repository-level copy remains: without it, the job can use that copy.
+  A dispatch-only key proof is proposed in #1526. Once it is on `main`, a green run of it
+  counts as well, after checking the environment secret name.
 
 ### 3. Protect the release tags
 
