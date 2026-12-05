@@ -29,10 +29,20 @@ ORDERS_PARAMS = {
 
 
 def _spec(*steps: Dict) -> WorkflowSpec:
+    # Each step points at the one below it, and the last at nothing (YAML format 2),
+    # which is the declaration order the engine walked before ``next`` existed. A step
+    # that writes its own ``next`` keeps it.
     return WorkflowSpec(
+        version=2,
         name="wf",
         steps=[
-            {"id": f"s{i}", "provider": "claude_code", "prompt": "go", **step}
+            {
+                "id": f"s{i}",
+                "provider": "claude_code",
+                "prompt": "go",
+                "next": f"s{i + 1}" if i < len(steps) else None,
+                **step,
+            }
             for i, step in enumerate(steps, 1)
         ],
     )

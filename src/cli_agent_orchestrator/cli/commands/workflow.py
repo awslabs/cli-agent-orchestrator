@@ -36,6 +36,7 @@ from cli_agent_orchestrator.constants import (
     WORKFLOW_EVENTS_CONNECT_TIMEOUT,
     WORKFLOW_EVENTS_MAX_RECONNECTS,
     WORKFLOW_EVENTS_READ_TIMEOUT,
+    WORKFLOW_FORMAT_VERSION,
     WORKFLOW_NAME_RE,
     WORKFLOW_POLL_INTERVAL_SECONDS,
     WORKFLOW_RUN_REQUEST_TIMEOUT,
@@ -510,14 +511,8 @@ def validate_cmd(file, as_json):
         raise click.exceptions.Exit(1)
 
 
-@workflow.command(name="list")
-@click.option("--dir", "scan_dir", default=None, help="Directory to scan for spec files.")
-@click.option("--json", "as_json", is_flag=True, default=False, help="Emit the rows as JSON.")
-def list_cmd(scan_dir, as_json):
-    """List indexed workflows (rebuilt from the spec files on disk).
-
-    Requires a running cao-server.
-    """
+def _list_workflows(as_json, scan_dir=None):
+    """GET the workflow index rows, or raise a ClickException mapping the status."""
     params = {}
     if scan_dir is not None:
         params["dir"] = scan_dir
@@ -531,13 +526,22 @@ def list_cmd(scan_dir, as_json):
         raise _auth_not_configured(exc, as_json)
     except api_http.exceptions.RequestException as e:
         raise click.ClickException(f"could not reach cao-server: {e}")
-
     if response.status_code == 400:
         raise click.ClickException(_extract_detail(response, "invalid request"))
     if response.status_code != 200:
         raise click.ClickException(_extract_detail(response, f"status {response.status_code}"))
+    return response.json()
 
-    rows = response.json()
+
+@workflow.command(name="list")
+@click.option("--dir", "scan_dir", default=None, help="Directory to scan for spec files.")
+@click.option("--json", "as_json", is_flag=True, default=False, help="Emit the rows as JSON.")
+def list_cmd(scan_dir, as_json):
+    """List indexed workflows (rebuilt from the spec files on disk).
+
+    Requires a running cao-server.
+    """
+    rows = _list_workflows(as_json, scan_dir)
     if as_json:
         click.echo(_json.dumps(rows, indent=2))
         return
@@ -709,6 +713,124 @@ def delete_cmd(name, yes, as_json):
         click.echo(_json.dumps({"ok": True, "name": name}, indent=2))
         return
     click.echo(f"deleted '{name}'")
+
+
+def _preview_upgrade(name, as_json):
+    """GET the upgrade of one workflow, or raise a ClickException mapping the status."""
+    quoted_name = _quoted_workflow_name(name, as_json)
+    auth_headers = api_http.auth_headers_for(API_BASE_URL) or None
+    try:
+        response = api_http.get(
+            f"{API_BASE_URL}/workflows/{quoted_name}/upgrade",
+            timeout=MCP_REQUEST_TIMEOUT,
+        )
+    except api_http.AuthNotConfiguredError as exc:
+        raise _auth_not_configured(exc, as_json)
+    except api_http.exceptions.RequestException as e:
+        raise click.ClickException(f"could not reach cao-server: {e}")
+    authentication_detail = _authentication_failure_detail(response, auth_headers)
+    if authentication_detail:
+        raise click.ClickException(authentication_detail)
+    if response.status_code == 404:
+        raise click.ClickException(f"unknown workflow '{name}'")
+    if response.status_code in (400, 409):
+        raise click.ClickException(_extract_detail(response, "cannot upgrade"))
+    if response.status_code != 200:
+        raise click.ClickException(_extract_detail(response, f"status {response.status_code}"))
+    return response.json()
+
+
+def _apply_upgrade(name, expected_hash, as_json):
+    """POST the upgrade of one workflow, or raise a ClickException mapping the status."""
+    quoted_name = _quoted_workflow_name(name, as_json)
+    try:
+        response = api_http.post(
+            f"{API_BASE_URL}/workflows/{quoted_name}/upgrade",
+            json={"expected_hash": expected_hash},
+            timeout=MCP_REQUEST_TIMEOUT,
+        )
+    except api_http.AuthNotConfiguredError as exc:
+        raise _auth_not_configured(exc, as_json)
+    except api_http.exceptions.RequestException as e:
+        raise click.ClickException(f"could not reach cao-server: {e}")
+    if response.status_code == 404:
+        raise click.ClickException(f"unknown workflow '{name}'")
+    if response.status_code in (400, 409):
+        raise click.ClickException(_extract_detail(response, "cannot upgrade"))
+    if response.status_code != 200:
+        raise click.ClickException(_extract_detail(response, f"status {response.status_code}"))
+    return response.json()
+
+
+@workflow.command(name="upgrade")
+@click.argument("name", required=False)
+@click.option("--all", "upgrade_all", is_flag=True, help="Upgrade every workflow that needs it.")
+@click.option("--yes", "-y", is_flag=True, help="Write without the confirmation prompt.")
+@click.option("--json", "as_json", is_flag=True, default=False, help="Emit the result as JSON.")
+def upgrade_cmd(name, upgrade_all, yes, as_json):
+    """Upgrade a YAML workflow to the current spec format.
+
+    Give the NAME of a workflow stored in CAO's workflows folder, or use --all for every
+    workflow there that needs it. The diff is shown first, then CAO asks before writing,
+    unless --yes is given. Requires a running cao-server.
+    """
+    if upgrade_all == bool(name):
+        raise click.ClickException("give a workflow name, or --all, but not both")
+
+    if name is not None:
+        targets = [name]
+    else:
+        targets = [
+            row["name"]
+            for row in _list_workflows(as_json)
+            if row.get("format_version") not in (None, WORKFLOW_FORMAT_VERSION)
+        ]
+        if not targets:
+            if as_json:
+                click.echo(_json.dumps({"upgraded": [], "message": "nothing to upgrade"}, indent=2))
+            else:
+                click.echo("Every workflow already uses the current format.")
+            return
+
+    results = []
+    for target in targets:
+        preview = _preview_upgrade(target, as_json)
+        if not preview["needs_upgrade"]:
+            results.append({"name": target, "upgraded": False, "reason": "already current"})
+            if not as_json:
+                click.echo(f"{target}: already uses the current format")
+            continue
+        if not as_json:
+            click.echo(f"\n{target}: format {preview['from_version']} -> {preview['to_version']}")
+            if preview["removed_keys"]:
+                click.echo(f"  removes unknown keys: {', '.join(preview['removed_keys'])}")
+            if preview["has_comments"]:
+                click.echo("  note: comments cannot be kept when the file is rewritten")
+            click.echo(_unified_diff(preview["source"], preview["upgraded_source"], target))
+        if not yes and not as_json and not click.confirm(f"Write the upgrade of '{target}'?"):
+            results.append({"name": target, "upgraded": False, "reason": "declined"})
+            continue
+        written = _apply_upgrade(target, preview["content_hash"], as_json)
+        results.append({"name": target, "upgraded": True, "content_hash": written["content_hash"]})
+        if not as_json:
+            click.echo(f"upgraded '{target}'")
+
+    if as_json:
+        click.echo(_json.dumps({"upgraded": results}, indent=2))
+
+
+def _unified_diff(before, after, name):
+    """A unified diff of two spec texts, for the upgrade preview."""
+    import difflib
+
+    lines = difflib.unified_diff(
+        before.splitlines(),
+        after.splitlines(),
+        fromfile=f"{name} (now)",
+        tofile=f"{name} (upgraded)",
+        lineterm="",
+    )
+    return "\n".join(lines)
 
 
 def _parse_inputs(pairs):

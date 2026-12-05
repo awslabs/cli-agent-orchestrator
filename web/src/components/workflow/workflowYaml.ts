@@ -80,6 +80,102 @@ export interface BuilderInput {
   default: string | null
 }
 
+/** The type of one field a step returns, as its output_schema declares it. */
+export type AnswerType = 'string' | 'integer' | 'boolean'
+
+/** Answer types in the order the builder offers them. */
+export const ANSWER_TYPES: readonly AnswerType[] = ['string', 'integer', 'boolean']
+
+/** How the builder names each answer type. */
+export const ANSWER_TYPE_LABELS: Record<AnswerType, string> = {
+  string: 'text',
+  integer: 'whole number',
+  boolean: 'true or false',
+}
+
+/** One field of a step's answer format. Every field is required, so a later step can always read it. */
+export interface AnswerField {
+  name: string
+  type: AnswerType
+  /** The allowed values as typed, separated by commas. Empty means any value. A true-or-false field has none. */
+  allowed: string
+}
+
+/** The comparisons `when` supports. */
+export type ConditionOp = '==' | '!=' | '>' | '>=' | '<' | '<=' | 'contains' | '!contains'
+
+/** How the builder names each comparison. */
+export const CONDITION_OP_LABELS: Record<ConditionOp, string> = {
+  '==': 'is',
+  '!=': 'is not',
+  '>': 'is more than',
+  '>=': 'is at least',
+  '<': 'is less than',
+  '<=': 'is at most',
+  contains: 'contains',
+  '!contains': 'does not contain',
+}
+
+/**
+ * The comparisons a field of `type` offers. A whole-number field also offers the four
+ * numeric comparisons; text offers contains and !contains; true-or-false offers only is
+ * and is not.
+ */
+export function conditionOps(type: AnswerType): ConditionOp[] {
+  if (type === 'integer') return ['==', '!=', '>', '>=', '<', '<=']
+  if (type === 'string') return ['==', '!=', 'contains', '!contains']
+  return ['==', '!=']
+}
+
+const TEXT_OPS: ReadonlySet<ConditionOp> = new Set<ConditionOp>(['contains', '!contains'])
+
+/** True for contains and !contains, which look for text inside a text answer. */
+export function isTextOp(op: ConditionOp): boolean {
+  return TEXT_OPS.has(op)
+}
+
+const NUMERIC_OPS: ReadonlySet<ConditionOp> = new Set<ConditionOp>(['>', '>=', '<', '<='])
+
+/** True for the four whole-number comparisons, which take a bare number, not a quoted value. */
+export function isNumericOp(op: ConditionOp): boolean {
+  return NUMERIC_OPS.has(op)
+}
+
+/** When a step runs: only if one field of an earlier step's answer matches a value. */
+export interface BuilderCondition {
+  /** The earlier step whose answer it reads, by id. Empty until picked. */
+  stepId: string
+  /** The field of that answer. Empty until picked. */
+  field: string
+  op: ConditionOp
+  /** The value as typed: text without quotes, a whole number, or true or false. */
+  value: string
+}
+
+/**
+ * One case of a step's "Then ... Decide": a comparison and where the run goes
+ * when it holds. `condition` null is the "Otherwise" case, which always holds and
+ * must be last. An empty `to` ends the run.
+ */
+export interface BuilderNextCase {
+  condition: BuilderCondition | null
+  to: string
+}
+
+/**
+ * Where the run goes after a step, written as its `next`. A step id, the end of
+ * the run, or a decision: the first case whose comparison holds wins.
+ */
+export type BuilderNext =
+  | { kind: 'step'; to: string }
+  | { kind: 'end' }
+  | { kind: 'decide'; cases: BuilderNextCase[] }
+
+/** The step a `next` sends the run to without deciding, or '' when it ends the run or decides. */
+export function plainTarget(next: BuilderNext): string {
+  return next.kind === 'step' ? next.to : ''
+}
+
 export interface BuilderStep {
   id: string
   provider: string
@@ -97,6 +193,16 @@ export interface BuilderStep {
   retries: string
   /** Empty means not set. */
   onFailure: OnFailure
+  /** The fields this step returns, written as its output_schema. Empty writes none. */
+  answer: AnswerField[]
+  /** When the step runs, written as its `when`. null means every time. */
+  condition: BuilderCondition | null
+  /**
+   * Where the run goes after this step, written as its `next`. Every step has
+   * one: the builder writes an explicit `next` on every step, and a new step
+   * ends the run until it is pointed somewhere.
+   */
+  next: BuilderNext
 }
 
 /** A change to one step: the new field values, or a function of the newest step that returns them. */
@@ -113,6 +219,12 @@ export interface BuilderWorkflow {
   inputs: BuilderInput[]
   steps: BuilderStep[]
 }
+
+/**
+ * The YAML format the builder writes, the server's WORKFLOW_FORMAT_VERSION. A
+ * stored file in an older format is upgraded before the builder opens it.
+ */
+export const FORMAT_VERSION = 2
 
 // The server's rules (constants.WORKFLOW_NAME_RE and the params rules in the
 // builder contract). The server checks them again on every write.
@@ -133,6 +245,8 @@ const MAX_ENUM_VALUES = 32
 const MAX_DESCRIPTION_CHARS = 200
 /** An enum error names at most this many values. */
 const MAX_LISTED_VALUES = 10
+/** The most fields a step's answer format can have. */
+export const MAX_ANSWER_FIELDS = 32
 
 export function newStep(id: string): BuilderStep {
   return {
@@ -145,6 +259,9 @@ export function newStep(id: string): BuilderStep {
     prompt: '',
     retries: '',
     onFailure: '',
+    answer: [],
+    condition: null,
+    next: { kind: 'end' },
   }
 }
 
@@ -162,6 +279,45 @@ export function nextStepId(steps: BuilderStep[]): string {
   let n = steps.length + 1
   while (used.has(`step-${n}`)) n++
   return `step-${n}`
+}
+
+/**
+ * `steps` with a new last step, which the step above it now goes to. The new
+ * step ends the run, so the list reads as one path until it is pointed
+ * elsewhere. A previous last step that decides is left as it is: its cases
+ * already say where the run goes.
+ */
+export function appendStep(steps: BuilderStep[]): BuilderStep[] {
+  const added = newStep(nextStepId(steps))
+  const last = steps[steps.length - 1]
+  if (!last || last.next.kind === 'decide') return [...steps, added]
+  return [...steps.slice(0, -1), { ...last, next: { kind: 'step', to: added.id } }, added]
+}
+
+/** A `next` with every target that named `from` pointing at `to` instead ('' ends the run). */
+function retarget(next: BuilderNext, from: string, to: string): BuilderNext {
+  if (next.kind === 'step') return next.to === from ? (to === '' ? { kind: 'end' } : { kind: 'step', to }) : next
+  if (next.kind === 'decide') {
+    return { kind: 'decide', cases: next.cases.map(c => (c.to === from ? { ...c, to } : c)) }
+  }
+  return next
+}
+
+/**
+ * `steps` without the step at `index`, with every `next` that pointed at it
+ * bridged to where that step itself went. A step the builder removes should not
+ * leave a dangling target behind, and bridging keeps the rest of the path
+ * joined up. A removed step that decides cannot be bridged, so a `next` that
+ * named it ends the run instead, and the form asks for a new target.
+ */
+export function dropStep(steps: BuilderStep[], index: number): BuilderStep[] {
+  const gone = steps[index]
+  if (!gone) return steps
+  const bridge = gone.next.kind === 'step' ? gone.next.to : ''
+  return steps.filter((_, i) => i !== index).map(step => {
+    const next = retarget(step.next, gone.id, bridge)
+    return next === step.next ? step : { ...step, next }
+  })
 }
 
 // The params a profile declares.
@@ -251,6 +407,168 @@ export function dropDeclaredParams(step: BuilderStep): Partial<BuilderStep> {
   return { params: writtenParams(step), declared: { status: 'error' } }
 }
 
+// The answer format and `when`.
+
+/** A field's allowed values, from the comma-separated text: trimmed, with empty ones dropped. */
+export function allowedValues(field: AnswerField): string[] {
+  if (field.type === 'boolean') return []
+  return field.allowed.split(',').map(v => v.trim()).filter(v => v !== '')
+}
+
+/** One name an earlier step returns, as "Run this step" offers it. */
+export interface ReturnedName {
+  stepId: string
+  field: AnswerField
+}
+
+/**
+ * The names the steps before `index` return, in step order, then field order: the
+ * choices for "Run this step". A name that is not valid, or that repeats in its step,
+ * is left out until it is fixed.
+ */
+export function namesBefore(steps: BuilderStep[], index: number): ReturnedName[] {
+  const out: ReturnedName[] = []
+  for (const step of steps.slice(0, Math.max(0, index))) {
+    const seen = new Set<string>()
+    for (const field of step.answer) {
+      if (!NAME_RE.test(field.name) || seen.has(field.name)) continue
+      seen.add(field.name)
+      out.push({ stepId: step.id, field })
+    }
+  }
+  return out
+}
+
+/**
+ * The names a `next` case of the step at `index` may read: the names earlier
+ * steps return, then the step's own, which a decision most often reads. `when`
+ * reads only earlier steps (namesBefore); a decision runs after its own step,
+ * so its own answer has arrived.
+ */
+export function namesAt(steps: BuilderStep[], index: number): ReturnedName[] {
+  const own = steps[index]
+  if (!own) return namesBefore(steps, index)
+  return [...namesBefore(steps, index), ...namesBefore([own], 1)]
+}
+
+const matchIn = (names: ReturnedName[], condition: BuilderCondition): AnswerField | null => {
+  const match = names.find(n => n.stepId === condition.stepId && n.field.name === condition.field)
+  return match ? match.field : null
+}
+
+/** The answer field a condition of the step at `index` reads, or null when no earlier step returns it. */
+export function findAnswerField(steps: BuilderStep[], index: number, condition: BuilderCondition): AnswerField | null {
+  return matchIn(namesBefore(steps, index), condition)
+}
+
+/** The answer field a `next` case of the step at `index` reads, or null when nothing it may read returns it. */
+export function findCaseField(steps: BuilderStep[], index: number, condition: BuilderCondition): AnswerField | null {
+  return matchIn(namesAt(steps, index), condition)
+}
+
+/** A text value as the condition grammar writes it, or null when it holds both kinds of quote. */
+function conditionString(value: string): string | null {
+  if (!value.includes("'")) return `'${value}'`
+  if (!value.includes('"')) return `"${value}"`
+  return null
+}
+
+/**
+ * The `when` text for a condition. `type` is the type of the field it reads, or null
+ * when that field is not known: the value is then written as text. A value that fails
+ * `validateBuilder` is still written, so the preview always shows something.
+ */
+export function conditionText(condition: BuilderCondition, type: AnswerType | null): string {
+  const ref = `steps.${condition.stepId}.output.${condition.field}`
+  const asText = !isNumericOp(condition.op) && (isTextOp(condition.op) || type === 'string' || type === null)
+  const literal = asText ? (conditionString(condition.value) ?? `'${condition.value}'`) : condition.value.trim()
+  return `${ref} ${condition.op} ${literal}`
+}
+
+/** A condition in plain words, for the flow preview: "if check.verdict is pass". Null until a name is picked. */
+export function conditionLabel(condition: BuilderCondition | null): string | null {
+  if (!condition || condition.stepId === '' || condition.field === '') return null
+  return `if ${condition.stepId}.${condition.field} ${CONDITION_OP_LABELS[condition.op]} ${condition.value}`
+}
+
+/**
+ * Where a step sends the run, in plain words for the flow preview: "then
+ * check-dlq", "then the run ends", or "decides between 2 paths".
+ */
+export function nextLabel(next: BuilderNext): string {
+  if (next.kind === 'end') return 'then the run ends'
+  if (next.kind === 'step') return next.to === '' ? 'then nowhere yet' : `then ${next.to}`
+  const n = next.cases.length
+  return `decides between ${n} path${n === 1 ? '' : 's'}`
+}
+
+/**
+ * An example of the answer an answer format asks for, as one line of JSON, such as
+ * `{"verdict": "pass", "stuck_count": 3}`. Each field shows its first allowed value,
+ * or a sample of its type. A field with no name yet is left out.
+ */
+export function exampleAnswer(fields: AnswerField[]): string {
+  const parts = fields
+    .filter(f => f.name !== '')
+    .map(f => {
+      const first = allowedValues(f)[0]
+      const sample =
+        f.type === 'boolean' ? true : f.type === 'integer' ? Number(intText(first ?? '') ?? 3) : (first ?? 'some text')
+      return `${JSON.stringify(f.name)}: ${JSON.stringify(sample)}`
+    })
+  return `{${parts.join(', ')}}`
+}
+
+/** The first value a condition on `field` offers: true for a true-or-false field, else its first allowed value. */
+export function firstConditionValue(field: AnswerField): string {
+  if (field.type === 'boolean') return 'true'
+  return allowedValues(field)[0] ?? ''
+}
+
+/**
+ * Keep every condition on the same answer field when a step's id or one of its
+ * field names changes. `before` and `after` are that step before and after the
+ * change. A condition that reads `before.id` follows the new id, and, when a field
+ * was renamed in place, the new field name. A condition no name is picked for yet
+ * is left alone. Steps that do not change come back as the same objects.
+ */
+export function followRenames(steps: BuilderStep[], before: BuilderStep, after: BuilderStep): BuilderStep[] {
+  const renamed = new Map<string, string>()
+  if (before.answer.length === after.answer.length) {
+    before.answer.forEach((field, j) => {
+      if (field.name !== after.answer[j].name) renamed.set(field.name, after.answer[j].name)
+    })
+  }
+  if (before.id === after.id && renamed.size === 0) return steps
+  // A condition that reads the renamed step, by `when` or by a `next` case.
+  const follow = (c: BuilderCondition | null): BuilderCondition | null => {
+    if (!c || c.field === '' || c.stepId !== before.id) return c
+    const field = renamed.get(c.field) ?? c.field
+    if (c.stepId === after.id && field === c.field) return c
+    return { ...c, stepId: after.id, field }
+  }
+  // A target follows the new id only when there is one: an id cleared to empty
+  // leaves the target as it was, so the form asks for it instead of quietly
+  // ending the run there.
+  const moveTargets = (next: BuilderNext): BuilderNext =>
+    before.id === after.id || after.id === '' ? next : retarget(next, before.id, after.id)
+  const followNext = (next: BuilderNext): BuilderNext => {
+    const moved = moveTargets(next)
+    if (moved.kind !== 'decide') return moved
+    const cases = moved.cases.map(c => {
+      const condition = follow(c.condition)
+      return condition === c.condition ? c : { ...c, condition }
+    })
+    return cases.every((c, j) => c === moved.cases[j]) ? moved : { kind: 'decide', cases }
+  }
+  return steps.map(step => {
+    const condition = follow(step.condition)
+    const next = followNext(step.next)
+    if (condition === step.condition && next === step.next) return step
+    return { ...step, condition, next }
+  })
+}
+
 // The YAML writer.
 
 // JSON leaves these characters raw, and a YAML parser does not read them back
@@ -293,12 +611,19 @@ function defaultScalar(input: BuilderInput, value: string): string {
 /**
  * The YAML file for a builder workflow.
  *
- * Key order: the workflow writes name, description, mode, inputs, steps. An
- * input writes type, then required only when true, then default only when
- * set. A step writes id, provider, agent, call (always), params (only when
- * there are any), prompt, retries (only when set), on_failure (only when set).
- * Params are the declared ones that have a value, in declaration order, then
- * the free-form rows (writtenParams). An empty declared param is left out.
+ * Key order: the workflow writes version, name, description, mode, inputs,
+ * steps. An input writes type, then required only when true, then default only
+ * when set. A step writes id, when (only when set), provider, agent, call
+ * (always), params (only when there are any), prompt, output_schema (only when
+ * the step has answer fields), next (always), retries (only when set),
+ * on_failure (only when set). Params are the declared ones that have a value,
+ * in declaration order, then the free-form rows (writtenParams). An empty
+ * declared param is left out. An output_schema lists every answer field under
+ * `required`.
+ *
+ * `version` comes first, because the format decides how the rest is read. Every
+ * step writes `next`, since written empty (end the run) and left out (an error)
+ * are different to the server.
  *
  * A value that fails `validateBuilder` is still written, as a quoted string,
  * so the preview always shows something. Save is blocked until it is fixed.
@@ -306,7 +631,9 @@ function defaultScalar(input: BuilderInput, value: string): string {
 export function toYaml(wf: BuilderWorkflow): string {
   const lines: string[] = []
   const field = (indent: string, key: string, scalar: string) => lines.push(`${indent}${quote(key)}: ${scalar}`)
+  const list = (items: string[]) => `[${items.join(', ')}]`
 
+  lines.push(`${quote('version')}: ${FORMAT_VERSION}`)
   field('', 'name', quote(wf.name))
   field('', 'description', quote(wf.description))
   field('', 'mode', quote('sequential'))
@@ -327,8 +654,12 @@ export function toYaml(wf: BuilderWorkflow): string {
     field('', 'steps', '[]')
   } else {
     lines.push(`${quote('steps')}:`)
-    for (const step of wf.steps) {
+    wf.steps.forEach((step, i) => {
       field('  - ', 'id', quote(step.id))
+      if (step.condition) {
+        const type = findAnswerField(wf.steps, i, step.condition)?.type ?? null
+        field('    ', 'when', quote(conditionText(step.condition, type)))
+      }
       field('    ', 'provider', quote(step.provider))
       field('    ', 'agent', quote(step.agent))
       field('    ', 'call', quote(step.call))
@@ -338,9 +669,42 @@ export function toYaml(wf: BuilderWorkflow): string {
         for (const p of params) field('      ', p.key, quote(p.value))
       }
       field('    ', 'prompt', quote(step.prompt))
+      if (step.answer.length > 0) {
+        lines.push(`    ${quote('output_schema')}:`)
+        field('      ', 'type', quote('object'))
+        lines.push(`      ${quote('properties')}:`)
+        for (const answer of step.answer) {
+          lines.push(`        ${quote(answer.name)}:`)
+          field('          ', 'type', quote(answer.type))
+          const values = allowedValues(answer)
+          if (values.length > 0) {
+            const scalars = answer.type === 'integer' ? values.map(v => intText(v) ?? quote(v)) : values.map(quote)
+            field('          ', 'enum', list(scalars))
+          }
+        }
+        field('      ', 'required', list(step.answer.map(a => quote(a.name))))
+      }
+      // `next`: a step id, nothing after the colon to end the run, or a list of cases.
+      if (step.next.kind === 'step') {
+        field('    ', 'next', quote(step.next.to))
+      } else if (step.next.kind === 'end') {
+        lines.push(`    ${quote('next')}:`)
+      } else {
+        lines.push(`    ${quote('next')}:`)
+        for (const c of step.next.cases) {
+          const target = c.to === '' ? '' : ` ${quote(c.to)}`
+          if (c.condition === null) {
+            lines.push(`      - ${quote('else')}:${target}`)
+            continue
+          }
+          const type = findCaseField(wf.steps, i, c.condition)?.type ?? null
+          lines.push(`      - ${quote('when')}: ${quote(conditionText(c.condition, type))}`)
+          lines.push(`        ${quote('to')}:${target}`)
+        }
+      }
       if (step.retries.trim() !== '') field('    ', 'retries', retriesText(step.retries) ?? quote(step.retries))
       if (step.onFailure !== '') field('    ', 'on_failure', quote(step.onFailure))
-    }
+    })
   }
 
   return `${lines.join('\n')}\n`
@@ -348,20 +712,129 @@ export function toYaml(wf: BuilderWorkflow): string {
 
 // GET /workflows/{name} to builder state.
 
-/** Step fields the builder cannot show. A workflow that sets one is not editable here. */
+/**
+ * Step fields the builder cannot show. A workflow that sets one is not editable here.
+ * output_schema and when are shown, in the shapes `readAnswer` and `readCondition` read,
+ * and block only in any other shape.
+ */
 export const BLOCKING_STEP_FIELDS = [
   'engine',
-  'output_schema',
-  'when',
   'until',
   'max_iterations',
   'on_stall',
   'on_no_progress',
 ] as const
 
-const BUILDER_STEP_FIELDS = new Set(['id', 'provider', 'agent', 'prompt', 'call', 'params', 'retries', 'on_failure'])
+const BUILDER_STEP_FIELDS = new Set([
+  'id',
+  'provider',
+  'agent',
+  'prompt',
+  'call',
+  'params',
+  'retries',
+  'on_failure',
+  'output_schema',
+  'when',
+  'next',
+])
 const BLOCKING_FIELD_SET = new Set<string>(BLOCKING_STEP_FIELDS)
 const INPUT_FIELDS = new Set(['type', 'required', 'default'])
+const ANSWER_SCHEMA_KEYS = new Set(['type', 'properties', 'required'])
+const ANSWER_FIELD_KEYS = new Set(['type', 'enum'])
+
+/**
+ * The answer fields of an output_schema, or null when the builder cannot show it
+ * without losing data. It shows an object of 1 to MAX_ANSWER_FIELDS fields, all
+ * listed under `required`, each with one type (string, integer or boolean) and an
+ * optional `enum` that the comma-separated text can hold: strings with no comma and
+ * no space at either end, or whole numbers, with no repeats.
+ */
+export function readAnswer(schema: unknown): AnswerField[] | null {
+  if (!schema || typeof schema !== 'object' || Array.isArray(schema)) return null
+  const s = schema as Record<string, unknown>
+  if (Object.keys(s).some(k => !ANSWER_SCHEMA_KEYS.has(k)) || s.type !== 'object') return null
+  const properties = s.properties
+  if (!properties || typeof properties !== 'object' || Array.isArray(properties)) return null
+  const entries = Object.entries(properties as Record<string, unknown>)
+  if (entries.length === 0 || entries.length > MAX_ANSWER_FIELDS) return null
+  const required = Array.isArray(s.required) ? s.required : null
+  if (!required || required.length !== entries.length || !entries.every(([name]) => required.includes(name))) return null
+  const fields: AnswerField[] = []
+  for (const [name, raw] of entries) {
+    if (!NAME_RE.test(name) || !raw || typeof raw !== 'object' || Array.isArray(raw)) return null
+    const decl = raw as Record<string, unknown>
+    if (Object.keys(decl).some(k => !ANSWER_FIELD_KEYS.has(k))) return null
+    const type = decl.type
+    if (type !== 'string' && type !== 'integer' && type !== 'boolean') return null
+    let allowed = ''
+    if (decl.enum !== undefined) {
+      if (type === 'boolean' || !Array.isArray(decl.enum) || decl.enum.length === 0 || decl.enum.length > MAX_ENUM_VALUES) return null
+      const texts: string[] = []
+      for (const v of decl.enum) {
+        if (type === 'string' && typeof v === 'string' && v !== '' && v === v.trim() && !v.includes(',')) texts.push(v)
+        else if (type === 'integer' && typeof v === 'number' && Number.isSafeInteger(v)) texts.push(String(v))
+        else return null
+      }
+      if (new Set(texts).size !== texts.length) return null
+      allowed = texts.join(', ')
+    }
+    fields.push({ name, type, allowed })
+  }
+  return fields
+}
+
+/** The condition grammar, as `models/workflow.py` parses it: one comparison, nothing else. */
+const CONDITION_RE =
+  /^\s*steps\.([A-Za-z0-9_-]+)\.output\.([A-Za-z0-9_-]+)(?:\s*(==|!=|>=|<=|>|<)\s*|\s+(!?contains)\s+)('[^'\n]*'|"[^"\n]*"|-?[0-9]{1,18}|true|false)\s*$/
+
+/** A `when` text as builder state, or null when it is not one comparison the grammar accepts. */
+export function readCondition(text: unknown): BuilderCondition | null {
+  if (typeof text !== 'string') return null
+  const m = CONDITION_RE.exec(text)
+  if (!m) return null
+  const literal = m[5]
+  const quoted = literal.startsWith("'") || literal.startsWith('"')
+  return { stepId: m[1], field: m[2], op: (m[3] ?? m[4]) as ConditionOp, value: quoted ? literal.slice(1, -1) : literal }
+}
+
+const NEXT_CASE_KEYS = new Set(['when', 'to', 'else'])
+
+/**
+ * A step's `next` as builder state, or null when the builder cannot show it
+ * without losing data.
+ *
+ * A step id string goes to that step; null or absent ends the run; a list is a
+ * decision, one case per entry. A case with a `when` the condition grammar
+ * accepts goes to its `to`, and a case with no `when` is the "Otherwise" case,
+ * which goes to its `else`. A target written empty (null) ends the run. The
+ * server has already validated the file, so this only has to recognise the
+ * shapes the builder's controls can edit.
+ */
+export function readNext(raw: unknown): BuilderNext | null {
+  if (raw === null || raw === undefined) return { kind: 'end' }
+  if (typeof raw === 'string') return raw === '' ? { kind: 'end' } : { kind: 'step', to: raw }
+  if (!Array.isArray(raw) || raw.length === 0) return null
+  const cases: BuilderNextCase[] = []
+  for (const entry of raw) {
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return null
+    const row = entry as Record<string, unknown>
+    if (Object.keys(row).some(k => !NEXT_CASE_KEYS.has(k))) return null
+    if (!isSet(row.when)) {
+      if (isSet(row.to)) return null
+      if (row.else !== null && typeof row.else !== 'string' && row.else !== undefined) return null
+      cases.push({ condition: null, to: typeof row.else === 'string' ? row.else : '' })
+      continue
+    }
+    const condition = readCondition(row.when)
+    if (!condition || isSet(row.else)) return null
+    if (row.to !== null && typeof row.to !== 'string' && row.to !== undefined) return null
+    cases.push({ condition, to: typeof row.to === 'string' ? row.to : '' })
+  }
+  // Only the last case may be the "Otherwise" one; the builder has no control for another shape.
+  if (cases.slice(0, -1).some(c => c.condition === null)) return null
+  return { kind: 'decide', cases }
+}
 
 export type FromSpecResult =
   | { ok: true; workflow: BuilderWorkflow }
@@ -418,6 +891,14 @@ export function fromSpec(spec: WorkflowSpec): FromSpecResult {
     if (onFailure !== '' && onFailure !== 'halt' && onFailure !== 'continue') {
       blocking.push(`${label}: on_failure ${String(onFailure)}`)
     }
+    const answer = isSet(raw?.output_schema) ? readAnswer(raw.output_schema) : []
+    if (answer === null) blocking.push(`${label}: output_schema`)
+    const condition = isSet(raw?.when) ? readCondition(raw.when) : null
+    if (isSet(raw?.when) && condition === null) blocking.push(`${label}: when`)
+    // A spec from this server is always in the current format, so `next` is set.
+    // Data written before the format existed reads as "ends the run".
+    const next = readNext(raw?.next)
+    if (next === null) blocking.push(`${label}: next`)
     steps.push({
       id: String(raw?.id ?? ''),
       provider: String(raw?.provider ?? ''),
@@ -429,6 +910,9 @@ export function fromSpec(spec: WorkflowSpec): FromSpecResult {
       prompt: String(raw?.prompt ?? ''),
       retries: isSet(raw?.retries) ? String(raw.retries) : '',
       onFailure: onFailure === 'halt' || onFailure === 'continue' ? onFailure : '',
+      answer: answer ?? [],
+      condition,
+      next: next ?? { kind: 'end' },
     })
   })
 
@@ -451,7 +935,11 @@ export function fromSpec(spec: WorkflowSpec): FromSpecResult {
  * `inputs.<i>.default`, `steps.<i>.id`, `steps.<i>.provider`,
  * `steps.<i>.agent`, `steps.<i>.prompt`, `steps.<i>.retries`,
  * `steps.<i>.params`, `steps.<i>.params.<j>.key`,
- * `steps.<i>.params.<j>.value` and `steps.<i>.declared.<k>`. Indexes are
+ * `steps.<i>.params.<j>.value`, `steps.<i>.declared.<k>`, `steps.<i>.answer`,
+ * `steps.<i>.answer.<j>.name`, `steps.<i>.answer.<j>.allowed`,
+ * `steps.<i>.condition.field`, `steps.<i>.condition.op`,
+ * `steps.<i>.condition.value`, `steps.<i>.next` and, for one case of a
+ * decision, `steps.<i>.next.<j>.field`, `.op`, `.value` and `.to`. Indexes are
  * 0-based. `<k>` is the param's place in the profile's declaration.
  */
 export type BuilderErrors = Record<string, string>
@@ -500,6 +988,77 @@ function repeats(keys: string[]): Set<number> {
     if (key !== '' && seen.has(key)) out.add(i)
     seen.add(key)
   })
+  return out
+}
+
+/** The allowed values of an answer field against its type. */
+function allowedError(field: AnswerField): string | null {
+  const values = allowedValues(field)
+  if (values.length === 0) return null
+  if (values.length > MAX_ENUM_VALUES) return `List at most ${MAX_ENUM_VALUES} values.`
+  if (field.type === 'integer' && values.some(v => !PARAM_INT_RE.test(v) || intText(v) === null)) {
+    return 'Use whole numbers, separated by commas.'
+  }
+  const normal = field.type === 'integer' ? values.map(v => intText(v) ?? v) : values
+  return new Set(normal).size === normal.length ? null : 'List each value once.'
+}
+
+/**
+ * Text for a match that ignores case. Upper case, then lower case, comes closer to the
+ * server's `casefold` than lower case alone: "ß" folds to "ss", so "STRASSE" matches "Straße".
+ */
+const fold = (text: string) => text.toUpperCase().toLowerCase()
+
+/**
+ * A condition's errors, keyed `field`, `op` and `value`, read against the names
+ * it may read: the earlier steps' answers for a `when`, and those plus the
+ * step's own for a `next` case (`where`).
+ */
+function conditionErrors(
+  steps: BuilderStep[],
+  index: number,
+  condition: BuilderCondition,
+  where: 'when' | 'case' = 'when',
+): Record<string, string> {
+  const names = where === 'case' ? namesAt(steps, index) : namesBefore(steps, index)
+  const reach = where === 'case' ? 'this step or an earlier step' : 'an earlier step'
+  if (condition.stepId === '' || condition.field === '') return { field: `Pick a name ${reach} returns.` }
+  const source = matchIn(names, condition)
+  if (!source) {
+    return { field: where === 'case' ? 'Nothing this step can read returns this name. Pick another.' : 'No earlier step returns this name. Pick another.' }
+  }
+  const out: Record<string, string> = {}
+  const values = allowedValues(source)
+  const value = condition.value
+  if (isTextOp(condition.op)) {
+    if (source.type !== 'string') return { op: `${CONDITION_OP_LABELS[condition.op]} works on text only.` }
+    if (value === '') out.value = 'Enter the text to look for.'
+    else if (value.includes("'") && value.includes('"')) out.value = 'The text cannot hold both \' and ".'
+    else if (values.length > 0 && !values.some(v => fold(v).includes(fold(value)))) {
+      out.value = 'None of the allowed values holds this text.'
+    }
+    return out
+  }
+  if (isNumericOp(condition.op)) {
+    if (source.type !== 'integer') return { op: `${CONDITION_OP_LABELS[condition.op]} works on whole numbers only.` }
+    // The server's grammar: an optional minus and 1 to 18 digits. "+5" or "05.0" would be refused there.
+    if (!PARAM_INT_RE.test(value.trim())) out.value = 'Use a whole number, up to 18 digits.'
+    return out
+  }
+  if (source.type === 'boolean') {
+    if (value !== 'true' && value !== 'false') out.value = 'Pick true or false.'
+  } else if (source.type === 'integer') {
+    if (!PARAM_INT_RE.test(value.trim())) out.value = 'Use a whole number, up to 18 digits.'
+    else if (values.length > 0 && !values.map(v => intText(v) ?? v).includes(intText(value) ?? value.trim())) {
+      out.value = `Use one of: ${listValues(values)}`
+    }
+  } else if (value === '') {
+    out.value = 'Enter a value.'
+  } else if (value.includes("'") && value.includes('"')) {
+    out.value = 'The value cannot hold both \' and ".'
+  } else if (values.length > 0 && !values.includes(value)) {
+    out.value = `Use one of: ${listValues(values)}`
+  }
   return out
 }
 
@@ -556,9 +1115,66 @@ export function validateBuilder(wf: BuilderWorkflow): BuilderErrors {
       put(`${at}.params.${j}.key`, key)
       put(`${at}.params.${j}.value`, paramValueError(param.value))
     })
+
+    if (step.answer.length > MAX_ANSWER_FIELDS) put(`${at}.answer`, `A step can return at most ${MAX_ANSWER_FIELDS} fields.`)
+    const repeatedFields = repeats(step.answer.map(f => f.name))
+    step.answer.forEach((field, j) => {
+      const nameMessage =
+        field.name === '' ? 'Enter a name, or remove this row.' : !NAME_RE.test(field.name) ? NAME_HINT : repeatedFields.has(j) ? 'Another field has this name.' : null
+      put(`${at}.answer.${j}.name`, nameMessage)
+      put(`${at}.answer.${j}.allowed`, allowedError(field))
+    })
+    if (step.condition) {
+      for (const [key, message] of Object.entries(conditionErrors(wf.steps, i, step.condition))) put(`${at}.condition.${key}`, message)
+    }
+    for (const [key, message] of Object.entries(nextErrors(wf.steps, i))) put(`${at}.${key}`, message)
   })
 
   return errors
+}
+
+/**
+ * The step a `next` target names, as an error or null: it must be a step that
+ * exists and sits below this one, because `next` only points down the list.
+ */
+function targetError(steps: BuilderStep[], index: number, to: string): string | null {
+  const at = steps.findIndex(s => s.id === to)
+  if (at < 0) return 'No step has this id. Pick another.'
+  if (at <= index) return 'Pick a step below this one.'
+  return null
+}
+
+/**
+ * A step's `next` errors, keyed `next` for the whole control and
+ * `next.<j>.field`, `.op`, `.value` and `.to` for one case of a decision. The
+ * server checks reachability and whether a decision covers every answer; this
+ * only catches what the controls can show next to a field.
+ */
+function nextErrors(steps: BuilderStep[], index: number): Record<string, string> {
+  const next = steps[index].next
+  if (next.kind === 'end') return {}
+  if (next.kind === 'step') {
+    if (next.to === '') return { next: 'Pick a step, or end the run.' }
+    const message = targetError(steps, index, next.to)
+    return message ? { next: message } : {}
+  }
+  const out: Record<string, string> = {}
+  if (next.cases.length === 0) return { next: 'Add a case, or choose another Then.' }
+  if (steps[index].condition) out.next = 'A step that decides cannot also have a "Run this step" condition.'
+  next.cases.forEach((c, j) => {
+    if (c.condition === null) {
+      if (j !== next.cases.length - 1) out[`next.${j}.field`] = 'Otherwise must be the last case.'
+    } else {
+      for (const [key, message] of Object.entries(conditionErrors(steps, index, c.condition, 'case'))) {
+        out[`next.${j}.${key}`] = message
+      }
+    }
+    if (c.to !== '') {
+      const message = targetError(steps, index, c.to)
+      if (message) out[`next.${j}.to`] = message
+    }
+  })
+  return out
 }
 
 /** The errors under `prefix` (for example `steps.2`), with the prefix and its dot removed. */

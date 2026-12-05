@@ -1,0 +1,355 @@
+"""Tests for ``cao workflow upgrade`` as a thin HTTP client.
+
+The verb previews over ``GET /workflows/{name}/upgrade``, prints the diff, asks before
+writing, then confirms over ``POST /workflows/{name}/upgrade`` with the preview's hash.
+``--all`` picks its targets out of ``GET /workflows``. ``api_http`` is mocked — no server,
+so what is asserted is the argument-checking, the target selection, the prompt, and the
+status mapping, which is all this verb owns.
+
+Mirrors ``test_workflow.py``: the same ``runner`` fixture and the same ``_resp`` stand-in
+for a ``requests`` response.
+"""
+
+from __future__ import annotations
+
+import json
+from unittest.mock import MagicMock, patch
+
+import pytest
+from click.testing import CliRunner
+
+from cli_agent_orchestrator.cli.commands.workflow import workflow
+
+
+@pytest.fixture
+def runner():
+    return CliRunner()
+
+
+def _resp(status_code=200, json_body=None):
+    r = MagicMock()
+    r.status_code = status_code
+    r.json.return_value = json_body if json_body is not None else {}
+    return r
+
+
+_FORMAT_1_SOURCE = "name: old\nsteps:\n- id: first\n  prompt: go\n"
+_FORMAT_2_SOURCE = "version: 2\nname: old\nsteps:\n- id: first\n  prompt: go\n  next:\n"
+_PREVIEW_HASH = "a" * 64
+
+
+def _preview(
+    name="old",
+    *,
+    needs_upgrade=True,
+    from_version=1,
+    removed_keys=None,
+    has_comments=False,
+    content_hash=_PREVIEW_HASH,
+):
+    """A ``GET /workflows/{name}/upgrade`` body."""
+    return {
+        "name": name,
+        "path": f"/specs/{name}.yaml",
+        "from_version": from_version if needs_upgrade else 2,
+        "to_version": 2,
+        "needs_upgrade": needs_upgrade,
+        "source": _FORMAT_1_SOURCE if needs_upgrade else _FORMAT_2_SOURCE,
+        "upgraded_source": _FORMAT_2_SOURCE,
+        "removed_keys": removed_keys if removed_keys is not None else [],
+        "has_comments": has_comments,
+        "content_hash": content_hash,
+    }
+
+
+def _written(name="old", content_hash="b" * 64):
+    """A ``POST /workflows/{name}/upgrade`` body (the YAML write shape)."""
+    return {
+        "name": name,
+        "path": f"/specs/{name}.yaml",
+        "content_hash": content_hash,
+        "findings": [],
+        "status": "pass",
+        "reserved_notes": [],
+    }
+
+
+def _row(name, format_version):
+    """A ``GET /workflows`` index row, as the ``--all`` selection reads it."""
+    return {
+        "name": name,
+        "source_path": f"/specs/{name}",
+        "mode": "sequential",
+        "step_count": 1,
+        "description": "",
+        "indexed_at": "2026-01-01T00:00:00Z",
+        "format_version": format_version,
+    }
+
+
+def _route_get(rows=None, previews=None):
+    """Serve ``GET /workflows`` and ``GET /workflows/{name}/upgrade`` off one mock.
+
+    Keyed on the URL rather than on call order, because ``--all`` interleaves the list
+    call with one preview per target and an order-keyed ``side_effect`` would pass even
+    if the verb previewed the wrong names.
+    """
+    previews = previews or {}
+
+    def _get(url, *args, **kwargs):
+        if url.endswith("/upgrade"):
+            name = url.rsplit("/", 2)[-2]
+            if name not in previews:
+                return _resp(404, {"detail": f"unknown workflow '{name}'"})
+            return _resp(200, previews[name])
+        return _resp(200, rows if rows is not None else [])
+
+    return _get
+
+
+def _posted_names(mock_req):
+    """The workflow names ``--all`` actually confirmed an upgrade for."""
+    return [call.args[0].rsplit("/", 2)[-2] for call in mock_req.post.call_args_list]
+
+
+# ---------------------------------------------------------------------------
+# NAME and --all are exclusive, and one of them is required
+# ---------------------------------------------------------------------------
+def test_a_name_together_with_all_is_an_error(runner):
+    with patch("cli_agent_orchestrator.cli.commands.workflow.api_http") as mock_req:
+        result = runner.invoke(workflow, ["upgrade", "old", "--all"])
+
+    assert result.exit_code != 0
+    assert "give a workflow name, or --all, but not both" in result.output
+    assert mock_req.get.call_count == 0, "the argument check precedes every request"
+    assert mock_req.post.call_count == 0
+
+
+def test_neither_a_name_nor_all_is_an_error(runner):
+    with patch("cli_agent_orchestrator.cli.commands.workflow.api_http") as mock_req:
+        result = runner.invoke(workflow, ["upgrade"])
+
+    assert result.exit_code != 0
+    assert "give a workflow name, or --all, but not both" in result.output
+    assert mock_req.get.call_count == 0
+    assert mock_req.post.call_count == 0
+
+
+# ---------------------------------------------------------------------------
+# One named workflow
+# ---------------------------------------------------------------------------
+def test_yes_confirms_the_upgrade_with_the_previews_hash(runner):
+    """The hash the POST carries comes from the preview, so a file edited in between is
+    refused by the server rather than upgraded unseen."""
+    with patch("cli_agent_orchestrator.cli.commands.workflow.api_http") as mock_req:
+        mock_req.get.side_effect = _route_get(previews={"old": _preview()})
+        mock_req.post.return_value = _resp(200, _written())
+        result = runner.invoke(workflow, ["upgrade", "old", "--yes"])
+
+    assert result.exit_code == 0, result.output
+    assert mock_req.post.call_count == 1
+    args, kwargs = mock_req.post.call_args
+    assert args[0].endswith("/workflows/old/upgrade")
+    assert kwargs["json"] == {"expected_hash": _PREVIEW_HASH}
+    assert "upgraded 'old'" in result.output
+
+
+def test_the_preview_prints_the_versions_the_removed_keys_and_the_diff(runner):
+    with patch("cli_agent_orchestrator.cli.commands.workflow.api_http") as mock_req:
+        mock_req.get.side_effect = _route_get(
+            previews={"old": _preview(removed_keys=["retry", "step 'first': timeout"])}
+        )
+        mock_req.post.return_value = _resp(200, _written())
+        result = runner.invoke(workflow, ["upgrade", "old", "--yes"])
+
+    assert result.exit_code == 0, result.output
+    assert "old: format 1 -> 2" in result.output
+    assert "removes unknown keys: retry, step 'first': timeout" in result.output
+    assert "+version: 2" in result.output, "the diff of the two texts, not just a summary"
+
+
+def test_a_file_with_comments_says_they_cannot_be_kept(runner):
+    with patch("cli_agent_orchestrator.cli.commands.workflow.api_http") as mock_req:
+        mock_req.get.side_effect = _route_get(previews={"old": _preview(has_comments=True)})
+        mock_req.post.return_value = _resp(200, _written())
+        result = runner.invoke(workflow, ["upgrade", "old", "--yes"])
+
+    assert result.exit_code == 0, result.output
+    assert "comments cannot be kept when the file is rewritten" in result.output
+
+
+def test_answering_no_at_the_prompt_writes_nothing(runner):
+    with patch("cli_agent_orchestrator.cli.commands.workflow.api_http") as mock_req:
+        mock_req.get.side_effect = _route_get(previews={"old": _preview()})
+        result = runner.invoke(workflow, ["upgrade", "old"], input="n\n")
+
+    assert result.exit_code == 0, result.output
+    assert "Write the upgrade of 'old'?" in result.output
+    assert mock_req.post.call_count == 0
+
+
+def test_answering_yes_at_the_prompt_writes(runner):
+    with patch("cli_agent_orchestrator.cli.commands.workflow.api_http") as mock_req:
+        mock_req.get.side_effect = _route_get(previews={"old": _preview()})
+        mock_req.post.return_value = _resp(200, _written())
+        result = runner.invoke(workflow, ["upgrade", "old"], input="y\n")
+
+    assert result.exit_code == 0, result.output
+    assert mock_req.post.call_count == 1
+    assert "upgraded 'old'" in result.output
+
+
+def test_an_already_current_workflow_says_so_and_writes_nothing(runner):
+    with patch("cli_agent_orchestrator.cli.commands.workflow.api_http") as mock_req:
+        mock_req.get.side_effect = _route_get(
+            previews={"current": _preview("current", needs_upgrade=False)}
+        )
+        result = runner.invoke(workflow, ["upgrade", "current", "--yes"])
+
+    assert result.exit_code == 0, result.output
+    assert "current: already uses the current format" in result.output
+    assert mock_req.post.call_count == 0, "nothing to write, so no prompt and no POST"
+
+
+# ---------------------------------------------------------------------------
+# --all
+# ---------------------------------------------------------------------------
+def test_all_upgrades_only_the_rows_whose_format_is_a_number_other_than_2(runner):
+    """``format_version`` null is a Python workflow, which has no YAML format to upgrade,
+    and 2 is already current. Everything else is a target."""
+    with patch("cli_agent_orchestrator.cli.commands.workflow.api_http") as mock_req:
+        mock_req.get.side_effect = _route_get(
+            rows=[
+                _row("old", 1),
+                _row("current", 2),
+                _row("scripted", None),
+                _row("older", 1),
+            ],
+            previews={"old": _preview("old"), "older": _preview("older")},
+        )
+        mock_req.post.return_value = _resp(200, _written())
+        result = runner.invoke(workflow, ["upgrade", "--all", "--yes"])
+
+    assert result.exit_code == 0, result.output
+    assert _posted_names(mock_req) == ["old", "older"]
+    assert "scripted" not in result.output
+    assert "current" not in result.output
+
+
+def test_all_with_nothing_to_upgrade_says_so_without_previewing(runner):
+    with patch("cli_agent_orchestrator.cli.commands.workflow.api_http") as mock_req:
+        mock_req.get.side_effect = _route_get(rows=[_row("current", 2), _row("scripted", None)])
+        result = runner.invoke(workflow, ["upgrade", "--all", "--yes"])
+
+    assert result.exit_code == 0, result.output
+    assert "Every workflow already uses the current format." in result.output
+    assert mock_req.get.call_count == 1, "the list call only; no row was a target"
+    assert mock_req.post.call_count == 0
+
+
+def test_all_json_with_nothing_to_upgrade_emits_an_empty_result(runner):
+    with patch("cli_agent_orchestrator.cli.commands.workflow.api_http") as mock_req:
+        mock_req.get.side_effect = _route_get(rows=[_row("scripted", None)])
+        result = runner.invoke(workflow, ["upgrade", "--all", "--json"])
+
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.output) == {"upgraded": [], "message": "nothing to upgrade"}
+
+
+# ---------------------------------------------------------------------------
+# --json
+# ---------------------------------------------------------------------------
+def test_json_reports_one_entry_per_target_with_its_outcome(runner):
+    with patch("cli_agent_orchestrator.cli.commands.workflow.api_http") as mock_req:
+        mock_req.get.side_effect = _route_get(
+            rows=[_row("old", 1), _row("stale", 1)],
+            previews={
+                "old": _preview("old"),
+                "stale": _preview("stale", needs_upgrade=False),
+            },
+        )
+        mock_req.post.return_value = _resp(200, _written("old", content_hash="c" * 64))
+        result = runner.invoke(workflow, ["upgrade", "--all", "--json"])
+
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.output) == {
+        "upgraded": [
+            {"name": "old", "upgraded": True, "content_hash": "c" * 64},
+            {"name": "stale", "upgraded": False, "reason": "already current"},
+        ]
+    }
+
+
+def test_json_never_prompts_and_prints_no_diff(runner):
+    """``--json`` is the machine surface: it writes without asking, and the only thing on
+    stdout is the JSON object a caller parses."""
+    with patch("cli_agent_orchestrator.cli.commands.workflow.api_http") as mock_req:
+        mock_req.get.side_effect = _route_get(previews={"old": _preview()})
+        mock_req.post.return_value = _resp(200, _written())
+        result = runner.invoke(workflow, ["upgrade", "old", "--json"])
+
+    assert result.exit_code == 0, result.output
+    assert mock_req.post.call_count == 1
+    assert json.loads(result.output) == {
+        "upgraded": [{"name": "old", "upgraded": True, "content_hash": "b" * 64}]
+    }
+
+
+# ---------------------------------------------------------------------------
+# Status mapping
+# ---------------------------------------------------------------------------
+def test_a_409_from_the_write_surfaces_the_servers_detail(runner):
+    """The stale-hash refusal: the detail is what tells the operator to re-run the
+    preview, so it has to reach them rather than a bare status number."""
+    detail = "workflow 'old' changed since it was read; re-read it and retry"
+    with patch("cli_agent_orchestrator.cli.commands.workflow.api_http") as mock_req:
+        mock_req.get.side_effect = _route_get(previews={"old": _preview()})
+        mock_req.post.return_value = _resp(409, {"detail": detail})
+        result = runner.invoke(workflow, ["upgrade", "old", "--yes"])
+
+    assert result.exit_code != 0
+    assert isinstance(result.exception, SystemExit)
+    assert f"Error: {detail}" in result.output
+
+
+def test_a_400_from_the_write_surfaces_the_servers_detail(runner):
+    detail = "workflow 'old' already uses YAML format 2; there is nothing to upgrade"
+    with patch("cli_agent_orchestrator.cli.commands.workflow.api_http") as mock_req:
+        mock_req.get.side_effect = _route_get(previews={"old": _preview()})
+        mock_req.post.return_value = _resp(400, {"detail": detail})
+        result = runner.invoke(workflow, ["upgrade", "old", "--yes"])
+
+    assert result.exit_code != 0
+    assert f"Error: {detail}" in result.output
+
+
+def test_a_write_status_with_no_detail_falls_back_to_the_status_number(runner):
+    with patch("cli_agent_orchestrator.cli.commands.workflow.api_http") as mock_req:
+        mock_req.get.side_effect = _route_get(previews={"old": _preview()})
+        mock_req.post.return_value = _resp(503, {})
+        result = runner.invoke(workflow, ["upgrade", "old", "--yes"])
+
+    assert result.exit_code != 0
+    assert "Error: status 503" in result.output
+
+
+def test_an_unknown_name_is_a_404_the_preview_reports_by_name(runner):
+    with patch("cli_agent_orchestrator.cli.commands.workflow.api_http") as mock_req:
+        mock_req.get.side_effect = _route_get(previews={})
+        result = runner.invoke(workflow, ["upgrade", "never", "--yes"])
+
+    assert result.exit_code != 0
+    assert "Error: unknown workflow 'never'" in result.output
+    assert mock_req.post.call_count == 0
+
+
+def test_a_400_from_the_preview_surfaces_the_servers_detail(runner):
+    """A Python workflow has no YAML format: the preview is where that is refused."""
+    detail = "workflow 'scripted' is a Python workflow, which has no YAML format"
+    with patch("cli_agent_orchestrator.cli.commands.workflow.api_http") as mock_req:
+        mock_req.get.return_value = _resp(400, {"detail": detail})
+        result = runner.invoke(workflow, ["upgrade", "scripted", "--yes"])
+
+    assert result.exit_code != 0
+    assert f"Error: {detail}" in result.output
+    assert mock_req.post.call_count == 0

@@ -112,6 +112,25 @@ Edit and Delete. The CLI and the MCP tools write Python workflows only, so the
 builder and the HTTP routes are the only ways to write YAML. See
 [CAO Workflows](workflows.md).
 
+A step can also say what it returns. Its Answer format lists the names the step
+returns, each with a type: text, whole number, or true or false. A text or
+whole-number name can list its allowed values, separated by commas. The builder
+writes the list as the step's `output_schema`, with every name required, and
+shows an example answer, such as `{"verdict": "pass"}`. CAO asks the agent to
+return its answer in this format, through the `workflow_return` tool. The agent's
+profile must declare `cao-mcp-server`, which provides that tool.
+
+Every step after the first has Run this step, which is Always or Only if. Pick
+Only if, and the builder lists every name the earlier steps return, grouped by
+step, such as `check › verdict`. Then pick is, is not, contains or does not
+contain, and the value. Contains and does not contain work on text only, and the
+match ignores case. A name with allowed values offers them as a list, and so
+does a true-or-false name. The builder writes the choice as the step's `when`,
+and the flow preview draws the step's line dashed, with the condition under it,
+such as "if check.verdict is pass". Renaming a step or one of its names updates
+the conditions that read it. See
+[YAML step field: `when`](workflows.md#yaml-step-field-when).
+
 To clone an existing workflow, pick it under Clone from at the top of New
 workflow. Clone from shows only when a YAML workflow is stored, and it lists
 the YAML workflows by name. The form fills with the description, inputs and
@@ -126,16 +145,22 @@ comments included. Discard YAML edits gives the form back. Save always
 validates the YAML on the server first, and saves nothing when validation
 fails.
 
-A note at the top of the builder says what a YAML workflow cannot do: branch,
-loop, run steps in parallel, pass one step's answer to a later step, or run
-`assign` and `send_message` steps. For those, write a Python workflow. You can
-still pick and save `assign` and `send_message`. The step editor marks them
-"not built yet", the notice after a save says a run is refused until they are
-built, and the run routes refuse them.
+A note at the top of the builder says what a YAML workflow can and cannot do. It
+runs a fixed list of steps, one at a time, in order, and a step can run only
+when an earlier step's answer matches a value. It cannot loop, run steps in
+parallel, decide on more than one comparison, or run `assign` and
+`send_message` steps.
+For those, write a Python workflow. You can still pick and save `assign` and
+`send_message`. The step editor marks them "not built yet", the notice after a
+save says a run is refused until they are built, and the run routes refuse them.
 
 The builder opens only a YAML workflow it can save back without losing data.
 For any other workflow it shows the file's path and the fields that block
-editing. Edit that file in a text editor instead. The Workflows tab reads the
+editing. An `output_schema` opens as the step's Answer format when it is an
+object of up to 32 properties, all required, each a `string`, an `integer` or a
+`boolean`, with an optional `enum`. A `when` opens as the step's Run this step
+when it is one comparison the grammar accepts. Any other shape blocks editing,
+and so do `engine` and the loop fields. Edit that file in a text editor instead. The Workflows tab reads the
 workflow files again each time it lists them, so reopen the tab to see the
 change, and use Validate to check it.
 
@@ -150,12 +175,33 @@ run, not the file.
 
 #### Following a run
 
-The Workflows tab opens on its home view. The left column holds New workflow,
-"Run a workflow" and "Approve a plan id". The main column lists the runs, newest
-first. Each row shows the run's state, the workflow, a short run id, when the run
-started, how long it ran and how far it got, such as "2 of 3" for a run on its
-second of three steps. Select a run to open its run page. A run you start from
-"Run a workflow" opens its run page too.
+The Workflows tab opens on its home view. The left column is the workflow
+library, and it stays on screen while you work: New workflow, Upgrade all, a
+search box (it matches the name and the description), filters (All, Last run
+failed, Needs upgrade, YAML and Python), every stored workflow with when it last
+ran and how that run ended, and "Approve a plan id". A workflow in an older spec
+format carries a Needs upgrade badge. Runs of a workflow that is no longer
+stored, or that was run from a file path, are under Other runs at the end of the
+list.
+
+Pick a workflow to open it on the right. Its header shows the description, Edit
+and Delete for a YAML workflow, and a small flow diagram. The diagram is drawn
+from each step's `next`: a step points to the next step, ends the run, or makes
+a decision. A decision draws as a diamond with one labelled branch per case, and
+a path that ends draws an edge to a "Run ends" marker. A workflow that needs
+upgrading shows a disabled Run button with the reason and an Upgrade button; the
+Upgrade dialog shows the file before and after and saves the new format. Click
+the diagram, or press F, to open the full flow. In the full flow, What if lets
+you pick a value for each field a condition reads and shows which steps would
+run, and Run history lights up the path one of the last 5 runs took.
+Hover a step for its agent, condition, prompt and params, or click it to keep
+that card open. Drag to pan, scroll to zoom, and Fit shows it all. Below it are the run form (inputs, an optional
+run id, Run workflow, Validate and View spec), four numbers from its runs (the
+last run, how many runs, how many completed, and the typical duration), and its
+last 5 runs. "Show all" lists the rest. Each run row shows the run's state, a
+short run id, when the run started, how long it ran and how far it got, such as
+"2 of 3" for a run on its second of three steps. Select a run to open its run
+page. A run you start from the run form opens its run page too.
 
 The run page fills the window below the tab row. The Workflows button at its top
 left goes back to the home view. Next to it are the workflow's name and the run's
@@ -174,8 +220,11 @@ below the running one. Each step shows its state, its name, how long it took, an
 its agent and provider. A finished step shows the first two lines of its answer.
 The running step spins and counts its time, such as "0:48", and shows its attempt,
 such as "Attempt 1 of 2", and the names of its params. A step that has not started
-says which step it waits for. A failed step shows its error kind and the first
-line of its error. If your system asks for reduced motion, the icons stay still,
+says which step it waits for, or, when it has a `when` condition, "Runs only if"
+and the condition. A step skipped by its condition says so, with the condition, and
+a completed run counts it in "Steps · 3 of 3". A step skipped because its prompt uses
+the answer of a skipped step says that instead. A failed step shows its error kind
+and the first line of its error. If your system asks for reduced motion, the icons stay still,
 and the text still says what each step is doing. Once the run has ended, a last
 node, Result, shows the run's result, its report files and the run comparison.
 Under the steps are when the run started, how long it ran, its run id and its

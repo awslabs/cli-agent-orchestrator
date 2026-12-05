@@ -95,13 +95,24 @@ export interface StepProgress {
  * started. A pending step has not started. A skipped step counts only when it
  * had an attempt, as a step that was running when the run was cancelled does;
  * a step skipped because an earlier one halted the run never started.
+ *
+ * In a completed run every skipped step counts: only a `when:` condition, a prompt
+ * that reads a skipped step's answer, or a decision that routed around the step
+ * (`not_on_path`), can skip a step in a run that completes (a halt fails the run, a
+ * cancel cancels it), and the run reached and decided each of them. So a run whose
+ * last step's condition was false reads "3 of 3", not "2 of 3", and so does a run a
+ * decision sent past its last steps.
  */
-export function stepProgress(steps: { state: string; attempts?: number | null }[]): StepProgress {
+export function stepProgress(
+  steps: { state: string; attempts?: number | null }[],
+  runState?: string | null,
+): StepProgress {
+  const completed = (runState || '').toLowerCase() === 'completed'
   let reached = 0
   steps.forEach((step, i) => {
     const key = (step.state || 'pending').toLowerCase()
     if (key === 'pending') return
-    if (key === 'skipped' && !(step.attempts && step.attempts > 0)) return
+    if (key === 'skipped' && !completed && !(step.attempts && step.attempts > 0)) return
     reached = i + 1
   })
   return { reached, total: steps.length }

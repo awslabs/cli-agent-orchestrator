@@ -75,14 +75,27 @@ def _step(step_id: str, *, schema=None) -> WorkflowStep:
         agent="dev",
         prompt="go",
         output_schema=schema,
+        next=None,
     )
+
+
+def _chain(steps: List[WorkflowStep]) -> List[WorkflowStep]:
+    """Point each step at the one below it, and the last at nothing (YAML format 2).
+
+    This is the declaration order the engine walked before ``next`` existed, so the
+    sequencing and the resume points every test below asserts on are unchanged.
+    """
+    for step, below in zip(steps, steps[1:]):
+        step.next = below.id
+    return steps
 
 
 def _spec(name: str = "wf", *, step_ids=("s1",), schema=None) -> WorkflowSpec:
     return WorkflowSpec(
+        version=2,
         name=name,
         mode="sequential",
-        steps=[_step(sid, schema=schema) for sid in step_ids],
+        steps=_chain([_step(sid, schema=schema) for sid in step_ids]),
     )
 
 
@@ -559,17 +572,21 @@ async def test_resume_templates_from_rebuilt_kept_step_output(monkeypatch, _patc
     # A PENDING step whose prompt references {{steps.s1.output.answer}} must be
     # substituted from the REBUILT kept step's persisted output in a fresh process.
     spec = WorkflowSpec(
+        version=2,
         name="wf",
         mode="sequential",
-        steps=[
-            _step("s1", schema=_SCHEMA),
-            WorkflowStep(
-                id="s2",
-                provider="claude_code",
-                agent="dev",
-                prompt="use {{steps.s1.output.answer}} please",
-            ),
-        ],
+        steps=_chain(
+            [
+                _step("s1", schema=_SCHEMA),
+                WorkflowStep(
+                    id="s2",
+                    provider="claude_code",
+                    agent="dev",
+                    prompt="use {{steps.s1.output.answer}} please",
+                    next=None,
+                ),
+            ]
+        ),
     )
     workflow_journal.insert_run(
         "runTpl",
@@ -659,17 +676,21 @@ async def test_resume_engine_error_settles_failed_and_clears_drive_mark(
     # run settles FAILED with finished_at, the journal carries the terminal state,
     # the exception propagates, and the liveness mark is cleared.
     spec = WorkflowSpec(
+        version=2,
         name="wf",
         mode="sequential",
-        steps=[
-            _step("s1"),
-            WorkflowStep(
-                id="s2",
-                provider="claude_code",
-                agent="dev",
-                prompt="use {{steps.ghost.output.x}}",
-            ),
-        ],
+        steps=_chain(
+            [
+                _step("s1"),
+                WorkflowStep(
+                    id="s2",
+                    provider="claude_code",
+                    agent="dev",
+                    prompt="use {{steps.ghost.output.x}}",
+                    next=None,
+                ),
+            ]
+        ),
     )
     workflow_journal.insert_run(
         "runEngErr",
@@ -704,19 +725,23 @@ async def test_resume_mixed_on_failure_continue_run(monkeypatch, _patched_journa
     # FIX-6: a mixed on_failure=continue run — COMPLETED s1 is kept, FAILED s2 and
     # PENDING s3 re-run on resume.
     spec = WorkflowSpec(
+        version=2,
         name="wf",
         mode="sequential",
-        steps=[
-            _step("s1"),
-            WorkflowStep(
-                id="s2",
-                provider="claude_code",
-                agent="dev",
-                prompt="go",
-                on_failure="continue",
-            ),
-            _step("s3"),
-        ],
+        steps=_chain(
+            [
+                _step("s1"),
+                WorkflowStep(
+                    id="s2",
+                    provider="claude_code",
+                    agent="dev",
+                    prompt="go",
+                    on_failure="continue",
+                    next=None,
+                ),
+                _step("s3"),
+            ]
+        ),
     )
     workflow_journal.insert_run(
         "runMix",
