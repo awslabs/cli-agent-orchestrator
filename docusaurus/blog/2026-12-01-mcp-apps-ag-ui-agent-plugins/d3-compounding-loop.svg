@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="280" viewBox="0 0 1000 280" role="img" aria-labelledby="title desc">
+  <title id="title">A loop: run the fleet, a person reviews at the gate, fixes become a skill or a check, the skill is packaged as an Agent Plugin, and the next run starts with it</title>
+  <desc id="desc">A loop: run the fleet, a person reviews at the gate, fixes become a skill or a check, the skill is packaged as an Agent Plugin, and the next run starts with it</desc>
+  <defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path d="M0 0L10 5L0 10Z" fill="#2563eb"/></marker><marker id="g" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path d="M0 0L10 5L0 10Z" fill="#94a3b8"/></marker><style>text{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}.t{font-size:15px;font-weight:700;fill:#0f172a}.c{font-size:12px;fill:#475569}.h{font-size:17px;font-weight:700;fill:#0f172a}.m{font-size:12px;fill:#475569;font-style:italic}.k{font-size:13px;font-weight:700;fill:#2563eb}</style></defs>
+  <rect width="1000" height="280" fill="#ffffff"/>
+  <rect x="12" y="60" width="176" height="84" rx="10" fill="#eff6ff" stroke="#2563eb" stroke-width="1.5"/>
+  <text class="t" x="100.0" y="91.0" text-anchor="middle">Run the fleet</text>
+  <text class="c" x="100.0" y="111.0" text-anchor="middle">drafters, verifier,</text>
+  <text class="c" x="100.0" y="127.0" text-anchor="middle">reviewer, cold reader</text>
+  <rect x="212" y="60" width="176" height="84" rx="10" fill="#eff6ff" stroke="#2563eb" stroke-width="1.5"/>
+  <text class="t" x="300.0" y="99.0" text-anchor="middle">Person reviews</text>
+  <text class="c" x="300.0" y="119.0" text-anchor="middle">at the gate</text>
+  <rect x="412" y="60" width="176" height="84" rx="10" fill="#eff6ff" stroke="#2563eb" stroke-width="1.5"/>
+  <text class="t" x="500.0" y="99.0" text-anchor="middle">Fixes become</text>
+  <text class="c" x="500.0" y="119.0" text-anchor="middle">a skill or a check</text>
+  <rect x="612" y="60" width="176" height="84" rx="10" fill="#eff6ff" stroke="#2563eb" stroke-width="1.5"/>
+  <text class="t" x="700.0" y="91.0" text-anchor="middle">Package it</text>
+  <text class="c" x="700.0" y="111.0" text-anchor="middle">as an Agent Plugin</text>
+  <text class="c" x="700.0" y="127.0" text-anchor="middle">(gated today)</text>
+  <rect x="812" y="60" width="176" height="84" rx="10" fill="#eff6ff" stroke="#2563eb" stroke-width="1.5"/>
+  <text class="t" x="900.0" y="99.0" text-anchor="middle">Next run starts</text>
+  <text class="c" x="900.0" y="119.0" text-anchor="middle">with it</text>
+  <line x1="188" y1="102" x2="210" y2="102" stroke="#2563eb" stroke-width="2" marker-end="url(#a)"/>
+  <line x1="388" y1="102" x2="410" y2="102" stroke="#2563eb" stroke-width="2" marker-end="url(#a)"/>
+  <line x1="588" y1="102" x2="610" y2="102" stroke="#2563eb" stroke-width="2" marker-end="url(#a)"/>
+  <line x1="788" y1="102" x2="810" y2="102" stroke="#2563eb" stroke-width="2" marker-end="url(#a)"/>
+  <text class="h" x="500" y="36" text-anchor="middle">The loop CAO is built for (a design)</text>
+  <path d="M900 144 C 900 230, 100 230, 100 146" fill="none" stroke="#2563eb" stroke-width="2" marker-end="url(#a)"/>
+  <text class="m" x="500" y="252" text-anchor="middle">and around again</text>
+</svg>

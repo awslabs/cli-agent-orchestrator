@@ -1,6 +1,7 @@
 # Examples
 
 - [ag-ui/](ag-ui/README.md) — AG-UI Examples
+- [agent-plugins/agent-plugins-bench/](agent-plugins/agent-plugins-bench/README.md) — Agent Plugins install benchmark
 - [agent-plugins/agent-plugins-dogfood/](agent-plugins/agent-plugins-dogfood/README.md) — Agent Plugins dog-food
 - [aidlc-portfolio/](aidlc-portfolio/README.md) — AI-DLC Portfolio Example
 - [assign/](assign/README.md) — Assign (Async) Pattern Example
