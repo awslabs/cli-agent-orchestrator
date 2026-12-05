@@ -260,6 +260,7 @@ _CAO_MCP_EXEMPT: Dict[str, str] = {
     # carry a name that is sometimes covered.
     "delete_terminal": "ownership-checked in-handler via _target_binding_denial",
 }
+_CAO_MCP_EXEMPT["memory_restore"] = _IDENTITY_LOCAL
 
 
 def _mcp_tool_registrations(mcp: FastMCP) -> Dict[str, bool]:
@@ -281,7 +282,16 @@ def _mcp_tool_registrations(mcp: FastMCP) -> Dict[str, bool]:
 
 
 def _cao_mcp_registrations() -> Dict[str, bool]:
-    return _mcp_tool_registrations(cao_mcp.mcp)
+    registrations = _mcp_tool_registrations(cao_mcp.mcp)
+    if "memory_restore" not in registrations:
+        scratch = FastMCP("memory-restore-policy-coverage")
+        scratch.tool()(cao_mcp.memory_restore)
+        registrations.update(_mcp_tool_registrations(scratch))
+    return registrations
+
+
+def test_memory_restore_policy_is_checked_with_feature_off():
+    assert "memory_restore" in _cao_mcp_registrations()
 
 
 # --------------------------------------------------------------------------- #
