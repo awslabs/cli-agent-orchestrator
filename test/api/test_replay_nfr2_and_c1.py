@@ -478,12 +478,19 @@ class TestNoProviderCallForAnAlreadyCompletedStep:
 # ---------------------------------------------------------------------------
 def _yaml_spec(name: str = "rvg-yaml-wf") -> WorkflowSpec:
     return WorkflowSpec(
+        version=2,
         name=name,
         mode="sequential",
         steps=[
-            WorkflowStep(id="y1", provider="kiro_cli", agent="developer", prompt="do y1"),
-            WorkflowStep(id="y2", provider="kiro_cli", agent="developer", prompt="do y2"),
-            WorkflowStep(id="y3", provider="kiro_cli", agent="developer", prompt="do y3"),
+            WorkflowStep(
+                id="y1", provider="kiro_cli", agent="developer", prompt="do y1", next="y2"
+            ),
+            WorkflowStep(
+                id="y2", provider="kiro_cli", agent="developer", prompt="do y2", next="y3"
+            ),
+            WorkflowStep(
+                id="y3", provider="kiro_cli", agent="developer", prompt="do y3", next=None
+            ),
         ],
     )
 

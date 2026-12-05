@@ -43,6 +43,7 @@ import yaml
 from cli_agent_orchestrator.clients.tmux import tmux_client
 from cli_agent_orchestrator.constants import (
     SCRIPT_LINT_MAX_SOURCE_CHARS,
+    WORKFLOW_FORMAT_VERSION,
     WORKFLOW_INPUT_TYPES,
     WORKFLOW_MAX_SPEC_BYTES,
     WORKFLOW_NAME_RE,
@@ -54,12 +55,14 @@ from cli_agent_orchestrator.models.workflow import (
     ScriptSpec,
     StaleSpecError,
     TierCollisionError,
+    UpgradeRequired,
     ValidationResult,
     WorkflowIndexRow,
     WorkflowSpec,
     _default_matches_type,
+    dump_spec_yaml,
+    upgrade_spec_data,
 )
-from cli_agent_orchestrator.models.workflow import validate_only as _model_validate_only
 from cli_agent_orchestrator.models.workflow import validate_spec_text as _model_validate_spec_text
 from cli_agent_orchestrator.services.script_lint import lint_script
 from cli_agent_orchestrator.utils.atomic_file import (
@@ -576,7 +579,9 @@ def _write_contained_spec_bytes(
 # ---------------------------------------------------------------------------
 # Read path
 # ---------------------------------------------------------------------------
-def load_and_validate(path: str, base_dir: Optional[str] = None) -> WorkflowSpec:
+def load_and_validate(
+    path: str, base_dir: Optional[str] = None, *, allow_upgrade: bool = False
+) -> WorkflowSpec:
     """Load a spec file, validate its grammar, and return the typed model (C2).
 
     The single read path. The containing directory is policy-checked by the
@@ -591,21 +596,29 @@ def load_and_validate(path: str, base_dir: Optional[str] = None) -> WorkflowSpec
     the second read loaded revision B that never cleared grammar validation
     (PR #326 review). One read, one parse, no window.
 
+    A file in an older YAML format raises ``UpgradeRequired`` unless ``allow_upgrade``,
+    in which case its upgraded form is returned and the file is left as it is. Every
+    caller that runs the spec keeps the default, so an old file never runs.
+
     Raises:
         FileNotFoundError: the path is not an existing file.
+        UpgradeRequired: the file is in an older format and ``allow_upgrade`` is False.
         ValueError: the directory is blocked, the file is unreadable, or the
             spec fails grammar validation.
     """
-    spec, _real_path, _text, _raw = _load_yaml_spec(path, base_dir)
+    spec, _real_path, _text, _raw, result = _load_yaml_spec(path, base_dir)
+    if result.status == "upgrade_required" and not allow_upgrade:
+        raise UpgradeRequired(spec.name, result.format_version)
     return spec
 
 
 def _load_yaml_spec(
     path: str, base_dir: Optional[str] = None
-) -> tuple[WorkflowSpec, str, str, bytes]:
+) -> tuple[WorkflowSpec, str, str, bytes, ValidationResult]:
     """The body of :func:`load_and_validate`, also returning what it read.
 
-    Returns ``(spec, real_path, text, raw)``. ``get_workflow_document`` needs the
+    Returns ``(spec, real_path, text, raw, result)``. For a file in an older YAML format,
+    ``spec`` is its upgraded form and ``result.status`` is ``upgrade_required``. ``get_workflow_document`` needs the
     file text and its hash next to the parsed spec, and they must all come from
     the SAME read, or a concurrent edit could pair revision A's fields with
     revision B's hash.
@@ -622,16 +635,12 @@ def _load_yaml_spec(
     except UnicodeDecodeError as e:
         raise ValueError(f"spec is not valid UTF-8: {e}") from e
 
-    result = _model_validate_only(text)  # raw text, not path; NEVER raises (BR-7)
-    if result.status == "fail":
+    # One parse: the spec comes from the same validation, upgraded in memory when the
+    # file is in an older format. It is None only for a ``fail``.
+    result, spec = _model_validate_spec_text(text)  # raw text, not path; NEVER raises
+    if result.status == "fail" or spec is None:
         raise ValueError("; ".join(result.errors) or "spec failed validation")
-
-    data = yaml.safe_load(text)
-    if not isinstance(data, dict):
-        raise ValueError("spec root must be a mapping (YAML object)")
-    # WorkflowSpec construction re-runs grammar validation; it cannot fail here
-    # because validate_only already passed, but the typed model is the contract.
-    return WorkflowSpec(**data), real_path, text, raw
+    return spec, real_path, text, raw, result
 
 
 def validate_only(path: str, base_dir: Optional[str] = None) -> ValidationResult:
@@ -748,7 +757,11 @@ def _connect():
     return conn
 
 
-def upsert_index(spec: Union[WorkflowSpec, ScriptSpec], source_path: str) -> None:
+def upsert_index(
+    spec: Union[WorkflowSpec, ScriptSpec],
+    source_path: str,
+    format_version: Optional[int] = WORKFLOW_FORMAT_VERSION,
+) -> None:
     """Idempotently materialize a spec into ``workflow_index`` (C2, FR-2.3).
 
     Keyed by ``name`` (ON CONFLICT DO UPDATE) so re-authoring the same spec
@@ -769,6 +782,7 @@ def upsert_index(spec: Union[WorkflowSpec, ScriptSpec], source_path: str) -> Non
         mode = "script"
         step_count: Optional[int] = None
         description = ""
+        format_version = None
     else:
         mode = spec.mode
         step_count = len(spec.steps)
@@ -780,16 +794,17 @@ def upsert_index(spec: Union[WorkflowSpec, ScriptSpec], source_path: str) -> Non
         step_count=step_count,
         description=description,
         indexed_at=datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        format_version=format_version,
     )
     with closing_transaction(_connect()) as conn:
         conn.execute(
             "INSERT INTO workflow_index "
-            "(name, source_path, mode, step_count, description, indexed_at) "
-            "VALUES (?, ?, ?, ?, ?, ?) "
+            "(name, source_path, mode, step_count, description, indexed_at, format_version) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?) "
             "ON CONFLICT(name) DO UPDATE SET "
             "source_path=excluded.source_path, mode=excluded.mode, "
             "step_count=excluded.step_count, description=excluded.description, "
-            "indexed_at=excluded.indexed_at",
+            "indexed_at=excluded.indexed_at, format_version=excluded.format_version",
             (
                 row.name,
                 row.source_path,
@@ -797,6 +812,7 @@ def upsert_index(spec: Union[WorkflowSpec, ScriptSpec], source_path: str) -> Non
                 row.step_count,
                 row.description,
                 row.indexed_at,
+                row.format_version,
             ),
         )
         conn.commit()
@@ -832,11 +848,13 @@ def rebuild_index_from_files(scan_dir: Optional[str] = None) -> int:
             # _safe_spec_path and store THAT (not the raw glob string) in the
             # index, matching the .py loop below.
             real_path = _safe_spec_path(path, base_dir=safe_dir)
-            spec = load_and_validate(real_path, base_dir=safe_dir)
+            # An older format is listed (in its upgraded form) so the Workflows page
+            # can offer the upgrade; it still cannot run until the file is upgraded.
+            spec, _rp, _text, _raw, result = _load_yaml_spec(real_path, base_dir=safe_dir)
         except (ValueError, FileNotFoundError) as e:
             logger.warning("rebuild: skipping unparseable spec %s: %s", path, e)
             continue
-        upsert_index(spec, real_path)
+        upsert_index(spec, real_path, result.format_version)
         rows += 1
     for path in py_paths:
         stem = _stem_of(path)
@@ -877,8 +895,8 @@ def list_workflows(scan_dir: Optional[str] = None) -> List[WorkflowIndexRow]:
     rebuild_index_from_files(scan_dir)
     with closing_transaction(_connect()) as conn:
         cursor = conn.execute(
-            "SELECT name, source_path, mode, step_count, description, indexed_at "
-            "FROM workflow_index ORDER BY name"
+            "SELECT name, source_path, mode, step_count, description, indexed_at, "
+            "format_version FROM workflow_index ORDER BY name"
         )
         return [
             WorkflowIndexRow(
@@ -888,6 +906,7 @@ def list_workflows(scan_dir: Optional[str] = None) -> List[WorkflowIndexRow]:
                 step_count=r[3],
                 description=r[4],
                 indexed_at=r[5],
+                format_version=r[6],
             )
             for r in cursor.fetchall()
         ]
@@ -1431,11 +1450,18 @@ def _validated_yaml_spec(name: str, source: str) -> tuple[WorkflowSpec, bytes, V
         raise ValueError("workflow source must be valid UTF-8") from None
     if len(data) > WORKFLOW_MAX_SPEC_BYTES:
         raise ValueError(f"spec exceeds {WORKFLOW_MAX_SPEC_BYTES} bytes (max)")
-    result = _model_validate_only(source)  # text only; opens no file (SD-1.2)
-    if result.status == "fail":
+    result, parsed = _model_validate_spec_text(source)  # text only; opens no file (SD-1.2)
+    if result.status == "fail" or parsed is None:
         errors = "; ".join(result.errors) or "spec failed validation"
         raise ValueError(f"workflow '{name}' is not a valid YAML spec: {errors}")
-    spec = WorkflowSpec(**yaml.safe_load(source))  # validate_only passed, so this parses
+    if result.status == "upgrade_required":
+        # Saving writes the current format only, so no new file ever needs an upgrade.
+        raise ValueError(
+            f"workflow '{name}' is written in YAML format {result.format_version}; save it "
+            f"in format {WORKFLOW_FORMAT_VERSION} (version: {WORKFLOW_FORMAT_VERSION}, and "
+            "next on every step)"
+        )
+    spec = parsed
     if spec.name != name:
         raise ValueError(
             f"workflow '{name}': the spec declares name '{spec.name}', "
@@ -1597,13 +1623,118 @@ def get_workflow_document(name_or_path: str, scan_dir: Optional[str] = None) -> 
     real_path = _resolve_workflow_path(name_or_path, scan_dir)
     ext = os.path.splitext(real_path)[1].lower()
     if ext in (".yaml", ".yml"):
-        spec, read_path, text, raw = _load_yaml_spec(real_path, base_dir=scan_dir)
+        spec, read_path, text, raw, result = _load_yaml_spec(real_path, base_dir=scan_dir)
         document = spec.model_dump()
+        # The file's own format: ``spec`` is already upgraded when it is older, and
+        # ``needs_upgrade`` tells the page to refuse Run and offer the upgrade.
+        document["format_version"] = result.format_version
+        document["needs_upgrade"] = result.status == "upgrade_required"
         document["path"] = read_path
         document["source"] = text
         document["content_hash"] = hashlib.sha256(raw).hexdigest()
         return document
     return _load_by_extension(real_path, scan_dir).model_dump()
+
+
+#: A line with a ``#`` comment: at the start, or after whitespace. A ``#`` inside a quoted
+#: string after a space also matches, so this can over-report. That only adds a warning.
+_COMMENT_LINE_RE = re.compile(r"(^|\s)#")
+
+
+def upgrade_preview(name: str, scan_dir: Optional[str] = None) -> Dict[str, Any]:
+    """The upgrade of YAML workflow ``name`` to the current format, without writing it.
+
+    Returns the file text and the upgraded text side by side, the format each is in,
+    the keys the upgrade removes, whether the file has comments (PyYAML cannot keep them
+    when it writes the upgraded text), and the file's hash, which :func:`apply_upgrade`
+    requires. A file already in the current format returns its own text as the upgraded
+    text, with ``needs_upgrade`` False.
+
+    Raises:
+        KeyError: no workflow has that name (-> 404).
+        ValueError: it is a Python workflow, or its upgraded form does not validate.
+    """
+    real_path = _resolve_source_path(name, scan_dir)
+    if os.path.splitext(real_path)[1].lower() not in (".yaml", ".yml"):
+        raise ValueError(f"workflow '{name}' is a Python workflow, which has no YAML format")
+    _spec, read_path, text, raw, result = _load_yaml_spec(real_path, base_dir=scan_dir)
+    needs_upgrade = result.status == "upgrade_required"
+    upgraded = text
+    if needs_upgrade:
+        # _load_yaml_spec validated this text, so it parses to a mapping, and its upgraded
+        # form validates: dumping that same data gives text that loads to it again.
+        upgraded = dump_spec_yaml(upgrade_spec_data(yaml.safe_load(text)).data)
+    return {
+        "name": name,
+        "path": read_path,
+        "from_version": result.format_version,
+        "to_version": WORKFLOW_FORMAT_VERSION,
+        "needs_upgrade": needs_upgrade,
+        "source": text,
+        "upgraded_source": upgraded,
+        "removed_keys": list(result.removed_keys),
+        "has_comments": needs_upgrade
+        and any(_COMMENT_LINE_RE.search(line) for line in text.splitlines()),
+        "content_hash": hashlib.sha256(raw).hexdigest(),
+    }
+
+
+def apply_upgrade(name: str, expected_hash: str, scan_dir: Optional[str] = None) -> YamlSpecWrite:
+    """Write the upgrade :func:`upgrade_preview` shows, if the file is still that file.
+
+    The server computes the upgraded text itself from the file on disk, so a caller can
+    only confirm an upgrade, never send text of its own through this path. The write is
+    :func:`update_yaml_workflow`'s, the one YAML save path, which compares
+    ``expected_hash`` under the workflow's lock.
+
+    The write goes to the file the preview read, found through the index. That file's
+    name can differ from the workflow's ``name:`` (``nightly.yaml`` holding
+    ``name: nightly-check``), and the upgrade keeps it where it is. The lock is the one
+    every writer of that file name takes (``<stem>.py``, as in
+    :func:`update_yaml_workflow`), and the hash is compared again under it.
+
+    Raises:
+        KeyError: no workflow has that name (-> 404).
+        StaleSpecError: the file changed since ``expected_hash`` was read (-> 409).
+        TierCollisionError: a ``.py`` file with the same stem sits beside it (-> 409).
+        WorkflowWriteConflictError: the indexed file is not directly in the workflows
+            folder, as when its name is a link into a subfolder (-> 409).
+        WorkflowNotFoundError: the file was removed since the preview (-> 404).
+        ValueError: it is a Python workflow, it is already in the current format, or its
+            upgraded form does not validate.
+    """
+    preview = upgrade_preview(name, scan_dir)
+    if not preview["needs_upgrade"]:
+        raise ValueError(
+            f"workflow '{name}' already uses YAML format {WORKFLOW_FORMAT_VERSION}; "
+            "there is nothing to upgrade"
+        )
+    if not (
+        expected_hash.isascii() and hmac.compare_digest(preview["content_hash"], expected_hash)
+    ):
+        # The file changed since the preview was shown: refuse rather than upgrade it unseen.
+        raise StaleSpecError(name, expected_hash, preview["content_hash"])
+    safe_base = _safe_dir(scan_dir)
+    source_path = str(preview["path"])
+    if os.path.dirname(source_path) != safe_base:
+        raise WorkflowWriteConflictError(
+            f"workflow '{name}' is read from '{source_path}', which is not directly in the "
+            "workflows folder, so it cannot be upgraded in place"
+        )
+    stem = _stem_of(source_path)
+    target_path = os.path.join(safe_base, os.path.basename(source_path))
+    lock_target = _safe_spec_path(os.path.join(safe_base, f"{stem}.py"), safe_base)
+    with strict_identity_lock(_workflow_lock_identity(lock_target, safe_base), Path(lock_target)):
+        if not _contained_spec_exists(target_path, safe_base):
+            raise WorkflowNotFoundError(f"workflow '{name}' does not exist any more")
+        if _contained_spec_exists(lock_target, safe_base):
+            raise TierCollisionError(stem)  # -> 409
+        actual_hash = _current_source_hash(target_path, safe_base)
+        if not hmac.compare_digest(actual_hash, expected_hash):
+            raise StaleSpecError(name, expected_hash, actual_hash)
+        # The bytes are the ones the preview upgraded, so its upgraded text is theirs.
+        spec, data, validation = _validated_yaml_spec(name, preview["upgraded_source"])
+        return _persist_yaml_spec(spec, data, validation, target_path, safe_base)
 
 
 def get_workflow(

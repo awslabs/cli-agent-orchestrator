@@ -46,8 +46,9 @@ from cli_agent_orchestrator.services import (
 )
 
 _SPEC = WorkflowSpec(
+    version=2,
     name="wf",
-    steps=[WorkflowStep(id="s1", provider="claude_code", agent="dev", prompt="go")],
+    steps=[WorkflowStep(id="s1", provider="claude_code", agent="dev", prompt="go", next=None)],
 )
 
 
