@@ -216,6 +216,12 @@ examples/cao-clusters/kubernetes/remote-runners/overlays/eks/deploy.sh cao-remot
   the limit lets a runner burst above it while the node has room; above the
   limit the runner's processes are OOM-killed. In a Nitro Sandbox a limit above the
   request does not help, see *Sizing* below.
+
+  > **Upgrading:** the plain-EKS ceiling is now 2Gi, down from 3Gi. The
+  > measurements above were Python and Node work on this repository; heavier
+  > work, such as large compiles or several test workers at once, can pass
+  > 2 GiB. If your agents may, set `CAO_RUNNER_MEMORY=3Gi` before running the
+  > new `deploy.sh`, or a runner that fit before is OOM-killed.
 - **Building on another host:** the image is built by the daemon `docker`
   talks to. On an amd64 machine without arm64 emulation, build arm64 on an
   arm64 host over ssh with `DOCKER_HOST=ssh://<user>@<host>`. The build,

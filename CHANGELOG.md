@@ -33,7 +33,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Without the new variables, the EKS overlay applies the same manifests as before apart from
   that image tag and the runner's memory, now a 1Gi request and a 2Gi limit (was 768Mi and
   3Gi), sized from agent runs measured on a live cluster; `CAO_RUNNER_MEMORY` sets that limit
-  (at least 1Gi; `3Gi` restores the old one).
+  (at least 1Gi; `3Gi` restores the old one). **Upgrade note:** this lowers the plain-EKS
+  runner's memory ceiling from 3Gi to 2Gi. 2Gi clears every workload measured (an agent
+  at work peaked near 1.5 GiB), but heavier ones, such as large compiles or several test
+  workers at once, can pass 2 GiB and would now be OOM-killed. If yours may, set
+  `CAO_RUNNER_MEMORY=3Gi` before running the new `deploy.sh`.
 
 - **Schema migration safety (#775):** startup records and verifies the 2.5
   baseline, refuses unknown or newer schema versions, serializes upgrades and
