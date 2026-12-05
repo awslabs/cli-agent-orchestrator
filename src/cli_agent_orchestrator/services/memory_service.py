@@ -3436,8 +3436,9 @@ class MemoryService:
                 memory.scope,
                 self._effective_scope_id(memory),
             )
-        except Exception:  # noqa: BLE001 — relationship enrichment is best-effort
-            logger.warning("memory_get relationship read failed")
+        except Exception as exc:  # noqa: BLE001 — relationship enrichment is best-effort
+            logger.warning("memory_get relationship read failed: %s", type(exc).__name__)
+            logger.debug("memory_get relationship failure detail: %s", exc)
             return None, None, "relationship read failed"
         links_out = [
             {"type": edge.type, "key": edge.target_key}
@@ -5242,15 +5243,6 @@ class MemoryService:
             )
         )
         timestamp_matches, timestamps, _entry_count = _timestamp_boundaries(timestamp_candidates, 1)
-        if count_entries and compiled:
-            entry_count = _parseable_entry_count(
-                list(
-                    (
-                        _CANONICAL_ENTRY_HEADING_RE if compiled else _LEGACY_ENTRY_HEADING_RE
-                    ).finditer(file_content)
-                ),
-                1,
-            )
         use_legacy_split = False
         if not compiled and not lenient:
             if not timestamps:
@@ -5263,8 +5255,13 @@ class MemoryService:
                 list(_LENIENT_ENTRY_HEADING_RE.finditer(file_content)),
                 "timestamp",
             )
+        entry_dates: list[datetime] = []
         if count_entries and not compiled:
-            entry_count = len(_parseable_entry_boundaries(file_content, lenient=lenient))
+            entry_dates = [
+                timestamp
+                for _, timestamp in _parseable_entry_boundaries(file_content, lenient=lenient)
+            ]
+            entry_count = len(entry_dates)
         hidden_uncounted_entries = (
             count_entries
             and not compiled
@@ -5344,6 +5341,8 @@ class MemoryService:
             return None, None
 
         fact_date = min(timestamps) if timestamps else created_at
+        if entry_dates:
+            fact_date = min(entry_dates)
         if compiled and count_entries:
             compiled_fact_dates = []
             for match in _COMPILED_ENTRY_HEADING_RE.finditer(file_content):
@@ -5377,7 +5376,9 @@ class MemoryService:
             updated_at=updated_at,
             content=latest_content,
             fact_date=fact_date,
-            edited_at=max(timestamps) if timestamps else updated_at,
+            edited_at=(
+                max(entry_dates) if entry_dates else (max(timestamps) if timestamps else updated_at)
+            ),
             earlier_entries=0 if compiled else max(0, entry_count - 1),
             content_truncated=hidden_uncounted_entries,
         )

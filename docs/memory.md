@@ -295,8 +295,9 @@ makes latest-entry truncation visible through `content_truncated`. With the
 setting off and `detail="full"`, the pinned recall response is unchanged.
 `fact_date` is the earliest valid entry timestamp, including for a compiled
 article, while `edited_at` is the latest.
-For remote recall, enable `memory.recall.v2_fields` on both the worker and
-the memory-owner node; otherwise the worker omits the optional v2 fields.
+For remote recall, the worker's `memory.recall.v2_fields` setting controls whether
+it requests the optional v2 fields when the owner runs this version. An older
+owner does not return those fields, regardless of the worker's setting.
 
 ### `memory_related`
 

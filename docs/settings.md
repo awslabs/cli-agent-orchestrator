@@ -6,7 +6,7 @@ For the on-demand memory ranking diagnostic, see [Memory explain](memory.md#on-d
 
 `memory.parser.lenient` defaults to `true`; see [Native topic visibility](memory.md#native-topic-visibility). Set it to `false` to restore legacy parsing that skips topics without canonical entry headings.
 
-`memory.recall.v2_fields` defaults to `false`; set it to `true` to add recall-v2 dates, match reason, status, and hidden-entry counts. `CAO_MEMORY_RECALL_V2_FIELDS` overrides the file value.
+`memory.recall.v2_fields` defaults to `false`; set it to `true` to add `fact_date`, `edited_at`, `match`, `status`, and `earlier_entries` to recall results. `CAO_MEMORY_RECALL_V2_FIELDS` overrides the file value.
 
 `memory.lifecycle.enabled` defaults to `false`; see [Supersedes lifecycle](memory.md#supersedes-lifecycle-opt-in). `CAO_MEMORY_LIFECYCLE_ENABLED` overrides the nested file value.
 

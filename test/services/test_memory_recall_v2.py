@@ -387,6 +387,8 @@ def test_memory_get_history_uses_only_parseable_entry_boundaries(service: Memory
         "2026-11-14T05:54:00Z",
         "2026-09-01T01:02:03Z",
     ]
+    assert result["fact_date"] == "2026-09-01T01:02:03Z"
+    assert result["edited_at"] == "2026-11-14T05:54:00Z"
 
 
 @pytest.mark.parametrize("search_mode", ["bm25", "metadata"])
@@ -1029,7 +1031,9 @@ def test_get_skips_other_scope_vault_bindings(
     assert loaded == ["global"]
 
 
-def test_get_reports_failed_links(service: MemoryService, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_get_reports_failed_links(
+    service: MemoryService, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
     from cli_agent_orchestrator.services.memory_relationship_service import (
         MemoryRelationshipService,
     )
@@ -1043,6 +1047,7 @@ def test_get_reports_failed_links(service: MemoryService, monkeypatch: pytest.Mo
     result = asyncio.run(service.get_memory("broken-links", scope="global"))
     assert result["links_out"] is None and result["links_in"] is None
     assert result["links_error"]
+    assert "RuntimeError" in caplog.text
 
 
 def test_get_without_history_does_not_read_history(
