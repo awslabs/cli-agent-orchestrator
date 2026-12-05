@@ -102,6 +102,10 @@ export function MessageBar({ terminalId, waiting, statusGeneration, onSent, onWa
         onWaiting?.()
         return
       }
+      if (err.status === 422 && err.kind === 'unsupported_prompt_answer') {
+        setError(`That answer is not available for this prompt. Accepted answers: ${options.join(', ') || 'none'}; open the live terminal for other answers.`)
+        return
+      }
       const prefix = err.name === 'AbortError' || err.name === 'TypeError' || (err.status ?? 0) >= 500
         ? 'Delivery uncertain; check the terminal before retrying' : 'Could not send'
       setError(`${prefix}: ${errorDetailText(err) || err.message || 'unknown error'}`)
@@ -153,7 +157,7 @@ export function MessageBar({ terminalId, waiting, statusGeneration, onSent, onWa
         </div>
       )}
       {error && <p role="alert" className="mb-2 text-sm text-red-300">{error}</p>}
-      {menuHint ? <p className="min-h-11 text-sm text-gray-300">This is a menu: use the arrow keys and Enter, or Esc to refuse.</p> : <div className="flex items-center gap-2">
+      {waiting && statusGeneration == null ? <p className="min-h-11 text-sm text-gray-300">Answering from the phone is not available on this backend; open the live terminal.</p> : menuHint ? <p className="min-h-11 text-sm text-gray-300">This is a menu: use the arrow keys and Enter, or Esc to refuse.</p> : <div className="flex items-center gap-2">
         <input
           type="text"
           aria-label={label}

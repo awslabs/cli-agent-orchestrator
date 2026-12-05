@@ -11,6 +11,10 @@ class UnsupportedPromptAnswerError(ValueError):
     pass
 
 
+class UnknownPromptCursorError(ValueError):
+    pass
+
+
 def validate_answer(answer: str) -> Optional[str]:
     if not answer.strip():
         return "answer must not be empty"
@@ -96,8 +100,23 @@ def dispatch_http_prompt_chip(
     if provider == "codex":
         send_key({"y": "y", "p": "p", "n": "Escape"}[answer])
     elif provider == "hermes" and answer.isdigit():
-        for _ in range(int(answer) - 1):
-            send_key("Down")
+        from cli_agent_orchestrator.utils.text import strip_terminal_escapes
+
+        clean_output = strip_terminal_escapes(output)
+        start = clean_output.rfind("Hermes needs your input")
+        block = clean_output[start:] if start >= 0 else clean_output[-32768:]
+        block = "\n".join(line if len(line) <= 256 else "" for line in block[-32768:].splitlines())
+        cursors = re.findall(
+            r"(?m)^[^\S\n]*(?:[│┃|][^\S\n]*)?[❯›>][^\S\n]*([1-4])[.)][^\S\n]+",
+            block,
+        )
+        if len(cursors) != 1 or cursors[0] not in prompt_chip_answers(provider, output):
+            raise UnknownPromptCursorError(
+                "Cannot verify the Hermes picker cursor; open the live terminal"
+            )
+        offset = int(answer) - int(cursors[0])
+        for _ in range(abs(offset)):
+            send_key("Down" if offset > 0 else "Up")
             time.sleep(0.05)
         send_key("Enter")
     else:

@@ -219,6 +219,7 @@ from cli_agent_orchestrator.services.profile_search import (
     DEFAULT_LIMIT as PROFILE_SEARCH_DEFAULT_LIMIT,
 )
 from cli_agent_orchestrator.services.prompt_answer_service import (
+    UnknownPromptCursorError,
     UnsupportedPromptAnswerError,
     dispatch_http_prompt_chip,
     prompt_chip_answers,
@@ -6158,6 +6159,8 @@ async def answer_terminal_prompt(
         raise
     except UnsupportedPromptAnswerError:
         raise HTTPException(status_code=422, detail={"kind": "unsupported_prompt_answer"})
+    except UnknownPromptCursorError as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
     except ValueError as exc:
         raise HTTPException(status_code=404, detail=str(exc))
     except TerminalNotFoundError as exc:

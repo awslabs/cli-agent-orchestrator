@@ -1,5 +1,4 @@
 import re
-import time
 from pathlib import Path
 from test.providers.test_hermes_provider_unit import HERMES_WAITING_CLARIFY_OUTPUT
 from unittest.mock import patch
@@ -34,6 +33,60 @@ def test_hermes_boxed_choices_and_terminal_escapes(client):
                 "Enter",
             ]
             _answered_generations.clear()
+
+
+def test_hermes_digit_from_second_row_selects_tapped_row(client):
+    terminal_id = "a" * 8
+    with patch("cli_agent_orchestrator.api.main.terminal_service") as service:
+        service.get_terminal.return_value = {
+            "status": "waiting_user_answer",
+            "provider": "hermes",
+            "status_generation": 7,
+        }
+        service.get_output.return_value = "Hermes needs your input\n  1. One\n❯ 2. Two\n  3. Three"
+        response = client.post(
+            f"/terminals/{terminal_id}/answer", json={"answer": "2", "status_generation": 7}
+        )
+        assert response.status_code == 200
+        assert [call.args[1] for call in service.send_special_key.call_args_list] == ["Enter"]
+
+
+def test_hermes_digit_without_cursor_refuses_to_guess(client):
+    terminal_id = "a" * 8
+    with patch("cli_agent_orchestrator.api.main.terminal_service") as service:
+        service.get_terminal.return_value = {
+            "status": "waiting_user_answer",
+            "provider": "hermes",
+            "status_generation": 7,
+        }
+        service.get_output.return_value = "Hermes needs your input\n1. One\n2. Two"
+        response = client.post(
+            f"/terminals/{terminal_id}/answer", json={"answer": "2", "status_generation": 7}
+        )
+        assert response.status_code == 409
+        assert "cursor" in str(response.json()["detail"]).lower()
+        service.send_special_key.assert_not_called()
+        service.get_output.return_value = "Hermes needs your input\n❯ 1. One\n2. Two"
+        retry = client.post(
+            f"/terminals/{terminal_id}/answer", json={"answer": "2", "status_generation": 7}
+        )
+        assert retry.status_code == 200
+
+
+def test_hermes_digit_from_third_row_moves_up(client):
+    terminal_id = "a" * 8
+    with patch("cli_agent_orchestrator.api.main.terminal_service") as service:
+        service.get_terminal.return_value = {
+            "status": "waiting_user_answer",
+            "provider": "hermes",
+            "status_generation": 7,
+        }
+        service.get_output.return_value = "Hermes needs your input\n  1. One\n  2. Two\n❯ 3. Three"
+        response = client.post(
+            f"/terminals/{terminal_id}/answer", json={"answer": "2", "status_generation": 7}
+        )
+        assert response.status_code == 200
+        assert [call.args[1] for call in service.send_special_key.call_args_list] == ["Up", "Enter"]
 
 
 def test_hermes_other_with_double_space_is_not_a_chip():
@@ -77,9 +130,20 @@ def test_hermes_uses_latest_picker():
 )
 def test_hermes_long_whitespace_is_bounded(client, body):
     output = "Hermes needs your input\n" + body + "\n1. One\n2. Two\n"
-    start = time.perf_counter()
-    assert prompt_chip_answers("hermes", output) == ["1", "2"]
-    assert time.perf_counter() - start < 0.1
+    original_finditer = re.finditer
+    examined = []
+
+    def count_input(pattern, text, *args, **kwargs):
+        examined.append(text)
+        return original_finditer(pattern, text, *args, **kwargs)
+
+    with patch(
+        "cli_agent_orchestrator.services.prompt_answer_service.re.finditer", side_effect=count_input
+    ):
+        assert prompt_chip_answers("hermes", output) == ["1", "2"]
+    assert len(examined) == 1
+    assert len(examined[0]) <= 32768
+    assert max(map(len, examined[0].splitlines())) <= 256
     with patch("cli_agent_orchestrator.api.main.terminal_service") as service:
         service.get_terminal.return_value = {
             "status": "waiting_user_answer",
@@ -87,10 +151,8 @@ def test_hermes_long_whitespace_is_bounded(client, body):
             "status_generation": 7,
         }
         service.get_output.return_value = output
-        start = time.perf_counter()
         response = client.get("/terminals/abcd1234/answer-options")
         assert response.json() == {"answers": ["1", "2"]}
-        assert time.perf_counter() - start < 0.1
 
 
 def test_hermes_footer_does_not_admit_stale_numbered_prose():
@@ -124,28 +186,28 @@ def clear_answered_generations():
         (
             "hermes",
             "1",
-            "Hermes needs your input\n1. One\n2. Two\n3. Three\n4. Four",
+            "Hermes needs your input\n❯ 1. One\n2. Two\n3. Three\n4. Four",
             ["Enter"],
             [],
         ),
         (
             "hermes",
             "2",
-            "Hermes needs your input\n1. One\n2. Two\n3. Three\n4. Four",
+            "Hermes needs your input\n❯ 1. One\n2. Two\n3. Three\n4. Four",
             ["Down", "Enter"],
             [],
         ),
         (
             "hermes",
             "3",
-            "Hermes needs your input\n1. One\n2. Two\n3. Three\n4. Four\n↑/↓ to select",
+            "Hermes needs your input\n❯ 1. One\n2. Two\n3. Three\n4. Four\n↑/↓ to select",
             ["Down", "Down", "Enter"],
             [],
         ),
         (
             "hermes",
             "4",
-            "Hermes needs your input\n1. One\n2. Two\n3. Three\n4. Four",
+            "Hermes needs your input\n❯ 1. One\n2. Two\n3. Three\n4. Four",
             ["Down", "Down", "Down", "Enter"],
             [],
         ),
@@ -477,7 +539,7 @@ def test_hermes_key_failure_mid_sequence_spends_generation(client):
             "provider": "hermes",
             "status_generation": 7,
         }
-        service.get_output.return_value = "Hermes needs your input\n1. One\n2. Two"
+        service.get_output.return_value = "Hermes needs your input\n❯ 1. One\n2. Two"
         service.send_special_key.side_effect = [True, RuntimeError("tmux failure")]
         failed = client.post(
             "/terminals/abcd1234/answer", json={"answer": "2", "status_generation": 7}

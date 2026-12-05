@@ -4,14 +4,14 @@
 
 - The phone agent screen shows a recent plain-text approximation of terminal
   output, not full scrollback. Its rolling output buffer resets on input and
-  can truncate earlier bytes (`services/terminal_service.py:6914`). The live
+  can truncate earlier bytes (`services/terminal_service.py:get_output`). The live
   terminal remains available separately (`web/src/components/mobile/AgentDetail.tsx`).
 - Prompt chips are offered only for recognized provider/prompt combinations:
   Hermes numbered clarify choices (not free-text Other) and once approval, and Codex's verified approval modal
   shortcuts. Claude Code menus and unknown prompts have no answer chips; users
-  must use arrow keys and Enter or Esc to refuse. While waiting, typed answers
+  must use arrow keys and Enter or Esc to refuse in the live terminal when phone answers are unavailable. While waiting, typed answers
   use guarded `/answer` only for mapped prompts; it refuses unmapped answers
-  with 422. Phone messages when not waiting use `/input` with a waiting-status
+  with 422. Backends without a status generation direct phone users to the live terminal instead of offering unusable controls. Phone messages when not waiting use `/input` with a waiting-status
   guard; a 409 prompts the agent view to refresh and use the answer controls.
 
 ## How a user reaches it
@@ -29,12 +29,14 @@ uv run --python 3.12 --all-extras pytest -q -o addopts='' -p no:cacheprovider te
 ```
 
 Expect the provider, stale-prompt, double-tap and write-scope cases to pass.
+Observed on this branch: `54 passed, 2 warnings in 1.44s` (pytest command above;
+warnings from existing Pydantic model config deprecations).
 With Node installed, run `cd web && npm test -- --run src/test/message-bar.test.tsx src/test/latest-output.test.tsx`.
 
 ## What usually lies
 
 - The latest pane is not history. An empty buffer may fall back to tmux history;
-  after a send, older text normally disappears (`services/terminal_service.py:6955`).
+  after a send, older text normally disappears (`services/terminal_service.py:get_output`).
 - A WAITING_USER_ANSWER label alone cannot justify an answer: the prompt might
   have changed after polling. `/answer` re-reads status and generation and
   refuses a repeated or stale action with 409 (`api/main.py`).

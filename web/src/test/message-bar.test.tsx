@@ -104,6 +104,24 @@ describe('MessageBar', () => {
     expect(screen.queryByRole('group', { name: 'Quick replies' })).toBeNull()
   })
 
+  it('directs waiting users without a generation to the live terminal', async () => {
+    render(<MessageBar terminalId="review01" waiting statusGeneration={null} />)
+    await settle()
+    expect(screen.getByText(/answering from the phone is not available on this backend; open the live terminal/i)).toBeInTheDocument()
+    expect(screen.queryByRole('group', { name: 'Quick replies' })).toBeNull()
+    expect(screen.queryByRole('textbox')).toBeNull()
+    expect(api.getPromptOptions).not.toHaveBeenCalled()
+  })
+
+  it('explains which answers are accepted when the server refuses a chip', async () => {
+    vi.spyOn(api, 'answerPrompt').mockRejectedValue(Object.assign(new Error('unsupported'), { status: 422, kind: 'unsupported_prompt_answer' }))
+    render(<MessageBar terminalId="review01" waiting statusGeneration={7} />)
+    await settle()
+    fireEvent.click(screen.getByRole('button', { name: 'Answer 2' }))
+    await settle()
+    expect(screen.getByRole('alert')).toHaveTextContent('1, 2, 3, 4, o')
+  })
+
   it('binds a quick reply to the visible generation and hides chips after sending', async () => {
     const answer = vi.spyOn(api, 'answerPrompt').mockResolvedValue({ success: true })
     const { rerender } = render(<MessageBar terminalId="review01" waiting statusGeneration={7} />)
