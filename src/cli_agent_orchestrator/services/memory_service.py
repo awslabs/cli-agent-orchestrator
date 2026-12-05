@@ -2603,7 +2603,7 @@ class MemoryService:
         Each compile rewrites the section from scratch, so any pre-existing
         block must be excised first (idempotency). The block extends from
         ``## See Also`` to the next ``##`` heading or EOF. Trailing
-        whitespace is normalised.
+        whitespace-only trailing lines are normalised.
         """
         from cli_agent_orchestrator.services.memory_content_links import see_also_sections
 
@@ -2614,7 +2614,9 @@ class MemoryService:
         out = [line for index, line in enumerate(lines) if index not in excluded]
         # Drop trailing empty lines created by the strip; reproduce a
         # single trailing newline shape compatible with append-mode bytes.
-        rendered = "\n".join(out).rstrip() + "\n"
+        while out and not out[-1].strip():
+            out.pop()
+        rendered = "\n".join(out) + "\n"
         return rendered
 
     @staticmethod
@@ -2648,6 +2650,7 @@ class MemoryService:
     def _authored_see_also_lines(*contents: str) -> list[str]:
         """Collect non-canonical See Also lines without changing their text."""
         from cli_agent_orchestrator.services.memory_content_links import see_also_sections
+        from cli_agent_orchestrator.services.vault.fences import fenced_lines
         from cli_agent_orchestrator.services.wiki_compiler import SEE_ALSO_LINK_RE
 
         lines: list[str] = []
@@ -2656,14 +2659,15 @@ class MemoryService:
             content_lines = content.splitlines()
             sections = see_also_sections(content_lines)
             indices = {index for _, _, body in sections for index in body}
-            fenced = {
+            legacy_fenced = {
                 index
                 for start, end, _ in sections
                 for index in range(start + 1, end)
                 if index not in indices
             }
+            commonmark_fenced = fenced_lines(content_lines)
             for index, line in enumerate(content_lines):
-                if index in fenced:
+                if index in legacy_fenced or (index in indices and index in commonmark_fenced):
                     lines.append(line)
                 elif index in indices and line.strip():
                     stripped = line.rstrip()
