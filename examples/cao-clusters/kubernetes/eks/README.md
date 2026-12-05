@@ -391,6 +391,8 @@ half of the ledger.
 Starts a `code_supervisor` session in the supervisor pod, which creates a
 producer worker and a delayed consumer worker. The producer stores a project
 memory; the consumer recalls it from the supervisor-owned memory service.
+The broker also forwards `/internal/memory/get` for exact-key `memory_get` reads,
+binding the worker identity to the authenticated lease as for recall.
 
 > Not re-run since the port to Bedrock — the cluster it was verified on has been
 > torn down. Treat the commands as the intended shape, and check the lease ledger
