@@ -568,8 +568,9 @@ lenient grammar recognize a timestamp, at minute or second precision, anywhere i
 or deeper heading. Header-only files remain invisible.
 
 In the default mode, recall content omits the derived `## See Also` block for every topic,
-including topics with canonical entry headings. To load related topics with the recalled
-results, call `memory_recall(include_related=true)`.
+including topics with canonical entry headings. Authored sections headed by `## See Also`
+with trailing spaces or a tab retain their lines in recall and compilation. To load related
+topics with the recalled results, call `memory_recall(include_related=true)`.
 
 Set `memory.parser.lenient` to `false` to restore the legacy behavior, where a topic without
 a canonical entry heading is skipped:
@@ -651,8 +652,8 @@ the vault reader.
 - **Same as before:** for LF text, memory content-link edges have the same fence
   behavior as before this change. In general, their targets are a subset of the
   previous targets.
-- **Headings:** a heading with trailing spaces or a tab is not the exact
-  `## See Also` section and remains authored content.
+- **Headings:** `## See Also` with trailing spaces or a tab is a See Also
+  section. Leading spaces and headings with extra text are not.
 
 With the setting on, compilation hides the `## See Also` section from the model
 and writes authored lines back afterward, including fence markers. The compiler

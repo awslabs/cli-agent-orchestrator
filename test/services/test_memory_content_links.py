@@ -13,7 +13,10 @@ from sqlalchemy.orm import sessionmaker
 from cli_agent_orchestrator.cli.commands.memory import repair_cmd
 from cli_agent_orchestrator.clients.database import MemoryRelationshipModel
 from cli_agent_orchestrator.services import memory_relationship_service as relationship_module
-from cli_agent_orchestrator.services.memory_content_links import extract_content_link_targets
+from cli_agent_orchestrator.services.memory_content_links import (
+    extract_content_link_targets,
+    see_also_sections,
+)
 from cli_agent_orchestrator.services.memory_reconciliation import MemoryReconciliationService
 from cli_agent_orchestrator.services.memory_relationship_service import (
     MAX_EDGES_PER_MUTATION,
@@ -131,6 +134,23 @@ def test_heading_with_extra_text_is_not_see_also() -> None:
 
 
 @pytest.mark.parametrize("whitespace", ["  ", "\t"])
+def test_trailing_whitespace_heading_is_shared_by_all_section_callers(whitespace) -> None:
+    heading = f"## See Also{whitespace}"
+    content = f"Fact.\n{heading}\n- [[other]]\n- authored note\n## Next\n- outside\n"
+    assert see_also_sections(content.splitlines()) == [(1, 4, {2, 3})]
+    assert MemoryService._strip_existing_see_also(content) == "Fact.\n## Next\n- outside\n"
+    assert MemoryService._strip_generated_see_also(content) == content
+    assert MemoryService._authored_see_also_lines(content) == ["- [[other]]", "- authored note"]
+    assert extract_content_link_targets(content, MemoryService._sanitize_key) == ["other"]
+
+
+def test_indented_see_also_heading_is_not_a_section() -> None:
+    content = " ## See Also  \n- other\n"
+    assert see_also_sections(content.splitlines()) == []
+    assert extract_content_link_targets(content, MemoryService._sanitize_key) == []
+
+
+@pytest.mark.parametrize("whitespace", ["  ", "\t"])
 def test_see_also_heading_with_trailing_whitespace_recall_and_compile(
     tmp_path, isolated_memory_db, monkeypatch, whitespace
 ) -> None:
@@ -141,12 +161,19 @@ def test_see_also_heading_with_trailing_whitespace_recall_and_compile(
     _identity_compile_stubs(service, monkeypatch, isolated_memory_db, related_keys=("other",))
     _run(service.store("Other", scope="global", key="other"))
     heading = f"## See Also{whitespace}"
-    stored = _run(service.store(f"Fact.\n\n{heading}\n- [[other]]", scope="global", key="source"))
+    stored = _run(
+        service.store(
+            f"Fact.\n\n{heading}\n- [[other]]\n- authored note", scope="global", key="source"
+        )
+    )
     recalled = _run(service.recall(scope="global", record_access=False))
-    assert any(memory.key == "source" and heading in memory.content for memory in recalled)
+    assert any(
+        memory.key == "source" and f"{heading}\n- [[other]]\n- authored note" in memory.content
+        for memory in recalled
+    )
     assert _run(service.compact(key="source"))["source"] == "applied"
     compiled = Path(stored.file_path).read_text(encoding="utf-8")
-    assert f"{heading}\n- [[other]]" in compiled
+    assert f"{heading}\n- [[other]]\n- authored note" in compiled
     assert ("source", "other", "content_link") not in _edges(isolated_memory_db)
 
 
@@ -159,14 +186,14 @@ def test_see_also_heading_with_trailing_whitespace_links_and_compile(
     _identity_compile_stubs(service, monkeypatch, isolated_memory_db)
     _run(service.store("Other", scope="global", key="other"))
     content = f"Fact.\n\n## See Also{whitespace}\n- [Other](../global/other.md)"
-    assert extract_content_link_targets(content, MemoryService._sanitize_key) == []
+    assert extract_content_link_targets(content, MemoryService._sanitize_key) == ["other"]
     stored = _run(service.store(content, scope="global", key="source"))
-    assert ("source", "other", "content_link") not in _edges(isolated_memory_db)
+    assert ("source", "other", "content_link") in _edges(isolated_memory_db)
     assert _run(service.compact(key="source"))["source"] == "applied"
-    assert f"## See Also{whitespace}\n- [Other](../global/other.md)" in Path(
-        stored.file_path
-    ).read_text(encoding="utf-8")
-    assert ("source", "other", "content_link") not in _edges(isolated_memory_db)
+    assert "## See Also\n- [Other](../global/other.md)" in Path(stored.file_path).read_text(
+        encoding="utf-8"
+    )
+    assert ("source", "other", "content_link") in _edges(isolated_memory_db)
 
 
 @pytest.mark.parametrize("last_line", ["x \t", "* \t"])

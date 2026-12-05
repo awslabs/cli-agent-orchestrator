@@ -1793,7 +1793,15 @@ class MemoryService:
             )
         else:
             authored_targets = set()
-        if authored_lines or see_also_targets:
+        if not content_links_enabled and self._has_trailing_see_also_heading(
+            pre_append_content + "\n" + new_entry
+        ):
+            see_also = self._render_see_also(
+                see_also_targets, topic_scope=scope, topic_scope_id=scope_id
+            )
+            if see_also:
+                compiled_content = compiled_content.rstrip("\n") + "\n\n" + see_also
+        elif authored_lines or see_also_targets:
             see_also = self._render_see_also(
                 [target for target in see_also_targets if target not in authored_targets],
                 topic_scope=scope,
@@ -2078,6 +2086,16 @@ class MemoryService:
         if len(lines) == 1:
             return ""
         return "\n".join(lines) + "\n"
+
+    @staticmethod
+    def _has_trailing_see_also_heading(content: str) -> bool:
+        from cli_agent_orchestrator.services.memory_content_links import see_also_sections
+
+        lines = content.splitlines()
+        return any(
+            lines[start] != "## See Also" and lines[start].rstrip(" \t") == "## See Also"
+            for start, _, _ in see_also_sections(lines)
+        )
 
     @staticmethod
     def _strip_existing_see_also(content: str) -> str:
@@ -4680,6 +4698,13 @@ class MemoryService:
         self, wiki_file: Path, file_content: str, entry: dict
     ) -> tuple[Optional[Memory], Optional[WikiContentSplit]]:
         """Parse a wiki topic and expose the content split used by recall."""
+        from cli_agent_orchestrator.services.settings_service import is_memory_content_links_enabled
+
+        strip_see_also = self._strip_existing_see_also
+        if not is_memory_content_links_enabled() and self._has_trailing_see_also_heading(
+            file_content
+        ):
+            strip_see_also = self._strip_generated_see_also
         if self._native_identity_is_migration_dormant(
             entry["key"],
             entry.get("scope", "global"),
@@ -4837,7 +4862,7 @@ class MemoryService:
                 while body_lines and not body_lines[0].strip():
                     body_lines.pop(0)
             latest_section = "\n".join(body_lines).strip()
-            latest_content = self._strip_existing_see_also(latest_section).strip()
+            latest_content = strip_see_also(latest_section).strip()
             latest_start = (
                 timestamp_matches[-1].end()
                 if timestamp_matches
@@ -4846,15 +4871,13 @@ class MemoryService:
         elif not use_legacy_split:
             latest_start = heading_matches[-1].end("timestamp")
             latest_section = file_content[latest_start:].strip()
-            latest_content = self._strip_existing_see_also(latest_section).strip()
+            latest_content = strip_see_also(latest_section).strip()
             if len(heading_matches) > 1:
                 history_range = (heading_matches[0].start(), heading_matches[-1].start())
         else:
             latest_start = timestamp_matches[-1].end()
             latest_section = file_content[latest_start:].strip()
-            latest_content = (
-                self._strip_existing_see_also(latest_section).strip() if lenient else latest_section
-            )
+            latest_content = strip_see_also(latest_section).strip() if lenient else latest_section
             if len(timestamp_matches) > 1:
                 history_range = (timestamp_matches[0].start(), timestamp_matches[-1].start())
 

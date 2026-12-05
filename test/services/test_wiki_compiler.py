@@ -479,6 +479,41 @@ class TestT3SizeBombDoS:
 
 
 class TestT4LinkInjection:
+    @pytest.mark.parametrize("whitespace", ["  ", "\t"])
+    def test_rule_seven_accepts_trailing_whitespace_see_also_heading(self, whitespace):
+        compiled = (
+            f"{EXISTING_HEADER}\n# prefer-pytest\n\n"
+            f"## See Also{whitespace}\n- [other](../global/other.md)\n"
+        )
+        assert (
+            wiki_compiler._validate_output(
+                compiled,
+                existing=EXISTING_BODY,
+                new_entry=NEW_ENTRY,
+                expected_header=EXISTING_HEADER,
+                newest_entry_at="2026-12-05T00:00:00Z",
+                enforce_canonical_heading=False,
+            )
+            is None
+        )
+
+    def test_rule_seven_rejects_indented_see_also_heading(self):
+        compiled = (
+            f"{EXISTING_HEADER}\n# prefer-pytest\n\n"
+            " ## See Also  \n- [other](../global/other.md)\n"
+        )
+        assert (
+            wiki_compiler._validate_output(
+                compiled,
+                existing=EXISTING_BODY,
+                new_entry=NEW_ENTRY,
+                expected_header=EXISTING_HEADER,
+                newest_entry_at="2026-12-05T00:00:00Z",
+                enforce_canonical_heading=False,
+            )
+            == "output_validation:7"
+        )
+
     def test_compile_rejects_path_traversal_link(self, fake_llm):
         bad = (
             f"{EXISTING_HEADER}\n# prefer-pytest\n\n"
