@@ -21,7 +21,7 @@ WHAT A SCHEDULED RUN CHECKS
    are ignored: ``STABLE_TAG`` only matches a bare ``vMAJOR.MINOR.PATCH``.
 2. No commits since that tag: skip the week (no empty releases). The bot's repin of the
    agent-plugin packages to that tag does not count (see ``is_previous_repin``):
-   ``publish-to-pypi.yml`` pushes it after every PyPI publish, so counting it would make
+   ``repin-agent-plugin.yml`` pushes it after every PyPI publish, so counting it would make
    every week a release (review on #652, P2-1).
 3. The previous release must be a published GitHub Release and must be on PyPI. A release
    that stopped half way is recovered by a maintainer; a later schedule never skips it.
@@ -71,12 +71,16 @@ BUMPS = ("patch", "minor", "major")
 MAIN_REF = "refs/heads/main"
 EVENTS = ("schedule", "workflow_dispatch")
 
-#: The commit ``publish-to-pypi.yml``'s ``regenerate-agent-plugin`` job pushes to ``main``
+#: The commit ``repin-agent-plugin.yml``'s ``regenerate-agent-plugin`` job pushes to ``main``
 #: after a PyPI publish. ``test_release_preflight.py`` pins these to that job's own
-#: ``git config`` and commit message, so the two cannot drift apart.
+#: ``git config``, commit message and ``git add`` line, so the two cannot drift apart.
 REPIN_SUBJECT = "chore(agent-plugin): repin packages to {tag}"
 REPIN_AUTHOR = ("github-actions[bot]", "41898282+github-actions[bot]@users.noreply.github.com")
-REPIN_PATH = "agent-plugin/"
+#: Every path the job adds: the packages, and the two marketplace catalogs, which carry the
+#: pinned version, so a real repin rewrites them as well (#1409). Accepting ``agent-plugin/``
+#: alone counted every real repin, and a week with nothing else merged cut a release (review
+#: on #1460, F1).
+REPIN_PATHS = ("agent-plugin/", ".claude-plugin/", ".agents/plugins/")
 
 #: Maintained allow-list of release-blocking workflows. Add a workflow file here only when
 #: release policy requires it; ``ci.yml`` is the one that runs on every push to ``main``.
@@ -261,8 +265,8 @@ def is_previous_repin(commit: Commit, tag: str, probe: Probe) -> bool:
     """True only for the bot's repin of the agent-plugin packages to ``tag`` itself.
 
     All three must hold: the exact subject for THIS tag, the bot as author, and a change
-    that touches ``agent-plugin/`` and nothing else. A lookalike (another tag, a person, a
-    file elsewhere, a merge or empty commit) is an ordinary commit and is counted. Dropping
+    that touches only the paths the job adds (``REPIN_PATHS``). A lookalike (another tag, a
+    person, a file elsewhere, a merge or empty commit) is an ordinary commit and is counted. Dropping
     the real one can never hide a bump: a ``chore`` subject only ever derives ``patch``.
     """
     if commit.subject != REPIN_SUBJECT.format(tag=tag):
@@ -271,7 +275,7 @@ def is_previous_repin(commit: Commit, tag: str, probe: Probe) -> bool:
     return (
         (name, email) == REPIN_AUTHOR
         and bool(paths)
-        and all(path.startswith(REPIN_PATH) for path in paths)
+        and all(path.startswith(REPIN_PATHS) for path in paths)
     )
 
 

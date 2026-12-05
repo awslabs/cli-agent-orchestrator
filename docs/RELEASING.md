@@ -32,6 +32,12 @@ publish-to-pypi.yml (a maintainer dispatches `release` from the tag, or publishe
               ├─► publish-testpypi (environment: testpypi, OIDC)
               ├─► smoke-test       (install from TestPyPI, verify entry points, run `cao tui`)
               └─► publish-pypi     (environment: pypi — MAINTAINER APPROVAL GATE)
+
+repin-agent-plugin.yml (starts on `main` when a Publish to PyPI run completes, or by hand)
+  ├─► published               (asks whether that run's PyPI job succeeded; no secret)
+  └─► regenerate-agent-plugin (environment: release-deploy; repins the committed
+                               agent-plugin packages to the version just published and
+                               pushes the commit to `main`)
 ```
 
 `verify-release-version` exists because v2.5.1, v2.5.2 and v2.5.4 were each tagged on
@@ -79,7 +85,70 @@ In GitHub: **Settings → Environments**.
   > `verify-release-version` step refuses any ref that is not a tag. The `pypi` escape
   > hatch below can run from `main`, where only the tree and PyPI are checked.
 
-### 3. Verify Web UI build works in CI
+**`release-deploy`** — holds the deploy key that pushes to `main`:
+- **Used by:** `release` in `release.yml` (the version bump and tag) and
+  `regenerate-agent-plugin` in `repin-agent-plugin.yml` (the repin after a publish). Both
+  run from `main`. No other job may declare `release-deploy`: an environment's secrets go
+  to every job that declares it, whether or not the job names the key.
+  `test/scripts/test_publish_chain.py` walks every workflow file and checks three things:
+  - these two jobs are the only ones that declare the environment;
+  - every environment is a literal name, not an expression;
+  - every job that names the key declares the environment.
+
+  A new job that needs the key has to be added to that test on purpose.
+- **Deployment branches and tags:** selected branches and tags, with the branch `main` and
+  nothing else. Do **not** add a `v*` tag rule. A run from a tag uses the workflow files of
+  the commit the tag names, so a `v*` rule would hand the key to whatever workflow sits on
+  any commit someone tags. This is why the repin is a workflow of its own: `workflow_run`
+  always runs the copy on `main`, while `publish-to-pypi.yml` runs from the tag.
+- **Required reviewers:** none. The weekly release runs unattended, and the PyPI upload
+  keeps its own reviewer gate on `pypi`.
+- **Secret `RELEASE_DEPLOY_KEY`:** the private half of a write-enabled deploy key. Both
+  rulesets on `main` list deploy keys as an `always` bypass actor, so this key pushes to
+  `main` with no PR and no review. Keep it only as an environment secret.
+- **Rotating the key:** add the new public key as a deploy key with write access, put the
+  private key in the `release-deploy` environment secret, wait for a run that has pushed
+  with it (below), then delete the old deploy key. An environment secret takes precedence
+  over a repository secret of the same name, so changing only a repository-level
+  `RELEASE_DEPLOY_KEY` does nothing for these jobs. If the old key may have leaked, delete
+  the old deploy key at once. Then a release or repin fails until the new key is in place.
+- **The old repository-level secret:** `RELEASE_DEPLOY_KEY` used to be a repository
+  secret, which any workflow run in the repository can read, a workflow pushed on a branch
+  included. It is deleted once both of these hold:
+  - the `release-deploy` environment lists `RELEASE_DEPLOY_KEY`, and the key has pushed
+    from that environment on `main` after the secret was added;
+  - every tag cut before the move has been published. A publish dispatched from an older
+    tag runs that tag's workflow file, which still reads the repository secret.
+
+  A repository admin then deletes it.
+- **What proves the key can push:** before deleting the repository secret, a repository
+  admin runs `gh secret list --env release-deploy -R awslabs/cli-agent-orchestrator` and
+  confirms that `RELEASE_DEPLOY_KEY` is listed (names only, never values). After the
+  environment secret is present, either of these pushes proves the key works:
+  - a green `release` job of `release.yml`, which pushes the release commit and its tag;
+  - a green `regenerate-agent-plugin` run that pushed a repin commit.
+
+  A repin with nothing to commit checks out with the key but never pushes, so it shows
+  only that the key can read. A green push alone does not prove the environment secret
+  exists while a repository-level copy remains: without it, the job can use that copy.
+  A dispatch-only key proof is proposed in #1526. Once it is on `main`, a green run of it
+  counts as well, after checking the environment secret name.
+
+### 3. Protect the release tags
+
+In GitHub: **Settings → Rules → Rulesets**, the tag ruleset **`protect-release-tags`**:
+- **Target:** tags matching `refs/tags/v*`.
+- **Rules:** restrict creations, restrict updates, restrict deletions, block force pushes.
+- **Bypass list:** deploy keys (`release.yml` pushes the release commit and its tag in one
+  atomic push with the release key), repository admins, and maintainers (read 2026-11-27).
+  Anyone else with write access cannot create, move or delete a `v*` tag.
+
+The `pypi` environment admits `v*` tags, and a publish runs from the tag it is dispatched
+on, so the ruleset is what keeps a release tag on the commit `release.yml` (or a
+maintainer) put it on. The remedies under "Troubleshooting" that delete and re-create a
+tag need someone on the bypass list.
+
+### 4. Verify Web UI build works in CI
 
 Nothing to configure — the `build` job runs `npm ci && npm run build` in `web/`
 and copies `web/dist/` into `src/cli_agent_orchestrator/web_ui/` before `uv build`.
@@ -99,8 +168,8 @@ daylight saving):
 1. Finds the previous release: the newest `vX.Y.Z` tag on `main`. Tags such as
    `v2.6.0rc1` are ignored.
 2. If nothing has merged since, it stops. The run is green and nothing is released. The
-   bot's own `chore(agent-plugin): repin packages to vX.Y.Z` commit, which the publish
-   pushes after every release, does not count as something merged.
+   bot's own `chore(agent-plugin): repin packages to vX.Y.Z` commit, which
+   `repin-agent-plugin.yml` pushes after every publish, does not count as something merged.
 3. Works out the version bump from the commit messages
    ([Conventional Commits](https://www.conventionalcommits.org/)):
 
@@ -166,6 +235,10 @@ daylight saving):
    - `publish-pypi` **pauses** waiting for a maintainer to approve in the `pypi`
      environment. A required reviewer clicks **Review deployments → Approve**
      on the Actions run to ship to prod.
+3. When that run completes, **Repin agent-plugin packages** starts on `main` by itself. If
+   the run's PyPI job succeeded, it repins the committed agent-plugin packages to the new
+   version and pushes `chore(agent-plugin): repin packages to v<version>` to `main`. If the
+   PyPI job did not run (a `testpypi` dispatch), it does nothing.
 
 ### Full release chain from a tag (`environment: release`)
 
@@ -207,6 +280,25 @@ to retry the prod step:
 ---
 
 ## Troubleshooting
+
+Several remedies below delete a `v*` tag and create it again. Only someone on the
+`protect-release-tags` bypass list can do that (One-time setup, step 3).
+
+**The agent-plugin packages were not repinned after a publish:**
+Look at the **Repin agent-plugin packages** run for that publish. If it failed, or never
+ran, start it by hand: Actions → **Repin agent-plugin packages** → "Run workflow" on
+`main`. It repins to the version `main`'s `pyproject.toml` carries, once PyPI serves it,
+and does nothing if the packages already match. Dispatched from any other branch or a tag,
+it is refused.
+
+**A publish from an older tag repins twice, or its own repin job fails:**
+A tag cut before the repin moved to `repin-agent-plugin.yml` carries a
+`publish-to-pypi.yml` whose last job repins with the repository-level
+`RELEASE_DEPLOY_KEY`. While that secret exists, the old job and **Repin agent-plugin
+packages** both try, and one of them finds nothing to commit or has its push refused as a
+non-fast-forward. Once the secret is deleted, the old job fails at its checkout or push.
+Neither touches the PyPI upload. Check that `main` has the repin commit; if not, start
+**Repin agent-plugin packages** by hand on `main` as above.
 
 **"pending publisher" error on first publish:**
 Expected. PyPI marks the publisher pending until the first successful run. After
