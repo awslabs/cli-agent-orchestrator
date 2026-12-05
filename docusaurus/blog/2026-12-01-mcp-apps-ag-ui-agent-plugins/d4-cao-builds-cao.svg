@@ -1,0 +1,62 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="404" viewBox="0 0 1000 404" role="img" aria-labelledby="title desc">
+  <title id="title">Shift left: CAO builds CAO. Agents load CAO's own contributing skill, which also ships as an Agent Plugins package, run as CAO seats, and pass cheap checks before expensive ones: unit and package checks, then AG-UI conformance and the MCP Apps host harness, then a person at the gate. What the person fixes goes back into the skill.</title>
+  <desc id="desc">Five stages from left (earliest, cheapest) to right (latest, costliest): 1 skill, cao-contributing, also shipped as the cao-contributor package; 2 seats, a supervisor and workers on Claude Code, Kiro CLI and Antigravity run by CAO; 3 repo checks on every pull request, unit tests with the mock_cli provider, Agent Plugins schema, package and link checks, and the contributing-skill drift check; 4 protocol and host checks, AG-UI 1.0 stream tests against the pinned @ag-ui/client verifier and the MCP Apps e2e host harness; 5 the human gate, an AG-UI approval card and maintainer review. A return arrow from stage 5 to stage 1 reads: a fix becomes a rule in the skill.</desc>
+  <defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path d="M0 0L10 5L0 10Z" fill="#2563eb"/></marker><marker id="g" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path d="M0 0L10 5L0 10Z" fill="#94a3b8"/></marker><style>text{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}.t{font-size:15px;font-weight:700;fill:#0f172a}.c{font-size:12px;fill:#475569}.h{font-size:17px;font-weight:700;fill:#0f172a}.m{font-size:12px;fill:#475569;font-style:italic}.k{font-size:13px;font-weight:700;fill:#2563eb}</style></defs>
+  <rect width="1000" height="404" fill="#ffffff"/>
+  <text class="h" x="500" y="30" text-anchor="middle">Shift left: CAO builds CAO</text>
+  <line x1="60" y1="56" x2="940" y2="56" stroke="#94a3b8" stroke-width="2" marker-end="url(#g)"/>
+  <text class="m" x="60" y="48">earlier, cheaper</text>
+  <text class="m" x="940" y="48" text-anchor="end">later, costlier</text>
+
+  <rect x="20" y="80" width="176" height="200" rx="10" fill="#eff6ff" stroke="#2563eb" stroke-width="2"/>
+  <text class="k" x="108" y="106" text-anchor="middle">1  Skill</text>
+  <text class="t" x="108" y="134" text-anchor="middle">cao-contributing</text>
+  <text class="c" x="108" y="158" text-anchor="middle">also shipped as the</text>
+  <text class="c" x="108" y="176" text-anchor="middle">cao-contributor package</text>
+  <text class="c" x="108" y="206" text-anchor="middle">a seat can start with</text>
+  <text class="c" x="108" y="224" text-anchor="middle">the repo's own rules</text>
+
+  <rect x="216" y="80" width="176" height="200" rx="10" fill="#eff6ff" stroke="#2563eb" stroke-width="2"/>
+  <text class="k" x="304" y="106" text-anchor="middle">2  Seats</text>
+  <text class="t" x="304" y="134" text-anchor="middle">CAO runs the fleet</text>
+  <text class="c" x="304" y="158" text-anchor="middle">a supervisor and workers</text>
+  <text class="c" x="304" y="176" text-anchor="middle">on Claude Code, Kiro CLI</text>
+  <text class="c" x="304" y="194" text-anchor="middle">and Antigravity</text>
+  <text class="c" x="304" y="224" text-anchor="middle">a second model family</text>
+  <text class="c" x="304" y="242" text-anchor="middle">checks the first</text>
+
+  <rect x="412" y="80" width="176" height="200" rx="10" fill="#eff6ff" stroke="#2563eb" stroke-width="2"/>
+  <text class="k" x="500" y="106" text-anchor="middle">3  Repo checks</text>
+  <text class="t" x="500" y="134" text-anchor="middle">every pull request</text>
+  <text class="c" x="500" y="158" text-anchor="middle">unit tests with the</text>
+  <text class="c" x="500" y="176" text-anchor="middle">mock_cli provider</text>
+  <text class="c" x="500" y="200" text-anchor="middle">Agent Plugins schema,</text>
+  <text class="c" x="500" y="218" text-anchor="middle">package and link checks</text>
+  <text class="c" x="500" y="242" text-anchor="middle">skill drift check</text>
+
+  <rect x="608" y="80" width="176" height="200" rx="10" fill="#eff6ff" stroke="#2563eb" stroke-width="2"/>
+  <text class="k" x="696" y="106" text-anchor="middle">4  Protocol and host</text>
+  <text class="t" x="696" y="134" text-anchor="middle">the real wire</text>
+  <text class="c" x="696" y="158" text-anchor="middle">AG-UI 1.0 stream tests</text>
+  <text class="c" x="696" y="176" text-anchor="middle">against the pinned</text>
+  <text class="c" x="696" y="194" text-anchor="middle">@ag-ui/client verifier</text>
+  <text class="c" x="696" y="224" text-anchor="middle">MCP Apps views in an</text>
+  <text class="c" x="696" y="242" text-anchor="middle">e2e host harness</text>
+
+  <rect x="804" y="80" width="176" height="200" rx="10" fill="#fef3c7" stroke="#d97706" stroke-width="2.5"/>
+  <text class="k" x="892" y="106" text-anchor="middle" style="fill:#b45309">5  Human gate</text>
+  <text class="t" x="892" y="134" text-anchor="middle">a person decides</text>
+  <text class="c" x="892" y="158" text-anchor="middle">an AG-UI approval card</text>
+  <text class="c" x="892" y="176" text-anchor="middle">for a live prompt</text>
+  <text class="c" x="892" y="206" text-anchor="middle">maintainer review</text>
+  <text class="c" x="892" y="224" text-anchor="middle">before anything merges</text>
+
+  <line x1="196" y1="180" x2="214" y2="180" stroke="#2563eb" stroke-width="2.5" marker-end="url(#a)"/>
+  <line x1="392" y1="180" x2="410" y2="180" stroke="#2563eb" stroke-width="2.5" marker-end="url(#a)"/>
+  <line x1="588" y1="180" x2="606" y2="180" stroke="#2563eb" stroke-width="2.5" marker-end="url(#a)"/>
+  <line x1="784" y1="180" x2="802" y2="180" stroke="#2563eb" stroke-width="2.5" marker-end="url(#a)"/>
+
+  <path d="M892 282 L892 340 L108 340 L108 284" fill="none" stroke="#2563eb" stroke-width="2.5" stroke-dasharray="7 5" marker-end="url(#a)"/>
+  <text class="t" x="500" y="364" text-anchor="middle">a fix becomes a rule in the skill</text>
+  <text class="m" x="500" y="388" text-anchor="middle">so the next seat starts with it, and the next failure is caught further left</text>
+</svg>
