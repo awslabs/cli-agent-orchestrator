@@ -52,6 +52,50 @@ jobs:
         id: paths
         run: python3 scripts/ci_changed_paths.py
 
+  e2e-mock:
+    name: E2E (mock_cli)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install uv
+        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          enable-cache: true
+          cache-dependency-glob: "uv.lock"
+      - name: Set up Python
+        run: uv python install 3.12
+      - name: Install tmux
+        # apt mirrors can stall for far longer than this required job's budget;
+        # skip installation if tmux exists, and bound retries and request timeouts.
+        timeout-minutes: 5
+        run: |
+          command -v tmux || {
+            sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 update
+            sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 install -y --no-install-recommends tmux
+          }
+      - name: Install dependencies
+        timeout-minutes: 20
+        run: uv sync --locked --all-extras --dev
+      - name: Run keyless orchestration e2e
+        timeout-minutes: 8
+        env:
+          CAO_MUST_RUN: e2e-mock
+        run: env -u PYTEST_ADDOPTS uv run pytest -p no:cacheprovider -q --no-cov -o 'addopts=' --basetemp="${RUNNER_TEMP}/cao-e2e-pytest" -m e2e test/e2e/test_mock_cli_orchestration.py
+      - name: Show cao-server log on failure
+        # A job-level timeout can cancel the runner before any later step starts;
+        # the e2e step timeout above fails first so this diagnostic can run.
+        if: failure() || cancelled()
+        run: |
+          if [ -d "${RUNNER_TEMP}/cao-e2e-pytest" ]; then
+            find "${RUNNER_TEMP}/cao-e2e-pytest" -path '*/cao_home_session*/server.log' -type f -print -exec tail -n 80 {} \;
+          fi
+
   test:
     name: Unit Tests
     runs-on: ubuntu-latest
@@ -1696,6 +1740,7 @@ jobs:
     if: ${{ always() }}
     runs-on: ubuntu-latest
     needs:
+      - e2e-mock
       - test
       - web-build
       - aidlc-portfolio-example
