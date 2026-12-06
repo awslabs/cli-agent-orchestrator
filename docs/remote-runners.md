@@ -155,6 +155,17 @@ and no report writes a row.
 6. **Expiry.** A runner silent for `CAO_RUNNER_EXPIRY` is dropped from
    membership; its terminals are declared lost (reaped if it returns) and stay
    `unknown`.
+7. **Runner stop.** On SIGTERM or SIGINT `cao-runner` removes its ready file
+   at once, takes no new call, closes the hub connection with code 1001 (going
+   away), waiting at most 5 s for the hub's reply, and exits 0. Whatever is
+   still running after 15 s (a tmux call stuck in a worker thread, say), it
+   exits 0 then; a second signal exits 0 at once. It leaves tmux alone, so a
+   runner started on the same tmux server re-adopts the windows (item 3). The
+   server handles a clean close exactly like a lost connection: the runner's
+   terminals read `unknown` and its pending calls fail as outcome-unknown,
+   never as completed. Nothing is drained or migrated. A refused handshake, an
+   invalid hub URL, a missing token or a crash still exit non-zero; a hub that
+   answers `401` (a wrong token) is retried like an unreachable one.
 
 A teardown and a stream restore never interleave: deleting a terminal waits for
 a restore in progress, and no restore starts once a teardown has begun.
@@ -259,3 +270,6 @@ report the server's state as the runner's.
 - **One server:** its SQLite state, locks and FIFOs live on one volume. Run it
   as a single replica (the example uses a one-replica StatefulSet). Live agent
   processes do not survive the loss of their runner.
+- **No drain:** stopping a runner (a rollout, a scale-down, a deleted pod) ends
+  the agents on it. Their terminals read `unknown`, and a call in flight is
+  reported as outcome-unknown; the work is not handed to another runner.

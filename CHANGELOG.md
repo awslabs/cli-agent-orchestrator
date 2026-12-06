@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- **`cao-runner` stops cleanly on SIGTERM and SIGINT** (#745). It removes its ready file at
+  once, takes no new call, closes the hub connection with code 1001 (at most 5 s) and exits 0,
+  so a runner pod stopped by a rollout ends `Succeeded` instead of `Failed`. It exits within
+  15 s even if something hangs; a second signal exits at once. A refused handshake, an invalid
+  URL, a missing token and a crash still exit non-zero. Nothing changes on the server: a
+  cleanly stopped runner's terminals read `unknown` and its pending calls fail as
+  outcome-unknown, as for a lost connection; agent work is not drained or moved. The example's
+  runners need no `preStop` hook (see `base/runners.yaml`).
 - **Remote runners on EKS in Nitro Sandboxes, and on Graviton [EXPERIMENTAL]** (#745). In
   `examples/cao-clusters/kubernetes/remote-runners/`, `CAO_EKS_SANDBOX=1 overlays/eks/deploy.sh`
   applies the new `overlays/eks-sandbox`: each runner pod runs in its own Nitro Sandbox

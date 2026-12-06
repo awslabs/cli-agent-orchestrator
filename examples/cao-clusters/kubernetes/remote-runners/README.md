@@ -484,7 +484,8 @@ A runner per node is preferred, not required: two sandboxes on one node share
 no kernel, so a pool larger than the node count still schedules. The rollout
 surges one runner and keeps every runner until its replacement is ready
 (`maxSurge: 1`, `maxUnavailable: 0`); the base cannot surge, because with
-required anti-affinity a surge pod has no node to go to. The node caps (at
+required anti-affinity a surge pod has no node to go to. An old runner stops
+as described in [Rollouts](#rollouts). The node caps (at
 most 5 sandboxes per node vCPU, and sandbox vCPUs at most 5 times the node's)
 are above what these requests let the scheduler place. CPU, not memory,
 then decides how many runners a node holds: a `c6g.xlarge` (4 vCPUs) fits one
@@ -571,6 +572,18 @@ create waits up to `CAO_RUNNER_PLACEMENT_TIMEOUT` for room, then fails with
 `503`; scale the Deployment for more concurrent agents (at most one runner per
 node with the required anti-affinity; with `CAO_EKS_SANDBOX=1` runners spread
 across nodes but can share one).
+
+## Rollouts
+
+A rollout, a scale-down or a deleted pod stops runners with SIGTERM. A runner
+then reports not ready at once, takes no new terminal, closes its hub connection
+cleanly and exits 0, so its pod ends `Succeeded`, not `Failed`; it is gone within
+15 s, inside the pod's 30 s grace period. Agents running on it end with the pod:
+nothing is drained or moved, and their terminals read `unknown` on the server,
+never completed. Start agents again after a runner rollout, or roll the runners
+when none is busy. The runners need no `preStop` hook: no Service selects them,
+since they dial out to the hub, so there are no endpoints to drain (see the
+comment in `base/runners.yaml`).
 
 ## Supported scope
 
