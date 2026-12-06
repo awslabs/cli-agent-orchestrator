@@ -569,6 +569,26 @@ def _compute_tui_footer_cutoff(all_lines: list) -> int:
     if footer_start_idx is None:
         return len("\n".join(all_lines))
 
+    # Newer Codex TUIs draw horizontal borders around the idle composer.
+    # Require matching borders and a known placeholder to avoid consuming
+    # arbitrary user messages or horizontal rules from the transcript.
+    lower = footer_start_idx - 1
+    while lower >= 0 and not all_lines[lower].strip():
+        lower -= 1
+
+    if lower >= 2:
+        upper = lower - 2
+        border = all_lines[lower].strip()
+        if (
+            re.fullmatch(r"─{3,}", border)
+            and all_lines[upper].strip() == border
+            and re.fullmatch(
+                STARTUP_IDLE_PLACEHOLDER_PATTERN,
+                all_lines[lower - 1],
+            )
+        ):
+            return len("\n".join(all_lines[:upper]))
+
     # Scan upward from the status bar to include blank lines and the
     # suggestion hint (› with text) that are part of the TUI footer chrome.
     crossed_continuation = False

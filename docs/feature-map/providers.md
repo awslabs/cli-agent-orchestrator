@@ -162,6 +162,22 @@ Unit tests replay captured screens in `test/providers/fixtures/*_output.txt`.
 
 ## codex
 
+- **Bordered idle composer (Codex 0.174.0 capture).** CAO excludes a composer
+  immediately above the status bar when its upper and lower `─` borders match
+  after whitespace is stripped, each border has at least three characters, and
+  the intervening row is a recognized idle placeholder. Blank rows may separate
+  the lower border and the bar. The completion-footer tests replay a sanitized,
+  trimmed 0.174.0 capture and use synthetic cases for active, initial, unbordered,
+  and varied-width frames. This is screen-scraping: matching transcript text can
+  look identical to chrome, and other border shapes, mismatched borders or unknown
+  placeholders are not established as supported layouts. A replay is not a live
+  Codex or inbox-delivery test.
+  Live verification with Codex CLI 0.174.0 exercised a supervisor,
+  developer, and reviewer using asynchronous `assign` and `send_message`.
+  All three terminals reached `completed`, the final response was
+  extracted without composer chrome, and asynchronous callbacks and
+  worker auto-forwarding succeeded.
+
 - **`UNKNOWN` right after you send a message is normal.** When Codex shows the user
   message with nothing under it yet, CAO can't tell a redraw from a turn that hasn't drawn
   its first row, so it returns `UNKNOWN` and the last status stays
