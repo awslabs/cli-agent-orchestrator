@@ -77,6 +77,11 @@ TOOL_CALL_IN_FLIGHT_PATTERN = r"^\s+[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏]\s+\S+"
 # Bound repeated pane-command lookups while a terminal is busy.
 EXIT_CHECK_INTERVAL_S = 2.0
 
+# Polls a launch shell may stay in front before that, by itself, is a failed
+# start. herdr can report idle for a moment before OpenCode replaces the shell
+# (#1582). A longer stay is the old fail-fast: the CLI never took the pane.
+SHELL_ONLY_GRACE_POLLS = 3
+
 
 class OpenCodeCliProvider(BaseProvider):
     """Provider for OpenCode CLI integration.
@@ -126,10 +131,11 @@ class OpenCodeCliProvider(BaseProvider):
         self._initialized = False
         self._cli_major = 1
         self._exit_checked_at: Optional[float] = None
-        self._exited = False
+        self._foreground: Optional[str] = None
         self._startup_history = ""
         self._shell_baseline: Optional[str] = None
         self._opencode_took_over = False
+        self._shell_only_polls = 0
         self._dispatched_message: Optional[str] = None
 
     @property
@@ -221,36 +227,69 @@ class OpenCodeCliProvider(BaseProvider):
         )
         get_backend().send_keys(self.session_name, self.window_name, command)
         self._opencode_took_over = False
+        self._shell_only_polls = 0
 
         # 120s covers first-run npm install (5–30s) and concurrent multi-agent launches.
-        if not await wait_until_status(
-            self.terminal_id,
-            {TerminalStatus.IDLE, TerminalStatus.COMPLETED},
-            timeout=120.0,
-            on_poll=self._check_startup,
-        ):
-            raise await asyncio.to_thread(self._startup_timeout)
-
-        await self._check_startup()
+        # A ready status while the launch shell is still in front is not success:
+        # keep waiting instead of marking the worker initialized.
+        deadline = time.monotonic() + 120.0
+        first_wait = True
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise await asyncio.to_thread(self._startup_timeout)
+            if not await wait_until_status(
+                self.terminal_id,
+                {TerminalStatus.IDLE, TerminalStatus.COMPLETED},
+                timeout=120.0 if first_wait else remaining,
+                on_poll=self._check_startup,
+            ):
+                raise await asyncio.to_thread(self._startup_timeout)
+            first_wait = False
+            await self._check_startup()
+            if self._foreground_is_ready():
+                break
+            pause = min(1.0, deadline - time.monotonic())
+            if pause <= 0:
+                raise await asyncio.to_thread(self._startup_timeout)
+            await asyncio.sleep(pause)
         self._initialized = True
         return True
 
-    def _exited_to_shell(self, *, fresh: bool = True) -> bool:
-        """Refresh on demand; throttle busy-state tmux lookups."""
-        if not self._shell_baseline:
-            return False
+    def _read_foreground(self, *, fresh: bool = True) -> Optional[str]:
+        """Return the pane command, including a failed read (None)."""
         now = time.monotonic()
         if (
-            fresh
-            or self._exit_checked_at is None
-            or now - self._exit_checked_at >= EXIT_CHECK_INTERVAL_S
+            not fresh
+            and self._exit_checked_at is not None
+            and now - self._exit_checked_at < EXIT_CHECK_INTERVAL_S
         ):
-            self._exited = (
-                get_backend().get_pane_current_command(self.session_name, self.window_name)
-                == self._shell_baseline
-            )
-            self._exit_checked_at = now
-        return self._exited
+            return self._foreground
+        self._foreground = get_backend().get_pane_current_command(
+            self.session_name, self.window_name
+        )
+        self._exit_checked_at = now
+        return self._foreground
+
+    def _known_foreground(self, *, fresh: bool = True) -> Optional[str]:
+        """A real command name, or None when the read failed or was blank."""
+        command = self._read_foreground(fresh=fresh)
+        if not isinstance(command, str) or not command.strip():
+            return None
+        return command
+
+    def _exited_to_shell(self, *, fresh: bool = True) -> bool:
+        """True only when a real command name matches the launch shell."""
+        if not isinstance(self._shell_baseline, str) or not self._shell_baseline:
+            return False
+        return self._known_foreground(fresh=fresh) == self._shell_baseline
+
+    def _foreground_is_ready(self) -> bool:
+        """OpenCode is in front. No recorded shell means the status read is the signal."""
+        if not isinstance(self._shell_baseline, str) or not self._shell_baseline:
+            return True
+        command = self._known_foreground(fresh=False)
+        return command is not None and command != self._shell_baseline
 
     def _guard_status(self, status: TerminalStatus) -> TerminalStatus:
         # UNKNOWN cannot replace a latched ready status in StatusMonitor, so
@@ -277,18 +316,25 @@ class OpenCodeCliProvider(BaseProvider):
                 break
             common += 1
         clean = "\n".join(after[common:])
-        # Still sitting at the launch shell, with no ready frame and no error,
-        # is an in-progress start: herdr may report native IDLE before OpenCode
-        # replaces the shell (#1582). Once OpenCode has been in the foreground,
-        # a return to the shell is a crash even with no recognised error text
-        # (#1018). A ready frame on the launch shell is also a veto. A
-        # recognised error always fails immediately.
-        exited = await asyncio.to_thread(self._exited_to_shell)
-        if not exited:
+        # A launch shell with no ready frame and no error is an in-progress
+        # start, but only for a few polls: herdr may report native IDLE before
+        # OpenCode replaces the shell (#1582). A failed foreground read is
+        # unknown, so it neither latches takeover nor counts as the shell.
+        # Once a real command other than the shell has been seen, a return to
+        # the shell is a crash even with no recognised error text (#1018).
+        command = await asyncio.to_thread(self._known_foreground)
+        if command is not None and self._shell_baseline and command != self._shell_baseline:
             self._opencode_took_over = True
-        if self._startup_error(clean) or (
-            exited and (self._opencode_took_over or self._has_ready_frame(pane))
-        ):
+        on_shell = command is not None and command == self._shell_baseline
+        failed = self._startup_error(clean) or (
+            on_shell and (self._opencode_took_over or self._has_ready_frame(pane))
+        )
+        if on_shell and not self._opencode_took_over and not failed:
+            self._shell_only_polls += 1
+            failed = self._shell_only_polls > SHELL_ONLY_GRACE_POLLS
+        elif command is not None:
+            self._shell_only_polls = 0
+        if failed:
             raise ProviderExitedError(
                 "OpenCode failed during initialization. Check the executable on PATH, "
                 "agent installation, model credentials and configuration. Pane tail: "
@@ -296,7 +342,14 @@ class OpenCodeCliProvider(BaseProvider):
             )
 
     def _startup_timeout(self) -> TimeoutError:
-        """Build the init timeout, including a pane tail for the still-on-shell case."""
+        """Build the 120s init timeout.
+
+        This is the path where the wait ended without a ready OpenCode and the
+        startup check did not already raise. English bash or zsh "command not
+        found" text raises ProviderExitedError instead, as does a launch shell
+        that outlasts the short startup grace. When the shell is still in
+        front, the message says OpenCode never replaced it.
+        """
         pane = strip_terminal_escapes(
             get_backend().get_history(self.session_name, self.window_name) or ""
         )
@@ -385,12 +438,17 @@ class OpenCodeCliProvider(BaseProvider):
         return status
 
     def _idle_on_launch_shell(self, status: TerminalStatus) -> bool:
-        return (
-            not self._initialized
-            # subset-ok: only idle and completed can look like a ready init frame
-            and status in {TerminalStatus.IDLE, TerminalStatus.COMPLETED}
-            and self._exited_to_shell()
-        )
+        if self._initialized:
+            return False
+        # subset-ok: only idle and completed can look like a ready init frame
+        if status not in {TerminalStatus.IDLE, TerminalStatus.COMPLETED}:
+            return False
+        if not self._shell_baseline:
+            return False
+        # A failed read is not proof that OpenCode is in front.
+        if self._known_foreground() is None:
+            return True
+        return self._exited_to_shell(fresh=False)
 
     def _has_ready_frame(self, output: str) -> bool:
         return bool(re.search(self.get_idle_pattern_for_log(), output))
@@ -735,4 +793,6 @@ class OpenCodeCliProvider(BaseProvider):
         self._initialized = False
         self._shell_baseline = None
         self._opencode_took_over = False
+        self._shell_only_polls = 0
+        self._foreground = None
         self._dispatched_message = None
