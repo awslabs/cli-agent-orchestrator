@@ -16,7 +16,7 @@ import termios
 import threading
 import time
 import weakref
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, contextmanager
 from dataclasses import asdict, replace
 from datetime import datetime, timezone
 from pathlib import Path
@@ -6044,8 +6044,26 @@ class PromptAnswerRequest(BaseModel):
     status_generation: int
 
 
-_prompt_answer_lock = threading.Lock()
+_prompt_answer_locks_guard = threading.Lock()
+_prompt_answer_locks: Dict[str, Tuple[threading.Lock, int]] = {}
 _answered_generations: Dict[str, int] = {}
+
+
+@contextmanager
+def _hold_prompt_answer_lock(terminal_id: str):
+    with _prompt_answer_locks_guard:
+        lock, refs = _prompt_answer_locks.get(terminal_id, (threading.Lock(), 0))
+        _prompt_answer_locks[terminal_id] = (lock, refs + 1)
+    try:
+        with lock:
+            yield
+    finally:
+        with _prompt_answer_locks_guard:
+            _, refs = _prompt_answer_locks[terminal_id]
+            if refs == 1:
+                del _prompt_answer_locks[terminal_id]
+            else:
+                _prompt_answer_locks[terminal_id] = (lock, refs - 1)
 
 
 @app.get("/terminals/{terminal_id}/answer-options")
@@ -6085,7 +6103,7 @@ async def answer_terminal_prompt(
         raise HTTPException(status_code=400, detail="Invalid prompt key")
 
     def dispatch() -> Dict:
-        with _prompt_answer_lock:
+        with _hold_prompt_answer_lock(terminal_id):
             terminal = terminal_service.get_terminal(terminal_id)
             if terminal.get("status") != "waiting_user_answer":
                 raise HTTPException(

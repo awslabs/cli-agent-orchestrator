@@ -533,3 +533,44 @@ def test_concurrent_double_tap_sends_only_once(client):
             release.set()
             assert sorted([first.result().status_code, second.result().status_code]) == [200, 409]
         service.dispatch_input.assert_called_once()
+
+
+def test_answers_to_different_terminals_do_not_wait_for_each_other(client):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+
+    first_started = Event()
+    release_first = Event()
+    first_id = "abcd" + "1234"
+    second_id = "beef" + "1234"
+    with patch("cli_agent_orchestrator.api.main.terminal_service") as service:
+        service.get_terminal.return_value = {
+            "status": "waiting_user_answer",
+            "provider": "hermes",
+            "status_generation": 7,
+        }
+        service.get_output.return_value = "[o]nce | [s]ession"
+
+        def blocked_send(terminal_id, *_args, **_kwargs):
+            if terminal_id == first_id:
+                first_started.set()
+                assert release_first.wait(5)
+
+        service.dispatch_input.side_effect = blocked_send
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            first = executor.submit(
+                client.post,
+                f"/terminals/{first_id}/answer",
+                json={"answer": "o", "status_generation": 7},
+            )
+            try:
+                assert first_started.wait(5)
+                second = executor.submit(
+                    client.post,
+                    f"/terminals/{second_id}/answer",
+                    json={"answer": "o", "status_generation": 7},
+                )
+                assert second.result(timeout=2).status_code == 200
+            finally:
+                release_first.set()
+            assert first.result(timeout=5).status_code == 200
