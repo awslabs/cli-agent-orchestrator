@@ -1,0 +1,390 @@
+"""A real ``cao-runner`` stopped by SIGTERM or SIGINT (#745).
+
+Each test starts the installed ``cao-runner`` as a subprocess against a test
+hub written over a raw socket, so the hub can do what a real one does not:
+never answer the close handshake, or refuse the runner after its hello. The
+assertions read the process's exit status and timing, the ready file, and the
+close frame the hub received.
+"""
+
+import base64
+import hashlib
+import json
+import os
+import signal
+import socket
+import struct
+import subprocess
+import sys
+import threading
+import time
+from pathlib import Path
+from typing import List, Optional
+
+import pytest
+
+from cli_agent_orchestrator.runner import agent
+from cli_agent_orchestrator.runner.protocol import CLOSE_PROTOCOL_MISMATCH, PROTOCOL_VERSION
+
+pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="POSIX signals")
+
+BIN = Path(sys.executable).parent
+_WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+# How long a stopping runner may take: the close bound plus process exit.
+STOP_BOUND = agent.SHUTDOWN_CLOSE_TIMEOUT + 3.0
+
+
+def _read_exact(conn: socket.socket, n: int) -> bytes:
+    buf = b""
+    while len(buf) < n:
+        chunk = conn.recv(n - len(buf))
+        if not chunk:
+            raise ConnectionError("peer closed")
+        buf += chunk
+    return buf
+
+
+def _read_frame(conn: socket.socket):
+    b0, b1 = _read_exact(conn, 2)
+    opcode, length = b0 & 0x0F, b1 & 0x7F
+    if length == 126:
+        (length,) = struct.unpack("!H", _read_exact(conn, 2))
+    elif length == 127:
+        (length,) = struct.unpack("!Q", _read_exact(conn, 8))
+    mask = _read_exact(conn, 4) if b1 & 0x80 else b"\0\0\0\0"
+    data = bytes(b ^ mask[i % 4] for i, b in enumerate(_read_exact(conn, length)))
+    return opcode, data
+
+
+def _frame(opcode: int, data: bytes) -> bytes:
+    n = len(data)
+    head = bytes([0x80 | opcode])
+    if n < 126:
+        head += bytes([n])
+    elif n < 1 << 16:
+        head += bytes([126]) + struct.pack("!H", n)
+    else:
+        head += bytes([127]) + struct.pack("!Q", n)
+    return head + data
+
+
+class Hub:
+    """One-connection-at-a-time WebSocket hub.
+
+    ``mode``: ``"normal"`` welcomes and answers the close; ``"hang"`` welcomes,
+    then never reads or answers again; ``"refuse"`` closes with 4400 after the
+    hello.
+    """
+
+    def __init__(self, mode: str = "normal") -> None:
+        self.mode = mode
+        self.sock = socket.socket()
+        self.sock.bind(("127.0.0.1", 0))
+        self.sock.listen(4)
+        self.port = self.sock.getsockname()[1]
+        self.hellos: List[dict] = []
+        self.close_codes: List[Optional[int]] = []
+        self.welcomed = threading.Event()
+        self._held: List[socket.socket] = []
+        self._stop = threading.Event()
+        threading.Thread(target=self._serve, daemon=True).start()
+
+    def _serve(self) -> None:
+        while not self._stop.is_set():
+            try:
+                conn, _ = self.sock.accept()
+            except OSError:
+                return
+            threading.Thread(target=self._handle, args=(conn,), daemon=True).start()
+
+    def _handle(self, conn: socket.socket) -> None:
+        try:
+            request = b""
+            while b"\r\n\r\n" not in request:
+                chunk = conn.recv(4096)
+                if not chunk:
+                    return
+                request += chunk
+            key = next(
+                line.split(b":", 1)[1].strip()
+                for line in request.split(b"\r\n")
+                if line.lower().startswith(b"sec-websocket-key:")
+            )
+            accept = base64.b64encode(hashlib.sha1(key + _WS_GUID.encode()).digest())
+            conn.sendall(
+                b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\n"
+                b"Connection: Upgrade\r\nSec-WebSocket-Accept: " + accept + b"\r\n\r\n"
+            )
+            opcode, data = _read_frame(conn)
+            self.hellos.append(json.loads(data))
+            if self.mode == "refuse":
+                conn.sendall(_frame(0x8, struct.pack("!H", CLOSE_PROTOCOL_MISMATCH) + b"no"))
+                time.sleep(1)
+                return
+            welcome = {"type": "welcome", "protocol": PROTOCOL_VERSION}
+            conn.sendall(_frame(0x1, json.dumps(welcome).encode()))
+            self.welcomed.set()
+            if self.mode == "hang":
+                self._held.append(conn)  # never read, never answer
+                self._stop.wait()
+                return
+            while True:
+                opcode, data = _read_frame(conn)
+                if opcode == 0x9:
+                    conn.sendall(_frame(0xA, data))
+                elif opcode == 0x8:
+                    code = struct.unpack("!H", data[:2])[0] if len(data) >= 2 else None
+                    self.close_codes.append(code)
+                    conn.sendall(_frame(0x8, data[:2]))
+                    return
+        except (ConnectionError, OSError, StopIteration):
+            pass
+        finally:
+            if conn not in self._held:
+                conn.close()
+
+    def close(self) -> None:
+        self._stop.set()
+        self.sock.close()
+        for conn in self._held:
+            conn.close()
+
+
+def _env(tmp_path: Path, url: str, token: bool = True) -> dict:
+    home = tmp_path / "home"
+    home.mkdir(exist_ok=True)
+    env = {
+        k: v
+        for k, v in os.environ.items()
+        if not k.startswith(("CAO_", "TMUX", "PYTEST", "COV_")) and k != "HOME"
+    }
+    env.update(
+        HOME=str(home),
+        CAO_HOME_DIR=str(home / ".cao"),
+        TMUX_TMPDIR=str(tmp_path),
+        CAO_RUNNER_SERVER_URL=url,
+        CAO_RUNNER_ID="stop-runner",
+        CAO_RUNNER_READY_FILE=str(tmp_path / "ready"),
+        CAO_LOG_LEVEL="INFO",
+    )
+    if token:
+        token_file = tmp_path / "token"
+        token_file.write_text("s" * 48)
+        token_file.chmod(0o600)
+        env["CAO_RUNNER_TOKEN_FILE"] = str(token_file)
+    return env
+
+
+def _start(tmp_path: Path, url: str, token: bool = True) -> subprocess.Popen:
+    with open(tmp_path / "runner.log", "wb") as log:
+        return subprocess.Popen(
+            [str(BIN / "cao-runner")],
+            env=_env(tmp_path, url, token),
+            stdout=log,
+            stderr=subprocess.STDOUT,
+        )
+
+
+def _wait(predicate, timeout: float, what: str) -> None:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if predicate():
+            return
+        time.sleep(0.05)
+    raise AssertionError(f"timed out waiting for {what}")
+
+
+def _stop(proc: subprocess.Popen, sig: int = signal.SIGTERM, timeout: float = 30.0):
+    """Send ``sig``; return (exit status, seconds to exit)."""
+    start = time.monotonic()
+    proc.send_signal(sig)
+    try:
+        rc = proc.wait(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        proc.wait()
+        raise
+    return rc, time.monotonic() - start
+
+
+@pytest.fixture
+def cleanup():
+    procs: List[subprocess.Popen] = []
+    hubs: List[Hub] = []
+    yield procs, hubs
+    for proc in procs:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait()
+    for hub in hubs:
+        hub.close()
+
+
+def _connected(tmp_path: Path, hub: Hub, cleanup) -> subprocess.Popen:
+    procs, hubs = cleanup
+    hubs.append(hub)
+    proc = _start(tmp_path, f"ws://127.0.0.1:{hub.port}")
+    procs.append(proc)
+    _wait(lambda: (tmp_path / "ready").exists(), 30, "ready file")
+    assert hub.welcomed.is_set()
+    return proc
+
+
+@pytest.mark.parametrize("sig", [signal.SIGTERM, signal.SIGINT])
+def test_a_signal_closes_cleanly_and_exits_0(tmp_path, cleanup, sig):
+    hub = Hub("normal")
+    proc = _connected(tmp_path, hub, cleanup)
+    rc, took = _stop(proc, sig)
+    assert rc == 0, (tmp_path / "runner.log").read_text()
+    assert took < STOP_BOUND
+    assert not (tmp_path / "ready").exists()
+    # The hub saw a clean close, 1001 "going away", not a dropped socket.
+    _wait(lambda: hub.close_codes, 5, "close frame")
+    assert hub.close_codes == [agent.CLOSE_GOING_AWAY]
+    # One connection only: a stopping runner does not reconnect, and its loop
+    # ended by itself rather than being cancelled.
+    assert len(hub.hellos) == 1
+    assert "runner stop-runner stopped" in (tmp_path / "runner.log").read_text()
+
+
+def test_a_hung_close_still_exits_0_within_the_bound(tmp_path, cleanup):
+    hub = Hub("hang")
+    proc = _connected(tmp_path, hub, cleanup)
+    start = time.monotonic()
+    proc.send_signal(signal.SIGTERM)
+    # Not ready at once, while the close is still waiting on the hub.
+    _wait(lambda: not (tmp_path / "ready").exists(), 1.0, "ready file removed")
+    assert proc.poll() is None
+    rc = proc.wait(timeout=30)
+    took = time.monotonic() - start
+    assert rc == 0, (tmp_path / "runner.log").read_text()
+    assert took < STOP_BOUND, f"took {took:.1f}s"
+    assert not (tmp_path / "ready").exists()
+    assert "did not answer the close" in (tmp_path / "runner.log").read_text()
+
+
+def test_an_unreachable_hub_still_exits_0_at_once(tmp_path, cleanup):
+    procs, _ = cleanup
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]  # closed once the block ends: nothing listens
+    proc = _start(tmp_path, f"ws://127.0.0.1:{port}")
+    procs.append(proc)
+    # The second failure starts a 2s delay, longer than a stop waits for the
+    # loop before cancelling it.
+    _wait(
+        lambda: (tmp_path / "runner.log").read_bytes().count(b"cannot reach") >= 2,
+        30,
+        "two failed dials",
+    )
+    rc, took = _stop(proc)
+    assert rc == 0, (tmp_path / "runner.log").read_text()
+    # The retry delay is cut short, not waited out: the loop ends by itself.
+    assert took < 3.0
+    assert "runner stop-runner stopped" in (tmp_path / "runner.log").read_text()
+
+
+def test_a_second_signal_exits_0_at_once(tmp_path, cleanup):
+    hub = Hub("hang")
+    proc = _connected(tmp_path, hub, cleanup)
+    proc.send_signal(signal.SIGTERM)
+    _wait(lambda: b"SIGTERM received" in (tmp_path / "runner.log").read_bytes(), 5, "first")
+    rc, took = _stop(proc, signal.SIGTERM)
+    assert rc == 0
+    # Well before the hung close would time out.
+    assert took < agent.SHUTDOWN_CLOSE_TIMEOUT - 2
+    assert not (tmp_path / "ready").exists()
+    assert "SIGTERM while stopping" in (tmp_path / "runner.log").read_text()
+
+
+def test_a_refused_handshake_still_exits_1(tmp_path, cleanup):
+    procs, hubs = cleanup
+    hub = Hub("refuse")
+    hubs.append(hub)
+    proc = _start(tmp_path, f"ws://127.0.0.1:{hub.port}")
+    procs.append(proc)
+    rc = proc.wait(timeout=30)
+    assert rc == 1, (tmp_path / "runner.log").read_text()
+    assert "rejected this runner" in (tmp_path / "runner.log").read_text()
+    assert not (tmp_path / "ready").exists()
+
+
+def test_a_missing_token_still_exits_2(tmp_path, cleanup):
+    procs, _ = cleanup
+    proc = _start(tmp_path, "ws://127.0.0.1:9", token=False)
+    procs.append(proc)
+    assert proc.wait(timeout=30) == 2
+
+
+def test_a_crash_is_not_reported_as_a_stop(monkeypatch, tmp_path):
+    class Boom(RuntimeError):
+        pass
+
+    async def crash(self):
+        raise Boom("unexpected")
+
+    monkeypatch.setattr(agent.Runner, "run_forever", crash)
+    runner = agent.Runner(
+        server_url="ws://127.0.0.1:9", token="t", runner_id="r", tmp_dir=str(tmp_path)
+    )
+    with pytest.raises(Boom):
+        import asyncio
+
+        asyncio.run(agent._serve(runner))
+
+
+def test_the_watchdog_exits_when_the_stop_hangs(monkeypatch, tmp_path):
+    """Teardown that ignores cancellation cannot keep the process alive."""
+    import asyncio
+
+    exits: List[str] = []
+    monkeypatch.setattr(agent, "SHUTDOWN_DEADLINE", 0.5)
+    monkeypatch.setattr(agent, "_hard_exit", lambda runner, why: exits.append(why))
+
+    async def stuck(self):
+        while True:
+            try:
+                await asyncio.sleep(3600)
+            except asyncio.CancelledError:
+                pass  # refuses to stop
+
+    monkeypatch.setattr(agent.Runner, "run_forever", stuck)
+    runner = agent.Runner(
+        server_url="ws://127.0.0.1:9", token="t", runner_id="r", tmp_dir=str(tmp_path)
+    )
+
+    async def main():
+        serve = asyncio.ensure_future(agent._serve(runner))
+        await asyncio.sleep(0.2)
+        os.kill(os.getpid(), signal.SIGTERM)
+        await asyncio.wait({serve}, timeout=5)
+
+    loop = asyncio.new_event_loop()
+    try:
+        loop.run_until_complete(main())
+        deadline = time.monotonic() + 5
+        while not exits and time.monotonic() < deadline:
+            time.sleep(0.05)
+    finally:
+        for signum in (signal.SIGTERM, signal.SIGINT):
+            loop.remove_signal_handler(signum)
+        loop.close()
+    assert exits and "not finished within" in exits[0]
+
+
+def test_a_stop_ends_the_reconnect_delay_without_an_error(tmp_path):
+    import asyncio
+
+    runner = agent.Runner(
+        server_url="ws://127.0.0.1:9", token="t", runner_id="r", tmp_dir=str(tmp_path)
+    )
+
+    async def main():
+        runner._stop_wake = asyncio.Event()
+        pause = asyncio.ensure_future(runner._pause(30))
+        await asyncio.sleep(0.05)
+        runner.request_stop()
+        # The delay is cut short and its cancelled sleep is not read as a failure.
+        await asyncio.wait_for(pause, 2)
+
+    asyncio.run(main())

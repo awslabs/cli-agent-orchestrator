@@ -25,6 +25,7 @@ import logging
 import os
 import re
 import select
+import signal
 import socket
 import ssl
 import subprocess
@@ -59,6 +60,17 @@ if TYPE_CHECKING:
     from cli_agent_orchestrator.backends.base import TerminalBackend
 
 logger = logging.getLogger(__name__)
+
+# Graceful stop (SIGTERM or SIGINT). The close handshake with the hub may take
+# this long before the connection is dropped instead...
+SHUTDOWN_CLOSE_TIMEOUT = 5.0
+# ...and the whole stop at most this long, well inside a pod's default
+# terminationGracePeriodSeconds (30): past it the process exits regardless,
+# e.g. when a worker thread is stuck in a tmux call that asyncio.run would
+# otherwise wait for.
+SHUTDOWN_DEADLINE = 15.0
+# The close code a stopping runner sends: 1001, "going away" (RFC 6455).
+CLOSE_GOING_AWAY = 1001
 
 WindowKey = Tuple[str, str]
 
@@ -199,6 +211,11 @@ class Runner:
         self._outbox_ready: Optional[asyncio.Event] = None
         # Set once the hub has welcomed this runner on the current connection.
         self._welcomed = False
+        # A stop was requested (request_stop): no new connection, no new call.
+        self._stopping = False
+        self._stop_wake: Optional[asyncio.Event] = None
+        # The open hub connection, if any, so a stop can close it cleanly.
+        self._ws: Any = None
 
     @property
     def backend(self) -> "TerminalBackend":
@@ -223,12 +240,15 @@ class Runner:
 
         self._loop = asyncio.get_running_loop()
         self._outbox_ready = asyncio.Event()
+        self._stop_wake = asyncio.Event()
+        if self._stopping:
+            self._stop_wake.set()
         self._set_ready(False)  # a file left by a previous process is stale
         self.recover_terminals()
         # Only for wss://: a ws:// connect must not be handed an ssl= argument.
         tls: Dict[str, Any] = {"ssl": ctx} if (ctx := self._ssl_context()) is not None else {}
         backoff = 1.0
-        while True:
+        while not self._stopping:
             self._welcomed = False
             try:
                 async with connect(
@@ -240,9 +260,11 @@ class Runner:
                     open_timeout=HANDSHAKE_TIMEOUT,
                     **tls,
                 ) as ws:
+                    self._ws = ws
                     try:
                         await self._session(ws)
                     finally:
+                        self._ws = None
                         self._set_ready(False)
             except InvalidStatus as exc:
                 logger.error(f"runner hub refused the connection: {exc}")
@@ -270,8 +292,63 @@ class Runner:
                 # failing reconnect: start the delay over. Only consecutive
                 # failures to get a welcome grow it.
                 backoff = 1.0
-            await asyncio.sleep(backoff)
+            # The delay before the next attempt, cut short by a stop, which
+            # then ends the loop.
+            await self._pause(backoff)
             backoff = min(backoff * 2, 30.0)
+        logger.info(f"runner {self.runner_id} stopped")
+
+    async def _pause(self, delay: float) -> None:
+        """``asyncio.sleep(delay)``, ended early by :meth:`request_stop`."""
+        assert self._stop_wake is not None
+        sleeper = asyncio.ensure_future(asyncio.sleep(delay))
+        waker = asyncio.ensure_future(self._stop_wake.wait())
+        try:
+            await asyncio.wait({sleeper, waker}, return_when=asyncio.FIRST_COMPLETED)
+        finally:
+            waker.cancel()
+            if not sleeper.done():
+                sleeper.cancel()
+        # A delay that ran out may have raised; one cut short is just dropped.
+        if sleeper.done() and not sleeper.cancelled():
+            sleeper.result()
+
+    @property
+    def stopping(self) -> bool:
+        return self._stopping
+
+    def request_stop(self) -> None:
+        """Stop taking work: not ready, no new call, no reconnect. Idempotent.
+
+        Runs on the event loop's thread (a signal handler). It does not touch
+        tmux: the panes keep running, and a runner started next on the same
+        tmux server re-adopts them (:meth:`recover_terminals`).
+        """
+        self._stopping = True
+        self._set_ready(False)
+        if self._stop_wake is not None:
+            self._stop_wake.set()
+
+    async def close_connection(self, timeout: float = SHUTDOWN_CLOSE_TIMEOUT) -> bool:
+        """Close the hub connection with 1001, waiting ``timeout`` at most.
+
+        True when there was no connection or it closed in time. The hub
+        handles a clean close exactly like a dropped connection: the runner's
+        terminals read ``unknown`` and its pending calls fail as
+        outcome-unknown, never as completed.
+        """
+        ws = self._ws
+        if ws is None:
+            return True
+        closing = asyncio.ensure_future(ws.close(CLOSE_GOING_AWAY, "runner stopping"))
+        done, _ = await asyncio.wait({closing}, timeout=timeout)
+        if not done:
+            closing.cancel()
+            logger.warning(f"runner hub did not answer the close within {timeout:g}s")
+            return False
+        if not closing.cancelled() and closing.exception() is not None:
+            logger.warning(f"closing the runner hub connection failed: {closing.exception()!r}")
+        return True
 
     async def _session(self, ws: Any) -> None:
         with self._lock:
@@ -293,6 +370,10 @@ class Runner:
         calls: set = set()
         try:
             async for raw in ws:
+                if self._stopping:
+                    # No new work once stopping; the hub fails the call as
+                    # outcome-unknown when the connection closes.
+                    continue
                 task = asyncio.create_task(self._serve_call(ws, raw))
                 calls.add(task)
                 task.add_done_callback(calls.discard)
@@ -1025,12 +1106,77 @@ def main(argv: Optional[list] = None) -> int:
         ca_file=args.ca_file or None,
     )
     try:
-        asyncio.run(runner.run_forever())
+        asyncio.run(_serve(runner))
     except KeyboardInterrupt:
+        # Only where the loop cannot take signal handlers.
         return 0
     finally:
         runner._set_ready(False)
     return 0
+
+
+def _hard_exit(runner: Runner, why: str) -> None:
+    """Leave now, skipping any teardown that could hang: still a requested stop."""
+    runner._set_ready(False)
+    logger.warning(f"runner {runner.runner_id}: {why}; exiting now")
+    logging.shutdown()
+    os._exit(0)
+
+
+async def _serve(runner: Runner) -> None:
+    """Run ``runner`` until it fails or SIGTERM/SIGINT asks it to stop.
+
+    A requested stop ends with exit status 0. The first signal makes the
+    runner not ready, stops it taking work, closes the hub connection with
+    1001 (SHUTDOWN_CLOSE_TIMEOUT at most) and ends the connection loop. A
+    watchdog started by that signal exits the process after SHUTDOWN_DEADLINE
+    whatever is still running. A second signal exits at once, also with 0:
+    it asks for the same stop, only sooner. A failure that is not a requested
+    stop (a refused handshake, an invalid URL, a crash) still propagates and
+    exits non-zero. tmux is left alone, so a restarted runner re-adopts its
+    panes.
+    """
+    loop = asyncio.get_running_loop()
+    stop = asyncio.Event()
+
+    def on_signal(signum: int) -> None:
+        name = signal.Signals(signum).name
+        if runner.stopping:
+            _hard_exit(runner, f"{name} while stopping")
+        logger.info(f"runner {runner.runner_id}: {name} received, stopping")
+        runner.request_stop()
+        watchdog = threading.Timer(
+            SHUTDOWN_DEADLINE,
+            _hard_exit,
+            args=(runner, f"stop not finished within {SHUTDOWN_DEADLINE:g}s"),
+        )
+        watchdog.daemon = True
+        watchdog.start()
+        stop.set()
+
+    for signum in (signal.SIGTERM, signal.SIGINT):
+        try:
+            loop.add_signal_handler(signum, on_signal, signum)
+        except (NotImplementedError, RuntimeError):  # pragma: no cover - not POSIX
+            pass
+
+    run = asyncio.create_task(runner.run_forever())
+    stopped = asyncio.create_task(stop.wait())
+    await asyncio.wait({run, stopped}, return_when=asyncio.FIRST_COMPLETED)
+    if not runner.stopping:
+        stopped.cancel()
+        # run_forever returns only once stopping: this re-raises its failure.
+        run.result()
+        return
+    await runner.close_connection()
+    # With the connection closed the loop ends by itself; a connect still in
+    # its handshake is cancelled instead.
+    done, _ = await asyncio.wait({run}, timeout=1.0)
+    if not done:
+        run.cancel()
+        await asyncio.wait({run}, timeout=1.0)
+    if run.done() and not run.cancelled() and run.exception() is not None:
+        raise run.exception()  # type: ignore[misc]
 
 
 if __name__ == "__main__":  # pragma: no cover
