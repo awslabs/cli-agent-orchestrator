@@ -567,6 +567,14 @@ class HerdrBackend(TerminalBackend):
         if not terminal_id or not native_id:
             return
         cao_to_native, native_to_cao = self._native_id_maps()
+        # Rebinding the same pair must not drop it first. A probe on another
+        # thread reads this map with no lock, and the gap between pop and
+        # insert would report the live pane ABSENT.
+        if (
+            cao_to_native.get(terminal_id) == native_id
+            and native_to_cao.get(native_id) == terminal_id
+        ):
+            return
         previous = cao_to_native.pop(terminal_id, None)
         if previous:
             native_to_cao.pop(previous, None)
@@ -578,6 +586,15 @@ class HerdrBackend(TerminalBackend):
 
     def native_terminal_id(self, terminal_id: str) -> Optional[str]:
         return self._native_id_maps()[0].get(terminal_id)
+
+    def forget_native_terminal_id(self, terminal_id: str) -> None:
+        """Drop the CAO/herdr id pair once the terminal is torn down."""
+        if not terminal_id:
+            return
+        cao_to_native, native_to_cao = self._native_id_maps()
+        previous = cao_to_native.pop(terminal_id, None)
+        if previous:
+            native_to_cao.pop(previous, None)
 
     def _native_id_maps(self) -> tuple[Dict[str, str], Dict[str, str]]:
         if getattr(self, "_native_ids", None) is None:
@@ -634,10 +651,13 @@ class HerdrBackend(TerminalBackend):
 
         Duplicate matches, a match with no usable ``pane_id``, or an
         unreadable/malformed snapshot all return ``UNKNOWN`` and close nothing.
-        ``ABSENT`` is returned only when a trustworthy snapshot enumerates no
-        pane carrying the id. A close is confirmed against a SECOND fresh
-        snapshot: absence after the attempt is ``DELETED``, continued presence is
-        ``STILL_PRESENT``, and an unconfirmable result is ``UNKNOWN``.
+        ``ABSENT`` is returned only when a herdr id was recorded for this
+        terminal and a trustworthy snapshot enumerates no pane carrying it.
+        With no recorded herdr id the snapshot cannot prove absence, because
+        herdr never stores the CAO id, so the answer is ``UNKNOWN``. A close is
+        confirmed against a SECOND fresh snapshot: absence after the attempt is
+        ``DELETED``, continued presence is ``STILL_PRESENT``, and an
+        unconfirmable result is ``UNKNOWN``.
 
         KNOWN LIMITATION / TOCTOU: herdr exposes no atomic compare-and-close, so
         the pane is proven at snapshot time and closed by ``pane_id`` a moment
@@ -677,6 +697,11 @@ class HerdrBackend(TerminalBackend):
                 "refusing to close an ambiguous identity",
             )
         if not matches:
+            if not self.native_terminal_id(terminal_id):
+                return TerminalCleanupResult(
+                    TerminalCleanupOutcome.UNKNOWN,
+                    f"no recorded herdr id for {terminal_id}; absence cannot be proven",
+                )
             return TerminalCleanupResult(
                 TerminalCleanupOutcome.ABSENT,
                 f"no herdr pane carries terminal id {terminal_id} in a fresh snapshot",

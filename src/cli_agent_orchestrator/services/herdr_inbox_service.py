@@ -799,6 +799,9 @@ class HerdrInboxService:
             get_terminal_metadata,
             list_terminals_by_session,
         )
+        from cli_agent_orchestrator.services.backend_identity import (
+            bind_stored_native_terminal_id,
+        )
         from cli_agent_orchestrator.services.session_lock import session_lifecycle_lock
 
         # One socket call replaces the former pane-list + workspace-list +
@@ -920,9 +923,17 @@ class HerdrInboxService:
                 meta = get_terminal_metadata(terminal_id)
             except Exception as exc:  # noqa: BLE001 — use herdr identity when DB is unavailable
                 # A compact pane id may have been renumbered while the terminal
-                # itself is still live. Herdr's snapshot carries terminal_id, so
-                # remap directly without the DB/window label when possible.
+                # itself is still live. The snapshot keys panes by herdr's own
+                # terminal id, so translate the CAO id when the DB cannot.
+                try:
+                    bind_stored_native_terminal_id(str(terminal_id))
+                except Exception:  # noqa: BLE001 — the metadata read already failed
+                    pass
+                lookup = getattr(get_backend(), "native_terminal_id", None)
+                native_id = lookup(str(terminal_id)) if callable(lookup) else None
                 new_pane_id = live_pane_by_terminal.get(str(terminal_id))
+                if not new_pane_id and isinstance(native_id, str) and native_id:
+                    new_pane_id = live_pane_by_terminal.get(native_id)
                 if new_pane_id:
                     self._pane_to_terminal.pop(pane_id, None)
                     self._pane_to_terminal[new_pane_id] = terminal_id
@@ -976,6 +987,11 @@ class HerdrInboxService:
                     backend = get_backend()
                     if hasattr(backend, "_pane_cache"):
                         backend._pane_cache.pop(terminal_id, None)
+                    # The durable map is also keyed by the CAO id now. Dropping
+                    # only the cache would hand back the pane id just proved stale.
+                    pane_map = getattr(backend, "_pane_id_map", None)
+                    if isinstance(pane_map, dict):
+                        pane_map.pop(terminal_id, None)
                     new_pane_id = backend.get_pane_id(terminal_id, term_session or "", term_window)
                 except Exception as e:
                     logger.warning(
