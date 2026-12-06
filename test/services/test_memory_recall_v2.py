@@ -391,6 +391,56 @@ def test_memory_get_history_uses_only_parseable_entry_boundaries(service: Memory
     assert result["edited_at"] == "2026-11-14T05:54:00Z"
 
 
+def test_memory_get_fact_date_ignores_earlier_body_token(service: MemoryService) -> None:
+    _topic(
+        service,
+        "earlier-body-token",
+        "Body ## 2026-01-01T00:00:00Z inline in the last entry.",
+        timestamps=(
+            ("2026-09-01T01:02:03Z", "Earlier real entry."),
+            ("2026-11-14T05:54:00Z", "Current real entry."),
+        ),
+    )
+
+    result = asyncio.run(
+        service.get_memory("earlier-body-token", scope="global", include_history=True)
+    )
+
+    assert result["fact_date"] == "2026-09-01T01:02:03Z"
+    assert result["edited_at"] == "2026-11-14T05:54:00Z"
+    assert [item["date"] for item in result["history"]] == [
+        "2026-11-14T05:54:00Z",
+        "2026-09-01T01:02:03Z",
+    ]
+
+
+def test_memory_get_dates_use_entry_extrema_out_of_order(service: MemoryService) -> None:
+    _topic(
+        service,
+        "out-of-order-entries",
+        "Last entry body.",
+        timestamps=(
+            ("2026-11-01T01:02:03Z", "First written entry."),
+            ("2026-09-01T01:02:03Z", "Second written entry."),
+            ("2026-10-01T01:02:03Z", "Last written entry."),
+        ),
+    )
+
+    result = asyncio.run(
+        service.get_memory("out-of-order-entries", scope="global", include_history=True)
+    )
+
+    assert result["fact_date"] == "2026-09-01T01:02:03Z"
+    assert result["edited_at"] == "2026-11-01T01:02:03Z"
+    assert result["earlier_entries"] == 2
+    # History starts with the last-written entry, not necessarily the latest date.
+    assert [item["date"] for item in result["history"]] == [
+        "2026-10-01T01:02:03Z",
+        "2026-09-01T01:02:03Z",
+        "2026-11-01T01:02:03Z",
+    ]
+
+
 @pytest.mark.parametrize("search_mode", ["bm25", "metadata"])
 def test_memory_manager_bm25_fills_limit_from_visible_scopes(
     service: MemoryService, search_mode: str
