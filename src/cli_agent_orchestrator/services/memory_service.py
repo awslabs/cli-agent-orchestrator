@@ -1796,6 +1796,7 @@ class MemoryService:
         if not content_links_enabled and self._has_trailing_see_also_heading(
             pre_append_content + "\n" + new_entry
         ):
+            compiled_content = self._strip_exact_see_also(compiled_content)
             see_also = self._render_see_also(
                 see_also_targets, topic_scope=scope, topic_scope_id=scope_id
             )
@@ -2121,6 +2122,20 @@ class MemoryService:
         return rendered
 
     @staticmethod
+    def _strip_exact_see_also(content: str) -> str:
+        from cli_agent_orchestrator.services.memory_content_links import see_also_sections
+
+        lines = content.splitlines()
+        excluded = {
+            index
+            for start, end, _ in see_also_sections(lines)
+            if lines[start] == "## See Also"
+            for index in range(start, end)
+        }
+        retained = (line for index, line in enumerate(lines) if index not in excluded)
+        return "\n".join(retained).rstrip("\n") + "\n"
+
+    @staticmethod
     def _strip_generated_see_also(content: str) -> str:
         """Remove canonical CAO-rendered See Also lines, preserving authored lines."""
         from cli_agent_orchestrator.services.memory_content_links import see_also_sections
@@ -2146,6 +2161,10 @@ class MemoryService:
                 out.extend(authored)
             index = end
         return "\n".join(out).rstrip() + "\n"
+
+    @staticmethod
+    def _strip_recall_see_also(content: str) -> str:
+        return MemoryService._strip_generated_see_also(MemoryService._strip_exact_see_also(content))
 
     @staticmethod
     def _authored_see_also_lines(*contents: str) -> list[str]:
@@ -4701,10 +4720,14 @@ class MemoryService:
         from cli_agent_orchestrator.services.settings_service import is_memory_content_links_enabled
 
         strip_see_also = self._strip_existing_see_also
-        if not is_memory_content_links_enabled() and self._has_trailing_see_also_heading(
-            file_content
+        # Most topics have no See Also heading; avoid loading settings and parsing
+        # section boundaries for every topic on the common path.
+        if (
+            "See Also" in file_content
+            and self._has_trailing_see_also_heading(file_content)
+            and not is_memory_content_links_enabled()
         ):
-            strip_see_also = self._strip_generated_see_also
+            strip_see_also = self._strip_recall_see_also
         if self._native_identity_is_migration_dormant(
             entry["key"],
             entry.get("scope", "global"),

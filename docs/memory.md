@@ -567,9 +567,12 @@ legacy unanchored `## YYYY-MM-DDTHH:MM:SSZ` match; only when no such match exist
 lenient grammar recognize a timestamp, at minute or second precision, anywhere in a level-2
 or deeper heading. Header-only files remain invisible.
 
-In the default mode, recall content omits the derived `## See Also` block for every topic,
-including topics with canonical entry headings. Authored sections headed by `## See Also`
-with trailing spaces or a tab retain their lines in recall and compilation. To load related
+Recall omits exact `## See Also` sections for every topic, including topics with canonical
+entry headings. With content links on, recall also hides sections headed by `## See Also`
+with trailing spaces or a tab. With content links off (the default), recall retains authored
+lines under those trailing-whitespace headings but removes generated-shape links and a heading
+left empty by their removal. Compilation with links off passes authored sections to the model,
+which may rewrite them, and replaces the exact generated block on each compile. To load related
 topics with the recalled results, call `memory_recall(include_related=true)`.
 
 Set `memory.parser.lenient` to `false` to restore the legacy behavior, where a topic without

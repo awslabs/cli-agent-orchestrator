@@ -481,6 +481,7 @@ class TestT3SizeBombDoS:
 class TestT4LinkInjection:
     @pytest.mark.parametrize("whitespace", ["  ", "\t"])
     def test_rule_seven_accepts_trailing_whitespace_see_also_heading(self, whitespace):
+        """Pin the compiler's existing trailing-whitespace rule."""
         compiled = (
             f"{EXISTING_HEADER}\n# prefer-pytest\n\n"
             f"## See Also{whitespace}\n- [other](../global/other.md)\n"
@@ -498,6 +499,7 @@ class TestT4LinkInjection:
         )
 
     def test_rule_seven_rejects_indented_see_also_heading(self):
+        """Pin the compiler's existing indentation rule."""
         compiled = (
             f"{EXISTING_HEADER}\n# prefer-pytest\n\n"
             " ## See Also  \n- [other](../global/other.md)\n"
