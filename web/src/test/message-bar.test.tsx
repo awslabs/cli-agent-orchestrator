@@ -186,7 +186,7 @@ describe('MessageBar', () => {
     expect(sessionStorage.getItem(draftKey('review01'))).toBe(typed)
     expect(input).not.toHaveBeenCalled()
     expect(answer).not.toHaveBeenCalled()
-    expect(screen.getByText(/This is a menu: use the arrow keys and Enter, or Esc to refuse/)).toBeInTheDocument()
+    expect(screen.getByText(/No quick replies for this prompt yet/)).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: 'Press Down' }))
     await settle()
     expect(input).not.toHaveBeenCalled()
@@ -233,7 +233,7 @@ describe('MessageBar', () => {
     expect(screen.getByRole('button', { name: 'Press Down' })).toBeInTheDocument()
   })
 
-  it('shows navigation keys and menu guidance for a Hermes numbered prompt without mapped answers', async () => {
+  it('shows navigation keys and neutral guidance for a Hermes numbered prompt without mapped answers', async () => {
     vi.mocked(api.getPromptOptions).mockResolvedValue({ answers: [] })
     render(<MessageBar terminalId="review01" waiting statusGeneration={7} />)
     await settle()
@@ -241,7 +241,17 @@ describe('MessageBar', () => {
       expect(screen.getByRole('button', { name })).toBeInTheDocument()
     }
     expect(screen.queryByRole('button', { name: /Answer [1-4]/ })).toBeNull()
-    expect(screen.getByText(/use the arrow keys and Enter, or Esc to refuse/)).toBeInTheDocument()
+    expect(screen.getByText(/No quick replies for this prompt yet/)).toBeInTheDocument()
+  })
+
+  it('does not describe an unmapped typed prompt as a menu', async () => {
+    vi.mocked(api.getPromptOptions).mockResolvedValue({ answers: [] })
+    render(<MessageBar terminalId="review01" waiting statusGeneration={7} />)
+    await settle()
+    expect(screen.getByText(/No quick replies for this prompt yet/)).toBeInTheDocument()
+    expect(screen.queryByText(/This is a menu/)).toBeNull()
+    expect(screen.queryByRole('textbox')).toBeNull()
+    expect(screen.getByRole('button', { name: 'Press Enter' })).toBeInTheDocument()
   })
 
   it('shows the Hermes numbered-answer refusal and keeps the keys available', async () => {
