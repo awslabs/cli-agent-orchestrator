@@ -49,17 +49,17 @@ def prompt_chip_answers(provider: str, output: str) -> list[str]:
         )
         if approval > clarify:
             return ["o"]
-    if (
-        provider == "codex"
-        and "Press enter to confirm or esc to cancel" in output
-        and "Yes, proceed (y)" in output
-        and "No, and tell Codex what to do differently (esc)" in output
-    ):
+    if provider == "codex":
         from cli_agent_orchestrator.providers.codex import _has_approval_prompt_in_bottom
         from cli_agent_orchestrator.utils.text import strip_terminal_escapes
 
         clean_output = strip_terminal_escapes(output).rstrip()
-        if not _has_approval_prompt_in_bottom(clean_output):
+        if not (
+            "Press enter to confirm or esc to cancel" in clean_output
+            and "Yes, proceed (y)" in clean_output
+            and "No, and tell Codex what to do differently (esc)" in clean_output
+            and _has_approval_prompt_in_bottom(clean_output)
+        ):
             return []
         answers = ["y", "n"]
         from cli_agent_orchestrator.providers.codex import APPROVAL_MENU_CURSOR_PATTERN

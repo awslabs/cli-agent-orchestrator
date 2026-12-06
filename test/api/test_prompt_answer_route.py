@@ -27,11 +27,23 @@ def test_stale_hermes_approval_does_not_offer_once_for_live_yes_no(client):
         }
         service.get_output.return_value = output
         response = client.post(
-            "/terminals/abcd1234/answer", json={"answer": "o", "status_generation": 7}
+            f"/terminals/{'abcd' + '1234'}/answer",
+            json={"answer": "o", "status_generation": 7},
         )
         assert response.status_code == 422
         assert response.json()["detail"]["kind"] == "unsupported_prompt_answer"
         service.dispatch_input.assert_not_called()
+
+
+def test_codex_approval_with_terminal_escapes_has_chips():
+    for footer in (
+        "Press \x1b[1menter\x1b[0m to confirm or esc to cancel",
+        "Press enter to\x1b[2Cconfirm or esc to cancel",
+    ):
+        output = (
+            "› 1. Yes, proceed (y)\n  2. No, and tell Codex what to do differently (esc)\n" + footer
+        )
+        assert prompt_chip_answers("codex", output) == ["y", "n"]
 
 
 @pytest.mark.parametrize("answer", ["1", "2", "3", "4"])
