@@ -8,6 +8,10 @@ from typing import Callable
 _SEE_ALSO_HEADING = re.compile(r"## See Also")
 _MARKDOWN_LINK = re.compile(r"\[[^\[\]\n]+\]\(([^)\n]+)\)")
 _SECTION_END = re.compile(r"^#{1,2}\s+")
+_LEGACY_FENCED_CODE = re.compile(
+    r"^[ ]{0,3}(?P<marker>```|~~~)[^\n]*(?:\n.*?^[ ]{0,3}(?P=marker)[ \t]*(?=\n|$)|\n.*\Z|$)",
+    re.DOTALL | re.MULTILINE,
+)
 
 
 def see_also_sections(lines: list[str]) -> list[tuple[int, int, set[int]]]:
@@ -52,7 +56,10 @@ def extract_content_link_targets(
     targets: list[str] = []
     seen: set[str] = set()
 
-    extracted = extract_wikilinks(content)
+    edge_text = (
+        _LEGACY_FENCED_CODE.sub("", content) if "```" in content or "~~~" in content else content
+    )
+    extracted = extract_wikilinks(edge_text)
     for (embed, raw), relative in zip(extracted.links, extracted.relative_paths):
         if cross_scope_only:
             continue

@@ -124,6 +124,76 @@ def test_sentence_case_see_also_is_not_a_generated_section() -> None:
     )
 
 
+def test_heading_with_extra_text_is_not_see_also() -> None:
+    content = "## See Also more\n- [Other](other.md)\n"
+    assert MemoryService._strip_existing_see_also(content) == content
+    assert extract_content_link_targets(content, MemoryService._sanitize_key) == []
+
+
+@pytest.mark.parametrize("whitespace", ["  ", "\t"])
+def test_see_also_heading_with_trailing_whitespace_recall_and_compile(
+    tmp_path, isolated_memory_db, monkeypatch, whitespace
+) -> None:
+    from cli_agent_orchestrator.services import settings_service
+
+    monkeypatch.setattr(settings_service, "is_memory_content_links_enabled", lambda: False)
+    service = MemoryService(base_dir=tmp_path, db_engine=isolated_memory_db)
+    _identity_compile_stubs(service, monkeypatch, isolated_memory_db, related_keys=("other",))
+    _run(service.store("Other", scope="global", key="other"))
+    heading = f"## See Also{whitespace}"
+    stored = _run(service.store(f"Fact.\n\n{heading}\n- [[other]]", scope="global", key="source"))
+    recalled = _run(service.recall(scope="global", record_access=False))
+    assert any(memory.key == "source" and heading in memory.content for memory in recalled)
+    assert _run(service.compact(key="source"))["source"] == "applied"
+    compiled = Path(stored.file_path).read_text(encoding="utf-8")
+    assert f"{heading}\n- [[other]]" in compiled
+    assert ("source", "other", "content_link") not in _edges(isolated_memory_db)
+
+
+@pytest.mark.parametrize("whitespace", ["  ", "\t"])
+def test_see_also_heading_with_trailing_whitespace_links_and_compile(
+    tmp_path, isolated_memory_db, monkeypatch, whitespace
+) -> None:
+    _enable_content_links(monkeypatch)
+    service = MemoryService(base_dir=tmp_path, db_engine=isolated_memory_db)
+    _identity_compile_stubs(service, monkeypatch, isolated_memory_db)
+    _run(service.store("Other", scope="global", key="other"))
+    content = f"Fact.\n\n## See Also{whitespace}\n- [Other](../global/other.md)"
+    assert extract_content_link_targets(content, MemoryService._sanitize_key) == []
+    stored = _run(service.store(content, scope="global", key="source"))
+    assert ("source", "other", "content_link") not in _edges(isolated_memory_db)
+    assert _run(service.compact(key="source"))["source"] == "applied"
+    assert f"## See Also{whitespace}\n- [Other](../global/other.md)" in Path(
+        stored.file_path
+    ).read_text(encoding="utf-8")
+    assert ("source", "other", "content_link") not in _edges(isolated_memory_db)
+
+
+@pytest.mark.parametrize("last_line", ["x \t", "* \t"])
+def test_strip_existing_see_also_keeps_last_authored_line_whitespace(last_line) -> None:
+    content = f"Fact.\n{last_line}\n"
+    assert MemoryService._strip_existing_see_also(content) == content
+
+
+def test_strip_existing_see_also_removes_only_whitespace_only_tail() -> None:
+    assert MemoryService._strip_existing_see_also("Fact.\nlast \t\n \t\n\n") == "Fact.\nlast \t\n"
+
+
+@pytest.mark.parametrize("last_line", ["x \t", "* \t"])
+def test_second_compile_keeps_last_authored_line_whitespace(
+    tmp_path, isolated_memory_db, monkeypatch, last_line
+) -> None:
+    _enable_content_links(monkeypatch)
+    service = MemoryService(base_dir=tmp_path, db_engine=isolated_memory_db)
+    _identity_compile_stubs(service, monkeypatch, isolated_memory_db, related_keys=("gen",))
+    _run(service.store("Target", scope="global", key="gen"))
+    body = f"~~~\n    ~~~\n- [gen](../global/gen.md)\n{last_line}\n# Top\n````"
+    stored = _run(service.store(f"Fact.\n\n## See Also\n{body}", scope="global", key="source"))
+    _run(service.compact(key="source"))
+    _run(service.compact(key="source"))
+    assert last_line in Path(stored.file_path).read_text(encoding="utf-8").splitlines()
+
+
 @pytest.mark.parametrize(
     ("scope", "scope_id", "folder"),
     [
@@ -259,6 +329,56 @@ def test_compile_preserves_fenced_see_also_lines(
     assert "~~~text\nkeep tildes\n~~~" in section
 
 
+@pytest.mark.parametrize(
+    "body, expected",
+    [
+        ("    ```\ndup\ndup\ndup\n    ```\n- [[real]]", "dup\ndup\ndup"),
+        (
+            "- step\n\t```\n- [x](../global/x.md)\n- [a](../global/a.md)\n\t```\n- [[real]]",
+            "- [x](../global/x.md)\n- [a](../global/a.md)",
+        ),
+        ("- step\n    ```\nx\n\n\nx\n    ```\n- [[real]]", "x\n\n\nx"),
+        (
+            "````\n```bash\nnpm i\n```\n````\n````\n```python\nprint()\n```\n````",
+            "```python\nprint()\n```\n````",
+        ),
+    ],
+)
+def test_fallback_keeps_every_legacy_fenced_line(body, expected) -> None:
+    assert expected in "\n".join(MemoryService._authored_see_also_lines("## See Also\n" + body))
+
+
+def test_fallback_canonical_nested_fence_does_not_create_edge() -> None:
+    body = "- ~~~\n  - [x](../global/x.md)\n  ~~~\n- [[real]]"
+    visible = MemoryService._strip_generated_see_also("## See Also\n" + body)
+    assert "x" not in extract_content_link_targets(visible, MemoryService._sanitize_key)
+
+
+def test_fallback_legacy_fence_openers_cannot_create_new_edges() -> None:
+    content = "## See Also\n ``` x`y\n\t\t\ttext [[c]]\n\t"
+    assert extract_content_link_targets(content, MemoryService._sanitize_key) == []
+
+
+@pytest.mark.parametrize("whitespace", ["\u00a0", "\u3000"])
+def test_fallback_heading_does_not_strip_non_commonmark_whitespace(whitespace) -> None:
+    content = f"## See Also{whitespace}\n- real"
+    assert MemoryService._authored_see_also_lines(content) == []
+    assert extract_content_link_targets(content, MemoryService._sanitize_key) == []
+
+
+def test_fallback_inline_marker_retains_main_see_also_edges() -> None:
+    content = "## See Also\n```npm i``` installs it.\n- [[first]]\n- second"
+    assert extract_content_link_targets(content, MemoryService._sanitize_key) == []
+
+
+def test_fallback_repeated_and_distinct_blocks_keep_all_markers_across_contents() -> None:
+    first = "## See Also\n````\n```bash\nnpm i\n```\n````"
+    second = "## See Also\n````\n```python\nprint()\n```\n````"
+    assert MemoryService._authored_see_also_lines(first, second, first) == (
+        first.splitlines()[1:] + second.splitlines()[1:] + first.splitlines()[1:]
+    )
+
+
 @pytest.mark.parametrize("related_keys", [(), ("other",)])
 def test_compile_preserves_repeated_fence_markers_and_blank_lines(
     tmp_path, isolated_memory_db, monkeypatch, related_keys
@@ -276,6 +396,21 @@ def test_compile_preserves_repeated_fence_markers_and_blank_lines(
     stored = _run(service.store(content, scope="global", key="source"))
     assert _run(service.compact(key="source"))["source"] == "applied"
     assert fenced in _see_also_section(stored.file_path)
+
+
+def test_repeated_store_and_compile_keeps_identical_fenced_blocks(
+    tmp_path, isolated_memory_db, monkeypatch
+) -> None:
+    _enable_content_links(monkeypatch)
+    service = MemoryService(base_dir=tmp_path, db_engine=isolated_memory_db)
+    _identity_compile_stubs(service, monkeypatch, isolated_memory_db)
+    _run(service.store("Other", scope="global", key="other"))
+    block = "```text\nkeep once\n```"
+    entry = f"Fact.\n\n## See Also\n- [[other]]\n{block}"
+    for repetition in range(1, 4):
+        stored = _run(service.store(entry, scope="global", key="source"))
+        assert _run(service.compact(key="source"))["source"] == "applied"
+        assert _see_also_section(stored.file_path).count(block) == repetition
 
 
 def test_sentence_case_heading_survives_compact_with_setting_off(
