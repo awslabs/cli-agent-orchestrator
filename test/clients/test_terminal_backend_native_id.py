@@ -39,8 +39,11 @@ def test_create_stores_a_backend_native_id_and_get_reads_it(native_id_home):
 
 def test_omitted_or_blank_native_id_is_absent(native_id_home):
     db_mod.create_terminal("omit0001", "cao-s", "w-1", "claude_code")
-    db_mod.create_terminal("blank002", "cao-s", "w-2", "claude_code", backend_native_id="  ")
+    blank = db_mod.create_terminal(
+        "blank002", "cao-s", "w-2", "claude_code", backend_native_id="  "
+    )
 
+    assert blank["backend_native_id"] is None
     assert db_mod.get_terminal_backend_native_id("omit0001") is None
     assert db_mod.get_terminal_backend_native_id("blank002") is None
     assert db_mod.get_terminal_backend_native_id("missing3") is None

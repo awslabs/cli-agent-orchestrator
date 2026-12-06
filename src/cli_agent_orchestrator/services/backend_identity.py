@@ -40,3 +40,33 @@ def bind_stored_native_terminal_id(terminal_id: str) -> None:
     native_id = get_terminal_backend_native_id(str(terminal_id))
     if native_id:
         get_backend().remember_native_terminal_id(str(terminal_id), native_id)
+
+
+def herdr_lacks_recorded_id(terminal_id: str) -> bool:
+    """True when the live backend is herdr and this terminal has no herdr id.
+
+    A herdr snapshot never carries the CAO id, so without the id recorded at
+    create the probe cannot prove absence. That missing id is permanent for a
+    terminal created before the upgrade. A caller that fails the whole session
+    on ``UNKNOWN`` must skip the row instead of raising.
+    """
+    if not terminal_id:
+        return False
+    from cli_agent_orchestrator.backends.registry import get_backend
+
+    backend = get_backend()
+    if type(backend).__name__ != "HerdrBackend":
+        return False
+    native_id = backend.native_terminal_id(str(terminal_id))
+    return not isinstance(native_id, str) or not native_id.strip()
+
+
+def forget_bound_native_terminal_id(terminal_id: str) -> None:
+    """Drop the in-process native-id pair after the terminal is torn down."""
+    if not terminal_id:
+        return
+    from cli_agent_orchestrator.backends.registry import get_backend
+
+    forget = getattr(get_backend(), "forget_native_terminal_id", None)
+    if callable(forget):
+        forget(str(terminal_id))
