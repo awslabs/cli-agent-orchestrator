@@ -25,10 +25,6 @@ function writeDraft(terminalId: string, text: string) {
 
 // Text answers, as the label shown and the text sent.
 const ANSWERS: { label: string; name: string; text: string }[] = [
-  { label: '1', name: 'Answer 1', text: '1' },
-  { label: '2', name: 'Answer 2', text: '2' },
-  { label: '3', name: 'Answer 3', text: '3' },
-  { label: '4', name: 'Answer 4', text: '4' },
   { label: 'y', name: 'Answer y', text: 'y' },
   { label: 'n', name: 'Answer n', text: 'n' },
   { label: 'p', name: 'Answer p', text: 'p' },
@@ -60,7 +56,6 @@ export function MessageBar({ terminalId, waiting, statusGeneration, onSent, onWa
   const [sending, setSending] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [answeredGeneration, setAnsweredGeneration] = useState<number | null>(null)
-  const [navigatedGeneration, setNavigatedGeneration] = useState<number | null>(null)
   const [options, setOptions] = useState<string[]>([])
   const shownFor = useRef(terminalId)
 
@@ -80,7 +75,6 @@ export function MessageBar({ terminalId, waiting, statusGeneration, onSent, onWa
     setText(readDraft(terminalId))
     setError(null)
     setAnsweredGeneration(null)
-    setNavigatedGeneration(null)
   }, [terminalId])
 
   const change = (next: string) => {
@@ -106,6 +100,10 @@ export function MessageBar({ terminalId, waiting, statusGeneration, onSent, onWa
         setError(`That answer is not available for this prompt. Accepted answers: ${options.join(', ') || 'none'}; open the live terminal for other answers.`)
         return
       }
+      if (err.status === 422 && err.kind === 'hermes_numbered_answer_unavailable') {
+        setError(errorDetailText(err) || err.message)
+        return
+      }
       const prefix = err.name === 'AbortError' || err.name === 'TypeError' || (err.status ?? 0) >= 500
         ? 'Delivery uncertain; check the terminal before retrying' : 'Could not send'
       setError(`${prefix}: ${errorDetailText(err) || err.message || 'unknown error'}`)
@@ -117,7 +115,7 @@ export function MessageBar({ terminalId, waiting, statusGeneration, onSent, onWa
   const send = () => {
     const message = text.trim()
     if (!message || sending) return
-    if (waiting && (statusGeneration == null || options.length === 0 || (navigatedGeneration === statusGeneration && /^[1-4]$/.test(message)))) return
+    if (waiting && (statusGeneration == null || options.length === 0)) return
     void deliver(async () => {
       if (waiting) {
         await api.answerPrompt(terminalId, { answer: message }, statusGeneration!)
@@ -129,13 +127,13 @@ export function MessageBar({ terminalId, waiting, statusGeneration, onSent, onWa
   }
 
   const label = waiting ? 'Answer for the agent' : 'Message to the agent'
-  const menuHint = waiting && (statusGeneration == null || options.length === 0 || (navigatedGeneration === statusGeneration && options.every(option => /^[1-4]$/.test(option))))
+  const menuHint = waiting && (statusGeneration == null || options.length === 0)
 
   return (
     <div className="shrink-0 border-t border-gray-800 bg-gray-900 px-3 pt-2 pb-[max(0.5rem,env(safe-area-inset-bottom))]">
       {waiting && statusGeneration != null && answeredGeneration !== statusGeneration && (
         <div role="group" aria-label="Quick replies" className="-mx-3 mb-2 flex flex-nowrap gap-2 overflow-x-auto overscroll-x-contain px-3">
-          {ANSWERS.filter(a => options.includes(a.text) && !(navigatedGeneration === statusGeneration && /^[1-4]$/.test(a.text))).map(a => (
+          {ANSWERS.filter(a => options.includes(a.text)).map(a => (
             <button key={a.name} type="button" aria-label={a.name} disabled={sending} className={CHIP}
               onClick={() => void deliver(async () => {
                 await api.answerPrompt(terminalId, { answer: a.text }, statusGeneration)
@@ -148,7 +146,6 @@ export function MessageBar({ terminalId, waiting, statusGeneration, onSent, onWa
             <button key={k.name} type="button" aria-label={k.name} disabled={sending} className={`${CHIP} text-gray-300`}
               onClick={() => void deliver(async () => {
                 await api.answerPrompt(terminalId, { key: k.key }, statusGeneration)
-                if (k.key === 'Up' || k.key === 'Down') setNavigatedGeneration(statusGeneration)
                 if (k.key !== 'Up' && k.key !== 'Down') setAnsweredGeneration(statusGeneration)
               }, false)}>
               {k.label}

@@ -41,7 +41,6 @@ Three kinds of test live here, and all are load-bearing:
 import re
 from dataclasses import dataclass
 from test.security.redos_analysis import (
-    count_steps,
     first_superlinear,
     input_shapes,
     instrumented_steps,
@@ -54,7 +53,6 @@ from typing import Optional, Union
 import pytest
 
 from cli_agent_orchestrator.providers import codex, kimi_cli, minimax_code
-from cli_agent_orchestrator.services import prompt_answer_service
 from cli_agent_orchestrator.utils import text as text_utils
 from cli_agent_orchestrator.utils.text import strip_terminal_escapes
 
@@ -117,13 +115,6 @@ CASES = [
     Case("kimi BULLET_LINE_PATTERN", kimi_cli.BULLET_LINE_PATTERN, "match"),
 ]
 SLOW_BEFORE = [case for case in CASES if case.old is not None]
-
-
-@pytest.mark.parametrize("pattern_name", ["HERMES_CHIP_PATTERN", "HERMES_CURSOR_PATTERN"])
-def test_hermes_picker_patterns_fit_step_budget(pattern_name):
-    pattern = getattr(prompt_answer_service, pattern_name)
-    for line in (" " * 240 + "x", "│" + " " * 239 + "x", " " * 240 + "1. One"):
-        assert count_steps(pattern, line, mode="finditer", budget=100000, verify=False) < 100000
 
 
 def _shapes(case: Case) -> list[tuple[str, str]]:

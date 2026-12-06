@@ -7,9 +7,10 @@
   can truncate earlier bytes (`services/terminal_service.py:get_output`). The live
   terminal remains available separately (`web/src/components/mobile/AgentDetail.tsx`).
 - Prompt chips are offered only for recognized provider/prompt combinations:
-  Hermes numbered clarify choices (not free-text Other) and once approval, and Codex's verified approval modal
-  shortcuts. Claude Code menus and unknown prompts have no answer chips; users
-  must use arrow keys and Enter or Esc to refuse in the live terminal when phone answers are unavailable. While waiting, typed answers
+  Hermes once approval and Codex's verified approval modal
+  shortcuts. Hermes numbered prompts, Claude Code menus and unknown prompts have no answer chips;
+  Hermes numbered prompts use the phone's arrow keys and Enter, or Esc to refuse.
+  One-tap number answers are not part of this change; the live terminal remains available. While waiting, typed answers
   use guarded `/answer` only for mapped prompts; it refuses unmapped answers
   with 422. Backends without a status generation direct phone users to the live terminal instead of offering unusable controls. Phone messages when not waiting use `/input` with a waiting-status
   guard; a 409 prompts the agent view to refresh and use the answer controls.
@@ -20,7 +21,7 @@
   Tabs have their own hash routes.
 - When the terminal waits for an answer and reports a status generation, tap a
   supported prompt chip; committing answers hide chips until the prompt
-  generation changes; navigation arrows hide the digit chips for that generation.
+  generation changes; navigation arrows remain available for numbered Hermes prompts.
 
 ## How to drive it
 
@@ -29,7 +30,7 @@ uv run --python 3.12 --all-extras pytest -q -o addopts='' -p no:cacheprovider te
 ```
 
 Expect the provider, stale-prompt, double-tap and write-scope cases to pass.
-Observed on this branch: `62 passed, 2 warnings in 1.85s` (pytest command above;
+Observed on this branch: `40 passed, 2 warnings in 1.01s` (pytest command above with the isolated test temp root;
 warnings from existing Pydantic model config deprecations).
 With Node installed, run `cd web && npm test -- --run src/test/message-bar.test.tsx src/test/latest-output.test.tsx`.
 

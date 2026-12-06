@@ -41,7 +41,7 @@ describe('MessageBar', () => {
     expect(screen.getByText(/Answering from the phone is not available on this backend/)).toBeInTheDocument()
   })
   beforeEach(() => {
-    vi.spyOn(api, 'getPromptOptions').mockResolvedValue({ answers: ['1', '2', '3', '4', 'o'] })
+    vi.spyOn(api, 'getPromptOptions').mockResolvedValue({ answers: ['o'] })
   })
   it('sends the typed message and clears the field and its draft', async () => {
     const send = vi.spyOn(api, 'sendInput').mockResolvedValue({ success: true })
@@ -131,18 +131,18 @@ describe('MessageBar', () => {
     vi.spyOn(api, 'answerPrompt').mockRejectedValue(Object.assign(new Error('unsupported'), { status: 422, kind: 'unsupported_prompt_answer' }))
     render(<MessageBar terminalId="review01" waiting statusGeneration={7} />)
     await settle()
-    fireEvent.click(screen.getByRole('button', { name: 'Answer 2' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Approve once' }))
     await settle()
-    expect(screen.getByRole('alert')).toHaveTextContent('1, 2, 3, 4, o')
+    expect(screen.getByRole('alert')).toHaveTextContent('o')
   })
 
   it('binds a quick reply to the visible generation and hides chips after sending', async () => {
     const answer = vi.spyOn(api, 'answerPrompt').mockResolvedValue({ success: true })
     const { rerender } = render(<MessageBar terminalId="review01" waiting statusGeneration={7} />)
     await settle()
-    fireEvent.click(screen.getByRole('button', { name: 'Answer 2' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Approve once' }))
     await settle()
-    expect(answer).toHaveBeenCalledWith('review01', { answer: '2' }, 7)
+    expect(answer).toHaveBeenCalledWith('review01', { answer: 'o' }, 7)
     expect(screen.queryByRole('group', { name: 'Quick replies' })).toBeNull()
     rerender(<MessageBar terminalId="review01" waiting statusGeneration={8} />)
     expect(screen.getByRole('group', { name: 'Quick replies' })).toBeInTheDocument()
@@ -205,19 +205,6 @@ describe('MessageBar', () => {
     expect(screen.getByRole('button', { name: 'Answer n' })).toBeInTheDocument()
   })
 
-  it('hides relative digit chips after navigation at the same generation', async () => {
-    vi.spyOn(api, 'answerPrompt').mockResolvedValue({ success: true })
-    const { rerender } = render(<MessageBar terminalId="review01" waiting statusGeneration={7} />)
-    await settle()
-    fireEvent.click(screen.getByRole('button', { name: 'Press Down' }))
-    await settle()
-    expect(screen.queryByRole('button', { name: 'Answer 1' })).toBeNull()
-    expect(screen.getByRole('button', { name: 'Press Enter' })).toBeInTheDocument()
-    rerender(<MessageBar terminalId="review01" waiting statusGeneration={8} />)
-    await settle()
-    expect(screen.getByRole('button', { name: 'Answer 1' })).toBeInTheDocument()
-  })
-
   it('renders the mapped Codex p shortcut', async () => {
     vi.mocked(api.getPromptOptions).mockResolvedValue({ answers: ['y', 'n', 'p'] })
     render(<MessageBar terminalId="review01" waiting statusGeneration={7} />)
@@ -246,23 +233,31 @@ describe('MessageBar', () => {
     expect(screen.getByRole('button', { name: 'Press Down' })).toBeInTheDocument()
   })
 
-  it('shows Hermes choice four when the server maps it', async () => {
+  it('shows navigation keys and menu guidance for a Hermes numbered prompt without mapped answers', async () => {
+    vi.mocked(api.getPromptOptions).mockResolvedValue({ answers: [] })
     render(<MessageBar terminalId="review01" waiting statusGeneration={7} />)
     await settle()
-    expect(screen.getByRole('button', { name: 'Answer 4' })).toBeInTheDocument()
+    for (const name of ['Press Up', 'Press Down', 'Press Enter', 'Press Esc']) {
+      expect(screen.getByRole('button', { name })).toBeInTheDocument()
+    }
+    expect(screen.queryByRole('button', { name: /Answer [1-4]/ })).toBeNull()
+    expect(screen.getByText(/use the arrow keys and Enter, or Esc to refuse/)).toBeInTheDocument()
   })
 
-  it('shows the Hermes cursor conflict and keeps the chips available', async () => {
-    vi.spyOn(api, 'answerPrompt').mockRejectedValue(Object.assign(new Error('conflict'), {
-      status: 409,
-      detail: 'Cannot verify the Hermes picker cursor; open the live terminal',
+  it('shows the Hermes numbered-answer refusal and keeps the keys available', async () => {
+    vi.spyOn(api, 'answerPrompt').mockRejectedValue(Object.assign(new Error('unavailable'), {
+      status: 422,
+      kind: 'hermes_numbered_answer_unavailable',
+      detail: 'Use the arrow keys and Enter, or open the live terminal.',
     }))
     render(<MessageBar terminalId="review01" waiting statusGeneration={7} />)
     await settle()
-    fireEvent.click(screen.getByRole('button', { name: 'Answer 2' }))
+    fireEvent.change(screen.getByRole('textbox', { name: 'Answer for the agent' }), { target: { value: '2' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
     await settle()
-    expect(screen.getByRole('alert')).toHaveTextContent('Could not send: Cannot verify the Hermes picker cursor; open the live terminal')
-    expect(screen.getByRole('button', { name: 'Answer 2' })).toBeInTheDocument()
+    expect(screen.getByRole('alert')).toHaveTextContent('Use the arrow keys and Enter, or open the live terminal.')
+    expect(screen.getByRole('button', { name: 'Press Down' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Press Enter' })).toBeInTheDocument()
   })
 
   it('becomes an answer bar with quick replies while the agent waits', async () => {
