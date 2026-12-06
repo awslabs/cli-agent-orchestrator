@@ -345,8 +345,9 @@ class OpenCodeCliProvider(BaseProvider):
         """Build the 120s init timeout.
 
         This is the path where the wait ended without a ready OpenCode and the
-        startup check did not already raise. English bash or zsh "command not
-        found" text raises ProviderExitedError instead, as does a launch shell
+        startup check did not already raise. English bash or zsh text that
+        names opencode ("opencode: command not found", "command not found:
+        opencode") raises ProviderExitedError instead, as does a launch shell
         that outlasts the short startup grace. When the shell is still in
         front, the message says OpenCode never replaced it.
         """
@@ -366,7 +367,8 @@ class OpenCodeCliProvider(BaseProvider):
         return bool(
             re.search(
                 r"(?im)^\s*(?:ERROR\s*$|Error:|Unrecognized flag:|Unknown (?:argument|option):|"
-                r"USAGE\s*$|Usage:\s+opencode)|command not found|not found:\s*opencode",
+                r"USAGE\s*$|Usage:\s+opencode)|opencode:\s*command not found|"
+                r"not found:\s*opencode",
                 output,
             )
         )

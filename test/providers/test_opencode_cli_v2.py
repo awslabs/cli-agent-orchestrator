@@ -669,11 +669,27 @@ async def test_startup_fails_fast_after_takeover_returns_to_shell():
 
 
 @pytest.mark.asyncio
+async def test_a_child_command_not_found_does_not_abort_a_live_opencode():
+    """A child of OpenCode printing "command not found" is not a missing binary."""
+    p = provider()
+    p._shell_baseline = "bash"
+    p._startup_history = "user@host ~ % "
+    with patch("cli_agent_orchestrator.providers.opencode_cli.get_backend") as backend:
+        backend.return_value.get_pane_current_command.return_value = "opencode"
+        backend.return_value.get_history.return_value = (
+            "user@host ~ % opencode\nsh: rg: command not found\n"
+        )
+        await p._check_startup()
+    assert p._opencode_took_over is True
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "output",
     [
         "bash: opencode: command not found",
         "zsh: command not found: opencode",
+        "opencode: command not found",
     ],
 )
 async def test_startup_fails_fast_on_shell_command_not_found(output):
