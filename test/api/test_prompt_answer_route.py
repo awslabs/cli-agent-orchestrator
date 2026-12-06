@@ -499,12 +499,29 @@ def test_keys_allowlist_and_mutual_exclusivity(client):
 
 def test_concurrent_double_tap_sends_only_once(client):
     from concurrent.futures import ThreadPoolExecutor
+    from contextlib import contextmanager
     from threading import Event
-    from time import sleep
+
+    from cli_agent_orchestrator.api.main import _hold_prompt_answer_lock
 
     started = Event()
+    second_acquiring = Event()
     release = Event()
-    with patch("cli_agent_orchestrator.api.main.terminal_service") as service:
+    acquire_count = 0
+
+    @contextmanager
+    def observed_lock(terminal_id):
+        nonlocal acquire_count
+        acquire_count += 1
+        if acquire_count == 2:
+            second_acquiring.set()
+        with _hold_prompt_answer_lock(terminal_id):
+            yield
+
+    with (
+        patch("cli_agent_orchestrator.api.main.terminal_service") as service,
+        patch("cli_agent_orchestrator.api.main._hold_prompt_answer_lock", observed_lock),
+    ):
         service.get_terminal.return_value = {
             "status": "waiting_user_answer",
             "provider": "hermes",
@@ -529,8 +546,10 @@ def test_concurrent_double_tap_sends_only_once(client):
                 "/terminals/abcd1234/answer",
                 json={"answer": "o", "status_generation": 7},
             )
-            sleep(0.1)
-            release.set()
+            try:
+                assert second_acquiring.wait(5)
+            finally:
+                release.set()
             assert sorted([first.result().status_code, second.result().status_code]) == [200, 409]
         service.dispatch_input.assert_called_once()
 
