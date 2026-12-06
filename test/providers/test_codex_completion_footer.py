@@ -1267,6 +1267,68 @@ def test_captured_bordered_completed_status_and_extraction():
     assert "─" not in result
 
 
+@pytest.mark.parametrize("separator", [[], [""]], ids=["adjacent", "blank"])
+def test_background_notice_above_bordered_composer(separator):
+    border = "─" * 40
+    frame = [
+        "› Task",
+        "• The task is complete.",
+        "  Worked for 2s • 4:19 PM",
+        BACKGROUND_NOTICE,
+        *separator,
+        border,
+        COMPOSER,
+        border,
+        STATUS_BAR,
+        SHORTCUTS_BAR,
+    ]
+    provider = footer_provider((0, 174, 0))
+    assert provider.get_status_from_screen(frame) == TerminalStatus.COMPLETED
+    assert provider.extract_last_message_from_script("\n".join(frame)) == "• The task is complete."
+
+
+@pytest.mark.parametrize("bordered", [False, True], ids=["unbordered", "bordered"])
+@pytest.mark.parametrize("padding", ["", "  \t "], ids=["empty", "whitespace"])
+@pytest.mark.parametrize("notice", [False, True], ids=["no-notice", "notice"])
+def test_completed_composer_with_trailing_viewport_rows(bordered, padding, notice):
+    border = "─" * 40
+    composer = [border, COMPOSER, border] if bordered else [COMPOSER]
+    response = "• The task is complete.\n\n  Indented  detail."
+    frame = [
+        "› Task",
+        *response.split("\n"),
+        "  Worked for 2s • 4:19 PM",
+        *([BACKGROUND_NOTICE] if notice else []),
+        *composer,
+        STATUS_BAR,
+        SHORTCUTS_BAR,
+        *([padding] * 25),
+    ]
+    provider = footer_provider((0, 174, 0))
+    assert provider.get_status_from_screen(frame) == TerminalStatus.COMPLETED
+    assert provider.extract_last_message_from_script("\n".join(frame)) == response
+
+
+@pytest.mark.parametrize("padding", [[], [" \t "] * 25], ids=["none", "viewport"])
+def test_bordered_background_notice_without_footer_is_preserved(padding):
+    border = "─" * 40
+    body = ["› Task", "• The task is complete.", BACKGROUND_NOTICE]
+    frame = [*body, border, COMPOSER, border, STATUS_BAR, SHORTCUTS_BAR, *padding]
+    provider = footer_provider((0, 174, 0))
+    assert _body_rows("\n".join(frame).rstrip()) == body
+    assert provider.get_status_from_screen(frame) != TerminalStatus.COMPLETED
+    assert provider.extract_last_message_from_script("\n".join(frame)) == (
+        "• The task is complete.\n" + BACKGROUND_NOTICE
+    )
+
+
+@pytest.mark.parametrize("draft", [["› typed draft"], ["› typed draft", "  continuation"]])
+def test_bordered_typed_draft_is_not_idle_placeholder(draft):
+    border = "─" * 40
+    body = ["› Task", "• Reply", border, *draft, border]
+    assert _compute_tui_footer_cutoff(body + [STATUS_BAR]) == len("\n".join(body))
+
+
 @pytest.mark.parametrize(
     "body,bordered,status,answer",
     [

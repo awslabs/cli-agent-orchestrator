@@ -553,6 +553,22 @@ def _tui_status_bar_start(lines: list[str]) -> Optional[int]:
     return None
 
 
+def _include_background_notice(lines: list[str], start: int) -> int:
+    """Include a notice only when a completion footer immediately precedes it."""
+    notice = start - 1
+    while notice >= 0 and not lines[notice].strip():
+        notice -= 1
+    if notice < 0 or not _BACKGROUND_TERMINALS_RE.fullmatch(lines[notice]):
+        return start
+    preceding = notice - 1
+    while preceding >= 0 and not lines[preceding].strip():
+        preceding -= 1
+    # Bare clocks are ambiguous without the provider version here.
+    if preceding >= 0 and _is_completion_footer(lines[preceding], BARE_CLOCK_FOOTER_VERSIONS[1]):
+        return notice
+    return start
+
+
 def _compute_tui_footer_cutoff(all_lines: list) -> int:
     """Compute the character position where the TUI footer area starts.
 
@@ -587,7 +603,7 @@ def _compute_tui_footer_cutoff(all_lines: list) -> int:
                 all_lines[lower - 1],
             )
         ):
-            return len("\n".join(all_lines[:upper]))
+            return len("\n".join(all_lines[: _include_background_notice(all_lines, upper)]))
 
     # Scan upward from the status bar to include blank lines and the
     # suggestion hint (› with text) that are part of the TUI footer chrome.
@@ -601,18 +617,7 @@ def _compute_tui_footer_cutoff(all_lines: list) -> int:
             footer_start_idx = j
             # A notice without a preceding completion footer could be reply text.
             # This remains a visual heuristic: a reply can imitate both rows.
-            notice_idx = j - 1
-            while notice_idx >= 0 and not all_lines[notice_idx].strip():
-                notice_idx -= 1
-            if notice_idx >= 0 and _BACKGROUND_TERMINALS_RE.fullmatch(all_lines[notice_idx]):
-                preceding = notice_idx - 1
-                while preceding >= 0 and not all_lines[preceding].strip():
-                    preceding -= 1
-                # Bare clocks are ambiguous without the provider version here.
-                if preceding >= 0 and _is_completion_footer(
-                    all_lines[preceding], BARE_CLOCK_FOOTER_VERSIONS[1]
-                ):
-                    footer_start_idx = notice_idx
+            footer_start_idx = _include_background_notice(all_lines, j)
             break
         elif line.startswith("  "):
             # Explore provisionally: these may be response rows during a
@@ -3069,7 +3074,8 @@ class CodexProvider(BaseProvider):
         # the shared strip which also normalises \r and column-1 cursor moves to
         # newlines — this is fed a tmux capture-pane render (already laid out),
         # so the line-based extraction below still anchors correctly.
-        clean_output = strip_terminal_escapes(script_output)
+        # Ignore blank viewport padding when locating the bounded footer tail.
+        clean_output = strip_terminal_escapes(script_output).rstrip()
 
         # Use the same dispatch/footer evidence as status classification so an
         # empty turn returns an actual empty string instead of the CAO annotation.

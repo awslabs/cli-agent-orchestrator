@@ -170,13 +170,12 @@ Unit tests replay captured screens in `test/providers/fixtures/*_output.txt`.
   trimmed 0.174.0 capture and use synthetic cases for active, initial, unbordered,
   and varied-width frames. This is screen-scraping: matching transcript text can
   look identical to chrome, and other border shapes, mismatched borders or unknown
-  placeholders are not established as supported layouts. A replay is not a live
-  Codex or inbox-delivery test.
-  Live verification with Codex CLI 0.174.0 exercised a supervisor,
-  developer, and reviewer using asynchronous `assign` and `send_message`.
-  All three terminals reached `completed`, the final response was
-  extracted without composer chrome, and asynchronous callbacks and
-  worker auto-forwarding succeeded.
+  placeholders are not established as supported layouts. Single-line and multiline
+  typed drafts inside bordered composers are outside the verified contract. A
+  background-terminal notice above the border is excluded when preceded by a
+  completion footer, using the same visual heuristic as unbordered composers.
+  Extraction ignores trailing blank viewport rows when finding the footer.
+  A replay is not a live Codex or inbox-delivery test.
 
 - **`UNKNOWN` right after you send a message is normal.** When Codex shows the user
   message with nothing under it yet, CAO can't tell a redraw from a turn that hasn't drawn
