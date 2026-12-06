@@ -12,6 +12,28 @@ def test_hermes_numbered_clarify_has_no_answer_chips():
     assert prompt_chip_answers("hermes", "Hermes needs your input\n1. One\n2. Two\n3. Three") == []
 
 
+def test_stale_hermes_approval_does_not_offer_once_for_live_yes_no(client):
+    output = (
+        "Choice [o/s/a/D]: o\n✓ Allowed once\nDone\nseparator\nmodel\n"
+        "status\nfooter\nready\nmore\nProceed with action? [y/N]"
+    )
+    assert prompt_chip_answers("hermes", output) == []
+    assert prompt_chip_answers("hermes", output + "\nChoice [o/s/a/D]:") == ["o"]
+    with patch("cli_agent_orchestrator.api.main.terminal_service") as service:
+        service.get_terminal.return_value = {
+            "status": "waiting_user_answer",
+            "provider": "hermes",
+            "status_generation": 7,
+        }
+        service.get_output.return_value = output
+        response = client.post(
+            "/terminals/abcd1234/answer", json={"answer": "o", "status_generation": 7}
+        )
+        assert response.status_code == 422
+        assert response.json()["detail"]["kind"] == "unsupported_prompt_answer"
+        service.dispatch_input.assert_not_called()
+
+
 @pytest.mark.parametrize("answer", ["1", "2", "3", "4"])
 def test_hermes_numbered_digit_refuses_without_spending_generation(client, answer):
     terminal_id = "abcd" + "1234"

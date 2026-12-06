@@ -31,9 +31,13 @@ def validate_answer(answer: str) -> Optional[str]:
 
 def prompt_chip_answers(provider: str, output: str) -> list[str]:
     if provider == "hermes":
+        from cli_agent_orchestrator.providers.hermes import _WAITING_BOTTOM_LINES
         from cli_agent_orchestrator.utils.text import strip_terminal_escapes
 
-        output = strip_terminal_escapes(output)
+        output = "\n".join(
+            line for line in strip_terminal_escapes(output).splitlines()[-30:] if line.strip()
+        ).splitlines()[-_WAITING_BOTTOM_LINES:]
+        output = "\n".join(output)
         clarify = max(output.rfind(marker) for marker in _HERMES_CLARIFY_MARKERS)
         approval = max(
             output.rfind(marker)
