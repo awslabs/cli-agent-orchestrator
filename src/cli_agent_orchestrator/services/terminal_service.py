@@ -45,6 +45,7 @@ from cli_agent_orchestrator.backends.registry import get_backend
 from cli_agent_orchestrator.services.backend_identity import (
     bind_stored_native_terminal_id,
     forget_bound_native_terminal_id,
+    herdr_lacks_recorded_id,
     recorded_native_terminal_id,
 )
 
@@ -7442,7 +7443,13 @@ def dismantle_terminal_runtime(
                 e,
             )
         else:
-            if not exact.reclaimed:
+            # A pre-upgrade herdr row has no id a later retry could learn.
+            # UNKNOWN there is the old ABSENT: the delete proceeds. A recorded
+            # id that comes back UNKNOWN or STILL_PRESENT still defers.
+            if not exact.reclaimed and not (
+                exact.outcome == TerminalCleanupOutcome.UNKNOWN
+                and herdr_lacks_recorded_id(terminal_id)
+            ):
                 runtime_complete = False
                 logger.warning(
                     "Deferred-init terminal %s was not reclaimed exactly (%s: %s); "
