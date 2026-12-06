@@ -2152,7 +2152,10 @@ async def memory_get(
     ),
     include_history: bool = Field(
         default=False,
-        description="Include all available entries newest first, within max_chars.",
+        description=(
+            "Include all available entries last-written first (reverse file order), "
+            "within max_chars."
+        ),
     ),
     max_chars: int = Field(
         default=8000,

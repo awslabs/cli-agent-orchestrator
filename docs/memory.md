@@ -241,7 +241,7 @@ with:
 memory_get(
   key="review-checklist",
   scope="project",         # optional when the key is unique among visible scopes
-  include_history=False,   # optional, include entries newest first
+  include_history=False,   # optional, include entries last-written first
   max_chars=8000           # optional response-body cap
 )
 ```
@@ -251,7 +251,8 @@ unscoped key exists in more than one visible scope it returns
 `ambiguous_scope` with those scopes; a missing key returns `not_found`, and an
 invalid scope returns `invalid_argument` with the allowed scopes. Like an
 explicit MCP recall, a successful get counts as access. Pass
-`include_history=True` to return all available entries newest first. The
+`include_history=True` to return all available entries last-written first
+(reverse file order; an earlier-dated entry can still sit later in the file). The
 `max_chars` cap applies independently to the latest-entry `content` and the
 combined `history` body. `links_out` and `links_in` each return at most five
 links. If the relationship read fails, both link fields are `null` and

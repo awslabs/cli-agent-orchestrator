@@ -3986,7 +3986,7 @@ class MemoryService:
         return result
 
     def _memory_history(self, memory: Memory) -> list[dict[str, str]]:
-        """Return native entries newest-first; vault rows retain recall's body."""
+        """Return native entries last-written first; vault rows retain recall's body."""
         if memory.source_kind != "native":
             return [
                 {
