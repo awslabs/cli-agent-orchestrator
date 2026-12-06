@@ -178,5 +178,7 @@ Tests: `test/backends/` (for example `test_herdr_backend.py`,
   injects its own id as `CAO_TERMINAL_ID`, but `herdr api snapshot` reports a
   herdr-assigned value such as `term_…`. Exact cleanup records that id at
   workspace/tab create and uses it to prove the pane is still present, including
-  after a cao-server restart (`backends/herdr_backend.py`, #1565). Session and
-  tab labels stay reusable and are not used as identity.
+  after a cao-server restart (`backends/herdr_backend.py`, #1565). A terminal
+  with no recorded herdr id cannot be proven absent, so the probe returns
+  UNKNOWN and the row is kept. Session and tab labels stay reusable and are
+  not used as identity.

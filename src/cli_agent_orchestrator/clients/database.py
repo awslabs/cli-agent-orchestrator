@@ -2803,7 +2803,7 @@ def _migrate_terminals_schema() -> None:
                 conn.commit()
                 logger.info("Migration: added identity_verified column to terminals table")
             if "backend_native_id" not in columns:
-                # Herdr-assigned pane identity (and any future backend equivalent)
+                # Herdr's terminal id (the snapshot terminal_id, such as term_…)
                 # recorded at create so exact cleanup still works after restart (#1565).
                 conn.execute("ALTER TABLE terminals ADD COLUMN backend_native_id TEXT")
                 conn.commit()
@@ -2907,6 +2907,7 @@ def create_terminal(
     """
     import json as _json
 
+    stored_native_id = (backend_native_id or "").strip() or None
     with SessionLocal() as db:
         if new_session_incarnation:
             if not session_incarnation_id:
@@ -2947,7 +2948,7 @@ def create_terminal(
             session_incarnation_id=session_incarnation_id,
             initial_delivery_json=_json.dumps(initial_delivery) if initial_delivery else None,
             identity_verified=identity_verified,
-            backend_native_id=backend_native_id or None,
+            backend_native_id=stored_native_id,
         )
         db.add(terminal)
         if idempotency_key:
@@ -2995,7 +2996,7 @@ def create_terminal(
             "deferred_init_runtime_reclaimed": False,
             "session_incarnation_id": session_incarnation_id,
             "identity_verified": identity_verified,
-            "backend_native_id": backend_native_id or None,
+            "backend_native_id": stored_native_id,
         }
 
 

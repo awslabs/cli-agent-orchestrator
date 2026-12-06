@@ -44,6 +44,7 @@ from cli_agent_orchestrator.backends.base import (
 from cli_agent_orchestrator.backends.registry import get_backend
 from cli_agent_orchestrator.services.backend_identity import (
     bind_stored_native_terminal_id,
+    forget_bound_native_terminal_id,
     recorded_native_terminal_id,
 )
 
@@ -7548,6 +7549,8 @@ def dismantle_terminal_runtime(
     # ``deferred_init_runtime_reclaimed`` marker when this is True, so anything
     # short of "exactly DELETED or ABSENT, and every other step succeeded" stays
     # retryable instead of being recorded as reclaimed.
+    if runtime_complete:
+        forget_bound_native_terminal_id(terminal_id)
     return runtime_complete
 
 
@@ -7585,6 +7588,8 @@ def delete_terminal_row(
     # orphan sidecar after DELETE has already returned.
     with _DEFERRED_INIT_SIDECAR_LOCK:
         deleted = db_delete_terminal(terminal_id, end_reason=end_reason)
+        if deleted:
+            forget_bound_native_terminal_id(terminal_id)
         # Sidecars are keyed by terminal id and are safe to remove even when the
         # DB row was already deleted by another lifecycle owner.
         _delete_deferred_failure_fallback(terminal_id)
