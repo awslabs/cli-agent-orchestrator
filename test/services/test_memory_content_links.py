@@ -155,7 +155,7 @@ def test_indented_see_also_heading_is_not_a_section() -> None:
 def test_see_also_heading_with_trailing_whitespace_recall_and_compile(
     tmp_path, isolated_memory_db, monkeypatch, whitespace
 ) -> None:
-    """Pin authored-section retention and generated-block replacement across compiles."""
+    """Regress authored-section retention and generated-block replacement across compiles."""
     from cli_agent_orchestrator.services import settings_service
 
     monkeypatch.setattr(settings_service, "is_memory_content_links_enabled", lambda: False)
@@ -188,6 +188,7 @@ def test_see_also_heading_with_trailing_whitespace_recall_and_compile(
 def test_existing_behavior_exact_see_also_hidden_when_older_entry_has_trailing_heading(
     tmp_path, isolated_memory_db, monkeypatch
 ) -> None:
+    """Preserve main's exact-section recall behavior, absent from the PR base."""
     from cli_agent_orchestrator.services import settings_service
 
     monkeypatch.setattr(settings_service, "is_memory_content_links_enabled", lambda: False)
@@ -207,6 +208,55 @@ def test_existing_behavior_exact_see_also_hidden_when_older_entry_has_trailing_h
     )
     assert "New fact." in source.content
     assert "Authored context for [[t]]" not in source.content
+
+
+@pytest.mark.parametrize("related_keys", [(), ("other",)])
+@pytest.mark.parametrize("older_trailing_heading", [False, True])
+def test_compact_exact_authored_see_also_with_or_without_related_targets(
+    tmp_path, isolated_memory_db, monkeypatch, related_keys, older_trailing_heading
+) -> None:
+    from cli_agent_orchestrator.services import settings_service
+
+    monkeypatch.setattr(settings_service, "is_memory_content_links_enabled", lambda: False)
+    service = MemoryService(base_dir=tmp_path, db_engine=isolated_memory_db)
+    _identity_compile_stubs(service, monkeypatch, isolated_memory_db, related_keys=related_keys)
+    if related_keys:
+        _run(service.store("Other fact.", scope="global", key="other"))
+    older = "Old fact.\n\n## See Also \n- note" if older_trailing_heading else "Old fact."
+    _run(service.store(older, scope="global", key="source"))
+    stored = _run(
+        service.store(
+            "New fact.\n\n## See Also\n- Authored context for [[t]]",
+            scope="global",
+            key="source",
+        )
+    )
+    assert _run(service.compact(key="source"))["source"] == "applied"
+    compiled = Path(stored.file_path).read_text(encoding="utf-8")
+    assert ("## See Also\n- Authored context for [[t]]" in compiled) == (not related_keys)
+
+
+def test_compact_removes_stale_generated_link_when_targets_drop_to_zero(
+    tmp_path, isolated_memory_db, monkeypatch
+) -> None:
+    from cli_agent_orchestrator.services import settings_service
+
+    monkeypatch.setattr(settings_service, "is_memory_content_links_enabled", lambda: False)
+    service = MemoryService(base_dir=tmp_path, db_engine=isolated_memory_db)
+    _identity_compile_stubs(service, monkeypatch, isolated_memory_db, related_keys=("other",))
+    _run(service.store("Other fact.", scope="global", key="other"))
+    stored = _run(service.store("Fact.\n\n## See Also \n- note", scope="global", key="source"))
+    assert _run(service.compact(key="source"))["source"] == "applied"
+    assert "- [other](../global/other.md)" in Path(stored.file_path).read_text(encoding="utf-8")
+    _identity_compile_stubs(service, monkeypatch, isolated_memory_db, related_keys=())
+    assert _run(service.compact(key="source"))["source"] == "applied"
+    assert "- [other](../global/other.md)" not in Path(stored.file_path).read_text(encoding="utf-8")
+
+
+def test_strip_exact_see_also_removes_whitespace_only_line_before_section() -> None:
+    assert (
+        MemoryService._strip_exact_see_also("a\n  \n## See Also\n- [x](../global/x.md)\n") == "a\n"
+    )
 
 
 def test_recall_without_see_also_does_not_load_content_link_settings(
@@ -232,6 +282,7 @@ def test_recall_without_see_also_does_not_load_content_link_settings(
 def test_trailing_see_also_recall_modes(
     tmp_path, isolated_memory_db, monkeypatch, mode, links_enabled
 ) -> None:
+    """Guard against recall mutants; all four cases also pass on the PR base."""
     from cli_agent_orchestrator.services import settings_service
 
     monkeypatch.setattr(settings_service, "is_memory_content_links_enabled", lambda: links_enabled)

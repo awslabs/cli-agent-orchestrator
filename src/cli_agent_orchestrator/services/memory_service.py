@@ -1796,12 +1796,14 @@ class MemoryService:
         if not content_links_enabled and self._has_trailing_see_also_heading(
             pre_append_content + "\n" + new_entry
         ):
-            compiled_content = self._strip_exact_see_also(compiled_content)
             see_also = self._render_see_also(
                 see_also_targets, topic_scope=scope, topic_scope_id=scope_id
             )
             if see_also:
+                compiled_content = self._strip_exact_see_also(compiled_content)
                 compiled_content = compiled_content.rstrip("\n") + "\n\n" + see_also
+            else:
+                compiled_content = self._strip_exact_see_also(compiled_content, generated_only=True)
         elif authored_lines or see_also_targets:
             see_also = self._render_see_also(
                 [target for target in see_also_targets if target not in authored_targets],
@@ -2122,18 +2124,30 @@ class MemoryService:
         return rendered
 
     @staticmethod
-    def _strip_exact_see_also(content: str) -> str:
+    def _strip_exact_see_also(content: str, *, generated_only: bool = False) -> str:
         from cli_agent_orchestrator.services.memory_content_links import see_also_sections
+        from cli_agent_orchestrator.services.wiki_compiler import SEE_ALSO_LINK_RE
 
         lines = content.splitlines()
-        excluded = {
-            index
-            for start, end, _ in see_also_sections(lines)
-            if lines[start] == "## See Also"
-            for index in range(start, end)
-        }
-        retained = (line for index, line in enumerate(lines) if index not in excluded)
-        return "\n".join(retained).rstrip("\n") + "\n"
+        excluded: set[int] = set()
+        for start, end, body in see_also_sections(lines):
+            if lines[start] != "## See Also":
+                continue
+            if not generated_only:
+                excluded.update(range(start, end))
+                continue
+            generated = {
+                index for index in body if SEE_ALSO_LINK_RE.fullmatch(lines[index].strip())
+            }
+            excluded.update(generated)
+            if not any(
+                lines[index].strip() for index in range(start + 1, end) if index not in generated
+            ):
+                excluded.update(range(start, end))
+        retained = [line for index, line in enumerate(lines) if index not in excluded]
+        while retained and not retained[-1].strip():
+            retained.pop()
+        return "\n".join(retained) + "\n"
 
     @staticmethod
     def _strip_generated_see_also(content: str) -> str:

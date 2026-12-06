@@ -572,8 +572,10 @@ entry headings. With content links on, recall also hides sections headed by `## 
 with trailing spaces or a tab. With content links off (the default), recall retains authored
 lines under those trailing-whitespace headings but removes generated-shape links and a heading
 left empty by their removal. Compilation with links off passes authored sections to the model,
-which may rewrite them, and replaces the exact generated block on each compile. To load related
-topics with the recalled results, call `memory_recall(include_related=true)`.
+which may rewrite them. When the topic has a trailing-whitespace `## See Also` heading,
+compilation replaces every exact `## See Also` section if there are active targets; without
+targets, it removes generated-shape links from exact sections but keeps authored lines. To
+load related topics with the recalled results, call `memory_recall(include_related=true)`.
 
 Set `memory.parser.lenient` to `false` to restore the legacy behavior, where a topic without
 a canonical entry heading is skipped:
