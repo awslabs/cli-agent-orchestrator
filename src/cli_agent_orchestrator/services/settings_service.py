@@ -857,6 +857,14 @@ def get_memory_settings() -> Dict[str, Any]:
             "enabled": env_lifecycle.strip().lower() in ("1", "true", "yes"),
         }
 
+    env_supersede = os.environ.get("CAO_MEMORY_SUPERSEDE_AUTO")
+    if env_supersede is not None and env_supersede.strip():
+        supersede = result.get("supersede", {})
+        result["supersede"] = {
+            **(supersede if isinstance(supersede, dict) else {}),
+            "auto": env_supersede.strip().lower() in ("1", "true", "yes", "on"),
+        }
+
     env_content_links = os.environ.get("CAO_MEMORY_RELATIONSHIPS_CONTENT_LINKS")
     if env_content_links is not None and env_content_links.strip():
         relationships = result.get("relationships", {})

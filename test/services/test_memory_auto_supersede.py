@@ -167,6 +167,66 @@ def test_restore_reinstates_prior_type_and_tags_and_reverse_hint(service):
     assert (recalled.content, recalled.memory_type, recalled.tags) == ("B.", "feedback", "beta")
 
 
+def test_malformed_header_never_produces_a_restorable_hint(service):
+    original = run(
+        service.store("A.", key="relay", scope="global", memory_type="user", tags="keep")
+    )
+    path = Path(original.file_path)
+    path.write_text(path.read_text().replace(" -->\n", " --> \n", 1))
+    revised = run(service.store("B.", key="relay", scope="global", memory_type="feedback"))
+    assert revised.superseded == []
+    text = path.read_text()
+    sections = service._topic_sections(text)
+    version = service._section_version(sections, 0, original.id)
+    result = run(service.restore("relay", scope="global", version=version))
+    assert result["error_kind"] == "metadata_unavailable"
+    assert path.read_text() == text
+
+
+def test_retried_restore_returns_reverse_hint(service):
+    run(service.store("A.", key="relay", scope="global"))
+    revised = run(service.store("B.", key="relay", scope="global"))
+    version = version_from(revised)
+    first = run(service.restore("relay", scope="global", version=version))
+    retry = run(service.restore("relay", scope="global", version=version))
+    assert retry["restored"] == "already_restored"
+    assert retry["reverse_undo"] == first["reverse_undo"]
+
+
+def test_retried_restore_refuses_malformed_header_without_metadata(service):
+    run(service.store("A.", key="relay", scope="global"))
+    revised = run(service.store("B.", key="relay", scope="global"))
+    version = version_from(revised)
+    run(service.restore("relay", scope="global", version=version))
+    path = Path(revised.file_path)
+    text = path.read_text()
+    text = text.replace(" -->\n", " --> \n", 1)
+    text = "\n".join(line for line in text.split("\n") if "memory-version:" not in line)
+    path.write_text(text)
+    result = run(service.restore("relay", scope="global", version=version))
+    assert result["error_kind"] == "metadata_unavailable"
+    assert path.read_text() == text
+
+
+def test_unchanged_write_racing_restore_keeps_hint_valid(service, monkeypatch):
+    run(service.store("A.", key="relay", scope="global"))
+    revised = run(service.store("B.", key="relay", scope="global"))
+    original_store = service.store
+    raced = False
+
+    async def racing_store(content, **kwargs):
+        nonlocal raced
+        if not raced:
+            raced = True
+            await original_store("B.", key="relay", scope="global")
+        return await original_store(content, **kwargs)
+
+    monkeypatch.setattr(service, "store", racing_store)
+    result = run(service.restore("relay", scope="global", version=version_from(revised)))
+    assert result["restored"] == "previous_version"
+    assert run(service.recall(scope="global"))[0].content == "A."
+
+
 def test_restore_losing_to_new_store_reports_stale_version(service, monkeypatch):
     run(service.store("A.", key="relay", scope="global"))
     revised = run(service.store("B.", key="relay", scope="global"))

@@ -331,9 +331,12 @@ intact. The version hint includes a timestamp, entry ordinal and digest of the
 topic ID and entry content,
 so hints cannot be used for another note. Unchanged repeated writes do not invalidate
 an earlier hint. Repeating the request returns `already_restored` without another
-write; a later different replacement makes an old hint return `stale_version`.
+write and returns the same `reverse_undo` hint; a later different replacement
+makes an old hint return `stale_version`.
 Restore reinstates previous type and tags when their version metadata is present;
-otherwise it uses the current values and returns `metadata_restored: false`. It returns a
+otherwise it uses the current values and returns `metadata_restored: false`. A malformed
+topic header with no version metadata is refused as `metadata_unavailable` rather
+than guessing a type or tags; no undo hint is issued for such a topic. It returns a
 `reverse_undo` hint for reversing the restoration. Partial writes during restore carry
 that hint as `partial_write.reverse_undo`; HTTP restore versions over 256 characters
 return 422. Per-version type and tags are recorded in bounded topic-file metadata

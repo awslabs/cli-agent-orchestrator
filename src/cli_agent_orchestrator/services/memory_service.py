@@ -1229,8 +1229,6 @@ class MemoryService:
                     old_version = self._section_version(
                         old_sections, len(old_sections) - 1, memory_id
                     )
-                    import json
-
                     preamble = existing_content.split("\n## ", 1)[0]
                     retained = []
                     if not self._latest_version_replaced(new_content):
@@ -1250,13 +1248,8 @@ class MemoryService:
                             )
                             is not None
                         ]
-                    metadata = json.dumps(
-                        {
-                            "version": old_version,
-                            "type": old_header.group("type").strip(),
-                            "tags": old_header.group("tags"),
-                        },
-                        ensure_ascii=True,
+                    metadata = self._render_version_metadata(
+                        old_version, old_header.group("type").strip(), old_header.group("tags")
                     )
                     preamble_end = new_content.find("\n## ")
                     if preamble_end != -1:
@@ -1307,7 +1300,7 @@ class MemoryService:
             os.replace(str(tmp_path), str(wiki_path))
             replaced_version = (
                 is_update
-                and id_match is not None
+                and old_header is not None
                 and len(self._topic_sections(new_content))
                 == len(self._topic_sections(existing_content)) + 1
                 and self._latest_version_replaced(new_content)
@@ -1474,6 +1467,14 @@ class MemoryService:
         return f"{stamp}#{index}:{hashlib.sha256(f'{note_id}:{body}'.encode()).hexdigest()[:12]}"
 
     @staticmethod
+    def _render_version_metadata(version: str, memory_type: str, tags: str) -> str:
+        import json
+
+        return json.dumps(
+            {"version": version, "type": memory_type, "tags": tags}, ensure_ascii=True
+        )
+
+    @staticmethod
     def _metadata_for_version(raw: str, version: str) -> Optional[dict[str, str]]:
         import json
 
@@ -1568,6 +1569,8 @@ class MemoryService:
         scope: str = "project",
         terminal_context: Optional[dict] = None,
         version: Optional[str] = None,
+        *,
+        _conflict_retries: int = 2,
     ) -> dict[str, Any]:
         """Undo an automatic supersede of a native note (#1335 change 5).
 
@@ -1651,6 +1654,20 @@ class MemoryService:
                 "error": f"version not found: {version}",
             }
         index = int(ordinal)
+        metadata = None
+        preamble = text.split("\n## ", 1)[0]
+        for _, metadata_match in _version_header_metadata(preamble):
+            metadata = metadata or self._metadata_for_version(metadata_match.group(1), version)
+        header = next(
+            (match for line in text.splitlines() if (match := TOPIC_HEADER_RE.fullmatch(line))),
+            None,
+        )
+        if metadata is None and header is None:
+            return {
+                "success": False,
+                "error_kind": "metadata_unavailable",
+                "error": "cannot restore without version metadata or a valid topic header",
+            }
         restored_body = re.sub(r"^_Originally recorded: [^\n]+_\n?", "", sections[index][1]).strip()
         if index < len(sections) - 1 and sections[-1][1] == restored_body:
             return {
@@ -1659,6 +1676,11 @@ class MemoryService:
                 "scope": scope,
                 "restored": "already_restored",
                 "restored_from": version,
+                "reverse_undo": self._undo_hint(
+                    canonical,
+                    scope,
+                    self._section_version(sections, len(sections) - 2, id_match.group(1)),
+                ),
             }
         if index >= len(sections) - 1 or any(
             self._strip_existing_see_also(body).strip()
@@ -1681,14 +1703,6 @@ class MemoryService:
             }
         _, previous = sections[index]
         previous = re.sub(r"^_Originally recorded: [^\n]+_\n?", "", previous).strip()
-        metadata = None
-        preamble = text.split("\n## ", 1)[0]
-        for _, metadata_match in _version_header_metadata(preamble):
-            metadata = metadata or self._metadata_for_version(metadata_match.group(1), version)
-        header = next(
-            (match for line in text.splitlines() if (match := TOPIC_HEADER_RE.fullmatch(line))),
-            None,
-        )
         try:
             await self.store(
                 previous,
@@ -1705,18 +1719,14 @@ class MemoryService:
                 _restore_expected_content=text,
             )
         except MemoryRestoreConflict:
-            try:
-                current = self._topic_sections(wiki_path.read_text(encoding="utf-8"))
-            except FileNotFoundError:
-                return not_found
-            if current and current[-1][1] == previous:
-                return {
-                    "success": True,
-                    "key": canonical,
-                    "scope": scope,
-                    "restored": "already_restored",
-                    "restored_from": version,
-                }
+            if _conflict_retries > 0:
+                return await self.restore(
+                    key,
+                    scope=scope,
+                    terminal_context=terminal_context,
+                    version=version,
+                    _conflict_retries=_conflict_retries - 1,
+                )
             return {
                 "success": False,
                 "error_kind": "stale_version",

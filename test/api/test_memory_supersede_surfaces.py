@@ -300,7 +300,7 @@ def test_default_off_operator_list_has_main_wire_shape(service, client, monkeypa
     ]
 
 
-def test_off_surface_hides_restore_and_matches_recall_schema(service, monkeypatch):
+def test_off_surface_matches_recall_schema(service, monkeypatch):
     monkeypatch.setattr(settings_service, "is_memory_auto_supersede_enabled", lambda: False)
     listed = {item.name: item for item in run(server.mcp._list_tools())}
     schema = listed["memory_recall"].to_mcp_tool(name="memory_recall").input_schema
