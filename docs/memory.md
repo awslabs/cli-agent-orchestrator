@@ -335,9 +335,10 @@ write and returns the same `reverse_undo` hint; a later different replacement
 makes an old hint return `stale_version`.
 Restore reinstates previous type and tags when their version metadata is present;
 otherwise it uses the current values and returns `metadata_restored: false`. A malformed
-topic header with no version metadata is refused as `metadata_unavailable` rather
-than guessing a type or tags; no undo hint is issued for such a topic. It returns a
-`reverse_undo` hint for reversing the restoration. Partial writes during restore carry
+topic header block with no version metadata is refused as `metadata_unavailable` rather
+than guessing a type or tags; no undo hint is issued for such a topic. A valid header
+returns a `reverse_undo` hint for reversing the restoration; a malformed header does
+not, even when version metadata permits restoration. Partial writes during restore carry
 that hint as `partial_write.reverse_undo`; HTTP restore versions over 256 characters
 return 422. Per-version type and tags are recorded in bounded topic-file metadata
 comments while automatic supersede is on.

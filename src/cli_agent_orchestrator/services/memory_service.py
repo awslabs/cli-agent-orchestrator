@@ -96,6 +96,18 @@ def _version_header_end(lines: list[str]) -> int:
     return header_end
 
 
+def _topic_header_match(preamble: str) -> Optional[re.Match[str]]:
+    lines = preamble.splitlines()
+    return next(
+        (
+            TOPIC_HEADER_RE.fullmatch(line)
+            for line in lines[: _version_header_end(lines)]
+            if line.startswith("<" + "!-- id: ")
+        ),
+        None,
+    )
+
+
 def _version_header_metadata(preamble: str) -> list[tuple[int, re.Match[str]]]:
     import json
 
@@ -1156,14 +1168,7 @@ class MemoryService:
                     and existing_content != _restore_expected_content
                 ):
                     raise MemoryRestoreConflict("topic changed before restore")
-                old_header = next(
-                    (
-                        match
-                        for line in existing_content.splitlines()
-                        if (match := TOPIC_HEADER_RE.fullmatch(line))
-                    ),
-                    None,
-                )
+                old_header = _topic_header_match(existing_content.split("\n## ", 1)[0])
                 # Try to extract original id
                 id_match = re.search(r"<!-- id: ([a-f0-9\-]+)", existing_content)
                 if id_match:
@@ -1183,12 +1188,8 @@ class MemoryService:
                     f"<!-- id: {memory_id} | scope: {scope} | "
                     f"type: {memory_type} | tags: {tags} -->"
                 )
-                existing_content = re.sub(
-                    r"<!-- id: [a-f0-9\-]+ \| scope: [^|]+ " r"\| type: [^|]+ \| tags: .*? -->",
-                    new_header,
-                    existing_content,
-                    count=1,
-                )
+                if old_header is not None:
+                    existing_content = existing_content.replace(old_header.group(0), new_header, 1)
 
             if not is_update:
                 existing_content = (
@@ -1468,6 +1469,7 @@ class MemoryService:
 
     @staticmethod
     def _render_version_metadata(version: str, memory_type: str, tags: str) -> str:
+        # Keep JSON rendering separate from the Markdown persister for the #737 guard.
         import json
 
         return json.dumps(
@@ -1658,10 +1660,7 @@ class MemoryService:
         preamble = text.split("\n## ", 1)[0]
         for _, metadata_match in _version_header_metadata(preamble):
             metadata = metadata or self._metadata_for_version(metadata_match.group(1), version)
-        header = next(
-            (match for line in text.splitlines() if (match := TOPIC_HEADER_RE.fullmatch(line))),
-            None,
-        )
+        header = _topic_header_match(preamble)
         if metadata is None and header is None:
             return {
                 "success": False,
@@ -1670,16 +1669,28 @@ class MemoryService:
             }
         restored_body = re.sub(r"^_Originally recorded: [^\n]+_\n?", "", sections[index][1]).strip()
         if index < len(sections) - 1 and sections[-1][1] == restored_body:
+            prior_index = len(sections) - 2
+            while prior_index >= 0 and (
+                self._strip_existing_see_also(sections[prior_index][1]).strip()
+                == self._strip_existing_see_also(sections[-1][1]).strip()
+            ):
+                prior_index -= 1
             return {
                 "success": True,
                 "key": canonical,
                 "scope": scope,
                 "restored": "already_restored",
                 "restored_from": version,
-                "reverse_undo": self._undo_hint(
-                    canonical,
-                    scope,
-                    self._section_version(sections, len(sections) - 2, id_match.group(1)),
+                **(
+                    {
+                        "reverse_undo": self._undo_hint(
+                            canonical,
+                            scope,
+                            self._section_version(sections, prior_index, id_match.group(1)),
+                        )
+                    }
+                    if header is not None and prior_index >= 0
+                    else {}
                 ),
             }
         if index >= len(sections) - 1 or any(
@@ -1762,10 +1773,16 @@ class MemoryService:
             "restored": "previous_version",
             "restored_from": version,
             "metadata_restored": metadata is not None,
-            "reverse_undo": self._undo_hint(
-                canonical,
-                scope,
-                self._section_version(sections, len(sections) - 1, id_match.group(1)),
+            **(
+                {
+                    "reverse_undo": self._undo_hint(
+                        canonical,
+                        scope,
+                        self._section_version(sections, len(sections) - 1, id_match.group(1)),
+                    )
+                }
+                if header is not None
+                else {}
             ),
         }
 

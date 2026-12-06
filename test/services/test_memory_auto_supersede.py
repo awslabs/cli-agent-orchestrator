@@ -183,6 +183,35 @@ def test_malformed_header_never_produces_a_restorable_hint(service):
     assert path.read_text() == text
 
 
+@pytest.mark.parametrize("malformation", ["newline_tags", "trailing_space"])
+def test_body_header_cannot_replace_malformed_topic_header(service, malformation):
+    original = run(
+        service.store("A.", key="relay", scope="global", memory_type="feedback", tags="a\nb")
+    )
+    path = Path(original.file_path)
+    if malformation == "trailing_space":
+        path.write_text(path.read_text().replace("a\nb -->", "a --> ", 1))
+    quoted_header = f"<{'!-- id:'} {original.id} | scope: global | type: reference | tags: x -->"
+    run(
+        service.store(f"B.\n\n{quoted_header}", key="relay", scope="global", memory_type="feedback")
+    )
+    revised = run(service.store("C.", key="relay", scope="global", memory_type="feedback"))
+    assert revised.superseded == []
+    text = path.read_text()
+    assert quoted_header in text
+    sections = service._topic_sections(text)
+    version = service._section_version(sections, len(sections) - 2, original.id)
+    assert run(service.restore("relay", scope="global", version=version))["error_kind"] == (
+        "metadata_unavailable"
+    )
+    assert path.read_text() == text
+    with service._get_db_session() as db:
+        assert (
+            db.query(MemoryMetadataModel).filter_by(key="relay", scope="global").one().memory_type
+            == "feedback"
+        )
+
+
 def test_retried_restore_returns_reverse_hint(service):
     run(service.store("A.", key="relay", scope="global"))
     revised = run(service.store("B.", key="relay", scope="global"))
@@ -191,6 +220,31 @@ def test_retried_restore_returns_reverse_hint(service):
     retry = run(service.restore("relay", scope="global", version=version))
     assert retry["restored"] == "already_restored"
     assert retry["reverse_undo"] == first["reverse_undo"]
+    run(service.store("A.", key="relay", scope="global"))
+    retry = run(service.restore("relay", scope="global", version=version))
+    assert retry["restored"] == "already_restored"
+    assert retry["reverse_undo"] == first["reverse_undo"]
+    reverse = re.search(r"version='([^']+)'", retry["reverse_undo"]).group(1)
+    assert run(service.restore("relay", scope="global", version=reverse))["restored"] == (
+        "previous_version"
+    )
+    assert run(service.recall(scope="global"))[0].content == "B."
+
+
+def test_restoring_metadata_with_malformed_header_has_no_unusable_reverse_hint(service):
+    run(service.store("A.", key="relay", scope="global", memory_type="feedback"))
+    revised = run(service.store("B.", key="relay", scope="global", memory_type="project"))
+    path = Path(revised.file_path)
+    path.write_text(path.read_text().replace(" -->\n", " --> \n", 1))
+    result = run(service.restore("relay", scope="global", version=version_from(revised)))
+    assert result["restored"] == "previous_version"
+    assert result["metadata_restored"] is True
+    assert "reverse_undo" not in result
+    with service._get_db_session() as db:
+        assert (
+            db.query(MemoryMetadataModel).filter_by(key="relay", scope="global").one().memory_type
+            == "feedback"
+        )
 
 
 def test_retried_restore_refuses_malformed_header_without_metadata(service):
@@ -239,6 +293,24 @@ def test_restore_losing_to_new_store_reports_stale_version(service, monkeypatch)
     monkeypatch.setattr(service, "store", racing_store)
     result = run(service.restore("relay", scope="global", version=version_from(revised)))
     assert result["error_kind"] == "stale_version"
+
+
+def test_persistent_restore_conflicts_stop_after_three_attempts(service, monkeypatch):
+    run(service.store("A.", key="relay", scope="global"))
+    revised = run(service.store("B.", key="relay", scope="global"))
+    calls = 0
+
+    async def conflicting_store(content, **kwargs):
+        nonlocal calls
+        calls += 1
+        if calls > 10:
+            raise AssertionError("restore retry exceeded the conflict bound")
+        raise MemoryRestoreConflict("topic changed before restore")
+
+    monkeypatch.setattr(service, "store", conflicting_store)
+    result = run(service.restore("relay", scope="global", version=version_from(revised)))
+    assert result["error_kind"] == "stale_version"
+    assert calls == 3
 
 
 def test_partial_writes_leave_audit_lines_for_supersede_and_restore(service, monkeypatch):
