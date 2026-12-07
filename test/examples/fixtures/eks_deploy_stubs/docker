@@ -23,11 +23,31 @@ daemon="${DOCKER_HOST:-$(endpoint_of "$selected")}"
 printf '%s DOCKER_HOST=%s DOCKER_CONTEXT=%s daemon=%s\n' \
   "$1" "${DOCKER_HOST:-}" "${DOCKER_CONTEXT:-}" "$daemon" >> "$STATE/docker.host"
 case "$1" in
+  # `context inspect [--format F] [NAME...]`, as Docker CLI 19.03 and later
+  # have it: with no name, the selected context. `context show` is answered as
+  # a CLI before 23.0 answers it, so a call to it fails the deploy.
   context)
-    case "$2" in
-      show) echo "$selected" ;;
-      inspect) endpoint_of "$3" ;;
-    esac ;;
+    if [ "$2" != inspect ]; then
+      echo "docker: 'context $2' is not a docker command." >&2; exit 1
+    fi
+    shift 2
+    format='' names=''
+    while [ "$#" -gt 0 ]; do
+      case "$1" in
+        --format|-f) format="$2"; shift 2 ;;
+        *) names="${names}${names:+
+}$1"; shift ;;
+      esac
+    done
+    [ -n "$names" ] || names="$selected"
+    printf '%s\n' "$names" | while IFS= read -r name; do
+      host="$(endpoint_of "$name")"
+      case "$format" in
+        '{{.Name}} {{.Endpoints.docker.Host}}') printf '%s %s\n' "$name" "$host" ;;
+        '{{.Endpoints.docker.Host}}') printf '%s\n' "$host" ;;
+        *) echo "stub docker: unsupported context inspect format: $format" >&2; exit 1 ;;
+      esac
+    done ;;
   login)
     cat > /dev/null
     if [ -n "${DOCKER_CONFIG:-}" ]; then echo '{"auths":{"r":{"auth":"x"}}}' > "$DOCKER_CONFIG/config.json"; fi ;;

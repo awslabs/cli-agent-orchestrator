@@ -25,7 +25,10 @@
 #                      later and the aws-efs-csi-driver add-on 3.5.0 or later,
 #                      both checked on the live cluster, and the stack's
 #                      WorkspaceMountTargetIpA/B outputs. cao-server stays an
-#                      ordinary pod either way.
+#                      ordinary pod either way, but it follows CAO_ARCH, whose
+#                      sandbox default is arm64: cao-server moves to an arm64
+#                      image on the cao-arm64 pool too, and the build needs a
+#                      daemon that can build arm64.
 #   CAO_RUNNER_MEMORY  the runner's memory, in whole Mi or Gi (default 2Gi).
 #                      On plain EKS it is the limit over a 1Gi request, so at
 #                      least 1Gi. With CAO_EKS_SANDBOX=1 it is the request and
@@ -38,7 +41,9 @@
 #                      since Auto Mode's general-purpose pool is amd64 only.
 #   CAO_IMAGE_TAG      tag to push, used as given (default: the checkout's
 #                      short commit id, a digest of the files the image is
-#                      built from, and CAO_ARCH)
+#                      built from, and CAO_ARCH). With CAO_EKS_SANDBOX=1 a set
+#                      CAO_IMAGE_TAG needs CAO_ARCH set too, matching the
+#                      image: its platform is not checked.
 #   CAO_IMAGE_REBUILD  1 to build and push a new image even if the content has
 #                      not changed, with no cached layers, so it takes the OS
 #                      package fixes published since the last build (the
@@ -105,6 +110,15 @@ case "${ARCH}" in
   amd64|arm64) ;;
   *) echo "CAO_ARCH must be amd64 or arm64" >&2; exit 2 ;;
 esac
+# A pinned tag is used as given and its platform is not read, so in a sandbox,
+# where the default is arm64, the architecture must be named with it. Images
+# pushed before tags named an architecture are amd64.
+if [ "${CAO_EKS_SANDBOX:-}" = 1 ] && [ -n "${CAO_IMAGE_TAG:-}" ] && [ -z "${CAO_ARCH:-}" ]; then
+  echo "refusing CAO_IMAGE_TAG=${CAO_IMAGE_TAG} with CAO_EKS_SANDBOX=1 and no CAO_ARCH:" >&2
+  echo "a sandbox defaults to arm64, and images pushed before tags named an architecture" >&2
+  echo "are amd64. Set CAO_ARCH=amd64 or CAO_ARCH=arm64 to match the pinned image." >&2
+  exit 2
+fi
 
 output() {
   local value
@@ -228,10 +242,14 @@ else
   # itself prefers it to DOCKER_CONTEXT). A tcp:// endpoint may need the
   # context's TLS settings, which DOCKER_HOST does not carry: refused, before
   # anything is built or applied. Only here, where an image is built: a run
-  # whose image is already pushed needs no docker at all.
+  # whose image is already pushed needs no docker at all. `docker context
+  # inspect` with no name reads the selected context (Docker CLI 19.03 and
+  # later; `docker context show` needs 23.0). The endpoint is a URL with no
+  # space in it, so the line splits at its last space.
   if [ -z "${DOCKER_HOST:-}" ]; then
-    context="$(docker context show)"
-    endpoint="$(docker context inspect "${context}" --format '{{.Endpoints.docker.Host}}')"
+    selected="$(docker context inspect --format '{{.Name}} {{.Endpoints.docker.Host}}')"
+    context="${selected% *}"
+    endpoint="${selected##* }"
     case "${endpoint}" in
       unix://*|npipe://*|ssh://*) export DOCKER_HOST="${endpoint}" ;;
       *)

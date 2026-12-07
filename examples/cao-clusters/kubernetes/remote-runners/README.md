@@ -197,10 +197,14 @@ examples/cao-clusters/kubernetes/remote-runners/overlays/eks/deploy.sh cao-remot
   run a different pushed image, set `CAO_IMAGE_TAG` to its tag. The image is
   built for one architecture, so the default tag ends with it (`-amd64`,
   `-arm64`) and a rebuild suffix follows that; `CAO_IMAGE_TAG` is used as
-  given, so name the architecture in it yourself.
-- **Architecture:** `CAO_ARCH=amd64` (the default) or `arm64` sets the image's
-  platform and the `kubernetes.io/arch` node selector of the server and the
-  runners alike. Auto Mode's built-in `general-purpose` node pool launches
+  given, so name the architecture in it yourself. Its platform is not
+  checked. With `CAO_EKS_SANDBOX=1`, whose default architecture is arm64,
+  `deploy.sh` refuses a set `CAO_IMAGE_TAG` unless `CAO_ARCH` is set too.
+  Images pushed before tags named an architecture are amd64.
+- **Architecture:** `CAO_ARCH=amd64` or `arm64` sets the image's platform and
+  the `kubernetes.io/arch` node selector of the server and the runners alike.
+  The default is amd64, except with `CAO_EKS_SANDBOX=1`, where it is arm64
+  (see [Run the runners in Nitro Sandboxes](#run-the-runners-in-nitro-sandboxes)). Auto Mode's built-in `general-purpose` node pool launches
   amd64 nodes only, and the `system` pool, which has arm64, is tainted for
   cluster add-ons ([built-in node pools](https://docs.aws.amazon.com/eks/latest/userguide/set-builtin-node-pools.html)),
   so for arm64 `deploy.sh` first applies `nodepool-arm64.yaml`: a `cao-arm64`
@@ -378,8 +382,13 @@ examples/cao-clusters/kubernetes/remote-runners/overlays/eks/deploy.sh cao-remot
 overlay with each runner pod in its own
 [Nitro Sandbox](https://docs.aws.amazon.com/eks/latest/userguide/sandboxing.html)
 (`runtimeClassName: isolated-sandbox`), a lightweight VM with its own kernel,
-isolated by the Nitro hypervisor. Only the runners change; `cao-server` stays
-an ordinary pod. Without the variable, `deploy.sh` renders the plain EKS
+isolated by the Nitro hypervisor. Only the runners go into sandboxes;
+`cao-server` stays an ordinary pod. But the sandbox also sets `CAO_ARCH=arm64`
+by default (see *Architecture* below), and the server follows `CAO_ARCH` too.
+Unless you set `CAO_ARCH=amd64`, enabling the sandbox moves `cao-server` to an
+arm64 image on the `cao-arm64` node pool, so the pod is replaced on a new node.
+The build then needs a docker daemon that can build arm64 images. Without the
+variable, `deploy.sh` renders the plain EKS
 overlay as before, with two changes: the default image tag now ends with the
 architecture, and the runner's memory moved from a 768Mi request and a 3Gi
 limit to a 1Gi request and a 2Gi limit, which `CAO_RUNNER_MEMORY` sets (see
@@ -480,6 +489,11 @@ sandbox itself, so a 2Gi runner takes 2304Mi of a node:
 | Memory | `2Gi` (`CAO_RUNNER_MEMORY`) | Measured in a sandbox: an agent at work peaked near 1.5 GiB, and this repository's test suite on 2 workers at 1.3 GiB, which was OOM-killed at 512Mi, 768Mi and 1Gi. Set `CAO_RUNNER_MEMORY` (whole Mi or Gi) for heavier or lighter work; in a sandbox it sets the request and the limit. |
 | Ephemeral storage | `4Gi` | kubelet cannot measure what is written inside the VM (the `~/.cao` emptyDir, the writable layer), so it is requested explicitly. |
 
+The `ephemeral-storage` request also bounds the sandbox's writable disk: the
+container's writable layer and the `~/.cao` emptyDir. On a live cluster,
+`~/.cao` in a sandboxed runner had 3.8G free. Large installs need a larger
+request.
+
 A runner per node is preferred, not required: two sandboxes on one node share
 no kernel, so a pool larger than the node count still schedules. The rollout
 surges one runner and keeps every runner until its replacement is ready
@@ -556,8 +570,19 @@ agent creating a venv and installing a package peaked at 686 MiB in the guest;
 the overlay-disk limits above; and a re-run whose image is already pushed, with
 no docker on the PATH, which built nothing and rolled nothing.
 
-**Still to confirm on a live cluster:** the amd64 sandbox path
-(`CAO_EKS_SANDBOX=1 CAO_ARCH=amd64` on the `general-purpose` pool).
+**Still to confirm:**
+
+- The amd64 sandbox path (`CAO_EKS_SANDBOX=1 CAO_ARCH=amd64` on the
+  `general-purpose` pool), on a live cluster.
+- Which identity the in-guest EFS `iam` mount presented on a live cluster.
+  AWS documents it: the guest signs with the credentials of the EFS CSI node
+  DaemonSet's service account (`efs-csi-node-sa`) through Pod Identity, and
+  falls back to the node's instance role only when that service account has
+  no Pod Identity association; the runner pod's own service account is not
+  used ([storage](https://docs.aws.amazon.com/eks/latest/userguide/sandboxing-storage.html)).
+  The stack associates `efs-csi-node-sa` with its own role, so the mount
+  should use that role. The mount worked live, but which role it presented
+  was not checked.
 
 ## Placement
 
