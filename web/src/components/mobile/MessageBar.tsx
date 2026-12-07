@@ -62,22 +62,26 @@ export function MessageBar({ terminalId, waiting, statusGeneration, statusReadAt
   const [answeredAt, setAnsweredAt] = useState<number | null>(null)
   const [options, setOptions] = useState<string[]>([])
   const [promptBinding, setPromptBinding] = useState<{ prompt_digest: string; server_run_id: string } | null>(null)
+  const [optionsFailed, setOptionsFailed] = useState(false)
+  const [optionsRetry, setOptionsRetry] = useState(0)
   const shownFor = useRef(terminalId)
 
   useEffect(() => {
-    if (!waiting || statusGeneration == null) { setOptions([]); setPromptBinding(null); return }
+    if (!waiting || statusGeneration == null) { setOptions([]); setPromptBinding(null); setOptionsFailed(false); return }
     let cancelled = false
     setOptions([])
     setPromptBinding(null)
+    setOptionsFailed(false)
     api.getPromptOptions(terminalId).then(result => {
       if (!cancelled) {
         setOptions(result.answers)
         setPromptBinding(result.prompt_digest && result.server_run_id
           ? { prompt_digest: result.prompt_digest, server_run_id: result.server_run_id } : null)
+        setOptionsFailed(false)
       }
-    }).catch(() => { if (!cancelled) setOptions([]) })
+    }).catch(() => { if (!cancelled) setOptionsFailed(true) })
     return () => { cancelled = true }
-  }, [terminalId, waiting, statusGeneration])
+  }, [terminalId, waiting, statusGeneration, optionsRetry])
 
   useEffect(() => {
     if (shownFor.current === terminalId) return
@@ -131,7 +135,7 @@ export function MessageBar({ terminalId, waiting, statusGeneration, statusReadAt
   const send = () => {
     const message = text.trim()
     if (!message || sending) return
-    if (waiting && (statusGeneration == null || options.length === 0)) return
+    if (waiting && (statusGeneration == null || optionsFailed || options.length === 0)) return
     void deliver(async () => {
       if (waiting) {
         await api.answerPrompt(terminalId, { answer: message, ...(promptBinding ?? {}) }, statusGeneration!)
@@ -147,7 +151,7 @@ export function MessageBar({ terminalId, waiting, statusGeneration, statusReadAt
   const answeredPromptOpen = answeredSameGeneration && answeredAt != null && statusReadAt != null
     && statusReadStartedAt != null && statusReadAt >= statusReadStartedAt
     && statusReadStartedAt - answeredAt >= 6_000
-  const menuHint = waiting && (statusGeneration == null || options.length === 0)
+  const menuHint = waiting && !optionsFailed && (statusGeneration == null || options.length === 0)
 
   return (
     <div className="shrink-0 border-t border-gray-800 bg-gray-900 px-3 pt-2 pb-[max(0.5rem,env(safe-area-inset-bottom))]">
@@ -163,7 +167,7 @@ export function MessageBar({ terminalId, waiting, statusGeneration, statusReadAt
             </button>
           ))}
           {KEYS.map(k => (
-            <button key={k.name} type="button" aria-label={k.name} disabled={sending} className={`${CHIP} text-gray-300`}
+            <button key={k.name} type="button" aria-label={k.name} disabled={sending || optionsFailed} className={`${CHIP} text-gray-300`}
               onClick={() => void deliver(async () => {
                 await api.answerPrompt(terminalId, { key: k.key, ...(promptBinding ?? {}) }, statusGeneration)
                 if (k.key !== 'Up' && k.key !== 'Down') recordAnswer(statusGeneration)
@@ -174,6 +178,10 @@ export function MessageBar({ terminalId, waiting, statusGeneration, statusReadAt
         </div>
       )}
       {error && <p role="alert" className="mb-2 text-sm text-red-300">{error}</p>}
+      {waiting && optionsFailed && <div role="alert" className="mb-2 flex min-h-11 items-center gap-2 text-sm text-amber-300">
+        <span>Could not load quick replies. Retry before answering from the phone.</span>
+        <button type="button" onClick={() => setOptionsRetry(attempt => attempt + 1)} className={CHIP}>Retry quick replies</button>
+      </div>}
       {answeredSameGeneration ? <div role="status" className="flex min-h-11 flex-wrap items-center gap-2 text-sm text-gray-300">
         {answeredPromptOpen ? <>
           <span>Prompt still open: open the live terminal.</span>
@@ -200,7 +208,7 @@ export function MessageBar({ terminalId, waiting, statusGeneration, statusReadAt
           type="button"
           aria-label="Send"
           onClick={send}
-          disabled={sending || !text.trim()}
+          disabled={sending || !text.trim() || (waiting && optionsFailed)}
           className="flex min-h-11 min-w-11 items-center justify-center rounded-lg bg-emerald-600 px-3 text-white active:bg-emerald-500 disabled:opacity-40"
         >
           <Send size={18} aria-hidden="true" />

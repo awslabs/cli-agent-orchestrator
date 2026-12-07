@@ -43,6 +43,28 @@ describe('MessageBar', () => {
   beforeEach(() => {
     vi.spyOn(api, 'getPromptOptions').mockResolvedValue({ answers: ['o'] })
   })
+  it('distinguishes a failed options read from a successful empty menu and retries', async () => {
+    vi.mocked(api.getPromptOptions)
+      .mockRejectedValueOnce(new Error('offline'))
+      .mockResolvedValueOnce({ answers: ['o'], prompt_digest: 'ready', server_run_id: 'server-1' })
+    render(<MessageBar terminalId="review01" waiting statusGeneration={7} />)
+    await settle()
+    expect(screen.getByRole('alert')).toHaveTextContent('Could not load quick replies')
+    expect(screen.getByRole('textbox', { name: 'Answer for the agent' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Press Enter' })).toBeDisabled()
+    expect(screen.queryByText(/No quick replies for this prompt yet/)).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Retry quick replies' }))
+    await settle()
+    expect(screen.getByRole('button', { name: 'Approve once' })).toBeInTheDocument()
+    expect(screen.queryByRole('alert')).toBeNull()
+  })
+  it('keeps the menu hint after a successful empty options read', async () => {
+    vi.mocked(api.getPromptOptions).mockResolvedValue({ answers: [] })
+    render(<MessageBar terminalId="review01" waiting statusGeneration={7} />)
+    await settle()
+    expect(screen.getByText(/No quick replies for this prompt yet/)).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Retry quick replies' })).toBeNull()
+  })
   it('sends the typed message and clears the field and its draft', async () => {
     const send = vi.spyOn(api, 'sendInput').mockResolvedValue({ success: true })
     const onSent = vi.fn()
