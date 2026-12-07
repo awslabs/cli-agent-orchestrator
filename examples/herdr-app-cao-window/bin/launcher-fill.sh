@@ -40,7 +40,15 @@ fill_launcher() {
             fl_env="--env HERDR_APP_HOME=$(sq "$fl_home") --env HC_SESSION=$(sq "$fl_core")"
             fl_line="exec open -n -a $(sq "$fl_app") $fl_env"
             if [ -n "$fl_copy" ]; then
-                fl_line="if [ -d $(sq "$fl_copy") ]; then
+                # The copy is checked before it is opened (app_copy_heal in the home's copy of bin/app-copy.sh): one the Herdr
+                # updater replaced, or one made from another Herdr version, is rebuilt first; when that fails the Herdr app
+                # opens. Without that file (a home an older installer wrote) the copy opens while its folder exists.
+                fl_heal=$fl_home/app-copy/app-copy.sh
+                fl_line="if [ -f $(sq "$fl_heal") ]; then
+    AC_WHO=\${0##*/}
+    . $(sq "$fl_heal") && app_copy_heal $(sq "$fl_copy") $(sq "$fl_app") $(sq "$fl_home/app-copy/CAO.icns") \\
+        && exec open -n -a $(sq "$fl_copy") $fl_env
+elif [ -d $(sq "$fl_copy") ]; then
     exec open -n -a $(sq "$fl_copy") $fl_env
 fi
 $fl_line"
