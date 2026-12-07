@@ -28,7 +28,7 @@
   Only if a status read started at least six seconds after the answer still
   reports waiting at that generation does it offer **Open live terminal**;
   it never offers a phone retry or arrow keys. Before committing, navigation arrows remain available for
-  numbered Hermes prompts (`web/src/components/mobile/MessageBar.tsx:136`).
+  numbered Hermes prompts (`web/src/components/mobile/MessageBar.tsx:148`).
 
 ## How to drive it
 
@@ -37,7 +37,7 @@ uv run --python 3.12 --all-extras pytest -q -o addopts='' -p no:cacheprovider te
 ```
 
 Expect the provider, stale-prompt, double-tap and write-scope cases to pass.
-Observed on this branch: `45 passed, 2 warnings in 1.15s` (pytest command above with the isolated test temp root;
+Observed on this branch: `52 passed, 2 warnings in 1.35s` (pytest command above with the isolated test temp root;
 warnings from existing Pydantic model config deprecations).
 With Node installed, run `cd web && npm test -- --run src/test/message-bar.test.tsx src/test/latest-output.test.tsx`.
 
@@ -50,4 +50,4 @@ With Node installed, run `cd web && npm test -- --run src/test/message-bar.test.
   after polling or that version was already answered. Fix: refresh for a changed
   generation; for a confirmed still-open answered prompt, use **Open live terminal**—the
   phone cannot retry that generation (`src/cli_agent_orchestrator/api/main.py:6112`,
-  `web/src/components/mobile/MessageBar.tsx:159`).
+  `web/src/components/mobile/MessageBar.tsx:171`).
