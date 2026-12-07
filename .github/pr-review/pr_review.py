@@ -28,7 +28,8 @@ did not list makes the review Incomplete. So does a reviewer that read no change
 file in full or marked no check checked: its report can account for each file and
 check, but it shows no review.
 
-The agents run in an empty working directory with read and search tools only.
+The agents have read and search tools only. Their working directory is empty
+except for the optional Kiro model defaults in the voters' separate directory.
 Each agent returns its report with CAO's ``workflow_return`` tool. This script
 reads the reports from the run view and validates them again. A seat with no valid
 report runs once more with the same prompt, in the time that is left of its step
@@ -74,6 +75,7 @@ INPUTS = {
     "evidence_dir": {"type": "path", "required": True},
     "source_dir": {"type": "path", "required": True},
     "work_dir": {"type": "path", "required": True},
+    "voter_work_dir": {"type": "path", "required": False},
     # A CAO "path" input must be a directory, so the policy file is a string.
     "policy": {"type": "string", "required": True},
     "reviewers": {"type": "string", "required": False, "default": "single"},
@@ -362,8 +364,13 @@ def load_config(inputs: dict[str, Any]) -> dict[str, Any]:
     timeout = inputs.get("step_timeout", 2700)
     if type(timeout) is not int or not MIN_STEP_TIMEOUT <= timeout <= MAX_STEP_TIMEOUT:
         raise Blocked(f"step_timeout must be from {MIN_STEP_TIMEOUT} to {MAX_STEP_TIMEOUT} seconds")
+    dir_inputs = ["evidence_dir", "source_dir", "work_dir"]
+    if inputs.get("voter_work_dir") is not None:
+        if engine != "kiro_cli" or mode != "panel":
+            raise Blocked("voter_work_dir is only for a kiro_cli panel")
+        dir_inputs.append("voter_work_dir")
     dirs = {}
-    for name in ("evidence_dir", "source_dir", "work_dir"):
+    for name in dir_inputs:
         value = inputs.get(name)
         if not isinstance(value, str) or not Path(value).is_absolute():
             raise Blocked(f"{name} must be an absolute path")
@@ -380,6 +387,8 @@ def load_config(inputs: dict[str, Any]) -> dict[str, Any]:
     # so the agents must not start in the PR checkout.
     if any(dirs["work_dir"].iterdir()):
         raise Blocked("work_dir must be an empty directory")
+    if "voter_work_dir" in dirs:
+        _check_voter_work_dir(dirs["voter_work_dir"])
     return {
         "engine": engine,
         "reviewers": mode,
@@ -395,6 +404,24 @@ def _read_json(path: Path) -> Any:
         return json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError) as exc:
         raise Blocked(f"cannot read {path.name}: {exc}") from exc
+
+
+def _check_voter_work_dir(path: Path) -> None:
+    message = "voter_work_dir may contain only a regular .kiro/settings/cli.json"
+    for name in (".kiro", "settings", "cli.json"):
+        child = path / name
+        if not path.is_dir() or set(path.iterdir()) != {child} or child.is_symlink():
+            raise Blocked(message)
+        path = child
+    if not path.is_file():
+        raise Blocked(message)
+    settings = _read_json(path)
+    if (
+        not isinstance(settings, dict)
+        or set(settings) != {"chat.modelDefaults"}
+        or not isinstance(settings["chat.modelDefaults"], dict)
+    ):
+        raise Blocked("voter_work_dir settings must contain only a chat.modelDefaults object")
 
 
 def load_evidence(evidence_dir: Path) -> dict[str, Any]:
@@ -910,7 +937,10 @@ def run_phase(
 
     def run(seat: str, prompt: str) -> tuple[str, Optional[str], Optional[str]]:
         start = clock()
-        profile, model, work_dir = SEAT_PROFILES[seat], config["models"][seat], config["work_dir"]
+        profile, model = SEAT_PROFILES[seat], config["models"][seat]
+        work_dir = config["work_dir"]
+        if seat in VOTER_SEATS:
+            work_dir = config.get("voter_work_dir", work_dir)
         failure = runner(config["engine"], profile, seat, prompt, work_dir, model, timeout)
         if failure == TIMED_OUT:
             return seat, failure, None

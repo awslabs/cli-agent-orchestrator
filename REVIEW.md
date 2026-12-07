@@ -63,9 +63,10 @@ Apply these rules with the general rules.
 - **Trace, and say what you did not check.** The review agents only read: they
   trace the code and do not run it. A risk that you name is a candidate
   finding, not a note: trace its trigger, or mark the check not checked.
-- **Prove each finding.** A finding needs a failing input or a code path at the
-  head. A suggested fix is untested code: check it against the same inputs, or
-  say that it is not tested.
+- **Prove each finding.** Cite a failing input, a code path or a passage at the
+  head. For a passage, explain what a reader would misunderstand or be unable
+  to do. Check a suggested code fix against the same inputs, or say it is
+  untested.
 - **Check a claim at its source.** Take a claim about a tool or a control from
   the vendor docs, the config that the tool reads, the ruleset or the run log,
   not from another document. A control binds only the people who cannot
@@ -225,20 +226,43 @@ Logs, errors, timeouts, retries, cleanup and what an operator sees on failure.
 
 ### A9. Maintainability
 
-Docs, changelog text, the names of new concepts, and duplicate code.
+The names of new concepts, duplicate code, and contracts kept in sync.
 
-- **Claims match the code.** Check each claim in the docs, the changelog, code
-  comments and the PR text against the head code. Each documented command,
-  procedure and example works as written, from its stated prerequisites and
-  from a realistic existing state.
-- **Plain English.** Docs, READMEs, and the pages and blog posts in
-  `docusaurus/` use plain English that a person understands on the first read:
-  short sentences, common words, one term for one thing, and each term
-  explained at its first use. No AI style, such as filler, hype, jargon,
-  strings of dashes or repeated bold headings. A blog post first says what CAO
-  is, who uses it and what the change does, and names who did the work.
-  Report serious AI style as P2, for example AI style that runs through a
-  section or hides what the text means. Report another writing problem as P3.
+- **Keep claims current.** Check code comments and PR claims against the code.
+  Check that the PR also updates the docs, examples and changelog when behavior
+  changes.
+
+### A10. Documentation and editorial quality
+
+Apply this check to reader-facing changes in any format, including READMEs,
+guides, reference pages, release notes and blog posts. Read each changed page
+in context, not just the diff. For a blog post, read from the title and preview
+to the last section, including captions and author credit.
+
+- **Read as a newcomer.** Identify the intended reader and what the page helps
+  them understand or do. Check that it gets to that point early, uses consistent
+  terms, and puts explanations where the reader needs them. Flag filler,
+  repeated framing, unexplained jargon or unsupported claims by citing the
+  passage and explaining how it gets in the reader's way. Do not guess who or
+  what wrote it.
+- **Verify the content.** Trace claims, commands and examples to the relevant
+  implementation, release or source. Check the prerequisites, expected
+  results, and limits a reader needs. Distinguish a real run from a mock or
+  illustration, and a proposal from shipped behavior. Do not run PR code.
+- **Read the blog as an article.** The title and preview stand on their own.
+  The opening gives a concrete problem, incident or task and why it matters.
+  The body uses relevant examples, results or trade-offs, and the ending gives
+  a takeaway or next step. A new or substantially rewritten post ends with a
+  short, verified introduction to its credited authors. A byline is not an
+  introduction. See [Writing a blog post](CONTRIBUTING.md#writing-a-blog-post).
+- **Report coverage and impact.** In the check note, identify the material
+  reviewed and what you verified even if there are no findings. Use
+  `not_checked` for partial coverage and `not_applicable` only if no
+  reader-facing content is affected. Use P2 if a reader cannot understand the
+  main point, cannot follow the documented path, or a required item such as
+  the author introduction is missing. Use P3 for local wording problems that
+  do not stop a reader. A passing build does not replace this check or the
+  blog editor's review.
 
 ## Severity
 

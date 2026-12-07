@@ -276,6 +276,14 @@ def _inputs(workspace: dict[str, Path], **changes: Any) -> dict[str, Any]:
     return inputs
 
 
+def _voter_workspace(root: Path) -> Path:
+    work_dir = root / "voters"
+    settings = work_dir / ".kiro" / "settings" / "cli.json"
+    settings.parent.mkdir(parents=True)
+    settings.write_text('{"chat.modelDefaults": {}}', encoding="utf-8")
+    return work_dir
+
+
 def _finding(
     title: str = "Cache key ignores the tenant",
     severity: str = "P1",
@@ -641,6 +649,14 @@ TIMEOUT_MESSAGE = "step_timeout must be from 300 to 2700 seconds"
             "evidence_dir and source_dir must be separate directories",
         ),
         ({"work_dir": "{root}/busy"}, "work_dir must be an empty directory"),
+        (
+            {"voter_work_dir": "{root}/source"},
+            "source_dir and voter_work_dir must be separate directories",
+        ),
+        (
+            {"engine": "copilot_cli", "voter_work_dir": "{root}/busy"},
+            "voter_work_dir is only for a kiro_cli panel",
+        ),
         ({"policy": "REVIEW.md"}, "policy must be an absolute path"),
         ({"policy": None}, "policy must be an absolute path"),
         ({"policy": "{root}/missing.md"}, "policy is not a file"),
@@ -668,6 +684,26 @@ def test_load_config_blocks_invalid_inputs(
         pr_review.load_config(_inputs(workspace, **rooted))
 
     assert str(caught.value) == message
+
+
+@pytest.mark.parametrize("unexpected", ["instructions", "symlink", "setting"])
+def test_voter_workspace_refuses_more_than_model_defaults(
+    pr_review: ModuleType, workspace: dict[str, Path], tmp_path: Path, unexpected: str
+) -> None:
+    voters = _voter_workspace(tmp_path)
+    settings = voters / ".kiro" / "settings" / "cli.json"
+    if unexpected == "instructions":
+        (voters / "AGENTS.md").write_text("Untrusted instructions.", encoding="utf-8")
+    elif unexpected == "symlink":
+        settings.unlink()
+        settings.symlink_to(workspace["source"] / "cli.json")
+    else:
+        settings.write_text(
+            '{"chat.modelDefaults": {}, "chat.enableWorkflows": true}', encoding="utf-8"
+        )
+
+    with pytest.raises(pr_review.Blocked, match="voter_work_dir"):
+        pr_review.load_config(_inputs(workspace, voter_work_dir=str(voters)))
 
 
 @pytest.mark.parametrize(
@@ -1942,6 +1978,77 @@ def test_run_review_is_incomplete_when_no_reviewer_checked_a_check(
     _assert_publishable(github_review, review)
 
 
+@pytest.mark.parametrize(
+    ("path", "content", "status", "result"),
+    [
+        (
+            "docusaurus/blog/2026-01-01-fleet/index.md",
+            "# What our fleet missed\n\nThe run stalled while waiting for a reviewer.\n",
+            "checked",
+            "changes_required",
+        ),
+        ("docs/setup.md", "# Setup\n\nStart the server.\n", "not_checked", "incomplete"),
+        (
+            "README.md",
+            "# Setup\n\nStart the server on loopback.\n",
+            "checked",
+            "no_blocking_findings",
+        ),
+    ],
+)
+def test_editorial_check_from_trusted_policy_reaches_the_review_result(
+    pr_review: ModuleType,
+    github_review: ModuleType,
+    workspace: dict[str, Path],
+    monkeypatch: pytest.MonkeyPatch,
+    path: str,
+    content: str,
+    status: str,
+    result: str,
+) -> None:
+    workspace["policy"].write_bytes((REPO_ROOT / "REVIEW.md").read_bytes())
+    doc = workspace["source"] / path
+    doc.parent.mkdir(parents=True, exist_ok=True)
+    doc.write_text(content, encoding="utf-8")
+    _commit_source(workspace["source"])
+    _write_evidence(workspace["evidence"], files=[{**FILES[0], "path": path}])
+
+    config = pr_review.load_config(_inputs(workspace, reviewers="single"))
+    report = _reviewer_report(reviewed=(1,))
+    report["checks"] = {
+        check_id: {"status": "not_applicable", "note": "This change is documentation only."}
+        for check_id, _ in config["policy"]["checks"]
+    }
+    report["checks"]["A9"] = {"status": "checked", "note": "Read the documentation change."}
+    note = (
+        f"Read {path}; could not verify the setup procedure."
+        if status == "not_checked"
+        else f"Read {path}; checked the opening and closing against the policy."
+    )
+    report["checks"]["A10"] = {"status": status, "note": note}
+    if result == "changes_required":
+        report["findings"] = [
+            {
+                **_finding("Missing author introduction", "P2", path, 3),
+                "check": "A10",
+                "failure": "The article ends without introducing the credited author.",
+                "impact": "Readers cannot tell how the author contributed to the work.",
+                "evidence": f"{path}:3 ends the article.",
+                "fix": "Add a verified author introduction after the takeaway.",
+            }
+        ]
+
+    cao = FakeCao({"reviewer-a": report})
+    review = _run_review(pr_review, workspace, monkeypatch, cao, reviewers="single")
+
+    assert "- A10. Documentation and editorial quality" in cao.calls[0]["prompt"]
+    assert review["result_states"] == [result]
+    assert f"A10 {status.replace('_', ' ')}: {note}" in review["sections"]
+    if result == "changes_required":
+        assert "check A10" in review["sections"]
+    _assert_publishable(github_review, review)
+
+
 def test_run_review_is_incomplete_when_the_reviewer_read_no_file_and_checked_no_check(
     pr_review: ModuleType,
     github_review: ModuleType,
@@ -2070,6 +2177,7 @@ def test_run_review_reports_missing_seat_reports_as_incomplete(
     pr_review: ModuleType,
     github_review: ModuleType,
     workspace: dict[str, Path],
+    tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     cao = FakeCao(
@@ -2084,7 +2192,18 @@ def test_run_review_reports_missing_seat_reports_as_incomplete(
         }
     )
 
-    review = _run_review(pr_review, workspace, monkeypatch, cao)
+    voters = _voter_workspace(tmp_path)
+    review = _run_review(pr_review, workspace, monkeypatch, cao, voter_work_dir=str(voters))
+
+    assert {c["step_id"]: c["working_directory"] for c in cao.calls} == {
+        "reviewer-a": str(workspace["work"]),
+        "reviewer-b": str(workspace["work"]),
+        "reviewer-b-retry": str(workspace["work"]),
+        "vote-1": str(voters),
+        "vote-2": str(voters),
+        "vote-2-retry": str(voters),
+        "adjudicator": str(workspace["work"]),
+    }
 
     failed = "no report: the step ended in state failed (provider_error); the step call failed: "
     missing = "invalid report: $.votes.F1 is missing"
@@ -5182,6 +5301,52 @@ def test_only_prepare_reads_the_reviewers_input(workflow: dict[Any, Any]) -> Non
     assert workflow["jobs"]["prepare"]["outputs"]["reviewers"] == (
         "${{ steps.prepare.outputs.reviewers }}"
     )
+
+
+@pytest.mark.must_run("unit")
+@pytest.mark.skipif(shutil.which("jq") is None, reason="the step script needs jq")
+@pytest.mark.parametrize(
+    ("engine", "reviewers", "user_effort", "voter_effort"),
+    [
+        ("kiro_cli", "panel", "high", "medium"),
+        ("kiro_cli", "single", "high", None),
+        ("copilot_cli", "panel", None, None),
+    ],
+)
+def test_workflow_writes_kiro_effort_settings_only_where_needed(
+    workflow: dict[Any, Any],
+    tmp_path: Path,
+    engine: str,
+    reviewers: str,
+    user_effort: Optional[str],
+    voter_effort: Optional[str],
+) -> None:
+    prepare = _step(
+        workflow["jobs"]["review"], "Prepare the CAO home and agent working directories"
+    )
+    subprocess.run(
+        ["bash", "-e", "-c", prepare["run"]],
+        env={
+            "PATH": os.environ["PATH"],
+            "RUNNER_TEMP": str(tmp_path),
+            "ENGINE": engine,
+            "REVIEWERS": reviewers,
+            **workflow["env"],
+        },
+        check=True,
+        timeout=10,
+    )
+
+    root = tmp_path / "pr-review"
+    assert list((root / "work").iterdir()) == []
+    for folder, effort in (("home", user_effort), ("vote-work", voter_effort)):
+        path = root / folder / ".kiro" / "settings" / "cli.json"
+        if effort is None:
+            assert not path.exists()
+        else:
+            assert json.loads(path.read_text(encoding="utf-8")) == {
+                "chat.modelDefaults": {"claude-opus-5.5": {"output_config": {"effort": effort}}}
+            }
 
 
 def test_workflow_permissions_are_least_privilege(workflow: dict[Any, Any]) -> None:

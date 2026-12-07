@@ -83,7 +83,10 @@ applies it. A `REVIEW.md` in the PR checkout is evidence only, also when the PR
 changes it. Each line of the form `### A1. Title` in the policy is one check. Each
 reviewer reports each check as `checked`, `not_checked` or `not_applicable`. The
 review names the policy file and the start of its SHA-256, so you can see which
-policy ran. The prompts keep only the safety rules.
+policy ran. [Check A10](../../REVIEW.md#a10-documentation-and-editorial-quality)
+records editorial coverage for changed documentation and blog posts. It
+requires a reader-focused review even when the site builds. The blog editor
+still decides whether a post is ready. The prompts keep only the safety rules.
 
 Each seat is one `step(...)` call with its own `step_id` and
 `recovery="idempotent"`. The agent returns its report with CAO's
@@ -351,14 +354,19 @@ one run.
 | --- | --- | --- |
 | `KIRO_MODEL_A` | `claude-opus-5.5` | Model A: `reviewer-a`, and in panel mode also `vote-1` and the adjudicator. The adjudicator is the one seat that decides alone, so it uses model A. |
 | `KIRO_MODEL_B` | `claude-opus-5.5` | Model B, panel mode only: `reviewer-b` and `vote-2`. The default is the same as model A. See the tests of other models below. |
-| `KIRO_MODEL_DEFAULTS` | `{"claude-opus-5.5": {"output_config": {"effort": "max"}}}` | The Kiro setting `chat.modelDefaults` of the seats, with settings for each model ID. The default sets the `max` reasoning effort for Claude Opus 5.5, so every seat uses it. |
+| `KIRO_MODEL_DEFAULTS` | `high` for `claude-opus-5.5` | Kiro user model defaults. Reviewers and the adjudicator use these settings. |
+| `KIRO_VOTER_MODEL_DEFAULTS` | `medium` for `claude-opus-5.5` | Kiro model defaults for the voters' workspace in panel mode. |
 
-- The workflow writes `KIRO_MODEL_DEFAULTS` to the Kiro user settings of the
-  seats. The seats start in an empty directory, so no workspace setting takes
-  precedence. Claude models use `output_config.effort`, and GPT models use
-  `reasoning.effort`. Not all models accept every level. See
-  [Effort](https://kiro.dev/docs/models/effort/). When you change a model, update
-  `KIRO_MODEL_DEFAULTS` to match. It applies only to the model IDs that it names.
+- The workflow keeps Kiro's V2 harness. It writes `chat.modelDefaults` to the
+  Kiro user settings in the isolated home. In panel mode, it writes the voter
+  settings to `.kiro/settings/cli.json` in a separate working directory. Kiro
+  gives that file precedence. Both voters and their retries use that directory.
+  The workflow does not rewrite the user settings between phases.
+- Each JSON object applies only to the model IDs it names. A model override
+  not listed there uses its own defaults. To set effort for another model,
+  update both objects for the levels that model supports. Claude models use
+  `output_config.effort`; GPT models use `reasoning.effort`. See
+  [Kiro's effort reference](https://kiro.dev/docs/models/effort/).
 - Before `cao-server` starts, the workflow runs
   `kiro-cli chat --list-models --format json`. If the account of the picked key
   does not offer model A or model B, the run stops. Without this check, Kiro can
@@ -410,8 +418,10 @@ one run.
   source file. So `changed_files.json` marks each such file with `binary`, and
   the reviewer prompt says to read the file in the checkout before a seat skips
   it.
-- **Empty working directory.** The agents start in an empty directory, not in the
-  PR checkout. Agent instructions and tool settings in the PR do not load.
+- **Isolated working directories.** The agents start outside the PR checkout.
+  The review driver's working directory must be empty. A separate Kiro voter
+  directory can contain only the trusted `chat.modelDefaults` settings file.
+  Agent instructions and tool settings in the PR do not load.
 - **Read-only seats.** The profiles grant only `fs_read` and `fs_list`. CAO turns
   this grant into the tool settings of the selected CLI, so a seat has no shell,
   write or web tool. With Copilot, the grant also turns off the built-in MCP
@@ -577,10 +587,10 @@ error, the last message and the end of the transcript (see [Logs](#logs)).
 
 ## Run the CAO workflow without GitHub Actions
 
-Use absolute paths. `work_dir` must be an empty directory, and the three
-directories must not overlap. The checkout must hold the head commit that
+Use absolute paths. `work_dir` must be an empty directory, and the directories
+must not overlap. The checkout must hold the head commit that
 `prepare` read and `origin/<target branch>`. `collect` needs Git 2.40 or later.
-`policy` is the `REVIEW.md` of a trusted checkout, outside the three directories,
+`policy` is the `REVIEW.md` of a trusted checkout, outside those directories,
 never the copy in the PR checkout.
 
 An agent gets variables from three places:
@@ -597,7 +607,7 @@ An agent gets variables from three places:
 So isolate CAO as the workflow does. First stop any other `cao-server`, because
 the `cao` commands use the server on port 9889. Then run `cao-server` and each
 `cao` command through `review_env` below. It gives them a new empty `HOME`
-outside the three directories, their own tmux server, and only the credential of
+outside the input directories, their own tmux server, and only the credential of
 the engine and a few basic variables. Run `prepare`, `git` and `collect` in your
 usual shell. The seats can still read each file that your account can read, so
 use an account or a container that holds no other credential.
@@ -638,6 +648,13 @@ review_env cao workflow run pr_review --run-id pr-review-123 \
   --input reviewers=single \
   --working-directory /abs/empty-dir --json
 ```
+
+To reproduce the Kiro panel's effort split, set the workflow's user model
+defaults in the scratch home's Kiro settings. Set `reviewers=panel` and pass
+`--input voter_work_dir=/abs/vote-work`. Put only
+`.kiro/settings/cli.json` with the voter `chat.modelDefaults` object there.
+If you omit that input, voters use `work_dir` and the same defaults as the
+reviewers.
 
 For Copilot, use `copilot_cli` in `cao install` and in the `engine` input, and
 keep `COPILOT_GITHUB_TOKEN` instead of `KIRO_API_KEY` in `review_env`. With
