@@ -374,6 +374,29 @@ PY
 - **Exit check**: when the pane's command is again the shell that ran before Codex, the status is ERROR, so that the inbox does not type into the shell. The lookup costs about 0.1 s of tmux calls, so a ready verdict (IDLE or COMPLETED) reads it every time, and other verdicts read it at most every 2 s (`EXIT_CHECK_INTERVAL_S`).
 - **Handoff message context**: `_handoff_impl()` prepends a `[CAO Handoff]` prefix to the task message so the worker agent knows this is a blocking handoff. Without this, Codex agents proactively try to use `send_message` to notify the supervisor, which fails because the worker doesn't have the supervisor's terminal ID. The prefix tells the agent to simply output results and finish — the orchestrator captures the response automatically.
 - **TUI footer handling** (`--no-alt-screen` mode): The composer and bottom TUI rows are distinct from the completion footer above the composer. Older formats include `› [suggestion hint]` + `? for shortcuts` + `N% context left` (v0.110 and earlier) and `› [suggestion hint]` + `model · N% left · path` (v0.111+, PR #13202). In 0.169 the composer is followed by a status line and then shortcut hints; the configurable status line can be absent. `TUI_FOOTER_PATTERN` recognizes known bottom rows, and `_compute_tui_footer_cutoff()` uses them to exclude TUI chrome from user-message matching in `get_status()` and `extract_last_message_from_script()`. This is a visual heuristic: reply text imitating a completion footer and background-terminal notice can be mistaken for chrome. A truncated notice is not recognized and can leave a completed turn appearing PROCESSING; narrow or resized views can also hide identifying rows.
+- **Bordered idle composer (Codex 0.174.0)**: Codex can draw horizontal borders
+  around the idle input area. CAO recognizes this layout when:
+  - The upper and lower borders match after surrounding whitespace is stripped.
+  - Each border contains at least three `─` characters.
+  - The enclosed row contains a known idle placeholder.
+
+  Blank rows may separate the lower border from the status bar. Detection also
+  handles a status line without a working-directory path and a bordered composer
+  with no visible status bar. A recognized composer is not sufficient on its own
+  to establish completion; the existing turn-completion checks still apply.
+
+  A background-terminal notice immediately preceding the composer is excluded
+  when a completion footer precedes the notice. Trailing blank viewport rows
+  are ignored when locating the footer for response extraction.
+
+  This remains a visual heuristic. Transcript text can imitate the same layout.
+  Unknown placeholders, malformed borders and typed drafts are not recognized
+  as bordered idle composers. A pre-existing response-attribution limitation
+  may also include quoted worker responses in extracted output.
+
+  The completion-footer tests cover a sanitized Codex 0.174.0 capture and
+  synthetic layout variants. These tests do not establish live inbox-delivery
+  behavior.
 - **TUI progress spinner**: During processing, Codex shows `• [text] (Ns • esc to interrupt)` inline. The `•` would falsely match `ASSISTANT_PREFIX_PATTERN`, and the TUI `›` hint would match idle prompt — triggering false COMPLETED. `TUI_PROGRESS_PATTERN` detects the spinner and returns PROCESSING before the COMPLETED check. codex-cli 0.153.x alternates the leading glyph between `•` and `◦` as the spinner animates, so the pattern accepts either; a frame that lands on the hollow glyph used to read IDLE.
 
 ### Status Values

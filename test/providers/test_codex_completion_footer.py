@@ -1260,11 +1260,31 @@ CAPTURE_0174 = Path(__file__).parent / "fixtures/codex_v0174_bordered_completed.
 def test_captured_bordered_completed_status_and_extraction():
     frame = CAPTURE_0174.read_text()
     provider = footer_provider((0, 174, 0))
+
     assert provider.get_status_from_screen(frame.splitlines()) == TerminalStatus.COMPLETED
-    result = provider.extract_last_message_from_script(frame)
-    assert "The proposal and review are still pending." in result
-    assert "Ask Codex to do anything" not in result
-    assert "─" not in result
+
+    # Known pre-existing limitation: response attribution may include
+    # an indented bullet from the forwarded worker message.
+    # This test verifies the exact footer extraction boundary without
+    # changing the existing response attribution behavior.
+    expected = (
+        "• I’ve read the task context and am waiting for the "
+        "developer proposal. I’ll send the review to terminal "
+        "supervisor1 through CAO\n"
+        "  and\n"
+        "  remain available for revisions.\n"
+        "\n"
+        "\n"
+        "• The reviewer has read the task and is waiting for the "
+        "developer’s proposal. The supervisor terminal ID is "
+        "supervisor1; the developer\n"
+        "  is developer1 and the reviewer is reviewer1.\n"
+        "\n"
+        "  The proposal and review are still pending. "
+        "All three terminals remain open."
+    )
+
+    assert provider.extract_last_message_from_script(frame) == expected
 
 
 @pytest.mark.parametrize("separator", [[], [""]], ids=["adjacent", "blank"])
@@ -1408,3 +1428,81 @@ def test_nonmatching_borders_or_user_message_preserved_property(width, message, 
     prompt = COMPOSER if different else "› " + message
     body = ["› Task", "• Response", top, prompt, bottom]
     assert _compute_tui_footer_cutoff(body + [STATUS_BAR]) == len("\n".join(body))
+
+
+@pytest.mark.parametrize(
+    "status_rows",
+    [
+        [
+            "  gpt-6 max · 45% left",
+            SHORTCUTS_BAR,
+        ],
+        [],
+        [
+            "",
+            "",
+            STATUS_BAR,
+            SHORTCUTS_BAR,
+        ],
+    ],
+    ids=[
+        "F1-status-without-path",
+        "F6-no-status-bar",
+        "F8-blank-rows",
+    ],
+)
+def test_bordered_completed_composer_variants(status_rows):
+    border = "─" * 40
+    response = "• Done"
+
+    frame = [
+        "› Task",
+        response,
+        "  Worked for 2s • 4:19 PM",
+        border,
+        COMPOSER,
+        border,
+        *status_rows,
+    ]
+
+    provider = footer_provider((0, 174, 0))
+
+    assert provider.get_status_from_screen(frame) == TerminalStatus.COMPLETED
+
+    assert provider.extract_last_message_from_script("\n".join(frame)) == response
+
+
+@pytest.mark.parametrize(
+    "border",
+    [
+        "─",
+        "──",
+        "=" * 40,
+        "-" * 40,
+    ],
+    ids=[
+        "single-character",
+        "two-characters",
+        "equals-signs",
+        "ascii-hyphens",
+    ],
+)
+def test_invalid_bordered_idle_composer_preserved(border):
+    transcript = [
+        "› Task",
+        "• Done",
+        "  Worked for 2s • 4:19 PM",
+        border,
+        COMPOSER,
+        border,
+    ]
+
+    frame = [
+        *transcript,
+        STATUS_BAR,
+        SHORTCUTS_BAR,
+    ]
+
+    cutoff = _compute_tui_footer_cutoff(frame)
+
+    assert cutoff == len("\n".join(transcript))

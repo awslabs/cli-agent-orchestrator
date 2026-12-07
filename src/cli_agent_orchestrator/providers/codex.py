@@ -536,6 +536,14 @@ def _tui_status_bar_start(lines: list[str]) -> Optional[int]:
         if (
             previous >= bottom
             and index - previous <= 3
+            and lines[previous].startswith("  ")
+            and re.search(r"\?\s+for shortcuts", lines[index])
+            and _find_bordered_idle_composer(lines, previous) is not None
+        ):
+            return previous
+        if (
+            previous >= bottom
+            and index - previous <= 3
             and not re.match(rf"^\s*{IDLE_PROMPT_PATTERN}", lines[previous])
             and re.search(r"\?\s+for shortcuts", lines[index])
             and re.search(r"·\s+[~/]", lines[previous])
@@ -569,6 +577,31 @@ def _include_background_notice(lines: list[str], start: int) -> int:
     return start
 
 
+def _find_bordered_idle_composer(lines: list[str], end: int) -> Optional[int]:
+    """Find a bordered idle composer immediately above the given boundary."""
+    lower = end - 1
+    while lower >= 0 and not lines[lower].strip():
+        lower -= 1
+
+    if lower < 2:
+        return None
+
+    upper = lower - 2
+    border = lines[lower].strip()
+
+    if (
+        re.fullmatch(r"─{3,}", border)
+        and lines[upper].strip() == border
+        and re.fullmatch(
+            STARTUP_IDLE_PLACEHOLDER_PATTERN,
+            lines[lower - 1],
+        )
+    ):
+        return upper
+
+    return None
+
+
 def _compute_tui_footer_cutoff(all_lines: list) -> int:
     """Compute the character position where the TUI footer area starts.
 
@@ -588,22 +621,9 @@ def _compute_tui_footer_cutoff(all_lines: list) -> int:
     # Newer Codex TUIs draw horizontal borders around the idle composer.
     # Require matching borders and a known placeholder to avoid consuming
     # arbitrary user messages or horizontal rules from the transcript.
-    lower = footer_start_idx - 1
-    while lower >= 0 and not all_lines[lower].strip():
-        lower -= 1
-
-    if lower >= 2:
-        upper = lower - 2
-        border = all_lines[lower].strip()
-        if (
-            re.fullmatch(r"─{3,}", border)
-            and all_lines[upper].strip() == border
-            and re.fullmatch(
-                STARTUP_IDLE_PLACEHOLDER_PATTERN,
-                all_lines[lower - 1],
-            )
-        ):
-            return len("\n".join(all_lines[: _include_background_notice(all_lines, upper)]))
+    composer_start = _find_bordered_idle_composer(all_lines, footer_start_idx)
+    if composer_start is not None:
+        return len("\n".join(all_lines[: _include_background_notice(all_lines, composer_start)]))
 
     # Scan upward from the status bar to include blank lines and the
     # suggestion hint (› with text) that are part of the TUI footer chrome.
@@ -804,8 +824,12 @@ def _body_rows(text: str) -> list[str]:
     clean = strip_terminal_escapes(text).rstrip("\n")
     rows = clean.splitlines()
     tui_footer = any(re.search(TUI_FOOTER_PATTERN, row) for row in rows[-IDLE_PROMPT_TAIL_LINES:])
+    composer_start = _find_bordered_idle_composer(rows, len(rows))
+
     if tui_footer:
         cutoff = _compute_tui_footer_cutoff(rows)
+    elif composer_start is not None:
+        cutoff = len("\n".join(rows[: _include_background_notice(rows, composer_start)]))
     else:
         # The status bar may be outside a resized viewport while the composer
         # remains visible. Exclude only a bottom prompt-like row; if it was
@@ -2667,12 +2691,19 @@ class CodexProvider(BaseProvider):
         Without the status bar, the composer row can pass for the last user
         message, so the turn is read from the user message above it.
         """
-        body_end = clean_output.rfind("\n")
-        if body_end == -1 or not re.match(
-            rf"\s*{IDLE_PROMPT_PATTERN}", clean_output[body_end + 1 :]
-        ):
-            return False
-        body = clean_output[:body_end]
+        lines = clean_output.splitlines()
+        composer_start = _find_bordered_idle_composer(lines, len(lines))
+
+        if composer_start is not None:
+            composer_start = _include_background_notice(lines, composer_start)
+            body = "\n".join(lines[:composer_start])
+        else:
+            body_end = clean_output.rfind("\n")
+            if body_end == -1 or not re.match(
+                rf"\s*{IDLE_PROMPT_PATTERN}", clean_output[body_end + 1 :]
+            ):
+                return False
+            body = clean_output[:body_end]
         if self._empty_current_dispatch(body):
             return True
         if not self._has_current_turn_activity(clean_output):
@@ -2843,6 +2874,15 @@ class CodexProvider(BaseProvider):
         has_idle_prompt_at_end = any(
             re.match(rf"\s*{IDLE_PROMPT_PATTERN}", line, re.IGNORECASE) for line in bottom_lines
         )
+
+        # A bordered idle composer may extend beyond the bounded tail
+        # when blank rows separate it from the status bar.
+        if not has_idle_prompt_at_end and tui_footer_detected:
+            footer_start = _tui_status_bar_start(all_lines)
+            if footer_start is not None:
+                has_idle_prompt_at_end = (
+                    _find_bordered_idle_composer(all_lines, footer_start) is not None
+                )
 
         # Only treat ERROR/WAITING prompts as actionable if they appear after the last user message
         # and are not part of an assistant response.
@@ -3088,8 +3128,14 @@ class CodexProvider(BaseProvider):
         tui_footer_detected = any(
             re.search(TUI_FOOTER_PATTERN, line) for line in all_lines[-IDLE_PROMPT_TAIL_LINES:]
         )
+        composer_start = _find_bordered_idle_composer(all_lines, len(all_lines))
+
         if tui_footer_detected:
             cutoff_pos = _compute_tui_footer_cutoff(all_lines)
+        elif composer_start is not None:
+            cutoff_pos = len(
+                "\n".join(all_lines[: _include_background_notice(all_lines, composer_start)])
+            )
         else:
             cutoff_pos = len(clean_output)
 
