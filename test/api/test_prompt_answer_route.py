@@ -138,6 +138,43 @@ def test_prompt_binding_refuses_same_text_replayed_or_server_restart(client):
         service.send_special_key.assert_called_once_with(terminal_id, "Enter")
 
 
+def test_server_run_id_refuses_unchanged_output_and_generation(client):
+    terminal_id = "abcd" + "1234"
+    with patch("cli_agent_orchestrator.api.main.terminal_service") as service:
+        service.get_terminal.return_value = {
+            "status": "waiting_user_answer", "provider": "hermes",
+            "status_generation": 7, "output_generation": 11,
+        }
+        service.get_output.return_value = "Choice [o/s/a/D]:"
+        options = client.get(f"/terminals/{terminal_id}/answer-options").json()
+        response = client.post(f"/terminals/{terminal_id}/answer", json={
+            "key": "Enter", "status_generation": 7,
+            "prompt_digest": options["prompt_digest"], "server_run_id": "different-run",
+        })
+        assert response.status_code == 409
+        assert response.json()["detail"] == "The visible prompt has changed"
+        service.send_special_key.assert_not_called()
+
+
+@pytest.mark.parametrize("binding", [
+    {}, {"prompt_digest": "digest"}, {"server_run_id": "run"},
+])
+def test_missing_or_partial_binding_refused_before_send(client, binding):
+    terminal_id = "abcd" + "1234"
+    with patch("cli_agent_orchestrator.api.main.terminal_service") as service:
+        service.get_terminal.return_value = {
+            "status": "waiting_user_answer", "provider": "hermes", "status_generation": 7,
+        }
+        service.get_output.return_value = "Choice [o/s/a/D]:"
+        response = client.post(f"/terminals/{terminal_id}/answer", json={
+            "answer": "o", "status_generation": 7, **binding,
+        })
+        assert response.status_code == 409
+        assert response.json()["detail"] == "The visible prompt has changed"
+        service.dispatch_input.assert_not_called()
+        service.send_special_key.assert_not_called()
+
+
 def test_stale_hermes_approval_does_not_offer_once_for_live_yes_no(client):
     output = (
         "Choice [o/s/a/D]: o\n✓ Allowed once\nDone\nseparator\nmodel\n"

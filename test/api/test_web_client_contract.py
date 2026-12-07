@@ -292,6 +292,18 @@ class TestPhoneAnswerBarKeys:
         assert response.json()["success"] is True
         service.send_special_key.assert_called_once_with("c0ffee01", key)
 
+    def test_missing_binding_is_a_stale_prompt_conflict(self, client):
+        method, template = client_request("answerPrompt")
+        url = render(template, {"id": "c0ffee01"})
+        with patch("cli_agent_orchestrator.api.main.terminal_service") as service:
+            service.get_terminal.return_value = {
+                "status": "waiting_user_answer", "provider": "hermes", "status_generation": 7,
+            }
+            response = client.request(method, url, json={"key": "Enter", "status_generation": 7})
+            assert response.status_code == 409
+            assert response.json()["detail"] == "The visible prompt has changed"
+            service.send_special_key.assert_not_called()
+
     def test_a_key_outside_the_tmux_names_is_refused(self, client):
         # Why the bar sends "Escape", not the "Esc" it shows: the route takes
         # tmux key names only and refuses anything else before touching tmux.

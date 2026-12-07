@@ -250,6 +250,18 @@ describe('MessageBar', () => {
     expect(input).not.toHaveBeenCalled()
     expect(screen.queryByRole('group', { name: 'Quick replies' })).toBeNull()
   })
+  it('binds typed answers to the options read', async () => {
+    vi.mocked(api.getPromptOptions).mockResolvedValue({ answers: ['n'], prompt_digest: 'visible', server_run_id: 'active' })
+    const answer = vi.spyOn(api, 'answerPrompt').mockResolvedValue({ success: true })
+    render(<MessageBar terminalId="review01" waiting statusGeneration={7} />)
+    await settle()
+    fireEvent.change(screen.getByRole('textbox'), { target: { value: 'n' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+    await settle()
+    expect(answer).toHaveBeenCalledWith('review01', {
+      answer: 'n', prompt_digest: 'visible', server_run_id: 'active',
+    }, 7)
+  })
 
   it('routes typed Codex refusals through the guarded answer route', async () => {
     vi.mocked(api.getPromptOptions).mockResolvedValue({ answers: ['y', 'n'], prompt_digest: 'ready', server_run_id: 'run' })
