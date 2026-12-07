@@ -382,6 +382,21 @@ def test_a_killed_runner_reads_unknown_then_503_and_recovers(stack, terminal):
     _wait(lambda: stack.status(terminal) in ("idle", "completed"), 30, what="settled again")
 
 
+def test_a_stopped_runner_exits_0_and_its_terminal_reads_unknown(stack, terminal):
+    # A rollout's SIGTERM: a clean close, not a crash...
+    stack.runner.send_signal(signal.SIGTERM)
+    assert stack.runner.wait(timeout=20) == 0
+    assert not stack.ready_file.exists()
+    # ...but the server treats it like any lost runner: the terminal is out
+    # of reach, so UNKNOWN, never a stale idle or a false completed.
+    _wait(lambda: stack.status(terminal) == "unknown", 30, what="unknown after a clean stop")
+    assert not stack.runner_connected()
+    # tmux was left alone, so the next runner re-adopts the pane.
+    assert terminal in stack.runner_windows()
+    stack.start_runner()
+    _wait(lambda: stack.status(terminal) in ("idle", "completed"), 30, what="status restored")
+
+
 def test_the_runner_token_never_reaches_the_agent(stack, terminal):
     name = stack.runner_windows()[terminal]
     env = stack.tmux("show-environment", "-t", f"={name.split(':', 1)[0]}")

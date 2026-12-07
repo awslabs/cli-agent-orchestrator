@@ -4,6 +4,7 @@
 # cluster is recorded in $STATE, and an applied object is kept as
 # $STATE/obj-<name> (its YAML).
 printf '%s\n' "$*" >> "$STATE/kubectl.argv"
+printf 'kubectl %s\n' "$*" >> "$STATE/calls"  # every stub call, in order
 case "$*" in
   # STUB_KUSTOMIZE_APPEND: text added to the rendered overlay, e.g. an object
   # with a placeholder deploy.sh does not know.

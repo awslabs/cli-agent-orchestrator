@@ -7,6 +7,60 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- **`cao-runner` stops cleanly on SIGTERM and SIGINT** (#745). It removes its ready file at
+  once, takes no new call, closes the hub connection with code 1001 (at most 5 s) and exits 0,
+  so a runner pod stopped by a rollout ends `Succeeded` instead of `Failed`. It exits within
+  15 s even if something hangs, also while its event loop is blocked; a second signal exits
+  at once. Other exits stay non-zero: 2 for a configuration refused at startup (now also a
+  malformed hub URL such as `ws://[bad`, which used to crash with 1), and 1 for a refused
+  handshake or a crash; a hub answering the upgrade with `401` (a wrong runner token) or
+  `403` now exits 1 instead of being retried forever, while other statuses, refused
+  connections and timeouts are still retried. Nothing changes on the server: a
+  cleanly stopped runner's terminals read `unknown` and its pending calls fail as
+  outcome-unknown, as for a lost connection; agent work is not drained or moved. The example's
+  runners need no `preStop` hook (see `base/runners.yaml`).
+- **Remote runners on EKS in Nitro Sandboxes, and on Graviton [EXPERIMENTAL]** (#745). In
+  `examples/cao-clusters/kubernetes/remote-runners/`, `overlays/eks/deploy.sh` gains these
+  options and changes:
+  - **Upgrade note for plain EKS:** a re-run lowers the runner's memory ceiling from 3Gi to
+    2Gi. 2Gi clears every workload measured: an agent at work peaked near 1.5 GiB. Heavier
+    work, such as large compiles or several test workers at once, can pass 2 GiB and would
+    now be OOM-killed. If yours may, set `CAO_RUNNER_MEMORY=3Gi` before running the new
+    `deploy.sh`.
+  - **Sandbox option:** `CAO_EKS_SANDBOX=1` applies the new `overlays/eks-sandbox`. Each runner
+    pod runs in its own Nitro Sandbox (`runtimeClassName: isolated-sandbox`). Its requests are
+    sized for the sandbox VM: 2 vCPUs and 2Gi, with limits equal. The pod template carries
+    `sandbox.amazonaws.com/` limits for network, DNS and conntrack, and raises the overlay
+    disk to 1G and 3000 IOPS. Runners spread across nodes instead of requiring one per node.
+    `cao-server` stays an ordinary pod. In a sandbox the runner makes the EFS mount itself, so
+    the overlay lets runners reach the stack's two mount targets on TCP 2049. The addresses
+    come from the new `WorkspaceMountTargetIpA` and `WorkspaceMountTargetIpB` stack outputs.
+    `deploy.sh` refuses the sandbox on a cluster older than Kubernetes 1.36, or with an
+    `aws-efs-csi-driver` add-on older than 3.5.0. The stack's default `KubernetesVersion` is
+    now 1.37. An existing stack keeps its version; the README gives the upgrade steps.
+  - **`CAO_ARCH`:** `amd64` or `arm64` sets the image platform and the node selector of both
+    workloads. The default is arm64 in a sandbox and amd64 otherwise, so enabling the sandbox
+    also moves `cao-server` to arm64 unless `CAO_ARCH=amd64` is set. arm64 adds a `cao-arm64`
+    Auto Mode node pool of Graviton families.
+  - **Image tag:** the default tag now ends with the architecture. It differs from earlier
+    tags, so the first run after upgrading builds a new image. With `CAO_EKS_SANDBOX=1`, a set
+    `CAO_IMAGE_TAG` is refused unless `CAO_ARCH` is set too. Images pushed before the suffix
+    are amd64, and a pinned tag's platform is not checked. Plain EKS takes a pinned tag as
+    before. The image is now looked up, built and pushed before `deploy.sh` changes anything
+    in the cluster. A failed image step leaves the cluster as it was.
+  - **Docker endpoint:** `DOCKER_HOST=ssh://...` builds on a remote daemon. Without it,
+    `deploy.sh` reads the endpoint of the selected `docker context`: `DOCKER_CONTEXT`, or the
+    current one. The build, the registry login and the push all use that endpoint. Before,
+    the login and push went to the default daemon. A `tcp://` context is refused. The context
+    is read with `docker context inspect`, which Docker CLI 19.03 and later have, not
+    `docker context show`, which needs 23.0. docker is used only when an image is built, so a
+    re-run whose image is already pushed needs none.
+  - **Runner memory:** without the new variables, the EKS overlay applies the same manifests
+    as before apart from the image tag and the runner's memory. The runner now requests 1Gi
+    with a 2Gi limit (was 768Mi and 3Gi), sized from agent runs measured on a live cluster.
+    `CAO_RUNNER_MEMORY` sets that limit, at least 1Gi; `3Gi` restores the old one. In a
+    sandbox it sets the request and the limit.
+
 - **Schema migration safety (#775):** startup records and verifies the 2.5
   baseline, refuses unknown or newer schema versions, serializes upgrades and
   snapshots an existing database before applying a pending upgrade. See
