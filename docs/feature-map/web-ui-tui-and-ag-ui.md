@@ -7,10 +7,12 @@
   remains available separately (`src/cli_agent_orchestrator/services/terminal_service.py:6921`,
   `web/src/components/mobile/AgentDetail.tsx:82`).
 - `status_generation` versions the terminal status, but two different prompts
-  can share a generation. The phone also sends the prompt-window digest and
-  server run ID returned by `/answer-options`; the server rejects a changed
-  prompt, server restart, or repeated answer with 409
-  (`src/cli_agent_orchestrator/api/main.py:6149`).
+  can share a generation. The phone sends the digest of the server's recent
+  output and output generation, plus the server run ID from `/answer-options`.
+  `/answer` requires both for keys and answers; missing or stale bindings,
+  server restarts, and repeated answers receive 409
+  (`src/cli_agent_orchestrator/api/main.py:6057`,
+  `src/cli_agent_orchestrator/api/main.py:6141`).
 - Quick replies are one-tap answers for recognized prompts: Hermes once approval
   and Codex's verified approval modal. Hermes numbered prompts, Claude Code menus,
   and unknown prompts have no mapped quick replies; use the available navigation
@@ -29,8 +31,10 @@
   generation, the bar first shows **Answer sent; waiting for the agent.**
   Only if a status read started at least six seconds after the answer still
   reports waiting at that generation does it offer **Open live terminal**;
-  it never offers a phone retry or arrow keys. Before committing, navigation arrows remain available for
-  numbered Hermes prompts (`web/src/components/mobile/MessageBar.tsx:158`).
+  it never offers a phone retry or arrow keys. Before committing, navigation
+  arrows remain available for numbered Hermes prompts. After an arrow or a
+  changed-prompt 409, the bar reloads options and asks the user to check the
+  prompt before tapping again (`web/src/components/mobile/MessageBar.tsx:175`).
   If quick replies fail to load, the bar explains the failure and offers a retry;
   it does not treat that failure as a known empty menu.
 
@@ -51,8 +55,9 @@ With Node installed, run `cd web && npm test -- --run src/test/message-bar.test.
   buffer is not full history. Fix: use the live terminal or on-disk log for
   history (`src/cli_agent_orchestrator/services/terminal_service.py:6921`).
 - Symptom: a waiting prompt receives 409. Cause: the status generation, bound
-  prompt window, or server run changed, or that version was already answered.
-  Fix: refresh for the new prompt;
-  generation; for a confirmed still-open answered prompt, use **Open live terminal**—the
-  phone cannot retry that generation (`src/cli_agent_orchestrator/api/main.py:6136`,
-  `web/src/components/mobile/MessageBar.tsx:185`).
+  output, or server run changed, or that version was already answered. A changed
+  prompt makes the bar reload options; check the prompt before tapping again.
+  For a confirmed still-open answered prompt, use **Open live terminal**—the
+  phone cannot retry that generation (`src/cli_agent_orchestrator/api/main.py:6137`,
+  `web/src/components/mobile/MessageBar.tsx:119`,
+  `web/src/components/mobile/MessageBar.tsx:195`).
