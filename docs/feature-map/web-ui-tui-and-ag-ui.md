@@ -45,7 +45,7 @@ uv run --python 3.12 --all-extras pytest -q -o addopts='' -p no:cacheprovider te
 ```
 
 Expect the provider, stale-prompt, double-tap and write-scope cases to pass.
-Observed on this branch: `54 passed, 2 warnings in 1.02s` (pytest command above with the isolated test temp root;
+Observed on this branch: `60 passed, 2 warnings in 1.24s` (pytest command above with the isolated test temp root;
 warnings from existing Pydantic model config deprecations).
 With Node installed, run `cd web && npm test -- --run src/test/message-bar.test.tsx src/test/latest-output.test.tsx`.
 

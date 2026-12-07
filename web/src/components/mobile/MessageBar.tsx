@@ -58,6 +58,7 @@ export function MessageBar({ terminalId, waiting, statusGeneration, statusReadAt
   const [text, setText] = useState(() => readDraft(terminalId))
   const [sending, setSending] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [menuMoved, setMenuMoved] = useState(false)
   const [answeredGeneration, setAnsweredGeneration] = useState<number | null>(null)
   const [answeredAt, setAnsweredAt] = useState<number | null>(null)
   const [options, setOptions] = useState<string[]>([])
@@ -88,9 +89,12 @@ export function MessageBar({ terminalId, waiting, statusGeneration, statusReadAt
     shownFor.current = terminalId
     setText(readDraft(terminalId))
     setError(null)
+    setMenuMoved(false)
     setAnsweredGeneration(null)
     setAnsweredAt(null)
   }, [terminalId])
+
+  useEffect(() => { setMenuMoved(false) }, [terminalId, waiting, statusGeneration])
 
   const recordAnswer = (generation: number) => {
     setAnsweredGeneration(generation)
@@ -105,6 +109,7 @@ export function MessageBar({ terminalId, waiting, statusGeneration, statusReadAt
   const deliver = async (action: () => Promise<unknown>, clearsField: boolean) => {
     setSending(true)
     setError(null)
+    setMenuMoved(false)
     try {
       await action()
       if (clearsField) change('')
@@ -176,7 +181,7 @@ export function MessageBar({ terminalId, waiting, statusGeneration, statusReadAt
               onClick={() => void deliver(async () => {
                 await api.answerPrompt(terminalId, { key: k.key, ...(promptBinding ?? {}) }, statusGeneration)
                 if (k.key === 'Up' || k.key === 'Down') {
-                  setError('The prompt changed; check the prompt before tapping again.')
+                  setMenuMoved(true)
                   setOptionsRetry(attempt => attempt + 1)
                 } else recordAnswer(statusGeneration)
               }, false)}>
@@ -186,6 +191,7 @@ export function MessageBar({ terminalId, waiting, statusGeneration, statusReadAt
         </div>
       )}
       {error && <p role="alert" className="mb-2 text-sm text-red-300">{error}</p>}
+      {menuMoved && <p role="status" className="mb-2 text-sm text-gray-300">Menu moved; check it, then tap Enter.</p>}
       {waiting && optionsFailed && <div role="alert" className="mb-2 flex min-h-11 items-center gap-2 text-sm text-amber-300">
         <span>Could not load quick replies. Retry before answering from the phone.</span>
         <button type="button" onClick={() => setOptionsRetry(attempt => attempt + 1)} className={CHIP}>Retry quick replies</button>

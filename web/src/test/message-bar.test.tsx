@@ -89,7 +89,8 @@ describe('MessageBar', () => {
       key: 'Down', prompt_digest: 'before', server_run_id: 'run',
     }, 7)
     expect(options).toHaveBeenCalledTimes(2)
-    expect(screen.getByRole('alert')).toHaveTextContent('check the prompt before tapping again')
+    expect(screen.getByRole('status')).toHaveTextContent('Menu moved; check it, then tap Enter.')
+    expect(screen.queryByRole('alert')).toBeNull()
     fireEvent.click(screen.getByRole('button', { name: 'Press Enter' }))
     await settle()
     expect(answer).toHaveBeenLastCalledWith('review01', {
