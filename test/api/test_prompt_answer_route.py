@@ -266,6 +266,25 @@ def test_old_hermes_clarify_outside_window_does_not_mislabel_digit(client):
         service.dispatch_input.assert_not_called()
 
 
+def test_hermes_numbered_marker_split_by_sgr_still_refuses_digit(client):
+    terminal_id = "abcd" + "1234"
+    with patch("cli_agent_orchestrator.api.main.terminal_service") as service:
+        service.get_terminal.return_value = {
+            "status": "waiting_user_answer",
+            "provider": "hermes",
+            "status_generation": 7,
+        }
+        service.get_output.return_value = "\x1b[32mHermes needs\x1b[0m your input\n1. One\n2. Two"
+        response = client.post(
+            f"/terminals/{terminal_id}/answer",
+            json={"answer": "1", "status_generation": 7},
+        )
+        assert response.status_code == 422
+        assert response.json()["detail"]["kind"] == "hermes_numbered_answer_unavailable"
+        service.send_special_key.assert_not_called()
+        service.dispatch_input.assert_not_called()
+
+
 def test_codex_p_only_on_current_modal():
     fixture = Path(__file__).parents[1] / "providers/fixtures/codex_approval_edits_raw.txt"
     edits = fixture.read_text()
