@@ -1793,7 +1793,19 @@ class MemoryService:
             )
         else:
             authored_targets = set()
-        if authored_lines or see_also_targets:
+        if not content_links_enabled and (
+            self._has_trailing_see_also_heading(pre_append_content + "\n" + new_entry)
+            or self._has_trailing_see_also_heading(compiled_content)
+        ):
+            see_also = self._render_see_also(
+                see_also_targets, topic_scope=scope, topic_scope_id=scope_id
+            )
+            if see_also:
+                compiled_content = self._strip_exact_see_also(compiled_content)
+                compiled_content = compiled_content.rstrip("\n") + "\n\n" + see_also
+            else:
+                compiled_content = self._strip_exact_see_also(compiled_content, generated_only=True)
+        elif authored_lines or see_also_targets:
             see_also = self._render_see_also(
                 [target for target in see_also_targets if target not in authored_targets],
                 topic_scope=scope,
@@ -2080,6 +2092,16 @@ class MemoryService:
         return "\n".join(lines) + "\n"
 
     @staticmethod
+    def _has_trailing_see_also_heading(content: str) -> bool:
+        from cli_agent_orchestrator.services.memory_content_links import see_also_sections
+
+        lines = content.splitlines()
+        return any(
+            lines[start] != "## See Also" and lines[start].rstrip(" \t") == "## See Also"
+            for start, _, _ in see_also_sections(lines)
+        )
+
+    @staticmethod
     def _strip_existing_see_also(content: str) -> str:
         """Remove an existing ``## See Also`` section (heading + bullet list).
 
@@ -2101,6 +2123,32 @@ class MemoryService:
             out.pop()
         rendered = "\n".join(out) + "\n"
         return rendered
+
+    @staticmethod
+    def _strip_exact_see_also(content: str, *, generated_only: bool = False) -> str:
+        from cli_agent_orchestrator.services.memory_content_links import see_also_sections
+        from cli_agent_orchestrator.services.wiki_compiler import SEE_ALSO_LINK_RE
+
+        lines = content.splitlines()
+        excluded: set[int] = set()
+        for start, end, body in see_also_sections(lines):
+            if lines[start] != "## See Also":
+                continue
+            if not generated_only:
+                excluded.update(range(start, end))
+                continue
+            generated = {
+                index for index in body if SEE_ALSO_LINK_RE.fullmatch(lines[index].strip())
+            }
+            excluded.update(generated)
+            if not any(
+                lines[index].strip() for index in range(start + 1, end) if index not in generated
+            ):
+                excluded.update(range(start, end))
+        retained = [line for index, line in enumerate(lines) if index not in excluded]
+        while retained and not retained[-1].strip():
+            retained.pop()
+        return "\n".join(retained) + "\n"
 
     @staticmethod
     def _strip_generated_see_also(content: str) -> str:
@@ -2128,6 +2176,10 @@ class MemoryService:
                 out.extend(authored)
             index = end
         return "\n".join(out).rstrip() + "\n"
+
+    @staticmethod
+    def _strip_recall_see_also(content: str) -> str:
+        return MemoryService._strip_generated_see_also(MemoryService._strip_exact_see_also(content))
 
     @staticmethod
     def _authored_see_also_lines(*contents: str) -> list[str]:
@@ -4680,6 +4732,18 @@ class MemoryService:
         self, wiki_file: Path, file_content: str, entry: dict
     ) -> tuple[Optional[Memory], Optional[WikiContentSplit]]:
         """Parse a wiki topic and expose the content split used by recall."""
+        from cli_agent_orchestrator.services.settings_service import is_memory_content_links_enabled
+
+        def strip_see_also(section: str) -> str:
+            # Preserve the branch result while avoiding settings reads without a trailing heading.
+            if (
+                "See Also" in section
+                and self._has_trailing_see_also_heading(section)
+                and not is_memory_content_links_enabled()
+            ):
+                return self._strip_recall_see_also(section)
+            return self._strip_existing_see_also(section)
+
         if self._native_identity_is_migration_dormant(
             entry["key"],
             entry.get("scope", "global"),
@@ -4837,7 +4901,7 @@ class MemoryService:
                 while body_lines and not body_lines[0].strip():
                     body_lines.pop(0)
             latest_section = "\n".join(body_lines).strip()
-            latest_content = self._strip_existing_see_also(latest_section).strip()
+            latest_content = strip_see_also(latest_section).strip()
             latest_start = (
                 timestamp_matches[-1].end()
                 if timestamp_matches
@@ -4846,15 +4910,13 @@ class MemoryService:
         elif not use_legacy_split:
             latest_start = heading_matches[-1].end("timestamp")
             latest_section = file_content[latest_start:].strip()
-            latest_content = self._strip_existing_see_also(latest_section).strip()
+            latest_content = strip_see_also(latest_section).strip()
             if len(heading_matches) > 1:
                 history_range = (heading_matches[0].start(), heading_matches[-1].start())
         else:
             latest_start = timestamp_matches[-1].end()
             latest_section = file_content[latest_start:].strip()
-            latest_content = (
-                self._strip_existing_see_also(latest_section).strip() if lenient else latest_section
-            )
+            latest_content = strip_see_also(latest_section).strip() if lenient else latest_section
             if len(timestamp_matches) > 1:
                 history_range = (timestamp_matches[0].start(), timestamp_matches[-1].start())
 
