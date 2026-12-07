@@ -131,6 +131,8 @@ test('answer: a waiting agent gets an answer bar with quick replies', async ({ p
     'POST /terminals/review01/answer',
   ]))
   await expect(replies).not.toBeVisible()
+  await expect(page.getByText('Prompt still open: open the live terminal.')).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Open live terminal' })).toBeVisible()
   expect(api.writes.filter(write => write === 'POST /terminals/review01/answer')).toHaveLength(2)
   await sideways(page)
 })

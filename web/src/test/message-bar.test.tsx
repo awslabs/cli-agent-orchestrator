@@ -225,6 +225,26 @@ describe('MessageBar', () => {
     expect(screen.queryByRole('group', { name: 'Quick replies' })).toBeNull()
   })
 
+  it('sends a still-open answered prompt to the live terminal without retry controls', async () => {
+    const openLiveTerminal = vi.fn()
+    const answer = vi.spyOn(api, 'answerPrompt').mockResolvedValue({ success: true })
+    const { rerender } = render(<MessageBar terminalId="review01" waiting statusGeneration={7} onOpenLiveTerminal={openLiveTerminal} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Press Enter' }))
+    await settle()
+    rerender(<MessageBar terminalId="review01" waiting statusGeneration={7} onOpenLiveTerminal={openLiveTerminal} />)
+    expect(screen.getByText('Prompt still open: open the live terminal.')).toBeInTheDocument()
+    expect(screen.queryByText(/use the arrow keys/i)).toBeNull()
+    expect(screen.queryByRole('group', { name: 'Quick replies' })).toBeNull()
+    expect(screen.queryByRole('textbox')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Open live terminal' }))
+    expect(openLiveTerminal).toHaveBeenCalledOnce()
+    expect(answer).toHaveBeenCalledTimes(1)
+    rerender(<MessageBar terminalId="review01" waiting statusGeneration={8} onOpenLiveTerminal={openLiveTerminal} />)
+    await settle()
+    expect(screen.queryByText('Prompt still open: open the live terminal.')).toBeNull()
+    expect(screen.getByRole('button', { name: 'Press Down' })).toBeInTheDocument()
+  })
+
   it('shows no unsupported provider answer chips', async () => {
     vi.mocked(api.getPromptOptions).mockResolvedValue({ answers: [] })
     render(<MessageBar terminalId="review01" waiting statusGeneration={7} />)

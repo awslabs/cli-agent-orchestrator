@@ -10,11 +10,12 @@ vi.mock('../components/mobile/LatestOutput', () => ({
   ),
 }))
 vi.mock('../components/mobile/MessageBar', () => ({
-  MessageBar: ({ waiting, onSent, onWaiting }: { waiting: boolean; onSent?: () => void; onWaiting?: () => void }) => (
+  MessageBar: ({ waiting, onSent, onWaiting, onOpenLiveTerminal }: { waiting: boolean; onSent?: () => void; onWaiting?: () => void; onOpenLiveTerminal?: () => void }) => (
     <div data-testid="bar">
       {`waiting=${waiting}`}
       <button onClick={onSent}>pretend sent</button>
       <button onClick={onWaiting}>pretend waiting conflict</button>
+      <button onClick={onOpenLiveTerminal}>pretend open live terminal</button>
     </div>
   ),
 }))
@@ -89,6 +90,14 @@ describe('AgentDetail', () => {
     await settle()
     expect(screen.getByTestId('latest')).toHaveTextContent('review01 busy=false')
     expect(screen.getByTestId('bar')).toHaveTextContent('waiting=true')
+  })
+
+  it('opens the live terminal from the answer bar', async () => {
+    vi.spyOn(api, 'getTerminal').mockResolvedValue(terminal())
+    render(<AgentDetail terminalId="review01" onBack={() => {}} />)
+    await settle()
+    fireEvent.click(screen.getByRole('button', { name: 'pretend open live terminal' }))
+    expect(screen.getByRole('dialog')).toHaveTextContent('live review01')
   })
 
   it('refreshes faster while the agent works', async () => {
