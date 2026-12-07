@@ -172,7 +172,7 @@ export function MessageBar({ terminalId, waiting, statusGeneration, statusReadAt
             </button>
           ))}
           {KEYS.map(k => (
-            <button key={k.name} type="button" aria-label={k.name} disabled={sending || optionsFailed} className={`${CHIP} text-gray-300`}
+            <button key={k.name} type="button" aria-label={k.name} disabled={sending || optionsFailed || promptBinding == null} className={`${CHIP} text-gray-300`}
               onClick={() => void deliver(async () => {
                 await api.answerPrompt(terminalId, { key: k.key, ...(promptBinding ?? {}) }, statusGeneration)
                 if (k.key === 'Up' || k.key === 'Down') {

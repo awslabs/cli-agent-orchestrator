@@ -41,7 +41,7 @@ describe('MessageBar', () => {
     expect(screen.getByText(/Answering from the phone is not available on this backend/)).toBeInTheDocument()
   })
   beforeEach(() => {
-    vi.spyOn(api, 'getPromptOptions').mockResolvedValue({ answers: ['o'] })
+    vi.spyOn(api, 'getPromptOptions').mockResolvedValue({ answers: ['o'], prompt_digest: 'ready', server_run_id: 'run' })
   })
   it('distinguishes a failed options read from a successful empty menu and retries', async () => {
     vi.mocked(api.getPromptOptions)
@@ -59,11 +59,22 @@ describe('MessageBar', () => {
     expect(screen.queryByRole('alert')).toBeNull()
   })
   it('keeps the menu hint after a successful empty options read', async () => {
-    vi.mocked(api.getPromptOptions).mockResolvedValue({ answers: [] })
+    vi.mocked(api.getPromptOptions).mockResolvedValue({ answers: [], prompt_digest: 'ready', server_run_id: 'run' })
     render(<MessageBar terminalId="review01" waiting statusGeneration={7} />)
     await settle()
     expect(screen.getByText(/No quick replies for this prompt yet/)).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Retry quick replies' })).toBeNull()
+  })
+  it('blocks key taps until options provide a complete binding', async () => {
+    let resolveOptions!: (result: { answers: string[]; prompt_digest: string; server_run_id: string }) => void
+    vi.mocked(api.getPromptOptions).mockImplementation(() => new Promise(resolve => { resolveOptions = resolve }))
+    const answer = vi.spyOn(api, 'answerPrompt').mockResolvedValue({ success: true })
+    render(<MessageBar terminalId="review01" waiting statusGeneration={7} />)
+    expect(screen.getByRole('button', { name: 'Press Enter' })).toBeDisabled()
+    fireEvent.click(screen.getByRole('button', { name: 'Press Enter' }))
+    expect(answer).not.toHaveBeenCalled()
+    await act(async () => { resolveOptions({ answers: [], prompt_digest: 'ready', server_run_id: 'run' }) })
+    expect(screen.getByRole('button', { name: 'Press Enter' })).toBeEnabled()
   })
   it('rebinds after Down so Enter targets the repainted menu', async () => {
     const options = vi.mocked(api.getPromptOptions)
@@ -124,10 +135,10 @@ describe('MessageBar', () => {
     render(<MessageBar terminalId="alpha001" waiting={false} />)
     const field = screen.getByRole('textbox', { name: 'Message to the agent' })
     expect(screen.getByRole('button', { name: 'Send' })).toBeDisabled()
-    fireEvent.keyDown(field, { key: 'Enter' })
+    fireEvent.keyDown(field, { key: 'Enter', prompt_digest: 'ready', server_run_id: 'run' })
     expect(send).not.toHaveBeenCalled()
     fireEvent.change(field, { target: { value: 'hello' } })
-    fireEvent.keyDown(field, { key: 'Enter' })
+    fireEvent.keyDown(field, { key: 'Enter', prompt_digest: 'ready', server_run_id: 'run' })
     await settle()
     expect(send).toHaveBeenCalledWith('alpha001', 'hello', true)
   })
@@ -204,7 +215,7 @@ describe('MessageBar', () => {
     await settle()
     fireEvent.click(screen.getByRole('button', { name: 'Approve once' }))
     await settle()
-    expect(answer).toHaveBeenCalledWith('review01', { answer: 'o' }, 7)
+    expect(answer).toHaveBeenCalledWith('review01', { answer: 'o', prompt_digest: 'ready', server_run_id: 'run' }, 7)
     expect(screen.queryByRole('group', { name: 'Quick replies' })).toBeNull()
     rerender(<MessageBar terminalId="review01" waiting statusGeneration={8} />)
     expect(screen.getByRole('group', { name: 'Quick replies' })).toBeInTheDocument()
@@ -235,13 +246,13 @@ describe('MessageBar', () => {
     fireEvent.change(screen.getByRole('textbox'), { target: { value: '2' } })
     fireEvent.click(screen.getByRole('button', { name: 'Send' }))
     await settle()
-    expect(answer).toHaveBeenCalledWith('review01', { answer: '2' }, 7)
+    expect(answer).toHaveBeenCalledWith('review01', { answer: '2', prompt_digest: 'ready', server_run_id: 'run' }, 7)
     expect(input).not.toHaveBeenCalled()
     expect(screen.queryByRole('group', { name: 'Quick replies' })).toBeNull()
   })
 
   it('routes typed Codex refusals through the guarded answer route', async () => {
-    vi.mocked(api.getPromptOptions).mockResolvedValue({ answers: ['y', 'n'] })
+    vi.mocked(api.getPromptOptions).mockResolvedValue({ answers: ['y', 'n'], prompt_digest: 'ready', server_run_id: 'run' })
     const input = vi.spyOn(api, 'sendInput').mockResolvedValue({ success: true })
     const answer = vi.spyOn(api, 'answerPrompt').mockResolvedValue({ success: true })
     render(<MessageBar terminalId="review01" waiting statusGeneration={7} />)
@@ -249,12 +260,12 @@ describe('MessageBar', () => {
     fireEvent.change(screen.getByRole('textbox'), { target: { value: 'n' } })
     fireEvent.click(screen.getByRole('button', { name: 'Send' }))
     await settle()
-    expect(answer).toHaveBeenCalledWith('review01', { answer: 'n' }, 7)
+    expect(answer).toHaveBeenCalledWith('review01', { answer: 'n', prompt_digest: 'ready', server_run_id: 'run' }, 7)
     expect(input).not.toHaveBeenCalled()
   })
 
   it.each(['3', 'no'])('never sends typed %s on an unmapped menu', async typed => {
-    vi.mocked(api.getPromptOptions).mockResolvedValue({ answers: [] })
+    vi.mocked(api.getPromptOptions).mockResolvedValue({ answers: [], prompt_digest: 'ready', server_run_id: 'run' })
     const input = vi.spyOn(api, 'sendInput')
     const answer = vi.spyOn(api, 'answerPrompt')
     sessionStorage.setItem(draftKey('review01'), typed)
@@ -269,12 +280,12 @@ describe('MessageBar', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Press Down' }))
     await settle()
     expect(input).not.toHaveBeenCalled()
-    expect(answer).toHaveBeenCalledWith('review01', { key: 'Down' }, 7)
+    expect(answer).toHaveBeenCalledWith('review01', { key: 'Down', prompt_digest: 'ready', server_run_id: 'run' }, 7)
   })
 
   it('refetches options when the prompt generation changes', async () => {
     const options = vi.mocked(api.getPromptOptions)
-    options.mockResolvedValueOnce({ answers: ['o'] }).mockResolvedValueOnce({ answers: ['y', 'n'] })
+    options.mockResolvedValueOnce({ answers: ['o'], prompt_digest: 'ready', server_run_id: 'run' }).mockResolvedValueOnce({ answers: ['y', 'n'], prompt_digest: 'ready', server_run_id: 'run' })
     const { rerender } = render(<MessageBar terminalId="review01" waiting statusGeneration={7} />)
     await settle()
     expect(screen.getByRole('button', { name: 'Approve once' })).toBeInTheDocument()
@@ -285,7 +296,7 @@ describe('MessageBar', () => {
   })
 
   it('renders the mapped Codex p shortcut', async () => {
-    vi.mocked(api.getPromptOptions).mockResolvedValue({ answers: ['y', 'n', 'p'] })
+    vi.mocked(api.getPromptOptions).mockResolvedValue({ answers: ['y', 'n', 'p'], prompt_digest: 'ready', server_run_id: 'run' })
     render(<MessageBar terminalId="review01" waiting statusGeneration={7} />)
     await settle()
     expect(screen.getByRole('button', { name: 'Answer p' })).toBeInTheDocument()
@@ -294,13 +305,14 @@ describe('MessageBar', () => {
   it('keeps navigation chips after Down until Enter commits', async () => {
     const answer = vi.spyOn(api, 'answerPrompt').mockResolvedValue({ success: true })
     render(<MessageBar terminalId="review01" waiting statusGeneration={7} />)
+    await settle()
     fireEvent.click(screen.getByRole('button', { name: 'Press Down' }))
     await settle()
-    expect(answer).toHaveBeenCalledWith('review01', { key: 'Down' }, 7)
+    expect(answer).toHaveBeenCalledWith('review01', { key: 'Down', prompt_digest: 'ready', server_run_id: 'run' }, 7)
     expect(screen.getByRole('group', { name: 'Quick replies' })).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: 'Press Enter' }))
     await settle()
-    expect(answer).toHaveBeenCalledWith('review01', { key: 'Enter' }, 7)
+    expect(answer).toHaveBeenCalledWith('review01', { key: 'Enter', prompt_digest: 'ready', server_run_id: 'run' }, 7)
     expect(screen.queryByRole('group', { name: 'Quick replies' })).toBeNull()
   })
 
@@ -310,6 +322,7 @@ describe('MessageBar', () => {
     const openLiveTerminal = vi.fn()
     const answer = vi.spyOn(api, 'answerPrompt').mockResolvedValue({ success: true })
     const { rerender } = render(<MessageBar terminalId="review01" waiting statusGeneration={7} statusReadAt={10_000} statusReadStartedAt={10_000} onOpenLiveTerminal={openLiveTerminal} />)
+    await settle()
     fireEvent.click(screen.getByRole('button', { name: 'Press Enter' }))
     await settle()
     expect(screen.getByText('Answer sent; waiting for the agent.')).toBeInTheDocument()
@@ -350,7 +363,7 @@ describe('MessageBar', () => {
   })
 
   it('shows no unsupported provider answer chips', async () => {
-    vi.mocked(api.getPromptOptions).mockResolvedValue({ answers: [] })
+    vi.mocked(api.getPromptOptions).mockResolvedValue({ answers: [], prompt_digest: 'ready', server_run_id: 'run' })
     render(<MessageBar terminalId="review01" waiting statusGeneration={7} />)
     await settle()
     expect(screen.queryByRole('button', { name: 'Answer 3' })).toBeNull()
@@ -358,7 +371,7 @@ describe('MessageBar', () => {
   })
 
   it('shows navigation keys and neutral guidance for a Hermes numbered prompt without mapped answers', async () => {
-    vi.mocked(api.getPromptOptions).mockResolvedValue({ answers: [] })
+    vi.mocked(api.getPromptOptions).mockResolvedValue({ answers: [], prompt_digest: 'ready', server_run_id: 'run' })
     render(<MessageBar terminalId="review01" waiting statusGeneration={7} />)
     await settle()
     for (const name of ['Press Up', 'Press Down', 'Press Enter', 'Press Esc']) {
@@ -369,7 +382,7 @@ describe('MessageBar', () => {
   })
 
   it('does not describe an unmapped typed prompt as a menu', async () => {
-    vi.mocked(api.getPromptOptions).mockResolvedValue({ answers: [] })
+    vi.mocked(api.getPromptOptions).mockResolvedValue({ answers: [], prompt_digest: 'ready', server_run_id: 'run' })
     render(<MessageBar terminalId="review01" waiting statusGeneration={7} />)
     await settle()
     expect(screen.getByText(/No quick replies for this prompt yet/)).toBeInTheDocument()
@@ -401,11 +414,12 @@ describe('MessageBar', () => {
     expect(screen.getByRole('textbox', { name: 'Answer for the agent' })).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: 'Approve once' }))
     await settle()
-    expect(send).toHaveBeenCalledWith('review01', { answer: 'o' }, 7)
+    expect(send).toHaveBeenCalledWith('review01', { answer: 'o', prompt_digest: 'ready', server_run_id: 'run' }, 7)
     rerender(<MessageBar terminalId="review01" waiting statusGeneration={8} />)
+    await settle()
     fireEvent.click(screen.getByRole('button', { name: 'Press Down' }))
     await settle()
-    expect(send).toHaveBeenCalledWith('review01', { key: 'Down' }, 8)
+    expect(send).toHaveBeenCalledWith('review01', { key: 'Down', prompt_digest: 'ready', server_run_id: 'run' }, 8)
   })
 
   it('keeps the quick replies to one row that scrolls sideways', () => {
