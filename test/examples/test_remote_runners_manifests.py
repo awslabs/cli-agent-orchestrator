@@ -1678,6 +1678,52 @@ def test_an_unknown_sandbox_or_arch_value_is_refused(deploy, variable, value):
     assert _docker_work(deploy.state) == []
 
 
+@pytest.mark.parametrize("arch", [None, ""])
+def test_a_sandbox_refuses_a_pinned_tag_without_an_arch(deploy, arch):
+    """A pinned tag's platform is not read, and images pushed before tags named
+    an architecture are amd64: in a sandbox, whose default is arm64, the tag
+    needs CAO_ARCH beside it. Refused before any AWS, cluster or docker call."""
+    extra = {} if arch is None else {"CAO_ARCH": arch}
+    done = deploy(CAO_EKS_SANDBOX="1", CAO_IMAGE_TAG="abc1234", **extra)
+    assert done.returncode == 2, done.stderr
+    assert "CAO_IMAGE_TAG=abc1234" in done.stderr
+    assert "CAO_ARCH=amd64" in done.stderr and "CAO_ARCH=arm64" in done.stderr
+    assert "amd64" in done.stderr.split("CAO_ARCH=amd64")[0]  # why: old images
+    assert not (deploy.state / "calls").exists()
+    for name in ("aws", "kubectl", "docker"):
+        assert _argv(deploy.state, name) == "", name
+
+
+@pytest.mark.parametrize("arch", ["amd64", "arm64"])
+def test_a_sandbox_takes_a_pinned_tag_with_an_explicit_arch(deploy, arch):
+    (deploy.state / "images").write_text("abc1234\n")
+    done = deploy(CAO_EKS_SANDBOX="1", CAO_IMAGE_TAG="abc1234", CAO_ARCH=arch)
+    assert done.returncode == 0, done.stderr
+    assert "already pushed" in done.stdout
+    workloads = _last_workloads(deploy.state)
+    for workload in workloads.values():
+        spec = workload["spec"]["template"]["spec"]
+        assert spec["nodeSelector"] == {"kubernetes.io/arch": arch}
+        assert spec["containers"][0]["image"].endswith(":abc1234")
+    assert workloads["cao-runner"]["spec"]["template"]["spec"]["runtimeClassName"] == (
+        "isolated-sandbox"
+    )
+
+
+@pytest.mark.parametrize("sandbox", ["", "0"])
+def test_plain_eks_takes_a_pinned_tag_without_an_arch(deploy, sandbox):
+    """Plain EKS keeps its amd64 default, which is what a pinned tag from before
+    the architecture suffix holds, so existing pins need no CAO_ARCH."""
+    (deploy.state / "images").write_text("abc1234\n")
+    done = deploy(CAO_EKS_SANDBOX=sandbox, CAO_IMAGE_TAG="abc1234")
+    assert done.returncode == 0, done.stderr
+    assert "already pushed" in done.stdout
+    for workload in _last_workloads(deploy.state).values():
+        spec = workload["spec"]["template"]["spec"]
+        assert spec["nodeSelector"] == {"kubernetes.io/arch": "amd64"}
+        assert spec["containers"][0]["image"].endswith(":abc1234")
+
+
 def _runner_memory(state):
     resources = _container(_last_workloads(state)["cao-runner"], "runner")["resources"]
     return resources["requests"].get("memory"), resources["limits"].get("memory")
@@ -1697,21 +1743,21 @@ def test_a_plain_eks_runner_requests_1gi_and_may_burst_to_2gi(deploy):
 
 
 def test_a_sandboxed_runner_gets_2gi_by_default(deploy):
-    done = deploy(CAO_EKS_SANDBOX="1")
+    done = deploy(CAO_EKS_SANDBOX="1", CAO_ARCH="arm64")
     assert done.returncode == 0, done.stderr
     assert _runner_memory(deploy.state) == ("2Gi", "2Gi")
 
 
 @pytest.mark.parametrize("memory", ["1536Mi", "3Gi"])
 def test_runner_memory_sizes_a_sandboxed_runner(deploy, memory):
-    done = deploy(CAO_EKS_SANDBOX="1", CAO_RUNNER_MEMORY=memory)
+    done = deploy(CAO_EKS_SANDBOX="1", CAO_ARCH="arm64", CAO_RUNNER_MEMORY=memory)
     assert done.returncode == 0, done.stderr
     assert _runner_memory(deploy.state) == (memory, memory)
 
 
 @pytest.mark.parametrize("memory", ["2G", "2", "0Gi", "02Gi", "1.5Gi", "2gi", "2Gi ", "-1Gi"])
 def test_an_unknown_runner_memory_is_refused(deploy, memory):
-    done = deploy(CAO_EKS_SANDBOX="1", CAO_RUNNER_MEMORY=memory)
+    done = deploy(CAO_EKS_SANDBOX="1", CAO_ARCH="arm64", CAO_RUNNER_MEMORY=memory)
     assert done.returncode == 2, done.stderr
     assert "CAO_RUNNER_MEMORY" in done.stderr
     assert not (deploy.state / "kubectl.argv").exists()
@@ -1736,14 +1782,14 @@ def test_a_plain_eks_limit_below_the_request_is_refused(deploy, memory):
 
 
 def test_a_sandboxed_runner_may_ask_for_less_than_1gi(deploy):
-    done = deploy(CAO_EKS_SANDBOX="1", CAO_RUNNER_MEMORY="768Mi")
+    done = deploy(CAO_EKS_SANDBOX="1", CAO_ARCH="arm64", CAO_RUNNER_MEMORY="768Mi")
     assert done.returncode == 0, done.stderr
     assert _runner_memory(deploy.state) == ("768Mi", "768Mi")
 
 
 @pytest.mark.parametrize("version", ["1.35", "1.9", "0.40", "None", "", "1.36.1", "v1.37"])
 def test_a_sandbox_deploy_refuses_a_cluster_older_than_1_36(deploy, version):
-    done = deploy(CAO_EKS_SANDBOX="1", STUB_K8S_VERSION=version)
+    done = deploy(CAO_EKS_SANDBOX="1", CAO_ARCH="arm64", STUB_K8S_VERSION=version)
     assert done.returncode == 1, (version, done.stderr)
     assert "1.36 or later" in done.stderr
     assert not (deploy.state / "kubectl.argv").exists()
@@ -1752,7 +1798,7 @@ def test_a_sandbox_deploy_refuses_a_cluster_older_than_1_36(deploy, version):
 
 @pytest.mark.parametrize("version", ["1.36", "1.37", "1.40", "2.0"])
 def test_a_sandbox_deploy_takes_1_36_or_later(deploy, version):
-    done = deploy(CAO_EKS_SANDBOX="1", STUB_K8S_VERSION=version)
+    done = deploy(CAO_EKS_SANDBOX="1", CAO_ARCH="arm64", STUB_K8S_VERSION=version)
     assert done.returncode == 0, (version, done.stderr)
     assert (
         "eks describe-cluster --name cao-test --query cluster.version --output text"
@@ -1761,7 +1807,7 @@ def test_a_sandbox_deploy_takes_1_36_or_later(deploy, version):
 
 
 def test_a_sandbox_deploy_stops_when_the_version_cannot_be_read(deploy):
-    done = deploy(CAO_EKS_SANDBOX="1", STUB_K8S_VERSION_FAILS="1")
+    done = deploy(CAO_EKS_SANDBOX="1", CAO_ARCH="arm64", STUB_K8S_VERSION_FAILS="1")
     assert done.returncode == 1
     assert "could not read cluster cao-test's Kubernetes version" in done.stderr
     assert not (deploy.state / "kubectl.argv").exists()
@@ -1771,7 +1817,7 @@ def test_a_sandbox_deploy_stops_when_the_version_cannot_be_read(deploy):
     "version", ["v3.4.9-eksbuild.1", "v2.9.0-eksbuild.1", "v0.5.0", "3.5.0", "None", ""]
 )
 def test_a_sandbox_deploy_refuses_an_efs_driver_older_than_3_5(deploy, version):
-    done = deploy(CAO_EKS_SANDBOX="1", STUB_EFS_ADDON_VERSION=version)
+    done = deploy(CAO_EKS_SANDBOX="1", CAO_ARCH="arm64", STUB_EFS_ADDON_VERSION=version)
     assert done.returncode == 1, (version, done.stderr)
     assert "3.5.0 or later" in done.stderr
     assert not (deploy.state / "kubectl.argv").exists()
@@ -1779,12 +1825,12 @@ def test_a_sandbox_deploy_refuses_an_efs_driver_older_than_3_5(deploy, version):
 
 @pytest.mark.parametrize("version", ["v3.5.0-eksbuild.1", "v3.10.2-eksbuild.1", "v4.0.0"])
 def test_a_sandbox_deploy_takes_an_efs_driver_of_3_5_or_later(deploy, version):
-    done = deploy(CAO_EKS_SANDBOX="1", STUB_EFS_ADDON_VERSION=version)
+    done = deploy(CAO_EKS_SANDBOX="1", CAO_ARCH="arm64", STUB_EFS_ADDON_VERSION=version)
     assert done.returncode == 0, (version, done.stderr)
 
 
 def test_a_sandbox_deploy_stops_when_the_efs_driver_cannot_be_read(deploy):
-    done = deploy(CAO_EKS_SANDBOX="1", STUB_EFS_ADDON_FAILS="1")
+    done = deploy(CAO_EKS_SANDBOX="1", CAO_ARCH="arm64", STUB_EFS_ADDON_FAILS="1")
     assert done.returncode == 1
     assert "could not read cluster cao-test's aws-efs-csi-driver add-on version" in done.stderr
     assert not (deploy.state / "kubectl.argv").exists()
@@ -1804,6 +1850,16 @@ def _docker_calls(state):
             daemon.removeprefix("daemon="),
         )
     return out
+
+
+# The one context lookup: the selected context, by `docker context inspect`
+# with no name, which Docker CLI 19.03 and later have (`context show` needs
+# 23.0). As the stub logs it, with the user's own DOCKER_CONFIG.
+_CONTEXT_LOOKUP = "context inspect --format {{.Name}} {{.Endpoints.docker.Host}} DOCKER_CONFIG="
+
+
+def _context_calls(state):
+    return [ln for ln in _argv(state, "docker").splitlines() if ln.startswith("context ")]
 
 
 def _docker_env(state):
@@ -1833,7 +1889,8 @@ def test_docker_context_selects_the_daemon_for_build_login_and_push(deploy):
         STUB_DOCKER_CONTEXT_HOST="ssh://builder@arm-host",
     )
     assert done.returncode == 0, done.stderr
-    assert "context inspect arm-builder" in _argv(deploy.state, "docker")
+    assert _context_calls(deploy.state) == [_CONTEXT_LOOKUP]
+    assert _docker_env(deploy.state)["context"] == ("", "arm-builder")
     _image_commands_use_one_daemon(deploy.state, "ssh://builder@arm-host")
 
 
@@ -1852,7 +1909,8 @@ def test_an_explicit_docker_host_wins_over_docker_context(deploy):
 def test_docker_context_default_uses_the_default_daemon(deploy):
     done = deploy(CAO_IMAGE_TAG="", DOCKER_CONTEXT="default")
     assert done.returncode == 0, done.stderr
-    assert "context inspect default" in _argv(deploy.state, "docker")
+    assert _context_calls(deploy.state) == [_CONTEXT_LOOKUP]
+    assert _docker_env(deploy.state)["context"] == ("", "default")
     _image_commands_use_one_daemon(deploy.state, "unix:///var/run/docker.sock")
 
 
@@ -1929,7 +1987,43 @@ def test_the_default_context_is_pinned_as_docker_host(deploy):
     assert deploy(CAO_IMAGE_TAG="").returncode == 0
     hosts = _docker_hosts(deploy.state)
     assert {hosts[c] for c in ("build", "login", "push")} == {"unix:///var/run/docker.sock"}
-    assert "context inspect default" in _argv(deploy.state, "docker")
+    assert _context_calls(deploy.state) == [_CONTEXT_LOOKUP]
+
+
+@pytest.mark.parametrize("selected", ["current", "DOCKER_CONTEXT"])
+def test_a_context_name_with_spaces_is_resolved_whole(deploy, selected):
+    """The lookup prints the name, a space and the endpoint; a name with spaces
+    in it still gives the whole endpoint, and the refusal the whole name."""
+    name = "arm builder 2"
+    pick = {"STUB_DOCKER_CONTEXT": name} if selected == "current" else {"DOCKER_CONTEXT": name}
+    done = deploy(CAO_IMAGE_TAG="", STUB_DOCKER_CONTEXT_HOST="ssh://builder@arm-host", **pick)
+    assert done.returncode == 0, done.stderr
+    assert _context_calls(deploy.state) == [_CONTEXT_LOOKUP]
+    _image_commands_use_one_daemon(deploy.state, "ssh://builder@arm-host")
+    _fresh_argv(deploy.state)
+    for record in ("docker.host", "images", "image"):
+        (deploy.state / record).unlink()  # so the next run builds again
+    refused = deploy(CAO_IMAGE_TAG="", STUB_DOCKER_CONTEXT_HOST="tcp://builder:2376", **pick)
+    assert refused.returncode == 1
+    assert f"docker context {name} uses tcp://builder:2376," in refused.stderr
+    assert _docker_work(deploy.state) == []
+
+
+def test_the_context_lookup_needs_no_docker_context_show(deploy, tmp_path):
+    """`docker context show` needs Docker CLI 23.0; the stub answers it as an
+    older CLI does, with an error, and the deploy never asks it."""
+    own_state = tmp_path / "stub-state"
+    own_state.mkdir()
+    stub = subprocess.run(
+        [str(STUBS / "docker"), "context", "show"],
+        env={"PATH": "/usr/bin:/bin", "STATE": str(own_state)},
+        capture_output=True,
+        text=True,
+    )
+    assert stub.returncode != 0 and "not a docker command" in stub.stderr
+    done = deploy(CAO_IMAGE_TAG="", STUB_DOCKER_CONTEXT="desktop-linux")
+    assert done.returncode == 0, done.stderr
+    assert "context show" not in _argv(deploy.state, "docker")
 
 
 def test_a_remote_daemon_through_docker_host_builds_logs_in_and_pushes(deploy):
@@ -2045,7 +2139,7 @@ def test_the_stack_outputs_the_mount_target_addresses():
 
 @pytest.mark.parametrize("a,b", [("10.42.10.25", "10.42.11.37"), ("192.168.3.4", "172.16.200.1")])
 def test_a_sandbox_deploy_allows_nfs_to_the_stacks_mount_targets(deploy, a, b):
-    done = deploy(CAO_EKS_SANDBOX="1", STUB_MOUNT_IP_A=a, STUB_MOUNT_IP_B=b)
+    done = deploy(CAO_EKS_SANDBOX="1", CAO_ARCH="arm64", STUB_MOUNT_IP_A=a, STUB_MOUNT_IP_B=b)
     assert done.returncode == 0, done.stderr
     (policy,) = [
         d
@@ -2081,15 +2175,11 @@ def test_a_plain_deploy_does_not_read_the_mount_targets(deploy):
     ],
 )
 def test_a_sandbox_deploy_refuses_missing_or_bad_mount_target_addresses(deploy, outputs):
-    done = deploy(CAO_EKS_SANDBOX="1", **outputs)
+    done = deploy(CAO_EKS_SANDBOX="1", CAO_ARCH="arm64", **outputs)
     assert done.returncode == 1, (outputs, done.stderr)
     assert "WorkspaceMountTargetIp" in done.stderr or "not an IPv4 address" in done.stderr
     assert not (deploy.state / "kubectl.argv").exists()
     assert _docker_work(deploy.state) == []
-
-
-def _context_calls(state):
-    return [ln for ln in _argv(state, "docker").splitlines() if ln.startswith("context ")]
 
 
 def _without_docker(deploy, tmp_path):
@@ -2121,7 +2211,9 @@ def test_a_pushed_image_with_a_tcp_context_needs_no_docker_context(deploy):
 @pytest.mark.parametrize("sandbox", ["", "1"])
 def test_a_pushed_image_deploys_without_docker_installed(deploy, tmp_path, sandbox):
     (deploy.state / "images").write_text("abc1234\n")
-    done = deploy(PATH=_without_docker(deploy, tmp_path), CAO_EKS_SANDBOX=sandbox)
+    # A pinned tag in a sandbox names its architecture (CAO_ARCH).
+    arch = "arm64" if sandbox == "1" else ""
+    done = deploy(PATH=_without_docker(deploy, tmp_path), CAO_EKS_SANDBOX=sandbox, CAO_ARCH=arch)
     assert done.returncode == 0, done.stderr
     assert "already pushed" in done.stdout
     assert _argv(deploy.state, "docker") == ""
