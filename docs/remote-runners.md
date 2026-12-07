@@ -165,8 +165,11 @@ and no report writes a row.
    terminals read `unknown` and its pending calls fail as outcome-unknown,
    never as completed. Nothing is drained or migrated. A stop during the
    handshake never reports ready, even if the hub's welcome arrives after it.
-   A refused handshake, an invalid hub URL, a missing token or a crash still
-   exit non-zero.
+   Other exits are non-zero: 2 for a configuration refused at startup (no
+   token or hub URL, an invalid, non-`ws`/`wss` or cleartext non-loopback hub
+   URL, `--max-terminals` below 1); 1 for a hub that refuses this runner
+   (item 8, or a close with 4400 or 4422 after the hello), an unexpected reply
+   to the hello, an invalid runner id, or a crash.
 8. **Refused upgrade.** A hub that answers the upgrade with `401` (the hub's
    answer to a missing or wrong runner token) or `403` makes `cao-runner` exit
    1: no retry can fix it, and a restarted pod picks up a rotated token. Any

@@ -334,12 +334,24 @@ class Runner:
     def request_stop(self) -> None:
         """Stop taking work: not ready, no new call, no reconnect. Idempotent.
 
-        Runs on the event loop's thread (a signal handler). It does not touch
-        tmux: the panes keep running, and a runner started next on the same
-        tmux server re-adopts them (:meth:`recover_terminals`).
+        Call it on the event loop's thread. It does not touch tmux: the panes
+        keep running, and a runner started next on the same tmux server
+        re-adopts them (:meth:`recover_terminals`).
+        """
+        self.mark_stopping()
+        self.wake_for_stop()
+
+    def mark_stopping(self) -> None:
+        """The part of a stop that needs no event loop (a signal handler's).
+
+        The flag first: from here on no call is taken, no readiness is
+        published and no reconnect is made, whatever blocks next.
         """
         self._stopping = True
         self._set_ready(False)
+
+    def wake_for_stop(self) -> None:
+        """End a reconnect delay in progress; on the event loop's thread."""
         if self._stop_wake is not None:
             self._stop_wake.set()
 
@@ -368,13 +380,15 @@ class Runner:
         with self._lock:
             self._gaps_sent = {}
         await ws.send(json.dumps(self._hello()))
-        welcome = json.loads(await asyncio.wait_for(ws.recv(), timeout=HANDSHAKE_TIMEOUT))
-        if welcome.get("type") != "welcome" or welcome.get("protocol") != PROTOCOL_VERSION:
-            raise SystemExit(f"unexpected reply from runner hub: {welcome!r}")
+        reply = await asyncio.wait_for(ws.recv(), timeout=HANDSHAKE_TIMEOUT)
         if self._stopping:
             # A stop began during the handshake: it already removed readiness,
-            # which must not come back.
+            # which must not come back, and whatever the hub answered no
+            # longer matters (not even a malformed reply: this is a stop).
             return
+        welcome = json.loads(reply)
+        if welcome.get("type") != "welcome" or welcome.get("protocol") != PROTOCOL_VERSION:
+            raise SystemExit(f"unexpected reply from runner hub: {welcome!r}")
         self._welcomed = True
         logger.info(f"runner {self.runner_id} connected to {self.server_url}")
         self._set_ready(True)
@@ -1018,15 +1032,18 @@ def hub_url_refusal(url: str, allow_insecure: bool) -> Optional[str]:
         # The URI the connection will use: a fault here would otherwise only
         # show at the first connect, and be retried forever.
         parse_uri(url)
+        parsed = urllib.parse.urlsplit(url)
+        hostname = parsed.hostname
     except InvalidURI as exc:
         return f"invalid runner hub URL: {exc}"
-    parsed = urllib.parse.urlsplit(url)
+    except ValueError as exc:  # urllib's own refusal, e.g. an unclosed IPv6 bracket
+        return f"invalid runner hub URL: {url!r}: {exc}"
     scheme = parsed.scheme.lower()
     if scheme == "wss":
         return None
     if scheme != "ws":
         return f"hub URL must be ws:// or wss://, not {url!r}"
-    host = (parsed.hostname or "").lower()
+    host = (hostname or "").lower()
     if host == "localhost":
         return None
     try:
@@ -1125,8 +1142,7 @@ def main(argv: Optional[list] = None) -> int:
     )
     try:
         asyncio.run(_serve(runner))
-    except KeyboardInterrupt:
-        # Only where the loop cannot take signal handlers.
+    except KeyboardInterrupt:  # pragma: no cover - SIGINT is handled by _serve
         return 0
     finally:
         runner._set_ready(False)
@@ -1137,7 +1153,7 @@ def _hard_exit() -> None:
     """Leave now, still a requested stop, with nothing that could block.
 
     No file or logging call: the ready file was removed when the stop began
-    (request_stop), and a log handler can block on a full pipe or a lock held
+    (mark_stopping), and a log handler can block on a full pipe or a lock held
     by the thread that is stuck.
     """
     os._exit(0)
@@ -1152,35 +1168,52 @@ async def _serve(runner: Runner) -> None:
     watchdog started by that signal exits the process after SHUTDOWN_DEADLINE
     whatever is still running. A second signal exits at once, also with 0:
     it asks for the same stop, only sooner. A failure that is not a requested
-    stop (a refused handshake or token, an invalid URL, a crash) still
-    propagates and exits non-zero. tmux is left alone, so a restarted runner re-adopts its
-    panes.
+    stop (a refused handshake or token, an unexpected reply, a crash) still
+    propagates and exits 1; configuration faults never get here (argparse,
+    exit 2). tmux is left alone, so a restarted runner re-adopts its panes.
     """
     loop = asyncio.get_running_loop()
     stop = asyncio.Event()
 
-    def on_signal(signum: int) -> None:
-        name = signal.Signals(signum).name
-        if runner.stopping:
-            _hard_exit()
-        # First, so nothing below (a log handler, the ready file) can keep
-        # the process past the deadline.
-        watchdog = threading.Timer(SHUTDOWN_DEADLINE, _hard_exit)
-        watchdog.daemon = True
-        watchdog.start()
+    def on_stop(name: str) -> None:
+        # On the loop, once it runs again: the asyncio side of the stop.
         logger.info(
             f"runner {runner.runner_id}: {name} received, stopping "
             f"(at most {SHUTDOWN_DEADLINE:g}s)"
         )
-        runner.request_stop()
+        runner.wake_for_stop()
         stop.set()
 
-    for signum in (signal.SIGTERM, signal.SIGINT):
-        try:
-            loop.add_signal_handler(signum, on_signal, signum)
-        except (NotImplementedError, RuntimeError):  # pragma: no cover - not POSIX
-            pass
+    def on_signal(signum: int, _frame: Any) -> None:
+        # A plain signal.signal handler, not loop.add_signal_handler: it runs
+        # in the main thread between bytecodes even while the event loop is
+        # blocked (a stuck log handler, a slow filesystem), so the deadline
+        # does not depend on the loop. Nothing here logs.
+        if runner.stopping:
+            _hard_exit()
+        # First, so nothing below can keep the process past the deadline. It
+        # runs on its own thread and calls only os._exit(0).
+        watchdog = threading.Timer(SHUTDOWN_DEADLINE, _hard_exit)
+        watchdog.daemon = True
+        watchdog.start()
+        runner.mark_stopping()
+        loop.call_soon_threadsafe(on_stop, signal.Signals(signum).name)
 
+    previous = {s: signal.signal(s, on_signal) for s in (signal.SIGTERM, signal.SIGINT)}
+    try:
+        await _run_until_stopped(runner, stop)
+    finally:
+        for signum, handler in previous.items():
+            # Once stopping, a signal during asyncio.run's own teardown is a
+            # second signal: exit 0 at once rather than die by it (143).
+            signal.signal(signum, _on_signal_after_stop if runner.stopping else handler)
+
+
+def _on_signal_after_stop(_signum: int, _frame: Any) -> None:
+    _hard_exit()
+
+
+async def _run_until_stopped(runner: Runner, stop: asyncio.Event) -> None:
     run = asyncio.create_task(runner.run_forever())
     stopped = asyncio.create_task(stop.wait())
     await asyncio.wait({run, stopped}, return_when=asyncio.FIRST_COMPLETED)

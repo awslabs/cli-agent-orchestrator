@@ -228,6 +228,29 @@ def _stop(proc: subprocess.Popen, sig: int = signal.SIGTERM, timeout: float = 30
     return rc, time.monotonic() - start
 
 
+@pytest.fixture(autouse=True)
+def _keep_this_process_signal_handlers():
+    """In-process tests install _serve's handlers in pytest itself: put them back."""
+    saved = {s: signal.getsignal(s) for s in (signal.SIGTERM, signal.SIGINT)}
+    yield
+    for signum, handler in saved.items():
+        signal.signal(signum, handler)
+
+
+def _serve_in_process(runner, monkeypatch, deadline: float = 0.5, after: float = 0.2):
+    """Run agent._serve in this process, SIGTERM it from another thread after
+    ``after`` seconds, and return the times (from start) _hard_exit was called."""
+    import asyncio
+
+    start = time.monotonic()
+    exits: List[float] = []
+    monkeypatch.setattr(agent, "SHUTDOWN_DEADLINE", deadline)
+    monkeypatch.setattr(agent, "_hard_exit", lambda: exits.append(time.monotonic() - start))
+    threading.Timer(after, os.kill, args=(os.getpid(), signal.SIGTERM)).start()
+    asyncio.run(asyncio.wait_for(agent._serve(runner), 10))
+    return exits
+
+
 @pytest.fixture
 def cleanup():
     procs: List[subprocess.Popen] = []
@@ -468,10 +491,13 @@ def test_a_crash_is_not_reported_as_a_stop(monkeypatch, tmp_path):
     runner = agent.Runner(
         server_url="ws://127.0.0.1:9", token="t", runner_id="r", tmp_dir=str(tmp_path)
     )
+    before = signal.getsignal(signal.SIGTERM)
     with pytest.raises(Boom):
         import asyncio
 
         asyncio.run(agent._serve(runner))
+    # No stop: the handlers in place before are back.
+    assert signal.getsignal(signal.SIGTERM) is before
 
 
 def test_the_watchdog_exits_when_the_stop_hangs(monkeypatch, tmp_path):
@@ -507,8 +533,6 @@ def test_the_watchdog_exits_when_the_stop_hangs(monkeypatch, tmp_path):
         while not exits and time.monotonic() < deadline:
             time.sleep(0.05)
     finally:
-        for signum in (signal.SIGTERM, signal.SIGINT):
-            loop.remove_signal_handler(signum)
         loop.close()
     assert exits == ["hard exit"]
 
@@ -536,3 +560,89 @@ def test_a_clean_stop_fits_inside_the_deadline_and_the_grace_period():
     assert budget < agent.SHUTDOWN_DEADLINE
     # The pod's terminationGracePeriodSeconds in base/runners.yaml.
     assert agent.SHUTDOWN_DEADLINE < 30
+
+
+def test_the_watchdog_needs_no_event_loop(monkeypatch, tmp_path):
+    """A loop blocked by synchronous work cannot hold the deadline back."""
+
+    async def blocked(self):
+        time.sleep(3)  # blocks the event loop; the signal arrives meanwhile
+
+    monkeypatch.setattr(agent.Runner, "run_forever", blocked)
+    runner = agent.Runner(
+        server_url="ws://127.0.0.1:9", token="t", runner_id="r", tmp_dir=str(tmp_path)
+    )
+    exits = _serve_in_process(runner, monkeypatch, deadline=0.5, after=0.2)
+    # Fired at about 0.7 s, while the loop was still blocked (until 3 s).
+    assert exits and exits[0] < 2.0, exits
+
+
+def test_a_stop_marks_stopping_and_unready_before_any_logging(monkeypatch, tmp_path):
+    import asyncio
+
+    ready = tmp_path / "ready"
+    ready.write_text("r\n")
+    runner = agent.Runner(
+        server_url="ws://127.0.0.1:9",
+        token="t",
+        runner_id="r",
+        tmp_dir=str(tmp_path),
+        ready_file=str(ready),
+    )
+    seen: List[tuple] = []
+
+    def info(msg, *a, **k):
+        seen.append((msg, runner.stopping, ready.exists()))
+
+    monkeypatch.setattr(agent.logger, "info", info)
+    monkeypatch.setattr(agent.logger, "warning", info)
+
+    async def idle(self):
+        while not self.stopping:
+            await asyncio.sleep(0.01)
+
+    monkeypatch.setattr(agent.Runner, "run_forever", idle)
+    _serve_in_process(runner, monkeypatch, deadline=30, after=0.2)
+    stop_logs = [entry for entry in seen if "received" in entry[0]]
+    assert stop_logs, seen
+    # By the time anything is logged the stop has begun and readiness is gone.
+    assert all(stopping and not exists for _msg, stopping, exists in seen), seen
+    # A signal during asyncio.run's teardown, after the stop, exits 0 at once.
+    assert signal.getsignal(signal.SIGTERM) is agent._on_signal_after_stop
+    assert signal.getsignal(signal.SIGINT) is agent._on_signal_after_stop
+
+
+@pytest.mark.parametrize("reply", ["not json", '{"type": "nope"}'])
+def test_a_reply_after_a_stop_is_not_parsed(tmp_path, reply):
+    """Deterministic: a malformed late reply is not a failure once stopping."""
+    import asyncio
+
+    ready = tmp_path / "ready"
+    runner = agent.Runner(
+        server_url="ws://127.0.0.1:9",
+        token="t",
+        runner_id="r",
+        tmp_dir=str(tmp_path),
+        ready_file=str(ready),
+    )
+
+    class Ws:
+        async def send(self, _frame):
+            pass
+
+        async def recv(self):
+            runner.request_stop()
+            return reply
+
+    asyncio.run(runner._session(Ws()))  # neither JSONDecodeError nor SystemExit
+    assert not ready.exists()
+    assert not runner._welcomed
+
+
+@pytest.mark.parametrize("url", ["ws://[bad", "http://127.0.0.1:9", "ws://10.0.0.1:9", "not a url"])
+def test_a_bad_hub_url_exits_2_before_dialling(tmp_path, cleanup, url):
+    procs, _ = cleanup
+    proc = _start(tmp_path, url)
+    procs.append(proc)
+    assert proc.wait(timeout=30) == 2, (tmp_path / "runner.log").read_text()
+    assert "Traceback" not in (tmp_path / "runner.log").read_text()
