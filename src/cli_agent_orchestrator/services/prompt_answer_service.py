@@ -34,13 +34,13 @@ def prompt_chip_answers(provider: str, output: str) -> list[str]:
         from cli_agent_orchestrator.providers.hermes import _WAITING_BOTTOM_LINES
         from cli_agent_orchestrator.utils.text import strip_terminal_escapes
 
-        output = "\n".join(
+        window_lines = "\n".join(
             line for line in strip_terminal_escapes(output).splitlines()[-30:] if line.strip()
         ).splitlines()[-_WAITING_BOTTOM_LINES:]
-        output = "\n".join(output)
-        clarify = max(output.rfind(marker) for marker in _HERMES_CLARIFY_MARKERS)
+        window = "\n".join(window_lines)
+        clarify = max(window.rfind(marker) for marker in _HERMES_CLARIFY_MARKERS)
         approval = max(
-            output.rfind(marker)
+            window.rfind(marker)
             for marker in (
                 "[o]nce",
                 "Choice [o/s/D]:",
