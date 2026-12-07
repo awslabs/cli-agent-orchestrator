@@ -114,7 +114,7 @@ test('reply: open an agent from Home, read its latest output, and send a message
 test('answer: a waiting agent gets an answer bar with quick replies', async ({ page }) => {
   await openAgentFromHome(page, 'reviewer', 'review01')
   await expect(page.getByRole('region', { name: 'Agent reviewer' }).getByText('Awaiting Input')).toBeVisible()
-  await expect(page.getByText('This is a menu: use the arrow keys and Enter, or Esc to refuse.')).toBeVisible()
+  await expect(page.getByText('No quick replies for this prompt yet. If it is a menu, use the arrow keys and Enter, or Esc; otherwise open the live terminal.')).toBeVisible()
   await expect(page.getByRole('textbox', { name: 'Answer for the agent' })).toHaveCount(0)
   await expect(page.getByRole('log', { name: 'Latest output' })).toContainText('Apply the suggested fix to App.tsx?')
   const replies = page.getByRole('group', { name: 'Quick replies' })
