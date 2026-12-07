@@ -131,6 +131,33 @@ def test_answered_hermes_approval_alone_never_offers_once(client):
         service.dispatch_input.assert_not_called()
 
 
+def test_old_hermes_approval_cannot_authorize_new_unmarked_prompt(client):
+    terminal_id = "abcd" + "1234"
+    output = (
+        "Choice [o/s/a/D]: o\n✓ Allowed once\n"
+        + "\n".join(f"output line {index}" for index in range(9))
+        + "\nAllow once   Allow always   Reject"
+    )
+    assert prompt_chip_answers("hermes", output) == []
+    with patch("cli_agent_orchestrator.api.main.terminal_service") as service:
+        service.get_terminal.return_value = {
+            "status": "waiting_user_answer",
+            "provider": "hermes",
+            "status_generation": 7,
+        }
+        service.get_output.return_value = output
+        options = client.get(f"/terminals/{terminal_id}/answer-options")
+        assert options.status_code == 200
+        assert options.json() == {"answers": []}
+        response = client.post(
+            f"/terminals/{terminal_id}/answer",
+            json={"answer": "o", "status_generation": 7},
+        )
+        assert response.status_code == 422
+        assert response.json()["detail"]["kind"] == "unsupported_prompt_answer"
+        service.dispatch_input.assert_not_called()
+
+
 def test_codex_approval_with_terminal_escapes_has_chips():
     for footer in (
         "Press \x1b[1menter\x1b[0m to confirm or esc to cancel",
