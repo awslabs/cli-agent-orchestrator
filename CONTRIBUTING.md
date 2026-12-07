@@ -154,6 +154,13 @@ If a secret ever lands, follow the
 severity triage table.
 
 
+## Writing documentation
+
+Write for a reader who is new to the page, not for someone who already knows
+the change. Use the plain-English and source checks in
+[check A10](REVIEW.md#a10-documentation-and-editorial-quality). For a procedure,
+state what the reader needs, what to do, and what success looks like.
+
 ## Writing a blog post
 
 The documentation site has a [blog](https://awslabs.github.io/cli-agent-orchestrator/blog)
@@ -171,8 +178,9 @@ marketing.
 
 **Editorial review:** [@haofeif](https://github.com/haofeif) (Haofei Feng) owns
 editorial review for the blog — request their review on your PR. The build
-enforces structure, but whether a post is worth publishing, and whether it reads
-well, is their call. If you're unsure an idea fits, ask in a
+enforces structure, and [check A10](REVIEW.md#a10-documentation-and-editorial-quality)
+checks how a reader will use the post. Neither replaces the editor's decision.
+If you're unsure an idea fits, ask in a
 [discussion](https://github.com/awslabs/cli-agent-orchestrator/discussions)
 before you write; that's a cheaper conversation than a rejected draft.
 
@@ -206,7 +214,11 @@ To add a post:
    becomes the summary on the blog index, and it must stand on its own. The build
    **fails** without it. Use that MDX comment form, not the HTML `<!-- -->` one —
    this site processes `.md` as MDX, where HTML comments are a syntax error.
-6. Verify locally before pushing:
+6. End with a takeaway or next step, then a short **About the author** or
+   **About the authors** section. Introduce the credited authors and explain
+   their connection to the work. Use details they have confirmed or already
+   published. Keep the front-matter byline too.
+7. Verify locally before pushing:
 
    ```bash
    cd docusaurus
@@ -218,6 +230,16 @@ To add a post:
 Style notes, mostly borrowed from how other AWS open source projects run their
 blogs:
 
+* Use [Introducing conductor mode in Kiro Crew](https://kiro.dev/blog/conductor-mode/)
+  as a benchmark. It starts with a real coordination problem, explains how it
+  tested the design and what failed, and ends with limits and a next step.
+  Use the same standard of evidence, not the same article structure.
+* Start with a real task, incident, or decision. Show what happened and what it
+  taught you before giving background. For a tutorial, state what the reader
+  will be able to do and show the result they should expect.
+* Read the rendered post from the preview through the author introduction.
+  Remove repeated setup and keep details that explain a decision, establish a
+  claim, or help the reader act. Label mock data and illustrative media.
 * Write for a global audience — skip regional slang and idioms.
 * Avoid "easy" and "simple"; describe what a step actually involves instead.
 * Avoid absolute claims ("always", "never", "guarantees") and comparisons against

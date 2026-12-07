@@ -84,9 +84,10 @@ env:
   # .github/pr-review/README.md.
   KIRO_MODEL_A: claude-opus-5.5
   KIRO_MODEL_B: claude-opus-5.5
-  # chat.modelDefaults of the Kiro seats: settings for each model ID, such as
-  # the reasoning effort (https://kiro.dev/docs/models/effort/).
-  KIRO_MODEL_DEFAULTS: '{"claude-opus-5.5": {"output_config": {"effort": "max"}}}'
+  # Workspace model defaults take precedence over user model defaults.
+  # https://kiro.dev/docs/models/effort/#precedence
+  KIRO_MODEL_DEFAULTS: '{"claude-opus-5.5": {"output_config": {"effort": "high"}}}'
+  KIRO_VOTER_MODEL_DEFAULTS: '{"claude-opus-5.5": {"output_config": {"effort": "medium"}}}'
 
 jobs:
   prepare:
@@ -311,9 +312,10 @@ jobs:
           npm ci --ignore-scripts --no-audit --no-fund
           test -x node_modules/.bin/copilot
 
-      - name: Prepare the CAO home and an empty agent working directory
+      - name: Prepare the CAO home and agent working directories
         env:
           ENGINE: ${{ inputs.engine }}
+          REVIEWERS: ${{ needs.prepare.outputs.reviewers }}
         run: |
           base="$RUNNER_TEMP/pr-review"
           mkdir -p "$base/home/.aws/cli-agent-orchestrator" "$base/work"
@@ -326,13 +328,19 @@ jobs:
           printf '%s\n' '{"workflow": {"require_approval": false}}' \
             > "$base/home/.aws/cli-agent-orchestrator/settings.json"
           if [ "$ENGINE" = kiro_cli ]; then
-            # The user settings of the Kiro seats. The seats start in the empty
-            # working directory, so no workspace settings take precedence.
+            model_defaults() {
+              jq -en --argjson defaults "$1" '$defaults | objects | {"chat.modelDefaults": .}'
+            }
             mkdir -p "$base/home/.kiro/settings"
-            jq -n --argjson defaults "$KIRO_MODEL_DEFAULTS" \
-              'if ($defaults | type) == "object" then {"chat.modelDefaults": $defaults}
-               else error("KIRO_MODEL_DEFAULTS is not a JSON object") end' \
+            model_defaults "$KIRO_MODEL_DEFAULTS" \
               > "$base/home/.kiro/settings/cli.json"
+            if [ "$REVIEWERS" = panel ]; then
+              # Only voters start here. Do not change the shared user settings
+              # between phases: a late seat can still be using them.
+              mkdir -p "$base/vote-work/.kiro/settings"
+              model_defaults "$KIRO_VOTER_MODEL_DEFAULTS" \
+                > "$base/vote-work/.kiro/settings/cli.json"
+            fi
           fi
 
       - name: Start cao-server
@@ -488,6 +496,9 @@ jobs:
             --input "reviewers=$REVIEWERS"
             --input "policy=$policy"
           )
+          if [ "$ENGINE" = kiro_cli ] && [ "$REVIEWERS" = panel ]; then
+            args+=(--input "voter_work_dir=$base/vote-work")
+          fi
           if [ -n "$MODEL_A" ]; then args+=(--input "model_a=$MODEL_A"); fi
           if [ -n "$MODEL_B" ]; then args+=(--input "model_b=$MODEL_B"); fi
           set +e

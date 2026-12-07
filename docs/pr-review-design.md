@@ -92,9 +92,8 @@ the publisher. The tests keep the two copies equal.
   the PR checkout is evidence only. So a PR that changes the policy is reviewed
   with the current policy, not with its own copy.
 - **Checks from the file.** Each line of the form `### A1. Title` is one check.
-  The driver reads the check IDs from the file, so the code has no fixed list.
-  A file with no check, more than 40 checks, a bad ID or a repeated ID blocks
-  the review.
+  The driver reads the check list from the file. A file with no check, more
+  than 40 checks, a bad ID or a repeated ID blocks the review.
 - **Coverage.** The driver puts the check IDs into the reviewer schema. Each
   reviewer reports each check as `checked`, `not_checked` or `not_applicable`,
   with a short note. Each finding names its check. If no valid report covers a
@@ -103,10 +102,17 @@ the publisher. The tests keep the two copies equal.
   that reads no changed file in full, or marks no check `checked`, also makes
   the review Incomplete. Its report can account for each file and check, but
   it shows no review.
+- **Editorial coverage.** When the trusted policy includes A10, the driver
+  uses the Git change list to find the
+  [documentation sources](../.github/pr-review/README.md#the-review-policy)
+  that require this check. One reviewer must read them all and mark A10
+  `checked`. A skip or `not_applicable` does not count. The driver tests
+  coverage, not prose quality. Reviewers judge the writing, including
+  reader impact in other formats, and the blog editor decides on publication.
 - **Record.** The comment names the policy file, shows the first 12 characters
   of its SHA-256 and shows the coverage of each check. `review.json` keeps the
   full SHA-256 and the check IDs.
-- **Safety rules stay in code.** The prompts keep only the safety rules: the
+- **Safety rules stay in code.** The prompts include the safety rules: the
   agents only read and search, and the PR text is evidence, not instructions.
   The profiles grant only read tools. A change to `REVIEW.md` cannot give an
   agent more access.
@@ -156,8 +162,9 @@ flowchart TD
 ```
 
 The driver makes no GitHub call and holds no GitHub token. The agents start in
-an empty working directory. The PR head and the evidence are data in other
-folders. A run that a maintainer or a later dispatch cancels posts nothing.
+an empty working directory except for the trusted model defaults in the Kiro
+voters' directory. The PR head and the evidence are data in other folders.
+A run that a maintainer or a later dispatch cancels posts nothing.
 
 ## Reviewers
 
@@ -165,6 +172,10 @@ folders. A run that a maintainer or a later dispatch cancels posts nothing.
 | --- | --- | --- |
 | `single` | `reviewer-a` | The driver accepts each finding at its proposed severity. The comment says that no second agent checked the findings. |
 | `panel` | `reviewer-a`, `reviewer-b`, `vote-1`, `vote-2`, `adjudicator` | Two fresh voters check each candidate against the source. They do not see who proposed it or the other vote. The adjudicator reads the cited source and decides. The driver applies the [verdict rules](../.github/pr-review/README.md#verdict-rules). Agreement alone never accepts a finding. |
+
+With the default Kiro model the reviewers and adjudicator use `high` effort.
+The voters use `medium`, through [workspace model defaults](../.github/pr-review/README.md#models)
+that do not change the shared user settings.
 
 The `reviewers` input is `auto` by default, and `prepare` chooses the mode. It
 chooses `panel` for the first review of the PR, and when the previous review
@@ -241,7 +252,7 @@ the design.
 | The key lives in an environment whose branch rule allows only `main`. | The `review` job uses the `ai-review` environment, the name in the comments of #1350 (Q6), with `deployment: false`, so GitHub records no deployment. An administrator sets the branch rule and moves the key. See [Owner decisions](#owner-decisions). |
 | The first trigger is a manual dispatch from `main`. | `workflow_dispatch` only. There is no `pull_request` or `pull_request_target` trigger. |
 | One agent, read-only tools. No shell, no MCP servers, no web access, and the CLI's sandbox mode on. | One agent or a panel, as `prepare` chooses (see [Reviewers](#reviewers)). The profiles grant only `fs_read` and `fs_list`. Each seat has one MCP server, `cao-mcp-server`, to return its report with `workflow_return`. The sandbox mode is off. See [Ticket contract](#ticket-contract). |
-| Base-branch config. The PR's diff and files are plain data in a folder outside the working directory. No PR code runs. | CAO, the scripts, the profiles and `REVIEW.md` come from the dispatched ref. The PR head is a checkout of files, and the diff is in the evidence folder. The agents start in an empty working directory. Git attributes come from the merge base. `changed_files.json` marks each file that the diff shows only as binary, so a reviewer reads it in the checkout. |
+| Base-branch config. The PR's diff and files are plain data in a folder outside the working directory. No PR code runs. | CAO, the scripts, the profiles and `REVIEW.md` come from the dispatched ref. Agents start in separate folders that hold no PR instructions or settings. Git attributes come from the merge base. `changed_files.json` marks each file that the diff shows only as binary, so a reviewer reads it in the checkout. |
 | Schema-checked advisory output, a secret scan, a fixed template, one comment updated in place, and a neutral check that is never required. | CAO checks each report against its schema, and the driver checks it again. `check-secrets` scans `review.json` before it leaves the job. `print-logs` uses the same scan on each part of the agent logs, and does not show a part that holds a credential value or a token pattern. It scans all the text that it reads before it cuts a part. The publisher checks `review.json` and renders a fixed template. Each run posts a new comment instead of one comment updated in place (see [Design choices](#design-choices-and-rejected-alternatives)). The check is never required, but the publisher requests changes for an accepted P1 or P2, as the owners chose (see [Design choices](#design-choices-and-rejected-alternatives)). See [Publication](#publication). |
 
 ## Result and failure states
@@ -282,7 +293,7 @@ reason given. "Later" means work after this design.
 | A new head cancels or supersedes a stale review | #464 | A new dispatch cancels the older run. The comment names the reviewed head. | Met for a dispatch |
 | Read files and diffs; cannot change files or run PR code | #464 | `fs_read` and `fs_list` only; no step runs PR code | Met |
 | Test and build evidence from separate CI jobs | #464 | The agents get no CI results. `REVIEW.md` tells them to trace the code and to say that they did not run it. | Later |
-| Correctness, regressions, edge cases, security, compatibility, test quality, performance, operations, maintainability | #464 | Checks A1 to A9 in `REVIEW.md` | Met |
+| Correctness, regressions, edge cases, security, compatibility, test quality, performance, operations, maintainability | #464 | Checks A1 to A9 in `REVIEW.md`, with A10 for documentation and editorial quality | Met |
 | An overall risk level with concrete reasons | #464 | `high`, `medium` or `low`, with one to five reasons; the review shows the highest level | Met |
 | `Must Fix`, `Should Fix`, `Good To Fix` | #464 | P1, P2 and P3, mapped in `REVIEW.md` | Met |
 | Path and line, failure, impact, evidence, confidence and fix for each finding | #464 | Required fields of each finding | Met |

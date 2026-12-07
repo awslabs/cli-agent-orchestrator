@@ -276,6 +276,14 @@ def _inputs(workspace: dict[str, Path], **changes: Any) -> dict[str, Any]:
     return inputs
 
 
+def _voter_workspace(root: Path) -> Path:
+    work_dir = root / "voters"
+    settings = work_dir / ".kiro" / "settings" / "cli.json"
+    settings.parent.mkdir(parents=True)
+    settings.write_text('{"chat.modelDefaults": {}}', encoding="utf-8")
+    return work_dir
+
+
 def _finding(
     title: str = "Cache key ignores the tenant",
     severity: str = "P1",
@@ -396,6 +404,7 @@ def _context(pr_review: ModuleType, source_dir: Path, settled: list[Any]) -> dic
         "severity_counts": {"P1": 0, "P2": 0, "P3": 0},
         "risk": pr_review.overall_risk(reports, REVIEWERS),
         "not_checked_ids": [],
+        "editorial_files": (),
         "idle": [],
         "dropped": [],
         "coverage": pr_review.coverage(reports, len(FILES), REVIEWERS),
@@ -641,6 +650,14 @@ TIMEOUT_MESSAGE = "step_timeout must be from 300 to 2700 seconds"
             "evidence_dir and source_dir must be separate directories",
         ),
         ({"work_dir": "{root}/busy"}, "work_dir must be an empty directory"),
+        (
+            {"voter_work_dir": "{root}/source"},
+            "source_dir and voter_work_dir must be separate directories",
+        ),
+        (
+            {"engine": "copilot_cli", "voter_work_dir": "{root}/busy"},
+            "voter_work_dir is only for a kiro_cli panel",
+        ),
         ({"policy": "REVIEW.md"}, "policy must be an absolute path"),
         ({"policy": None}, "policy must be an absolute path"),
         ({"policy": "{root}/missing.md"}, "policy is not a file"),
@@ -668,6 +685,26 @@ def test_load_config_blocks_invalid_inputs(
         pr_review.load_config(_inputs(workspace, **rooted))
 
     assert str(caught.value) == message
+
+
+@pytest.mark.parametrize("unexpected", ["instructions", "symlink", "setting"])
+def test_voter_workspace_refuses_more_than_model_defaults(
+    pr_review: ModuleType, workspace: dict[str, Path], tmp_path: Path, unexpected: str
+) -> None:
+    voters = _voter_workspace(tmp_path)
+    settings = voters / ".kiro" / "settings" / "cli.json"
+    if unexpected == "instructions":
+        (voters / "AGENTS.md").write_text("Untrusted instructions.", encoding="utf-8")
+    elif unexpected == "symlink":
+        settings.unlink()
+        settings.symlink_to(workspace["source"] / "cli.json")
+    else:
+        settings.write_text(
+            '{"chat.modelDefaults": {}, "chat.enableWorkflows": true}', encoding="utf-8"
+        )
+
+    with pytest.raises(pr_review.Blocked, match="voter_work_dir"):
+        pr_review.load_config(_inputs(workspace, voter_work_dir=str(voters)))
 
 
 @pytest.mark.parametrize(
@@ -1158,6 +1195,17 @@ def test_not_checked_ids_lists_the_checks_that_no_reviewer_covered(pr_review: Mo
     assert pr_review.not_checked_ids(
         {"reviewer-a": None, "reviewer-b": _reviewer_report()}, ("reviewer-a",), CHECK_IDS
     ) == ["A1", "A2"]
+
+
+def test_editorial_coverage_rejects_a_file_listed_as_both_read_and_skipped(
+    pr_review: ModuleType,
+) -> None:
+    report = _reviewer_report(reviewed=(1, 2), skipped=(2,))
+    report["checks"]["A10"] = {"status": "checked", "note": "Read the changed guide."}
+
+    assert pr_review.not_checked_ids(
+        {"reviewer-a": report}, ("reviewer-a",), [*CHECK_IDS, "A10"], (2,)
+    ) == ["A10"]
 
 
 def test_idle_reviewers_lists_each_report_that_shows_no_review(pr_review: ModuleType) -> None:
@@ -1942,6 +1990,195 @@ def test_run_review_is_incomplete_when_no_reviewer_checked_a_check(
     _assert_publishable(github_review, review)
 
 
+@pytest.mark.parametrize(
+    ("path", "content", "status", "result"),
+    [
+        (
+            "docusaurus/blog/2026-01-01-fleet/index.md",
+            "# What our fleet missed\n\nThe run stalled while waiting for a reviewer.\n",
+            "checked",
+            "changes_required",
+        ),
+        ("docs/setup.md", "# Setup\n\nStart the server.\n", "not_checked", "incomplete"),
+        (
+            "README.md",
+            "# Setup\n\nStart the server on loopback.\n",
+            "checked",
+            "no_blocking_findings",
+        ),
+    ],
+)
+def test_editorial_check_from_trusted_policy_reaches_the_review_result(
+    pr_review: ModuleType,
+    github_review: ModuleType,
+    workspace: dict[str, Path],
+    monkeypatch: pytest.MonkeyPatch,
+    path: str,
+    content: str,
+    status: str,
+    result: str,
+) -> None:
+    workspace["policy"].write_bytes((REPO_ROOT / "REVIEW.md").read_bytes())
+    doc = workspace["source"] / path
+    doc.parent.mkdir(parents=True, exist_ok=True)
+    doc.write_text(content, encoding="utf-8")
+    _commit_source(workspace["source"])
+    _write_evidence(workspace["evidence"], files=[{**FILES[0], "path": path}])
+
+    config = pr_review.load_config(_inputs(workspace, reviewers="single"))
+    report = _reviewer_report(reviewed=(1,))
+    report["checks"] = {
+        check_id: {"status": "not_applicable", "note": "This change is documentation only."}
+        for check_id, _ in config["policy"]["checks"]
+    }
+    report["checks"]["A9"] = {"status": "checked", "note": "Read the documentation change."}
+    note = (
+        f"Read {path}; could not verify the setup procedure."
+        if status == "not_checked"
+        else f"Read {path}; checked the opening and closing against the policy."
+    )
+    report["checks"]["A10"] = {"status": status, "note": note}
+    if result == "changes_required":
+        report["findings"] = [
+            {
+                **_finding("Missing author introduction", "P2", path, 3),
+                "check": "A10",
+                "failure": "The article ends without introducing the credited author.",
+                "impact": "Readers cannot tell how the author contributed to the work.",
+                "evidence": f"{path}:3 ends the article.",
+                "fix": "Add a verified author introduction after the takeaway.",
+            }
+        ]
+
+    cao = FakeCao({"reviewer-a": report})
+    review = _run_review(pr_review, workspace, monkeypatch, cao, reviewers="single")
+
+    assert "- A10. Documentation and editorial quality" in cao.calls[0]["prompt"]
+    assert review["result_states"] == [result]
+    assert f"A10 {status.replace('_', ' ')}: {note}" in review["sections"]
+    if result == "changes_required":
+        assert "check A10" in review["sections"]
+    _assert_publishable(github_review, review)
+
+
+@pytest.mark.parametrize(
+    ("changes", "reports", "required", "complete"),
+    [
+        pytest.param(
+            [{"path": "docusaurus/blog/2026-01-01-handoffs/index.mdx"}],
+            [("not_checked", (1, 2)), ("not_applicable", (1, 2))],
+            "2",
+            False,
+            id="not-applicable-cannot-hide-an-unchecked-blog-post",
+        ),
+        pytest.param(
+            [{"path": "examples/assign/README.md", "binary": True}],
+            [("checked", (1,)), ("not_checked", (1, 2))],
+            "2",
+            False,
+            id="one-report-must-check-and-read-the-guide-even-if-git-says-binary",
+        ),
+        pytest.param(
+            [
+                {"path": "docusaurus/course-src/fundamentals/modules/01-setup.html"},
+                {"path": "docusaurus/blog/authors.yml"},
+                {"path": "docusaurus/src/pages/index.tsx"},
+            ],
+            [("not_applicable", (1, 2, 3, 4)), ("not_applicable", (1, 2, 3, 4))],
+            "2, 3, 4",
+            False,
+            id="published-docsite-sources-outside-markdown-also-need-review",
+        ),
+        pytest.param(
+            [{"path": "README.md"}, {"path": "docs/setup.md"}],
+            [("checked", (1, 2)), ("checked", (1, 3))],
+            "2, 3",
+            False,
+            id="partial-reads-do-not-add-up-to-a-complete-check",
+        ),
+        pytest.param(
+            [{"path": "README.md"}, {"path": "docs/setup.md"}],
+            [("checked", (1, 2)), ("checked", (1, 2, 3))],
+            "2, 3",
+            True,
+            id="a-full-editorial-check-is-enough",
+        ),
+        pytest.param(
+            [{"path": "examples/removed.md", "status": "D"}],
+            [("checked", (1,)), ("checked", (1,))],
+            "2",
+            False,
+            id="a-deletion-cannot-be-skipped",
+        ),
+        pytest.param(
+            [{"path": "examples/removed.md", "status": "D"}],
+            [("checked", (1, 2)), ("not_checked", (1,))],
+            "2",
+            True,
+            id="a-deletion-can-be-read-in-the-diff",
+        ),
+        pytest.param(
+            [{"path": "examples/raw-output.txt", "old_path": "docs/usage.md", "status": "R"}],
+            [("not_applicable", (1, 2)), ("not_applicable", (1, 2))],
+            "2",
+            False,
+            id="a-rename-out-of-markdown-still-affects-docs",
+        ),
+        pytest.param(
+            [{"path": "src/runner.py"}],
+            [("not_applicable", (1, 2)), ("not_applicable", (1, 2))],
+            "",
+            True,
+            id="code-only-changes-keep-the-existing-coverage-rule",
+        ),
+    ],
+)
+def test_editorial_coverage_requires_a_checked_report_that_read_the_changed_docs(
+    pr_review: ModuleType,
+    github_review: ModuleType,
+    workspace: dict[str, Path],
+    monkeypatch: pytest.MonkeyPatch,
+    changes: list[dict[str, Any]],
+    reports: list[tuple[str, tuple[int, ...]]],
+    required: str,
+    complete: bool,
+) -> None:
+    workspace["policy"].write_bytes((REPO_ROOT / "REVIEW.md").read_bytes())
+    files = [FILES[0], *({**FILES[0], **change} for change in changes)]
+    files = [{**file, "index": index} for index, file in enumerate(files, start=1)]
+    _write_evidence(workspace["evidence"], files=files)
+
+    config = pr_review.load_config(_inputs(workspace))
+    seat_reports = {}
+    for seat, (status, read) in zip(REVIEWERS, reports):
+        report = _reviewer_report(
+            reviewed=read,
+            skipped=tuple(file["index"] for file in files if file["index"] not in read),
+        )
+        report["checks"] = {
+            check_id: {"status": "checked", "note": "Read the change."}
+            for check_id, _ in config["policy"]["checks"]
+        }
+        report["checks"]["A10"] = {"status": status, "note": "Editorial coverage for this change."}
+        seat_reports[seat] = report
+    cao = FakeCao(seat_reports)
+
+    review = _run_review(pr_review, workspace, monkeypatch, cao)
+
+    for call in cao.calls:
+        if required:
+            assert f"A10 applies to changed file indices {required}." in call["prompt"]
+        else:
+            assert "A10 applies to changed file indices" not in call["prompt"]
+    assert review["review_complete"] is complete
+    assert review["not_checked_ids"] == ([] if complete else ["A10"])
+    assert review["result_states"] == (["no_blocking_findings"] if complete else ["incomplete"])
+    assert github_review.ci_approval_plan(review["result_states"], "")[0] is complete
+    if not complete:
+        assert "Editorial coverage needs a reviewer" in review["sections"]
+    _assert_publishable(github_review, review)
+
+
 def test_run_review_is_incomplete_when_the_reviewer_read_no_file_and_checked_no_check(
     pr_review: ModuleType,
     github_review: ModuleType,
@@ -2070,6 +2307,7 @@ def test_run_review_reports_missing_seat_reports_as_incomplete(
     pr_review: ModuleType,
     github_review: ModuleType,
     workspace: dict[str, Path],
+    tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     cao = FakeCao(
@@ -2084,7 +2322,18 @@ def test_run_review_reports_missing_seat_reports_as_incomplete(
         }
     )
 
-    review = _run_review(pr_review, workspace, monkeypatch, cao)
+    voters = _voter_workspace(tmp_path)
+    review = _run_review(pr_review, workspace, monkeypatch, cao, voter_work_dir=str(voters))
+
+    assert {c["step_id"]: c["working_directory"] for c in cao.calls} == {
+        "reviewer-a": str(workspace["work"]),
+        "reviewer-b": str(workspace["work"]),
+        "reviewer-b-retry": str(workspace["work"]),
+        "vote-1": str(voters),
+        "vote-2": str(voters),
+        "vote-2-retry": str(voters),
+        "adjudicator": str(workspace["work"]),
+    }
 
     failed = "no report: the step ended in state failed (provider_error); the step call failed: "
     missing = "invalid report: $.votes.F1 is missing"
@@ -5182,6 +5431,52 @@ def test_only_prepare_reads_the_reviewers_input(workflow: dict[Any, Any]) -> Non
     assert workflow["jobs"]["prepare"]["outputs"]["reviewers"] == (
         "${{ steps.prepare.outputs.reviewers }}"
     )
+
+
+@pytest.mark.must_run("unit")
+@pytest.mark.skipif(shutil.which("jq") is None, reason="the step script needs jq")
+@pytest.mark.parametrize(
+    ("engine", "reviewers", "user_effort", "voter_effort"),
+    [
+        ("kiro_cli", "panel", "high", "medium"),
+        ("kiro_cli", "single", "high", None),
+        ("copilot_cli", "panel", None, None),
+    ],
+)
+def test_workflow_writes_kiro_effort_settings_only_where_needed(
+    workflow: dict[Any, Any],
+    tmp_path: Path,
+    engine: str,
+    reviewers: str,
+    user_effort: Optional[str],
+    voter_effort: Optional[str],
+) -> None:
+    prepare = _step(
+        workflow["jobs"]["review"], "Prepare the CAO home and agent working directories"
+    )
+    subprocess.run(
+        ["bash", "-e", "-c", prepare["run"]],
+        env={
+            "PATH": os.environ["PATH"],
+            "RUNNER_TEMP": str(tmp_path),
+            "ENGINE": engine,
+            "REVIEWERS": reviewers,
+            **workflow["env"],
+        },
+        check=True,
+        timeout=10,
+    )
+
+    root = tmp_path / "pr-review"
+    assert list((root / "work").iterdir()) == []
+    for folder, effort in (("home", user_effort), ("vote-work", voter_effort)):
+        path = root / folder / ".kiro" / "settings" / "cli.json"
+        if effort is None:
+            assert not path.exists()
+        else:
+            assert json.loads(path.read_text(encoding="utf-8")) == {
+                "chat.modelDefaults": {"claude-opus-5.5": {"output_config": {"effort": effort}}}
+            }
 
 
 def test_workflow_permissions_are_least_privilege(workflow: dict[Any, Any]) -> None:
