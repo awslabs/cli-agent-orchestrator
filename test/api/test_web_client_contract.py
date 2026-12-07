@@ -294,10 +294,12 @@ class TestPhoneAnswerBarKeys:
 
     def test_missing_binding_is_a_stale_prompt_conflict(self, client):
         method, template = client_request("answerPrompt")
-        url = render(template, {"id": "c0ffee01"})
+        url = render(template, {"id": "c0ffee" + "01"})
         with patch("cli_agent_orchestrator.api.main.terminal_service") as service:
             service.get_terminal.return_value = {
-                "status": "waiting_user_answer", "provider": "hermes", "status_generation": 7,
+                "status": "waiting_user_answer",
+                "provider": "hermes",
+                "status_generation": 7,
             }
             response = client.request(method, url, json={"key": "Enter", "status_generation": 7})
             assert response.status_code == 409

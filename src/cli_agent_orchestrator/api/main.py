@@ -6191,7 +6191,7 @@ async def answer_terminal_prompt(
                         terminal_id,
                         body.answer,
                         terminal.get("provider", ""),
-                        terminal_service.get_output(terminal_id),
+                        output,
                         send_key,
                         paste_answer,
                     )
