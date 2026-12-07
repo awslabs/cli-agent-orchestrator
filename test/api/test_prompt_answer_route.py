@@ -198,6 +198,25 @@ def test_hermes_numbered_digit_refuses_without_spending_generation(client, answe
         service.send_special_key.assert_called_once_with(terminal_id, "Down")
 
 
+def test_old_hermes_clarify_does_not_mislabel_live_approval_digit(client):
+    terminal_id = "abcd" + "1234"
+    with patch("cli_agent_orchestrator.api.main.terminal_service") as service:
+        service.get_terminal.return_value = {
+            "status": "waiting_user_answer",
+            "provider": "hermes",
+            "status_generation": 7,
+        }
+        service.get_output.return_value = "Hermes needs your input\n1. One\nChoice [o/s/a/D]:"
+        response = client.post(
+            f"/terminals/{terminal_id}/answer",
+            json={"answer": "1", "status_generation": 7},
+        )
+        assert response.status_code == 422
+        assert response.json()["detail"]["kind"] == "unsupported_prompt_answer"
+        service.send_special_key.assert_not_called()
+        service.dispatch_input.assert_not_called()
+
+
 def test_codex_p_only_on_current_modal():
     fixture = Path(__file__).parents[1] / "providers/fixtures/codex_approval_edits_raw.txt"
     edits = fixture.read_text()

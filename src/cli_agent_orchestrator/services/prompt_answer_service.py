@@ -101,7 +101,10 @@ def dispatch_http_prompt_chip(
         from cli_agent_orchestrator.utils.text import strip_terminal_escapes
 
         clean_output = strip_terminal_escapes(output)
-        if any(marker in clean_output for marker in _HERMES_CLARIFY_MARKERS):
+        if max(clean_output.rfind(marker) for marker in _HERMES_CLARIFY_MARKERS) > max(
+            clean_output.rfind(marker)
+            for marker in ("[o]nce", "Choice [o/s/D]:", "Choice [o/s/a/D]:")
+        ):
             raise HermesNumberedAnswerUnavailableError(
                 "Answering numbered Hermes prompts from the phone is not available yet; "
                 "use the arrow keys and Enter, or open the live terminal."
