@@ -9,9 +9,11 @@ from __future__ import annotations
 
 import io
 import json
+import runpy
 import secrets
 import threading
 from http.server import BaseHTTPRequestHandler, HTTPServer
+from pathlib import Path
 from typing import Iterator, List, Optional, Tuple
 from urllib.error import HTTPError
 
@@ -19,6 +21,10 @@ import pytest
 
 from cao_workflow import _transport
 from cao_workflow._transport import _TRANSPORT_SLACK, _post
+
+_RAW_HTTP_EXAMPLE = (
+    Path(__file__).resolve().parents[2] / "docs" / "examples" / "loop_raw_http_example.py"
+)
 
 
 class _FakeCM:
@@ -175,6 +181,28 @@ def test_the_default_opener_would_have_forwarded_the_bearer(two_origins):
         assert json.loads(response.read()) == {"from": "other"}
 
     assert ("other", "GET", f"Bearer {bearer}") in seen
+
+
+@pytest.mark.parametrize("status", [301, 302, 303, 307, 308])
+def test_the_raw_http_example_does_not_follow_a_redirect_either(two_origins, monkeypatch, status):
+    """``docs/examples/loop_raw_http_example.py`` is the copy-me script for
+    calling run-step without the shim, and it sends the run token itself. It
+    must refuse a redirect the same way: the 3xx stops the script and the other
+    origin is never contacted."""
+    cao, _other, seen = two_origins
+    cao.status = status
+    bearer = "cao-run-" + secrets.token_urlsafe(8)
+    monkeypatch.setenv("CAO_WORKFLOW_RUN_ID", "run-example")
+    monkeypatch.setenv("CAO_WORKFLOW_GENERATION", "1")
+    monkeypatch.setenv("CAO_API_BASE_URL", cao.url)
+    monkeypatch.setenv("CAO_WORKFLOW_RUN_TOKEN", bearer)
+    example = runpy.run_path(str(_RAW_HTTP_EXAMPLE))
+
+    with pytest.raises(HTTPError) as refused:
+        example["main"]()
+
+    assert refused.value.code == status
+    assert seen == [("cao", "POST", f"Bearer {bearer}")]
 
 
 def test_the_shim_opener_is_the_no_redirect_one():

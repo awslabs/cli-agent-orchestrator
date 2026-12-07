@@ -832,10 +832,14 @@ async def test_cancel_drive_race_drive_yields_to_cancelled(monkeypatch: pytest.M
     ``record.cancelled`` BEFORE interpreting ``rc`` and defer to the CANCELLED
     result cancel_script_run already journaled — never overwrite it with
     FAILED.
+
+    The cancel lands while the script is running: after the spawn, before the
+    exit is read. A record that is already cancelled when the drive starts never
+    spawns at all and does not reach that check.
     """
     monkeypatch.setattr(script_runner, "_reconcile_orphans", _noop_sweep)
     proc = _FakeProcess(exit_rc=1)  # would-be FAILED if cancel had not already fired
-    _install_fake_spawn(monkeypatch, proc)
+    captured = _install_fake_spawn(monkeypatch, proc)
 
     _seed_script_run("run-race", generation="1")
     record = _make_record("run-race", process=None, generation="1")
@@ -857,9 +861,18 @@ async def test_cancel_drive_race_drive_yields_to_cancelled(monkeypatch: pytest.M
             record.finished_at,
         )
 
-    await _cancel_mid_flight()
+    process_wait = proc.wait
+
+    async def _wait_while_cancel_lands() -> int:
+        if not record.cancelled:
+            await _cancel_mid_flight()
+        return await process_wait()
+
+    monkeypatch.setattr(proc, "wait", _wait_while_cancel_lands)
     result = await script_runner._drive_process(record, "/tmp/wf.py", env)
 
+    assert "args" in captured, "the script must have been spawned before the cancel landed"
+    assert proc.returncode == 1
     assert result.state == RunState.CANCELLED
     assert result.kind == "cancelled"
     row = workflow_journal.get_run("run-race")
