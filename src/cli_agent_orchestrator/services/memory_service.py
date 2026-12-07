@@ -1793,8 +1793,9 @@ class MemoryService:
             )
         else:
             authored_targets = set()
-        if not content_links_enabled and self._has_trailing_see_also_heading(
-            pre_append_content + "\n" + new_entry
+        if not content_links_enabled and (
+            self._has_trailing_see_also_heading(pre_append_content + "\n" + new_entry)
+            or self._has_trailing_see_also_heading(compiled_content)
         ):
             see_also = self._render_see_also(
                 see_also_targets, topic_scope=scope, topic_scope_id=scope_id
@@ -4733,15 +4734,15 @@ class MemoryService:
         """Parse a wiki topic and expose the content split used by recall."""
         from cli_agent_orchestrator.services.settings_service import is_memory_content_links_enabled
 
-        strip_see_also = self._strip_existing_see_also
-        # Most topics have no See Also heading; avoid loading settings and parsing
-        # section boundaries for every topic on the common path.
-        if (
-            "See Also" in file_content
-            and self._has_trailing_see_also_heading(file_content)
-            and not is_memory_content_links_enabled()
-        ):
-            strip_see_also = self._strip_recall_see_also
+        def strip_see_also(section: str) -> str:
+            if (
+                "See Also" in section
+                and not is_memory_content_links_enabled()
+                and self._has_trailing_see_also_heading(section)
+            ):
+                return self._strip_recall_see_also(section)
+            return self._strip_existing_see_also(section)
+
         if self._native_identity_is_migration_dormant(
             entry["key"],
             entry.get("scope", "global"),

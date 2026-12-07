@@ -567,15 +567,19 @@ legacy unanchored `## YYYY-MM-DDTHH:MM:SSZ` match; only when no such match exist
 lenient grammar recognize a timestamp, at minute or second precision, anywhere in a level-2
 or deeper heading. Header-only files remain invisible.
 
-Recall omits exact `## See Also` sections for every topic, including topics with canonical
-entry headings. With content links on, recall also hides sections headed by `## See Also`
-with trailing spaces or a tab. With content links off (the default), recall retains authored
-lines under those trailing-whitespace headings but removes generated-shape links and a heading
-left empty by their removal. Compilation with links off passes authored sections to the model,
+In the default (lenient) mode, recall omits exact `## See Also` sections for every topic,
+including topics with canonical entry headings. With content links on, recall also hides
+sections headed by `## See Also` with trailing spaces or a tab. With content links off (the
+default), recall retains authored lines under those trailing-whitespace headings but removes
+generated-shape links (Markdown links to related memory topics in the generated
+`- [title](../scope/key.md)` form) and a heading left empty by their removal. Compilation
+with links off passes authored sections to the model,
 which may rewrite them. When the topic has a trailing-whitespace `## See Also` heading,
 compilation replaces every exact `## See Also` section if there are active targets; without
 targets, it removes generated-shape links from exact sections but keeps authored lines. To
 load related topics with the recalled results, call `memory_recall(include_related=true)`.
+In non-lenient mode, legacy recall returns the latest canonical entry unstripped, so its
+`## See Also` sections and generated-shape links remain visible.
 
 Set `memory.parser.lenient` to `false` to restore the legacy behavior, where a topic without
 a canonical entry heading is skipped:
