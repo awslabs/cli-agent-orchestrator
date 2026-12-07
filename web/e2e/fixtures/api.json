@@ -535,7 +535,7 @@
   "status": 200
  },
  "GET /terminals/review01/answer-options": {
-  "body": {"answers": []},
+  "body": {"answers": [], "prompt_digest": "fixture-prompt", "server_run_id": "fixture-run"},
   "status": 200
  },
  "GET /terminals/review01": {

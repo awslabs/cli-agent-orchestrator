@@ -276,7 +276,18 @@ class TestPhoneAnswerBarKeys:
                 "provider": "hermes",
                 "status_generation": 7,
             }
-            response = client.request(method, url, json={"key": key, "status_generation": 7})
+            service.get_output.return_value = ""
+            options = client.get(url.removesuffix("/answer") + "/answer-options").json()
+            response = client.request(
+                method,
+                url,
+                json={
+                    "key": key,
+                    "status_generation": 7,
+                    "prompt_digest": options["prompt_digest"],
+                    "server_run_id": options["server_run_id"],
+                },
+            )
         assert response.status_code == 200, (url, response.text)
         assert response.json()["success"] is True
         service.send_special_key.assert_called_once_with("c0ffee01", key)

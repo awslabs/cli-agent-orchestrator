@@ -6138,15 +6138,14 @@ async def answer_terminal_prompt(
                 raise HTTPException(status_code=409, detail="The visible prompt has changed")
             if _answered_generations.get(terminal_id) == generation:
                 raise HTTPException(status_code=409, detail="This prompt has already been answered")
-            if (body.prompt_digest is None) != (body.server_run_id is None):
+            if body.prompt_digest is None or body.server_run_id is None:
                 raise HTTPException(status_code=409, detail="The visible prompt has changed")
-            if body.prompt_digest is not None:
-                output = terminal_service.get_output(terminal_id)
-                if (
-                    body.server_run_id != _prompt_answer_server_run_id
-                    or body.prompt_digest != _prompt_digest(terminal, output)
-                ):
-                    raise HTTPException(status_code=409, detail="The visible prompt has changed")
+            output = terminal_service.get_output(terminal_id)
+            if (
+                body.server_run_id != _prompt_answer_server_run_id
+                or body.prompt_digest != _prompt_digest(terminal, output)
+            ):
+                raise HTTPException(status_code=409, detail="The visible prompt has changed")
 
             may_have_sent = False
 

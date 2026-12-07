@@ -1,11 +1,23 @@
 import re
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import call, patch
 
 import pytest
 
 from cli_agent_orchestrator.api.main import _answered_generations
 from cli_agent_orchestrator.services.prompt_answer_service import prompt_chip_answers
+
+
+def bound_post(client, url, *, json):
+    if "prompt_digest" not in json and url.endswith("/answer"):
+        options = client.get(url.removesuffix("/answer") + "/answer-options")
+        if options.status_code == 200 and "prompt_digest" in options.json():
+            json = {
+                **json,
+                "prompt_digest": options.json()["prompt_digest"],
+                "server_run_id": options.json()["server_run_id"],
+            }
+    return client.post(url, json=json)
 
 
 def test_hermes_numbered_clarify_has_no_answer_chips():
@@ -30,7 +42,8 @@ def test_stale_prompt_binding_refuses_new_prompt_with_same_generation(client):
             "server_run_id": options.json()["server_run_id"],
         }
         service.get_output.return_value = "Approve command B? Choice [o/s/a/D]:"
-        response = client.post(
+        response = bound_post(
+            client,
             f"/terminals/{terminal_id}/answer",
             json={"answer": "o", "status_generation": 7, **binding},
         )
@@ -38,6 +51,55 @@ def test_stale_prompt_binding_refuses_new_prompt_with_same_generation(client):
         assert response.json()["detail"] == "The visible prompt has changed"
         service.send_special_key.assert_not_called()
         service.dispatch_input.assert_not_called()
+
+
+def test_arrow_repaint_requires_rebinding_before_enter(client):
+    terminal_id = "abcd" + "1234"
+    terminal = {
+        "status": "waiting_user_answer",
+        "provider": "hermes",
+        "status_generation": 7,
+        "output_generation": 11,
+    }
+    with patch("cli_agent_orchestrator.api.main.terminal_service") as service:
+        service.get_terminal.side_effect = lambda _: terminal.copy()
+        service.get_output.return_value = "Hermes needs your input\n1. One\n2. Two"
+        initial = client.get(f"/terminals/{terminal_id}/answer-options").json()
+        old_binding = {
+            "prompt_digest": initial["prompt_digest"],
+            "server_run_id": initial["server_run_id"],
+        }
+        down = bound_post(
+            client,
+            f"/terminals/{terminal_id}/answer",
+            json={"key": "Down", "status_generation": 7, **old_binding},
+        )
+        assert down.status_code == 200
+        terminal["output_generation"] = 12
+        service.get_output.return_value = "Hermes needs your input\n1. One\n❯ 2. Two"
+        stale = bound_post(
+            client,
+            f"/terminals/{terminal_id}/answer",
+            json={"key": "Enter", "status_generation": 7, **old_binding},
+        )
+        assert stale.status_code == 409
+        current = client.get(f"/terminals/{terminal_id}/answer-options").json()
+        assert current["prompt_digest"] != old_binding["prompt_digest"]
+        enter = bound_post(
+            client,
+            f"/terminals/{terminal_id}/answer",
+            json={
+                "key": "Enter",
+                "status_generation": 7,
+                "prompt_digest": current["prompt_digest"],
+                "server_run_id": current["server_run_id"],
+            },
+        )
+        assert enter.status_code == 200
+        assert service.send_special_key.call_args_list == [
+            call(terminal_id, "Down"),
+            call(terminal_id, "Enter"),
+        ]
 
 
 def test_prompt_binding_refuses_same_text_replayed_or_server_restart(client):
@@ -58,7 +120,8 @@ def test_prompt_binding_refuses_same_text_replayed_or_server_restart(client):
         }
         terminal["output_generation"] = 12
         for changed in ({}, {"server_run_id": "different-run"}):
-            response = client.post(
+            response = bound_post(
+                client,
                 f"/terminals/{terminal_id}/answer",
                 json={"key": "Enter", "status_generation": 7, **binding, **changed},
             )
@@ -66,7 +129,8 @@ def test_prompt_binding_refuses_same_text_replayed_or_server_restart(client):
             assert response.json()["detail"] == "The visible prompt has changed"
         service.send_special_key.assert_not_called()
         terminal["output_generation"] = 11
-        response = client.post(
+        response = bound_post(
+            client,
             f"/terminals/{terminal_id}/answer",
             json={"key": "Enter", "status_generation": 7, **binding},
         )
@@ -88,7 +152,8 @@ def test_stale_hermes_approval_does_not_offer_once_for_live_yes_no(client):
             "status_generation": 7,
         }
         service.get_output.return_value = output
-        response = client.post(
+        response = bound_post(
+            client,
             f"/terminals/{'abcd' + '1234'}/answer",
             json={"answer": "o", "status_generation": 7},
         )
@@ -112,7 +177,8 @@ def test_recent_answered_hermes_approval_does_not_answer_live_yes_no(client):
             options = client.get(f"/terminals/{terminal_id}/answer-options")
             assert options.status_code == 200
             assert options.json()["answers"] == []
-            response = client.post(
+            response = bound_post(
+                client,
                 f"/terminals/{terminal_id}/answer",
                 json={"answer": "o", "status_generation": 7},
             )
@@ -136,7 +202,8 @@ def test_recent_hermes_approval_does_not_override_other_yes_no_questions(client)
             options = client.get(f"/terminals/{terminal_id}/answer-options")
             assert options.status_code == 200
             assert options.json()["answers"] == []
-            response = client.post(
+            response = bound_post(
+                client,
                 f"/terminals/{terminal_id}/answer",
                 json={"answer": "o", "status_generation": 7},
             )
@@ -165,7 +232,8 @@ def test_hermes_approval_does_not_override_later_yes_no_with_suffix(client):
             options = client.get(f"/terminals/{terminal_id}/answer-options")
             assert options.status_code == 200
             assert options.json()["answers"] == []
-            response = client.post(
+            response = bound_post(
+                client,
                 f"/terminals/{terminal_id}/answer",
                 json={"answer": "o", "status_generation": 7},
             )
@@ -191,7 +259,8 @@ def test_later_yes_no_blocks_once_even_without_answered_approval(client):
             output = "Choice [o/s/a/D]:\n" + prompt
             service.get_output.return_value = output
             assert prompt_chip_answers("hermes", output) == []
-            response = client.post(
+            response = bound_post(
+                client,
                 f"/terminals/{terminal_id}/answer",
                 json={"answer": "o", "status_generation": 7},
             )
@@ -210,7 +279,8 @@ def test_answered_hermes_approval_alone_never_offers_once(client):
             "status_generation": 7,
         }
         service.get_output.return_value = output
-        response = client.post(
+        response = bound_post(
+            client,
             f"/terminals/{'abcd' + '1234'}/answer",
             json={"answer": "o", "status_generation": 7},
         )
@@ -237,7 +307,8 @@ def test_old_hermes_approval_cannot_authorize_new_unmarked_prompt(client):
         options = client.get(f"/terminals/{terminal_id}/answer-options")
         assert options.status_code == 200
         assert options.json()["answers"] == []
-        response = client.post(
+        response = bound_post(
+            client,
             f"/terminals/{terminal_id}/answer",
             json={"answer": "o", "status_generation": 7},
         )
@@ -269,8 +340,10 @@ def test_hermes_numbered_digit_refuses_without_spending_generation(client, answe
         service.get_output.return_value = (
             "\x1b[32mHermes needs your input\x1b[0m\n1. One\n2. Two\n3. Three"
         )
-        response = client.post(
-            f"/terminals/{terminal_id}/answer", json={"answer": answer, "status_generation": 7}
+        response = bound_post(
+            client,
+            f"/terminals/{terminal_id}/answer",
+            json={"answer": answer, "status_generation": 7},
         )
         assert response.status_code == 422
         detail = response.json()["detail"]
@@ -279,8 +352,8 @@ def test_hermes_numbered_digit_refuses_without_spending_generation(client, answe
         assert "live terminal" in detail["message"]
         service.send_special_key.assert_not_called()
         service.dispatch_input.assert_not_called()
-        retry = client.post(
-            f"/terminals/{terminal_id}/answer", json={"key": "Down", "status_generation": 7}
+        retry = bound_post(
+            client, f"/terminals/{terminal_id}/answer", json={"key": "Down", "status_generation": 7}
         )
         assert retry.status_code == 200
         service.send_special_key.assert_called_once_with(terminal_id, "Down")
@@ -295,7 +368,8 @@ def test_old_hermes_clarify_does_not_mislabel_live_approval_digit(client):
             "status_generation": 7,
         }
         service.get_output.return_value = "Hermes needs your input\n1. One\nChoice [o/s/a/D]:"
-        response = client.post(
+        response = bound_post(
+            client,
             f"/terminals/{terminal_id}/answer",
             json={"answer": "1", "status_generation": 7},
         )
@@ -318,7 +392,8 @@ def test_old_hermes_clarify_outside_window_does_not_mislabel_digit(client):
             + "\n".join(f"output line {index}" for index in range(31))
             + "\nReady for the next command."
         )
-        response = client.post(
+        response = bound_post(
+            client,
             f"/terminals/{terminal_id}/answer",
             json={"answer": "1", "status_generation": 7},
         )
@@ -337,7 +412,8 @@ def test_hermes_numbered_marker_split_by_sgr_still_refuses_digit(client):
             "status_generation": 7,
         }
         service.get_output.return_value = "\x1b[32mHermes needs\x1b[0m your input\n1. One\n2. Two"
-        response = client.post(
+        response = bound_post(
+            client,
             f"/terminals/{terminal_id}/answer",
             json={"answer": "1", "status_generation": 7},
         )
@@ -391,8 +467,8 @@ def test_answer_provider_mapping(client, provider, answer, output, keys, inputs)
             "status_generation": 7,
         }
         service.get_output.return_value = output
-        response = client.post(
-            "/terminals/abcd1234/answer", json={"answer": answer, "status_generation": 7}
+        response = bound_post(
+            client, "/terminals/abcd1234/answer", json={"answer": answer, "status_generation": 7}
         )
         assert response.status_code == 200
         assert [call.args[1] for call in service.send_special_key.call_args_list] == keys
@@ -407,8 +483,8 @@ def test_answer_refuses_stale_or_changed_prompt(client):
                 "provider": "codex",
                 "status_generation": generation,
             }
-            response = client.post(
-                "/terminals/abcd1234/answer", json={"answer": "y", "status_generation": 7}
+            response = bound_post(
+                client, "/terminals/abcd1234/answer", json={"answer": "y", "status_generation": 7}
             )
             assert response.status_code == 409
             service.dispatch_input.assert_not_called()
@@ -422,8 +498,9 @@ def test_unknown_provider_never_pastes_an_answer(client):
             "provider": "unknown",
             "status_generation": 7,
         }
-        response = client.post(
-            "/terminals/abcd1234/answer", json={"answer": "n", "status_generation": 7}
+        service.get_output.return_value = ""
+        response = bound_post(
+            client, "/terminals/abcd1234/answer", json={"answer": "n", "status_generation": 7}
         )
         assert response.status_code == 422
         assert response.json()["detail"]["kind"] == "unsupported_prompt_answer"
@@ -442,8 +519,8 @@ def test_no_chip_on_real_codex_approval_modal_sends_escape_only(client):
             "status_generation": 7,
         }
         service.get_output.return_value = output
-        response = client.post(
-            "/terminals/abcd1234/answer", json={"answer": "n", "status_generation": 7}
+        response = bound_post(
+            client, "/terminals/abcd1234/answer", json={"answer": "n", "status_generation": 7}
         )
         assert response.status_code == 200
         service.send_special_key.assert_called_once_with("abcd1234", "Escape")
@@ -461,8 +538,8 @@ def test_historical_codex_modal_is_not_an_active_chip(client):
             "status_generation": 7,
         }
         service.get_output.return_value = output + "\n› ready to type\n"
-        response = client.post(
-            "/terminals/abcd1234/answer", json={"answer": "n", "status_generation": 7}
+        response = bound_post(
+            client, "/terminals/abcd1234/answer", json={"answer": "n", "status_generation": 7}
         )
         assert response.status_code == 422
         service.send_special_key.assert_not_called()
@@ -480,8 +557,8 @@ def test_real_claude_permission_menu_refuses_number_instead_of_entering_first_ro
             "status_generation": 7,
         }
         service.get_output.return_value = output
-        response = client.post(
-            "/terminals/abcd1234/answer", json={"answer": "3", "status_generation": 7}
+        response = bound_post(
+            client, "/terminals/abcd1234/answer", json={"answer": "3", "status_generation": 7}
         )
         assert response.status_code == 422
         assert response.json()["detail"]["kind"] == "unsupported_prompt_answer"
@@ -585,8 +662,8 @@ def test_real_claude_menu_refuses_typed_answer_without_any_send(client, answer):
             "status_generation": 7,
         }
         service.get_output.return_value = output
-        response = client.post(
-            "/terminals/abcd1234/answer", json={"answer": answer, "status_generation": 7}
+        response = bound_post(
+            client, "/terminals/abcd1234/answer", json={"answer": answer, "status_generation": 7}
         )
         assert response.status_code == 422
         service.dispatch_input.assert_not_called()
@@ -603,11 +680,12 @@ def test_blocked_key_does_not_spend_generation(client):
             "status_generation": 7,
         }
         service.send_special_key.side_effect = [TerminalInputBlockedError("blocked"), True]
-        first = client.post(
-            "/terminals/abcd1234/answer", json={"key": "Enter", "status_generation": 7}
+        service.get_output.return_value = ""
+        first = bound_post(
+            client, "/terminals/abcd1234/answer", json={"key": "Enter", "status_generation": 7}
         )
-        retry = client.post(
-            "/terminals/abcd1234/answer", json={"key": "Enter", "status_generation": 7}
+        retry = bound_post(
+            client, "/terminals/abcd1234/answer", json={"key": "Enter", "status_generation": 7}
         )
         assert (first.status_code, retry.status_code) == (409, 200)
 
@@ -619,14 +697,15 @@ def test_navigation_does_not_spend_generation(client):
             "provider": "hermes",
             "status_generation": 7,
         }
-        navigate = client.post(
-            "/terminals/abcd1234/answer", json={"key": "Down", "status_generation": 7}
+        service.get_output.return_value = ""
+        navigate = bound_post(
+            client, "/terminals/abcd1234/answer", json={"key": "Down", "status_generation": 7}
         )
-        commit = client.post(
-            "/terminals/abcd1234/answer", json={"key": "Enter", "status_generation": 7}
+        commit = bound_post(
+            client, "/terminals/abcd1234/answer", json={"key": "Enter", "status_generation": 7}
         )
-        replay = client.post(
-            "/terminals/abcd1234/answer", json={"key": "Enter", "status_generation": 7}
+        replay = bound_post(
+            client, "/terminals/abcd1234/answer", json={"key": "Enter", "status_generation": 7}
         )
         assert (navigate.status_code, commit.status_code, replay.status_code) == (200, 200, 409)
 
@@ -641,7 +720,9 @@ def test_refusal_before_send_does_not_spend_generation(client):
         service.get_output.return_value = "[o]nce | [s]ession"
         service.dispatch_input.side_effect = [ValueError("blocked"), None]
         answers = [
-            client.post("/terminals/abcd1234/answer", json={"answer": "o", "status_generation": 7})
+            bound_post(
+                client, "/terminals/abcd1234/answer", json={"answer": "o", "status_generation": 7}
+            )
             for _ in range(2)
         ]
         assert [response.status_code for response in answers] == [404, 200]
@@ -659,11 +740,11 @@ def test_registry_failure_before_dispatch_does_not_spend_generation(client):
         }
         service.get_output.return_value = "[o]nce | [s]ession"
         registry.side_effect = [RuntimeError("registry unavailable"), object()]
-        first = client.post(
-            "/terminals/abcd1234/answer", json={"answer": "o", "status_generation": 7}
+        first = bound_post(
+            client, "/terminals/abcd1234/answer", json={"answer": "o", "status_generation": 7}
         )
-        second = client.post(
-            "/terminals/abcd1234/answer", json={"answer": "o", "status_generation": 7}
+        second = bound_post(
+            client, "/terminals/abcd1234/answer", json={"answer": "o", "status_generation": 7}
         )
         assert (first.status_code, second.status_code) == (500, 200)
         service.dispatch_input.assert_called_once()
@@ -678,11 +759,11 @@ def test_possible_partial_send_is_typed_500_and_spends_generation(client):
         }
         service.get_output.return_value = "[o]nce | [s]ession"
         service.dispatch_input.side_effect = RuntimeError("tmux failed")
-        first = client.post(
-            "/terminals/abcd1234/answer", json={"answer": "o", "status_generation": 7}
+        first = bound_post(
+            client, "/terminals/abcd1234/answer", json={"answer": "o", "status_generation": 7}
         )
-        retry = client.post(
-            "/terminals/abcd1234/answer", json={"answer": "o", "status_generation": 7}
+        retry = bound_post(
+            client, "/terminals/abcd1234/answer", json={"answer": "o", "status_generation": 7}
         )
         assert first.status_code == 500
         assert isinstance(first.json()["detail"], str)
@@ -697,11 +778,11 @@ def test_answer_double_tap_is_refused(client):
             "status_generation": 7,
         }
         service.get_output.return_value = "› 1. Yes, proceed (y)\n  3. No, and tell Codex what to do differently (esc)\n  Press enter to confirm or esc to cancel"
-        first = client.post(
-            "/terminals/abcd1234/answer", json={"answer": "y", "status_generation": 7}
+        first = bound_post(
+            client, "/terminals/abcd1234/answer", json={"answer": "y", "status_generation": 7}
         )
-        second = client.post(
-            "/terminals/abcd1234/answer", json={"answer": "y", "status_generation": 7}
+        second = bound_post(
+            client, "/terminals/abcd1234/answer", json={"answer": "y", "status_generation": 7}
         )
         assert first.status_code == 200
         assert second.status_code == 409
@@ -715,8 +796,8 @@ def test_prompt_keys_are_bound_to_generation(client):
             "provider": "codex",
             "status_generation": 7,
         }
-        response = client.post(
-            "/terminals/abcd1234/answer", json={"key": "Enter", "status_generation": 6}
+        response = bound_post(
+            client, "/terminals/abcd1234/answer", json={"key": "Enter", "status_generation": 6}
         )
         assert response.status_code == 409
         service.send_special_key.assert_not_called()
@@ -743,8 +824,8 @@ def test_unmapped_dialog_answer_is_refused(client, answer, provider, output):
             "status_generation": 7,
         }
         service.get_output.return_value = output
-        response = client.post(
-            "/terminals/abcd1234/answer", json={"answer": answer, "status_generation": 7}
+        response = bound_post(
+            client, "/terminals/abcd1234/answer", json={"answer": answer, "status_generation": 7}
         )
         assert response.status_code == 422
         assert response.json()["detail"]["kind"] == "unsupported_prompt_answer"
@@ -764,8 +845,8 @@ def test_keys_allowlist_and_mutual_exclusivity(client):
             {"key": "Enter", "answer": "key:Enter"},
             {"answer": "x", "key": "Down"},
         ):
-            response = client.post(
-                "/terminals/abcd1234/answer", json={**body, "status_generation": 7}
+            response = bound_post(
+                client, "/terminals/abcd1234/answer", json={**body, "status_generation": 7}
             )
             assert response.status_code == 400
         service.send_special_key.assert_not_called()
@@ -808,17 +889,24 @@ def test_concurrent_double_tap_sends_only_once(client):
             assert release.wait(5)
 
         service.dispatch_input.side_effect = blocked_send
+        options = client.get("/terminals/abcd1234/answer-options").json()
+        answer_body = {
+            "answer": "o",
+            "status_generation": 7,
+            "prompt_digest": options["prompt_digest"],
+            "server_run_id": options["server_run_id"],
+        }
         with ThreadPoolExecutor(max_workers=2) as executor:
             first = executor.submit(
                 client.post,
                 "/terminals/abcd1234/answer",
-                json={"answer": "o", "status_generation": 7},
+                json=answer_body,
             )
             assert started.wait(5)
             second = executor.submit(
                 client.post,
                 "/terminals/abcd1234/answer",
-                json={"answer": "o", "status_generation": 7},
+                json=answer_body,
             )
             try:
                 assert second_acquiring.wait(5)
@@ -850,18 +938,25 @@ def test_answers_to_different_terminals_do_not_wait_for_each_other(client):
                 assert release_first.wait(5)
 
         service.dispatch_input.side_effect = blocked_send
+        options = client.get(f"/terminals/{first_id}/answer-options").json()
+        answer_body = {
+            "answer": "o",
+            "status_generation": 7,
+            "prompt_digest": options["prompt_digest"],
+            "server_run_id": options["server_run_id"],
+        }
         with ThreadPoolExecutor(max_workers=2) as executor:
             first = executor.submit(
                 client.post,
                 f"/terminals/{first_id}/answer",
-                json={"answer": "o", "status_generation": 7},
+                json=answer_body,
             )
             try:
                 assert first_started.wait(5)
                 second = executor.submit(
                     client.post,
                     f"/terminals/{second_id}/answer",
-                    json={"answer": "o", "status_generation": 7},
+                    json=answer_body,
                 )
                 assert second.result(timeout=2).status_code == 200
             finally:

@@ -116,6 +116,11 @@ export function MessageBar({ terminalId, waiting, statusGeneration, statusReadAt
         onWaiting?.()
         return
       }
+      if (err.status === 409 && errorDetailText(err) === 'The visible prompt has changed') {
+        setError('The visible prompt has changed; check the prompt before tapping again.')
+        setOptionsRetry(attempt => attempt + 1)
+        return
+      }
       if (err.status === 422 && err.kind === 'unsupported_prompt_answer') {
         setError(`That answer is not available for this prompt. Accepted answers: ${options.join(', ') || 'none'}; open the live terminal for other answers.`)
         return
@@ -170,7 +175,10 @@ export function MessageBar({ terminalId, waiting, statusGeneration, statusReadAt
             <button key={k.name} type="button" aria-label={k.name} disabled={sending || optionsFailed} className={`${CHIP} text-gray-300`}
               onClick={() => void deliver(async () => {
                 await api.answerPrompt(terminalId, { key: k.key, ...(promptBinding ?? {}) }, statusGeneration)
-                if (k.key !== 'Up' && k.key !== 'Down') recordAnswer(statusGeneration)
+                if (k.key === 'Up' || k.key === 'Down') {
+                  setError('The prompt changed; check the prompt before tapping again.')
+                  setOptionsRetry(attempt => attempt + 1)
+                } else recordAnswer(statusGeneration)
               }, false)}>
               {k.label}
             </button>

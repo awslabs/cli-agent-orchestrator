@@ -65,6 +65,46 @@ describe('MessageBar', () => {
     expect(screen.getByText(/No quick replies for this prompt yet/)).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Retry quick replies' })).toBeNull()
   })
+  it('rebinds after Down so Enter targets the repainted menu', async () => {
+    const options = vi.mocked(api.getPromptOptions)
+    options.mockResolvedValueOnce({ answers: [], prompt_digest: 'before', server_run_id: 'run' })
+      .mockResolvedValueOnce({ answers: [], prompt_digest: 'after', server_run_id: 'run' })
+    const answer = vi.spyOn(api, 'answerPrompt').mockResolvedValue({ success: true })
+    render(<MessageBar terminalId="review01" waiting statusGeneration={7} />)
+    await settle()
+    fireEvent.click(screen.getByRole('button', { name: 'Press Down' }))
+    await settle()
+    expect(answer).toHaveBeenCalledWith('review01', {
+      key: 'Down', prompt_digest: 'before', server_run_id: 'run',
+    }, 7)
+    expect(options).toHaveBeenCalledTimes(2)
+    expect(screen.getByRole('alert')).toHaveTextContent('check the prompt before tapping again')
+    fireEvent.click(screen.getByRole('button', { name: 'Press Enter' }))
+    await settle()
+    expect(answer).toHaveBeenLastCalledWith('review01', {
+      key: 'Enter', prompt_digest: 'after', server_run_id: 'run',
+    }, 7)
+  })
+
+  it('rebinds after a stale-prompt 409 and asks the user to check the prompt', async () => {
+    const options = vi.mocked(api.getPromptOptions)
+    options.mockResolvedValueOnce({ answers: ['o'], prompt_digest: 'before', server_run_id: 'run' })
+      .mockResolvedValueOnce({ answers: ['o'], prompt_digest: 'after', server_run_id: 'run' })
+    const answer = vi.spyOn(api, 'answerPrompt')
+      .mockRejectedValueOnce(Object.assign(new Error('The visible prompt has changed'), { status: 409, detail: 'The visible prompt has changed' }))
+      .mockResolvedValueOnce({ success: true })
+    render(<MessageBar terminalId="review01" waiting statusGeneration={7} />)
+    await settle()
+    fireEvent.click(screen.getByRole('button', { name: 'Approve once' }))
+    await settle()
+    expect(options).toHaveBeenCalledTimes(2)
+    expect(screen.getByRole('alert')).toHaveTextContent('check the prompt before tapping again')
+    fireEvent.click(screen.getByRole('button', { name: 'Approve once' }))
+    await settle()
+    expect(answer).toHaveBeenLastCalledWith('review01', {
+      answer: 'o', prompt_digest: 'after', server_run_id: 'run',
+    }, 7)
+  })
   it('sends the typed message and clears the field and its draft', async () => {
     const send = vi.spyOn(api, 'sendInput').mockResolvedValue({ success: true })
     const onSent = vi.fn()
