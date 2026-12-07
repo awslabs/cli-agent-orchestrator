@@ -4735,10 +4735,11 @@ class MemoryService:
         from cli_agent_orchestrator.services.settings_service import is_memory_content_links_enabled
 
         def strip_see_also(section: str) -> str:
+            # Preserve the branch result while avoiding settings reads without a trailing heading.
             if (
                 "See Also" in section
-                and not is_memory_content_links_enabled()
                 and self._has_trailing_see_also_heading(section)
+                and not is_memory_content_links_enabled()
             ):
                 return self._strip_recall_see_also(section)
             return self._strip_existing_see_also(section)

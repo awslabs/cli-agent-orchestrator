@@ -277,6 +277,41 @@ def test_recall_without_see_also_does_not_load_content_link_settings(
     assert any(memory.key == "source" for memory in recalled)
 
 
+def test_recall_reads_content_link_settings_only_for_trailing_see_also(
+    tmp_path, isolated_memory_db, monkeypatch
+) -> None:
+    from cli_agent_orchestrator.services import settings_service
+
+    service = MemoryService(base_dir=tmp_path, db_engine=isolated_memory_db)
+    _identity_compile_stubs(service, monkeypatch, isolated_memory_db)
+    for index in range(5):
+        _run(
+            service.store(
+                "Fact.\n\n## See Also\n- [t](../global/t.md)",
+                scope="global",
+                key=f"exact-{index}",
+            )
+        )
+
+    original_setting = settings_service.is_memory_content_links_enabled
+    setting_reads = 0
+
+    def count_setting_reads():
+        nonlocal setting_reads
+        setting_reads += 1
+        return original_setting()
+
+    monkeypatch.setattr(settings_service, "is_memory_content_links_enabled", count_setting_reads)
+    _run(service.recall(scope="global", record_access=False))
+    assert setting_reads == 0
+
+    monkeypatch.setattr(settings_service, "is_memory_content_links_enabled", lambda: False)
+    _run(service.store("Fact.\n\n## See Also \n- authored note", scope="global", key="trailing"))
+    monkeypatch.setattr(settings_service, "is_memory_content_links_enabled", count_setting_reads)
+    _run(service.recall(scope="global", record_access=False))
+    assert setting_reads > 0
+
+
 @pytest.mark.parametrize("mode", ["compiled", "lenient"])
 @pytest.mark.parametrize("links_enabled", [False, True])
 def test_trailing_see_also_recall_modes(

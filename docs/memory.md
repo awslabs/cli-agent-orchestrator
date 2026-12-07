@@ -574,12 +574,14 @@ default), recall retains authored lines under those trailing-whitespace headings
 generated-shape links (Markdown links to related memory topics in the generated
 `- [title](../scope/key.md)` form) and a heading left empty by their removal. Compilation
 with links off passes authored sections to the model,
-which may rewrite them. When the topic has a trailing-whitespace `## See Also` heading,
+which may rewrite them. When the topic or compiled output has a trailing-whitespace
+`## See Also` heading,
 compilation replaces every exact `## See Also` section if there are active targets; without
 targets, it removes generated-shape links from exact sections but keeps authored lines. To
 load related topics with the recalled results, call `memory_recall(include_related=true)`.
-In non-lenient mode, legacy recall returns the latest canonical entry unstripped, so its
-`## See Also` sections and generated-shape links remain visible.
+In non-lenient mode, non-compiled topics use the legacy split and return the latest
+canonical entry unstripped, leaving its `## See Also` sections and links visible.
+Compiled topics still strip those sections as above.
 
 Set `memory.parser.lenient` to `false` to restore the legacy behavior, where a topic without
 a canonical entry heading is skipped:
