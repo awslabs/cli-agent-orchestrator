@@ -2563,13 +2563,15 @@ def _our_comment(
     comment_id: int,
     run_id: str,
     user: Optional[dict[str, Any]] = None,
+    *,
+    run_attempt: str = "1",
     **changes: Any,
 ) -> dict[str, Any]:
     """An issue comment with the marker of workflow run ``run_id``, by default from the bot.
 
     ``changes`` change the review that the marker records.
     """
-    marker = github_review.build_marker(_review(**changes), run_id, "1")
+    marker = github_review.build_marker(_review(**changes), run_id, run_attempt)
     return {"id": comment_id, "user": user or BOT, "body": f"An earlier review.\n\n{marker}\n"}
 
 
@@ -2584,9 +2586,10 @@ def _github(
     and the actions on the PR.
 
     A new comment gets ID 99. The read-back returns what the last write sent,
-    changed by ``read_back``. The check run gets ID 555. The PR has no earlier
-    review, its only commit is the head, it is the only PR from its head branch,
-    no run waits, and octocat can be assigned.
+    changed by ``read_back``. Earlier comments have no route of their own, so a
+    read or a change of one fails the test. The check run gets ID 555. The PR has
+    no earlier review, its only commit is the head, it is the only PR from its
+    head branch, no run waits, and octocat can be assigned.
     """
 
     def view(comment_id: int) -> Callable[[], Result]:
@@ -2606,9 +2609,6 @@ def _github(
     process.routes[("GET", ISSUE_COMMENTS_PAGE)] = _ok(comments or [])
     process.routes[("POST", ISSUE_COMMENTS)] = _ok({"id": 99})
     process.routes[("GET", f"{COMMENT}/99")] = view(99)
-    for comment in comments or []:
-        process.routes[("PATCH", f"{COMMENT}/{comment['id']}")] = _ok({"id": comment["id"]})
-        process.routes[("GET", f"{COMMENT}/{comment['id']}")] = view(comment["id"])
     process.routes[("POST", CHECK_RUNS)] = _ok({"id": 555})
     process.routes[("GET", REVIEWS_PAGE)] = _ok([])
     process.routes[("POST", REVIEWS)] = _ok({"id": 777, "state": "CHANGES_REQUESTED"})
@@ -2758,6 +2758,47 @@ def test_prepare_chooses_the_reviewers_from_the_previous_review(
     )
     assert output.read_text(encoding="utf-8") == (
         f"proceed=true\nhead_sha={HEAD}\nreviewers={mode}\n"
+    )
+
+
+@pytest.mark.parametrize(
+    ("first_p1", "latest_p1", "mode"),
+    [(0, 2, "panel"), (2, 0, "single")],
+    ids=["latest-needs-panel", "latest-needs-single"],
+)
+def test_prepare_uses_the_latest_comment_when_a_run_is_retried(
+    github_review: ModuleType,
+    process: FakeProcess,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    first_p1: int,
+    latest_p1: int,
+    mode: str,
+) -> None:
+    output = tmp_path / "github_output"
+    monkeypatch.setenv("GITHUB_OUTPUT", str(output))
+    process.routes[("GET", PULL)] = _ok(_live_pr())
+    process.routes[("GET", ISSUE_COMMENTS_PAGE)] = _ok(
+        [
+            _our_comment(github_review, 41, RUN_ID, severity_counts=_counts(first_p1, 0)),
+            _our_comment(
+                github_review, 57, RUN_ID, run_attempt="2", severity_counts=_counts(latest_p1, 0)
+            ),
+        ]
+    )
+
+    code = github_review.main(
+        ["prepare", "--repo", REPO, "--pr", str(NUMBER), "--out", str(tmp_path / "evidence")]
+    )
+
+    assert code == 0
+    assert output.read_text(encoding="utf-8") == (
+        f"proceed=true\nhead_sha={HEAD}\nreviewers={mode}\n"
+    )
+    assert capsys.readouterr().out == (
+        f"Reviewers: {mode} (auto: the previous review (run {RUN_ID}) "
+        f"accepted {latest_p1} P1 and 0 P2 findings).\nPrepared {REPO}#{NUMBER} at head {HEAD}.\n"
     )
 
 
@@ -3482,8 +3523,10 @@ def test_publish_posts_one_comment_and_a_neutral_check_run(
         ASSIGNEES,
     ]
     (method, _, comment), (_, _, check_run), (_, _, change_request), assign = process.writes()
-    first_line = github_review.FIRST_LINE.format(
-        engine="kiro_cli", reviewers="single", actor="octocat"
+    first_line = (
+        "AI-assisted review run by the `pr-review` workflow (CAO, `kiro_cli`, "
+        "reviewers `single`), started by @octocat. This is not an approval. "
+        "A later run of the workflow posts a new comment and does not change this one."
     )
     marker = github_review.build_marker(_review(), RUN_ID, "2")
     assert method == "POST"
@@ -3499,12 +3542,13 @@ def test_publish_posts_one_comment_and_a_neutral_check_run(
     assert output.read_text(encoding="utf-8") == "comment_written=true\n"
 
 
-def test_publish_updates_the_oldest_comment_of_an_earlier_run_in_place(
+def test_publish_posts_a_new_comment_and_never_changes_an_earlier_one(
     github_review: ModuleType,
     process: FakeProcess,
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
+    # Comment 57 is from an earlier attempt of this run.
     comments = [
         {"id": 10, "user": {"login": "octocat", "type": "User"}, "body": "Thanks."},
         _our_comment(github_review, 41, "4000"),
@@ -3515,13 +3559,14 @@ def test_publish_updates_the_oldest_comment_of_an_earlier_run_in_place(
     assert _publish(github_review, tmp_path, _review()) == 0
 
     assert capsys.readouterr().out.splitlines()[0] == (
-        f"Updated review comment 41 on {REPO}#{NUMBER} for head {HEAD}. "
+        f"Posted review comment 99 on {REPO}#{NUMBER} for head {HEAD}. "
         "Added neutral check run 555."
     )
     (method, path, comment), (_, _, check_run) = process.writes()[:2]
-    assert (method, path) == ("PATCH", f"{COMMENT}/41")
+    assert (method, path) == ("POST", ISSUE_COMMENTS)
     assert github_review.marker_run_id(comment["body"]) == RUN_ID
-    assert f"- Review comment: {PR_URL}#issuecomment-41\n" in check_run["output"]["summary"]
+    assert f"- Review comment: {PR_URL}#issuecomment-99\n" in check_run["output"]["summary"]
+    assert not {f"{COMMENT}/10", f"{COMMENT}/41", f"{COMMENT}/57"} & set(process.paths())
 
 
 def test_publish_skips_when_a_newer_run_published(
@@ -3535,7 +3580,7 @@ def test_publish_skips_when_a_newer_run_published(
     assert _publish(github_review, tmp_path, _review()) == 0
 
     assert capsys.readouterr().out == (
-        f"Skipped: a newer workflow run (5000) published the review comment on "
+        f"Skipped: a newer workflow run (5000) published a review comment on "
         f"{REPO}#{NUMBER}. Nothing is published.\n"
     )
     assert process.writes() == []
@@ -3633,10 +3678,9 @@ def test_publish_stops_at_a_failed_write(
 
 
 @pytest.mark.parametrize(
-    ("earlier", "route", "answer", "message", "written"),
+    ("route", "answer", "message", "written"),
     [
         pytest.param(
-            False,
             ("POST", ISSUE_COMMENTS),
             {"id": "99"},
             "Blocked: GitHub returned an unexpected comment ID. Check the PR by hand.",
@@ -3644,15 +3688,6 @@ def test_publish_stops_at_a_failed_write(
             id="comment-id-type",
         ),
         pytest.param(
-            True,
-            ("PATCH", f"{COMMENT}/41"),
-            {"id": 42},
-            "Blocked: GitHub returned an unexpected comment ID. Check the PR by hand.",
-            [("PATCH", f"{COMMENT}/41")],
-            id="comment-id-other",
-        ),
-        pytest.param(
-            False,
             ("POST", CHECK_RUNS),
             {},
             "Blocked: GitHub returned no check run ID. "
@@ -3668,7 +3703,6 @@ def test_publish_stops_when_github_returns_an_unexpected_id(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
-    earlier: bool,
     route: tuple[str, str],
     answer: dict[str, Any],
     message: str,
@@ -3676,7 +3710,7 @@ def test_publish_stops_when_github_returns_an_unexpected_id(
 ) -> None:
     output = tmp_path / "github_output"
     monkeypatch.setenv("GITHUB_OUTPUT", str(output))
-    _github(process, comments=[_our_comment(github_review, 41, "4000")] if earlier else [])
+    _github(process)
     process.routes[route] = _ok(answer)
 
     assert _publish(github_review, tmp_path, _review()) == 1
@@ -3714,35 +3748,32 @@ def test_publish_posts_nothing_when_the_pr_has_more_comments_than_it_reads(
     assert _publish(github_review, tmp_path, _review()) == 1
 
     assert capsys.readouterr().out == (
-        f"Blocked: {REPO}#{NUMBER} has too many comments to find the review comment. "
+        f"Blocked: {REPO}#{NUMBER} has too many comments to find the earlier review comments. "
         "Nothing is published.\n"
     )
     assert process.paths() == [PULL, *pages]
     assert process.writes() == []
 
 
-def test_publish_updates_a_review_comment_on_the_last_page_it_reads(
+def test_publish_finds_a_newer_run_on_the_last_page_it_reads(
     github_review: ModuleType,
     process: FakeProcess,
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    earlier = _our_comment(github_review, 41, "4000")
-    _github(process, comments=[earlier])
+    newer = _our_comment(github_review, 41, "5000")
+    _github(process)
     full = [_others_comments(page) for page in range(1, github_review.COMMENT_PAGE_LIMIT)]
-    pages = _comment_pages(process, [*full, [earlier]])
+    pages = _comment_pages(process, [*full, [newer]])
 
     assert _publish(github_review, tmp_path, _review()) == 0
 
-    assert capsys.readouterr().out.splitlines()[0] == (
-        f"Updated review comment 41 on {REPO}#{NUMBER} for head {HEAD}. "
-        "Added neutral check run 555."
+    assert capsys.readouterr().out == (
+        f"Skipped: a newer workflow run (5000) published a review comment on "
+        f"{REPO}#{NUMBER}. Nothing is published.\n"
     )
-    assert process.paths()[: len(pages) + 1] == [PULL, *pages]
-    assert [write[:2] for write in process.writes()[:2]] == [
-        ("PATCH", f"{COMMENT}/41"),
-        ("POST", CHECK_RUNS),
-    ]
+    assert process.paths() == [PULL, *pages]
+    assert process.writes() == []
 
 
 def test_publish_stops_when_the_comment_list_is_not_a_list(
@@ -3910,22 +3941,13 @@ def test_publish_stops_when_the_reviewed_head_cannot_be_found(
     assert process.writes() == []
 
 
-@pytest.mark.parametrize(
-    ("ours", "method", "path", "comment_url"),
-    [
-        pytest.param(False, "POST", ISSUE_COMMENTS, PR_URL, id="new-comment"),
-        pytest.param(True, "PATCH", f"{COMMENT}/41", f"{PR_URL}#issuecomment-41", id="update"),
-    ],
-)
+@pytest.mark.parametrize("ours", [False, True], ids=["first-review", "earlier-review"])
 def test_publish_dry_run_writes_the_requests_and_posts_nothing(
     github_review: ModuleType,
     process: FakeProcess,
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
     ours: bool,
-    method: str,
-    path: str,
-    comment_url: str,
 ) -> None:
     _github(process, comments=[_our_comment(github_review, 41, "4000")] if ours else [])
     request = tmp_path / "request.json"
@@ -3940,10 +3962,10 @@ def test_publish_dry_run_writes_the_requests_and_posts_nothing(
     )
     payload = json.loads(request.read_text(encoding="utf-8"))
     assert set(payload) == {"comment", "check_run", "actions"}
-    assert (payload["comment"]["method"], payload["comment"]["path"]) == (method, path)
+    assert (payload["comment"]["method"], payload["comment"]["path"]) == ("POST", ISSUE_COMMENTS)
     assert "reviewers `panel`" in payload["comment"]["body"]
     assert payload["check_run"]["conclusion"] == "neutral"
-    assert f"- Review comment: {comment_url}\n" in payload["check_run"]["output"]["summary"]
+    assert f"- Review comment: {PR_URL}\n" in payload["check_run"]["output"]["summary"]
     assert payload["actions"] == {
         "change_request": "request",
         "approve_ci_runs": False,
@@ -4927,14 +4949,14 @@ def _report_failure(github_review: ModuleType, job_result: str, *extra: str) -> 
             "failure",
             "Review did not finish (advisory)",
             f"The review job of {REPO}#{NUMBER} at `{HEAD}` ended with the result `failure`. "
-            "This run did not post or update a review comment.",
+            "This run did not post a review comment.",
             id="review-failed",
         ),
         pytest.param(
             "publish_failure",
             "Review not published (advisory)",
             f"The review of {REPO}#{NUMBER} at `{HEAD}` finished, but this run did not post "
-            "or update the review comment. The workflow run log gives the reason.",
+            "the review comment. The workflow run log gives the reason.",
             id="publish-failed",
         ),
     ],
@@ -5031,8 +5053,10 @@ def test_summary_adds_the_review_to_the_run_summary_and_not_to_the_log(
 
     assert _summary(github_review, tmp_path, _review()) == 0
 
-    first_line = github_review.SUMMARY_FIRST_LINE.format(
-        repo=REPO, number=NUMBER, head_sha=HEAD, engine="kiro_cli", reviewers="single"
+    first_line = (
+        f"AI-assisted review of {REPO}#{NUMBER} at `{HEAD}`, run by the `pr-review` "
+        "workflow (CAO, `kiro_cli`, reviewers `single`). This is not an approval. "
+        "The `publish` job reports whether it posted the review comment on the PR."
     )
     written = summary.read_text(encoding="utf-8")
     assert written == f"{first_line}\n\n## Result\n\n**Changes required**\n"

@@ -6,7 +6,7 @@ agents never hold a GitHub write token and the publisher never runs an agent:
 
 - ``prepare`` reads the PR, refuses a closed PR, skips a draft, and writes
   ``pr.json``. For the reviewers mode ``auto``, it reads the marker of the
-  earlier review comment and chooses ``single`` or ``panel`` (see
+  latest earlier review comment and chooses ``single`` or ``panel`` (see
   ``auto_reviewers``).
 - ``collect`` checks that the checkout is the head that ``prepare`` read. Then
   it writes ``diff.patch`` and ``changed_files.json`` from the merge base with
@@ -18,9 +18,9 @@ agents never hold a GitHub write token and the publisher never runs an agent:
   variable (raw, Base64 or hex) or a known token pattern. It never prints a value.
   It does not check a variable that is not set or is shorter than 8 characters.
 - ``publish`` validates ``review.json`` and reads the PR again. Then it posts
-  one review comment on the PR, or updates the comment of an earlier run in
-  place, and adds a neutral check run to the reviewed head. Then it acts on the
-  PR. If the review accepts a P1 or P2 finding, it requests changes. If a later
+  a new review comment on the PR and adds a neutral check run to the reviewed
+  head. It never edits or deletes the comment of an earlier run. Then it acts on
+  the PR. If the review accepts a P1 or P2 finding, it requests changes. If a later
   complete review of the current head accepts none, it dismisses its earlier
   change requests. If the result is No blocking findings, it approves the
   waiting CI runs of the reviewed head. It assigns the maintainer who started
@@ -108,12 +108,12 @@ MARKER_RE = re.compile(r"<!-- cao-pr-review: (\{[^\n]*?\}) -->")
 FIRST_LINE = (
     "AI-assisted review run by the `pr-review` workflow (CAO, `{engine}`, "
     "reviewers `{reviewers}`), started by @{actor}. This is not an approval. "
-    "A later run of the workflow updates this comment in place."
+    "A later run of the workflow posts a new comment and does not change this one."
 )
 SUMMARY_FIRST_LINE = (
     "AI-assisted review of {repo}#{number} at `{head_sha}`, run by the `pr-review` "
     "workflow (CAO, `{engine}`, reviewers `{reviewers}`). This is not an approval. "
-    "The `publish` job reports whether it posted or updated the review comment on the PR."
+    "The `publish` job reports whether it posted the review comment on the PR."
 )
 CHECK_RUN_NAME = "PR review (advisory)"
 ADVISORY_NOTE = "This check is advisory. It is always neutral and never blocks a merge."
@@ -136,11 +136,11 @@ FAILURE_TITLE = "Review did not finish (advisory)"
 PUBLISH_FAILURE_TITLE = "Review not published (advisory)"
 FAILURE_TEXT = (
     "The review job of {repo}#{number} at `{head_sha}` ended with the result "
-    "`{job_result}`. This run did not post or update a review comment."
+    "`{job_result}`. This run did not post a review comment."
 )
 PUBLISH_FAILURE_TEXT = (
     "The review of {repo}#{number} at `{head_sha}` finished, but this run did not post "
-    "or update the review comment. The workflow run log gives the reason."
+    "the review comment. The workflow run log gives the reason."
 )
 FAILURE_SUMMARY = (
     "{text} A review comment on the PR, if there is one, is from an earlier run.\n"
@@ -321,13 +321,13 @@ def _normalize_body(text: str) -> str:
 def auto_reviewers(ours: list[tuple[int, int, dict[str, Any]]]) -> tuple[str, str]:
     """The reviewer mode for ``auto`` and the reason, from the earlier review comments.
 
-    The previous review is the marker of the latest run. A marker without valid
-    severity counts cannot show that the previous review was small, so it counts as
-    no previous review.
+    The previous review is the newest comment of the latest run. A marker without
+    valid severity counts cannot show that the previous review was small, so it
+    counts as no previous review.
     """
     if not ours:
         return "panel", "this is the first review of the PR"
-    _, run_id, record = max(ours, key=lambda item: item[1])
+    _, run_id, record = max(ours, key=lambda item: (item[1], item[0]))
     counts = record.get("severity_counts")
     if not (
         isinstance(counts, dict)
@@ -927,7 +927,7 @@ def _our_comments(
     if truncated:
         raise Stop(
             1,
-            f"Blocked: {repo}#{number} has too many comments to find the review comment. "
+            f"Blocked: {repo}#{number} has too many comments to find the earlier review comments. "
             "Nothing is published.",
         )
     ours = []
@@ -1329,7 +1329,7 @@ def publish(
     if newer:
         return _report(
             0,
-            f"Skipped: a newer workflow run ({max(newer)}) published the review comment on "
+            f"Skipped: a newer workflow run ({max(newer)}) published a review comment on "
             f"{repo}#{number}. Nothing is published.",
         )
 
@@ -1344,18 +1344,13 @@ def publish(
         warning=warning,
     )
     pr_url = f"{server_url}/{repo}/pull/{number}"
-    # Update the oldest earlier comment in place, so the PR keeps one review comment.
-    target = ours[0][0] if ours else None
-    if target is not None:
-        method, path = "PATCH", f"repos/{repo}/issues/comments/{target}"
-    else:
-        method, path = "POST", f"repos/{repo}/issues/{number}/comments"
+    # Each run reviews the PR at another time, and often at another head, so it
+    # posts a new comment. An edit would keep the new result at the place and
+    # date of an earlier run, and GitHub sends no notification for an edit.
+    path = f"repos/{repo}/issues/{number}/comments"
     if dry_run_out is not None:
         # A new comment has no ID yet, so its check run links to the PR.
-        comment_url = f"{pr_url}#issuecomment-{target}" if target is not None else pr_url
-        check_run = review_check_run(
-            review, run_id=run_id, run_url=run_url, comment_url=comment_url
-        )
+        check_run = review_check_run(review, run_id=run_id, run_url=run_url, comment_url=pr_url)
         actions = {
             "change_request": change_request_plan(review["result_states"], drift)[0],
             "approve_ci_runs": ci_approval_plan(review["result_states"], drift)[0],
@@ -1364,7 +1359,7 @@ def publish(
         _write_json(
             dry_run_out,
             {
-                "comment": {"method": method, "path": path, "body": body},
+                "comment": {"method": "POST", "path": path, "body": body},
                 "check_run": check_run,
                 "actions": actions,
             },
@@ -1372,13 +1367,13 @@ def publish(
         return _report(0, f"Dry run: the requests are in {dry_run_out}. Nothing is posted.")
 
     try:
-        written = _gh_api(path, method=method, payload={"body": body})
+        written = _gh_api(path, method="POST", payload={"body": body})
     except GhError as exc:
         raise Stop(1, f"Blocked: {exc}. Nothing is posted again.") from exc
     # From here on, a failure must not report that this run changed no comment.
     _set_outputs(github_output, comment_written="true")
     comment_id = written.get("id") if isinstance(written, dict) else None
-    if type(comment_id) is not int or (target is not None and comment_id != target):
+    if type(comment_id) is not int:
         raise Stop(1, "Blocked: GitHub returned an unexpected comment ID. Check the PR by hand.")
     _verify_comment(repo, number, comment_id, body, reviewer_login)
     comment_url = f"{pr_url}#issuecomment-{comment_id}"
@@ -1388,9 +1383,8 @@ def publish(
         check_run,
         f"Review comment {comment_id} is posted, but the check run is not added.",
     )
-    action = "Posted" if target is None else "Updated"
     lines = [
-        f"{action} review comment {comment_id} on {repo}#{number} for head {head_sha}. "
+        f"Posted review comment {comment_id} on {repo}#{number} for head {head_sha}. "
         f"Added neutral check run {check_id}."
     ]
     # A failed action does not undo an earlier write or stop the next action.
