@@ -47,7 +47,18 @@ def prompt_chip_answers(provider: str, output: str) -> list[str]:
                 "Choice [o/s/a/D]:",
             )
         )
-        if approval > clarify:
+        yes_no = max(
+            (
+                match.start()
+                for match in re.finditer(
+                    r"(?:Approve|Allow|Proceed|Confirm)[^\n]*(?:y/n|yes/no|\[y/N\])",
+                    window,
+                    re.IGNORECASE,
+                )
+            ),
+            default=-1,
+        )
+        if approval > max(clarify, yes_no):
             return ["o"]
     if provider == "codex":
         from cli_agent_orchestrator.providers.codex import _has_approval_prompt_in_bottom
