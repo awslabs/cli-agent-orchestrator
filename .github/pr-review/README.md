@@ -37,8 +37,9 @@ The `reviewers` input selects the seats.
 - **`auto`** (the default) lets `prepare` choose. It chooses `panel` for the
   first review of the PR, and when the previous review accepted more than 1 P1
   finding, or more than 5 P1 and P2 findings. Otherwise it chooses `single`. The
-  previous review is the marker of the latest run in the review comments of this
-  workflow. If that marker has no valid severity counts, `prepare` chooses
+  previous review is the newest comment of the latest run that posted a review.
+  If a re-run posts another comment with the same run ID, `prepare` uses the
+  newer comment. If its marker has no valid severity counts, `prepare` chooses
   `panel`. The `prepare` log gives the choice and the reason. If `prepare`
   cannot read the comments of the PR, the run fails.
 - **`single`** runs one reviewer, `reviewer-a`. The script accepts
@@ -141,6 +142,10 @@ ID and the result. A later run finds the earlier review comments by this marker
 and by their author. It never edits or deletes them. Each run reviews the PR at
 another time, often at another head, and GitHub sends no notification for an
 edit. The workflow posts no inline comments.
+
+Earlier comments can still say that a later run updates them in place. That
+sentence no longer applies. Check the workflow run link and the reviewed head
+before using a comment as the latest result.
 
 Then `publish` adds the check run `PR review (advisory)` to the reviewed head.
 Its conclusion is always `neutral`. Its title gives the result. Its summary gives
@@ -293,9 +298,10 @@ independent. Test a model before you make it a default (see [Models](#models)).
 Use model names that the selected CLI accepts.
 
 Only one review of a PR runs at a time. A later dispatch for the same PR cancels
-the earlier run, and a cancelled run posts nothing. If an earlier run still
-reaches `publish` after a later run posted, it sees the newer run ID in the
-comment marker and posts nothing.
+an earlier run that is still in progress. If the earlier run already posted a
+review comment, the comment stays, even if the check run or PR actions did not
+finish. If an earlier run still reaches `publish` after a later run posted, it
+sees the newer run ID in the comment marker and posts nothing.
 
 By default, at most two `review` jobs of each engine run at a time, across all
 PRs. To change the number, set the repository variable `PR_REVIEW_SLOTS` to a

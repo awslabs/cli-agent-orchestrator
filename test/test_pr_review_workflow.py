@@ -2563,13 +2563,15 @@ def _our_comment(
     comment_id: int,
     run_id: str,
     user: Optional[dict[str, Any]] = None,
+    *,
+    run_attempt: str = "1",
     **changes: Any,
 ) -> dict[str, Any]:
     """An issue comment with the marker of workflow run ``run_id``, by default from the bot.
 
     ``changes`` change the review that the marker records.
     """
-    marker = github_review.build_marker(_review(**changes), run_id, "1")
+    marker = github_review.build_marker(_review(**changes), run_id, run_attempt)
     return {"id": comment_id, "user": user or BOT, "body": f"An earlier review.\n\n{marker}\n"}
 
 
@@ -2756,6 +2758,47 @@ def test_prepare_chooses_the_reviewers_from_the_previous_review(
     )
     assert output.read_text(encoding="utf-8") == (
         f"proceed=true\nhead_sha={HEAD}\nreviewers={mode}\n"
+    )
+
+
+@pytest.mark.parametrize(
+    ("first_p1", "latest_p1", "mode"),
+    [(0, 2, "panel"), (2, 0, "single")],
+    ids=["latest-needs-panel", "latest-needs-single"],
+)
+def test_prepare_uses_the_latest_comment_when_a_run_is_retried(
+    github_review: ModuleType,
+    process: FakeProcess,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    first_p1: int,
+    latest_p1: int,
+    mode: str,
+) -> None:
+    output = tmp_path / "github_output"
+    monkeypatch.setenv("GITHUB_OUTPUT", str(output))
+    process.routes[("GET", PULL)] = _ok(_live_pr())
+    process.routes[("GET", ISSUE_COMMENTS_PAGE)] = _ok(
+        [
+            _our_comment(github_review, 41, RUN_ID, severity_counts=_counts(first_p1, 0)),
+            _our_comment(
+                github_review, 57, RUN_ID, run_attempt="2", severity_counts=_counts(latest_p1, 0)
+            ),
+        ]
+    )
+
+    code = github_review.main(
+        ["prepare", "--repo", REPO, "--pr", str(NUMBER), "--out", str(tmp_path / "evidence")]
+    )
+
+    assert code == 0
+    assert output.read_text(encoding="utf-8") == (
+        f"proceed=true\nhead_sha={HEAD}\nreviewers={mode}\n"
+    )
+    assert capsys.readouterr().out == (
+        f"Reviewers: {mode} (auto: the previous review (run {RUN_ID}) "
+        f"accepted {latest_p1} P1 and 0 P2 findings).\nPrepared {REPO}#{NUMBER} at head {HEAD}.\n"
     )
 
 
@@ -3480,8 +3523,10 @@ def test_publish_posts_one_comment_and_a_neutral_check_run(
         ASSIGNEES,
     ]
     (method, _, comment), (_, _, check_run), (_, _, change_request), assign = process.writes()
-    first_line = github_review.FIRST_LINE.format(
-        engine="kiro_cli", reviewers="single", actor="octocat"
+    first_line = (
+        "AI-assisted review run by the `pr-review` workflow (CAO, `kiro_cli`, "
+        "reviewers `single`), started by @octocat. This is not an approval. "
+        "A later run of the workflow posts a new comment and does not change this one."
     )
     marker = github_review.build_marker(_review(), RUN_ID, "2")
     assert method == "POST"
@@ -5008,8 +5053,10 @@ def test_summary_adds_the_review_to_the_run_summary_and_not_to_the_log(
 
     assert _summary(github_review, tmp_path, _review()) == 0
 
-    first_line = github_review.SUMMARY_FIRST_LINE.format(
-        repo=REPO, number=NUMBER, head_sha=HEAD, engine="kiro_cli", reviewers="single"
+    first_line = (
+        f"AI-assisted review of {REPO}#{NUMBER} at `{HEAD}`, run by the `pr-review` "
+        "workflow (CAO, `kiro_cli`, reviewers `single`). This is not an approval. "
+        "The `publish` job reports whether it posted the review comment on the PR."
     )
     written = summary.read_text(encoding="utf-8")
     assert written == f"{first_line}\n\n## Result\n\n**Changes required**\n"

@@ -68,7 +68,7 @@ on:
 permissions: {}
 
 # One review of a PR at a time. A later dispatch for the same PR cancels the
-# earlier run, so the earlier run does not post its review comment.
+# earlier run if it is still in progress. A comment it already posted stays.
 concurrency:
   group: pr-review-${{ inputs.pr }}
   cancel-in-progress: true

@@ -321,13 +321,13 @@ def _normalize_body(text: str) -> str:
 def auto_reviewers(ours: list[tuple[int, int, dict[str, Any]]]) -> tuple[str, str]:
     """The reviewer mode for ``auto`` and the reason, from the earlier review comments.
 
-    The previous review is the marker of the latest run. A marker without valid
-    severity counts cannot show that the previous review was small, so it counts as
-    no previous review.
+    The previous review is the newest comment of the latest run. A marker without
+    valid severity counts cannot show that the previous review was small, so it
+    counts as no previous review.
     """
     if not ours:
         return "panel", "this is the first review of the PR"
-    _, run_id, record = max(ours, key=lambda item: item[1])
+    _, run_id, record = max(ours, key=lambda item: (item[1], item[0]))
     counts = record.get("severity_counts")
     if not (
         isinstance(counts, dict)

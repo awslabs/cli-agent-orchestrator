@@ -169,12 +169,13 @@ folders. A run that a maintainer or a later dispatch cancels posts nothing.
 The `reviewers` input is `auto` by default, and `prepare` chooses the mode. It
 chooses `panel` for the first review of the PR, and when the previous review
 accepted more than 1 P1 finding, or more than 5 P1 and P2 findings. Otherwise it
-chooses `single`. The previous review is the marker of the latest run in the
-review comments. A marker without valid severity counts cannot show a small
-review, so it counts as no previous review. The owners chose this rule. It
-differs from step 10 of #1350 and from #464, which ask for one agent, and #464
-puts a panel out of scope "before a single reviewer is calibrated". The Phase 3
-proposal in the comments of #1350 uses a panel for high-risk rounds, and the
+chooses `single`. The previous review is the newest comment of the latest run
+that posted, including a re-run with the same run ID. A marker without valid
+severity counts cannot show a small review, so it counts as no previous review.
+The owners chose this rule. It differs from step 10 of #1350 and from #464,
+which ask for one agent. #464 puts a panel out of scope "before a single
+reviewer is calibrated". The Phase 3 proposal in the comments of #1350
+uses a panel for high-risk rounds, and the
 step 11 eval can change the rule. A maintainer can still choose `single` or
 `panel` at dispatch. Model A runs `reviewer-a`, and in panel mode also `vote-1`
 and the adjudicator. Model B runs `reviewer-b` and `vote-2`, in panel mode only.
@@ -189,7 +190,8 @@ a rate limit, does not end the review, and a phase takes no longer than before.
   each run. It never edits or deletes the comment of an earlier run. It finds
   the earlier comments by a hidden marker and by their author, to choose the
   reviewers and to skip when a newer run posted. So the PR shows each result
-  at the date and head of its run.
+  at the date and head of its run. Older comments keep their original text,
+  including any line that says a later run updates them in place.
 - **One neutral check.** The publisher adds a check run, `PR review
   (advisory)`, to the reviewed head. Its conclusion is always `neutral`, so it
   cannot block a merge. Its text holds only validated values, never agent text.
@@ -197,8 +199,8 @@ a rate limit, does not end the review, and a phase takes no longer than before.
   not finish. When the publisher posts no comment, for example for a stale
   head, the check says that the review is not published. Two skips add no
   check: the PR is now a draft, or a newer run posted a review comment. The run
-  summary gives the reason. So a run that reaches `publish` ends as a neutral
-  check or a named skip, not as a run that hangs.
+  summary gives the reason. If a run is cancelled after it posts a comment, the
+  comment stays, even if the check run or PR actions did not finish.
 - **Actions on the PR.** After the check, the publisher requests changes at
   the reviewed head when the review accepts a P1 or P2 finding. A later
   complete review that accepts none, of a head and base branch that did not
@@ -270,7 +272,7 @@ reason given. "Later" means work after this design.
 | Record which review angles ran; mark a partial review as partial | #1350 step 10 | The checks of `REVIEW.md`, with their coverage; Incomplete | Met |
 | Cancel stale runs; keep one comment updated in place | #1350 step 10 | `cancel-in-progress`; a new comment for each run, which is not edited later | Met, except the one comment |
 | Check the pinned model first; end as a neutral check, not hang | #1350 step 10 | `kiro_cli` checks that the account offers each model before any agent starts. `copilot_cli` uses the CLI default model, or the model input, with no check. Each seat has a step timeout, and the job has a time limit. When the review fails, times out or is not published, `publish` adds a neutral check that says so. A draft PR or a newer run's comment is a skip, with no check. | Met for `kiro_cli` |
-| The security notes | #1350 | See [Trust boundaries](#trust-boundaries) | Met, except the sandbox mode |
+| The security notes | #1350 | See [Trust boundaries](#trust-boundaries) | Partly met; sandbox mode, MCP use, and publication differ |
 | CLI sandbox mode on | #1350 security notes | Off. The seats have no shell tool. The local command sandbox of Kiro covers only shell commands and wrapped stdio MCP servers. Its built-in file tools stay outside it ([Kiro docs](https://kiro.dev/docs/sandbox/)), so it does not limit `fs_read` or `fs_list`. | Differs |
 | No MCP servers | #1350 security notes | Each seat has `cao-mcp-server` for `workflow_return`. CAO also allows its callback tools, such as `send_message`, between the seats of one run. | Differs |
 | Code-owner review of the gate policy and the trust-boundary code | #1350 Q4 | `.github/CODEOWNERS` gives `REVIEW.md` and `.github/pr-review/` to `@awslabs/multiq` | Met |
@@ -304,7 +306,7 @@ reason given. "Later" means work after this design.
 | Run a seat with no valid report once more, in the time that is left | One failed try, for example after a rate limit or a missed `workflow_return`, Blocked a single review. The second try has the same prompt and only the time that is left of the step timeout, so a phase takes no longer than before. More tries, or a new full timeout, were rejected, because they make a phase longer. |
 | A set number of `review` jobs of each engine at a time, one in each slot, in a queue | One job at a time made a review of many PRs slow. Runs at once share the rate limits and the quota of the engine accounts, so a maintainer sets the number in the repository variable `PR_REVIEW_SLOTS`, and the default is two. A GitHub concurrency group runs one job at a time, so each slot is a group. `prepare` picks the slot from the run number, so consecutive run numbers use the slots in turn. Every run takes a run number, also a run of the other engine and a run that ends in `prepare`, so two runs of one engine can get the same slot while another slot is free. A choice of a free slot was rejected, because it must read the running jobs, and two runs can read them at the same time and pick the same slot. The run number needs no read. `queue: max` lets the other jobs wait instead of being cancelled. `cancel-in-progress` was rejected, because it cancels a running review. |
 | Print the agent logs in the job log | A Blocked review must give its cause without a new run. The job log of a public repository is public, so the step shows only bounded tails with no escape codes, does not show a part that holds a credential value or a token pattern, and turns off workflow commands while it shows agent text. |
-| A new issue comment for each run, not an edit and not a PR review | Each run reviews the PR at another time, often at another head. An edit keeps the new result at the date and place of the earlier comment, and GitHub sends no notification for an edit, so a reader can miss the new result. #1350 asks for one comment updated in place, so this choice differs from the ticket. A maintainer can hide or delete an issue comment, but cannot remove a PR review from the timeline. The change request is a short PR review that links to the comment, at most one for each head. A change request that a later run keeps at the same head links to the comment of the earlier run. |
+| A new issue comment for each run, not an edit and not a PR review | Each run reviews the PR at another time, often at another head. An edit keeps the new result at the date and place of the earlier comment, so a reader can miss it. A code-owner maintainer chose append-only publication in [#1607](https://github.com/awslabs/cli-agent-orchestrator/pull/1607). That decision replaces the one-comment rule in #1350 and #464. The change request is still a short PR review that links to the comment, at most one for each head. A change request that a later run keeps at the same head links to the comment of the earlier run. |
 | No inline comments | Inline comments add a thread for each finding on each run. A finding outside the head commit is dropped and makes the review Incomplete, so a reader sees the gap. |
 | An always-neutral check | Model output is not deterministic, so the check is not a merge gate. A neutral check shows the result on the head commit. |
 | Request changes for an accepted P1 or P2; never approve | The owners chose this. The merge box shows the finding, and a maintainer can dismiss the request. Approval stays with a maintainer. |
