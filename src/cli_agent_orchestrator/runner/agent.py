@@ -69,6 +69,12 @@ SHUTDOWN_CLOSE_TIMEOUT = 5.0
 # e.g. when a worker thread is stuck in a tmux call that asyncio.run would
 # otherwise wait for.
 SHUTDOWN_DEADLINE = 15.0
+# After the close, how long the connection loop gets to end by itself, and then
+# again to unwind once cancelled (a connect still in its handshake). Derived
+# from the budget: the close and both waits, SHUTDOWN_CLOSE_TIMEOUT +
+# 2 * SHUTDOWN_LOOP_GRACE, fit inside SHUTDOWN_DEADLINE with room left for the
+# interpreter's own exit, so a clean stop never needs the watchdog.
+SHUTDOWN_LOOP_GRACE = (SHUTDOWN_DEADLINE - SHUTDOWN_CLOSE_TIMEOUT) / 10
 # The close code a stopping runner sends: 1001, "going away" (RFC 6455).
 CLOSE_GOING_AWAY = 1001
 # HTTP statuses refusing the upgrade that no retry can fix: the hub rejected
@@ -1186,10 +1192,10 @@ async def _serve(runner: Runner) -> None:
     await runner.close_connection()
     # With the connection closed the loop ends by itself; a connect still in
     # its handshake is cancelled instead.
-    done, _ = await asyncio.wait({run}, timeout=1.0)
+    done, _ = await asyncio.wait({run}, timeout=SHUTDOWN_LOOP_GRACE)
     if not done:
         run.cancel()
-        await asyncio.wait({run}, timeout=1.0)
+        await asyncio.wait({run}, timeout=SHUTDOWN_LOOP_GRACE)
     if run.done() and not run.cancelled() and run.exception() is not None:
         raise run.exception()  # type: ignore[misc]
 

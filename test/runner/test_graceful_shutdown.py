@@ -529,3 +529,10 @@ def test_a_stop_ends_the_reconnect_delay_without_an_error(tmp_path):
         await asyncio.wait_for(pause, 2)
 
     asyncio.run(main())
+
+
+def test_a_clean_stop_fits_inside_the_deadline_and_the_grace_period():
+    budget = agent.SHUTDOWN_CLOSE_TIMEOUT + 2 * agent.SHUTDOWN_LOOP_GRACE
+    assert budget < agent.SHUTDOWN_DEADLINE
+    # The pod's terminationGracePeriodSeconds in base/runners.yaml.
+    assert agent.SHUTDOWN_DEADLINE < 30
