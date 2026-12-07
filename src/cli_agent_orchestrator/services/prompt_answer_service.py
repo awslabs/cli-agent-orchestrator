@@ -51,9 +51,9 @@ def prompt_chip_answers(provider: str, output: str) -> list[str]:
             (
                 match.start()
                 for match in re.finditer(
-                    r"(?:Approve|Allow|Proceed|Confirm)[^\n]*(?:y/n|yes/no|\[y/N\])",
+                    r"^.*(?:\[y/n\]|\((?:y/n|yes/no)\))[ \t]*$",
                     window,
-                    re.IGNORECASE,
+                    re.IGNORECASE | re.MULTILINE,
                 )
             ),
             default=-1,
