@@ -573,9 +573,15 @@ no docker on the PATH, which built nothing and rolled nothing.
 
 - The amd64 sandbox path (`CAO_EKS_SANDBOX=1 CAO_ARCH=amd64` on the
   `general-purpose` pool), on a live cluster.
-- Which credentials the in-guest EFS `iam` mount uses. The mount is made
-  inside the VM, and AWS does not document which identity it presents there.
-  It worked on a live cluster, but the identity was not verified.
+- Which identity the in-guest EFS `iam` mount presented on a live cluster.
+  AWS documents it: the guest signs with the credentials of the EFS CSI node
+  DaemonSet's service account (`efs-csi-node-sa`) through Pod Identity, and
+  falls back to the node's instance role only when that service account has
+  no Pod Identity association; the runner pod's own service account is not
+  used ([storage](https://docs.aws.amazon.com/eks/latest/userguide/sandboxing-storage.html)).
+  The stack associates `efs-csi-node-sa` with its own role, so the mount
+  should use that role. The mount worked live, but which role it presented
+  was not checked.
 
 ## Placement
 
