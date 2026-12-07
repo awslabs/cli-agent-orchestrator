@@ -155,6 +155,26 @@ and no report writes a row.
 6. **Expiry.** A runner silent for `CAO_RUNNER_EXPIRY` is dropped from
    membership; its terminals are declared lost (reaped if it returns) and stay
    `unknown`.
+7. **Runner stop.** On SIGTERM or SIGINT `cao-runner` removes its ready file
+   at once, takes no new call, closes the hub connection with code 1001 (going
+   away), waiting at most 5 s for the hub's reply, and exits 0. Whatever is
+   still running after 15 s (a tmux call stuck in a worker thread, say), it
+   exits 0 then; a second signal exits 0 at once. It leaves tmux alone, so a
+   runner started on the same tmux server re-adopts the windows (item 3). The
+   server handles a clean close exactly like a lost connection: the runner's
+   terminals read `unknown` and its pending calls fail as outcome-unknown,
+   never as completed. Nothing is drained or migrated. A stop during the
+   handshake never reports ready, even if the hub's welcome arrives after it.
+   Other exits are non-zero: 2 for a configuration refused at startup (no
+   token or hub URL, an invalid, non-`ws`/`wss` or cleartext non-loopback hub
+   URL, `--max-terminals` below 1); 1 for a hub that refuses this runner
+   (item 8, or a close with 4400 or 4422 after the hello), an unexpected reply
+   to the hello, an invalid runner id, or a crash.
+8. **Refused upgrade.** A hub that answers the upgrade with `401` (the hub's
+   answer to a missing or wrong runner token) or `403` makes `cao-runner` exit
+   1: no retry can fix it, and a restarted pod picks up a rotated token. Any
+   other status (a `5xx` from a proxy or a server mid-rollout, a `404`), a
+   refused connection or a timeout is retried with the usual backoff.
 
 A teardown and a stream restore never interleave: deleting a terminal waits for
 a restore in progress, and no restore starts once a teardown has begun.
@@ -259,3 +279,6 @@ report the server's state as the runner's.
 - **One server:** its SQLite state, locks and FIFOs live on one volume. Run it
   as a single replica (the example uses a one-replica StatefulSet). Live agent
   processes do not survive the loss of their runner.
+- **No drain:** stopping a runner (a rollout, a scale-down, a deleted pod) ends
+  the agents on it. Their terminals read `unknown`, and a call in flight is
+  reported as outcome-unknown; the work is not handed to another runner.

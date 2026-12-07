@@ -41,6 +41,13 @@ spec:
       securityContext:
         fsGroup: 1000
         fsGroupChangePolicy: OnRootMismatch
+      # On SIGTERM cao-runner removes its ready file, takes no new call,
+      # closes the hub connection (1001, at most 5s) and exits 0; it is gone
+      # within 15s whatever hangs, well inside this. Its tmux panes and agents
+      # end with the pod. No preStop hook: no Service selects the runners
+      # (they dial out), so there are no endpoints to drain first, and a
+      # delay before SIGTERM would only keep a runner taking placements
+      # longer.
       terminationGracePeriodSeconds: 30
       affinity:
         podAntiAffinity:
