@@ -30,7 +30,9 @@
   Only if a status read started at least six seconds after the answer still
   reports waiting at that generation does it offer **Open live terminal**;
   it never offers a phone retry or arrow keys. Before committing, navigation arrows remain available for
-  numbered Hermes prompts (`web/src/components/mobile/MessageBar.tsx:148`).
+  numbered Hermes prompts (`web/src/components/mobile/MessageBar.tsx:158`).
+  If quick replies fail to load, the bar explains the failure and offers a retry;
+  it does not treat that failure as a known empty menu.
 
 ## How to drive it
 
@@ -53,4 +55,4 @@ With Node installed, run `cd web && npm test -- --run src/test/message-bar.test.
   Fix: refresh for the new prompt;
   generation; for a confirmed still-open answered prompt, use **Open live terminal**—the
   phone cannot retry that generation (`src/cli_agent_orchestrator/api/main.py:6136`,
-  `web/src/components/mobile/MessageBar.tsx:171`).
+  `web/src/components/mobile/MessageBar.tsx:185`).
