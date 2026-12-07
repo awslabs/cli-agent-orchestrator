@@ -6,9 +6,11 @@
   Its rolling buffer can reset on input or truncate older bytes; the live terminal
   remains available separately (`src/cli_agent_orchestrator/services/terminal_service.py:6921`,
   `web/src/components/mobile/AgentDetail.tsx:82`).
-- `status_generation` is the server's version of the visible terminal status and
-  prompt. The phone sends that value with an answer; the server refuses a stale
-  or repeated answer with 409 (`src/cli_agent_orchestrator/api/main.py:6112`).
+- `status_generation` versions the terminal status, but two different prompts
+  can share a generation. The phone also sends the prompt-window digest and
+  server run ID returned by `/answer-options`; the server rejects a changed
+  prompt, server restart, or repeated answer with 409
+  (`src/cli_agent_orchestrator/api/main.py:6149`).
 - Quick replies are one-tap answers for recognized prompts: Hermes once approval
   and Codex's verified approval modal. Hermes numbered prompts, Claude Code menus,
   and unknown prompts have no mapped quick replies; use the available navigation
@@ -37,7 +39,7 @@ uv run --python 3.12 --all-extras pytest -q -o addopts='' -p no:cacheprovider te
 ```
 
 Expect the provider, stale-prompt, double-tap and write-scope cases to pass.
-Observed on this branch: `52 passed, 2 warnings in 1.35s` (pytest command above with the isolated test temp root;
+Observed on this branch: `54 passed, 2 warnings in 1.02s` (pytest command above with the isolated test temp root;
 warnings from existing Pydantic model config deprecations).
 With Node installed, run `cd web && npm test -- --run src/test/message-bar.test.tsx src/test/latest-output.test.tsx`.
 
@@ -46,8 +48,9 @@ With Node installed, run `cd web && npm test -- --run src/test/message-bar.test.
 - Symptom: old terminal text disappears after input. Cause: the latest rolling
   buffer is not full history. Fix: use the live terminal or on-disk log for
   history (`src/cli_agent_orchestrator/services/terminal_service.py:6921`).
-- Symptom: a waiting prompt receives 409. Cause: `status_generation` changed
-  after polling or that version was already answered. Fix: refresh for a changed
+- Symptom: a waiting prompt receives 409. Cause: the status generation, bound
+  prompt window, or server run changed, or that version was already answered.
+  Fix: refresh for the new prompt;
   generation; for a confirmed still-open answered prompt, use **Open live terminal**—the
-  phone cannot retry that generation (`src/cli_agent_orchestrator/api/main.py:6112`,
+  phone cannot retry that generation (`src/cli_agent_orchestrator/api/main.py:6136`,
   `web/src/components/mobile/MessageBar.tsx:171`).

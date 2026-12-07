@@ -236,9 +236,10 @@ class TestPhoneAnswerBarKeys:
         source = API_TS.read_text(encoding="utf-8")
         assert "body: JSON.stringify({ ...action, status_generation: statusGeneration })" in source
         assert (
-            "api.answerPrompt(terminalId, { key: k.key }, statusGeneration)"
+            "api.answerPrompt(terminalId, { key: k.key, ...(promptBinding ?? {}) }, statusGeneration)"
             in MESSAGE_BAR_TSX.read_text(encoding="utf-8")
         )
+        assert "prompt_digest" in source and "server_run_id" in source
 
     def test_the_options_route_is_the_bars_only_chip_source(self, client):
         method, template = client_request("getPromptOptions")
@@ -250,9 +251,12 @@ class TestPhoneAnswerBarKeys:
                 "provider": "unknown",
                 "status_generation": 7,
             }
+            service.get_output.return_value = ""
             response = client.get(render(template, {"id": "c0ffee01"}))
             assert response.status_code == 200
-            assert response.json() == {"answers": []}
+            assert response.json()["answers"] == []
+            assert response.json()["prompt_digest"]
+            assert response.json()["server_run_id"]
 
     def test_the_answer_bar_sends_the_keys_a_phone_keyboard_lacks(self):
         # Guards the regex above: if it stops matching, the route test below

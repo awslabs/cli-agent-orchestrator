@@ -12,6 +12,68 @@ def test_hermes_numbered_clarify_has_no_answer_chips():
     assert prompt_chip_answers("hermes", "Hermes needs your input\n1. One\n2. Two\n3. Three") == []
 
 
+def test_stale_prompt_binding_refuses_new_prompt_with_same_generation(client):
+    terminal_id = "abcd" + "1234"
+    with patch("cli_agent_orchestrator.api.main.terminal_service") as service:
+        service.get_terminal.return_value = {
+            "status": "waiting_user_answer",
+            "provider": "hermes",
+            "status_generation": 7,
+            "output_generation": 11,
+        }
+        service.get_output.return_value = "Approve command A? Choice [o/s/a/D]:"
+        options = client.get(f"/terminals/{terminal_id}/answer-options")
+        assert options.status_code == 200
+        assert options.json()["answers"] == ["o"]
+        binding = {
+            "prompt_digest": options.json()["prompt_digest"],
+            "server_run_id": options.json()["server_run_id"],
+        }
+        service.get_output.return_value = "Approve command B? Choice [o/s/a/D]:"
+        response = client.post(
+            f"/terminals/{terminal_id}/answer",
+            json={"answer": "o", "status_generation": 7, **binding},
+        )
+        assert response.status_code == 409
+        assert response.json()["detail"] == "The visible prompt has changed"
+        service.send_special_key.assert_not_called()
+        service.dispatch_input.assert_not_called()
+
+
+def test_prompt_binding_refuses_same_text_replayed_or_server_restart(client):
+    terminal_id = "abcd" + "1234"
+    terminal = {
+        "status": "waiting_user_answer",
+        "provider": "hermes",
+        "status_generation": 7,
+        "output_generation": 11,
+    }
+    with patch("cli_agent_orchestrator.api.main.terminal_service") as service:
+        service.get_terminal.side_effect = lambda _: terminal.copy()
+        service.get_output.return_value = "Choice [o/s/a/D]:"
+        options = client.get(f"/terminals/{terminal_id}/answer-options").json()
+        binding = {
+            "prompt_digest": options["prompt_digest"],
+            "server_run_id": options["server_run_id"],
+        }
+        terminal["output_generation"] = 12
+        for changed in ({}, {"server_run_id": "different-run"}):
+            response = client.post(
+                f"/terminals/{terminal_id}/answer",
+                json={"key": "Enter", "status_generation": 7, **binding, **changed},
+            )
+            assert response.status_code == 409
+            assert response.json()["detail"] == "The visible prompt has changed"
+        service.send_special_key.assert_not_called()
+        terminal["output_generation"] = 11
+        response = client.post(
+            f"/terminals/{terminal_id}/answer",
+            json={"key": "Enter", "status_generation": 7, **binding},
+        )
+        assert response.status_code == 200
+        service.send_special_key.assert_called_once_with(terminal_id, "Enter")
+
+
 def test_stale_hermes_approval_does_not_offer_once_for_live_yes_no(client):
     output = (
         "Choice [o/s/a/D]: o\n✓ Allowed once\nDone\nseparator\nmodel\n"
@@ -49,7 +111,7 @@ def test_recent_answered_hermes_approval_does_not_answer_live_yes_no(client):
             assert prompt_chip_answers("hermes", output) == []
             options = client.get(f"/terminals/{terminal_id}/answer-options")
             assert options.status_code == 200
-            assert options.json() == {"answers": []}
+            assert options.json()["answers"] == []
             response = client.post(
                 f"/terminals/{terminal_id}/answer",
                 json={"answer": "o", "status_generation": 7},
@@ -73,7 +135,7 @@ def test_recent_hermes_approval_does_not_override_other_yes_no_questions(client)
             assert prompt_chip_answers("hermes", output) == []
             options = client.get(f"/terminals/{terminal_id}/answer-options")
             assert options.status_code == 200
-            assert options.json() == {"answers": []}
+            assert options.json()["answers"] == []
             response = client.post(
                 f"/terminals/{terminal_id}/answer",
                 json={"answer": "o", "status_generation": 7},
@@ -102,7 +164,7 @@ def test_hermes_approval_does_not_override_later_yes_no_with_suffix(client):
             assert prompt_chip_answers("hermes", output) == []
             options = client.get(f"/terminals/{terminal_id}/answer-options")
             assert options.status_code == 200
-            assert options.json() == {"answers": []}
+            assert options.json()["answers"] == []
             response = client.post(
                 f"/terminals/{terminal_id}/answer",
                 json={"answer": "o", "status_generation": 7},
@@ -174,7 +236,7 @@ def test_old_hermes_approval_cannot_authorize_new_unmarked_prompt(client):
         service.get_output.return_value = output
         options = client.get(f"/terminals/{terminal_id}/answer-options")
         assert options.status_code == 200
-        assert options.json() == {"answers": []}
+        assert options.json()["answers"] == []
         response = client.post(
             f"/terminals/{terminal_id}/answer",
             json={"answer": "o", "status_generation": 7},
@@ -453,7 +515,9 @@ def test_answer_options_are_from_the_server_mapping(client, provider, output, ex
         service.get_output.return_value = output
         response = client.get("/terminals/abcd1234/answer-options")
         assert response.status_code == 200
-        assert response.json() == {"answers": expected}
+        assert response.json()["answers"] == expected
+        assert response.json()["prompt_digest"]
+        assert response.json()["server_run_id"]
 
 
 def test_stale_clarify_does_not_override_new_approval(client):
@@ -466,7 +530,7 @@ def test_stale_clarify_does_not_override_new_approval(client):
         }
         service.get_output.return_value = output
         response = client.get("/terminals/abcd1234/answer-options")
-        assert response.json() == {"answers": ["o"]}
+        assert response.json()["answers"] == ["o"]
 
 
 def test_answer_options_require_waiting_status(client):

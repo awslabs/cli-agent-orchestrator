@@ -3,6 +3,7 @@
 import array
 import asyncio
 import fcntl
+import hashlib
 import json
 import logging
 import os
@@ -15,6 +16,7 @@ import subprocess
 import termios
 import threading
 import time
+import uuid
 import weakref
 from contextlib import asynccontextmanager, contextmanager
 from dataclasses import asdict, replace
@@ -6042,11 +6044,27 @@ class PromptAnswerRequest(BaseModel):
     answer: Optional[str] = None
     key: Optional[str] = None
     status_generation: int
+    prompt_digest: Optional[str] = None
+    server_run_id: Optional[str] = None
 
 
 _prompt_answer_locks_guard = threading.Lock()
 _prompt_answer_locks: Dict[str, Tuple[threading.Lock, int]] = {}
 _answered_generations: Dict[str, int] = {}
+_prompt_answer_server_run_id = uuid.uuid4().hex
+
+
+def _prompt_digest(terminal: Dict, output: str) -> str:
+    from cli_agent_orchestrator.utils.text import strip_terminal_escapes
+
+    window = [line for line in strip_terminal_escapes(output).splitlines()[-30:] if line.strip()][
+        -8:
+    ]
+    snapshot = json.dumps(
+        [terminal.get("provider"), terminal.get("output_generation"), window],
+        ensure_ascii=False,
+    )
+    return hashlib.sha256(snapshot.encode("utf-8")).hexdigest()
 
 
 @contextmanager
@@ -6072,14 +6090,20 @@ async def terminal_answer_options(
     _scopes: List[str] = Depends(require_any_scope(SCOPE_READ, SCOPE_WRITE, SCOPE_ADMIN)),
 ) -> Dict:
     try:
-        terminal = await asyncio.to_thread(terminal_service.get_terminal, terminal_id)
-        if terminal.get("status") != "waiting_user_answer" or terminal.get("provider") not in {
-            "hermes",
-            "codex",
-        }:
-            return {"answers": []}
-        output = await asyncio.to_thread(terminal_service.get_output, terminal_id)
-        return {"answers": prompt_chip_answers(terminal.get("provider", ""), output)}
+
+        def read_options() -> Dict:
+            with _hold_prompt_answer_lock(terminal_id):
+                terminal = terminal_service.get_terminal(terminal_id)
+                if terminal.get("status") != "waiting_user_answer":
+                    return {"answers": []}
+                output = terminal_service.get_output(terminal_id)
+                return {
+                    "answers": prompt_chip_answers(terminal.get("provider", ""), output),
+                    "prompt_digest": _prompt_digest(terminal, output),
+                    "server_run_id": _prompt_answer_server_run_id,
+                }
+
+        return await asyncio.to_thread(read_options)
     except (ValueError, TerminalNotFoundError) as exc:
         raise HTTPException(status_code=404, detail=str(exc))
     except Exception as exc:
@@ -6114,6 +6138,15 @@ async def answer_terminal_prompt(
                 raise HTTPException(status_code=409, detail="The visible prompt has changed")
             if _answered_generations.get(terminal_id) == generation:
                 raise HTTPException(status_code=409, detail="This prompt has already been answered")
+            if (body.prompt_digest is None) != (body.server_run_id is None):
+                raise HTTPException(status_code=409, detail="The visible prompt has changed")
+            if body.prompt_digest is not None:
+                output = terminal_service.get_output(terminal_id)
+                if (
+                    body.server_run_id != _prompt_answer_server_run_id
+                    or body.prompt_digest != _prompt_digest(terminal, output)
+                ):
+                    raise HTTPException(status_code=409, detail="The visible prompt has changed")
 
             may_have_sent = False
 

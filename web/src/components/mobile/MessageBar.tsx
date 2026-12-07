@@ -61,14 +61,20 @@ export function MessageBar({ terminalId, waiting, statusGeneration, statusReadAt
   const [answeredGeneration, setAnsweredGeneration] = useState<number | null>(null)
   const [answeredAt, setAnsweredAt] = useState<number | null>(null)
   const [options, setOptions] = useState<string[]>([])
+  const [promptBinding, setPromptBinding] = useState<{ prompt_digest: string; server_run_id: string } | null>(null)
   const shownFor = useRef(terminalId)
 
   useEffect(() => {
-    if (!waiting || statusGeneration == null) { setOptions([]); return }
+    if (!waiting || statusGeneration == null) { setOptions([]); setPromptBinding(null); return }
     let cancelled = false
     setOptions([])
+    setPromptBinding(null)
     api.getPromptOptions(terminalId).then(result => {
-      if (!cancelled) setOptions(result.answers)
+      if (!cancelled) {
+        setOptions(result.answers)
+        setPromptBinding(result.prompt_digest && result.server_run_id
+          ? { prompt_digest: result.prompt_digest, server_run_id: result.server_run_id } : null)
+      }
     }).catch(() => { if (!cancelled) setOptions([]) })
     return () => { cancelled = true }
   }, [terminalId, waiting, statusGeneration])
@@ -128,7 +134,7 @@ export function MessageBar({ terminalId, waiting, statusGeneration, statusReadAt
     if (waiting && (statusGeneration == null || options.length === 0)) return
     void deliver(async () => {
       if (waiting) {
-        await api.answerPrompt(terminalId, { answer: message }, statusGeneration!)
+        await api.answerPrompt(terminalId, { answer: message, ...(promptBinding ?? {}) }, statusGeneration!)
         recordAnswer(statusGeneration!)
       } else {
         await api.sendInput(terminalId, message, true)
@@ -150,7 +156,7 @@ export function MessageBar({ terminalId, waiting, statusGeneration, statusReadAt
           {ANSWERS.filter(a => options.includes(a.text)).map(a => (
             <button key={a.name} type="button" aria-label={a.name} disabled={sending} className={CHIP}
               onClick={() => void deliver(async () => {
-                await api.answerPrompt(terminalId, { answer: a.text }, statusGeneration)
+                await api.answerPrompt(terminalId, { answer: a.text, ...(promptBinding ?? {}) }, statusGeneration)
                 recordAnswer(statusGeneration)
               }, false)}>
               {a.label}
@@ -159,7 +165,7 @@ export function MessageBar({ terminalId, waiting, statusGeneration, statusReadAt
           {KEYS.map(k => (
             <button key={k.name} type="button" aria-label={k.name} disabled={sending} className={`${CHIP} text-gray-300`}
               onClick={() => void deliver(async () => {
-                await api.answerPrompt(terminalId, { key: k.key }, statusGeneration)
+                await api.answerPrompt(terminalId, { key: k.key, ...(promptBinding ?? {}) }, statusGeneration)
                 if (k.key !== 'Up' && k.key !== 'Down') recordAnswer(statusGeneration)
               }, false)}>
               {k.label}

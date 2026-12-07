@@ -148,6 +148,23 @@ describe('MessageBar', () => {
     expect(screen.getByRole('group', { name: 'Quick replies' })).toBeInTheDocument()
   })
 
+  it('sends the options binding so a newer prompt at the same generation is refused', async () => {
+    vi.mocked(api.getPromptOptions).mockResolvedValue({
+      answers: ['o'], prompt_digest: 'prompt-A', server_run_id: 'server-1',
+    })
+    const answer = vi.spyOn(api, 'answerPrompt').mockRejectedValue(Object.assign(
+      new Error('The visible prompt has changed'), { status: 409 },
+    ))
+    render(<MessageBar terminalId="review01" waiting statusGeneration={7} />)
+    await settle()
+    fireEvent.click(screen.getByRole('button', { name: 'Approve once' }))
+    await settle()
+    expect(answer).toHaveBeenCalledWith('review01', {
+      answer: 'o', prompt_digest: 'prompt-A', server_run_id: 'server-1',
+    }, 7)
+    expect(screen.getByRole('alert')).toHaveTextContent('The visible prompt has changed')
+  })
+
   it('hides stale chips after a typed answer too', async () => {
     const input = vi.spyOn(api, 'sendInput').mockResolvedValue({ success: true })
     const answer = vi.spyOn(api, 'answerPrompt').mockResolvedValue({ success: true })
