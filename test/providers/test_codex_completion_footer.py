@@ -3,7 +3,8 @@
 Codex streams the final answer with no spinner. Before the footer is drawn, a
 frame of a streaming answer looked like a finished turn: the handoff returned a
 partial reply, or, when the user message had scrolled away, a spinner line. The
-frames below are trimmed from live codex-cli 0.160.0 panes (2026-10-11).
+frames below are trimmed from live codex-cli 0.160.0 panes (2026-10-11), except
+the Daybreak refusal and picker frames, which follow Codex's renderer.
 """
 
 import json
@@ -41,6 +42,15 @@ TASK = [
     "  Calculate mean, median, and standard deviation.",
 ]
 V0160 = (0, 160, 0)
+
+
+# Notice::Disabled as Codex draws it (tui/src/history_cell/notices.rs).
+DISABLED_REFUSAL = [
+    "ⓘ This content can’t be shown",
+    "  Daybreak is currently off. If you’re doing authorized security work, turn it on and try",
+    "  your request again.",
+    "  Learn more: https://help.openai.com/en/articles/20001326",
+]
 
 
 def footer_provider(version=V0160) -> CodexProvider:
@@ -266,6 +276,26 @@ class TestCompletionFooterPattern:
         assert _is_completion_footer(line, version) is expected
 
 
+_MESSAGE = "Review the security patch."
+_HISTORY = ("› earlier task", "• earlier answer", "  Worked for 2s • 4:10 PM", "")
+_BLOCK = (
+    f"› {_MESSAGE}",
+    "ⓘ This content can’t be shown",
+    "  Learn more: https://help.openai.com/en/articles/20001326",
+)
+
+
+def _attributed(baseline_frame: list[str], message: str = _MESSAGE) -> CodexProvider:
+    """A footer-mode provider that recorded ``message`` over ``baseline_frame``."""
+    provider = footer_provider()
+    with patch("cli_agent_orchestrator.providers.codex.get_backend") as get_backend:
+        get_backend.return_value.get_history.return_value = "\n".join(baseline_frame)
+        provider.notify_status_buffer_reset(1)
+        provider.mark_input_received()
+        provider.record_dispatched_message(message)
+    return provider
+
+
 class TestStatusWithCompletionFooter:
     def test_fresh_terminal_is_idle(self):
         assert footer_provider().get_status_from_screen(screen(*BANNER)) == TerminalStatus.IDLE
@@ -378,6 +408,447 @@ class TestStatusWithCompletionFooter:
     def test_error_cell_ends_the_turn_without_footer(self):
         frame = screen(*TASK, "■ stream disconnected before completion")
         assert footer_provider().get_status_from_screen(frame) != TerminalStatus.PROCESSING
+
+    def test_content_refusal_daybreak_cell_ends_turn_without_footer(self):
+        """Codex Daybreak / content-filter refusal draws ⓘ instead of ■ or a footer."""
+        daybreak = [
+            "• Ran git diff --stat",
+            "  └ 10 files changed",
+            "",
+            "ⓘ This content can’t be shown",
+            "  We take extra care with some cybersecurity requests. If you’re doing authorized security work, apply for Daybreak to get",
+            "  broader access.",
+            "  Learn more: https://help.openai.com/en/articles/20001326",
+            "  Apply for Daybreak: https://openai.com/form/enterprise-trusted-access-for-cyber/",
+        ]
+        # With user task visible and prior tool activity
+        frame = screen(*TASK, *daybreak)
+        assert footer_provider().get_status_from_screen(frame) == TerminalStatus.COMPLETED
+
+        # Immediate refusal with no prior assistant bullet must still COMPLETE (not IDLE)
+        immediate = screen(*TASK, "ⓘ This content can't be shown", "  Apply for Daybreak")
+        assert footer_provider().get_status_from_screen(immediate) == TerminalStatus.COMPLETED
+
+        # Long turn where user task scrolled off the viewport (with and without prior bullet)
+        scrolled = screen(*daybreak)
+        assert footer_provider().get_status_from_screen(scrolled) == TerminalStatus.COMPLETED
+        scrolled_bare = screen(*daybreak[3:])
+        assert footer_provider().get_status_from_screen(scrolled_bare) == TerminalStatus.COMPLETED
+
+        # Clipped viewport where STATUS_BAR no longer fits, leaving refusal + composer
+        no_status_bar = [*TASK, *daybreak, COMPOSER]
+        assert footer_provider().get_status_from_screen(no_status_bar) == TerminalStatus.COMPLETED
+
+    def test_quoted_or_unrelated_info_cell_does_not_end_turn(self):
+        """Only a terminal column-0 content-refusal cell ends a footer-mode turn early.
+        These frames already read PROCESSING on main; this pins that."""
+        quoted = screen(*TASK, "• ⓘ This content can’t be shown")
+        assert footer_provider().get_status_from_screen(quoted) == TerminalStatus.PROCESSING
+
+        unrelated = screen(*TASK, "• Ran pytest", "ⓘ Context compacted")
+        assert footer_provider().get_status_from_screen(unrelated) == TerminalStatus.PROCESSING
+
+        split = screen(*TASK, "• Ran pytest", "ⓘ", "This content can’t be shown")
+        assert footer_provider().get_status_from_screen(split) == TerminalStatus.PROCESSING
+
+        # Streaming activity after an earlier refusal line must stay PROCESSING
+        continuing = screen(*TASK, "ⓘ This content can’t be shown", "• Continuing next step")
+        assert footer_provider().get_status_from_screen(continuing) == TerminalStatus.PROCESSING
+
+    def test_stale_pre_dispatch_daybreak_refusal_does_not_complete_new_turn(self):
+        """An unchanged pre-dispatch refusal frame must not complete the next dispatch."""
+        stale_frame = screen(
+            *TASK,
+            "• Ran git diff --stat",
+            "  └ 10 files changed",
+            "",
+            "ⓘ This content can’t be shown",
+            "  Apply for Daybreak: https://openai.com/form/enterprise-trusted-access-for-cyber/",
+        )
+        provider = footer_provider()
+        with patch("cli_agent_orchestrator.providers.codex.get_backend") as get_backend:
+            get_backend.return_value.get_history.return_value = "\n".join(stale_frame)
+            provider.notify_status_buffer_reset(1)
+            provider.mark_input_received()
+            provider.record_dispatched_message("Review the next file.")
+        assert provider.get_status_from_screen(stale_frame) == TerminalStatus.PROCESSING
+
+    def test_refusal_after_an_earlier_refusal_needs_the_echo(self):
+        """A new refusal can look exactly like an old one. With one on screen before
+        the dispatch, a new one counts only below this message's echo."""
+        refusal = [
+            "ⓘ This content can’t be shown",
+            "  Apply for Daybreak: https://openai.com/form/enterprise-trusted-access-for-cyber/",
+        ]
+        for baseline_frame in (
+            screen(*TASK, "• Ran git diff --stat", "  └ 10 files changed", "", *refusal),
+            screen(*refusal),
+        ):
+            provider = footer_provider()
+            with patch("cli_agent_orchestrator.providers.codex.get_backend") as get_backend:
+                get_backend.return_value.get_history.return_value = "\n".join(baseline_frame)
+                provider.notify_status_buffer_reset(1)
+                provider.mark_input_received()
+                provider.record_dispatched_message("Run the auth tests.")
+            # The echo scrolled off, so this could still be the old refusal.
+            no_echo = screen("• Ran pytest test/auth.py", "  └ 4 passed", "", *refusal)
+            assert provider.get_status_from_screen(no_echo) == TerminalStatus.PROCESSING
+            with_echo = screen(
+                "› Run the auth tests.", "• Ran pytest test/auth.py", "  └ 4 passed", "", *refusal
+            )
+            assert provider.get_status_from_screen(with_echo) == TerminalStatus.COMPLETED
+
+    def test_two_refusals_in_view_the_last_one_decides(self):
+        """With two refusal cells on screen, the last one ends the turn and is the
+        only one extracted."""
+        apply_refusal = [
+            "ⓘ This content can’t be shown",
+            "  Apply for Daybreak: https://openai.com/form/enterprise-trusted-access-for-cyber/",
+        ]
+        frame = screen(
+            *apply_refusal, "• Ran pytest test/auth.py", "  └ 4 passed", "", *DISABLED_REFUSAL
+        )
+        provider = footer_provider()
+        assert provider.get_status_from_screen(frame) == TerminalStatus.COMPLETED
+        assert provider.extract_last_message_from_script("\n".join(frame)) == "\n".join(
+            DISABLED_REFUSAL
+        )
+
+    def test_identical_retry_after_a_refusal_waits(self):
+        """The same message refused again can't be told apart from the old turn on
+        screen, so it reads UNKNOWN, which keeps the terminal's last status."""
+        prompt = "Review the security patch."
+        refusal = [
+            "ⓘ This content can’t be shown",
+            "  We take extra care with some cybersecurity requests.",
+            "  Apply for Daybreak: https://openai.com/form/enterprise-trusted-access-for-cyber/",
+        ]
+        block = [f"› {prompt}", *refusal]
+        earlier = ["› earlier task", "• earlier answer", "  Worked for 2s • 4:10 PM"]
+        # The pr-review F2 frame: a multi-line message whose old echo scrolled off.
+        message = "Review the patch.\nCheck auth.\nReport findings."
+        echo = ["› Review the patch.", "  Check auth.", "  Report findings."]
+        cases = [
+            (prompt, screen(*block), screen(*block, *block)),
+            (prompt, screen(*block, *block), screen(*block, *block, *block)),
+            (prompt, screen(*earlier, *block, *block), screen(*block, *block, *block)),
+            (prompt, screen(*block), screen(*block, f"› {prompt}", "  Worked for 1s • 4:20 PM")),
+            (
+                message,
+                screen("  Worked for 2s • 4:10 PM", *echo, *refusal),
+                screen(echo[-1], *refusal, *echo, *refusal),
+            ),
+        ]
+        for msg, baseline_frame, frame in cases:
+            provider = footer_provider()
+            with patch("cli_agent_orchestrator.providers.codex.get_backend") as get_backend:
+                get_backend.return_value.get_history.return_value = "\n".join(baseline_frame)
+                provider.notify_status_buffer_reset(1)
+                provider.mark_input_received()
+                provider.record_dispatched_message(msg)
+            assert provider.get_status_from_screen(frame) == TerminalStatus.UNKNOWN
+
+    def test_daybreak_disabled_picker_is_waiting_user_answer(self):
+        """Notice::Disabled renders the refusal cell and opens an interactive enable picker;
+        CAO must report WAITING_USER_ANSWER so queued inbox text is never typed into it."""
+        disabled_refusal = DISABLED_REFUSAL
+        picker = [
+            "  Turn on Daybreak for your next request?",
+            "",
+            "",
+            "› 1. Enable Daybreak",
+            "  2. Not now",
+            "",
+            "  enter select · esc back",
+        ]
+
+        # Picker without status bar
+        no_bar = [*TASK, *disabled_refusal, "", *picker]
+        assert (
+            footer_provider().get_status_from_screen(no_bar) == TerminalStatus.WAITING_USER_ANSWER
+        )
+
+        # Picker with status bar drawn underneath
+        with_bar = [*TASK, *disabled_refusal, "", *picker, STATUS_BAR]
+        assert (
+            footer_provider().get_status_from_screen(with_bar) == TerminalStatus.WAITING_USER_ANSWER
+        )
+
+        # Tool output + refusal + picker
+        after_tool = [
+            *TASK,
+            "• Ran git diff --stat",
+            "  └ 3 files changed",
+            "",
+            *disabled_refusal,
+            "",
+            *picker,
+        ]
+        assert (
+            footer_provider().get_status_from_screen(after_tool)
+            == TerminalStatus.WAITING_USER_ANSWER
+        )
+
+        # With dispatch attribution active
+        provider = footer_provider()
+        with patch("cli_agent_orchestrator.providers.codex.get_backend") as get_backend:
+            get_backend.return_value.get_history.return_value = "\n".join(
+                screen("› prev", "• ok", "  Worked for 1s • 4:18 PM")
+            )
+            provider.notify_status_buffer_reset(1)
+            provider.mark_input_received()
+            provider.record_dispatched_message("Explain the bug")
+        assert provider.get_status_from_screen(with_bar) == TerminalStatus.WAITING_USER_ANSWER
+
+        # Once dismissed back to idle composer, Disabled refusal still completes cleanly
+        dismissed = screen(*TASK, *disabled_refusal)
+        assert footer_provider().get_status_from_screen(dismissed) == TerminalStatus.COMPLETED
+
+    @pytest.mark.parametrize(
+        "hint",
+        [
+            "enter select · esc back",
+            "tab select · esc back",
+            "ctrl+j select · q back",
+            "^J select · ctrl+x g back",
+            "shift+back tab select · esc back",
+        ],
+    )
+    def test_daybreak_picker_with_remapped_keys_is_waiting_user_answer(self, hint):
+        """Codex draws the picker hint from the user's keymap."""
+        picker = [
+            "  Turn on Daybreak for your next request?",
+            "",
+            "",
+            "› 1. Enable Daybreak",
+            "  2. Not now",
+            "",
+            f"  {hint}",
+        ]
+        frame = [*TASK, *DISABLED_REFUSAL, "", *picker]
+        for rows in (frame, [*frame, STATUS_BAR]):
+            assert (
+                footer_provider().get_status_from_screen(rows) == TerminalStatus.WAITING_USER_ANSWER
+            )
+
+    @pytest.mark.parametrize(
+        "rows",
+        [
+            ("  Turn on Daybreak for your next request?",),
+            ("  Turn on Daybreak for your next request?", "", "", "› 1. Enable Daybreak"),
+            ("  Turn on Daybreak for your next",),
+            ("  Turn on Daybreak for your next", "  request?", "", "", "› 1. Enable Day"),
+            ("› 1. Enable Daybreak",),
+            ("› 1. Enable Daybreak", "  2. Not now"),
+            ("› 1.",),
+        ],
+    )
+    def test_refusal_does_not_end_turn_while_picker_is_drawn(self, rows):
+        """Codex draws the picker after the refusal, so a frame can end on its
+        title or first option, which also reads as a composer row."""
+        provider = _attributed(screen(*_HISTORY))
+        frame = [*_HISTORY, *_BLOCK, "", *rows]
+        assert provider.get_status_from_screen(frame) != TerminalStatus.COMPLETED
+        assert provider.get_status_from_screen([*frame, STATUS_BAR]) != TerminalStatus.COMPLETED
+
+    @pytest.mark.parametrize(
+        "rows",
+        [
+            ("› 1. Next step",),
+            ("› Turn on Daybreak",),
+            ("› 2",),
+            ("  1. Check the scope.", "  Turn on Daybreak to continue.", "", "›"),
+        ],
+    )
+    def test_only_the_pickers_own_rows_hold_a_refusal_back(self, rows):
+        """A draft in the composer, or a refusal body row that numbers or
+        mentions Daybreak, is not the picker."""
+        provider = _attributed(screen(*_HISTORY))
+        frame = [*_HISTORY, *_BLOCK, "", *rows]
+        assert provider.get_status_from_screen(frame) == TerminalStatus.COMPLETED
+        assert provider.get_status_from_screen([*frame, STATUS_BAR]) == TerminalStatus.COMPLETED
+
+    def test_first_refusal_with_the_echo_scrolled_off_completes(self):
+        """With no refusal on screen before the dispatch, a refusal on screen
+        now is new even when the echo above it has scrolled off."""
+        provider = _attributed(screen(*_HISTORY))
+        assert provider.get_status_from_screen(screen(*_HISTORY)) == TerminalStatus.PROCESSING
+        refusal = list(_BLOCK[1:])
+        assert provider.get_status_from_screen(screen(*refusal)) == TerminalStatus.COMPLETED
+        assert provider.get_status_from_screen([*refusal, COMPOSER]) == TerminalStatus.COMPLETED
+
+    @pytest.mark.parametrize("capture", [RuntimeError("tmux gone"), ""], ids=["failed", "empty"])
+    def test_refusal_waits_without_a_pre_dispatch_read(self, capture):
+        """Without that read the old refusal on screen can't be told from a new
+        one, so the turn waits. A pane CAO never sent to ends on a refusal."""
+        frame = screen(*_HISTORY, *_BLOCK)
+        provider = footer_provider()
+        with patch("cli_agent_orchestrator.providers.codex.get_backend") as get_backend:
+            get_backend.return_value.get_history.side_effect = [capture]
+            provider.notify_status_buffer_reset(1)
+            provider.mark_input_received()
+            provider.record_dispatched_message("Run the auth tests.")
+        assert provider.get_status_from_screen(frame) != TerminalStatus.COMPLETED
+        assert footer_provider().get_status_from_screen(frame) == TerminalStatus.COMPLETED
+
+    def test_refusal_waits_while_the_pre_dispatch_read_is_taken(self):
+        """A status read between marking the dispatch and installing its read
+        sees the old refusal."""
+        frame = screen(*_HISTORY, *_BLOCK)
+        provider = footer_provider()
+        during = []
+
+        def get_history(*args, **kwargs):
+            during.append(provider.get_status_from_screen(frame))
+            return "\n".join(frame)
+
+        with patch("cli_agent_orchestrator.providers.codex.get_backend") as get_backend:
+            get_backend.return_value.get_history.side_effect = get_history
+            provider.notify_status_buffer_reset(1)
+            provider.mark_input_received()
+            provider.record_dispatched_message("Run the auth tests.")
+        assert during == [TerminalStatus.UNKNOWN]
+
+    def test_a_read_taken_mid_redraw_still_shows_the_old_refusal(self):
+        """Without the composer in the read, its body stops above the echo, but
+        the refusal under it still counts."""
+        provider = _attributed([*_HISTORY, *_BLOCK], "Run the auth tests.")
+        assert provider.get_status_from_screen(screen(*_HISTORY, *_BLOCK)) != (
+            TerminalStatus.COMPLETED
+        )
+
+    def test_refusal_needs_the_composer_under_it(self):
+        """Codex writes the refusal before it draws the bottom pane, which may be
+        the picker, so a frame with nothing under the refusal has not ended."""
+        provider = _attributed(screen(*_HISTORY))
+        assert provider.get_status_from_screen([*_HISTORY, *_BLOCK]) != TerminalStatus.COMPLETED
+        # The echo above the refusal is not the composer.
+        no_composer = [*_HISTORY, *_BLOCK, STATUS_BAR]
+        assert provider.get_status_from_screen(no_composer) != TerminalStatus.COMPLETED
+        assert (
+            provider.get_status_from_screen([*_HISTORY, *_BLOCK, COMPOSER])
+            == TerminalStatus.COMPLETED
+        )
+
+    def test_clipped_status_bar_daybreak_extraction_and_trailing_notice_cutoff(self):
+        """With the status bar clipped, extraction excludes the trailing idle composer
+        while preserving genuine submitted prompts, and stops before trailing notices."""
+        daybreak = [
+            "ⓘ This content can’t be shown",
+            "  We take extra care with some cybersecurity requests.",
+            "  Apply for Daybreak: https://openai.com/form/enterprise-trusted-access-for-cyber/",
+        ]
+        provider = footer_provider()
+
+        # Bare refusal + clipped composer (no status bar)
+        bare_clipped = "\n".join([*TASK, *daybreak, COMPOSER])
+        assert provider.extract_last_message_from_script(bare_clipped) == "\n".join(daybreak)
+
+        # Tool call + refusal + clipped composer (must return refusal, not earlier tool output)
+        tool_clipped = "\n".join(
+            [*TASK, "• Ran git diff --stat", "  └ 10 files changed", "", *daybreak, COMPOSER]
+        )
+        assert provider.extract_last_message_from_script(tool_clipped) == "\n".join(daybreak)
+
+        # Scrolled refusal (no user prompt) + clipped composer (fallback branch)
+        scrolled_clipped = "\n".join([*daybreak, COMPOSER])
+        assert provider.extract_last_message_from_script(scrolled_clipped) == "\n".join(daybreak)
+
+        # Trailing column-0 notices (e.g. usage warnings) after the refusal are not swallowed
+        with_trailing_notices = "\n".join(
+            screen(
+                *TASK,
+                *daybreak,
+                "",
+                "⚠ Approaching weekly usage limit (85% used).",
+                "ⓘ Context compacted.",
+            )
+        )
+        extracted = provider.extract_last_message_from_script(with_trailing_notices)
+        assert extracted == "\n".join(daybreak)
+        assert "Approaching weekly usage limit" not in extracted
+        assert "Context compacted" not in extracted
+
+        # Nor is an indented bottom-pane row after a blank row
+        with_background = "\n".join(
+            screen(
+                *TASK,
+                *daybreak,
+                "",
+                "  1 background terminal running · /ps to view · /stop to close",
+            )
+        )
+        assert provider.extract_last_message_from_script(with_background) == "\n".join(daybreak)
+
+        # An indented row is reply text, even when it reads like a suggestion
+        quoted = "\n".join([*TASK, "• Copy this line:", "  › Explain this codebase"])
+        assert provider.extract_last_message_from_script(quoted).endswith("› Explain this codebase")
+
+        # Genuine submitted prompt after an earlier refusal must NOT be stripped as an idle composer
+        pending_next_turn = "\n".join([*TASK, *daybreak, "› Follow-up question"])
+        with pytest.raises(ValueError):
+            provider.extract_last_message_from_script(pending_next_turn)
+
+        # Even if the user literally submitted text matching a built-in suggestion placeholder,
+        # dispatch attribution preserves it as a submitted prompt rather than returning the stale refusal
+        dispatched_suggestion = footer_provider()
+        with patch("cli_agent_orchestrator.providers.codex.get_backend") as get_backend:
+            get_backend.return_value.get_history.return_value = "\n".join(screen(*TASK, *daybreak))
+            dispatched_suggestion.notify_status_buffer_reset(1)
+            dispatched_suggestion.mark_input_received()
+            dispatched_suggestion.record_dispatched_message("Explain this codebase")
+        clipped_submitted = "\n".join([*TASK, *daybreak, "› Explain this codebase"])
+        with pytest.raises(ValueError):
+            dispatched_suggestion.extract_last_message_from_script(clipped_submitted)
+
+    def test_reflowed_stale_refusal_frame_does_not_complete(self):
+        """Resizing the pane over the old refused turn must not complete the next one."""
+        apply_refusal = [
+            "ⓘ This content can’t be shown",
+            "  We take extra care with some cybersecurity requests.",
+            "  Apply for Daybreak: https://openai.com/form/enterprise-trusted-access-for-cyber/",
+        ]
+
+        # 1. Resized stale frame wrapping tool output and splitting a long URL mid-word must NOT complete
+        baseline_wide = screen(
+            *TASK,
+            "• Ran pytest test/auth/session_revocation_guard_test.py",
+            "  └ 4 passed in auth verification suite",
+            "",
+            *apply_refusal,
+        )
+        stale_narrow = screen(
+            *TASK,
+            "• Ran pytest test/auth/session_",
+            "  revocation_guard_test.py",
+            "  └ 4 passed in auth",
+            "    verification suite",
+            "",
+            "ⓘ This content can’t be shown",
+            "  We take extra care with some",
+            "  cybersecurity requests.",
+            "  Apply for Daybreak: https://openai.com/form/",
+            "  enterprise-trusted-access-for-cyber/",
+        )
+        provider_resize = footer_provider()
+        with patch("cli_agent_orchestrator.providers.codex.get_backend") as get_backend:
+            get_backend.return_value.get_history.return_value = "\n".join(baseline_wide)
+            provider_resize.notify_status_buffer_reset(1)
+            provider_resize.mark_input_received()
+            provider_resize.record_dispatched_message("Run the next suite.")
+        assert provider_resize.get_status_from_screen(stale_narrow) == TerminalStatus.PROCESSING
+
+        # 1b. Expanding the viewport above a clipped baseline (`└ 4 passed`) reveals old header
+        #     without adding new output and must NOT complete
+        clipped_baseline = screen("  └ 4 passed", "", *apply_refusal)
+        expanded_stale = screen("• Ran pytest test/a.py", "  └ 4 passed", "", *apply_refusal)
+        provider_expand = footer_provider()
+        with patch("cli_agent_orchestrator.providers.codex.get_backend") as get_backend:
+            get_backend.return_value.get_history.return_value = "\n".join(clipped_baseline)
+            provider_expand.notify_status_buffer_reset(1)
+            provider_expand.mark_input_received()
+            provider_expand.record_dispatched_message("Run the next suite.")
+        assert provider_expand.get_status_from_screen(expanded_stale) == TerminalStatus.PROCESSING
 
     def test_raw_stream_keeps_the_older_rules(self):
         """With CAO_PYTE_STATUS=false the raw stream is parsed. It keeps every

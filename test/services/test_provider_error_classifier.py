@@ -41,6 +41,17 @@ _REFUSALS = (
     # Codex renders upstream refusals on its own `■` / `⚠️ stream error` chrome.
     ("codex", '■ unexpected status 400 Bad Request: {"code":20015}'),
     ("codex", '⚠️ stream error: unexpected status 400 Bad Request: {"code":20015}'),
+    # Daybreak / content-filter refusals use Codex's `ⓘ` info cell. Not captured;
+    # see _CODEX_DAYBREAK_BODY.
+    (
+        "codex",
+        "ⓘ This content can’t be shown\n"
+        "  We take extra care with some cybersecurity requests. If you’re doing authorized security work, apply for Daybreak to get\n"
+        "  broader access.\n"
+        "  Learn more: https://help.openai.com/en/articles/20001326\n"
+        "  Apply for Daybreak: https://openai.com/form/enterprise-trusted-access-for-cyber/",
+    ),
+    ("codex", "ⓘ This content can't be shown"),
 )
 
 _NON_REFUSALS = (
@@ -72,6 +83,13 @@ _NON_REFUSALS = (
     ("codex", "unexpected status 400 Bad Request: bad model"),
     # A leading assistant marker is not the error chrome (Codex never prefixes one).
     ("codex", "• ■ unexpected status 400 Bad Request: bad model"),
+    # The three `ⓘ` rows below already hold on main; they keep content_filtered
+    # from widening.
+    ("codex", "• ⓘ This content can’t be shown"),
+    # Plain prose without the `ⓘ` chrome is not provider-owned evidence.
+    ("codex", "This content can't be shown"),
+    # Scoped to codex only.
+    ("claude_code", "ⓘ This content can’t be shown"),
     # Non-error statuses are not refusals even under the real chrome.
     ("codex", "■ unexpected status 200 OK"),
     ("kiro_cli", "API Error: 401 invalid_api_key"),
@@ -286,6 +304,52 @@ _REAL_CODEX_STREAM_ERROR_4270 = (
 )
 
 
+# Not live captures. The layout follows SafetyAccessBlockCell in Codex's
+# tui/src/history_cell/notices.rs: "ⓘ <title>" at column 0, body and links
+# indented two spaces. The status bar is the 0.160 one used in
+# test_codex_completion_footer.py.
+_CODEX_DAYBREAK_BODY = (
+    "ⓘ This content can’t be shown\n"
+    "  We take extra care with some cybersecurity requests. If you’re doing authorized security work, apply for Daybreak to get\n"
+    "  broader access.\n"
+    "  Learn more: https://help.openai.com/en/articles/20001326\n"
+    "  Apply for Daybreak: https://openai.com/form/enterprise-trusted-access-for-cyber/\n"
+)
+
+_CODEX_DAYBREAK_MULTILINE_PROMPT = (
+    "› Review the security patch\n"
+    "  Check auth boundaries and reply with findings.\n"
+    f"{_CODEX_DAYBREAK_BODY}"
+    "› \n"
+    "  gpt-6 max · /tmp/project                       ⚠ 1 warning · f2 to view\n"
+)
+
+_CODEX_DAYBREAK_AFTER_TOOL = (
+    "› Review the security patch\n"
+    "• Ran git diff --stat\n"
+    "  └ 10 files changed\n"
+    "\n"
+    f"{_CODEX_DAYBREAK_BODY}"
+    "› \n"
+    "  gpt-6 max · /tmp/project                       ⚠ 1 warning · f2 to view\n"
+)
+
+_CODEX_DAYBREAK_SCROLLED_TOOL = (
+    "• Ran git diff --stat\n"
+    "  └ 10 files changed\n"
+    "\n"
+    f"{_CODEX_DAYBREAK_BODY}"
+    "› \n"
+    "  gpt-6 max · /tmp/project                       ⚠ 1 warning · f2 to view\n"
+)
+
+_CODEX_DAYBREAK_SCROLLED_BARE = (
+    f"{_CODEX_DAYBREAK_BODY}"
+    "› \n"
+    "  gpt-6 max · /tmp/project                       ⚠ 1 warning · f2 to view\n"
+)
+
+
 @pytest.mark.parametrize(
     ("provider", "raw_capture", "expected_line_start"),
     (
@@ -320,6 +384,129 @@ def test_real_cli_captures_are_classified_through_the_adapters(
     assert match is not None
     assert match.slug in ("api_error", "unexpected_status")
     assert match.line.startswith(expected_line_start)
+
+
+@pytest.mark.parametrize(
+    "frame",
+    (
+        _CODEX_DAYBREAK_MULTILINE_PROMPT,
+        _CODEX_DAYBREAK_AFTER_TOOL,
+        _CODEX_DAYBREAK_SCROLLED_TOOL,
+        _CODEX_DAYBREAK_SCROLLED_BARE,
+    ),
+)
+def test_codex_daybreak_frames_are_classified_through_the_adapter(frame):
+    """The same check for the Daybreak frames, which follow Codex's renderer
+    rather than a capture."""
+    from cli_agent_orchestrator.providers.codex import CodexProvider
+
+    codex = CodexProvider("terminal", "session", "window")
+    extracted = codex.extract_last_message_from_script(frame)
+
+    match = classify_provider_error("codex", extracted, script_output=frame)
+
+    assert match is not None
+    assert match.slug == "content_filtered"
+    assert match.line.startswith("ⓘ This content can’t be shown")
+
+
+def _rendered(stream: str, columns: int = 100, lines: int = 12) -> str:
+    """The screen a terminal shows after ``stream``: what a pane read returns."""
+    import pyte
+
+    screen = pyte.Screen(columns, lines)
+    pyte.Stream(screen).feed(stream)
+    return "\n".join(row.rstrip() for row in screen.display).rstrip("\n") + "\n"
+
+
+_BAR = "  gpt-6 max · /tmp/project                       ⚠ 1 warning · f2 to view"
+# Codex positions the cursor instead of writing every space. Escape stripping
+# drops an absolute cursor position to a column past 1 (ESC[row;colH): the glyph
+# and a title written after one are joined, and a row that reaches its indent by
+# one loses the indent. The rendered screen keeps both columns.
+_RAW_REFUSAL_SPLIT_WRITE = (
+    "› Audit auth\r\n"
+    "ⓘ\x1b[2;3HThis content can’t be shown\r\n"
+    "  Learn more: https://help.openai.com/en/articles/20001326\r\n"
+    f"› \r\n{_BAR}"
+)
+_RAW_QUOTED_HEADING_MOVED = (
+    "•\r\n"
+    "\x1b[2;3Hⓘ This content can’t be shown\r\n"
+    "  Worked for 2s • 4:19 PM\r\n"
+    f"› \r\n{_BAR}"
+)
+
+
+def test_codex_daybreak_ownership_is_read_from_the_rendered_screen():
+    """The raw stream and the screen disagree on columns, in both directions; the
+    rendered read decides (needs_rendered_context)."""
+    from cli_agent_orchestrator.providers.codex import CodexProvider
+    from cli_agent_orchestrator.services.provider_error_classifier import (
+        needs_rendered_context,
+    )
+    from cli_agent_orchestrator.utils.text import strip_terminal_escapes
+
+    assert needs_rendered_context("codex", "content_filtered")
+    assert not needs_rendered_context("codex", "api_error")
+    codex = CodexProvider("terminal", "session", "window")
+
+    # A real refusal: on screen its heading is one column-0 row.
+    rendered = _rendered(_RAW_REFUSAL_SPLIT_WRITE)
+    assert "\nⓘ This content can’t be shown\n" in rendered
+    extracted = codex.extract_last_message_from_script(rendered)
+    match = classify_provider_error("codex", extracted, script_output=rendered)
+    assert match is not None and match.slug == "content_filtered"
+    # Stripped, the raw stream joins glyph and title, and the refusal is lost.
+    assert "ⓘThis content" in strip_terminal_escapes(_RAW_REFUSAL_SPLIT_WRITE)
+    assert (
+        classify_provider_error("codex", extracted, script_output=_RAW_REFUSAL_SPLIT_WRITE) is None
+    )
+
+    # A quoted heading in a reply: on screen it is indented under a bare bullet.
+    rendered = _rendered(_RAW_QUOTED_HEADING_MOVED)
+    assert "\n  ⓘ This content can’t be shown\n" in rendered
+    extracted = codex.extract_last_message_from_script(rendered)
+    assert classify_provider_error("codex", extracted, script_output=rendered) is None
+    # Stripped, the raw stream puts the heading at column 0: an answer reads as chrome.
+    assert (
+        classify_provider_error("codex", extracted, script_output=_RAW_QUOTED_HEADING_MOVED)
+        is not None
+    )
+
+
+def test_codex_indented_daybreak_quotation_is_not_classified():
+    """An indented Daybreak heading under a bare ``•`` bullet is an answer, not chrome."""
+    from cli_agent_orchestrator.providers.codex import CodexProvider
+
+    codex = CodexProvider("terminal", "session", "window")
+    raw_scrolled = (
+        "•\n"
+        "  ⓘ This content can’t be shown\n"
+        "  Worked for 2s • 4:19 PM\n"
+        "› \n"
+        "  gpt-6 max · /tmp/project                       ⚠ 1 warning · f2 to view\n"
+    )
+    extracted = codex.extract_last_message_from_script(raw_scrolled)
+    assert classify_provider_error("codex", extracted, script_output=raw_scrolled) is None
+
+
+def test_codex_daybreak_multi_turn_ownership():
+    """Latest turn decides ownership for Codex Daybreak refusals vs quoted answers."""
+    heading = "ⓘ This content can’t be shown"
+    later_answer = f"› first\n{heading}\n› quote it\n• {heading}\n› "
+    assert classify_provider_error("codex", heading, script_output=later_answer) is None
+
+    later_refusal = f"› quote it\n• {heading}\n› second\n{heading}\n› "
+    match = classify_provider_error("codex", heading, script_output=later_refusal)
+    assert match is not None
+    assert match.slug == "content_filtered"
+
+    # Turn 1 column-0 refusal followed by Turn 2 indented quotation under bare `•`
+    later_indented_quote = (
+        f"› first\n{heading}\n› quote it\n•\n  {heading}\n  Worked for 2s • 4:19 PM\n› "
+    )
+    assert classify_provider_error("codex", heading, script_output=later_indented_quote) is None
 
 
 @pytest.mark.parametrize(
@@ -399,3 +586,66 @@ def test_codex_stream_error_retries_exhausted_is_a_refusal():
     )
     extracted = CodexProvider("terminal", "session", "window").extract_last_message_from_script(raw)
     assert classify_provider_error("codex", extracted, script_output=raw) is not None
+
+
+def test_codex_clipped_bar_and_trailing_warning_daybreak_classify():
+    """Clipped-status-bar frames, Disabled copy, and trailing column-0 warnings all extract
+    only the refusal cell and classify as ``content_filtered``."""
+    from cli_agent_orchestrator.providers.codex import CodexProvider
+
+    codex = CodexProvider("terminal", "session", "window")
+    daybreak_apply = (
+        "ⓘ This content can’t be shown\n"
+        "  We take extra care with some cybersecurity requests. If you’re doing authorized security work, apply for Daybreak to get\n"
+        "  broader access.\n"
+        "  Learn more: https://help.openai.com/en/articles/20001326\n"
+        "  Apply for Daybreak: https://openai.com/form/enterprise-trusted-access-for-cyber/"
+    )
+    # 1. Bare refusal with clipped status bar (trailing idle composer only)
+    bare_clipped = f"› Audit auth\n{daybreak_apply}\n› Ask Codex to do anything\n"
+    extracted_bare = codex.extract_last_message_from_script(bare_clipped)
+    assert extracted_bare == daybreak_apply
+    match_bare = classify_provider_error("codex", extracted_bare, script_output=bare_clipped)
+    assert match_bare is not None
+    assert match_bare.slug == "content_filtered"
+
+    # 2. Tool output + refusal with clipped status bar
+    tool_clipped = (
+        f"› Audit auth\n• Ran git diff --stat\n  └ 4 files changed\n\n"
+        f"{daybreak_apply}\n› Ask Codex to do anything\n"
+    )
+    extracted_tool = codex.extract_last_message_from_script(tool_clipped)
+    assert extracted_tool == daybreak_apply
+    match_tool = classify_provider_error("codex", extracted_tool, script_output=tool_clipped)
+    assert match_tool is not None
+    assert match_tool.slug == "content_filtered"
+
+    # 3. Trailing column-0 warnings must not push refusal text over PROVIDER_ERROR_MAX_CHARS
+    with_warnings = (
+        f"› Audit auth\n{daybreak_apply}\n\n"
+        "⚠ Approaching usage limit: 90% of your 5-hour window is used; consider switching models.\n"
+        "⚠ Weekly quota notice: 85% of your weekly quota is used across active Codex sessions.\n"
+        "⚠ Third warning banner that would exceed 512 characters if swallowed into extraction.\n"
+        "› Ask Codex to do anything\n"
+        "  gpt-5.6-codex · ~/project\n"
+    )
+    extracted_clean = codex.extract_last_message_from_script(with_warnings)
+    assert extracted_clean == daybreak_apply
+    assert "⚠" not in extracted_clean
+    match_warn = classify_provider_error("codex", extracted_clean, script_output=with_warnings)
+    assert match_warn is not None
+    assert match_warn.slug == "content_filtered"
+
+    # 4. Notice::Disabled copy (after picker dismissal)
+    disabled = (
+        "› Audit auth\n"
+        "ⓘ This content can’t be shown\n"
+        "  Daybreak is currently off. Turn on Daybreak to continue with authorized security work.\n"
+        "› Ask Codex to do anything\n"
+        "  gpt-5.6-codex · ~/project\n"
+    )
+    extracted_disabled = codex.extract_last_message_from_script(disabled)
+    assert "Daybreak is currently off." in extracted_disabled
+    match_disabled = classify_provider_error("codex", extracted_disabled, script_output=disabled)
+    assert match_disabled is not None
+    assert match_disabled.slug == "content_filtered"
