@@ -8,7 +8,7 @@ You run it twice: once with CAO on a remote machine, and once with CAO and the a
 
 **You need:**
 
-- A Mac with the Herdr app 0.1.16 or later. Your normal Herdr window can stay open: the checklist never changes it.
+- A Mac with the Herdr app 0.1.16 or later (0.1.20 changed the shape of Herdr's own layout; the installer handles both). Your normal Herdr window can stay open: the checklist never changes it.
 - `hc` 0.1.21 or later and `jq` on the Mac. Check with `hc --version` and `jq --version`.
 - A CAO host you can reach with `ssh` (remote run), with `uv`, a checkout of this repository, and `hc` 0.1.21 or later on it. The checklist starts its own scratch cao-server there (B0), on the `herdr-app` backend with no auth token, so it never stops or freezes the server your real agents use.
 - `herdr-app` on the Mac. Check with `which herdr-app`. The Herdr app puts it, and `hc`, in `~/.local/bin` as links.
@@ -165,7 +165,8 @@ Check the code with `echo $?` right after the command.
 | C69 | The top-left of the sidebar shows the CAO mark and says CAO, with the search and fold buttons | | | |
 | C70 | An agent that waits on the workers it assigned shows the waiting mark and "waiting on N workers", not done or Replied, until the reply arrives | | | |
 | C71 | Cmd-Tab, the Dock and Mission Control name the window CAO, with the CAO icon; Herdr's own window still says Herdr | | | |
-| C72 | The left sidebar folds to a rail and back; the rail's rows, its `»`, and a dragged edge | | | |
+| C72 | A copy Herdr's updater replaced is moved aside and rebuilt by the launcher before the window opens | | | |
+| C73 | The left sidebar folds to a rail and back; the rail's rows, its `»`, and a dragged edge | | | |
 | U01 | Esc, Enter and Tab arrive in the dialog | | | |
 | U02 | Textarea change events and `set_value` | | | |
 | U03 | `randomUUID`, clipboard, and timers | | | |
@@ -351,10 +352,10 @@ HC_SESSION="$CHK_CORE" chk_hc machine ls
 ```
 
 - **You should see:**
-  - `ls`: `cao-window-install.json`, `layouts`, `mods`, `shared.json` (and `settings.json` when your main home has one, and `themes` when that `settings.json` names a theme your main home has), and in `mods`: `cao-window-brand`, `cao-window-panel`, `cao-window-side`, `cao-window-status`, `cao-window-tabs`. There is no `cao-window-toast` folder.
+  - `ls`: `app-copy` (when the installer made the app copy), `cao-window-install.json`, `layouts`, `mods`, `shared.json` (and `settings.json` when your main home has one, and `themes` when that `settings.json` names a theme your main home has), and in `mods`: `cao-window-brand`, `cao-window-panel`, `cao-window-side`, `cao-window-status`, `cao-window-tabs`. There is no `cao-window-toast` folder.
   - `shared.json`: `"layout": "cao-window"` and `"frame.welcomed": "finished"`.
   - The manifest: `home` is your `$CHK_HOME`, `core` is `caocheck`, `machine` is `cao`, `caoCore` is `caochk`, `caoSshHost` is your host (or `local` is `true`), `app` is `/Applications/Herdr.app`, and `props` holds `machine`, `caoPort` (9890), `talkableProfiles`, `hiddenRootProfiles`, `quietMinutes`, `holdMaxSeconds`, `draftProfile`, `draftProviders`, and `contextPercentRegex`.
-  - The file count: 93 on a first install without a copied `settings.json`, 94 with one (95 when a theme file is copied too); three of them are the side mod's own drawings (`crown.svg`, `pin-filled.svg`, `pin-tilted.svg`), two the tabs mod's button icons (`flows.svg`, `workflows.svg`), and eighteen are the brand mod's folder (`mod.json`, `main.js`, the fourteen shared modules and the two drawings of the CAO mark, `cao-mark.svg` and `cao-mark-dark.svg`). A different number is only a note. A missing launcher or layout entry is a FAIL.
+  - The file count: 93 on a first install without a copied `settings.json`, 94 with one (95 when a theme file is copied too), and two more on macOS when the installer made the app copy (`app-copy/app-copy.sh` and `app-copy/CAO.icns`, which the launcher uses to rebuild the copy); three of them are the side mod's own drawings (`crown.svg`, `pin-filled.svg`, `pin-tilted.svg`), two the tabs mod's button icons (`flows.svg`, `workflows.svg`), and eighteen are the brand mod's folder (`mod.json`, `main.js`, the fourteen shared modules and the two drawings of the CAO mark, `cao-mark.svg` and `cao-mark-dark.svg`). A different number is only a note. A missing launcher or layout entry is a FAIL.
   - `hc machine ls` in the scratch core lists exactly one machine, `cao`. You ran it with `chk_hc`, so this is the window's core and not your main one.
 - **Broken means:** a `cao-window-toast` folder (the switch is off by default), a machine other than `cao`, or the main home named in the manifest.
 
@@ -1137,7 +1138,7 @@ Click `+` in the **Sessions** header, choose a profile and a working directory, 
 - **Do:** look at the **Sessions** block with the supervisor session (C0) and one more session, and with one worker blocked (C10) if you have one.
 - **You should see:** one line for each session, and no line for an agent or a worker. Each line is a small rounded badge with the first letter or digit of the session's name after its `cao-` prefix (`cao-aria-...` shows `A`, `cao-ws-...` shows `W`; the letters differ between sessions, not all `C`; the size, radius, bold letter and colours of a space in the normal Herdr window's Spaces list: compare them), then the session's name, then, when one applies, the orange `!` square of needs you (a session with a blocked terminal) or a green dot (a talkable agent has replied and the status mark below does not already show it), then at the right end the status mark of the session's first talkable agent (drawn as Herdr's own Agents list draws it: a spinning arc for working, a filled dot in green for replied, an orange `!` square for needs you and for error; an idle or done agent whose turn you have seen and a state Herdr does not know show an empty slot, where Herdr's own list draws a ring or a dot). The names are in the regular weight of your `font_weight` setting, as the rows of the normal Herdr window's Spaces and Agents lists (compare them side by side: ours must not look bolder); the block titles `Sessions` and `Agents` are the medium weight like Herdr's `Agents` heading. Two sessions never share a badge colour until all six colours are in use; a session keeps its colour after a restart. There is no state word on the line; hold the pointer on the line for half a second and the tooltip reads `<session>: done` (or idle, working, replied, needs you). A session with a blocked terminal is listed first. A recorded Draft with AI author session shows the tag `draft` and no extra mark. Click a line: its first talkable agent shows in the pane, and the line is highlighted.
 - **Broken means:** a worker listed under a session line, the needs-you mark missing for a blocked session, a word such as `Asking` or `Replied` drawn on a row, or a click that selects but leaves the pane on another terminal.
-- **Long lines:** make the sidebar narrow, but not narrower than 200 px (drag its edge; it starts at 268; under 200 px it is the rail, C72). Every row stays one line: a long session name ends in `…` and its tooltip has the whole name; the marks before the state mark, and `stuck?` with the label `heuristic`, are fully drawn and the name gives way to them. (C62 checks the same at every width.)
+- **Long lines:** make the sidebar narrow, but not narrower than 200 px (drag its edge; it starts at 268; under 200 px it is the rail, C73). Every row stays one line: a long session name ends in `…` and its tooltip has the whole name; the marks before the state mark, and `stuck?` with the label `heuristic`, are fully drawn and the name gives way to them. (C62 checks the same at every width.)
 - **Report back:** a row that wraps onto a second line, or a mark or label that is cut.
 
 ### C48 The New session control
@@ -1232,7 +1233,7 @@ Needs the author profile of C22 (`chk-draft-author`), installed in the window.
 
 ### C62 No label is clipped at the narrowest widths
 
-- **Do:** make the window as narrow as the layout allows, then check four places. (1) The right sidebar at its smallest width (280 px): open `Schedules`, open a schedule with a long name, and read its Runs note and the rows of the list. (2) The Sessions block at its narrowest full width (200 px; under that it is the rail, C72): find a session whose line holds the needs-you mark and, for a worker that is quiet, the hint `stuck?` with its label `heuristic`; if there is none, use a session with a long name. (3) The Agents block at 200 px: select a session started by a schedule (`Started by schedule <name>` with the label `inferred from the session name`). (4) Make the window as small as Herdr allows (480 by 320) and open New session (the `+` in the Sessions header), then `Schedules` and `+` with a Draft description filled so that a field shows the `AI` mark, then a confirmation with a long button label (`Create and enable...`).
+- **Do:** make the window as narrow as the layout allows, then check four places. (1) The right sidebar at its smallest width (280 px): open `Schedules`, open a schedule with a long name, and read its Runs note and the rows of the list. (2) The Sessions block at its narrowest full width (200 px; under that it is the rail, C73): find a session whose line holds the needs-you mark and, for a worker that is quiet, the hint `stuck?` with its label `heuristic`; if there is none, use a session with a long name. (3) The Agents block at 200 px: select a session started by a schedule (`Started by schedule <name>` with the label `inferred from the session name`). (4) Make the window as small as Herdr allows (480 by 320) and open New session (the `+` in the Sessions header), then `Schedules` and `+` with a Draft description filled so that a field shows the `AI` mark, then a confirmation with a long button label (`Create and enable...`).
 - **You should see:** every honesty label and every mark whole. In the right sidebar and the dialog a label that does not fit on the line of its value continues on the next line of the same row, and a long name wraps instead of ending in `...`. In the left sidebar every row is one line instead: a name or a path ends in `…` and its tooltip has the whole text, while the marks and the label beside it are fully drawn. The `AI` mark, the flag after a field's name, a chip with a long profile or workflow name and the buttons of a confirmation are fully drawn, and the dialog's body scrolls instead of cutting a row.
 - **Broken means:** an honesty label or a mark ending in `...` or cut at the edge, a row of the right sidebar or the dialog with a fixed height that hides its second line, a row of the left sidebar that wraps onto a second line, or a button label that runs past its box. Write down which of the four places and at what width.
 - **Report back:** the narrowest width at which each of the four places was still whole.
@@ -1283,9 +1284,9 @@ Use a workflow that was never approved (`chk-wf-py` from C31). Do not approve it
 ### C69 The top-left of the sidebar says CAO
 
 - **Do:** with the CAO window open (C01) and your main Herdr window open too, look at the top-left of each window. In the CAO window press the search button (the magnifier), close the picker, then press the fold button (the sidebar icon) and unfold the sidebar: with the `»` at the bottom of the Agents block on macOS, where the rail has no fold button, and with the fold button again on another system. Quit the CAO window and start it again with the launcher.
-- **You should see:** the CAO window shows the CAO mark (a hexagon around three linked dots, in blue, teal and navy) and the text `CAO` where your main window shows Herdr's logo and `Herdr`, then the search button and the fold button, on the same row height and spacing as your main window's, with room left of the mark for the traffic lights. The mark is 20 px with rounded corners, in full colour, not one tint. On a light theme the navy parts are dark; on a dark theme they are a pale tint, so no part of the mark vanishes into the sidebar (switch the theme in Settings and look again). The search button opens the picker. The fold button folds the sidebar to a rail (C72), and the `»` of the Agents block (on macOS) or the fold button again (elsewhere) gives its width back. Cmd-B hides the sidebar, and the top bar then starts after the traffic lights with the same sidebar button before the tabs; that button shows the sidebar again at its width. The sidebar's footer at the bottom (Settings, Add machine) is Herdr's own and unchanged. The text is `CAO` again after the restart, and the Agents block's header shows no folder path.
+- **You should see:** the CAO window shows the CAO mark (a hexagon around three linked dots, in blue, teal and navy) and the text `CAO` where your main window shows Herdr's logo and `Herdr`, then the search button and the fold button, on the same row height and spacing as your main window's, with room left of the mark for the traffic lights. The mark is 20 px with rounded corners, in full colour, not one tint. On a light theme the navy parts are dark; on a dark theme they are a pale tint, so no part of the mark vanishes into the sidebar (switch the theme in Settings and look again). The search button opens the picker. The fold button folds the sidebar to a rail (C73), and the `»` of the Agents block (on macOS) or the fold button again (elsewhere) gives its width back. Cmd-B hides the sidebar, and the top bar then starts after the traffic lights with the same sidebar button before the tabs; that button shows the sidebar again at its width. The sidebar's footer at the bottom (Settings, Add machine) is Herdr's own and unchanged. The text is `CAO` again after the restart, and the Agents block's header shows no folder path.
 - **Broken means:** `Herdr` or Herdr's logo at the top-left of the CAO window, a missing mark or button, a mark in one flat colour, a dark mark on a dark sidebar, a search button that opens nothing, the text drawn under the traffic lights, a tab drawn under the traffic lights while the sidebar is hidden, or the footer changed.
-- **Report back:** the text you read, which drawing (light or dark) you saw on each theme you tried, whether the search button opened the picker, and what the fold button did (the rail, C72), how you unfolded it, and what the top bar's sidebar button did after Cmd-B.
+- **Report back:** the text you read, which drawing (light or dark) you saw on each theme you tried, whether the search button opened the picker, and what the fold button did (the rail, C73), how you unfolded it, and what the top bar's sidebar button did after Cmd-B.
 
 ### C70 An agent that waits on its workers shows as waiting
 
@@ -1305,7 +1306,24 @@ Needs macOS and an install made without `--no-app-copy` (the default), so that `
 - **Broken means:** `Herdr` under the CAO tile or in Cmd+Tab, the Herdr icon on the CAO tile, a second CAO tile beside the pinned one, a pinned tile that opens your main window, an installer that rebuilds on the second run, or `Herdr.app` changed (its icon or name).
 - **Report back:** what Cmd+Tab and the Dock show for each window, whether the icon is the CAO one at Dock size and in Cmd+Tab, and what the second run printed. If a pinned-tile click (not the launcher) opens something, say what: it starts the app without the window's home.
 
-### C72 The left sidebar folds to a rail and back
+### C72 A copy the updater replaced is rebuilt before the window opens
+
+Needs the same install as C71. It stands in for a Herdr update: it puts a stock Herdr bundle where `CAO.app` is, as Herdr's updater does, without waiting for a release.
+
+- **Do:** quit the CAO window (Cmd+Q in it). Then, in a terminal outside any Herdr window:
+
+  ```sh
+  mv ~/Applications/CAO.app ~/Applications/CAO.app.c72-mine && cp -cR /Applications/Herdr.app ~/Applications/CAO.app
+  mkdir ~/Applications/CAO.app.new.noindex && echo '{"version":"0.0.0"}' > ~/Applications/CAO.app.new.json.noindex
+  ~/.local/bin/"$CHK_LAUNCHER"
+  ```
+
+  Then press **Cmd+Tab**, and run `/usr/libexec/PlistBuddy -c 'Print :CFBundleName' ~/Applications/CAO.app/Contents/Info.plist`, `codesign -v ~/Applications/CAO.app && echo signed` and `ls -d ~/Applications/CAO.app*`.
+- **You should see:** the launcher prints one line that says a Herdr update replaced `CAO.app` and that it rebuilt it as CAO, naming a folder `CAO.app.replaced-<epoch>.noindex`. The window opens and Cmd+Tab says `CAO` with the CAO icon. PlistBuddy prints `CAO`, `codesign -v` prints `signed`, and `ls` shows `CAO.app`, `CAO.app.c72-mine` and the `.replaced-` folder (which holds the stock bundle and the two staged files), and no `CAO.app.new.noindex` or `CAO.app.new.json.noindex`.
+- **Broken means:** Herdr in Cmd+Tab, the staged files still next to `CAO.app`, a stock bundle that is gone rather than moved, or a launcher that opened the Herdr app without saying why.
+- **Clean up:** quit the window, then `rm -r ~/Applications/CAO.app.c72-mine ~/Applications/CAO.app.replaced-*.noindex`.
+
+### C73 The left sidebar folds to a rail and back
 
 Needs at least two sessions, one of them with a worker, and a session with a reply you have not seen (C11) or a blocked agent (C10).
 
@@ -1534,7 +1552,7 @@ Two experiments did not run: two windows writing the shared CAO structure docume
 ### U29 The left sidebar's edge drags between 44 and 640 px
 
 - **Do:** the window opens with the left sidebar at 268 px. Put the pointer on the edge between the left sidebar and the middle pane and drag it right to the far end, then left to the far end. Then press the sidebar's fold button (the icon at the right of the `CAO` title in the top left of the sidebar) and unfold the sidebar: with the `»` at the bottom of the Agents block on macOS, where the rail has no fold button, and with the fold button again on another system.
-- **You should see:** the sidebar follows the pointer, stops at about 640 px on the right and about 44 px on the left, and the rows keep their one line while it moves (names end in `…` when it is narrow and show whole when it is wide; under 200 px the sidebar is the rail, C72). The width is the same after a restart. The layout derives the range (`min` 44, `max` 640) and sets the root row's `resizable` to true; the sidebar column keeps `resizable: false`, which locks only the boundaries between the brand, the lists and the footer. The fold button resizes the sidebar to Herdr's rail (76 px on macOS, 44 px elsewhere) and back to the width it had.
+- **You should see:** the sidebar follows the pointer, stops at about 640 px on the right and about 44 px on the left, and the rows keep their one line while it moves (names end in `…` when it is narrow and show whole when it is wide; under 200 px the sidebar is the rail, C73). The width is the same after a restart. The layout derives the range (`min` 44, `max` 640) and sets the root row's `resizable` to true; the sidebar column keeps `resizable: false`, which locks only the boundaries between the brand, the lists and the footer. The fold button resizes the sidebar to Herdr's rail (76 px on macOS, 44 px elsewhere) and back to the width it had.
 - **Broken means:** an edge that does not move under the pointer, a range other than 44 to 640 px, a rail that stays wider than 76 px (macOS) or 44 px after the fold, a width that is not kept over a restart, or the boundary between the Sessions and Agents blocks (not the sidebar's edge) moving the sidebar.
 - **Report back:** whether the edge dragged, the narrowest and widest width you reached, and what the fold button and the unfold did. Whether a 76 px resize is kept with the 44 px minimum was checked on a scratch window with `herdr-app do layout.resize`; nobody has dragged the edge with a pointer yet.
 
@@ -1727,7 +1745,8 @@ Lines for later fixes:
 | The top-left of the sidebar shows the CAO mark and says `CAO`, with the search and fold buttons | C69 |
 | An agent that waits on its workers shows the muted spinner and "waiting on N workers", not done or Replied | C70 |
 | Cmd-Tab, the Dock and Mission Control say CAO with the CAO icon (the app copy), Herdr's own window says Herdr; Keep in Dock; a rerun is up to date | C71 |
-| The left sidebar folds to a rail (76 px on macOS, 44 px elsewhere) and back; the rail's rows and its `»`; the rail by width alone | C72, U29 |
+| The launcher rebuilds a copy Herdr's updater replaced, and moves the updater's files aside | C72 |
+| The left sidebar folds to a rail (76 px on macOS, 44 px elsewhere) and back; the rail's rows and its `»`; the rail by width alone | C73, U29 |
 | The filter header and its clear control | C50 |
 | "Started by schedule X" opens the right sidebar at that schedule | C51 |
 | The top bar with one shown agent shows its one tab; its two bare-word buttons | C52, C53, U26 |
