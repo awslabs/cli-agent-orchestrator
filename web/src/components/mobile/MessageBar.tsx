@@ -31,7 +31,7 @@ const ANSWERS: { label: string; name: string; text: string }[] = [
   { label: 'Approve once', name: 'Approve once', text: 'o' },
 ]
 
-// Keys, as tmux key names (the /key route's allowlist).
+// tmux key names that POST /answer accepts: Enter, Escape, Up, Down.
 const KEYS: { label: string; name: string; key: string }[] = [
   { label: 'Enter', name: 'Press Enter', key: 'Enter' },
   { label: 'Esc', name: 'Press Esc', key: 'Escape' },
