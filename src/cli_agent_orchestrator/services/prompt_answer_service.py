@@ -29,39 +29,48 @@ def validate_answer(answer: str) -> Optional[str]:
     return None
 
 
+def _hermes_prompt_window(output: str) -> str:
+    from cli_agent_orchestrator.providers.hermes import _WAITING_BOTTOM_LINES
+    from cli_agent_orchestrator.utils.text import strip_terminal_escapes
+
+    window_lines = "\n".join(
+        line for line in strip_terminal_escapes(output).splitlines()[-30:] if line.strip()
+    ).splitlines()[-_WAITING_BOTTOM_LINES:]
+    return "\n".join(window_lines)
+
+
+def _hermes_prompt_positions(output: str) -> tuple[int, int, int, int]:
+    window = _hermes_prompt_window(output)
+    clarify = max(window.rfind(marker) for marker in _HERMES_CLARIFY_MARKERS)
+    approval = max(
+        window.rfind(marker)
+        for marker in (
+            "[o]nce",
+            "Choice [o/s/D]:",
+            "Choice [o/s/a/D]:",
+        )
+    )
+    yes_no = max(
+        (
+            match.start()
+            for match in re.finditer(
+                r"^.*(?:\by/n\b|\byes/no\b)",
+                window,
+                re.IGNORECASE | re.MULTILINE,
+            )
+        ),
+        default=-1,
+    )
+    answered = max(
+        (match.start() for match in re.finditer(r"Choice \[o/s(?:/a)?/D\]:[ \t]*\S", window)),
+        default=-1,
+    )
+    return clarify, approval, yes_no, answered
+
+
 def prompt_chip_answers(provider: str, output: str) -> list[str]:
     if provider == "hermes":
-        from cli_agent_orchestrator.providers.hermes import _WAITING_BOTTOM_LINES
-        from cli_agent_orchestrator.utils.text import strip_terminal_escapes
-
-        window_lines = "\n".join(
-            line for line in strip_terminal_escapes(output).splitlines()[-30:] if line.strip()
-        ).splitlines()[-_WAITING_BOTTOM_LINES:]
-        window = "\n".join(window_lines)
-        clarify = max(window.rfind(marker) for marker in _HERMES_CLARIFY_MARKERS)
-        approval = max(
-            window.rfind(marker)
-            for marker in (
-                "[o]nce",
-                "Choice [o/s/D]:",
-                "Choice [o/s/a/D]:",
-            )
-        )
-        yes_no = max(
-            (
-                match.start()
-                for match in re.finditer(
-                    r"^.*(?:\by/n\b|\byes/no\b)",
-                    window,
-                    re.IGNORECASE | re.MULTILINE,
-                )
-            ),
-            default=-1,
-        )
-        answered = max(
-            (match.start() for match in re.finditer(r"Choice \[o/s(?:/a)?/D\]:[ \t]*\S", window)),
-            default=-1,
-        )
+        clarify, approval, yes_no, answered = _hermes_prompt_positions(output)
         if approval > max(clarify, yes_no, answered):
             return ["o"]
     if provider == "codex":
@@ -98,13 +107,8 @@ def dispatch_http_prompt_chip(
     paste_answer: Callable[[str], None],
 ) -> Dict[str, object]:
     if provider == "hermes" and answer in {"1", "2", "3", "4"}:
-        from cli_agent_orchestrator.utils.text import strip_terminal_escapes
-
-        clean_output = strip_terminal_escapes(output)
-        if max(clean_output.rfind(marker) for marker in _HERMES_CLARIFY_MARKERS) > max(
-            clean_output.rfind(marker)
-            for marker in ("[o]nce", "Choice [o/s/D]:", "Choice [o/s/a/D]:")
-        ):
+        clarify, approval, yes_no, answered = _hermes_prompt_positions(output)
+        if clarify >= 0 and clarify > max(approval, yes_no, answered):
             raise HermesNumberedAnswerUnavailableError(
                 "Answering numbered Hermes prompts from the phone is not available yet; "
                 "use the arrow keys and Enter, or open the live terminal."
