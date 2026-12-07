@@ -83,6 +83,54 @@ def test_recent_hermes_approval_does_not_override_other_yes_no_questions(client)
         service.dispatch_input.assert_not_called()
 
 
+def test_hermes_approval_does_not_override_later_yes_no_with_suffix(client):
+    terminal_id = "abcd" + "1234"
+    with patch("cli_agent_orchestrator.api.main.terminal_service") as service:
+        service.get_terminal.return_value = {
+            "status": "waiting_user_answer",
+            "provider": "hermes",
+            "status_generation": 7,
+        }
+        for prompt in (
+            "Proceed with deletion? [y/N]: ",
+            "Proceed with deletion? (y/N):",
+            "Proceed with deletion? [y/N] (default: n)",
+            "Overwrite file? y/N",
+        ):
+            output = "Choice [o/s/a/D]: o\n✓ Allowed once\n" + prompt
+            service.get_output.return_value = output
+            assert prompt_chip_answers("hermes", output) == []
+            options = client.get(f"/terminals/{terminal_id}/answer-options")
+            assert options.status_code == 200
+            assert options.json() == {"answers": []}
+            response = client.post(
+                f"/terminals/{terminal_id}/answer",
+                json={"answer": "o", "status_generation": 7},
+            )
+            assert response.status_code == 422
+            assert response.json()["detail"]["kind"] == "unsupported_prompt_answer"
+        service.dispatch_input.assert_not_called()
+
+
+def test_answered_hermes_approval_alone_never_offers_once(client):
+    output = "Choice [o/s/a/D]: o\n✓ Allowed once"
+    assert prompt_chip_answers("hermes", output) == []
+    with patch("cli_agent_orchestrator.api.main.terminal_service") as service:
+        service.get_terminal.return_value = {
+            "status": "waiting_user_answer",
+            "provider": "hermes",
+            "status_generation": 7,
+        }
+        service.get_output.return_value = output
+        response = client.post(
+            f"/terminals/{'abcd' + '1234'}/answer",
+            json={"answer": "o", "status_generation": 7},
+        )
+        assert response.status_code == 422
+        assert response.json()["detail"]["kind"] == "unsupported_prompt_answer"
+        service.dispatch_input.assert_not_called()
+
+
 def test_codex_approval_with_terminal_escapes_has_chips():
     for footer in (
         "Press \x1b[1menter\x1b[0m to confirm or esc to cancel",

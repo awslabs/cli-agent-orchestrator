@@ -51,14 +51,18 @@ def prompt_chip_answers(provider: str, output: str) -> list[str]:
             (
                 match.start()
                 for match in re.finditer(
-                    r"^.*(?:\[y/n\]|\((?:y/n|yes/no)\))[ \t]*$",
+                    r"^.*(?:\by/n\b|\byes/no\b)",
                     window,
                     re.IGNORECASE | re.MULTILINE,
                 )
             ),
             default=-1,
         )
-        if approval > max(clarify, yes_no):
+        answered = max(
+            (match.start() for match in re.finditer(r"Choice \[o/s(?:/a)?/D\]:[ \t]*\S", window)),
+            default=-1,
+        )
+        if approval > max(clarify, yes_no, answered):
             return ["o"]
     if provider == "codex":
         from cli_agent_orchestrator.providers.codex import _has_approval_prompt_in_bottom
