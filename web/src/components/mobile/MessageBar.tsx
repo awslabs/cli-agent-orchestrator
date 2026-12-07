@@ -46,17 +46,20 @@ interface MessageBarProps {
   /** True while the agent waits for an answer: offer quick replies. */
   waiting: boolean
   statusGeneration?: number | null
+  statusReadAt?: number | null
+  statusReadStartedAt?: number | null
   /** Called after anything was delivered. */
   onSent?: () => void
   onWaiting?: () => void
   onOpenLiveTerminal?: () => void
 }
 
-export function MessageBar({ terminalId, waiting, statusGeneration, onSent, onWaiting, onOpenLiveTerminal }: MessageBarProps) {
+export function MessageBar({ terminalId, waiting, statusGeneration, statusReadAt, statusReadStartedAt, onSent, onWaiting, onOpenLiveTerminal }: MessageBarProps) {
   const [text, setText] = useState(() => readDraft(terminalId))
   const [sending, setSending] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [answeredGeneration, setAnsweredGeneration] = useState<number | null>(null)
+  const [answeredAt, setAnsweredAt] = useState<number | null>(null)
   const [options, setOptions] = useState<string[]>([])
   const shownFor = useRef(terminalId)
 
@@ -76,7 +79,13 @@ export function MessageBar({ terminalId, waiting, statusGeneration, onSent, onWa
     setText(readDraft(terminalId))
     setError(null)
     setAnsweredGeneration(null)
+    setAnsweredAt(null)
   }, [terminalId])
+
+  const recordAnswer = (generation: number) => {
+    setAnsweredGeneration(generation)
+    setAnsweredAt(Date.now())
+  }
 
   const change = (next: string) => {
     setText(next)
@@ -120,7 +129,7 @@ export function MessageBar({ terminalId, waiting, statusGeneration, onSent, onWa
     void deliver(async () => {
       if (waiting) {
         await api.answerPrompt(terminalId, { answer: message }, statusGeneration!)
-        setAnsweredGeneration(statusGeneration!)
+        recordAnswer(statusGeneration!)
       } else {
         await api.sendInput(terminalId, message, true)
       }
@@ -128,7 +137,10 @@ export function MessageBar({ terminalId, waiting, statusGeneration, onSent, onWa
   }
 
   const label = waiting ? 'Answer for the agent' : 'Message to the agent'
-  const answeredPromptOpen = waiting && statusGeneration != null && answeredGeneration === statusGeneration
+  const answeredSameGeneration = waiting && statusGeneration != null && answeredGeneration === statusGeneration
+  const answeredPromptOpen = answeredSameGeneration && answeredAt != null && statusReadAt != null
+    && statusReadStartedAt != null && statusReadAt >= statusReadStartedAt
+    && statusReadStartedAt - answeredAt >= 6_000
   const menuHint = waiting && (statusGeneration == null || options.length === 0)
 
   return (
@@ -139,7 +151,7 @@ export function MessageBar({ terminalId, waiting, statusGeneration, onSent, onWa
             <button key={a.name} type="button" aria-label={a.name} disabled={sending} className={CHIP}
               onClick={() => void deliver(async () => {
                 await api.answerPrompt(terminalId, { answer: a.text }, statusGeneration)
-                setAnsweredGeneration(statusGeneration)
+                recordAnswer(statusGeneration)
               }, false)}>
               {a.label}
             </button>
@@ -148,7 +160,7 @@ export function MessageBar({ terminalId, waiting, statusGeneration, onSent, onWa
             <button key={k.name} type="button" aria-label={k.name} disabled={sending} className={`${CHIP} text-gray-300`}
               onClick={() => void deliver(async () => {
                 await api.answerPrompt(terminalId, { key: k.key }, statusGeneration)
-                if (k.key !== 'Up' && k.key !== 'Down') setAnsweredGeneration(statusGeneration)
+                if (k.key !== 'Up' && k.key !== 'Down') recordAnswer(statusGeneration)
               }, false)}>
               {k.label}
             </button>
@@ -156,9 +168,11 @@ export function MessageBar({ terminalId, waiting, statusGeneration, onSent, onWa
         </div>
       )}
       {error && <p role="alert" className="mb-2 text-sm text-red-300">{error}</p>}
-      {answeredPromptOpen ? <div role="status" className="flex min-h-11 flex-wrap items-center gap-2 text-sm text-gray-300">
-        <span>Prompt still open: open the live terminal.</span>
-        <button type="button" onClick={onOpenLiveTerminal} className={CHIP}>Open live terminal</button>
+      {answeredSameGeneration ? <div role="status" className="flex min-h-11 flex-wrap items-center gap-2 text-sm text-gray-300">
+        {answeredPromptOpen ? <>
+          <span>Prompt still open: open the live terminal.</span>
+          <button type="button" onClick={onOpenLiveTerminal} className={CHIP}>Open live terminal</button>
+        </> : 'Answer sent; waiting for the agent.'}
       </div> : waiting && statusGeneration == null ? <p className="min-h-11 text-sm text-gray-300">Answering from the phone is not available on this backend; open the live terminal.</p> : menuHint ? <p className="min-h-11 text-sm text-gray-300">No quick replies for this prompt yet. If it is a menu, use the arrow keys and Enter, or Esc; otherwise open the live terminal.</p> : <div className="flex items-center gap-2">
         <input
           type="text"

@@ -5,7 +5,7 @@
 - The phone agent screen shows recent plain-text output, not full scrollback.
   Its rolling buffer can reset on input or truncate older bytes; the live terminal
   remains available separately (`src/cli_agent_orchestrator/services/terminal_service.py:6921`,
-  `web/src/components/mobile/AgentDetail.tsx:22`).
+  `web/src/components/mobile/AgentDetail.tsx:82`).
 - `status_generation` is the server's version of the visible terminal status and
   prompt. The phone sends that value with an answer; the server refuses a stale
   or repeated answer with 409 (`src/cli_agent_orchestrator/api/main.py:6112`).
@@ -24,8 +24,10 @@
 - When the terminal waits for an answer and reports `status_generation`, tap a
   supported quick reply. Sending an answer hides quick replies until
   `status_generation` changes. If the prompt remains open at the answered
-  generation, the bar offers **Open live terminal** instead of any phone retry
-  or arrow keys. Before committing, navigation arrows remain available for
+  generation, the bar first shows **Answer sent; waiting for the agent.**
+  Only if a status read started at least six seconds after the answer still
+  reports waiting at that generation does it offer **Open live terminal**;
+  it never offers a phone retry or arrow keys. Before committing, navigation arrows remain available for
   numbered Hermes prompts (`web/src/components/mobile/MessageBar.tsx:136`).
 
 ## How to drive it
@@ -46,6 +48,6 @@ With Node installed, run `cd web && npm test -- --run src/test/message-bar.test.
   history (`src/cli_agent_orchestrator/services/terminal_service.py:6921`).
 - Symptom: a waiting prompt receives 409. Cause: `status_generation` changed
   after polling or that version was already answered. Fix: refresh for a changed
-  generation; for a still-open answered prompt, use **Open live terminal**—the
+  generation; for a confirmed still-open answered prompt, use **Open live terminal**—the
   phone cannot retry that generation (`src/cli_agent_orchestrator/api/main.py:6112`,
   `web/src/components/mobile/MessageBar.tsx:159`).

@@ -10,6 +10,8 @@ export interface PollerOptions {
 export interface Poller {
   /** When the callback last succeeded (ms since the epoch), or null. */
   lastUpdated: number | null
+  /** When the last successful callback began (ms since the epoch), or null. */
+  lastStarted: number | null
   /** True after a failed attempt, until one succeeds. */
   stale: boolean
   /** Run now, for example right after the user acted. */
@@ -39,7 +41,7 @@ export function usePoller(
   const latest = useRef(callback)
   latest.current = callback
   const active = useRef(false)
-  const [state, setState] = useState<{ lastUpdated: number | null; failures: number }>({ lastUpdated: null, failures: 0 })
+  const [state, setState] = useState<{ lastUpdated: number | null; lastStarted: number | null; failures: number }>({ lastUpdated: null, lastStarted: null, failures: 0 })
   const refreshRef = useRef<() => void>(() => {})
 
   useEffect(() => {
@@ -66,10 +68,11 @@ export function usePoller(
       clear()
       running = true
       active.current = true
+      const startedAt = Date.now()
       try {
         await latest.current()
         failures = 0
-        if (!disposed) setState({ lastUpdated: Date.now(), failures: 0 })
+        if (!disposed) setState({ lastUpdated: Date.now(), lastStarted: startedAt, failures: 0 })
       } catch {
         failures += 1
         if (!disposed) setState(s => ({ ...s, failures }))
@@ -99,5 +102,5 @@ export function usePoller(
   }, [enabled, intervalMs, maxBackoffMs])
 
   const refresh = useCallback(() => refreshRef.current(), [])
-  return { lastUpdated: state.lastUpdated, stale: state.failures > 0, refresh }
+  return { lastUpdated: state.lastUpdated, lastStarted: state.lastStarted, stale: state.failures > 0, refresh }
 }

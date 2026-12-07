@@ -46,7 +46,20 @@ describe('usePoller', () => {
     const { result } = renderHook(() => usePoller(fn, 1000))
     await flush()
     expect(result.current.lastUpdated).toBe(new Date('2026-11-30T09:00:00Z').getTime())
+    expect(result.current.lastStarted).toBe(new Date('2026-11-30T09:00:00Z').getTime())
     expect(result.current.stale).toBe(false)
+  })
+
+  it('does not mistake a slow read for one started after the grace period', async () => {
+    let finishRead!: () => void
+    const callback = vi.fn(() => new Promise<void>(resolve => { finishRead = resolve }))
+    const { result } = renderHook(() => usePoller(callback, 1000))
+    await flush()
+    const started = Date.now()
+    await advance(6000)
+    await act(async () => { finishRead(); await Promise.resolve() })
+    expect(result.current.lastStarted).toBe(started)
+    expect(result.current.lastUpdated).toBe(started + 6000)
   })
 
   it('makes no calls while the page is hidden', async () => {
