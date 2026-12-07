@@ -1,5 +1,5 @@
 import { expect, test, type Page } from '@playwright/test'
-import { mockApi, type ApiLog } from './fixtures'
+import { FIXED_NOW, mockApi, type ApiLog } from './fixtures'
 
 // Read and reply on a phone (the mobile Web UI issue): open an agent from
 // Home, read its latest output as plain text, reply to it or answer its prompt,
@@ -133,7 +133,9 @@ test('answer: a waiting agent gets an answer bar with quick replies', async ({ p
   await expect(replies).not.toBeVisible()
   await expect(page.getByText('Answer sent; waiting for the agent.')).toBeVisible()
   await expect(page.getByRole('button', { name: 'Open live terminal' })).toHaveCount(0)
-  await expect(page.getByText('Prompt still open: open the live terminal.')).toBeVisible({ timeout: 18_000 })
+  await page.clock.setFixedTime(new Date(FIXED_NOW.getTime() + 7_000))
+  await page.evaluate(() => window.dispatchEvent(new Event('online')))
+  await expect(page.getByText('Prompt still open: open the live terminal.')).toBeVisible()
   await expect(page.getByRole('button', { name: 'Open live terminal' })).toBeVisible()
   expect(api.writes.filter(write => write === 'POST /terminals/review01/answer')).toHaveLength(2)
   await sideways(page)
