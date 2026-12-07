@@ -85,8 +85,14 @@ reviewer reports each check as `checked`, `not_checked` or `not_applicable`. The
 review names the policy file and the start of its SHA-256, so you can see which
 policy ran. [Check A10](../../REVIEW.md#a10-documentation-and-editorial-quality)
 records editorial coverage for changed documentation and blog posts. It
-requires a reader-focused review even when the site builds. The blog editor
-still decides whether a post is ready. The prompts keep only the safety rules.
+requires a reader-focused review even when the site builds. The driver gives
+reviewers the indices of changed Markdown and MDX files, blog YAML metadata,
+course HTML, and Docusaurus page sources in `docusaurus/src/pages/`. It includes
+deletions and renames from these formats. At least one report must mark A10
+`checked` and show that the same reviewer read all these sources in full,
+using the diff for deletions. Otherwise the review is Incomplete. Reviewers
+also apply A10 to reader-facing changes in other formats. The blog editor
+still decides whether a post is ready.
 
 Each seat is one `step(...)` call with its own `step_id` and
 `recovery="idempotent"`. The agent returns its report with CAO's
@@ -124,7 +130,7 @@ is the result.
 | --- | --- |
 | `changes_required` | The review accepted a P1 or P2 finding. |
 | `owner_decision_required` | A P1 or P2 candidate needs a decision from the PR owner. |
-| `incomplete` | A reviewer did not account for every changed file, read no changed file in full, or marked no check `checked`. Or no reviewer checked a check of `REVIEW.md`, the script dropped a finding with a bad location, or a voter or the adjudicator returned no valid report. |
+| `incomplete` | A reviewer did not account for every changed file, read no changed file in full, or marked no check `checked`. Or a check of `REVIEW.md` lacks coverage, the script dropped a finding with a bad location, or a voter or the adjudicator returned no valid report. Skipping a documentation source does not satisfy A10. |
 | `no_blocking_findings` | None of the above. Accepted P3 findings can still be listed. |
 
 If the run cannot make a review, `review.json` is Blocked: `publishable` is

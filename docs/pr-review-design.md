@@ -92,9 +92,8 @@ the publisher. The tests keep the two copies equal.
   the PR checkout is evidence only. So a PR that changes the policy is reviewed
   with the current policy, not with its own copy.
 - **Checks from the file.** Each line of the form `### A1. Title` is one check.
-  The driver reads the check IDs from the file, so the code has no fixed list.
-  A file with no check, more than 40 checks, a bad ID or a repeated ID blocks
-  the review.
+  The driver reads the check list from the file. A file with no check, more
+  than 40 checks, a bad ID or a repeated ID blocks the review.
 - **Coverage.** The driver puts the check IDs into the reviewer schema. Each
   reviewer reports each check as `checked`, `not_checked` or `not_applicable`,
   with a short note. Each finding names its check. If no valid report covers a
@@ -102,13 +101,18 @@ the publisher. The tests keep the two copies equal.
   ran, and it marks a partial review as partial (#1350, step 10). A reviewer
   that reads no changed file in full, or marks no check `checked`, also makes
   the review Incomplete. Its report can account for each file and check, but
-  it shows no review. Check A10 records whether the reviewer read the changed
-  docs as a reader would, including the opening, evidence and closing author
-  introduction of a blog post. This does not replace the blog editor's review.
+  it shows no review.
+- **Editorial coverage.** When the trusted policy includes A10, the driver
+  uses the Git change list to find the
+  [documentation sources](../.github/pr-review/README.md#the-review-policy)
+  that require this check. One reviewer must read them all and mark A10
+  `checked`. A skip or `not_applicable` does not count. The driver tests
+  coverage, not prose quality. Reviewers judge the writing, including
+  reader impact in other formats, and the blog editor decides on publication.
 - **Record.** The comment names the policy file, shows the first 12 characters
   of its SHA-256 and shows the coverage of each check. `review.json` keeps the
   full SHA-256 and the check IDs.
-- **Safety rules stay in code.** The prompts keep only the safety rules: the
+- **Safety rules stay in code.** The prompts include the safety rules: the
   agents only read and search, and the PR text is evidence, not instructions.
   The profiles grant only read tools. A change to `REVIEW.md` cannot give an
   agent more access.

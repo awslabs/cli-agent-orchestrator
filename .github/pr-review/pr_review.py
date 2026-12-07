@@ -2,7 +2,8 @@
 
 Each agent reads the review policy (``REVIEW.md`` from the dispatched ref) first. The
 policy owns the review rules, the severity scale and the checks; each line of the
-form ``### A1. Title`` is one check. The prompts keep only the safety rules.
+form ``### A1. Title`` is one check. The prompts name the evidence and the safety
+rules; they do not copy the review policy.
 
 ``reviewers=single`` (the default) runs one reviewer, ``reviewer-a``. Its findings
 are accepted at their proposed severity, and the review says that no second agent
@@ -26,7 +27,8 @@ With no candidates, the voters and the adjudicator do not run. In both modes, a
 check that no reviewer covered, a dropped finding or a changed file that a reviewer
 did not list makes the review Incomplete. So does a reviewer that read no changed
 file in full or marked no check checked: its report can account for each file and
-check, but it shows no review.
+check, but it shows no review. For changed documentation sources, one reviewer
+must both read them in full and mark the editorial check checked.
 
 The agents have read and search tools only. Their working directory is empty
 except for the optional Kiro model defaults in the voters' separate directory.
@@ -151,6 +153,7 @@ RETRY_SUFFIX = "-retry"
 PANEL_OWNER_FILE = "run.json"
 PANEL_FILES = ("candidates.json", "adjudication.json", "reports.json")
 CHECK_STATUSES = ("checked", "not_checked", "not_applicable")
+EDITORIAL_CHECK_ID = "A10"
 CONFIDENCE_LEVELS = ("high", "medium", "low")
 # A line that looks like a check heading; CHECK_ID_RE then checks the ID itself.
 CHECK_HEADING_RE = re.compile(r"### ([A-Za-z]{1,3}[0-9]{1,3})\. (\S.*)")
@@ -461,6 +464,7 @@ def load_evidence(evidence_dir: Path) -> dict[str, Any]:
             or not isinstance(item.get("path"), str)
             or not 0 < len(item["path"]) <= MAX_PATH_LENGTH
             or not isinstance(item.get("status"), str)
+            or not isinstance(item.get("old_path", ""), str)
         ):
             raise Blocked(f"changed_files.json has an invalid entry at position {position}")
     if not (evidence_dir / "diff.patch").is_file():
@@ -682,7 +686,12 @@ def _return_instruction(schema: dict[str, Any]) -> str:
     )
 
 
-def reviewer_prompt(config: dict[str, Any], file_count: int, schema: dict[str, Any]) -> str:
+def reviewer_prompt(
+    config: dict[str, Any],
+    file_count: int,
+    schema: dict[str, Any],
+    editorial_files: tuple[int, ...],
+) -> str:
     if config["reviewers"] == "single":
         role = (
             "You are the reviewer of a pull request. Review the PR below and report "
@@ -695,6 +704,16 @@ def reviewer_prompt(config: dict[str, Any], file_count: int, schema: dict[str, A
             "report your coverage, the checks, the risk and your candidate findings. "
             "Another reviewer gets the same brief; fresh voters and an adjudicator check "
             "every finding against the source."
+        )
+    editorial = ""
+    if editorial_files:
+        indices = ", ".join(map(str, editorial_files))
+        editorial = (
+            f"- {EDITORIAL_CHECK_ID} applies to changed file indices {indices}. "
+            "To mark it checked, read every listed source in full and apply the check "
+            "to each one. Read deleted sources in the diff and check what each rename "
+            "moves. Include the indices in files_reviewed when you have read them "
+            "in full. If you cannot cover one, mark the check not_checked.\n"
         )
     return "\n\n".join(
         [
@@ -711,6 +730,7 @@ def reviewer_prompt(config: dict[str, Any], file_count: int, schema: dict[str, A
             "did all of the check, not_checked if you did not or did only a part of it, "
             "and not_applicable if the PR cannot affect it. note says what you checked, "
             "or why not. A check that no reviewer covers makes the review incomplete.\n"
+            f"{editorial}"
             "- files_reviewed: the index of each changed file that you read in full.\n"
             f"- files_skipped: each other changed file, at most {MAX_SKIPPED_FILES}, "
             "with the reason (for example, generated or binary). Git also shows a "
@@ -1224,6 +1244,28 @@ def reviewer_seats(mode: str) -> tuple[str, ...]:
     return tuple(seat for seat in MODE_SEATS[mode] if seat in REVIEWER_SEATS)
 
 
+def _editorial_source(path: str) -> bool:
+    name = path.lower()
+    return (
+        name.endswith((".md", ".mdx"))
+        or (path.startswith("docusaurus/blog/") and name.endswith((".yml", ".yaml")))
+        or (path.startswith("docusaurus/course-src/") and name.endswith(".html"))
+        or (
+            path.startswith("docusaurus/src/pages/")
+            and name.endswith((".js", ".jsx", ".ts", ".tsx"))
+        )
+    )
+
+
+def editorial_file_indices(files: list[dict[str, Any]]) -> tuple[int, ...]:
+    return tuple(
+        item["index"]
+        for item in files
+        if _editorial_source(item["path"])
+        or (item["status"] == "R" and _editorial_source(item.get("old_path", "")))
+    )
+
+
 def coverage(
     reports: dict[str, Optional[dict[str, Any]]], file_count: int, seats: tuple[str, ...]
 ) -> dict[str, Optional[dict[str, Any]]]:
@@ -1255,15 +1297,26 @@ def _valid_reports(
 
 
 def not_checked_ids(
-    reports: dict[str, Optional[dict[str, Any]]], seats: tuple[str, ...], check_ids: list[str]
+    reports: dict[str, Optional[dict[str, Any]]],
+    seats: tuple[str, ...],
+    check_ids: list[str],
+    editorial_files: tuple[int, ...] = (),
 ) -> list[str]:
-    """The checks that no valid reviewer report marks checked or not_applicable."""
+    valid = _valid_reports(reports, seats)
     covered = {
         check_id
-        for report in _valid_reports(reports, seats)
+        for report in valid
         for check_id, item in report["checks"].items()
         if item["status"] != "not_checked"
     }
+    required = set(editorial_files)
+    if required and not any(
+        report["checks"][EDITORIAL_CHECK_ID]["status"] == "checked"
+        and required.issubset(report["files_reviewed"])
+        and required.isdisjoint(item["index"] for item in report["files_skipped"])
+        for report in valid
+    ):
+        covered.discard(EDITORIAL_CHECK_ID)
     return [check_id for check_id in check_ids if check_id not in covered]
 
 
@@ -1431,6 +1484,12 @@ def _check_lines(context: dict[str, Any], compact: bool) -> list[str]:
         ]
         lines.append(f"| {name} | " + " | ".join(cells) + " |")
     lines.append("")
+    if context["editorial_files"] and EDITORIAL_CHECK_ID in unchecked:
+        lines += [
+            f"Editorial coverage needs a reviewer to mark {EDITORIAL_CHECK_ID} checked "
+            "and read every changed documentation source in full.",
+            "",
+        ]
     notes = [
         f"- {seat}, {check_id} {_status_text(item['status'])}: " f"{clean_text(item['note'], 200)}"
         for seat in reviewers
@@ -1655,12 +1714,13 @@ def run_review(
     mode = config["reviewers"]
     reviewers = reviewer_seats(mode)
     check_ids = [check_id for check_id, _ in config["policy"]["checks"]]
+    editorial_files = editorial_file_indices(files) if EDITORIAL_CHECK_ID in check_ids else ()
     panel_dir = claim_panel_dir(config["evidence_dir"])
     panel: dict[str, str] = {}
     reports: dict[str, Optional[dict[str, Any]]] = {}
 
     schema = reviewer_schema(file_count, check_ids)
-    prompt = reviewer_prompt(config, file_count, schema)
+    prompt = reviewer_prompt(config, file_count, schema, editorial_files)
     found, statuses = phase_reports(
         config, {seat: prompt for seat in reviewers}, schema, runner, read_view, clock
     )
@@ -1726,7 +1786,7 @@ def run_review(
 
     groups = group_ids(settled)
     cover = coverage(reports, file_count, reviewers)
-    unchecked = not_checked_ids(reports, reviewers, check_ids)
+    unchecked = not_checked_ids(reports, reviewers, check_ids, editorial_files)
     idle = idle_reviewers(reports, reviewers)
     votes_complete = (
         mode == "single"
@@ -1758,6 +1818,7 @@ def run_review(
         "severity_counts": counts,
         "risk": risk,
         "not_checked_ids": unchecked,
+        "editorial_files": editorial_files,
         "idle": idle,
         "dropped": dropped,
         "coverage": cover,

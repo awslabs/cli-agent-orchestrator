@@ -404,6 +404,7 @@ def _context(pr_review: ModuleType, source_dir: Path, settled: list[Any]) -> dic
         "severity_counts": {"P1": 0, "P2": 0, "P3": 0},
         "risk": pr_review.overall_risk(reports, REVIEWERS),
         "not_checked_ids": [],
+        "editorial_files": (),
         "idle": [],
         "dropped": [],
         "coverage": pr_review.coverage(reports, len(FILES), REVIEWERS),
@@ -1194,6 +1195,17 @@ def test_not_checked_ids_lists_the_checks_that_no_reviewer_covered(pr_review: Mo
     assert pr_review.not_checked_ids(
         {"reviewer-a": None, "reviewer-b": _reviewer_report()}, ("reviewer-a",), CHECK_IDS
     ) == ["A1", "A2"]
+
+
+def test_editorial_coverage_rejects_a_file_listed_as_both_read_and_skipped(
+    pr_review: ModuleType,
+) -> None:
+    report = _reviewer_report(reviewed=(1, 2), skipped=(2,))
+    report["checks"]["A10"] = {"status": "checked", "note": "Read the changed guide."}
+
+    assert pr_review.not_checked_ids(
+        {"reviewer-a": report}, ("reviewer-a",), [*CHECK_IDS, "A10"], (2,)
+    ) == ["A10"]
 
 
 def test_idle_reviewers_lists_each_report_that_shows_no_review(pr_review: ModuleType) -> None:
@@ -2046,6 +2058,124 @@ def test_editorial_check_from_trusted_policy_reaches_the_review_result(
     assert f"A10 {status.replace('_', ' ')}: {note}" in review["sections"]
     if result == "changes_required":
         assert "check A10" in review["sections"]
+    _assert_publishable(github_review, review)
+
+
+@pytest.mark.parametrize(
+    ("changes", "reports", "required", "complete"),
+    [
+        pytest.param(
+            [{"path": "docusaurus/blog/2026-01-01-handoffs/index.mdx"}],
+            [("not_checked", (1, 2)), ("not_applicable", (1, 2))],
+            "2",
+            False,
+            id="not-applicable-cannot-hide-an-unchecked-blog-post",
+        ),
+        pytest.param(
+            [{"path": "examples/assign/README.md", "binary": True}],
+            [("checked", (1,)), ("not_checked", (1, 2))],
+            "2",
+            False,
+            id="one-report-must-check-and-read-the-guide-even-if-git-says-binary",
+        ),
+        pytest.param(
+            [
+                {"path": "docusaurus/course-src/fundamentals/modules/01-setup.html"},
+                {"path": "docusaurus/blog/authors.yml"},
+                {"path": "docusaurus/src/pages/index.tsx"},
+            ],
+            [("not_applicable", (1, 2, 3, 4)), ("not_applicable", (1, 2, 3, 4))],
+            "2, 3, 4",
+            False,
+            id="published-docsite-sources-outside-markdown-also-need-review",
+        ),
+        pytest.param(
+            [{"path": "README.md"}, {"path": "docs/setup.md"}],
+            [("checked", (1, 2)), ("checked", (1, 3))],
+            "2, 3",
+            False,
+            id="partial-reads-do-not-add-up-to-a-complete-check",
+        ),
+        pytest.param(
+            [{"path": "README.md"}, {"path": "docs/setup.md"}],
+            [("checked", (1, 2)), ("checked", (1, 2, 3))],
+            "2, 3",
+            True,
+            id="a-full-editorial-check-is-enough",
+        ),
+        pytest.param(
+            [{"path": "examples/removed.md", "status": "D"}],
+            [("checked", (1,)), ("checked", (1,))],
+            "2",
+            False,
+            id="a-deletion-cannot-be-skipped",
+        ),
+        pytest.param(
+            [{"path": "examples/removed.md", "status": "D"}],
+            [("checked", (1, 2)), ("not_checked", (1,))],
+            "2",
+            True,
+            id="a-deletion-can-be-read-in-the-diff",
+        ),
+        pytest.param(
+            [{"path": "examples/raw-output.txt", "old_path": "docs/usage.md", "status": "R"}],
+            [("not_applicable", (1, 2)), ("not_applicable", (1, 2))],
+            "2",
+            False,
+            id="a-rename-out-of-markdown-still-affects-docs",
+        ),
+        pytest.param(
+            [{"path": "src/runner.py"}],
+            [("not_applicable", (1, 2)), ("not_applicable", (1, 2))],
+            "",
+            True,
+            id="code-only-changes-keep-the-existing-coverage-rule",
+        ),
+    ],
+)
+def test_editorial_coverage_requires_a_checked_report_that_read_the_changed_docs(
+    pr_review: ModuleType,
+    github_review: ModuleType,
+    workspace: dict[str, Path],
+    monkeypatch: pytest.MonkeyPatch,
+    changes: list[dict[str, Any]],
+    reports: list[tuple[str, tuple[int, ...]]],
+    required: str,
+    complete: bool,
+) -> None:
+    workspace["policy"].write_bytes((REPO_ROOT / "REVIEW.md").read_bytes())
+    files = [FILES[0], *({**FILES[0], **change} for change in changes)]
+    files = [{**file, "index": index} for index, file in enumerate(files, start=1)]
+    _write_evidence(workspace["evidence"], files=files)
+
+    config = pr_review.load_config(_inputs(workspace))
+    seat_reports = {}
+    for seat, (status, read) in zip(REVIEWERS, reports):
+        report = _reviewer_report(
+            reviewed=read,
+            skipped=tuple(file["index"] for file in files if file["index"] not in read),
+        )
+        report["checks"] = {
+            check_id: {"status": "checked", "note": "Read the change."}
+            for check_id, _ in config["policy"]["checks"]
+        }
+        report["checks"]["A10"] = {"status": status, "note": "Editorial coverage for this change."}
+        seat_reports[seat] = report
+    cao = FakeCao(seat_reports)
+
+    review = _run_review(pr_review, workspace, monkeypatch, cao)
+
+    for call in cao.calls:
+        if required:
+            assert f"A10 applies to changed file indices {required}." in call["prompt"]
+        else:
+            assert "A10 applies to changed file indices" not in call["prompt"]
+    assert review["review_complete"] is complete
+    assert review["not_checked_ids"] == ([] if complete else ["A10"])
+    assert review["result_states"] == (["no_blocking_findings"] if complete else ["incomplete"])
+    assert github_review.ci_approval_plan(review["result_states"], "")[0] is complete
+    if not complete:
+        assert "Editorial coverage needs a reviewer" in review["sections"]
     _assert_publishable(github_review, review)
 
 

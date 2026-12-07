@@ -240,29 +240,32 @@ in context, not just the diff. For a blog post, read from the title and preview
 to the last section, including captions and author credit.
 
 - **Read as a newcomer.** Identify the intended reader and what the page helps
-  them understand or do. Check that it gets to that point early, uses consistent
-  terms, and puts explanations where the reader needs them. Flag filler,
-  repeated framing, unexplained jargon or unsupported claims by citing the
-  passage and explaining how it gets in the reader's way. Do not guess who or
-  what wrote it.
+  them understand or do. Put the point first. Use active voice, simple tenses
+  and one main idea per sentence. Use the same term for the same thing.
+  Define terms before use and put conditions before the steps that depend on
+  them. Use numbered steps for a procedure. Flag filler, repeated framing,
+  unexplained jargon or unsupported claims by citing the passage and explaining
+  how it gets in the reader's way. Do not guess who or what wrote it.
 - **Verify the content.** Trace claims, commands and examples to the relevant
   implementation, release or source. Check the prerequisites, expected
   results, and limits a reader needs. Distinguish a real run from a mock or
   illustration, and a proposal from shipped behavior. Do not run PR code.
 - **Read the blog as an article.** The title and preview stand on their own.
   The opening gives a concrete problem, incident or task and why it matters.
-  The body uses relevant examples, results or trade-offs, and the ending gives
+  Show what happened, what the team learned and what limits remain. End with
   a takeaway or next step. A new or substantially rewritten post ends with a
   short, verified introduction to its credited authors. A byline is not an
-  introduction. See [Writing a blog post](CONTRIBUTING.md#writing-a-blog-post).
+  introduction. See [Writing a blog post](CONTRIBUTING.md#writing-a-blog-post)
+  for an example of the standard.
 - **Report coverage and impact.** In the check note, identify the material
   reviewed and what you verified even if there are no findings. Use
   `not_checked` for partial coverage and `not_applicable` only if no
-  reader-facing content is affected. Use P2 if a reader cannot understand the
-  main point, cannot follow the documented path, or a required item such as
-  the author introduction is missing. Use P3 for local wording problems that
-  do not stop a reader. A passing build does not replace this check or the
-  blog editor's review.
+  reader-facing content is affected. Use P2 if the writing keeps readers from
+  understanding the main point or completing a supported task, or if a required
+  author introduction is missing. Use P3 for local wording problems that do
+  not stop a reader. Use P1 only for the failures in the severity table, not
+  for writing style. A passing build does not replace this check or the blog
+  editor's review.
 
 ## Severity
 

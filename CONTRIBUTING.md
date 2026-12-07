@@ -154,6 +154,13 @@ If a secret ever lands, follow the
 severity triage table.
 
 
+## Writing documentation
+
+Write for a reader who is new to the page, not for someone who already knows
+the change. Use the plain-English and source checks in
+[check A10](REVIEW.md#a10-documentation-and-editorial-quality). For a procedure,
+state what the reader needs, what to do, and what success looks like.
+
 ## Writing a blog post
 
 The documentation site has a [blog](https://awslabs.github.io/cli-agent-orchestrator/blog)
@@ -223,6 +230,10 @@ To add a post:
 Style notes, mostly borrowed from how other AWS open source projects run their
 blogs:
 
+* Use [Introducing conductor mode in Kiro Crew](https://kiro.dev/blog/conductor-mode/)
+  as a benchmark. It starts with a real coordination problem, explains how it
+  tested the design and what failed, and ends with limits and a next step.
+  Use the same standard of evidence, not the same article structure.
 * Start with a real task, incident, or decision. Show what happened and what it
   taught you before giving background. For a tutorial, state what the reader
   will be able to do and show the result they should expect.
