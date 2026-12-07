@@ -71,6 +71,12 @@ SHUTDOWN_CLOSE_TIMEOUT = 5.0
 SHUTDOWN_DEADLINE = 15.0
 # The close code a stopping runner sends: 1001, "going away" (RFC 6455).
 CLOSE_GOING_AWAY = 1001
+# HTTP statuses refusing the upgrade that no retry can fix: the hub rejected
+# this runner's token (401, the hub's answer to a missing or wrong token) or
+# forbids it (403). Exit non-zero instead, so the failure shows (a crash-looping
+# pod) and a restart picks up a rotated token. Every other status (5xx from a
+# proxy or a server mid-rollout, 404 before a route exists) is retried.
+PERMANENT_REFUSALS = frozenset({401, 403})
 
 WindowKey = Tuple[str, str]
 
@@ -267,6 +273,8 @@ class Runner:
                         self._ws = None
                         self._set_ready(False)
             except InvalidStatus as exc:
+                if exc.response.status_code in PERMANENT_REFUSALS:
+                    raise SystemExit(f"runner hub refused this runner: {exc}") from exc
                 logger.error(f"runner hub refused the connection: {exc}")
             except ConnectionClosed as exc:
                 code = exc.rcvd.code if exc.rcvd else None
@@ -357,6 +365,10 @@ class Runner:
         welcome = json.loads(await asyncio.wait_for(ws.recv(), timeout=HANDSHAKE_TIMEOUT))
         if welcome.get("type") != "welcome" or welcome.get("protocol") != PROTOCOL_VERSION:
             raise SystemExit(f"unexpected reply from runner hub: {welcome!r}")
+        if self._stopping:
+            # A stop began during the handshake: it already removed readiness,
+            # which must not come back.
+            return
         self._welcomed = True
         logger.info(f"runner {self.runner_id} connected to {self.server_url}")
         self._set_ready(True)
@@ -1115,11 +1127,13 @@ def main(argv: Optional[list] = None) -> int:
     return 0
 
 
-def _hard_exit(runner: Runner, why: str) -> None:
-    """Leave now, skipping any teardown that could hang: still a requested stop."""
-    runner._set_ready(False)
-    logger.warning(f"runner {runner.runner_id}: {why}; exiting now")
-    logging.shutdown()
+def _hard_exit() -> None:
+    """Leave now, still a requested stop, with nothing that could block.
+
+    No file or logging call: the ready file was removed when the stop began
+    (request_stop), and a log handler can block on a full pipe or a lock held
+    by the thread that is stuck.
+    """
     os._exit(0)
 
 
@@ -1132,8 +1146,8 @@ async def _serve(runner: Runner) -> None:
     watchdog started by that signal exits the process after SHUTDOWN_DEADLINE
     whatever is still running. A second signal exits at once, also with 0:
     it asks for the same stop, only sooner. A failure that is not a requested
-    stop (a refused handshake, an invalid URL, a crash) still propagates and
-    exits non-zero. tmux is left alone, so a restarted runner re-adopts its
+    stop (a refused handshake or token, an invalid URL, a crash) still
+    propagates and exits non-zero. tmux is left alone, so a restarted runner re-adopts its
     panes.
     """
     loop = asyncio.get_running_loop()
@@ -1142,16 +1156,17 @@ async def _serve(runner: Runner) -> None:
     def on_signal(signum: int) -> None:
         name = signal.Signals(signum).name
         if runner.stopping:
-            _hard_exit(runner, f"{name} while stopping")
-        logger.info(f"runner {runner.runner_id}: {name} received, stopping")
-        runner.request_stop()
-        watchdog = threading.Timer(
-            SHUTDOWN_DEADLINE,
-            _hard_exit,
-            args=(runner, f"stop not finished within {SHUTDOWN_DEADLINE:g}s"),
-        )
+            _hard_exit()
+        # First, so nothing below (a log handler, the ready file) can keep
+        # the process past the deadline.
+        watchdog = threading.Timer(SHUTDOWN_DEADLINE, _hard_exit)
         watchdog.daemon = True
         watchdog.start()
+        logger.info(
+            f"runner {runner.runner_id}: {name} received, stopping "
+            f"(at most {SHUTDOWN_DEADLINE:g}s)"
+        )
+        runner.request_stop()
         stop.set()
 
     for signum in (signal.SIGTERM, signal.SIGINT):

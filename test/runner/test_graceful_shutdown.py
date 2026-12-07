@@ -73,11 +73,16 @@ class Hub:
 
     ``mode``: ``"normal"`` welcomes and answers the close; ``"hang"`` welcomes,
     then never reads or answers again; ``"refuse"`` closes with 4400 after the
-    hello.
+    hello; ``"late"`` holds the welcome until the runner's close frame arrives,
+    then sends it and answers the close; ``"status"`` refuses the HTTP upgrade
+    with ``status``.
     """
 
-    def __init__(self, mode: str = "normal") -> None:
+    def __init__(self, mode: str = "normal", status: int = 503) -> None:
         self.mode = mode
+        self.status = status
+        self.upgrades = 0
+        self.hello_seen = threading.Event()
         self.sock = socket.socket()
         self.sock.bind(("127.0.0.1", 0))
         self.sock.listen(4)
@@ -105,6 +110,13 @@ class Hub:
                 if not chunk:
                     return
                 request += chunk
+            self.upgrades += 1
+            if self.mode == "status":
+                conn.sendall(
+                    f"HTTP/1.1 {self.status} Refused\r\nContent-Length: 0\r\n"
+                    "Connection: close\r\n\r\n".encode()
+                )
+                return
             key = next(
                 line.split(b":", 1)[1].strip()
                 for line in request.split(b"\r\n")
@@ -117,11 +129,20 @@ class Hub:
             )
             opcode, data = _read_frame(conn)
             self.hellos.append(json.loads(data))
+            self.hello_seen.set()
             if self.mode == "refuse":
                 conn.sendall(_frame(0x8, struct.pack("!H", CLOSE_PROTOCOL_MISMATCH) + b"no"))
                 time.sleep(1)
                 return
             welcome = {"type": "welcome", "protocol": PROTOCOL_VERSION}
+            if self.mode == "late":
+                opcode, data = _read_frame(conn)
+                while opcode != 0x8:
+                    opcode, data = _read_frame(conn)
+                self.close_codes.append(struct.unpack("!H", data[:2])[0])
+                conn.sendall(_frame(0x1, json.dumps(welcome).encode()))
+                conn.sendall(_frame(0x8, data[:2]))
+                return
             conn.sendall(_frame(0x1, json.dumps(welcome).encode()))
             self.welcomed.set()
             if self.mode == "hang":
@@ -150,7 +171,7 @@ class Hub:
             conn.close()
 
 
-def _env(tmp_path: Path, url: str, token: bool = True) -> dict:
+def _env(tmp_path: Path, url: str, token: bool = True, secret: str = "s" * 48) -> dict:
     home = tmp_path / "home"
     home.mkdir(exist_ok=True)
     env = {
@@ -169,17 +190,17 @@ def _env(tmp_path: Path, url: str, token: bool = True) -> dict:
     )
     if token:
         token_file = tmp_path / "token"
-        token_file.write_text("s" * 48)
+        token_file.write_text(secret)
         token_file.chmod(0o600)
         env["CAO_RUNNER_TOKEN_FILE"] = str(token_file)
     return env
 
 
-def _start(tmp_path: Path, url: str, token: bool = True) -> subprocess.Popen:
+def _start(tmp_path: Path, url: str, token: bool = True, **kw) -> subprocess.Popen:
     with open(tmp_path / "runner.log", "wb") as log:
         return subprocess.Popen(
             [str(BIN / "cao-runner")],
-            env=_env(tmp_path, url, token),
+            env=_env(tmp_path, url, token, **kw),
             stdout=log,
             stderr=subprocess.STDOUT,
         )
@@ -294,7 +315,6 @@ def test_a_second_signal_exits_0_at_once(tmp_path, cleanup):
     # Well before the hung close would time out.
     assert took < agent.SHUTDOWN_CLOSE_TIMEOUT - 2
     assert not (tmp_path / "ready").exists()
-    assert "SIGTERM while stopping" in (tmp_path / "runner.log").read_text()
 
 
 def test_a_refused_handshake_still_exits_1(tmp_path, cleanup):
@@ -307,6 +327,127 @@ def test_a_refused_handshake_still_exits_1(tmp_path, cleanup):
     assert rc == 1, (tmp_path / "runner.log").read_text()
     assert "rejected this runner" in (tmp_path / "runner.log").read_text()
     assert not (tmp_path / "ready").exists()
+
+
+def test_a_wrong_token_exits_1_against_the_real_hub(tmp_path, cleanup):
+    from cli_agent_orchestrator.runner.hub import RunnerHub
+
+    procs, _ = cleanup
+    hub = RunnerHub(token="h" * 48, host="127.0.0.1", port=0)
+    hub.start()
+    try:
+        proc = _start(tmp_path, f"ws://127.0.0.1:{hub.port}", secret="w" * 48)
+        procs.append(proc)
+        rc = proc.wait(timeout=30)
+    finally:
+        hub.stop()
+    log = (tmp_path / "runner.log").read_text()
+    assert rc == 1, log
+    assert "refused this runner" in log and "401" in log
+    # Neither token is ever written to the log.
+    assert "w" * 48 not in log and "h" * 48 not in log
+    assert not (tmp_path / "ready").exists()
+
+
+@pytest.mark.parametrize("status", [401, 403])
+def test_a_permanent_http_refusal_exits_1(tmp_path, cleanup, status):
+    procs, hubs = cleanup
+    hub = Hub("status", status=status)
+    hubs.append(hub)
+    proc = _start(tmp_path, f"ws://127.0.0.1:{hub.port}")
+    procs.append(proc)
+    assert proc.wait(timeout=30) == 1, (tmp_path / "runner.log").read_text()
+    assert hub.upgrades == 1
+
+
+@pytest.mark.parametrize("status", [404, 500, 503])
+def test_a_transient_http_refusal_is_retried_and_a_stop_exits_0(tmp_path, cleanup, status):
+    procs, hubs = cleanup
+    hub = Hub("status", status=status)
+    hubs.append(hub)
+    proc = _start(tmp_path, f"ws://127.0.0.1:{hub.port}")
+    procs.append(proc)
+    _wait(lambda: hub.upgrades >= 2, 30, "a retried upgrade")
+    assert proc.poll() is None
+    rc, _ = _stop(proc)
+    assert rc == 0, (tmp_path / "runner.log").read_text()
+
+
+def test_a_stop_during_the_handshake_never_publishes_readiness(tmp_path, cleanup):
+    procs, hubs = cleanup
+    hub = Hub("late")
+    hubs.append(hub)
+    proc = _start(tmp_path, f"ws://127.0.0.1:{hub.port}")
+    procs.append(proc)
+    _wait(hub.hello_seen.is_set, 30, "hello")
+    rc, _ = _stop(proc)
+    log = (tmp_path / "runner.log").read_text()
+    assert rc == 0, log
+    # The welcome arrived after the stop: the runner did not take it as a
+    # connection.
+    assert hub.close_codes == [agent.CLOSE_GOING_AWAY]
+    assert "connected to" not in log
+    assert not (tmp_path / "ready").exists()
+
+
+def test_a_welcome_after_a_stop_does_not_create_the_ready_file(tmp_path):
+    """Deterministic: _session itself, with the stop landing inside recv()."""
+    import asyncio
+
+    ready = tmp_path / "ready"
+    runner = agent.Runner(
+        server_url="ws://127.0.0.1:9",
+        token="t",
+        runner_id="r",
+        tmp_dir=str(tmp_path),
+        ready_file=str(ready),
+    )
+
+    class Ws:
+        async def send(self, _frame):
+            pass
+
+        async def recv(self):
+            runner.request_stop()
+            return json.dumps({"type": "welcome", "protocol": PROTOCOL_VERSION})
+
+        def __aiter__(self):
+            return self
+
+        async def __anext__(self):
+            raise StopAsyncIteration
+
+    async def main():
+        runner._outbox_ready = asyncio.Event()
+        await runner._session(Ws())
+
+    asyncio.run(main())
+    assert not ready.exists()
+    assert not runner._welcomed
+
+
+def test_the_hard_exit_touches_no_file_and_no_logging(monkeypatch):
+    calls: List[str] = []
+
+    def fail(*_a, **_k):
+        raise AssertionError("must not be called on the hard-exit path")
+
+    class Exited(BaseException):
+        pass
+
+    def fake_exit(code):
+        calls.append(f"exit {code}")
+        raise Exited()
+
+    monkeypatch.setattr(agent.os, "_exit", fake_exit)
+    monkeypatch.setattr(agent.os, "unlink", fail)
+    monkeypatch.setattr(agent.Runner, "_set_ready", fail)
+    monkeypatch.setattr(agent.logging, "shutdown", fail)
+    for level in ("debug", "info", "warning", "error", "exception"):
+        monkeypatch.setattr(agent.logger, level, fail)
+    with pytest.raises(Exited):
+        agent._hard_exit()
+    assert calls == ["exit 0"]
 
 
 def test_a_missing_token_still_exits_2(tmp_path, cleanup):
@@ -339,7 +480,7 @@ def test_the_watchdog_exits_when_the_stop_hangs(monkeypatch, tmp_path):
 
     exits: List[str] = []
     monkeypatch.setattr(agent, "SHUTDOWN_DEADLINE", 0.5)
-    monkeypatch.setattr(agent, "_hard_exit", lambda runner, why: exits.append(why))
+    monkeypatch.setattr(agent, "_hard_exit", lambda: exits.append("hard exit"))
 
     async def stuck(self):
         while True:
@@ -369,7 +510,7 @@ def test_the_watchdog_exits_when_the_stop_hangs(monkeypatch, tmp_path):
         for signum in (signal.SIGTERM, signal.SIGINT):
             loop.remove_signal_handler(signum)
         loop.close()
-    assert exits and "not finished within" in exits[0]
+    assert exits == ["hard exit"]
 
 
 def test_a_stop_ends_the_reconnect_delay_without_an_error(tmp_path):

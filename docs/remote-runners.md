@@ -163,9 +163,15 @@ and no report writes a row.
    runner started on the same tmux server re-adopts the windows (item 3). The
    server handles a clean close exactly like a lost connection: the runner's
    terminals read `unknown` and its pending calls fail as outcome-unknown,
-   never as completed. Nothing is drained or migrated. A refused handshake, an
-   invalid hub URL, a missing token or a crash still exit non-zero; a hub that
-   answers `401` (a wrong token) is retried like an unreachable one.
+   never as completed. Nothing is drained or migrated. A stop during the
+   handshake never reports ready, even if the hub's welcome arrives after it.
+   A refused handshake, an invalid hub URL, a missing token or a crash still
+   exit non-zero.
+8. **Refused upgrade.** A hub that answers the upgrade with `401` (the hub's
+   answer to a missing or wrong runner token) or `403` makes `cao-runner` exit
+   1: no retry can fix it, and a restarted pod picks up a rotated token. Any
+   other status (a `5xx` from a proxy or a server mid-rollout, a `404`), a
+   refused connection or a timeout is retried with the usual backoff.
 
 A teardown and a stream restore never interleave: deleting a terminal waits for
 a restore in progress, and no restore starts once a teardown has begun.

@@ -11,7 +11,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   once, takes no new call, closes the hub connection with code 1001 (at most 5 s) and exits 0,
   so a runner pod stopped by a rollout ends `Succeeded` instead of `Failed`. It exits within
   15 s even if something hangs; a second signal exits at once. A refused handshake, an invalid
-  URL, a missing token and a crash still exit non-zero. Nothing changes on the server: a
+  URL, a missing token and a crash still exit non-zero, and a hub answering the upgrade with
+  `401` (a wrong runner token) or `403` now exits 1 instead of being retried forever; other
+  statuses, refused connections and timeouts are still retried. Nothing changes on the server: a
   cleanly stopped runner's terminals read `unknown` and its pending calls fail as
   outcome-unknown, as for a lost connection; agent work is not drained or moved. The example's
   runners need no `preStop` hook (see `base/runners.yaml`).
