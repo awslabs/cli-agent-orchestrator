@@ -44,6 +44,18 @@
   }
 }
 
+/* iOS Safari zooms the page when it focuses a form field whose text is under
+   16px, and stays zoomed. Phones and touch screens get 16px fields; a desktop
+   pointer at 1024px and wider keeps each field's own size. Unlayered on
+   purpose, so it wins over the text-* utilities in Tailwind's layer. */
+@media (max-width: 1023.98px), (pointer: coarse) {
+  input:not([type='checkbox']):not([type='radio']):not([type='range']):not([type='file']),
+  textarea,
+  select {
+    font-size: 16px;
+  }
+}
+
 body {
   background: #0f0f14;
   font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;

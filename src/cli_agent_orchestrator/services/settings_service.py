@@ -822,6 +822,7 @@ def get_memory_settings() -> Dict[str, Any]:
         "parser": {"lenient": True},
         "recall": {"v2_fields": False},
         "relationships": {"content_links": False},
+        "supersede": {"auto": False},
         "lifecycle": {"enabled": False},
         "injection": dict(MEMORY_INJECTION_DEFAULTS),
         "ranking": {"default_sort": "recency"},
@@ -855,6 +856,14 @@ def get_memory_settings() -> Dict[str, Any]:
         result["lifecycle"] = {
             **(lifecycle if isinstance(lifecycle, dict) else {}),
             "enabled": env_lifecycle.strip().lower() in ("1", "true", "yes"),
+        }
+
+    env_supersede = os.environ.get("CAO_MEMORY_SUPERSEDE_AUTO")
+    if env_supersede is not None and env_supersede.strip():
+        supersede = result.get("supersede", {})
+        result["supersede"] = {
+            **(supersede if isinstance(supersede, dict) else {}),
+            "auto": env_supersede.strip().lower() in ("1", "true", "yes", "on"),
         }
 
     env_content_links = os.environ.get("CAO_MEMORY_RELATIONSHIPS_CONTENT_LINKS")
@@ -1080,6 +1089,22 @@ def is_memory_content_links_enabled() -> bool:
         return value if isinstance(value, bool) else False
     except Exception:
         logger.warning("Failed to read memory.relationships.content_links; defaulting to False")
+        return False
+
+
+def is_memory_auto_supersede_enabled() -> bool:
+    """Automatic supersede with undo: env > nested file value > False."""
+    env = os.environ.get("CAO_MEMORY_SUPERSEDE_AUTO")
+    if env is not None and env.strip():
+        return env.strip().lower() in {"1", "true", "yes", "on"}
+    try:
+        supersede = get_memory_settings().get("supersede", {})
+        if not isinstance(supersede, dict):
+            return False
+        value = supersede.get("auto", False)
+        return value if isinstance(value, bool) else False
+    except Exception:
+        logger.warning("Failed to read memory.supersede.auto; defaulting to False")
         return False
 
 
@@ -1401,6 +1426,7 @@ def set_memory_setting(key: str, value: Any) -> Dict[str, Any]:
         ``parser.lenient`` (bool) — parse valid native topics without canonical timestamps.
         ``recall.v2_fields`` (bool) — add recall dates, match reason, status, and history count.
         ``relationships.content_links`` (bool) — parse authored links into relationship edges.
+        ``supersede.auto`` (bool) — report same-key replacements with a version-pinned undo hint.
         ``flush_threshold`` (float, 0.0 < x ≤ 1.0) — context-usage trigger.
         ``lint_enabled`` (bool) — expensive wiki lint enrichment switch.
         ``learning_enabled`` (bool) — workflow self-learning (outcome capture).
@@ -1458,6 +1484,7 @@ def set_memory_setting(key: str, value: Any) -> Dict[str, Any]:
         "parser.lenient",
         "recall.v2_fields",
         "relationships.content_links",
+        "supersede.auto",
     }:
         if not isinstance(value, bool):
             raise ValueError(f"{key} must be a bool, got {type(value).__name__}")
@@ -1511,6 +1538,11 @@ def set_memory_setting(key: str, value: Any) -> Dict[str, Any]:
             if not isinstance(relationships, dict):
                 relationships = {}
             memory["relationships"] = {**relationships, "content_links": coerced}
+        elif key == "supersede.auto":
+            supersede = memory.get("supersede", {})
+            if not isinstance(supersede, dict):
+                supersede = {}
+            memory["supersede"] = {**supersede, "auto": coerced}
         elif key == "ranking.default_sort":
             ranking = memory.get("ranking", {})
             if not isinstance(ranking, dict):

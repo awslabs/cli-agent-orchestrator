@@ -9,6 +9,7 @@ from typing import Any, Literal, Optional
 import requests
 
 from cli_agent_orchestrator.constants import MCP_REQUEST_TIMEOUT
+from cli_agent_orchestrator.models.memory import SupersededMemory
 from cli_agent_orchestrator.security.auth import get_local_bearer
 from cli_agent_orchestrator.services.elastic_worker_gateway import (
     elastic_worker_gateway_headers,
@@ -62,12 +63,28 @@ def _post(path: str, body: dict[str, Any]) -> dict[str, Any]:
                 if all(isinstance(partial.get(field), str) for field in required):
                     scope_id = partial.get("scope_id")
                     if scope_id is None or isinstance(scope_id, str):
-                        raise MemoryPartialWriteError(
+                        partial_error = MemoryPartialWriteError(
                             key=partial["key"],
                             scope=partial["scope"],
                             scope_id=scope_id,
                             file_path=partial["file_path"],
+                            completed_phases=(
+                                partial["completed_phases"]
+                                if isinstance(partial.get("completed_phases"), list)
+                                and all(
+                                    isinstance(phase, str) for phase in partial["completed_phases"]
+                                )
+                                else None
+                            ),
                         )
+                        if isinstance(partial.get("reverse_undo"), str):
+                            partial_error.reverse_undo = partial["reverse_undo"]
+                        if isinstance(partial.get("superseded"), list):
+                            partial_error.superseded = [
+                                SupersededMemory.model_validate(item)
+                                for item in partial["superseded"]
+                            ]
+                        raise partial_error
         if path == "/internal/memory/related" and error.get("error_kind") in {
             "not_found",
             "ambiguous_scope",
@@ -115,10 +132,14 @@ async def store_memory(
             "terminal_context": terminal_context,
         },
     )
-    from cli_agent_orchestrator.models.memory import Memory
+    from cli_agent_orchestrator.models.memory import Memory, SupersededMemory
 
     memory = Memory.model_validate(payload["memory"])
     memory.action = payload.get("action")
+    if isinstance(payload.get("superseded"), list):
+        memory.superseded = [
+            SupersededMemory.model_validate(item) for item in payload["superseded"]
+        ]
     return memory
 
 
@@ -251,6 +272,25 @@ async def related_memory(
         if value is not None
     }
     return await asyncio.to_thread(_post, "/internal/memory/related", body)
+
+
+async def restore_memory(
+    *,
+    key: str,
+    scope: str,
+    terminal_context: Optional[dict[str, Any]],
+    version: Optional[str] = None,
+) -> dict[str, Any]:
+    if not remote_memory_url():
+        return await MemoryService().restore(
+            key, scope=scope, terminal_context=terminal_context, version=version
+        )
+    body: dict[str, Any] = {"key": key, "scope": scope}
+    if version is not None:
+        body["version"] = version
+    if terminal_context is not None:
+        body["terminal_context"] = terminal_context
+    return await asyncio.to_thread(_post, "/internal/memory/restore", body)
 
 
 async def forget_memory(

@@ -43,6 +43,52 @@ def test_remote_memory_url_normalized(monkeypatch):
     assert memory_gateway.remote_memory_url() == "http://cao-supervisor:9889"
 
 
+def test_partial_write_gateway_preserves_superseded_hint(monkeypatch):
+    monkeypatch.setenv("CAO_MEMORY_API_URL", "http://memory-owner:9889")
+    response = Mock(status_code=500)
+    response.json.return_value = {
+        "error_kind": MemoryPartialWriteError.error_kind,
+        "partial_write": {
+            "key": "relay",
+            "scope": "global",
+            "scope_id": None,
+            "file_path": "/memory/relay.md",
+            "superseded": [
+                {
+                    "key": "relay",
+                    "scope": "global",
+                    "reason": "same_key",
+                    "undo": "memory_restore(...)",
+                }
+            ],
+        },
+    }
+    with patch.object(memory_gateway.requests, "post", return_value=response):
+        with pytest.raises(MemoryPartialWriteError) as error:
+            memory_gateway._post("/internal/memory/store", {})
+    assert error.value.superseded[0].undo == "memory_restore(...)"
+
+
+def test_partial_restore_gateway_preserves_reverse_hint(monkeypatch):
+    monkeypatch.setenv("CAO_MEMORY_API_URL", "http://memory-owner:9889")
+    response = Mock(status_code=500)
+    response.json.return_value = {
+        "error_kind": MemoryPartialWriteError.error_kind,
+        "partial_write": {
+            "key": "relay",
+            "scope": "global",
+            "scope_id": None,
+            "file_path": "/memory/relay.md",
+            "completed_phases": ["wiki"],
+            "reverse_undo": "memory_restore(version='reverse')",
+        },
+    }
+    with patch.object(memory_gateway.requests, "post", return_value=response):
+        with pytest.raises(MemoryPartialWriteError) as caught:
+            memory_gateway._post("/internal/memory/restore", {})
+    assert caught.value.reverse_undo == "memory_restore(version='reverse')"
+
+
 def test_remote_context_propagates_local_terminal_lookup_failure(monkeypatch):
     from cli_agent_orchestrator.clients import database
 
@@ -350,7 +396,11 @@ async def test_remote_memory_get_preserves_key_in_not_found_error(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_remote_store_reconstructs_partial_write_error(monkeypatch):
+@pytest.mark.parametrize(
+    "phases, expected",
+    [(["wiki"], ["wiki"]), ("wiki", ["wiki", "index"]), (["wiki", 1], ["wiki", "index"])],
+)
+async def test_remote_store_reconstructs_partial_write_error(monkeypatch, phases, expected):
     monkeypatch.setenv("CAO_MEMORY_API_URL", "http://memory-owner:9889")
 
     async def run_inline(function, *args):
@@ -366,7 +416,7 @@ async def test_remote_store_reconstructs_partial_write_error(monkeypatch):
             "scope": "project",
             "scope_id": "project-1",
             "file_path": "/memory/project-1/wiki/project/shared-fact.md",
-            "completed_phases": ["wiki", "index"],
+            "completed_phases": phases,
             "repair_command": "cao memory repair --apply",
         },
     }
@@ -386,7 +436,9 @@ async def test_remote_store_reconstructs_partial_write_error(monkeypatch):
 
     assert caught.value.key == "shared-fact"
     assert caught.value.scope_id == "project-1"
-    assert caught.value.completed_phases == ["wiki", "index"]
+    assert caught.value.completed_phases == expected
+    if expected == ["wiki"]:
+        assert "index were saved" not in str(caught.value)
     response.raise_for_status.assert_not_called()
 
 

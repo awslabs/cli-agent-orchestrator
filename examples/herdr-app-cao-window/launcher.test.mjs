@@ -168,7 +168,10 @@ test("Darwin with a copy: the launcher opens the copy while it is a folder, and 
   const r = fillWithCopy("Darwin", "/Applications/Herdr.app", "/tmp/h", "caowin", copy);
   assert.equal(r.status, 0, r.stderr);
   assert.ok(!r.text.includes("@@"));
-  assert.equal(r.text.match(/\bexec open /g)?.length, 2, "one open line for the copy and one for the app");
+  // The copy opens after app_copy_heal (the home's app-copy/app-copy.sh) says it is ready, or, in a home without that file
+  // (an older install, as here: /tmp/h has none), while it is a folder; the Herdr app opens otherwise.
+  assert.equal(r.text.match(/\bexec open /g)?.length, 3, "two open lines for the copy and one for the app");
+  assert.ok(r.text.includes("app_copy_heal ") && r.text.includes("/tmp/h/app-copy/app-copy.sh"), r.text);
   assert.equal(runLauncher(r.out, "open").argv[2], "/Applications/Herdr.app", "no copy: Herdr.app");
   mkdirSync(copy, { recursive: true });
   assert.deepEqual(runLauncher(r.out, "open").argv, ["-n", "-a", copy, "--env", "HERDR_APP_HOME=/tmp/h", "--env", "HC_SESSION=caowin"]);

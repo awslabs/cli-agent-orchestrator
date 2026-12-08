@@ -73,6 +73,7 @@ NEVER_SERIALIZED = (
     "redacted_patterns",
     "snippet",
     "status",
+    "superseded",
     "timestamp_clamped",
     "v2_fields_present",
 )

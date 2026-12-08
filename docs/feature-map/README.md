@@ -76,7 +76,7 @@ first, then sessions and delegation, then the rest, and finally an end-to-end jo
 | 11 | ephemeral-agents | | to come |
 | 12 | agent-plugins-and-skills | `cao skills` | to come |
 | 13 | fleet-and-remote | `cao fleet`, `cao worker` | to come |
-| 14 | web-ui-tui-and-ag-ui | | to come |
+| 14 | [web-ui-tui-and-ag-ui](web-ui-tui-and-ag-ui.md) | phone agent screen, `/terminals/{id}/answer` | [Drive](web-ui-tui-and-ag-ui.md#how-to-drive-it) |
 | 15 | decisions | `cao decisions` | to come |
 | 16 | mcp-server-and-apps | `cao mcp-server` | to come |
 | 17 | journeys | end-to-end paths across areas: launch, delegate, get the result back | to come |

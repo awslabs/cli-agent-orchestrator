@@ -89,6 +89,10 @@ class RelationshipsConfig(BaseModel):
     content_links: bool = False
 
 
+class SupersedeConfig(BaseModel):
+    auto: bool = False
+
+
 class MemoryConfig(BaseModel):
     enabled: bool = True
     explain_enabled: bool = True
@@ -96,6 +100,7 @@ class MemoryConfig(BaseModel):
     parser: MemoryParserConfig = Field(default_factory=MemoryParserConfig)
     recall: RecallConfig = Field(default_factory=RecallConfig)
     relationships: RelationshipsConfig = Field(default_factory=RelationshipsConfig)
+    supersede: SupersedeConfig = Field(default_factory=SupersedeConfig)
     lifecycle: LifecycleConfig = Field(default_factory=LifecycleConfig)
     injection: InjectionConfig = Field(default_factory=InjectionConfig)
     ranking: RankingConfig = Field(default_factory=RankingConfig)
@@ -254,6 +259,7 @@ ENV_REGISTRY: Dict[str, Tuple[str, str, Any]] = {
     "CAO_MEMORY_NON_ACCESSING_INSPECTION": ("memory.non_accessing_inspection", "bool", True),
     "CAO_MEMORY_RECALL_V2_FIELDS": ("memory.recall.v2_fields", "bool", False),
     "CAO_MEMORY_LIFECYCLE_ENABLED": ("memory.lifecycle.enabled", "bool", False),
+    "CAO_MEMORY_SUPERSEDE_AUTO": ("memory.supersede.auto", "bool", False),
     "CAO_MEMORY_RELATIONSHIPS_CONTENT_LINKS": (
         "memory.relationships.content_links",
         "bool",
@@ -517,6 +523,8 @@ def _get_owned_section(path: str, default: Any) -> Any:
             return settings_service.is_memory_recall_v2_fields_enabled()
         if key == "relationships.content_links":
             return settings_service.is_memory_content_links_enabled()
+        if key == "supersede.auto":
+            return settings_service.is_memory_auto_supersede_enabled()
         if key == "ranking.default_sort":
             ranking = settings_service.get_memory_settings().get("ranking", {})
             return ranking.get("default_sort", default) if isinstance(ranking, dict) else default
@@ -564,6 +572,10 @@ def _get_value(path: str, default: Any = None, override: Optional[Any] = None) -
         from cli_agent_orchestrator.services import settings_service
 
         return settings_service.is_memory_lint_enabled()
+    if path == "memory.supersede.auto":
+        from cli_agent_orchestrator.services import settings_service
+
+        return settings_service.is_memory_auto_supersede_enabled()
     if path == "memory.vault" or path == "memory.vault.enabled":
         from cli_agent_orchestrator.services import settings_service
 
@@ -700,6 +712,7 @@ _ALL_PATHS = sorted(
         "memory.parser.lenient",
         "memory.recall.v2_fields",
         "memory.relationships.content_links",
+        "memory.supersede.auto",
         "memory.ranking.default_sort",
         "memory.vault",
         "terminal.keep_finished.enabled",
@@ -795,6 +808,7 @@ class ConfigService:
                 relationships=RelationshipsConfig(
                     content_links=settings_service.is_memory_content_links_enabled()
                 ),
+                supersede=SupersedeConfig(auto=settings_service.is_memory_auto_supersede_enabled()),
                 lifecycle=LifecycleConfig(enabled=settings_service.is_memory_lifecycle_enabled()),
                 injection=InjectionConfig(
                     **{
