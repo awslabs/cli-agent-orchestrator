@@ -4,12 +4,16 @@ import logging
 import os
 import re
 import shlex
+import subprocess
+import sys
 import time
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+
+import cli_agent_orchestrator
 
 try:  # py3.11+; the project still supports 3.10 (pyproject requires-python)
     import tomllib
@@ -30,6 +34,7 @@ from cli_agent_orchestrator.providers.codex import (
     TRUST_PROMPT_PATTERN_V2,
     CodexProvider,
     ProviderError,
+    _activity_cell_tree_row_end,
     _find_config_rejection,
     _find_response_marker,
     _has_approval_modal_in_bottom,
@@ -3574,13 +3579,12 @@ class TestCodex541SummaryCutByTmux:
         cell = "• Ran grep -n 'alpha beta gamma\n  delta' src/file.py\n  └ 1 match\n\n"
         assert self._extract(self.EXPLORED + cell + "• done") == cell + "• done"
 
-    def test_many_command_rows_with_no_tree_row_are_read_quickly(self):
-        """Rows that start with ``│`` in column 0 are matched one way only.
+    def test_command_rows_with_no_tree_row_under_them_are_not_a_cell(self):
+        """A box of ``│`` rows in column 0 under a line, with no ``└`` row: nothing is cut.
 
-        When they could also count as the rest of a cut row, each row doubled
-        the work, and 40 rows did not finish in a minute.
+        Passes on main too: it pins behavior main already had.
         """
-        box = "".join(f"│ line {number} │\n" for number in range(400))
+        box = "".join(f"│ line {number} │\n" for number in range(12))
         turn = f"• Running the script.\n{box}╰────╯\n\n• done"
         assert self._extract(turn) == turn
 
@@ -3592,6 +3596,103 @@ class TestCodex541SummaryCutByTmux:
         reply = "• Two parts:\n • src\n   └ main.py\n\n  That is all of it."
         turn = TestCodex541ReplyCellIsNotActivity.ONE_COMMAND + reply
         assert self._extract(turn) == reply
+
+
+class TestCodexActivityCellTreeRowEnd:
+    """The rows under an activity summary are walked once each (review of #1528).
+
+    The cut-row rule was first written as one regex with a repeat inside a
+    repeat. One version of it doubled its work with every ``│`` row; the next
+    did not, but the repo's ReDoS guard and CodeQL both rejected its shape,
+    CodeQL for a newline followed by many ``│`` rows. The walk has no regex,
+    so there is nothing to backtrack; these tests pin its results and how
+    much of the text it reads.
+    """
+
+    @pytest.mark.parametrize(
+        "cell_tail, expected",
+        [
+            ("\n  └ (no output)\n\n• done", 17),
+            ("\n  └ (no output)", 16),
+            ("\n  │ #!/usr/bin/env bash\n  │ … +9 lines\n  └ ok\n", 47),
+            ("\nviders/b.py\n  └ 3 matches\n", 27),
+            ("\n test/providers/c.py\n  └ 3 matches\n", 36),
+            ("\nate.sh\n  │ bash --\nnorc\n  └ ok\n", 32),
+            ("\n└ a\n└ b\n", 5),
+            ("", None),
+            ("  └ not on the next row", None),
+            ("\n", None),
+            ("\n\n  └ a.py\n", None),
+            ("\n  delta' src/file.py\n  └ 1 match\n", None),
+            ("\n • src\n   └ main.py\n", None),
+            ("\n  │ a row and then nothing", None),
+            ("\nviders/b.py", None),
+        ],
+    )
+    def test_where_the_tree_row_ends(self, cell_tail, expected):
+        assert _activity_cell_tree_row_end(cell_tail) == expected
+
+    MANY_ROWS_SCRIPT = """
+import sys
+from cli_agent_orchestrator.providers.codex import _activity_cell_tree_row_end, _find_response_marker
+
+for row in ("│\\n", " │\\n", "│ line │\\n", "x\\n"):
+    for rows in (20, 25, 30, 5000):
+        cell_tail = "\\n" + row * rows
+        assert _activity_cell_tree_row_end(cell_tail) is None, (row, rows)
+        assert _activity_cell_tree_row_end(cell_tail + "  └ ok\\n") == len(cell_tail) + 7, (row, rows)
+        pane = "• Running the script." + cell_tail + "\\n• done"
+        assert _find_response_marker(pane).start() == 0, (row, rows)
+print("ok")
+"""
+
+    def test_many_rows_and_no_tree_row(self):
+        """CodeQL's input: a newline, then many ``│`` rows, and no ``└`` row after them.
+
+        Run in a child process with a deadline, so a rule that backtracks on
+        these rows fails this test within the deadline and cannot hang the run.
+        """
+        source_root = Path(cli_agent_orchestrator.__file__).parents[1]
+        result = subprocess.run(
+            [sys.executable, "-c", self.MANY_ROWS_SCRIPT],
+            env={**os.environ, "PYTHONPATH": str(source_root)},
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+
+        assert result.returncode == 0, result.stderr
+        assert result.stdout.strip() == "ok"
+
+    @pytest.mark.parametrize("rows", [3, 12])
+    def test_each_row_is_read_once(self, rows):
+        """One search for a row end per row, and no character is copied twice.
+
+        The row counts are small on purpose: nothing in this process can be
+        slow on them, whatever reads the rows.
+
+        The searches are for the ``│`` rows, the bottom of the box, and the end
+        of the text. A rule that is not a walk over the rows makes none.
+        """
+
+        class CountingText(str):
+            finds = 0
+            copied = 0
+
+            def find(self, *args):
+                CountingText.finds += 1
+                return super().find(*args)
+
+            def __getitem__(self, key):
+                piece = super().__getitem__(key)
+                CountingText.copied += len(piece)
+                return piece
+
+        cell_tail = CountingText("\n" + "│ line │\n" * rows + "╰──╯\n")
+
+        assert _activity_cell_tree_row_end(cell_tail) is None
+        assert CountingText.finds == rows + 2
+        assert CountingText.copied <= len(cell_tail)
 
 
 class TestCodexV0111Extraction:

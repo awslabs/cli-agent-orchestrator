@@ -1480,15 +1480,36 @@ def _find_assistant_marker(text: str) -> Optional[re.Match[str]]:
     return None
 
 
-# What follows the summary row of an activity cell, up to and including its
-# ``└`` row. Between the two: ``│`` rows of a multi-line command, and the rest
-# of a row that tmux cut at the pane width, read as such when it starts in
-# column 0 or 1, is not blank and is not a bullet. The two kinds of row cannot
-# both match one row (the second excludes ``│``), which keeps the match linear
-# in the number of rows. See _find_response_marker.
-_ACTIVITY_CELL_TREE_ROW = re.compile(
-    r"\n(?:(?:[^\S\n]*│|[^\S\n]?(?![\s•│]))[^\n]*\n)*[^\S\n]*└[^\n]*(?:\n|$)"
-)
+def _activity_cell_tree_row_end(cell_tail: str) -> Optional[int]:
+    """Return where the ``└`` row of an activity cell ends, or None if it has none.
+
+    ``cell_tail`` is what follows the summary row, starting at the newline
+    that ends it. Between the summary and its ``└`` row there may be ``│``
+    rows of a multi-line command, and the rest of a row that tmux cut at the
+    pane width: a row that starts in column 0 or 1, is not blank and is not a
+    bullet. Any other row means the summary has no tree row. See
+    _find_response_marker.
+
+    The rows are walked one at a time and each is looked at once, so the cost
+    is linear in the length of the text. A single regex for this needs a
+    repeat inside a repeat, which is the shape that can backtrack.
+    """
+    if not cell_tail.startswith("\n"):
+        return None
+    position = 1
+    while position <= len(cell_tail):
+        newline = cell_tail.find("\n", position)
+        row_end = len(cell_tail) if newline == -1 else newline
+        row = cell_tail[position:row_end]
+        content = row.lstrip()
+        if content.startswith("└"):
+            return row_end if newline == -1 else row_end + 1
+        is_command_row = content.startswith("│")
+        is_cut_row = bool(content) and len(row) - len(content) <= 1 and content[0] != "•"
+        if not (is_command_row or is_cut_row):
+            return None
+        position = row_end + 1
+    return None
 
 
 def _find_response_marker(text: str) -> Optional[re.Match[str]]:
@@ -1564,22 +1585,19 @@ def _find_response_marker(text: str) -> Optional[re.Match[str]]:
     for index, match in enumerate(top_level):
         next_start = top_level[index + 1].start() if index + 1 < len(top_level) else len(text)
         cell_tail = text[line_end(match.start()) : next_start]
-        continuation = (
-            _ACTIVITY_CELL_TREE_ROW.match(cell_tail) if text[match.start()] == "•" else None
+        tree_row_end = (
+            _activity_cell_tree_row_end(cell_tail) if text[match.start()] == "•" else None
         )
         contains_mcp_call = re.search(MCP_TOOL_CALL_PATTERN, cell_tail, re.MULTILINE)
-        if continuation and not contains_mcp_call:
+        if tree_row_end is not None and not contains_mcp_call:
             complete_cells.append(index)
             if index == len(top_level) - 1:
-                remaining = cell_tail[continuation.end() :]
+                remaining = cell_tail[tree_row_end:]
                 separator = re.search(r"^[^\S\n]*\n", remaining, re.MULTILINE)
                 following = re.search(r"\S", remaining[separator.end() :]) if separator else None
                 if separator and following:
                     candidate = (
-                        line_end(match.start())
-                        + continuation.end()
-                        + separator.end()
-                        + following.start()
+                        line_end(match.start()) + tree_row_end + separator.end() + following.start()
                     )
                     if text[candidate] != "›":
                         prose_start = candidate
