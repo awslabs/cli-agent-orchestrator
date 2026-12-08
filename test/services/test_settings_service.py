@@ -134,6 +134,14 @@ def test_get_memory_settings_drops_unvalidated_vault_data(settings_file):
     assert "vault" not in settings_service.get_memory_settings()
 
 
+def test_get_memory_settings_respects_supersede_env_override(settings_file, monkeypatch):
+    settings_file.write_text(json.dumps({"memory": {"supersede": {"auto": False}}}))
+    monkeypatch.setenv("CAO_MEMORY_SUPERSEDE_AUTO", "on")
+    assert settings_service.get_memory_settings()["supersede"]["auto"] is True
+    monkeypatch.setenv("CAO_MEMORY_SUPERSEDE_AUTO", "false")
+    assert settings_service.get_memory_settings()["supersede"]["auto"] is False
+
+
 def test_memory_injection_project_file_writes_default_off_and_round_trip(settings_file):
     assert settings_service.get_memory_settings()["injection"]["write_project_files"] is False
 
