@@ -2496,3 +2496,269 @@ async def test_active_drive_without_registry_rejects_new_admission(monkeypatch):
     assert workflow_journal.get_run(run_id) is None
     assert run_id in script_runner._active_drives
     assert spawned == {}
+
+
+@pytest.mark.asyncio
+async def test_queued_script_run_cancelled_before_semaphore_spawns_zero_processes(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+):
+    """Issue #1603: a queued async script run cancelled while waiting on the drive
+    semaphore must finalize CANCELLED with 0 staged snapshots and 0 spawned processes."""
+    from cli_agent_orchestrator.api import main as api_main
+
+    run_id = "queued-cancel-zero-spawn"
+    source = "print('CAO_WORKFLOW_OUTPUT:{\"ran\": true}')\n"
+    spec = _FakeScriptSpec(name="queued-wf", source=source, path=str(tmp_path / "wf.py"))
+    _seed_script_run(run_id)
+    record = _make_record(run_id, process=None, generation="1")
+    script_runner.run_registry[run_id] = record
+
+    inner_sem = asyncio.Semaphore(1)
+    queued_entered = asyncio.Event()
+
+    class _ObservableSemaphore:
+        async def __aenter__(self):
+            if inner_sem.locked():
+                queued_entered.set()
+            await inner_sem.acquire()
+            return self
+
+        async def __aexit__(self, exc_type, exc, tb):
+            inner_sem.release()
+
+    obs_sem = _ObservableSemaphore()
+    monkeypatch.setattr(api_main, "_get_drive_semaphore", lambda: obs_sem)
+
+    counts = {"spawn": 0, "stage": 0, "lint": 0, "insert": 0}
+
+    async def _counting_spawn(*args, **kwargs):
+        counts["spawn"] += 1
+        return _FakeProcess(exit_rc=0, stdout=b'CAO_WORKFLOW_OUTPUT:{"ran": true}\n')
+
+    real_materialize = script_runner._materialize_snapshot
+
+    def _counting_stage(*args, **kwargs):
+        counts["stage"] += 1
+        return real_materialize(*args, **kwargs)
+
+    def _fail_lint(*args, **kwargs):
+        counts["lint"] += 1
+        raise AssertionError("queued cancelled drive must not re-lint")
+
+    def _fail_insert(*args, **kwargs):
+        counts["insert"] += 1
+        raise AssertionError("queued cancelled drive must not re-insert")
+
+    monkeypatch.setattr(script_runner.asyncio, "create_subprocess_exec", _counting_spawn)
+    monkeypatch.setattr(script_runner, "_materialize_snapshot", _counting_stage)
+    monkeypatch.setattr(script_runner, "lint_script", _fail_lint)
+    monkeypatch.setattr(workflow_journal, "insert_run", _fail_insert)
+    monkeypatch.setattr(script_runner, "_reconcile_orphans", _noop_sweep)
+
+    # Hold the only capacity slot so the background task queues behind it.
+    await inner_sem.acquire()
+    bg_task = asyncio.create_task(
+        api_main._run_in_background(
+            record, spec, run_id, "script", {}, working_directory=str(tmp_path)
+        )
+    )
+    await asyncio.wait_for(queued_entered.wait(), timeout=2.0)
+
+    # Cancel while queued (no process yet), then free capacity.
+    await cancel_script_run(record)
+    inner_sem.release()
+    await asyncio.wait_for(bg_task, timeout=2.0)
+
+    assert counts == {"spawn": 0, "stage": 0, "lint": 0, "insert": 0}
+    assert record.cancelled is True
+    assert record.state == RunState.CANCELLED
+    assert record.process is None
+    assert record.generation == "2"
+    row = workflow_journal.get_run(run_id)
+    assert row is not None and row.state == RunState.CANCELLED.value and row.generation == "2"
+    assert run_id not in script_runner._active_drives
+
+
+@pytest.mark.asyncio
+async def test_queued_script_run_uncancelled_spawns_once_control(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+):
+    """Issue #1603 control: an ordinary queued run that is NOT cancelled spawns once."""
+    from cli_agent_orchestrator.api import main as api_main
+
+    run_id = "queued-normal-one-spawn"
+    source = "print('CAO_WORKFLOW_OUTPUT:{\"ran\": true}')\n"
+    spec = _FakeScriptSpec(name="queued-wf", source=source, path=str(tmp_path / "wf.py"))
+    _seed_script_run(run_id)
+    record = _make_record(run_id, process=None, generation="1")
+    script_runner.run_registry[run_id] = record
+
+    inner_sem = asyncio.Semaphore(1)
+    queued_entered = asyncio.Event()
+
+    class _ObservableSemaphore:
+        async def __aenter__(self):
+            if inner_sem.locked():
+                queued_entered.set()
+            await inner_sem.acquire()
+            return self
+
+        async def __aexit__(self, exc_type, exc, tb):
+            inner_sem.release()
+
+    obs_sem = _ObservableSemaphore()
+    monkeypatch.setattr(api_main, "_get_drive_semaphore", lambda: obs_sem)
+
+    counts = {"spawn": 0, "stage": 0}
+
+    async def _counting_spawn(*args, **kwargs):
+        counts["spawn"] += 1
+        return _FakeProcess(exit_rc=0, stdout=b'CAO_WORKFLOW_OUTPUT:{"ran": true}\n')
+
+    real_materialize = script_runner._materialize_snapshot
+
+    def _counting_stage(*args, **kwargs):
+        counts["stage"] += 1
+        return real_materialize(*args, **kwargs)
+
+    monkeypatch.setattr(script_runner.asyncio, "create_subprocess_exec", _counting_spawn)
+    monkeypatch.setattr(script_runner, "_materialize_snapshot", _counting_stage)
+
+    await inner_sem.acquire()
+    bg_task = asyncio.create_task(
+        api_main._run_in_background(
+            record, spec, run_id, "script", {}, working_directory=str(tmp_path)
+        )
+    )
+    await asyncio.wait_for(queued_entered.wait(), timeout=2.0)
+
+    inner_sem.release()
+    await asyncio.wait_for(bg_task, timeout=2.0)
+
+    assert counts == {"spawn": 1, "stage": 1}
+    assert record.state == RunState.COMPLETED
+    row = workflow_journal.get_run(run_id)
+    assert row is not None and row.state == RunState.COMPLETED.value
+    assert run_id not in script_runner._active_drives
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("resume_timing", ["after-wake", "before-wake"])
+async def test_queued_cancel_then_resume_spawns_new_generation_cleanly(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, resume_timing: str
+):
+    """Issue #1603 control: a separately authorized resume after a queued cancel still
+    spawns exactly 1 process at the new generation, and a late-waking stale queued task
+    never spawns or clobbers the resumed run's state."""
+    from cli_agent_orchestrator.api import main as api_main
+    from cli_agent_orchestrator.services import approval_store, settings_service
+
+    run_id = f"queued-cancel-resume-{resume_timing}"
+    source = "print('CAO_WORKFLOW_OUTPUT:{\"resumed\": true}')\n"
+    spec = _FakeScriptSpec(name="queued-wf", source=source, path=str(tmp_path / "wf.py"))
+    _seed_script_run(run_id)
+    record = _make_record(run_id, process=None, generation="1")
+    script_runner.run_registry[run_id] = record
+
+    monkeypatch.setattr(settings_service, "is_workflow_approval_required", lambda: False)
+    monkeypatch.setattr(approval_store, "approval_state", lambda plan: approval_store.APPROVED)
+
+    inner_sem = asyncio.Semaphore(1)
+    queued_entered = asyncio.Event()
+
+    class _ObservableSemaphore:
+        async def __aenter__(self):
+            if inner_sem.locked():
+                queued_entered.set()
+            await inner_sem.acquire()
+            return self
+
+        async def __aexit__(self, exc_type, exc, tb):
+            inner_sem.release()
+
+    obs_sem = _ObservableSemaphore()
+    monkeypatch.setattr(api_main, "_get_drive_semaphore", lambda: obs_sem)
+
+    spawned_gens: List[str] = []
+
+    async def _counting_spawn(*args, **kwargs):
+        spawned_gens.append(kwargs["env"]["CAO_WORKFLOW_GENERATION"])
+        return _FakeProcess(exit_rc=0, stdout=b'CAO_WORKFLOW_OUTPUT:{"resumed": true}\n')
+
+    monkeypatch.setattr(script_runner.asyncio, "create_subprocess_exec", _counting_spawn)
+    monkeypatch.setattr(script_runner, "_reconcile_orphans", _noop_sweep)
+
+    await inner_sem.acquire()
+    bg_task = asyncio.create_task(
+        api_main._run_in_background(
+            record, spec, run_id, "script", {}, working_directory=str(tmp_path)
+        )
+    )
+    await asyncio.wait_for(queued_entered.wait(), timeout=2.0)
+
+    # Cancel while queued.
+    await cancel_script_run(record)
+
+    if resume_timing == "before-wake":
+        # Resume runs BEFORE the stale queued background task acquires the semaphore.
+        resumed = await resume_script_run(run_id)
+        assert resumed.state == RunState.COMPLETED
+        assert spawned_gens == ["3"]
+        inner_sem.release()
+        await asyncio.wait_for(bg_task, timeout=2.0)
+    else:
+        inner_sem.release()
+        await asyncio.wait_for(bg_task, timeout=2.0)
+        assert spawned_gens == []
+        resumed = await resume_script_run(run_id)
+        assert resumed.state == RunState.COMPLETED
+
+    assert spawned_gens == ["3"]
+    row = workflow_journal.get_run(run_id)
+    assert row is not None and row.state == RunState.COMPLETED.value and row.generation == "3"
+    assert script_runner.run_registry[run_id].state == RunState.COMPLETED
+    assert run_id not in script_runner._active_drives
+
+
+@pytest.mark.asyncio
+async def test_prepared_drive_rejects_durable_generation_advance_without_spawning(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+):
+    """Issue #1603: even if an in-memory record was not flagged locally, a durable
+    generation advance or CANCELLED row prevents staging and spawning."""
+    from cli_agent_orchestrator.services.workflow_service import update_run_generation
+
+    run_id = "prepared-stale-gen"
+    source = "print('should never run')\n"
+    _seed_script_run(run_id)
+    # Simulate durable generation advance (e.g., cancelled/superseded at generation 2).
+    update_run_generation(run_id, "2")
+    workflow_journal.update_run_state(run_id, RunState.CANCELLED.value, "2026-12-08T00:00:00Z")
+
+    record = _make_record(run_id, process=None, generation="1")
+    script_runner.run_registry[run_id] = record
+
+    counts = {"spawn": 0, "stage": 0}
+
+    async def _fail_spawn(*args, **kwargs):
+        counts["spawn"] += 1
+        raise AssertionError("stale generation must not spawn")
+
+    def _fail_stage(*args, **kwargs):
+        counts["stage"] += 1
+        raise AssertionError("stale generation must not stage snapshot")
+
+    monkeypatch.setattr(script_runner.asyncio, "create_subprocess_exec", _fail_spawn)
+    monkeypatch.setattr(script_runner, "_materialize_snapshot", _fail_stage)
+
+    env = build_env(run_id, "1", {})
+    result = await run_script_workflow_prepared(
+        record, source=source, env=env, working_directory=str(tmp_path)
+    )
+
+    assert counts == {"spawn": 0, "stage": 0}
+    assert result.state == RunState.CANCELLED and result.kind == "cancelled"
+    assert record.state == RunState.CANCELLED and record.cancelled is True
+    row = workflow_journal.get_run(run_id)
+    assert row is not None and row.state == RunState.CANCELLED.value and row.generation == "2"
+    assert run_id not in script_runner._active_drives

@@ -1638,6 +1638,88 @@ async def run_script_workflow(
         _active_drives.discard(run_id)
 
 
+async def _check_prepared_attempt_ineligible(
+    record: ScriptRunRecord,
+    env: Mapping[str, str],
+) -> Tuple[bool, bool]:
+    """Return ``(ineligible, superseded)`` before staging or spawning a prepared run.
+
+    Rechecks the live record (``cancelled``, ``state``, ``generation``, and
+    ``run_registry`` ownership) and the durable journal row (when present) so a
+    queued attempt cancelled before acquiring the drive semaphore never stages
+    a snapshot or spawns a process. The live state is rechecked synchronously
+    AFTER awaiting the durable read so a cancel or resume arriving across that
+    await cannot slip through into staging/spawn.
+
+    ``superseded`` is True when a newer attempt (for example a separately
+    authorized resume) has already replaced ``record`` in ``run_registry`` or
+    advanced the durable generation beyond ``record.generation``; in that case
+    the stale queued attempt settles locally without overwriting the newer
+    generation's durable row or ``_active_drives`` membership.
+    """
+    expected_generation = env.get("CAO_WORKFLOW_GENERATION")
+
+    def _live_status() -> Tuple[bool, bool]:
+        live = run_registry.get(record.run_id)
+        superseded = live is not None and live is not record
+        gen_mismatch = expected_generation is not None and record.generation != expected_generation
+        cancelled = record.cancelled or record.state == RunState.CANCELLED
+        return (superseded or cancelled or gen_mismatch, superseded)
+
+    ineligible, superseded = _live_status()
+    if superseded:
+        return True, True
+
+    row = None
+    try:
+        row = await asyncio.to_thread(workflow_journal.get_run, record.run_id)
+    except Exception as e:  # noqa: BLE001 — journal read is best-effort; live checks still guard
+        logger.warning(
+            "prepared drive: journal pre-check for run '%s' failed (falling back to live state): %s",
+            record.run_id,
+            type(e).__name__,
+        )
+
+    # Recheck live state synchronously after the await so a cancel or resume that
+    # arrived while reading the journal is observed before staging or spawning.
+    ineligible, superseded = _live_status()
+    if superseded:
+        return True, True
+
+    if row is not None:
+        if row.generation != record.generation:
+            try:
+                durable_newer = int(row.generation) > int(record.generation)
+            except (TypeError, ValueError):
+                durable_newer = True
+            if durable_newer:
+                return True, True
+        if row.state == RunState.CANCELLED.value or (
+            expected_generation is not None and row.generation != expected_generation
+        ):
+            return True, False
+
+    return ineligible, False
+
+
+def _superseded_cancelled_result(record: ScriptRunRecord) -> WorkflowRunResult:
+    """Build a local CANCELLED result for a superseded attempt without touching the journal."""
+    record.cancelled = True
+    record.state = RunState.CANCELLED
+    record.current_step_id = None
+    if record.finished_at is None:
+        record.finished_at = _now()
+    return WorkflowRunResult(
+        run_id=record.run_id,
+        workflow_name=record.workflow_name,
+        state=RunState.CANCELLED,
+        steps=_build_steps(record),
+        started_at=record.started_at,
+        finished_at=record.finished_at,
+        kind="cancelled",
+    )
+
+
 async def run_script_workflow_prepared(
     record: ScriptRunRecord,
     *,
@@ -1660,9 +1742,24 @@ async def run_script_workflow_prepared(
     RUNNING row already existed (ADR-3). This drive-only entry re-runs none of that;
     ``_drive_process`` is reused UNCHANGED so the async drive spawns, drains, reaps,
     and settles the terminal state / journal write-throughs identically to a
-    blocking run. The ``finally`` clears the ``_active_drives`` liveness mark on
-    EVERY exit path so a settled run stays resumable.
+    blocking run. Before staging or spawning, it rechecks cancellation and the
+    current generation so a queued attempt cancelled while waiting for capacity
+    finalizes as ``CANCELLED`` with zero snapshots staged and zero processes
+    spawned. The ``finally`` clears the ``_active_drives`` liveness mark on EVERY
+    exit path so a settled run stays resumable.
     """
+    ineligible, superseded = await _check_prepared_attempt_ineligible(record, env)
+    if ineligible:
+        if superseded:
+            return _superseded_cancelled_result(record)
+        await _persist_generation_best_effort(record)
+        # Re-check registry ownership before writing terminal state so a resume
+        # that started while persisting generation is never overwritten.
+        live = run_registry.get(record.run_id)
+        if live is not None and live is not record:
+            return _superseded_cancelled_result(record)
+        return await _finalize(record, state=RunState.CANCELLED, kind="cancelled")
+
     _active_drives.add(record.run_id)
     try:
         return await _drive_frozen(record, source, env, working_directory=working_directory)
