@@ -3,6 +3,7 @@
 import array
 import asyncio
 import fcntl
+import hashlib
 import json
 import logging
 import os
@@ -13,9 +14,11 @@ import stat
 import struct
 import subprocess
 import termios
+import threading
 import time
+import uuid
 import weakref
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, contextmanager
 from dataclasses import asdict, replace
 from datetime import datetime, timezone
 from pathlib import Path
@@ -217,6 +220,13 @@ from cli_agent_orchestrator.services.log_writer import log_writer
 from cli_agent_orchestrator.services.profile_search import (
     DEFAULT_LIMIT as PROFILE_SEARCH_DEFAULT_LIMIT,
 )
+from cli_agent_orchestrator.services.prompt_answer_service import (
+    HermesNumberedAnswerUnavailableError,
+    UnsupportedPromptAnswerError,
+    dispatch_http_prompt_chip,
+    prompt_chip_answers,
+    validate_answer,
+)
 from cli_agent_orchestrator.services.provider_error_classifier import KIND_PROVIDER_ERROR
 from cli_agent_orchestrator.services.settings_service import (
     SESSION_LABEL_MAX_LENGTH,
@@ -228,6 +238,7 @@ from cli_agent_orchestrator.services.terminal_service import (
     TERMINAL_RANGE_MAX_LENGTH,
     IdempotencyKeyNotFound,
     IdempotentCreateFailed,
+    InputNotSentError,
     OutputMode,
     TerminalInputBlockedError,
     _notify_elastic_terminal_ended,
@@ -6029,6 +6040,190 @@ async def get_terminal_working_directory(
         )
 
 
+class PromptAnswerRequest(BaseModel):
+    answer: Optional[str] = None
+    key: Optional[str] = None
+    status_generation: int
+    prompt_digest: Optional[str] = None
+    server_run_id: Optional[str] = None
+
+
+_prompt_answer_locks_guard = threading.Lock()
+_prompt_answer_locks: Dict[str, Tuple[threading.Lock, int]] = {}
+_answered_generations: Dict[str, int] = {}
+_prompt_answer_server_run_id = uuid.uuid4().hex
+
+
+def _prompt_digest(terminal: Dict, output: str) -> str:
+    from cli_agent_orchestrator.utils.text import strip_terminal_escapes
+
+    window = [line for line in strip_terminal_escapes(output).splitlines()[-30:] if line.strip()][
+        -8:
+    ]
+    snapshot = json.dumps(
+        [terminal.get("provider"), terminal.get("output_generation"), window],
+        ensure_ascii=False,
+    )
+    return hashlib.sha256(snapshot.encode("utf-8")).hexdigest()
+
+
+@contextmanager
+def _hold_prompt_answer_lock(terminal_id: str):
+    with _prompt_answer_locks_guard:
+        lock, refs = _prompt_answer_locks.get(terminal_id, (threading.Lock(), 0))
+        _prompt_answer_locks[terminal_id] = (lock, refs + 1)
+    try:
+        with lock:
+            yield
+    finally:
+        with _prompt_answer_locks_guard:
+            _, refs = _prompt_answer_locks[terminal_id]
+            if refs == 1:
+                del _prompt_answer_locks[terminal_id]
+            else:
+                _prompt_answer_locks[terminal_id] = (lock, refs - 1)
+
+
+@app.get("/terminals/{terminal_id}/answer-options")
+async def terminal_answer_options(
+    terminal_id: TerminalId,
+    _scopes: List[str] = Depends(require_any_scope(SCOPE_READ, SCOPE_WRITE, SCOPE_ADMIN)),
+) -> Dict:
+    try:
+
+        def read_options() -> Dict:
+            with _hold_prompt_answer_lock(terminal_id):
+                terminal = terminal_service.get_terminal(terminal_id)
+                if terminal.get("status") != "waiting_user_answer":
+                    return {"answers": []}
+                output = terminal_service.get_output(terminal_id)
+                return {
+                    "answers": prompt_chip_answers(terminal.get("provider", ""), output),
+                    "prompt_digest": _prompt_digest(terminal, output),
+                    "server_run_id": _prompt_answer_server_run_id,
+                }
+
+        return await asyncio.to_thread(read_options)
+    except (ValueError, TerminalNotFoundError) as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Failed to read prompt options: {exc}")
+
+
+@app.post("/terminals/{terminal_id}/answer")
+async def answer_terminal_prompt(
+    request: Request,
+    terminal_id: TerminalId,
+    body: PromptAnswerRequest,
+    _scopes: List[str] = Depends(require_any_scope(SCOPE_WRITE, SCOPE_ADMIN)),
+) -> Dict:
+    if (body.answer is None) == (body.key is None):
+        raise HTTPException(status_code=400, detail="Specify exactly one of answer or key")
+    if body.answer is not None:
+        validation_error = validate_answer(body.answer)
+        if validation_error:
+            raise HTTPException(status_code=400, detail=validation_error)
+    if body.key is not None and body.key not in {"Enter", "Escape", "Up", "Down"}:
+        raise HTTPException(status_code=400, detail="Invalid prompt key")
+
+    def dispatch() -> Dict:
+        with _hold_prompt_answer_lock(terminal_id):
+            terminal = terminal_service.get_terminal(terminal_id)
+            if terminal.get("status") != "waiting_user_answer":
+                raise HTTPException(
+                    status_code=409, detail="Terminal is not waiting for a user answer"
+                )
+            generation = terminal.get("status_generation")
+            if generation is None or generation != body.status_generation:
+                raise HTTPException(status_code=409, detail="The visible prompt has changed")
+            if _answered_generations.get(terminal_id) == generation:
+                raise HTTPException(status_code=409, detail="This prompt has already been answered")
+            if body.prompt_digest is None or body.server_run_id is None:
+                raise HTTPException(status_code=409, detail="The visible prompt has changed")
+            output = terminal_service.get_output(terminal_id)
+            if (
+                body.server_run_id != _prompt_answer_server_run_id
+                or body.prompt_digest != _prompt_digest(terminal, output)
+            ):
+                raise HTTPException(status_code=409, detail="The visible prompt has changed")
+
+            may_have_sent = False
+
+            def send_key(key: str) -> None:
+                nonlocal may_have_sent
+                try:
+                    terminal_service.send_special_key(terminal_id, key)
+                except (ValueError, TerminalInputBlockedError, InputNotSentError):
+                    raise
+                except Exception:
+                    may_have_sent = True
+                    raise
+                else:
+                    may_have_sent = True
+
+            def paste_answer(message: str) -> None:
+                nonlocal may_have_sent
+                registry = get_plugin_registry(request)
+                try:
+                    terminal_service.dispatch_input(terminal_id, message, registry=registry)
+                except (TerminalInputBlockedError, InputNotSentError, ValueError):
+                    raise
+                except Exception:
+                    may_have_sent = True
+                    raise
+                else:
+                    may_have_sent = True
+
+            committing = body.key not in {"Up", "Down"}
+            try:
+                if body.key is not None:
+                    send_key(body.key)
+                    result = {
+                        "success": True,
+                        "terminal_id": terminal_id,
+                        "message": "Prompt key delivered.",
+                    }
+                else:
+                    assert body.answer is not None
+                    if terminal.get("provider") not in {"hermes", "codex"}:
+                        raise UnsupportedPromptAnswerError("unsupported_prompt_answer")
+                    result = dispatch_http_prompt_chip(
+                        terminal_id,
+                        body.answer,
+                        terminal.get("provider", ""),
+                        output,
+                        send_key,
+                        paste_answer,
+                    )
+            except Exception:
+                if committing and may_have_sent:
+                    _answered_generations[terminal_id] = generation
+                raise
+            if committing:
+                _answered_generations[terminal_id] = generation
+            return result
+
+    try:
+        return await asyncio.to_thread(dispatch)
+    except HTTPException:
+        raise
+    except UnsupportedPromptAnswerError:
+        raise HTTPException(status_code=422, detail={"kind": "unsupported_prompt_answer"})
+    except HermesNumberedAnswerUnavailableError as exc:
+        raise HTTPException(
+            status_code=422,
+            detail={"kind": "hermes_numbered_answer_unavailable", "message": str(exc)},
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    except TerminalNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    except TerminalInputBlockedError as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Failed to answer prompt: {exc}")
+
+
 @app.post("/terminals/{terminal_id}/input")
 async def send_terminal_input(
     request: Request,
@@ -6036,6 +6231,7 @@ async def send_terminal_input(
     message: str,
     sender_id: Optional[str] = None,
     orchestration_type: Optional[OrchestrationType] = None,
+    refuse_if_waiting: bool = False,
     _scopes: List[str] = Depends(require_any_scope(SCOPE_WRITE, SCOPE_ADMIN)),
 ) -> Dict:
     """Paste a message into a terminal and name the turn it starts.
@@ -6060,14 +6256,25 @@ async def send_terminal_input(
         #
         # Called instead of the ``send_input`` bool wrapper purely to keep the
         # boundary it computes; the behaviour is identical.
-        boundary: Optional[int] = await asyncio.to_thread(
-            terminal_service.dispatch_input,
-            terminal_id,
-            message,
-            registry=get_plugin_registry(request),
-            sender_id=sender_id,
-            orchestration_type=orchestration_type,
-        )
+        if refuse_if_waiting:
+            boundary: Optional[int] = await asyncio.to_thread(
+                terminal_service.dispatch_input,
+                terminal_id,
+                message,
+                registry=get_plugin_registry(request),
+                sender_id=sender_id,
+                orchestration_type=orchestration_type,
+                refuse_if_waiting=True,
+            )
+        else:
+            boundary = await asyncio.to_thread(
+                terminal_service.dispatch_input,
+                terminal_id,
+                message,
+                registry=get_plugin_registry(request),
+                sender_id=sender_id,
+                orchestration_type=orchestration_type,
+            )
         # Event-inbox backends (herdr) never advance the output generation, so
         # dispatch_input's boundary is always the meaningless int 0 for them —
         # naming it would make the CLI skip its 3-second grace sleep while
@@ -6077,6 +6284,11 @@ async def send_terminal_input(
             boundary = None
         return {"success": True, "dispatch_boundary": boundary}
     except TerminalInputBlockedError as e:
+        if refuse_if_waiting and e.reason == TerminalInputBlockedReason.WAITING_USER_ANSWER:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail={"kind": "terminal_waiting_for_answer", "message": str(e)},
+            )
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(e))
     except ValueError as e:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))

@@ -49,6 +49,13 @@ from cli_agent_orchestrator.services.memory_service import (
 )
 from cli_agent_orchestrator.services.outcome_service import LEARNING_DISABLED_CODE
 from cli_agent_orchestrator.services.profile_search import DEFAULT_LIMIT
+from cli_agent_orchestrator.services.prompt_answer_service import (
+    MAX_USER_PROMPT_ANSWER_LENGTH as MAX_USER_PROMPT_ANSWER_LENGTH,
+)
+from cli_agent_orchestrator.services.prompt_answer_service import (
+    dispatch_prompt_answer,
+    validate_answer,
+)
 from cli_agent_orchestrator.utils.caller_tools import caller_terminal_context
 from cli_agent_orchestrator.utils.ephemeral_capabilities import ephemeral_providers
 from cli_agent_orchestrator.utils.orchestration import (
@@ -73,9 +80,6 @@ logger = logging.getLogger(__name__)
 
 # Environment variable to enable/disable working_directory parameter
 ENABLE_WORKING_DIRECTORY = os.getenv("CAO_ENABLE_WORKING_DIRECTORY", "false").lower() == "true"
-
-MAX_USER_PROMPT_ANSWER_LENGTH = 4000
-
 
 # Create MCP server
 mcp = FastMCP(
@@ -107,18 +111,9 @@ Returns:
 
 def _send_user_prompt_answer(terminal_id: str, answer: str) -> Dict[str, Any]:
     """Send an explicit answer to a terminal that is waiting on user input."""
-    if not answer.strip():
-        return {
-            "success": False,
-            "terminal_id": terminal_id,
-            "error": "answer must not be empty",
-        }
-    if len(answer) > MAX_USER_PROMPT_ANSWER_LENGTH:
-        return {
-            "success": False,
-            "terminal_id": terminal_id,
-            "error": f"answer must be {MAX_USER_PROMPT_ANSWER_LENGTH} characters or fewer",
-        }
+    validation_error = validate_answer(answer)
+    if validation_error:
+        return {"success": False, "terminal_id": terminal_id, "error": validation_error}
 
     try:
         status_response = requests.get(
@@ -145,26 +140,17 @@ def _send_user_prompt_answer(terminal_id: str, answer: str) -> Dict[str, Any]:
                 ),
             }
 
-        if terminal.get("provider") == "hermes":
-            hermes_result = _try_send_hermes_prompt_answer(terminal_id, answer)
-            if hermes_result is not None:
-                return hermes_result
-
-        response = requests.post(
-            f"{API_BASE_URL}/terminals/{terminal_id}/input",
-            params={
-                "message": answer,
-                "sender_id": os.environ.get("CAO_TERMINAL_ID", "supervisor"),
-            },
-            headers=mcp_utils._auth_headers() or None,
-            timeout=_mcp_timeout(),
+        return dispatch_prompt_answer(
+            terminal_id,
+            answer,
+            terminal.get("provider", ""),
+            lambda: _read_prompt_output(terminal_id),
+            lambda key: _send_terminal_key(terminal_id, key),
+            lambda message: _send_terminal_input(
+                terminal_id, message, os.environ.get("CAO_TERMINAL_ID", "supervisor")
+            ),
+            sleep=time.sleep,
         )
-        response.raise_for_status()
-        return {
-            "success": True,
-            "terminal_id": terminal_id,
-            "message": "User prompt answer delivered.",
-        }
     except requests.HTTPError as exc:
         detail = str(exc)
         if exc.response is not None:
@@ -180,8 +166,7 @@ def _send_user_prompt_answer(terminal_id: str, answer: str) -> Dict[str, Any]:
         return {"success": False, "terminal_id": terminal_id, "error": str(exc)}
 
 
-def _try_send_hermes_prompt_answer(terminal_id: str, answer: str) -> Optional[Dict[str, Any]]:
-    """Answer Hermes clarify pickers with navigation keys when needed."""
+def _read_prompt_output(terminal_id: str) -> str:
     output_response = requests.get(
         f"{API_BASE_URL}/terminals/{terminal_id}/output",
         params={"mode": "full"},
@@ -189,42 +174,7 @@ def _try_send_hermes_prompt_answer(terminal_id: str, answer: str) -> Optional[Di
         timeout=_mcp_timeout(),
     )
     output_response.raise_for_status()
-    output = output_response.json().get("output", "")
-    if not any(
-        marker in output
-        for marker in (
-            "Hermes needs your input",
-            "Other (type your answer)",
-            "Other (type below)",
-            "↑/↓ to select",
-        )
-    ):
-        return None
-
-    stripped_answer = answer.strip()
-    if stripped_answer.isdigit() and 1 <= int(stripped_answer) <= 4:
-        selected_index = int(stripped_answer)
-        for _ in range(selected_index - 1):
-            _send_terminal_key(terminal_id, "Down")
-            time.sleep(0.05)
-        _send_terminal_key(terminal_id, "Enter")
-        return {
-            "success": True,
-            "terminal_id": terminal_id,
-            "message": f"Hermes clarify option {selected_index} selected.",
-        }
-
-    for _ in range(3):
-        _send_terminal_key(terminal_id, "Down")
-        time.sleep(0.05)
-    _send_terminal_key(terminal_id, "Enter")
-    time.sleep(0.2)
-    _send_terminal_input(terminal_id, answer)
-    return {
-        "success": True,
-        "terminal_id": terminal_id,
-        "message": "Hermes clarify custom answer delivered.",
-    }
+    return output_response.json().get("output", "")
 
 
 def _send_terminal_key(terminal_id: str, key: str) -> None:
@@ -237,12 +187,12 @@ def _send_terminal_key(terminal_id: str, key: str) -> None:
     response.raise_for_status()
 
 
-def _send_terminal_input(terminal_id: str, message: str) -> None:
+def _send_terminal_input(terminal_id: str, message: str, sender_id: str) -> None:
     response = requests.post(
         f"{API_BASE_URL}/terminals/{terminal_id}/input",
         params={
             "message": message,
-            "sender_id": os.environ.get("CAO_TERMINAL_ID", "supervisor"),
+            "sender_id": sender_id,
         },
         headers=mcp_utils._auth_headers() or None,
         timeout=_mcp_timeout(),

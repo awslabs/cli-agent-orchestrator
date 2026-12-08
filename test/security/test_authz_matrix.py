@@ -318,6 +318,16 @@ def test_write_token_is_admitted_on_every_mutating_route_except_the_admin_tier(m
     )
 
 
+def test_prompt_answer_has_exactly_the_input_route_scope_cells(matrix):
+    cells = {cell.key: cell for cell in matrix}
+    answer = cells[("POST", "/terminals/{terminal_id}/answer")]
+    terminal_input = cells[("POST", "/terminals/{terminal_id}/input")]
+    assert answer.status == terminal_input.status
+    assert answer.status["none"] == 401
+    assert answer.status["read"] == 403
+    assert answer.admitted("write") and answer.admitted("admin")
+
+
 def test_pinned_route_sets_have_no_stale_entries(matrix):
     """A stale entry would silently pre-authorize a future route reusing the path."""
     registered = {c.key for c in matrix}

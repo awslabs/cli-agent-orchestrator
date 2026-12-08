@@ -2,7 +2,7 @@
 // `defineConfig` comes from vitest/config (a superset of vite's) so the `test`
 // block below type-checks. Under vitest 4 the bare `/// <reference>` above no
 // longer widens vite's own UserConfig to accept `test`.
-import { defineConfig } from 'vitest/config'
+import { configDefaults, defineConfig } from 'vitest/config'
 import react from '@vitejs/plugin-react'
 // Records the npm packages the build bundles, for the shipped-only dependency gate (#1398).
 import { bundledPackagesPlugin } from '../scripts/shipped-packages.mjs'
@@ -30,6 +30,8 @@ export default defineConfig({
     globals: true,
     environment: 'jsdom',
     setupFiles: './src/test/setup.ts',
+    // e2e/ holds the Playwright phone suite (`npm run test:e2e`), not vitest tests.
+    exclude: [...configDefaults.exclude, 'e2e/**'],
   },
   server: {
     host: 'localhost',
