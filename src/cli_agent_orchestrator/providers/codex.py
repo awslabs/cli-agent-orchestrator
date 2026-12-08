@@ -1385,11 +1385,21 @@ def _find_assistant_marker(text: str) -> Optional[re.Match[str]]:
     return None
 
 
+# What follows the summary row of an activity cell, up to and including its
+# ``└`` row. Between the two: ``│`` rows of a multi-line command, and the rest
+# of a row that tmux cut at the pane width, which starts in column 0 or 1, is
+# never blank and is not a bullet. See _find_response_marker.
+_ACTIVITY_CELL_TREE_ROW = re.compile(
+    r"\n(?:(?:[^\S\n]*│|[^\S\n]?(?![\s•]))[^\n]*\n)*[^\S\n]*└[^\n]*(?:\n|$)"
+)
+
+
 def _find_response_marker(text: str) -> Optional[re.Match[str]]:
     """Find the first model-reply marker after a structural activity prelude.
 
     Codex draws each activity cell and the model's reply as a ``•`` row at
-    column 0. Under an activity summary it draws a ``└`` tree row straight
+    column 0. Under the summary of a command or a file-exploration cell
+    (``Ran``, ``Exited``, ``Explored``) it draws a ``└`` tree row straight
     away, even for a command that prints nothing (``└ (no output)``); a
     multi-line command has ``│`` rows between the two. The reply is its own
     column-0 cell below the last activity cell, and everything the model
@@ -1403,15 +1413,28 @@ def _find_response_marker(text: str) -> Optional[re.Match[str]]:
     turn with a single command returned Codex's opening line, the cell and the
     reply together.
 
+    One kind of row may sit between the summary and its tree row without
+    being Codex's: when the pane gets narrower after Codex drew a long row,
+    tmux cuts that row at the new width and a capture returns the rest as a
+    row of its own. Codex indents every row it draws under a summary by two
+    columns or more, so a row that starts in column 0 or 1 there is such a
+    rest, and the cell still counts.
+
     An indented ``•`` is never a cell and never the start of the reply once a
     cell has been seen: it is a bullet inside the reply, or a line of command
     output. A ``└`` further down a reply (a file tree the model drew, a quoted
     cell) does not make that reply an activity cell either.
 
-    Two cases stay as they were, because the layout alone cannot decide them:
+    Three cases are not cut, because the layout alone cannot decide them:
 
     - Compact bullet groups with no ``└`` row are preserved whole. They look
       the same as a reply made of several bullets.
+    - A cell that has no ``└`` row is not counted. The one known kind is a
+      one-file edit, drawn as ``• Edited <file> (+1 -1)`` with the diff rows
+      under it (codex_approval_edits_raw.txt, 0.147.0, waiting for approval).
+      A turn whose last activity is such an edit returns that row and its
+      diff in front of the reply, and everything above them too when no
+      counted cell comes first.
     - When the last cell is the last column-0 marker, the text is preserved
       whole unless there are two or more cells and plain prose follows the
       last one. A single tree-formatted group at the end may be the reply
@@ -1441,9 +1464,7 @@ def _find_response_marker(text: str) -> Optional[re.Match[str]]:
         next_start = top_level[index + 1].start() if index + 1 < len(top_level) else len(text)
         cell_tail = text[line_end(match.start()) : next_start]
         continuation = (
-            re.match(r"\n(?:[^\S\n]*│[^\n]*\n)*[^\S\n]*└[^\n]*(?:\n|$)", cell_tail)
-            if text[match.start()] == "•"
-            else None
+            _ACTIVITY_CELL_TREE_ROW.match(cell_tail) if text[match.start()] == "•" else None
         )
         contains_mcp_call = re.search(MCP_TOOL_CALL_PATTERN, cell_tail, re.MULTILINE)
         if continuation and not contains_mcp_call:

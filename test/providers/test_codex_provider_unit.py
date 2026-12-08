@@ -2847,7 +2847,10 @@ class TestCodexBulletFormatExtraction:
         assert message == "• The extraction starts at the wrong marker."
 
     def test_extract_preserves_single_tree_formatted_bullet_at_the_end(self):
-        """A tree-formatted group with no cell under it may be the reply, so keep it."""
+        """A tree-formatted group with no cell under it may be the reply, so keep it.
+
+        Passes on main too: it pins behavior main already had.
+        """
         output = "› summarize the layout\n" "• Files changed\n" "  └ src/provider.py\n" "\n" "› \n"
 
         provider = CodexProvider("test1234", "test-session", "window-0")
@@ -2856,7 +2859,10 @@ class TestCodexBulletFormatExtraction:
         assert message == "• Files changed\n  └ src/provider.py"
 
     def test_extract_preserves_opening_line_and_tree_formatted_group_at_the_end(self):
-        """The last marker is a tree-formatted group: nothing is cut."""
+        """The last marker is a tree-formatted group: nothing is cut.
+
+        Passes on main too: it pins behavior main already had.
+        """
         output = (
             "› summarize the layout\n"
             "• Here is the layout.\n"
@@ -2874,7 +2880,10 @@ class TestCodexBulletFormatExtraction:
         assert "src/provider.py" in message
 
     def test_extract_keeps_one_cell_then_prose_whole(self):
-        """One cell followed by plain prose is not enough evidence to cut."""
+        """One cell followed by plain prose is not enough evidence to cut.
+
+        Passes on main too: it pins behavior main already had.
+        """
         output = (
             "› inspect the provider\n"
             "• Explored\n"
@@ -2892,7 +2901,10 @@ class TestCodexBulletFormatExtraction:
         assert message.endswith("The bug is fixed.")
 
     def test_extract_starts_after_the_last_cell_with_commentary_between(self):
-        """Opening line, cell, mid-turn line, cell, reply: only the reply."""
+        """Opening line, cell, mid-turn line, cell, reply: only the reply.
+
+        Passes on main too: it pins behavior main already had.
+        """
         output = (
             "› fix it\n"
             "• I will look first.\n"
@@ -2916,7 +2928,10 @@ class TestCodexBulletFormatExtraction:
         assert message == "• The bug is fixed."
 
     def test_extract_keeps_a_turn_with_no_cells_whole(self):
-        """With no activity cell, the first line is the reply."""
+        """With no activity cell, the first line is the reply.
+
+        Passes on main too: it pins behavior main already had.
+        """
         output = "› say hi\n• Called attention to the flaky test and fixed it.\n\n› \n"
 
         provider = CodexProvider("test1234", "test-session", "window-0")
@@ -3117,6 +3132,51 @@ class TestCodexBulletFormatExtraction:
         assert "Second finding" in message
         assert "Conclusion" in message
 
+    def test_extract_skips_cells_with_bullets_in_their_output_before_prose_reply(self):
+        """A bullet in command output does not stop the prose reply from being found.
+
+        The last cell is found among the column-0 markers, so an indented
+        marker in a cell's output must not shift that count.
+        """
+        output = (
+            "› check the items\n"
+            "• Ran printf\n"
+            "  └ items:\n"
+            "      • one\n"
+            "\n"
+            "• Ran pytest -q\n"
+            "  └ 3 passed\n"
+            "\n"
+            "All green.\n"
+            "\n"
+            "› \n"
+        )
+
+        provider = CodexProvider("test1234", "test-session", "window-0")
+        message = provider.extract_last_message_from_script(output)
+
+        assert message == "All green."
+
+    def test_extract_does_not_read_a_label_over_a_tree_row_as_a_cell(self):
+        """Only a ``•`` row starts an activity cell; a ``codex:`` label never does.
+
+        Passes on main too: it pins behavior main already had.
+        """
+        output = (
+            "› summarize the fix\n"
+            "codex: Files changed\n"
+            "  └ src/provider.py\n"
+            "\n"
+            "• Tests pass\n"
+            "\n"
+            "› \n"
+        )
+
+        provider = CodexProvider("test1234", "test-session", "window-0")
+        message = provider.extract_last_message_from_script(output)
+
+        assert message == "Files changed\n  └ src/provider.py\n\n• Tests pass"
+
     def test_extract_preserves_blank_separated_reply_bullets(self):
         """A single reply bullet before a blank line is not an activity prelude."""
         output = (
@@ -3183,12 +3243,19 @@ class TestCodex541RealCaptures:
         ],
     )
     def test_three_activity_cell_turn_returns_only_the_reply(self, fixture):
+        """Three cells were already enough for main to find the reply.
+
+        Passes on main too: it pins behavior main already had.
+        """
         output = load_fixture(fixture)
 
         assert self._provider().extract_last_message_from_script(output) == self.THREE_CELL_REPLY
 
     def test_every_activity_row_in_the_captures_has_a_tree_row_under_it(self):
-        """The structural fact the rule rests on, checked on the captures themselves."""
+        """The structural fact the rule rests on, checked on the captures themselves.
+
+        It reads the fixture and runs no extraction, so it passes on any tree.
+        """
         rows = load_fixture("codex_541_one_activity_cell_v0171.txt").split("\n")
         cells = [
             index
@@ -3210,7 +3277,10 @@ class TestCodex541RealCaptures:
         assert message.endswith("Worked for 4s • 3:52 PM")
 
     def test_a_reply_that_ends_with_a_time_keeps_it(self):
-        """A bare clock is a footer only on the releases that drew one (0.156 to 0.158)."""
+        """A bare clock is a footer only on the releases that drew one (0.156 to 0.158).
+
+        Passes on main too: it pins behavior main already had.
+        """
         output = "› when is it\n• The standup is at\n  4:19 PM\n\n› \n"
 
         message = self._provider().extract_last_message_from_script(output)
@@ -3268,7 +3338,10 @@ class TestCodex541ReplyCellIsNotActivity:
         assert self._extract(self._pane(commands + self.TREE_REPLY)) == self.TREE_REPLY
 
     def test_a_file_tree_with_escape_codes_does_not_cut_it(self):
-        """Escapes are stripped before the layout is read, so this is the same pane."""
+        """Escapes are stripped before the layout is read, so this is the same pane.
+
+        Passes on main too: it pins behavior main already had.
+        """
         dimmed = "\n".join(
             f"\x1b[2m{row}\x1b[0m" if "├" in row or "└" in row else row
             for row in self.TREE_REPLY.split("\n")
@@ -3276,6 +3349,7 @@ class TestCodex541ReplyCellIsNotActivity:
         assert self._extract(self._pane(dimmed)) == self.TREE_REPLY
 
     def test_a_quoted_activity_cell_in_the_reply_does_not_cut_it(self):
+        """The turn ran no command. Passes on main too: it pins behavior main already had."""
         assert self._extract(self._pane(self.QUOTED_CELL_REPLY)) == self.QUOTED_CELL_REPLY
 
     def test_bullets_in_command_output_are_not_the_reply(self):
@@ -3303,7 +3377,10 @@ class TestCodex541ReplyCellIsNotActivity:
         assert self._extract(self._pane(turn)) == "• done"
 
     def test_column_0_bullets_each_with_a_tree_row_are_still_read_as_cells(self):
-        """The case that stays undecidable: this is what activity cells look like."""
+        """The case that stays undecidable: this is what activity cells look like.
+
+        Passes on main too: it pins behavior main already had.
+        """
         turn = (
             "• The project has these directories:\n"
             "\n"
@@ -3316,6 +3393,114 @@ class TestCodex541ReplyCellIsNotActivity:
             "• That is the basic structure."
         )
         assert self._extract(self._pane(turn)) == "• That is the basic structure."
+
+    EDIT_CELL = "• Edited note.txt (+1 -1)\n    1 -hello\n    1 +goodbye\n\n"
+
+    def test_an_edit_cell_has_no_tree_row_and_is_not_counted(self):
+        """A known limit: a one-file edit stays in front of the reply.
+
+        The rows are as codex_approval_edits_raw.txt (0.147.0) draws an edit
+        that waits for approval: the diff under the summary and no ``└`` row.
+        A finished edit cell was not captured on any release.
+        """
+        rows = load_fixture("codex_approval_edits_raw.txt").split("\n")
+        at = rows.index("• Edited note.txt (+1 -1)")
+        assert "\n".join(rows[at : at + 4]) + "\n" == self.EDIT_CELL
+
+        after_a_command = self.ONE_COMMAND + self.EDIT_CELL + "• done"
+        assert self._extract(self._pane(after_a_command)) == self.EDIT_CELL + "• done"
+
+        edit_only = "• Changing it.\n\n" + self.EDIT_CELL + "• done"
+        assert self._extract(self._pane(edit_only)) == edit_only
+
+
+class TestCodex541SummaryCutByTmux:
+    """A row that tmux cut at the pane width does not hide a cell (review of #1528).
+
+    CAO creates a pane 220 columns wide. When a narrower terminal attaches,
+    tmux cuts every row that is now too long, and a capture that does not
+    join them returns the rest of the row as a row of its own, starting in
+    the first column. The handoff result is read that way.
+
+    The cut rows are what tmux 3.8 gives for these turns after a resize from
+    220 to 31 columns, or to 26 for the multi-line command. The panes are the
+    real one-command capture with its last turn replaced, as in the class
+    above. The last two tests hold no cut row: they check what must not be
+    taken for one.
+    """
+
+    EXPLORED = "• Checking.\n\n• Explored\n  └ Read a.py\n\n"
+
+    @staticmethod
+    def _extract(turn: str) -> str:
+        pane = TestCodex541ReplyCellIsNotActivity._pane(turn)
+        return TestCodex541RealCaptures._provider().extract_last_message_from_script(pane)
+
+    def test_a_cut_summary_on_the_last_of_two_cells(self):
+        """Main returned the reply here; the column-0 rule alone returned the cell too."""
+        turn = (
+            self.EXPLORED + "• Ran rg -n x src/a.py test/pro\n"
+            "viders/b.py\n"
+            "  └ 3 matches\n"
+            "\n"
+            "• done"
+        )
+        assert self._extract(turn) == "• done"
+
+    def test_a_cut_summary_on_the_only_cell(self):
+        turn = (
+            "• Checking.\n"
+            "\n"
+            "• Ran rg -n x src/a.py test/pro\n"
+            "viders/b.py\n"
+            "  └ 3 matches\n"
+            "\n"
+            "• done"
+        )
+        assert self._extract(turn) == "• done"
+
+    def test_a_summary_cut_in_front_of_a_space(self):
+        """The rest of the row then starts with that space, in column 1."""
+        turn = (
+            self.EXPLORED + "• Ran rg -n x src/a.py te/bb.py\n"
+            " test/providers/c.py\n"
+            "  └ 3 matches\n"
+            "\n"
+            "• done"
+        )
+        assert self._extract(turn) == "• done"
+
+    def test_a_cut_summary_and_a_cut_command_row(self):
+        turn = (
+            self.EXPLORED + "• Ran bash -lc 'cat > migr\n"
+            "ate.sh <<'\"'\"'SCRIPT'\"'\"'\n"
+            "  │ #!/usr/bin/env bash --\n"
+            "norc\n"
+            "  │ … +9 lines\n"
+            "  └ (no output)\n"
+            "\n"
+            "• done"
+        )
+        assert self._extract(turn) == "• done"
+
+    def test_rows_codex_indents_are_not_the_rest_of_a_cut_row(self):
+        """A reply whose text runs on into a tree is still the reply, not a cell."""
+        reply = (
+            "• The layout:\n"
+            "  mypkg/\n"
+            "  ├── pyproject.toml\n"
+            "  └── src/\n"
+            "\n"
+            "  That is all of it."
+        )
+        turn = TestCodex541ReplyCellIsNotActivity.ONE_COMMAND + reply
+        assert self._extract(turn) == reply
+
+    def test_a_bullet_is_not_the_rest_of_a_cut_row(self):
+        """Not a layout Codex 0.171.0 draws: a bullet one column in, over a tree row."""
+        reply = "• Two parts:\n • src\n   └ main.py\n\n  That is all of it."
+        turn = TestCodex541ReplyCellIsNotActivity.ONE_COMMAND + reply
+        assert self._extract(turn) == reply
 
 
 class TestCodexV0111Extraction:
