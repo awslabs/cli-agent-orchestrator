@@ -72,7 +72,7 @@ You need all of these:
 
 - `jq`, on the machine where the Herdr app runs. The installer uses it.
 - herdr-core `hc` 0.1.21 or later, on the machine where the app runs. Check with `hc --version`. CAO's own host needs herdr-core 0.1.21 or later as well, because the herdr-app backend needs it.
-- The Herdr app 0.1.16 or later, on macOS. The installer reads the version with `defaults read <app>/Contents/Info CFBundleShortVersionString`.
+- The Herdr app 0.1.16 or later, on macOS. The installer reads the version with `defaults read <app>/Contents/Info CFBundleShortVersionString`. Herdr 0.1.20 changed the shape of its `main` layout; the installer derives the window from either shape (see [The layout across Herdr versions](#the-layout-across-herdr-versions)).
 - A cao-server on the `herdr-app` backend ([docs/herdr-app.md](../../docs/herdr-app.md)), on a known port (default 9889), with no auth token. The window cannot use a cao-server that has auth on. It shows "CAO requires auth - not supported by this window yet" and disables every write control.
 - `herdr-app`, the Herdr app's command-line tool, on the machine where the app runs. Check with `which herdr-app`. The app puts `herdr-app` and `hc` in `~/.local/bin` as links to the app and to herdr-core. `install.sh` does not call it. `uninstall.sh` uses it to quit the window, and CHECKLIST.md uses it for `check` and `status`.
 - A POSIX `sh` to run `install.sh` and `uninstall.sh`.
@@ -146,8 +146,8 @@ What the installer does:
 
 1. Refuses a core session named `cao` or `default`, or equal to `--cao-core-session`. Refuses a home that is, holds, or lies inside your main Herdr home, `$HERDR_APP_HOME`, `$HOME`, or the launcher folder. Refuses an empty `--home`, `--main-home`, `--bin-dir`, or `--app`. Refuses a `--home` that is an existing folder with files in it and no `cao-window-install.json` (a mistyped `~/Documents`, say): use an empty or new folder. Refuses `--prop machine=...` or `--prop caoPort=...` that disagrees with `--machine` or `--cao-port`.
 2. Checks `hc` (0.1.21) and the app (0.1.16). It exits with code 3 when either is too old.
-3. Derives the window's layout from your main home's `layouts/main.json`. When that file is missing, it uses the copy in this folder and warns that the copy may lag your Herdr.
-4. On macOS, makes `CAO.app` (see [The app switcher says CAO](#the-app-switcher-says-cao)) before it writes anything else. It refuses with exit 2 when `CAO.app` already exists and is not a copy it made, and with exit 3 when `codesign`, `xattr` or `PlistBuddy` is missing.
+3. Derives the window's layout from your main home's `layouts/main.json` (either shape, see [The layout across Herdr versions](#the-layout-across-herdr-versions)). When that file is missing, it uses the copy in this folder and warns that the copy may lag your Herdr.
+4. On macOS, makes `CAO.app` (see [The app switcher says CAO](#the-app-switcher-says-cao)) before it writes anything else. It refuses with exit 2 when `CAO.app` already exists and is not a copy it made (or a copy of it that Herdr's updater replaced, see [Herdr's updater and the copy](#herdrs-updater-and-the-copy)), and with exit 3 when `codesign`, `xattr` or `PlistBuddy` is missing. It also puts `app-copy/app-copy.sh` and `app-copy/CAO.icns` in the home, which the launcher uses to check and rebuild the copy.
 5. Writes the home: the layout, the mods (each mod's `.js` files, `mod.json` and its own `.svg` drawings, the push-pins and the crown of the side mod, the two button icons of the tabs mod and the two drawings of the CAO mark of the brand mod; the drawings were written for this window, so they carry no third-party notice, and Herdr's own icons are not copied because every Herdr home has them), `shared.json` (selects the layout and skips the welcome screen), and `settings.json` copied from your main home. When that `settings.json` names a theme and your main home has `themes/<name>.json`, the installer copies that file to `<home>/themes/` as well, so Herdr can apply the window's layout. It keeps any file it replaces as `<file>.bak-<epoch>`; a replaced launcher is kept in `<home>/launcher-backups/`, not next to the launcher, so no executable copy of it stays on your `PATH`. It sets the home to mode 700 (owner only) on every run, because the manifest names the launcher and the core session that `uninstall.sh` acts on. The home is an empty or new folder, or one an earlier install made.
 6. Adds the CAO machine to the window's core when `hc machine ls --json` there does not list it. When the core lists it but it was made for another CAO host (you ran the installer again with a different `--cao-ssh-host`, or switched to or from `--local`), the installer runs `hc machine rm` and then `hc machine add`, in the window's own core session only, and prints one `install: replaced machine ...` line. A rerun with the same options leaves the entry alone.
 7. Writes the launcher and the manifest `<home>/cao-window-install.json`, which records the options, the SHA-256 of every file written, and the app copy (its path, the Herdr version it was made from, and the hash of its icon).
@@ -227,7 +227,7 @@ Run the launcher that the installer printed:
 ~/.local/bin/herdr-cao
 ```
 
-On macOS the launcher runs `open -n -a <app> --env HERDR_APP_HOME=<home> --env HC_SESSION=<core>`, where `<app>` is `CAO.app` while that folder exists and the Herdr app when it does not. You get a second tile in the Dock, named CAO. Run the launcher again to bring the same window back: the app starts no second process for the same home. (The checklist verifies this on a real Mac.)
+On macOS the launcher runs `open -n -a <app> --env HERDR_APP_HOME=<home> --env HC_SESSION=<core>`, where `<app>` is `CAO.app` and, when there is no `CAO.app`, the Herdr app. Before it opens `CAO.app` it checks the copy and rebuilds it when Herdr's updater replaced it or when the Herdr app has another version (see [Herdr's updater and the copy](#herdrs-updater-and-the-copy)); if that fails, it opens the Herdr app and says why. You get a second tile in the Dock, named CAO. Run the launcher again to bring the same window back: the app starts no second process for the same home, and the launcher changes nothing in the copy while a window runs from it. (The checklist verifies this on a real Mac.)
 
 Quit the window with Cmd+Q inside it, or from a terminal:
 
@@ -248,13 +248,38 @@ Cmd+Tab, the Dock and Mission Control take an app's name and icon from its bundl
 
 What it costs, and what to know:
 
-- **An update of Herdr does not update the copy.** Herdr's updater replaces `Herdr.app`. If you run the CAO window from `CAO.app` and the updater runs inside it, the updater may change the copy in place (its name and signature come back from the new release, or the update fails). After a Herdr update, run the installer again: the copy's `Info.plist` no longer records the version it was made from, but the marker file is still there, so the installer knows the folder is its own and rebuilds it. `uninstall.sh` removes such a copy too. A `CAO.app` with neither the key nor the marker is not yours to replace: the installer refuses it with exit 2, so move it away first.
+- **Herdr's updater runs inside the copy.** It replaces the whole copy with a stock Herdr release, so the switcher says Herdr again. The launcher and the installer undo that; see [Herdr's updater and the copy](#herdrs-updater-and-the-copy). A `CAO.app` that is neither a copy the installer made nor a Herdr bundle at the path its last install recorded is not yours to replace: the installer refuses it with exit 2, so move it away first.
 - **The signature is ad hoc.** The original is signed with a hardened runtime and Herdr's team. The copy has no team: It is not notarized and it is not Herdr's signed build. The install strips the quarantine attribute (`xattr -cr`), and `codesign -v` checks the result. macOS keys its permissions by app identity, so a permission you gave the Herdr app (microphone, camera, automation) is probably asked again for `CAO.app`.
 - **Disk.** 59 MB on a volume that cannot clone, close to nothing on APFS until the two diverge.
 - **Herdr's own window still says Herdr.** The copy is used only by the launcher.
 - **The window's title.** The status bar's mod still sets the window's title to `CAO` (`setWindowTitle`); the bundle name is a second, separate setting.
 
 `--no-app-copy` skips all of it and keeps opening the Herdr app. It does not remove a copy an earlier run made: run `uninstall.sh`, or delete `CAO.app` yourself.
+
+### Herdr's updater and the copy
+
+Herdr has its own updater (not Sparkle). An installed Herdr looks for a release when it starts and then every hour, downloads it next to the bundle it runs from (wherever that bundle is), and swaps it in when you quit, or at the next start if the app was killed. In `CAO.app` it does that to the copy: it leaves `CAO.app.new.noindex` (the download) and `CAO.app.new.json.noindex` (its version) next to it, and after the swap `CAO.app` is a stock Herdr bundle (named Herdr, bundle id `dev.herdr.app`, Herdr's icon, none of the installer's marks), with the bundle it swapped out kept as `CAO.app.old.noindex`. Herdr 0.1.20 has no switch to turn the updater off for one app or one home: Settings > Updates has none, and Herdr's own notes say only that a build from source never updates. The copy keeps the updater, and the example repairs what it does:
+
+- **The launcher checks the copy every time it opens it.** A copy the updater replaced is moved aside and rebuilt from the Herdr app, and so is a copy made from another Herdr version than the one the Herdr app has now. Staged update files next to a current copy are moved aside, so the next start does not install them. Then the launcher opens `CAO.app`. When the rebuild fails, it opens the Herdr app (the window then says Herdr in the switcher) and prints why. It does nothing while a window runs from the copy. It uses `app-copy/app-copy.sh` and `app-copy/CAO.icns` in the window's home, so it needs nothing from this folder; a home an older installer wrote has neither, and its launcher opens `CAO.app` unchecked: run the installer again.
+- **The installer does the same on a rerun.** It rebuilds a copy the updater replaced and moves the staged files aside. Moving them aside also works while the window runs: the quit then swaps nothing (checked with a Herdr 0.1.19 bundle that had staged 0.1.20). The updater can stage the next release again later in the same run, so the launcher's check is what holds. (`appCopy.sourceVersion` in the manifest is what the installer last built; the launcher does not change it.)
+- **What counts as a replaced copy.** A real folder (not a link) named `CAO.app`, at the exact path the window's last install recorded as its copy (the manifest's `appCopy.path`, which is also the path in the launcher), without the installer's marks, whose `Info.plist` names Herdr's bundle id `dev.herdr.app`. A `CAO.app` anywhere else, or of any other bundle id, is not taken.
+- **Nothing is deleted.** The replaced bundle and the updater's files are moved, under their own names, into one folder next to the copy, `CAO.app.replaced-<epoch>.noindex` (`.noindex` keeps Spotlight from listing the Herdr bundles in it), and the output names it. They are stock Herdr downloads of about 59 MB each: delete the folder when you no longer want it. While the Herdr app is older than the latest release (your main window has not taken its own update yet), each CAO window session can take the update again, so one folder per launch that found the copy replaced can pile up. A Herdr bundle somebody put at that path by hand is renamed, not lost. `uninstall.sh` leaves a replaced copy, these folders and the updater's files in place, and names each one.
+- **An interrupted rebuild** (Ctrl-C, a closed terminal) removes the half-built copy and leaves a whole copy at `CAO.app`, the old one or the new one: the old copy is renamed `.CAO-old.<pid>.app` before the new one is moved in, and removed only after. A run killed outright (no chance to clean up) can leave a `.CAO-old.<pid>.app` or `.CAO-new.<pid>.app` folder; the next launch or install puts a whole old copy back when `CAO.app` is missing, and otherwise removes them, and `uninstall.sh` names any that are left. When another launch opened a window from the copy while one was rebuilding it, that window keeps its bundle: the rebuild is dropped, and the next launch after you quit the window does it.
+
+## The layout across Herdr versions
+
+Herdr builds its `main` layout into the app and writes it to `<home>/layouts/main.json`. The installer derives the window's layout from it with `make-window.jq`, which knows both shapes Herdr has shipped:
+
+| The window's part | Herdr 0.1.16 to 0.1.19 | Herdr 0.1.20 |
+|---|---|---|
+| Top-left row (says CAO, `cao-window-brand`) | `brand` (mod `workspace-chrome`) | `sidebar-top` (mod `sheet-side`, part `top`) |
+| Sessions and Agents (`cao-window-side`) | replace `spaces` and `agents` in `sidebar-lists` | the same ids, now parts of `sheet-side` |
+| Sidebar footer | `sidebar-footer` stays Herdr's | `sidebar-footer` stays Herdr's (`sheet-side`, part `foot`) |
+| Top bar (`cao-window-tabs`) | first in `work`, Herdr's `tabs` removed | the same (Herdr's `tabs` is `sheet-tabs` now) |
+| Right sidebar (`cao-window-panel`) | last in `work-body` | last in `sheet`, the rounded pane area, next to Herdr's own `panel` |
+| Status bar (`cao-window-status`) | Herdr's `status` block, kept where it stands | a 28 px `status` block at the bottom of `work`, in place of the empty row `work-bottom` |
+
+Every other block of the base stays, the layout's own options included. A window home an earlier install wrote keeps working on Herdr 0.1.20 as it is; a rerun of the installer derives it again from the new shape.
 
 ## Remove the CAO machine from your main window
 
@@ -331,7 +356,7 @@ A broad named list, for example `fs_*,execute_bash,web_fetch`, does not take the
 
 **Sounds.** Herdr plays its alert sound before any toast mod runs, so the window cannot hold a sound. Sounds are a Herdr setting in `<home>/settings.json`. The CAO window's home copies your main home's `settings.json` when it is first installed, so it starts with your choice. Change the CAO window's setting in its own Herdr settings if you want silence there.
 
-**The updater.** Both windows use one Herdr updater. Herdr has no per-home switch to turn updates off, and an update's Restart does not bring the CAO window back. After a Herdr update, run the installer again (it rebuilds `CAO.app` from the new Herdr, see [The app switcher says CAO](#the-app-switcher-says-cao)) and reopen the CAO window with the launcher.
+**The updater.** Each running app updates the bundle it runs from: your main window updates `Herdr.app`, and the CAO window updates `CAO.app`. Herdr has no per-home switch to turn updates off, and an update's Restart does not bring the CAO window back. Reopen the CAO window with the launcher: it rebuilds the copy first when an update replaced it (see [Herdr's updater and the copy](#herdrs-updater-and-the-copy)).
 
 **The process list.** The window sends request bodies to cao-server as a curl argument, through `exec` on the CAO machine. For as long as that curl runs, anyone who can list processes on the CAO machine can read the body. Bodies are initial messages, schedule prompts, workflow source, workflow run inputs, and Draft descriptions. Do not type a secret into any of them. Env values are never sent.
 
@@ -351,7 +376,7 @@ sh install.sh --cao-ssh-host build-box
 - To point the window at another CAO host, run the installer again with the new `--cao-ssh-host` (or `--local`): it replaces the machine entry in the window's core.
 - A file that differs is kept as `<file>.bak-<epoch>` and replaced. If that name is taken, the installer uses `<file>.bak-<epoch>-<n>`.
 - The installer derives the layout again from your main home's current `layouts/main.json`. A layout you did not change is replaced, with a backup. A layout you customized makes the run exit with code 2 and write nothing, until you pass `--force`.
-- If a Herdr update changed the shape of `main`, the installer exits with code 5 and names the block it cannot find. Nothing is written.
+- If a Herdr update changed the shape of `main` beyond what the installer knows (see [The layout across Herdr versions](#the-layout-across-herdr-versions)), it exits with code 5 and names the block it cannot find. Nothing is written.
 - After the install, quit the window and open it again with the launcher.
 
 ## Uninstall
@@ -366,7 +391,7 @@ sh uninstall.sh
 2. removes the CAO machine from the window's core session (it skips this when the machine is already absent);
 3. stops the window's core session;
 4. removes the launcher, but only a file that carries the installer's header line (`# Written by examples/herdr-app-cao-window/install.sh. Re-run the installer to change it.`), and any `<launcher>.bak-<epoch>` backup of it that an earlier install left in the same folder, by the same test. Any other file, a symbolic link, or a folder at that path stays in place with a note, and the uninstall still completes;
-5. removes `CAO.app`, the path the manifest names, but only a real folder (not a link) named `*.app` whose Info.plist carries `CAOWindowSourceVersion` or that holds the marker file `Contents/Resources/cao-window-copy`; any other path makes the run exit with code 2 before it changes anything, and the folder is deleted, not moved aside, because it holds nothing of yours and a rerun of `install.sh` builds it again;
+5. removes `CAO.app`, the path the manifest names, but only a real folder (not a link) named `*.app` whose Info.plist carries `CAOWindowSourceVersion` or that holds the marker file `Contents/Resources/cao-window-copy`; the folder is deleted, not moved aside, because it holds nothing of yours and a rerun of `install.sh` builds it again. A copy Herdr's updater replaced with a Herdr bundle (see [Herdr's updater and the copy](#herdrs-updater-and-the-copy)) is left in place with a note, and so is every `CAO.app.replaced-<epoch>.noindex` folder and updater file next to the copy, each named in a note. Any other path makes the run exit with code 2 before it changes anything;
 6. renames the home to `<home>.removed-<epoch>`.
 
 It never touches your main home, CAO's core session, or any CAO terminal. CAO keeps running. If `hc machine rm` or `hc server stop` fails, the script exits with code 1 and keeps the home, so you can fix `hc` and run it again.
@@ -388,6 +413,7 @@ To undo the main-window step, see [Remove the CAO machine from your main window]
 | Exit | Message starts with | Cause and fix |
 |---|---|---|
 | 2 | `say where CAO runs` | Pass `--cao-ssh-host HOST` or `--local`. |
+| 2 | `refusing to replace .../CAO.app: it is not a copy this installer made` | Something else is at that path: a bundle of another id, or a Herdr bundle at a path this home's install never recorded. Move it away, or pass `--app-copy-dir`. |
 | 2 | `refusing core session` | `cao` is CAO's own core and `default` is your normal Herdr core. Pick another `--core-session`. |
 | 2 | `refusing --home` | The home is, holds, or lies inside your main Herdr home, `$HERDR_APP_HOME`, `$HOME`, or the launcher folder. Pick another `--home`. |
 | 2 | `... was changed since the last install; nothing was written` | You edited the layout. Run again with `--force`. |
@@ -409,6 +435,8 @@ To undo the main-window step, see [Remove the CAO machine from your main window]
 - **"settings are not being saved".** Herdr's storage failed. The window keeps working with in-memory state and loses pins, folds, and the selection when it closes.
 - **A mod fails to load with an import error.** Install again with `MOD_IMPORTS=bundle`.
 - **The window did not come back after an update.** Open it with the launcher.
+- **Cmd+Tab or the Dock says Herdr for the CAO window.** Herdr's updater replaced `CAO.app` while the window ran. Quit the window and open it with the launcher, which rebuilds the copy (see [Herdr's updater and the copy](#herdrs-updater-and-the-copy)); a click on a pinned Dock tile does not. If the launcher prints that it could not rebuild the copy, run the installer again and read its message.
+- **Folders named `CAO.app.replaced-<epoch>.noindex` next to `CAO.app`.** The launcher or the installer moved a bundle and the files Herdr's updater left there. Delete them when you no longer want them.
 - **List the CAO machine's terminals** to compare with the window: `HC_SESSION=cao hc ls` on the CAO host.
 
 ### Run the automated checks

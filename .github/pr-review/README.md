@@ -5,9 +5,9 @@ agent or a panel of five seats reviews the PR. By default, the workflow chooses
 from the previous review of the PR. A maintainer can also choose at dispatch.
 Each seat is a step of a CAO workflow, with its own agent and terminal.
 No seat is a sub-agent of another session. A maintainer starts the review by
-hand and selects the agent CLI: `kiro_cli` (the default) or `copilot_cli`. The
-workflow posts one comment on the PR, updates that comment on later runs, and
-adds a neutral check to the reviewed head commit.
+hand and selects the agent CLI: `kiro_cli` (the default) or `copilot_cli`. Each
+run posts a new comment on the PR and adds a neutral check to the reviewed head
+commit. A run never edits or deletes the comment of an earlier run.
 
 The review never approves a PR, and its check is always neutral. After the
 comment, the workflow requests changes when the review accepts a P1 or P2
@@ -30,15 +30,16 @@ three jobs:
 | --- | --- | --- |
 | `prepare` | `contents: read`, `pull-requests: read` | Reads the PR, and for `auto` chooses the reviewers. A closed PR fails the run. A draft PR is skipped. |
 | `review` | `contents: read`, `copilot-requests: write` | Runs in the `ai-review` environment, which holds the engine secret. By default, two `review` jobs of each engine run at a time, one in each slot (see [Run a review](#run-a-review)). Checks out the PR head as files, writes the diff, starts `cao-server` and runs the CAO workflow [`pr_review.py`](pr_review.py). Then it stops the agents, prints the [logs](#logs), checks the result for credentials and shows the review in the run summary. |
-| `publish` | `contents: read`, `pull-requests: write`, `checks: write`, `actions: write` | Validates `review.json` and reads the PR again. Then it posts or updates the review comment, adds a neutral check run to the reviewed head, and does the [actions on the PR](#actions-on-the-pr). If the review did not finish or was not posted, it adds a neutral check run that says so. It skips with no check run in two cases: the PR is now a draft, or a newer run posted the comment. It runs no agent. |
+| `publish` | `contents: read`, `pull-requests: write`, `checks: write`, `actions: write` | Validates `review.json` and reads the PR again. Then it posts a new review comment, adds a neutral check run to the reviewed head, and does the [actions on the PR](#actions-on-the-pr). If the review did not finish or was not posted, it adds a neutral check run that says so. It skips with no check run in two cases: the PR is now a draft, or a newer run posted a review comment. It runs no agent. |
 
 The `reviewers` input selects the seats.
 
 - **`auto`** (the default) lets `prepare` choose. It chooses `panel` for the
   first review of the PR, and when the previous review accepted more than 1 P1
   finding, or more than 5 P1 and P2 findings. Otherwise it chooses `single`. The
-  previous review is the marker of the latest run in the review comment of this
-  workflow. If that marker has no valid severity counts, `prepare` chooses
+  previous review is the newest comment of the latest run that posted a review.
+  If a re-run posts another comment with the same run ID, `prepare` uses the
+  newer comment. If its marker has no valid severity counts, `prepare` chooses
   `panel`. The `prepare` log gives the choice and the reason. If `prepare`
   cannot read the comments of the PR, the run fails.
 - **`single`** runs one reviewer, `reviewer-a`. The script accepts
@@ -82,7 +83,16 @@ applies it. A `REVIEW.md` in the PR checkout is evidence only, also when the PR
 changes it. Each line of the form `### A1. Title` in the policy is one check. Each
 reviewer reports each check as `checked`, `not_checked` or `not_applicable`. The
 review names the policy file and the start of its SHA-256, so you can see which
-policy ran. The prompts keep only the safety rules.
+policy ran. [Check A10](../../REVIEW.md#a10-documentation-and-editorial-quality)
+records editorial coverage for changed documentation and blog posts. It
+requires a reader-focused review even when the site builds. The driver gives
+reviewers the indices of changed Markdown and MDX files, blog YAML metadata,
+course HTML, and Docusaurus page sources in `docusaurus/src/pages/`. It includes
+deletions and renames from these formats. At least one report must mark A10
+`checked` and show that the same reviewer read all these sources in full,
+using the diff for deletions. Otherwise the review is Incomplete. Reviewers
+also apply A10 to reader-facing changes in other formats. The blog editor
+still decides whether a post is ready.
 
 Each seat is one `step(...)` call with its own `step_id` and
 `recovery="idempotent"`. The agent returns its report with CAO's
@@ -120,7 +130,7 @@ is the result.
 | --- | --- |
 | `changes_required` | The review accepted a P1 or P2 finding. |
 | `owner_decision_required` | A P1 or P2 candidate needs a decision from the PR owner. |
-| `incomplete` | A reviewer did not account for every changed file, read no changed file in full, or marked no check `checked`. Or no reviewer checked a check of `REVIEW.md`, the script dropped a finding with a bad location, or a voter or the adjudicator returned no valid report. |
+| `incomplete` | A reviewer did not account for every changed file, read no changed file in full, or marked no check `checked`. Or a check of `REVIEW.md` lacks coverage, the script dropped a finding with a bad location, or a voter or the adjudicator returned no valid report. Skipping a documentation source does not satisfy A10. |
 | `no_blocking_findings` | None of the above. Accepted P3 findings can still be listed. |
 
 If the run cannot make a review, `review.json` is Blocked: `publishable` is
@@ -128,17 +138,23 @@ If the run cannot make a review, `review.json` is Blocked: `publishable` is
 a valid report. The `review` job then fails at its check step, and nothing is
 posted.
 
-The review is one comment on the PR. The comment starts with a line that names
-the engine, the reviewers and the person who started the run, and says that the
-review is not an approval. Then it gives a link to the run, the result, the risk
-level with its reasons, and each finding with its check, location, impact,
-evidence and suggested fix. In panel mode, each candidate also shows its votes
-and its decision. Then come the dropped findings, the status of each check of
-`REVIEW.md`, the coverage of each reviewer, and the agents with their models.
-The checks section names the policy file and the start of its SHA-256. A hidden
-marker at the end holds only validated values, such as the run ID and the
-result. A later run finds the comment by this marker and by its author, and
-updates it in place. The workflow posts no inline comments.
+Each run posts its review as a new comment on the PR. The comment starts with a
+line that names the engine, the reviewers and the person who started the run,
+and says that the review is not an approval. Then it gives a link to the run,
+the result, the risk level with its reasons, and each finding with its check,
+location, impact, evidence and suggested fix. In panel mode, each candidate also
+shows its votes and its decision. Then come the dropped findings, the status of
+each check of `REVIEW.md`, the coverage of each reviewer, and the agents with
+their models. The checks section names the policy file and the start of its
+SHA-256. A hidden marker at the end holds only validated values, such as the run
+ID and the result. A later run finds the earlier review comments by this marker
+and by their author. It never edits or deletes them. Each run reviews the PR at
+another time, often at another head, and GitHub sends no notification for an
+edit. The workflow posts no inline comments.
+
+Earlier comments can still say that a later run updates them in place. That
+sentence no longer applies. Check the workflow run link and the reviewed head
+before using a comment as the latest result.
 
 Then `publish` adds the check run `PR review (advisory)` to the reviewed head.
 Its conclusion is always `neutral`. Its title gives the result. Its summary gives
@@ -160,7 +176,8 @@ After the check run, `publish` does three actions. It never approves a PR.
 
 1. **Change request.** If the review accepts a P1 or P2 finding, `publish`
    requests changes at the reviewed head, with a link to the review comment. It
-   does not request changes again at a head where an earlier run did. A later
+   does not request changes again at a head where an earlier run did. That
+   change request keeps its link to the comment of the earlier run. A later
    run dismisses these change requests only when its review is complete, accepts
    no P1 or P2, and the head and base branch of the PR did not change during the
    review. Otherwise they stay until a maintainer dismisses them. Before each
@@ -290,9 +307,10 @@ independent. Test a model before you make it a default (see [Models](#models)).
 Use model names that the selected CLI accepts.
 
 Only one review of a PR runs at a time. A later dispatch for the same PR cancels
-the earlier run, and a cancelled run posts nothing. If an earlier run still
-reaches `publish` after a later run posted, it sees the newer run ID in the
-comment marker and posts nothing.
+an earlier run that is still in progress. If the earlier run already posted a
+review comment, the comment stays, even if the check run or PR actions did not
+finish. If an earlier run still reaches `publish` after a later run posted, it
+sees the newer run ID in the comment marker and posts nothing.
 
 By default, at most two `review` jobs of each engine run at a time, across all
 PRs. To change the number, set the repository variable `PR_REVIEW_SLOTS` to a
@@ -342,14 +360,19 @@ one run.
 | --- | --- | --- |
 | `KIRO_MODEL_A` | `claude-opus-5.5` | Model A: `reviewer-a`, and in panel mode also `vote-1` and the adjudicator. The adjudicator is the one seat that decides alone, so it uses model A. |
 | `KIRO_MODEL_B` | `claude-opus-5.5` | Model B, panel mode only: `reviewer-b` and `vote-2`. The default is the same as model A. See the tests of other models below. |
-| `KIRO_MODEL_DEFAULTS` | `{"claude-opus-5.5": {"output_config": {"effort": "max"}}}` | The Kiro setting `chat.modelDefaults` of the seats, with settings for each model ID. The default sets the `max` reasoning effort for Claude Opus 5.5, so every seat uses it. |
+| `KIRO_MODEL_DEFAULTS` | `high` for `claude-opus-5.5` | Kiro user model defaults. Reviewers and the adjudicator use these settings. |
+| `KIRO_VOTER_MODEL_DEFAULTS` | `medium` for `claude-opus-5.5` | Kiro model defaults for the voters' workspace in panel mode. |
 
-- The workflow writes `KIRO_MODEL_DEFAULTS` to the Kiro user settings of the
-  seats. The seats start in an empty directory, so no workspace setting takes
-  precedence. Claude models use `output_config.effort`, and GPT models use
-  `reasoning.effort`. Not all models accept every level. See
-  [Effort](https://kiro.dev/docs/models/effort/). When you change a model, update
-  `KIRO_MODEL_DEFAULTS` to match. It applies only to the model IDs that it names.
+- The workflow keeps Kiro's V2 harness. It writes `chat.modelDefaults` to the
+  Kiro user settings in the isolated home. In panel mode, it writes the voter
+  settings to `.kiro/settings/cli.json` in a separate working directory. Kiro
+  gives that file precedence. Both voters and their retries use that directory.
+  The workflow does not rewrite the user settings between phases.
+- Each JSON object applies only to the model IDs it names. A model override
+  not listed there uses its own defaults. To set effort for another model,
+  update both objects for the levels that model supports. Claude models use
+  `output_config.effort`; GPT models use `reasoning.effort`. See
+  [Kiro's effort reference](https://kiro.dev/docs/models/effort/).
 - Before `cao-server` starts, the workflow runs
   `kiro-cli chat --list-models --format json`. If the account of the picked key
   does not offer model A or model B, the run stops. Without this check, Kiro can
@@ -383,10 +406,11 @@ one run.
   `copilot-requests: write`. With `copilot_cli` and no `COPILOT_GITHUB_TOKEN`
   secret, the agents get the job token, and they can use it to make Copilot
   requests. Only `publish` can write to the repository, and it runs no agent. It
-  writes one comment on the PR, which later runs update in place, neutral check
-  runs and the [actions on the PR](#actions-on-the-pr). It never approves a PR
-  and never posts an inline comment. It needs `actions: write` to approve CI
-  runs. That permission also lets the job cancel, re-run and start workflows.
+  writes a new comment on the PR in each run, neutral check runs and the
+  [actions on the PR](#actions-on-the-pr). It never edits an earlier comment,
+  never approves a PR and never posts an inline comment. It needs
+  `actions: write` to approve CI runs. That permission also lets the job cancel,
+  re-run and start workflows.
 - **Secret in an environment.** The `review` job reads the engine secret from the
   `ai-review` environment. When the environment allows only the default branch,
   a workflow file that was changed on another branch cannot read the secret. See
@@ -400,8 +424,10 @@ one run.
   source file. So `changed_files.json` marks each such file with `binary`, and
   the reviewer prompt says to read the file in the checkout before a seat skips
   it.
-- **Empty working directory.** The agents start in an empty directory, not in the
-  PR checkout. Agent instructions and tool settings in the PR do not load.
+- **Isolated working directories.** The agents start outside the PR checkout.
+  The review driver's working directory must be empty. A separate Kiro voter
+  directory can contain only the trusted `chat.modelDefaults` settings file.
+  Agent instructions and tool settings in the PR do not load.
 - **Read-only seats.** The profiles grant only `fs_read` and `fs_list`. CAO turns
   this grant into the tool settings of the selected CLI, so a seat has no shell,
   write or web tool. With Copilot, the grant also turns off the built-in MCP
@@ -560,17 +586,17 @@ error, the last message and the end of the transcript (see [Logs](#logs)).
 | `Skipped: … is a draft` | Mark the PR ready for review, then dispatch again. |
 | `Blocked: the review is not publishable: "the policy has no check heading of the form '### A1. Title'"` | `REVIEW.md` on the dispatched ref has no check line. The `policy` errors also include a check ID that is not valid or is used twice, and more than 40 checks. Fix `REVIEW.md`, then dispatch again. |
 | Check run `Review did not finish (advisory)` | The `review` job failed or timed out. The check gives the job result, and the job log gives the reason. A review comment on the PR, if there is one, is from an earlier run. |
-| Check run `Review not published (advisory)` | The review finished, but `publish` did not post or update the comment, for example because the reviewed head is stale. The `publish` job log gives the reason. |
+| Check run `Review not published (advisory)` | The review finished, but `publish` did not post the comment, for example because the reviewed head is stale. The `publish` job log gives the reason. |
 | `- Change request failed: …`, `- CI runs failed: …` or `- Assignee failed: …` | The comment and the check run are posted, but an action on the PR failed. The line gives the reason. Do the action on the PR by hand, or dispatch again. |
 | `- CI runs: approved none, because this PR is not the only PR from its head branch, …` | Another PR, open or closed, comes from the same head branch. `publish` cannot tell which PR a waiting run is for. Approve the runs on the PR by hand. |
 | The `review` job fails before its first step, with an error about the protection rules of `ai-review` | The environment allows only the default branch. Dispatch from the default branch. |
 
 ## Run the CAO workflow without GitHub Actions
 
-Use absolute paths. `work_dir` must be an empty directory, and the three
-directories must not overlap. The checkout must hold the head commit that
+Use absolute paths. `work_dir` must be an empty directory, and the directories
+must not overlap. The checkout must hold the head commit that
 `prepare` read and `origin/<target branch>`. `collect` needs Git 2.40 or later.
-`policy` is the `REVIEW.md` of a trusted checkout, outside the three directories,
+`policy` is the `REVIEW.md` of a trusted checkout, outside those directories,
 never the copy in the PR checkout.
 
 An agent gets variables from three places:
@@ -587,7 +613,7 @@ An agent gets variables from three places:
 So isolate CAO as the workflow does. First stop any other `cao-server`, because
 the `cao` commands use the server on port 9889. Then run `cao-server` and each
 `cao` command through `review_env` below. It gives them a new empty `HOME`
-outside the three directories, their own tmux server, and only the credential of
+outside the input directories, their own tmux server, and only the credential of
 the engine and a few basic variables. Run `prepare`, `git` and `collect` in your
 usual shell. The seats can still read each file that your account can read, so
 use an account or a container that holds no other credential.
@@ -628,6 +654,13 @@ review_env cao workflow run pr_review --run-id pr-review-123 \
   --input reviewers=single \
   --working-directory /abs/empty-dir --json
 ```
+
+To reproduce the Kiro panel's effort split, set the workflow's user model
+defaults in the scratch home's Kiro settings. Set `reviewers=panel` and pass
+`--input voter_work_dir=/abs/vote-work`. Put only
+`.kiro/settings/cli.json` with the voter `chat.modelDefaults` object there.
+If you omit that input, voters use `work_dir` and the same defaults as the
+reviewers.
 
 For Copilot, use `copilot_cli` in `cao install` and in the `engine` input, and
 keep `COPILOT_GITHUB_TOKEN` instead of `KIRO_API_KEY` in `review_env`. With

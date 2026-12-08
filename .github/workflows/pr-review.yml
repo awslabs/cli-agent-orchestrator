@@ -9,7 +9,7 @@ name: PR Review
 # repository variable PR_REVIEW_SLOTS sets the number of slots, and the default
 # is two (see the review job). The job log shows the
 # CAO and agent logs of the run. The result is one issue comment on the PR,
-# which later runs update in place, and one neutral check run on the reviewed
+# which later runs do not change, and one neutral check run on the reviewed
 # head. Then the workflow acts on the PR. If the review accepts a P1 or P2
 # finding, it requests changes. If a later complete review of the current head
 # accepts none, it dismisses its earlier change requests. If the result is No
@@ -68,7 +68,7 @@ on:
 permissions: {}
 
 # One review of a PR at a time. A later dispatch for the same PR cancels the
-# earlier run, so the newest run owns the one review comment.
+# earlier run if it is still in progress. A comment it already posted stays.
 concurrency:
   group: pr-review-${{ inputs.pr }}
   cancel-in-progress: true
@@ -84,9 +84,10 @@ env:
   # .github/pr-review/README.md.
   KIRO_MODEL_A: claude-opus-5.5
   KIRO_MODEL_B: claude-opus-5.5
-  # chat.modelDefaults of the Kiro seats: settings for each model ID, such as
-  # the reasoning effort (https://kiro.dev/docs/models/effort/).
-  KIRO_MODEL_DEFAULTS: '{"claude-opus-5.5": {"output_config": {"effort": "max"}}}'
+  # Workspace model defaults take precedence over user model defaults.
+  # https://kiro.dev/docs/models/effort/#precedence
+  KIRO_MODEL_DEFAULTS: '{"claude-opus-5.5": {"output_config": {"effort": "high"}}}'
+  KIRO_VOTER_MODEL_DEFAULTS: '{"claude-opus-5.5": {"output_config": {"effort": "medium"}}}'
 
 jobs:
   prepare:
@@ -311,9 +312,10 @@ jobs:
           npm ci --ignore-scripts --no-audit --no-fund
           test -x node_modules/.bin/copilot
 
-      - name: Prepare the CAO home and an empty agent working directory
+      - name: Prepare the CAO home and agent working directories
         env:
           ENGINE: ${{ inputs.engine }}
+          REVIEWERS: ${{ needs.prepare.outputs.reviewers }}
         run: |
           base="$RUNNER_TEMP/pr-review"
           mkdir -p "$base/home/.aws/cli-agent-orchestrator" "$base/work"
@@ -326,13 +328,19 @@ jobs:
           printf '%s\n' '{"workflow": {"require_approval": false}}' \
             > "$base/home/.aws/cli-agent-orchestrator/settings.json"
           if [ "$ENGINE" = kiro_cli ]; then
-            # The user settings of the Kiro seats. The seats start in the empty
-            # working directory, so no workspace settings take precedence.
+            model_defaults() {
+              jq -en --argjson defaults "$1" '$defaults | objects | {"chat.modelDefaults": .}'
+            }
             mkdir -p "$base/home/.kiro/settings"
-            jq -n --argjson defaults "$KIRO_MODEL_DEFAULTS" \
-              'if ($defaults | type) == "object" then {"chat.modelDefaults": $defaults}
-               else error("KIRO_MODEL_DEFAULTS is not a JSON object") end' \
+            model_defaults "$KIRO_MODEL_DEFAULTS" \
               > "$base/home/.kiro/settings/cli.json"
+            if [ "$REVIEWERS" = panel ]; then
+              # Only voters start here. Do not change the shared user settings
+              # between phases: a late seat can still be using them.
+              mkdir -p "$base/vote-work/.kiro/settings"
+              model_defaults "$KIRO_VOTER_MODEL_DEFAULTS" \
+                > "$base/vote-work/.kiro/settings/cli.json"
+            fi
           fi
 
       - name: Start cao-server
@@ -488,6 +496,9 @@ jobs:
             --input "reviewers=$REVIEWERS"
             --input "policy=$policy"
           )
+          if [ "$ENGINE" = kiro_cli ] && [ "$REVIEWERS" = panel ]; then
+            args+=(--input "voter_work_dir=$base/vote-work")
+          fi
           if [ -n "$MODEL_A" ]; then args+=(--input "model_a=$MODEL_A"); fi
           if [ -n "$MODEL_B" ]; then args+=(--input "model_b=$MODEL_B"); fi
           set +e
@@ -682,7 +693,7 @@ jobs:
     permissions:
       # Check out the review scripts.
       contents: read
-      # Read the PR, its commits, comments and reviews. Post or update the review
+      # Read the PR, its commits, comments and reviews. Post a new review
       # comment, request changes, dismiss the earlier change requests of this
       # workflow, and assign the maintainer. A PR comment and an assignee are
       # issue writes, but this permission is enough.
