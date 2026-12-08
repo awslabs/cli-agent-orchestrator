@@ -1482,10 +1482,12 @@ def _find_assistant_marker(text: str) -> Optional[re.Match[str]]:
 
 # What follows the summary row of an activity cell, up to and including its
 # ``└`` row. Between the two: ``│`` rows of a multi-line command, and the rest
-# of a row that tmux cut at the pane width, which starts in column 0 or 1, is
-# never blank and is not a bullet. See _find_response_marker.
+# of a row that tmux cut at the pane width, read as such when it starts in
+# column 0 or 1, is not blank and is not a bullet. The two kinds of row cannot
+# both match one row (the second excludes ``│``), which keeps the match linear
+# in the number of rows. See _find_response_marker.
 _ACTIVITY_CELL_TREE_ROW = re.compile(
-    r"\n(?:(?:[^\S\n]*│|[^\S\n]?(?![\s•]))[^\n]*\n)*[^\S\n]*└[^\n]*(?:\n|$)"
+    r"\n(?:(?:[^\S\n]*│|[^\S\n]?(?![\s•│]))[^\n]*\n)*[^\S\n]*└[^\n]*(?:\n|$)"
 )
 
 
@@ -1512,8 +1514,12 @@ def _find_response_marker(text: str) -> Optional[re.Match[str]]:
     being Codex's: when the pane gets narrower after Codex drew a long row,
     tmux cuts that row at the new width and a capture returns the rest as a
     row of its own. Codex indents every row it draws under a summary by two
-    columns or more, so a row that starts in column 0 or 1 there is such a
-    rest, and the cell still counts.
+    columns or more, so a row that starts in column 0 or 1 there is read as
+    such a rest, and the cell still counts. This holds for every Codex
+    capture in test/providers/fixtures; a release that drew its own rows
+    there would have them read as a rest. A rest that starts with two or more
+    spaces (the row was cut in front of them) is not recognized, and that
+    cell is not counted.
 
     An indented ``•`` is never a cell and never the start of the reply once a
     cell has been seen: it is a bullet inside the reply, or a line of command

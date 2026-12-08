@@ -3183,6 +3183,8 @@ class TestCodexBulletFormatExtraction:
 
         The last cell is found among the column-0 markers, so an indented
         marker in a cell's output must not shift that count.
+
+        Passes on main too: it pins behavior main already had.
         """
         output = (
             "› check the items\n"
@@ -3448,6 +3450,8 @@ class TestCodex541ReplyCellIsNotActivity:
         The rows are as codex_approval_edits_raw.txt (0.147.0) draws an edit
         that waits for approval: the diff under the summary and no ``└`` row.
         A finished edit cell was not captured on any release.
+
+        Main returned the whole turn for both, because it needed two cells.
         """
         rows = load_fixture("codex_approval_edits_raw.txt").split("\n")
         at = rows.index("• Edited note.txt (+1 -1)")
@@ -3473,6 +3477,9 @@ class TestCodex541SummaryCutByTmux:
     real one-command capture with its last turn replaced, as in the class
     above. The last two tests hold no cut row: they check what must not be
     taken for one.
+
+    Each test says whether it passes on main, which looked for the tree row
+    anywhere in a cell and needed two cells.
     """
 
     EXPLORED = "• Checking.\n\n• Explored\n  └ Read a.py\n\n"
@@ -3483,7 +3490,7 @@ class TestCodex541SummaryCutByTmux:
         return TestCodex541RealCaptures._provider().extract_last_message_from_script(pane)
 
     def test_a_cut_summary_on_the_last_of_two_cells(self):
-        """Main returned the reply here; the column-0 rule alone returned the cell too."""
+        """Passes on main too; the column-0 rule alone returned the cell with the reply."""
         turn = (
             self.EXPLORED + "• Ran rg -n x src/a.py test/pro\n"
             "viders/b.py\n"
@@ -3494,6 +3501,7 @@ class TestCodex541SummaryCutByTmux:
         assert self._extract(turn) == "• done"
 
     def test_a_cut_summary_on_the_only_cell(self):
+        """Fails on main, which returned the whole turn for any one-cell turn."""
         turn = (
             "• Checking.\n"
             "\n"
@@ -3506,7 +3514,10 @@ class TestCodex541SummaryCutByTmux:
         assert self._extract(turn) == "• done"
 
     def test_a_summary_cut_in_front_of_a_space(self):
-        """The rest of the row then starts with that space, in column 1."""
+        """The rest of the row then starts with that space, in column 1.
+
+        Passes on main too, as the test above does.
+        """
         turn = (
             self.EXPLORED + "• Ran rg -n x src/a.py te/bb.py\n"
             " test/providers/c.py\n"
@@ -3517,6 +3528,7 @@ class TestCodex541SummaryCutByTmux:
         assert self._extract(turn) == "• done"
 
     def test_a_cut_summary_and_a_cut_command_row(self):
+        """Passes on main too, as the first test does."""
         turn = (
             self.EXPLORED + "• Ran bash -lc 'cat > migr\n"
             "ate.sh <<'\"'\"'SCRIPT'\"'\"'\n"
@@ -3530,7 +3542,10 @@ class TestCodex541SummaryCutByTmux:
         assert self._extract(turn) == "• done"
 
     def test_rows_codex_indents_are_not_the_rest_of_a_cut_row(self):
-        """A reply whose text runs on into a tree is still the reply, not a cell."""
+        """A reply whose text runs on into a tree is still the reply, not a cell.
+
+        Fails on main, which cut this reply after one command.
+        """
         reply = (
             "• The layout:\n"
             "  mypkg/\n"
@@ -3542,8 +3557,38 @@ class TestCodex541SummaryCutByTmux:
         turn = TestCodex541ReplyCellIsNotActivity.ONE_COMMAND + reply
         assert self._extract(turn) == reply
 
+    def test_a_blank_row_is_not_the_rest_of_a_cut_row(self):
+        """A tree under a blank row belongs to the text, not to a summary.
+
+        Passes on main too: it pins behavior main already had.
+        """
+        turn = "• Files:\n\n  └ a.py\n\n• done"
+        assert self._extract(turn) == turn
+
+    def test_a_summary_cut_in_front_of_two_spaces_is_not_recognized(self):
+        """A known limit: the rest starts in column 2, where Codex draws its own rows.
+
+        The rows are what tmux 3.8 gives at 31 columns. Main returned ``• done``,
+        because it looked for the tree row anywhere in the cell.
+        """
+        cell = "• Ran grep -n 'alpha beta gamma\n  delta' src/file.py\n  └ 1 match\n\n"
+        assert self._extract(self.EXPLORED + cell + "• done") == cell + "• done"
+
+    def test_many_command_rows_with_no_tree_row_are_read_quickly(self):
+        """Rows that start with ``│`` in column 0 are matched one way only.
+
+        When they could also count as the rest of a cut row, each row doubled
+        the work, and 40 rows did not finish in a minute.
+        """
+        box = "".join(f"│ line {number} │\n" for number in range(400))
+        turn = f"• Running the script.\n{box}╰────╯\n\n• done"
+        assert self._extract(turn) == turn
+
     def test_a_bullet_is_not_the_rest_of_a_cut_row(self):
-        """Not a layout Codex 0.171.0 draws: a bullet one column in, over a tree row."""
+        """Not a layout Codex 0.171.0 draws: a bullet one column in, over a tree row.
+
+        Fails on main, which cut this reply after one command.
+        """
         reply = "• Two parts:\n • src\n   └ main.py\n\n  That is all of it."
         turn = TestCodex541ReplyCellIsNotActivity.ONE_COMMAND + reply
         assert self._extract(turn) == reply
