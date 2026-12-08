@@ -23,7 +23,7 @@
     "cao-picomatch-guard": "file:../vendor/cao-picomatch-guard-4.0.7-cao.3.tgz",
     "graphology": "^0.26.0",
     "graphology-layout": "^0.6.1",
-    "lucide-react": "^1.84.0",
+    "lucide-react": "^1.85.0",
     "patch-package": "8.0.1",
     "picomatch": "file:picomatch-compat",
     "react": "^19.3.1",
@@ -32,7 +32,7 @@
     "zustand": "^5.1.0"
   },
   "devDependencies": {
-    "@playwright/test": "1.65.0",
+    "@playwright/test": "1.65.1",
     "@tailwindcss/postcss": "^4.3.5",
     "@testing-library/jest-dom": "^7.0.1",
     "@testing-library/react": "^16.3.3",
