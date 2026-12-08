@@ -399,7 +399,7 @@ jobs:
     timeout-minutes: 30
     # Playwright's pinned image (the @playwright/test version the job uses): the browsers
     # and their system libraries are already in it, so no apt install runs here.
-    container: mcr.microsoft.com/playwright:v1.65.0-noble@sha256:9beb546099e11f52d62e505537914870e01a67e0e6b00ae41da4775324e73dbe
+    container: mcr.microsoft.com/playwright:v1.65.1-noble@sha256:1507cbfc550a63a6b7396791ca4f00df17beb56342d2447b3f106c306f525579
 
     # E2E tier budget (Requirement 20.3): 60s per test (enforced in
     # playwright.config.ts via `timeout: 60_000`).
@@ -497,7 +497,7 @@ jobs:
     timeout-minutes: 30
     # Playwright's pinned image (the @playwright/test version the job uses): the browsers
     # and their system libraries are already in it, so no apt install runs here.
-    container: mcr.microsoft.com/playwright:v1.65.0-noble@sha256:9beb546099e11f52d62e505537914870e01a67e0e6b00ae41da4775324e73dbe
+    container: mcr.microsoft.com/playwright:v1.65.1-noble@sha256:1507cbfc550a63a6b7396791ca4f00df17beb56342d2447b3f106c306f525579
     steps:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -561,7 +561,7 @@ jobs:
     timeout-minutes: 30
     # Playwright's pinned image (the @playwright/test version the job uses): the browsers
     # and their system libraries are already in it, so no apt install runs here.
-    container: mcr.microsoft.com/playwright:v1.65.0-noble@sha256:9beb546099e11f52d62e505537914870e01a67e0e6b00ae41da4775324e73dbe
+    container: mcr.microsoft.com/playwright:v1.65.1-noble@sha256:1507cbfc550a63a6b7396791ca4f00df17beb56342d2447b3f106c306f525579
     steps:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -622,7 +622,7 @@ jobs:
     timeout-minutes: 30
     # Playwright's pinned image (the @playwright/test version the job uses): the browsers
     # and their system libraries are already in it, so no apt install runs here.
-    container: mcr.microsoft.com/playwright:v1.65.0-noble@sha256:9beb546099e11f52d62e505537914870e01a67e0e6b00ae41da4775324e73dbe
+    container: mcr.microsoft.com/playwright:v1.65.1-noble@sha256:1507cbfc550a63a6b7396791ca4f00df17beb56342d2447b3f106c306f525579
     env:
       # run.sh's JSON assertions use this interpreter; uv sync above creates it.
       CAO_DOGFOOD_PYTHON: ${{ github.workspace }}/.venv/bin/python
@@ -772,7 +772,7 @@ jobs:
     # Playwright's pinned image (the @playwright/test version the job uses): the browsers
     # and their system libraries are already in it. The only apt use is the cold-cache
     # tmux build below; with a warm cache no apt runs in this job.
-    container: mcr.microsoft.com/playwright:v1.65.0-noble@sha256:9beb546099e11f52d62e505537914870e01a67e0e6b00ae41da4775324e73dbe
+    container: mcr.microsoft.com/playwright:v1.65.1-noble@sha256:1507cbfc550a63a6b7396791ca4f00df17beb56342d2447b3f106c306f525579
     # Bounds a hung e2e: the job normally takes a few minutes.
     timeout-minutes: 15
     defaults:
@@ -793,7 +793,7 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: /opt/tmux-cache
-          key: tmux-${{ runner.arch }}-sha256-9beb546099e11f52d62e505537914870e01a67e0e6b00ae41da4775324e73dbe-${{ hashFiles('scripts/build_tmux.sh') }}
+          key: tmux-${{ runner.arch }}-sha256-1507cbfc550a63a6b7396791ca4f00df17beb56342d2447b3f106c306f525579-${{ hashFiles('scripts/build_tmux.sh') }}
 
       - name: Build tmux (cold cache only)
         if: steps.tmux-cache.outputs.cache-hit != 'true'
