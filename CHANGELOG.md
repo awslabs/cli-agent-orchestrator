@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.6.0] - 2026-12-07
+
+- **Kiro CLI: a failed response stream reads as ERROR**. When the response stream of a turn
+  fails, Kiro CLI 3.5.0 shows an error text and then its idle prompt. CAO read that turn as
+  completed, so a workflow step or a handoff ended as if the agent had answered. A PR review seat
+  then showed "the agent did not call workflow_return" as the cause. CAO now finds the two Kiro
+  texts for this failure, an unexpected error and a network failure, and the terminal reads as
+  ERROR.
+- **Approve & run no longer comes back after a run starts**. In the Workflows tab, a started run
+  opens its page, and the launcher closed before it saved its cleared state. Going back to
+  Workflows then showed the same, already approved plan again, and each click on Approve & run
+  started another run. The launcher now clears the approval as soon as the plan is approved, and
+  saves its state before the run's page opens. If the resubmit is refused again, it shows the new
+  plan.
 - **Remote worker status polling no longer overruns `--timeout` by up to 60s** (#1059).
   `FleetClient.terminal_status` now reads with a 5s timeout (the same ceiling the local
   status poll in `wait_until_terminal_status` uses) instead of the module-wide 60s read
@@ -17,6 +31,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   blank. Panes already showing an agent keep it, and clicking the current layout again refills
   any pane you emptied. Shift+click splits and status polling never fill panes, so a pane you
   close stays empty, and going down to fewer panes (or picking 1 pane) never fills.
+
+- **Code-owner review protects CI policy, release scripts, and trust-boundary code** (#1350).
+  Tests pin the owned paths, the active `mypy.ini` settings, and the full ruff
+  configuration; root gate configuration files are owned before they exist, and
+  the ruff gate reads only `pyproject.toml` and ignores `.gitignore` and `.ignore`
+  files; nested ruff configs are owned and ignored.
 
 - **Workflow specs open in a large, readable viewer**. The Workflows page now shows
   Python syntax colouring, line numbers and lint findings in a near-window-size dialog,
@@ -67,6 +87,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   update, and `cao workflow run` all refuse such a script before any step starts. A stored workflow
   written that way needs its ids changed. The fan-out example in the `cao-workflow` skill and in
   `docs/workflows.md` used this shape and now builds a valid id from each file name.
+- **`cao update` keeps CAO's extras and its `--with` packages when it unpins a version-pinned install** (#1260).
+  `uv tool install cli-agent-orchestrator@latest --upgrade` rewrote the receipt with only a bare CAO in it,
+  so CAO's own extras (`[agui]`, `[otel]`) and extra packages such as a decider were uninstalled. Both are
+  now passed back. If the receipt holds something `cao update` can't pass back (a git, URL, editable or
+  marker entry, or index settings under `[tool.options]` alongside any carried package, whose dependencies
+  would be resolved without them), it stops before uv runs and prints the receipt path and a command to
+  finish by hand.
 - **Memory inspection and fixture hygiene are safer by default** (#1329).
   This resolves #861 Q3: CLI list/show and REST list/show no longer increment
   `access_count` unless `memory.non_accessing_inspection=false`; MCP recall
@@ -802,6 +829,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   a fresh Claude Code launch now always gets a CAO-generated `--session-id` (never together with
   `--resume`), so a Claude Code CLI too old to know the flag fails every fresh launch.
 
+- Opt-in authored memory links create same-scope relationships on store or repair; lint reports missing and cross-scope targets, and `memory_related` explores active inbound or outbound relationships to depth two with recall visibility, hooks and metadata but no memory bodies. (#1449)
+- Add deterministic CI and exploratory nightly Hypothesis profiles, with core property tests for provider status, memory isolation and workflow settlement. (#1496)
+- Add flow authoring routes (`POST /flows/validate`, `PUT /flows/{name}`, and a validated `POST /flows` with an optional `enabled`), and give herdr-app terminals the `cao.profile`, `cao.caller` and `cao.waiting` labels. (#1504)
+- Add the CAO window example for the Herdr app (`examples/herdr-app-cao-window`): a second Herdr window that shows only CAO sessions, schedules and workflows, with an installer and uninstaller for macOS. (#1505)
+- `CAO_INSTANCE_LABEL` names a server: `GET /health` reports it as `instance_label`, and the web UI shows it beside the title and in the browser tab, so a local server and a cluster supervisor can be told apart. (#1511)
+
 ### Changed
 
 - `examples/aidlc-portfolio`: `question answer` now requires a packet-bound, single-use
@@ -990,6 +1023,68 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   preview, or from scratch via a schema-driven form), edit, clone, and delete
   agent profiles over the profile management APIs, with validate-before-save
   surfacing bounded findings and the truncation-marker contract (#510)
+
+- Ephemeral settings (#801): `ephemeral.max_tier`, `default_tier`, `max_effort`, `default_effort` and the `model_tiers` table are now validated, not ignored with a warning. A ceiling without a default, an invalid value, or a table missing a required mapping refuses every ephemeral create and claim with `policy_config_error:<key>`. Explicit `model_tier` and `effort` no longer refuse with `tier_not_supported`/`effort_not_supported`, and the 'not applied yet' notes and create warning are removed.
+
+- A plain (non-Git) directory is now an approvable plan, keyed by its canonical path.
+
+- Script runs execute in, and fingerprint, one project root (#699): the run request's optional
+  `working_directory`, defaulting to cao-server's working directory. The CLI sends its current
+  directory (or `--working-directory`) and the MCP tools send the calling terminal's directory, so
+  script runs started from those clients now run in the caller's directory instead of cao-server's.
+  Agent steps that name neither a working directory nor a caller default to the run's root. A project
+  root outside Git is now an approvable plan instead of `plan_identity_unavailable`. Approvals granted
+  for a plan fingerprinted against a different directory must be granted again.
+
+- While approval is enforced, a script run refuses to launch further agent steps (HTTP 409,
+  `kind: plan_inputs_changed`) when an agent profile or the memory-enabled setting changes after
+  the admission snapshot. That snapshot is captured before the approval check (#699).
+
+- `cao workflow get` / `update` / `delete` validate and percent-encode workflow names;
+  `cao workflow validate --json` returns the `{ok: false, ...}` envelope on failure; `cao workflow
+  delete` gains `--json` (#699).
+
+- SECURITY.md now states the supported release line as 2.x (it said 1.x while
+  2.5.x was on PyPI), guarded by `test/test_security_policy.py` against the
+  version in `pyproject.toml`, and documents how maintainers handle a report:
+  triage in the advisory draft, fix in its private fork unless the finding is
+  already public, no draft advisory identifiers in public commits or PRs, CVE
+  through Amazon's CNA rather than GitHub's request button, release before
+  publishing with an affected/fixed statement, reporter credit, and a
+  regression test for the class.
+- Dependabot now watches every tracked lockfile, not only the Actions pins:
+  `uv.lock` (root and the two example projects), the seven npm lockfiles, the
+  TUI `Cargo.lock`, and the two `bun.lock` files, with a seven-day release
+  cooldown and weekly minor/patch groups per ecosystem. The guarded `braces`
+  fork is excluded so Dependabot cannot propose a registry replacement for it.
+
+- The MCP server now requires fastmcp 3.2.0 or newer (was 2.14.0), the
+  version CI tests. fastmcp 2.x does not export `ToolResult` from
+  `fastmcp.tools`, so `cao-mcp-server` would not start on it. Upgrading
+  CAO upgrades fastmcp (#801).
+
+- record the originating install handle in each shared context copy's frontmatter
+  (`x-cao-source-stem`), so a reinstall can tell its own prior copy apart from a
+  different profile that resolves to the same OpenCode agent id. The key is
+  CAO-written: a source profile that declares it at the top level of its
+  frontmatter has that line replaced by CAO's own at install, and the install is
+  refused when the result does not read back as the marker CAO wrote. Only the
+  top-level entry is touched — a literal scalar whose text mentions the key, or
+  a nested mapping key spelled the same way, is left as written — and
+  frontmatter written as a single flow mapping (`{name: x, ...}`) receives the
+  marker as an entry inside the braces, so valid flow-style profiles install
+  (#493).
+
+- write the shared context copy atomically, via a same-directory temporary file
+  and `os.replace`, so an interrupted install cannot leave a truncated copy; a new
+  copy is created `0o600` regardless of umask, and a reinstall preserves the
+  existing file's mode (#493).
+
+- `list_outcomes` clamps `limit` to 200 client-side; the service already clamped
+  silently, so `limit=500` keeps working rather than becoming a 422.
+
+- Collect pull-request changelog fragments at release time to avoid conflicts on the Unreleased section. (#1469)
+- PR review runs more than one review job of each engine at a time. The repository variable `PR_REVIEW_SLOTS` sets the number, and the default is two. (#1562)
 
 ### Fixed
 
@@ -1722,66 +1817,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   cancels only the waiting request and returns once the thread finishes,
   instead of spinning on a cancelled task and never exiting (#823)
 
-### Changed
-
-- Ephemeral settings (#801): `ephemeral.max_tier`, `default_tier`, `max_effort`, `default_effort` and the `model_tiers` table are now validated, not ignored with a warning. A ceiling without a default, an invalid value, or a table missing a required mapping refuses every ephemeral create and claim with `policy_config_error:<key>`. Explicit `model_tier` and `effort` no longer refuse with `tier_not_supported`/`effort_not_supported`, and the 'not applied yet' notes and create warning are removed.
-
-- A plain (non-Git) directory is now an approvable plan, keyed by its canonical path.
-
-- Script runs execute in, and fingerprint, one project root (#699): the run request's optional
-  `working_directory`, defaulting to cao-server's working directory. The CLI sends its current
-  directory (or `--working-directory`) and the MCP tools send the calling terminal's directory, so
-  script runs started from those clients now run in the caller's directory instead of cao-server's.
-  Agent steps that name neither a working directory nor a caller default to the run's root. A project
-  root outside Git is now an approvable plan instead of `plan_identity_unavailable`. Approvals granted
-  for a plan fingerprinted against a different directory must be granted again.
-
-- While approval is enforced, a script run refuses to launch further agent steps (HTTP 409,
-  `kind: plan_inputs_changed`) when an agent profile or the memory-enabled setting changes after
-  the admission snapshot. That snapshot is captured before the approval check (#699).
-
-- `cao workflow get` / `update` / `delete` validate and percent-encode workflow names;
-  `cao workflow validate --json` returns the `{ok: false, ...}` envelope on failure; `cao workflow
-  delete` gains `--json` (#699).
-
-- SECURITY.md now states the supported release line as 2.x (it said 1.x while
-  2.5.x was on PyPI), guarded by `test/test_security_policy.py` against the
-  version in `pyproject.toml`, and documents how maintainers handle a report:
-  triage in the advisory draft, fix in its private fork unless the finding is
-  already public, no draft advisory identifiers in public commits or PRs, CVE
-  through Amazon's CNA rather than GitHub's request button, release before
-  publishing with an affected/fixed statement, reporter credit, and a
-  regression test for the class.
-- Dependabot now watches every tracked lockfile, not only the Actions pins:
-  `uv.lock` (root and the two example projects), the seven npm lockfiles, the
-  TUI `Cargo.lock`, and the two `bun.lock` files, with a seven-day release
-  cooldown and weekly minor/patch groups per ecosystem. The guarded `braces`
-  fork is excluded so Dependabot cannot propose a registry replacement for it.
-
-- The MCP server now requires fastmcp 3.2.0 or newer (was 2.14.0), the
-  version CI tests. fastmcp 2.x does not export `ToolResult` from
-  `fastmcp.tools`, so `cao-mcp-server` would not start on it. Upgrading
-  CAO upgrades fastmcp (#801).
-
-- record the originating install handle in each shared context copy's frontmatter
-  (`x-cao-source-stem`), so a reinstall can tell its own prior copy apart from a
-  different profile that resolves to the same OpenCode agent id. The key is
-  CAO-written: a source profile that declares it at the top level of its
-  frontmatter has that line replaced by CAO's own at install, and the install is
-  refused when the result does not read back as the marker CAO wrote. Only the
-  top-level entry is touched — a literal scalar whose text mentions the key, or
-  a nested mapping key spelled the same way, is left as written — and
-  frontmatter written as a single flow mapping (`{name: x, ...}`) receives the
-  marker as an entry inside the braces, so valid flow-style profiles install
-  (#493).
-
-- write the shared context copy atomically, via a same-directory temporary file
-  and `os.replace`, so an interrupted install cannot leave a truncated copy; a new
-  copy is created `0o600` regardless of umask, and a reinstall preserves the
-  existing file's mode (#493).
-
-- `list_outcomes` clamps `limit` to 200 client-side; the service already clamped
-  silently, so `limit=500` keeps working rather than becoming a 422.
+- Inbox delivery now claims a message with a compare-and-set (`UPDATE ... WHERE id = ? AND status = 'pending'`) before sending it, so two deliveries that do not share a lock cannot both send the same row; this is defence in depth, since no supported setup is known to do so (#406, #709). (#1497)
+- Release wheels and the sdist ship the `ui://cao/*` MCP App views again, and the demo recorder uses a free port instead of the cao-server port (#1509).
+- AG-UI reports `claude-code:permission_request` instead of `claude-code:unknown_prompt` for Claude Code permission prompts read from the raw output stream, where Ink draws word gaps as cursor moves (#1512). (#1515)
+- Correct the telemetry setup guidance, clarify the proposed remote commands, and show the Git upgrade command in the docs site's `cao update` example. (#1518)
+- When `cao update` stops on a version-pinned install, the command it prints now uses the form uv needs for editable and git packages, and a recorded wheel or directory that is gone is named instead of failing inside uv (#1260). (#1534)
+- Fix Codex elastic workers failing to report results and release their leases because the bundled MCP server missed the worker environment. (#1542)
+- Recover swallowed inbox submits in Antigravity CLI sessions when the draft is still visible. (#1546)
+- A script workflow step now records its terminal on its journal row, so `GET /workflows/runs/{run_id}` and the step's `/screen` and `/transcript` routes find it. When the orphan sweep finds no live run record, it closes such a terminal only if the backend proves that the terminal's own object is still live. On herdr this proof does not work yet (#1565), so the sweep closes nothing there. A `skip` decision now replays a failed step whose attempt failed before its terminal existed: the run-step response gives `terminal_id: null` and `StepHandle.terminal_id` is `None`. Before, the route returned 500. (#1558)
+- Apply trailing-slash vault exclusions to matching directories and their contents while preserving literal directory names. (#1568)
+- The CAO window example installs on Herdr app 0.1.20, whose new `main` layout made `install.sh` stop with exit 5, and its launcher rebuilds `CAO.app` when Herdr's updater has replaced the copy with a stock Herdr bundle. (#1595)
 
 ### Security
 
@@ -2089,7 +2134,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Define the role under `agents.roles` (or the legacy flat `roles` key), or
   omit `role` for developer defaults. An explicit `allowedTools` list still
   wins and does not raise. (#746)
-
 
 ## [2.5.0] - 2026-08-28
 

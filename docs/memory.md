@@ -567,9 +567,21 @@ legacy unanchored `## YYYY-MM-DDTHH:MM:SSZ` match; only when no such match exist
 lenient grammar recognize a timestamp, at minute or second precision, anywhere in a level-2
 or deeper heading. Header-only files remain invisible.
 
-In the default mode, recall content omits the derived `## See Also` block for every topic,
-including topics with canonical entry headings. To load related topics with the recalled
-results, call `memory_recall(include_related=true)`.
+In the default (lenient) mode, recall omits exact `## See Also` sections for every topic,
+including topics with canonical entry headings. With content links on, recall also hides
+sections headed by `## See Also` with trailing spaces or a tab. With content links off (the
+default), recall retains authored lines under those trailing-whitespace headings but removes
+generated-shape links (Markdown links to related memory topics in the generated
+`- [title](../scope/key.md)` form) and a heading left empty by their removal. Compilation
+with links off passes authored sections to the model,
+which may rewrite them. When the topic or compiled output has a trailing-whitespace
+`## See Also` heading,
+compilation replaces every exact `## See Also` section if there are active targets; without
+targets, it removes generated-shape links from exact sections but keeps authored lines. To
+load related topics with the recalled results, call `memory_recall(include_related=true)`.
+In non-lenient mode, non-compiled topics use the legacy split and return the latest
+canonical entry unstripped, leaving its `## See Also` sections and links visible.
+Compiled topics still strip those sections as above.
 
 Set `memory.parser.lenient` to `false` to restore the legacy behavior, where a topic without
 a canonical entry heading is skipped:
@@ -617,9 +629,50 @@ hand-authored lines available for parsing. Generated links use
 use their scope ID as the folder; global notes use `global`. A hand-written
 bullet in that exact generated shape is also treated as generated; use
 `[[key]]` for an authored link. A `../<folder>/` link is cross-scope when the
-folder is neither the note's scope name nor its scope ID. With the setting on,
-compilation hides the `## See Also` section from the model and writes authored
-lines back afterward, including fenced blocks and their markers.
+folder is neither the note's scope name nor its scope ID.
+
+Fenced code and `[[wikilinks]]` follow different rules for memory edges and for
+the vault reader.
+
+- **Memory content-link edges** use the older fence removal for `[[wikilinks]]`.
+  A line starting with up to three spaces and three backticks or tildes removes
+  links through the next matching three-marker line. A four-marker opener can
+  therefore close at a three-marker line, exposing links that still appear
+  inside the code block to a Markdown reader. For example, these three lines
+  hide `[[hidden]]` from edges:
+
+  ````text
+  ```
+  [[hidden]]
+  ```
+  ````
+
+  But these three lines, with four leading spaces before each marker, do not
+  hide `[[visible]]`:
+
+  ````text
+      ```
+  [[visible]]
+      ```
+  ````
+
+- **Vault link extraction** recognizes top-level Markdown fences with three or
+  more matching markers, closed by at least as many markers as the opener. They
+  can be indented by up to three spaces, but not by tabs. It does not interpret
+  list nesting.
+- **Same as before:** for LF text, memory content-link edges have the same fence
+  behavior as before this change. In general, their targets are a subset of the
+  previous targets.
+- **Headings:** `## See Also` with trailing spaces or a tab is a See Also
+  section. Leading spaces and headings with extra text are not.
+
+With the setting on, compilation hides the `## See Also` section from the model
+and writes authored lines back afterward, including fence markers. The compiler
+retains every line in a See Also block between any-indentation three-marker
+lines (including blanks and nested blocks), and also retains top-level Markdown
+fenced lines. Other authored lines are deduplicated and generated bullets are
+dropped. Repeated fenced blocks may therefore remain repeated; this avoids
+losing authored text.
 
 Existing notes can be indexed after opting in by running `cao memory repair --apply`.
 Set the option to `true` (or set

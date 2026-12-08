@@ -613,3 +613,39 @@ class TestGetOutputContext:
         mock_meta.side_effect = RuntimeError("db down")
 
         assert get_output_context("tid1") is None
+
+
+class TestGetRenderedOutputContext:
+    """The rendered read that column-owned error families are classified from."""
+
+    @patch("cli_agent_orchestrator.services.terminal_service.get_backend")
+    @patch("cli_agent_orchestrator.services.terminal_service.status_monitor")
+    @patch("cli_agent_orchestrator.services.terminal_service.get_terminal_metadata")
+    def test_reads_the_pane_even_with_a_rolling_buffer(self, mock_meta, mock_monitor, mock_backend):
+        from cli_agent_orchestrator.services.terminal_service import get_rendered_output_context
+
+        mock_meta.return_value = {"tmux_session": "ses", "tmux_window": "win"}
+        mock_monitor.get_buffer.return_value = "raw stream"
+        mock_backend.return_value.get_history.return_value = "rendered pane"
+
+        assert get_rendered_output_context("tid1") == "rendered pane"
+        mock_backend.return_value.get_history.assert_called_once_with("ses", "win")
+        mock_monitor.get_buffer.assert_not_called()
+
+    @patch("cli_agent_orchestrator.services.terminal_service.get_terminal_metadata")
+    def test_no_metadata_returns_none(self, mock_meta):
+        from cli_agent_orchestrator.services.terminal_service import get_rendered_output_context
+
+        mock_meta.return_value = None
+
+        assert get_rendered_output_context("tid1") is None
+
+    @patch("cli_agent_orchestrator.services.terminal_service.get_backend")
+    @patch("cli_agent_orchestrator.services.terminal_service.get_terminal_metadata")
+    def test_exception_is_swallowed_and_returns_none(self, mock_meta, mock_backend):
+        from cli_agent_orchestrator.services.terminal_service import get_rendered_output_context
+
+        mock_meta.return_value = {"tmux_session": "ses", "tmux_window": "win"}
+        mock_backend.return_value.get_history.side_effect = RuntimeError("tmux gone")
+
+        assert get_rendered_output_context("tid1") is None
