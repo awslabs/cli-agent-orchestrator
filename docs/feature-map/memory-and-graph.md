@@ -1,15 +1,15 @@
 # memory-and-graph
 
 Code citations in this partial entry were checked against commit
-`0aeefe5e8d0b295701c6a1d9a5fdbbf5798f6b03`. Relationship editing and vault
+`2e802c681d3124c5d9fb3dec0cd30698b8f6f669`. Relationship editing and vault
 operations are not covered by this drive step.
 
 ## What exists
 
-`src/cli_agent_orchestrator/services/memory_service.py:1062` stores scoped wiki notes.
+`src/cli_agent_orchestrator/services/memory_service.py:1066` stores scoped wiki notes.
 The native OKF archive backend exports and imports bundles
 (`src/cli_agent_orchestrator/services/memory_archive/okf.py:193`);
-`src/cli_agent_orchestrator/services/memory_archive/claude_code_auto_memory.py:108`
+`src/cli_agent_orchestrator/services/memory_archive/claude_code_auto_memory.py:109`
 imports direct Claude Code auto-memory notes without writing back to the provider.
 Vault-bound notes use the configured vault instead of native wiki files. See
 [the memory guide](../memory.md) for scopes, eligibility and relationship details.
@@ -51,21 +51,21 @@ Imported: ./provider-notes -> scope global
 - **Symptom:** An unused imported note does not appear in first-message context.
   **Cause:** The start-note gate checks source provenance and access history.
   **Fix:** Explicitly recall the note before expecting it in context
-  (`src/cli_agent_orchestrator/services/memory_provider_import_policy.py:88`,
-  `src/cli_agent_orchestrator/services/memory_service.py:5995`).
+  (`src/cli_agent_orchestrator/services/memory_provider_import_policy.py:93`,
+  `src/cli_agent_orchestrator/services/memory_service.py:6021`).
 - **Symptom:** Curator recall suddenly returns no native notes.
   **Cause:** The `provider.import` metadata DB query failed, so its entire native
   candidate batch is excluded. **Fix:** Restore database access and retry;
   individual missing wiki files exclude only their own candidate
-  (`src/cli_agent_orchestrator/services/memory_provider_import_policy.py:43`).
+  (`src/cli_agent_orchestrator/services/memory_provider_import_policy.py:51`).
 - **Symptom:** Re-importing an OKF export of a provider note can remove its reserved
   tag. **Cause:** OKF strips the tag on a new key or replace, but merge into a
   genuine import retains provenance. **Fix:** Choose the intended conflict policy
   rather than expecting an OKF import to reconstruct provider identity
   (`src/cli_agent_orchestrator/services/memory_archive/okf.py:338`,
-  `docs/memory.md:835`). A successful replace starts a new note, losing access
-  history and typed relationships (`src/cli_agent_orchestrator/services/memory_service.py:5680`).
+  `docs/memory.md:845`). A successful replace starts a new note, losing access
+  history and typed relationships (`src/cli_agent_orchestrator/services/memory_service.py:5706`).
 - **Symptom:** A directory with more than 500 candidate notes imports fewer than
   its file count. **Cause:** The importer limits direct candidate notes and skips
   `MEMORY.md`. **Fix:** Check the skipped-limit field and split the batch
-  (`src/cli_agent_orchestrator/services/memory_archive/claude_code_auto_memory.py:156`).
+  (`src/cli_agent_orchestrator/services/memory_archive/claude_code_auto_memory.py:157`).
