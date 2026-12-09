@@ -849,6 +849,12 @@ def test_empty_second_launch_does_not_reuse_prior_task():
             second = inject_memory_context("second task", "terminal-two")
             assert "old" not in second
             assert "empty" in second
+            assert service.return_value.get_memory_context_v2_for_terminal.call_args_list[
+                1
+            ].args == (
+                "terminal-two",
+                "second task",
+            )
 
 
 @pytest.mark.parametrize(
