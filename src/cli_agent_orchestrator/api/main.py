@@ -7835,13 +7835,14 @@ async def _run_in_background(
             if tier == "yaml":
                 await workflow_service.start_run_prepared(record)
             else:
+                script_record = cast(script_runner.ScriptRunRecord, record)
                 claim_deadline = asyncio.get_running_loop().time() + _QUEUED_CLAIM_WAIT_SECONDS
                 while (
                     run_id in workflow_service._active_drives
                     and workflow_service.run_registry.get(run_id) is record
-                    and record.generation == queued_generation
-                    and record.state == RunState.RUNNING
-                    and not record.cancelled
+                    and script_record.generation == queued_generation
+                    and script_record.state == RunState.RUNNING
+                    and not script_record.cancelled
                 ):
                     if asyncio.get_running_loop().time() >= claim_deadline:
                         raise TimeoutError(
