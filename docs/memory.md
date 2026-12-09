@@ -255,7 +255,8 @@ explicit MCP recall, a successful get counts as access. Pass
 (reverse file order; an earlier-dated entry can still sit later in the file). The
 `max_chars` cap applies independently to the latest-entry `content` and the
 combined `history` body. `links_out` and `links_in` each return at most five
-links. If the relationship read fails, both link fields are `null` and
+links the caller can read. At most 64 distinct neighbours are checked per get,
+so readable links beyond that check limit may be omitted. If the relationship read fails, both link fields are `null` and
 `links_error` identifies the failure instead of reporting empty lists.
 
 `sort_by` controls ranking: `recency` (newest first), `score` (composite 3-factor —

@@ -69,6 +69,7 @@ if TYPE_CHECKING:
     from cli_agent_orchestrator.services.vault.config import VaultConfig, VaultSpec
 
 logger = logging.getLogger(__name__)
+MEMORY_GET_LINK_CANDIDATE_LIMIT = 64
 
 VALID_SEARCH_MODES = ("metadata", "bm25", "hybrid")
 
@@ -3892,7 +3893,7 @@ class MemoryService:
             ]
         )
         resolved_sources = None
-        index_entries: Optional[dict[Path, list[dict]]] = None
+        index_entries: dict[Path, list[dict]] = {}
         if scope is None:
             resolved_sources = self._resolve_sources(None, terminal_context, scan_all=False)
             native_dirs, vault_bindings, max_body_chars, vault_config = resolved_sources
@@ -3907,7 +3908,6 @@ class MemoryService:
                 if isinstance(agent_binding, VaultBinding) and agent_binding not in vault_bindings:
                     vault_bindings.append(agent_binding)
             resolved_sources = (native_dirs, vault_bindings, max_body_chars, vault_config)
-            index_entries = {}
         matches = []
         for candidate_scope in scopes:
             memory = await self.read_exact_key(
@@ -3955,7 +3955,9 @@ class MemoryService:
             "links_out": [],
             "links_in": [],
         }
-        links_out, links_in, links_error = await self._memory_links(memory, terminal_context)
+        links_out, links_in, links_error = await self._memory_links(
+            memory, terminal_context, index_entries
+        )
         result["links_out"] = links_out
         result["links_in"] = links_in
         if links_error is not None:
@@ -4019,7 +4021,10 @@ class MemoryService:
         return list(reversed(entries))
 
     async def _memory_links(
-        self, memory: Memory, terminal_context: Optional[dict]
+        self,
+        memory: Memory,
+        terminal_context: Optional[dict],
+        index_entries: dict[Path, list[dict]],
     ) -> tuple[Optional[list[dict[str, str]]], Optional[list[dict[str, str]]], Optional[str]]:
         """Return today's active relationship edges in both directions."""
         try:
@@ -4035,31 +4040,33 @@ class MemoryService:
             logger.warning("memory_get relationship read failed: %s", type(exc).__name__)
             logger.debug("memory_get relationship failure detail: %s", exc)
             return None, None, "relationship read failed"
-        visible_keys = set()
-        for key in dict.fromkeys(
-            edge.target_key if edge.source_key == memory.key else edge.source_key
-            for edge in relationships
-            if edge.source_key == memory.key or edge.target_key == memory.key
-        ):
-            neighbour = await self.read_exact_key(
-                key,
-                scope=memory.scope,
-                scope_id=self._effective_scope_id(memory),
-                terminal_context=terminal_context,
-                record_access=False,
-            )
-            if neighbour is not None:
-                visible_keys.add(key)
-        links_out = [
-            {"type": edge.type, "key": edge.target_key}
-            for edge in relationships
-            if edge.source_key == memory.key and edge.target_key in visible_keys
-        ][:5]
-        links_in = [
-            {"type": edge.type, "key": edge.source_key}
-            for edge in relationships
-            if edge.target_key == memory.key and edge.source_key in visible_keys
-        ][:5]
+        visible_keys: dict[str, bool] = {}
+        links_out: list[dict[str, str]] = []
+        links_in: list[dict[str, str]] = []
+        for edge in relationships:
+            if len(links_out) == 5 and len(links_in) == 5:
+                break
+            if edge.source_key != memory.key and edge.target_key != memory.key:
+                continue
+            key = edge.target_key if edge.source_key == memory.key else edge.source_key
+            if key not in visible_keys:
+                if len(visible_keys) >= MEMORY_GET_LINK_CANDIDATE_LIMIT:
+                    continue
+                neighbour = await self.read_exact_key(
+                    key,
+                    scope=memory.scope,
+                    scope_id=self._effective_scope_id(memory),
+                    terminal_context=terminal_context,
+                    record_access=False,
+                    index_entries=index_entries,
+                )
+                visible_keys[key] = neighbour is not None
+            if not visible_keys[key]:
+                continue
+            if edge.source_key == memory.key and len(links_out) < 5:
+                links_out.append({"type": edge.type, "key": edge.target_key})
+            if edge.target_key == memory.key and len(links_in) < 5:
+                links_in.append({"type": edge.type, "key": edge.source_key})
         return links_out, links_in, None
 
     async def related(
