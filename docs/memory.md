@@ -812,6 +812,9 @@ session survives, the next CAO-delivered message can prepend the memory block
 again; no durable marker is written to the provider session.
 
 `memory.injection.mode` defaults to `v1`, preserving the existing block exactly.
+For a remote memory owner, upgrade both the worker and the owner before opting
+into v2. An older owner ignores the new mode and task fields and returns a v1
+block; the worker may inject that v1 block without reporting a version mismatch.
 Set it to `v2` for a small task-ranked index in each terminal's first message:
 a reference-data preamble, up to six explicit standing rules, up to eight short
 hook lines ranked against the first 1,000 characters of the task (including at
