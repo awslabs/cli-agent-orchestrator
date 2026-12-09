@@ -167,6 +167,18 @@ def test_context_free_map_counts_same_key_in_two_sessions(tmp_path, isolated_mem
     assert {row["scope_id"] for row in detail["mentions"]} == {"alpha", "beta"}
 
 
+def test_detail_reports_total_and_truncation(tmp_path, isolated_memory_db, monkeypatch):
+    _enable(monkeypatch)
+    service = MemoryService(base_dir=tmp_path, db_engine=isolated_memory_db)
+    for number in range(3):
+        asyncio.run(service.store("PR #42", scope="global", key=f"note-{number}"))
+    detail = asyncio.run(service.entity_map(entity_id="pr:42", limit=2))
+    assert len(detail["mentions"]) == 2
+    assert detail["mention_count"] == 3
+    assert detail["truncated"] is True
+    assert asyncio.run(service.entity_map(entity_id="pr:42", limit=3))["truncated"] is False
+
+
 def test_forget_clears_mentions(tmp_path, isolated_memory_db, monkeypatch):
     _enable(monkeypatch)
     service = MemoryService(base_dir=tmp_path, db_engine=isolated_memory_db)

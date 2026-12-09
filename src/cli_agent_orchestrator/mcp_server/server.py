@@ -2188,7 +2188,7 @@ async def memory_map(
     kind: Optional[str] = Field(default=None, description="Optional entity kind"),
     limit: int = Field(default=20, ge=1, le=100, description="Maximum returned entries"),
 ) -> Dict[str, Any]:
-    """Show caller-visible entity counts or one entity's visible mentions."""
+    """Show caller-visible entity counts or bounded mentions with a total and truncation flag."""
     from cli_agent_orchestrator.services.memory_entities import configuration
     from cli_agent_orchestrator.services.memory_gateway import map_memory_entities
     from cli_agent_orchestrator.services.settings_service import is_memory_enabled

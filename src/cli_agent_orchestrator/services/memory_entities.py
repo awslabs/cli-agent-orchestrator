@@ -541,7 +541,13 @@ def _map_entities_sync(
             if row["entity_id"] == entity_id
         ]
         return (
-            {"success": True, "entity_id": entity_id, "mentions": detail_mentions[:limit]}
+            {
+                "success": True,
+                "entity_id": entity_id,
+                "mentions": detail_mentions[:limit],
+                "mention_count": len(detail_mentions),
+                "truncated": len(detail_mentions) > limit,
+            }
             if detail_mentions
             else {"success": False, "error_kind": "not_found"}
         )
