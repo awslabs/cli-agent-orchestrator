@@ -298,6 +298,36 @@ producer, including human, compiler, and `content_link`; the
 `memory.relationships.content_links` setting controls only future authored-link
 edge production.
 
+### `memory_map` (opt-in)
+
+Set `memory.entities.enabled=true` to derive entities from native Markdown notes.
+The default is `false`: no entity tables are created, mentions are not extracted,
+and `memory_map` is not registered in the MCP tool list. Restart the server after
+enabling it; run `cao memory repair --apply` to rebuild the projection from existing
+topics. `memory.enabled=false` also disables entity reads and writes.
+
+Entity IDs have the form `<kind>:<name>[@<qualifier>]`; supported kinds are
+`host`, `repo`, `tool`, `pr`, `issue`, `person`, `role`, and `episode`. Typed tags
+such as `repo:sample/widgets`, plus explicit `PR #42` and `issue #7` references,
+produce mentions. Untyped tags such as `provider-import` and ambiguous `#42`
+are ignored. IDs are bounded and reject path traversal and control characters.
+Entity pages, if authored, are ordinary notes named `entity-<kind>-<name>`;
+CAO does not create them.
+
+Set `memory.entities.aliases` to a mapping of same-kind entity IDs to canonical
+IDs, for example `{"host:workstation": "host:machine"}`. The default is `{}`.
+Run `cao memory repair --apply` after changing aliases; removing a mapping and
+rebuilding reverses the merge without changing Markdown. Repair also removes
+stale mention projections. Forgetting a native note removes its mentions.
+
+`memory_map(scope?, entity_id?, kind?, limit=20)` returns visible entity counts
+by kind and the top entities. Each entity has `entity_id`, `kind`, `label`,
+`mention_count` and optional `hub_key`. With `entity_id`, it returns bounded
+content-free mention hooks (`scope`, `scope_id`, `key`, `hook`, `origin`, `status`).
+The caller's ordinary note-read policy is applied before counting or returning
+anything: two scopes mentioning the same entity cannot reveal each other's notes.
+A hidden entity and an absent entity both return `not_found`.
+
 ### `memory_forget`
 
 Remove a memory by key.

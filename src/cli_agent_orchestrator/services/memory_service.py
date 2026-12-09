@@ -1411,6 +1411,13 @@ class MemoryService:
                     "Memory content-link sync deferred after durable write " "(scope=%s failed=1)",
                     scope,
                 )
+            try:
+                from cli_agent_orchestrator.clients.database import engine as default_engine
+                from cli_agent_orchestrator.services.memory_entities import sync_topic
+
+                sync_topic(self._db_engine or default_engine, scope, scope_id, key, new_content)
+            except Exception:  # noqa: BLE001 — projection is recoverable by repair
+                logger.warning("Memory entity sync deferred after durable write (scope=%s)", scope)
 
             logger.info(f"Memory {action}: key={key} scope={scope} scope_id={scope_id}")
         finally:
@@ -3645,6 +3652,26 @@ class MemoryService:
             policy=recall_policy,
         )
 
+    async def entity_map(
+        self,
+        *,
+        scope: Optional[str] = None,
+        entity_id: Optional[str] = None,
+        kind: Optional[str] = None,
+        limit: int = 20,
+        terminal_context: Optional[dict] = None,
+    ) -> dict[str, Any]:
+        from cli_agent_orchestrator.services.memory_entities import map_entities
+
+        return await map_entities(
+            self,
+            scope=scope,
+            entity_id=entity_id,
+            kind=kind,
+            limit=limit,
+            terminal_context=terminal_context,
+        )
+
     async def related(
         self,
         key: str,
@@ -5563,6 +5590,10 @@ class MemoryService:
             # Purge only native-produced relationships. Vault-origin rows are
             # deliberately retained with their vault metadata projection.
             self._purge_relationships(key, scope, scope_id)
+            from cli_agent_orchestrator.clients.database import engine as default_engine
+            from cli_agent_orchestrator.services.memory_entities import forget_topic
+
+            forget_topic(self._db_engine or default_engine, scope, scope_id, key)
             return ForgetResult("absent", "native", str(wiki_path))
 
         # Delete the wiki file
@@ -5585,6 +5616,10 @@ class MemoryService:
         # the file, the index entry and the metadata row are all gone, so any
         # edge touching this key is dangling.
         self._purge_relationships(key, scope, scope_id)
+        from cli_agent_orchestrator.clients.database import engine as default_engine
+        from cli_agent_orchestrator.services.memory_entities import forget_topic
+
+        forget_topic(self._db_engine or default_engine, scope, scope_id, key)
 
         return ForgetResult("deleted", "native", str(wiki_path), (str(wiki_path),))
 

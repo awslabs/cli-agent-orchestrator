@@ -823,6 +823,7 @@ def get_memory_settings() -> Dict[str, Any]:
         "relationships": {"content_links": False},
         "supersede": {"auto": False},
         "lifecycle": {"enabled": False},
+        "entities": {"enabled": False, "aliases": {}},
         "injection": dict(MEMORY_INJECTION_DEFAULTS),
         "ranking": {"default_sort": "recency"},
     }

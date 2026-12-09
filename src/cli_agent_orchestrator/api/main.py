@@ -11774,6 +11774,14 @@ class InternalMemoryRelatedRequest(BaseModel):
     terminal_context: Optional[InternalMemoryContext] = None
 
 
+class InternalMemoryMapRequest(BaseModel):
+    scope: Optional[str] = None
+    entity_id: Optional[str] = None
+    kind: Optional[str] = None
+    limit: int = Field(default=20, ge=1, le=100)
+    terminal_context: Optional[InternalMemoryContext] = None
+
+
 class InternalMemoryForgetRequest(BaseModel):
     key: LenientMemoryKey  # see InternalMemoryStoreRequest.key
     scope: MemoryScope = MemoryScope.PROJECT
@@ -11893,6 +11901,35 @@ async def internal_memory_related(
     if result.get("error_kind") == "ambiguous_scope":
         return JSONResponse(status_code=409, content=result)
     return result
+
+
+@app.post("/internal/memory/map")
+async def internal_memory_map(
+    body: InternalMemoryMapRequest,
+    _scopes: List[str] = Depends(require_any_scope(SCOPE_READ, SCOPE_WRITE, SCOPE_ADMIN)),
+) -> Any:
+    _require_memory_enabled()
+    try:
+        return await _get_memory_service().entity_map(
+            scope=body.scope,
+            entity_id=body.entity_id,
+            kind=body.kind,
+            limit=body.limit,
+            terminal_context=(
+                body.terminal_context.model_dump(exclude_none=True)
+                if body.terminal_context
+                else None
+            ),
+        )
+    except ValueError:
+        return JSONResponse(
+            status_code=422,
+            content={
+                "success": False,
+                "error_kind": "invalid_argument",
+                "error": "invalid memory map argument",
+            },
+        )
 
 
 @app.post("/internal/memory/restore")

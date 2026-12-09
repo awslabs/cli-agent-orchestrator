@@ -1611,6 +1611,23 @@ class MemoryReconciliationService:
                         except Exception as exc:
                             results[index] = self._failed_record(replanned, exc)
 
+            from cli_agent_orchestrator.clients.database import engine as default_engine
+            from cli_agent_orchestrator.services.memory_entities import rebuild
+
+            if not any(result.status == "failed" for result in results):
+                rebuild(
+                    self._db_engine or default_engine,
+                    [
+                        (
+                            identity.scope,
+                            identity.scope_id,
+                            identity.key,
+                            topic.file_path.read_text(encoding="utf-8"),
+                        )
+                        for identity, topic in content_topics.items()
+                    ],
+                )
+
             # Relationship endpoint validation reads the complete metadata
             # projection. Run this only after every topic's metadata repair, so
             # a source sorted before its target does not lose a valid link.

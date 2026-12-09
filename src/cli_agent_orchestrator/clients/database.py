@@ -1410,6 +1410,12 @@ def init_db() -> None:
     # Appended LAST (reply-delivery-failure). Three additive columns on inbox and
     # delegation_edges, no backfill, so registry order is immaterial here too.
     _migrate_delivery_failure_columns()
+    from cli_agent_orchestrator.services.memory_entities import configuration, ensure_tables
+
+    enabled, _ = configuration()
+    if enabled:
+        with engine.begin() as connection:
+            ensure_tables(connection)
 
 
 def _restrict_db_file_permissions() -> None:
