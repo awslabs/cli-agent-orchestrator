@@ -1,0 +1,143 @@
+"""Offline drift checks for the optional remote EC2 CDK stack."""
+
+import json
+import re
+import sys
+from pathlib import Path
+
+import pytest
+
+pytest.importorskip("aws_cdk")
+from aws_cdk import App, assertions
+
+SAMPLE = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(SAMPLE / "cdk"))
+from cao_box_stack import CaoBoxStack  # noqa: E402
+
+
+@pytest.fixture
+def template():
+    return assertions.Template.from_stack(CaoBoxStack(App(), "CaoBox")).to_json()
+
+
+def test_no_ingress_and_strict_metadata(template):
+    resources = template["Resources"]
+    assert "SecurityGroupIngress" not in resources["BoxSecurityGroup"]["Properties"]
+    assert not any(
+        resource["Type"] == "AWS::EC2::SecurityGroupIngress" for resource in resources.values()
+    )
+    assert resources["BoxInstance"]["Properties"]["MetadataOptions"] == {
+        "HttpTokens": "required",
+        "HttpPutResponseHopLimit": 1,
+        "HttpEndpoint": "enabled",
+    }
+
+
+def test_encrypted_volumes_and_retention(template):
+    resources = template["Resources"]
+    root = resources["BoxInstance"]["Properties"]["BlockDeviceMappings"]
+    assert root[0]["Ebs"]["Encrypted"] is True
+    assert root[0]["Ebs"]["VolumeType"] == "gp3"
+    data = resources["DataVolume"]
+    assert data["Properties"]["Encrypted"] is True
+    assert data["Properties"]["VolumeType"] == "gp3"
+    assert data["DeletionPolicy"] == data["UpdateReplacePolicy"] == "Retain"
+    assert resources["DataAttachment"]["Properties"] == {
+        "Device": "/dev/sdf",
+        "InstanceId": {"Ref": "BoxInstance"},
+        "VolumeId": {"Ref": "DataVolume"},
+    }
+    assert template["Outputs"]["DataVolumeId"]["Value"] == {"Ref": "DataVolume"}
+    assert not any(mapping["DeviceName"] == "/dev/sdf" for mapping in root)
+
+
+def test_role_actions_and_resources_match_documented_policy(template):
+    example = json.loads((SAMPLE / "iam" / "instance-role-policy.json.example").read_text())
+    resources = template["Resources"]
+    actual = list(resources["BoxRole"]["Properties"]["Policies"][0]["PolicyDocument"]["Statement"])
+    backup = resources["BackupRolePolicy"]
+    assert backup["Condition"] == "BackupsEnabled"
+    actual += backup["Properties"]["PolicyDocument"]["Statement"]
+    expected = {statement["Sid"]: statement for statement in example["Statement"]}
+    assert {statement["Sid"] for statement in actual} == set(expected)
+    for statement in actual:
+        source = expected[statement["Sid"]]
+        assert statement["Effect"] == source["Effect"] == "Allow"
+        assert set(statement["Action"]) == set(source["Action"])
+        assert (statement["Resource"] == "*") == (source["Resource"] == "*")
+        if statement["Sid"] == "InvokeModelsOnlyThroughThoseProfiles":
+            assert statement["Condition"]["StringLike"]["bedrock:InferenceProfileArn"] == {
+                "Ref": "InferenceProfileArns"
+            }
+        if statement["Sid"] == "WriteAndReadBackupsOnly":
+            assert statement["Resource"] == {
+                "Fn::Sub": "arn:${AWS::Partition}:s3:::${BackupBucketName}/cao-box/*"
+            }
+        if statement["Sid"] == "BackupKey":
+            assert statement["Resource"] == {"Fn::GetAtt": ["BackupKey", "Arn"]}
+
+
+def test_backup_protections(template):
+    resources = template["Resources"]
+    assert template["Conditions"]["BackupsEnabled"] == {
+        "Fn::Equals": [{"Ref": "EnableBackups"}, "true"]
+    }
+    for name in ("BackupKey", "BackupBucket", "BackupBucketPolicy", "BackupRolePolicy"):
+        assert resources[name]["Condition"] == "BackupsEnabled"
+    for name in ("BackupKey", "BackupBucket"):
+        assert (
+            resources[name]["DeletionPolicy"] == resources[name]["UpdateReplacePolicy"] == "Retain"
+        )
+    bucket = resources["BackupBucket"]["Properties"]
+    assert bucket["VersioningConfiguration"]["Status"] == "Enabled"
+    assert all(bucket["PublicAccessBlockConfiguration"].values())
+    encryption = bucket["BucketEncryption"]["ServerSideEncryptionConfiguration"][0]
+    assert encryption["ServerSideEncryptionByDefault"] == {
+        "SSEAlgorithm": "aws:kms",
+        "KMSMasterKeyID": {"Fn::GetAtt": ["BackupKey", "Arn"]},
+    }
+    example = json.loads((SAMPLE / "iam" / "backup-bucket-policy.json.example").read_text())
+    statements = resources["BackupBucketPolicy"]["Properties"]["PolicyDocument"]["Statement"]
+    assert {entry["Sid"] for entry in statements} == {
+        entry["Sid"] for entry in example["Statement"]
+    }
+    assert {
+        entry["Sid"]: (entry["Effect"], entry["Principal"], entry["Action"], entry["Condition"])
+        for entry in statements
+    } == {
+        "DenyPlainHttp": ("Deny", "*", "s3:*", {"Bool": {"aws:SecureTransport": "false"}}),
+        "DenyPutsWithoutTheBackupKey": (
+            "Deny",
+            "*",
+            "s3:PutObject",
+            {
+                "StringNotEqualsIfExists": {
+                    "s3:x-amz-server-side-encryption-aws-kms-key-id": {
+                        "Fn::GetAtt": ["BackupKey", "Arn"]
+                    }
+                }
+            },
+        ),
+        "DenyPutsWithoutKms": (
+            "Deny",
+            "*",
+            "s3:PutObject",
+            {"StringNotEquals": {"s3:x-amz-server-side-encryption": "aws:kms"}},
+        ),
+    }
+    assert statements[0]["Resource"] == [
+        {"Fn::GetAtt": ["BackupBucket", "Arn"]},
+        {"Fn::Sub": "${BackupBucket.Arn}/*"},
+    ]
+    assert all(
+        entry["Resource"] == {"Fn::Sub": "${BackupBucket.Arn}/*"} for entry in statements[1:]
+    )
+
+
+def test_no_fixed_aws_identity(template):
+    text = json.dumps(template)
+    assert not re.search(r"(?<![0-9])[0-9]{12}(?![0-9])", text)
+    assert not re.search(r"arn:aws(?:-\w+)?:", text)
+    assert not re.search(r"\b(?:ap|eu|us|sa|ca|af|me|il)-[a-z]+-\d\b", text)
+    assert "AWS::AccountId" in text
+    assert "AWS::Partition" in text

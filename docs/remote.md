@@ -76,6 +76,8 @@ Use AWS SSO or another short-lived login. Don't put long-lived access keys on th
 
 Nothing in the sample creates AWS resources for you. You run every command. The sample's [README](../examples/remote/ec2/README.md#quick-start) has them all; this is the short form.
 
+Alternatively, use the optional [CDK Python app](../examples/remote/ec2/cdk/README.md) to create these resources yourself; the commands below remain the primary setup.
+
 **The box type and the image** (Ubuntu 24.04 arm64):
 
 ```bash

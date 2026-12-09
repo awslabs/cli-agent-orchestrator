@@ -16,6 +16,8 @@ Want an agent to do the setup for you? Point it at [`AGENT-SETUP.md`](AGENT-SETU
 > or deletes something in your account is written out in this README for you
 > to run. `bootstrap.sh` runs on the box and only sets up the box.
 
+Alternatively, use the optional [CDK Python app](cdk/README.md) to create the AWS resources yourself; the commands below remain the primary setup.
+
 ## Contents
 
 - [What you get](#what-you-get)
