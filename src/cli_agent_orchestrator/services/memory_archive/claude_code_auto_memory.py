@@ -1,0 +1,254 @@
+"""Bounded one-way import of Claude Code auto-memory Markdown files."""
+
+from __future__ import annotations
+
+import asyncio
+import os
+import re
+import stat
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import TYPE_CHECKING, Optional
+
+import frontmatter
+
+from cli_agent_orchestrator.clients.database import MemoryMetadataModel
+from cli_agent_orchestrator.models.memory import MemoryScope, MemoryType
+from cli_agent_orchestrator.services.memory_archive.base import (
+    ExportReport,
+    ImportReport,
+    MemoryArchiveBackend,
+)
+from cli_agent_orchestrator.services.memory_archive.okf import OkfArchiveBackend
+from cli_agent_orchestrator.services.secret_gate import scan_for_secrets
+from cli_agent_orchestrator.services.vault.binding import VaultBinding, resolve
+
+if TYPE_CHECKING:
+    from cli_agent_orchestrator.services.memory_service import MemoryService
+
+MAX_FILES = 500
+MAX_FILE_BYTES = 128 * 1024
+SIMILARITY_THRESHOLD = 0.85
+_TOKENS = re.compile(r"[a-z0-9]+")
+_SECTION = re.compile(r"^## \d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z\s*$", re.MULTILINE)
+_TARGET_SCOPES = frozenset({"global", "project", "federated"})
+
+
+@dataclass
+class ClaudeImportReport(ImportReport):
+    actions: dict[str, str] = field(default_factory=dict)
+    parsed: int = 0
+    duplicates: int = 0
+
+
+def _tokens(body: str) -> set[str]:
+    return set(_TOKENS.findall(body.lower()))
+
+
+def _similar(left: set[str], right: set[str]) -> bool:
+    return bool(left and right) and len(left & right) / len(left | right) >= SIMILARITY_THRESHOLD
+
+
+def _latest_body(text: str) -> str:
+    sections = list(_SECTION.finditer(text))
+    body = text[sections[-1].end() :].strip() if sections else text
+    if body.startswith("_Imported from Claude Code auto-memory (provider_import): "):
+        body = body.split("\n\n", 1)[-1]
+    if body.startswith("_Provider note: "):
+        body = body.split("\n\n", 1)[-1]
+    return body
+
+
+class ClaudeCodeAutoMemoryBackend(MemoryArchiveBackend):
+    format_name = "claude_code_auto_memory"
+
+    def __init__(self, memory_service: MemoryService):
+        self._svc = memory_service
+
+    def export_bundle(
+        self,
+        scope: str,
+        scope_id: Optional[str],
+        dest: Path,
+        include_history: bool,
+        redact: bool,
+        prune: bool = False,
+    ) -> ExportReport:
+        raise ValueError("claude_code_auto_memory is an import-only format")
+
+    def _existing(self, scope: str, scope_id: Optional[str]) -> dict[str, set[str]]:
+        with self._svc._get_db_session() as db:
+            rows = (
+                db.query(MemoryMetadataModel.key)
+                .filter(
+                    MemoryMetadataModel.scope == scope,
+                    MemoryMetadataModel.source_kind == "native",
+                    (
+                        MemoryMetadataModel.scope_id == scope_id
+                        if scope_id is not None
+                        else MemoryMetadataModel.scope_id.is_(None)
+                    ),
+                )
+                .all()
+            )
+        existing: dict[str, set[str]] = {}
+        for (key,) in rows:
+            path = self._svc.get_wiki_path(scope, scope_id, key)
+            try:
+                if path.is_file() and path.stat().st_size <= MAX_FILE_BYTES:
+                    existing[key] = _tokens(_latest_body(path.read_text(encoding="utf-8")))
+                else:
+                    existing[key] = set()
+            except (OSError, UnicodeError):
+                existing[key] = set()
+        return existing
+
+    def import_bundle(
+        self,
+        src: Path,
+        target_scope: str,
+        conflict_policy: str,
+        dry_run: bool,
+        terminal_context: Optional[dict] = None,
+    ) -> ClaudeImportReport:
+        if target_scope not in _TARGET_SCOPES:
+            raise ValueError("unsupported target scope for provider import")
+        if conflict_policy != "skip":
+            raise ValueError("provider import conflict policy must be skip")
+        source = Path(src)
+        try:
+            root_fd = os.open(source, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        except OSError as error:
+            raise ValueError("import source must be a real directory") from error
+
+        try:
+            scope_id = self._svc.resolve_scope_id(target_scope, terminal_context)
+            if target_scope == MemoryScope.PROJECT.value and scope_id is None:
+                raise ValueError("project import requires a resolvable project scope")
+            if isinstance(resolve(target_scope, scope_id), VaultBinding):
+                raise ValueError("vault-bound scopes cannot receive native provider imports")
+            report = ClaudeImportReport(
+                target_scope=target_scope, target_scope_id=scope_id, dry_run=dry_run
+            )
+            existing = self._existing(target_scope, scope_id)
+            entries = sorted(
+                entry.name for entry in os.scandir(root_fd) if entry.name.endswith(".md")
+            )
+            file_count = 0
+            for name in entries:
+                if name == "MEMORY.md":
+                    report.actions[name] = "skip_index"
+                    continue
+                file_count += 1
+                if file_count > MAX_FILES:
+                    self._reject(report, name, "file count limit exceeded")
+                    continue
+                try:
+                    descriptor = os.open(
+                        name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=root_fd
+                    )
+                    try:
+                        info = os.fstat(descriptor)
+                        if not stat.S_ISREG(info.st_mode):
+                            raise ValueError("not a regular file")
+                        if info.st_size > MAX_FILE_BYTES:
+                            raise ValueError("file exceeds 128 KiB")
+                        with os.fdopen(descriptor, "rb", closefd=False) as input_file:
+                            raw = input_file.read(MAX_FILE_BYTES + 1)
+                        if len(raw) > MAX_FILE_BYTES:
+                            raise ValueError("file exceeds 128 KiB")
+                    finally:
+                        os.close(descriptor)
+                    text = raw.decode("utf-8")
+                    secret = scan_for_secrets(text)
+                    if secret:
+                        raise ValueError(f"matched credential pattern {secret}")
+                    try:
+                        post = frontmatter.loads(text)
+                    except Exception as error:
+                        raise ValueError("malformed frontmatter") from error
+                    if text.startswith("---") and not text.startswith("---\n"):
+                        raise ValueError("malformed frontmatter")
+                    if not isinstance(post.metadata, dict):
+                        raise ValueError("malformed frontmatter")
+                    key = self._svc._sanitize_key(name[:-3])
+                    if key != name[:-3]:
+                        raise ValueError("filename is not a canonical memory key")
+                    metadata = post.metadata.get("metadata") or {}
+                    if not isinstance(metadata, dict):
+                        raise ValueError("malformed metadata.type")
+                    raw_type = metadata.get("type", post.metadata.get("type", "reference"))
+                    try:
+                        memory_type = MemoryType(str(raw_type)).value
+                    except ValueError:
+                        memory_type = "reference"
+                    description = post.metadata.get("description", "")
+                    if not isinstance(description, str):
+                        raise ValueError("invalid description")
+                    body = f"{description.strip()}\n\n{post.content.strip()}".strip()
+                    body, _ = OkfArchiveBackend._escape_structural_markers(body)
+                    token_set = _tokens(body)
+                    title = post.metadata.get("name", key)
+                    if not isinstance(title, str):
+                        raise ValueError("invalid name")
+                    title, _ = OkfArchiveBackend._escape_structural_markers(title.strip())
+                    body = (
+                        f"_Imported from Claude Code auto-memory (provider_import): {name}_\n\n"
+                        f"_Provider note: {title}_\n\n{body}"
+                    )
+                    if scan_for_secrets(body):
+                        raise ValueError("imported content matched credential pattern")
+                    report.parsed += 1
+                    if (
+                        key in existing
+                        or self._svc.get_wiki_path(target_scope, scope_id, key).exists()
+                    ):
+                        report.skipped_conflict += 1
+                        report.duplicates += 1
+                        report.actions[name] = "skip_same_key"
+                        continue
+                    match = next(
+                        (
+                            old_key
+                            for old_key, old_tokens in existing.items()
+                            if _similar(token_set, old_tokens)
+                        ),
+                        None,
+                    )
+                    if match:
+                        report.skipped_conflict += 1
+                        report.duplicates += 1
+                        report.actions[name] = f"skip_similar: {match}"
+                        continue
+                    if not dry_run:
+                        context = dict(terminal_context or {})
+                        context.pop("terminal_id", None)
+                        context["provider"] = "claude_code"
+                        asyncio.run(
+                            self._svc.store(
+                                content=body,
+                                scope=target_scope,
+                                memory_type=memory_type,
+                                key=key,
+                                tags="provider-import",
+                                terminal_context=context,
+                            )
+                        )
+                    existing[key] = token_set
+                    report.imported += 1
+                    report.actions[name] = "would_import" if dry_run else "imported"
+                except (OSError, UnicodeError, ValueError) as error:
+                    self._reject(
+                        report,
+                        name,
+                        str(error) if isinstance(error, ValueError) else "unreadable file",
+                    )
+            return report
+        finally:
+            os.close(root_fd)
+
+    @staticmethod
+    def _reject(report: ClaudeImportReport, name: str, reason: str) -> None:
+        report.rejected += 1
+        report.errors[name] = reason
+        report.actions[name] = "rejected"

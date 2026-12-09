@@ -47,6 +47,10 @@ def get_backend(name: str) -> Type[MemoryArchiveBackend]:
     return _backends[name]
 
 
+from cli_agent_orchestrator.services.memory_archive.claude_code_auto_memory import (  # noqa: E402
+    ClaudeCodeAutoMemoryBackend,
+)
+
 # Import placed after the registry helpers: okf.py imports the base module,
 # and registering at import time is the D1 pattern (provider manager shape).
 from cli_agent_orchestrator.services.memory_archive.okf import (  # noqa: E402
@@ -54,3 +58,4 @@ from cli_agent_orchestrator.services.memory_archive.okf import (  # noqa: E402
 )
 
 register_backend(OkfArchiveBackend.format_name, OkfArchiveBackend)
+register_backend(ClaudeCodeAutoMemoryBackend.format_name, ClaudeCodeAutoMemoryBackend)

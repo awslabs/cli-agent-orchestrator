@@ -1,0 +1,210 @@
+import asyncio
+from pathlib import Path
+
+import pytest
+from sqlalchemy import create_engine
+
+from cli_agent_orchestrator.clients.database import (
+    Base,
+    MemoryMetadataModel,
+    MemoryRelationshipModel,
+)
+from cli_agent_orchestrator.services.memory_archive import get_backend
+from cli_agent_orchestrator.services.memory_service import MemoryService
+
+
+@pytest.fixture
+def svc(tmp_path):
+    engine = create_engine(f"sqlite:///{tmp_path / 'notes.db'}")
+    Base.metadata.create_all(engine)
+    return MemoryService(base_dir=tmp_path / "store", db_engine=engine)
+
+
+@pytest.fixture
+def source(tmp_path):
+    folder = tmp_path / "provider"
+    folder.mkdir()
+    return folder
+
+
+def note(source, key, body, header="name: Sample\ndescription: Example\ntype: feedback"):
+    (source / f"{key}.md").write_text(f"---\n{header}\n---\n{body}\n", encoding="utf-8")
+
+
+def import_notes(svc, source, dry_run=False):
+    return get_backend("claude_code_auto_memory")(svc).import_bundle(
+        source, "global", "skip", dry_run
+    )
+
+
+def test_metadata_mapping_provenance_and_rebuild_marker(svc, source):
+    note(
+        source,
+        "example",
+        "Use pytest. See [[next-note]].",
+        "name: Sample\ndescription: A tip\ntype: project\nmetadata:\n  type: feedback",
+    )
+    report = import_notes(svc, source)
+    assert report.imported == 1
+    wiki = svc.get_wiki_path("global", None, "example").read_text()
+    assert "type: feedback" in wiki
+    assert "tags: provider-import" in wiki
+    assert "[[next-note]]" in wiki
+    assert "A tip" in wiki
+    assert "_Provider note: Sample_" in wiki
+    with svc._get_db_session() as db:
+        row = db.query(MemoryMetadataModel).filter_by(key="example").one()
+        assert row.source_provider == "claude_code"
+        assert row.access_count == 0
+
+
+def test_missing_frontmatter_defaults_and_malformed_rejected(svc, source):
+    (source / "plain.md").write_text("Plain useful note", encoding="utf-8")
+    (source / "broken.md").write_text("---\nname: [broken\n---\nsecret?", encoding="utf-8")
+    report = import_notes(svc, source)
+    assert report.imported == 1
+    assert report.rejected == 1
+    assert "broken.md" in report.errors
+    assert "type: reference" in svc.get_wiki_path("global", None, "plain").read_text()
+
+
+def test_dry_run_never_writes_store_or_database(svc, source, tmp_path):
+    note(source, "example", "Useful information")
+    before = (tmp_path / "notes.db").read_bytes()
+    report = import_notes(svc, source, dry_run=True)
+    assert report.imported == 1 and report.dry_run
+    assert not svc.get_wiki_path("global", None, "example").exists()
+    assert (tmp_path / "notes.db").read_bytes() == before
+
+
+def test_secret_scanned_for_all_scopes(svc, source):
+    note(source, "bad", "-----BEGIN PRIVATE KEY-----")
+    note(source, "clean", "Good clean content")
+    report = import_notes(svc, source)
+    assert report.rejected == 1 and report.imported == 1
+    assert "pem_private_key" in report.errors["bad.md"]
+    assert not svc.get_wiki_path("global", None, "bad").exists()
+
+
+def test_symlink_refused_without_reading_target(svc, source, tmp_path):
+    outside = tmp_path / "outside.md"
+    outside.write_text("Outside private data", encoding="utf-8")
+    (source / "outside.md").symlink_to(outside)
+    report = import_notes(svc, source)
+    assert report.rejected == 1
+    assert not svc.get_wiki_path("global", None, "outside").exists()
+
+
+def test_skip_same_key_and_reimport_idempotent(svc, source):
+    asyncio.run(svc.store("Original note", scope="global", key="same"))
+    path = svc.get_wiki_path("global", None, "same")
+    original = path.read_bytes()
+    note(source, "same", "A new different note")
+    first = import_notes(svc, source)
+    second = import_notes(svc, source)
+    assert first.skipped_conflict == second.skipped_conflict == 1
+    assert path.read_bytes() == original
+
+
+def test_similar_content_is_flagged_without_new_note(svc, source):
+    asyncio.run(
+        svc.store(
+            "Repeated synthetic guide for programming and testing an application safely",
+            scope="global",
+            key="old",
+        )
+    )
+    note(
+        source, "new", "Repeated synthetic guide for programming and testing an application safely"
+    )
+    report = import_notes(svc, source)
+    assert report.skipped_conflict == 1
+    assert "old" in report.actions["new.md"]
+
+
+def test_bounds_and_index(svc, source):
+    note(source, "MEMORY", "An index, not a note")
+    (source / "huge.md").write_bytes(b"x" * (128 * 1024 + 1))
+    nested = source / "nested"
+    nested.mkdir()
+    note(nested, "nested", "Ignore nested content")
+    report = import_notes(svc, source)
+    assert report.rejected == 1
+    assert "huge.md" in report.errors
+    assert not svc.get_wiki_path("global", None, "MEMORY").exists()
+    assert not svc.get_wiki_path("global", None, "nested").exists()
+
+
+def test_maximum_number_of_files(svc, source):
+    for index in range(501):
+        note(source, f"a-{index:03d}", f"Unique synthetic lesson number {index:03d}")
+    report = import_notes(svc, source, dry_run=True)
+    assert report.parsed == 500
+    assert report.rejected == 1
+    assert report.errors["a-500.md"] == "file count limit exceeded"
+
+
+def test_synthetic_twenty_one_note_parse_and_duplicate_share(svc, source):
+    for index in range(20):
+        note(
+            source,
+            f"lesson-{index:02d}",
+            f"Unique lesson {index:02d} for separate workflow {index:02d}",
+        )
+    note(source, "lesson-z-duplicate", "Unique lesson 00 for separate workflow 00")
+    (source / "MEMORY.md").write_text("Index", encoding="utf-8")
+    report = import_notes(svc, source, dry_run=True)
+    assert report.parsed == 21
+    assert report.imported == 20
+    assert report.duplicates == 1
+    assert report.actions["MEMORY.md"] == "skip_index"
+
+
+def test_symlink_source_directory_is_refused(svc, source, tmp_path):
+    (tmp_path / "linked").symlink_to(source, target_is_directory=True)
+    backend = get_backend("claude_code_auto_memory")(svc)
+    with pytest.raises(ValueError, match="directory"):
+        backend.import_bundle(tmp_path / "linked", "global", "skip", False)
+
+
+def test_invalid_scope_conflict_and_path(svc, source, tmp_path):
+    backend = get_backend("claude_code_auto_memory")(svc)
+    with pytest.raises(ValueError, match="conflict"):
+        backend.import_bundle(source, "global", "replace", False)
+    with pytest.raises(ValueError, match="scope"):
+        backend.import_bundle(source, "agent", "skip", False)
+    with pytest.raises(ValueError, match="directory"):
+        backend.import_bundle(tmp_path / "missing", "global", "skip", False)
+
+
+def test_unimported_start_note_output_is_unchanged(svc, source):
+    asyncio.run(svc.store("Ordinary guidance", scope="global", key="ordinary"))
+    context = {"terminal_id": "test-terminal", "cwd": str(Path(svc.base_dir))}
+    expected = svc.get_memory_context(context)
+    assert "Ordinary guidance" in expected
+    note(source, "fresh", "Provider-only guidance")
+    import_notes(svc, source)
+    assert svc.get_memory_context(context) == expected
+
+
+def test_wikilink_creates_existing_p4_content_edge(svc, source, monkeypatch):
+    from cli_agent_orchestrator.services import settings_service
+
+    monkeypatch.setattr(settings_service, "is_memory_content_links_enabled", lambda: True)
+    asyncio.run(svc.store("Destination", scope="global", key="target"))
+    note(source, "source", "See [[target]] in this note")
+    import_notes(svc, source)
+    with svc._get_db_session() as db:
+        edges = db.query(MemoryRelationshipModel).filter_by(source_key="source").all()
+        assert [(edge.target_key, edge.origin) for edge in edges] == [("target", "content_link")]
+
+
+def test_import_is_absent_from_start_notes_until_used(svc, source):
+    note(source, "fresh", "Provider-only guidance")
+    import_notes(svc, source)
+    context = {"terminal_id": "test-terminal", "cwd": str(Path(svc.base_dir))}
+    assert "Provider-only guidance" not in svc.get_memory_context(context)
+    with svc._get_db_session() as db:
+        db.query(MemoryMetadataModel).filter_by(key="fresh").update({"access_count": 1})
+        db.commit()
+    assert "Provider-only guidance" in svc.get_memory_context(context)

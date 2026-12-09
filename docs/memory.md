@@ -613,6 +613,7 @@ cao memory export --scope global -o ./bundle --include-history --redact --prune
 cao memory import ./memory-bundle --scope global
 cao memory import ./memory-bundle --scope project --conflict merge
 cao memory import ./memory-bundle --scope global --dry-run   # full pipeline, no writes
+cao memory import ./provider-notes --format claude_code_auto_memory --scope global --dry-run
 
 # Inspect and curate typed relationships between memories
 cao memory relationships list
@@ -789,6 +790,23 @@ every topic runs through the store pipeline's validation and secret gate, and st
 markers that would spoof entry metadata are escaped. `--conflict` picks the policy when a
 key already exists (`skip` (default) / `replace` / `merge`); `--dry-run` runs the full
 parse/validate/secret pipeline and reports without writing.
+
+For an explicit, **one-way** import of Claude Code auto-memory, use
+`cao memory import PATH --format claude_code_auto_memory --scope global [--dry-run]`.
+`PATH` is a directory; only its direct `.md` files are considered, and `MEMORY.md`
+is skipped as an index. The importer reads at most 500 files of at most 128 KiB
+each and refuses symlinks and non-regular files. Missing frontmatter is allowed;
+malformed frontmatter rejects that file. The `name`, `description`, `type`, and
+`metadata.type` fields map into the note; provider wikilinks remain in the body
+and become content links when `memory.relationships.content_links` is enabled.
+Secret-shaped content is rejected in **every** target scope. Conflicts only
+support `--conflict skip` (the default): same-key and highly similar notes are
+skipped without overwriting existing notes. The per-file report shows actions
+and reasons without exposing content. `--dry-run` writes neither files nor DB
+rows. Imported notes retain a `provider-import` tag in Markdown and
+`source_provider=claude_code` in SQLite. They are available to explicit recall,
+but excluded from first-message context until recalled at least once. CAO
+never writes back to provider-native memory.
 
 ## Context Injection
 

@@ -5895,7 +5895,11 @@ class MemoryService:
                     continue
                 file_content = resolved_wiki.read_text(encoding="utf-8")
                 memory = self._parse_wiki_file(resolved_wiki, file_content, entry)
-                if memory:
+                from cli_agent_orchestrator.services.memory_provider_import_policy import (
+                    eligible_for_start_note,
+                )
+
+                if memory and eligible_for_start_note(self, memory):
                     scope_memories.append(memory)
                     if check is not None and len(scope_memories) >= MEMORY_MAX_PER_SCOPE:
                         break

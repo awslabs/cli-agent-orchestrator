@@ -1315,7 +1315,7 @@ def export_cmd(fmt, scope, output, include_private, include_history, redact, pru
     "fmt",
     default=MEMORY_ARCHIVE_DEFAULT_FORMAT,
     show_default=True,
-    help="Archive format (registry-backed; 'okf' today).",
+    help="Archive format (registry-backed; 'okf' or 'claude_code_auto_memory').",
 )
 @click.option(
     "--scope",
@@ -1377,6 +1377,10 @@ def import_cmd(path, fmt, scope, conflict, dry_run):
         f"bodies escaped: {report.bodies_escaped}  "
         f"timestamps clamped: {report.timestamps_clamped}"
     )
+    if fmt == "claude_code_auto_memory":
+        click.echo(f"  parsed: {report.parsed}  duplicates: {report.duplicates}")
+        for rel, action in sorted(report.actions.items()):
+            click.echo(f"  {rel}: {action} (origin=provider_import)")
     for rel, reason in sorted(report.errors.items()):
         click.echo(f"  rejected '{rel}': {reason}")
 
