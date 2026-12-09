@@ -43,7 +43,7 @@ dependencies = [
     # breakage on a new major release. Tested against 3.x and 4.x.
     "fastmcp>=3.2.0,<5.0.0",
     "mcp>=1.23.0",
-    "pydantic>=2.10.6",
+    "pydantic>=2.11",
     "apscheduler>=3.10.4",
     "sqlalchemy>=2.0.0",
     "uvicorn[standard]>=0.24.0",
