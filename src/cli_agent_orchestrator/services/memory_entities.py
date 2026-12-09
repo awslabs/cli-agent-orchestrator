@@ -152,11 +152,25 @@ def ensure_tables(connection: Any) -> None:
     )
 
 
+def _vault_mapped(scope: str, scope_id: Optional[str], vault_config: Any) -> bool:
+    from cli_agent_orchestrator.services.vault.binding import VaultBinding, resolve
+
+    return vault_config.enabled and isinstance(
+        resolve(scope, scope_id, vault_config=vault_config), VaultBinding
+    )
+
+
 def sync_topic(engine: Any, scope: str, scope_id: Optional[str], key: str, topic: str) -> None:
     enabled, aliases = configuration()
     if not enabled:
         return
-    mentions = extract_mentions(topic, aliases)
+    from cli_agent_orchestrator.services.settings_service import get_vault_config
+
+    mentions = (
+        {}
+        if _vault_mapped(scope, scope_id, get_vault_config())
+        else extract_mentions(topic, aliases)
+    )
     with engine.begin() as connection:
         ensure_tables(connection)
         connection.execute(
@@ -203,9 +217,21 @@ def rebuild(
     enabled, aliases = configuration()
     if not enabled:
         return
+    from cli_agent_orchestrator.services.settings_service import get_vault_config
+
+    vault_config = get_vault_config()
+    mapped_scopes: dict[tuple[str, Optional[str]], bool] = {}
+
+    def mapped(scope: str, scope_id: Optional[str]) -> bool:
+        identity = (scope, scope_id)
+        if identity not in mapped_scopes:
+            mapped_scopes[identity] = _vault_mapped(scope, scope_id, vault_config)
+        return mapped_scopes[identity]
+
     extracted = [
         (scope, scope_id, key, extract_mentions(body, aliases))
         for scope, scope_id, key, body in topics
+        if not mapped(scope, scope_id)
     ]
     with engine.begin() as connection:
         ensure_tables(connection)
@@ -233,7 +259,9 @@ def rebuild(
             origin,
             status,
         ) in preserved_rows:
-            if not _valid_projection_id(entity_id):
+            if mapped(preserved_scope, preserved_scope_id or None) or not _valid_projection_id(
+                entity_id
+            ):
                 continue
             connection.execute(
                 text(
@@ -485,6 +513,12 @@ def _map_entities_sync(
                 candidate
                 if candidate is not None
                 and (candidate.scope, candidate.scope_id or "", candidate.key) == identity
+                and getattr(candidate, "source_kind", None) == "native"
+                and (
+                    read_fast
+                    or candidate.file_path
+                    == str(service.get_wiki_path(row["scope"], row["scope_id"] or None, row["key"]))
+                )
                 else None
             )
         if identities[identity] is not None:

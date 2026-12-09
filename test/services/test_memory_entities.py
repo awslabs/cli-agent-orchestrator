@@ -655,6 +655,56 @@ def test_migration_receipt_forces_exact_read_check(tmp_path, isolated_memory_db,
     assert asyncio.run(service.entity_map())["entities"] == []
 
 
+def test_vault_note_does_not_expose_hidden_native_replica_mentions(tmp_path, monkeypatch):
+    from test.services.vault.test_vault_injection_renderer import _injectable_renderer
+
+    from cli_agent_orchestrator.services.memory_entities import rebuild, sync_topic
+    from cli_agent_orchestrator.services.vault.config import VaultConfig
+
+    _enable(monkeypatch)
+    service, _, vault_root, vault_config = _injectable_renderer(tmp_path, monkeypatch)
+    context = {"cwd": str(tmp_path / "project"), "agent_profile": "developer"}
+    replica = service.get_wiki_path("project", "fixture-project", "design")
+    replica.parent.mkdir(parents=True, exist_ok=True)
+    replica.write_text("PR #42", encoding="utf-8")
+    monkeypatch.setattr(settings_service, "get_vault_config", lambda: VaultConfig(enabled=False))
+    sync_topic(service._db_engine, "project", "fixture-project", "design", "PR #42")
+    assert ("project", "design", "pr:42") in _rows(service._db_engine)
+
+    monkeypatch.setattr(settings_service, "get_vault_config", lambda: vault_config)
+    vault_note = vault_root / "Projects" / "CAO Design" / "Design.md"
+    vault_note.write_text("---\ncao:\n  key: design\n---\nissue #9", encoding="utf-8")
+    visible = asyncio.run(
+        service.read_exact_key("design", scope="project", terminal_context=context)
+    )
+    assert visible is not None and visible.source_kind == "vault"
+    assert "issue #9" in visible.content
+    assert asyncio.run(service.entity_map(terminal_context=context)) == {
+        "success": True,
+        "counts_by_kind": {},
+        "entities": [],
+    }
+    assert asyncio.run(service.entity_map(entity_id="pr:42", terminal_context=context)) == {
+        "success": False,
+        "error_kind": "not_found",
+    }
+    assert asyncio.run(service.entity_map(entity_id="issue:9", terminal_context=context)) == {
+        "success": False,
+        "error_kind": "not_found",
+    }
+    sync_topic(service._db_engine, "project", "fixture-project", "design", "PR #42")
+    assert _rows(service._db_engine) == set()
+    rebuild(service._db_engine, [("project", "fixture-project", "design", "PR #42")])
+    assert _rows(service._db_engine) == set()
+
+
+def test_native_only_replica_still_contributes_entities(tmp_path, isolated_memory_db, monkeypatch):
+    _enable(monkeypatch)
+    service = MemoryService(base_dir=tmp_path, db_engine=isolated_memory_db)
+    asyncio.run(service.store("PR #42", scope="global", key="native-note"))
+    assert asyncio.run(service.entity_map())["counts_by_kind"] == {"pr": 1}
+
+
 def test_fast_map_does_not_count_unreadable_native_file(tmp_path, isolated_memory_db, monkeypatch):
     _enable(monkeypatch)
     service = MemoryService(base_dir=tmp_path, db_engine=isolated_memory_db)
@@ -732,7 +782,13 @@ def test_vault_bound_exact_reads_still_prefilter_other_agent_ids(
 
     async def vault_exact_read(key, *, scope, scope_id, **_kwargs):
         checked.append((scope_id, key))
-        return SimpleNamespace(scope=scope, scope_id=scope_id, key=key)
+        return SimpleNamespace(
+            scope=scope,
+            scope_id=scope_id,
+            key=key,
+            source_kind="native",
+            file_path=str(service.get_wiki_path(scope, scope_id, key)),
+        )
 
     monkeypatch.setattr(service, "read_exact_key", vault_exact_read)
     summary = asyncio.run(service.entity_map(terminal_context={"agent_profile": "alpha"}))
