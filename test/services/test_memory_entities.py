@@ -81,6 +81,16 @@ def test_extraction_is_deterministic_and_restore_is_idempotent(
     assert _rows(isolated_memory_db) == expected
 
 
+def test_see_also_sections_do_not_hide_later_mentions():
+    from cli_agent_orchestrator.services.memory_entities import extract_mentions
+
+    topic = (
+        "PR #1\n\n## See Also\nPR #2\n\n## Later\nissue #3\n"
+        "\n## See Also\nissue #4\n\n## New Entry\nPR #5\n"
+    )
+    assert set(extract_mentions(topic, {})) == {"pr:1", "issue:3", "pr:5"}
+
+
 def test_alias_rebuild_is_reversible(tmp_path, isolated_memory_db, monkeypatch):
     _enable(monkeypatch, {"host:workstation": "host:machine"})
     service = MemoryService(base_dir=tmp_path, db_engine=isolated_memory_db)

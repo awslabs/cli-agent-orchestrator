@@ -94,7 +94,7 @@ def extract_mentions(topic: str, aliases: dict[str, str]) -> dict[str, str]:
         except ValueError:
             continue
         mentions[_canonical(f"{kind}:{name}", aliases)] = "tag"
-    authored_text = topic.split("\n## See Also\n", 1)[0]
+    authored_text = re.sub(r"(?ms)^## See Also\n.*?(?=^## |\Z)", "", topic)
     for match in _REFERENCE.finditer(authored_text):
         if len(mentions) >= _MAX_MENTIONS:
             break
