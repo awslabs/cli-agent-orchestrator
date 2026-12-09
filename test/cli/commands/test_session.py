@@ -114,7 +114,12 @@ class TestListSessions:
 class TestStatus:
     @patch("cli_agent_orchestrator.cli.commands.session.api_http.get")
     def test_status_ephemeral_workers(self, mock_get, runner):
-        terminals = [{"id": "cond1234"}, {"id": "ephe1234"}, {"id": "inst1234"}]
+        terminals = [
+            {"id": "cond1234"},
+            {"id": "ephe1234"},
+            {"id": "inst1234"},
+            {"id": "old12345"},
+        ]
         details = [
             {
                 "id": "cond1234",
@@ -135,6 +140,12 @@ class TestStatus:
                 "provider": "kiro_cli",
                 "status": "idle",
                 "ephemeral": False,
+            },
+            {
+                "id": "old12345",
+                "agent_profile": "legacy",
+                "provider": "kiro_cli",
+                "status": "idle",
             },
         ]
         mock_get.side_effect = [
@@ -157,7 +168,7 @@ class TestStatus:
         assert result.exit_code == 0, result.output
         data = json.loads(result.output)
         assert data["conductor"]["ephemeral"] is False
-        assert [worker["ephemeral"] for worker in data["workers"]] == [True, False]
+        assert [worker["ephemeral"] for worker in data["workers"]] == [True, False, False]
 
     @patch("cli_agent_orchestrator.cli.commands.session.api_http.get")
     def test_status_workers_without_ephemeral_keeps_table(self, mock_get, runner):
