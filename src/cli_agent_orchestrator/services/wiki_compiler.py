@@ -234,7 +234,7 @@ def _canonical_timestamp(value: str) -> str:
 
 
 def _resolve_newest_entry_at(
-    existing: str = "",
+    existing: str,
     new_entry: str,
     newest_entry_at: Optional[str],
     fallback_updated_at: Optional[str],
@@ -270,7 +270,7 @@ def _compiled_entry_count(existing: str, new_entry: str) -> int:
 def _postprocess_compiled(
     compiled: str,
     *,
-    existing: str,
+    existing: str = "",
     newest_entry_at: str,
     entry_count: int,
     compiled_at: str,
