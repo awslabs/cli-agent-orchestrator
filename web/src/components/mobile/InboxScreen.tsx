@@ -60,17 +60,18 @@ export function InboxScreen({ onOpenAgent }: { onOpenAgent: (id: string) => void
   const firstKey = useRef(true)
   useEffect(() => {
     if (firstKey.current) { firstKey.current = false; return }
+    setRows(previous => previous?.length === 0 ? null : previous)
     refresh()
   }, [sessionsKey])
 
-  const loading = loadedKey !== sessionsKey || rows === null
-  const totalFailure = !loading && sessions.length > 0 && failed === sessions.length
+  const loading = rows === null
+  const totalFailure = loadedKey === sessionsKey && !loading && sessions.length > 0 && failed === sessions.length
   const empty = sessions.length === 0 || (!loading && rows.length === 0 && failed === 0)
 
   return (
     <div className="space-y-3">
       <p className="text-sm text-gray-400">Messages waiting for each agent. Tap an agent to read and reply.</p>
-      {!loading && failed > 0 && (
+      {!loading && loadedKey === sessionsKey && failed > 0 && (
         <p role="status" className="text-sm text-amber-300">
           {totalFailure ? 'Could not read your agents. It will try again.' : `Could not read ${failed} session${failed === 1 ? '' : 's'}; showing the rest.`}
         </p>

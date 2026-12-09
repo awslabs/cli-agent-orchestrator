@@ -86,6 +86,38 @@ describe('InboxScreen', () => {
     expect(getSession).toHaveBeenCalledWith('beta')
   })
 
+  it('keeps existing rows visible while a changed session list refreshes', async () => {
+    useStore.setState({ sessions: [{ id: 'alpha', name: 'alpha', status: 'active' }] })
+    let resolveAlpha!: (value: SessionDetail) => void
+    let resolveBeta!: (value: SessionDetail) => void
+    let refreshing = false
+    vi.spyOn(api, 'getSession').mockImplementation(name => {
+      if (!refreshing) return Promise.resolve(detail('alpha', [terminal('alpha', 'old', 'reviewer', 2)]))
+      return new Promise(resolve => {
+        if (name === 'alpha') resolveAlpha = resolve
+        else resolveBeta = resolve
+      })
+    })
+    render(<InboxScreen onOpenAgent={() => {}} />)
+    await settle()
+    expect(screen.getByRole('button', { name: 'reviewer in alpha: 2 pending messages' })).toBeInTheDocument()
+
+    refreshing = true
+    await act(async () => { useStore.setState({ sessions: [
+      { id: 'alpha', name: 'alpha', status: 'active' },
+      { id: 'beta', name: 'beta', status: 'active' },
+    ] }) })
+    expect(screen.getByRole('button', { name: 'reviewer in alpha: 2 pending messages' })).toBeInTheDocument()
+    expect(screen.queryByText('Loading…')).not.toBeInTheDocument()
+
+    await act(async () => {
+      resolveAlpha(detail('alpha', []))
+      resolveBeta(detail('beta', [terminal('beta', 'new', 'developer', 1)]))
+    })
+    expect(screen.queryByRole('button', { name: 'reviewer in alpha: 2 pending messages' })).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'developer in beta: 1 pending message' })).toBeInTheDocument()
+  })
+
   it('backs off after a partial read failure', async () => {
     vi.useFakeTimers()
     try {

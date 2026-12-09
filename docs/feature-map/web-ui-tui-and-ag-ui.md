@@ -7,7 +7,8 @@
   is visible, Inbox polls each session and backs off after failures. Tap a row
   to open that agent. New opens its dialog on `#/new` and closes it when
   the hash changes. The return rule is described under How a user reaches it.
-  A failed spawn keeps the form open.
+  A failed spawn from New keeps the form open; one from the Sessions Spawn Agent
+  button closes it.
   Covering dialogs make the phone bar inert; the inline Add Agent form does not,
   even after its session is deselected.
   On desktop, phone-only Inbox and More hashes display Home instead.
