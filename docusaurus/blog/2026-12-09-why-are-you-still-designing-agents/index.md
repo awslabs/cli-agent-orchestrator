@@ -56,7 +56,7 @@ CAO is honest about where those limits are enforced. On Claude Code (and Kiro) t
 
 An employee gets one salary. A process should get exactly the resources its job needs.
 
-Each ephemeral agent can get a **model tier** (`small`, `medium` or `large`) and an **effort** (`low`, `medium` or `high`). The conductor can name them. If it doesn't, the defaults come from my settings (`default_tier` and `default_effort`); with none set, no model or effort is chosen for the agent. A final re-review before I'm asked to approve? Large model, high effort. A one-line comment post? There's no reason to pay for large.
+Each ephemeral agent can get a **model tier** (`small`, `medium` or `large`) and an **effort** (`low`, `medium` or `high`). The conductor can name them. If it doesn't, the defaults come from my settings (`default_tier` and `default_effort`); with none set, the CLI's own default runs. A final re-review before I'm asked to approve? Large model, high effort. A one-line comment post? There's no reason to pay for large.
 
 Or the conductor can say `auto`, and a **decider** sizes the agent at launch. As the operator, I set the floor and the ceiling. The decider's answer is capped inside them. If it's unsure, slow, or answers something outside the set, the agent runs on my default instead. The decider sees the task, the purpose and the conductor's short description, but never the brief. And it never chooses the tools, or whether an agent gets created at all.
 
@@ -68,7 +68,7 @@ The last part of the process model is the exit.
 
 A created agent that never launches expires after 15 minutes by default. A sweep runs when CAO's server starts and then every five minutes. It collects expired agents, agents whose creator is gone, and agents whose terminal disappeared, and deletes their files. What stays is an **audit record** of each agent: what was asked for, and what it launched with. It's kept for 14 days by default.
 
-A worker launched with `handoff` is removed when it succeeds. One launched with `assign` stays until the conductor deletes its terminal, because the sweep never touches a launched agent whose terminal still exists. I can still answer "what exactly ran yesterday, with which tools?" a week later.
+A worker launched with `handoff` is removed when it succeeds; otherwise, like one launched with `assign`, it stays by default until the conductor deletes its terminal, because the sweep never touches a launched agent whose terminal still exists. I can still answer "what exactly ran yesterday, with which tools?" a week later.
 
 ## The numbers
 
@@ -91,9 +91,9 @@ Every one of them was written by the conductor for one job. I designed none of t
 
 One pull request shows the pattern best. A change to CAO's Web UI went through **eight fresh agents**: one rebuilt the change on a fresh branch from main, an independent reviewer reviewed it, a fixer fixed what the review found, a re-reviewer checked the fix, a second fixer tidied the nits, two publishers pushed the branch and opened the pull request (each only after I tapped "yes" on my phone), and a third fixer picked up the next round. The reviewers ran on Claude Code with a large model and high effort. The fixers ran on Codex. No agent reviewed its own work, because no agent lived long enough to have "its own" work.
 
-![You set the limits once. The conductor writes one agent per job, launches it once, checks its answer, and the agent is gone; only an audit record stays](./ephemeral-lifecycle.svg)
+![You set the limits once. The conductor writes one agent per job, launches it once, checks its answer, and the agent is then removed; only an audit record stays](./ephemeral-lifecycle.svg)
 
-The publishers deserve a note. The rule that nothing reaches GitHub without my yes belongs to my setup, not to CAO. Usually that's a tap on my phone; for routine fix pushes and merging main into my own pull requests, it's a standing OK I gave in advance (3 of the 13 publishers). That yes is the conductor's rule, not a capability limit: any ephemeral agent with a shell, and every Codex one, could also push with my credentials. Ephemeral agents just make the rule easy to keep: the publisher exists for one push, after one yes.
+The publishers deserve a note. The rule that nothing reaches GitHub without my yes belongs to my setup, not to CAO. Usually that's a tap on my phone; for routine fix pushes and merging main into my own pull requests, it's a standing OK I gave in advance (3 of the 13 publishers). On its own, any ephemeral agent with a shell, and every Codex one, could push with whatever GitHub credentials its user holds. So my agents only get a read-only GitHub login, and a separate account that can't act without my yes does the writing. Ephemeral agents just make the rule easy to keep: the publisher exists for one push, after one yes.
 
 ## Where it stands
 
@@ -126,4 +126,4 @@ You set the limits. The conductor starts one agent per job and lets it exit.
 Stan Fan (`fanhongy`) is a Solutions Architect at AWS. He works with teams on agentic
 systems and developer tooling, with a particular interest in how agents accumulate and reuse
 context reliably across sessions, models, and tools, without turning memory into an
-unbounded transcript. I run the conductor setup described in this post, and I opened CAO's follow-up issues for ephemeral agents (#1079, #1080).
+unbounded transcript. He runs the conductor setup described in this post, and he opened CAO's follow-up issues for ephemeral agents (#1079, #1080).
