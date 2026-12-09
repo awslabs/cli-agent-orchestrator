@@ -26,8 +26,9 @@
 
 ## How a user reaches it
 
-- Open an ephemeral terminal in Home, the agent panel or the phone agent detail
-  view, or select Workspace, to see its `ephemeral` marker beside its profile.
+- Look beside an ephemeral profile in the Home and agent panel lists, in the
+  Workspace agent tabs or quick switcher (Alt+K, or Ctrl/Cmd+K outside a terminal),
+  and in the phone agent detail view to see its `ephemeral` marker.
 - Open an agent from Home on a phone, or navigate to `#/agent/<terminal-id>`.
   Tabs have their own hash routes.
 - When the terminal waits for an answer and reports `status_generation`, tap a
