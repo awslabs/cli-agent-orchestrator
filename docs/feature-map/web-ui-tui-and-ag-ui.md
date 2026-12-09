@@ -8,6 +8,8 @@
   to open that agent. New opens its dialog on `#/new` and closes it when
   the hash changes. The return rule is described under How a user reaches it.
   A failed spawn keeps the form open.
+  Covering dialogs make the phone bar inert; the inline Add Agent form does not,
+  even after its session is deselected.
   On desktop, phone-only Inbox and More hashes display Home instead.
 - The phone agent screen shows recent plain-text output, not full scrollback.
   Its rolling buffer can reset on input or truncate older bytes; the live terminal
