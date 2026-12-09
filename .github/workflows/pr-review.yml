@@ -177,12 +177,14 @@ jobs:
     concurrency:
       group: pr-review-agents-${{ inputs.engine }}-${{ needs.prepare.outputs.slot }}
       queue: max
-    # In panel mode, the three phases run in sequence. Each phase can use the
-    # step timeout of pr_review.py (2700 s by default), plus 180 s for the shim
-    # slack and SETTLE_TIMEOUT. That is 144 minutes. The second try of a seat
-    # gets only the time that is left of its step timeout, so it adds nothing.
-    # The review step has 150, and the other steps have the rest.
-    timeout-minutes: 180
+    # In panel mode, up to five phases run in sequence: stage 1 (the reviewers,
+    # then one voter if they do not agree), then the reviewers, the voters and the
+    # adjudicator of the line review. Each phase can use the step timeout of
+    # pr_review.py (2700 s by default), plus 180 s for the shim slack and
+    # SETTLE_TIMEOUT. That is 240 minutes. The second try of a seat gets only the
+    # time that is left of its step timeout, so it adds nothing.
+    # The review step has 250, and the other steps have the rest.
+    timeout-minutes: 280
     permissions:
       # Check out CAO and the PR head.
       contents: read
@@ -470,7 +472,7 @@ jobs:
           cao workflow create pr_review --from-file "$review_dir/pr_review.py" --json > /dev/null
 
       - name: Run the review
-        timeout-minutes: 150
+        timeout-minutes: 250
         env:
           ENGINE: ${{ inputs.engine }}
           REVIEWERS: ${{ needs.prepare.outputs.reviewers }}
@@ -524,13 +526,15 @@ jobs:
             exit 1
           fi
           echo "The CAO run completed."
-          # One line for each seat: its model and the status of its report.
-          # pr_review.py writes the status from fixed text, schema paths and
+          # One line for each seat in each stage: its model and the status of its
+          # report. pr_review.py writes the status from fixed text, schema paths and
           # checked error kinds only, never from agent text.
           review="$base/evidence/review.json"
           if [ -f "$review" ]; then
-            jq -r '.models as $models | .panel // {} | to_entries[]
-              | "\(.key) (model \($models[.key] // "" | if . == "" then "CLI default" else . end)): \(.value)"' \
+            jq -r '.models as $models
+              | ((.justification.panel // {} | to_entries[] | ["stage 1", .key, .value]),
+                (.panel // {} | to_entries[] | ["line review", .key, .value]))
+              | "\(.[0]), \(.[1]) (model \($models[.[1]] // "" | if . == "" then "CLI default" else . end)): \(.[2])"' \
               "$review"
           fi
 

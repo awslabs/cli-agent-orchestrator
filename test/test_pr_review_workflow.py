@@ -148,11 +148,19 @@ NUMSTAT = "\0".join(
     ["2\t1\tsrc/app.py", "1\t1\tone.txt", "2\t0\tdocs/new.md", "-\t-\timg.png"]
     + ["0\t0\t", "old_name.py", "new_name.py", "0\t2\tgone.py", ""]
 )
-# A review policy with two checks, in the form of REVIEW.md.
-POLICY_TEXT = "# Review rules\n\n### A1. Correctness\n\nText.\n\n### A2. Security\n\nText.\n"
+# A review policy with the two stage 1 checks and two line checks, in the form of
+# REVIEW.md. CHECKS are the line checks.
+POLICY_TEXT = (
+    "# Review rules\n\n### J1. First principles\n\nText.\n\n### J2. Design\n\nText.\n\n"
+    "### A1. Correctness\n\nText.\n\n### A2. Security\n\nText.\n"
+)
+STAGE_CHECKS = [("J1", "First principles"), ("J2", "Design")]
 CHECKS = [("A1", "Correctness"), ("A2", "Security")]
 CHECK_IDS = [check_id for check_id, _ in CHECKS]
+ALL_CHECKS = STAGE_CHECKS + CHECKS
 REVIEWERS = ("reviewer-a", "reviewer-b")
+# The step IDs of the reviewers in stage 1.
+STAGE_STEPS = tuple(f"{seat}-justification" for seat in REVIEWERS)
 
 Result = tuple[int, str, str]
 
@@ -331,6 +339,23 @@ def _vote(vote: str = "confirm", severity: str = "P2") -> dict[str, Any]:
     return {"vote": vote, "severity": severity, "evidence": "src/app.py line 2 shows it."}
 
 
+def _justification_report(*not_met: str, risk: bool = True) -> dict[str, Any]:
+    """A stage 1 report: each check is met, except the checks in ``not_met``."""
+    report: dict[str, Any] = {
+        "checks": {
+            check_id: {
+                "result": "not_met" if check_id in not_met else "met",
+                "reason": f"Checked {check_id} against the PR record.",
+                "evidence": "src/app.py line 2 shows the cache.",
+            }
+            for check_id, _ in STAGE_CHECKS
+        }
+    }
+    if risk:
+        report["risk"] = {"level": "high", "reasons": ["The PR adds a second cache."]}
+    return report
+
+
 def _decision(
     decision: str = "accept", severity: str = "P2", duplicate_of: str = ""
 ) -> dict[str, Any]:
@@ -387,7 +412,7 @@ def _context(pr_review: ModuleType, source_dir: Path, settled: list[Any]) -> dic
     policy = {
         "path": source_dir.parent / "REVIEW.md",
         "sha256": hashlib.sha256(POLICY_TEXT.encode("utf-8")).hexdigest(),
-        "checks": CHECKS,
+        "checks": ALL_CHECKS,
     }
     return {
         "config": {
@@ -398,6 +423,13 @@ def _context(pr_review: ModuleType, source_dir: Path, settled: list[Any]) -> dic
             "policy": policy,
         },
         "evidence": {"pr": _pr_record(), "files": FILES, "server_url": "https://github.com"},
+        "justification": {
+            "decision": "justified",
+            "rule": pr_review.RULE_JUSTIFIED["panel"],
+            "verdicts": dict.fromkeys(REVIEWERS, "justified"),
+            "reports": dict.fromkeys(REVIEWERS, _justification_report()),
+            "statuses": dict.fromkeys(REVIEWERS, "valid"),
+        },
         "settled": settled,
         "groups": groups,
         "states": pr_review.result_states(settled, groups, False),
@@ -431,7 +463,9 @@ class FakeCao:
     """CAO stand-in: ``step`` records the call and puts the seat's result in the run view.
 
     An outcome is a report (returned with ``workflow_return``), None (no
-    ``workflow_return`` call) or an exception (the step fails and raises it).
+    ``workflow_return`` call) or an exception (the step fails and raises it). A
+    stage 1 step of a reviewer that ``outcomes`` does not name finds each check met,
+    so a test of the line review needs no stage 1 outcome.
     """
 
     def __init__(self, outcomes: dict[str, Any]) -> None:
@@ -442,7 +476,10 @@ class FakeCao:
     def step(self, engine: str, profile: str, prompt: str, **options: Any) -> str:
         seat = options["step_id"]
         self.calls.append({"engine": engine, "profile": profile, "prompt": prompt, **options})
-        outcome = self.outcomes.get(seat)
+        if seat in self.outcomes:
+            outcome = self.outcomes[seat]
+        else:
+            outcome = _justification_report() if seat in STAGE_STEPS else None
         if isinstance(outcome, BaseException):
             self.steps[seat] = {
                 "id": seat,
@@ -569,6 +606,10 @@ def test_seat_profiles_grant_only_the_read_tools(pr_review: ModuleType) -> None:
         "MIN_STEP_TIMEOUT",
         "MAX_STEP_TIMEOUT",
         "STATE_TITLES",
+        "JUSTIFICATION_DECISIONS",
+        "REQUIRED_JUSTIFICATION_IDS",
+        "REVIEWER_SEATS",
+        "TIE_BREAK_SEAT",
     ],
 )
 def test_constants_shared_with_the_helper_agree(
@@ -608,7 +649,7 @@ def test_load_config_accepts_valid_inputs(
         "policy": {
             "path": workspace["policy"].resolve(),
             "sha256": hashlib.sha256(POLICY_TEXT.encode("utf-8")).hexdigest(),
-            "checks": CHECKS,
+            "checks": ALL_CHECKS,
         },
         "evidence_dir": workspace["evidence"].resolve(),
         "source_dir": workspace["source"].resolve(),
@@ -717,6 +758,12 @@ def test_voter_workspace_refuses_more_than_model_defaults(
         (
             "".join(f"### A{number}. Check {number}\n" for number in range(1, 42)),
             "the policy has more than 40 checks",
+        ),
+        ("### A1. One\n", "the policy has no stage 1 check J1, J2"),
+        ("### J1. One\n\n### A1. Two\n", "the policy has no stage 1 check J2"),
+        (
+            "### J1. One\n\n### J2. Two\n",
+            "the policy has no line check of the form '### A1. Title'",
         ),
     ],
 )
@@ -1473,6 +1520,12 @@ def test_render_sections_shows_the_checks_the_risk_and_single_mode(
 ) -> None:
     context = _context(pr_review, workspace["source"], [])
     context["config"].update(reviewers="single", models={"reviewer-a": ""})
+    context["justification"].update(
+        rule=pr_review.RULE_JUSTIFIED["single"],
+        verdicts={"reviewer-a": "justified"},
+        reports={"reviewer-a": _justification_report()},
+        statuses={"reviewer-a": "valid"},
+    )
     context["reports"]["reviewer-a"]["checks"]["A2"]["status"] = "not_checked"
     context["not_checked_ids"] = ["A2"]
     sha = hashlib.sha256(POLICY_TEXT.encode("utf-8")).hexdigest()
@@ -1484,7 +1537,7 @@ def test_render_sections_shows_the_checks_the_risk_and_single_mode(
 
     assert "One agent reviewed this PR. No second agent checked its findings." in text
     assert "Risk: **medium**\n\n- The PR changes how widgets are cached." in text
-    assert f"Policy `REVIEW.md`, SHA-256 `{sha[:12]}`, 2 checks. Not covered: A2." in text
+    assert f"Policy `REVIEW.md`, SHA-256 `{sha[:12]}`, 2 line checks. Not covered: A2." in text
     assert "| Check | reviewer-a |" in text
     assert "reviewer-b" not in text
     assert "| adjudicator |" not in text
@@ -1860,12 +1913,15 @@ def test_run_review_settles_candidates_with_the_voters_and_the_adjudicator(
     )
 
     seats = cao.seats()
-    assert (sorted(seats[:2]), sorted(seats[2:4]), seats[4:]) == (
+    assert (sorted(seats[:2]), sorted(seats[2:4]), sorted(seats[4:6]), seats[6:]) == (
+        list(STAGE_STEPS),
         ["reviewer-a", "reviewer-b"],
         ["vote-1", "vote-2"],
         ["adjudicator"],
     )
     assert {c["step_id"]: (c["profile"], c["model"]) for c in cao.calls} == {
+        "reviewer-a-justification": ("pr_reviewer", "model-a"),
+        "reviewer-b-justification": ("pr_reviewer", "model-b"),
         "reviewer-a": ("pr_reviewer", "model-a"),
         "reviewer-b": ("pr_reviewer", "model-b"),
         "vote-1": ("pr_voter", "model-a"),
@@ -1888,7 +1944,10 @@ def test_run_review_settles_candidates_with_the_voters_and_the_adjudicator(
     assert review["findings"][1]["notes"] == [pr_review.RULE_OVERRULED]
     assert "comments" not in review
     assert review["policy_sha256"] == hashlib.sha256(POLICY_TEXT.encode("utf-8")).hexdigest()
-    assert (review["check_ids"], review["not_checked_ids"]) == (CHECK_IDS, [])
+    assert (review["check_ids"], review["not_checked_ids"]) == (
+        [check_id for check_id, _ in ALL_CHECKS],
+        [],
+    )
     assert review["risk"] == {
         "level": "medium",
         "reasons": ["The PR changes how widgets are cached."],
@@ -1930,7 +1989,7 @@ def test_run_review_without_candidates_runs_only_the_reviewers(
 
     review = _run_review(pr_review, workspace, monkeypatch, cao)
 
-    assert sorted(cao.seats()) == ["reviewer-a", "reviewer-b"]
+    assert sorted(cao.seats()) == sorted([*REVIEWERS, *STAGE_STEPS])
     assert review["panel"] == {
         "reviewer-a": "valid",
         "reviewer-b": "valid",
@@ -1964,7 +2023,10 @@ def test_run_review_in_single_mode_runs_one_reviewer_and_accepts_its_findings(
         model_b="model-b",
     )
 
-    assert [(c["step_id"], c["model"]) for c in cao.calls] == [("reviewer-a", "model-a")]
+    assert [(c["step_id"], c["model"]) for c in cao.calls] == [
+        ("reviewer-a-justification", "model-a"),
+        ("reviewer-a", "model-a"),
+    ]
     assert (review["reviewers"], review["models"]) == ("single", {"reviewer-a": "model-a"})
     assert review["panel"] == {"reviewer-a": "valid"}
     assert review["accepted_finding_ids"] == ["F1", "F2"]
@@ -1972,6 +2034,141 @@ def test_run_review_in_single_mode_runs_one_reviewer_and_accepts_its_findings(
     assert review["result_states"] == ["changes_required"]
     assert "One agent reviewed this PR. No second agent checked its findings." in review["sections"]
     _assert_publishable(github_review, review)
+
+
+SPLIT_STAGE = {
+    "reviewer-a-justification": _justification_report(),
+    "reviewer-b-justification": _justification_report("J1"),
+}
+
+
+@pytest.mark.parametrize(
+    ("reviewers", "stage", "phases", "decision", "verdicts", "rule"),
+    [
+        pytest.param(
+            "panel",
+            {**SPLIT_STAGE, "vote-1-justification": _justification_report(risk=False)},
+            [STAGE_STEPS, ["vote-1-justification"], REVIEWERS],
+            "justified",
+            {"reviewer-a": "justified", "reviewer-b": "not_justified", "vote-1": "justified"},
+            lambda module: module.RULE_TIE["justified"],
+            id="split-and-the-voter-finds-each-check-met",
+        ),
+        pytest.param(
+            "panel",
+            {**SPLIT_STAGE, "vote-1-justification": _justification_report("J2", risk=False)},
+            [STAGE_STEPS, ["vote-1-justification"]],
+            "not_justified",
+            {"reviewer-a": "justified", "reviewer-b": "not_justified", "vote-1": "not_justified"},
+            lambda module: module.RULE_TIE["not_justified"],
+            id="split-and-the-voter-finds-a-check-not-met",
+        ),
+        pytest.param(
+            "panel",
+            {**SPLIT_STAGE, "vote-1-justification": None},
+            [STAGE_STEPS, ["vote-1-justification", "vote-1-justification-retry"]],
+            "incomplete",
+            {"reviewer-a": "justified", "reviewer-b": "not_justified", "vote-1": None},
+            lambda module: module.RULE_TIE["incomplete"],
+            id="split-and-the-voter-returns-no-report",
+        ),
+        pytest.param(
+            "panel",
+            {
+                "reviewer-a-justification": _justification_report("J1"),
+                "reviewer-b-justification": _justification_report("J1", "J2"),
+            },
+            [STAGE_STEPS],
+            "not_justified",
+            dict.fromkeys(REVIEWERS, "not_justified"),
+            lambda module: module.RULE_NOT_JUSTIFIED["panel"],
+            id="both-find-a-check-not-met",
+        ),
+        pytest.param(
+            "panel",
+            {"reviewer-b-justification": None},
+            [[*STAGE_STEPS, "reviewer-b-justification-retry"]],
+            "incomplete",
+            {"reviewer-a": "justified", "reviewer-b": None},
+            lambda module: module.RULE_STAGE_MISSING,
+            id="a-reviewer-returns-no-report",
+        ),
+        pytest.param(
+            "single",
+            {"reviewer-a-justification": _justification_report("J2")},
+            [STAGE_STEPS[:1]],
+            "not_justified",
+            {"reviewer-a": "not_justified"},
+            lambda module: module.RULE_NOT_JUSTIFIED["single"],
+            id="the-single-reviewer-finds-a-check-not-met",
+        ),
+    ],
+)
+def test_run_review_runs_the_line_review_only_after_stage_1_finds_the_pr_justified(
+    pr_review: ModuleType,
+    github_review: ModuleType,
+    workspace: dict[str, Path],
+    monkeypatch: pytest.MonkeyPatch,
+    reviewers: str,
+    stage: dict[str, Any],
+    phases: list[list[str]],
+    decision: str,
+    verdicts: dict[str, Optional[str]],
+    rule: Callable[[ModuleType], str],
+) -> None:
+    cao = FakeCao({**stage, "reviewer-a": _reviewer_report(), "reviewer-b": _reviewer_report()})
+
+    review = _run_review(pr_review, workspace, monkeypatch, cao, reviewers=reviewers)
+
+    # The seats of one phase run at the same time, so only the order of the phases is fixed.
+    seats, ran, start = cao.seats(), [], 0
+    for phase in phases:
+        ran.append(sorted(seats[start : start + len(phase)]))
+        start += len(phase)
+    assert (ran, len(seats)) == ([sorted(phase) for phase in phases], start)
+    justified = decision == "justified"
+    record = review["justification"]
+    assert (record["decision"], record["verdicts"], set(record["panel"])) == (
+        decision,
+        verdicts,
+        set(verdicts),
+    )
+    assert review["result_states"] == (["no_blocking_findings"] if justified else [decision])
+    assert review["review_complete"] is justified
+    assert review["not_checked_ids"] == ([] if justified else CHECK_IDS)
+    stopped = dict.fromkeys(pr_review.MODE_SEATS[reviewers], pr_review.NOT_RUN_STOPPED)
+    assert (review["panel"] == stopped) is not justified
+    # A review that stops gives the risk of stage 1. The line review gives its own risk.
+    assert review["risk"]["level"] == ("medium" if justified else "high")
+    title = pr_review.JUSTIFICATION_TITLES[decision]
+    assert f"**{title}.** {rule(pr_review)}" in review["sections"]
+    assert ("## Coverage" in review["sections"]) is justified
+    _assert_publishable(github_review, review)
+
+
+def test_run_review_gives_the_tie_break_voter_the_stage_1_reports_without_reviewer_names(
+    pr_review: ModuleType,
+    workspace: dict[str, Path],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    cao = FakeCao(
+        {
+            **SPLIT_STAGE,
+            "vote-1-justification": _justification_report(risk=False),
+            "reviewer-a": _reviewer_report(),
+            "reviewer-b": _reviewer_report(),
+        }
+    )
+
+    _run_review(pr_review, workspace, monkeypatch, cao, model_a="model-a", model_b="model-b")
+
+    path = workspace["evidence"].resolve() / "panel" / "justification.json"
+    text = path.read_text(encoding="utf-8")
+    assert "reviewer-" not in text
+    assert json.loads(text)["reports"] == [report["checks"] for report in SPLIT_STAGE.values()]
+    [call] = [c for c in cao.calls if c["step_id"] == "vote-1-justification"]
+    assert (call["profile"], call["model"]) == ("pr_voter", "model-a")
+    assert f"without the names of the reviewers: {path}\n" in call["prompt"]
 
 
 def test_run_review_is_incomplete_when_no_reviewer_checked_a_check(
@@ -2029,7 +2226,7 @@ def test_editorial_check_from_trusted_policy_reaches_the_review_result(
     report = _reviewer_report(reviewed=(1,))
     report["checks"] = {
         check_id: {"status": "not_applicable", "note": "This change is documentation only."}
-        for check_id, _ in config["policy"]["checks"]
+        for check_id, _ in pr_review.line_checks(config["policy"]["checks"])
     }
     report["checks"]["A9"] = {"status": "checked", "note": "Read the documentation change."}
     note = (
@@ -2053,7 +2250,7 @@ def test_editorial_check_from_trusted_policy_reaches_the_review_result(
     cao = FakeCao({"reviewer-a": report})
     review = _run_review(pr_review, workspace, monkeypatch, cao, reviewers="single")
 
-    assert "- A10. Documentation and editorial quality" in cao.calls[0]["prompt"]
+    assert "- A10. Documentation and editorial quality" in cao.calls[1]["prompt"]
     assert review["result_states"] == [result]
     assert f"A10 {status.replace('_', ' ')}: {note}" in review["sections"]
     if result == "changes_required":
@@ -2157,7 +2354,7 @@ def test_editorial_coverage_requires_a_checked_report_that_read_the_changed_docs
         )
         report["checks"] = {
             check_id: {"status": "checked", "note": "Read the change."}
-            for check_id, _ in config["policy"]["checks"]
+            for check_id, _ in pr_review.line_checks(config["policy"]["checks"])
         }
         report["checks"]["A10"] = {"status": status, "note": "Editorial coverage for this change."}
         seat_reports[seat] = report
@@ -2166,6 +2363,8 @@ def test_editorial_coverage_requires_a_checked_report_that_read_the_changed_docs
     review = _run_review(pr_review, workspace, monkeypatch, cao)
 
     for call in cao.calls:
+        if call["step_id"] not in REVIEWERS:
+            continue
         if required:
             assert f"A10 applies to changed file indices {required}." in call["prompt"]
         else:
@@ -2326,6 +2525,8 @@ def test_run_review_reports_missing_seat_reports_as_incomplete(
     review = _run_review(pr_review, workspace, monkeypatch, cao, voter_work_dir=str(voters))
 
     assert {c["step_id"]: c["working_directory"] for c in cao.calls} == {
+        "reviewer-a-justification": str(workspace["work"]),
+        "reviewer-b-justification": str(workspace["work"]),
         "reviewer-a": str(workspace["work"]),
         "reviewer-b": str(workspace["work"]),
         "reviewer-b-retry": str(workspace["work"]),
@@ -2473,12 +2674,9 @@ def test_run_review_blocks_when_no_reviewer_returns_a_report(
         f"reviewer-a: {none} (second try; first try: {none}); "
         f"reviewer-b: {failed} (second try; first try: {failed})"
     )
-    assert sorted(cao.seats()) == [
-        "reviewer-a",
-        "reviewer-a-retry",
-        "reviewer-b",
-        "reviewer-b-retry",
-    ]
+    assert sorted(cao.seats()) == sorted(
+        [*STAGE_STEPS, "reviewer-a", "reviewer-a-retry", "reviewer-b", "reviewer-b-retry"]
+    )
 
 
 def test_run_review_uses_the_report_of_a_second_try(
@@ -2501,7 +2699,9 @@ def test_run_review_uses_the_report_of_a_second_try(
     assert review["panel"]["reviewer-a"] == f"valid (second try; first try: {none})"
     assert review["panel"]["reviewer-b"] == "valid"
     assert review["review_complete"] is True
-    assert sorted(cao.seats()) == ["reviewer-a", "reviewer-a-retry", "reviewer-b"]
+    assert sorted(cao.seats()) == sorted(
+        [*STAGE_STEPS, "reviewer-a", "reviewer-a-retry", "reviewer-b"]
+    )
     _assert_publishable(github_review, review)
 
 
@@ -2582,23 +2782,24 @@ def test_main_writes_a_blocked_review_when_cao_refuses_to_start_the_reviewers(
     monkeypatch.setattr(pr_review, "emit_output", outputs.append)
     monkeypatch.setattr(pr_review, "step", refused_step)
     # The run view of a real refused start: the step failed with no error kind.
-    # The second try of each seat is refused too.
+    # Stage 1 runs first, so CAO refuses its steps. The second try of each seat
+    # is refused too.
+    stage_steps = [seat + pr_review.JUSTIFICATION_SUFFIX for seat in REVIEWERS]
     monkeypatch.setattr(
         pr_review,
         "read_run_view",
         lambda: {
             step_id: {"id": step_id, "state": "failed", "error_kind": None, "output_json": None}
-            for seat in ("reviewer-a", "reviewer-b")
-            for step_id in (seat, seat + pr_review.RETRY_SUFFIX)
+            for step in stage_steps
+            for step_id in (step, step + pr_review.RETRY_SUFFIX)
         },
     )
 
     pr_review.main()
 
     refused = "no report: the step ended in state failed; the step call failed: HTTP 400"
-    reason = "no reviewer returned a valid report: " + "; ".join(
-        f"{seat}: {refused} (second try; first try: {refused})"
-        for seat in ("reviewer-a", "reviewer-b")
+    reason = "no reviewer returned a valid stage 1 report: " + "; ".join(
+        f"{seat}: {refused} (second try; first try: {refused})" for seat in REVIEWERS
     )
     review = json.loads((workspace["evidence"] / "review.json").read_text(encoding="utf-8"))
     assert review == {"schema_version": 1, "publishable": False, "blocked_reason": reason}
@@ -2744,6 +2945,17 @@ def _git_routes() -> dict[tuple[str, ...], Result]:
     }
 
 
+def _stage_record(
+    reviewers: str = "single",
+    decision: str = "justified",
+    verdicts: Optional[dict[str, Optional[str]]] = None,
+) -> dict[str, Any]:
+    """The stage 1 record of ``review.json``. By default each reviewer gives ``decision``."""
+    if verdicts is None:
+        verdicts = dict.fromkeys(REVIEWERS if reviewers == "panel" else REVIEWERS[:1], decision)
+    return {"decision": decision, "verdicts": verdicts, "panel": dict.fromkeys(verdicts, "valid")}
+
+
 def _review(**changes: Any) -> dict[str, Any]:
     """A minimal valid ``review.json`` of a single-reviewer run."""
     review: dict[str, Any] = {
@@ -2760,7 +2972,7 @@ def _review(**changes: Any) -> dict[str, Any]:
         "models": {"reviewer-a": ""},
         "step_timeout": 1800,
         "policy_sha256": "e" * 64,
-        "check_ids": ["A1", "A2", "A3"],
+        "check_ids": ["J1", "J2", "A1", "A2", "A3"],
         "not_checked_ids": [],
         "risk": {"level": "low", "reasons": ["The change adds a cache."]},
         "result_states": ["changes_required"],
@@ -2771,6 +2983,7 @@ def _review(**changes: Any) -> dict[str, Any]:
         "owner_question_ids": [],
         "duplicate_finding_ids": [],
         "review_complete": True,
+        "justification": _stage_record(),
         "sections": "## Result\n\n**Changes required**\n",
         "panel": {"reviewer-a": "valid"},
         "findings": [],
@@ -2785,8 +2998,22 @@ def _panel_review(**changes: Any) -> dict[str, Any]:
         reviewers="panel",
         models=dict.fromkeys(SEATS, ""),
         panel=dict.fromkeys(SEATS, "valid"),
-        **changes,
+        **{"justification": _stage_record("panel"), **changes},
     )
+
+
+# The changes to ``_review()`` for a review that stopped at stage 1.
+STOPPED_AT_STAGE_1: dict[str, Any] = {
+    "justification": _stage_record(decision="not_justified"),
+    "result_states": ["not_justified"],
+    "review_complete": False,
+    "not_checked_ids": ["A1", "A2", "A3"],
+    "severity_counts": {"P1": 0, "P2": 0, "P3": 0},
+    "finding_ids": [],
+    "accepted_finding_ids": [],
+    "rejected_finding_ids": [],
+    "panel": {"reviewer-a": "not run: the review stopped at stage 1"},
+}
 
 
 def _publish(
@@ -3048,6 +3275,58 @@ def test_prepare_uses_the_latest_comment_when_a_run_is_retried(
     assert capsys.readouterr().out == (
         f"Reviewers: {mode} (auto: the previous review (run {RUN_ID}) "
         f"accepted {latest_p1} P1 and 0 P2 findings).\nPrepared {REPO}#{NUMBER} at head {HEAD}.\n"
+    )
+
+
+@pytest.mark.parametrize(
+    ("changes", "dropped", "expected"),
+    [
+        pytest.param(
+            STOPPED_AT_STAGE_1,
+            (),
+            ("panel", "the previous review (run 41) stopped at stage 1"),
+            id="stopped-at-stage-1",
+        ),
+        # A marker from before the justification stage has no decision, so its counts decide.
+        pytest.param(
+            {},
+            ("justification",),
+            ("single", "the previous review (run 41) accepted 1 P1 and 0 P2 findings"),
+            id="marker-without-a-decision",
+        ),
+    ],
+)
+def test_prepare_chooses_the_panel_after_a_review_that_stopped_at_stage_1(
+    github_review: ModuleType,
+    process: FakeProcess,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    changes: dict[str, Any],
+    dropped: tuple[str, ...],
+    expected: tuple[str, str],
+) -> None:
+    output = tmp_path / "github_output"
+    monkeypatch.setenv("GITHUB_OUTPUT", str(output))
+    process.routes[("GET", PULL)] = _ok(_live_pr())
+    comment = _our_comment(github_review, 41, "41", **changes)
+    record = github_review.marker_record(comment["body"])
+    for key in dropped:
+        del record[key]
+    body = f"{github_review.MARKER_PREFIX}{json.dumps(record)} -->"
+    process.routes[("GET", ISSUE_COMMENTS_PAGE)] = _ok([{**comment, "body": body}])
+
+    code = github_review.main(
+        ["prepare", "--repo", REPO, "--pr", str(NUMBER), "--out", str(tmp_path / "evidence")]
+    )
+
+    mode, reason = expected
+    assert code == 0
+    assert capsys.readouterr().out == (
+        f"Reviewers: {mode} (auto: {reason}).\nPrepared {REPO}#{NUMBER} at head {HEAD}.\n"
+    )
+    assert output.read_text(encoding="utf-8") == (
+        f"proceed=true\nhead_sha={HEAD}\nreviewers={mode}\n"
     )
 
 
@@ -4292,7 +4571,7 @@ def test_the_check_run_is_neutral_and_holds_no_agent_text(
                 "- Risk level: medium\n"
                 "- Reviewers: single\n"
                 "- Engine: kiro_cli\n"
-                "- Not checked: 1 of 3 REVIEW.md checks\n"
+                "- Not checked: 1 of 5 REVIEW.md checks\n"
                 f"- Review comment: {PR_URL}#issuecomment-99\n"
                 f"- Workflow run: {RUN_URL}\n\n"
                 f"{ADVISORY}"
@@ -4433,6 +4712,14 @@ def test_publish_requests_changes_for_an_accepted_p1_or_p2_also_in_an_incomplete
             "kept 1 earlier change request, because this review is incomplete",
             False,
             id="incomplete",
+        ),
+        pytest.param(
+            STOPPED_AT_STAGE_1,
+            HEAD,
+            "kept 1 earlier change request, because this review stopped at stage 1, "
+            "the justification stage",
+            False,
+            id="stopped-at-stage-1",
         ),
         pytest.param(
             NOTHING_BLOCKS,
@@ -5154,6 +5441,127 @@ def test_validate_review_refuses_a_review_that_breaks_the_contract(
     )
 
 
+NOT_FROM_VERDICTS = "the stage 1 decision does not follow from the stage 1 verdicts"
+SPLIT_VERDICTS = {"reviewer-a": "justified", "reviewer-b": "not_justified"}
+
+
+@pytest.mark.parametrize(
+    ("reviewers", "changes", "message"),
+    [
+        pytest.param(
+            "single",
+            {"check_ids": ["J1", "A1", "A2", "A3"]},
+            "check_ids do not have the stage 1 checks",
+            id="no-j2-check",
+        ),
+        pytest.param(
+            "single",
+            {"justification": None},
+            "justification is not a stage 1 record",
+            id="no-stage-1-record",
+        ),
+        pytest.param(
+            "single",
+            {"justification": {**_stage_record(), "rule": "Why."}},
+            "justification is not a stage 1 record",
+            id="extra-stage-1-key",
+        ),
+        pytest.param(
+            "single",
+            {
+                "justification": _stage_record(
+                    decision="not_justified", verdicts={"reviewer-a": "justified"}
+                )
+            },
+            NOT_FROM_VERDICTS,
+            id="decision-against-the-verdict",
+        ),
+        pytest.param(
+            "single",
+            {"justification": _stage_record(verdicts=dict.fromkeys(REVIEWERS, "justified"))},
+            NOT_FROM_VERDICTS,
+            id="single-with-two-verdicts",
+        ),
+        pytest.param(
+            "panel",
+            {
+                "justification": _stage_record(
+                    verdicts={"reviewer-a": "justified", "reviewer-b": None}
+                )
+            },
+            NOT_FROM_VERDICTS,
+            id="justified-with-a-missing-verdict",
+        ),
+        pytest.param(
+            "panel",
+            {"justification": _stage_record(verdicts=SPLIT_VERDICTS)},
+            NOT_FROM_VERDICTS,
+            id="split-without-the-voter",
+        ),
+        pytest.param(
+            "panel",
+            {
+                "justification": _stage_record(
+                    verdicts={**SPLIT_VERDICTS, "vote-1": "not_justified"}
+                )
+            },
+            NOT_FROM_VERDICTS,
+            id="decision-against-the-voter",
+        ),
+        pytest.param(
+            "panel",
+            {"justification": _stage_record(verdicts=dict.fromkeys(SEATS[:3], "justified"))},
+            NOT_FROM_VERDICTS,
+            id="voter-without-a-split",
+        ),
+        pytest.param(
+            "single",
+            {"justification": {**_stage_record(), "panel": {}}},
+            "the stage 1 panel does not match the stage 1 verdicts",
+            id="stage-1-panel-without-the-seat",
+        ),
+        pytest.param(
+            "single",
+            {**STOPPED_AT_STAGE_1, "finding_ids": ["F1"], "rejected_finding_ids": ["F1"]},
+            "a review that stopped at stage 1 must have its decision as its only state, "
+            "and no finding",
+            id="stop-with-a-finding",
+        ),
+        pytest.param(
+            "single",
+            {**STOPPED_AT_STAGE_1, "result_states": ["incomplete"]},
+            "a review that stopped at stage 1 must have its decision as its only state, "
+            "and no finding",
+            id="stop-with-another-state",
+        ),
+        pytest.param(
+            "single",
+            {"result_states": ["not_justified"], "review_complete": False},
+            "not_justified is a state only of a review that stopped at stage 1",
+            id="not-justified-after-the-line-review",
+        ),
+        pytest.param(
+            "single",
+            {**STOPPED_AT_STAGE_1, "review_complete": True},
+            "review_complete does not match result_states",
+            id="complete-stop",
+        ),
+    ],
+)
+def test_validate_review_refuses_a_stage_1_record_that_breaks_the_rule(
+    github_review: ModuleType, reviewers: str, changes: dict[str, Any], message: str
+) -> None:
+    review = (_panel_review if reviewers == "panel" else _review)(**changes)
+
+    with pytest.raises(github_review.Stop) as caught:
+        github_review.validate_review(review, REPO, NUMBER, HEAD, "kiro_cli", reviewers)
+
+    assert (caught.value.code, caught.value.message) == (
+        1,
+        f"Blocked: review.json is invalid: {message}.",
+    )
+
+
 def test_validate_review_refuses_a_document_that_is_not_an_object(
     github_review: ModuleType,
 ) -> None:
@@ -5500,12 +5908,13 @@ def test_the_time_limits_hold_a_panel_run_at_the_default_seat_time(
     del inputs["step_timeout"]
     seat = pr_review.load_config(inputs)["step_timeout"]
     assert seat == pr_review.INPUTS["step_timeout"]["default"]
-    # The three panel phases run in sequence. Each phase can use the seat time,
-    # the shim slack and SETTLE_TIMEOUT.
+    # The panel phases run in sequence: two in stage 1 (the reviewers, then the
+    # voter if they do not agree) and three in the line review. Each phase can use
+    # the seat time, the shim slack and SETTLE_TIMEOUT.
     phase = seat + _TRANSPORT_SLACK + pr_review.SETTLE_TIMEOUT
     job = workflow["jobs"]["review"]
     step_minutes = _step(job, "Run the review")["timeout-minutes"]
-    assert step_minutes * 60 >= 3 * phase
+    assert step_minutes * 60 >= 5 * phase
     assert job["timeout-minutes"] > step_minutes
 
 
@@ -5869,6 +6278,7 @@ def test_run_the_review_names_the_policy_and_prints_one_line_for_each_seat(
 ) -> None:
     review = {
         "models": {"reviewer-a": "model-a", "reviewer-b": ""},
+        "justification": {"panel": {"reviewer-a": "valid report", "reviewer-b": "valid report"}},
         "panel": {"reviewer-a": "valid report", "reviewer-b": "no report: reason"},
     }
 
@@ -5882,8 +6292,10 @@ def test_run_the_review_names_the_policy_and_prints_one_line_for_each_seat(
         f" (the dispatched ref main), SHA-256 {digest}."
         " A REVIEW.md in the PR is evidence only, not policy.",
         "The CAO run completed.",
-        "reviewer-a (model model-a): valid report",
-        "reviewer-b (model CLI default): no report: reason",
+        "stage 1, reviewer-a (model model-a): valid report",
+        "stage 1, reviewer-b (model CLI default): valid report",
+        "line review, reviewer-a (model model-a): valid report",
+        "line review, reviewer-b (model CLI default): no report: reason",
     ]
     assert args[args.index(f"policy={policy}") - 1] == "--input"
 
