@@ -604,6 +604,45 @@ def test_real_path_related_with_default_lifecycle(tmp_path, scope):
     assert "neighbor [related]: Related synthetic steps (unconfirmed · by codex)" in block
 
 
+def test_agent_lessons_do_not_displace_hook_neighbours(tmp_path):
+    from cli_agent_orchestrator.services.memory_service import MemoryService
+
+    service = MemoryService(base_dir=tmp_path / "memory")
+    context = {
+        "terminal_id": "worker",
+        "session_name": "test",
+        "agent_profile": "synthetic-agent",
+        "provider": "codex",
+        "cwd": str(tmp_path),
+    }
+    for index in range(12):
+        asyncio.run(
+            service.store(
+                content="Deploy pipeline",
+                scope="agent",
+                memory_type="feedback",
+                key=f"agent-lesson-{index}",
+                terminal_context=context,
+            )
+        )
+    for key, content in (("primary", "Deploy"), ("neighbor", "Related steps")):
+        asyncio.run(
+            service.store(
+                content=content,
+                scope="global",
+                memory_type="reference",
+                key=key,
+                terminal_context=context,
+            )
+        )
+    with patch(
+        "cli_agent_orchestrator.services.memory_relationship_service.MemoryRelationshipService.active_targets_for",
+        return_value={"primary": ["neighbor"]},
+    ):
+        block = service.get_memory_context_v2(context, "Deploy pipeline")
+    assert "neighbor [related]: Related steps" in block
+
+
 def test_interactive_start_prompt_selects_task_free_notes(tmp_path):
     from cli_agent_orchestrator.services import memory_gateway, terminal_service
     from cli_agent_orchestrator.services.memory_service import MemoryService

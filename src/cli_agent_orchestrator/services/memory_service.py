@@ -6211,7 +6211,10 @@ class MemoryService:
         )
         neighbours: dict[str, list[Memory]] = {}
         enrich(collected)
-        ranked_candidates = rank_injection_candidates(collected, task_description[:1000])[:8]
+        hook_candidates = [
+            memory for memory in collected if memory.scope != MemoryScope.AGENT.value
+        ]
+        ranked_candidates = rank_injection_candidates(hook_candidates, task_description[:1000])[:8]
         grouped: dict[tuple[str, Optional[str]], list[Memory]] = {}
         for memory in ranked_candidates:
             if memory.source_kind == "native" and memory.scope != MemoryScope.AGENT.value:
@@ -6241,7 +6244,7 @@ class MemoryService:
         ]
         provider = terminal_context.get("provider") or "default"
         return build_injection_v2(
-            [memory for memory in collected if memory.scope != MemoryScope.AGENT.value],
+            hook_candidates,
             task_description[:1000],
             provider=provider,
             budget_chars=settings["budget_chars"].get(
