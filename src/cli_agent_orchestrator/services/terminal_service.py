@@ -763,6 +763,11 @@ def inject_memory_context(
         return frozen_memory + "\n\n" + first_message
 
     try:
+        from cli_agent_orchestrator.services.settings_service import (
+            get_memory_injection_v2_settings,
+        )
+
+        v2 = get_memory_injection_v2_settings()["mode"] == "v2"
         if remote_memory_url():
             # The operator's local kill switch (#1071) is enforced inside
             # memory_context_for_terminal itself, which is the single choke
@@ -770,7 +775,11 @@ def inject_memory_context(
             # three provider memory plugins — so there is nothing to check here.
             context = memory_context_for_terminal(
                 terminal_id,
-                task_description=first_message[:200],
+                task_description=first_message[:1000] if v2 else first_message[:200],
+            )
+        elif v2:
+            context = MemoryService().get_memory_context_v2_for_terminal(
+                terminal_id, first_message[:1000]
             )
         else:
             context = MemoryService().get_curated_memory_context(

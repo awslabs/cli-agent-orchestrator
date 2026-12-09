@@ -957,6 +957,39 @@ def is_memory_injection_write_project_files_enabled() -> bool:
     return _memory_injection_flag("write_project_files")
 
 
+def get_memory_injection_v2_settings() -> dict:
+    """Read opt-in v2 settings; malformed persisted values fail closed."""
+    from cli_agent_orchestrator.services.memory_injection_v2 import PROVIDER_BUDGETS
+
+    raw = get_memory_settings().get("injection", {})
+    if not isinstance(raw, dict):
+        raw = {}
+    budgets = raw.get("budget_chars")
+    if not isinstance(budgets, dict):
+        budgets = {}
+    budgets = {
+        provider: amount if type(amount) is int and 128 <= amount <= 20000 else default
+        for provider, default in PROVIDER_BUDGETS.items()
+        for amount in [budgets.get(provider)]
+    }
+    rules = raw.get("pinned_rules")
+    if (
+        not isinstance(rules, list)
+        or len(rules) > 6
+        or any(
+            not isinstance(rule, str) or not rule.strip() or len(rule) > 300 or "\n" in rule
+            for rule in rules
+        )
+    ):
+        rules = []
+    return {
+        "mode": "v2" if raw.get("mode") == "v2" else "v1",
+        "budget_chars": budgets,
+        "lessons": raw.get("lessons") is True,
+        "pinned_rules": rules,
+    }
+
+
 def get_vault_config(*, canonicalize: bool = True):
     """Load the validated ``memory.vault`` object with a disable-only env gate.
 
@@ -1450,7 +1483,38 @@ def set_memory_setting(key: str, value: Any) -> Dict[str, Any]:
                 f"ranking.default_sort must be one of {sorted(DEFAULT_SORT_VALUES)}, got {value!r}"
             )
         coerced = value
-    elif key.startswith("injection.") and key.split(".", 1)[1] in MEMORY_INJECTION_DEFAULTS:
+    elif key == "injection.mode":
+        if value not in ("v1", "v2") or not isinstance(value, str):
+            raise ValueError("injection.mode must be v1 or v2")
+        coerced = value
+    elif key == "injection.budget_chars":
+        from cli_agent_orchestrator.services.memory_injection_v2 import PROVIDER_BUDGETS
+
+        defaults = PROVIDER_BUDGETS
+        if not isinstance(value, dict) or any(
+            provider not in defaults or type(amount) is not int or not 128 <= amount <= 20000
+            for provider, amount in value.items()
+        ):
+            raise ValueError(
+                "injection.budget_chars must map known providers to integers 128..20000"
+            )
+        coerced = value
+    elif key == "injection.pinned_rules":
+        if (
+            not isinstance(value, list)
+            or len(value) > 6
+            or any(
+                not isinstance(rule, str) or not rule.strip() or len(rule) > 300 or "\n" in rule
+                for rule in value
+            )
+        ):
+            raise ValueError(
+                "injection.pinned_rules must contain at most 6 one-line rules (300 chars each)"
+            )
+        coerced = value
+    elif key == "injection.lessons" or (
+        key.startswith("injection.") and key.split(".", 1)[1] in MEMORY_INJECTION_DEFAULTS
+    ):
         if not isinstance(value, bool):
             raise ValueError(f"{key} must be a bool")
         coerced = value

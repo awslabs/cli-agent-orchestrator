@@ -811,6 +811,27 @@ Exactly-once tracking is in-process. If `cao-server` restarts while a provider
 session survives, the next CAO-delivered message can prepend the memory block
 again; no durable marker is written to the provider session.
 
+`memory.injection.mode` defaults to `v1`, preserving the existing block exactly.
+Set it to `v2` for a small task-ranked index in each terminal's first message:
+a reference-data preamble, up to six explicit standing rules, eight short hooks
+ranked against the first 1,000 characters of the task, up to two related notes,
+and an optional agent feedback slot (at most five lines and 600 characters).
+It does not create reminders or write project files. A rule is text the operator
+explicitly placed in `memory.injection.pinned_rules`; memory notes are never
+promoted into rules based on their type or source alone. A note written by a
+different provider is marked unconfirmed in the task index. Notes tagged
+`provider-import` do not enter any slot until they have an access count above zero;
+explicitly tagged `kind=state` notes are excluded. There is no persisted `kind`
+field yet, so unlabelled state notes cannot reliably be identified.
+
+`memory.injection.pinned_rules` defaults to `[]` and accepts up to six single-line
+strings of at most 300 characters each. `memory.injection.lessons` defaults to
+`false`; feedback is included when this setting or `memory.learning_enabled` is
+true. `memory.injection.budget_chars` is a provider budget map with defaults
+`claude_code=3000`, `codex=3000`, `kiro_cli=2000`, `default=2400`; it includes
+the entire memory block and lessons. Invalid persisted v2 settings use safe
+defaults, and an invalid mode uses `v1`. These options do not change v1 output.
+
 Provider project-file writes are disabled by default because `.claude/CLAUDE.md`,
 `AGENTS.md`, and Kiro steering files can be tracked and accidentally committed.
 Set `memory.injection.write_project_files=true` to restore the legacy writes.

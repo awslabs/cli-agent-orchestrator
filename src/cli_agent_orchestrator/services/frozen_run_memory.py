@@ -76,8 +76,10 @@ def _resolve_live(terminal_id: str, task_description: str) -> str:
     same try/except the live path already applies before persisting or returning.
     """
     from cli_agent_orchestrator.services.memory_gateway import memory_context_for_terminal
+    from cli_agent_orchestrator.services.settings_service import get_memory_injection_v2_settings
 
-    return memory_context_for_terminal(terminal_id, task_description=task_description[:200])
+    length = 1000 if get_memory_injection_v2_settings()["mode"] == "v2" else 200
+    return memory_context_for_terminal(terminal_id, task_description=task_description[:length])
 
 
 def frozen_memory_for(

@@ -11783,6 +11783,8 @@ class InternalMemoryForgetRequest(BaseModel):
 class InternalMemoryInjectionRequest(BaseModel):
     terminal_context: InternalMemoryContext
     budget_chars: int = Field(default=3000, ge=0, le=20000)
+    mode: Literal["v1", "v2"] = "v1"
+    task_description: str = Field(default="", max_length=1000)
 
 
 @app.post("/internal/memory/store")
@@ -11948,10 +11950,12 @@ async def internal_memory_context(
 ) -> Dict[str, str]:
     """Build the startup memory block for a terminal owned by another node."""
     _require_memory_enabled()
-    context = _get_memory_service().get_memory_context(
-        body.terminal_context.model_dump(exclude_none=True),
-        budget_chars=body.budget_chars,
-    )
+    service = _get_memory_service()
+    terminal_context = body.terminal_context.model_dump(exclude_none=True)
+    if body.mode == "v2":
+        context = service.get_memory_context_v2(terminal_context, body.task_description)
+    else:
+        context = service.get_memory_context(terminal_context, budget_chars=body.budget_chars)
     return {"context": context}
 
 
