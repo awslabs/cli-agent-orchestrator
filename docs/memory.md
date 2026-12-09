@@ -830,6 +830,9 @@ to four scopes, or 192 native notes in total. This is narrower than a full
 scan of the store: an older note whose body matches the task but whose key
 and tags do not match cannot be selected.
 Vault candidates remain independently capped.
+V2 does not emit the v1 vault injection clip/redaction counters or the
+per-scope exclusion summary; use recall or vault diagnostics to inspect
+visibility when auditing v2 results.
 Related notes follow active `relates_to` edges, falling back to legacy
 `related_keys`, even when lifecycle checks are disabled. Cross-key supersede
 exclusion requires `memory.lifecycle.enabled=true`.
