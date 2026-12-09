@@ -111,6 +111,34 @@ def test_control_characters_in_filename_cannot_forge_entry(svc, source):
     assert not svc.get_wiki_path("global", None, "safe-note").exists()
 
 
+def test_legacy_reserved_tag_without_provider_provenance_stays_ordinary(svc):
+    asyncio.run(
+        svc.store(
+            "Legacy guidance",
+            scope="global",
+            key="legacy",
+            tags="provider-import",
+            _allow_provider_import=True,
+        )
+    )
+    context = {"terminal_id": "synthetic-terminal", "cwd": str(Path(svc.base_dir))}
+    assert "Legacy guidance" in svc.get_memory_context(context)
+    asyncio.run(
+        svc.store(
+            "Corrected guidance",
+            scope="global",
+            key="legacy",
+            tags="mine",
+            terminal_context={"provider": "codex"},
+        )
+    )
+    with svc._get_db_session() as db:
+        row = db.query(MemoryMetadataModel).filter_by(key="legacy").one()
+        assert row.source_provider == "codex"
+        assert row.tags == "mine"
+    assert "Corrected guidance" in svc.get_memory_context(context)
+
+
 def test_hardlink_is_rejected(svc, source, tmp_path):
     outside = tmp_path / "outside.md"
     outside.write_text("Synthetic external note", encoding="utf-8")

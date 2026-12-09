@@ -1197,6 +1197,18 @@ class MemoryService:
                     imported_update = bool(
                         imported_header and has_provider_import_tag(imported_header.group("tags"))
                     )
+                    if imported_update:
+                        from cli_agent_orchestrator.clients.database import MemoryMetadataModel
+
+                        with self._get_db_session() as db:
+                            row = (
+                                db.query(MemoryMetadataModel)
+                                .filter_by(
+                                    key=key, scope=scope, scope_id=scope_id, source_kind="native"
+                                )
+                                .first()
+                            )
+                            imported_update = row is None or row.source_provider == "claude_code"
                     if not imported_update:
                         from cli_agent_orchestrator.clients.database import MemoryMetadataModel
 

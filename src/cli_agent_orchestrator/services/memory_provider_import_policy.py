@@ -34,6 +34,8 @@ def eligible_for_start_note(service: MemoryService, memory: Memory) -> bool:
                 )
                 .first()
             )
-            return row is not None and row.access_count > 0
+            return row is not None and (
+                row.source_provider != "claude_code" or row.access_count > 0
+            )
     except Exception:
         return False
