@@ -812,6 +812,15 @@ session survives, the next CAO-delivered message can prepend the memory block
 again; no durable marker is written to the provider session.
 
 `memory.injection.mode` defaults to `v1`, preserving the existing block exactly.
+Set `memory.injection.mode` to `v2` for a small task-ranked index in each
+terminal's first message:
+a reference-data preamble, up to six explicit standing rules, up to eight short
+hook lines ranked against the first 1,000 characters of the task (including at
+most two related notes, which use hook slots),
+and an optional agent feedback slot (at most five lines and 600 characters).
+V2 does not dispatch to a context-manager curator: a configured
+`memory_manager` is not consulted for this selection.
+
 For a remote memory owner, upgrade both the worker and the owner before opting
 into v2. An older owner ignores the new mode and task fields and returns a v1
 block; the worker may inject that v1 block without reporting a version mismatch.
@@ -819,26 +828,24 @@ With `CAO_MEMORY_API_URL` set, the worker sends its terminal context, v2 mode,
 and the first 1,000 characters of the task to the owner. The owner's v2
 settings govern pinned rules, provider budgets, and lessons; the worker's
 local values for those settings are ignored.
-Set it to `v2` for a small task-ranked index in each terminal's first message:
-a reference-data preamble, up to six explicit standing rules, up to eight short
-hook lines ranked against the first 1,000 characters of the task (including at
-most two related notes, which use hook slots),
-and an optional agent feedback slot (at most five lines and 600 characters).
-V2 does not dispatch to a context-manager curator: a configured
-`memory_manager` is not consulted for this selection.
-For interactive launches without a task, hooks and lessons rank the newest
-24 notes in each scope by access count then recency; older heavily used notes
-are not considered. With a task, v2 reads at most 48 indexed native notes
-per scope: the newest 24 and up to 24 older notes ranked by rare matching
-words (at least three characters and not all digits) in their indexed keys
-or tags. Tags also contribute to the final hook ranking. A launch checks up
-to four scopes: 192 indexed candidates plus up to 16 related-note reads
-(at most two for each of the top eight hooks). This is narrower than a full
-scan of the store: an older note whose body matches the task but whose key
-and tags do not match cannot be selected.
+
+Selection limits:
+
+- For interactive launches without a task, hooks and lessons rank the newest
+  24 notes in each scope by access count then recency; older heavily used notes
+  are not considered.
+- With a task, v2 reads at most 48 indexed native notes per scope: the newest
+  24 and up to 24 older notes ranked by rare matching words (at least three
+  characters and not all digits) in their indexed keys or tags. Tags also
+  contribute to the final hook ranking. A launch checks up to four scopes:
+  192 indexed candidates plus up to 16 related-note reads (at most two for
+  each of the top eight hooks).
+- This is narrower than a full scan of the store: an older note whose body
+  matches the task but whose key and tags do not match cannot be selected.
+  Vault candidates remain independently capped.
+
 Scripts without spaces, including Chinese and Japanese, are tokenized as one
 run rather than segmented into separate words.
-Vault candidates remain independently capped.
 V2 does not emit the v1 vault injection clip/redaction counters or the
 per-scope exclusion summary; use recall or vault diagnostics to inspect
 visibility when auditing v2 results.
