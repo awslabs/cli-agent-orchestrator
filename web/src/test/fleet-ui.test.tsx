@@ -110,7 +110,7 @@ describe('FleetWorkers', () => {
     const detail = vi.spyOn(api, 'getFleetWorker').mockResolvedValue({
       worker_id: 'a1b2c3d4',
       lease: null,
-      terminal: { id: 't1', name: 'dev', session_name: 's', agent_profile: 'developer', provider: 'claude_code', status: 'completed', ephemeral: true },
+      terminal: { id: 't1', name: 'dev', session_name: 's', agent_profile: 'developer', provider: 'claude_code', status: 'completed' },
       terminal_error: null,
       last_output: '\x1b[32mall tests pass\x1b[0m',
     })
@@ -120,7 +120,6 @@ describe('FleetWorkers', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Details' }))
     await waitFor(() => expect(detail).toHaveBeenCalledWith('a1b2c3d4'))
     expect(await screen.findByText('all tests pass')).toBeInTheDocument()
-    expect(screen.getByText('ephemeral')).toBeInTheDocument()
     expect(screen.getByText(/not in the broker's ledger/)).toBeInTheDocument()
   })
 

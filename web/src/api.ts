@@ -788,7 +788,6 @@ export interface FleetWorkerDetail {
   worker_id: string
   lease: FleetWorker | null
   terminal: {
-    ephemeral?: boolean
     id: string
     name: string | null
     session_name: string | null
