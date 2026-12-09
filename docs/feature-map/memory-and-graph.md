@@ -10,8 +10,8 @@ Vault-bound notes use the configured vault instead of native wiki files. See
 
 ## How a user reaches it
 
-Use `cao memory store`, `cao memory recall`, `cao memory export` and
-`cao memory import`. The provider importer is opt-in via
+Use the MCP tools `memory_store` and `memory_recall` for notes, and the
+`cao memory export` and `cao memory import` CLI commands for bundles. The provider importer is opt-in via
 `--format claude_code_auto_memory` and supports `--scope global|project|federated`
 and `--conflict skip` only.
 
@@ -31,9 +31,11 @@ isolated test home.
 
 ## What usually lies
 
-An OKF export of a provider import contains `provider-import`, but importing
-that OKF bundle strips the reserved tag with a warning and creates ordinary
-memory. A successful `--conflict replace` discards the old note and its access
-history; a rejected replace must leave both intact. The provider importer
+An OKF export of a provider import contains `provider-import`. Re-importing
+as a new key or with `--conflict replace` strips that tag with a warning and creates
+ordinary memory; merging into an existing import retains the tag and provenance.
+A successful replace creates a new note with a new row ID and zeroed access history,
+clears its provenance, and purges its typed relationships; a rejected replace must
+leave all of those intact. The provider importer
 reports how many files it skipped beyond the 500-file limit, while retaining
 the first 500 as its candidate set.
