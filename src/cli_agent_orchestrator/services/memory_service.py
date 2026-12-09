@@ -108,6 +108,20 @@ def _topic_header_match(preamble: str) -> Optional[re.Match[str]]:
     )
 
 
+def _topic_header_tags(preamble: str) -> Optional[str]:
+    header = _topic_header_match(preamble)
+    if header:
+        return header.group("tags")
+    lines = preamble.splitlines()
+    if not lines:
+        return None
+    header_line = lines[1] if lines[0].startswith("# ") and len(lines) > 1 else lines[0]
+    if not header_line.startswith("<" + "!-- id: "):
+        return None
+    tags_match = re.search(r"\| tags: (.*?) -->", header_line)
+    return tags_match.group(1) if tags_match else None
+
+
 def _version_header_metadata(preamble: str) -> list[tuple[int, re.Match[str]]]:
     import json
 
@@ -1093,7 +1107,7 @@ class MemoryService:
 
         if (
             not _allow_provider_import
-            and "provider-import" in tags.lower()
+            and re.search(r"(?<![\w-])provider-import(?![\w-])", tags, re.I)
             and ("-->" in tags or len(tags.splitlines()) > 1)
         ):
             raise ValueError("tags cannot contain a provider-import header marker")
@@ -2567,8 +2581,9 @@ class MemoryService:
 
     @staticmethod
     def _tags_from_file(content: str) -> str:
-        m = re.search(r"\| tags: (.*?) -->", content)
-        return normalize_memory_tags(m.group(1)) if m else ""
+        preamble = content.split("\n## ", 1)[0]
+        tags = _topic_header_tags(preamble)
+        return normalize_memory_tags(tags) if tags is not None else ""
 
     # -------------------------------------------------------------------------
     # Cross-references (See-Also)
@@ -5356,8 +5371,11 @@ class MemoryService:
         memory_id = id_match.group(1) if id_match else str(uuid.uuid4())
 
         # Extract tags from comment
-        tags_match = re.search(r"\| tags: (.*?) -->", file_content)
-        tags = normalize_memory_tags(tags_match.group(1)) if tags_match else entry.get("tags", "")
+        preamble = file_content.split("\n## ", 1)[0]
+        header_tags = _topic_header_tags(preamble)
+        tags = (
+            normalize_memory_tags(header_tags) if header_tags is not None else entry.get("tags", "")
+        )
 
         # Extract scope from comment
         scope_match = re.search(r"scope: (\S+)", file_content)

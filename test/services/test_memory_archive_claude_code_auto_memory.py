@@ -380,6 +380,10 @@ def test_store_rejects_import_tag_header_marker(svc, tags):
         "a-->b,provider-import -->c",
         "a\n| tags: provider-import",
         "a\n| tags: provider-import -->",
+        "a\r| tags: provider-import",
+        "a\x85| tags: provider-import",
+        "a\u2028| tags: provider-import",
+        "a\rprovider-import",
     ],
 )
 def test_store_rejects_hidden_import_tag(svc, tags):
@@ -392,6 +396,73 @@ def test_ordinary_tags_without_import_word_remain_visible(svc, tags):
     asyncio.run(svc.store("Ordinary guidance", scope="global", key="ordinary", tags=tags))
     context = {"terminal_id": "test-terminal", "cwd": str(Path(svc.base_dir))}
     assert "Ordinary guidance" in svc.get_memory_context(context)
+
+
+@pytest.mark.parametrize("tags", ["my-provider-imports -->", "not-provider-import\nx"])
+def test_nonreserved_import_substrings_remain_storable(svc, tags):
+    asyncio.run(svc.store("Ordinary guidance", scope="global", key="ordinary", tags=tags))
+
+
+@pytest.mark.parametrize("tags", ["a\nb", "a\rb"])
+def test_body_tag_marker_cannot_hide_ordinary_note_after_update(svc, tags):
+    body = "Ordinary guidance delta\n" + "<" + "!-- x | tags: provider-import -->"
+    asyncio.run(svc.store(body, scope="global", key="ordinary", tags=tags))
+    asyncio.run(svc.store("Later edit epsilon", scope="global", key="ordinary", tags="mine"))
+    context = {"terminal_id": "test-terminal", "cwd": str(Path(svc.base_dir))}
+    assert "Later edit epsilon" in svc.get_memory_context(context)
+
+
+def test_claude_authored_ordinary_note_does_not_become_imported(svc):
+    asyncio.run(
+        svc.store(
+            "Ordinary guidance",
+            scope="global",
+            key="ordinary",
+            tags="author",
+            terminal_context={"provider": "claude_code"},
+        )
+    )
+    updated = asyncio.run(
+        svc.store(
+            "Later edit",
+            scope="global",
+            key="ordinary",
+            tags="mine",
+            terminal_context={"provider": "codex"},
+        )
+    )
+    assert updated.tags == "mine"
+    with svc._get_db_session() as db:
+        row = db.query(MemoryMetadataModel).filter_by(key="ordinary").one()
+        assert row.source_provider == "codex"
+        assert row.tags == "mine"
+    context = {"terminal_id": "test-terminal", "cwd": str(Path(svc.base_dir))}
+    assert "Later edit" in svc.get_memory_context(context)
+    with pytest.raises(ValueError, match="reserved"):
+        asyncio.run(
+            svc.store("Forbidden", scope="global", key="ordinary", tags="a,provider-import")
+        )
+
+
+def test_imported_header_restores_missing_provider_row(svc, source):
+    note(source, "fresh", "Imported guidance")
+    import_notes(svc, source)
+    with svc._get_db_session() as db:
+        db.query(MemoryMetadataModel).filter_by(key="fresh").delete()
+        db.commit()
+    asyncio.run(
+        svc.store(
+            "Agent correction",
+            scope="global",
+            key="fresh",
+            tags="",
+            terminal_context={"provider": "codex"},
+        )
+    )
+    with svc._get_db_session() as db:
+        row = db.query(MemoryMetadataModel).filter_by(key="fresh").one()
+        assert row.source_provider == "claude_code"
+        assert row.tags == "provider-import"
 
 
 @pytest.mark.parametrize("tags", ["x\ny", "x\u2028y", "x -->"])
