@@ -85,11 +85,15 @@ def test_superseded_state_and_section_caps():
 
 
 def test_lessons_separate_and_capped_inside_total_budget():
-    lessons = [note(f"lesson-{index}", "x" * 300, memory_type="feedback") for index in range(8)]
+    lessons = [
+        note(f"lesson-{index}", "task " + "x" * 30, memory_type="feedback") for index in range(8)
+    ]
     block = build_injection_v2([], "task", lessons=lessons, budget_chars=800)
     assert len(block) <= 800
-    if "## Your lessons" in block:
-        assert len(block.split("## Your lessons\n", 1)[1].split("\n</cao-memory>")[0]) <= 600
+    assert "## Your lessons" in block
+    lesson_section = block.split("## Your lessons\n", 1)[1].split("\n</cao-memory>")[0]
+    assert len(lesson_section) <= 600
+    assert len(lesson_section.splitlines()) == 5
     assert "## Your lessons" not in build_injection_v2(
         [], "task", lessons=lessons, include_lessons=False
     )
