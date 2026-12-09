@@ -847,6 +847,18 @@ def test_dry_run_and_real_import_agree_on_cross_tier_rejections(svc, source, mon
     assert result.errors == {"blocked.md": "cross-tier collision"}
 
 
+def test_dry_run_and_real_import_reject_disabled_memory(svc, source, monkeypatch):
+    from cli_agent_orchestrator.services import memory_service
+    from cli_agent_orchestrator.services.memory_service import MemoryDisabledError
+
+    note(source, "disabled", "Synthetic disabled memory")
+    monkeypatch.setattr(memory_service, "_is_memory_enabled", lambda: False)
+    for dry_run in (True, False):
+        with pytest.raises(MemoryDisabledError):
+            import_notes(svc, source, dry_run=dry_run)
+    assert not svc.get_wiki_path("global", None, "disabled").exists()
+
+
 def test_repair_restores_import_provenance_without_exposing_unused_note(svc, source):
     from cli_agent_orchestrator.services.memory_reconciliation import MemoryReconciliationService
 
@@ -879,6 +891,32 @@ def test_repair_restores_import_provenance_without_exposing_unused_note(svc, sou
     recalled = asyncio.run(svc.recall(query="Repaired synthetic provider guidance", scope="global"))
     assert any(memory.key == "repair-tip" for memory in recalled)
     assert "Repaired synthetic provider guidance" in svc.get_memory_context(context)
+
+
+def test_repair_tag_without_marker_is_not_provider_provenance(svc):
+    from cli_agent_orchestrator.services.memory_reconciliation import MemoryReconciliationService
+
+    asyncio.run(
+        svc.store(
+            "Synthetic note without source marker",
+            scope="global",
+            key="tag-only",
+            tags="provider-import",
+            _allow_provider_import=True,
+        )
+    )
+    path = svc.get_wiki_path("global", None, "tag-only")
+    path.write_text(
+        path.read_text(encoding="utf-8").replace(PROVIDER_IMPORT_MARKER + "\n", ""),
+        encoding="utf-8",
+    )
+    assert PROVIDER_IMPORT_MARKER not in path.read_text(encoding="utf-8")
+    with svc._get_db_session() as db:
+        db.query(MemoryMetadataModel).filter_by(key="tag-only").delete()
+        db.commit()
+    assert MemoryReconciliationService(svc.base_dir, svc._db_engine).apply().counts["repaired"] == 1
+    with svc._get_db_session() as db:
+        assert db.query(MemoryMetadataModel).filter_by(key="tag-only").one().source_provider is None
 
 
 @pytest.mark.parametrize("model_drops_marker", [False, True])
