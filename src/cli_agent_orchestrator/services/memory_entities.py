@@ -375,36 +375,38 @@ def _map_entities_sync(
     conditions = []
     parameters: dict[str, Any] = {}
     if scope is not None:
-        conditions.append("scope=:scope")
+        conditions.append("m.scope=:scope")
         parameters["scope"] = scope
     if entity_id is not None:
-        conditions.append("entity_id=:entity_id")
+        conditions.append("m.entity_id=:entity_id")
         parameters["entity_id"] = entity_id
     elif kind is not None:
-        conditions.append("entity_id LIKE :kind_prefix")
+        conditions.append("m.entity_id LIKE :kind_prefix")
         parameters["kind_prefix"] = f"{kind}:%"
     native_dirs, native_bindings, max_body_chars, vault_config = service._resolve_sources(
         None, terminal_context, scan_all=False
     )
     allowed_scopes = []
     if service.base_dir / "global" in native_dirs:
-        allowed_scopes.append("scope='global'")
+        allowed_scopes.append("m.scope='global'")
         private_ids = service._private_recall_scope_ids(terminal_context, False)
         for private_scope in ("session", "agent"):
             if private_scope not in private_ids:
-                allowed_scopes.append(f"scope='{private_scope}'")
+                allowed_scopes.append(f"m.scope='{private_scope}'")
             elif private_ids[private_scope] is not None:
-                allowed_scopes.append(f"(scope='{private_scope}' AND scope_id=:{private_scope}_id)")
+                allowed_scopes.append(
+                    f"(m.scope='{private_scope}' AND m.scope_id=:{private_scope}_id)"
+                )
                 parameters[f"{private_scope}_id"] = private_ids[private_scope]
     if service.base_dir / "federated" in native_dirs:
-        allowed_scopes.append("scope='federated'")
+        allowed_scopes.append("m.scope='federated'")
     project_dirs = [
         directory
         for directory in native_dirs
         if directory not in {service.base_dir / "global", service.base_dir / "federated"}
     ]
     for index, directory in enumerate(project_dirs):
-        allowed_scopes.append(f"(scope='project' AND scope_id=:project_{index})")
+        allowed_scopes.append(f"(m.scope='project' AND m.scope_id=:project_{index})")
         parameters[f"project_{index}"] = directory.name
     conditions.append("(" + " OR ".join(allowed_scopes) + ")" if allowed_scopes else "1=0")
     where_clause = " WHERE " + " AND ".join(conditions) if conditions else ""
@@ -435,10 +437,12 @@ def _map_entities_sync(
         rows = (
             db.execute(
                 text(
-                    "SELECT scope, scope_id, key, entity_id, origin, status "
-                    "FROM memory_mentions"
+                    "SELECT m.scope, m.scope_id, m.key, m.entity_id, m.origin, m.status, "
+                    "e.kind AS entity_kind, e.label AS entity_label "
+                    "FROM memory_mentions AS m LEFT JOIN memory_entities AS e "
+                    "ON e.entity_id=m.entity_id"
                     + where_clause
-                    + " ORDER BY scope, scope_id, key, entity_id"
+                    + " ORDER BY m.scope, m.scope_id, m.key, m.entity_id"
                 ),
                 parameters,
             )
@@ -576,6 +580,9 @@ def _map_entities_sync(
         entity_kind, label = parse_entity_id(identifier)
         if kind is not None and kind != entity_kind:
             continue
+        stored_kind, stored_label = mentions[0]["entity_kind"], mentions[0]["entity_label"]
+        if (stored_kind, stored_label) == (entity_kind, label):
+            entity_kind, label = stored_kind, stored_label
         entities.append(
             {
                 "entity_id": identifier,

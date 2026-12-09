@@ -351,6 +351,8 @@ For ordinary native notes, map work is linear in the selected index entries
 plus candidate mentions: each note's safe file path and parseability are checked
 before aggregation. Vault mappings, migration receipts, lifecycle and curator
 checks use the full exact-key read policy instead.
+Entity kind and label are read from the derived entity table only when they
+match the validated mention ID; stale metadata falls back to that ID.
 That fallback runs off the event loop and costs about 1.8 ms per note (about
 18 seconds for 10,000 notes). Any migration receipt, an enabled vault config,
 enabled lifecycle checks or the curator role triggers it.

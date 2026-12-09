@@ -389,6 +389,33 @@ def test_map_only_reads_hubs_for_returned_entities(tmp_path, isolated_memory_db,
     assert page_reads == ["entity-pr-42"]
 
 
+def test_map_reads_entity_metadata_and_ignores_stale_label(
+    tmp_path, isolated_memory_db, monkeypatch
+):
+    from sqlalchemy import event
+
+    _enable(monkeypatch)
+    service = MemoryService(base_dir=tmp_path, db_engine=isolated_memory_db)
+    asyncio.run(service.store("PR #42", scope="global", key="synthetic"))
+    with isolated_memory_db.begin() as connection:
+        connection.execute(
+            text("UPDATE memory_entities SET kind='repo', label='stale' WHERE entity_id='pr:42'")
+        )
+    queries = []
+
+    def record_query(connection, cursor, statement, parameters, context, executemany):
+        queries.append(statement)
+
+    event.listen(isolated_memory_db, "before_cursor_execute", record_query)
+    try:
+        result = asyncio.run(service.entity_map())
+    finally:
+        event.remove(isolated_memory_db, "before_cursor_execute", record_query)
+    assert result["entities"][0]["label"] == "42"
+    assert result["counts_by_kind"] == {"pr": 1}
+    assert any("JOIN memory_entities" in query for query in queries)
+
+
 def test_entity_metadata_updates_only_affected_identifiers(
     tmp_path, isolated_memory_db, monkeypatch
 ):
