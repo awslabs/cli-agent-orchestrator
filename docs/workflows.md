@@ -303,6 +303,12 @@ state, exiting 0 on `completed` and 1 on `failed`/`cancelled`. Because the id is
 before the run finishes, the run is addressable (`status`, `wait`, `result`, `cancel`) for
 its whole life.
 
+Asynchronous submissions can wait for background-drive capacity: the concurrent background-drive
+limit is fixed at 12 (`WORKFLOW_MAX_CONCURRENT_BACKGROUND_DRIVES`). While waiting, a run reports
+`running` even though it has not started executing. If a competing script resume still holds its
+claim after 30 seconds, the waiting drive releases its capacity without marking the run failed.
+If that resume later fails, the run stays `running` without executing; cancel or resume it to recover.
+
 Three shapes:
 
 | Invocation | Behavior |
@@ -580,10 +586,6 @@ audit log. Each one is logged at INFO by the server; that is the trail.
 ## CLI reference
 
 All sixteen verbs live under `cao workflow`.
-
-Asynchronous submissions can wait for background-drive capacity: the concurrent background-drive
-limit is fixed at 12 (`WORKFLOW_MAX_CONCURRENT_BACKGROUND_DRIVES`). While waiting, a run reports
-`running` even though its process has not started.
 
 | Verb | Flags | Description |
 | --- | --- | --- |

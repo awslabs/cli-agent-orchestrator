@@ -7850,9 +7850,12 @@ async def _run_in_background(
                     and not script_record.cancelled
                 ):
                     if asyncio.get_running_loop().time() >= claim_deadline:
-                        raise TimeoutError(
-                            f"background workflow run '{run_id}' resume claim timed out"
+                        logger.warning(
+                            "background workflow run '%s' resume claim wait timed out; "
+                            "releasing background capacity without settling the run",
+                            run_id,
                         )
+                        return
                     await asyncio.sleep(0.05)
                 try:
                     row = workflow_journal.get_run(run_id)
