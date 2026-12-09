@@ -149,6 +149,24 @@ def test_same_entity_two_private_scopes_only_visible_to_each_caller(
         assert [mention["key"] for mention in detail["mentions"]] == [f"note-{name}"]
 
 
+def test_context_free_map_counts_same_key_in_two_sessions(tmp_path, isolated_memory_db, monkeypatch):
+    _enable(monkeypatch)
+    service = MemoryService(base_dir=tmp_path, db_engine=isolated_memory_db)
+    for session_name in ("alpha", "beta"):
+        asyncio.run(
+            service.store(
+                "PR #42",
+                scope="session",
+                key="shared",
+                terminal_context={"session_name": session_name},
+            )
+        )
+    summary = asyncio.run(service.entity_map())
+    assert summary["entities"][0]["mention_count"] == 2
+    detail = asyncio.run(service.entity_map(entity_id="pr:42"))
+    assert {row["scope_id"] for row in detail["mentions"]} == {"alpha", "beta"}
+
+
 def test_forget_clears_mentions(tmp_path, isolated_memory_db, monkeypatch):
     _enable(monkeypatch)
     service = MemoryService(base_dir=tmp_path, db_engine=isolated_memory_db)

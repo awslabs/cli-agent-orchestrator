@@ -512,6 +512,7 @@ def _map_entities_sync(
                     service.read_exact_key(
                         row["key"],
                         scope=row["scope"],
+                        scope_id=row["scope_id"] or None,
                         terminal_context=terminal_context,
                         record_access=False,
                         index_cache=index_cache,
