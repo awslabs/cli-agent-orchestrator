@@ -836,6 +836,8 @@ to four scopes: 192 indexed candidates plus up to 16 related-note reads
 (at most two for each of the top eight hooks). This is narrower than a full
 scan of the store: an older note whose body matches the task but whose key
 and tags do not match cannot be selected.
+Scripts without spaces, including Chinese and Japanese, are tokenized as one
+run rather than segmented into separate words.
 Vault candidates remain independently capped.
 V2 does not emit the v1 vault injection clip/redaction counters or the
 per-scope exclusion summary; use recall or vault diagnostics to inspect

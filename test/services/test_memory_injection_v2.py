@@ -10,6 +10,8 @@ import pytest
 from cli_agent_orchestrator.services.memory_injection_v2 import (
     build_injection_v2,
     imported_unused,
+    rank_injection_candidates,
+    select_index_candidates,
 )
 from cli_agent_orchestrator.services.settings_service import get_memory_injection_v2_settings
 
@@ -205,6 +207,25 @@ def test_older_slots_prefer_rare_key_and_index_tags():
     )
     assert rare in selected and tagged in selected
     assert selected.index(rare) < selected.index(generic[0])
+
+
+def test_unicode_tokens_match_whole_words_not_ascii_fragments():
+    matching = note("prüfen", "check synthetic fixture")
+    fragment = note("fragment", "fen")
+    assert rank_injection_candidates([fragment, matching], "prüfen") == [matching]
+    newest = [(None, "", {"key": f"recent-{index}"}) for index in range(24)]
+    matching_entry = (None, "", {"key": "prüfen", "tags": ""})
+    fragment_entry = (None, "", {"key": "fen", "tags": ""})
+    assert select_index_candidates(newest + [fragment_entry, matching_entry], "prüfen", 48) == (
+        newest + [matching_entry]
+    )
+
+
+def test_mixed_chinese_task_uses_ascii_word_without_crashing():
+    matching = note("api", "synthetic deployment")
+    assert rank_injection_candidates([note("other", "synthetic"), matching], "部署 api") == [
+        matching
+    ]
 
 
 def test_older_slots_ignore_numeric_noise():
