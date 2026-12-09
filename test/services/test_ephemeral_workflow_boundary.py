@@ -59,7 +59,8 @@ def test_running_step_refused_before_store(create_store, monkeypatch, tier):
 
 def test_script_recorder_seeds_runtime_refusal(create_store, monkeypatch):
     service = create_store[0]
-    record_step(monkeypatch, terminal_id=None)
+    record = record_step(monkeypatch, terminal_id=None)
+    record.step_states.clear()
     monkeypatch.setattr(script_runner.workflow_journal, "begin_step", Mock())
     recorder = script_runner.make_step_terminal_recorder(
         {"CAO_WORKFLOW_RUN_ID": "run-one", "CAO_WORKFLOW_STEP_ID": "step-one"}
