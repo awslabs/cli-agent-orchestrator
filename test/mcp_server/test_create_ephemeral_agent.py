@@ -26,6 +26,33 @@ def test_post_success(create_store):
     assert response.json()["effective_tools"] == ["fs_read", "@cao-mcp-server"]
 
 
+@pytest.mark.asyncio
+async def test_workflow_runtime_refusal_reaches_http_and_mcp(create_store, monkeypatch):
+    from test.services.test_ephemeral_workflow_boundary import record_step
+
+    record_step(monkeypatch)
+    response = client().post("/ephemeral-agents", params={"caller_id": CALLER}, json=SPEC)
+    assert response.status_code == 400
+    assert response.json()["detail"]["rule"] == "runtime_ephemeral_disabled_in_workflows"
+    monkeypatch.setattr(
+        server.mcp_utils,
+        "get_json",
+        lambda *a, **k: {
+            "id": CALLER,
+            "session_name": "cao-session",
+            "provider": "claude_code",
+            "allowed_tools": ["@cao-mcp-server"],
+        },
+    )
+    monkeypatch.setenv("CAO_TERMINAL_ID", CALLER)
+    monkeypatch.setattr(
+        server.requests, "post", lambda url, **kwargs: client().post("/ephemeral-agents", **kwargs)
+    )
+    result = await server.create_ephemeral_agent("log_triage", "Inspect logs.")
+    assert result["success"] is False
+    assert result["rule"] == "runtime_ephemeral_disabled_in_workflows"
+
+
 @pytest.mark.parametrize("value", [False, "true", None])
 def test_disabled_is_dependency_before_body(create_store, value):
     config = create_store[4]

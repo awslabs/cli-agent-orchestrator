@@ -18,6 +18,7 @@ The operator-only `ephemeral` block in `settings.json` has these defaults:
 {
   "ephemeral": {
     "enabled": false,
+    "allow_runtime_in_workflows": false,
     "allowed_providers": ["claude_code"],
     "max_brief_bytes": 8192,
     "pending_ttl_seconds": 900,
@@ -47,6 +48,17 @@ turned off. Claims also
 recheck whether the feature is enabled before touching a name. Unreadable
 settings fail closed. `max_depth` accepts only integer 1. Ephemeral callers cannot create
 other ephemerals, even when `child_may_delegate` allows the existing delegation tools.
+
+By default, a creator terminal recorded as an active YAML or script workflow step is
+refused. An operator can set `allow_runtime_in_workflows` to JSON `true` to permit this;
+the create archive then records `runtime_unapproved: true` and the run and step IDs.
+Any non-boolean value refuses every create with
+`policy_config_error:allow_runtime_in_workflows`.
+
+This detector is advisory, not an authorization boundary: it checks live in-process
+step records keyed by terminal ID, never environment variables. A delegated child of a
+step agent is not matched by the detector and remains bounded by its own recorded tool
+allowlist. A settled step or a run no longer in the registry is not matched either.
 
 The last four keys control lifecycle cleanup. Their defaults may still change (#1079).
 `max_live_per_session` is an opt-in cap on the pending,
@@ -638,6 +650,7 @@ Create has these refusals too:
 | 422 | `invalid_spec` | the body has a bad field, a wrong type or an extra field (see above) |
 | 400 | `creator_unresolved` | the calling terminal can't be resolved (not registered, unreadable tools or unknown provider) |
 | 400 | `max_depth_exceeded` | an ephemeral agent tried to create one |
+| 400 | `runtime_ephemeral_disabled_in_workflows` | the creator is a recorded running workflow step and operator opt-in is off |
 | 400 | `brief_too_large` | the normalized brief exceeds `ephemeral.max_brief_bytes` |
 | 400 | `secret_detected` | the brief, description or purpose looks like it holds a credential |
 | 409 | `max_live_exceeded` | the session is at `ephemeral.max_live_per_session` |
