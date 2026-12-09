@@ -52,13 +52,18 @@ other ephemerals, even when `child_may_delegate` allows the existing delegation 
 By default, a creator terminal recorded as an active YAML or script workflow step is
 refused. An operator can set `allow_runtime_in_workflows` to JSON `true` to permit this;
 the create archive then records `runtime_unapproved: true` and the run and step IDs.
-Any non-boolean value refuses every create with
+Any non-boolean value refuses creates, claims and launches with
 `policy_config_error:allow_runtime_in_workflows`.
 
 This detector is advisory, not an authorization boundary: it checks live in-process
 step records keyed by terminal ID, never environment variables. A delegated child of a
 step agent is not matched by the detector and remains bounded by its own recorded tool
 allowlist. A settled step or a run no longer in the registry is not matched either.
+On the script tier, a re-run of an already-settled step ID or concurrent duplicate
+calls for the same step ID may not be matched: the recorder does not reset the step
+to running. The HTTP endpoint also trusts the `caller_id` supplied in the request,
+so this detector is advisory there too (see point 3 in the
+[Honesty statement](#honesty-statement)).
 
 The last four keys control lifecycle cleanup. Their defaults may still change (#1079).
 `max_live_per_session` is an opt-in cap on the pending,

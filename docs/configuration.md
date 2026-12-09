@@ -167,7 +167,7 @@ agent's terminal.
 | Setting | Default | Description |
 |---------|---------|-------------|
 | `enabled` | `false` | Enable ephemeral creation, claims and owner-only HTTP launch. |
-| `allow_runtime_in_workflows` | `false` | Allow create from a recorded active YAML or script workflow step. Detection is advisory; a delegated child is not matched. Invalid non-boolean values refuse all creates. |
+| `allow_runtime_in_workflows` | `false` | Allow create from a recorded active YAML or script workflow step. Detection is advisory; a delegated child is not matched. Invalid non-boolean values refuse creates, claims and launches with `policy_config_error:allow_runtime_in_workflows`. |
 | `allowed_providers` | `["claude_code"]` | Providers permitted for creation; re-checked at every claim. Codex and Kiro (`kiro_cli`) are operator opt-ins. |
 | `max_brief_bytes` | `8192` | Maximum UTF-8 bytes after brief normalization. |
 | `pending_ttl_seconds` | `900` | Checked at claim; expired names are collected when touched or swept. |

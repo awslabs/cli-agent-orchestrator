@@ -71,6 +71,19 @@ def test_explicit_opt_in_marks_archive(create_store, monkeypatch, tier):
     assert archive["workflow_step_id"] == "step-one"
 
 
+def test_opt_in_does_not_mark_ordinary_create(create_store, monkeypatch):
+    service, _, _, _, config = create_store
+    record_step(monkeypatch, terminal_id="".join(("1234", "abcd")))
+    config["ephemeral"]["allow_runtime_in_workflows"] = True
+    result = service.create_ephemeral_agent(SPEC, CALLER)
+    archive = json.loads(
+        Path(database.get_ephemeral_agent(result["name"])["audit_path"]).read_text()
+    )
+    assert archive["runtime_unapproved"] is False
+    assert "workflow_run_id" not in archive
+    assert "workflow_step_id" not in archive
+
+
 def test_delegated_child_env_is_not_evidence(create_store, monkeypatch):
     service, _, _, _, _ = create_store
     record_step(monkeypatch)
@@ -101,6 +114,32 @@ def test_settled_step_not_matched(create_store, monkeypatch, state):
     service = create_store[0]
     record_step(monkeypatch, state=state)
     assert service.create_ephemeral_agent(SPEC, CALLER)["name"]
+
+
+@pytest.mark.parametrize("state", [RunState.COMPLETED, RunState.FAILED, RunState.CANCELLED])
+def test_settled_run_with_stale_running_step_not_matched(create_store, monkeypatch, state):
+    service = create_store[0]
+    record_step(monkeypatch).state = state
+    assert script_runner.workflow_step_of_terminal(CALLER) is None
+    assert service.create_ephemeral_agent(SPEC, CALLER)["name"]
+
+
+def test_ephemeral_creator_depth_precedes_workflow_refusal(create_store, monkeypatch):
+    service = create_store[0]
+    record_step(monkeypatch)
+    monkeypatch.setattr(database, "is_ephemeral_terminal", lambda _: True)
+    with pytest.raises(service.EphemeralPolicyError) as err:
+        service.create_ephemeral_agent(SPEC, CALLER)
+    assert err.value.rule == "max_depth_exceeded"
+
+
+def test_runtime_refusal_precedes_brief_scan(create_store, monkeypatch):
+    service, _, _, _, config = create_store
+    record_step(monkeypatch)
+    config["ephemeral"]["max_brief_bytes"] = 1
+    with pytest.raises(service.EphemeralPolicyError) as err:
+        service.create_ephemeral_agent(SPEC, CALLER)
+    assert err.value.rule == "runtime_ephemeral_disabled_in_workflows"
 
 
 def test_missing_run_and_unrelated_terminal_not_matched(create_store, monkeypatch):
