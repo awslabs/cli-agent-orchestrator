@@ -5635,7 +5635,10 @@ class MemoryService:
             from cli_agent_orchestrator.clients.database import engine as default_engine
             from cli_agent_orchestrator.services.memory_entities import forget_topic
 
-            forget_topic(self._db_engine or default_engine, scope, scope_id, key)
+            try:
+                forget_topic(self._db_engine or default_engine, scope, scope_id, key)
+            except Exception:  # noqa: BLE001 — projection is recoverable by repair
+                logger.warning("Memory entity forget deferred after native cleanup (scope=%s)", scope)
             return ForgetResult("absent", "native", str(wiki_path))
 
         # Delete the wiki file
@@ -5661,7 +5664,10 @@ class MemoryService:
         from cli_agent_orchestrator.clients.database import engine as default_engine
         from cli_agent_orchestrator.services.memory_entities import forget_topic
 
-        forget_topic(self._db_engine or default_engine, scope, scope_id, key)
+        try:
+            forget_topic(self._db_engine or default_engine, scope, scope_id, key)
+        except Exception:  # noqa: BLE001 — projection is recoverable by repair
+            logger.warning("Memory entity forget deferred after native cleanup (scope=%s)", scope)
 
         return ForgetResult("deleted", "native", str(wiki_path), (str(wiki_path),))
 

@@ -261,6 +261,26 @@ def test_invalid_aliases_do_not_break_forget(tmp_path, isolated_memory_db, monke
     assert asyncio.run(service.read_exact_key("synthetic", scope="global")) is None
 
 
+@pytest.mark.parametrize("present", [False, True])
+def test_forget_completes_when_entity_projection_fails(
+    tmp_path, isolated_memory_db, monkeypatch, present
+):
+    from cli_agent_orchestrator.services import memory_entities
+
+    _enable(monkeypatch)
+    service = MemoryService(base_dir=tmp_path, db_engine=isolated_memory_db)
+    if present:
+        asyncio.run(service.store("PR #42", scope="global", key="synthetic"))
+
+    def fail_projection(*args):
+        raise OSError("synthetic projection failure")
+
+    monkeypatch.setattr(memory_entities, "forget_topic", fail_projection)
+    result = service._forget_native_memory("synthetic", "global", None)
+    assert result.action == ("deleted" if present else "absent")
+    assert asyncio.run(service.read_exact_key("synthetic", scope="global")) is None
+
+
 def test_repair_keeps_skipped_readable_mentions(tmp_path, isolated_memory_db, monkeypatch):
     _enable(monkeypatch)
     service = MemoryService(base_dir=tmp_path, db_engine=isolated_memory_db)
