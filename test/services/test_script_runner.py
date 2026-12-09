@@ -36,6 +36,7 @@ import logging
 import os
 import signal
 import sys
+import threading
 from contextlib import contextmanager
 from pathlib import Path
 from types import SimpleNamespace
@@ -1238,6 +1239,78 @@ async def test_superseded_queued_background_script_does_not_spawn(monkeypatch):
     await queued_task
     assert len(spawned) == 1
     assert workflow_journal.get_run(run_id).state == "completed"
+
+
+@pytest.mark.asyncio
+async def test_queued_background_script_does_not_spawn_during_resume_admission(monkeypatch):
+    from cli_agent_orchestrator.api import main as api_main
+    from cli_agent_orchestrator.services import workflow_service
+
+    monkeypatch.setattr(script_runner, "_reconcile_orphans", _noop_sweep)
+    semaphore = asyncio.Semaphore(1)
+    monkeypatch.setattr(api_main, "_drive_semaphore", semaphore)
+    spawned = []
+
+    async def fake_exec(*args, **kwargs):
+        spawned.append(args)
+        return _FakeProcess(exit_rc=0, stdout=b"CAO_WORKFLOW_OUTPUT:null\n")
+
+    monkeypatch.setattr(script_runner.asyncio, "create_subprocess_exec", fake_exec)
+    run_id = "queued-resume-admission"
+    source = "print('queued')\n"
+    workflow_journal.insert_run(
+        run_id=run_id,
+        workflow_name="wf",
+        spec_snapshot=json.dumps({"source": source, "path": "wf.py"}),
+        inputs_json="{}",
+        state="running",
+        started_at="2026-07-08T00:00:00Z",
+        tier="script",
+        generation="1",
+    )
+    record = ScriptRunRecord(
+        run_id=run_id,
+        workflow_name="wf",
+        state=RunState.RUNNING,
+        cancelled=False,
+        current_step_id=None,
+        step_states={},
+        process=None,
+        generation="1",
+        started_at="2026-07-08T00:00:00Z",
+        finished_at=None,
+    )
+    script_runner.run_registry[run_id] = record
+    entered = threading.Event()
+    proceed = threading.Event()
+    original_update = workflow_service.update_run_generation
+
+    def paused_update(*args):
+        entered.set()
+        if not proceed.wait(timeout=10):
+            raise TimeoutError("resume admission was not released")
+        return original_update(*args)
+
+    monkeypatch.setattr(workflow_service, "update_run_generation", paused_update)
+    await semaphore.acquire()
+    queued_task = asyncio.create_task(
+        api_main._run_in_background(record, SimpleNamespace(source=source), run_id, "script", {})
+    )
+    await asyncio.sleep(0)
+    resume_task = asyncio.create_task(resume_script_run(run_id))
+    try:
+        assert await asyncio.to_thread(entered.wait, 5)
+        assert run_id in workflow_service._active_drives
+        assert script_runner.run_registry[run_id] is record
+        assert workflow_journal.get_run(run_id).generation == "1"
+        semaphore.release()
+        await asyncio.wait_for(queued_task, 5)
+        assert spawned == []
+    finally:
+        proceed.set()
+    resumed = await asyncio.wait_for(resume_task, 5)
+    assert resumed.state == RunState.COMPLETED
+    assert len(spawned) == 1
 
 
 @pytest.mark.asyncio

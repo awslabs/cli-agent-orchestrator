@@ -7853,6 +7853,8 @@ async def _run_in_background(
                     reason = "generation superseded"
                 elif workflow_service.run_registry.get(run_id) is not record:
                     reason = "record superseded"
+                elif run_id in workflow_service._active_drives:
+                    reason = "resume already driving"
                 elif not journal_unavailable and (
                     row is None or row.state != RunState.RUNNING.value
                 ):
