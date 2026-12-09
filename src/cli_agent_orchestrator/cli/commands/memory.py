@@ -1392,7 +1392,7 @@ def import_cmd(path, fmt, scope, conflict, dry_run):
     for rel, reason in sorted(report.errors.items()):
         click.echo(f"  rejected '{rel}': {reason}")
     if fmt == "okf":
-        for rel, warning in sorted(report.warnings.items()):
+        for rel, warning in sorted(getattr(report, "warnings", {}).items()):
             click.echo(f"  warning '{rel}': {warning}")
 
 

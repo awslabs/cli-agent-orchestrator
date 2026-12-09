@@ -373,8 +373,6 @@ class OkfArchiveBackend(MemoryArchiveBackend):
             report.skipped_conflict += 1
             return
 
-        from cli_agent_orchestrator.services.memory_service import MemoryDisabledError
-
         try:
             self._svc._validate_store_request(
                 body, target_scope, memory_type, key, tags, terminal_context
@@ -384,7 +382,7 @@ class OkfArchiveBackend(MemoryArchiveBackend):
             )
             if not exists and has_provider_import_tag(tags):
                 raise ValueError("provider-import is a reserved tag")
-        except (ValueError, PermissionError, MemoryDisabledError) as error:
+        except (ValueError, PermissionError) as error:
             self._reject(report, rel, str(error))
             return
 
