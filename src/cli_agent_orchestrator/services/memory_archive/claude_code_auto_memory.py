@@ -196,8 +196,6 @@ class ClaudeCodeAutoMemoryBackend(MemoryArchiveBackend):
                         post = frontmatter.loads(text)
                     except Exception as error:
                         raise ValueError("malformed frontmatter") from error
-                    if text.startswith("---") and not text.startswith("---\n"):
-                        raise ValueError("malformed frontmatter")
                     if not isinstance(post.metadata, dict):
                         raise ValueError("malformed frontmatter")
                     filename_key = name[:-3].lower().replace("_", "-").replace(" ", "-")

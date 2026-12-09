@@ -139,6 +139,26 @@ def test_legacy_reserved_tag_without_provider_provenance_stays_ordinary(svc):
     assert "Corrected guidance" in svc.get_memory_context(context)
 
 
+@pytest.mark.parametrize(
+    "source_text, expected_key",
+    [
+        (
+            "---\r\nname: crlf-note\r\ndescription: CRLF guidance\r\n---\r\nBody text\r\n",
+            "crlf-note",
+        ),
+        ("--- \nname: whitespace-note\n--- \nBody text\n", "whitespace-note"),
+        ("---- horizontal rule\nBody text\n", "valid"),
+        ("---\nname: valid\n---\n---\nBody text\n", "valid"),
+    ],
+)
+def test_frontmatter_boundary_variants_are_accepted(svc, source, source_text, expected_key):
+    (source / "valid.md").write_text(source_text, encoding="utf-8")
+    report = import_notes(svc, source)
+    assert report.imported == 1
+    assert report.rejected == 0
+    assert "Body text" in svc.get_wiki_path("global", None, expected_key).read_text()
+
+
 def test_hardlink_is_rejected(svc, source, tmp_path):
     outside = tmp_path / "outside.md"
     outside.write_text("Synthetic external note", encoding="utf-8")
