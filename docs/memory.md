@@ -316,15 +316,19 @@ Entity pages, if authored, are ordinary notes named `entity-<kind>-<name>`;
 CAO does not create them. A hub is shown only if that page key is already a
 valid normalized memory key (lowercase letters, digits and hyphens, at most 60
 characters); names with dots, underscores or overlong keys cannot have a hub.
+Names containing `/` or `@` fold those characters to `-` for hub lookup, so
+different IDs can point to the same hub key.
 
 Set `memory.entities.aliases` to a mapping of same-kind entity IDs to canonical
 IDs, for example `{"host:workstation": "host:machine"}`. The default is `{}`.
 Configured host aliases also match stand-alone host names in note text. Invalid
 alias configurations disable entity indexing with a warning; startup and forget
 continue normally after a configuration typo.
-Run `cao memory repair --apply` after changing aliases; removing a mapping and
-rebuilding reverses the merge without changing Markdown. Repair also removes
-stale mention projections. Forgetting a native note removes its mentions.
+Run `cao memory repair --apply` after fixing an invalid alias configuration or
+changing aliases; removing a mapping and rebuilding reverses the merge without
+changing Markdown. Repair also removes
+stale mention projections. Notes that repair skips keep their previous mentions;
+they are not re-derived. Forgetting a native note removes its mentions.
 
 `memory_map(scope?, entity_id?, kind?, limit=20)` returns visible entity counts
 by kind and the top entities. Each entity has `entity_id`, `kind`, `label`,
@@ -337,6 +341,9 @@ For ordinary native notes, map work is linear in the selected index entries
 plus candidate mentions: each note's safe file path and parseability are checked
 before aggregation. Vault mappings, migration receipts, lifecycle and curator
 checks use the full exact-key read policy instead.
+That fallback runs off the event loop and costs about 1.8 ms per note (about
+18 seconds for 10,000 notes). Any migration receipt, an enabled vault config,
+enabled lifecycle checks or the curator role triggers it.
 
 ### `memory_forget`
 

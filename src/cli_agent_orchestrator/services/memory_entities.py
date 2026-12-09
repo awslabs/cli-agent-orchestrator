@@ -19,6 +19,8 @@ _REFERENCE = re.compile(r"\b(PR|issue)\s+#([0-9]{1,18})\b", re.IGNORECASE)
 _HEADER_TAGS = re.compile(r"^<!-- id: .*? \| tags: (.*?) -->$", re.MULTILINE)
 _MAX_MENTIONS = 64
 logger = logging.getLogger(__name__)
+_warned_alias_configs: set[str] = set()
+_warned_invalid_rows: set[str] = set()
 
 
 def parse_entity_id(value: str) -> tuple[str, str]:
@@ -41,7 +43,7 @@ def configuration() -> tuple[bool, dict[str, str]]:
     from cli_agent_orchestrator.services.settings_service import get_memory_settings
 
     settings = get_memory_settings()
-    if settings.get("enabled") is False:
+    if not settings.get("enabled", True):
         return False, {}
     config = settings.get("entities", {})
     if not isinstance(config, dict):
@@ -65,7 +67,10 @@ def configuration() -> tuple[bool, dict[str, str]]:
                 visited.add(target)
                 target = aliases[target]
     except (ValueError, TypeError) as exc:
-        logger.warning("entity aliases unavailable; disabling entities: %s", exc)
+        bad_config = repr(aliases)
+        if bad_config not in _warned_alias_configs:
+            _warned_alias_configs.add(bad_config)
+            logger.warning("entity aliases unavailable; disabling entities: %s", exc)
         return False, {}
     return True, aliases
 
@@ -427,6 +432,13 @@ def _map_entities_sync(
     native_identities: dict[str, set[tuple[str, str, str]]] = {}
     ambiguous_keys: dict[str, set[str]] = {}
     for row in rows:
+        try:
+            parse_entity_id(row["entity_id"])
+        except (ValueError, TypeError):
+            if row["entity_id"] not in _warned_invalid_rows:
+                _warned_invalid_rows.add(row["entity_id"])
+                logger.warning("invalid memory entity projection row; skipping")
+            continue
         if scope is not None and row["scope"] != scope:
             continue
         identity = (row["scope"], row["scope_id"], row["key"])

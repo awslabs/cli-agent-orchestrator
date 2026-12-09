@@ -37,6 +37,20 @@ def test_disabled_does_not_create_tables_or_extract(tmp_path, isolated_memory_db
     assert asyncio.run(service.entity_map()) == {"success": False, "disabled": True}
 
 
+def test_falsy_memory_enabled_disables_existing_entity_map(
+    tmp_path, isolated_memory_db, monkeypatch
+):
+    _enable(monkeypatch)
+    service = MemoryService(base_dir=tmp_path, db_engine=isolated_memory_db)
+    asyncio.run(service.store("PR #42", scope="global", key="synthetic"))
+    monkeypatch.setattr(
+        settings_service,
+        "get_memory_settings",
+        lambda: {"enabled": 0, "entities": {"enabled": True}},
+    )
+    assert asyncio.run(service.entity_map()) == {"success": False, "disabled": True}
+
+
 def test_extraction_is_deterministic_and_restore_is_idempotent(
     tmp_path, isolated_memory_db, monkeypatch
 ):
@@ -165,6 +179,37 @@ def test_alias_validation_rejects_cycle_and_cross_kind(monkeypatch):
     ):
         _enable(monkeypatch, aliases)
         assert configuration() == (False, {})
+
+
+def test_invalid_alias_warning_once_per_configuration(monkeypatch, caplog):
+    from cli_agent_orchestrator.services.memory_entities import configuration
+
+    for aliases in (
+        {"host:warning-one": "repo:warning-one"},
+        {"host:warning-two": "repo:warning-two"},
+    ):
+        _enable(monkeypatch, aliases)
+        assert configuration() == (False, {})
+        assert configuration() == (False, {})
+    assert caplog.text.count("entity aliases unavailable") == 2
+
+
+def test_corrupt_projection_row_is_skipped(tmp_path, isolated_memory_db, monkeypatch, caplog):
+    _enable(monkeypatch)
+    service = MemoryService(base_dir=tmp_path, db_engine=isolated_memory_db)
+    asyncio.run(service.store("PR #42", scope="global", key="synthetic"))
+    with isolated_memory_db.begin() as connection:
+        connection.execute(
+            text(
+                "INSERT INTO memory_mentions (scope, scope_id, key, entity_id, origin, status) "
+                "VALUES ('global', '', 'synthetic', 'PR:x', 'tag', 'active')"
+            )
+        )
+    for _ in range(2):
+        result = asyncio.run(service.entity_map())
+        assert result["entities"][0]["entity_id"] == "pr:42"
+        assert result["counts_by_kind"] == {"pr": 1}
+    assert caplog.text.count("invalid memory entity projection row") == 1
 
 
 def test_invalid_aliases_do_not_break_forget(tmp_path, isolated_memory_db, monkeypatch):
