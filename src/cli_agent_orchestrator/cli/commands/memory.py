@@ -37,7 +37,10 @@ def _run_async(coro):
 
 
 def _safe_report_name(name: str) -> str:
-    if any(unicodedata.category(character).startswith("C") or character in "\u2028\u2029" for character in name):
+    if any(
+        unicodedata.category(character).startswith("C") or character in "\u2028\u2029"
+        for character in name
+    ):
         return repr(name)
     return name
 

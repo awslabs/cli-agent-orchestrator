@@ -178,7 +178,10 @@ class TestImportCommand:
             OkfImportReport(target_scope="global", warnings={"tip.md": "tag removed"}),
         ]
         with patch(FACTORY, return_value=svc):
-            provider = runner.invoke(import_cmd, [str(bundle), "--scope", "global", "--format", "claude_code_auto_memory"])
+            provider = runner.invoke(
+                import_cmd,
+                [str(bundle), "--scope", "global", "--format", "claude_code_auto_memory"],
+            )
             okf = runner.invoke(import_cmd, [str(bundle), "--scope", "global"])
         assert provider.exit_code == okf.exit_code == 0
         assert "skipped (file count limit exceeded): 2" in provider.output
