@@ -5774,6 +5774,7 @@ class MemoryService:
         collector: Optional[list[Memory]] = None,
         candidate_limit: Optional[int] = None,
         candidate_query: Optional[str] = None,
+        include_agent_scope: bool = True,
     ) -> str:
         """Build an injection block from explicit caller context.
 
@@ -5792,7 +5793,7 @@ class MemoryService:
             MemoryScope.PROJECT.value,
             MemoryScope.GLOBAL.value,
         ]
-        if collector is not None:
+        if collector is not None and include_agent_scope:
             scopes_in_order.append(MemoryScope.AGENT.value)
 
         scope_char_cap = min(
@@ -6168,12 +6169,14 @@ class MemoryService:
         )
 
         settings = get_memory_injection_v2_settings()
+        include_lessons = is_learning_enabled() or settings["lessons"]
         collected: list[Memory] = []
         self.get_memory_context(
             terminal_context,
             collector=collected,
             candidate_limit=48,
             candidate_query=task_description[:1000],
+            include_agent_scope=include_lessons,
         )
 
         def enrich(memories: list[Memory]) -> None:
@@ -6252,7 +6255,7 @@ class MemoryService:
             ),
             pinned_rules=settings["pinned_rules"],
             lessons=lessons,
-            include_lessons=is_learning_enabled() or settings["lessons"],
+            include_lessons=include_lessons,
             neighbours=neighbours,
         )
 

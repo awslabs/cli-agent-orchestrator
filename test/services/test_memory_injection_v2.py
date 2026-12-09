@@ -841,6 +841,38 @@ def test_v2_interactive_context_manager_receives_start_prompt():
         )
 
 
+def test_v2_without_lessons_does_not_read_agent_scope(tmp_path):
+    from cli_agent_orchestrator.services.memory_service import MemoryService
+
+    service = MemoryService(base_dir=tmp_path / "memory")
+    context = {
+        "terminal_id": "no-lessons",
+        "session_name": "test",
+        "provider": "codex",
+        "cwd": str(tmp_path),
+    }
+    original_resolve = service.resolve_scope_id
+    seen_scopes = []
+
+    def record_scope(scope, terminal_context):
+        seen_scopes.append(scope)
+        return original_resolve(scope, terminal_context)
+
+    with (
+        patch.object(service, "resolve_scope_id", side_effect=record_scope),
+        patch(
+            "cli_agent_orchestrator.services.settings_service.get_memory_injection_v2_settings",
+            return_value={"budget_chars": PROVIDER_BUDGETS, "pinned_rules": [], "lessons": False},
+        ),
+        patch(
+            "cli_agent_orchestrator.services.settings_service.is_learning_enabled",
+            return_value=False,
+        ),
+    ):
+        service.get_memory_context_v2(context, "deploy")
+    assert "agent" not in seen_scopes
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("module_name", "plugin_name", "provider"),
