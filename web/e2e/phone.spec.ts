@@ -154,6 +154,19 @@ test('the bottom bar is inert while the Sessions spawn dialog covers it', async 
   await expect(bar.locator('..')).not.toHaveAttribute('inert', '')
 })
 
+test('Add Agent inline form never traps the bottom bar, even after deselecting', async ({ page }) => {
+  await page.goto('/#/agents')
+  await page.getByText('cao-demo-alpha', { exact: true }).first().tap()
+  await page.getByRole('button', { name: 'Add Agent' }).tap()
+  const bar = page.locator('nav[aria-label="Primary"]')
+  await expect(bar.locator('..')).not.toHaveAttribute('inert', '')
+  await page.getByText('cao-demo-alpha', { exact: true }).first().tap()
+  await expect(page.getByRole('button', { name: 'Add Agent' })).toHaveCount(0)
+  await expect(bar.locator('..')).not.toHaveAttribute('inert', '')
+  await bar.getByRole('button', { name: 'Inbox' }).tap()
+  await expect(page).toHaveURL(/#\/inbox$/)
+})
+
 test('Inbox stops fetching while hidden and refreshes on return', async ({ page }) => {
   await page.goto('/#/inbox')
   await page.waitForLoadState('networkidle')

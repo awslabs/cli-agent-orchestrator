@@ -99,7 +99,6 @@ export function AgentPanel({ openSpawn = false, onSpawnClose, onSpawnVisibilityC
   }
   const [showSpawnModal, setShowSpawnModal] = useState(openSpawn)
   useModalPresence(showSpawnModal)
-  useModalPresence(showAddAgent)
   useEffect(() => { setShowSpawnModal(openSpawn) }, [openSpawn])
   useEffect(() => { onSpawnVisibilityChange?.(showSpawnModal) }, [showSpawnModal, onSpawnVisibilityChange])
   const closeSpawnModal = () => {
