@@ -815,6 +815,10 @@ again; no durable marker is written to the provider session.
 For a remote memory owner, upgrade both the worker and the owner before opting
 into v2. An older owner ignores the new mode and task fields and returns a v1
 block; the worker may inject that v1 block without reporting a version mismatch.
+With `CAO_MEMORY_API_URL` set, the worker sends its terminal context, v2 mode,
+and the first 1,000 characters of the task to the owner. The owner's v2
+settings govern pinned rules, provider budgets, and lessons; the worker's
+local values for those settings are ignored.
 Set it to `v2` for a small task-ranked index in each terminal's first message:
 a reference-data preamble, up to six explicit standing rules, up to eight short
 hook lines ranked against the first 1,000 characters of the task (including at
