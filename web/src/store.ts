@@ -147,7 +147,10 @@ export const useStore = create<Store>((set, get) => ({
         set({ sessionsFetchAttempted: true })
       }
     } catch {
-      set({ connected: false, sessionsFetchAttempted: true })
+      const previous = get()
+      if (previous.connected || !previous.sessionsFetchAttempted) {
+        set({ connected: false, sessionsFetchAttempted: true })
+      }
     }
   },
 
