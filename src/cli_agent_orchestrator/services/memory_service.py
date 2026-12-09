@@ -3519,11 +3519,17 @@ class MemoryService:
             policy.is_curator
             or (terminal_context or {}).get("agent_profile") == MEMORY_MANAGER_PROFILE
         ):
+            from cli_agent_orchestrator.services.memory_provider_import_policy import (
+                CuratorImportSource,
+            )
+
             check = memory_eligibility.begin_check(
                 memory_eligibility.EligibilityRequest.from_context(
                     "curated_recall", terminal_context
-                )
+                ),
+                extra_sources=(CuratorImportSource(self),),
             )
+            record_access = False
         if check is not None:
             results = list(
                 islice(
@@ -3643,11 +3649,17 @@ class MemoryService:
             recall_policy.is_curator
             or (terminal_context or {}).get("agent_profile") == MEMORY_MANAGER_PROFILE
         ):
+            from cli_agent_orchestrator.services.memory_provider_import_policy import (
+                CuratorImportSource,
+            )
+
             check = memory_eligibility.begin_check(
                 memory_eligibility.EligibilityRequest.from_context(
                     "curated_recall", terminal_context
-                )
+                ),
+                extra_sources=(CuratorImportSource(self),),
             )
+            record_access = False
         eligibility_kwargs: dict[str, Any] = {"eligibility": check} if check is not None else {}
 
         if search_mode == "bm25" and not query:

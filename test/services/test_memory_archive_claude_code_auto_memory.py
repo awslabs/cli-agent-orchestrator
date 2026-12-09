@@ -746,6 +746,47 @@ def test_import_is_absent_from_start_notes_until_used(svc, source):
     assert "Provider-only guidance" in svc.get_memory_context(context)
 
 
+def test_curator_recall_keeps_unused_imports_out_of_first_message(svc, source):
+    note(source, "unused", "Synthetic unused curator guidance")
+    assert import_notes(svc, source).imported == 1
+    asyncio.run(svc.store("Synthetic ordinary curator guidance", scope="global", key="ordinary"))
+    with svc._get_db_session() as db:
+        db.query(MemoryMetadataModel).filter_by(key="ordinary").update({"related_keys": "unused"})
+        db.commit()
+
+    curator = {"agent_profile": "memory_manager", "terminal_id": "curator-test"}
+
+    def curate(query, *, include_related=False):
+        recalled = asyncio.run(
+            svc.recall(
+                query=query,
+                scope="global",
+                terminal_context=curator,
+                include_related=include_related,
+            )
+        )
+        return "\n".join(memory.content for memory in recalled)
+
+    assert "Synthetic unused curator guidance" not in curate("Synthetic unused curator guidance")
+    assert "Synthetic ordinary curator guidance" in curate(
+        "Synthetic ordinary curator guidance", include_related=True
+    )
+    assert "Synthetic unused curator guidance" not in curate(
+        "Synthetic ordinary curator guidance", include_related=True
+    )
+    with svc._get_db_session() as db:
+        assert db.query(MemoryMetadataModel).filter_by(key="unused").one().access_count == 0
+    assert any(
+        memory.key == "unused"
+        for memory in asyncio.run(
+            svc.recall(query="Synthetic unused curator guidance", scope="global")
+        )
+    )
+    assert "Synthetic unused curator guidance" in curate("Synthetic unused curator guidance")
+    with svc._get_db_session() as db:
+        assert db.query(MemoryMetadataModel).filter_by(key="unused").one().access_count == 1
+
+
 def test_project_import_enters_start_note_after_explicit_recall(svc, source, tmp_path):
     note(source, "project-tip", "Project-only synthetic guidance")
     project = tmp_path / "synthetic-project"

@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import logging
+from collections.abc import Mapping, Sequence
 from typing import TYPE_CHECKING
 
 from cli_agent_orchestrator.clients.database import MemoryMetadataModel
+from cli_agent_orchestrator.services.memory_eligibility import EligibilityRequest, MemoryIdentity
 
 if TYPE_CHECKING:
     from cli_agent_orchestrator.models.memory import Memory
@@ -17,6 +19,64 @@ PROVIDER_IMPORT_MARKER = "<" + "!-- source-provider: claude_code -->"
 
 def has_provider_import_tag(tags: str) -> bool:
     return "provider-import" in {tag.strip().lower() for tag in tags.split(",")}
+
+
+class CuratorImportSource:
+    name = "provider.import"
+
+    def __init__(self, service: MemoryService):
+        self._service = service
+
+    def is_enabled(self) -> bool:
+        return True
+
+    def excluded(
+        self, request: EligibilityRequest, candidates: Sequence[MemoryIdentity]
+    ) -> Mapping[MemoryIdentity, str]:
+        native = [identity for identity in candidates if identity.source_kind == "native"]
+        if not native:
+            return {}
+        try:
+            with self._service._get_db_session() as db:
+                rows = (
+                    db.query(MemoryMetadataModel)
+                    .filter(MemoryMetadataModel.key.in_([identity.key for identity in native]))
+                    .all()
+                )
+                by_identity = {(row.key, row.scope, row.scope_id): row for row in rows}
+                excluded = {}
+                for identity in native:
+                    row = by_identity.get(identity[:3])
+                    if row is None:
+                        path = self._service.get_wiki_path(
+                            identity.scope, identity.scope_id, identity.key
+                        )
+                        content = path.read_text(encoding="utf-8")
+                        from cli_agent_orchestrator.services.memory_service import (
+                            _topic_header_tags,
+                        )
+
+                        preamble = content.split("\n## ", 1)[0]
+                        tags = _topic_header_tags(preamble) or ""
+                    else:
+                        tags = row.tags
+                        preamble = (
+                            self._service.get_wiki_path(
+                                identity.scope, identity.scope_id, identity.key
+                            )
+                            .read_text(encoding="utf-8")
+                            .split("\n## ", 1)[0]
+                        )
+                    if (
+                        has_provider_import_tag(tags)
+                        and PROVIDER_IMPORT_MARKER in preamble
+                        and (row is None or row.access_count == 0)
+                    ):
+                        excluded[identity] = "unused-import"
+                return excluded
+        except Exception:
+            logger.warning("provider_import_curator_lookup_failed candidates=%d", len(native))
+            return {identity: "lookup-failed" for identity in native}
 
 
 def eligible_for_start_note(
