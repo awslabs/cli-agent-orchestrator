@@ -134,6 +134,52 @@ class TestStatus:
         assert ("Ephemeral: yes" in result.output) is (ephemeral is True)
 
     @patch("cli_agent_orchestrator.cli.commands.session.api_http.get")
+    def test_status_ephemeral_and_kept_until_column_layout(self, mock_get, runner):
+        terminals = [
+            {"id": "cond1234"},
+            {"id": "ephe1234"},
+            {"id": "inst1234"},
+        ]
+        details = [
+            {
+                "id": "cond1234",
+                "agent_profile": "conductor",
+                "provider": "kiro_cli",
+                "status": "idle",
+            },
+            {
+                "id": "ephe1234",
+                "agent_profile": "reviewer",
+                "provider": "kiro_cli",
+                "status": "idle",
+                "ephemeral": True,
+            },
+            {
+                "id": "inst1234",
+                "agent_profile": "developer",
+                "provider": "kiro_cli",
+                "status": "idle",
+                "ephemeral": False,
+                "kept_until": "2026-12-10T12:30:00Z",
+            },
+        ]
+        mock_get.side_effect = [
+            MagicMock(status_code=200, json=lambda: terminals),
+            *(MagicMock(status_code=200, json=lambda detail=detail: detail) for detail in details),
+            MagicMock(status_code=200, json=lambda: {"output": None}),
+        ]
+
+        result = runner.invoke(session, ["status", "cao-test", "--workers"])
+
+        assert result.exit_code == 0, result.output
+        assert result.output.splitlines()[-4:] == [
+            f"{'ID':<12} {'AGENT':<20} {'PROVIDER':<15} {'MODEL':<20} {'HONORED':<8} {'STATUS':<15} {'EPHEMERAL':<9} {'KEPT UNTIL':<20}",
+            "-" * 126,
+            f"{'ephe1234':<12} {'reviewer':<20} {'kiro_cli':<15} {'unknown':<20} {'unknown':<8} {'idle':<15} {'yes':<9} {'-':<20}",
+            f"{'inst1234':<12} {'developer':<20} {'kiro_cli':<15} {'unknown':<20} {'unknown':<8} {'idle':<15} {'':<9} {'2026-12-10 12:30 UTC':<20}",
+        ]
+
+    @patch("cli_agent_orchestrator.cli.commands.session.api_http.get")
     def test_status_ephemeral_workers(self, mock_get, runner):
         terminals = [
             {"id": "cond1234"},
