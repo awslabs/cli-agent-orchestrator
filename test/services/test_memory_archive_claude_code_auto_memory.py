@@ -591,11 +591,13 @@ def test_spaced_filename_key(svc, source):
     assert report.actions["Foo Bar.md"] == "imported: foo-bar"
 
 
-def test_file_limit_reports_only_first_overflow(svc, source):
+def test_file_limit_reports_all_skipped_entries(svc, source):
     for index in range(502):
         note(source, f"note-{index:03d}", f"Distinct note {index:03d}")
     report = import_notes(svc, source, dry_run=True)
     assert list(report.errors) == ["note-500.md"]
+    assert report.skipped_limit == 2
+    assert report.errors["note-500.md"] == "file count limit exceeded"
 
 
 def test_exact_filename_wins_collision_and_dry_run_matches(svc, source):

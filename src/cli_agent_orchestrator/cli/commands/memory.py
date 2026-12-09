@@ -1378,7 +1378,10 @@ def import_cmd(path, fmt, scope, conflict, dry_run):
         f"timestamps clamped: {report.timestamps_clamped}"
     )
     if fmt == "claude_code_auto_memory":
-        click.echo(f"  parsed: {report.parsed}  duplicates: {report.duplicates}")
+        click.echo(
+            f"  parsed: {report.parsed}  duplicates: {report.duplicates}  "
+            f"skipped (file count limit exceeded): {report.skipped_limit}"
+        )
         for rel, action in sorted(report.actions.items()):
             origin = (
                 " (origin=provider_import)"
