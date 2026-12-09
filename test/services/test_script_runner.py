@@ -1538,6 +1538,103 @@ async def test_journal_fallback_probes_and_closes_under_one_session_lock(
     ]
 
 
+@pytest.mark.asyncio
+async def test_journal_fallback_herdr_close_notifies_worker_ended(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """Herdr orphan close must notify inbound edges before tearing down the pane."""
+    notices: List[Tuple[str, str, Optional[object]]] = []
+    closed: List[Tuple[str, bool]] = []
+
+    class HerdrBackend:
+        def cleanup_terminal_exact(
+            self, terminal_id, session_name=None, window_name=None, *, close=True
+        ):
+            if close:
+                closed.append((terminal_id, close))
+                return TerminalCleanupResult(TerminalCleanupOutcome.DELETED, "closed")
+            return TerminalCleanupResult(TerminalCleanupOutcome.STILL_PRESENT, "live")
+
+    monkeypatch.setattr(script_runner, "get_backend", lambda: HerdrBackend())
+    monkeypatch.setattr(
+        script_runner,
+        "get_terminal_metadata",
+        lambda tid: {"tmux_session": "cao-s", "tmux_window": "w-term"},
+    )
+    monkeypatch.setattr(script_runner, "bind_stored_native_terminal_id", lambda tid: None)
+    monkeypatch.setattr(
+        "cli_agent_orchestrator.services.terminal_service.capture_terminal_snapshot",
+        lambda tid: {"tmux_session": "cao-s", "tmux_window": "w-term"},
+    )
+    monkeypatch.setattr(
+        "cli_agent_orchestrator.services.terminal_service.dismantle_terminal_runtime",
+        lambda tid, snap, kill_window=True: True,
+    )
+    monkeypatch.setattr(
+        "cli_agent_orchestrator.services.terminal_service.delete_terminal_row",
+        lambda tid, snap, registry=None, end_reason=None: True,
+    )
+    monkeypatch.setattr(
+        "cli_agent_orchestrator.services.delegation_callback_service.handle_worker_ended",
+        lambda terminal_id, reason, registry: notices.append((terminal_id, reason, registry)),
+    )
+    rows = [SimpleNamespace(terminal_id="term-herdr", state="running")]
+    monkeypatch.setattr(script_runner.workflow_journal, "get_steps", lambda run_id: rows)
+    from cli_agent_orchestrator.services import workflow_service
+
+    workflow_service.run_registry.pop("run-herdr-sweep", None)
+
+    await script_runner._reconcile_orphans("run-herdr-sweep")
+
+    assert notices == [("term-herdr", "was deleted", None)]
+    assert closed == [("term-herdr", True)]
+
+
+@pytest.mark.asyncio
+async def test_journal_fallback_herdr_leaves_pane_when_exact_close_fails(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """If the proven herdr pane is not deleted, the row must stay."""
+    deleted_rows: List[str] = []
+
+    class HerdrBackend:
+        def cleanup_terminal_exact(
+            self, terminal_id, session_name=None, window_name=None, *, close=True
+        ):
+            if close:
+                return TerminalCleanupResult(TerminalCleanupOutcome.STILL_PRESENT, "busy")
+            return TerminalCleanupResult(TerminalCleanupOutcome.STILL_PRESENT, "live")
+
+    monkeypatch.setattr(script_runner, "get_backend", lambda: HerdrBackend())
+    monkeypatch.setattr(
+        script_runner,
+        "get_terminal_metadata",
+        lambda tid: {"tmux_session": "cao-s", "tmux_window": "w-term"},
+    )
+    monkeypatch.setattr(script_runner, "bind_stored_native_terminal_id", lambda tid: None)
+    monkeypatch.setattr(
+        "cli_agent_orchestrator.services.terminal_service.capture_terminal_snapshot",
+        lambda tid: {"tmux_session": "cao-s", "tmux_window": "w-term"},
+    )
+    monkeypatch.setattr(
+        "cli_agent_orchestrator.services.terminal_service.delete_terminal_row",
+        lambda tid, snap, registry=None, end_reason=None: deleted_rows.append(tid) or True,
+    )
+    monkeypatch.setattr(
+        "cli_agent_orchestrator.services.delegation_callback_service.handle_worker_ended",
+        lambda *args, **kwargs: None,
+    )
+    rows = [SimpleNamespace(terminal_id="term-herdr", state="running")]
+    monkeypatch.setattr(script_runner.workflow_journal, "get_steps", lambda run_id: rows)
+    from cli_agent_orchestrator.services import workflow_service
+
+    workflow_service.run_registry.pop("run-herdr-keep", None)
+
+    await script_runner._reconcile_orphans("run-herdr-keep")
+
+    assert deleted_rows == []
+
+
 # ---------------------------------------------------------------------------
 # BR-31 terminal recorder wiring
 # ---------------------------------------------------------------------------

@@ -468,8 +468,19 @@ def _close_proven_herdr_terminal(terminal_id: str) -> bool:
 
     The caller holds ``session_lifecycle_lock``. herdr does not revert a
     renamed tab, and ``kill_window`` closes the first tab with that label, so
-    this path closes the pane id from the snapshot instead.
+    this path closes the pane id from the snapshot instead. Callers waiting on
+    the worker get the same ended notice as ``_delete_terminal_locked``.
     """
+    try:
+        from cli_agent_orchestrator.services import delegation_callback_service
+
+        delegation_callback_service.handle_worker_ended(terminal_id, "was deleted", None)
+    except Exception as exc:  # noqa: BLE001 - deletion must proceed
+        logger.warning(
+            "orphan sweep: delegation notice failed for herdr terminal '%s': %s",
+            terminal_id,
+            exc,
+        )
     snapshot = terminal_service.capture_terminal_snapshot(terminal_id)
     if not snapshot:
         return False

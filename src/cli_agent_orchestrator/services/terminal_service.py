@@ -4297,6 +4297,8 @@ def _resolve_existing_session_incarnation_locked(session_name: str) -> str:
 
     # A legacy failed sibling can still be present beside a healthy conductor.
     # Backfill it only after proving exact membership, never by its session label.
+    # A pre-upgrade herdr row with no recorded id cannot prove absence; skip it
+    # instead of failing the whole create (same rule as session_service).
     if active_rows:
         for row in legacy_failed_rows:
             bind_stored_native_terminal_id(str(row["id"]))
@@ -4304,6 +4306,8 @@ def _resolve_existing_session_incarnation_locked(session_name: str) -> str:
                 str(row["id"]), session_name, row.get("tmux_window"), close=False
             )
             if exact.outcome == TerminalCleanupOutcome.UNKNOWN:
+                if herdr_lacks_recorded_id(str(row["id"])):
+                    continue
                 raise TerminalRecordCorruptError(
                     f"Could not verify legacy failed sibling in {session_name!r}"
                 )
@@ -4322,6 +4326,8 @@ def _resolve_existing_session_incarnation_locked(session_name: str) -> str:
                 str(row["id"]), session_name, row.get("tmux_window"), close=False
             )
             if exact.outcome == TerminalCleanupOutcome.UNKNOWN:
+                if herdr_lacks_recorded_id(str(row["id"])):
+                    continue
                 raise TerminalRecordCorruptError(
                     f"Could not verify session incarnation for {session_name!r}"
                 )

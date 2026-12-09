@@ -2,6 +2,8 @@
 
 from cli_agent_orchestrator.services.backend_identity import (
     bind_stored_native_terminal_id,
+    forget_bound_native_terminal_id,
+    herdr_lacks_recorded_id,
     recorded_native_terminal_id,
 )
 
@@ -59,3 +61,49 @@ def test_recorded_native_id_skips_backends_without_the_method(monkeypatch):
         lambda: DuckBackend(),
     )
     assert recorded_native_terminal_id("abcd1234") is None
+
+
+def test_herdr_lacks_recorded_id_only_for_herdr_without_an_id(monkeypatch):
+    class HerdrBackend:
+        def __init__(self, value):
+            self.value = value
+
+        def native_terminal_id(self, terminal_id):
+            return self.value
+
+    class OtherBackend:
+        def native_terminal_id(self, terminal_id):
+            return None
+
+    monkeypatch.setattr(
+        "cli_agent_orchestrator.backends.registry.get_backend",
+        lambda: HerdrBackend(None),
+    )
+    assert herdr_lacks_recorded_id("abcd1234") is True
+    monkeypatch.setattr(
+        "cli_agent_orchestrator.backends.registry.get_backend",
+        lambda: HerdrBackend("term_abc"),
+    )
+    assert herdr_lacks_recorded_id("abcd1234") is False
+    monkeypatch.setattr(
+        "cli_agent_orchestrator.backends.registry.get_backend",
+        lambda: OtherBackend(),
+    )
+    assert herdr_lacks_recorded_id("abcd1234") is False
+    assert herdr_lacks_recorded_id("") is False
+
+
+def test_forget_bound_native_id_calls_backend_when_present(monkeypatch):
+    forgotten = []
+
+    class Backend:
+        def forget_native_terminal_id(self, terminal_id):
+            forgotten.append(terminal_id)
+
+    monkeypatch.setattr(
+        "cli_agent_orchestrator.backends.registry.get_backend",
+        lambda: Backend(),
+    )
+    forget_bound_native_terminal_id("abcd1234")
+    forget_bound_native_terminal_id("")
+    assert forgotten == ["abcd1234"]

@@ -140,9 +140,7 @@ class TestTombstoneUsesExactIdentity:
             def native_terminal_id(self, terminal_id):
                 return None
 
-        backend = HerdrBackend(
-            outcome(TerminalCleanupOutcome.UNKNOWN, "no recorded herdr id")
-        )
+        backend = HerdrBackend(outcome(TerminalCleanupOutcome.UNKNOWN, "no recorded herdr id"))
         use_backend(monkeypatch, backend)
         monkeypatch.setattr(
             terminal_service, "bind_stored_native_terminal_id", lambda terminal_id: None
