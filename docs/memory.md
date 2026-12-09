@@ -383,6 +383,13 @@ verdicts keyed by `(key, scope, scope_id, source_kind)`. Each enabled source is
 queried once per new candidate batch; identities are memoized only within the
 current injection build or curator recall. There is no cross-call cache or
 automatic discovery of external sources. The built-in `lifecycle.supersedes` source is disabled by default.
+The built-in `provider.import` source is always on for curator recall (metadata,
+BM25, widened pools, exact-key and related candidates) and for `cao memory list
+--query --explain` injection verdicts. It excludes unused genuine provider
+imports; an explicit recall can make an imported note eligible. A metadata DB
+query failure excludes every native candidate in that batch (`lookup-failed`),
+while a file/index lookup failure excludes only its candidate. Row-less
+untagged candidates use index tags without loading their note bodies.
 
 Native entries, vault candidates and related targets are checked before their
 caps; vault exclusions happen before body loading. The same check also covers
@@ -399,7 +406,9 @@ is the curator, not the worker it serves. Sources requiring worker identity
 must fail open on `curated_recall` rather than trust task text as identity.
 
 A source exception or invalid reason token fails open only that source's
-batch. Other sources still apply. Warnings report source, purpose and count;
+batch; `provider.import` handles its DB and file lookup failures internally
+with the fail-closed behavior described above. Other sources still apply.
+Warnings report source, purpose and count;
 injection exclusion summaries report scope, count and source names, without
 keys or content. **Eligibility is lifecycle, not confidentiality:** vault
 binding policy and provider redaction retain their separate fail-closed gates.
