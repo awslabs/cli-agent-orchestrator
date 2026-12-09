@@ -1091,8 +1091,8 @@ class MemoryService:
             has_provider_import_tag,
         )
 
-        if has_provider_import_tag(tags) and not _allow_provider_import:
-            raise ValueError("provider-import is a reserved tag")
+        if "-->" in tags and has_provider_import_tag(tags.split("-->", 1)[0]):
+            raise ValueError("tags cannot contain a provider-import header marker")
         from cli_agent_orchestrator.services.settings_service import get_vault_config
         from cli_agent_orchestrator.services.vault.binding import (
             NativeBinding,
@@ -1162,6 +1162,9 @@ class MemoryService:
 
             # Check if topic file already exists (upsert)
             is_update = wiki_path.exists()
+            imported_update = False
+            if not is_update and has_provider_import_tag(tags) and not _allow_provider_import:
+                raise ValueError("provider-import is a reserved tag")
             if _restore_expected_content is not None and not is_update:
                 raise MemoryRestoreConflict("topic removed before restore")
             memory_id = str(uuid.uuid4())
@@ -1173,6 +1176,10 @@ class MemoryService:
                 if not _allow_provider_import:
                     imported_header = _topic_header_match(existing_content.split("\n## ", 1)[0])
                     if imported_header and has_provider_import_tag(imported_header.group("tags")):
+                        if not has_provider_import_tag(tags):
+                            tags = normalize_memory_tags(f"{tags},provider-import")
+                        imported_update = True
+                    elif has_provider_import_tag(tags):
                         raise ValueError("provider-import is a reserved tag")
                 if (
                     _restore_expected_content is not None
@@ -1396,6 +1403,7 @@ class MemoryService:
                     tags=tags,
                     source_provider=source_provider_in_ctx,
                     source_terminal_id=source_terminal_id_in_ctx,
+                    preserve_provenance=imported_update,
                     token_estimate=len(content) // 4,
                     last_compiled_at=last_compiled_at,
                 )

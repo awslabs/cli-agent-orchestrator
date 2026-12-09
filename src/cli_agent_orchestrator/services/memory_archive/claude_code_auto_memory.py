@@ -133,6 +133,18 @@ class ClaudeCodeAutoMemoryBackend(MemoryArchiveBackend):
             existing = self._existing(target_scope, scope_id)
             with os.scandir(root_fd) as directory:
                 entries = sorted(entry.name for entry in directory if entry.name.endswith(".md"))
+            filenames_by_key: dict[str, list[str]] = {}
+            for name in entries:
+                filename_key = name[:-3].lower().replace("_", "-").replace(" ", "-")
+                filenames_by_key.setdefault(filename_key, []).append(name)
+            entries.sort(
+                key=lambda name: (
+                    filenames_by_key[name[:-3].lower().replace("_", "-").replace(" ", "-")][0],
+                    name[:-3] != name[:-3].lower().replace("_", "-").replace(" ", "-"),
+                    name,
+                )
+            )
+            planned: dict[str, str] = {}
             file_count = 0
             for name in entries:
                 if name == "MEMORY.md":
@@ -214,6 +226,10 @@ class ClaudeCodeAutoMemoryBackend(MemoryArchiveBackend):
                     if scan_for_secrets(body):
                         raise ValueError("imported content matched credential pattern")
                     report.parsed += 1
+                    if key in planned:
+                        report.skipped_conflict += 1
+                        report.actions[name] = f"skip_key_collision: {key} (with {planned[key]})"
+                        continue
                     if (
                         key in existing
                         or self._svc.get_wiki_path(target_scope, scope_id, key).exists()
@@ -251,6 +267,7 @@ class ClaudeCodeAutoMemoryBackend(MemoryArchiveBackend):
                             )
                         )
                     existing[key] = token_set
+                    planned[key] = name
                     report.imported += 1
                     action = "would_import" if dry_run else "imported"
                     report.actions[name] = f"{action}: {key}" if key != name[:-3] else action

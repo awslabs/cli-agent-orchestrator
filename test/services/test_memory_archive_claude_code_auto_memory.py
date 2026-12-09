@@ -66,9 +66,11 @@ def test_provider_filenames_map_to_safe_keys_and_collisions_skip(svc, source):
     note(source, "project-notes", "Third distinct provider note")
     report = import_notes(svc, source)
     assert report.imported == 2
-    assert report.actions["Project_Notes.md"].startswith("imported: project-notes")
+    assert report.actions["Project_Notes.md"] == (
+        "skip_key_collision: project-notes (with project-notes.md)"
+    )
     assert report.actions["user_role.md"].startswith("imported: user-role")
-    assert report.actions["project-notes.md"] == "skip_same_key"
+    assert report.actions["project-notes.md"] == "imported"
     assert svc.get_wiki_path("global", None, "user-role").exists()
 
 
@@ -312,10 +314,82 @@ def test_import_eligibility_fails_closed_when_database_unavailable(svc, source, 
 def test_ordinary_store_cannot_claim_or_remove_import_tag(svc, source):
     with pytest.raises(ValueError, match="reserved"):
         asyncio.run(svc.store("Ordinary", scope="global", key="ordinary", tags=" Provider-Import "))
+    asyncio.run(svc.store("Ordinary", scope="global", key="unimported"))
+    with pytest.raises(ValueError, match="reserved"):
+        asyncio.run(svc.store("Changed", scope="global", key="unimported", tags="provider-import"))
     note(source, "fresh", "Imported guidance")
     import_notes(svc, source)
-    with pytest.raises(ValueError, match="reserved"):
-        asyncio.run(svc.store("Updated", scope="global", key="fresh", tags="other"))
+    updated = asyncio.run(svc.store("Updated", scope="global", key="fresh", tags=""))
+    assert "provider-import" in updated.tags.split(",")
+
+
+def test_ordinary_update_preserves_imported_tag_and_provenance(svc, source):
+    note(source, "fresh", "Imported guidance")
+    import_notes(svc, source)
+    updated = asyncio.run(svc.store("Updated guidance", scope="global", key="fresh", tags="other"))
+    assert "provider-import" in updated.tags.split(",")
+    path = svc.get_wiki_path("global", None, "fresh")
+    assert "Updated guidance" in path.read_text()
+    assert "tags: other,provider-import -->" in path.read_text()
+    with svc._get_db_session() as db:
+        row = db.query(MemoryMetadataModel).filter_by(key="fresh").one()
+        assert row.source_provider == "claude_code"
+
+
+def test_imported_update_can_be_undone_without_losing_tag(svc, source, monkeypatch):
+    from cli_agent_orchestrator.services import settings_service
+
+    monkeypatch.setattr(settings_service, "is_memory_auto_supersede_enabled", lambda: True)
+    monkeypatch.setattr(settings_service, "get_compile_mode", lambda: "append")
+    note(source, "fresh", "Imported guidance")
+    import_notes(svc, source)
+    updated = asyncio.run(svc.store("Updated guidance", scope="global", key="fresh"))
+    assert len(updated.superseded) == 1
+    version = re.search(r"version='([^']+)'", updated.superseded[0].undo).group(1)
+    assert (
+        asyncio.run(svc.restore("fresh", scope="global", version=version))["restored_from"]
+        == version
+    )
+    wiki = svc.get_wiki_path("global", None, "fresh").read_text()
+    assert "tags: provider-import -->" in wiki
+    with svc._get_db_session() as db:
+        assert db.query(MemoryMetadataModel).filter_by(key="fresh").one().source_provider == (
+            "claude_code"
+        )
+
+
+@pytest.mark.parametrize("tags", ["provider-import -->", "other,provider-import -->"])
+def test_store_rejects_import_tag_header_marker(svc, tags):
+    with pytest.raises(ValueError, match="tags"):
+        asyncio.run(svc.store("Ordinary", scope="global", key="ordinary", tags=tags))
+
+
+def test_spaced_filename_key(svc, source):
+    note(source, "Foo Bar", "Distinct note")
+    report = import_notes(svc, source)
+    assert report.actions["Foo Bar.md"] == "imported: foo-bar"
+
+
+def test_file_limit_reports_only_first_overflow(svc, source):
+    for index in range(502):
+        note(source, f"note-{index:03d}", f"Distinct note {index:03d}")
+    report = import_notes(svc, source, dry_run=True)
+    assert list(report.errors) == ["note-500.md"]
+
+
+def test_exact_filename_wins_collision_and_dry_run_matches(svc, source):
+    note(source, "FOO_BAR", "An unrelated note from first source")
+    note(source, "foo-bar", "An unrelated note from second source")
+    preview = import_notes(svc, source, dry_run=True)
+    actual = import_notes(svc, source)
+    assert preview.actions["foo-bar.md"] == "would_import"
+    assert actual.actions["foo-bar.md"] == "imported"
+    assert (
+        preview.actions["FOO_BAR.md"]
+        == actual.actions["FOO_BAR.md"]
+        == ("skip_key_collision: foo-bar (with foo-bar.md)")
+    )
+    assert preview.duplicates == actual.duplicates == 0
 
 
 def test_wikilink_creates_existing_p4_content_edge(svc, source, monkeypatch):

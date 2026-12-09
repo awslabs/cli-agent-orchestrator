@@ -797,7 +797,11 @@ For an explicit, **one-way** import of Claude Code auto-memory, use
 is skipped as an index. The importer reads at most 500 files of at most 128 KiB
 each and refuses symlinks, hardlinks, and non-regular files. File-derived keys are
 lowercased, with underscores and spaces mapped to hyphens; a valid slug in
-frontmatter `name` takes precedence. The per-file report shows any key mapping.
+frontmatter `name` takes precedence. Non-ASCII characters may be lost during
+sanitization; conflicting filenames or frontmatter names can map to the same
+key. Exact slug filenames win over other filename-derived mappings; later key collisions name
+the winning file and do not count as content duplicates. The per-file report
+shows any key mapping.
 Missing frontmatter is allowed; malformed frontmatter rejects that file.
 The `name`, `description`, `type`, and
 `metadata.type` fields map into the note; provider wikilinks remain in the body
@@ -806,13 +810,16 @@ Secret-shaped content is rejected in **every** target scope. Conflicts only
 support `--conflict skip` (the default): same-key and highly similar notes are
 skipped without overwriting existing notes. The per-file report shows actions
 and reasons without exposing content. `--dry-run` writes neither files nor DB
-rows. The `provider-import` tag is reserved: ordinary stores cannot add it or
-change an imported note, while the importer sets it on new notes. Imported
+rows. The `provider-import` tag is reserved: ordinary stores cannot add it to
+other notes or remove it from imported notes. Ordinary edits to imported notes
+keep the tag and their provider provenance; the importer sets it on new notes. Imported
 notes retain this tag in Markdown and `source_provider=claude_code` in SQLite.
 They are available to explicit recall, but excluded from v1 first-message
 selection (including related notes) until recalled at least once. Curated
 recall can select a previously unused import and count that recall as use.
 CAO never writes back to provider-native memory.
+Imports scan existing indexed notes and compare candidate content against them;
+large stores may take longer to scan even in dry-run mode.
 
 ## Context Injection
 
