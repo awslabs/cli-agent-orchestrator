@@ -411,7 +411,9 @@ def test_disabled_repair_skips_entity_projection_and_extra_topic_read(
         return original_read(path, *args, **kwargs)
 
     monkeypatch.setattr(Path, "read_text", count_reads)
-    monkeypatch.setattr(memory_entities, "rebuild", lambda *args, **kwargs: rebuild_calls.append(args))
+    monkeypatch.setattr(
+        memory_entities, "rebuild", lambda *args, **kwargs: rebuild_calls.append(args)
+    )
     monkeypatch.setattr(
         settings_service,
         "get_memory_settings",
