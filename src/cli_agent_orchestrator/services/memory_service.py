@@ -5768,7 +5768,7 @@ class MemoryService:
         budget_chars: int = 3000,
         *,
         collector: Optional[list[Memory]] = None,
-        candidate_limit: int = MEMORY_MAX_PER_SCOPE,
+        candidate_limit: Optional[int] = None,
     ) -> str:
         """Build an injection block from explicit caller context.
 
@@ -5778,6 +5778,9 @@ class MemoryService:
         """
         if not _is_memory_enabled():
             return ""
+
+        if candidate_limit is None:
+            candidate_limit = MEMORY_MAX_PER_SCOPE
 
         scopes_in_order = [
             MemoryScope.SESSION.value,

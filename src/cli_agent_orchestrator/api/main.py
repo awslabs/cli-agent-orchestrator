@@ -11783,7 +11783,7 @@ class InternalMemoryForgetRequest(BaseModel):
 class InternalMemoryInjectionRequest(BaseModel):
     terminal_context: InternalMemoryContext
     budget_chars: int = Field(default=3000, ge=0, le=20000)
-    mode: Literal["v1", "v2"] = "v1"
+    mode: str = Field(default="v1", pattern="^(v1|v2)$")
     task_description: str = Field(default="", max_length=1000)
 
 
