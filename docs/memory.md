@@ -822,13 +822,15 @@ notes. Check the per-file actions and reasons before committing a large import.
   can become content links when `memory.relationships.content_links` is enabled.
 - **Conflicts and dry runs:** Same-key and highly similar notes are skipped.
   Existing indexed notes are scanned for similarity, so larger stores take
-  longer, even in dry-run mode. `--dry-run` writes neither files nor DB rows.
+  longer, even in dry-run mode. `--dry-run` writes no note files or note metadata
+  rows; project-scope resolution may record one project alias row.
 - **Provenance and injection:** Imported notes have a reserved `provider-import`
   tag in Markdown and `source_provider=claude_code` in SQLite. Ordinary stores
   cannot add that tag to other notes, or remove it from genuine imports; edits
   preserve their provider provenance. Explicit recall is available, but unused
-  imports are excluded from v1 first-message selection and related-note expansion
-  until recalled. Curated recall can count as use. CAO never writes back to the
+  imports are excluded from the native first-message selector and related-note
+  expansion until explicitly recalled. The curator's first-message recall applies
+  the same gate and does not count as use. CAO never writes back to the
   provider directory. An OKF export preserves the tag. Re-import into a new key,
   or with `--conflict replace`, strips it with a warning and creates ordinary
   memory. A merge into an existing provider import retains the tag and provenance
