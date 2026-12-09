@@ -62,21 +62,17 @@ tools, and this isolated check has no authenticated interactive provider. No
 live server or provider is started by the tests below. They use fake terminals,
 the production step recorders, and a mocked HTTP/MCP relay instead.
 
-With a repository `.venv` and the CAO test kit in `TEST_KIT`, run the isolated
-check from the repository root (the test kit supplies a fresh HOME and CAO_HOME_DIR):
+From the repository root, install the test dependencies with `uv sync`, then run
+the isolated check with the repository's normal pytest tooling:
 
 ```bash
-export TMPDIR="$(python3 "$TEST_KIT/bin/scratch_root.py" --tmp ephemeral-map)"
-env -u CAO_MUST_RUN -u PYTEST_ADDOPTS PYTHONPATH=src \
-  python3 "$TEST_KIT/bin/test_env.py" run --scratch-root "$TMPDIR" -- \
-  bash -c 'exec "$1" -m pytest -p no:cacheprovider --basetemp="$TMPDIR/bt" --no-cov -q test/services/test_ephemeral_workflow_boundary.py test/mcp_server/test_create_ephemeral_agent.py' \
-  bash "$PWD/.venv/bin/python"
+uv run pytest --no-cov -q test/services/test_ephemeral_workflow_boundary.py test/mcp_server/test_create_ephemeral_agent.py
 ```
 
-Actual isolated output:
+The isolated check passed with a fresh test HOME and CAO_HOME_DIR:
 
 ```text
-89 passed, 8 warnings in 4.56s
+89 passed, 7 warnings in 8.01s
 ```
 
 ## What usually lies
