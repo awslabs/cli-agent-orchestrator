@@ -27,10 +27,13 @@ export function InboxScreen({ onOpenAgent }: { onOpenAgent: (id: string) => void
   const connected = useStore(s => s.connected)
   const [rows, setRows] = useState<Row[] | null>(null)
   const [failed, setFailed] = useState(0)
+  const [loadedKey, setLoadedKey] = useState<string | null>(null)
   const revision = useRef(0)
+  const sessionsKey = sessions.map(s => s.name).join('\n')
 
   const load = async () => {
     const mine = ++revision.current
+    const key = sessionsKey
     const results = await Promise.allSettled(sessions.map(s => api.getSession(s.name)))
     if (mine !== revision.current) return
     const next: Row[] = []
@@ -46,30 +49,33 @@ export function InboxScreen({ onOpenAgent }: { onOpenAgent: (id: string) => void
       || (a.terminal.agent_profile || '').localeCompare(b.terminal.agent_profile || ''))
     setRows(next)
     setFailed(errors)
+    setLoadedKey(key)
     if (errors > 0) throw new Error('Could not read every session')
   }
 
   const { refresh } = usePoller(load, REFRESH_MS)
 
   // A new or closed session refreshes the list at once; the first load is the poll's.
-  const sessionsKey = sessions.map(s => s.name).join('\n')
   const firstKey = useRef(true)
   useEffect(() => {
     if (firstKey.current) { firstKey.current = false; return }
     refresh()
   }, [sessionsKey])
 
-  const empty = sessions.length === 0 || (rows !== null && rows.length === 0 && failed === 0)
+  const loading = loadedKey !== sessionsKey || rows === null
+  const empty = sessions.length === 0 || (!loading && rows.length === 0 && failed === 0)
 
   return (
     <div className="space-y-3">
       <p className="text-sm text-gray-400">Messages waiting for each agent. Tap an agent to read and reply.</p>
-      {failed > 0 && (
+      {!loading && failed > 0 && (
         <p role="status" className="text-sm text-amber-300">
           Could not read {failed} session{failed === 1 ? '' : 's'}; showing the rest.
         </p>
       )}
       {sessions.length === 0 && !connected ? (
+        <p className="text-sm text-gray-500">Loading…</p>
+      ) : loading && sessions.length > 0 ? (
         <p className="text-sm text-gray-500">Loading…</p>
       ) : empty ? (
         <p className="text-sm text-gray-500">No agents are running.</p>
