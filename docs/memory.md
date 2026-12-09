@@ -832,7 +832,8 @@ are not considered. With a task, v2 reads at most 48 indexed native notes
 per scope: the newest 24 and up to 24 older notes ranked by rare matching
 words (at least three characters and not all digits) in their indexed keys
 or tags. Tags also contribute to the final hook ranking. A launch checks up
-to four scopes, or 192 native notes in total. This is narrower than a full
+to four scopes: 192 indexed candidates plus up to 16 related-note reads
+(at most two for each of the top eight hooks). This is narrower than a full
 scan of the store: an older note whose body matches the task but whose key
 and tags do not match cannot be selected.
 Vault candidates remain independently capped.
