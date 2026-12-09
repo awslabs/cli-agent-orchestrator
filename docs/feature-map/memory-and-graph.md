@@ -51,15 +51,15 @@ Imported: ./provider-notes -> scope global
 - **Symptom:** An unused imported note does not appear in first-message context.
   **Cause:** The start-note gate checks source provenance and access history.
   **Fix:** Explicitly recall the note before expecting it in context
-  (`src/cli_agent_orchestrator/services/memory_provider_import_policy.py:22`,
-  `src/cli_agent_orchestrator/services/memory_service.py:5992`).
+  (`src/cli_agent_orchestrator/services/memory_provider_import_policy.py:88`,
+  `src/cli_agent_orchestrator/services/memory_service.py:5995`).
 - **Symptom:** Re-importing an OKF export of a provider note can remove its reserved
   tag. **Cause:** OKF strips the tag on a new key or replace, but merge into a
   genuine import retains provenance. **Fix:** Choose the intended conflict policy
   rather than expecting an OKF import to reconstruct provider identity
   (`src/cli_agent_orchestrator/services/memory_archive/okf.py:338`,
-  `docs/memory.md:833`). A successful replace starts a new note, losing access
-  history and typed relationships (`src/cli_agent_orchestrator/services/memory_service.py:5677`).
+  `docs/memory.md:835`). A successful replace starts a new note, losing access
+  history and typed relationships (`src/cli_agent_orchestrator/services/memory_service.py:5680`).
 - **Symptom:** A directory with more than 500 candidate notes imports fewer than
   its file count. **Cause:** The importer limits direct candidate notes and skips
   `MEMORY.md`. **Fix:** Check the skipped-limit field and split the batch
