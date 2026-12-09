@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { AgentPanel } from '../components/AgentPanel'
+import { OutputViewer } from '../components/OutputViewer'
 import { api } from '../api'
 import { useStore } from '../store'
 
@@ -12,11 +13,32 @@ const profiles = [
 const create = vi.fn().mockResolvedValue(undefined)
 beforeEach(() => {
   create.mockClear()
-  useStore.setState({ sessions: [], activeSession: null, activeSessionDetail: null, createSession: create })
+  useStore.setState({ sessions: [], activeSession: null, activeSessionDetail: null, modalCount: 0, createSession: create })
   vi.spyOn(api, 'listProviders').mockResolvedValue([])
 })
 afterEach(() => { cleanup(); vi.restoreAllMocks() })
 const open = () => { fireEvent.click(screen.getByRole('button', { name: /Spawn Agent/i })) }
+
+describe('covering overlays', () => {
+  it('registers the spawn dialog only while it covers the screen', () => {
+    vi.spyOn(api, 'listProfiles').mockResolvedValue([])
+    const { unmount } = render(<AgentPanel />)
+    expect(useStore.getState().modalCount).toBe(0)
+    open()
+    expect(useStore.getState().modalCount).toBe(1)
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+    expect(useStore.getState().modalCount).toBe(0)
+    unmount()
+  })
+
+  it('registers OutputViewer until it unmounts', () => {
+    vi.spyOn(api, 'getTerminalOutput').mockResolvedValue({ output: '' })
+    const { unmount } = render(<OutputViewer terminalId="alpha001" onClose={() => {}} />)
+    expect(useStore.getState().modalCount).toBe(1)
+    unmount()
+    expect(useStore.getState().modalCount).toBe(0)
+  })
+})
 
 describe('AgentPanel profile search', () => {
   it('closes the desktop dialog and clears its draft even when creation fails, and closes on success', async () => {
