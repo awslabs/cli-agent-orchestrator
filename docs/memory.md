@@ -256,9 +256,10 @@ explicit MCP recall, a successful get counts as access. Pass
 `max_chars` cap applies independently to the latest-entry `content` and the
 combined `history` body. `links_out` and `links_in` each return at most five
 links the caller can read. At most 64 distinct neighbours are checked per get,
-so readable links beyond that check limit may be omitted. A link that cannot be read is
-left out; if the relationship read fails, both link fields are `null` and
-`links_error` identifies the relationship read failure instead of reporting empty lists.
+so readable links beyond that check limit may be omitted. A link that cannot
+be read is left out; if the relationship read fails, both link fields are
+`null` and `links_error` identifies the relationship read failure instead of
+reporting empty lists.
 
 `sort_by` controls ranking: `recency` (newest first), `score` (composite 3-factor —
 BM25 relevance + recency + usage), or `usage` (most accessed). When no `scope` is
@@ -894,7 +895,8 @@ start-prompt context injection: with the switch off, the owner is never called a
 is injected, exactly as when there is no remote owner at all. The frozen-replay path applies
 the same switch itself, before resolving through the gateway (`frozen_run_memory.py:144`) and
 again before injecting a recorded block (`terminal_service.py:455`). The `memory_store`,
-`memory_recall`, `memory_get`, `memory_related` and `memory_forget` MCP tools
+`memory_recall`, `memory_get`, `memory_related`, `memory_restore` and
+`memory_forget` MCP tools
 check the same switch before they branch to a remote owner, so with the switch
 off writes, recalls, related reads, exact reads and deletes are refused locally
 and never reach the owner either.
