@@ -7811,6 +7811,10 @@ async def _run_in_background(
             settled = workflow_journal.settle_run_state_if_running(
                 run_id, RunState.FAILED.value, workflow_service._now()
             )
+            active_record = workflow_service.run_registry.get(run_id)
+            if settled and active_record is record and active_record is not None:
+                active_record.state = RunState.FAILED
+                active_record.finished_at = workflow_service._now()
             if not settled:
                 # BR-2b: the engine already settled this row. Logged explicitly —
                 # an unobservable no-op is indistinguishable from a broken guard
@@ -7837,6 +7841,7 @@ async def _run_in_background(
             else:
                 script_record = cast(script_runner.ScriptRunRecord, record)
                 claim_deadline = asyncio.get_running_loop().time() + _QUEUED_CLAIM_WAIT_SECONDS
+                # No await may intervene from the claim loop's final check to the prepared drive's add.
                 while (
                     run_id in workflow_service._active_drives
                     and workflow_service.run_registry.get(run_id) is record
@@ -7868,7 +7873,6 @@ async def _run_in_background(
                     reason = "generation superseded"
                 elif workflow_service.run_registry.get(run_id) is not record:
                     reason = "record superseded"
-                # No await may intervene before the prepared entry adds this drive to _active_drives.
                 elif run_id in workflow_service._active_drives:
                     reason = "resume already driving"
                 elif not journal_unavailable and (
