@@ -112,6 +112,27 @@ class TestListSessions:
 
 
 class TestStatus:
+    @pytest.mark.parametrize("ephemeral", [True, False, None])
+    @patch("cli_agent_orchestrator.cli.commands.session.api_http.get")
+    def test_status_specific_terminal_ephemeral_marker(self, mock_get, runner, ephemeral):
+        terminal = {
+            "id": "ephe1234",
+            "agent_profile": "reviewer",
+            "provider": "kiro_cli",
+            "status": "idle",
+        }
+        if ephemeral is not None:
+            terminal["ephemeral"] = ephemeral
+        mock_get.side_effect = [
+            MagicMock(status_code=200, json=lambda: terminal),
+            MagicMock(status_code=200, json=lambda: {"output": None}),
+        ]
+
+        result = runner.invoke(session, ["status", "cao-test", "--terminal", "ephe1234"])
+
+        assert result.exit_code == 0, result.output
+        assert ("Ephemeral: yes" in result.output) is (ephemeral is True)
+
     @patch("cli_agent_orchestrator.cli.commands.session.api_http.get")
     def test_status_ephemeral_workers(self, mock_get, runner):
         terminals = [

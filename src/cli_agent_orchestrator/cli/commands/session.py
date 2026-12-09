@@ -220,6 +220,8 @@ def status(session_name, terminal_id, workers, as_json):
     click.echo(f"Model:    {target_model}")
     click.echo(f"Honored:  {target_honored}")
     click.echo(f"Status:   {target.get('status', 'N/A')}")
+    if target.get("ephemeral") is True:
+        click.echo("Ephemeral: yes")
 
     if last_output:
         lines = last_output.splitlines()
