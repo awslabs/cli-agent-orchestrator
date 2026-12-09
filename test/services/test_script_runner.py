@@ -1113,6 +1113,80 @@ async def test_resume_happy_materializes_and_deletes_temp(monkeypatch: pytest.Mo
 
 
 @pytest.mark.asyncio
+async def test_cancelled_queued_background_script_never_spawns_and_can_resume(monkeypatch):
+    from cli_agent_orchestrator.api import main as api_main
+
+    monkeypatch.setattr(script_runner, "_reconcile_orphans", _noop_sweep)
+    semaphore = asyncio.Semaphore(1)
+    monkeypatch.setattr(api_main, "_drive_semaphore", semaphore)
+    spawned = []
+
+    async def fake_exec(*args, **kwargs):
+        spawned.append(args)
+        return _FakeProcess(exit_rc=0, stdout=b"CAO_WORKFLOW_OUTPUT:null\n")
+
+    monkeypatch.setattr(script_runner.asyncio, "create_subprocess_exec", fake_exec)
+    source = "print('queued')\n"
+    spec = SimpleNamespace(source=source)
+
+    def admitted_record(run_id):
+        workflow_journal.insert_run(
+            run_id=run_id,
+            workflow_name="wf",
+            spec_snapshot=json.dumps({"source": source, "path": "wf.py"}),
+            inputs_json="{}",
+            state="running",
+            started_at="2026-07-08T00:00:00Z",
+            tier="script",
+            generation="1",
+        )
+        record = ScriptRunRecord(
+            run_id=run_id,
+            workflow_name="wf",
+            state=RunState.RUNNING,
+            cancelled=False,
+            current_step_id=None,
+            step_states={},
+            process=None,
+            generation="1",
+            started_at="2026-07-08T00:00:00Z",
+            finished_at=None,
+        )
+        script_runner.run_registry[run_id] = record
+        return record
+
+    await semaphore.acquire()
+    cancelled_record = admitted_record("queued-cancel")
+    cancelled_task = asyncio.create_task(
+        api_main._run_in_background(cancelled_record, spec, "queued-cancel", "script", {})
+    )
+    await asyncio.sleep(0)
+    await cancel_script_run(cancelled_record)
+    assert workflow_journal.get_run("queued-cancel").state == "cancelled"
+    semaphore.release()
+    await cancelled_task
+    assert spawned == []
+    assert workflow_journal.get_run("queued-cancel").state == "cancelled"
+
+    await semaphore.acquire()
+    normal_record = admitted_record("queued-normal")
+    normal_task = asyncio.create_task(
+        api_main._run_in_background(normal_record, spec, "queued-normal", "script", {})
+    )
+    await asyncio.sleep(0)
+    assert spawned == []
+    semaphore.release()
+    await normal_task
+    assert len(spawned) == 1
+    assert workflow_journal.get_run("queued-normal").state == "completed"
+
+    result = await resume_script_run("queued-cancel")
+    assert result.state == RunState.COMPLETED
+    assert len(spawned) == 2
+    assert workflow_journal.get_run("queued-cancel").state == "completed"
+
+
+@pytest.mark.asyncio
 async def test_resume_reads_inputs_json_and_delivers_verbatim(monkeypatch: pytest.MonkeyPatch):
     """FR-A6/REL-A1: resume reads the journaled inputs_json and delivers it to
     _build_env VERBATIM (byte-identical replay), with NO re-validation."""

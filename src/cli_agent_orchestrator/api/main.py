@@ -7828,14 +7828,26 @@ async def _run_in_background(
                 exc_info=True,
             )
 
+    queued_generation = record.generation if tier == "script" else None
     try:
         async with _get_drive_semaphore():
             if tier == "yaml":
                 await workflow_service.start_run_prepared(record)
             else:
+                row = workflow_journal.get_run(run_id)
+                if (
+                    record.cancelled
+                    or record.state != RunState.RUNNING
+                    or record.generation != queued_generation
+                    or workflow_service.run_registry.get(run_id) is not record
+                    or row is None
+                    or row.state != RunState.RUNNING.value
+                    or row.generation != queued_generation
+                ):
+                    return
                 env = script_runner.build_env(run_id, "1", inputs)
                 await script_runner.run_script_workflow_prepared(
-                    record,
+                    cast(script_runner.ScriptRunRecord, record),
                     source=spec.source,
                     env=env,
                     working_directory=working_directory,
