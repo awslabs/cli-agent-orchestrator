@@ -65,6 +65,37 @@ def test_absent_failed_sibling_is_not_adopted_by_a_healthy_replacement(monkeypat
     )
 
 
+def test_pre_upgrade_herdr_unknown_failed_sibling_is_skipped(monkeypatch):
+    """A NULL herdr id cannot prove absence; create must not fail the session."""
+    db.create_terminal("healthy", "cao-legacy", "conductor", "kimi_cli")
+    legacy_failure()
+
+    class HerdrBackend:
+        def native_terminal_id(self, terminal_id):
+            return None
+
+        def cleanup_terminal_exact(
+            self, terminal_id, session_name=None, window_name=None, *, close=True
+        ):
+            return TerminalCleanupResult(TerminalCleanupOutcome.UNKNOWN, "no recorded herdr id")
+
+        def kill_session(self, *args, **kwargs):
+            raise AssertionError("must not kill")
+
+        def kill_window(self, *args, **kwargs):
+            raise AssertionError("must not kill")
+
+    monkeypatch.setattr(registry, "_backend", HerdrBackend())
+    monkeypatch.setattr(ts, "bind_stored_native_terminal_id", lambda terminal_id: None)
+
+    with session_lifecycle_lock("cao-legacy"):
+        incarnation = ts._resolve_existing_session_incarnation_locked("cao-legacy")
+
+    assert db.get_session_incarnation("cao-legacy") == incarnation
+    assert db.get_terminal_metadata("healthy")["session_incarnation_id"] == incarnation
+    assert db.get_terminal_metadata("failed")["session_incarnation_id"] is None
+
+
 @pytest.mark.parametrize(
     "outcome,reason",
     [
