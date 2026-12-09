@@ -1,6 +1,7 @@
 import asyncio
 import os
 import re
+import subprocess
 from dataclasses import asdict
 from pathlib import Path
 
@@ -13,8 +14,8 @@ from cli_agent_orchestrator.clients.database import (
     MemoryRelationshipModel,
 )
 from cli_agent_orchestrator.services.memory_archive import get_backend
-from cli_agent_orchestrator.services.memory_service import MemoryService
 from cli_agent_orchestrator.services.memory_provider_import_policy import PROVIDER_IMPORT_MARKER
+from cli_agent_orchestrator.services.memory_service import MemoryService
 
 
 @pytest.fixture
@@ -762,6 +763,62 @@ def test_project_import_enters_start_note_after_explicit_recall(svc, source, tmp
     )
     assert any(memory.key == "project-tip" for memory in recalled)
     assert "Project-only synthetic guidance" in svc.get_memory_context(context)
+
+
+def test_project_alias_import_uses_file_container_identity(svc, source, tmp_path, monkeypatch):
+    from cli_agent_orchestrator.services import memory_service
+
+    monkeypatch.delenv("CAO_PROJECT_ID", raising=False)
+    project = tmp_path / "synthetic-project-alias"
+    project.mkdir()
+    subprocess.run(["git", "-C", str(project), "init", "-q"], check=True)
+    context = {"terminal_id": "test-terminal", "cwd": str(project)}
+    legacy_id = svc.resolve_scope_id("project", context)
+    note(source, "alias-tip", "Recalled legacy import guidance")
+    note(source, "shared", "Unused legacy import guidance")
+    assert (
+        get_backend("claude_code_auto_memory")(svc)
+        .import_bundle(source, "project", "skip", False, terminal_context=context)
+        .imported
+        == 2
+    )
+    subprocess.run(
+        [
+            "git",
+            "-C",
+            str(project),
+            "remote",
+            "add",
+            "origin",
+            "https://example.invalid/synthetic/repo.git",
+        ],
+        check=True,
+    )
+    canonical_id = svc.resolve_scope_id("project", context)
+    assert canonical_id != legacy_id
+    assert "Recalled legacy import guidance" not in svc.get_memory_context(context)
+    recalled = asyncio.run(
+        svc.recall(
+            query="Recalled legacy import guidance", scope="project", terminal_context=context
+        )
+    )
+    assert any(memory.key == "alias-tip" for memory in recalled)
+    assert "Recalled legacy import guidance" in svc.get_memory_context(context)
+
+    asyncio.run(
+        svc.store(
+            "Ordinary canonical project guidance",
+            scope="project",
+            key="shared",
+            terminal_context=context,
+        )
+    )
+    asyncio.run(
+        svc.recall(
+            query="Ordinary canonical project guidance", scope="project", terminal_context=context
+        )
+    )
+    assert "Unused legacy import guidance" not in svc.get_memory_context(context)
 
 
 def test_dry_run_and_real_import_agree_on_cross_tier_rejections(svc, source, monkeypatch):
