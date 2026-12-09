@@ -46,8 +46,8 @@ without line numbers; they are not attributed to that main commit.
   follow-ups. As-built notes and section 0 describe the pinned code, including #954/#955.
 - **E2 (#1100)** shipped explicit/default model tier and effort without a decider.
   **E3's core (#1091, #1103)** shipped the sweep, retention and the opt-in
-  max_live_per_session cap; the band-list parity test remains open. The ephemeral
-  marker ships in #1079. E4–E5 remain planned. The feature stays disabled outside testing
+  max_live_per_session cap; the band-list parity test remains open. E4–E5 remain
+  planned. The feature stays disabled outside testing
   until that E3 item and the E4 workflow runtime-creation refusal ship.
 - Decisions about future behavior await maintainer confirmation (section 9).
   Implementation evidence does not establish maintainer approval.
