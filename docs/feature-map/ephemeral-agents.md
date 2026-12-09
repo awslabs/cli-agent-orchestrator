@@ -93,3 +93,8 @@ Actual isolated output:
   unless the operator accepts the documented limitations
   (`src/cli_agent_orchestrator/services/ephemeral_service.py:775`;
   [operator settings](../ephemeral-agents.md#operator-settings)).
+- **Symptom:** a timed-out YAML step worker can create during a later retry.
+  **Cause:** completion timeout leaves that worker alive; the next attempt replaces
+  its recorded terminal ID (three retries by default), so the earlier worker is
+  no longer matched. **Fix:** tear down timed-out workers separately; treat the
+  refusal as advisory ([limits](../ephemeral-agents.md#operator-settings)).

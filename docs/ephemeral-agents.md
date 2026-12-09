@@ -62,7 +62,11 @@ step agent is not matched by the detector and remains bounded by its own recorde
 allowlist. A settled step or a run no longer in the registry is not matched either.
 On the script tier, a re-run of an already-settled step ID or concurrent duplicate
 calls for the same step ID may not be matched: the recorder does not reset the step
-to running. The HTTP endpoint also trusts the `caller_id` supplied in the request,
+to running. On a YAML step's completion timeout, the worker stays alive without
+automatic teardown, and the step retries (three retries by default). Each new
+attempt replaces the step's recorded terminal ID, so an earlier timed-out worker
+is no longer matched by this refusal while it remains alive; it must be torn down
+separately. The HTTP endpoint also trusts the `caller_id` supplied in the request,
 so this detector is advisory there too (see point 3 in the
 [Honesty statement](#honesty-statement)).
 
