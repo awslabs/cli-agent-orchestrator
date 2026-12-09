@@ -96,7 +96,9 @@ def test_owner_route_rejects_invalid_map_arguments(tmp_path, isolated_memory_db,
         lambda: {"enabled": True, "entities": {"enabled": True}},
     )
     monkeypatch.setattr(
-        main, "_get_memory_service", lambda: MemoryService(base_dir=tmp_path, db_engine=isolated_memory_db)
+        main,
+        "_get_memory_service",
+        lambda: MemoryService(base_dir=tmp_path, db_engine=isolated_memory_db),
     )
     route = next(route for route in main.app.routes if route.path == "/internal/memory/map")
     main.app.dependency_overrides[route.dependant.dependencies[0].call] = lambda: ["memory:read"]

@@ -342,6 +342,8 @@ they are not re-derived. Forgetting a native note removes its mentions.
 by kind and the top entities. Each entity has `entity_id`, `kind`, `label`,
 `mention_count` and optional `hub_key`. With `entity_id`, it returns bounded
 content-free mention hooks (`scope`, `scope_id`, `key`, `hook`, `origin`, `status`).
+In `memory_map`, `hook` equals the note key; unlike `memory_related`, it is not
+a content-derived excerpt.
 Detail also returns `mention_count` for the full visible total and `truncated=true`
 when the returned hooks are limited.
 The caller's ordinary note-read policy is applied before counting or returning
