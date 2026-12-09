@@ -2,11 +2,11 @@ import { useEffect, useRef, useState } from 'react'
 import { Mail, ChevronRight } from 'lucide-react'
 import { api, type TerminalMeta } from '../../api'
 import { useStore } from '../../store'
-import { useVisiblePoll } from '../../hooks/useVisiblePoll'
+import { usePoller } from '../../hooks/usePoller'
 
 // The phone Inbox: one list of every running agent with its pending inbox
-// count, busiest first. Tapping a row opens that agent's existing inbox
-// (messages and the composer). It refreshes every 10 s while the page is
+// count, busiest first. Tapping a row opens the agent detail.
+// It refreshes every 10 s while the page is
 // visible, and not at all while it is hidden.
 
 const REFRESH_MS = 10_000
@@ -46,16 +46,17 @@ export function InboxScreen({ onOpenAgent }: { onOpenAgent: (id: string) => void
       || (a.terminal.agent_profile || '').localeCompare(b.terminal.agent_profile || ''))
     setRows(next)
     setFailed(errors)
+    if (errors > 0) throw new Error('Could not read every session')
   }
 
-  useVisiblePoll(() => { void load() }, REFRESH_MS)
+  const { refresh } = usePoller(load, REFRESH_MS)
 
   // A new or closed session refreshes the list at once; the first load is the poll's.
   const sessionsKey = sessions.map(s => s.name).join('\n')
   const firstKey = useRef(true)
   useEffect(() => {
     if (firstKey.current) { firstKey.current = false; return }
-    void load()
+    refresh()
   }, [sessionsKey])
 
   const empty = sessions.length === 0 || (rows !== null && rows.length === 0 && failed === 0)

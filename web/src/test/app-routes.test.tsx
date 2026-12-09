@@ -13,7 +13,7 @@ vi.mock('../components/DashboardHome', () => ({
   },
 }))
 vi.mock('../components/ProfilesPanel', () => ({ ProfilesPanel: () => <div data-testid="panel">profiles</div> }))
-vi.mock('../components/AgentPanel', () => ({ AgentPanel: () => <div data-testid="panel">agents</div> }))
+vi.mock('../components/AgentPanel', () => ({ AgentPanel: ({ openSpawn, onSpawnClose }: { openSpawn: boolean; onSpawnClose: () => void }) => <div data-testid="panel">agents {openSpawn ? 'spawn open' : 'spawn closed'}<button onClick={onSpawnClose}>close spawn</button></div> }))
 vi.mock('../components/FlowsPanel', () => ({ FlowsPanel: () => <div data-testid="panel">flows</div> }))
 vi.mock('../components/SettingsPanel', () => ({ SettingsPanel: () => <div data-testid="panel">settings</div> }))
 vi.mock('../components/MemoryPanel', () => ({ MemoryPanel: () => <div data-testid="panel">memory</div> }))
@@ -195,6 +195,39 @@ describe('agent route', () => {
 })
 
 describe('phone shell routes', () => {
+  it('opens New from Sessions and returns on close without trapping Back', async () => {
+    await renderApp('#/agents')
+    fireEvent.click(screen.getByRole('button', { name: 'New agent' }))
+    expect(window.location.hash).toBe('#/new')
+    expect(panel()).toContain('spawn open')
+    fireEvent.click(screen.getByRole('button', { name: 'close spawn' }))
+    await waitFor(() => expect(window.location.hash).toBe('#/agents'))
+    await act(async () => { window.history.back(); await new Promise(resolve => setTimeout(resolve, 30)) })
+    expect(panel()).not.toContain('spawn open')
+    expect(window.location.hash).not.toBe('#/new')
+  })
+
+  it('closes New on a route change and returns to the route that opened it', async () => {
+    await renderApp('#/inbox')
+    fireEvent.click(screen.getByRole('button', { name: 'New agent' }))
+    expect(panel()).toContain('spawn open')
+    goHash('#/agents')
+    expect(panel()).toContain('spawn closed')
+    goHash('#/new')
+    expect(panel()).toContain('spawn open')
+    fireEvent.click(screen.getByRole('button', { name: 'close spawn' }))
+    await waitFor(() => expect(window.location.hash).not.toBe('#/new'))
+  })
+
+  it('replaces a direct New route with Sessions rather than adding history', async () => {
+    await renderApp('#/new')
+    expect(panel()).toContain('spawn open')
+    expect(screen.getByRole('tab', { name: /Agents/ })).toHaveAttribute('aria-selected', 'true')
+    const replace = vi.spyOn(window.history, 'replaceState')
+    fireEvent.click(screen.getByRole('button', { name: 'close spawn' }))
+    expect(window.location.hash).toBe('#/agents')
+    expect(replace).toHaveBeenCalledWith(null, '', '#/agents')
+  })
   it('hides the tab strip and shows the bottom bar below the desktop breakpoint', async () => {
     await renderApp()
     const strip = screen.getByRole('tablist')

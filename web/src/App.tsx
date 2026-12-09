@@ -104,15 +104,25 @@ function Snackbar() {
 }
 
 export default function App() {
+  const [desktop, setDesktop] = useState(() => window.matchMedia?.('(min-width: 1024px)').matches ?? false)
+  useEffect(() => {
+    const media = window.matchMedia?.('(min-width: 1024px)')
+    if (!media) return
+    const onChange = () => setDesktop(media.matches)
+    media.addEventListener('change', onChange)
+    return () => media.removeEventListener('change', onChange)
+  }, [])
   // The screen lives in the URL hash, so a reload, Back, or Safari discarding
   // a background tab returns to it. An agent hash opens over Home.
   const [tab, setTab] = useState<ShellKey>(() => screenFromHash(window.location.hash).tab ?? 'home')
   const [agentId, setAgentId] = useState<string | null>(() => screenFromHash(window.location.hash).agentId)
+  const [spawnVisible, setSpawnVisible] = useState(false)
   const tabRef = useRef(tab)
   tabRef.current = tab
   // True when this page opened the agent screen itself, so Back can pop that
   // history entry instead of adding one.
   const openedAgentHere = useRef(false)
+  const openedSpawnHere = useRef(false)
 
   // The ONLY way any surface changes tabs. Refuses while an in-flight
   // interaction (an authoring modal's save) holds the navigation lock:
@@ -123,6 +133,7 @@ export default function App() {
   // stale value.
   const requestTabChange = (t: ShellKey) => {
     if (useStore.getState().navLockCount > 0) return
+    openedSpawnHere.current = t === 'new' && tabRef.current !== 'new'
     setTab(t)
     setAgentId(null)
     if (window.location.hash !== routeHash({ kind: 'tab', tab: t })) window.location.hash = routeHash({ kind: 'tab', tab: t })
@@ -168,7 +179,8 @@ export default function App() {
     key: t.key, label: t.key === 'agents' ? 'Sessions' : t.label,
     description: MORE_DESCRIPTION[t.key], icon: t.icon,
   }))
-  const stripTab = tab === 'new' ? 'agents' : tab
+  const desktopPhoneRoute = desktop && (tab === 'inbox' || tab === 'more')
+  const stripTab = tab === 'new' ? 'agents' : desktopPhoneRoute ? 'home' : tab
 
   // The operator's name for this server (CAO_INSTANCE_LABEL via GET /health). A
   // local server and a cluster supervisor serve the same build, so without it two
@@ -223,6 +235,7 @@ export default function App() {
         return
       }
       setAgentId(null)
+      if (nextTab !== 'new') openedSpawnHere.current = false
       setTab(nextTab)
     }
     window.addEventListener('hashchange', onHash)
@@ -268,7 +281,7 @@ export default function App() {
           <div className={`flex items-center gap-3 ${instanceLabel ? 'min-w-0 [&>svg]:shrink-0' : ''}`}>
             <CaoMark size={32} />
             <h1 className="text-lg font-bold text-white max-lg:hidden">{APP_TITLE}</h1>
-            <span className="lg:hidden min-w-0 truncate text-lg font-bold text-white" data-testid="screen-title">{agentId ? 'Agent' : SCREEN_TITLE[tab]}</span>
+            <h1 className="lg:hidden min-w-0 truncate text-lg font-bold text-white" data-testid="screen-title">{agentId ? 'Agent' : SCREEN_TITLE[tab]}</h1>
             {instanceLabel && (
               <span
                 className="min-w-0 max-w-xs truncate rounded-md border border-amber-400/70 bg-amber-500/15 px-2.5 text-lg font-bold text-amber-300"
@@ -336,18 +349,27 @@ export default function App() {
         : 'max-w-7xl mx-auto px-6 py-6 max-lg:py-4 max-lg:pl-[max(0.75rem,env(safe-area-inset-left))] max-lg:pr-[max(0.75rem,env(safe-area-inset-right))] max-lg:pb-[calc(5rem+env(safe-area-inset-bottom))]'}>
         <ErrorBoundary>
           <Suspense fallback={<div className="text-gray-500 text-sm py-12 text-center">Loading...</div>}>
-            {tab === 'home' && <div hidden={Boolean(agentId)}><DashboardHome onNavigate={(t) => requestTabChange(t as TabKey)} onOpenAgent={openAgent} suspended={Boolean(agentId)} /></div>}
+            {(tab === 'home' || desktopPhoneRoute) && <div hidden={Boolean(agentId)}><DashboardHome onNavigate={(t) => requestTabChange(t as TabKey)} onOpenAgent={openAgent} suspended={Boolean(agentId)} /></div>}
             {!agentId && <>
             {tab === 'profiles' && <ProfilesPanel />}
-            {(tab === 'agents' || tab === 'new') && <AgentPanel openSpawn={tab === 'new'} onSpawnClose={() => { if (tabRef.current === 'new') requestTabChange('agents') }} />}
+            {(tab === 'agents' || tab === 'new') && <AgentPanel openSpawn={tab === 'new'} onSpawnVisibilityChange={setSpawnVisible} onSpawnClose={() => {
+              if (tabRef.current !== 'new') return
+              if (openedSpawnHere.current) {
+                openedSpawnHere.current = false
+                window.history.back()
+              } else {
+                setTab('agents')
+                window.history.replaceState(null, '', routeHash({ kind: 'tab', tab: 'agents' }))
+              }
+            }} />}
             {tab === 'flows' && <FlowsPanel />}
             {tab === 'settings' && <SettingsPanel />}
             {tab === 'memory' && memoryEnabled && <MemoryPanel />}
             {tab === 'workflows' && <WorkflowsPanel />}
             {tab === 'plugins' && PLUGINS_TAB_ENABLED && <PluginsPanel />}
             {tab === 'workspace' && <WorkspacePanel />}
-            {tab === 'inbox' && <InboxScreen onOpenAgent={openAgent} />}
-            {tab === 'more' && <MoreScreen items={moreItems} locked={navLocked} onNavigate={requestTabChange} />}
+            {tab === 'inbox' && !desktopPhoneRoute && <InboxScreen onOpenAgent={openAgent} />}
+            {tab === 'more' && !desktopPhoneRoute && <MoreScreen items={moreItems} locked={navLocked} onNavigate={requestTabChange} />}
             </>}
           </Suspense>
         </ErrorBoundary>
@@ -355,7 +377,9 @@ export default function App() {
 
       {agentId && <AgentDetail key={agentId} terminalId={agentId} onBack={closeAgent} />}
 
-      <BottomBar active={primaryFor(tab)} locked={navLocked} onNavigate={requestTabChange} />
+      <div inert={Boolean(agentId) || tab === 'new' || (tab === 'agents' && spawnVisible)}>
+        <BottomBar active={primaryFor(tab)} locked={navLocked} onNavigate={requestTabChange} />
+      </div>
 
       <Snackbar />
     </div>

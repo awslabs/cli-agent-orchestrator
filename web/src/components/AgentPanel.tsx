@@ -27,9 +27,10 @@ interface AgentPanelProps {
   openSpawn?: boolean
   /** Called whenever the spawn dialog closes, by cancel, backdrop, X or a successful spawn. */
   onSpawnClose?: () => void
+  onSpawnVisibilityChange?: (visible: boolean) => void
 }
 
-export function AgentPanel({ openSpawn = false, onSpawnClose }: AgentPanelProps = {}) {
+export function AgentPanel({ openSpawn = false, onSpawnClose, onSpawnVisibilityChange }: AgentPanelProps = {}) {
   const { sessions, fetchSessions, activeSession, activeSessionDetail, selectSession, createSession, deleteSession, terminalStatuses, setTerminalStatus } = useStore()
   const [provider, setProvider] = useState('kiro_cli')
   const [profile, setProfile] = useState('')
@@ -96,7 +97,8 @@ export function AgentPanel({ openSpawn = false, onSpawnClose }: AgentPanelProps 
       : { type: 'success', message: `Shut down ${done} session(s)` })
   }
   const [showSpawnModal, setShowSpawnModal] = useState(openSpawn)
-  useEffect(() => { if (openSpawn) setShowSpawnModal(true) }, [openSpawn])
+  useEffect(() => { setShowSpawnModal(openSpawn) }, [openSpawn])
+  useEffect(() => { onSpawnVisibilityChange?.(showSpawnModal) }, [showSpawnModal, onSpawnVisibilityChange])
   const closeSpawnModal = () => {
     setShowSpawnModal(false)
     onSpawnClose?.()

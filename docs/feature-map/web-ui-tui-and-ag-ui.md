@@ -2,6 +2,10 @@
 
 ## What exists
 
+- Below 1024 px, the phone shell offers Agents, Inbox, New agent and More in
+  a bottom bar. Inbox polls visible session details with backoff and opens an
+  agent detail; New follows its hash and Cancel returns to the previous screen.
+  On desktop, phone-only Inbox and More hashes display Home instead.
 - The phone agent screen shows recent plain-text output, not full scrollback.
   Its rolling buffer can reset on input or truncate older bytes; the live terminal
   remains available separately (`src/cli_agent_orchestrator/services/terminal_service.py:6921`,
@@ -23,6 +27,9 @@
 
 ## How a user reaches it
 
+- Tap the phone bottom bar or open `#/inbox`, `#/more` or `#/new`. Closing New
+  returns by browser Back when opened in this page; a direct `#/new` link
+  returns to Sessions without adding a history entry.
 - Open an agent from Home on a phone, or navigate to `#/agent/<terminal-id>`.
   Tabs have their own hash routes.
 - When the terminal waits for an answer and reports `status_generation`, tap a

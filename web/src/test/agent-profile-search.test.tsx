@@ -19,6 +19,21 @@ afterEach(() => { cleanup(); vi.restoreAllMocks() })
 const open = () => { fireEvent.click(screen.getByRole('button', { name: /Spawn Agent/i })) }
 
 describe('AgentPanel profile search', () => {
+  it('follows the New route without leaving its dialog over Sessions', async () => {
+    vi.spyOn(api, 'listProfiles').mockResolvedValue(profiles)
+    const onSpawnClose = vi.fn()
+    const { rerender } = render(<AgentPanel openSpawn={false} onSpawnClose={onSpawnClose} />)
+    expect(screen.queryByRole('heading', { name: 'Spawn Agent' })).not.toBeInTheDocument()
+    rerender(<AgentPanel openSpawn onSpawnClose={onSpawnClose} />)
+    expect(screen.getByRole('heading', { name: 'Spawn Agent' })).toBeInTheDocument()
+    rerender(<AgentPanel openSpawn={false} onSpawnClose={onSpawnClose} />)
+    await waitFor(() => expect(screen.queryByRole('heading', { name: 'Spawn Agent' })).not.toBeInTheDocument())
+    expect(onSpawnClose).not.toHaveBeenCalled()
+    open()
+    expect(screen.getByRole('heading', { name: 'Spawn Agent' })).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+    expect(onSpawnClose).toHaveBeenCalledOnce()
+  })
   it('selects a filtered profile and creates with exact form values; no match retains selection', async () => {
     vi.spyOn(api, 'listProfiles').mockResolvedValue(profiles)
     render(<AgentPanel />)
