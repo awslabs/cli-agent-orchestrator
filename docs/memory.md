@@ -6,7 +6,7 @@ CAO's memory system gives agents persistent, cross-session storage. Agents store
 ## Capabilities
 
 - **Five scopes** (`global`, `project`, `session`, `agent`, `federated`) and four type labels.
-- **Store / recall / related / forget** via MCP tools; **list / show / delete** via
+- **Store / recall / get / related / forget** via MCP tools; **list / show / delete** via
   the `cao memory` CLI.
 - **Markdown wiki storage** with a SQLite metadata index.
 - **Search**: keyword (BM25), recency, or hybrid; results ranked by recency, a
@@ -875,8 +875,8 @@ scope is independently capped — at most `MEMORY_MAX_PER_SCOPE` (10) entries an
 the injection budget. Project injection follows recorded `cwd_hash` aliases, matching
 explicit recall. An oversized first item is reduced to its first sentence plus
 `… (full note: <key>)`; later items that fit are still considered instead of the whole
-scope stopping at the oversized item. (`memory_get` is not available yet, so the suffix
-names the key directly.)
+scope stopping at the oversized item. Use `memory_get(key=...)` with the suffix's
+key to read the full note.
 
 Empty-result cleanup applies only to opted-in project-file writes. Set
 `memory.injection.clear_on_empty` to `false` to keep
@@ -892,9 +892,9 @@ start-prompt context injection: with the switch off, the owner is never called a
 is injected, exactly as when there is no remote owner at all. The frozen-replay path applies
 the same switch itself, before resolving through the gateway (`frozen_run_memory.py:144`) and
 again before injecting a recorded block (`terminal_service.py:455`). The `memory_store`,
-`memory_recall` and `memory_forget` MCP tools check the same switch before they branch to a
-remote owner, so with the switch off a write or delete is refused locally and never reaches
-the owner either.
+`memory_recall`, `memory_get` and `memory_forget` MCP tools check the same switch before
+they branch to a remote owner, so with the switch off writes, exact reads and deletes
+are refused locally and never reach the owner either.
 
 ## Saving Memories
 
