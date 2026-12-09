@@ -307,6 +307,9 @@ The default is `false`: no entity tables are created, mentions are not extracted
 and `memory_map` is not registered in the MCP tool list. Restart the server after
 enabling it; run `cao memory repair --apply` to rebuild the projection from existing
 topics. `memory.enabled=false` also disables entity reads and writes.
+For remote memory, enable `memory.entities.enabled` on both the worker and the
+memory owner, then restart both so the worker registers the tool and the owner
+accepts its requests.
 
 Entity IDs have the form `<kind>:<name>[@<qualifier>]`; supported kinds are
 `host`, `repo`, `tool`, `pr`, `issue`, `person`, `role`, and `episode`. Typed tags
