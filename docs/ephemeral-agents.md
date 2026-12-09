@@ -9,9 +9,11 @@ in #1622, ships and creating an ephemeral agent from inside a workflow step is r
 (#1080). The cleanup described below is not enough on its own.
 
 Ephemeral terminals are marked in `cao session status <session> --workers` (and its
-`--json` output), beside profiles in Home, the agent panel, Workspace agent tabs
-and switcher, and the phone agent detail view, and with `ephemeral=true` on their
-creation log line. Ordinary terminal table rows and creation logs stay unchanged;
+`--json` output), by `Ephemeral: yes` in single-terminal text status, beside profiles
+in Home, the agent panel, Workspace agent tabs and switcher, and the phone agent
+detail view, and with `ephemeral=true` on their creation log line. In a session
+with an ephemeral worker, ordinary table rows have a blank `EPHEMERAL` cell;
+sessions without one keep the old table, and ordinary creation logs stay unchanged.
 `--json` adds `"ephemeral": false` for ordinary terminals.
 
 To have an agent set up ephemeral agents and a decider for you, point it at
