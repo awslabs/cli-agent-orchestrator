@@ -835,6 +835,9 @@ notes. Check the per-file actions and reasons before committing a large import.
   without a misleading removal warning. Successful replacement creates a new
   metadata row ID, resets access history, clears provenance and purges typed
   relationships; a rejected replacement leaves the original note intact.
+  `cao memory repair` restores import provenance after metadata loss but resets
+  access history. A previously recalled import becomes quiet again until recalled
+  once more.
 
 ## Context Injection
 
