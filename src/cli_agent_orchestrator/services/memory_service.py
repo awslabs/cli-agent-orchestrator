@@ -2021,6 +2021,10 @@ class MemoryService:
         scope_id: Optional[str],
     ) -> bool:
         """Return receipt dormancy plus current exclusion/index policy."""
+        from cli_agent_orchestrator.services.memory_injection_v2 import batch_dormancy_checked
+
+        if batch_dormancy_checked.get():
+            return False
         from cli_agent_orchestrator.clients.database import (
             VAULT_NOTE_SCOPE_ID_SENTINEL,
             VaultExclusionModel,
@@ -5269,17 +5273,13 @@ class MemoryService:
 
         return entries
 
-    def _parse_wiki_file(
-        self, wiki_file: Path, file_content: str, entry: dict, *, dormancy_checked: bool = False
-    ) -> Optional[Memory]:
+    def _parse_wiki_file(self, wiki_file: Path, file_content: str, entry: dict) -> Optional[Memory]:
         """Parse a wiki topic file into a Memory object."""
-        memory, _ = self._parse_wiki_file_with_split(
-            wiki_file, file_content, entry, dormancy_checked=dormancy_checked
-        )
+        memory, _ = self._parse_wiki_file_with_split(wiki_file, file_content, entry)
         return memory
 
     def _parse_wiki_file_with_split(
-        self, wiki_file: Path, file_content: str, entry: dict, *, dormancy_checked: bool = False
+        self, wiki_file: Path, file_content: str, entry: dict
     ) -> tuple[Optional[Memory], Optional[WikiContentSplit]]:
         """Parse a wiki topic and expose the content split used by recall."""
         from cli_agent_orchestrator.services.settings_service import is_memory_content_links_enabled
@@ -5294,7 +5294,7 @@ class MemoryService:
                 return self._strip_recall_see_also(section)
             return self._strip_existing_see_also(section)
 
-        if not dormancy_checked and self._native_identity_is_migration_dormant(
+        if self._native_identity_is_migration_dormant(
             entry["key"],
             entry.get("scope", "global"),
             entry.get("scope_id"),
@@ -5953,11 +5953,14 @@ class MemoryService:
                         entry["key"], entry["scope"], entry.get("scope_id")
                     ):
                         continue
-                memory = (
-                    self._parse_wiki_file(resolved_wiki, file_content, entry, dormancy_checked=True)
-                    if candidate_query is not None
-                    else self._parse_wiki_file(resolved_wiki, file_content, entry)
-                )
+                if candidate_query is not None:
+                    from cli_agent_orchestrator.services.memory_injection_v2 import (
+                        parse_indexed_candidate,
+                    )
+
+                    memory = parse_indexed_candidate(self, resolved_wiki, file_content, entry)
+                else:
+                    memory = self._parse_wiki_file(resolved_wiki, file_content, entry)
                 if memory:
                     scope_memories.append(memory)
                     if check is not None and len(scope_memories) >= candidate_limit:

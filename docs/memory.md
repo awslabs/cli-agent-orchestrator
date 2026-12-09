@@ -820,10 +820,11 @@ For interactive launches without a task, hooks and lessons rank the newest
 24 notes in each scope by access count then recency; older heavily used notes
 are not considered. With a task, v2 reads at most 48 indexed native notes
 per scope: the newest 24 and up to 24 older notes ranked by rare matching
-words in their indexed keys or tags. A launch checks up to four scopes, or
-192 native notes in total. This is narrower than the previous 512-note
-window, especially for stores of 25–512 notes: an older note whose body
-matches the task but whose key and tags do not match cannot be selected.
+words (at least three characters and not all digits) in their indexed keys
+or tags. Tags also contribute to the final hook ranking. A launch checks up
+to four scopes, or 192 native notes in total. This is narrower than a full
+scan of the store: an older note whose body matches the task but whose key
+and tags do not match cannot be selected.
 Vault candidates remain independently capped.
 Related notes follow active `relates_to` edges, falling back to legacy
 `related_keys`, even when lifecycle checks are disabled. Cross-key supersede

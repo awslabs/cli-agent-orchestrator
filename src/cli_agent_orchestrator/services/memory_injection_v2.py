@@ -5,8 +5,10 @@ from __future__ import annotations
 import re
 import unicodedata
 from collections import Counter
+from contextvars import ContextVar
 from datetime import datetime, timezone
 from math import log
+from pathlib import Path
 from typing import Any, Mapping, Sequence
 
 PROVIDER_BUDGETS = {"claude_code": 3000, "codex": 3000, "kiro_cli": 2000, "default": 2400}
@@ -16,17 +18,32 @@ PREAMBLE = (
 _TOKEN = re.compile(r"[a-z0-9]+")
 _UNSAFE = re.compile(r"[<>\x00-\x1f\x7f]")
 _DELIMITER_NAME = re.compile(r"cao-memory", re.IGNORECASE)
+batch_dormancy_checked: ContextVar[bool] = ContextVar("v2_batch_dormancy_checked", default=False)
+
+
+def parse_indexed_candidate(service: Any, path: Path, content: str, entry: dict[str, Any]) -> Any:
+    token = batch_dormancy_checked.set(True)
+    try:
+        return service._parse_wiki_file(path, content, entry)
+    finally:
+        batch_dormancy_checked.reset(token)
 
 
 def select_index_candidates(entries: Sequence[Any], task: str, limit: int) -> list[Any]:
     """Bound wiki reads while preferring rare key/tag matches across the index."""
-    tokens = set(_TOKEN.findall(task.lower()))
+    tokens = {
+        token for token in _TOKEN.findall(task.lower()) if len(token) >= 3 and not token.isdigit()
+    }
     recent_count = min(24, limit)
     recent = list(entries[:recent_count])
     if not tokens:
         return recent
     indexed = [
-        set(_TOKEN.findall(f"{entry[2]['key']} {entry[2].get('tags', '')}".lower()))
+        {
+            token
+            for token in _TOKEN.findall(f"{entry[2]['key']} {entry[2].get('tags', '')}".lower())
+            if len(token) >= 3 and not token.isdigit()
+        }
         for entry in entries
     ]
     frequencies: Counter[str] = Counter()
@@ -88,7 +105,10 @@ def _rank(memories: Sequence[Any], task: str) -> list[Any]:
         from rank_bm25 import BM25Okapi  # type: ignore[import-untyped]
     except ImportError:
         return []
-    corpus = [_TOKEN.findall(f"{memory.key} {memory.content}".lower()) for memory in memories]
+    corpus = [
+        _TOKEN.findall(f"{memory.key} {memory.tags} {memory.content}".lower())
+        for memory in memories
+    ]
     if not corpus:
         return []
     scores = BM25Okapi(corpus).get_scores(list(sorted(tokens)))
