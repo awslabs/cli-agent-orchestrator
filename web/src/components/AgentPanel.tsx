@@ -11,6 +11,7 @@ import { TerminalMeta } from '../api'
 import { StatusBadge } from './StatusBadge'
 import { OutputViewer } from './OutputViewer'
 import { AgentDescription } from './AgentDescription'
+import { useModalPresence } from './useModalPresence'
 
 export const FALLBACK_PROVIDERS = ['kiro_cli', 'claude_code', 'q_cli', 'codex', 'gemini_cli', 'hermes', 'kimi_cli', 'qwen_cli', 'copilot_cli', 'opencode_cli', 'cursor_cli', 'grok_cli']
 
@@ -97,6 +98,8 @@ export function AgentPanel({ openSpawn = false, onSpawnClose, onSpawnVisibilityC
       : { type: 'success', message: `Shut down ${done} session(s)` })
   }
   const [showSpawnModal, setShowSpawnModal] = useState(openSpawn)
+  useModalPresence(showSpawnModal)
+  useModalPresence(showAddAgent)
   useEffect(() => { setShowSpawnModal(openSpawn) }, [openSpawn])
   useEffect(() => { onSpawnVisibilityChange?.(showSpawnModal) }, [showSpawnModal, onSpawnVisibilityChange])
   const closeSpawnModal = () => {

@@ -5,6 +5,7 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from 'react'
 import { createPortal } from 'react-dom'
 import { X } from 'lucide-react'
+import { useModalPresence } from '../useModalPresence'
 import type { DerivedStepState } from './derivedStepState'
 import { useNow } from './stateCues'
 import { agentInitials, agentTone, formatClock } from './runPage'
@@ -86,6 +87,7 @@ export interface SlideOverProps {
  * back to what opened it.
  */
 export function SlideOver({ title, onClose, children, testId }: SlideOverProps) {
+  useModalPresence()
   const titleId = useId()
   const panelRef = useRef<HTMLDivElement>(null)
   const closeRef = useRef<HTMLButtonElement>(null)

@@ -52,6 +52,9 @@ interface Store {
       counter, not a boolean, so overlapping holders cannot release each
       other's lock. */
   navLockCount: number
+  modalCount: number
+  acquireModal: () => void
+  releaseModal: () => void
   acquireNavLock: () => void
   releaseNavLock: () => void
   setConnected: (connected: boolean) => void
@@ -113,6 +116,7 @@ export const useStore = create<Store>((set, get) => ({
   connected: false,
   snackbar: null,
   navLockCount: 0,
+  modalCount: 0,
   terminalStatuses: {},
 
   workflowRuns: [],
@@ -206,6 +210,8 @@ export const useStore = create<Store>((set, get) => ({
   hideSnackbar: () => set({ snackbar: null }),
   acquireNavLock: () => set(state => ({ navLockCount: state.navLockCount + 1 })),
   releaseNavLock: () => set(state => ({ navLockCount: Math.max(0, state.navLockCount - 1) })),
+  acquireModal: () => set(state => ({ modalCount: state.modalCount + 1 })),
+  releaseModal: () => set(state => ({ modalCount: Math.max(0, state.modalCount - 1) })),
   setConnected: (connected) => set({ connected }),
   setTerminalStatus: (id, status) =>
     set(state => {

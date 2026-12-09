@@ -116,7 +116,6 @@ export default function App() {
   // a background tab returns to it. An agent hash opens over Home.
   const [tab, setTab] = useState<ShellKey>(() => screenFromHash(window.location.hash).tab ?? 'home')
   const [agentId, setAgentId] = useState<string | null>(() => screenFromHash(window.location.hash).agentId)
-  const [spawnVisible, setSpawnVisible] = useState(false)
   const tabRef = useRef(tab)
   tabRef.current = tab
   // True when this page opened the agent screen itself, so Back can pop that
@@ -166,6 +165,7 @@ export default function App() {
   // matching the modal's own disabled Close/Cancel/mode-tab affordances
   // rather than silently ignoring clicks.
   const navLocked = useStore(s => s.navLockCount > 0)
+  const modalOpen = useStore(s => s.modalCount > 0)
 
   // Two independent gates, both fail-closed. Memory is a runtime capability
   // check; Plugins is the build-time graduation gate (#1244) and mirrors
@@ -352,7 +352,7 @@ export default function App() {
             {(tab === 'home' || desktopPhoneRoute) && <div hidden={Boolean(agentId)}><DashboardHome onNavigate={(t) => requestTabChange(t as TabKey)} onOpenAgent={openAgent} suspended={Boolean(agentId)} /></div>}
             {!agentId && <>
             {tab === 'profiles' && <ProfilesPanel />}
-            {(tab === 'agents' || tab === 'new') && <AgentPanel openSpawn={tab === 'new'} onSpawnVisibilityChange={setSpawnVisible} onSpawnClose={() => {
+            {(tab === 'agents' || tab === 'new') && <AgentPanel openSpawn={tab === 'new'} onSpawnClose={() => {
               if (tabRef.current !== 'new') return
               if (openedSpawnHere.current) {
                 openedSpawnHere.current = false
@@ -377,7 +377,7 @@ export default function App() {
 
       {agentId && <AgentDetail key={agentId} terminalId={agentId} onBack={closeAgent} />}
 
-      <div inert={Boolean(agentId) || tab === 'new' || (tab === 'agents' && spawnVisible)}>
+      <div inert={Boolean(agentId) || tab === 'new' || modalOpen}>
         <BottomBar active={primaryFor(tab)} locked={navLocked} onNavigate={requestTabChange} />
       </div>
 

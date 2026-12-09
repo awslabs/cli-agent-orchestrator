@@ -3,6 +3,8 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-libra
 import { useState } from 'react'
 import App from '../App'
 import { useStore } from '../store'
+import { ConfirmModal } from '../components/ConfirmModal'
+import { InboxPanel } from '../components/InboxPanel'
 
 // The panels are stubbed: this file tests the shell's routing, not the pages.
 vi.mock('../components/DashboardHome', () => ({
@@ -13,7 +15,17 @@ vi.mock('../components/DashboardHome', () => ({
   },
 }))
 vi.mock('../components/ProfilesPanel', () => ({ ProfilesPanel: () => <div data-testid="panel">profiles</div> }))
-vi.mock('../components/AgentPanel', () => ({ AgentPanel: ({ openSpawn, onSpawnClose }: { openSpawn: boolean; onSpawnClose: () => void }) => <div data-testid="panel">agents {openSpawn ? 'spawn open' : 'spawn closed'}<button onClick={onSpawnClose}>close spawn</button></div> }))
+vi.mock('../components/AgentPanel', () => ({ AgentPanel: ({ openSpawn, onSpawnClose }: { openSpawn: boolean; onSpawnClose: () => void }) => {
+  const [confirm, setConfirm] = useState(false)
+  const [inbox, setInbox] = useState(false)
+  return <div data-testid="panel">agents {openSpawn ? 'spawn open' : 'spawn closed'}
+    <button onClick={onSpawnClose}>close spawn</button>
+    <button onClick={() => setConfirm(true)}>open confirmation</button>
+    <button onClick={() => setInbox(true)}>open inbox overlay</button>
+    <ConfirmModal open={confirm} title="Confirm test" message="Test" onConfirm={() => setConfirm(false)} onCancel={() => setConfirm(false)} />
+    {inbox && <InboxPanel terminalId="alpha001" onClose={() => setInbox(false)} />}
+  </div>
+} }))
 vi.mock('../components/FlowsPanel', () => ({ FlowsPanel: () => <div data-testid="panel">flows</div> }))
 vi.mock('../components/SettingsPanel', () => ({ SettingsPanel: () => <div data-testid="panel">settings</div> }))
 vi.mock('../components/MemoryPanel', () => ({ MemoryPanel: () => <div data-testid="panel">memory</div> }))
@@ -72,12 +84,29 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup()
+  delete (HTMLElement.prototype as unknown as { scrollIntoView?: () => void }).scrollIntoView
   vi.unstubAllGlobals()
   vi.restoreAllMocks()
   setHash('')
 })
 
 describe('tab routes', () => {
+  it('makes the phone bar inert for confirmation and inbox overlays, then releases it on close or unmount', async () => {
+    HTMLElement.prototype.scrollIntoView = vi.fn()
+    await renderApp('#/agents')
+    const bar = screen.getByRole('button', { name: 'New agent' }).closest('nav')?.parentElement
+    expect(bar).not.toHaveAttribute('inert')
+    fireEvent.click(screen.getByRole('button', { name: 'open confirmation' }))
+    expect(bar).toHaveAttribute('inert')
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+    expect(bar).not.toHaveAttribute('inert')
+    fireEvent.click(screen.getByRole('button', { name: 'open inbox overlay' }))
+    expect(bar).toHaveAttribute('inert')
+    goHash('#/home')
+    expect(bar).not.toHaveAttribute('inert')
+    goHash('#/new')
+    expect(bar).toHaveAttribute('inert')
+  })
   it('opens Home with no hash', async () => {
     await renderApp()
     expect(panel()).toContain('home')

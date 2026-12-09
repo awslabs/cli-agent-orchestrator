@@ -8,6 +8,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { Bell, Bot, CircleAlert, Columns2, Grid2x2, Search, Square, SquareTerminal, X } from 'lucide-react'
 import { TerminalMeta } from '../api'
 import { useStore } from '../store'
+import { useModalPresence } from './useModalPresence'
 import { StatusBadge } from './StatusBadge'
 import { STATUS_CONFIG, UNKNOWN_CONFIG } from '../status.generated'
 import { createXtermSession } from './terminal/xtermSession'
@@ -157,6 +158,7 @@ function QuickSwitcher({ items, onPick, onClose }: {
   onPick: (item: SwitcherItem, split: boolean) => void
   onClose: () => void
 }) {
+  useModalPresence()
   const [query, setQuery] = useState('')
   const [index, setIndex] = useState(0)
   const inputRef = useRef<HTMLInputElement>(null)
