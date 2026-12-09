@@ -197,7 +197,7 @@ class OkfArchiveBackend(MemoryArchiveBackend):
         conflict_policy: str,
         dry_run: bool,
         terminal_context: Optional[dict] = None,
-    ) -> ImportReport:
+    ) -> OkfImportReport:
         """Import an OKF directory bundle into ``target_scope`` (D5 inbound).
 
         Every file is untrusted input: filename stems must round-trip the
@@ -288,7 +288,7 @@ class OkfArchiveBackend(MemoryArchiveBackend):
         conflict_policy: str,
         dry_run: bool,
         terminal_context: Optional[dict],
-        report: ImportReport,
+        report: OkfImportReport,
     ) -> None:
         """Run one bundle file through the D5 inbound pipeline.
 
