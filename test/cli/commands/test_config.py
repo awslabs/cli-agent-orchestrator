@@ -194,6 +194,40 @@ class TestConfigSet:
         assert result.exit_code != 0
         assert "must be a bool" in result.output
 
+    @pytest.mark.parametrize(
+        ("name", "raw", "expected"),
+        [
+            ("mode", "v2", "v2"),
+            ("budget_chars", '{"codex": 151}', {"codex": 151}),
+            ("pinned_rules", '["Confirm first"]', ["Confirm first"]),
+            ("lessons", "true", True),
+        ],
+    )
+    def test_set_memory_injection_v2_round_trips(
+        self, runner, _isolated_settings, name, raw, expected
+    ):
+        path = f"memory.injection.{name}"
+        assert runner.invoke(config, ["set", path, raw]).exit_code == 0
+        result = runner.invoke(config, ["get", path])
+        assert result.exit_code == 0
+        assert json.loads(result.output) == expected
+        assert getattr(ConfigService.get_config().memory.injection, name) == expected
+        listed = runner.invoke(config, ["list"])
+        assert listed.exit_code == 0
+        assert f"{path} = " in listed.output
+
+    @pytest.mark.parametrize(
+        ("name", "raw"),
+        [
+            ("mode", "unknown"),
+            ("budget_chars", '{"codex": 150}'),
+            ("pinned_rules", '["' + "x" * 301 + '"]'),
+            ("lessons", "1"),
+        ],
+    )
+    def test_set_memory_injection_v2_rejects_invalid(self, runner, _isolated_settings, name, raw):
+        assert runner.invoke(config, ["set", f"memory.injection.{name}", raw]).exit_code != 0
+
     def test_set_memory_ranking_default_sort_round_trips(self, runner, _isolated_settings):
         result = runner.invoke(config, ["set", "memory.ranking.default_sort", "bm25"])
         assert result.exit_code == 0
