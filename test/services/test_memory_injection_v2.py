@@ -873,6 +873,25 @@ def test_v2_without_lessons_does_not_read_agent_scope(tmp_path):
     assert "agent" not in seen_scopes
 
 
+def test_v2_remote_first_message_preserves_1000_character_task():
+    from cli_agent_orchestrator.services import terminal_service
+
+    terminal_service._memory_injected_terminals.clear()
+    task = "d" * 1200
+    with (
+        patch.object(terminal_service, "remote_memory_url", return_value="http://owner.invalid"),
+        patch.object(
+            terminal_service, "memory_context_for_terminal", return_value="block"
+        ) as gateway,
+        patch(
+            "cli_agent_orchestrator.services.settings_service.get_memory_injection_v2_settings",
+            return_value={"mode": "v2"},
+        ),
+    ):
+        assert terminal_service.inject_memory_context(task, "remote-v2-task") == "block\n\n" + task
+        gateway.assert_called_once_with("remote-v2-task", task_description=task[:1000])
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("module_name", "plugin_name", "provider"),
