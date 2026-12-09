@@ -746,6 +746,34 @@ def test_import_is_absent_from_start_notes_until_used(svc, source):
     assert "Provider-only guidance" in svc.get_memory_context(context)
 
 
+def test_legacy_provider_tag_without_marker_is_ordinary(svc):
+    asyncio.run(
+        svc.store(
+            "Synthetic legacy provider note",
+            scope="global",
+            key="legacy-tag",
+            tags="provider-import",
+            _allow_provider_import=True,
+        )
+    )
+    path = svc.get_wiki_path("global", None, "legacy-tag")
+    path.write_text(
+        path.read_text(encoding="utf-8").replace(PROVIDER_IMPORT_MARKER + "\n", ""),
+        encoding="utf-8",
+    )
+    with svc._get_db_session() as db:
+        row = db.query(MemoryMetadataModel).filter_by(key="legacy-tag").one()
+        row.source_provider = "claude_code"
+        db.commit()
+    context = {"terminal_id": "test-terminal", "cwd": str(svc.base_dir)}
+    assert "Synthetic legacy provider note" in svc.get_memory_context(context)
+    asyncio.run(
+        svc.store("Updated ordinary legacy note", scope="global", key="legacy-tag", tags="notes")
+    )
+    assert "tags: notes" in path.read_text(encoding="utf-8").split("\n## ", 1)[0]
+    assert "provider-import" not in path.read_text(encoding="utf-8").split("\n## ", 1)[0]
+
+
 def test_curator_recall_keeps_unused_imports_out_of_first_message(svc, source):
     note(source, "unused", "Synthetic unused curator guidance")
     assert import_notes(svc, source).imported == 1

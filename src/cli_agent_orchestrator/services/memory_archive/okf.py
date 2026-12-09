@@ -331,8 +331,8 @@ class OkfArchiveBackend(MemoryArchiveBackend):
 
         tags = self._coerce_tags(meta.get("tags"))
         from cli_agent_orchestrator.services.memory_provider_import_policy import (
-            PROVIDER_IMPORT_MARKER,
             has_provider_import_tag,
+            is_provider_import,
         )
 
         stripped_import_tag = has_provider_import_tag(tags)
@@ -401,12 +401,12 @@ class OkfArchiveBackend(MemoryArchiveBackend):
                     retains_import = bool(
                         row
                         and row.source_provider == "claude_code"
-                        and has_provider_import_tag(row.tags)
+                        and is_provider_import(row.tags, wiki_path.read_text(encoding="utf-8"))
                     )
                 if not retains_import:
                     preamble = wiki_path.read_text(encoding="utf-8").split("\n## ", 1)[0]
-                    retains_import = PROVIDER_IMPORT_MARKER in preamble and has_provider_import_tag(
-                        preamble.split("tags: ", 1)[-1].split(" -->", 1)[0]
+                    retains_import = is_provider_import(
+                        preamble.split("tags: ", 1)[-1].split(" -->", 1)[0], preamble
                     )
             if not retains_import:
                 report.warnings[rel] = "reserved provider-import tag removed"

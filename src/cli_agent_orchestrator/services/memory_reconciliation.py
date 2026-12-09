@@ -1133,15 +1133,12 @@ class MemoryReconciliationService:
                 if rows:
                     raise RuntimeError("metadata identity appeared while repair lock was held")
                 from cli_agent_orchestrator.services.memory_provider_import_policy import (
-                    PROVIDER_IMPORT_MARKER,
-                    has_provider_import_tag,
+                    is_provider_import,
                 )
 
                 preamble = topic.file_path.read_text(encoding="utf-8").split("\n## ", 1)[0]
                 source_provider = (
-                    "claude_code"
-                    if has_provider_import_tag(topic.tags) and PROVIDER_IMPORT_MARKER in preamble
-                    else None
+                    "claude_code" if is_provider_import(topic.tags, preamble) else None
                 )
                 row = MemoryMetadataModel(
                     id=str(uuid.uuid4()),

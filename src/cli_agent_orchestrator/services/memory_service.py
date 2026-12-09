@@ -1110,6 +1110,7 @@ class MemoryService:
         from cli_agent_orchestrator.services.memory_provider_import_policy import (
             PROVIDER_IMPORT_MARKER,
             has_provider_import_tag,
+            is_provider_import,
         )
         from cli_agent_orchestrator.services.settings_service import get_vault_config
         from cli_agent_orchestrator.services.vault.binding import (
@@ -1195,40 +1196,30 @@ class MemoryService:
                 existing_content = wiki_path.read_text(encoding="utf-8")
                 if not _allow_provider_import:
                     imported_header = _topic_header_match(existing_content.split("\n## ", 1)[0])
-                    imported_update = bool(
-                        imported_header and has_provider_import_tag(imported_header.group("tags"))
-                    )
-                    if imported_update:
-                        from cli_agent_orchestrator.clients.database import MemoryMetadataModel
+                    from cli_agent_orchestrator.clients.database import MemoryMetadataModel
 
-                        with self._get_db_session() as db:
-                            row = (
-                                db.query(MemoryMetadataModel)
-                                .filter_by(
-                                    key=key, scope=scope, scope_id=scope_id, source_kind="native"
-                                )
-                                .first()
+                    with self._get_db_session() as db:
+                        row = (
+                            db.query(MemoryMetadataModel)
+                            .filter_by(
+                                key=key, scope=scope, scope_id=scope_id, source_kind="native"
                             )
-                            imported_update = (
-                                row is None
-                                and PROVIDER_IMPORT_MARKER in existing_content.split("\n## ", 1)[0]
-                            ) or (row is not None and row.source_provider == "claude_code")
-                    if not imported_update:
-                        from cli_agent_orchestrator.clients.database import MemoryMetadataModel
-
-                        with self._get_db_session() as db:
-                            row = (
-                                db.query(MemoryMetadataModel)
-                                .filter_by(
-                                    key=key, scope=scope, scope_id=scope_id, source_kind="native"
+                            .first()
+                        )
+                        imported_update = bool(
+                            (
+                                imported_header
+                                and is_provider_import(
+                                    imported_header.group("tags"), existing_content
                                 )
-                                .first()
+                                and (row is None or row.source_provider == "claude_code")
                             )
-                            imported_update = bool(
+                            or (
                                 row
                                 and row.source_provider == "claude_code"
-                                and has_provider_import_tag(row.tags)
+                                and is_provider_import(row.tags, existing_content)
                             )
+                        )
                     if imported_update:
                         if "-->" in tags or len(tags.splitlines()) > 1:
                             raise ValueError("imported memory tags cannot contain header breaks")

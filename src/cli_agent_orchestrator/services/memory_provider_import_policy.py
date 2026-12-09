@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Mapping, Sequence
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 from cli_agent_orchestrator.clients.database import MemoryMetadataModel
@@ -19,6 +20,10 @@ PROVIDER_IMPORT_MARKER = "<" + "!-- source-provider: claude_code -->"
 
 def has_provider_import_tag(tags: str) -> bool:
     return "provider-import" in {tag.strip().lower() for tag in tags.split(",")}
+
+
+def is_provider_import(tags: str, content: str) -> bool:
+    return has_provider_import_tag(tags) and PROVIDER_IMPORT_MARKER in content.split("\n## ", 1)[0]
 
 
 class CuratorImportSource:
@@ -60,6 +65,8 @@ class CuratorImportSource:
                         tags = _topic_header_tags(preamble) or ""
                     else:
                         tags = row.tags
+                        if not has_provider_import_tag(tags):
+                            continue
                         preamble = (
                             self._service.get_wiki_path(
                                 identity.scope, identity.scope_id, identity.key
@@ -67,10 +74,9 @@ class CuratorImportSource:
                             .read_text(encoding="utf-8")
                             .split("\n## ", 1)[0]
                         )
-                    if (
-                        has_provider_import_tag(tags)
-                        and PROVIDER_IMPORT_MARKER in preamble
-                        and (row is None or row.access_count == 0)
+                    if is_provider_import(tags, preamble) and (
+                        row is None
+                        or (row.source_provider == "claude_code" and row.access_count == 0)
                     ):
                         excluded[identity] = "unused-import"
                 return excluded
@@ -86,6 +92,8 @@ def eligible_for_start_note(
         return True
     resolved_scope_id = scope_id if scope_id is not None else service._effective_scope_id(memory)
     try:
+        if not is_provider_import(memory.tags, Path(memory.file_path).read_text(encoding="utf-8")):
+            return True
         with service._get_db_session() as db:
             row = (
                 db.query(MemoryMetadataModel)
