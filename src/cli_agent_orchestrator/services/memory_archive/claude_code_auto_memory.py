@@ -19,9 +19,9 @@ from cli_agent_orchestrator.services.memory_archive.base import (
     ExportReport,
     ImportReport,
     MemoryArchiveBackend,
+    MemoryImportConflict,
 )
 from cli_agent_orchestrator.services.memory_archive.okf import OkfArchiveBackend
-from cli_agent_orchestrator.services.memory_service import MemoryImportConflict
 from cli_agent_orchestrator.services.secret_gate import scan_for_secrets
 from cli_agent_orchestrator.services.vault.binding import VaultBinding, resolve
 

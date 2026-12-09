@@ -39,7 +39,11 @@ from cli_agent_orchestrator.models.memory import (
     SupersededMemory,
 )
 from cli_agent_orchestrator.services import memory_eligibility
-from cli_agent_orchestrator.services.memory_archive.base import ExportReport, ImportReport
+from cli_agent_orchestrator.services.memory_archive.base import (
+    ExportReport,
+    ImportReport,
+    MemoryImportConflict,
+)
 from cli_agent_orchestrator.services.memory_format import (
     TOPIC_HEADER_RE,
     normalize_memory_tags,
@@ -259,10 +263,6 @@ class MemoryDisabledError(RuntimeError):
 
 class MemoryRestoreConflict(RuntimeError):
     """A concurrent write changed the topic before restore acquired its lock."""
-
-
-class MemoryImportConflict(RuntimeError):
-    """A topic appeared after the provider import's conflict precheck."""
 
 
 class MemoryPartialWriteError(RuntimeError):
