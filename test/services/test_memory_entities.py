@@ -132,6 +132,26 @@ def test_configured_host_alias_matches_text_without_hardcoded_names(
     assert _rows(isolated_memory_db) == {("global", "synthetic", "host:machine")}
 
 
+@pytest.mark.parametrize(
+    "text,matched",
+    [
+        ("Reboot on build-box.", True),
+        ("Reboot on build-box.\nNext task", True),
+        ("Reboot on build-box\nNext task", True),
+        ("Reboot on build-box.example.com", False),
+        ("Reboot on build-box-2", False),
+        ("Reboot on build-box_2", False),
+        ("Reboot on build-box,", True),
+        ("Reboot on (build-box)", True),
+    ],
+)
+def test_host_alias_text_boundaries(text, matched):
+    from cli_agent_orchestrator.services.memory_entities import extract_mentions
+
+    mentions = extract_mentions(text, {"host:build-box": "host:machine"})
+    assert ("host:machine" in mentions) is matched
+
+
 @pytest.mark.parametrize("entity_id", ["host:../bad", "tool:bad\x00name", "pr:3" + "x" * 300])
 def test_hostile_entity_ids_are_rejected(entity_id):
     from cli_agent_orchestrator.services.memory_entities import parse_entity_id

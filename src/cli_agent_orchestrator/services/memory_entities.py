@@ -132,7 +132,7 @@ def extract_mentions(topic: str, aliases: dict[str, str]) -> dict[str, str]:
         alias_kind, alias_name = parse_entity_id(alias)
         if alias_kind != "host":
             continue
-        pattern = rf"(?<![a-z0-9._-]){re.escape(alias_name)}(?![a-z0-9._-])"
+        pattern = rf"(?<![a-z0-9._-]){re.escape(alias_name)}(?![a-z0-9_-])(?!\.[a-z0-9])"
         if re.search(pattern, authored_text, flags=re.IGNORECASE):
             mentions.setdefault(_canonical(alias, aliases), "content")
     return dict(list(mentions.items())[:_MAX_MENTIONS])
