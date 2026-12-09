@@ -25,6 +25,9 @@ def test_band_names_match_included_table():
 def test_built_in_profiles_do_not_clash_with_ephemeral_names():
     band_names = {name.casefold() for name in BAND_NAMES}
     profiles = ROOT / "src/cli_agent_orchestrator/agent_store"
-    for profile in profiles.glob("*.md"):
-        assert not routes_to_ephemeral_store(profile.stem), profile.name
-        assert profile.stem.casefold() not in band_names, profile.name
+    names = [profile.stem for profile in profiles.glob("*.md")]
+    assert names
+    assert "developer" in names
+    for name in names:
+        assert not routes_to_ephemeral_store(name), name
+        assert name.casefold() not in band_names, name

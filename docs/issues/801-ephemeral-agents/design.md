@@ -1008,9 +1008,10 @@ not public MCP response replay. Remote rejection coverage exists in
 and `test/mcp_server/test_create_ephemeral_agent.py:181` (including assign_elastic).
 
 Existing band tests check count=94, case-insensitive uniqueness, full reserved
-composition and collision retry. A CI test comparing BAND_NAMES with band-names.md,
-plus a built-in clash check remains an E3 follow-up. Full reserved composition
-already pins the band-segment regex; a separate regex assertion is optional.
+composition and collision retry. `test/services/test_ephemeral_band_names.py`
+checks BAND_NAMES against band-names.md and built-in profile names in CI. Full
+reserved composition already pins the band-segment regex; a separate regex
+assertion is optional.
 
 **E2: Explicit and default tier and effort — proposed, pending M1–M7**
 
@@ -1072,7 +1073,8 @@ amendment notes; the optional floor remains separately pending MF1–MF6.
     `launch_grace_seconds` grace for launched rows (skipped by the startup pass), and orphan files deleted by exact path
     only;
   - pending-TTL expiry, max_live_per_session, audit retention and guarded GC-row pruning (ADR-3);
-  - serialized create/sweep or a staging protocol, exact GC-file retries and band-list parity;
+  - serialized create/sweep or a staging protocol and exact GC-file retries;
+    shipped by #1622: band-list parity;
   - integrity, catalog trimming and workflow_cancel gating are implemented by
     #1063 independently of E3; they are not open lifecycle work;
   - the ephemeral marker in terminal lists, the dashboard and logs (E1a already adds the top-level `ephemeral` field to
@@ -1096,7 +1098,8 @@ amendment notes; the optional floor remains separately pending MF1–MF6.
   - prune only past the retention window after terminal/live/audit disappearance;
     test boundary times, surviving terminal markers and reused-name audit collisions;
   - existing count=94, uniqueness and full reserved composition already cover the
-    segment regex; add built-in name clash and BAND_NAMES == band-names.md in CI;
+    segment regex; shipped by #1622: built-in name clash and BAND_NAMES ==
+    band-names.md in CI;
   - shipped by #1063: skills: [] prevents installed catalog injection while
     load_skill remains callable; tampered claim-less and post-finalize profiles
     refuse through every load; workflow_cancel refuses with delegation disabled;
