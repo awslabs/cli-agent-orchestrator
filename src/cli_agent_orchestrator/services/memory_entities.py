@@ -576,10 +576,27 @@ def _map_entities_sync(
         entity_kind, label = parse_entity_id(identifier)
         if kind is not None and kind != entity_kind:
             continue
+        entities.append(
+            {
+                "entity_id": identifier,
+                "kind": entity_kind,
+                "label": label,
+                "mention_count": len(mentions),
+                "hub_key": None,
+            }
+        )
+    entities.sort(key=lambda item: (-item["mention_count"], item["entity_id"]))
+    counts: dict[str, int] = defaultdict(int)
+    for item in entities:
+        counts[item["kind"]] += 1
+    returned_entities = entities[:limit]
+    for item in returned_entities:
+        entity_kind, label = item["kind"], item["label"]
         page_key = f"entity-{entity_kind}-{label.replace('/', '-').replace('@', '-')}"
-        hub_key = None
         if len(page_key) <= 60 and re.fullmatch(r"[a-z0-9-]+", page_key):
-            hub_scopes = dict.fromkeys((row["scope"], row["scope_id"]) for row in mentions)
+            hub_scopes = dict.fromkeys(
+                (row["scope"], row["scope_id"]) for row in grouped[item["entity_id"]]
+            )
         else:
             hub_scopes = {}
         for hub_scope, hub_scope_id in hub_scopes:
@@ -594,6 +611,7 @@ def _map_entities_sync(
                 service.read_exact_key(
                     page_key,
                     scope=hub_scope,
+                    scope_id=hub_scope_id or None,
                     terminal_context=terminal_context,
                     record_access=False,
                     index_cache=index_cache,
@@ -601,23 +619,10 @@ def _map_entities_sync(
                 )
             )
             if page is not None and (page.scope, page.scope_id or "") == (hub_scope, hub_scope_id):
-                hub_key = page.key
+                item["hub_key"] = page.key
                 break
-        entities.append(
-            {
-                "entity_id": identifier,
-                "kind": entity_kind,
-                "label": label,
-                "mention_count": len(mentions),
-                "hub_key": hub_key,
-            }
-        )
-    entities.sort(key=lambda item: (-item["mention_count"], item["entity_id"]))
-    counts: dict[str, int] = defaultdict(int)
-    for item in entities:
-        counts[item["kind"]] += 1
     return {
         "success": True,
         "counts_by_kind": dict(sorted(counts.items())),
-        "entities": entities[:limit],
+        "entities": returned_entities,
     }

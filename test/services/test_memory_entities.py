@@ -367,6 +367,28 @@ def test_hub_key_must_not_collapse_distinct_names(tmp_path, isolated_memory_db, 
     assert summary["entities"][0]["hub_key"] is None
 
 
+def test_map_only_reads_hubs_for_returned_entities(tmp_path, isolated_memory_db, monkeypatch):
+    _enable(monkeypatch)
+    service = MemoryService(base_dir=tmp_path, db_engine=isolated_memory_db)
+    for key, body in (("first", "PR #42 issue #7"), ("second", "PR #42")):
+        asyncio.run(service.store(body, scope="global", key=key))
+    asyncio.run(service.store("Hub", scope="global", key="entity-pr-42"))
+    asyncio.run(service.store("Hub", scope="global", key="entity-issue-7"))
+    original = service.read_exact_key
+    page_reads = []
+
+    async def tracked_read(key, **kwargs):
+        if key.startswith("entity-"):
+            page_reads.append(key)
+        return await original(key, **kwargs)
+
+    monkeypatch.setattr(service, "read_exact_key", tracked_read)
+    summary = asyncio.run(service.entity_map(limit=1))
+    assert summary["counts_by_kind"] == {"issue": 1, "pr": 1}
+    assert summary["entities"][0]["hub_key"] == "entity-pr-42"
+    assert page_reads == ["entity-pr-42"]
+
+
 def test_entity_metadata_updates_only_affected_identifiers(
     tmp_path, isolated_memory_db, monkeypatch
 ):
