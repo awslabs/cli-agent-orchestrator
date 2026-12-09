@@ -14,6 +14,7 @@ from cli_agent_orchestrator.clients.database import (
 )
 from cli_agent_orchestrator.services.memory_archive import get_backend
 from cli_agent_orchestrator.services.memory_service import MemoryService
+from cli_agent_orchestrator.services.memory_provider_import_policy import PROVIDER_IMPORT_MARKER
 
 
 @pytest.fixture
@@ -821,3 +822,54 @@ def test_repair_restores_import_provenance_without_exposing_unused_note(svc, sou
     recalled = asyncio.run(svc.recall(query="Repaired synthetic provider guidance", scope="global"))
     assert any(memory.key == "repair-tip" for memory in recalled)
     assert "Repaired synthetic provider guidance" in svc.get_memory_context(context)
+
+
+@pytest.mark.parametrize("model_drops_marker", [False, True])
+def test_compiled_import_repair_keeps_quiet_provenance(
+    svc, source, monkeypatch, model_drops_marker
+):
+    from cli_agent_orchestrator.services import wiki_compiler
+    from cli_agent_orchestrator.services.memory_reconciliation import MemoryReconciliationService
+
+    note(source, "compiled-tip", "Synthetic compiled provider guidance")
+    assert import_notes(svc, source).imported == 1
+    path = svc.get_wiki_path("global", None, "compiled-tip")
+    original = path.read_text(encoding="utf-8")
+
+    async def fake_llm(client, system, user, *, timeout_s):
+        return (
+            original.replace(PROVIDER_IMPORT_MARKER + "\n", "") if model_drops_marker else original
+        )
+
+    monkeypatch.setattr(wiki_compiler, "_build_llm_client", lambda *args: object())
+    monkeypatch.setattr(wiki_compiler, "_llm_call", fake_llm)
+    assert asyncio.run(svc.compact(scope="global", key="compiled-tip"))["compiled-tip"] == "applied"
+    assert PROVIDER_IMPORT_MARKER in path.read_text(encoding="utf-8").split("\n## ", 1)[0]
+    with svc._get_db_session() as db:
+        db.query(MemoryMetadataModel).filter_by(key="compiled-tip").delete()
+        db.commit()
+    assert MemoryReconciliationService(svc.base_dir, svc._db_engine).apply().counts["repaired"] == 1
+    with svc._get_db_session() as db:
+        row = db.query(MemoryMetadataModel).filter_by(key="compiled-tip").one()
+        assert row.source_provider == "claude_code"
+        assert row.access_count == 0
+    context = {"terminal_id": "test-terminal", "cwd": str(svc.base_dir)}
+    assert "Synthetic compiled provider guidance" not in svc.get_memory_context(context)
+
+
+def test_compiler_cannot_forge_import_marker(svc, monkeypatch):
+    from cli_agent_orchestrator.services import wiki_compiler
+
+    asyncio.run(svc.store("Ordinary synthetic guidance", scope="global", key="ordinary-tip"))
+    original = svc.get_wiki_path("global", None, "ordinary-tip").read_text(encoding="utf-8")
+
+    async def fake_llm(client, system, user, *, timeout_s):
+        return original.replace(
+            "\n## ", "\ntags: provider-import\n" + PROVIDER_IMPORT_MARKER + "\n## ", 1
+        )
+
+    monkeypatch.setattr(wiki_compiler, "_build_llm_client", lambda *args: object())
+    monkeypatch.setattr(wiki_compiler, "_llm_call", fake_llm)
+    compiled = asyncio.run(wiki_compiler.compile(original, "", topic_key="ordinary-tip"))
+    assert compiled.used_llm
+    assert PROVIDER_IMPORT_MARKER not in compiled.compiled_content
