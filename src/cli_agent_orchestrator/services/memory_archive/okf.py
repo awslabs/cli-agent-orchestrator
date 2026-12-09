@@ -323,6 +323,15 @@ class OkfArchiveBackend(MemoryArchiveBackend):
             memory_type = MemoryType.REFERENCE.value
 
         tags = self._coerce_tags(meta.get("tags"))
+        from cli_agent_orchestrator.services.memory_provider_import_policy import (
+            has_provider_import_tag,
+        )
+
+        if has_provider_import_tag(tags):
+            tags = ",".join(
+                tag.strip() for tag in tags.split(",") if tag.strip().lower() != "provider-import"
+            )
+            report.warnings[rel] = "reserved provider-import tag removed"
         occurred_at = self._coerce_timestamp(meta.get("timestamp"), key)
 
         # Body pipeline, in order: strip See-Also (export-only in PR 1),
@@ -355,6 +364,21 @@ class OkfArchiveBackend(MemoryArchiveBackend):
 
         if exists and conflict_policy == "skip":
             report.skipped_conflict += 1
+            return
+
+        from cli_agent_orchestrator.services.memory_service import MemoryDisabledError
+
+        try:
+            self._svc._validate_store_request(
+                body, target_scope, memory_type, key, tags, terminal_context
+            )
+            self._svc._assert_no_cross_tier_collision(
+                key, target_scope, scope_id, target_source_kind="native"
+            )
+            if not exists and has_provider_import_tag(tags):
+                raise ValueError("provider-import is a reserved tag")
+        except (ValueError, PermissionError, MemoryDisabledError) as error:
+            self._reject(report, rel, str(error))
             return
 
         if dry_run:

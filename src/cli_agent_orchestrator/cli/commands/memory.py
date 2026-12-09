@@ -1388,6 +1388,8 @@ def import_cmd(path, fmt, scope, conflict, dry_run):
             click.echo(f"  {rel}: {action}{origin}")
     for rel, reason in sorted(report.errors.items()):
         click.echo(f"  rejected '{rel}': {reason}")
+    for rel, warning in sorted(report.warnings.items()):
+        click.echo(f"  warning '{rel}': {warning}")
 
 
 def _resolve_profile_path(agent_name: str) -> Path:

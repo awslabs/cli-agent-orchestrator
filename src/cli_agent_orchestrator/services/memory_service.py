@@ -997,6 +997,68 @@ class MemoryService:
 
         return bool(occurred_at_would_clamp(occurred_at, latest_section_at, now))
 
+    def _validate_store_request(
+        self,
+        content: str,
+        scope: str,
+        memory_type: str,
+        key: Optional[str],
+        tags: str,
+        terminal_context: Optional[dict],
+        *,
+        _allow_provider_import: bool = False,
+    ) -> tuple[str, Optional[str], str]:
+        if not _is_memory_enabled():
+            raise MemoryDisabledError(MEMORY_DISABLED_MESSAGE)
+        MemoryScope(scope)
+        MemoryType(memory_type)
+        if scope == MemoryScope.FEDERATED.value:
+            from cli_agent_orchestrator.services.secret_gate import scan_for_secrets
+
+            hit = scan_for_secrets(content)
+            if hit:
+                logger.warning("federated_secret_rejected")
+                raise ValueError(f"federated write rejected: matched credential pattern {hit!r}")
+        from cli_agent_orchestrator.services.memory_scoring import scope_write_allowed
+
+        caller_scope = self.resolve_caller_scope(terminal_context)
+        if not scope_write_allowed(caller_scope, scope):
+            logger.warning(
+                "cross_scope_store_rejected caller=%s target=%s key=%s",
+                caller_scope,
+                scope,
+                key,
+            )
+            raise PermissionError(
+                f"caller scope {caller_scope!r} may not write target scope {scope!r}"
+            )
+        scope_id = self.resolve_scope_id(scope, terminal_context)
+        if scope == MemoryScope.PROJECT.value and scope_id is None:
+            raise ValueError(
+                "Cannot store project-scoped memory without a working "
+                "directory. Pass terminal_context with 'cwd' set."
+            )
+        if scope == MemoryScope.SESSION.value and scope_id is None:
+            raise ValueError(
+                "Cannot store session-scoped memory without a session "
+                "identifier. Pass terminal_context with 'session_name' "
+                "or 'session' set."
+            )
+        if scope == MemoryScope.AGENT.value and scope_id is None:
+            raise ValueError(
+                "Cannot store agent-scoped memory without an agent "
+                "profile. Pass terminal_context with 'agent_profile' set."
+            )
+        key = self.auto_generate_key(content) if key is None else self._sanitize_key(key)
+        tags = normalize_memory_tags(tags)
+        if (
+            not _allow_provider_import
+            and re.search(r"(?<![\w-])provider-import(?![\w-])", tags, re.I)
+            and ("-->" in tags or len(tags.splitlines()) > 1)
+        ):
+            raise ValueError("tags cannot contain a provider-import header marker")
+        return key, scope_id, tags
+
     async def store(
         self,
         content: str,
@@ -1036,81 +1098,18 @@ class MemoryService:
         are never automatically superseded.
         ``auto_supersede=False`` skips that step (``restore()`` itself).
         """
-        if not _is_memory_enabled():
-            raise MemoryDisabledError(MEMORY_DISABLED_MESSAGE)
-
-        # Validate
-        MemoryScope(scope)
-        MemoryType(memory_type)
-
-        # Federated writes are credential-gated. The machine-wide shared
-        # tier rejects content matching common secret patterns. The log
-        # line carries the pattern NAME only — never content bytes.
-        if scope == MemoryScope.FEDERATED.value:
-            from cli_agent_orchestrator.services.secret_gate import scan_for_secrets
-
-            hit = scan_for_secrets(content)
-            if hit:
-                # Do not log detector output; emit only a constant event marker.
-                logger.warning("federated_secret_rejected")
-                raise ValueError(f"federated write rejected: matched credential pattern {hit!r}")
-
-        # Store-time cross-scope write guard. A caller may
-        # only write a scope it is authorised for (SCOPE_RANK). The caller
-        # scope defaults to "global" (operator) unless terminal_context sets
-        # an explicit ``caller_scope`` — so existing CLI/operator callers are
-        # unaffected. The rejection log carries no content bytes.
-        from cli_agent_orchestrator.services.memory_scoring import scope_write_allowed
-
-        caller_scope = self.resolve_caller_scope(terminal_context)
-        if not scope_write_allowed(caller_scope, scope):
-            logger.warning(
-                "cross_scope_store_rejected caller=%s target=%s key=%s",
-                caller_scope,
-                scope,
-                key,
-            )
-            raise PermissionError(
-                f"caller scope {caller_scope!r} may not write target scope {scope!r}"
-            )
-
-        scope_id = self.resolve_scope_id(scope, terminal_context)
-        # Non-global scoped memories require a resolvable scope_id for
-        # on-disk isolation. Without it, writes could collapse into a
-        # shared scope directory and leak memories across projects,
-        # sessions, or agents.
-        if scope == MemoryScope.PROJECT.value and scope_id is None:
-            raise ValueError(
-                "Cannot store project-scoped memory without a working "
-                "directory. Pass terminal_context with 'cwd' set."
-            )
-        if scope == MemoryScope.SESSION.value and scope_id is None:
-            raise ValueError(
-                "Cannot store session-scoped memory without a session "
-                "identifier. Pass terminal_context with 'session_name' "
-                "or 'session' set."
-            )
-        if scope == MemoryScope.AGENT.value and scope_id is None:
-            raise ValueError(
-                "Cannot store agent-scoped memory without an agent "
-                "profile. Pass terminal_context with 'agent_profile' set."
-            )
-        if key is None:
-            key = self.auto_generate_key(content)
-        else:
-            key = self._sanitize_key(key)
-
-        tags = normalize_memory_tags(tags)
+        key, scope_id, tags = self._validate_store_request(
+            content,
+            scope,
+            memory_type,
+            key,
+            tags,
+            terminal_context,
+            _allow_provider_import=_allow_provider_import,
+        )
         from cli_agent_orchestrator.services.memory_provider_import_policy import (
             has_provider_import_tag,
         )
-
-        if (
-            not _allow_provider_import
-            and re.search(r"(?<![\w-])provider-import(?![\w-])", tags, re.I)
-            and ("-->" in tags or len(tags.splitlines()) > 1)
-        ):
-            raise ValueError("tags cannot contain a provider-import header marker")
         from cli_agent_orchestrator.services.settings_service import get_vault_config
         from cli_agent_orchestrator.services.vault.binding import (
             NativeBinding,

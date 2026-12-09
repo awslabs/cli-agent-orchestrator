@@ -7,6 +7,7 @@ export test file.
 """
 
 import asyncio
+from dataclasses import asdict
 from datetime import datetime, timezone
 
 import pytest
@@ -86,6 +87,56 @@ class TestTargetScopeValidation:
 
 class TestRoundTrip:
     """Design test 1: export → import into a FRESH base_dir → recallable."""
+
+    @pytest.mark.parametrize("policy", ["skip", "replace"])
+    def test_imported_note_round_trip_strips_reserved_tag(self, tmp_path, policy):
+        source = _make_svc(tmp_path, "source")
+        _run(
+            source.store(
+                "Imported guidance",
+                scope="global",
+                key="imported",
+                tags="provider-import,other",
+                _allow_provider_import=True,
+            )
+        )
+        bundle = tmp_path / "import-bundle"
+        OkfArchiveBackend(source).export_bundle("global", None, bundle, False, False)
+        target = _make_svc(tmp_path, "target")
+        if policy == "replace":
+            _run(target.store("Old guidance", scope="global", key="imported"))
+        backend = OkfArchiveBackend(target)
+        preview = backend.import_bundle(bundle, "global", policy, True)
+        result = backend.import_bundle(bundle, "global", policy, False)
+        preview_data = asdict(preview)
+        result_data = asdict(result)
+        preview_data.pop("dry_run")
+        result_data.pop("dry_run")
+        assert preview_data == result_data
+        assert result.warnings == {"imported.md": "reserved provider-import tag removed"}
+        assert result.replaced == (policy == "replace")
+        assert result.imported == (policy == "skip")
+        assert "Imported guidance" in _stored_text(target, "imported")
+        assert _metadata_row(target, "imported").tags == "other"
+
+    def test_invalid_replacement_keeps_original_and_access_history(self, svc, backend, bundle):
+        _run(svc.store("Original guidance", scope="global", key="clash"))
+        _run(svc.recall(query="Original guidance", scope="global", scan_all=True))
+        before = _stored_text(svc, "clash")
+        row_before = _metadata_row(svc, "clash")
+        row_identity = row_before.id
+        access_count = row_before.access_count
+        _write_topic(
+            bundle, "clash", "Rejected guidance", fm_extra='tags: ["a\\nprovider-import -->"]\n'
+        )
+        preview = backend.import_bundle(bundle, "global", "replace", True)
+        result = backend.import_bundle(bundle, "global", "replace", False)
+        assert preview.rejected == result.rejected == 1
+        assert preview.errors == result.errors
+        assert _stored_text(svc, "clash") == before
+        row_after = _metadata_row(svc, "clash")
+        assert row_after.id == row_identity
+        assert row_after.access_count == access_count
 
     def test_global_round_trip(self, tmp_path):
         src_svc = _make_svc(tmp_path, "src")

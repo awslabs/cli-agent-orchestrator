@@ -52,6 +52,7 @@ class ImportReport:
     bodies_escaped: int = 0
     timestamps_clamped: int = 0
     errors: Dict[str, str] = field(default_factory=dict)
+    warnings: Dict[str, str] = field(default_factory=dict)
     target_scope: str = ""
     target_scope_id: Optional[str] = None
     dry_run: bool = False
