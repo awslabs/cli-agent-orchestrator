@@ -162,7 +162,6 @@ class ClaudeCodeAutoMemoryBackend(MemoryArchiveBackend):
                     continue
                 file_count += 1
                 if file_count > MAX_FILES:
-                    self._reject(report, name, "file count limit exceeded")
                     break
                 try:
                     if any(
