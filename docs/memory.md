@@ -354,6 +354,11 @@ checks use the full exact-key read policy instead.
 That fallback runs off the event loop and costs about 1.8 ms per note (about
 18 seconds for 10,000 notes). Any migration receipt, an enabled vault config,
 enabled lifecycle checks or the curator role triggers it.
+Repair dry-run does not report entity projection drift; only repair apply
+rebuilds mentions. A hub page is resolved only in scopes containing a visible
+mention, so a global page is not used for an entity mentioned only in a project.
+Background wiki compilation does not refresh mentions until the next store or
+repair apply.
 
 ### `memory_forget`
 
