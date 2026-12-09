@@ -13,6 +13,8 @@ from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from hypothesis import given
+from hypothesis import strategies as st
 
 from cli_agent_orchestrator.models.terminal import TerminalStatus
 from cli_agent_orchestrator.providers.codex import (
@@ -1680,3 +1682,298 @@ class TestConservativeDraftBoundaries:
         assert footer_provider((0, 169, 0)).extract_last_message_from_script(pane) == (
             "• result\n\n  important detail"
         )
+
+
+def test_bordered_idle_composer_excluded_from_transcript():
+    """Codex 0.174.0 draws horizontal borders around the idle composer."""
+    border = "─" * 115
+    body = [
+        "› User task",
+        "• The task is complete.",
+        "",
+        "  Worked for 4s • 12:10 PM",
+        "",
+    ]
+    frame = body + [
+        border,
+        "› Ask Codex to do anything",
+        border,
+        "  GPT-6.1 Terra low · ~/Repos/cao-test · User task",
+        "  ← for agents · ? for shortcuts",
+    ]
+
+    assert _compute_tui_footer_cutoff(frame) == len("\n".join(body))
+
+
+def test_bordered_user_message_preserved_in_transcript():
+    """Do not mistake arbitrary user text for a known idle placeholder."""
+    border = "─" * 115
+    body = [
+        "› Previous task",
+        "• Previous response.",
+        "",
+        border,
+        "› Actual user message",
+        border,
+    ]
+    frame = body + [
+        "  GPT-6.1 Terra low · ~/Repos/cao-test",
+        "  ← for agents · ? for shortcuts",
+    ]
+
+    assert _compute_tui_footer_cutoff(frame) == len("\n".join(body))
+
+
+# Trimmed from the supplied 0.174.0 capture; IDs and working directory are sanitized.
+CAPTURE_0174 = Path(__file__).parent / "fixtures/codex_v0174_bordered_completed.txt"
+
+
+def test_captured_bordered_completed_status_and_extraction():
+    frame = CAPTURE_0174.read_text()
+    provider = footer_provider((0, 174, 0))
+
+    assert provider.get_status_from_screen(frame.splitlines()) == TerminalStatus.COMPLETED
+
+    # Known pre-existing limitation: response attribution may include
+    # an indented bullet from the forwarded worker message.
+    # This test verifies the exact footer extraction boundary without
+    # changing the existing response attribution behavior.
+    expected = (
+        "• I’ve read the task context and am waiting for the "
+        "developer proposal. I’ll send the review to terminal "
+        "supervisor1 through CAO\n"
+        "  and\n"
+        "  remain available for revisions.\n"
+        "\n"
+        "\n"
+        "• The reviewer has read the task and is waiting for the "
+        "developer’s proposal. The supervisor terminal ID is "
+        "supervisor1; the developer\n"
+        "  is developer1 and the reviewer is reviewer1.\n"
+        "\n"
+        "  The proposal and review are still pending. "
+        "All three terminals remain open."
+    )
+
+    assert provider.extract_last_message_from_script(frame) == expected
+
+
+@pytest.mark.parametrize("separator", [[], [""]], ids=["adjacent", "blank"])
+def test_background_notice_above_bordered_composer(separator):
+    border = "─" * 40
+    frame = [
+        "› Task",
+        "• The task is complete.",
+        "  Worked for 2s • 4:19 PM",
+        BACKGROUND_NOTICE,
+        *separator,
+        border,
+        COMPOSER,
+        border,
+        STATUS_BAR,
+        SHORTCUTS_BAR,
+    ]
+    provider = footer_provider((0, 174, 0))
+    assert provider.get_status_from_screen(frame) == TerminalStatus.COMPLETED
+    assert provider.extract_last_message_from_script("\n".join(frame)) == "• The task is complete."
+
+
+@pytest.mark.parametrize("bordered", [False, True], ids=["unbordered", "bordered"])
+@pytest.mark.parametrize("padding", ["", "  \t "], ids=["empty", "whitespace"])
+@pytest.mark.parametrize("notice", [False, True], ids=["no-notice", "notice"])
+def test_completed_composer_with_trailing_viewport_rows(bordered, padding, notice):
+    border = "─" * 40
+    composer = [border, COMPOSER, border] if bordered else [COMPOSER]
+    response = "• The task is complete.\n\n  Indented  detail."
+    frame = [
+        "› Task",
+        *response.split("\n"),
+        "  Worked for 2s • 4:19 PM",
+        *([BACKGROUND_NOTICE] if notice else []),
+        *composer,
+        STATUS_BAR,
+        SHORTCUTS_BAR,
+        *([padding] * 25),
+    ]
+    provider = footer_provider((0, 174, 0))
+    assert provider.get_status_from_screen(frame) == TerminalStatus.COMPLETED
+    assert provider.extract_last_message_from_script("\n".join(frame)) == response
+
+
+@pytest.mark.parametrize("padding", [[], [" \t "] * 25], ids=["none", "viewport"])
+def test_bordered_background_notice_without_footer_is_preserved(padding):
+    border = "─" * 40
+    body = ["› Task", "• The task is complete.", BACKGROUND_NOTICE]
+    frame = [*body, border, COMPOSER, border, STATUS_BAR, SHORTCUTS_BAR, *padding]
+    provider = footer_provider((0, 174, 0))
+    assert _body_rows("\n".join(frame).rstrip()) == body
+    assert provider.get_status_from_screen(frame) != TerminalStatus.COMPLETED
+    assert provider.extract_last_message_from_script("\n".join(frame)) == (
+        "• The task is complete.\n" + BACKGROUND_NOTICE
+    )
+
+
+@pytest.mark.parametrize("draft", [["› typed draft"], ["› typed draft", "  continuation"]])
+def test_bordered_typed_draft_is_not_idle_placeholder(draft):
+    border = "─" * 40
+    body = ["› Task", "• Reply", border, *draft, border]
+    assert _compute_tui_footer_cutoff(body + [STATUS_BAR]) == len("\n".join(body))
+
+
+@pytest.mark.parametrize(
+    "body,bordered,status,answer",
+    [
+        (
+            ["› Task", "• Working (12s • esc to interrupt)"],
+            True,
+            TerminalStatus.PROCESSING,
+            "• Working (12s • esc to interrupt)",
+        ),
+        (BANNER, True, TerminalStatus.IDLE, None),
+        (
+            ["› Task", "• Done", "  Worked for 2s • 4:19 PM"],
+            False,
+            TerminalStatus.COMPLETED,
+            "• Done",
+        ),
+    ],
+)
+def test_synthetic_frame_status_and_extraction(body, bordered, status, answer):
+    border = "─" * 40
+    composer = [border, COMPOSER, border] if bordered else [COMPOSER]
+    frame = [*body, *composer, STATUS_BAR, SHORTCUTS_BAR]
+    provider = footer_provider((0, 174, 0))
+    assert provider.get_status_from_screen(frame) == status
+    if answer is None:
+        with pytest.raises(ValueError, match="no assistant marker"):
+            provider.extract_last_message_from_script("\n".join(frame))
+    else:
+        assert provider.extract_last_message_from_script("\n".join(frame)) == answer
+
+
+PLACEHOLDERS = [
+    "Explain this codebase",
+    "Summarize recent commits",
+    "Implement {feature}",
+    "Find and fix a bug in @filename",
+    "Write tests for @filename",
+    "Improve documentation in @filename",
+    "Run /review on my current changes",
+    "Use /skills to list available skills",
+    "Ask Codex to do anything",
+]
+
+
+@given(
+    width=st.integers(min_value=3, max_value=200),
+    pad=st.text(alphabet=" \t", max_size=5),
+    placeholder=st.sampled_from(PLACEHOLDERS),
+    transcript=st.lists(
+        st.text(alphabet="abc 012", min_size=1, max_size=40), min_size=1, max_size=8
+    ),
+    blanks=st.lists(st.sampled_from(["", " ", "\t"]), max_size=3),
+)
+def test_bordered_placeholder_cutoff_property(width, pad, placeholder, transcript, blanks):
+    """Matching borders and a known placeholder preserve every transcript row."""
+    border = "─" * width
+    body = ["› Task", *transcript, "• Response", "  Worked for 2s • 4:19 PM", ""]
+    frame = body + [
+        pad + border + pad,
+        pad + "› " + placeholder + pad,
+        pad + border + pad,
+        *blanks,
+        STATUS_BAR,
+    ]
+    assert _compute_tui_footer_cutoff(frame) == len("\n".join(body))
+
+
+@given(
+    width=st.integers(min_value=3, max_value=200),
+    message=st.text(alphabet="abc 012", min_size=1, max_size=40).filter(str.strip),
+    different=st.booleans(),
+)
+def test_nonmatching_borders_or_user_message_preserved_property(width, message, different):
+    """A different border or non-placeholder message remains transcript content."""
+    top = "─" * width
+    bottom = "─" * (width + 1) if different else top
+    prompt = COMPOSER if different else "› " + message
+    body = ["› Task", "• Response", top, prompt, bottom]
+    assert _compute_tui_footer_cutoff(body + [STATUS_BAR]) == len("\n".join(body))
+
+
+@pytest.mark.parametrize(
+    "status_rows",
+    [
+        [
+            "  gpt-6 max · 45% left",
+            SHORTCUTS_BAR,
+        ],
+        [],
+        [
+            "",
+            "",
+            STATUS_BAR,
+            SHORTCUTS_BAR,
+        ],
+    ],
+    ids=[
+        "F1-status-without-path",
+        "F6-no-status-bar",
+        "F8-blank-rows",
+    ],
+)
+def test_bordered_completed_composer_variants(status_rows):
+    border = "─" * 40
+    response = "• Done"
+
+    frame = [
+        "› Task",
+        response,
+        "  Worked for 2s • 4:19 PM",
+        border,
+        COMPOSER,
+        border,
+        *status_rows,
+    ]
+
+    provider = footer_provider((0, 174, 0))
+
+    assert provider.get_status_from_screen(frame) == TerminalStatus.COMPLETED
+
+    assert provider.extract_last_message_from_script("\n".join(frame)) == response
+
+
+@pytest.mark.parametrize(
+    "border",
+    [
+        "─",
+        "──",
+        "=" * 40,
+        "-" * 40,
+    ],
+    ids=[
+        "single-character",
+        "two-characters",
+        "equals-signs",
+        "ascii-hyphens",
+    ],
+)
+def test_invalid_bordered_idle_composer_preserved(border):
+    transcript = [
+        "› Task",
+        "• Done",
+        "  Worked for 2s • 4:19 PM",
+        border,
+        COMPOSER,
+        border,
+    ]
+
+    frame = [
+        *transcript,
+        STATUS_BAR,
+        SHORTCUTS_BAR,
+    ]
+
+    cutoff = _compute_tui_footer_cutoff(frame)
+
+    assert cutoff == len("\n".join(transcript))
