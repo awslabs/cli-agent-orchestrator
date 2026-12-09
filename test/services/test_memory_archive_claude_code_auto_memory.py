@@ -834,6 +834,7 @@ def test_curator_recall_keeps_unused_imports_out_of_first_message(svc, source):
     )
     with svc._get_db_session() as db:
         assert db.query(MemoryMetadataModel).filter_by(key="unused").one().access_count == 0
+        assert db.query(MemoryMetadataModel).filter_by(key="ordinary").one().access_count == 1
     assert any(
         memory.key == "unused"
         for memory in asyncio.run(

@@ -158,7 +158,7 @@ BM25_CELLS = {
     "curator": (
         "pin",
         [("global-old", False), ("global-extra", False)],
-        {},
+        {"global-old": 1, "global-extra": 1},
     ),
     "memory-type": ("pin", [("global-extra", False)], {"global-extra": 1}),
     "current-project": ("pin", [("project-pin", False)], {"project-pin": 1}),
@@ -191,7 +191,7 @@ BM25_CELLS = {
             "curator",
             {"terminal_context": dict(CTX, agent_profile="memory_manager"), "limit": 2},
             [("global-new", False), ("global-old", False)],
-            {},
+            {"global-new": 1, "global-old": 1},
         ),
         (
             "memory-type",

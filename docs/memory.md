@@ -830,7 +830,8 @@ notes. Check the per-file actions and reasons before committing a large import.
   preserve their provider provenance. Explicit recall is available, but unused
   imports are excluded from the native first-message selector and related-note
   expansion until explicitly recalled. The curator's first-message recall applies
-  the same gate and does not count as use. CAO never writes back to the
+  the same gate and does not count provider imports as use; ordinary notes retain
+  their usual recall access counts. CAO never writes back to the
   provider directory. An OKF export preserves the tag. Re-import into a new key,
   or with `--conflict replace`, strips it with a warning and creates ordinary
   memory. A merge into an existing provider import retains the tag and provenance

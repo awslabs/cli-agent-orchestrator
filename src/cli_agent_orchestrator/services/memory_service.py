@@ -3520,7 +3520,6 @@ class MemoryService:
                 ),
                 extra_sources=(CuratorImportSource(self),),
             )
-            record_access = False
         if check is not None:
             results = list(
                 islice(
@@ -3650,7 +3649,6 @@ class MemoryService:
                 ),
                 extra_sources=(CuratorImportSource(self),),
             )
-            record_access = False
         eligibility_kwargs: dict[str, Any] = {"eligibility": check} if check is not None else {}
 
         if search_mode == "bm25" and not query:
@@ -4483,7 +4481,25 @@ class MemoryService:
         if record_access:
             # Best-effort access_count increment (non-blocking).
             try:
-                self._increment_access_count(sliced)
+                reinforced = sliced
+                if eligibility is not None and eligibility.request.purpose == "curated_recall":
+                    from cli_agent_orchestrator.services.memory_provider_import_policy import (
+                        has_provider_import_tag,
+                        is_provider_import,
+                    )
+
+                    reinforced = []
+                    for memory in sliced:
+                        if not has_provider_import_tag(memory.tags):
+                            reinforced.append(memory)
+                            continue
+                        try:
+                            content = Path(memory.file_path).read_text(encoding="utf-8")
+                        except (OSError, UnicodeError, TypeError):
+                            continue
+                        if not is_provider_import(memory.tags, content):
+                            reinforced.append(memory)
+                self._increment_access_count(reinforced)
             except Exception as e:  # noqa: BLE001 — non-blocking promise
                 logger.warning(
                     "memory_increment_failed attempted=%d scope=%s",
