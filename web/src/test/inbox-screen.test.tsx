@@ -143,4 +143,22 @@ describe('InboxScreen', () => {
     await settle()
     expect(screen.getByText('Loading…')).toBeInTheDocument()
   })
+
+  it('keeps Loading while the initial list fetch is pending, then reports failure and recovers on retry', async () => {
+    useStore.setState({ sessions: [], connected: false })
+    let rejectList!: (error: Error) => void
+    vi.spyOn(api, 'listSessions').mockReturnValueOnce(new Promise((_resolve, reject) => { rejectList = reject }))
+      .mockResolvedValueOnce([{ id: 'alpha', name: 'alpha', status: 'active' }])
+    vi.spyOn(api, 'getSession').mockResolvedValue(detail('alpha', [terminal('alpha', 'dev1', 'developer', 1)]))
+    render(<InboxScreen onOpenAgent={() => {}} />)
+    const firstFetch = useStore.getState().fetchSessions()
+    expect(screen.getByText('Loading…')).toBeInTheDocument()
+    await act(async () => { rejectList(new Error('offline')); await firstFetch })
+    expect(screen.getByText('Could not load agents. It will try again.')).toBeInTheDocument()
+    expect(screen.queryByText('Loading…')).not.toBeInTheDocument()
+    await act(async () => { await useStore.getState().fetchSessions() })
+    await settle()
+    expect(screen.getByRole('button', { name: 'developer in alpha: 1 pending message' })).toBeInTheDocument()
+    expect(screen.queryByText('Could not load agents. It will try again.')).not.toBeInTheDocument()
+  })
 })

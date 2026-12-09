@@ -25,6 +25,7 @@ function pendingLabel(n: number): string {
 export function InboxScreen({ onOpenAgent }: { onOpenAgent: (id: string) => void }) {
   const sessions = useStore(s => s.sessions)
   const connected = useStore(s => s.connected)
+  const sessionsFetchAttempted = useStore(s => s.sessionsFetchAttempted)
   const [rows, setRows] = useState<Row[] | null>(null)
   const [failed, setFailed] = useState(0)
   const [loadedKey, setLoadedKey] = useState<string | null>(null)
@@ -74,7 +75,9 @@ export function InboxScreen({ onOpenAgent }: { onOpenAgent: (id: string) => void
           {totalFailure ? 'Could not read your agents. It will try again.' : `Could not read ${failed} session${failed === 1 ? '' : 's'}; showing the rest.`}
         </p>
       )}
-      {sessions.length === 0 && !connected ? (
+      {sessions.length === 0 && !connected && sessionsFetchAttempted ? (
+        <p role="status" className="text-sm text-amber-300">Could not load agents. It will try again.</p>
+      ) : sessions.length === 0 && !connected ? (
         <p className="text-sm text-gray-500">Loading…</p>
       ) : loading && sessions.length > 0 ? (
         <p className="text-sm text-gray-500">Loading…</p>

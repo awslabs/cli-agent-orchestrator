@@ -36,6 +36,7 @@ interface Store {
   activeSession: string | null
   activeSessionDetail: SessionDetail | null
   connected: boolean
+  sessionsFetchAttempted: boolean
   snackbar: Snackbar | null
   terminalStatuses: Record<string, string>
 
@@ -114,6 +115,7 @@ export const useStore = create<Store>((set, get) => ({
   activeSession: null,
   activeSessionDetail: null,
   connected: false,
+  sessionsFetchAttempted: false,
   snackbar: null,
   navLockCount: 0,
   modalCount: 0,
@@ -136,14 +138,16 @@ export const useStore = create<Store>((set, get) => ({
       // Only skip empty responses when reconnecting (connected was false),
       // not after intentional deletions.
       if (sessions.length === 0 && prev.sessions.length > 0 && !prev.connected) {
-        set({ connected: true })
+        set({ connected: true, sessionsFetchAttempted: true })
         return
       }
       if (!prev.connected || !jsonEqual(prev.sessions, sessions)) {
-        set({ sessions, connected: true })
+        set({ sessions, connected: true, sessionsFetchAttempted: true })
+      } else if (!prev.sessionsFetchAttempted) {
+        set({ sessionsFetchAttempted: true })
       }
     } catch {
-      if (get().connected) set({ connected: false })
+      set({ connected: false, sessionsFetchAttempted: true })
     }
   },
 
