@@ -34,6 +34,7 @@ def test_cli_positional_path_reports_actions_and_dry_run(tmp_path):
     assert real.exit_code == 0, real.output
     assert "use-pytest.md: imported" in real.output
     assert "parsed: 1" in real.output
+    assert "MEMORY.md: skip_index (origin=" not in real.output
 
 
 def test_cli_rejects_replace_without_touching_native_note(tmp_path):

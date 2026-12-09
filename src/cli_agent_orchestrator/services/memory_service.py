@@ -995,6 +995,7 @@ class MemoryService:
         *,
         auto_supersede: bool = True,
         _restore_expected_content: Optional[str] = None,
+        _allow_provider_import: bool = False,
     ) -> Memory:
         """Store or update a memory. Upserts wiki file + index.md.
 
@@ -1086,6 +1087,12 @@ class MemoryService:
             key = self._sanitize_key(key)
 
         tags = normalize_memory_tags(tags)
+        from cli_agent_orchestrator.services.memory_provider_import_policy import (
+            has_provider_import_tag,
+        )
+
+        if has_provider_import_tag(tags) and not _allow_provider_import:
+            raise ValueError("provider-import is a reserved tag")
         from cli_agent_orchestrator.services.settings_service import get_vault_config
         from cli_agent_orchestrator.services.vault.binding import (
             NativeBinding,
@@ -1163,6 +1170,10 @@ class MemoryService:
             if is_update:
                 # Read existing file to get original created_at and id from comment
                 existing_content = wiki_path.read_text(encoding="utf-8")
+                if not _allow_provider_import:
+                    imported_header = _topic_header_match(existing_content.split("\n## ", 1)[0])
+                    if imported_header and has_provider_import_tag(imported_header.group("tags")):
+                        raise ValueError("provider-import is a reserved tag")
                 if (
                     _restore_expected_content is not None
                     and existing_content != _restore_expected_content
@@ -5776,6 +5787,10 @@ class MemoryService:
         if not _is_memory_enabled():
             return ""
 
+        from cli_agent_orchestrator.services.memory_provider_import_policy import (
+            eligible_for_start_note,
+        )
+
         scopes_in_order = [
             MemoryScope.SESSION.value,
             MemoryScope.PROJECT.value,
@@ -5895,10 +5910,6 @@ class MemoryService:
                     continue
                 file_content = resolved_wiki.read_text(encoding="utf-8")
                 memory = self._parse_wiki_file(resolved_wiki, file_content, entry)
-                from cli_agent_orchestrator.services.memory_provider_import_policy import (
-                    eligible_for_start_note,
-                )
-
                 if memory and eligible_for_start_note(self, memory):
                     scope_memories.append(memory)
                     if check is not None and len(scope_memories) >= MEMORY_MAX_PER_SCOPE:
@@ -6003,7 +6014,9 @@ class MemoryService:
                         )
                     else:
                         related_mem = self._load_related_memory(rk, scope_val, scope_id)
-                    if related_mem is None:
+                    if related_mem is None or (
+                        source_kind == "native" and not eligible_for_start_note(self, related_mem)
+                    ):
                         continue
                     related_mem.is_related = True  # transient render label
                     scope_memories.append(related_mem)

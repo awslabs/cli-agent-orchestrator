@@ -131,9 +131,8 @@ class ClaudeCodeAutoMemoryBackend(MemoryArchiveBackend):
                 target_scope=target_scope, target_scope_id=scope_id, dry_run=dry_run
             )
             existing = self._existing(target_scope, scope_id)
-            entries = sorted(
-                entry.name for entry in os.scandir(root_fd) if entry.name.endswith(".md")
-            )
+            with os.scandir(root_fd) as directory:
+                entries = sorted(entry.name for entry in directory if entry.name.endswith(".md"))
             file_count = 0
             for name in entries:
                 if name == "MEMORY.md":
@@ -142,7 +141,7 @@ class ClaudeCodeAutoMemoryBackend(MemoryArchiveBackend):
                 file_count += 1
                 if file_count > MAX_FILES:
                     self._reject(report, name, "file count limit exceeded")
-                    continue
+                    break
                 try:
                     descriptor = os.open(
                         name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=root_fd
@@ -151,6 +150,8 @@ class ClaudeCodeAutoMemoryBackend(MemoryArchiveBackend):
                         info = os.fstat(descriptor)
                         if not stat.S_ISREG(info.st_mode):
                             raise ValueError("not a regular file")
+                        if info.st_nlink > 1:
+                            raise ValueError("multiply linked file")
                         if info.st_size > MAX_FILE_BYTES:
                             raise ValueError("file exceeds 128 KiB")
                         with os.fdopen(descriptor, "rb", closefd=False) as input_file:
@@ -160,6 +161,8 @@ class ClaudeCodeAutoMemoryBackend(MemoryArchiveBackend):
                     finally:
                         os.close(descriptor)
                     text = raw.decode("utf-8")
+                    if "\x00" in text:
+                        raise ValueError("NUL byte in file")
                     secret = scan_for_secrets(text)
                     if secret:
                         raise ValueError(f"matched credential pattern {secret}")
@@ -171,15 +174,27 @@ class ClaudeCodeAutoMemoryBackend(MemoryArchiveBackend):
                         raise ValueError("malformed frontmatter")
                     if not isinstance(post.metadata, dict):
                         raise ValueError("malformed frontmatter")
-                    key = self._svc._sanitize_key(name[:-3])
-                    if key != name[:-3]:
-                        raise ValueError("filename is not a canonical memory key")
+                    filename_key = name[:-3].lower().replace("_", "-").replace(" ", "-")
+                    if not filename_key or filename_key in {".", ".."}:
+                        raise ValueError("unsafe filename")
+                    key = self._svc._sanitize_key(filename_key)
+                    preferred = post.metadata.get("name")
+                    if (
+                        isinstance(preferred, str)
+                        and len(preferred) <= 60
+                        and re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", preferred)
+                    ):
+                        key = preferred
                     metadata = post.metadata.get("metadata") or {}
                     if not isinstance(metadata, dict):
                         raise ValueError("malformed metadata.type")
                     raw_type = metadata.get("type", post.metadata.get("type", "reference"))
                     try:
-                        memory_type = MemoryType(str(raw_type)).value
+                        memory_type = (
+                            MemoryType(raw_type).value
+                            if isinstance(raw_type, str) and len(raw_type) <= 32
+                            else "reference"
+                        )
                     except ValueError:
                         memory_type = "reference"
                     description = post.metadata.get("description", "")
@@ -232,12 +247,16 @@ class ClaudeCodeAutoMemoryBackend(MemoryArchiveBackend):
                                 key=key,
                                 tags="provider-import",
                                 terminal_context=context,
+                                _allow_provider_import=True,
                             )
                         )
                     existing[key] = token_set
                     report.imported += 1
-                    report.actions[name] = "would_import" if dry_run else "imported"
-                except (OSError, UnicodeError, ValueError) as error:
+                    action = "would_import" if dry_run else "imported"
+                    report.actions[name] = f"{action}: {key}" if key != name[:-3] else action
+                except UnicodeError:
+                    self._reject(report, name, "unreadable file")
+                except (OSError, ValueError) as error:
                     self._reject(
                         report,
                         name,

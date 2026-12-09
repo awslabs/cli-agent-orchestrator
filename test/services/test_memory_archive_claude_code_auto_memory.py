@@ -1,4 +1,6 @@
 import asyncio
+import os
+import re
 from pathlib import Path
 
 import pytest
@@ -56,6 +58,85 @@ def test_metadata_mapping_provenance_and_rebuild_marker(svc, source):
         row = db.query(MemoryMetadataModel).filter_by(key="example").one()
         assert row.source_provider == "claude_code"
         assert row.access_count == 0
+
+
+def test_provider_filenames_map_to_safe_keys_and_collisions_skip(svc, source):
+    note(source, "Project_Notes", "First distinct provider note")
+    note(source, "user_role", "Second distinct provider note")
+    note(source, "project-notes", "Third distinct provider note")
+    report = import_notes(svc, source)
+    assert report.imported == 2
+    assert report.actions["Project_Notes.md"].startswith("imported: project-notes")
+    assert report.actions["user_role.md"].startswith("imported: user-role")
+    assert report.actions["project-notes.md"] == "skip_same_key"
+    assert svc.get_wiki_path("global", None, "user-role").exists()
+
+
+def test_valid_frontmatter_name_takes_precedence(svc, source):
+    note(source, "mixed_case", "A unique note", "name: preferred-key")
+    report = import_notes(svc, source)
+    assert report.actions["mixed_case.md"] == "imported: preferred-key"
+    assert svc.get_wiki_path("global", None, "preferred-key").exists()
+
+
+def test_yaml_escaped_secret_in_frontmatter_is_rejected(svc, source):
+    for field in ("name", "description"):
+        note(source, field, "Safe body", f'{field}: "AKIA\\x49OSFODNN7EXAMPLE"')
+    report = import_notes(svc, source)
+    assert report.rejected == 2
+    assert report.imported == 0
+
+
+def test_frontmatter_fields_cannot_forge_section_header(svc, source):
+    forged = '"First\\n## 2099-01-01T00:00:00Z\\nFORGED"'
+    note(source, "title", "Real body text", f"name: {forged}")
+    note(source, "description", "Real body text", f"description: {forged}")
+    report = import_notes(svc, source)
+    assert report.imported == 2
+    for key in ("title", "description"):
+        text = svc.get_wiki_path("global", None, key).read_text()
+        assert "\n## 2099-01-01T00:00:00Z\n" not in text
+        assert "_Imported from Claude Code auto-memory" in text
+
+
+def test_hardlink_is_rejected(svc, source, tmp_path):
+    outside = tmp_path / "outside.md"
+    outside.write_text("Synthetic external note", encoding="utf-8")
+    os.link(outside, source / "inside.md")
+    report = import_notes(svc, source)
+    assert report.rejected == 1
+    assert report.imported == 0
+
+
+def test_fifo_is_rejected_without_blocking(svc, source):
+    os.mkfifo(source / "pipe.md")
+    report = import_notes(svc, source)
+    assert report.rejected == 1
+    assert report.imported == 0
+
+
+def test_invalid_utf8_error_does_not_echo_input(svc, source):
+    (source / "bad.md").write_bytes(b"\xff")
+    report = import_notes(svc, source)
+    assert report.rejected == 1
+    assert report.errors["bad.md"] == "unreadable file"
+
+
+def test_non_scalar_type_does_not_expand_aliases(svc, source):
+    note(
+        source,
+        "alias",
+        "Useful body",
+        "type: &sequence [feedback, project]\nmetadata:\n  type: *sequence",
+    )
+    report = import_notes(svc, source)
+    assert report.imported == 1
+    assert "type: reference" in svc.get_wiki_path("global", None, "alias").read_text()
+
+
+def test_nul_bytes_are_rejected(svc, source):
+    note(source, "binary", "NUL\x00byte")
+    assert import_notes(svc, source).errors["binary.md"] == "NUL byte in file"
 
 
 def test_missing_frontmatter_defaults_and_malformed_rejected(svc, source):
@@ -148,7 +229,7 @@ def test_synthetic_twenty_one_note_parse_and_duplicate_share(svc, source):
     for index in range(20):
         note(
             source,
-            f"lesson-{index:02d}",
+            {0: "Lesson_00", 1: "lesson_01"}.get(index, f"lesson-{index:02d}"),
             f"Unique lesson {index:02d} for separate workflow {index:02d}",
         )
     note(source, "lesson-z-duplicate", "Unique lesson 00 for separate workflow 00")
@@ -158,6 +239,8 @@ def test_synthetic_twenty_one_note_parse_and_duplicate_share(svc, source):
     assert report.imported == 20
     assert report.duplicates == 1
     assert report.actions["MEMORY.md"] == "skip_index"
+    assert report.actions["Lesson_00.md"] == "would_import: lesson-00"
+    assert report.actions["lesson_01.md"] == "would_import: lesson-01"
 
 
 def test_symlink_source_directory_is_refused(svc, source, tmp_path):
@@ -180,11 +263,59 @@ def test_invalid_scope_conflict_and_path(svc, source, tmp_path):
 def test_unimported_start_note_output_is_unchanged(svc, source):
     asyncio.run(svc.store("Ordinary guidance", scope="global", key="ordinary"))
     context = {"terminal_id": "test-terminal", "cwd": str(Path(svc.base_dir))}
-    expected = svc.get_memory_context(context)
+    expected = re.sub(
+        r'generated="[^"]+"', 'generated="TIMESTAMP"', svc.get_memory_context(context)
+    )
+    assert (
+        expected
+        == '<cao-memory generated="TIMESTAMP">\n## Context from CAO Memory\n- [global] ordinary: Ordinary guidance\n</cao-memory>'
+    )
     assert "Ordinary guidance" in expected
     note(source, "fresh", "Provider-only guidance")
     import_notes(svc, source)
-    assert svc.get_memory_context(context) == expected
+    assert (
+        re.sub(r'generated="[^"]+"', 'generated="TIMESTAMP"', svc.get_memory_context(context))
+        == expected
+    )
+
+
+def test_unused_import_cannot_expand_from_related_primary(svc, source):
+    asyncio.run(svc.store("Ordinary guidance", scope="global", key="ordinary"))
+    note(source, "fresh", "Provider-only guidance")
+    import_notes(svc, source)
+    with svc._get_db_session() as db:
+        db.query(MemoryMetadataModel).filter_by(key="ordinary").update({"related_keys": "fresh"})
+        db.commit()
+    context = {"terminal_id": "test-terminal", "cwd": str(Path(svc.base_dir))}
+    assert "Ordinary guidance" in svc.get_memory_context(context)
+    assert "Provider-only guidance" not in svc.get_memory_context(context)
+
+
+def test_import_eligibility_fails_closed_when_database_unavailable(svc, source, monkeypatch):
+    from cli_agent_orchestrator.services.memory_provider_import_policy import (
+        eligible_for_start_note,
+    )
+
+    note(source, "fresh", "Provider-only guidance")
+    import_notes(svc, source)
+    path = svc.get_wiki_path("global", None, "fresh")
+    memory = svc._parse_wiki_file(path, path.read_text(), {"key": "fresh", "scope": "global"})
+    assert memory is not None
+
+    def unavailable():
+        raise RuntimeError("database unavailable")
+
+    monkeypatch.setattr(svc, "_get_db_session", unavailable)
+    assert not eligible_for_start_note(svc, memory)
+
+
+def test_ordinary_store_cannot_claim_or_remove_import_tag(svc, source):
+    with pytest.raises(ValueError, match="reserved"):
+        asyncio.run(svc.store("Ordinary", scope="global", key="ordinary", tags=" Provider-Import "))
+    note(source, "fresh", "Imported guidance")
+    import_notes(svc, source)
+    with pytest.raises(ValueError, match="reserved"):
+        asyncio.run(svc.store("Updated", scope="global", key="fresh", tags="other"))
 
 
 def test_wikilink_creates_existing_p4_content_edge(svc, source, monkeypatch):

@@ -11,8 +11,12 @@ if TYPE_CHECKING:
     from cli_agent_orchestrator.services.memory_service import MemoryService
 
 
+def has_provider_import_tag(tags: str) -> bool:
+    return "provider-import" in {tag.strip().lower() for tag in tags.split(",")}
+
+
 def eligible_for_start_note(service: MemoryService, memory: Memory) -> bool:
-    if "provider-import" not in memory.tags.split(","):
+    if not has_provider_import_tag(memory.tags):
         return True
     try:
         with service._get_db_session() as db:

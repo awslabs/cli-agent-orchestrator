@@ -1380,7 +1380,12 @@ def import_cmd(path, fmt, scope, conflict, dry_run):
     if fmt == "claude_code_auto_memory":
         click.echo(f"  parsed: {report.parsed}  duplicates: {report.duplicates}")
         for rel, action in sorted(report.actions.items()):
-            click.echo(f"  {rel}: {action} (origin=provider_import)")
+            origin = (
+                " (origin=provider_import)"
+                if action.startswith(("imported", "would_import"))
+                else ""
+            )
+            click.echo(f"  {rel}: {action}{origin}")
     for rel, reason in sorted(report.errors.items()):
         click.echo(f"  rejected '{rel}': {reason}")
 

@@ -795,18 +795,24 @@ For an explicit, **one-way** import of Claude Code auto-memory, use
 `cao memory import PATH --format claude_code_auto_memory --scope global [--dry-run]`.
 `PATH` is a directory; only its direct `.md` files are considered, and `MEMORY.md`
 is skipped as an index. The importer reads at most 500 files of at most 128 KiB
-each and refuses symlinks and non-regular files. Missing frontmatter is allowed;
-malformed frontmatter rejects that file. The `name`, `description`, `type`, and
+each and refuses symlinks, hardlinks, and non-regular files. File-derived keys are
+lowercased, with underscores and spaces mapped to hyphens; a valid slug in
+frontmatter `name` takes precedence. The per-file report shows any key mapping.
+Missing frontmatter is allowed; malformed frontmatter rejects that file.
+The `name`, `description`, `type`, and
 `metadata.type` fields map into the note; provider wikilinks remain in the body
 and become content links when `memory.relationships.content_links` is enabled.
 Secret-shaped content is rejected in **every** target scope. Conflicts only
 support `--conflict skip` (the default): same-key and highly similar notes are
 skipped without overwriting existing notes. The per-file report shows actions
 and reasons without exposing content. `--dry-run` writes neither files nor DB
-rows. Imported notes retain a `provider-import` tag in Markdown and
-`source_provider=claude_code` in SQLite. They are available to explicit recall,
-but excluded from first-message context until recalled at least once. CAO
-never writes back to provider-native memory.
+rows. The `provider-import` tag is reserved: ordinary stores cannot add it or
+change an imported note, while the importer sets it on new notes. Imported
+notes retain this tag in Markdown and `source_provider=claude_code` in SQLite.
+They are available to explicit recall, but excluded from v1 first-message
+selection (including related notes) until recalled at least once. Curated
+recall can select a previously unused import and count that recall as use.
+CAO never writes back to provider-native memory.
 
 ## Context Injection
 
