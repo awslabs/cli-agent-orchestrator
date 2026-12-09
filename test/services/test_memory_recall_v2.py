@@ -1589,7 +1589,7 @@ def test_memory_get_tool_rejects_bad_scope_before_remote_call(
     assert "global" in result["error"]
 
 
-def test_memory_get_history_is_newest_first_and_capped(service: MemoryService) -> None:
+def test_memory_get_history_is_last_written_first_and_capped(service: MemoryService) -> None:
     _topic(
         service,
         "history-get",
