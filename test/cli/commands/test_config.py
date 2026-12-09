@@ -199,7 +199,7 @@ class TestConfigSet:
         ("name", "raw", "expected"),
         [
             ("mode", "v2", "v2"),
-            ("budget_chars", '{"codex": 151}', {"codex": 151}),
+            ("budget_chars", '{"codex": 151}', {**PROVIDER_BUDGETS, "codex": 151}),
             ("pinned_rules", '["Confirm first"]', ["Confirm first"]),
             ("lessons", "true", True),
         ],

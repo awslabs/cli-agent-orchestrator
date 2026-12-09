@@ -232,7 +232,7 @@ Timeouts and buffer sizes used by the CAO runtime. All values have safe defaults
 | `injection.v1_fixes` | `true` | Enable project-alias traversal, per-scope clipping, and skip-oversized injection hygiene fixes. |
 | `injection.write_project_files` | `false` | Opt into legacy provider memory writes under the terminal working directory. By default, CAO delivers memory through the first-message or provider start-prompt route and cleans up its old project-file blocks. |
 | `injection.mode` | `v1` | Opt into task-ranked first-message notes with `v2`. |
-| `injection.budget_chars` | Provider defaults | JSON map of character budgets (Claude Code/Codex 3,000; Kiro CLI 2,000; other providers 2,400). Values must be 151–20,000. |
+| `injection.budget_chars` | Provider defaults | JSON map of character budgets (Claude Code/Codex 3,000; Kiro CLI 2,000; other providers 2,400). Values must be 151–20,000. `cao config get` returns the full effective map, including defaults for omitted providers. |
 | `injection.pinned_rules` | `[]` | JSON list of up to six operator-authored one-line rules (at most 300 characters each). |
 | `injection.lessons` | `false` | Include up to five agent feedback lines in v2. |
 | `ranking.default_sort` | `"recency"` | Default query recall ranking: `recency` preserves hybrid recall, while `bm25` opts into BM25-first results. No-query listings remain recency ordered. Nested under `memory.ranking`. |
