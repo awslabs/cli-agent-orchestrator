@@ -1187,6 +1187,60 @@ async def test_cancelled_queued_background_script_never_spawns_and_can_resume(mo
 
 
 @pytest.mark.asyncio
+async def test_superseded_queued_background_script_does_not_spawn(monkeypatch):
+    from cli_agent_orchestrator.api import main as api_main
+
+    monkeypatch.setattr(script_runner, "_reconcile_orphans", _noop_sweep)
+    semaphore = asyncio.Semaphore(1)
+    monkeypatch.setattr(api_main, "_drive_semaphore", semaphore)
+    spawned = []
+
+    async def fake_exec(*args, **kwargs):
+        spawned.append(args)
+        return _FakeProcess(exit_rc=0, stdout=b"CAO_WORKFLOW_OUTPUT:null\n")
+
+    monkeypatch.setattr(script_runner.asyncio, "create_subprocess_exec", fake_exec)
+    run_id = "queued-superseded"
+    source = "print('queued')\n"
+    workflow_journal.insert_run(
+        run_id=run_id,
+        workflow_name="wf",
+        spec_snapshot=json.dumps({"source": source, "path": "wf.py"}),
+        inputs_json="{}",
+        state="running",
+        started_at="2026-07-08T00:00:00Z",
+        tier="script",
+        generation="1",
+    )
+    record = ScriptRunRecord(
+        run_id=run_id,
+        workflow_name="wf",
+        state=RunState.RUNNING,
+        cancelled=False,
+        current_step_id=None,
+        step_states={},
+        process=None,
+        generation="1",
+        started_at="2026-07-08T00:00:00Z",
+        finished_at=None,
+    )
+    script_runner.run_registry[run_id] = record
+
+    await semaphore.acquire()
+    queued_task = asyncio.create_task(
+        api_main._run_in_background(record, SimpleNamespace(source=source), run_id, "script", {})
+    )
+    await asyncio.sleep(0)
+    resumed = await resume_script_run(run_id)
+    assert resumed.state == RunState.COMPLETED
+    assert len(spawned) == 1
+    semaphore.release()
+    await queued_task
+    assert len(spawned) == 1
+    assert workflow_journal.get_run(run_id).state == "completed"
+
+
+@pytest.mark.asyncio
 async def test_resume_reads_inputs_json_and_delivers_verbatim(monkeypatch: pytest.MonkeyPatch):
     """FR-A6/REL-A1: resume reads the journaled inputs_json and delivers it to
     _build_env VERBATIM (byte-identical replay), with NO re-validation."""

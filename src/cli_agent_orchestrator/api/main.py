@@ -7834,16 +7834,41 @@ async def _run_in_background(
             if tier == "yaml":
                 await workflow_service.start_run_prepared(record)
             else:
-                row = workflow_journal.get_run(run_id)
-                if (
-                    record.cancelled
-                    or record.state != RunState.RUNNING
-                    or record.generation != queued_generation
-                    or workflow_service.run_registry.get(run_id) is not record
-                    or row is None
-                    or row.state != RunState.RUNNING.value
-                    or row.generation != queued_generation
+                try:
+                    row = workflow_journal.get_run(run_id)
+                except Exception:  # noqa: BLE001 — a transient read must not lose an admitted run
+                    logger.warning(
+                        "background workflow run '%s' journal recheck failed", run_id, exc_info=True
+                    )
+                    row = None
+                    journal_unavailable = True
+                else:
+                    journal_unavailable = False
+                # A queued cancel or resume can supersede this attempt before capacity frees (#745).
+                if record.cancelled:
+                    reason = "cancelled"
+                elif record.state != RunState.RUNNING:
+                    reason = "record no longer running"
+                elif record.generation != queued_generation:
+                    reason = "generation superseded"
+                elif workflow_service.run_registry.get(run_id) is not record:
+                    reason = "record superseded"
+                elif not journal_unavailable and (
+                    row is None or row.state != RunState.RUNNING.value
                 ):
+                    reason = "journal row no longer running"
+                elif (
+                    not journal_unavailable
+                    and row is not None
+                    and row.generation != queued_generation
+                ):
+                    reason = "journal generation superseded"
+                else:
+                    reason = None
+                if reason is not None:
+                    logger.info(
+                        "background workflow run '%s' skipped queued spawn: %s", run_id, reason
+                    )
                     return
                 env = script_runner.build_env(run_id, "1", inputs)
                 await script_runner.run_script_workflow_prepared(
