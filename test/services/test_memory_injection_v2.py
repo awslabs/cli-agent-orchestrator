@@ -108,6 +108,22 @@ def test_neighbours_are_scoped_and_limited():
     assert "neighbor-2" not in block and "private" not in block
 
 
+@pytest.mark.parametrize(
+    "neighbour",
+    [
+        note("foreign-scope", "deploy testing", scope="global"),
+        note("foreign-id", "deploy testing", scope_id="other"),
+    ],
+)
+def test_related_renderer_rejects_foreign_scope_even_with_free_slot(neighbour):
+    block = build_injection_v2(
+        [note("primary", "deploy testing")],
+        "deploy",
+        neighbours={"primary": [neighbour]},
+    )
+    assert "[related]" not in block
+
+
 def test_foreign_related_and_lesson_are_unconfirmed():
     primary = note("primary", "deploy testing")
     foreign = note("neighbor", "deploy testing", source_provider="codex")
