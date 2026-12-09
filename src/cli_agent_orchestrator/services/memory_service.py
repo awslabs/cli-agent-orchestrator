@@ -4052,14 +4052,19 @@ class MemoryService:
             if key not in visible_keys:
                 if len(visible_keys) >= MEMORY_GET_LINK_CANDIDATE_LIMIT:
                     continue
-                neighbour = await self.read_exact_key(
-                    key,
-                    scope=memory.scope,
-                    scope_id=self._effective_scope_id(memory),
-                    terminal_context=terminal_context,
-                    record_access=False,
-                    index_entries=index_entries,
-                )
+                try:
+                    neighbour = await self.read_exact_key(
+                        key,
+                        scope=memory.scope,
+                        scope_id=self._effective_scope_id(memory),
+                        terminal_context=terminal_context,
+                        record_access=False,
+                        index_entries=index_entries,
+                    )
+                except Exception as exc:  # noqa: BLE001 — neighbour enrichment is best-effort
+                    logger.warning("memory_get neighbour read failed: %s", type(exc).__name__)
+                    logger.debug("memory_get neighbour failure detail: %s", exc)
+                    neighbour = None
                 visible_keys[key] = neighbour is not None
             if not visible_keys[key]:
                 continue

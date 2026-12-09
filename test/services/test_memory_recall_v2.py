@@ -1171,6 +1171,37 @@ def test_memory_get_bounds_hidden_neighbour_reads(
     assert read_calls <= 65
 
 
+def test_memory_get_skips_unreadable_neighbour_errors(
+    service: MemoryService, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from types import SimpleNamespace
+
+    from cli_agent_orchestrator.services.memory_relationship_service import (
+        MemoryRelationshipService,
+    )
+
+    _topic(service, "hub", "Hub body.")
+    _topic(service, "good", "Readable body.")
+    edges = [
+        SimpleNamespace(type="relates_to", source_key="hub", target_key=key)
+        for key in ("...", "broken", "good")
+    ]
+    monkeypatch.setattr(MemoryRelationshipService, "list_relationships", lambda *_args: edges)
+    original_read = service.read_exact_key
+
+    async def failing_read(key, *args, **kwargs):
+        if key == "broken":
+            raise RuntimeError("synthetic failure")
+        return await original_read(key, *args, **kwargs)
+
+    monkeypatch.setattr(service, "read_exact_key", failing_read)
+    result = asyncio.run(service.get_memory("hub", scope="global"))
+
+    assert result["links_out"] == [{"type": "relates_to", "key": "good"}]
+    assert result["links_in"] == []
+    assert "links_error" not in result
+
+
 def test_memory_get_ambiguous_key_lists_visible_scopes(service: MemoryService) -> None:
     _topic(service, "same-key", "Global body.", scope="global")
     _topic(service, "same-key", "Federated body.", scope="federated")
