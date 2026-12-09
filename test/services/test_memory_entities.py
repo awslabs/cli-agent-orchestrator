@@ -323,6 +323,34 @@ def test_rebuild_skips_corrupt_preserved_entity_ids(tmp_path, isolated_memory_db
     assert _rows(isolated_memory_db) == {("global", "synthetic", "pr:1")}
 
 
+def test_repair_reports_projection_failure_after_remaining_steps(
+    tmp_path, isolated_memory_db, monkeypatch
+):
+    from cli_agent_orchestrator.services import memory_entities
+    from cli_agent_orchestrator.services.memory_reconciliation import (
+        MemoryReconciliationError,
+        MemoryReconciliationService,
+    )
+
+    _enable(monkeypatch)
+    service = MemoryService(base_dir=tmp_path, db_engine=isolated_memory_db)
+    asyncio.run(service.store("PR #1", scope="global", key="synthetic"))
+    repaired = MemoryReconciliationService(base_dir=tmp_path, db_engine=isolated_memory_db)
+    finished = []
+    monkeypatch.setattr(
+        repaired, "_ensure_null_scope_unique_index", lambda: finished.append("index")
+    )
+
+    def fail_rebuild(*args, **kwargs):
+        raise OSError("synthetic projection failure")
+
+    monkeypatch.setattr(memory_entities, "rebuild", fail_rebuild)
+    with pytest.raises(MemoryReconciliationError) as caught:
+        repaired.reconcile(apply=True)
+    assert finished == ["index"]
+    assert caught.value.report.counts["failed"] == 1
+
+
 def test_numeric_ids_and_mention_cap():
     from cli_agent_orchestrator.services.memory_entities import extract_mentions, parse_entity_id
 
