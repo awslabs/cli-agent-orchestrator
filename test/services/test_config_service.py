@@ -60,6 +60,19 @@ class TestPrecedence:
             ConfigService.set("memory.entities.enabled", "yes")
         assert ConfigService.get("memory.entities.enabled") is True
 
+    @pytest.mark.parametrize(
+        "env_value,expected",
+        [("1", True), ("off", False), ("", True), ("garbage", False)],
+    )
+    def test_entities_env_override_in_memory_settings(
+        self, _isolated_settings, monkeypatch, env_value, expected
+    ):
+        _isolated_settings["settings"].write_text(
+            json.dumps({"memory": {"entities": {"enabled": True}}})
+        )
+        monkeypatch.setenv("CAO_MEMORY_ENTITIES_ENABLED", env_value)
+        assert settings_service.get_memory_settings()["entities"]["enabled"] is expected
+
     def test_entities_get_coerces_hand_edited_non_boolean(self, _isolated_settings):
         _isolated_settings["settings"].write_text(
             json.dumps({"memory": {"entities": {"enabled": 1}}})

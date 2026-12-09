@@ -53,6 +53,23 @@ def test_disabled_map_is_absent_from_mcp_tools():
     assert "memory_map" not in {tool.name for tool in asyncio.run(mcp._list_tools())}
 
 
+def test_map_registration_tracks_entities_configuration(monkeypatch):
+    from fastmcp import FastMCP
+
+    from cli_agent_orchestrator.mcp_server import server
+    from cli_agent_orchestrator.services import memory_entities
+
+    scratch = FastMCP("memory-map-registration")
+    monkeypatch.setattr(server, "mcp", scratch)
+    monkeypatch.setattr(memory_entities, "configuration", lambda: (False, {}))
+    assert server._register_memory_map(server.memory_map) is server.memory_map
+    assert "memory_map" not in {tool.name for tool in asyncio.run(scratch._list_tools())}
+
+    monkeypatch.setattr(memory_entities, "configuration", lambda: (True, {}))
+    server._register_memory_map(server.memory_map)
+    assert "memory_map" in {tool.name for tool in asyncio.run(scratch._list_tools())}
+
+
 def test_owner_route_filters_each_caller(tmp_path, isolated_memory_db, monkeypatch):
     from cli_agent_orchestrator.api import main
     from cli_agent_orchestrator.services import settings_service
