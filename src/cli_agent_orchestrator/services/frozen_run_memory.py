@@ -68,8 +68,9 @@ MEMORY_SOURCE_CURATED = "cao-memory:curated"
 def _resolve_live(terminal_id: str, task_description: str) -> str:
     """Resolve memory the same way the live injection path does.
 
-    Deliberately the SAME call ``terminal_service.inject_memory_context`` makes, including the 200
-    character task-description slice: this unit changes WHEN memory is resolved, never WHAT
+    Deliberately the SAME call ``terminal_service.inject_memory_context`` makes, including the
+    200-character v1 or 1,000-character v2 task-description slice: this unit changes WHEN
+    memory is resolved, never WHAT
     resolution means. A separate resolution path here would make a replayed run's context differ from
     a live one for reasons unrelated to freezing. This includes errors: this function does not catch
     anything a remote owner can raise, because its caller, ``frozen_memory_for``, wraps the call in the
