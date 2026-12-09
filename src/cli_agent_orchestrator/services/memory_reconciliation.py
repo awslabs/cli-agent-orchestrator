@@ -1630,7 +1630,11 @@ class MemoryReconciliationService:
                             for identity, topic in content_topics.items()
                         ],
                         preserved={
-                            (record.identity.scope, record.identity.scope_id or "", record.identity.key)
+                            (
+                                record.identity.scope,
+                                record.identity.scope_id or "",
+                                record.identity.key,
+                            )
                             for record in results
                             if record.status == "skipped"
                             and record.identity is not None
@@ -1638,7 +1642,9 @@ class MemoryReconciliationService:
                         },
                     )
                 except Exception as exc:
-                    logger.warning("Memory entity projection rebuild deferred (%s)", type(exc).__name__)
+                    logger.warning(
+                        "Memory entity projection rebuild deferred (%s)", type(exc).__name__
+                    )
                     results.append(
                         RepairRecord(
                             identity=None,

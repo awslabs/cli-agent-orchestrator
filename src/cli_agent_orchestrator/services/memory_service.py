@@ -5638,7 +5638,9 @@ class MemoryService:
             try:
                 forget_topic(self._db_engine or default_engine, scope, scope_id, key)
             except Exception:  # noqa: BLE001 — projection is recoverable by repair
-                logger.warning("Memory entity forget deferred after native cleanup (scope=%s)", scope)
+                logger.warning(
+                    "Memory entity forget deferred after native cleanup (scope=%s)", scope
+                )
             return ForgetResult("absent", "native", str(wiki_path))
 
         # Delete the wiki file

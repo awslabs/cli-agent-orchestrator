@@ -149,7 +149,9 @@ def test_same_entity_two_private_scopes_only_visible_to_each_caller(
         assert [mention["key"] for mention in detail["mentions"]] == [f"note-{name}"]
 
 
-def test_context_free_map_counts_same_key_in_two_sessions(tmp_path, isolated_memory_db, monkeypatch):
+def test_context_free_map_counts_same_key_in_two_sessions(
+    tmp_path, isolated_memory_db, monkeypatch
+):
     _enable(monkeypatch)
     service = MemoryService(base_dir=tmp_path, db_engine=isolated_memory_db)
     for session_name in ("alpha", "beta"):
@@ -509,7 +511,7 @@ def test_detail_filters_mentions_in_sql(tmp_path, isolated_memory_db, monkeypatc
 
     def record_select(_connection, _cursor, statement, parameters, _context, _executemany):
         if "FROM memory_mentions" in statement and statement.startswith(
-            "SELECT scope, scope_id, key"
+            "SELECT m.scope, m.scope_id"
         ):
             selects.append((statement, parameters))
 
@@ -519,7 +521,7 @@ def test_detail_filters_mentions_in_sql(tmp_path, isolated_memory_db, monkeypatc
     finally:
         event.remove(isolated_memory_db, "before_cursor_execute", record_select)
     assert len(selects) == 1
-    assert "WHERE entity_id=" in selects[0][0]
+    assert "m.entity_id=" in selects[0][0]
 
 
 def test_same_key_in_two_projects_does_not_leak_counts_or_detail(

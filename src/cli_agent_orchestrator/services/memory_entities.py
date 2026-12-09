@@ -533,7 +533,11 @@ def _map_entities_sync(
                     service.read_exact_key(
                         row["key"],
                         scope=row["scope"],
-                        scope_id=row["scope_id"] or None,
+                        scope_id=(
+                            (row["scope_id"] or None)
+                            if row["scope"] in {"session", "agent"}
+                            else None
+                        ),
                         terminal_context=terminal_context,
                         record_access=False,
                         index_cache=index_cache,
@@ -618,7 +622,7 @@ def _map_entities_sync(
                 service.read_exact_key(
                     page_key,
                     scope=hub_scope,
-                    scope_id=hub_scope_id or None,
+                    scope_id=(hub_scope_id or None) if hub_scope in {"session", "agent"} else None,
                     terminal_context=terminal_context,
                     record_access=False,
                     index_cache=index_cache,
