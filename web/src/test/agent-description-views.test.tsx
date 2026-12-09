@@ -27,6 +27,19 @@ beforeEach(() => {
 afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.useRealTimers() })
 
 for (const view of ['Home', 'Agents']) {
+  describe(`${view} ephemeral marker`, () => {
+    it.each([true, false, undefined])('shows a badge only for ephemeral=%s', async ephemeral => {
+      detail.terminals[0].ephemeral = ephemeral
+      useStore.setState({ activeSessionDetail: detail })
+      render(view === 'Home' ? <DashboardHome onNavigate={vi.fn()} /> : <AgentPanel />)
+      await screen.findByText('Original responsibility')
+      if (ephemeral === true) {
+        expect(screen.getByText('ephemeral')).toBeInTheDocument()
+      } else {
+        expect(screen.queryByText('ephemeral')).toBeNull()
+      }
+    })
+  })
   describe(`${view} quick send`, () => {
     it('opts into waiting refusal and directs the user to open the agent', async () => {
       const send = vi.spyOn(api, 'sendInput').mockRejectedValue(Object.assign(new Error('waiting'), { status: 409, kind: 'terminal_waiting_for_answer' }))

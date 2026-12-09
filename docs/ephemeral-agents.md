@@ -3,6 +3,10 @@
 This experimental feature creates bounded, creator-owned profiles within a session.
 The creator terminal launches a name with `assign` or `handoff`. Each name launches once.
 
+Ephemeral terminals are marked in `cao session status <session> --workers` (and its
+`--json` output), beside the profile name in the web UI, and with `ephemeral=true`
+on their creation log line. Ordinary terminal rows and creation logs stay unchanged.
+
 Keep `ephemeral.enabled` false outside testing. It defaults to false, and stays false until
 the rest of the lifecycle cleanup work (#1079) ships and creating an ephemeral agent from
 inside a workflow step is refused (#1080). The cleanup described below is not enough on its own.

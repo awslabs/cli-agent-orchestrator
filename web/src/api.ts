@@ -284,6 +284,7 @@ export interface Session {
 }
 
 export interface Terminal {
+  ephemeral?: boolean
   description: string | null
   id: string
   name: string
@@ -301,6 +302,7 @@ export interface SessionDetail {
 }
 
 export interface TerminalMeta {
+  ephemeral?: boolean
   description: string | null
   id: string
   pending_inbox_count?: number
@@ -786,6 +788,7 @@ export interface FleetWorkerDetail {
   worker_id: string
   lease: FleetWorker | null
   terminal: {
+    ephemeral?: boolean
     id: string
     name: string | null
     session_name: string | null
