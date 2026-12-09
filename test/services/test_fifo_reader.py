@@ -265,11 +265,19 @@ class TestReaderThreadLifecycle:
         stop_reader. The old loop was mid-reopen at that point and the wakeup
         open failed with ENXIO, leaking the thread."""
         manager = self._manager(tmp_path, monkeypatch)
+        real_open = fr._open_fifo
+
+        def delayed_read_open(path, flags):
+            if flags & os.O_RDONLY == os.O_RDONLY and not flags & os.O_WRONLY:
+                time.sleep(0.05)
+            return real_open(path, flags)
+
+        monkeypatch.setattr(fr, "_open_fifo", delayed_read_open)
         manager.create_reader("term-race")
         fifo_path = tmp_path / "term-race.fifo"
 
         # Writer attaches and detaches, like tmux tearing down pipe-pane.
-        wfd = os.open(fifo_path, os.O_WRONLY | os.O_NONBLOCK)
+        wfd = _open_writer(fifo_path)
         os.close(wfd)
 
         thread = self._thread(manager, "term-race")
@@ -291,7 +299,7 @@ class TestReaderThreadLifecycle:
         fifo_path = tmp_path / "term-data.fifo"
 
         for payload in (b"first", b"second"):
-            wfd = os.open(fifo_path, os.O_WRONLY | os.O_NONBLOCK)
+            wfd = _open_writer(fifo_path)
             os.write(wfd, payload)
             os.close(wfd)
             # Wait for the reader's select loop to pick the chunk up.
