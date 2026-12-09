@@ -566,7 +566,8 @@ def test_real_path_foreign_provider_and_older_match(tmp_path):
     assert "rollback: Kubernetes rollback procedure (unconfirmed · by codex)" in block
 
 
-def test_real_path_related_with_default_lifecycle(tmp_path):
+@pytest.mark.parametrize("scope", ["global", "project", "session"])
+def test_real_path_related_with_default_lifecycle(tmp_path, scope):
     from cli_agent_orchestrator.services.memory_service import MemoryService
 
     service = MemoryService(base_dir=tmp_path / "memory")
@@ -580,7 +581,7 @@ def test_real_path_related_with_default_lifecycle(tmp_path):
     asyncio.run(
         service.store(
             content="Deploy pipeline",
-            scope="global",
+            scope=scope,
             memory_type="reference",
             key="primary",
             terminal_context=context,
@@ -589,7 +590,7 @@ def test_real_path_related_with_default_lifecycle(tmp_path):
     asyncio.run(
         service.store(
             content="Related synthetic steps",
-            scope="global",
+            scope=scope,
             memory_type="reference",
             key="neighbor",
             terminal_context=writer,

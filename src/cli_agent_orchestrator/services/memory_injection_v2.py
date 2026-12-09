@@ -75,6 +75,12 @@ def _eligible(memory: Any) -> bool:
     )
 
 
+def _injection_scope_id(memory: Any) -> str | None:
+    if memory.scope == "project" and memory.scope_id is None and getattr(memory, "file_path", None):
+        return Path(memory.file_path).parents[2].name
+    return memory.scope_id
+
+
 def _safe_line(value: str, *, limit: int = 125) -> str:
     normalized = unicodedata.normalize("NFKC", value.splitlines()[0] if value else "")
     normalized = "".join(
@@ -191,7 +197,7 @@ def build_injection_v2(
     for memory in ranked:
         if len(hooks) >= 8:
             break
-        identity = (memory.key, memory.scope, memory.scope_id)
+        identity = (memory.key, memory.scope, _injection_scope_id(memory))
         if identity in used:
             continue
         used.add(identity)
@@ -200,10 +206,10 @@ def build_injection_v2(
         for neighbour in (neighbours or {}).get(memory.key, ()):
             if related_count >= 2 or len(hooks) >= 8:
                 break
-            related_identity = (neighbour.key, neighbour.scope, neighbour.scope_id)
+            related_identity = (neighbour.key, neighbour.scope, _injection_scope_id(neighbour))
             if (
                 neighbour.scope != memory.scope
-                or neighbour.scope_id != memory.scope_id
+                or _injection_scope_id(neighbour) != _injection_scope_id(memory)
                 or related_identity in used
                 or not _eligible(neighbour)
             ):
