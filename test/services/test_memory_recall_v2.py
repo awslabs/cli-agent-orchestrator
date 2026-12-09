@@ -1120,11 +1120,12 @@ def test_memory_get_bounds_neighbour_reads_and_reuses_index(
     for index in range(200):
         _topic(service, f"spoke-{index}", "Spoke body.")
     edges = [
-        SimpleNamespace(type="relates_to", source_key="hub", target_key=f"spoke-{index}")
+        edge
         for index in range(200)
-    ] + [
-        SimpleNamespace(type="relates_to", source_key=f"spoke-{index}", target_key="hub")
-        for index in range(200)
+        for edge in (
+            SimpleNamespace(type="relates_to", source_key="hub", target_key=f"spoke-{index}"),
+            SimpleNamespace(type="relates_to", source_key=f"spoke-{index}", target_key="hub"),
+        )
     ]
     monkeypatch.setattr(MemoryRelationshipService, "list_relationships", lambda *_args: edges)
     read_calls = 0
@@ -1149,6 +1150,7 @@ def test_memory_get_bounds_neighbour_reads_and_reuses_index(
     assert [link["key"] for link in result["links_out"]] == [f"spoke-{index}" for index in range(5)]
     assert [link["key"] for link in result["links_in"]] == [f"spoke-{index}" for index in range(5)]
     assert read_calls <= 65
+    assert read_calls == 6
     assert index_calls == 1
 
 
