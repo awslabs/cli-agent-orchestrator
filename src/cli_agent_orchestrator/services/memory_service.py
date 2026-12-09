@@ -1108,6 +1108,7 @@ class MemoryService:
             _allow_provider_import=_allow_provider_import,
         )
         from cli_agent_orchestrator.services.memory_provider_import_policy import (
+            PROVIDER_IMPORT_MARKER,
             has_provider_import_tag,
         )
         from cli_agent_orchestrator.services.settings_service import get_vault_config
@@ -1208,7 +1209,10 @@ class MemoryService:
                                 )
                                 .first()
                             )
-                            imported_update = row is None or row.source_provider == "claude_code"
+                            imported_update = (
+                                row is None
+                                and PROVIDER_IMPORT_MARKER in existing_content.split("\n## ", 1)[0]
+                            ) or (row is not None and row.source_provider == "claude_code")
                     if not imported_update:
                         from cli_agent_orchestrator.clients.database import MemoryMetadataModel
 
@@ -1272,6 +1276,8 @@ class MemoryService:
                     f"<!-- id: {memory_id} | scope: {scope} | "
                     f"type: {memory_type} | tags: {tags} -->\n"
                 )
+                if _allow_provider_import:
+                    existing_content += PROVIDER_IMPORT_MARKER + "\n"
             appended = append_section(
                 existing_content,
                 MemoryAppendEntry(content=content, occurred_at=occurred_at, now=now),

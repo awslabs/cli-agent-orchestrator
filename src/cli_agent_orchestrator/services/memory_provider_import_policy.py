@@ -12,6 +12,7 @@ if TYPE_CHECKING:
     from cli_agent_orchestrator.services.memory_service import MemoryService
 
 logger = logging.getLogger(__name__)
+PROVIDER_IMPORT_MARKER = "<" + "!-- source-provider: claude_code -->"
 
 
 def has_provider_import_tag(tags: str) -> bool:
@@ -41,5 +42,11 @@ def eligible_for_start_note(service: MemoryService, memory: Memory) -> bool:
                 row.source_provider != "claude_code" or row.access_count > 0
             )
     except Exception:
-        logger.warning("provider_import_eligibility_lookup_failed scope=%s", memory.scope)
+        warned_scopes = getattr(service, "_provider_import_warning_scopes", None)
+        if warned_scopes is None:
+            warned_scopes = set()
+            setattr(service, "_provider_import_warning_scopes", warned_scopes)
+        if memory.scope not in warned_scopes:
+            warned_scopes.add(memory.scope)
+            logger.warning("provider_import_eligibility_lookup_failed scope=%s", memory.scope)
         return False
