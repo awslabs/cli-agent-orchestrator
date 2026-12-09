@@ -1,5 +1,6 @@
 """Optional, offline-synthesizable infrastructure for the remote EC2 sample."""
 
+import jsii
 from aws_cdk import (
     BootstraplessSynthesizer,
     CfnCondition,
@@ -9,7 +10,9 @@ from aws_cdk import (
     CfnRuleAssertion,
     Fn,
     RemovalPolicy,
+    Size,
     Stack,
+    Tags,
 )
 from aws_cdk import aws_ec2 as ec2
 from aws_cdk import aws_iam as iam
@@ -18,12 +21,28 @@ from aws_cdk import aws_s3 as s3
 from constructs import Construct
 
 
+@jsii.implements(ec2.IMachineImage)
+class ParameterImage:
+    """Pass the unresolved CloudFormation AMI parameter through L2 without a lookup."""
+
+    def __init__(self, image_id: str) -> None:
+        self.image_id = image_id
+
+    def get_image(self, scope: Construct) -> ec2.MachineImageConfig:
+        return ec2.MachineImageConfig(
+            image_id=self.image_id,
+            os_type=ec2.OperatingSystemType.LINUX,
+            user_data=ec2.UserData.for_linux(),
+        )
+
+
 class CaoBoxStack(Stack):
     def __init__(self, scope: Construct, construct_id: str, **kwargs: object) -> None:
         super().__init__(scope, construct_id, synthesizer=BootstraplessSynthesizer(), **kwargs)
 
-        vpc = CfnParameter(self, "VpcId", type="AWS::EC2::VPC::Id")
-        subnet = CfnParameter(self, "SubnetId", type="AWS::EC2::Subnet::Id")
+        # Typed CloudFormation parameters keep the offline app independent of account lookups.
+        vpc_id = CfnParameter(self, "VpcId", type="AWS::EC2::VPC::Id")
+        subnet_id = CfnParameter(self, "SubnetId", type="AWS::EC2::Subnet::Id")
         instance_type = CfnParameter(
             self,
             "InstanceType",
@@ -47,6 +66,7 @@ class CaoBoxStack(Stack):
         enabled = CfnCondition(
             self, "BackupsEnabled", expression=Fn.condition_equals(backups.value_as_string, "true")
         )
+        # CDK has no L2 equivalent for this deploy-time cross-parameter assertion.
         CfnRule(
             self,
             "RequireBackupBucket",
@@ -60,228 +80,231 @@ class CaoBoxStack(Stack):
         )
 
         invoke = ["bedrock:InvokeModel", "bedrock:InvokeModelWithResponseStream"]
-        role = iam.CfnRole(
+        role = iam.Role(
             self,
             "BoxRole",
-            assume_role_policy_document={
-                "Version": "2012-10-17",
-                "Statement": [
-                    {
-                        "Effect": "Allow",
-                        "Principal": {"Service": "ec2.amazonaws.com"},
-                        "Action": "sts:AssumeRole",
-                    }
-                ],
-            },
-            policies=[
-                iam.CfnRole.PolicyProperty(
-                    policy_name="cao-box",
-                    policy_document={
-                        "Version": "2012-10-17",
-                        "Statement": [
-                            {
-                                "Sid": "SessionManagerOnly",
-                                "Effect": "Allow",
-                                "Action": [
-                                    "ssm:UpdateInstanceInformation",
-                                    "ssmmessages:*",
-                                    "ec2messages:*",
-                                ],
-                                "Resource": "*",
+            assumed_by=iam.ServicePrincipal("ec2.amazonaws.com"),
+            inline_policies={
+                "cao-box": iam.PolicyDocument(
+                    statements=[
+                        iam.PolicyStatement(
+                            sid="SessionManagerOnly",
+                            actions=[
+                                "ssm:UpdateInstanceInformation",
+                                "ssmmessages:*",
+                                "ec2messages:*",
+                            ],
+                            resources=["*"],
+                        ),
+                        iam.PolicyStatement(
+                            sid="InvokeNamedProfiles",
+                            actions=invoke,
+                            resources=profiles.value_as_list,
+                        ),
+                        iam.PolicyStatement(
+                            sid="InvokeModelsOnlyThroughThoseProfiles",
+                            actions=invoke,
+                            resources=models.value_as_list,
+                            conditions={
+                                "StringLike": {
+                                    "bedrock:InferenceProfileArn": profiles.value_as_list
+                                }
                             },
-                            {
-                                "Sid": "InvokeNamedProfiles",
-                                "Effect": "Allow",
-                                "Action": invoke,
-                                "Resource": profiles.value_as_list,
-                            },
-                            {
-                                "Sid": "InvokeModelsOnlyThroughThoseProfiles",
-                                "Effect": "Allow",
-                                "Action": invoke,
-                                "Resource": models.value_as_list,
-                                "Condition": {
-                                    "StringLike": {
-                                        "bedrock:InferenceProfileArn": profiles.value_as_list,
-                                    }
-                                },
-                            },
-                        ],
-                    },
+                        ),
+                    ]
                 )
-            ],
+            },
         )
-        key = kms.CfnKey(
+        # L2 hashes its child IDs; preserve the template IDs for drift checks and updates.
+        role.node.default_child.override_logical_id("BoxRole")
+
+        key = kms.Key(
             self,
             "BackupKey",
             description="CAO box backups",
             enable_key_rotation=True,
-            key_policy={
-                "Version": "2012-10-17",
-                "Statement": [
-                    {
-                        "Sid": "EnableAccountIamPolicies",
-                        "Effect": "Allow",
-                        "Principal": {
-                            "AWS": Fn.sub("arn:${AWS::Partition}:iam::${AWS::AccountId}:root")
-                        },
-                        "Action": "kms:*",
-                        "Resource": "*",
-                    }
-                ],
-            },
-        )
-        key.cfn_options.condition = enabled
-        key.apply_removal_policy(RemovalPolicy.RETAIN)
-        bucket = s3.CfnBucket(
-            self,
-            "BackupBucket",
-            bucket_name=bucket_name.value_as_string,
-            public_access_block_configuration=s3.CfnBucket.PublicAccessBlockConfigurationProperty(
-                block_public_acls=True,
-                ignore_public_acls=True,
-                block_public_policy=True,
-                restrict_public_buckets=True,
-            ),
-            versioning_configuration=s3.CfnBucket.VersioningConfigurationProperty(status="Enabled"),
-            bucket_encryption=s3.CfnBucket.BucketEncryptionProperty(
-                server_side_encryption_configuration=[
-                    s3.CfnBucket.ServerSideEncryptionRuleProperty(
-                        server_side_encryption_by_default=s3.CfnBucket.ServerSideEncryptionByDefaultProperty(
-                            sse_algorithm="aws:kms",
-                            kms_master_key_id=key.attr_arn,
-                        )
+            policy=iam.PolicyDocument(
+                statements=[
+                    iam.PolicyStatement(
+                        sid="EnableAccountIamPolicies",
+                        actions=["kms:*"],
+                        resources=["*"],
+                        principals=[iam.AccountRootPrincipal()],
                     )
                 ]
             ),
+            removal_policy=RemovalPolicy.RETAIN,
         )
-        bucket.cfn_options.condition = enabled
-        bucket.apply_removal_policy(RemovalPolicy.RETAIN)
-        object_arn = Fn.sub("${BackupBucket.Arn}/*")
-        bucket_policy = s3.CfnBucketPolicy(
+        key_resource = key.node.default_child
+        key_resource.override_logical_id("BackupKey")
+        # L2 resources do not expose the CloudFormation condition; only create backups on opt-in.
+        key_resource.cfn_options.condition = enabled
+
+        bucket = s3.Bucket(
             self,
-            "BackupBucketPolicy",
-            bucket=bucket.ref,
-            policy_document={
-                "Version": "2012-10-17",
-                "Statement": [
-                    {
-                        "Sid": "DenyPlainHttp",
-                        "Effect": "Deny",
-                        "Principal": "*",
-                        "Action": "s3:*",
-                        "Resource": [bucket.attr_arn, object_arn],
-                        "Condition": {
-                            "Bool": {
-                                "aws:SecureTransport": "false",
-                            }
-                        },
-                    },
-                    {
-                        "Sid": "DenyPutsWithoutTheBackupKey",
-                        "Effect": "Deny",
-                        "Principal": "*",
-                        "Action": "s3:PutObject",
-                        "Resource": object_arn,
-                        "Condition": {
-                            "StringNotEqualsIfExists": {
-                                "s3:x-amz-server-side-encryption-aws-kms-key-id": key.attr_arn
-                            },
-                        },
-                    },
-                    {
-                        "Sid": "DenyPutsWithoutKms",
-                        "Effect": "Deny",
-                        "Principal": "*",
-                        "Action": "s3:PutObject",
-                        "Resource": object_arn,
-                        "Condition": {
-                            "StringNotEquals": {"s3:x-amz-server-side-encryption": "aws:kms"},
-                        },
-                    },
-                ],
-            },
+            "BackupBucket",
+            bucket_name=bucket_name.value_as_string,
+            block_public_access=s3.BlockPublicAccess.BLOCK_ALL,
+            versioned=True,
+            encryption=s3.BucketEncryption.KMS,
+            encryption_key=key,
+            enforce_ssl=True,
+            removal_policy=RemovalPolicy.RETAIN,
         )
+        bucket_resource = bucket.node.default_child
+        bucket_resource.override_logical_id("BackupBucket")
+        # L2 buckets do not expose the CloudFormation condition; keep backup resources opt-in.
+        bucket_resource.cfn_options.condition = enabled
+        object_arn = Fn.sub("${BackupBucket.Arn}/*")
+        bucket.add_to_resource_policy(
+            iam.PolicyStatement(
+                sid="DenyPutsWithoutTheBackupKey",
+                effect=iam.Effect.DENY,
+                principals=[iam.AnyPrincipal()],
+                actions=["s3:PutObject"],
+                resources=[object_arn],
+                conditions={
+                    "StringNotEqualsIfExists": {
+                        "s3:x-amz-server-side-encryption-aws-kms-key-id": key.key_arn
+                    }
+                },
+            )
+        )
+        bucket.add_to_resource_policy(
+            iam.PolicyStatement(
+                sid="DenyPutsWithoutKms",
+                effect=iam.Effect.DENY,
+                principals=[iam.AnyPrincipal()],
+                actions=["s3:PutObject"],
+                resources=[object_arn],
+                conditions={"StringNotEquals": {"s3:x-amz-server-side-encryption": "aws:kms"}},
+            )
+        )
+        bucket_policy = bucket.policy.node.default_child
+        bucket_policy.override_logical_id("BackupBucketPolicy")
+        # L2 renders equivalent principals/ARNs differently; preserve the documented policy shape.
+        bucket_policy.add_property_override("PolicyDocument.Statement.0.Sid", "DenyPlainHttp")
+        bucket_policy.add_property_override(
+            "PolicyDocument.Statement.0.Resource", [bucket.bucket_arn, object_arn]
+        )
+        for statement_index in range(3):
+            bucket_policy.add_property_override(
+                f"PolicyDocument.Statement.{statement_index}.Principal", "*"
+            )
+        # L2 bucket policies do not expose the CloudFormation condition.
         bucket_policy.cfn_options.condition = enabled
-        backup_role_policy = iam.CfnPolicy(
+
+        backup_policy = iam.Policy(
             self,
             "BackupRolePolicy",
             policy_name="cao-box-backup",
-            roles=[role.ref],
-            policy_document={
-                "Version": "2012-10-17",
-                "Statement": [
-                    {
-                        "Sid": "WriteAndReadBackupsOnly",
-                        "Effect": "Allow",
-                        "Action": ["s3:PutObject", "s3:GetObject"],
-                        "Resource": Fn.sub(
-                            "arn:${AWS::Partition}:s3:::${BackupBucketName}/cao-box/*"
-                        ),
-                    },
-                    {
-                        "Sid": "BackupKey",
-                        "Effect": "Allow",
-                        "Action": ["kms:GenerateDataKey", "kms:Decrypt"],
-                        "Resource": key.attr_arn,
-                    },
-                ],
-            },
+            roles=[role],
+            statements=[
+                iam.PolicyStatement(
+                    sid="WriteAndReadBackupsOnly",
+                    actions=["s3:PutObject", "s3:GetObject"],
+                    resources=[Fn.sub("arn:${AWS::Partition}:s3:::${BackupBucketName}/cao-box/*")],
+                ),
+                iam.PolicyStatement(
+                    sid="BackupKey",
+                    actions=["kms:GenerateDataKey", "kms:Decrypt"],
+                    resources=[key.key_arn],
+                ),
+            ],
         )
-        backup_role_policy.cfn_options.condition = enabled
-        profile = iam.CfnInstanceProfile(self, "BoxProfile", roles=[role.ref])
-        security_group = ec2.CfnSecurityGroup(
+        backup_policy_resource = backup_policy.node.default_child
+        backup_policy_resource.override_logical_id("BackupRolePolicy")
+        # L2 policies do not expose the CloudFormation condition.
+        backup_policy_resource.cfn_options.condition = enabled
+
+        # L2 requires an AZ for subnet selection; this is only a placeholder, not the subnet AZ.
+        vpc = ec2.Vpc.from_vpc_attributes(
+            self,
+            "Vpc",
+            vpc_id=vpc_id.value_as_string,
+            availability_zones=[Fn.select(0, Fn.get_azs())],
+        )
+        # L2's imported subnet needs an AZ even though the actual subnet AZ is only known at deploy.
+        subnet = ec2.Subnet.from_subnet_attributes(
+            self,
+            "Subnet",
+            subnet_id=subnet_id.value_as_string,
+            availability_zone=Fn.select(0, Fn.get_azs()),
+        )
+        security_group = ec2.SecurityGroup(
             self,
             "BoxSecurityGroup",
-            group_description="CAO box: no inbound",
-            vpc_id=vpc.value_as_string,
+            vpc=vpc,
+            description="CAO box: no inbound",
+            allow_all_outbound=True,
         )
-        instance = ec2.CfnInstance(
+        # Keep the existing logical ID rather than replacing the no-ingress security group.
+        security_group.node.default_child.override_logical_id("BoxSecurityGroup")
+        required_metadata = ec2.HttpTokens.REQUIRED
+        instance = ec2.Instance(
             self,
             "BoxInstance",
-            image_id=image.value_as_string,
-            instance_type=instance_type.value_as_string,
-            subnet_id=subnet.value_as_string,
-            security_group_ids=[security_group.attr_group_id],
-            iam_instance_profile=profile.ref,
-            metadata_options=ec2.CfnInstance.MetadataOptionsProperty(
-                http_tokens="required",
-                http_put_response_hop_limit=1,
-                http_endpoint="enabled",
-            ),
-            block_device_mappings=[
-                ec2.CfnInstance.BlockDeviceMappingProperty(
+            vpc=vpc,
+            vpc_subnets=ec2.SubnetSelection(subnets=[subnet]),
+            instance_type=ec2.InstanceType(instance_type.value_as_string),
+            machine_image=ParameterImage(image.value_as_string),
+            role=role,
+            security_group=security_group,
+            # require_imdsv2 creates a launch template; L2 metadata options keep this one instance.
+            http_tokens=required_metadata,
+            http_put_response_hop_limit=1,
+            http_endpoint=True,
+            ssm_session_permissions=False,
+            block_devices=[
+                ec2.BlockDevice(
                     device_name="/dev/sda1",
-                    ebs=ec2.CfnInstance.EbsProperty(
-                        volume_size=root_size.value_as_number,
-                        volume_type="gp3",
+                    volume=ec2.BlockDeviceVolume.ebs(
+                        root_size.value_as_number,
+                        volume_type=ec2.EbsDeviceVolumeType.GP3,
                         encrypted=True,
                     ),
                 )
             ],
-            tags=[{"key": "Name", "value": "cao-box"}],
         )
-        data_volume = ec2.CfnVolume(
+        Tags.of(instance).add("Name", "cao-box")
+        instance_resource = instance.node.default_child
+        # Keep the documented instance and profile logical IDs under L2's construct tree.
+        instance_resource.override_logical_id("BoxInstance")
+        instance.node.find_child("InstanceProfile").override_logical_id("BoxProfile")
+        # L2 copies the placeholder subnet AZ to the instance; CloudFormation must choose its real AZ.
+        instance_resource.add_deletion_override("Properties.AvailabilityZone")
+        # L2 emits empty Linux user data; the documented instance has no user data.
+        instance_resource.add_deletion_override("Properties.UserData")
+
+        data_volume = ec2.Volume(
             self,
             "DataVolume",
-            availability_zone=instance.attr_availability_zone,
-            size=data_size.value_as_number,
-            volume_type="gp3",
+            availability_zone=instance_resource.attr_availability_zone,
+            size=Size.gibibytes(200),
+            volume_type=ec2.EbsDeviceVolumeType.GP3,
             encrypted=True,
+            removal_policy=RemovalPolicy.RETAIN,
         )
-        data_volume.apply_removal_policy(RemovalPolicy.RETAIN)
+        data_volume_resource = data_volume.node.default_child
+        # Retain the stable ID so the protected disk is not replaced by a construct refactor.
+        data_volume_resource.override_logical_id("DataVolume")
+        # L2 requires a literal Size, but must use the user's GiB parameter instead of that placeholder.
+        data_volume_resource.add_property_override("Size", data_size.value_as_number)
+        # L2 adds an unnecessary default that the documented volume does not set.
+        data_volume_resource.add_deletion_override("Properties.MultiAttachEnabled")
+        # L2 Volume has no attachment construct; attach the separate retained disk without new IAM.
         ec2.CfnVolumeAttachment(
             self,
             "DataAttachment",
             device="/dev/sdf",
-            instance_id=instance.ref,
-            volume_id=data_volume.ref,
+            instance_id=instance.instance_id,
+            volume_id=data_volume.volume_id,
         )
-        CfnOutput(self, "InstanceId", value=instance.ref)
-        CfnOutput(self, "DataVolumeId", value=data_volume.ref)
-        CfnOutput(self, "SecurityGroupId", value=security_group.attr_group_id)
-        CfnOutput(self, "RoleName", value=role.ref)
-        bucket_output = CfnOutput(self, "BackupBucketArn", value=bucket.attr_arn)
+        CfnOutput(self, "InstanceId", value=instance.instance_id)
+        CfnOutput(self, "DataVolumeId", value=data_volume.volume_id)
+        CfnOutput(self, "SecurityGroupId", value=security_group.security_group_id)
+        CfnOutput(self, "RoleName", value=role.role_name)
+        bucket_output = CfnOutput(self, "BackupBucketArn", value=bucket.bucket_arn)
         bucket_output.condition = enabled
-        key_output = CfnOutput(self, "BackupKeyArn", value=key.attr_arn)
+        key_output = CfnOutput(self, "BackupKeyArn", value=key.key_arn)
         key_output.condition = enabled

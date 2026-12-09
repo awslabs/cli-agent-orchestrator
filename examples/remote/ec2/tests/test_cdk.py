@@ -20,6 +20,24 @@ def template():
     return assertions.Template.from_stack(CaoBoxStack(App(), "CaoBox")).to_json()
 
 
+def test_only_documented_resource_types_and_counts(template):
+    expected = {
+        "BoxRole": "AWS::IAM::Role",
+        "BackupRolePolicy": "AWS::IAM::Policy",
+        "BoxProfile": "AWS::IAM::InstanceProfile",
+        "BoxSecurityGroup": "AWS::EC2::SecurityGroup",
+        "BoxInstance": "AWS::EC2::Instance",
+        "DataVolume": "AWS::EC2::Volume",
+        "DataAttachment": "AWS::EC2::VolumeAttachment",
+        "BackupKey": "AWS::KMS::Key",
+        "BackupBucket": "AWS::S3::Bucket",
+        "BackupBucketPolicy": "AWS::S3::BucketPolicy",
+    }
+    assert {name: resource["Type"] for name, resource in template["Resources"].items()} == expected
+    assert len(template["Resources"]["BoxRole"]["Properties"]["Policies"]) == 1
+    assert "ManagedPolicyArns" not in template["Resources"]["BoxRole"]["Properties"]
+
+
 def test_no_ingress_and_strict_metadata(template):
     resources = template["Resources"]
     assert "SecurityGroupIngress" not in resources["BoxSecurityGroup"]["Properties"]
