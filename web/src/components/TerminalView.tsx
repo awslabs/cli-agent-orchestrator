@@ -27,7 +27,12 @@ export function TerminalView({ terminalId, provider, agentProfile, onClose }: Te
   }, [terminalId])
 
   return (
-    <div className="fixed inset-0 z-50 flex flex-col" style={{ background: '#0d1117' }}>
+    // The safe-area padding keeps the terminal out from under a phone's notch
+    // and home indicator (the page sets viewport-fit=cover); it is 0 on desktop.
+    <div
+      className="fixed inset-0 z-50 flex flex-col pt-[env(safe-area-inset-top)] pr-[env(safe-area-inset-right)] pb-[env(safe-area-inset-bottom)] pl-[env(safe-area-inset-left)]"
+      style={{ background: '#0d1117' }}
+    >
       {/* Header */}
       <div className="flex items-center justify-between px-4 py-2 bg-gray-900 border-b border-gray-700/50 shrink-0">
         <div className="flex items-center gap-3">

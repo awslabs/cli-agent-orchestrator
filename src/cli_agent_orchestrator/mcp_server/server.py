@@ -49,6 +49,13 @@ from cli_agent_orchestrator.services.memory_service import (
 )
 from cli_agent_orchestrator.services.outcome_service import LEARNING_DISABLED_CODE
 from cli_agent_orchestrator.services.profile_search import DEFAULT_LIMIT
+from cli_agent_orchestrator.services.prompt_answer_service import (
+    MAX_USER_PROMPT_ANSWER_LENGTH as MAX_USER_PROMPT_ANSWER_LENGTH,
+)
+from cli_agent_orchestrator.services.prompt_answer_service import (
+    dispatch_prompt_answer,
+    validate_answer,
+)
 from cli_agent_orchestrator.utils.caller_tools import caller_terminal_context
 from cli_agent_orchestrator.utils.ephemeral_capabilities import ephemeral_providers
 from cli_agent_orchestrator.utils.orchestration import (
@@ -73,9 +80,6 @@ logger = logging.getLogger(__name__)
 
 # Environment variable to enable/disable working_directory parameter
 ENABLE_WORKING_DIRECTORY = os.getenv("CAO_ENABLE_WORKING_DIRECTORY", "false").lower() == "true"
-
-MAX_USER_PROMPT_ANSWER_LENGTH = 4000
-
 
 # Create MCP server
 mcp = FastMCP(
@@ -107,18 +111,9 @@ Returns:
 
 def _send_user_prompt_answer(terminal_id: str, answer: str) -> Dict[str, Any]:
     """Send an explicit answer to a terminal that is waiting on user input."""
-    if not answer.strip():
-        return {
-            "success": False,
-            "terminal_id": terminal_id,
-            "error": "answer must not be empty",
-        }
-    if len(answer) > MAX_USER_PROMPT_ANSWER_LENGTH:
-        return {
-            "success": False,
-            "terminal_id": terminal_id,
-            "error": f"answer must be {MAX_USER_PROMPT_ANSWER_LENGTH} characters or fewer",
-        }
+    validation_error = validate_answer(answer)
+    if validation_error:
+        return {"success": False, "terminal_id": terminal_id, "error": validation_error}
 
     try:
         status_response = requests.get(
@@ -145,26 +140,17 @@ def _send_user_prompt_answer(terminal_id: str, answer: str) -> Dict[str, Any]:
                 ),
             }
 
-        if terminal.get("provider") == "hermes":
-            hermes_result = _try_send_hermes_prompt_answer(terminal_id, answer)
-            if hermes_result is not None:
-                return hermes_result
-
-        response = requests.post(
-            f"{API_BASE_URL}/terminals/{terminal_id}/input",
-            params={
-                "message": answer,
-                "sender_id": os.environ.get("CAO_TERMINAL_ID", "supervisor"),
-            },
-            headers=mcp_utils._auth_headers() or None,
-            timeout=_mcp_timeout(),
+        return dispatch_prompt_answer(
+            terminal_id,
+            answer,
+            terminal.get("provider", ""),
+            lambda: _read_prompt_output(terminal_id),
+            lambda key: _send_terminal_key(terminal_id, key),
+            lambda message: _send_terminal_input(
+                terminal_id, message, os.environ.get("CAO_TERMINAL_ID", "supervisor")
+            ),
+            sleep=time.sleep,
         )
-        response.raise_for_status()
-        return {
-            "success": True,
-            "terminal_id": terminal_id,
-            "message": "User prompt answer delivered.",
-        }
     except requests.HTTPError as exc:
         detail = str(exc)
         if exc.response is not None:
@@ -180,8 +166,7 @@ def _send_user_prompt_answer(terminal_id: str, answer: str) -> Dict[str, Any]:
         return {"success": False, "terminal_id": terminal_id, "error": str(exc)}
 
 
-def _try_send_hermes_prompt_answer(terminal_id: str, answer: str) -> Optional[Dict[str, Any]]:
-    """Answer Hermes clarify pickers with navigation keys when needed."""
+def _read_prompt_output(terminal_id: str) -> str:
     output_response = requests.get(
         f"{API_BASE_URL}/terminals/{terminal_id}/output",
         params={"mode": "full"},
@@ -189,42 +174,7 @@ def _try_send_hermes_prompt_answer(terminal_id: str, answer: str) -> Optional[Di
         timeout=_mcp_timeout(),
     )
     output_response.raise_for_status()
-    output = output_response.json().get("output", "")
-    if not any(
-        marker in output
-        for marker in (
-            "Hermes needs your input",
-            "Other (type your answer)",
-            "Other (type below)",
-            "↑/↓ to select",
-        )
-    ):
-        return None
-
-    stripped_answer = answer.strip()
-    if stripped_answer.isdigit() and 1 <= int(stripped_answer) <= 4:
-        selected_index = int(stripped_answer)
-        for _ in range(selected_index - 1):
-            _send_terminal_key(terminal_id, "Down")
-            time.sleep(0.05)
-        _send_terminal_key(terminal_id, "Enter")
-        return {
-            "success": True,
-            "terminal_id": terminal_id,
-            "message": f"Hermes clarify option {selected_index} selected.",
-        }
-
-    for _ in range(3):
-        _send_terminal_key(terminal_id, "Down")
-        time.sleep(0.05)
-    _send_terminal_key(terminal_id, "Enter")
-    time.sleep(0.2)
-    _send_terminal_input(terminal_id, answer)
-    return {
-        "success": True,
-        "terminal_id": terminal_id,
-        "message": "Hermes clarify custom answer delivered.",
-    }
+    return output_response.json().get("output", "")
 
 
 def _send_terminal_key(terminal_id: str, key: str) -> None:
@@ -237,12 +187,12 @@ def _send_terminal_key(terminal_id: str, key: str) -> None:
     response.raise_for_status()
 
 
-def _send_terminal_input(terminal_id: str, message: str) -> None:
+def _send_terminal_input(terminal_id: str, message: str, sender_id: str) -> None:
     response = requests.post(
         f"{API_BASE_URL}/terminals/{terminal_id}/input",
         params={
             "message": message,
-            "sender_id": os.environ.get("CAO_TERMINAL_ID", "supervisor"),
+            "sender_id": sender_id,
         },
         headers=mcp_utils._auth_headers() or None,
         timeout=_mcp_timeout(),
@@ -2042,20 +1992,25 @@ async def memory_store(
         if key is not None and MemoryService._key_was_truncated(key):
             result["key_truncated"] = True
             result["requested_key"] = key
+        if memory.superseded:
+            result["superseded"] = [item.model_dump(mode="json") for item in memory.superseded]
         return result
     except MemoryPartialWriteError as e:
+        partial_write: Dict[str, Any] = {
+            "key": e.key,
+            "scope": e.scope,
+            "scope_id": e.scope_id,
+            "file_path": e.file_path,
+            "completed_phases": e.completed_phases,
+            "repair_command": e.repair_command,
+        }
+        if e.superseded:
+            partial_write["superseded"] = [item.model_dump(mode="json") for item in e.superseded]
         return {
             "success": False,
             "error_kind": e.error_kind,
             "error": str(e),
-            "partial_write": {
-                "key": e.key,
-                "scope": e.scope,
-                "scope_id": e.scope_id,
-                "file_path": e.file_path,
-                "completed_phases": e.completed_phases,
-                "repair_command": e.repair_command,
-            },
+            "partial_write": partial_write,
         }
     except MemoryDisabledError as e:
         return {"success": False, "disabled": True, "error": str(e)}
@@ -2216,6 +2171,69 @@ async def memory_related(
         return {"success": False, "error": str(e)}
 
 
+def _register_memory_restore(function):
+    from cli_agent_orchestrator.services.settings_service import is_memory_auto_supersede_enabled
+
+    return mcp.tool()(function) if is_memory_auto_supersede_enabled() else function
+
+
+@_register_memory_restore
+async def memory_restore(
+    key: str = Field(description="Key of the superseded memory to bring back"),
+    scope: str = Field(
+        default="project",
+        description=(
+            'Scope of the memory: "global", "project", "session", "agent", or "federated"'
+        ),
+    ),
+    version: Optional[str] = Field(
+        default=None, description="Exact version from the store undo hint"
+    ),
+) -> Dict[str, Any]:
+    """Undo an automatic supersede that a memory_store result reported.
+
+    Only a previous version of the same native key can be restored. Pass the
+    version from the store result; retries return already_restored without a
+    second write. A newer version makes the old hint stale.
+    """
+    from cli_agent_orchestrator.services.memory_gateway import remote_memory_url, restore_memory
+    from cli_agent_orchestrator.services.memory_service import MemoryService
+    from cli_agent_orchestrator.services.settings_service import is_memory_enabled
+
+    if not is_memory_enabled():
+        return {"success": False, "disabled": True, "error": MEMORY_DISABLED_MESSAGE}
+    try:
+        terminal_context = _get_terminal_context_from_env()
+        if remote_memory_url():
+            return await restore_memory(
+                key=key, scope=scope, terminal_context=terminal_context, version=version
+            )
+        return await MemoryService().restore(
+            key, scope=scope, terminal_context=terminal_context, version=version
+        )
+    except MemoryDisabledError as e:
+        return {"success": False, "disabled": True, "error": str(e)}
+    except MemoryPartialWriteError as e:
+        partial_write = {
+            "key": e.key,
+            "scope": e.scope,
+            "scope_id": e.scope_id,
+            "file_path": e.file_path,
+            "completed_phases": e.completed_phases,
+            "repair_command": e.repair_command,
+        }
+        if e.reverse_undo is not None:
+            partial_write["reverse_undo"] = e.reverse_undo
+        return {
+            "success": False,
+            "error_kind": e.error_kind,
+            "error": str(e),
+            "partial_write": partial_write,
+        }
+    except Exception as e:
+        return {"success": False, "error": str(e)}
+
+
 @mcp.tool()
 async def memory_forget(
     key: str = Field(description="Key of the memory to remove (e.g. 'prefer-pytest')"),
@@ -2301,6 +2319,12 @@ def _partial_write_payload(exc: Exception) -> Optional[Dict[str, Any]]:
                 scope=str(partial.get("scope")),
                 scope_id=partial.get("scope_id"),
                 file_path=str(partial.get("file_path")),
+                completed_phases=(
+                    partial["completed_phases"]
+                    if isinstance(partial.get("completed_phases"), list)
+                    and all(isinstance(phase, str) for phase in partial["completed_phases"])
+                    else None
+                ),
             )
         ),
         "partial_write": partial,

@@ -23,7 +23,7 @@
     "@typescript-eslint/eslint-plugin": "^8.72.2",
     "@typescript-eslint/parser": "^8.72.2",
     "@vitejs/plugin-react": "^5.2.0",
-    "eslint": "^8.57.0",
+    "eslint": "^10.16.0",
     "eslint-plugin-react": "^7.34.0",
     "jest-axe": "^9.0.0",
     "jsdom": "^24.0.0",

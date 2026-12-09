@@ -68,6 +68,8 @@ const STUB_NET = (name) => `#!/bin/sh\nprintf '%s\\n' "${name} $*" >> "$NETLOG"\
 const STUB_OPEN_ARGV = `#!/bin/sh\nnode -e 'require("fs").writeFileSync(process.argv[1], JSON.stringify(process.argv.slice(2)))' "$ARGV_OUT" "$@"\n`;
 
 const REAL_MV = spawnSync("sh", ["-c", "command -v mv"], { encoding: "utf8" }).stdout.trim();
+const REAL_RM_BIN = spawnSync("sh", ["-c", "command -v rm"], { encoding: "utf8" }).stdout.trim();
+const REAL_TOUCH = spawnSync("sh", ["-c", "command -v touch"], { encoding: "utf8" }).stdout.trim();
 const REAL_DATE = spawnSync("sh", ["-c", "command -v date"], { encoding: "utf8" }).stdout.trim();
 // A `date` whose epoch the test sets through the file named by $DATE_FILE; any other call is the real one.
 const STUB_DATE = `#!/bin/sh
@@ -142,6 +144,33 @@ if [ "$1" = --force ]; then
 fi
 exit 0
 `;
+// chflags models the one flag the installer sets: `chflags uchg PATH` lists PATH in stubs/locked.list and `chflags nouchg PATH`
+// takes it off; chflags.fail makes the call fail. mv and rm (in a copy world) refuse a listed PATH as the kernel refuses to
+// rename or remove a folder flagged uchg, so code that forgets to clear the flag first fails its case.
+const STUB_CHFLAGS = (realMv) => `#!/bin/sh
+D=$(dirname "$0")
+printf 'chflags %s\n' "$*" >> "$CALLS"
+[ -f "$D/chflags.fail" ] && { echo "chflags: stub failure" >&2; exit 1; }
+flag=$1; shift
+for p in "$@"; do
+  case $p in -*) continue ;; esac
+  case $flag in
+    uchg) grep -qxF -- "$p" "$D/locked.list" 2>/dev/null || printf '%s\n' "$p" >> "$D/locked.list" ;;
+    nouchg) if [ -f "$D/locked.list" ]; then grep -vxF -- "$p" "$D/locked.list" > "$D/locked.tmp" || true; ${realMv} "$D/locked.tmp" "$D/locked.list"; fi ;;
+  esac
+done
+exit 0
+`;
+const STUB_LOCKAWARE = (real) => `#!/bin/sh
+L="$(dirname "$0")/locked.list"
+if [ -f "$L" ]; then
+  for a in "$@"; do
+    case $a in -*) continue ;; esac
+    if grep -qxF -- "$a" "$L"; then echo "$(basename "$0"): $a: Operation not permitted" >&2; exit 1; fi
+  done
+fi
+exec ${real} "$@"
+`;
 const JQ_DIR = dirname(spawnSync("sh", ["-c", "command -v jq"], { encoding: "utf8" }).stdout.trim());
 
 // copy: true makes a world that builds the app copy: a fake Herdr.app (its plist is a Key=value text file read by the PlistBuddy
@@ -160,6 +189,11 @@ function world({ hc = "0.1.21", app = "0.1.16", os = "Darwin", machines = "[]", 
   put("uname", STUB_ECHO("uname", "uname.out")); put("defaults", STUB_ECHO("defaults", "app.version"));
   for (const n of ["curl", "wget", "git"]) put(n, STUB_NET(n));
   put("cp", STUB_CP); put("PlistBuddy", STUB_PLISTBUDDY); put("codesign", STUB_CODESIGN); put("xattr", STUB_FILE("xattr"));
+  if (copy) {
+    put("chflags", STUB_CHFLAGS(REAL_MV));
+    put("mv", STUB_LOCKAWARE(REAL_MV)); put("rm", STUB_LOCKAWARE(REAL_RM_BIN)); put("rm.lockaware", STUB_LOCKAWARE(REAL_RM_BIN));
+    put("touch", `#!/bin/sh\nprintf 'touch %s\n' "$*" >> "$CALLS"\nexec ${REAL_TOUCH} "$@"\n`);
+  }
   // ps prints the programs listed in stubs/ps.out (none by default): the launcher asks it whether a window runs from the copy.
   put("ps", `#!/bin/sh\nprintf '%s\\n' "ps $*" >> "$CALLS"\n[ ! -f "$(dirname "$0")/ps.out" ] || cat "$(dirname "$0")/ps.out"\n`);
   writeFileSync(join(stubs, "hc.version"), `${hc}\n`);
@@ -2784,6 +2818,7 @@ test("app copy: a missing copy is built again on a rerun", () => {
   const w = world({ copy: true });
   assert.equal(w.install(["--local"]).status, 0);
   rmSync(w.copyApp, { recursive: true });
+  writeFileSync(join(w.stubs, "locked.list"), "");   // a flag goes with the folder it was on
   const r = w.install(["--local"]);
   assert.equal(r.status, 0, r.text);
   assert.match(r.out, /install: built .*CAO\.app/);
@@ -2909,8 +2944,8 @@ function onPath(tool, pathValue) {
   });
 }
 
-test("app copy: a missing codesign, xattr or PlistBuddy stops the install before anything is written", () => {
-  for (const tool of ["codesign", "xattr", "PlistBuddy"]) {
+test("app copy: a missing codesign, xattr, chflags or PlistBuddy stops the install before anything is written", () => {
+  for (const tool of ["codesign", "xattr", "chflags", "PlistBuddy"]) {
     const w = world({ copy: true });
     rmSync(join(w.stubs, tool));
     const r = w.install(["--local"], { PATH: `${w.stubs}:${JQ_DIR}:/usr/bin:/bin` });
@@ -3341,13 +3376,14 @@ if [ -f "$D/rm.interrupt" ]; then
     esac
   done
 fi
-exec ${REAL_RM} "$@"
+exec "$D/rm.lockaware" "$@"
 `;
 // The pid of a process that has exited, for the name of a folder a killed run left (a live pid marks a run in progress).
 const deadPid = () => spawnSync("sh", ["-c", "exit 0"]).pid;
 const bumpHerdr = (w, to = "0.1.17") => {
   const plist = join(w.sourceApp, "Contents", "Info.plist");
   writeFileSync(plist, readFileSync(plist, "utf8").replace(/^CFBundleShortVersionString=.*$/m, `CFBundleShortVersionString=${to}`));
+  writeFileSync(join(w.stubs, "app.version"), `${to}\n`);   // what the installer's `defaults read` prints
 };
 // What an interrupted run may leave: CAO.app is a whole copy of ours, and the next launch opens it, rebuilt from the new
 // Herdr, with no .CAO-old or .CAO-new folder left next to it.
@@ -3409,6 +3445,7 @@ test("launcher: a run killed between its renames is recovered: a whole old copy 
   assert.equal(w.install(["--local"]).status, 0);
   const left = join(w.copyDir, `.CAO-old.${deadPid()}.app`);
   REAL_MV && spawnSync(REAL_MV, [w.copyApp, left]);
+  writeFileSync(join(w.stubs, "locked.list"), `${left}\n`);   // the flag follows the folder to its new name
   const t = launcherArgv(w, w.launcher);
   assert.equal(t.argv?.[2], w.copyApp, t.err);
   assert.equal(copyPlist(w).CAOWindowSourceVersion, "0.1.16", "the old copy was not put back");
@@ -3439,6 +3476,142 @@ test("launcher: a home without the launcher's app-copy files (an older install) 
   assert.equal(launcherArgv(w, w.launcher).argv[2], w.copyApp);
   rmSync(w.copyApp, { recursive: true });
   assert.equal(launcherArgv(w, w.launcher).argv[2], w.sourceApp);
+});
+
+// ---- the protection: Herdr's updater runs inside the copy and swaps the whole bundle at quit. Two layers keep it from doing so,
+// whichever way the window was opened (launcher, Dock, Spotlight, Finder): the plist sets HERDR_APP_NO_UPDATE=1 for every launch
+// through Launch Services (Herdr 0.1.21 and later read it and turn updating off), and the folder is flagged uchg, so the updater
+// cannot move the bundle aside (checked on a Mac with the real updater: "cannot move ... aside: Operation not permitted").
+const lockedList = (w) => (existsSync(join(w.stubs, "locked.list")) ? readFileSync(join(w.stubs, "locked.list"), "utf8").split("\n").filter(Boolean) : []);
+const protectionKeys = (w) => { const i = copyPlist(w); return [i["LSEnvironment:HERDR_APP_NO_UPDATE"], i.CAOWindowProtection]; };
+const dropProtection = (w) => {   // what a copy an earlier installer built looks like
+  const plist = join(w.copyApp, "Contents", "Info.plist");
+  writeFileSync(plist, readFileSync(plist, "utf8").split("\n").filter((l) => !/^(LSEnvironment|CAOWindowProtection)/.test(l)).join("\n"));
+  writeFileSync(join(w.stubs, "locked.list"), "");
+};
+
+test("protection: the build sets HERDR_APP_NO_UPDATE in the plist, records the protection, touches the bundle and flags the folder only after the copy is signed and in place", () => {
+  const w = world({ copy: true });
+  const r = w.install(["--local"]);
+  assert.equal(r.status, 0, r.text);
+  assert.deepEqual(protectionKeys(w), ["1", "1"]);
+  assert.deepEqual(lockedList(w), [w.copyApp], "the copy is flagged and nothing else");
+  const log = w.log();
+  const verify = indexOfCall(log, "codesign -v ");
+  const touch = indexOfCall(log, `touch ${w.copyApp}`);
+  const lock = indexOfCall(log, `chflags uchg ${w.copyApp}`);
+  assert.ok(verify >= 0 && touch > verify && lock > touch, `order verify/touch/lock: ${[verify, touch, lock]}\n${log.join("\n")}`);
+  assert.equal(log.filter((l) => l.startsWith("chflags uchg")).length, 1);
+});
+
+test("protection: a rerun with nothing to change is up to date, and a flag that was lost is put back", () => {
+  const w = world({ copy: true });
+  assert.equal(w.install(["--local"]).status, 0);
+  writeFileSync(join(w.stubs, "locked.list"), "");
+  const before = snapshot(w.copyDir), mark = w.log().length;
+  const r = w.install(["--local"]);
+  assert.equal(r.status, 0, r.text);
+  assert.match(r.out, /install: up to date/);
+  assert.deepEqual(lockedList(w), [w.copyApp]);
+  assert.deepEqual(snapshot(w.copyDir), before, "the copy was rebuilt");
+  assert.deepEqual(w.log().slice(mark).filter((l) => BUILD_CALL.test(l)), []);
+});
+
+test("protection: a copy an earlier installer built, with no protection recorded, is rebuilt by the installer and by the launcher", () => {
+  for (const how of ["installer", "launcher"]) {
+    const w = world({ copy: true });
+    assert.equal(w.install(["--local"]).status, 0);
+    dropProtection(w);
+    if (how === "installer") {
+      const r = w.install(["--local"]);
+      assert.equal(r.status, 0, r.text);
+      assert.match(r.out, /install: built .*CAO\.app/, how);
+    } else {
+      const t = launcherArgv(w, w.launcher);
+      assert.equal(t.argv?.[2], w.copyApp, t.err);
+      assert.match(t.err, /protection/, how);
+    }
+    assert.deepEqual(protectionKeys(w), ["1", "1"], how);
+    assert.deepEqual(lockedList(w), [w.copyApp], how);
+    assert.deepEqual(readdirSync(w.copyDir), ["CAO.app"], `${how}: an own copy is replaced, not set aside`);
+  }
+});
+
+test("protection: a rebuild over a flagged copy clears the flag first, flags the new copy, and leaves no flagged folder behind", () => {
+  const w = world({ copy: true });
+  assert.equal(w.install(["--local"]).status, 0);
+  bumpHerdr(w);
+  const r = w.install(["--local"]);
+  assert.equal(r.status, 0, r.text);
+  assert.equal(copyPlist(w).CAOWindowSourceVersion, "0.1.17");
+  assert.deepEqual(lockedList(w), [w.copyApp]);
+  assert.deepEqual(readdirSync(w.copyDir), ["CAO.app"]);
+  bumpHerdr(w, "0.1.18");
+  const t = launcherArgv(w, w.launcher);
+  assert.equal(t.argv?.[2], w.copyApp, t.err);
+  assert.equal(copyPlist(w).CAOWindowSourceVersion, "0.1.18");
+  assert.deepEqual(lockedList(w), [w.copyApp]);
+  assert.deepEqual(readdirSync(w.copyDir), ["CAO.app"]);
+});
+
+test("protection: the launcher puts a lost flag back, also while a window runs from the copy, and changes nothing else", () => {
+  const w = world({ copy: true });
+  assert.equal(w.install(["--local"]).status, 0);
+  for (const running of [false, true]) {
+    writeFileSync(join(w.stubs, "locked.list"), "");
+    if (running) writeFileSync(join(w.stubs, "ps.out"), `${w.copyApp}/Contents/MacOS/Herdr\n`);
+    const before = snapshot(w.copyDir), mark = w.log().length;
+    const t = launcherArgv(w, w.launcher);
+    assert.equal(t.argv?.[2], w.copyApp, t.err);
+    assert.deepEqual(lockedList(w), [w.copyApp], `running=${running}`);
+    assert.deepEqual(snapshot(w.copyDir), before);
+    assert.deepEqual(w.log().slice(mark).filter((l) => BUILD_CALL.test(l)), []);
+  }
+});
+
+test("protection: a copy the updater replaced is moved aside with nothing flagged in the aside folder, so it can be deleted by hand", () => {
+  const w = world({ copy: true });
+  assert.equal(w.install(["--local"]).status, 0);
+  replaceByUpdater(w);
+  writeFileSync(join(w.stubs, "locked.list"), `${w.copyApp}\n${w.copyApp}.old.noindex\n`);   // a flag that outlived the swap
+  const t = launcherArgv(w, w.launcher);
+  assert.equal(t.argv?.[2], w.copyApp, t.err);
+  const aside = assertSetAside(w);
+  assert.deepEqual(lockedList(w), [w.copyApp], "the new copy alone is flagged");
+  assert.ok(!lockedList(w).some((p) => p.startsWith(aside)), "something in the aside folder is flagged");
+});
+
+test("protection: uninstall removes a flagged copy and takes the flag off the path", () => {
+  const w = world({ copy: true });
+  assert.equal(w.install(["--local"]).status, 0);
+  assert.deepEqual(lockedList(w), [w.copyApp]);
+  const u = w.uninstall([]);
+  assert.equal(u.status, 0, u.text);
+  assert.ok(!existsSync(w.copyApp), "the flagged copy was not removed");
+  assert.deepEqual(lockedList(w), [], "the flag was left on a removed path");
+});
+
+test("protection: a flagged .CAO-old folder a killed run left is cleared before it is put back", () => {
+  const w = world({ copy: true });
+  assert.equal(w.install(["--local"]).status, 0);
+  const left = join(w.copyDir, `.CAO-old.${deadPid()}.app`);
+  assert.equal(spawnSync(REAL_MV, [w.copyApp, left]).status, 0);
+  writeFileSync(join(w.stubs, "locked.list"), `${left}\n`);
+  const t = launcherArgv(w, w.launcher);
+  assert.equal(t.argv?.[2], w.copyApp, t.err);
+  assert.deepEqual(readdirSync(w.copyDir), ["CAO.app"]);
+  assert.deepEqual(lockedList(w), [w.copyApp]);
+});
+
+test("protection: when the flag cannot be set the install still succeeds and says so, and the launcher still opens the copy", () => {
+  const w = world({ copy: true });
+  writeFileSync(join(w.stubs, "chflags.fail"), "");
+  const r = w.install(["--local"]);
+  assert.equal(r.status, 0, r.text);
+  assert.match(r.err, /could not flag .*CAO\.app/);
+  assert.equal(copyPlist(w).CAOWindowProtection, "1", "the plist layer is there");
+  const t = launcherArgv(w, w.launcher);
+  assert.equal(t.argv?.[2], w.copyApp, t.err);
 });
 
 test("a --home that is an existing folder with other things in it is refused with exit 2 and nothing is written; an empty one, a missing one and one of ours are fine", () => {

@@ -226,7 +226,7 @@ if [ "$OS" = Darwin ] && [ "$NO_APP_COPY" = 0 ]; then
     COPY=$APP_COPY_DIR/CAO.app
     [ -f "$APP/Contents/Info.plist" ] || die 2 "$APP is not a Herdr app bundle (it has no Contents/Info.plist), so no CAO.app can be made from it; pass --app PATH, or --no-app-copy to open the Herdr app itself"
     [ -f "$ICON_SRC" ] || die 2 "$ICON_SRC is missing from this example; nothing was written"
-    for tool in codesign xattr; do
+    for tool in codesign xattr chflags; do
         command -v "$tool" >/dev/null 2>&1 || die 3 "$tool is not on PATH, and CAO.app needs it (pass --no-app-copy to skip the copy)"
     done
     plist_has_tool || die 3 "PlistBuddy was not found (it is /usr/libexec/PlistBuddy on macOS), and CAO.app needs it (pass --no-app-copy to skip the copy)"
@@ -237,8 +237,7 @@ if [ "$OS" = Darwin ] && [ "$NO_APP_COPY" = 0 ]; then
     if [ -e "$COPY" ] || [ -L "$COPY" ]; then
         if app_copy_is_ours "$COPY"; then
             # A copy whose plist lost the key records no version, so it is rebuilt.
-            recorded=$(app_copy_mark "$COPY" 2>/dev/null || true)
-            [ "$recorded" = "$APP_RAW" ] || COPY_BUILD=1
+            app_copy_is_current "$COPY" "$APP_RAW" || COPY_BUILD=1
         elif [ -n "$PREV_COPY" ] && [ "$PREV_COPY" = "$COPY" ] && app_copy_replaced "$COPY"; then
             COPY_BUILD=1; COPY_REPLACED=1
         else
@@ -451,6 +450,8 @@ elif [ "$COPY_STAGED" = 1 ]; then
     app_copy_set_aside "$COPY" "$(date +%s)" 0 || exit 1
     CHANGED=1; echo "install: moved the files of a Herdr update staged next to $COPY to $AC_ASIDE, so the update does not replace the copy"
 fi
+# A copy that is already current keeps its flag: put it back when it was lost (this changes no file, so a rerun stays "up to date").
+[ -z "$COPY" ] || [ "$COPY_BUILD" = 1 ] || app_copy_lock "$COPY" || true
 # Folders a killed rebuild left next to the copy (app-copy.sh); the place step above has dealt with them when it ran.
 [ -z "$COPY" ] || [ "$COPY_BUILD" = 1 ] || AC_WHO=install app_copy_leftovers "$COPY"
 # The window's home is private to its owner whatever the umask: its manifest names the launcher and the core session

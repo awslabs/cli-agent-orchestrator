@@ -162,12 +162,21 @@ Unit tests replay captured screens in `test/providers/fixtures/*_output.txt`.
 
 ## codex
 
+- **Codex 0.174.0 can appear stuck after finishing a task.** This release draws
+  horizontal borders around the idle input area (composer). Older CAO versions
+  can mistake these borders for conversation text and miss the completion footer.
+  CAO now recognizes matching borders around known idle placeholders and excludes
+  them from response extraction. Unknown placeholders and malformed borders are
+  not treated as a bordered idle composer. See
+  [codex-cli.md](../codex-cli.md#implementation-notes) for detection rules and
+  limitations.
+
 - **`UNKNOWN` right after you send a message is normal.** When Codex shows the user
   message with nothing under it yet, CAO can't tell a redraw from a turn that hasn't drawn
   its first row, so it returns `UNKNOWN` and the last status stays
-  (`providers/codex.py:2861-2871`; `services/status_monitor.py:515-519`). The same
-  happens for a frame with no status bar under the composer
-  (`providers/codex.py:2838-2848`). Wait for the next poll before calling it stuck.
+  (`providers/codex.py:2861-2871`; `services/status_monitor.py:515-519`).
+  A missing status bar can also cause `UNKNOWN` when CAO cannot establish
+  that the turn has completed. Wait for the next poll before calling it stuck.
 - **Your Codex sandbox settings don't apply to a default CAO worker.** CAO passes
   `--yolo` (`--dangerously-bypass-approvals-and-sandbox`), so the
   `[sandbox_*]` tables in `~/.codex/config.toml`, network settings included, are inert.

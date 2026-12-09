@@ -69,12 +69,15 @@ The `USER_PREFIX_PATTERN` uses `[^\S\n]` (horizontal whitespace only) to prevent
 **Completion footer (Codex 0.155 and later).** Codex streams the final answer with no spinner, so a frame of a streaming answer looks like a finished turn. From 0.155, Codex ends each successful turn with a dim footer under the final message: `Worked for 32s • 4:19 PM` (0.159 and later), `Worked for 1m 5s · done 4:19 PM` or `done 4:19 PM` (0.155), and a bare `4:19 PM` for short turns on 0.156 to 0.158. The footer always has the time. When `initialize()` reads such a release in the startup banner, and the bottom TUI rows match `TUI_FOOTER_PATTERN`, the rendered screen follows these rules:
 
 - A turn is COMPLETED when the last relevant row above the composer is the completion footer, under a reply or tool row. A complete `N background terminals running · /ps to view · /stop to close` notice may appear between that footer and the composer; CAO excludes it only when a recognized completion footer precedes it (allowing blank rows). An empty turn is also COMPLETED when CAO recorded the exact dispatched message, its full rendered echo is visible after a pre-dispatch screen capture, and a valid footer follows it with no response rows in between. Without that attribution, an empty-looking frame remains UNKNOWN. An error cell (`■ ...`) also ends a turn.
-- A user message with rows under it and no footer is PROCESSING. A user message with nothing under it is UNKNOWN, which keeps the last status.
-- A frame without recognizable bottom TUI rows may be a redraw: UNKNOWN, unless a spinner or the completion footer decides. The configurable status line can be absent; shortcut hints can still identify the TUI area.
+- A content refusal also ends a turn once the composer is drawn below it; Codex draws no footer under it. The cell is `ⓘ This content can’t be shown` at column 0 with the title on the same row, and its body and links indented two spaces. It counts only as the last cell of the turn: a later `•`, `◦` or `└` row means the turn is still going, and a later `■` error cell ends it as usual. An indented copy, such as a reply quoting the notice, never ends a turn.
+- A new refusal can look exactly like an old one still on screen, so CAO reads the pane just before it sends a message. If no refusal was on screen then, a refusal now ends the turn, even with the echo scrolled off. If one was, a refusal ends the turn only under a fresh echo of the message: a turn whose echo scrolls off waits, and so does a retry of the same message while its earlier echo is on screen, because the two can't be told apart. Until that read is in, or if it failed or came back empty, a refusal doesn't end the turn at all. A turn that waits reads UNKNOWN and keeps its last status, usually PROCESSING until the turn times out. A pane that grows can bring an older echo of the message, or the heading of an old refusal, back into view, and these count too, as an older echo does for a completion footer.
+- After the Disabled notice (`Daybreak is currently off. …`) Codex usually opens a `Turn on Daybreak for your next request?` picker. Its hint is `enter select · esc back` by default, with keys from the user's keymap. While it is open the terminal is WAITING_USER_ANSWER, so CAO does not type a queued message into it. A frame read while Codex is still drawing the picker, with only its title or first option, does not end the turn. With one of the two keys unbound, Codex draws only half of the hint, and the open picker reads UNKNOWN instead, which keeps the last status.
+- A user message with rows under it and no footer or refusal is PROCESSING. A user message with nothing under it is UNKNOWN, which keeps the last status.
+- A frame without recognizable bottom TUI rows may be a redraw: UNKNOWN, unless a spinner, the completion footer or a refusal above the composer decides. The configurable status line can be absent; shortcut hints can still identify the TUI area.
 - A spinner above the footer of a finished turn is history (for example, a spinner line that a tool result quotes).
-- Extraction removes the footer row from the reply. For an attributed empty turn it returns `""`; manual input, incomplete echoes, stale screens, and ambiguous captures do not imply an empty answer.
+- Extraction removes the footer row from the reply. For an attributed empty turn it returns `""`; manual input, incomplete echoes, stale screens, and ambiguous captures do not imply an empty answer. When a turn ends on a refusal, extraction returns only the refusal cell, stopping at a blank row, the next column-0 row or the composer. The provider-error classifier reads it as `content_filtered`, so a workflow step that gets a refusal fails as a provider error. Whether the `ⓘ` row is Codex's own is judged on a rendered pane read, since cursor moves in the raw stream hide the column. If that read fails, the step gets the refusal text as its answer, as before.
 
-The raw stream (`CAO_PYTE_STATUS=false`) keeps the older rules, because it keeps every redraw. A provider rebuilt after a cao-server restart does not run `initialize()` and also keeps the older rules.
+The raw stream (`CAO_PYTE_STATUS=false`) keeps the older rules, because it keeps every redraw. A provider rebuilt after a cao-server restart does not run `initialize()` and also keeps the older rules. The Daybreak picker reads WAITING_USER_ANSWER on both.
 
 ### Message Extraction
 
@@ -374,6 +377,29 @@ PY
 - **Exit check**: when the pane's command is again the shell that ran before Codex, the status is ERROR, so that the inbox does not type into the shell. The lookup costs about 0.1 s of tmux calls, so a ready verdict (IDLE or COMPLETED) reads it every time, and other verdicts read it at most every 2 s (`EXIT_CHECK_INTERVAL_S`).
 - **Handoff message context**: `_handoff_impl()` prepends a `[CAO Handoff]` prefix to the task message so the worker agent knows this is a blocking handoff. Without this, Codex agents proactively try to use `send_message` to notify the supervisor, which fails because the worker doesn't have the supervisor's terminal ID. The prefix tells the agent to simply output results and finish — the orchestrator captures the response automatically.
 - **TUI footer handling** (`--no-alt-screen` mode): The composer and bottom TUI rows are distinct from the completion footer above the composer. Older formats include `› [suggestion hint]` + `? for shortcuts` + `N% context left` (v0.110 and earlier) and `› [suggestion hint]` + `model · N% left · path` (v0.111+, PR #13202). In 0.169 the composer is followed by a status line and then shortcut hints; the configurable status line can be absent. `TUI_FOOTER_PATTERN` recognizes known bottom rows, and `_compute_tui_footer_cutoff()` uses them to exclude TUI chrome from user-message matching in `get_status()` and `extract_last_message_from_script()`. This is a visual heuristic: reply text imitating a completion footer and background-terminal notice can be mistaken for chrome. A truncated notice is not recognized and can leave a completed turn appearing PROCESSING; narrow or resized views can also hide identifying rows.
+- **Bordered idle composer (Codex 0.174.0)**: Codex can draw horizontal borders
+  around the idle input area. CAO recognizes this layout when:
+  - The upper and lower borders match after surrounding whitespace is stripped.
+  - Each border contains at least three `─` characters.
+  - The enclosed row contains a known idle placeholder.
+
+  Blank rows may separate the lower border from the status bar. Detection also
+  handles a status line without a working-directory path and a bordered composer
+  with no visible status bar. A recognized composer is not sufficient on its own
+  to establish completion; the existing turn-completion checks still apply.
+
+  A background-terminal notice immediately preceding the composer is excluded
+  when a completion footer precedes the notice. Trailing blank viewport rows
+  are ignored when locating the footer for response extraction.
+
+  This remains a visual heuristic. Transcript text can imitate the same layout.
+  Unknown placeholders, malformed borders and typed drafts are not recognized
+  as bordered idle composers. A pre-existing response-attribution limitation
+  may also include quoted worker responses in extracted output.
+
+  The completion-footer tests cover a sanitized Codex 0.174.0 capture and
+  synthetic layout variants. These tests do not establish live inbox-delivery
+  behavior.
 - **TUI progress spinner**: During processing, Codex shows `• [text] (Ns • esc to interrupt)` inline. The `•` would falsely match `ASSISTANT_PREFIX_PATTERN`, and the TUI `›` hint would match idle prompt — triggering false COMPLETED. `TUI_PROGRESS_PATTERN` detects the spinner and returns PROCESSING before the COMPLETED check. codex-cli 0.153.x alternates the leading glyph between `•` and `◦` as the spinner animates, so the pattern accepts either; a frame that lands on the hollow glyph used to read IDLE.
 
 ### Status Values

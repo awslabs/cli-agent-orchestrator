@@ -40,6 +40,7 @@ from cli_agent_orchestrator.providers.base import OutputExtractionError
 from cli_agent_orchestrator.services import frozen_run_memory, launch_guard, terminal_service
 from cli_agent_orchestrator.services.provider_error_classifier import (
     classify_provider_error,
+    needs_rendered_context,
 )
 from cli_agent_orchestrator.services.status_monitor import status_monitor
 from cli_agent_orchestrator.services.step_fingerprint import StepCallFields, compute
@@ -874,7 +875,14 @@ async def run_agent_step(
     # confirm the line is provider chrome rather than a marker-owned answer.
     provider_error = classify_provider_error(launched_provider, last_message)
     if provider_error is not None:
-        script_output = await asyncio.to_thread(terminal_service.get_output_context, terminal_id)
+        # A family told apart by its column needs a rendered read; cursor moves
+        # in the raw stream hide the column (Codex Daybreak).
+        read_context = (
+            terminal_service.get_rendered_output_context
+            if needs_rendered_context(launched_provider, provider_error.slug)
+            else terminal_service.get_output_context
+        )
+        script_output = await asyncio.to_thread(read_context, terminal_id)
         provider_error = classify_provider_error(
             launched_provider, last_message, script_output=script_output
         )

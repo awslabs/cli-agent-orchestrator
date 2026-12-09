@@ -188,6 +188,15 @@ describe('API wrapper', () => {
     )
   })
 
+  it('sendInput opts into the waiting guard only when requested', async () => {
+    mockResponse({ success: true })
+    await api.sendInput('t1', 'hello', true)
+    expect(mockFetch).toHaveBeenCalledWith(
+      expect.stringContaining('/terminals/t1/input?message=hello&refuse_if_waiting=true'),
+      expect.objectContaining({ method: 'POST' }),
+    )
+  })
+
   it('getTerminalOutput fetches with mode', async () => {
     mockResponse({ output: 'test output', mode: 'last' })
     const result = await api.getTerminalOutput('t1', 'last')

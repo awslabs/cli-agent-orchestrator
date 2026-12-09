@@ -6549,6 +6549,7 @@ def dispatch_input(
     orchestration_type: OrchestrationType | None = None,
     redelivery: bool = False,
     frozen_memory: str | None = None,
+    refuse_if_waiting: bool = False,
 ) -> int:
     """Send input to terminal via tmux paste buffer and return its dispatch boundary.
 
@@ -6613,8 +6614,14 @@ def dispatch_input(
         provider = provider_manager.get_provider(terminal_id)
         orchestration_value = _orchestration_value(orchestration_type)
 
-        if provider:
+        if provider or refuse_if_waiting:
             current_status = status_monitor.get_status(terminal_id)
+
+            if refuse_if_waiting and current_status == TerminalStatus.WAITING_USER_ANSWER:
+                raise TerminalInputBlockedError(
+                    f"Terminal {terminal_id} is waiting for a user answer.",
+                    reason=TerminalInputBlockedReason.WAITING_USER_ANSWER,
+                )
 
             # Guard: refuse to type into a terminal whose provider process has
             # exited. Without this check, queued messages would be pasted into
@@ -6892,6 +6899,24 @@ def get_output_context(terminal_id: str) -> Optional[str]:
         return get_backend().get_history(metadata["tmux_session"], metadata["tmux_window"])
     except Exception as exc:  # noqa: BLE001 — classifier context is best-effort
         logger.debug("get_output_context: %s unavailable: %s", terminal_id, exc)
+        return None
+
+
+def get_rendered_output_context(terminal_id: str) -> Optional[str]:
+    """Return a rendered pane read for classifying provider-owned errors.
+
+    :func:`get_output_context` prefers the raw buffer, where cursor moves stand
+    in for a row's indent. Families told apart by their column
+    (``needs_rendered_context``) are judged on the rendered history instead.
+    Best-effort: ``None`` means don't classify.
+    """
+    try:
+        metadata = get_terminal_metadata(terminal_id)
+        if not metadata:
+            return None
+        return get_backend().get_history(metadata["tmux_session"], metadata["tmux_window"])
+    except Exception as exc:  # noqa: BLE001 — classifier context is best-effort
+        logger.debug("get_rendered_output_context: %s unavailable: %s", terminal_id, exc)
         return None
 
 

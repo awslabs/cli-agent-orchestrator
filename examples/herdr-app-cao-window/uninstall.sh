@@ -122,6 +122,7 @@ if [ -n "$APP_COPY" ]; then
         echo "uninstall: note: left $APP_COPY in place: a Herdr update replaced the copy with a Herdr bundle, which is not the copy install.sh made; delete it yourself if you do not want it" >&2
     elif [ -e "$APP_COPY" ] || [ -L "$APP_COPY" ]; then
         app_copy_is_ours "$APP_COPY" || die 1 "$APP_COPY is no longer a copy install.sh made; it was left in place, and so was the window's home"
+        app_copy_unlock "$APP_COPY"      # the copy is flagged against Herdr's updater; a flagged folder cannot be removed
         rm -r -- "$APP_COPY" || die 1 "cannot remove $APP_COPY; the window's home was left in place, fix that and run uninstall again"
         echo "uninstall: removed $APP_COPY"
     else

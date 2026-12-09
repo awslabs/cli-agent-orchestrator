@@ -27,6 +27,18 @@ beforeEach(() => {
 afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.useRealTimers() })
 
 for (const view of ['Home', 'Agents']) {
+  describe(`${view} quick send`, () => {
+    it('opts into waiting refusal and directs the user to open the agent', async () => {
+      const send = vi.spyOn(api, 'sendInput').mockRejectedValue(Object.assign(new Error('waiting'), { status: 409, kind: 'terminal_waiting_for_answer' }))
+      render(view === 'Home' ? <DashboardHome onNavigate={vi.fn()} /> : <AgentPanel />)
+      await screen.findByText('Original responsibility')
+      fireEvent.click(screen.getByText('Message agent...'))
+      fireEvent.change(screen.getByPlaceholderText('Type a message...'), { target: { value: '3' } })
+      fireEvent.keyDown(screen.getByPlaceholderText('Type a message...'), { key: 'Enter' })
+      await waitFor(() => expect(send).toHaveBeenCalledWith('abcd1234', '3', true))
+      expect(useStore.getState().snackbar?.message).toContain('open it to answer')
+    })
+  })
   describe(`${view} descriptions`, () => {
     it('renders, saves, clears and revalidates the confirmed value', async () => {
       render(view === 'Home' ? <DashboardHome onNavigate={vi.fn()} /> : <AgentPanel />)
