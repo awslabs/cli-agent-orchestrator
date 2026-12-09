@@ -24,7 +24,7 @@ _DEFAULTS = {
 
 _BOOL_TRUE_VALUES = frozenset({"1", "true", "yes", "on"})
 _BOOL_FALSE_VALUES = frozenset({"0", "false", "no", "off"})
-# Single source for every ``memory.injection.*`` flag and its safe fallback.
+# Defaults for the three v1 injection flags; v2 settings are resolved separately.
 MEMORY_INJECTION_DEFAULTS = {
     "clear_on_empty": True,
     "v1_fixes": True,
@@ -1461,6 +1461,10 @@ def set_memory_setting(key: str, value: Any) -> Dict[str, Any]:
         ``injection.clear_on_empty`` (bool) — replace stale provider blocks on empty retrieval.
         ``injection.v1_fixes`` (bool) — enable injection traversal and clipping fixes.
         ``injection.write_project_files`` (bool) — opt-in provider project-file writes.
+        ``injection.mode`` (str) — ``v1`` or opt-in ``v2``.
+        ``injection.budget_chars`` (dict) — per-provider character budgets.
+        ``injection.pinned_rules`` (list) — up to six single-line operator rules.
+        ``injection.lessons`` (bool) — include feedback in v2.
         ``ranking.default_sort`` (str) — ``recency`` or ``bm25`` query recall default.
         ``non_accessing_inspection`` (bool) — operator reads without access bumps.
         ``parser.lenient`` (bool) — parse valid native topics without canonical timestamps.
