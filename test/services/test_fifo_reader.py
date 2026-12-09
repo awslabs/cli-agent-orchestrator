@@ -443,7 +443,7 @@ class TestReaderLoopCoalescing:
 
             # Simulate spinner-frame bursts: 10 tiny writes within one window,
             # separated by short pauses that mimic ~100Hz TUI redraws.
-            wfd = os.open(fifo_path, os.O_WRONLY | os.O_NONBLOCK)
+            wfd = _open_writer(fifo_path)
             try:
                 for i in range(10):
                     os.write(wfd, f"frame-{i}".encode())
@@ -503,7 +503,7 @@ class TestReaderLoopCoalescing:
 
             # One write, then long silence — the coalesce timer must trigger
             # a flush without needing a follow-up write.
-            wfd = os.open(fifo_path, os.O_WRONLY | os.O_NONBLOCK)
+            wfd = _open_writer(fifo_path)
             try:
                 os.write(wfd, b"lonely-chunk")
                 # Wait well beyond the coalesce window.
@@ -1283,8 +1283,9 @@ class TestConcurrencyRaces:
         real_monotonic = time.monotonic
 
         def blocking_monotonic():
-            entered_write_section.set()
-            release_write_section.wait(timeout=2.0)
+            if threading.current_thread() is reader:
+                entered_write_section.set()
+                release_write_section.wait(timeout=2.0)
             return real_monotonic()
 
         with (
@@ -1302,7 +1303,7 @@ class TestConcurrencyRaces:
             reader.start()
             time.sleep(0.1)  # let the reader open its fds
 
-            wfd = os.open(fifo_path, os.O_WRONLY | os.O_NONBLOCK)
+            wfd = _open_writer(fifo_path)
             try:
                 os.write(wfd, b"x")
                 assert entered_write_section.wait(timeout=2.0), (
