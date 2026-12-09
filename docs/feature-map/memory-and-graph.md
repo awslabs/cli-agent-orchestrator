@@ -1,9 +1,15 @@
 # memory-and-graph
 
+Code citations in this partial entry were checked against commit
+`0aeefe5e8d0b295701c6a1d9a5fdbbf5798f6b03`. Relationship editing and vault
+operations are not covered by this drive step.
+
 ## What exists
 
-`services/memory_service.py` stores and recalls scoped wiki notes. The native OKF
-archive backend exports and imports bundles; `services/memory_archive/claude_code_auto_memory.py`
+`src/cli_agent_orchestrator/services/memory_service.py:1062` stores scoped wiki notes.
+The native OKF archive backend exports and imports bundles
+(`src/cli_agent_orchestrator/services/memory_archive/okf.py:193`);
+`src/cli_agent_orchestrator/services/memory_archive/claude_code_auto_memory.py:108`
 imports direct Claude Code auto-memory notes without writing back to the provider.
 Vault-bound notes use the configured vault instead of native wiki files. See
 [the memory guide](../memory.md) for scopes, eligibility and relationship details.
@@ -25,17 +31,36 @@ cao memory import ./provider-notes --format claude_code_auto_memory --scope glob
 cao memory import ./provider-notes --format claude_code_auto_memory --scope global
 ```
 
-The first run reports `would_import` without writing. The second reports
-`imported`. These commands were exercised against a synthetic note in an
-isolated test home.
+Captured stdout in an initialized isolated home with a synthetic `tip.md`:
+
+```text
+DRY RUN — nothing written: ./provider-notes -> scope global
+  imported: 1  replaced: 0  merged: 0  skipped (conflict): 0  rejected: 0
+  see-also links dropped: 0  bodies escaped: 0  timestamps clamped: 0
+  parsed: 1  duplicates: 0  skipped (file count limit exceeded): 0
+  tip.md: would_import (origin=provider_import)
+Imported: ./provider-notes -> scope global
+  imported: 1  replaced: 0  merged: 0  skipped (conflict): 0  rejected: 0
+  see-also links dropped: 0  bodies escaped: 0  timestamps clamped: 0
+  parsed: 1  duplicates: 0  skipped (file count limit exceeded): 0
+  tip.md: imported (origin=provider_import)
+```
 
 ## What usually lies
 
-An OKF export of a provider import contains `provider-import`. Re-importing
-as a new key or with `--conflict replace` strips that tag with a warning and creates
-ordinary memory; merging into an existing import retains the tag and provenance.
-A successful replace creates a new note with a new row ID and zeroed access history,
-clears its provenance, and purges its typed relationships; a rejected replace must
-leave all of those intact. The provider importer
-reports how many files it skipped beyond the 500-file limit, while retaining
-the first 500 as its candidate set.
+- **Symptom:** An unused imported note does not appear in first-message context.
+  **Cause:** The start-note gate checks source provenance and access history.
+  **Fix:** Explicitly recall the note before expecting it in context
+  (`src/cli_agent_orchestrator/services/memory_provider_import_policy.py:22`,
+  `src/cli_agent_orchestrator/services/memory_service.py:5992`).
+- **Symptom:** Re-importing an OKF export of a provider note can remove its reserved
+  tag. **Cause:** OKF strips the tag on a new key or replace, but merge into a
+  genuine import retains provenance. **Fix:** Choose the intended conflict policy
+  rather than expecting an OKF import to reconstruct provider identity
+  (`src/cli_agent_orchestrator/services/memory_archive/okf.py:338`,
+  `docs/memory.md:832`). A successful replace starts a new note, losing access
+  history and typed relationships (`src/cli_agent_orchestrator/services/memory_service.py:5655`).
+- **Symptom:** A directory with more than 500 candidate notes imports fewer than
+  its file count. **Cause:** The importer limits direct candidate notes and skips
+  `MEMORY.md`. **Fix:** Check the skipped-limit field and split the batch
+  (`src/cli_agent_orchestrator/services/memory_archive/claude_code_auto_memory.py:156`).
