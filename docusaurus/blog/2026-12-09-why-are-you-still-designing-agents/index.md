@@ -5,11 +5,9 @@ tags: [deep-dive, case-study]
 description: "My conductor created 52 short-lived agents in about three hours, and I designed none of them. Why I stopped writing agents, and how CAO's ephemeral agents let the conductor do it inside limits I set."
 ---
 
-Why are you still designing agents?
+I had a folder of agent profiles: a reviewer, a fixer, a "careful" reviewer, a fixer that was allowed to push. Each one had its own tool list, its own model, its own prompt I'd tuned by hand. Every new kind of job meant a new profile, or another flag on an old one.
 
-I ask because I was. I had a folder of agent profiles: a reviewer, a fixer, a "careful" reviewer, a fixer that was allowed to push. Each one had its own tool list, its own model, its own prompt I'd tuned by hand. Every new kind of job meant a new profile, or another flag on an old one.
-
-On 9 December, in about three hours, my conductor created 52 agents. Builders, fixers, reviewers, re-reviewers, publishers, an analyst, an architect, the writer helping with this post. I designed none of them. Each one was written for a single job, launched once, and is gone when that job is done.
+On 9 December, in about three hours, my conductor created 52 agents. Builders, fixers, reviewers, re-reviewers, publishers, an analyst, an architect, the writer helping with this post. I designed none of them. Each one was written for a single job, launched once, and is meant to be gone when that job is done.
 
 That feature is called **ephemeral agents** in [CAO](https://github.com/awslabs/cli-agent-orchestrator), the open-source CLI agent orchestrator. It's experimental and off by default, and I'll say exactly what that means at the end. But I think the idea behind it matters more than the feature, so let's start there.
 
@@ -44,21 +42,21 @@ Then it launches the agent with CAO's usual `assign` or `handoff`, the same call
 
 "Let the conductor write agents" sounds like the opposite of safe. An agent writing agents is how you get the sprawl you were trying to escape. This is where the design does the work, because the limits are set by me, not by the conductor:
 
-- **A subset of the conductor's own tools.** The child's tools come from a short list (read files, list files, write files, run a shell, fetch from the web), and only from what the conductor itself is allowed. With no tools named, it gets read and list only. Every helper also gets CAO's own MCP server, which is how it reports back.
+- **A subset of the conductor's own tools.** An ephemeral agent's tools come from a short list (read files, list files, write files, run a shell, fetch from the web), and only from what the conductor itself is allowed. With no tools named, it gets read and list only. Every ephemeral agent also gets CAO's own MCP server, which is how it reports back.
 - **One launch per agent.** Each name launches once. You can't save it and reuse it next week. Next week's job gets its own agent.
 - **No children.** An ephemeral agent can't create ephemeral agents. It can't delegate through CAO either, unless I turn that on.
-- **No side quests.** On Claude Code, a helper never gets Claude Code's own subagents, its `Monitor` watcher, its native skills, or a dialog that waits for a person. It's a one-shot worker: the end of its turn is its answer. If it has a question, it asks the conductor.
+- **No side quests.** On Claude Code, an ephemeral agent never gets Claude Code's own subagents, its `Monitor` watcher, its native skills, or a dialog that waits for a person. It's a one-shot worker: the end of its turn is its answer. If it has a question, it asks the conductor.
 - **A checked brief.** The brief has a size limit and is checked for secrets before anything is written to disk.
 
 That's the shift for me. With an employee-style agent, I trust it because I wrote a careful prompt. With a process-style agent, I trust it because of what it **can't** do, and because it's only around for one job.
 
-CAO is honest about where those limits are enforced. On Claude Code (and Kiro) the tool list is **hard**: the CLI refuses tools outside it. On Codex it's **advisory**: Codex is told the list but not stopped. And none of this is an operating-system boundary. The child runs as the same user I do. The docs have a plain [honesty statement](https://github.com/awslabs/cli-agent-orchestrator/blob/main/docs/ephemeral-agents.md#honesty-statement) listing what is and isn't promised. I'd rather know that than guess.
+CAO is honest about where those limits are enforced. On Claude Code (and Kiro) the tool list is **hard**: the CLI refuses tools outside it. On Codex it's **advisory**: Codex is told the list but not stopped. And none of this is an operating-system boundary. An ephemeral agent runs as the same user I do, so one with a shell or write access can call CAO's HTTP API or edit `settings.json`. These limits bind through CAO's own tools only. The docs have a plain [honesty statement](https://github.com/awslabs/cli-agent-orchestrator/blob/main/docs/ephemeral-agents.md#honesty-statement) listing what is and isn't promised. I'd rather know that than guess.
 
 ## Sized to the job
 
 An employee gets one salary. A process should get exactly the resources its job needs.
 
-Each ephemeral agent gets a **model tier** (`small`, `medium` or `large`) and an **effort** (`low`, `medium` or `high`). The conductor can name them. A final re-review before I'm asked to approve? Large model, high effort. A one-line comment post? There's no reason to pay for large.
+Each ephemeral agent can get a **model tier** (`small`, `medium` or `large`) and an **effort** (`low`, `medium` or `high`). The conductor can name them. If it doesn't, the defaults come from my settings (`default_tier` and `default_effort`); with none set, no model or effort is chosen for the agent. A final re-review before I'm asked to approve? Large model, high effort. A one-line comment post? There's no reason to pay for large.
 
 Or the conductor can say `auto`, and a **decider** sizes the agent at launch. As the operator, I set the floor and the ceiling. The decider's answer is capped inside them. If it's unsure, slow, or answers something outside the set, the agent runs on my default instead. The decider sees the task, the purpose and the conductor's short description, but never the brief. And it never chooses the tools, or whether an agent gets created at all.
 
@@ -70,7 +68,7 @@ The last part of the process model is the exit.
 
 A created agent that never launches expires after 15 minutes by default. A sweep runs when CAO's server starts and then every five minutes. It collects expired agents, agents whose creator is gone, and agents whose terminal disappeared, and deletes their files. What stays is an **audit record** of each agent: what was asked for, and what it launched with. It's kept for 14 days by default.
 
-So I don't have to remember to clean up, and I can still answer "what exactly ran yesterday, with which tools?" a week later.
+A worker launched with `handoff` is removed when it succeeds. One launched with `assign` stays until the conductor deletes its terminal, because the sweep never touches a launched agent whose terminal still exists. I can still answer "what exactly ran yesterday, with which tools?" a week later.
 
 ## The numbers
 
@@ -95,7 +93,7 @@ One pull request shows the pattern best. A change to CAO's Web UI went through *
 
 ![You set the limits once. The conductor writes one agent per job, launches it once, checks its answer, and the agent is gone; only an audit record stays](./ephemeral-lifecycle.svg)
 
-The publishers deserve a note. The rule that nothing reaches GitHub without my yes belongs to my setup, not to CAO. Usually that's a tap on my phone; for routine fix pushes and merging main into my own pull requests, it's a standing OK I gave in advance (3 of the 13 publishers). Ephemeral agents just make it easy to keep: the agent that can push exists for one push, after one yes, and then it's gone.
+The publishers deserve a note. The rule that nothing reaches GitHub without my yes belongs to my setup, not to CAO. Usually that's a tap on my phone; for routine fix pushes and merging main into my own pull requests, it's a standing OK I gave in advance (3 of the 13 publishers). That yes is the conductor's rule, not a capability limit: any ephemeral agent with a shell, and every Codex one, could also push with my credentials. Ephemeral agents just make the rule easy to keep: the publisher exists for one push, after one yes.
 
 ## Where it stands
 
@@ -114,7 +112,7 @@ I don't think agents are losing their appeal because they got worse. I think we 
 
 Treat them like processes instead. Give the job to the agent that knows the job. Keep for yourself the one part that should stay human, which is deciding the limits.
 
-You set the limits. The conductor hires an agent for each job, and lets it go when the job is done.
+You set the limits. The conductor starts one agent per job and lets it exit.
 
 ## Links
 
@@ -128,4 +126,4 @@ You set the limits. The conductor hires an agent for each job, and lets it go wh
 Stan Fan (`fanhongy`) is a Solutions Architect at AWS. He works with teams on agentic
 systems and developer tooling, with a particular interest in how agents accumulate and reuse
 context reliably across sessions, models, and tools, without turning memory into an
-unbounded transcript.
+unbounded transcript. I run the conductor setup described in this post, and I opened CAO's follow-up issues for ephemeral agents (#1079, #1080).

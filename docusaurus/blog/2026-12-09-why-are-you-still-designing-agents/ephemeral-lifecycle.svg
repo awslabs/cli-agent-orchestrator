@@ -19,7 +19,7 @@
   </defs>
 
   <rect width="1000" height="520" fill="#ffffff"/>
-  <text class="eyebrow" x="40" y="36">YOU SET THE LIMITS. THE CONDUCTOR HIRES ONE AGENT PER JOB.</text>
+  <text class="eyebrow" x="40" y="36">YOU SET THE LIMITS. THE CONDUCTOR STARTS ONE AGENT PER JOB.</text>
 
   <rect x="40" y="60" width="920" height="70" rx="14" fill="#f8fafc" stroke="#94a3b8" stroke-width="2" stroke-dasharray="6 4"/>
   <text class="box-title" x="60" y="88">You, once: the limits</text>
