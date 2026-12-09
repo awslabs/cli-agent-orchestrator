@@ -91,4 +91,5 @@ Actual isolated output:
   (`src/cli_agent_orchestrator/services/script_runner.py:615`). **Fix:** treat this
   check as advisory, not as an authorization boundary, and keep the feature off
   unless the operator accepts the documented limitations
-  (`src/cli_agent_orchestrator/services/ephemeral_service.py:772`).
+  (`src/cli_agent_orchestrator/services/ephemeral_service.py:775`;
+  [operator settings](../ephemeral-agents.md#operator-settings)).
