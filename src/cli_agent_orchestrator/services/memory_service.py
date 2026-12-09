@@ -5769,6 +5769,7 @@ class MemoryService:
         *,
         collector: Optional[list[Memory]] = None,
         candidate_limit: Optional[int] = None,
+        candidate_query: Optional[str] = None,
     ) -> str:
         """Build an injection block from explicit caller context.
 
@@ -5872,6 +5873,15 @@ class MemoryService:
                     seen_keys.add(key)
                     deduplicated_entries.append(item)
                 scope_entries = deduplicated_entries
+
+            if candidate_query is not None:
+                from cli_agent_orchestrator.services.memory_injection_v2 import (
+                    select_index_candidates,
+                )
+
+                scope_entries = select_index_candidates(
+                    scope_entries, candidate_query, candidate_limit
+                )
 
             scope_memories: list[Memory] = []
             native_entries = (
@@ -6111,7 +6121,12 @@ class MemoryService:
 
         settings = get_memory_injection_v2_settings()
         collected: list[Memory] = []
-        self.get_memory_context(terminal_context, collector=collected, candidate_limit=512)
+        self.get_memory_context(
+            terminal_context,
+            collector=collected,
+            candidate_limit=48,
+            candidate_query=task_description[:1000],
+        )
 
         def enrich(memories: list[Memory]) -> None:
             identities = {

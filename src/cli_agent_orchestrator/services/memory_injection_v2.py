@@ -13,6 +13,22 @@ PREAMBLE = (
 )
 _TOKEN = re.compile(r"[a-z0-9]+")
 _UNSAFE = re.compile(r"[<>\x00-\x1f\x7f]")
+_DELIMITER_NAME = re.compile(r"cao-memory", re.IGNORECASE)
+
+
+def select_index_candidates(entries: Sequence[Any], task: str, limit: int) -> list[Any]:
+    """Bound wiki reads while retaining older topic-key matches from the full index."""
+    tokens = set(_TOKEN.findall(task.lower()))
+    recent_count = min(24, limit)
+    recent = list(entries[:recent_count])
+    if not tokens:
+        return recent
+    older = [
+        (len(tokens.intersection(_TOKEN.findall(entry[2]["key"].lower()))), entry)
+        for entry in entries[recent_count:]
+    ]
+    older.sort(key=lambda item: -item[0])
+    return recent + [entry for matches, entry in older if matches][: limit - recent_count]
 
 
 def imported_unused(memory: Any) -> bool:
@@ -32,7 +48,12 @@ def _eligible(memory: Any) -> bool:
 
 def _safe_line(value: str, *, limit: int = 125) -> str:
     normalized = unicodedata.normalize("NFKC", value.splitlines()[0] if value else "")
-    normalized = "".join(char for char in normalized if unicodedata.category(char) != "Cf")
+    normalized = "".join(
+        char
+        for char in normalized
+        if unicodedata.category(char) != "Cf" and char not in "\u115f\u1160\u3164"
+    )
+    normalized = _DELIMITER_NAME.sub("cao memory", normalized)
     cleaned = _UNSAFE.sub(" ", normalized)
     cleaned = " ".join(cleaned.split())
     return cleaned[:limit].rstrip()

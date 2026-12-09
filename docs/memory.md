@@ -817,8 +817,10 @@ a reference-data preamble, up to six explicit standing rules, eight short hooks
 ranked against the first 1,000 characters of the task, up to two related notes,
 and an optional agent feedback slot (at most five lines and 600 characters).
 For interactive launches without a task, hooks and lessons use access count then
-recency. Ranking considers up to the newest 512 visible notes per scope, rather
-than just the first 24; older notes beyond that bound are not considered.
+recency. V2 reads at most 48 indexed native notes per scope: the newest 24
+and up to 24 older notes whose topic keys match task words. This keeps
+startup reads bounded even in large stores; older body-only matches without
+matching keys may not be selected. Vault candidates remain independently capped.
 Related notes follow active `relates_to` edges, falling back to legacy
 `related_keys`, even when lifecycle checks are disabled. Cross-key supersede
 exclusion requires `memory.lifecycle.enabled=true`.
