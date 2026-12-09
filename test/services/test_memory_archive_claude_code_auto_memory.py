@@ -101,6 +101,16 @@ def test_frontmatter_fields_cannot_forge_section_header(svc, source):
         assert "_Imported from Claude Code auto-memory" in text
 
 
+def test_control_characters_in_filename_cannot_forge_entry(svc, source):
+    filename = "x\n## 2099-01-01T00:00:00Z\ny.md"
+    (source / filename).write_text("---\nname: safe-note\n---\nSafe body\n", encoding="utf-8")
+    report = import_notes(svc, source)
+    assert report.imported == 0
+    assert report.rejected == 1
+    assert report.errors[filename] == "unsafe filename"
+    assert not svc.get_wiki_path("global", None, "safe-note").exists()
+
+
 def test_hardlink_is_rejected(svc, source, tmp_path):
     outside = tmp_path / "outside.md"
     outside.write_text("Synthetic external note", encoding="utf-8")

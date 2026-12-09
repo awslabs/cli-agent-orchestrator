@@ -6,6 +6,7 @@ import asyncio
 import os
 import re
 import stat
+import unicodedata
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Optional
@@ -162,6 +163,12 @@ class ClaudeCodeAutoMemoryBackend(MemoryArchiveBackend):
                     self._reject(report, name, "file count limit exceeded")
                     break
                 try:
+                    if any(
+                        unicodedata.category(character).startswith("C")
+                        or character in "\u2028\u2029"
+                        for character in name
+                    ):
+                        raise ValueError("unsafe filename")
                     descriptor = os.open(
                         name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=root_fd
                     )
@@ -226,10 +233,10 @@ class ClaudeCodeAutoMemoryBackend(MemoryArchiveBackend):
                     if not isinstance(title, str):
                         raise ValueError("invalid name")
                     title, _ = OkfArchiveBackend._escape_structural_markers(title.strip())
-                    body = (
-                        f"_Imported from Claude Code auto-memory (provider_import): {name}_\n\n"
-                        f"_Provider note: {title}_\n\n{body}"
+                    attribution, _ = OkfArchiveBackend._escape_structural_markers(
+                        f"_Imported from Claude Code auto-memory (provider_import): {name}_"
                     )
+                    body = f"{attribution}\n\n_Provider note: {title}_\n\n{body}"
                     if scan_for_secrets(body):
                         raise ValueError("imported content matched credential pattern")
                     report.parsed += 1
