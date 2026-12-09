@@ -326,14 +326,23 @@ def test_ordinary_store_cannot_claim_or_remove_import_tag(svc, source):
 def test_ordinary_update_preserves_imported_tag_and_provenance(svc, source):
     note(source, "fresh", "Imported guidance")
     import_notes(svc, source)
-    updated = asyncio.run(svc.store("Updated guidance", scope="global", key="fresh", tags="other"))
+    updated = asyncio.run(
+        svc.store(
+            "Updated guidance",
+            scope="global",
+            key="fresh",
+            tags="other",
+            terminal_context={"provider": "codex", "terminal_id": "worker-test"},
+        )
+    )
     assert "provider-import" in updated.tags.split(",")
     path = svc.get_wiki_path("global", None, "fresh")
     assert "Updated guidance" in path.read_text()
-    assert "tags: other,provider-import -->" in path.read_text()
+    assert "tags: provider-import,other -->" in path.read_text()
     with svc._get_db_session() as db:
         row = db.query(MemoryMetadataModel).filter_by(key="fresh").one()
         assert row.source_provider == "claude_code"
+        assert row.source_terminal_id is None
 
 
 def test_imported_update_can_be_undone_without_losing_tag(svc, source, monkeypatch):
@@ -364,6 +373,89 @@ def test_store_rejects_import_tag_header_marker(svc, tags):
         asyncio.run(svc.store("Ordinary", scope="global", key="ordinary", tags=tags))
 
 
+@pytest.mark.parametrize(
+    "tags",
+    [
+        "a-->,provider-import -->",
+        "a-->b,provider-import -->c",
+        "a\n| tags: provider-import",
+        "a\n| tags: provider-import -->",
+    ],
+)
+def test_store_rejects_hidden_import_tag(svc, tags):
+    with pytest.raises(ValueError, match="reserved|header marker"):
+        asyncio.run(svc.store("Ordinary", scope="global", key="ordinary", tags=tags))
+
+
+@pytest.mark.parametrize("tags", ["x -->", "keep -->,other", "a|b"])
+def test_ordinary_tags_without_import_word_remain_visible(svc, tags):
+    asyncio.run(svc.store("Ordinary guidance", scope="global", key="ordinary", tags=tags))
+    context = {"terminal_id": "test-terminal", "cwd": str(Path(svc.base_dir))}
+    assert "Ordinary guidance" in svc.get_memory_context(context)
+
+
+@pytest.mark.parametrize("tags", ["x\ny", "x\u2028y", "x -->"])
+def test_imported_update_refuses_header_breaks_and_keeps_provenance(svc, source, tags):
+    note(source, "fresh", "Imported guidance")
+    import_notes(svc, source)
+    context = {"terminal_id": "test-terminal", "cwd": str(Path(svc.base_dir))}
+    with pytest.raises(ValueError, match="tags"):
+        asyncio.run(
+            svc.store(
+                "Agent correction",
+                scope="global",
+                key="fresh",
+                tags=tags,
+                terminal_context={"provider": "codex"},
+            )
+        )
+    path = svc.get_wiki_path("global", None, "fresh")
+    assert "tags: provider-import -->" in path.read_text()
+    with svc._get_db_session() as db:
+        row = db.query(MemoryMetadataModel).filter_by(key="fresh").one()
+        assert row.source_provider == "claude_code"
+        assert "provider-import" in row.tags.split(",")
+    assert "Imported guidance" not in svc.get_memory_context(context)
+    updated = asyncio.run(
+        svc.store(
+            "Second edit",
+            scope="global",
+            key="fresh",
+            tags="",
+            terminal_context={"provider": "codex"},
+        )
+    )
+    assert "provider-import" in updated.tags.split(",")
+    assert "tags: provider-import -->" in path.read_text()
+    with svc._get_db_session() as db:
+        row = db.query(MemoryMetadataModel).filter_by(key="fresh").one()
+        assert row.source_provider == "claude_code"
+        assert "provider-import" in row.tags.split(",")
+    assert "Second edit" not in svc.get_memory_context(context)
+
+
+def test_imported_row_retains_tag_when_header_loses_it(svc, source):
+    note(source, "fresh", "Imported guidance")
+    import_notes(svc, source)
+    path = svc.get_wiki_path("global", None, "fresh")
+    path.write_text(path.read_text().replace("tags: provider-import -->", "tags: other -->", 1))
+    updated = asyncio.run(
+        svc.store(
+            "Agent correction",
+            scope="global",
+            key="fresh",
+            tags="",
+            terminal_context={"provider": "codex"},
+        )
+    )
+    assert "provider-import" in updated.tags.split(",")
+    assert "tags: provider-import -->" in path.read_text()
+    with svc._get_db_session() as db:
+        assert db.query(MemoryMetadataModel).filter_by(key="fresh").one().source_provider == (
+            "claude_code"
+        )
+
+
 def test_spaced_filename_key(svc, source):
     note(source, "Foo Bar", "Distinct note")
     report = import_notes(svc, source)
@@ -390,6 +482,27 @@ def test_exact_filename_wins_collision_and_dry_run_matches(svc, source):
         == ("skip_key_collision: foo-bar (with foo-bar.md)")
     )
     assert preview.duplicates == actual.duplicates == 0
+
+
+def test_exact_ascii_slug_wins_over_lossy_unicode_filename(svc, source):
+    note(source, "Café", "A distinct provider note")
+    note(source, "caf", "Another distinct provider note")
+    preview = import_notes(svc, source, dry_run=True)
+    actual = import_notes(svc, source)
+    assert preview.actions["caf.md"] == "would_import"
+    assert actual.actions["caf.md"] == "imported"
+    assert (
+        preview.actions["Café.md"]
+        == actual.actions["Café.md"]
+        == ("skip_key_collision: caf (with caf.md)")
+    )
+
+
+def test_native_db_key_without_wiki_file_still_blocks_import(svc, source):
+    asyncio.run(svc.store("Unrelated existing note", scope="global", key="missing"))
+    svc.get_wiki_path("global", None, "missing").unlink()
+    note(source, "missing", "A distinct provider note")
+    assert import_notes(svc, source).actions["missing.md"] == "skip_same_key"
 
 
 def test_wikilink_creates_existing_p4_content_edge(svc, source, monkeypatch):

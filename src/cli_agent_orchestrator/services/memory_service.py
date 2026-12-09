@@ -1091,7 +1091,11 @@ class MemoryService:
             has_provider_import_tag,
         )
 
-        if "-->" in tags and has_provider_import_tag(tags.split("-->", 1)[0]):
+        if (
+            not _allow_provider_import
+            and "provider-import" in tags.lower()
+            and ("-->" in tags or len(tags.splitlines()) > 1)
+        ):
             raise ValueError("tags cannot contain a provider-import header marker")
         from cli_agent_orchestrator.services.settings_service import get_vault_config
         from cli_agent_orchestrator.services.vault.binding import (
@@ -1104,6 +1108,8 @@ class MemoryService:
         if vault_config.enabled:
             scope_binding = resolve(scope, scope_id, vault_config=vault_config)
             if isinstance(scope_binding, VaultBinding):
+                if not _allow_provider_import and has_provider_import_tag(tags):
+                    raise ValueError("provider-import is a reserved tag")
                 vault = next(
                     (item for item in vault_config.vaults if item.id == scope_binding.vault_id),
                     None,
@@ -1175,10 +1181,36 @@ class MemoryService:
                 existing_content = wiki_path.read_text(encoding="utf-8")
                 if not _allow_provider_import:
                     imported_header = _topic_header_match(existing_content.split("\n## ", 1)[0])
-                    if imported_header and has_provider_import_tag(imported_header.group("tags")):
-                        if not has_provider_import_tag(tags):
-                            tags = normalize_memory_tags(f"{tags},provider-import")
-                        imported_update = True
+                    imported_update = bool(
+                        imported_header and has_provider_import_tag(imported_header.group("tags"))
+                    )
+                    if not imported_update:
+                        from cli_agent_orchestrator.clients.database import MemoryMetadataModel
+
+                        with self._get_db_session() as db:
+                            row = (
+                                db.query(MemoryMetadataModel)
+                                .filter_by(
+                                    key=key, scope=scope, scope_id=scope_id, source_kind="native"
+                                )
+                                .first()
+                            )
+                            imported_update = bool(
+                                row
+                                and row.source_provider == "claude_code"
+                                and has_provider_import_tag(row.tags)
+                            )
+                    if imported_update:
+                        if "-->" in tags or len(tags.splitlines()) > 1:
+                            raise ValueError("imported memory tags cannot contain header breaks")
+                        tags = normalize_memory_tags(
+                            "provider-import,"
+                            + ",".join(
+                                part
+                                for part in tags.split(",")
+                                if part.lower() != "provider-import"
+                            )
+                        )
                     elif has_provider_import_tag(tags):
                         raise ValueError("provider-import is a reserved tag")
                 if (
@@ -1393,6 +1425,8 @@ class MemoryService:
             if terminal_context:
                 source_provider_in_ctx = terminal_context.get("provider")
                 source_terminal_id_in_ctx = terminal_context.get("terminal_id")
+            if imported_update:
+                source_provider_in_ctx = "claude_code"
             try:
                 self._upsert_metadata(
                     key=key,
@@ -1443,6 +1477,8 @@ class MemoryService:
         if terminal_context:
             source_provider = terminal_context.get("provider")
             source_terminal_id = terminal_context.get("terminal_id")
+        if imported_update:
+            source_provider = "claude_code"
 
         memory = Memory(
             id=memory_id,

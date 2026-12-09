@@ -136,14 +136,21 @@ class ClaudeCodeAutoMemoryBackend(MemoryArchiveBackend):
             filenames_by_key: dict[str, list[str]] = {}
             for name in entries:
                 filename_key = name[:-3].lower().replace("_", "-").replace(" ", "-")
-                filenames_by_key.setdefault(filename_key, []).append(name)
-            entries.sort(
-                key=lambda name: (
-                    filenames_by_key[name[:-3].lower().replace("_", "-").replace(" ", "-")][0],
-                    name[:-3] != name[:-3].lower().replace("_", "-").replace(" ", "-"),
-                    name,
-                )
-            )
+                try:
+                    key = self._svc._sanitize_key(filename_key)
+                except ValueError:
+                    continue
+                filenames_by_key.setdefault(key, []).append(name)
+
+            def filename_order(name: str) -> tuple[str, bool, str]:
+                filename_key = name[:-3].lower().replace("_", "-").replace(" ", "-")
+                try:
+                    key = self._svc._sanitize_key(filename_key)
+                except ValueError:
+                    return name, False, name
+                return filenames_by_key[key][0], name[:-3] != key, name
+
+            entries.sort(key=filename_order)
             planned: dict[str, str] = {}
             file_count = 0
             for name in entries:
