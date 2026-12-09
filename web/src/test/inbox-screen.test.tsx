@@ -73,6 +73,61 @@ describe('InboxScreen', () => {
     expect(screen.getByText(/Could not read 1 session/)).toBeInTheDocument()
   })
 
+  it('loads new sessions when the store changes after mount', async () => {
+    useStore.setState({ sessions: [{ id: 'alpha', name: 'alpha', status: 'active' }] })
+    const getSession = vi.spyOn(api, 'getSession').mockImplementation(async name => detail(name, []))
+    render(<InboxScreen onOpenAgent={() => {}} />)
+    await settle()
+    await act(async () => { useStore.setState({ sessions: [
+      { id: 'alpha', name: 'alpha', status: 'active' },
+      { id: 'beta', name: 'beta', status: 'active' },
+    ] }) })
+    await settle()
+    expect(getSession).toHaveBeenCalledWith('beta')
+  })
+
+  it('backs off after a partial read failure', async () => {
+    vi.useFakeTimers()
+    try {
+      const getSession = vi.spyOn(api, 'getSession').mockImplementation(async name => {
+        if (name === 'beta') throw new Error('unavailable')
+        return detail(name, [])
+      })
+      render(<InboxScreen onOpenAgent={() => {}} />)
+      await settle()
+      expect(getSession).toHaveBeenCalledTimes(2)
+      await act(async () => { await vi.advanceTimersByTimeAsync(10_000) })
+      expect(getSession).toHaveBeenCalledTimes(2)
+      await act(async () => { await vi.advanceTimersByTimeAsync(10_000) })
+      expect(getSession).toHaveBeenCalledTimes(4)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('shows a load failure instead of an empty list when every read fails', async () => {
+    vi.spyOn(api, 'getSession').mockRejectedValue(new Error('unavailable'))
+    render(<InboxScreen onOpenAgent={() => {}} />)
+    await settle()
+    expect(screen.getByText('Could not read your agents. It will try again.')).toBeInTheDocument()
+    expect(screen.queryByText(/showing the rest/)).not.toBeInTheDocument()
+    expect(screen.queryByRole('list', { name: 'Agent inboxes' })).not.toBeInTheDocument()
+  })
+
+  it('does not show a false empty state when sessions arrive after mount', async () => {
+    useStore.setState({ sessions: [], connected: false })
+    let resolveDetail!: (value: SessionDetail) => void
+    vi.spyOn(api, 'getSession').mockReturnValue(new Promise(resolve => { resolveDetail = resolve }))
+    render(<InboxScreen onOpenAgent={() => {}} />)
+    await settle()
+    await act(async () => { useStore.setState({ sessions: [{ id: 'alpha', name: 'alpha', status: 'active' }], connected: true }) })
+    await settle()
+    expect(screen.getByText('Loading…')).toBeInTheDocument()
+    expect(screen.queryByText('No agents are running.')).not.toBeInTheDocument()
+    await act(async () => { resolveDetail(detail('alpha', [terminal('alpha', 'dev1', 'developer', 1)])) })
+    expect(screen.getByRole('button', { name: 'developer in alpha: 1 pending message' })).toBeInTheDocument()
+  })
+
   it('says so when there are no agents', async () => {
     useStore.setState({ sessions: [], connected: true })
     const spy = vi.spyOn(api, 'getSession')
