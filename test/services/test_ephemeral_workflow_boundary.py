@@ -3,7 +3,7 @@
 import json
 from pathlib import Path
 from test.services.test_ephemeral_service import CALLER, SPEC, create_store  # noqa: F401
-from unittest.mock import Mock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
@@ -55,6 +55,33 @@ def test_running_step_refused_before_store(create_store, monkeypatch, tier):
     with factory() as db:
         assert db.query(database.EphemeralAgentModel).count() == 0
     assert not (home / "ephemeral").exists()
+
+
+def test_script_recorder_seeds_runtime_refusal(create_store, monkeypatch):
+    service = create_store[0]
+    record_step(monkeypatch, terminal_id=None)
+    monkeypatch.setattr(script_runner.workflow_journal, "begin_step", Mock())
+    recorder = script_runner.make_step_terminal_recorder(
+        {"CAO_WORKFLOW_RUN_ID": "run-one", "CAO_WORKFLOW_STEP_ID": "step-one"}
+    )
+    assert recorder is not None
+    recorder(CALLER, "v2:" + "0" * 64)
+    with pytest.raises(service.EphemeralPolicyError) as err:
+        service.create_ephemeral_agent(SPEC, CALLER)
+    assert err.value.rule == "runtime_ephemeral_disabled_in_workflows"
+
+
+@pytest.mark.asyncio
+async def test_yaml_recorder_seeds_runtime_refusal(create_store, monkeypatch):
+    service = create_store[0]
+    record = record_step(monkeypatch, tier="yaml", terminal_id=None)
+    monkeypatch.setattr(workflow_service, "_record_step_terminal", AsyncMock())
+    recorder = workflow_service._TerminalRecorder(record, Mock(id="step-one"), 1, emit_event=False)
+    recorder(CALLER, "v2:" + "0" * 64)
+    with pytest.raises(service.EphemeralPolicyError) as err:
+        service.create_ephemeral_agent(SPEC, CALLER)
+    assert err.value.rule == "runtime_ephemeral_disabled_in_workflows"
+    await recorder.settle(CALLER)
 
 
 @pytest.mark.parametrize("tier", ["script", "yaml"])
