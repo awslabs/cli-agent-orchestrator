@@ -370,6 +370,21 @@ class OkfArchiveBackend(MemoryArchiveBackend):
         wiki_path = self._svc.get_wiki_path(target_scope, scope_id, key)
         exists = wiki_path.exists()
 
+        if exists and conflict_policy == "skip":
+            report.skipped_conflict += 1
+            return
+
+        try:
+            self._svc._validate_store_request(
+                body, target_scope, memory_type, key, tags, terminal_context
+            )
+            self._svc._assert_no_cross_tier_collision(
+                key, target_scope, scope_id, target_source_kind="native"
+            )
+        except (ValueError, PermissionError) as error:
+            self._reject(report, rel, str(error))
+            return
+
         if stripped_import_tag:
             retains_import = False
             if exists and conflict_policy == "merge":
@@ -395,21 +410,6 @@ class OkfArchiveBackend(MemoryArchiveBackend):
                     )
             if not retains_import:
                 report.warnings[rel] = "reserved provider-import tag removed"
-
-        if exists and conflict_policy == "skip":
-            report.skipped_conflict += 1
-            return
-
-        try:
-            self._svc._validate_store_request(
-                body, target_scope, memory_type, key, tags, terminal_context
-            )
-            self._svc._assert_no_cross_tier_collision(
-                key, target_scope, scope_id, target_source_kind="native"
-            )
-        except (ValueError, PermissionError) as error:
-            self._reject(report, rel, str(error))
-            return
 
         if dry_run:
             # No store()/forget() calls — replicate store()'s D5 clamp rule

@@ -86,6 +86,31 @@ class TestTargetScopeValidation:
 
 
 class TestRoundTrip:
+    def test_reserved_tag_warning_only_for_written_notes(self, svc, backend, bundle, monkeypatch):
+        _run(svc.store("Existing guidance", scope="global", key="already"))
+        for key in ("already", "bad", "fresh"):
+            _write_topic(
+                bundle, key, f"Distinct {key} guidance", fm_extra='tags: ["provider-import"]\n'
+            )
+        original_validate = svc._validate_store_request
+
+        def validate_store(content, scope, memory_type, key, tags, terminal_context, **kwargs):
+            if key == "bad":
+                raise ValueError("synthetic validation rejection")
+            return original_validate(
+                content, scope, memory_type, key, tags, terminal_context, **kwargs
+            )
+
+        monkeypatch.setattr(svc, "_validate_store_request", validate_store)
+        preview = backend.import_bundle(bundle, "global", "skip", True)
+        result = backend.import_bundle(bundle, "global", "skip", False)
+        preview_data, result_data = asdict(preview), asdict(result)
+        preview_data.pop("dry_run")
+        result_data.pop("dry_run")
+        assert preview_data == result_data
+        assert result.skipped_conflict == result.rejected == result.imported == 1
+        assert result.warnings == {"fresh.md": "reserved provider-import tag removed"}
+
     @pytest.mark.parametrize("dry_run", [False, True])
     def test_cross_tier_precheck_keeps_existing_note(
         self, svc, backend, bundle, monkeypatch, dry_run
