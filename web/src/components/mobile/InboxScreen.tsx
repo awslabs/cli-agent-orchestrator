@@ -63,6 +63,7 @@ export function InboxScreen({ onOpenAgent }: { onOpenAgent: (id: string) => void
   }, [sessionsKey])
 
   const loading = loadedKey !== sessionsKey || rows === null
+  const totalFailure = !loading && sessions.length > 0 && failed === sessions.length
   const empty = sessions.length === 0 || (!loading && rows.length === 0 && failed === 0)
 
   return (
@@ -70,14 +71,14 @@ export function InboxScreen({ onOpenAgent }: { onOpenAgent: (id: string) => void
       <p className="text-sm text-gray-400">Messages waiting for each agent. Tap an agent to read and reply.</p>
       {!loading && failed > 0 && (
         <p role="status" className="text-sm text-amber-300">
-          Could not read {failed} session{failed === 1 ? '' : 's'}; showing the rest.
+          {totalFailure ? 'Could not read your agents. It will try again.' : `Could not read ${failed} session${failed === 1 ? '' : 's'}; showing the rest.`}
         </p>
       )}
       {sessions.length === 0 && !connected ? (
         <p className="text-sm text-gray-500">Loading…</p>
       ) : loading && sessions.length > 0 ? (
         <p className="text-sm text-gray-500">Loading…</p>
-      ) : empty ? (
+      ) : totalFailure ? null : empty ? (
         <p className="text-sm text-gray-500">No agents are running.</p>
       ) : rows === null ? (
         <p className="text-sm text-gray-500">Loading…</p>
