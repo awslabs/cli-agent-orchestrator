@@ -1149,9 +1149,85 @@ def test_memory_get_bounds_neighbour_reads_and_reuses_index(
 
     assert [link["key"] for link in result["links_out"]] == [f"spoke-{index}" for index in range(5)]
     assert [link["key"] for link in result["links_in"]] == [f"spoke-{index}" for index in range(5)]
-    assert read_calls <= 65
     assert read_calls == 6
     assert index_calls == 1
+
+
+def test_memory_get_out_links_do_not_starve_in_links(
+    service: MemoryService, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from types import SimpleNamespace
+
+    from cli_agent_orchestrator.services.memory_relationship_service import (
+        MemoryRelationshipService,
+    )
+
+    _topic(service, "hub", "Hub body.")
+    for index in range(70):
+        _topic(service, f"out-{index:02d}", "Spoke body.")
+    for index in range(3):
+        _topic(service, f"in-{index}", "Spoke body.")
+    edges = [
+        SimpleNamespace(type="relates_to", source_key="hub", target_key=f"out-{index:02d}")
+        for index in range(70)
+    ] + [
+        SimpleNamespace(type="relates_to", source_key=f"in-{index}", target_key="hub")
+        for index in range(3)
+    ]
+    monkeypatch.setattr(MemoryRelationshipService, "list_relationships", lambda *_args: edges)
+    read_calls = 0
+    original_read = service.read_exact_key
+
+    async def counting_read(*args, **kwargs):
+        nonlocal read_calls
+        read_calls += 1
+        return await original_read(*args, **kwargs)
+
+    monkeypatch.setattr(service, "read_exact_key", counting_read)
+    result = asyncio.run(service.get_memory("hub", scope="global"))
+
+    assert [link["key"] for link in result["links_out"]] == [
+        f"out-{index:02d}" for index in range(5)
+    ]
+    assert [link["key"] for link in result["links_in"]] == [
+        f"in-{index}" for index in range(3)
+    ]
+    assert read_calls <= 9
+
+
+def test_memory_get_full_direction_skips_extra_readable_spokes(
+    service: MemoryService, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from types import SimpleNamespace
+
+    from cli_agent_orchestrator.services.memory_relationship_service import (
+        MemoryRelationshipService,
+    )
+
+    _topic(service, "hub", "Hub body.")
+    for index in range(200):
+        _topic(service, f"spoke-{index}", "Spoke body.")
+    edges = [
+        SimpleNamespace(type="relates_to", source_key="hub", target_key=f"spoke-{index}")
+        for index in range(200)
+    ]
+    monkeypatch.setattr(MemoryRelationshipService, "list_relationships", lambda *_args: edges)
+    read_calls = 0
+    original_read = service.read_exact_key
+
+    async def counting_read(*args, **kwargs):
+        nonlocal read_calls
+        read_calls += 1
+        return await original_read(*args, **kwargs)
+
+    monkeypatch.setattr(service, "read_exact_key", counting_read)
+    result = asyncio.run(service.get_memory("hub", scope="global"))
+
+    assert [link["key"] for link in result["links_out"]] == [
+        f"spoke-{index}" for index in range(5)
+    ]
+    assert result["links_in"] == []
+    assert read_calls <= 10
 
 
 def test_memory_get_bounds_hidden_neighbour_reads(

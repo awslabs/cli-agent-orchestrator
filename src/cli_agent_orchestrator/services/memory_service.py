@@ -4048,6 +4048,10 @@ class MemoryService:
                 break
             if edge.source_key != memory.key and edge.target_key != memory.key:
                 continue
+            wants_out = edge.source_key == memory.key and len(links_out) < 5
+            wants_in = edge.target_key == memory.key and len(links_in) < 5
+            if not (wants_out or wants_in):
+                continue
             key = edge.target_key if edge.source_key == memory.key else edge.source_key
             if key not in visible_keys:
                 if len(visible_keys) >= MEMORY_GET_LINK_CANDIDATE_LIMIT:
