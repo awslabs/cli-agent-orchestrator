@@ -1,6 +1,7 @@
 """Remote map requests retain caller identity and owner-side filtering."""
 
 import asyncio
+from unittest.mock import Mock, patch
 
 from fastapi.testclient import TestClient
 
@@ -82,3 +83,79 @@ def test_owner_route_filters_each_caller(tmp_path, isolated_memory_db, monkeypat
                 assert [item["entity_id"] for item in response.json()["entities"]] == [expected]
     finally:
         main.app.dependency_overrides.clear()
+
+
+def test_owner_route_rejects_invalid_map_arguments(tmp_path, isolated_memory_db, monkeypatch):
+    from cli_agent_orchestrator.api import main
+    from cli_agent_orchestrator.services import settings_service
+    from cli_agent_orchestrator.services.memory_service import MemoryService
+
+    monkeypatch.setattr(
+        settings_service,
+        "get_memory_settings",
+        lambda: {"enabled": True, "entities": {"enabled": True}},
+    )
+    monkeypatch.setattr(
+        main, "_get_memory_service", lambda: MemoryService(base_dir=tmp_path, db_engine=isolated_memory_db)
+    )
+    route = next(route for route in main.app.routes if route.path == "/internal/memory/map")
+    main.app.dependency_overrides[route.dependant.dependencies[0].call] = lambda: ["memory:read"]
+    try:
+        with TestClient(main.app, base_url="http://localhost") as client:
+            response = client.post("/internal/memory/map", json={"scope": "unknown"})
+        assert response.status_code == 422
+        assert response.json() == {
+            "success": False,
+            "error_kind": "invalid_argument",
+            "error": "invalid memory map argument",
+        }
+    finally:
+        main.app.dependency_overrides.clear()
+
+
+def test_map_gateway_passes_through_invalid_argument(monkeypatch):
+    monkeypatch.setenv("CAO_MEMORY_API_URL", "http://memory-owner:9889")
+    error = {
+        "success": False,
+        "error_kind": "invalid_argument",
+        "error": "invalid memory map argument",
+    }
+    response = Mock(status_code=422)
+    response.json.return_value = error
+    with patch.object(memory_gateway.requests, "post", return_value=response):
+        assert memory_gateway._post("/internal/memory/map", {"scope": "unknown"}) == error
+    response.raise_for_status.assert_not_called()
+
+
+def test_memory_map_tool_success_disabled_and_errors(monkeypatch):
+    from cli_agent_orchestrator.mcp_server import server
+    from cli_agent_orchestrator.services import memory_entities, settings_service
+
+    monkeypatch.setattr(settings_service, "is_memory_enabled", lambda: True)
+    monkeypatch.setattr(memory_entities, "configuration", lambda: (True, {}))
+    expected = {"success": True, "counts_by_kind": {"pr": 1}, "entities": []}
+    captured = []
+
+    async def map_request(**kwargs):
+        captured.append(kwargs)
+        return expected
+
+    monkeypatch.setattr(memory_gateway, "map_memory_entities", map_request)
+    arguments = {"scope": "global", "entity_id": None, "kind": "pr", "limit": 3}
+    assert asyncio.run(server.memory_map(**arguments)) == expected
+    assert captured[0]["scope"] == "global"
+    assert captured[0]["kind"] == "pr"
+    assert captured[0]["limit"] == 3
+    monkeypatch.setattr(memory_entities, "configuration", lambda: (False, {}))
+    assert asyncio.run(server.memory_map(**arguments)) == {"success": False, "disabled": True}
+    monkeypatch.setattr(memory_entities, "configuration", lambda: (True, {}))
+
+    async def invalid_map(**_kwargs):
+        raise ValueError("invalid scope")
+
+    monkeypatch.setattr(memory_gateway, "map_memory_entities", invalid_map)
+    assert asyncio.run(server.memory_map(**arguments)) == {
+        "success": False,
+        "error_kind": "invalid_argument",
+        "error": "invalid memory map argument",
+    }

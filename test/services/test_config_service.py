@@ -69,9 +69,7 @@ class TestPrecedence:
 
     def test_typed_config_reflects_entities_settings(self, _isolated_settings):
         _isolated_settings["settings"].write_text(
-            json.dumps(
-                {"memory": {"entities": {"enabled": True, "aliases": {"host:a": "host:b"}}}}
-            )
+            json.dumps({"memory": {"entities": {"enabled": True, "aliases": {"host:a": "host:b"}}}})
         )
         assert ConfigService.get_config().memory.entities == {
             "enabled": True,
