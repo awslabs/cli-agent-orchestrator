@@ -9,7 +9,7 @@ from contextvars import ContextVar
 from datetime import datetime, timezone
 from math import log
 from pathlib import Path
-from typing import Any, Mapping, Sequence
+from typing import Any, Mapping, Sequence, cast
 
 from cli_agent_orchestrator.services.memory_injection import render_memory_block
 
@@ -81,7 +81,7 @@ def _eligible(memory: Any) -> bool:
 def _injection_scope_id(memory: Any) -> str | None:
     if memory.scope == "project" and memory.scope_id is None and getattr(memory, "file_path", None):
         return Path(memory.file_path).parents[2].name
-    return memory.scope_id
+    return cast(str | None, memory.scope_id)
 
 
 def _safe_line(value: str, *, limit: int = 125) -> str:
