@@ -234,7 +234,7 @@ def _canonical_timestamp(value: str) -> str:
 
 
 def _resolve_newest_entry_at(
-    existing: str,
+    existing: str = "",
     new_entry: str,
     newest_entry_at: Optional[str],
     fallback_updated_at: Optional[str],
