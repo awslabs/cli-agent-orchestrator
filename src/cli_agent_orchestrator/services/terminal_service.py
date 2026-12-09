@@ -796,10 +796,10 @@ def inject_memory_context(
 def _memory_start_prompt(skill_prompt: Optional[str], terminal_id: str) -> Optional[str]:
     """Add memory to an interactive provider's launch prompt exactly once.
 
-    A configured context manager needs the real first task, so those terminals
-    stay on ``inject_memory_context``.  Uncurated interactive launches have no
+    In v1 a configured context manager needs the real first task, so those
+    terminals stay on ``inject_memory_context``. Interactive launches have no
     CAO-delivered first message; their provider start prompt is the only
-    available injection seam.
+    available injection seam for v2.
     """
     from cli_agent_orchestrator.services.settings_service import is_memory_enabled
 
@@ -810,7 +810,15 @@ def _memory_start_prompt(skill_prompt: Optional[str], terminal_id: str) -> Optio
     try:
         terminal_context = service._get_terminal_context(terminal_id)
         session_name = (terminal_context or {}).get("session_name")
-        if session_name and service._find_context_manager_terminal(session_name):
+        from cli_agent_orchestrator.services.settings_service import (
+            get_memory_injection_v2_settings,
+        )
+
+        if (
+            session_name
+            and get_memory_injection_v2_settings()["mode"] != "v2"
+            and service._find_context_manager_terminal(session_name)
+        ):
             return skill_prompt
     except Exception as e:
         logger.warning(f"Failed to check memory manager for terminal {terminal_id}: {e}")

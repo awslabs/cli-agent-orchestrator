@@ -814,6 +814,33 @@ def test_interactive_start_prompt_selects_task_free_notes(tmp_path):
     assert prompt.endswith("\n\nSKILL")
 
 
+def test_v2_interactive_context_manager_receives_start_prompt():
+    from cli_agent_orchestrator.services import terminal_service
+
+    terminal_service._memory_injected_terminals.clear()
+    with (
+        patch.object(terminal_service, "MemoryService") as service,
+        patch.object(
+            terminal_service,
+            "memory_context_for_terminal",
+            return_value="<cao-memory>v2</cao-memory>",
+        ),
+        patch(
+            "cli_agent_orchestrator.services.settings_service.is_memory_enabled", return_value=True
+        ),
+        patch(
+            "cli_agent_orchestrator.services.settings_service.get_memory_injection_v2_settings",
+            return_value={"mode": "v2"},
+        ),
+    ):
+        service.return_value._get_terminal_context.return_value = {"session_name": "managed"}
+        service.return_value._find_context_manager_terminal.return_value = object()
+        assert (
+            terminal_service._memory_start_prompt("SKILL", "managed-terminal")
+            == "<cao-memory>v2</cao-memory>\n\nSKILL"
+        )
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("module_name", "plugin_name", "provider"),
