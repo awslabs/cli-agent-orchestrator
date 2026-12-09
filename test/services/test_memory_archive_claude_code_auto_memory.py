@@ -766,8 +766,6 @@ def test_project_import_enters_start_note_after_explicit_recall(svc, source, tmp
 
 
 def test_project_alias_import_uses_file_container_identity(svc, source, tmp_path, monkeypatch):
-    from cli_agent_orchestrator.services import memory_service
-
     monkeypatch.delenv("CAO_PROJECT_ID", raising=False)
     project = tmp_path / "synthetic-project-alias"
     project.mkdir()
