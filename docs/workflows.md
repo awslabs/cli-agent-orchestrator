@@ -582,7 +582,7 @@ audit log. Each one is logged at INFO by the server; that is the trail.
 All sixteen verbs live under `cao workflow`.
 
 Asynchronous submissions can wait for background-drive capacity: the concurrent background-drive
-limit is `WORKFLOW_MAX_CONCURRENT_BACKGROUND_DRIVES` (default: 12). While waiting, a run reports
+limit is fixed at 12 (`WORKFLOW_MAX_CONCURRENT_BACKGROUND_DRIVES`). While waiting, a run reports
 `running` even though its process has not started.
 
 | Verb | Flags | Description |
