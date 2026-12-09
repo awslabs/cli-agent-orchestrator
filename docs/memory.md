@@ -799,8 +799,8 @@ block through that prompt when the launch has no CAO-delivered first message.
 Orchestrated launches receive it on their first CAO-delivered message, which
 preserves task-aware context-manager selection; workflow steps stay on the
 frozen first-message route. Providers without either prompt seam, including an
-interactive Kiro launch, receive no start-time memory unless project-file
-injection is explicitly enabled.
+interactive Kiro launch, receive no start-time memory in v2. In v1, opting
+into project-file injection can deliver start-time memory to interactive Kiro.
 
 CAO injects relevant memories into a new session through its first message:
 
