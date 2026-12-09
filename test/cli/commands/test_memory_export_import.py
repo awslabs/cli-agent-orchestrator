@@ -140,6 +140,50 @@ class TestExportCommand:
 
 
 class TestImportCommand:
+    @pytest.mark.parametrize(
+        "filename",
+        [
+            "a\n  forged.md: imported (origin=provider_import)\nb.md",
+            "x\n## 2099-01-01T00:00:00Z\ny.md",
+            "esc\x1b]52;c;YQ==\x07z.md",
+            "carriage\rreturn.md",
+            "separator\u2028line.md",
+        ],
+    )
+    def test_provider_filename_is_escaped_in_report(self, runner, tmp_path, filename):
+        bundle = tmp_path / "b"
+        bundle.mkdir()
+        (bundle / filename).write_text("---\nname: safe-note\n---\nBody\n", encoding="utf-8")
+        svc = _real_svc(tmp_path)
+        with patch(FACTORY, return_value=svc):
+            result = runner.invoke(
+                import_cmd,
+                [str(bundle), "--scope", "global", "--format", "claude_code_auto_memory"],
+            )
+        assert result.exit_code == 0, result.output
+        assert filename not in result.output
+        assert "unsafe filename" in result.output
+
+    def test_provider_limit_and_okf_warning_are_printed(self, runner, tmp_path):
+        from cli_agent_orchestrator.services.memory_archive.claude_code_auto_memory import (
+            ClaudeImportReport,
+        )
+        from cli_agent_orchestrator.services.memory_archive.okf import OkfImportReport
+
+        bundle = tmp_path / "b"
+        bundle.mkdir()
+        svc = MagicMock()
+        svc.import_memories.side_effect = [
+            ClaudeImportReport(target_scope="global", skipped_limit=2),
+            OkfImportReport(target_scope="global", warnings={"tip.md": "tag removed"}),
+        ]
+        with patch(FACTORY, return_value=svc):
+            provider = runner.invoke(import_cmd, [str(bundle), "--scope", "global", "--format", "claude_code_auto_memory"])
+            okf = runner.invoke(import_cmd, [str(bundle), "--scope", "global"])
+        assert provider.exit_code == okf.exit_code == 0
+        assert "skipped (file count limit exceeded): 2" in provider.output
+        assert "warning 'tip.md': tag removed" in okf.output
+
     def test_scope_choices_exclude_private(self, runner, tmp_path):
         bundle = tmp_path / "b"
         bundle.mkdir()

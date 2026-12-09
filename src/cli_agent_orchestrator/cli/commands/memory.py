@@ -7,6 +7,7 @@ import logging
 import os
 import re
 import shutil
+import unicodedata
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
@@ -33,6 +34,12 @@ def _cwd_context() -> dict:
 def _run_async(coro):
     """Run an async coroutine synchronously."""
     return asyncio.run(coro)
+
+
+def _safe_report_name(name: str) -> str:
+    if any(unicodedata.category(character).startswith("C") or character in "\u2028\u2029" for character in name):
+        return repr(name)
+    return name
 
 
 _VALID_KEY_RE = re.compile(r"^[a-z0-9\-]+$")
@@ -1388,12 +1395,12 @@ def import_cmd(path, fmt, scope, conflict, dry_run):
                 if action.startswith(("imported", "would_import"))
                 else ""
             )
-            click.echo(f"  {rel}: {action}{origin}")
+            click.echo(f"  {_safe_report_name(rel)}: {action}{origin}")
     for rel, reason in sorted(report.errors.items()):
-        click.echo(f"  rejected '{rel}': {reason}")
+        click.echo(f"  rejected '{_safe_report_name(rel)}': {reason}")
     if fmt == "okf":
         for rel, warning in sorted(getattr(report, "warnings", {}).items()):
-            click.echo(f"  warning '{rel}': {warning}")
+            click.echo(f"  warning '{_safe_report_name(rel)}': {warning}")
 
 
 def _resolve_profile_path(agent_name: str) -> Path:
