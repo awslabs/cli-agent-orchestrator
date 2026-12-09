@@ -866,6 +866,14 @@ def get_memory_settings() -> Dict[str, Any]:
             "auto": env_supersede.strip().lower() in ("1", "true", "yes", "on"),
         }
 
+    env_entities = os.environ.get("CAO_MEMORY_ENTITIES_ENABLED")
+    if env_entities is not None and env_entities.strip():
+        entities = result.get("entities", {})
+        result["entities"] = {
+            **(entities if isinstance(entities, dict) else {}),
+            "enabled": env_entities.strip().lower() in ("1", "true", "yes", "on"),
+        }
+
     env_content_links = os.environ.get("CAO_MEMORY_RELATIONSHIPS_CONTENT_LINKS")
     if env_content_links is not None and env_content_links.strip():
         relationships = result.get("relationships", {})
@@ -1404,6 +1412,7 @@ def set_memory_setting(key: str, value: Any) -> Dict[str, Any]:
         ``parser.lenient`` (bool) — parse valid native topics without canonical timestamps.
         ``relationships.content_links`` (bool) — parse authored links into relationship edges.
         ``supersede.auto`` (bool) — report same-key replacements with a version-pinned undo hint.
+        ``entities.enabled`` (bool) — opt into the native memory entity map.
         ``flush_threshold`` (float, 0.0 < x ≤ 1.0) — context-usage trigger.
         ``lint_enabled`` (bool) — expensive wiki lint enrichment switch.
         ``learning_enabled`` (bool) — workflow self-learning (outcome capture).
@@ -1461,6 +1470,7 @@ def set_memory_setting(key: str, value: Any) -> Dict[str, Any]:
         "parser.lenient",
         "relationships.content_links",
         "supersede.auto",
+        "entities.enabled",
     }:
         if not isinstance(value, bool):
             raise ValueError(f"{key} must be a bool, got {type(value).__name__}")
@@ -1514,6 +1524,11 @@ def set_memory_setting(key: str, value: Any) -> Dict[str, Any]:
             if not isinstance(supersede, dict):
                 supersede = {}
             memory["supersede"] = {**supersede, "auto": coerced}
+        elif key == "entities.enabled":
+            entities = memory.get("entities", {})
+            if not isinstance(entities, dict):
+                entities = {}
+            memory["entities"] = {**entities, "enabled": coerced}
         elif key == "ranking.default_sort":
             ranking = memory.get("ranking", {})
             if not isinstance(ranking, dict):

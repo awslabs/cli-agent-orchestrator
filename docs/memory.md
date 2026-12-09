@@ -301,6 +301,8 @@ edge production.
 ### `memory_map` (opt-in)
 
 Set `memory.entities.enabled=true` to derive entities from native Markdown notes.
+Use `cao config set memory.entities.enabled true` or edit `settings.json`;
+`CAO_MEMORY_ENTITIES_ENABLED` overrides the file value.
 The default is `false`: no entity tables are created, mentions are not extracted,
 and `memory_map` is not registered in the MCP tool list. Restart the server after
 enabling it; run `cao memory repair --apply` to rebuild the projection from existing
@@ -321,6 +323,8 @@ different IDs can point to the same hub key.
 
 Set `memory.entities.aliases` to a mapping of same-kind entity IDs to canonical
 IDs, for example `{"host:workstation": "host:machine"}`. The default is `{}`.
+Edit this structured mapping directly in `settings.json`; the config CLI only
+sets the boolean `memory.entities.enabled` switch.
 Configured host aliases also match stand-alone host names in note text. Invalid
 alias configurations disable entity indexing with a warning; startup and forget
 continue normally after a configuration typo.

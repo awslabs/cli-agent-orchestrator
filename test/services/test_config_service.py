@@ -51,6 +51,15 @@ class TestPrecedence:
         monkeypatch.setenv("CAO_MEMORY_SUPERSEDE_AUTO", "")
         assert ConfigService.get("memory.supersede.auto") is True
 
+    def test_entities_enabled_round_trip_and_refuses_invalid_value(self):
+        assert ConfigService.get("memory.entities.enabled") is False
+        ConfigService.set("memory.entities.enabled", True)
+        assert ConfigService.get("memory.entities.enabled") is True
+        assert settings_service.get_memory_settings()["entities"]["enabled"] is True
+        with pytest.raises(ValueError):
+            ConfigService.set("memory.entities.enabled", "yes")
+        assert ConfigService.get("memory.entities.enabled") is True
+
     def test_supersede_env_matches_runtime_for_on_and_whitespace(
         self, _isolated_settings, monkeypatch
     ):
