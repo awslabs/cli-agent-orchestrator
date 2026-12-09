@@ -3988,7 +3988,11 @@ class MemoryService:
         request = memory_eligibility.EligibilityRequest.from_context(
             "injected_context", terminal_context
         )
-        check = memory_eligibility.begin_check(request)
+        from cli_agent_orchestrator.services.memory_provider_import_policy import (
+            CuratorImportSource,
+        )
+
+        check = memory_eligibility.begin_check(request, extra_sources=(CuratorImportSource(self),))
         if superseded_failed:
             if check is None:
                 check = memory_eligibility.EligibilityCheck(request, [])
