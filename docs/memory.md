@@ -796,8 +796,8 @@ CAO normally injects memory without touching the project tree. Interactive
 `cao launch` sessions using a runtime start-prompt provider — Claude Code,
 Codex, Kimi CLI, Antigravity CLI, OMP, Grok CLI, MiniMax Code, or Qwen Code — receive the
 block through that prompt when the launch has no CAO-delivered first message.
-Orchestrated launches receive it on their first CAO-delivered message; v1
-preserves task-aware context-manager selection. Workflow steps stay on the
+Orchestrated launches receive it on their first CAO-delivered message, which
+preserves task-aware context-manager selection in v1; workflow steps stay on the
 frozen first-message route. Providers without either prompt seam, including an
 interactive Kiro launch, receive no start-time memory in v2. In v1, opting
 into project-file injection can deliver start-time memory to interactive Kiro.
