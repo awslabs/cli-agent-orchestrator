@@ -388,6 +388,49 @@ def test_repair_reports_projection_failure_after_remaining_steps(
     assert caught.value.report.counts["failed"] == 1
 
 
+def test_disabled_repair_skips_entity_projection_and_extra_topic_read(
+    tmp_path, isolated_memory_db, monkeypatch
+):
+    from pathlib import Path
+
+    from cli_agent_orchestrator.services import memory_entities
+    from cli_agent_orchestrator.services.memory_reconciliation import MemoryReconciliationService
+
+    _enable(monkeypatch)
+    service = MemoryService(base_dir=tmp_path, db_engine=isolated_memory_db)
+    asyncio.run(service.store("PR #42", scope="global", key="synthetic"))
+    topic_path = service.get_wiki_path("global", None, "synthetic")
+    reconciler = MemoryReconciliationService(base_dir=tmp_path, db_engine=isolated_memory_db)
+    original_read = Path.read_text
+    reads = []
+    rebuild_calls = []
+
+    def count_reads(path, *args, **kwargs):
+        if path == topic_path:
+            reads.append(path)
+        return original_read(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", count_reads)
+    monkeypatch.setattr(memory_entities, "rebuild", lambda *args, **kwargs: rebuild_calls.append(args))
+    monkeypatch.setattr(
+        settings_service,
+        "get_memory_settings",
+        lambda: {"enabled": True, "entities": {"enabled": False}},
+    )
+    disabled_report = reconciler.reconcile(apply=True)
+    disabled_reads = len(reads)
+    assert not rebuild_calls
+    assert "entity_projection_failed" not in {
+        record.finding.kind for record in disabled_report.records if record.finding
+    }
+
+    _enable(monkeypatch)
+    reads.clear()
+    reconciler.reconcile(apply=True)
+    assert len(rebuild_calls) == 1
+    assert len(reads) == disabled_reads + 1
+
+
 def test_numeric_ids_and_mention_cap():
     from cli_agent_orchestrator.services.memory_entities import extract_mentions, parse_entity_id
 

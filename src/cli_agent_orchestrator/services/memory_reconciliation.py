@@ -1614,33 +1614,34 @@ class MemoryReconciliationService:
                             results[index] = self._failed_record(replanned, exc)
 
             from cli_agent_orchestrator.clients.database import engine as default_engine
-            from cli_agent_orchestrator.services.memory_entities import rebuild
+            from cli_agent_orchestrator.services.memory_entities import configuration, rebuild
 
             if not any(result.status == "failed" for result in results):
                 try:
-                    rebuild(
-                        self._db_engine or default_engine,
-                        [
-                            (
-                                identity.scope,
-                                identity.scope_id,
-                                identity.key,
-                                topic.file_path.read_text(encoding="utf-8"),
-                            )
-                            for identity, topic in content_topics.items()
-                        ],
-                        preserved={
-                            (
-                                record.identity.scope,
-                                record.identity.scope_id or "",
-                                record.identity.key,
-                            )
-                            for record in results
-                            if record.status == "skipped"
-                            and record.identity is not None
-                            and Path(record.file_path).is_file()
-                        },
-                    )
+                    if configuration()[0]:
+                        rebuild(
+                            self._db_engine or default_engine,
+                            [
+                                (
+                                    identity.scope,
+                                    identity.scope_id,
+                                    identity.key,
+                                    topic.file_path.read_text(encoding="utf-8"),
+                                )
+                                for identity, topic in content_topics.items()
+                            ],
+                            preserved={
+                                (
+                                    record.identity.scope,
+                                    record.identity.scope_id or "",
+                                    record.identity.key,
+                                )
+                                for record in results
+                                if record.status == "skipped"
+                                and record.identity is not None
+                                and Path(record.file_path).is_file()
+                            },
+                        )
                 except Exception as exc:
                     logger.warning(
                         "Memory entity projection rebuild deferred (%s)", type(exc).__name__
