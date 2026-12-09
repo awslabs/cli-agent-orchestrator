@@ -53,6 +53,10 @@ Imported: ./provider-notes -> scope global
   **Fix:** Explicitly recall the note before expecting it in context
   (`src/cli_agent_orchestrator/services/memory_provider_import_policy.py:88`,
   `src/cli_agent_orchestrator/services/memory_service.py:5995`).
+- **Symptom:** One missing indexed note also hides unrelated curator results.
+  **Cause:** A per-note file lookup failed during import eligibility checking.
+  **Fix:** Only that candidate is excluded; a database query failure still closes
+  the entire native candidate batch.
 - **Symptom:** Re-importing an OKF export of a provider note can remove its reserved
   tag. **Cause:** OKF strips the tag on a new key or replace, but merge into a
   genuine import retains provenance. **Fix:** Choose the intended conflict policy

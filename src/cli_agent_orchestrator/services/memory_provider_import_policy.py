@@ -48,41 +48,46 @@ class CuratorImportSource:
                     .filter(MemoryMetadataModel.key.in_([identity.key for identity in native]))
                     .all()
                 )
-                by_identity = {(row.key, row.scope, row.scope_id): row for row in rows}
-                excluded = {}
-                for identity in native:
-                    row = by_identity.get(identity[:3])
-                    if row is None:
-                        path = self._service.get_wiki_path(
-                            identity.scope, identity.scope_id, identity.key
-                        )
-                        content = path.read_text(encoding="utf-8")
-                        from cli_agent_orchestrator.services.memory_service import (
-                            _topic_header_tags,
-                        )
-
-                        preamble = content.split("\n## ", 1)[0]
-                        tags = _topic_header_tags(preamble) or ""
-                    else:
-                        tags = row.tags
-                        if not has_provider_import_tag(tags):
-                            continue
-                        preamble = (
-                            self._service.get_wiki_path(
-                                identity.scope, identity.scope_id, identity.key
-                            )
-                            .read_text(encoding="utf-8")
-                            .split("\n## ", 1)[0]
-                        )
-                    if is_provider_import(tags, preamble) and (
-                        row is None
-                        or (row.source_provider == "claude_code" and row.access_count == 0)
-                    ):
-                        excluded[identity] = "unused-import"
-                return excluded
         except Exception:
             logger.warning("provider_import_curator_lookup_failed candidates=%d", len(native))
             return {identity: "lookup-failed" for identity in native}
+
+        by_identity = {(row.key, row.scope, row.scope_id): row for row in rows}
+        index_tags: dict[Path, dict[tuple[str, str, str | None], str]] = {}
+        excluded = {}
+        for identity in native:
+            try:
+                row = by_identity.get(identity[:3])
+                if row is None:
+                    index_path = self._service.get_index_path(identity.scope, identity.scope_id)
+                    if index_path not in index_tags:
+                        index_tags[index_path] = {
+                            (entry["key"], entry["scope"], entry.get("scope_id")): entry["tags"]
+                            for entry in self._service._parse_index(index_path)
+                        }
+                    tags = index_tags[index_path].get(identity[:3], "")
+                    path = self._service.get_wiki_path(
+                        identity.scope, identity.scope_id, identity.key
+                    )
+                    if not path.is_file():
+                        excluded[identity] = "lookup-failed"
+                        continue
+                else:
+                    tags = row.tags
+                if not has_provider_import_tag(tags):
+                    continue
+                preamble = (
+                    self._service.get_wiki_path(identity.scope, identity.scope_id, identity.key)
+                    .read_text(encoding="utf-8")
+                    .split("\n## ", 1)[0]
+                )
+                if is_provider_import(tags, preamble) and (
+                    row is None or (row.source_provider == "claude_code" and row.access_count == 0)
+                ):
+                    excluded[identity] = "unused-import"
+            except Exception:
+                excluded[identity] = "lookup-failed"
+        return excluded
 
 
 def eligible_for_start_note(

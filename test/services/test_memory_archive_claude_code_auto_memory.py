@@ -15,7 +15,11 @@ from cli_agent_orchestrator.clients.database import (
     MemoryRelationshipModel,
 )
 from cli_agent_orchestrator.services.memory_archive import get_backend
-from cli_agent_orchestrator.services.memory_provider_import_policy import PROVIDER_IMPORT_MARKER
+from cli_agent_orchestrator.services.memory_eligibility import EligibilityRequest, MemoryIdentity
+from cli_agent_orchestrator.services.memory_provider_import_policy import (
+    PROVIDER_IMPORT_MARKER,
+    CuratorImportSource,
+)
 from cli_agent_orchestrator.services.memory_service import MemoryService
 
 
@@ -847,6 +851,81 @@ def test_curator_recall_keeps_unused_imports_out_of_first_message(svc, source):
     assert "Synthetic unused curator guidance" in curate("Synthetic unused curator guidance")
     with svc._get_db_session() as db:
         assert db.query(MemoryMetadataModel).filter_by(key="unused").one().access_count == 1
+
+
+def test_curator_missing_rowless_file_excludes_only_that_candidate(svc, tmp_path, monkeypatch):
+    for key in ("stale", "ordinary-one", "ordinary-two"):
+        asyncio.run(svc.store("Synthetic curator ordinary guidance", scope="global", key=key))
+    with svc._get_db_session() as db:
+        db.query(MemoryMetadataModel).filter_by(key="stale").delete()
+        db.commit()
+
+    original_path = svc.get_wiki_path
+
+    def missing_path(scope, scope_id, key):
+        if key == "stale":
+            return tmp_path / "gone.md"
+        return original_path(scope, scope_id, key)
+
+    monkeypatch.setattr(svc, "get_wiki_path", missing_path)
+    context = {"agent_profile": "memory_manager", "terminal_id": "curator-test"}
+    request = EligibilityRequest.from_context("curated_recall", context)
+    identities = [
+        MemoryIdentity(key, "global", None, "native")
+        for key in ("stale", "ordinary-one", "ordinary-two")
+    ]
+    assert CuratorImportSource(svc).excluded(request, identities) == {
+        identities[0]: "lookup-failed"
+    }
+    recalled = asyncio.run(svc.recall(scope="global", terminal_context=context, limit=3))
+    assert {memory.key for memory in recalled} == {"ordinary-one", "ordinary-two"}
+
+
+def test_curator_db_query_failure_excludes_every_native_candidate(svc, monkeypatch):
+    for key in ("ordinary-one", "ordinary-two"):
+        asyncio.run(svc.store("Synthetic curator ordinary guidance", scope="global", key=key))
+    identities = [
+        MemoryIdentity(key, "global", None, "native") for key in ("ordinary-one", "ordinary-two")
+    ]
+
+    def unavailable_db():
+        raise RuntimeError("synthetic database outage")
+
+    monkeypatch.setattr(svc, "_get_db_session", unavailable_db)
+    request = EligibilityRequest.from_context("curated_recall", None)
+    assert CuratorImportSource(svc).excluded(request, identities) == {
+        identity: "lookup-failed" for identity in identities
+    }
+
+
+def test_curator_rowless_import_remains_excluded(svc, source):
+    note(source, "rowless-import", "Synthetic rowless imported guidance")
+    assert import_notes(svc, source).imported == 1
+    with svc._get_db_session() as db:
+        db.query(MemoryMetadataModel).filter_by(key="rowless-import").delete()
+        db.commit()
+    identity = MemoryIdentity("rowless-import", "global", None, "native")
+    request = EligibilityRequest.from_context("curated_recall", None)
+    assert CuratorImportSource(svc).excluded(request, [identity]) == {identity: "unused-import"}
+
+
+def test_curator_rowless_ordinary_does_not_read_note(svc, monkeypatch):
+    asyncio.run(svc.store("Synthetic ordinary rowless guidance", scope="global", key="rowless"))
+    with svc._get_db_session() as db:
+        db.query(MemoryMetadataModel).filter_by(key="rowless").delete()
+        db.commit()
+    note_path = svc.get_wiki_path("global", None, "rowless")
+    original_read = Path.read_text
+
+    def guarded_read(path, *args, **kwargs):
+        if path == note_path:
+            raise AssertionError("ordinary rowless note body must not be read")
+        return original_read(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", guarded_read)
+    identity = MemoryIdentity("rowless", "global", None, "native")
+    request = EligibilityRequest.from_context("curated_recall", None)
+    assert CuratorImportSource(svc).excluded(request, [identity]) == {}
 
 
 def test_project_import_enters_start_note_after_explicit_recall(svc, source, tmp_path):
