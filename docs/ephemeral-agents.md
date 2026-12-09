@@ -3,10 +3,11 @@
 This experimental feature creates bounded, creator-owned profiles within a session.
 The creator terminal launches a name with `assign` or `handoff`. Each name launches once.
 
-Keep `ephemeral.enabled` false outside testing. It defaults to false. Part A of #1080
-adds an advisory refusal for creation from a recorded active workflow step, but does
-not lift this warning: the rest of the lifecycle cleanup work (#1079) and the
-remaining #1080 work must land first.
+Keep `ephemeral.enabled` false outside testing. It defaults to false. Creating
+an ephemeral agent from a recorded running workflow step is now refused by
+default, but this check is advisory: it does not reliably cover timed-out
+attempts, delegated children, or untrusted caller IDs (#1080). Further lifecycle
+cleanup safeguards are also unfinished (#1079).
 
 To have an agent set up ephemeral agents and a decider for you, point it at
 [the setup runbook](ephemeral-agents-agent-setup.md).
