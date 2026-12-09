@@ -109,6 +109,13 @@ test('the phone bar reaches every destination with touch-sized targets', async (
   }
 })
 
+test('More opens Workspace by touch', async ({ page }) => {
+  await page.goto('/#/more')
+  await page.getByRole('list', { name: 'More pages' }).getByRole('button', { name: 'Workspace' }).tap()
+  await expect(page).toHaveURL(/#\/workspace$/)
+  await expect(page.getByTestId('screen-title')).toHaveText('Workspace')
+})
+
 for (const route of ['inbox', 'more', 'new'] as const) {
   test(`${route} survives a reload`, async ({ page }) => {
     await page.goto(`/#/${route}`)
@@ -250,6 +257,7 @@ test('the agent screen and its draft survive a reload, and Back returns Home', a
   await page.getByRole('button', { name: 'Back' }).tap()
   await expect(page.getByRole('heading', { name: 'developer' })).toBeHidden()
   await expect(page.getByRole('navigation', { name: 'Primary' }).getByRole('button', { name: 'Agents' })).toHaveAttribute('aria-current', 'page')
+  await expect(page.getByTestId('screen-title')).toHaveText('Agents')
 })
 
 test('a tab survives a reload', async ({ page }) => {

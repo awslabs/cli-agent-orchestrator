@@ -195,6 +195,15 @@ describe('agent route', () => {
 })
 
 describe('phone shell routes', () => {
+  it('returns to Inbox when New is cancelled from its opener', async () => {
+    await renderApp('#/inbox')
+    fireEvent.click(screen.getByRole('button', { name: 'New agent' }))
+    expect(window.location.hash).toBe('#/new')
+    fireEvent.click(screen.getByRole('button', { name: 'close spawn' }))
+    await waitFor(() => expect(window.location.hash).toBe('#/inbox'))
+    expect(panel()).toContain('inbox')
+  })
+
   it('opens New from Sessions and returns on close without trapping Back', async () => {
     await renderApp('#/agents')
     fireEvent.click(screen.getByRole('button', { name: 'New agent' }))
@@ -207,7 +216,7 @@ describe('phone shell routes', () => {
     expect(window.location.hash).not.toBe('#/new')
   })
 
-  it('closes New on a route change and returns to the route that opened it', async () => {
+  it('closes New on a route change and uses Sessions for a subsequent direct New route', async () => {
     await renderApp('#/inbox')
     fireEvent.click(screen.getByRole('button', { name: 'New agent' }))
     expect(panel()).toContain('spawn open')
@@ -216,7 +225,7 @@ describe('phone shell routes', () => {
     goHash('#/new')
     expect(panel()).toContain('spawn open')
     fireEvent.click(screen.getByRole('button', { name: 'close spawn' }))
-    await waitFor(() => expect(window.location.hash).not.toBe('#/new'))
+    await waitFor(() => expect(window.location.hash).toBe('#/agents'))
   })
 
   it('replaces a direct New route with Sessions rather than adding history', async () => {
@@ -252,5 +261,17 @@ describe('phone shell routes', () => {
     expect(panel()).toBe('inboxopen inbox agent')
     goHash('#/more')
     expect(screen.getByRole('list', { name: 'More pages' })).toBeInTheDocument()
+  })
+
+  it('renders Home for phone-only hashes at desktop width', async () => {
+    vi.stubGlobal('matchMedia', vi.fn(() => ({ matches: true, addEventListener: vi.fn(), removeEventListener: vi.fn() })))
+    await renderApp('#/inbox')
+    expect(panel()).toContain('home')
+    expect(screen.getByRole('tab', { name: /Home/ })).toHaveAttribute('aria-selected', 'true')
+    expect(screen.queryByRole('list', { name: 'More pages' })).toBeNull()
+    goHash('#/more')
+    expect(panel()).toContain('home')
+    expect(screen.getByRole('tab', { name: /Home/ })).toHaveAttribute('aria-selected', 'true')
+    expect(screen.queryByRole('list', { name: 'More pages' })).toBeNull()
   })
 })
