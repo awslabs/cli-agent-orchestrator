@@ -189,7 +189,8 @@ export function AgentPanel({ openSpawn = false, onSpawnClose, onSpawnVisibilityC
     creatingRef.current = true
     setCreating(true)
     try {
-      await createSession(provider, profile.trim(), workingDirectory.trim() || undefined, sessionName.trim() || undefined)
+      const created = await createSession(provider, profile.trim(), workingDirectory.trim() || undefined, sessionName.trim() || undefined)
+      if (openSpawn && created === false) return
       closeSpawnModal()
       setProfile('')
       setWorkingDirectory('')
