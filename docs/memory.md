@@ -792,6 +792,9 @@ parse/validate/secret pipeline and reports without writing.
 
 ## Context Injection
 
+`memory.injection.mode` defaults to `v1` (existing selection and block format).
+Opt into `v2` for task-ranked start notes described below.
+
 CAO normally injects memory without touching the project tree. Interactive
 `cao launch` sessions using a runtime start-prompt provider — Claude Code,
 Codex, Kimi CLI, Antigravity CLI, OMP, Grok CLI, MiniMax Code, or Qwen Code — receive the
@@ -819,7 +822,9 @@ hook lines ranked against the first 1,000 characters of the task (including at
 most two related notes, which use hook slots),
 and an optional agent feedback slot (at most five lines and 600 characters).
 V2 does not dispatch to a context-manager curator: a configured
-`memory_manager` is not consulted for this selection.
+`memory_manager` is not consulted for this selection. Interactive providers
+with a runtime start prompt receive v2 notes through that prompt even when
+their session has a context manager.
 
 For a remote memory owner, upgrade both the worker and the owner before opting
 into v2. An older owner ignores the new mode and task fields and returns a v1
@@ -852,7 +857,7 @@ visibility when auditing v2 results.
 Related notes follow active `relates_to` edges, falling back to legacy
 `related_keys`, even when lifecycle checks are disabled. Cross-key supersede
 exclusion requires `memory.lifecycle.enabled=true`.
-It does not create reminders or write project files. A rule is text the operator
+The v2 selector does not schedule follow-up actions or write project files. A rule is text the operator
 explicitly placed in `memory.injection.pinned_rules`; memory notes are never
 promoted into rules based on their type or source alone. A note written by a
 different provider is marked unconfirmed in the task index. Notes tagged
@@ -876,6 +881,10 @@ Provider project-file writes are disabled by default because `.claude/CLAUDE.md`
 `AGENTS.md`, and Kiro steering files can be tracked and accidentally committed.
 Set `memory.injection.write_project_files=true` to restore legacy writes in v1;
 v2 never writes project files, including with this setting enabled.
+On switching to v2, provider plugins remove existing CAO-managed blocks from
+project files (or the recognizable Kiro steering file), even with legacy
+`memory.injection.write_project_files=true`. If those files are tracked,
+`git status` will show them as changed or deleted after cleanup.
 With the default, CAO removes its old delimited blocks from Claude Code and Codex
 files, or its recognizable Kiro steering file; tracked files can therefore show
 as modified or deleted once. Cleanup restores a user file exactly when it ended
