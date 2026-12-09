@@ -17,21 +17,66 @@ defaults to false.
 
 ## How to drive it
 
-Live workflow drive: **unverified**. In a scratch home with `ephemeral.enabled: true`,
-start a workflow step and call `create_ephemeral_agent` from that step's terminal.
-The response is HTTP 400 with
-`runtime_ephemeral_disabled_in_workflows`. Set `allow_runtime_in_workflows: true`
-and retry: the archive records `runtime_unapproved: true` and both IDs. The
-isolated check (with the repository's test environment wrapper) is:
+For a live drive, start a **scratch** CAO server on port 19889 with its own
+`CAO_HOME_DIR`, set `ephemeral.enabled` to JSON `true` in that home's
+`settings.json`, and use an authenticated provider that can call CAO MCP tools:
 
 ```bash
-pytest -q --no-cov test/services/test_ephemeral_workflow_boundary.py test/mcp_server/test_create_ephemeral_agent.py
+export CAO_HOME_DIR="$(mktemp -d)" CAO_API_PORT=19889
+cao init
+# Set ephemeral.enabled to true in this scratch home's settings.json.
+cao-server --port 19889
 ```
 
-Actual isolated result (with `PYTHONPATH=src`):
+In another terminal with the same scratch `CAO_HOME_DIR` and `CAO_API_PORT`,
+create a script workflow whose step calls the MCP tool (the operator must approve
+the workflow plan before the run; see
+[workflow approval](../workflows.md#plan-approval-script-tier)):
+
+```python
+from cao_workflow import emit_output, run_step
+
+result = run_step(
+    "claude_code", "developer",
+    "Call create_ephemeral_agent with purpose 'check', brief 'Check only', "
+    "and tools ['fs_read']. Report its refusal rule only.",
+)
+emit_output({"result": result.output})
+```
+
+Save this draft as `ephemeral-check.py`, then run:
+
+```bash
+cao workflow create ephemeral-check --from-file ./ephemeral-check.py
+cao workflow run ephemeral-check
+```
+
+The step's MCP result is `{success: false, rule:
+"runtime_ephemeral_disabled_in_workflows"}`; a direct
+`POST /ephemeral-agents` with the step's `caller_id` returns HTTP 400 with the
+same rule. An operator who sets `allow_runtime_in_workflows: true` permits the
+create and the archive records `runtime_unapproved: true` plus both IDs.
+
+**Live drive unverified here:** `mock_cli` prints prompts but does not invoke MCP
+tools, and this isolated check has no authenticated interactive provider. No
+live server or provider is started by the tests below. They use fake terminals,
+the production step recorders, and a mocked HTTP/MCP relay instead.
+
+With a repository `.venv` and the CAO test kit in `TEST_KIT`, run the isolated
+check from the repository root (the test kit supplies a fresh HOME and CAO_HOME_DIR):
+
+```bash
+export TMPDIR="$(python3 "$TEST_KIT/bin/scratch_root.py" --tmp ephemeral-map)"
+env -u CAO_MUST_RUN -u PYTEST_ADDOPTS PYTHONPATH=src \
+  python3 "$TEST_KIT/bin/test_env.py" run --scratch-root "$TMPDIR" -- \
+  bash -c 'exec "$1" -m pytest -p no:cacheprovider --basetemp="$TMPDIR/bt" --no-cov -q test/services/test_ephemeral_workflow_boundary.py test/mcp_server/test_create_ephemeral_agent.py' \
+  bash "$PWD/.venv/bin/python"
+```
+
+Actual isolated output:
 
 ```text
-87 passed, 8 warnings in 4.96s
+89 passed, 8 warnings in 4.56s
 ```
 
 ## What usually lies
