@@ -309,13 +309,19 @@ topics. `memory.enabled=false` also disables entity reads and writes.
 Entity IDs have the form `<kind>:<name>[@<qualifier>]`; supported kinds are
 `host`, `repo`, `tool`, `pr`, `issue`, `person`, `role`, and `episode`. Typed tags
 such as `repo:sample/widgets`, plus explicit `PR #42` and `issue #7` references,
-produce mentions. Untyped tags such as `provider-import` and ambiguous `#42`
+produce mentions (up to 64 distinct mentions per note). Numeric PR and issue IDs
+are canonicalized (`pr:042` becomes `pr:42`). Untyped tags such as `provider-import` and ambiguous `#42`
 are ignored. IDs are bounded and reject path traversal and control characters.
 Entity pages, if authored, are ordinary notes named `entity-<kind>-<name>`;
-CAO does not create them.
+CAO does not create them. A hub is shown only if that page key is already a
+valid normalized memory key (lowercase letters, digits and hyphens, at most 60
+characters); names with dots, underscores or overlong keys cannot have a hub.
 
 Set `memory.entities.aliases` to a mapping of same-kind entity IDs to canonical
 IDs, for example `{"host:workstation": "host:machine"}`. The default is `{}`.
+Configured host aliases also match stand-alone host names in note text. Invalid
+alias configurations disable entity indexing with a warning; startup and forget
+continue normally after a configuration typo.
 Run `cao memory repair --apply` after changing aliases; removing a mapping and
 rebuilding reverses the merge without changing Markdown. Repair also removes
 stale mention projections. Forgetting a native note removes its mentions.
@@ -327,6 +333,10 @@ content-free mention hooks (`scope`, `scope_id`, `key`, `hook`, `origin`, `statu
 The caller's ordinary note-read policy is applied before counting or returning
 anything: two scopes mentioning the same entity cannot reveal each other's notes.
 A hidden entity and an absent entity both return `not_found`.
+For ordinary native notes, map work is linear in the selected index entries
+plus candidate mentions: each note's safe file path and parseability are checked
+before aggregation. Vault mappings, migration receipts, lifecycle and curator
+checks use the full exact-key read policy instead.
 
 ### `memory_forget`
 

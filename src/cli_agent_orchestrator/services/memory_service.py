@@ -2856,7 +2856,12 @@ class MemoryService:
             return {}
 
     def _load_related_memory(
-        self, key: str, scope: str, scope_id: Optional[str]
+        self,
+        key: str,
+        scope: str,
+        scope_id: Optional[str],
+        *,
+        migration_receipts_empty: bool = False,
     ) -> "Optional[Memory]":
         """Load a single related Memory with the same guards as primary recall.
 
@@ -2902,7 +2907,9 @@ class MemoryService:
                 "memory_type": "",
                 "tags": "",
             }
-            return self._parse_wiki_file(resolved, file_content, entry)
+            return self._parse_wiki_file(
+                resolved, file_content, entry, migration_receipts_empty=migration_receipts_empty
+            )
         except Exception as e:
             logger.debug(f"_load_related_memory failed key={sanitised}: {e}")
             return None
@@ -3321,6 +3328,10 @@ class MemoryService:
         scan_all: bool = False,
         *,
         record_access: bool = True,
+        index_cache: Optional[dict[Path, dict[str, list[dict]]]] = None,
+        source_cache: Optional[
+            dict[Optional[str], tuple[list[Path], list[VaultBinding], int, Any]]
+        ] = None,
     ) -> Optional[Memory]:
         """Read one exact key without routing the lookup through ranked search."""
         if not _is_memory_enabled():
@@ -3355,11 +3366,21 @@ class MemoryService:
                 vault_bindings = []
                 selected_scope_id = scope_id
         else:
-            search_dirs, vault_bindings, _max_body_chars, vault_config = self._resolve_sources(
-                scope,
-                terminal_context,
-                scan_all=scan_all,
-            )
+            if source_cache is not None and scope in source_cache:
+                search_dirs, vault_bindings, _max_body_chars, vault_config = source_cache[scope]
+            else:
+                search_dirs, vault_bindings, _max_body_chars, vault_config = self._resolve_sources(
+                    scope,
+                    terminal_context,
+                    scan_all=scan_all,
+                )
+                if source_cache is not None:
+                    source_cache[scope] = (
+                        search_dirs,
+                        vault_bindings,
+                        _max_body_chars,
+                        vault_config,
+                    )
 
         results: list[Memory] = []
         private_scope_ids = self._private_recall_scope_ids(terminal_context, scan_all)
@@ -3367,7 +3388,16 @@ class MemoryService:
             index_path = project_dir / "wiki" / "index.md"
             if not index_path.exists():
                 continue
-            for entry in self._parse_index(index_path):
+            if index_cache is None:
+                entries = self._parse_index(index_path)
+            else:
+                if index_path not in index_cache:
+                    indexed: dict[str, list[dict]] = {}
+                    for indexed_entry in self._parse_index(index_path):
+                        indexed.setdefault(indexed_entry["key"], []).append(indexed_entry)
+                    index_cache[index_path] = indexed
+                entries = index_cache[index_path].get(key, [])
+            for entry in entries:
                 entry = dict(entry)
                 if entry["scope"] == MemoryScope.PROJECT.value:
                     entry["scope_id"] = (
@@ -5296,13 +5326,27 @@ class MemoryService:
 
         return entries
 
-    def _parse_wiki_file(self, wiki_file: Path, file_content: str, entry: dict) -> Optional[Memory]:
+    def _parse_wiki_file(
+        self,
+        wiki_file: Path,
+        file_content: str,
+        entry: dict,
+        *,
+        migration_receipts_empty: bool = False,
+    ) -> Optional[Memory]:
         """Parse a wiki topic file into a Memory object."""
-        memory, _ = self._parse_wiki_file_with_split(wiki_file, file_content, entry)
+        memory, _ = self._parse_wiki_file_with_split(
+            wiki_file, file_content, entry, migration_receipts_empty=migration_receipts_empty
+        )
         return memory
 
     def _parse_wiki_file_with_split(
-        self, wiki_file: Path, file_content: str, entry: dict
+        self,
+        wiki_file: Path,
+        file_content: str,
+        entry: dict,
+        *,
+        migration_receipts_empty: bool = False,
     ) -> tuple[Optional[Memory], Optional[WikiContentSplit]]:
         """Parse a wiki topic and expose the content split used by recall."""
         from cli_agent_orchestrator.services.settings_service import is_memory_content_links_enabled
@@ -5317,10 +5361,8 @@ class MemoryService:
                 return self._strip_recall_see_also(section)
             return self._strip_existing_see_also(section)
 
-        if self._native_identity_is_migration_dormant(
-            entry["key"],
-            entry.get("scope", "global"),
-            entry.get("scope_id"),
+        if not migration_receipts_empty and self._native_identity_is_migration_dormant(
+            entry["key"], entry.get("scope", "global"), entry.get("scope_id")
         ):
             return None, None
         # Extract id from comment

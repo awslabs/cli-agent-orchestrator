@@ -1626,6 +1626,13 @@ class MemoryReconciliationService:
                         )
                         for identity, topic in content_topics.items()
                     ],
+                    preserved={
+                        (record.identity.scope, record.identity.scope_id or "", record.identity.key)
+                        for record in results
+                        if record.status == "skipped"
+                        and record.identity is not None
+                        and Path(record.file_path).is_file()
+                    },
                 )
 
             # Relationship endpoint validation reads the complete metadata

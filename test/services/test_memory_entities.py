@@ -1,6 +1,7 @@
 """Synthetic entity-projection and visibility regressions."""
 
 import asyncio
+import threading
 
 import pytest
 from sqlalchemy import inspect, text
@@ -163,8 +164,297 @@ def test_alias_validation_rejects_cycle_and_cross_kind(monkeypatch):
         {"host:one": "repo:two"},
     ):
         _enable(monkeypatch, aliases)
-        with pytest.raises(ValueError):
-            configuration()
+        assert configuration() == (False, {})
+
+
+def test_invalid_aliases_do_not_break_forget(tmp_path, isolated_memory_db, monkeypatch):
+    _enable(monkeypatch)
+    service = MemoryService(base_dir=tmp_path, db_engine=isolated_memory_db)
+    asyncio.run(service.store("PR #42", scope="global", key="synthetic"))
+    _enable(monkeypatch, {"host:one": "repo:two"})
+    service._forget_native_memory("synthetic", "global", None)
+    assert asyncio.run(service.read_exact_key("synthetic", scope="global")) is None
+
+
+def test_repair_keeps_skipped_readable_mentions(tmp_path, isolated_memory_db, monkeypatch):
+    _enable(monkeypatch)
+    service = MemoryService(base_dir=tmp_path, db_engine=isolated_memory_db)
+    asyncio.run(service.store("PR #1", scope="global", key="alpha"))
+    asyncio.run(service.store("PR #2", scope="global", key="beta"))
+    with isolated_memory_db.begin() as connection:
+        connection.execute(
+            text("UPDATE memory_metadata SET file_path='/elsewhere/beta.md' WHERE key='beta'")
+        )
+    from cli_agent_orchestrator.services.memory_reconciliation import MemoryReconciliationService
+
+    MemoryReconciliationService(base_dir=tmp_path, db_engine=isolated_memory_db).reconcile(
+        apply=True
+    )
+    assert {row[2] for row in _rows(isolated_memory_db)} == {"pr:1", "pr:2"}
+
+
+def test_numeric_ids_and_mention_cap():
+    from cli_agent_orchestrator.services.memory_entities import extract_mentions, parse_entity_id
+
+    assert parse_entity_id("pr:042") == ("pr", "42")
+    assert len(extract_mentions(" ".join(f"PR #{number}" for number in range(100)), {})) <= 64
+
+
+def test_hub_key_must_not_collapse_distinct_names(tmp_path, isolated_memory_db, monkeypatch):
+    _enable(monkeypatch)
+    service = MemoryService(base_dir=tmp_path, db_engine=isolated_memory_db)
+    asyncio.run(service.store("Note", scope="global", key="synthetic", tags="tool:node.js"))
+    asyncio.run(service.store("Unrelated page", scope="global", key="entity-tool-nodejs"))
+    summary = asyncio.run(service.entity_map())
+    assert summary["entities"][0]["hub_key"] is None
+
+
+def test_entity_metadata_updates_only_affected_identifiers(
+    tmp_path, isolated_memory_db, monkeypatch
+):
+    from sqlalchemy import event
+
+    _enable(monkeypatch)
+    service = MemoryService(base_dir=tmp_path, db_engine=isolated_memory_db)
+    asyncio.run(service.store("PR #1", scope="global", key="one"))
+    asyncio.run(service.store("PR #2", scope="global", key="two"))
+    deletes = []
+
+    def record_delete(_connection, _cursor, statement, parameters, _context, _executemany):
+        if statement.startswith("DELETE FROM memory_entities"):
+            deletes.append((statement, parameters))
+
+    event.listen(isolated_memory_db, "before_cursor_execute", record_delete)
+    try:
+        asyncio.run(service.store("PR #1", scope="global", key="one"))
+    finally:
+        event.remove(isolated_memory_db, "before_cursor_execute", record_delete)
+    assert deletes and all("WHERE entity_id=" in statement for statement, _ in deletes)
+
+
+def test_map_parses_each_index_once(tmp_path, isolated_memory_db, monkeypatch):
+    _enable(monkeypatch)
+    service = MemoryService(base_dir=tmp_path, db_engine=isolated_memory_db)
+    for number in range(12):
+        asyncio.run(service.store(f"PR #{number}", scope="global", key=f"note-{number}"))
+    original = service._parse_index
+    calls = []
+    caller_thread = threading.get_ident()
+    original_sources = service._resolve_sources
+    source_calls = []
+    original_read = service.read_exact_key
+    exact_reads = []
+
+    def counting_parse(path):
+        calls.append((path, threading.get_ident()))
+        return original(path)
+
+    monkeypatch.setattr(service, "_parse_index", counting_parse)
+
+    def counting_sources(*args, **kwargs):
+        source_calls.append(args)
+        return original_sources(*args, **kwargs)
+
+    monkeypatch.setattr(service, "_resolve_sources", counting_sources)
+
+    async def counting_exact(key, **kwargs):
+        exact_reads.append(key)
+        return await original_read(key, **kwargs)
+
+    monkeypatch.setattr(service, "read_exact_key", counting_exact)
+    result = asyncio.run(service.entity_map(limit=20))
+    assert len(result["entities"]) == 12
+    assert len(calls) <= 2
+    assert all(thread_id != caller_thread for _, thread_id in calls)
+    assert len(source_calls) <= 2
+    assert exact_reads == []
+
+
+def test_map_batched_read_policy_queries(tmp_path, isolated_memory_db, monkeypatch):
+    from sqlalchemy import event
+
+    _enable(monkeypatch)
+    service = MemoryService(base_dir=tmp_path, db_engine=isolated_memory_db)
+    for number in range(12):
+        asyncio.run(service.store(f"PR #{number}", scope="global", key=f"note-{number}"))
+    reads = []
+
+    def count_reads(_connection, _cursor, statement, _parameters, _context, _executemany):
+        if statement.lstrip().upper().startswith("SELECT"):
+            reads.append(statement)
+
+    event.listen(isolated_memory_db, "before_cursor_execute", count_reads)
+    try:
+        summary = asyncio.run(service.entity_map())
+    finally:
+        event.remove(isolated_memory_db, "before_cursor_execute", count_reads)
+    assert len(summary["entities"]) == 12
+    assert len(reads) <= 5
+
+
+def test_detail_filters_mentions_in_sql(tmp_path, isolated_memory_db, monkeypatch):
+    from sqlalchemy import event
+
+    _enable(monkeypatch)
+    service = MemoryService(base_dir=tmp_path, db_engine=isolated_memory_db)
+    asyncio.run(service.store("PR #1 issue #2", scope="global", key="synthetic"))
+    selects = []
+
+    def record_select(_connection, _cursor, statement, parameters, _context, _executemany):
+        if "FROM memory_mentions" in statement and statement.startswith(
+            "SELECT scope, scope_id, key"
+        ):
+            selects.append((statement, parameters))
+
+    event.listen(isolated_memory_db, "before_cursor_execute", record_select)
+    try:
+        assert asyncio.run(service.entity_map(entity_id="pr:1"))["success"] is True
+    finally:
+        event.remove(isolated_memory_db, "before_cursor_execute", record_select)
+    assert len(selects) == 1
+    assert "WHERE entity_id=" in selects[0][0]
+
+
+def test_same_key_in_two_projects_does_not_leak_counts_or_detail(
+    tmp_path, isolated_memory_db, monkeypatch
+):
+    _enable(monkeypatch)
+    service = MemoryService(base_dir=tmp_path, db_engine=isolated_memory_db)
+    for project, content in (("alpha", "PR #42"), ("beta", "PR #42 issue #9")):
+        asyncio.run(
+            service.store(
+                content,
+                scope="project",
+                key="shared",
+                terminal_context={"cwd": str(tmp_path / project)},
+            )
+        )
+    for project, expected in (("alpha", {"pr:42"}), ("beta", {"pr:42", "issue:9"})):
+        context = {"cwd": str(tmp_path / project)}
+        summary = asyncio.run(service.entity_map(terminal_context=context))
+        assert {row["entity_id"] for row in summary["entities"]} == expected
+        assert all(row["mention_count"] == 1 for row in summary["entities"])
+        assert (
+            len(
+                asyncio.run(service.entity_map(entity_id="pr:42", terminal_context=context))[
+                    "mentions"
+                ]
+            )
+            == 1
+        )
+
+
+def test_map_does_not_read_other_project_notes(tmp_path, isolated_memory_db, monkeypatch):
+    _enable(monkeypatch)
+    service = MemoryService(base_dir=tmp_path, db_engine=isolated_memory_db)
+    alpha = {"cwd": str(tmp_path / "alpha")}
+    beta = {"cwd": str(tmp_path / "beta")}
+    asyncio.run(service.store("PR #42", scope="project", key="visible", terminal_context=alpha))
+    for number in range(12):
+        asyncio.run(
+            service.store(
+                "issue #9", scope="project", key=f"hidden-{number}", terminal_context=beta
+            )
+        )
+    original = service.read_exact_key
+    calls = []
+    original_load = service._load_related_memory
+    loaded_keys = []
+
+    async def counting_read(key, **kwargs):
+        calls.append(key)
+        return await original(key, **kwargs)
+
+    monkeypatch.setattr(service, "read_exact_key", counting_read)
+
+    def counting_load(key, *args, **kwargs):
+        loaded_keys.append(key)
+        return original_load(key, *args, **kwargs)
+
+    monkeypatch.setattr(service, "_load_related_memory", counting_load)
+    summary = asyncio.run(service.entity_map(terminal_context=alpha))
+    assert [item["entity_id"] for item in summary["entities"]] == ["pr:42"]
+    assert loaded_keys == ["visible"]
+    assert calls == []
+
+
+def test_project_alias_directory_does_not_mix_same_key_notes(
+    tmp_path, isolated_memory_db, monkeypatch
+):
+    _enable(monkeypatch)
+    service = MemoryService(base_dir=tmp_path, db_engine=isolated_memory_db)
+    alpha = {"cwd": str(tmp_path / "alpha")}
+    beta = {"cwd": str(tmp_path / "beta")}
+    asyncio.run(service.store("PR #42", scope="project", key="shared", terminal_context=alpha))
+    asyncio.run(
+        service.store("PR #42 issue #9", scope="project", key="shared", terminal_context=beta)
+    )
+    beta_dir = service._get_project_dir("project", service.resolve_scope_id("project", beta))
+    original = service._resolve_sources
+
+    def with_alias(scope, context, *, scan_all):
+        directories, bindings, maximum, config = original(scope, context, scan_all=scan_all)
+        if scope is None and context == alpha:
+            directories.append(beta_dir)
+        return directories, bindings, maximum, config
+
+    monkeypatch.setattr(service, "_resolve_sources", with_alias)
+    for lifecycle in (False, True):
+        monkeypatch.setattr(settings_service, "is_memory_lifecycle_enabled", lambda: lifecycle)
+        summary = asyncio.run(service.entity_map(terminal_context=alpha))
+        assert [item["entity_id"] for item in summary["entities"]] == ["pr:42"]
+        assert summary["entities"][0]["mention_count"] == 1
+        assert (
+            len(
+                asyncio.run(service.entity_map(entity_id="pr:42", terminal_context=alpha))[
+                    "mentions"
+                ]
+            )
+            == 1
+        )
+
+
+def test_migration_receipt_forces_exact_read_check(tmp_path, isolated_memory_db, monkeypatch):
+    from cli_agent_orchestrator.clients.database import VAULT_NOTE_SCOPE_ID_SENTINEL
+
+    _enable(monkeypatch)
+    service = MemoryService(base_dir=tmp_path, db_engine=isolated_memory_db)
+    asyncio.run(service.store("PR #42", scope="global", key="synthetic"))
+    with isolated_memory_db.begin() as connection:
+        connection.execute(
+            text(
+                "INSERT INTO vault_migration_receipt (receipt_id, scope, scope_id, cao_key, "
+                "native_relpath, native_snapshot_sha256, vault_id, managed_relpath, "
+                "vault_note_uid, published_content_sha256, status, created_at) VALUES "
+                "('synthetic', 'global', :scope_id, 'synthetic', 'synthetic.md', 'hash', "
+                "'vault', 'synthetic.md', 'synthetic', 'hash', 'active', '2026-01-01 00:00:00')"
+            ),
+            {"scope_id": VAULT_NOTE_SCOPE_ID_SENTINEL},
+        )
+    assert asyncio.run(service.read_exact_key("synthetic", scope="global")) is None
+    assert asyncio.run(service.entity_map())["entities"] == []
+
+
+def test_fast_map_does_not_count_unreadable_native_file(tmp_path, isolated_memory_db, monkeypatch):
+    _enable(monkeypatch)
+    service = MemoryService(base_dir=tmp_path, db_engine=isolated_memory_db)
+    asyncio.run(service.store("PR #42", scope="global", key="synthetic"))
+    service.get_wiki_path("global", None, "synthetic").write_text(
+        "<!-- id: synthetic | scope: global | type: project | tags: -->\n",
+        encoding="utf-8",
+    )
+    assert asyncio.run(service.read_exact_key("synthetic", scope="global")) is None
+    assert asyncio.run(service.entity_map())["entities"] == []
+
+
+def test_fast_map_requires_readable_index_entry(tmp_path, isolated_memory_db, monkeypatch):
+    _enable(monkeypatch)
+    service = MemoryService(base_dir=tmp_path, db_engine=isolated_memory_db)
+    asyncio.run(service.store("PR #42", scope="global", key="synthetic"))
+    index_path = tmp_path / "global" / "wiki" / "index.md"
+    index_path.write_text("## global\n", encoding="utf-8")
+    assert asyncio.run(service.read_exact_key("synthetic", scope="global")) is None
+    assert asyncio.run(service.entity_map())["entities"] == []
 
 
 def test_entity_hidden_from_other_private_scope(tmp_path, isolated_memory_db, monkeypatch):
