@@ -229,6 +229,14 @@ PHONE_KEYS = re.findall(r"key: '([A-Za-z0-9-]+)'", MESSAGE_BAR_TSX.read_text(enc
 class TestPhoneAnswerBarKeys:
     """``MessageBar``'s guarded key replies -> ``api.answerPrompt`` -> ``/answer``."""
 
+    @pytest.fixture(autouse=True)
+    def isolated_answer_state(self):
+        from cli_agent_orchestrator.api.main import _answered_generations
+
+        _answered_generations.pop(_created().id, None)
+        yield
+        _answered_generations.pop(_created().id, None)
+
     def test_the_client_posts_the_key_route(self):
         method, template = client_request("answerPrompt")
         assert method == "POST"
@@ -265,9 +273,6 @@ class TestPhoneAnswerBarKeys:
 
     @pytest.mark.parametrize("key", PHONE_KEYS)
     def test_the_shipped_request_is_accepted_by_the_real_route(self, client, key):
-        from cli_agent_orchestrator.api.main import _answered_generations
-
-        _answered_generations.pop("c0ffee01", None)
         method, template = client_request("answerPrompt")
         url = render(template, {"id": "c0ffee01"})
         with patch("cli_agent_orchestrator.api.main.terminal_service") as service:
