@@ -8,6 +8,7 @@ from unittest.mock import patch
 import pytest
 
 from cli_agent_orchestrator.services.memory_injection_v2 import (
+    PROVIDER_BUDGETS,
     build_injection_v2,
     imported_unused,
     rank_injection_candidates,
@@ -817,6 +818,33 @@ def test_v1_default_and_malformed_settings_fail_closed():
         resolved = get_memory_injection_v2_settings()
     assert resolved["mode"] == "v1"
     assert resolved["pinned_rules"] == []
+
+
+@pytest.mark.parametrize(
+    ("field", "invalid", "fallback"),
+    [
+        ("mode", "V2", "v1"),
+        ("mode", True, "v1"),
+        ("budget_chars", "not-a-map", PROVIDER_BUDGETS),
+        ("budget_chars", {"codex": "2500"}, PROVIDER_BUDGETS),
+        ("budget_chars", {"codex": 2500.5}, PROVIDER_BUDGETS),
+        ("budget_chars", {"codex": 150}, PROVIDER_BUDGETS),
+        ("budget_chars", {"codex": 20001}, PROVIDER_BUDGETS),
+        ("budget_chars", {"unknown-provider": 3000}, PROVIDER_BUDGETS),
+        ("pinned_rules", "not-a-list", []),
+        ("pinned_rules", ["valid"] * 7, []),
+        ("lessons", "true", False),
+    ],
+)
+def test_invalid_persisted_v2_field_warns_once(field, invalid, fallback, caplog):
+    with patch("cli_agent_orchestrator.services.settings_service.get_memory_settings") as settings:
+        settings.return_value = {"injection": {field: invalid}}
+        with caplog.at_level("WARNING"):
+            resolved = get_memory_injection_v2_settings()
+    assert resolved[field] == fallback
+    assert len(caplog.records) == 1
+    assert field in caplog.records[0].message
+    assert str(invalid) not in caplog.records[0].message
 
 
 @pytest.mark.parametrize("separator", ["\r", "\x85", "\u2028"])

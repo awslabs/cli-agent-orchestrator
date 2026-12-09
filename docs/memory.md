@@ -860,8 +860,10 @@ strings of at most 300 characters each. `memory.injection.lessons` defaults to
 true. `memory.injection.budget_chars` is a provider budget map with defaults
 `claude_code=3000`, `codex=3000`, `kiro_cli=2000`, `default=2400`; each value
 must be between 151 and 20,000 characters and includes the entire memory block
-and lessons. Invalid persisted v2 settings use safe
-defaults, and an invalid mode uses `v1`. These options do not change v1 output.
+and lessons. Invalid persisted v2 fields emit a warning naming the field and
+use safe defaults; an invalid mode uses `v1`. A persisted list of more than six
+pinned rules is discarded in full; the writer rejects such a list. These
+options do not change v1 output.
 
 Provider project-file writes are disabled by default because `.claude/CLAUDE.md`,
 `AGENTS.md`, and Kiro steering files can be tracked and accidentally committed.

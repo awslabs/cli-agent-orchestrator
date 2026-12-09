@@ -967,19 +967,34 @@ def get_memory_injection_v2_settings() -> dict:
     raw = get_memory_settings().get("injection", {})
     if not isinstance(raw, dict):
         raw = {}
-    budgets = raw.get("budget_chars")
-    if not isinstance(budgets, dict):
-        budgets = {}
-    budgets = {
-        provider: amount if type(amount) is int and MIN_BUDGET_CHARS <= amount <= 20000 else default
-        for provider, default in PROVIDER_BUDGETS.items()
-        for amount in [budgets.get(provider)]
-    }
+    mode = raw.get("mode", "v1")
+    if mode not in ("v1", "v2"):
+        logger.warning("Invalid memory.injection.mode; using v1")
+        mode = "v1"
+    configured_budgets = raw.get("budget_chars", {})
+    invalid_budgets = not isinstance(configured_budgets, dict)
+    if invalid_budgets:
+        configured_budgets = {}
+    budgets = PROVIDER_BUDGETS.copy()
+    for provider, amount in configured_budgets.items():
+        if (
+            provider not in PROVIDER_BUDGETS
+            or type(amount) is not int
+            or not MIN_BUDGET_CHARS <= amount <= 20000
+        ):
+            invalid_budgets = True
+        else:
+            budgets[provider] = amount
+    if invalid_budgets:
+        logger.warning("Invalid memory.injection.budget_chars; using defaults for invalid entries")
     rules = raw.get("pinned_rules")
     if not isinstance(rules, list) or len(rules) > 6:
+        if "pinned_rules" in raw:
+            logger.warning("Invalid memory.injection.pinned_rules; using no rules")
         rules = []
     else:
         valid_rules = []
+        invalid_rule = False
         for rule in rules:
             if (
                 not isinstance(rule, str)
@@ -987,14 +1002,20 @@ def get_memory_injection_v2_settings() -> dict:
                 or len(rule) > 300
                 or len(rule.splitlines()) != 1
             ):
-                logger.warning("Ignoring invalid memory.injection.pinned_rules entry")
+                invalid_rule = True
                 continue
             valid_rules.append(rule)
+        if invalid_rule:
+            logger.warning("Ignoring invalid memory.injection.pinned_rules entries")
         rules = valid_rules
+    lessons = raw.get("lessons", False)
+    if type(lessons) is not bool:
+        logger.warning("Invalid memory.injection.lessons; using false")
+        lessons = False
     return {
-        "mode": "v2" if raw.get("mode") == "v2" else "v1",
+        "mode": mode,
         "budget_chars": budgets,
-        "lessons": raw.get("lessons") is True,
+        "lessons": lessons,
         "pinned_rules": rules,
     }
 
