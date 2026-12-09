@@ -267,14 +267,6 @@ ENV_REGISTRY: Dict[str, Tuple[str, str, Any]] = {
     "CAO_MEMORY_NON_ACCESSING_INSPECTION": ("memory.non_accessing_inspection", "bool", True),
     "CAO_MEMORY_LIFECYCLE_ENABLED": ("memory.lifecycle.enabled", "bool", False),
     "CAO_MEMORY_SUPERSEDE_AUTO": ("memory.supersede.auto", "bool", False),
-    "CAO_MEMORY_INJECTION_MODE": ("memory.injection.mode", "str", "v1"),
-    "CAO_MEMORY_INJECTION_BUDGET_CHARS": (
-        "memory.injection.budget_chars",
-        "json",
-        PROVIDER_BUDGETS,
-    ),
-    "CAO_MEMORY_INJECTION_PINNED_RULES": ("memory.injection.pinned_rules", "json", []),
-    "CAO_MEMORY_INJECTION_LESSONS": ("memory.injection.lessons", "bool", False),
     "CAO_MEMORY_RELATIONSHIPS_CONTENT_LINKS": (
         "memory.relationships.content_links",
         "bool",
@@ -302,8 +294,6 @@ _migration_logged = False
 
 
 def _coerce_env_value(raw: str, kind: str) -> Any:
-    if kind == "json":
-        return json.loads(raw)
     if kind == "bool":
         return raw.strip().lower() in ("1", "true", "yes")
     if kind == "int":
@@ -528,19 +518,7 @@ def _get_owned_section(path: str, default: Any) -> Any:
         if key.startswith("injection."):
             injection_key = key.split(".", 1)[1]
             if injection_key in _INJECTION_V2_DEFAULTS:
-                resolved = settings_service.get_memory_injection_v2_settings()[injection_key]
-                injection = settings_service.get_memory_settings().get("injection", {})
-                configured = injection.get(injection_key) if isinstance(injection, dict) else None
-                if (
-                    injection_key == "budget_chars"
-                    and isinstance(configured, dict)
-                    and all(
-                        key in resolved and resolved[key] == value
-                        for key, value in configured.items()
-                    )
-                ):
-                    return configured
-                return resolved
+                return settings_service.get_memory_injection_v2_settings()[injection_key]
             if injection_key not in settings_service.MEMORY_INJECTION_DEFAULTS:
                 raise KeyError(path)
             injection = settings_service.get_memory_settings().get("injection", {})
