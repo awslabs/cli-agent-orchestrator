@@ -788,6 +788,21 @@ def test_v1_default_and_malformed_settings_fail_closed():
     assert resolved["pinned_rules"] == []
 
 
+@pytest.mark.parametrize("separator", ["\r", "\x85", "\u2028"])
+def test_v2_reader_skips_multiline_rule_with_warning(separator, caplog):
+    with patch("cli_agent_orchestrator.services.settings_service.get_memory_settings") as settings:
+        settings.return_value = {
+            "injection": {"pinned_rules": ["Keep this", f"first{separator}second"]}
+        }
+        with caplog.at_level("WARNING"):
+            resolved = get_memory_injection_v2_settings()
+    assert resolved["pinned_rules"] == ["Keep this"]
+    assert "pinned_rules" in caplog.text
+    block = build_injection_v2([], "", pinned_rules=resolved["pinned_rules"])
+    assert "Keep this" in block
+    assert "first" not in block
+
+
 def test_v2_first_message_bypasses_curator_and_v1_does_not():
     from cli_agent_orchestrator.services.terminal_service import (
         _memory_injected_terminals,
@@ -844,6 +859,9 @@ def test_empty_second_launch_does_not_reuse_prior_task():
         ("injection.pinned_rules", ["x"] * 7),
         ("injection.pinned_rules", ["x" * 301]),
         ("injection.pinned_rules", ["first\nsecond"]),
+        ("injection.pinned_rules", ["first\rsecond"]),
+        ("injection.pinned_rules", ["first\x85second"]),
+        ("injection.pinned_rules", ["first\u2028second"]),
         ("injection.budget_chars", {"codex": True}),
         ("injection.budget_chars", {"unknown": 3000}),
     ],

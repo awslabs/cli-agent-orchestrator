@@ -976,15 +976,21 @@ def get_memory_injection_v2_settings() -> dict:
         for amount in [budgets.get(provider)]
     }
     rules = raw.get("pinned_rules")
-    if (
-        not isinstance(rules, list)
-        or len(rules) > 6
-        or any(
-            not isinstance(rule, str) or not rule.strip() or len(rule) > 300 or "\n" in rule
-            for rule in rules
-        )
-    ):
+    if not isinstance(rules, list) or len(rules) > 6:
         rules = []
+    else:
+        valid_rules = []
+        for rule in rules:
+            if (
+                not isinstance(rule, str)
+                or not rule.strip()
+                or len(rule) > 300
+                or len(rule.splitlines()) != 1
+            ):
+                logger.warning("Ignoring invalid memory.injection.pinned_rules entry")
+                continue
+            valid_rules.append(rule)
+        rules = valid_rules
     return {
         "mode": "v2" if raw.get("mode") == "v2" else "v1",
         "budget_chars": budgets,
@@ -1512,7 +1518,10 @@ def set_memory_setting(key: str, value: Any) -> Dict[str, Any]:
             not isinstance(value, list)
             or len(value) > 6
             or any(
-                not isinstance(rule, str) or not rule.strip() or len(rule) > 300 or "\n" in rule
+                not isinstance(rule, str)
+                or not rule.strip()
+                or len(rule) > 300
+                or len(rule.splitlines()) != 1
                 for rule in value
             )
         ):
