@@ -300,16 +300,16 @@ edge production.
 
 ### `memory_map` (opt-in)
 
-Set `memory.entities.enabled=true` to derive entities from native Markdown notes.
-Use `cao config set memory.entities.enabled true` or edit `settings.json`;
-`CAO_MEMORY_ENTITIES_ENABLED` overrides the file value.
-The default is `false`: no entity projection table is created, mentions are not extracted,
-and `memory_map` is not registered in the MCP tool list. Restart the server after
-enabling it; run `cao memory repair --apply` to rebuild the projection from existing
-topics. `memory.enabled=false` also disables entity reads and writes.
-For remote memory, enable `memory.entities.enabled` on both the worker and the
-memory owner, then restart both so the worker registers the tool and the owner
-accepts its requests.
+1. Enable `memory.entities.enabled` with `cao config set memory.entities.enabled true`
+   or by editing `settings.json`; `CAO_MEMORY_ENTITIES_ENABLED` overrides the file.
+   For remote memory, enable it on both the worker and the memory owner.
+2. Restart the worker's MCP server so it registers `memory_map`; for remote memory,
+   restart the memory owner's server after changing its settings.
+3. Run `cao memory repair --apply` on the memory owner to index existing native topics.
+
+The default is `false`: no entity projection table is created, mentions are not
+extracted, and `memory_map` is not registered in the MCP tool list.
+`memory.enabled=false` also disables entity reads and writes.
 
 Entity IDs have the form `<kind>:<name>[@<qualifier>]`; supported kinds are
 `host`, `repo`, `tool`, `pr`, `issue`, `person`, `role`, and `episode`. Typed tags
@@ -321,8 +321,9 @@ Only native Markdown notes contribute mentions: vault-backed notes are not
 indexed, and a native replica hidden by a vault mapping is neither indexed nor
 counted, even when the vault note has the same key.
 After adding or removing a vault mapping, run `cao memory repair --apply`:
-until then an unbound native replica is readable but not counted, while stale
-mention rows remain indexed but are never shown by `memory_map`.
+until then a native note newly exposed by removing its scope's vault mapping
+is readable but not counted, while stale mention rows remain indexed but are
+never shown by `memory_map`.
 Entity pages, if authored, are ordinary notes named `entity-<kind>-<name>`;
 CAO does not create them. A hub is shown only if that page key is already a
 valid normalized memory key (lowercase letters, digits and hyphens, at most 60
@@ -346,10 +347,12 @@ projection: kind and label are parsed from each validated mention ID. Notes
 that repair skips keep their previous mentions; they are not re-derived.
 Forgetting a native note removes its mentions.
 
-`memory_map(scope?, entity_id?, kind?, limit=20)` returns visible entity counts
-by kind and the top entities. Each entity has `entity_id`, `kind`, `label`,
-`mention_count` and optional `hub_key`. With `entity_id`, it returns bounded
-content-free mention hooks (`scope`, `scope_id`, `key`, `hook`, `origin`, `status`).
+`memory_map(scope?, entity_id?, kind?, limit=20)` returns `success`,
+`counts_by_kind` (visible entity counts by kind), and `entities` (the top visible
+entities) in list mode. Each entity has `entity_id`, `kind`, `label`,
+`mention_count` and optional `hub_key`. With `entity_id`, it returns `success`,
+`entity_id`, `mentions` (bounded content-free hooks with `scope`, `scope_id`,
+`key`, `hook`, `origin`, `status`), `mention_count`, and `truncated`.
 In `memory_map`, `hook` equals the note key; unlike `memory_related`, it is not
 a content-derived excerpt.
 Detail also returns `mention_count` for the full visible total and `truncated=true`
