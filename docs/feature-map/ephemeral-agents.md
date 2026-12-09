@@ -2,14 +2,18 @@
 
 ## What exists
 
-The server creates bounded, creator-owned ephemeral profiles. By default a creator
-recorded as a running YAML or script workflow step is refused; see
-[operator settings](../ephemeral-agents.md#operator-settings).
+The server creates bounded, creator-owned ephemeral profiles. Their lifecycle is
+**create**, **claim**, **launch**, **release**, periodic **sweep**, and an **archive**
+of creation and later events. Launch uses `assign` or `handoff`. By default a
+creator recorded as a running YAML or script workflow step is refused; see
+[Ephemeral agents](../ephemeral-agents.md) for the lifecycle and operator settings.
 
 ## How a user reaches it
 
 `create_ephemeral_agent` in the CAO MCP server or `POST /ephemeral-agents` creates a
-name. The operator setting `ephemeral.allow_runtime_in_workflows` defaults to false.
+name; `POST /ephemeral-agents/{name}/claim` claims it. The creator launches it with
+`assign` or `handoff`. The operator setting `ephemeral.allow_runtime_in_workflows`
+defaults to false.
 
 ## How to drive it
 
