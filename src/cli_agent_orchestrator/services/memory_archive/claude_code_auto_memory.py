@@ -170,23 +170,27 @@ class ClaudeCodeAutoMemoryBackend(MemoryArchiveBackend):
                         for character in name
                     ):
                         raise ValueError("unsafe filename")
-                    descriptor = os.open(
-                        name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=root_fd
-                    )
                     try:
-                        info = os.fstat(descriptor)
-                        if not stat.S_ISREG(info.st_mode):
-                            raise ValueError("not a regular file")
-                        if info.st_nlink > 1:
-                            raise ValueError("multiply linked file")
-                        if info.st_size > MAX_FILE_BYTES:
-                            raise ValueError("file exceeds 128 KiB")
-                        with os.fdopen(descriptor, "rb", closefd=False) as input_file:
-                            raw = input_file.read(MAX_FILE_BYTES + 1)
-                        if len(raw) > MAX_FILE_BYTES:
-                            raise ValueError("file exceeds 128 KiB")
-                    finally:
-                        os.close(descriptor)
+                        descriptor = os.open(
+                            name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=root_fd
+                        )
+                        try:
+                            info = os.fstat(descriptor)
+                            if not stat.S_ISREG(info.st_mode):
+                                raise ValueError("not a regular file")
+                            if info.st_nlink > 1:
+                                raise ValueError("multiply linked file")
+                            if info.st_size > MAX_FILE_BYTES:
+                                raise ValueError("file exceeds 128 KiB")
+                            with os.fdopen(descriptor, "rb", closefd=False) as input_file:
+                                raw = input_file.read(MAX_FILE_BYTES + 1)
+                            if len(raw) > MAX_FILE_BYTES:
+                                raise ValueError("file exceeds 128 KiB")
+                        finally:
+                            os.close(descriptor)
+                    except OSError:
+                        self._reject(report, name, "unreadable file")
+                        continue
                     text = raw.decode("utf-8")
                     if "\x00" in text:
                         raise ValueError("NUL byte in file")
@@ -298,12 +302,10 @@ class ClaudeCodeAutoMemoryBackend(MemoryArchiveBackend):
                     report.actions[name] = f"{action}: {key}" if key != name[:-3] else action
                 except UnicodeError:
                     self._reject(report, name, "unreadable file")
-                except (OSError, ValueError) as error:
-                    self._reject(
-                        report,
-                        name,
-                        str(error) if isinstance(error, ValueError) else "unreadable file",
-                    )
+                except OSError as error:
+                    self._reject(report, name, f"store failed: {type(error).__name__}")
+                except ValueError as error:
+                    self._reject(report, name, str(error))
             return report
         finally:
             os.close(root_fd)

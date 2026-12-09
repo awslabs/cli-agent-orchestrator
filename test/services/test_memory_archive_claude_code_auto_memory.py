@@ -1,4 +1,5 @@
 import asyncio
+import errno
 import os
 import re
 import subprocess
@@ -258,6 +259,35 @@ def test_dry_run_never_writes_store_or_database(svc, source, tmp_path):
     assert report.imported == 1 and report.dry_run
     assert not svc.get_wiki_path("global", None, "example").exists()
     assert (tmp_path / "notes.db").read_bytes() == before
+
+
+@pytest.mark.parametrize(
+    "error", [OSError(errno.ENOSPC, "synthetic secret"), PermissionError("synthetic secret")]
+)
+def test_store_oserror_reports_class_without_content(svc, source, monkeypatch, error):
+    note(source, "failed", "Synthetic useful content")
+
+    async def failed_store(*args, **kwargs):
+        raise error
+
+    monkeypatch.setattr(svc, "store", failed_store)
+    report = import_notes(svc, source)
+    assert report.rejected == 1
+    assert type(error).__name__ in report.errors["failed.md"]
+    assert "synthetic secret" not in report.errors["failed.md"]
+
+
+def test_unreadable_provider_file_keeps_read_error_label(svc, source, monkeypatch):
+    note(source, "unreadable", "Synthetic useful content")
+    real_open = os.open
+
+    def refuse_read(path, *args, **kwargs):
+        if path == "unreadable.md":
+            raise PermissionError("synthetic secret")
+        return real_open(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "open", refuse_read)
+    assert import_notes(svc, source).errors["unreadable.md"] == "unreadable file"
 
 
 def test_secret_scanned_for_all_scopes(svc, source):
