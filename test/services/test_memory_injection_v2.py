@@ -127,7 +127,9 @@ def test_related_renderer_rejects_foreign_scope_even_with_free_slot(neighbour):
 def test_short_project_path_falls_back_to_stored_scope_id():
     from cli_agent_orchestrator.services.memory_injection_v2 import _injection_scope_id
 
-    assert _injection_scope_id(note("short", "content", scope_id=None, file_path="short.md")) is None
+    assert (
+        _injection_scope_id(note("short", "content", scope_id=None, file_path="short.md")) is None
+    )
 
 
 def test_foreign_related_and_lesson_are_unconfirmed():
