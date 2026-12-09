@@ -7711,6 +7711,7 @@ _background_drives: "set[asyncio.Task]" = set()
 # import time, which is not necessarily the loop the app runs on (notably under
 # TestClient, which creates a fresh loop per client).
 _drive_semaphore: "Optional[asyncio.Semaphore]" = None
+_QUEUED_CLAIM_WAIT_SECONDS = 30.0
 
 
 def _get_drive_semaphore() -> asyncio.Semaphore:
@@ -7834,6 +7835,19 @@ async def _run_in_background(
             if tier == "yaml":
                 await workflow_service.start_run_prepared(record)
             else:
+                claim_deadline = asyncio.get_running_loop().time() + _QUEUED_CLAIM_WAIT_SECONDS
+                while (
+                    run_id in workflow_service._active_drives
+                    and workflow_service.run_registry.get(run_id) is record
+                    and record.generation == queued_generation
+                    and record.state == RunState.RUNNING
+                    and not record.cancelled
+                ):
+                    if asyncio.get_running_loop().time() >= claim_deadline:
+                        raise TimeoutError(
+                            f"background workflow run '{run_id}' resume claim timed out"
+                        )
+                    await asyncio.sleep(0.05)
                 try:
                     row = workflow_journal.get_run(run_id)
                 except Exception:  # noqa: BLE001 — a transient read must not lose an admitted run
@@ -7853,6 +7867,7 @@ async def _run_in_background(
                     reason = "generation superseded"
                 elif workflow_service.run_registry.get(run_id) is not record:
                     reason = "record superseded"
+                # No await may intervene before the prepared entry adds this drive to _active_drives.
                 elif run_id in workflow_service._active_drives:
                     reason = "resume already driving"
                 elif not journal_unavailable and (
