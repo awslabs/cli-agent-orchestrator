@@ -264,10 +264,22 @@ class ClaudeCodeAutoMemoryBackend(MemoryArchiveBackend):
                         report.duplicates += 1
                         report.actions[name] = f"skip_similar: {match}"
                         continue
+                    context = dict(terminal_context or {})
+                    context.pop("terminal_id", None)
+                    context["provider"] = "claude_code"
+                    self._svc._validate_store_request(
+                        body,
+                        target_scope,
+                        memory_type,
+                        key,
+                        "provider-import",
+                        context,
+                        _allow_provider_import=True,
+                    )
+                    self._svc._assert_no_cross_tier_collision(
+                        key, target_scope, scope_id, target_source_kind="native"
+                    )
                     if not dry_run:
-                        context = dict(terminal_context or {})
-                        context.pop("terminal_id", None)
-                        context["provider"] = "claude_code"
                         asyncio.run(
                             self._svc.store(
                                 content=body,

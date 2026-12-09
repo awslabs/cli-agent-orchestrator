@@ -1,6 +1,7 @@
 import asyncio
 import os
 import re
+from dataclasses import asdict
 from pathlib import Path
 
 import pytest
@@ -760,6 +761,32 @@ def test_project_import_enters_start_note_after_explicit_recall(svc, source, tmp
     )
     assert any(memory.key == "project-tip" for memory in recalled)
     assert "Project-only synthetic guidance" in svc.get_memory_context(context)
+
+
+def test_dry_run_and_real_import_agree_on_cross_tier_rejections(svc, source, monkeypatch):
+    note(source, "allowed", "Distinct allowed synthetic guidance")
+    note(source, "blocked", "Distinct blocked synthetic guidance")
+    original_check = svc._assert_no_cross_tier_collision
+
+    def check_collision(key, scope, scope_id, *, target_source_kind):
+        if key == "blocked":
+            raise ValueError("cross-tier collision")
+        return original_check(key, scope, scope_id, target_source_kind=target_source_kind)
+
+    monkeypatch.setattr(svc, "_assert_no_cross_tier_collision", check_collision)
+    preview = import_notes(svc, source, dry_run=True)
+    assert not svc.get_wiki_path("global", None, "allowed").exists()
+    result = import_notes(svc, source)
+    preview_data, result_data = asdict(preview), asdict(result)
+    preview_data.pop("dry_run")
+    result_data.pop("dry_run")
+    preview_data["actions"] = {
+        name: action.replace("would_import", "imported")
+        for name, action in preview_data["actions"].items()
+    }
+    assert preview_data == result_data
+    assert result.imported == result.rejected == 1
+    assert result.errors == {"blocked.md": "cross-tier collision"}
 
 
 def test_repair_restores_import_provenance_without_exposing_unused_note(svc, source):
