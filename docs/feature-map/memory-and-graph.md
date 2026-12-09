@@ -58,8 +58,8 @@ Imported: ./provider-notes -> scope global
   genuine import retains provenance. **Fix:** Choose the intended conflict policy
   rather than expecting an OKF import to reconstruct provider identity
   (`src/cli_agent_orchestrator/services/memory_archive/okf.py:338`,
-  `docs/memory.md:832`). A successful replace starts a new note, losing access
-  history and typed relationships (`src/cli_agent_orchestrator/services/memory_service.py:5655`).
+  `docs/memory.md:833`). A successful replace starts a new note, losing access
+  history and typed relationships (`src/cli_agent_orchestrator/services/memory_service.py:5677`).
 - **Symptom:** A directory with more than 500 candidate notes imports fewer than
   its file count. **Cause:** The importer limits direct candidate notes and skips
   `MEMORY.md`. **Fix:** Check the skipped-limit field and split the batch
