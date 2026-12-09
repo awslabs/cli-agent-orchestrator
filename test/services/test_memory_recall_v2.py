@@ -1189,9 +1189,7 @@ def test_memory_get_out_links_do_not_starve_in_links(
     assert [link["key"] for link in result["links_out"]] == [
         f"out-{index:02d}" for index in range(5)
     ]
-    assert [link["key"] for link in result["links_in"]] == [
-        f"in-{index}" for index in range(3)
-    ]
+    assert [link["key"] for link in result["links_in"]] == [f"in-{index}" for index in range(3)]
     assert read_calls <= 9
 
 
@@ -1223,9 +1221,7 @@ def test_memory_get_full_direction_skips_extra_readable_spokes(
     monkeypatch.setattr(service, "read_exact_key", counting_read)
     result = asyncio.run(service.get_memory("hub", scope="global"))
 
-    assert [link["key"] for link in result["links_out"]] == [
-        f"spoke-{index}" for index in range(5)
-    ]
+    assert [link["key"] for link in result["links_out"]] == [f"spoke-{index}" for index in range(5)]
     assert result["links_in"] == []
     assert read_calls <= 10
 
