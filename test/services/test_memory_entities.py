@@ -306,6 +306,23 @@ def test_repair_keeps_skipped_readable_mentions(tmp_path, isolated_memory_db, mo
     assert {row[2] for row in _rows(isolated_memory_db)} == {"pr:1", "pr:2"}
 
 
+def test_rebuild_skips_corrupt_preserved_entity_ids(tmp_path, isolated_memory_db, monkeypatch):
+    from cli_agent_orchestrator.services.memory_entities import rebuild
+
+    _enable(monkeypatch)
+    service = MemoryService(base_dir=tmp_path, db_engine=isolated_memory_db)
+    asyncio.run(service.store("PR #1", scope="global", key="synthetic"))
+    with isolated_memory_db.begin() as connection:
+        connection.execute(
+            text(
+                "INSERT INTO memory_mentions (scope, scope_id, key, entity_id, origin, status) "
+                "VALUES ('global', '', 'synthetic', 'PR:broken', 'tag', 'active')"
+            )
+        )
+    rebuild(isolated_memory_db, [], preserved={("global", "", "synthetic")})
+    assert _rows(isolated_memory_db) == {("global", "synthetic", "pr:1")}
+
+
 def test_numeric_ids_and_mention_cap():
     from cli_agent_orchestrator.services.memory_entities import extract_mentions, parse_entity_id
 

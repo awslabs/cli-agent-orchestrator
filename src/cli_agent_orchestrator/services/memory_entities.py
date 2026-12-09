@@ -39,6 +39,17 @@ def parse_entity_id(value: str) -> tuple[str, str]:
     return kind, str(int(base)) if kind in {"pr", "issue"} else name
 
 
+def _valid_projection_id(entity_id: str) -> bool:
+    try:
+        parse_entity_id(entity_id)
+    except (ValueError, TypeError):
+        if entity_id not in _warned_invalid_rows:
+            _warned_invalid_rows.add(entity_id)
+            logger.warning("invalid memory entity projection row; skipping")
+        return False
+    return True
+
+
 def configuration() -> tuple[bool, dict[str, str]]:
     from cli_agent_orchestrator.services.settings_service import get_memory_settings
 
@@ -157,6 +168,8 @@ def _replace_entities(
                 {"entity_id": entity_id},
             )
     for entity_id in identifiers:
+        if not _valid_projection_id(entity_id):
+            continue
         if (
             affected is not None
             and not connection.execute(
@@ -280,6 +293,8 @@ def rebuild(
             origin,
             status,
         ) in preserved_rows:
+            if not _valid_projection_id(entity_id):
+                continue
             connection.execute(
                 text(
                     "INSERT INTO memory_mentions (scope, scope_id, key, entity_id, origin, status) "
@@ -439,12 +454,7 @@ def _map_entities_sync(
     native_identities: dict[str, set[tuple[str, str, str]]] = {}
     ambiguous_keys: dict[str, set[str]] = {}
     for row in rows:
-        try:
-            parse_entity_id(row["entity_id"])
-        except (ValueError, TypeError):
-            if row["entity_id"] not in _warned_invalid_rows:
-                _warned_invalid_rows.add(row["entity_id"])
-                logger.warning("invalid memory entity projection row; skipping")
+        if not _valid_projection_id(row["entity_id"]):
             continue
         if scope is not None and row["scope"] != scope:
             continue
