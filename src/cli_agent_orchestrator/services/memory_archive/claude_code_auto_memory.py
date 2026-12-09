@@ -21,6 +21,7 @@ from cli_agent_orchestrator.services.memory_archive.base import (
     MemoryArchiveBackend,
 )
 from cli_agent_orchestrator.services.memory_archive.okf import OkfArchiveBackend
+from cli_agent_orchestrator.services.memory_service import MemoryImportConflict
 from cli_agent_orchestrator.services.secret_gate import scan_for_secrets
 from cli_agent_orchestrator.services.vault.binding import VaultBinding, resolve
 
@@ -284,17 +285,23 @@ class ClaudeCodeAutoMemoryBackend(MemoryArchiveBackend):
                         key, target_scope, scope_id, target_source_kind="native"
                     )
                     if not dry_run:
-                        asyncio.run(
-                            self._svc.store(
-                                content=body,
-                                scope=target_scope,
-                                memory_type=memory_type,
-                                key=key,
-                                tags="provider-import",
-                                terminal_context=context,
-                                _allow_provider_import=True,
+                        try:
+                            asyncio.run(
+                                self._svc.store(
+                                    content=body,
+                                    scope=target_scope,
+                                    memory_type=memory_type,
+                                    key=key,
+                                    tags="provider-import",
+                                    terminal_context=context,
+                                    _allow_provider_import=True,
+                                )
                             )
-                        )
+                        except MemoryImportConflict:
+                            report.skipped_conflict += 1
+                            report.duplicates += 1
+                            report.actions[name] = "skip_same_key"
+                            continue
                     existing[key] = token_set
                     planned[key] = name
                     report.imported += 1

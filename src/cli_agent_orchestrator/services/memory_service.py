@@ -261,6 +261,10 @@ class MemoryRestoreConflict(RuntimeError):
     """A concurrent write changed the topic before restore acquired its lock."""
 
 
+class MemoryImportConflict(RuntimeError):
+    """A topic appeared after the provider import's conflict precheck."""
+
+
 class MemoryPartialWriteError(RuntimeError):
     """Raised when durable wiki content outlives a failed index or metadata write."""
 
@@ -1183,6 +1187,8 @@ class MemoryService:
 
             # Check if topic file already exists (upsert)
             is_update = wiki_path.exists()
+            if _allow_provider_import and is_update:
+                raise MemoryImportConflict("provider import topic already exists")
             imported_update = False
             if not is_update and has_provider_import_tag(tags) and not _allow_provider_import:
                 raise ValueError("provider-import is a reserved tag")

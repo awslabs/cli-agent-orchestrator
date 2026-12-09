@@ -757,6 +757,25 @@ def test_native_db_key_without_wiki_file_still_blocks_import(svc, source):
     assert import_notes(svc, source).actions["missing.md"] == "skip_same_key"
 
 
+def test_import_skips_note_created_after_precheck(svc, source, monkeypatch):
+    note(source, "raced", "Provider guidance that must not replace native content")
+    original_store = svc.store
+
+    async def create_race_note(*args, **kwargs):
+        await original_store("Existing native guidance", scope="global", key="raced", tags="native")
+        return await original_store(*args, **kwargs)
+
+    monkeypatch.setattr(svc, "store", create_race_note)
+    report = import_notes(svc, source)
+    assert report.imported == 0
+    assert report.skipped_conflict == 1
+    assert report.actions["raced.md"] == "skip_same_key"
+    saved = svc.get_wiki_path("global", None, "raced").read_text(encoding="utf-8")
+    assert "Existing native guidance" in saved
+    assert "Provider guidance that must not replace native content" not in saved
+    assert "provider-import" not in saved
+
+
 def test_wikilink_creates_existing_p4_content_edge(svc, source, monkeypatch):
     from cli_agent_orchestrator.services import settings_service
 
