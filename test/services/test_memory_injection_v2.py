@@ -724,6 +724,51 @@ def test_agent_lessons_do_not_displace_hook_neighbours(tmp_path):
     assert "neighbor [related]: Related steps" in block
 
 
+@pytest.mark.parametrize(
+    ("learning_enabled", "lessons_enabled", "expect_lessons"),
+    [(False, False, False), (False, True, True), (True, False, True)],
+)
+def test_service_lessons_gate_uses_learning_or_explicit_setting(
+    tmp_path, learning_enabled, lessons_enabled, expect_lessons
+):
+    from cli_agent_orchestrator.services.memory_service import MemoryService
+
+    service = MemoryService(base_dir=tmp_path / "memory")
+    context = {
+        "terminal_id": "worker",
+        "session_name": "test",
+        "agent_profile": "synthetic-agent",
+        "provider": "codex",
+        "cwd": str(tmp_path),
+    }
+    asyncio.run(
+        service.store(
+            content="Deploy synthetic lesson",
+            scope="agent",
+            memory_type="feedback",
+            key="deploy-lesson",
+            terminal_context=context,
+        )
+    )
+    with (
+        patch(
+            "cli_agent_orchestrator.services.settings_service.get_memory_injection_v2_settings",
+            return_value={
+                "budget_chars": PROVIDER_BUDGETS,
+                "pinned_rules": [],
+                "lessons": lessons_enabled,
+            },
+        ),
+        patch(
+            "cli_agent_orchestrator.services.settings_service.is_learning_enabled",
+            return_value=learning_enabled,
+        ),
+    ):
+        block = service.get_memory_context_v2(context, "Deploy")
+    assert ("## Your lessons" in block) is expect_lessons
+    assert ("deploy-lesson: Deploy synthetic lesson" in block) is expect_lessons
+
+
 def test_interactive_start_prompt_selects_task_free_notes(tmp_path):
     from cli_agent_orchestrator.services import memory_gateway, terminal_service
     from cli_agent_orchestrator.services.memory_service import MemoryService
