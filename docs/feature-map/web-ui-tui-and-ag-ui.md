@@ -2,9 +2,12 @@
 
 ## What exists
 
-- Below 1024 px, the phone shell offers Agents, Inbox, New agent and More in
-  a bottom bar. Inbox polls visible session details with backoff and opens an
-  agent detail; New follows its hash and Cancel returns to the previous screen.
+- Below 1024 px, the phone shell offers Agents (Home), Inbox, New agent and More
+  in a bottom bar. The desktop Agents tab is Sessions on phones. While the page
+  is visible, Inbox polls every session's details, backing off after failures,
+  and opens an agent detail. New opens its dialog on `#/new` and closes it when
+  the hash changes. Cancel or a successful spawn returns to the opener, or to
+  Sessions for a direct `#/new` link. A failed spawn keeps the form open.
   On desktop, phone-only Inbox and More hashes display Home instead.
 - The phone agent screen shows recent plain-text output, not full scrollback.
   Its rolling buffer can reset on input or truncate older bytes; the live terminal
@@ -27,9 +30,9 @@
 
 ## How a user reaches it
 
-- Tap the phone bottom bar or open `#/inbox`, `#/more` or `#/new`. Closing New
-  returns by browser Back when opened in this page; a direct `#/new` link
-  returns to Sessions without adding a history entry.
+- Tap the phone bottom bar or open `#/inbox`, `#/more` or `#/new`. Cancel or a
+  successful spawn returns by browser Back when New was opened in this page;
+  a direct `#/new` link returns to Sessions without adding a history entry.
 - Open an agent from Home on a phone, or navigate to `#/agent/<terminal-id>`.
   Tabs have their own hash routes.
 - When the terminal waits for an answer and reports `status_generation`, tap a
@@ -55,6 +58,10 @@ Expect the provider, stale-prompt, double-tap and write-scope cases to pass.
 Observed on this branch: `60 passed, 2 warnings in 1.24s` (pytest command above with the isolated test temp root;
 warnings from existing Pydantic model config deprecations).
 With Node installed, run `cd web && npm test -- --run src/test/message-bar.test.tsx src/test/latest-output.test.tsx`.
+For the phone shell, run `cd web && npm test -- src/test/bottom-bar.test.tsx src/test/inbox-screen.test.tsx src/test/more-screen.test.tsx src/test/app-routes.test.tsx`.
+Expect four passing test files covering navigation, Inbox loading and failures, More, and hash routes.
+After `cd web && npm run build`, run `cd web && npx playwright test e2e/phone.spec.ts e2e/desktop.spec.ts --project=chromium-390x844 --project=desktop-1280 --project=desktop-1024 --workers=1`.
+Expect phone and desktop Chromium checks to pass against the fixture-backed production build.
 
 ## What usually lies
 
