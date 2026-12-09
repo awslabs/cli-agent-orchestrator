@@ -1,3 +1,4 @@
+import asyncio
 from unittest.mock import patch
 
 from click.testing import CliRunner
@@ -44,6 +45,8 @@ def test_cli_rejects_replace_without_touching_native_note(tmp_path):
     engine = create_engine(f"sqlite:///{tmp_path / 'cli.db'}")
     Base.metadata.create_all(engine)
     service = MemoryService(base_dir=tmp_path / "store", db_engine=engine)
+    asyncio.run(service.store("Existing native guidance", scope="global", key="existing"))
+    original = service.get_wiki_path("global", None, "existing").read_bytes()
     with patch(
         "cli_agent_orchestrator.cli.commands.memory._get_memory_service", return_value=service
     ):
@@ -61,4 +64,4 @@ def test_cli_rejects_replace_without_touching_native_note(tmp_path):
         )
     assert result.exit_code != 0
     assert "conflict policy must be skip" in result.output
-    assert not service.get_wiki_path("global", None, "existing").exists()
+    assert service.get_wiki_path("global", None, "existing").read_bytes() == original
