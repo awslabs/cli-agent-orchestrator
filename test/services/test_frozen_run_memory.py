@@ -80,8 +80,7 @@ def resolves(monkeypatch):
 
 
 def test_v2_live_resolution_keeps_first_1000_task_characters(monkeypatch):
-    from cli_agent_orchestrator.services import memory_gateway
-    from cli_agent_orchestrator.services import settings_service
+    from cli_agent_orchestrator.services import memory_gateway, settings_service
 
     gateway = Mock(return_value="<cao-memory>synthetic</cao-memory>")
     monkeypatch.setattr(memory_gateway, "memory_context_for_terminal", gateway)
