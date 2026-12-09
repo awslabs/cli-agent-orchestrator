@@ -781,6 +781,8 @@ class ConfigService:
         """Assemble and validate the full typed config from resolved values."""
         from cli_agent_orchestrator.services import settings_service
 
+        entities = settings_service.get_memory_settings().get("entities", {})
+        entities = entities if isinstance(entities, dict) else {}
         return CAOConfig(
             agents=AgentsConfig(
                 dirs=_get_value("agents.dirs", default={}),
@@ -808,6 +810,7 @@ class ConfigService:
                     content_links=settings_service.is_memory_content_links_enabled()
                 ),
                 supersede=SupersedeConfig(auto=settings_service.is_memory_auto_supersede_enabled()),
+                entities={**entities, "enabled": entities.get("enabled") is True},
                 lifecycle=LifecycleConfig(enabled=settings_service.is_memory_lifecycle_enabled()),
                 injection=InjectionConfig(
                     **{

@@ -67,6 +67,21 @@ class TestPrecedence:
         assert ConfigService.get("memory.entities.enabled") is False
         assert settings_service.get_memory_settings()["entities"]["enabled"] == 1
 
+    def test_typed_config_reflects_entities_settings(self, _isolated_settings):
+        _isolated_settings["settings"].write_text(
+            json.dumps(
+                {"memory": {"entities": {"enabled": True, "aliases": {"host:a": "host:b"}}}}
+            )
+        )
+        assert ConfigService.get_config().memory.entities == {
+            "enabled": True,
+            "aliases": {"host:a": "host:b"},
+        }
+        _isolated_settings["settings"].write_text(
+            json.dumps({"memory": {"entities": {"enabled": 1}}})
+        )
+        assert ConfigService.get_config().memory.entities["enabled"] is False
+
     def test_supersede_env_matches_runtime_for_on_and_whitespace(
         self, _isolated_settings, monkeypatch
     ):
