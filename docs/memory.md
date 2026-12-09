@@ -791,38 +791,46 @@ markers that would spoof entry metadata are escaped. `--conflict` picks the poli
 key already exists (`skip` (default) / `replace` / `merge`); `--dry-run` runs the full
 parse/validate/secret pipeline and reports without writing.
 
-For an explicit, **one-way** import of Claude Code auto-memory, use
-`cao memory import PATH --format claude_code_auto_memory --scope global [--dry-run]`.
-`PATH` is a directory; only its direct `.md` files are considered, and `MEMORY.md`
-is skipped as an index. The importer reads at most 500 files of at most 128 KiB
-each and refuses symlinks, hardlinks, and non-regular files. File-derived keys are
-lowercased, with underscores and spaces mapped to hyphens; a valid slug in
-frontmatter `name` takes precedence. Non-ASCII characters may be lost during
-sanitization; conflicting filenames or frontmatter names can map to the same
-key. When filename-derived keys collide after sanitization, the file whose
-stem exactly matches the resulting key wins. A frontmatter `name` that claims
-another file's key wins or loses according to file-processing order. Later
-key collisions name the winning file and do not count as content duplicates.
-The per-file report shows any key mapping.
-Missing frontmatter is allowed; malformed frontmatter rejects that file.
-The `name`, `description`, `type`, and
-`metadata.type` fields map into the note; provider wikilinks remain in the body
-and become content links when `memory.relationships.content_links` is enabled.
-Secret-shaped content is rejected in **every** target scope. Conflicts only
-support `--conflict skip` (the default): same-key and highly similar notes are
-skipped without overwriting existing notes. The per-file report shows actions
-and reasons without exposing content. `--dry-run` writes neither files nor DB
-rows. The `provider-import` tag is reserved: ordinary stores cannot add it to
-other notes or remove or hide it on imported notes, whether the destination is
-native or vault-bound. Ordinary edits to imported notes keep the tag and their
-provider provenance; the importer sets it on new notes. Imported
-notes retain this tag in Markdown and `source_provider=claude_code` in SQLite.
-They are available to explicit recall, but excluded from v1 first-message
-selection (including related notes) until recalled at least once. Curated
-recall can select a previously unused import and count that recall as use.
-CAO never writes back to provider-native memory.
-Imports scan existing indexed notes and compare candidate content against them;
-large stores may take longer to scan even in dry-run mode.
+To import Claude Code auto-memory **one way**, locate the relevant project's
+`~/.claude/projects/<project>/memory/` directory. Preview its direct notes, then
+run the same command without `--dry-run`:
+
+```bash
+cao memory import PATH --format claude_code_auto_memory --scope global --dry-run
+cao memory import PATH --format claude_code_auto_memory --scope global
+```
+
+Choose `--scope global`, `--scope project` (from the target project's working
+directory), or `--scope federated`. The source is never modified. The importer
+supports only `--conflict skip`, the default; it does not overwrite existing
+notes. Check the per-file actions and reasons before committing a large import.
+
+- **Input and limits:** Only direct `.md` files are read; `MEMORY.md` is an index
+  and is skipped. At most 500 files of at most 128 KiB are processed. The report
+  counts every extra file skipped because of the limit and gives the reason.
+  Symlinks, hardlinks, non-regular files and filenames with control characters
+  are rejected. Secret-shaped content is rejected in every target scope.
+- **Mapping:** Filename-derived keys are lowercased, with underscores and spaces
+  mapped to hyphens; a valid frontmatter `name` takes precedence. Non-ASCII
+  characters can be lost during sanitization. For filename-derived collisions,
+  the exact sanitized-key stem wins; a frontmatter name claiming another key
+  wins or loses by processing order. The report names the winning file and key
+  mapping without counting a key collision as a content duplicate. Missing
+  frontmatter is allowed; malformed frontmatter rejects that file. `metadata.type`
+  overrides `type`; unknown or missing types become `reference`. The `name` and
+  `description` fields are retained. Provider wikilinks remain in the body and
+  can become content links when `memory.relationships.content_links` is enabled.
+- **Conflicts and dry runs:** Same-key and highly similar notes are skipped.
+  Existing indexed notes are scanned for similarity, so larger stores take
+  longer, even in dry-run mode. `--dry-run` writes neither files nor DB rows.
+- **Provenance and injection:** Imported notes have a reserved `provider-import`
+  tag in Markdown and `source_provider=claude_code` in SQLite. Ordinary stores
+  cannot add that tag to other notes, or remove it from genuine imports; edits
+  preserve their provider provenance. Explicit recall is available, but unused
+  imports are excluded from v1 first-message selection and related-note expansion
+  until recalled. Curated recall can count as use. CAO never writes back to the
+  provider directory. An OKF export preserves the tag, but OKF re-import strips
+  it with a warning and restores the note as ordinary memory, not a provider import.
 
 ## Context Injection
 

@@ -153,9 +153,7 @@ class ClaudeCodeAutoMemoryBackend(MemoryArchiveBackend):
                 return filenames_by_key[key][0], name[:-3] != key, name
 
             entries.sort(key=filename_order)
-            report.skipped_limit = max(
-                0, sum(name != "MEMORY.md" for name in entries) - MAX_FILES
-            )
+            report.skipped_limit = max(0, sum(name != "MEMORY.md" for name in entries) - MAX_FILES)
             planned: dict[str, str] = {}
             file_count = 0
             for name in entries:
