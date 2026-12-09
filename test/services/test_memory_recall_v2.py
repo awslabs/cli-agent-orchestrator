@@ -1024,8 +1024,20 @@ def test_memory_get_links_filter_unreadable_neighbours_before_cap(
     removed_path = _topic(service, "removed-neighbour", "Removed body.")
     removed_path.unlink()
     for index in range(6):
-        _topic(service, f"visible-out-{index}", "Visible body.")
+        out_path = _topic(service, f"visible-out-{index}", "Visible body.")
         _topic(service, f"visible-in-{index}", "Visible body.")
+        if index == 0:
+            service._upsert_metadata(
+                key="visible-out-0",
+                memory_type="reference",
+                scope="global",
+                scope_id=None,
+                file_path=str(out_path),
+                tags="recall-v2",
+                source_provider=None,
+                source_terminal_id=None,
+                token_estimate=3,
+            )
 
     factory = sessionmaker(bind=service._db_engine)
     monkeypatch.setattr(memory_relationship_service, "SessionLocal", factory)
@@ -1061,6 +1073,10 @@ def test_memory_get_links_filter_unreadable_neighbours_before_cap(
     ]
     monkeypatch.setattr(MemoryRelationshipService, "list_relationships", lambda *_args: edges)
 
+    with service._get_db_session() as db:
+        row = db.query(MemoryMetadataModel).filter_by(key="visible-out-0").one()
+        access_before = (row.access_count, row.last_accessed_at)
+
     result = asyncio.run(
         service.get_memory(
             "link-source",
@@ -1086,6 +1102,9 @@ def test_memory_get_links_filter_unreadable_neighbours_before_cap(
     assert [link["key"] for link in result["links_in"]] == [
         f"visible-in-{index}" for index in range(5)
     ]
+    with service._get_db_session() as db:
+        row = db.query(MemoryMetadataModel).filter_by(key="visible-out-0").one()
+        assert (row.access_count, row.last_accessed_at) == access_before
 
 
 def test_memory_get_bounds_neighbour_reads_and_reuses_index(
