@@ -80,7 +80,9 @@ def _eligible(memory: Any) -> bool:
 
 def _injection_scope_id(memory: Any) -> str | None:
     if memory.scope == "project" and memory.scope_id is None and getattr(memory, "file_path", None):
-        return Path(memory.file_path).parents[2].name
+        path = Path(memory.file_path)
+        if len(path.parents) > 2:
+            return path.parents[2].name
     return cast(str | None, memory.scope_id)
 
 
