@@ -26,7 +26,7 @@ import os
 import re
 import tarfile
 import tempfile
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING, Dict, List, Optional, Set, Tuple
@@ -97,6 +97,11 @@ class _Topic:
     def rel_path(self) -> str:
         """Bundle-relative topic path (index.md link target)."""
         return f"{self.scope_id}/{self.key}.md" if self.nested else f"{self.key}.md"
+
+
+@dataclass
+class OkfImportReport(ImportReport):
+    warnings: Dict[str, str] = field(default_factory=dict)
 
 
 class OkfArchiveBackend(MemoryArchiveBackend):
@@ -223,7 +228,9 @@ class OkfArchiveBackend(MemoryArchiveBackend):
                 "project identity. Pass terminal_context with 'cwd' set."
             )
 
-        report = ImportReport(target_scope=target_scope, target_scope_id=scope_id, dry_run=dry_run)
+        report = OkfImportReport(
+            target_scope=target_scope, target_scope_id=scope_id, dry_run=dry_run
+        )
 
         for path in sorted(src_real.rglob("*.md")):
             rel = path.relative_to(src_real).as_posix()
