@@ -698,6 +698,23 @@ def test_vault_note_does_not_expose_hidden_native_replica_mentions(tmp_path, mon
     assert _rows(service._db_engine) == set()
 
 
+def test_rebuild_drops_preserved_mentions_in_vault_mapped_scope(tmp_path, monkeypatch):
+    from test.services.vault.test_vault_injection_renderer import _injectable_renderer
+
+    from cli_agent_orchestrator.services.memory_entities import rebuild, sync_topic
+    from cli_agent_orchestrator.services.vault.config import VaultConfig
+
+    _enable(monkeypatch)
+    service, _, _, vault_config = _injectable_renderer(tmp_path, monkeypatch)
+    monkeypatch.setattr(settings_service, "get_vault_config", lambda: VaultConfig(enabled=False))
+    sync_topic(service._db_engine, "project", "fixture-project", "design", "PR #42")
+    assert _rows(service._db_engine) == {("project", "design", "pr:42")}
+
+    monkeypatch.setattr(settings_service, "get_vault_config", lambda: vault_config)
+    rebuild(service._db_engine, [], preserved={("project", "fixture-project", "design")})
+    assert _rows(service._db_engine) == set()
+
+
 def test_native_only_replica_still_contributes_entities(tmp_path, isolated_memory_db, monkeypatch):
     _enable(monkeypatch)
     service = MemoryService(base_dir=tmp_path, db_engine=isolated_memory_db)
@@ -794,6 +811,38 @@ def test_vault_bound_exact_reads_still_prefilter_other_agent_ids(
     summary = asyncio.run(service.entity_map(terminal_context={"agent_profile": "alpha"}))
     assert summary["entities"][0]["mention_count"] == 1
     assert checked == [("alpha", "note-alpha"), ("alpha", "entity-pr-42")]
+
+
+@pytest.mark.parametrize("source_kind,wrong_path", [("vault", False), ("native", True)])
+def test_map_rejects_exact_read_with_wrong_native_provenance(
+    tmp_path, isolated_memory_db, monkeypatch, source_kind, wrong_path
+):
+    _enable(monkeypatch)
+    service = MemoryService(base_dir=tmp_path, db_engine=isolated_memory_db)
+    asyncio.run(service.store("PR #42", scope="global", key="synthetic"))
+    monkeypatch.setattr(settings_service, "is_memory_lifecycle_enabled", lambda: True)
+
+    async def mismatched_exact_read(key, *, scope, scope_id, **_kwargs):
+        if key != "synthetic":
+            return None
+        return SimpleNamespace(
+            scope=scope,
+            scope_id=scope_id,
+            key=key,
+            source_kind=source_kind,
+            file_path=(
+                str(tmp_path / "different-note.md")
+                if wrong_path
+                else str(service.get_wiki_path(scope, scope_id, key))
+            ),
+        )
+
+    monkeypatch.setattr(service, "read_exact_key", mismatched_exact_read)
+    assert asyncio.run(service.entity_map())["entities"] == []
+    assert asyncio.run(service.entity_map(entity_id="pr:42")) == {
+        "success": False,
+        "error_kind": "not_found",
+    }
 
 
 def test_entity_page_is_only_hub_when_visible(tmp_path, isolated_memory_db, monkeypatch):

@@ -320,6 +320,9 @@ are ignored. IDs are bounded and reject path traversal and control characters.
 Only native Markdown notes contribute mentions: vault-backed notes are not
 indexed, and a native replica hidden by a vault mapping is neither indexed nor
 counted, even when the vault note has the same key.
+After adding or removing a vault mapping, run `cao memory repair --apply`:
+until then an unbound native replica is readable but not counted, while stale
+mention rows remain indexed but are never shown by `memory_map`.
 Entity pages, if authored, are ordinary notes named `entity-<kind>-<name>`;
 CAO does not create them. A hub is shown only if that page key is already a
 valid normalized memory key (lowercase letters, digits and hyphens, at most 60
