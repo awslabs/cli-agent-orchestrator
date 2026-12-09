@@ -1146,12 +1146,8 @@ def test_memory_get_bounds_neighbour_reads_and_reuses_index(
     monkeypatch.setattr(service, "_parse_index", counting_parse)
     result = asyncio.run(service.get_memory("hub", scope="global"))
 
-    assert [link["key"] for link in result["links_out"]] == [
-        f"spoke-{index}" for index in range(5)
-    ]
-    assert [link["key"] for link in result["links_in"]] == [
-        f"spoke-{index}" for index in range(5)
-    ]
+    assert [link["key"] for link in result["links_out"]] == [f"spoke-{index}" for index in range(5)]
+    assert [link["key"] for link in result["links_in"]] == [f"spoke-{index}" for index in range(5)]
     assert read_calls <= 65
     assert index_calls == 1
 
@@ -1184,9 +1180,7 @@ def test_memory_get_bounds_hidden_neighbour_reads(
     monkeypatch.setattr(service, "read_exact_key", counting_read)
     result = asyncio.run(service.get_memory("hub", scope="global"))
 
-    assert [link["key"] for link in result["links_out"]] == [
-        "spoke-15", "spoke-30", "spoke-60"
-    ]
+    assert [link["key"] for link in result["links_out"]] == ["spoke-15", "spoke-30", "spoke-60"]
     assert read_calls <= 65
 
 

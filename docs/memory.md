@@ -894,9 +894,10 @@ start-prompt context injection: with the switch off, the owner is never called a
 is injected, exactly as when there is no remote owner at all. The frozen-replay path applies
 the same switch itself, before resolving through the gateway (`frozen_run_memory.py:144`) and
 again before injecting a recorded block (`terminal_service.py:455`). The `memory_store`,
-`memory_recall`, `memory_get`, `memory_related` and `memory_forget` MCP tools check the same switch before
-they branch to a remote owner, so with the switch off writes, recalls, related reads, exact reads and deletes
-are refused locally and never reach the owner either.
+`memory_recall`, `memory_get`, `memory_related` and `memory_forget` MCP tools
+check the same switch before they branch to a remote owner, so with the switch
+off writes, recalls, related reads, exact reads and deletes are refused locally
+and never reach the owner either.
 
 ## Saving Memories
 

@@ -30,8 +30,8 @@ read the token it authenticates callers with. The same boundary protects the
 persistent supervisor: workers cannot reach its port at all. They present their
 per-lease release token to the broker, which forwards only inbox delivery and
 the five memory operations (store, recall, get, forget and context). The lease
-also binds the only callback receiver and
-the worker's memory session/profile context; the broker validates or replaces
+also binds the only callback receiver and the worker's memory session/profile
+context; the broker validates or replaces
 those identity fields rather than trusting the worker's request. Local CAO
 remains authentication-free by default; this credential and routing behavior
 activates only inside elastic worker pods.
