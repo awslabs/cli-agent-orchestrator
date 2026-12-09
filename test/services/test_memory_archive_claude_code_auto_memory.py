@@ -760,3 +760,37 @@ def test_project_import_enters_start_note_after_explicit_recall(svc, source, tmp
     )
     assert any(memory.key == "project-tip" for memory in recalled)
     assert "Project-only synthetic guidance" in svc.get_memory_context(context)
+
+
+def test_repair_restores_import_provenance_without_exposing_unused_note(svc, source):
+    from cli_agent_orchestrator.services.memory_reconciliation import MemoryReconciliationService
+
+    note(source, "repair-tip", "Repaired synthetic provider guidance")
+    assert import_notes(svc, source).imported == 1
+    asyncio.run(
+        svc.store(
+            "Ordinary marker guidance",
+            scope="global",
+            key="ordinary-marker",
+            tags="ordinary",
+            _allow_provider_import=True,
+        )
+    )
+    with svc._get_db_session() as db:
+        db.query(MemoryMetadataModel).filter(
+            MemoryMetadataModel.key.in_(["repair-tip", "ordinary-marker"])
+        ).delete(synchronize_session=False)
+        db.commit()
+    repair = MemoryReconciliationService(svc.base_dir, svc._db_engine)
+    assert repair.apply().counts["repaired"] == 2
+    with svc._get_db_session() as db:
+        imported = db.query(MemoryMetadataModel).filter_by(key="repair-tip").one()
+        ordinary = db.query(MemoryMetadataModel).filter_by(key="ordinary-marker").one()
+        assert imported.source_provider == "claude_code"
+        assert imported.access_count == 0
+        assert ordinary.source_provider is None
+    context = {"terminal_id": "test-terminal", "cwd": str(Path(svc.base_dir))}
+    assert "Repaired synthetic provider guidance" not in svc.get_memory_context(context)
+    recalled = asyncio.run(svc.recall(query="Repaired synthetic provider guidance", scope="global"))
+    assert any(memory.key == "repair-tip" for memory in recalled)
+    assert "Repaired synthetic provider guidance" in svc.get_memory_context(context)
