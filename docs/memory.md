@@ -796,8 +796,8 @@ CAO normally injects memory without touching the project tree. Interactive
 `cao launch` sessions using a runtime start-prompt provider — Claude Code,
 Codex, Kimi CLI, Antigravity CLI, OMP, Grok CLI, MiniMax Code, or Qwen Code — receive the
 block through that prompt when the launch has no CAO-delivered first message.
-Orchestrated launches receive it on their first CAO-delivered message, which
-preserves task-aware context-manager selection; workflow steps stay on the
+Orchestrated launches receive it on their first CAO-delivered message; v1
+preserves task-aware context-manager selection. Workflow steps stay on the
 frozen first-message route. Providers without either prompt seam, including an
 interactive Kiro launch, receive no start-time memory in v2. In v1, opting
 into project-file injection can deliver start-time memory to interactive Kiro.
@@ -820,6 +820,8 @@ a reference-data preamble, up to six explicit standing rules, up to eight short
 hook lines ranked against the first 1,000 characters of the task (including at
 most two related notes, which use hook slots),
 and an optional agent feedback slot (at most five lines and 600 characters).
+V2 does not dispatch to a context-manager curator: a configured
+`memory_manager` is not consulted for this selection.
 For interactive launches without a task, hooks and lessons rank the newest
 24 notes in each scope by access count then recency; older heavily used notes
 are not considered. With a task, v2 reads at most 48 indexed native notes
