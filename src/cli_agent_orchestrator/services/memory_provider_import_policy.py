@@ -19,9 +19,12 @@ def has_provider_import_tag(tags: str) -> bool:
     return "provider-import" in {tag.strip().lower() for tag in tags.split(",")}
 
 
-def eligible_for_start_note(service: MemoryService, memory: Memory) -> bool:
+def eligible_for_start_note(
+    service: MemoryService, memory: Memory, scope_id: str | None = None
+) -> bool:
     if not has_provider_import_tag(memory.tags):
         return True
+    resolved_scope_id = scope_id if scope_id is not None else service._effective_scope_id(memory)
     try:
         with service._get_db_session() as db:
             row = (
@@ -31,8 +34,8 @@ def eligible_for_start_note(service: MemoryService, memory: Memory) -> bool:
                     MemoryMetadataModel.scope == memory.scope,
                     MemoryMetadataModel.source_kind == "native",
                     (
-                        MemoryMetadataModel.scope_id == memory.scope_id
-                        if memory.scope_id is not None
+                        MemoryMetadataModel.scope_id == resolved_scope_id
+                        if resolved_scope_id is not None
                         else MemoryMetadataModel.scope_id.is_(None)
                     ),
                 )

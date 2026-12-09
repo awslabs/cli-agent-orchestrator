@@ -741,3 +741,22 @@ def test_import_is_absent_from_start_notes_until_used(svc, source):
         db.query(MemoryMetadataModel).filter_by(key="fresh").update({"access_count": 1})
         db.commit()
     assert "Provider-only guidance" in svc.get_memory_context(context)
+
+
+def test_project_import_enters_start_note_after_explicit_recall(svc, source, tmp_path):
+    note(source, "project-tip", "Project-only synthetic guidance")
+    project = tmp_path / "synthetic-project"
+    project.mkdir()
+    context = {"terminal_id": "test-terminal", "cwd": str(project)}
+    report = get_backend("claude_code_auto_memory")(svc).import_bundle(
+        source, "project", "skip", False, terminal_context=context
+    )
+    assert report.imported == 1
+    assert "Project-only synthetic guidance" not in svc.get_memory_context(context)
+    recalled = asyncio.run(
+        svc.recall(
+            query="Project-only synthetic guidance", scope="project", terminal_context=context
+        )
+    )
+    assert any(memory.key == "project-tip" for memory in recalled)
+    assert "Project-only synthetic guidance" in svc.get_memory_context(context)

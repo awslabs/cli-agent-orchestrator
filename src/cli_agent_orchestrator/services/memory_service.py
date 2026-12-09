@@ -5989,7 +5989,9 @@ class MemoryService:
                     continue
                 file_content = resolved_wiki.read_text(encoding="utf-8")
                 memory = self._parse_wiki_file(resolved_wiki, file_content, entry)
-                if memory and eligible_for_start_note(self, memory):
+                if memory and eligible_for_start_note(
+                    self, memory, self._effective_scope_id(memory)
+                ):
                     scope_memories.append(memory)
                     if check is not None and len(scope_memories) >= MEMORY_MAX_PER_SCOPE:
                         break
@@ -6094,7 +6096,10 @@ class MemoryService:
                     else:
                         related_mem = self._load_related_memory(rk, scope_val, scope_id)
                     if related_mem is None or (
-                        source_kind == "native" and not eligible_for_start_note(self, related_mem)
+                        source_kind == "native"
+                        and not eligible_for_start_note(
+                            self, related_mem, self._effective_scope_id(related_mem)
+                        )
                     ):
                         continue
                     related_mem.is_related = True  # transient render label
