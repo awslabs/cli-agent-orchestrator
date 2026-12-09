@@ -32,7 +32,7 @@ describe('covering overlays', () => {
   })
 
   it('registers OutputViewer until it unmounts', () => {
-    vi.spyOn(api, 'getTerminalOutput').mockResolvedValue({ output: '' })
+    vi.spyOn(api, 'getTerminalOutput').mockResolvedValue({ output: '', mode: 'last' })
     const { unmount } = render(<OutputViewer terminalId="alpha001" onClose={() => {}} />)
     expect(useStore.getState().modalCount).toBe(1)
     unmount()
