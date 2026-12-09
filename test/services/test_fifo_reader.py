@@ -266,9 +266,14 @@ class TestReaderThreadLifecycle:
         open failed with ENXIO, leaking the thread."""
         manager = self._manager(tmp_path, monkeypatch)
         real_open = fr._open_fifo
+        opened_modes = []
+        delayed_modes = []
 
         def delayed_read_open(path, flags):
-            if flags & os.O_RDONLY == os.O_RDONLY and not flags & os.O_WRONLY:
+            mode = flags & os.O_ACCMODE
+            opened_modes.append(mode)
+            if mode == os.O_RDONLY:
+                delayed_modes.append(mode)
                 time.sleep(0.05)
             return real_open(path, flags)
 
@@ -286,6 +291,8 @@ class TestReaderThreadLifecycle:
         thread.join(timeout=3.0)
         assert not thread.is_alive()
         assert not fifo_path.exists()
+        assert opened_modes == [os.O_RDONLY, os.O_WRONLY]
+        assert delayed_modes == [os.O_RDONLY]
 
     def test_data_received_across_writer_reconnects(self, tmp_path, monkeypatch):
         """Chunks written by successive writers (tmux re-attaching pipe-pane)
@@ -1142,7 +1149,7 @@ class TestColdStartStallDetection:
                 assert manager._ever_delivered.get("term-e2e") is False
 
             fifo_path = tmp_path / "term-e2e.fifo"
-            wfd = os.open(fifo_path, os.O_WRONLY | os.O_NONBLOCK)
+            wfd = _open_writer(fifo_path)
             os.write(wfd, b"real bytes")
             os.close(wfd)
 
