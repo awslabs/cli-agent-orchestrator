@@ -4,15 +4,6 @@ import { api, type SessionDetail, type TerminalMeta } from '../api'
 import { useStore } from '../store'
 import { InboxScreen } from '../components/mobile/InboxScreen'
 
-vi.mock('../components/InboxPanel', () => ({
-  InboxPanel: ({ terminalId, onClose }: { terminalId: string; onClose: () => void }) => (
-    <div role="dialog">
-      Inbox receiver: {terminalId}
-      <button onClick={onClose}>Close inbox</button>
-    </div>
-  ),
-}))
-
 const initialStore = useStore.getState()
 
 function terminal(session: string, id: string, profile: string, count?: number): TerminalMeta {
@@ -51,7 +42,7 @@ describe('InboxScreen', () => {
     vi.spyOn(api, 'getSession').mockImplementation(async name => name === 'alpha'
       ? detail('alpha', [terminal('alpha', 'dev1', 'developer', 0), terminal('alpha', 'rev1', 'reviewer', 3)])
       : detail('beta', [terminal('beta', 'dev2', 'developer', 1)]))
-    render(<InboxScreen />)
+    render(<InboxScreen onOpenAgent={() => {}} />)
     await settle()
     const rows = screen.getAllByRole('button', { name: /pending|No pending/ })
     expect(rows.map(r => r.getAttribute('aria-label'))).toEqual([
@@ -61,15 +52,14 @@ describe('InboxScreen', () => {
     ])
   })
 
-  it('opens the agent inbox on tap and closes it again', async () => {
+  it('opens the PR 1 agent detail on tap', async () => {
     vi.spyOn(api, 'getSession').mockResolvedValue(detail('alpha', [terminal('alpha', 'rev1', 'reviewer', 2)]))
     useStore.setState({ sessions: [{ id: 'alpha', name: 'alpha', status: 'active' }] })
-    render(<InboxScreen />)
+    const onOpenAgent = vi.fn()
+    render(<InboxScreen onOpenAgent={onOpenAgent} />)
     await settle()
     fireEvent.click(screen.getByRole('button', { name: 'reviewer in alpha: 2 pending messages' }))
-    expect(screen.getByRole('dialog')).toHaveTextContent('Inbox receiver: rev1')
-    fireEvent.click(screen.getByRole('button', { name: 'Close inbox' }))
-    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(onOpenAgent).toHaveBeenCalledWith('rev1')
   })
 
   it('keeps the sessions it could read when one read fails', async () => {
@@ -77,7 +67,7 @@ describe('InboxScreen', () => {
       if (name === 'beta') throw new Error('boom')
       return detail('alpha', [terminal('alpha', 'dev1', 'developer', 1)])
     })
-    render(<InboxScreen />)
+    render(<InboxScreen onOpenAgent={() => {}} />)
     await settle()
     expect(screen.getByRole('button', { name: 'developer in alpha: 1 pending message' })).toBeInTheDocument()
     expect(screen.getByText(/Could not read 1 session/)).toBeInTheDocument()
@@ -86,7 +76,7 @@ describe('InboxScreen', () => {
   it('says so when there are no agents', async () => {
     useStore.setState({ sessions: [], connected: true })
     const spy = vi.spyOn(api, 'getSession')
-    render(<InboxScreen />)
+    render(<InboxScreen onOpenAgent={() => {}} />)
     await settle()
     expect(screen.getByText('No agents are running.')).toBeInTheDocument()
     expect(spy).not.toHaveBeenCalled()
@@ -94,7 +84,7 @@ describe('InboxScreen', () => {
 
   it('shows Loading until the first session list arrives', async () => {
     useStore.setState({ sessions: [], connected: false })
-    render(<InboxScreen />)
+    render(<InboxScreen onOpenAgent={() => {}} />)
     await settle()
     expect(screen.getByText('Loading…')).toBeInTheDocument()
   })

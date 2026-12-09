@@ -20,6 +20,11 @@ vi.mock('../components/MemoryPanel', () => ({ MemoryPanel: () => <div data-testi
 vi.mock('../components/WorkflowsPanel', () => ({ WorkflowsPanel: () => <div data-testid="panel">workflows</div> }))
 vi.mock('../components/WorkspacePanel', () => ({ WorkspacePanel: () => <div data-testid="panel">workspace</div> }))
 vi.mock('../components/PluginsPanel', () => ({ PluginsPanel: () => <div data-testid="panel">plugins</div> }))
+vi.mock('../components/mobile/InboxScreen', () => ({
+  InboxScreen: ({ onOpenAgent }: { onOpenAgent: (id: string) => void }) => (
+    <div data-testid="panel">inbox<button onClick={() => onOpenAgent('alpha001')}>open inbox agent</button></div>
+  ),
+}))
 vi.mock('../components/mobile/AgentDetail', () => ({
   AgentDetail: ({ terminalId, onBack }: { terminalId: string; onBack: () => void }) => (
     <div data-testid="agent">agent {terminalId}<button onClick={onBack}>back from agent</button></div>
@@ -189,11 +194,30 @@ describe('agent route', () => {
   })
 })
 
-describe('tab strip on narrow screens', () => {
-  it('scrolls sideways below the desktop breakpoint instead of widening the page', async () => {
+describe('phone shell routes', () => {
+  it('hides the tab strip and shows the bottom bar below the desktop breakpoint', async () => {
     await renderApp()
     const strip = screen.getByRole('tablist')
-    expect(strip.className).toMatch(/\bmax-lg:overflow-x-auto\b/)
-    for (const tab of screen.getAllByRole('tab')) expect(tab.className).toMatch(/\bmax-lg:shrink-0\b/)
+    expect(strip.closest('.max-lg\\:hidden')).not.toBeNull()
+    expect(screen.getByRole('navigation', { name: 'Primary' }).className).toContain('lg:hidden')
+  })
+
+  it('opens the agent detail from the bottom-bar Inbox and returns on Back', async () => {
+    await renderApp('#/home')
+    fireEvent.click(screen.getByRole('button', { name: 'Inbox' }))
+    expect(window.location.hash).toBe('#/inbox')
+    fireEvent.click(screen.getByRole('button', { name: 'open inbox agent' }))
+    expect(window.location.hash).toBe('#/agent/alpha001')
+    expect(screen.getByTestId('agent')).toHaveTextContent('agent alpha001')
+    fireEvent.click(screen.getByRole('button', { name: 'back from agent' }))
+    await waitFor(() => expect(window.location.hash).toBe('#/inbox'))
+    expect(screen.getByTestId('panel')).toHaveTextContent('inbox')
+  })
+
+  it('resumes the inbox and More list from their hashes', async () => {
+    await renderApp('#/inbox')
+    expect(panel()).toBe('inboxopen inbox agent')
+    goHash('#/more')
+    expect(screen.getByRole('list', { name: 'More pages' })).toBeInTheDocument()
   })
 })
