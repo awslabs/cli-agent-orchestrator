@@ -139,6 +139,24 @@ def test_legacy_reserved_tag_without_provider_provenance_stays_ordinary(svc):
     assert "Corrected guidance" in svc.get_memory_context(context)
 
 
+def test_import_eligibility_db_failure_logs_content_free_warning(svc, source, monkeypatch, caplog):
+    from cli_agent_orchestrator.services.memory_provider_import_policy import (
+        eligible_for_start_note,
+    )
+
+    note(source, "fresh", "Synthetic guidance")
+    import_notes(svc, source)
+    memory = asyncio.run(svc.recall(scope="global", scan_all=True, record_access=False))[0]
+
+    def broken_session():
+        raise RuntimeError("sensitive synthetic sentinel")
+
+    monkeypatch.setattr(svc, "_get_db_session", broken_session)
+    assert eligible_for_start_note(svc, memory) is False
+    assert "provider_import_eligibility_lookup_failed" in caplog.text
+    assert "sensitive synthetic sentinel" not in caplog.text
+
+
 @pytest.mark.parametrize(
     "source_text, expected_key",
     [
