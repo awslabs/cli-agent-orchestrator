@@ -61,6 +61,7 @@ Every derived path resolves from this value, so one override moves everything â€
     "compile_mode": "llm",
     "flush_threshold": 0.85,
     "explain_enabled": true,
+    "recall": {"v2_fields": false},
     "non_accessing_inspection": true,
     "lifecycle": {"enabled": false},
     "relationships": {"content_links": false},
@@ -556,6 +557,7 @@ Every `CAO_*` variable below maps 1:1 to a `settings.json` key and is resolved t
 | `CAO_MCP_APPS_STATIC_DIR` | `apps.static_dir` | str |
 | `CAO_LOG_LEVEL` | `logging.level` | str |
 | `CAO_MEMORY_ENABLED` | `memory.enabled` | bool |
+| `CAO_MEMORY_RECALL_V2_FIELDS` | `memory.recall.v2_fields` | bool |
 | `CAO_MEMORY_LIFECYCLE_ENABLED` | `memory.lifecycle.enabled` | bool |
 | `CAO_MEMORY_SUPERSEDE_AUTO` | `memory.supersede.auto` | bool |
 | `CAO_MEMORY_RELATIONSHIPS_CONTENT_LINKS` | `memory.relationships.content_links` | bool |
