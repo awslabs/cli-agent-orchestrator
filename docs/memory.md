@@ -323,6 +323,7 @@ different IDs can point to the same hub key.
 
 Set `memory.entities.aliases` to a mapping of same-kind entity IDs to canonical
 IDs, for example `{"host:workstation": "host:machine"}`. The default is `{}`.
+Alias IDs must use canonical form (for example, `pr:42`, not `pr:042`).
 Edit this structured mapping directly in `settings.json`; the config CLI only
 sets the boolean `memory.entities.enabled` switch.
 Configured host aliases also match stand-alone host names in note text. Invalid

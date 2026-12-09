@@ -221,6 +221,14 @@ def test_alias_validation_rejects_cycle_and_cross_kind(monkeypatch):
         assert configuration() == (False, {})
 
 
+@pytest.mark.parametrize("aliases", [{"pr:042": "pr:7"}, {"pr:42": "pr:007"}])
+def test_alias_validation_rejects_noncanonical_numeric_ids(monkeypatch, aliases):
+    from cli_agent_orchestrator.services.memory_entities import configuration
+
+    _enable(monkeypatch, aliases)
+    assert configuration() == (False, {})
+
+
 def test_invalid_alias_warning_once_per_configuration(monkeypatch, caplog):
     from cli_agent_orchestrator.services.memory_entities import configuration
 

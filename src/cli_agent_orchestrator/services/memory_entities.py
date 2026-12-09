@@ -56,7 +56,14 @@ def configuration() -> tuple[bool, dict[str, str]]:
         if not isinstance(aliases, dict):
             raise ValueError("invalid entity aliases")
         for alias, canonical in aliases.items():
-            if parse_entity_id(alias)[0] != parse_entity_id(canonical)[0] or alias == canonical:
+            alias_kind, alias_name = parse_entity_id(alias)
+            canonical_kind, canonical_name = parse_entity_id(canonical)
+            if (
+                alias_kind != canonical_kind
+                or alias != f"{alias_kind}:{alias_name}"
+                or canonical != f"{canonical_kind}:{canonical_name}"
+                or alias == canonical
+            ):
                 raise ValueError("invalid entity alias")
         for alias in aliases:
             visited = {alias}
