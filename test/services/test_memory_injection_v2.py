@@ -110,6 +110,37 @@ def test_neighbours_are_scoped_and_limited():
     assert "neighbor-2" not in block and "private" not in block
 
 
+def test_related_never_outlives_primary_under_tight_budget():
+    primary = note("primary", "P" * 125)
+    related = note("neighbour", "near")
+    for budget in range(216, 345):
+        block = build_injection_v2(
+            [primary],
+            "",
+            neighbours={"primary": [related]},
+            budget_chars=budget,
+            generated_at="2024-01-01T00:00:00Z",
+        )
+        assert "[related]" not in block or "primary:" in block
+    kiro = build_injection_v2(
+        [primary],
+        "",
+        provider="kiro_cli",
+        pinned_rules=["R" * 275] * 6,
+        neighbours={"primary": [related]},
+        generated_at="2024-01-01T00:00:00Z",
+    )
+    assert "[related]" not in kiro or "primary:" in kiro
+    primary_alone = build_injection_v2(
+        [primary], "", neighbours={"primary": [related]}, budget_chars=315
+    )
+    assert "primary:" in primary_alone and "[related]" not in primary_alone
+    spacious = build_injection_v2(
+        [primary], "", neighbours={"primary": [related]}, budget_chars=600
+    )
+    assert "primary:" in spacious and "neighbour [related]:" in spacious
+
+
 @pytest.mark.parametrize(
     "neighbour",
     [

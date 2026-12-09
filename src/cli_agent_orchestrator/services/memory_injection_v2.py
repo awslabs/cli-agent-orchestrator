@@ -172,14 +172,20 @@ def build_injection_v2(
     lines = [PREAMBLE]
     wrapper_cost = len(header) - len(PREAMBLE)
 
-    def append_section(heading: str, entries: Sequence[str], cap: int) -> None:
+    def append_section(heading: str, entries: Sequence[str | Sequence[str]], cap: int) -> None:
         selected: list[str] = []
         for entry in entries:
             if len(selected) >= cap:
                 break
-            candidate = lines + [heading] + selected + [entry]
-            if len("\n".join(candidate)) + wrapper_cost <= budget:
-                selected.append(entry)
+            group = [entry] if isinstance(entry, str) else list(entry)
+            for choice in (group, group[:1]) if len(group) > 1 else (group,):
+                candidate = lines + [heading] + selected + choice
+                if (
+                    len(selected) + len(choice) <= cap
+                    and len("\n".join(candidate)) + wrapper_cost <= budget
+                ):
+                    selected.extend(choice)
+                    break
         if selected:
             lines.extend([heading, *selected])
 
@@ -196,20 +202,22 @@ def build_injection_v2(
             else ""
         )
 
-    hooks: list[str] = []
+    hooks: list[list[str]] = []
+    hook_count = 0
     related_count = 0
     used: set[tuple[str, str, str | None]] = set()
     for memory in ranked:
-        if len(hooks) >= 8:
+        if hook_count >= 8:
             break
         identity = (memory.key, memory.scope, _injection_scope_id(memory))
         if identity in used:
             continue
         used.add(identity)
         hook = f"- [{memory.scope}] {_safe_line(memory.key, limit=60)}: {_safe_line(memory.content)}{attribution(memory)}"
-        hooks.append(hook)
+        group = [hook]
+        hook_count += 1
         for neighbour in (neighbours or {}).get(memory.key, ()):
-            if related_count >= 2 or len(hooks) >= 8:
+            if related_count >= 2 or hook_count >= 8:
                 break
             related_identity = (neighbour.key, neighbour.scope, _injection_scope_id(neighbour))
             if (
@@ -221,10 +229,12 @@ def build_injection_v2(
                 continue
             used.add(related_identity)
             related_count += 1
-            hooks.append(
+            hook_count += 1
+            group.append(
                 f"- [{neighbour.scope}] {_safe_line(neighbour.key, limit=60)} [related]: "
                 f"{_safe_line(neighbour.content)}{attribution(neighbour)}"
             )
+        hooks.append(group)
     append_section("## For this task", hooks, 8)
 
     if include_lessons:
