@@ -3955,7 +3955,7 @@ class MemoryService:
             "links_out": [],
             "links_in": [],
         }
-        links_out, links_in, links_error = self._memory_links(memory)
+        links_out, links_in, links_error = await self._memory_links(memory, terminal_context)
         result["links_out"] = links_out
         result["links_in"] = links_in
         if links_error is not None:
@@ -4018,8 +4018,8 @@ class MemoryService:
             entries.append({"date": timestamp.strftime("%Y-%m-%dT%H:%M:%SZ"), "content": content})
         return list(reversed(entries))
 
-    def _memory_links(
-        self, memory: Memory
+    async def _memory_links(
+        self, memory: Memory, terminal_context: Optional[dict]
     ) -> tuple[Optional[list[dict[str, str]]], Optional[list[dict[str, str]]], Optional[str]]:
         """Return today's active relationship edges in both directions."""
         try:
@@ -4035,15 +4035,30 @@ class MemoryService:
             logger.warning("memory_get relationship read failed: %s", type(exc).__name__)
             logger.debug("memory_get relationship failure detail: %s", exc)
             return None, None, "relationship read failed"
+        visible_keys = set()
+        for key in dict.fromkeys(
+            edge.target_key if edge.source_key == memory.key else edge.source_key
+            for edge in relationships
+            if edge.source_key == memory.key or edge.target_key == memory.key
+        ):
+            neighbour = await self.read_exact_key(
+                key,
+                scope=memory.scope,
+                scope_id=self._effective_scope_id(memory),
+                terminal_context=terminal_context,
+                record_access=False,
+            )
+            if neighbour is not None:
+                visible_keys.add(key)
         links_out = [
             {"type": edge.type, "key": edge.target_key}
             for edge in relationships
-            if edge.source_key == memory.key
+            if edge.source_key == memory.key and edge.target_key in visible_keys
         ][:5]
         links_in = [
             {"type": edge.type, "key": edge.source_key}
             for edge in relationships
-            if edge.target_key == memory.key
+            if edge.target_key == memory.key and edge.source_key in visible_keys
         ][:5]
         return links_out, links_in, None
 

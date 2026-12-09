@@ -989,6 +989,9 @@ def test_get_links_are_bounded_in_both_directions(
     )
 
     _topic(service, "bounded-links", "Visible body.")
+    for index in range(7):
+        _topic(service, f"out-{index}", "Visible neighbour.")
+        _topic(service, f"in-{index}", "Visible neighbour.")
     edges = [
         SimpleNamespace(type="relates_to", source_key="bounded-links", target_key=f"out-{index}")
         for index in range(7)
@@ -1002,6 +1005,87 @@ def test_get_links_are_bounded_in_both_directions(
 
     assert [link["key"] for link in result["links_out"]] == [f"out-{index}" for index in range(5)]
     assert [link["key"] for link in result["links_in"]] == [f"in-{index}" for index in range(5)]
+
+
+def test_memory_get_links_filter_unreadable_neighbours_before_cap(
+    service: MemoryService, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from types import SimpleNamespace
+
+    from cli_agent_orchestrator.clients.database import MemoryRelationshipModel
+    from cli_agent_orchestrator.services import memory_relationship_service
+    from cli_agent_orchestrator.services.memory_relationship_service import (
+        MemoryRelationshipService,
+    )
+
+    _topic(service, "link-source", "Visible body.")
+    _topic(service, "replacement", "Replacement body.")
+    _topic(service, "superseded-neighbour", "Old body.")
+    removed_path = _topic(service, "removed-neighbour", "Removed body.")
+    removed_path.unlink()
+    for index in range(6):
+        _topic(service, f"visible-out-{index}", "Visible body.")
+        _topic(service, f"visible-in-{index}", "Visible body.")
+
+    factory = sessionmaker(bind=service._db_engine)
+    monkeypatch.setattr(memory_relationship_service, "SessionLocal", factory)
+    monkeypatch.setenv("CAO_MEMORY_LIFECYCLE_ENABLED", "true")
+    with factory() as db:
+        db.add(
+            MemoryRelationshipModel(
+                scope="global",
+                scope_id="",
+                source_key="replacement",
+                target_key="superseded-neighbour",
+                type="supersedes",
+                status="active",
+                origin="human",
+            )
+        )
+        db.commit()
+
+    edges = [
+        SimpleNamespace(type="relates_to", source_key="link-source", target_key=key)
+        for key in (
+            "superseded-neighbour",
+            "removed-neighbour",
+            *(f"visible-out-{index}" for index in range(6)),
+        )
+    ] + [
+        SimpleNamespace(type="relates_to", source_key=key, target_key="link-source")
+        for key in (
+            "superseded-neighbour",
+            "removed-neighbour",
+            *(f"visible-in-{index}" for index in range(6)),
+        )
+    ]
+    monkeypatch.setattr(MemoryRelationshipService, "list_relationships", lambda *_args: edges)
+
+    result = asyncio.run(
+        service.get_memory(
+            "link-source",
+            scope="global",
+            terminal_context={"agent_profile": MEMORY_MANAGER_PROFILE},
+        )
+    )
+    assert (
+        asyncio.run(
+            service.read_exact_key(
+                "superseded-neighbour",
+                scope="global",
+                terminal_context={"agent_profile": MEMORY_MANAGER_PROFILE},
+                record_access=False,
+            )
+        )
+        is None
+    )
+
+    assert [link["key"] for link in result["links_out"]] == [
+        f"visible-out-{index}" for index in range(5)
+    ]
+    assert [link["key"] for link in result["links_in"]] == [
+        f"visible-in-{index}" for index in range(5)
+    ]
 
 
 def test_memory_get_ambiguous_key_lists_visible_scopes(service: MemoryService) -> None:
