@@ -331,14 +331,15 @@ class OkfArchiveBackend(MemoryArchiveBackend):
 
         tags = self._coerce_tags(meta.get("tags"))
         from cli_agent_orchestrator.services.memory_provider_import_policy import (
+            PROVIDER_IMPORT_MARKER,
             has_provider_import_tag,
         )
 
-        if has_provider_import_tag(tags):
+        stripped_import_tag = has_provider_import_tag(tags)
+        if stripped_import_tag:
             tags = ",".join(
                 tag.strip() for tag in tags.split(",") if tag.strip().lower() != "provider-import"
             )
-            report.warnings[rel] = "reserved provider-import tag removed"
         occurred_at = self._coerce_timestamp(meta.get("timestamp"), key)
 
         # Body pipeline, in order: strip See-Also (export-only in PR 1),
@@ -369,6 +370,32 @@ class OkfArchiveBackend(MemoryArchiveBackend):
         wiki_path = self._svc.get_wiki_path(target_scope, scope_id, key)
         exists = wiki_path.exists()
 
+        if stripped_import_tag:
+            retains_import = False
+            if exists and conflict_policy == "merge":
+                from cli_agent_orchestrator.clients.database import MemoryMetadataModel
+
+                with self._svc._get_db_session() as db:
+                    row = (
+                        db.query(MemoryMetadataModel)
+                        .filter_by(
+                            key=key, scope=target_scope, scope_id=scope_id, source_kind="native"
+                        )
+                        .first()
+                    )
+                    retains_import = bool(
+                        row
+                        and row.source_provider == "claude_code"
+                        and has_provider_import_tag(row.tags)
+                    )
+                if not retains_import:
+                    preamble = wiki_path.read_text(encoding="utf-8").split("\n## ", 1)[0]
+                    retains_import = PROVIDER_IMPORT_MARKER in preamble and has_provider_import_tag(
+                        preamble.split("tags: ", 1)[-1].split(" -->", 1)[0]
+                    )
+            if not retains_import:
+                report.warnings[rel] = "reserved provider-import tag removed"
+
         if exists and conflict_policy == "skip":
             report.skipped_conflict += 1
             return
@@ -380,8 +407,6 @@ class OkfArchiveBackend(MemoryArchiveBackend):
             self._svc._assert_no_cross_tier_collision(
                 key, target_scope, scope_id, target_source_kind="native"
             )
-            if not exists and has_provider_import_tag(tags):
-                raise ValueError("provider-import is a reserved tag")
         except (ValueError, PermissionError) as error:
             self._reject(report, rel, str(error))
             return

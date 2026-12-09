@@ -86,6 +86,45 @@ class TestTargetScopeValidation:
 
 
 class TestRoundTrip:
+    @pytest.mark.parametrize("dry_run", [False, True])
+    def test_cross_tier_precheck_keeps_existing_note(
+        self, svc, backend, bundle, monkeypatch, dry_run
+    ):
+        _run(svc.store("Original guidance", scope="global", key="clash"))
+        original = _stored_text(svc, "clash")
+        row_id = _metadata_row(svc, "clash").id
+        _write_topic(bundle, "clash", "New guidance")
+
+        def collision(*args, **kwargs):
+            raise ValueError("cross-tier collision")
+
+        monkeypatch.setattr(svc, "_assert_no_cross_tier_collision", collision)
+        result = backend.import_bundle(bundle, "global", "replace", dry_run)
+        assert result.errors == {"clash.md": "cross-tier collision"}
+        assert _stored_text(svc, "clash") == original
+        assert _metadata_row(svc, "clash").id == row_id
+
+    def test_merge_back_into_import_keeps_provenance_without_removed_warning(self, svc, tmp_path):
+        _run(
+            svc.store(
+                "Imported guidance",
+                scope="global",
+                key="imported",
+                tags="provider-import",
+                _allow_provider_import=True,
+                terminal_context={"provider": "claude_code"},
+            )
+        )
+        bundle = tmp_path / "source-bundle"
+        OkfArchiveBackend(svc).export_bundle("global", None, bundle, False, False)
+        backend = OkfArchiveBackend(svc)
+        preview = backend.import_bundle(bundle, "global", "merge", True)
+        result = backend.import_bundle(bundle, "global", "merge", False)
+        assert preview.warnings == result.warnings == {}
+        assert result.merged == 1
+        assert _metadata_row(svc, "imported").source_provider == "claude_code"
+        assert _metadata_row(svc, "imported").tags == "provider-import"
+
     """Design test 1: export → import into a FRESH base_dir → recallable."""
 
     @pytest.mark.parametrize("policy", ["skip", "replace"])
