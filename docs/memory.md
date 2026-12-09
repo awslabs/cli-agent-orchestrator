@@ -816,11 +816,15 @@ Set it to `v2` for a small task-ranked index in each terminal's first message:
 a reference-data preamble, up to six explicit standing rules, eight short hooks
 ranked against the first 1,000 characters of the task, up to two related notes,
 and an optional agent feedback slot (at most five lines and 600 characters).
-For interactive launches without a task, hooks and lessons use access count then
-recency. V2 reads at most 48 indexed native notes per scope: the newest 24
-and up to 24 older notes whose topic keys match task words. This keeps
-startup reads bounded even in large stores; older body-only matches without
-matching keys may not be selected. Vault candidates remain independently capped.
+For interactive launches without a task, hooks and lessons rank the newest
+24 notes in each scope by access count then recency; older heavily used notes
+are not considered. With a task, v2 reads at most 48 indexed native notes
+per scope: the newest 24 and up to 24 older notes ranked by rare matching
+words in their indexed keys or tags. A launch checks up to four scopes, or
+192 native notes in total. This is narrower than the previous 512-note
+window, especially for stores of 25–512 notes: an older note whose body
+matches the task but whose key and tags do not match cannot be selected.
+Vault candidates remain independently capped.
 Related notes follow active `relates_to` edges, falling back to legacy
 `related_keys`, even when lifecycle checks are disabled. Cross-key supersede
 exclusion requires `memory.lifecycle.enabled=true`.

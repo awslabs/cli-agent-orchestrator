@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import re
 import unicodedata
+from collections import Counter
 from datetime import datetime, timezone
+from math import log
 from typing import Any, Mapping, Sequence
 
 PROVIDER_BUDGETS = {"claude_code": 3000, "codex": 3000, "kiro_cli": 2000, "default": 2400}
@@ -17,18 +19,28 @@ _DELIMITER_NAME = re.compile(r"cao-memory", re.IGNORECASE)
 
 
 def select_index_candidates(entries: Sequence[Any], task: str, limit: int) -> list[Any]:
-    """Bound wiki reads while retaining older topic-key matches from the full index."""
+    """Bound wiki reads while preferring rare key/tag matches across the index."""
     tokens = set(_TOKEN.findall(task.lower()))
     recent_count = min(24, limit)
     recent = list(entries[:recent_count])
     if not tokens:
         return recent
+    indexed = [
+        set(_TOKEN.findall(f"{entry[2]['key']} {entry[2].get('tags', '')}".lower()))
+        for entry in entries
+    ]
+    frequencies: Counter[str] = Counter()
+    for words in indexed:
+        frequencies.update(words.intersection(tokens))
     older = [
-        (len(tokens.intersection(_TOKEN.findall(entry[2]["key"].lower()))), entry)
-        for entry in entries[recent_count:]
+        (
+            sum(log((len(entries) + 1) / (frequencies[word] + 0.5)) for word in words & tokens),
+            entry,
+        )
+        for entry, words in zip(entries[recent_count:], indexed[recent_count:])
     ]
     older.sort(key=lambda item: -item[0])
-    return recent + [entry for matches, entry in older if matches][: limit - recent_count]
+    return recent + [entry for score, entry in older if score > 0][: limit - recent_count]
 
 
 def imported_unused(memory: Any) -> bool:

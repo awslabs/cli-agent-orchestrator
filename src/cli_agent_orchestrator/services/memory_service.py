@@ -5269,13 +5269,17 @@ class MemoryService:
 
         return entries
 
-    def _parse_wiki_file(self, wiki_file: Path, file_content: str, entry: dict) -> Optional[Memory]:
+    def _parse_wiki_file(
+        self, wiki_file: Path, file_content: str, entry: dict, *, dormancy_checked: bool = False
+    ) -> Optional[Memory]:
         """Parse a wiki topic file into a Memory object."""
-        memory, _ = self._parse_wiki_file_with_split(wiki_file, file_content, entry)
+        memory, _ = self._parse_wiki_file_with_split(
+            wiki_file, file_content, entry, dormancy_checked=dormancy_checked
+        )
         return memory
 
     def _parse_wiki_file_with_split(
-        self, wiki_file: Path, file_content: str, entry: dict
+        self, wiki_file: Path, file_content: str, entry: dict, *, dormancy_checked: bool = False
     ) -> tuple[Optional[Memory], Optional[WikiContentSplit]]:
         """Parse a wiki topic and expose the content split used by recall."""
         from cli_agent_orchestrator.services.settings_service import is_memory_content_links_enabled
@@ -5290,7 +5294,7 @@ class MemoryService:
                 return self._strip_recall_see_also(section)
             return self._strip_existing_see_also(section)
 
-        if self._native_identity_is_migration_dormant(
+        if not dormancy_checked and self._native_identity_is_migration_dormant(
             entry["key"],
             entry.get("scope", "global"),
             entry.get("scope_id"),
@@ -5895,6 +5899,34 @@ class MemoryService:
                     candidate_limit,
                 )
             )
+            receipt_identities: set[tuple[str, str]] = set()
+            if candidate_query is not None:
+                from cli_agent_orchestrator.clients.database import (
+                    VAULT_NOTE_SCOPE_ID_SENTINEL,
+                    VaultMigrationReceiptModel,
+                )
+
+                native_entries = list(native_entries)
+                keys = {entry["key"] for _, _, entry in native_entries}
+                if keys:
+                    stored_scope_ids = {
+                        entry.get("scope_id") or VAULT_NOTE_SCOPE_ID_SENTINEL
+                        for _, _, entry in native_entries
+                    }
+                    with self._get_db_session() as db:
+                        receipt_identities = {
+                            (key, stored_scope_id)
+                            for key, stored_scope_id in db.query(
+                                VaultMigrationReceiptModel.cao_key,
+                                VaultMigrationReceiptModel.scope_id,
+                            )
+                            .filter(
+                                VaultMigrationReceiptModel.scope == scope_val,
+                                VaultMigrationReceiptModel.scope_id.in_(stored_scope_ids),
+                                VaultMigrationReceiptModel.cao_key.in_(keys),
+                            )
+                            .all()
+                        }
             for native_wiki_dir, wiki_resolved, entry in native_entries:
                 if len(scope_memories) >= candidate_limit:
                     break
@@ -5912,7 +5944,20 @@ class MemoryService:
                 if not resolved_wiki.exists():
                     continue
                 file_content = resolved_wiki.read_text(encoding="utf-8")
-                memory = self._parse_wiki_file(resolved_wiki, file_content, entry)
+                if (
+                    candidate_query is not None
+                    and (entry["key"], entry.get("scope_id") or VAULT_NOTE_SCOPE_ID_SENTINEL)
+                    in receipt_identities
+                ):
+                    if self._native_identity_is_migration_dormant(
+                        entry["key"], entry["scope"], entry.get("scope_id")
+                    ):
+                        continue
+                memory = (
+                    self._parse_wiki_file(resolved_wiki, file_content, entry, dormancy_checked=True)
+                    if candidate_query is not None
+                    else self._parse_wiki_file(resolved_wiki, file_content, entry)
+                )
                 if memory:
                     scope_memories.append(memory)
                     if check is not None and len(scope_memories) >= candidate_limit:

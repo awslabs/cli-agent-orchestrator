@@ -160,6 +160,121 @@ def test_index_candidate_boundary():
     assert entries[48] not in selected
 
 
+def test_older_slots_prefer_rare_key_and_index_tags():
+    from cli_agent_orchestrator.services.memory_injection_v2 import select_index_candidates
+
+    newest = [(None, "", {"key": f"recent-{index}", "tags": ""}) for index in range(24)]
+    generic = [
+        (None, "", {"key": f"fix-the-test-build-{index}", "tags": ""}) for index in range(60)
+    ]
+    rare = (None, "", {"key": "kubernetes-rollback", "tags": ""})
+    tagged = (None, "", {"key": "other-note", "tags": "kubernetes,rollback"})
+    selected = select_index_candidates(
+        newest + generic + [rare, tagged],
+        "Please fix the failing test in the build then do a kubernetes rollback",
+        48,
+    )
+    assert rare in selected and tagged in selected
+    assert selected.index(rare) < selected.index(generic[0])
+
+
+def test_v2_two_scopes_parse_exact_bound_and_batch_dormancy(tmp_path, monkeypatch):
+    from collections import Counter
+
+    from cli_agent_orchestrator.services.memory_service import MemoryService
+
+    service = MemoryService(base_dir=tmp_path / "memory")
+    context = {
+        "terminal_id": "worker",
+        "session_name": "test",
+        "provider": "codex",
+        "cwd": str(tmp_path),
+    }
+    for scope in ("global", "project"):
+        scope_id = service.resolve_scope_id(scope, context)
+        wiki_dir = service._get_project_dir(scope, scope_id) / "wiki"
+        (wiki_dir / scope).mkdir(parents=True)
+        entries = ["# CAO Memory Index", f"## {scope}"]
+        for index in range(100):
+            key = f"recent-{index}" if index < 24 else f"deploy-{index}"
+            updated = "2025-01-01T00:00:00Z" if index < 24 else "2020-01-01T00:00:00Z"
+            entries.append(
+                f"- [{key}]({scope}/{key}.md) — type:reference tags: ~2tok updated:{updated}"
+            )
+            (wiki_dir / scope / f"{key}.md").write_text(
+                f"# {key}\n\n## {updated}\nDeploy synthetic note", encoding="utf-8"
+            )
+        (wiki_dir / "index.md").write_text("\n".join(entries) + "\n", encoding="utf-8")
+    parses = Counter()
+    real_parse = service._parse_wiki_file
+    real_dormancy = service._native_identity_is_migration_dormant
+    dormancy_calls = []
+
+    def counted(path, content, entry, **kwargs):
+        parses[entry["scope"]] += 1
+        parses[(entry["scope"], entry["key"])] += 1
+        return real_parse(path, content, entry, **kwargs)
+
+    def counted_dormancy(key, scope, scope_id):
+        dormancy_calls.append((key, scope, scope_id))
+        return real_dormancy(key, scope, scope_id)
+
+    monkeypatch.setattr(service, "_parse_wiki_file", counted)
+    monkeypatch.setattr(service, "_native_identity_is_migration_dormant", counted_dormancy)
+    service.get_memory_context_v2(context, "deploy")
+    assert parses["global"] == parses["project"] == 48
+    for scope in ("global", "project"):
+        assert all(parses[(scope, f"recent-{index}")] == 1 for index in range(24))
+        assert all(parses[(scope, f"deploy-{index}")] == 1 for index in range(24, 48))
+        assert parses[(scope, "deploy-48")] == 0
+    assert not dormancy_calls
+
+
+def test_v2_batch_dormancy_still_excludes_migrated_native_note(tmp_path):
+    from cli_agent_orchestrator.clients.database import (
+        VAULT_NOTE_SCOPE_ID_SENTINEL,
+        VaultMigrationReceiptModel,
+    )
+    from cli_agent_orchestrator.services.memory_service import MemoryService
+
+    service = MemoryService(base_dir=tmp_path / "memory")
+    context = {
+        "terminal_id": "worker",
+        "session_name": "test",
+        "provider": "codex",
+        "cwd": str(tmp_path),
+    }
+    asyncio.run(
+        service.store(
+            content="Deploy synthetic procedure",
+            scope="global",
+            memory_type="reference",
+            key="private",
+            terminal_context=context,
+        )
+    )
+    with service._get_db_session() as db:
+        db.add(
+            VaultMigrationReceiptModel(
+                receipt_id="synthetic-receipt",
+                scope="global",
+                scope_id=VAULT_NOTE_SCOPE_ID_SENTINEL,
+                cao_key="private",
+                native_relpath="global/private.md",
+                native_snapshot_sha256="synthetic",
+                vault_id="synthetic-vault",
+                managed_relpath="synthetic/private.md",
+                vault_note_uid="synthetic-note",
+                published_content_sha256="synthetic",
+                status="active",
+            )
+        )
+        db.commit()
+    assert "private: Deploy synthetic procedure" not in service.get_memory_context_v2(
+        context, "Deploy"
+    )
+
+
 @pytest.mark.parametrize("total", [1000, 5000])
 def test_large_store_reads_are_bounded_and_older_key_match_wins(tmp_path, monkeypatch, total):
     from cli_agent_orchestrator.services.memory_service import MemoryService
@@ -182,9 +297,9 @@ def test_large_store_reads_are_bounded_and_older_key_match_wins(tmp_path, monkey
     reads = []
     original = service._parse_wiki_file
 
-    def counted(path, content, entry):
+    def counted(path, content, entry, **kwargs):
         reads.append(path)
-        return original(path, content, entry)
+        return original(path, content, entry, **kwargs)
 
     monkeypatch.setattr(service, "_parse_wiki_file", counted)
     context = {
