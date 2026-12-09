@@ -959,7 +959,10 @@ def is_memory_injection_write_project_files_enabled() -> bool:
 
 def get_memory_injection_v2_settings() -> dict:
     """Read opt-in v2 settings; malformed persisted values fail closed."""
-    from cli_agent_orchestrator.services.memory_injection_v2 import PROVIDER_BUDGETS
+    from cli_agent_orchestrator.services.memory_injection_v2 import (
+        MIN_BUDGET_CHARS,
+        PROVIDER_BUDGETS,
+    )
 
     raw = get_memory_settings().get("injection", {})
     if not isinstance(raw, dict):
@@ -968,7 +971,7 @@ def get_memory_injection_v2_settings() -> dict:
     if not isinstance(budgets, dict):
         budgets = {}
     budgets = {
-        provider: amount if type(amount) is int and 128 <= amount <= 20000 else default
+        provider: amount if type(amount) is int and MIN_BUDGET_CHARS <= amount <= 20000 else default
         for provider, default in PROVIDER_BUDGETS.items()
         for amount in [budgets.get(provider)]
     }
@@ -1488,15 +1491,20 @@ def set_memory_setting(key: str, value: Any) -> Dict[str, Any]:
             raise ValueError("injection.mode must be v1 or v2")
         coerced = value
     elif key == "injection.budget_chars":
-        from cli_agent_orchestrator.services.memory_injection_v2 import PROVIDER_BUDGETS
+        from cli_agent_orchestrator.services.memory_injection_v2 import (
+            MIN_BUDGET_CHARS,
+            PROVIDER_BUDGETS,
+        )
 
         defaults = PROVIDER_BUDGETS
         if not isinstance(value, dict) or any(
-            provider not in defaults or type(amount) is not int or not 128 <= amount <= 20000
+            provider not in defaults
+            or type(amount) is not int
+            or not MIN_BUDGET_CHARS <= amount <= 20000
             for provider, amount in value.items()
         ):
             raise ValueError(
-                "injection.budget_chars must map known providers to integers 128..20000"
+                f"injection.budget_chars must map known providers to integers {MIN_BUDGET_CHARS}..20000"
             )
         coerced = value
     elif key == "injection.pinned_rules":

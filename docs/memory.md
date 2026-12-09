@@ -842,8 +842,9 @@ reliably be identified.
 strings of at most 300 characters each. `memory.injection.lessons` defaults to
 `false`; feedback is included when this setting or `memory.learning_enabled` is
 true. `memory.injection.budget_chars` is a provider budget map with defaults
-`claude_code=3000`, `codex=3000`, `kiro_cli=2000`, `default=2400`; it includes
-the entire memory block and lessons. Invalid persisted v2 settings use safe
+`claude_code=3000`, `codex=3000`, `kiro_cli=2000`, `default=2400`; each value
+must be between 151 and 20,000 characters and includes the entire memory block
+and lessons. Invalid persisted v2 settings use safe
 defaults, and an invalid mode uses `v1`. These options do not change v1 output.
 
 Provider project-file writes are disabled by default because `.claude/CLAUDE.md`,

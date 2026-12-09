@@ -806,6 +806,18 @@ def test_invalid_v2_settings_rejected_at_write(key, bad):
         set_memory_setting(key, bad)
 
 
+def test_v2_budget_minimum_renders_header_and_rejects_smaller_values():
+    from cli_agent_orchestrator.services.memory_injection import render_memory_block
+    from cli_agent_orchestrator.services.memory_injection_v2 import PREAMBLE
+    from cli_agent_orchestrator.services.settings_service import set_memory_setting
+
+    minimum = len(render_memory_block(PREAMBLE, generated_at="2000-01-01T00:00:00Z"))
+    with pytest.raises(ValueError):
+        set_memory_setting("injection.budget_chars", {"codex": minimum - 1})
+    set_memory_setting("injection.budget_chars", {"codex": minimum})
+    assert build_injection_v2([], "", budget_chars=minimum) == render_memory_block(PREAMBLE)
+
+
 def test_service_reads_real_scoped_candidates_and_excludes_unused_import(tmp_path):
     from cli_agent_orchestrator.services.memory_service import MemoryService
 
