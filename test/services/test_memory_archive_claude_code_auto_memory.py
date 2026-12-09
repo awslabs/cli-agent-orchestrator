@@ -840,6 +840,9 @@ def test_curator_recall_keeps_unused_imports_out_of_first_message(svc, source):
             svc.recall(query="Synthetic unused curator guidance", scope="global")
         )
     )
+    with svc._get_db_session() as db:
+        db.query(MemoryMetadataModel).filter_by(key="unused").update({"last_accessed_at": None})
+        db.commit()
     assert "Synthetic unused curator guidance" in curate("Synthetic unused curator guidance")
     with svc._get_db_session() as db:
         assert db.query(MemoryMetadataModel).filter_by(key="unused").one().access_count == 1
