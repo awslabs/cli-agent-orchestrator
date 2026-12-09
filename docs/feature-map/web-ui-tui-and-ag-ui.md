@@ -3,8 +3,8 @@
 ## What exists
 
 - Ephemeral terminals show a small marker beside the profile in Home, the agent
-  panel and the phone agent detail view; ordinary terminals have no marker.
-
+  panel, Workspace agent tabs and switcher, and the phone agent detail view;
+  ordinary terminals have no marker.
 - The phone agent screen shows recent plain-text output, not full scrollback.
   Its rolling buffer can reset on input or truncate older bytes; the live terminal
   remains available separately (`src/cli_agent_orchestrator/services/terminal_service.py:6921`,
@@ -27,8 +27,7 @@
 ## How a user reaches it
 
 - Open an ephemeral terminal in Home, the agent panel or the phone agent detail
-  view to see its `ephemeral` marker beside its profile.
-
+  view, or select Workspace, to see its `ephemeral` marker beside its profile.
 - Open an agent from Home on a phone, or navigate to `#/agent/<terminal-id>`.
   Tabs have their own hash routes.
 - When the terminal waits for an answer and reports `status_generation`, tap a
@@ -57,7 +56,7 @@ With Node installed, run `cd web && npm test -- --run src/test/message-bar.test.
 To exercise the ephemeral marker, run:
 
 ```bash
-npm --prefix web test -- --run src/test/agent-description-views.test.tsx src/test/agent-detail.test.tsx src/test/fleet-ui.test.tsx
+npm --prefix web test -- --run src/test/agent-description-views.test.tsx src/test/agent-detail.test.tsx src/test/workspace-panel.test.tsx
 ```
 
 Expect the marker on ephemeral terminal rows only.
