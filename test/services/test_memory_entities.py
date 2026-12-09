@@ -2,6 +2,7 @@
 
 import asyncio
 import threading
+from types import SimpleNamespace
 
 import pytest
 from sqlalchemy import inspect, text
@@ -89,6 +90,20 @@ def test_see_also_sections_do_not_hide_later_mentions():
         "\n## See Also\nissue #4\n\n## New Entry\nPR #5\n"
     )
     assert set(extract_mentions(topic, {})) == {"pr:1", "issue:3", "pr:5"}
+
+
+@pytest.mark.parametrize(
+    ("topic", "expected"),
+    [
+        ("PR #1\n\n## See Also  \nPR #2\n\n## Later\nPR #3", {"pr:1", "pr:3"}),
+        ("PR #1\n\n## See Also\nPR #2\n\n# New Topic\nPR #3", {"pr:1", "pr:3"}),
+        ("```\n## See Also\n```\nPR #7 is the fix", {"pr:7"}),
+    ],
+)
+def test_see_also_extraction_uses_shared_section_bounds(topic, expected):
+    from cli_agent_orchestrator.services.memory_entities import extract_mentions
+
+    assert set(extract_mentions(topic, {})) == expected
 
 
 def test_alias_rebuild_is_reversible(tmp_path, isolated_memory_db, monkeypatch):
@@ -391,7 +406,7 @@ def test_map_only_reads_hubs_for_returned_entities(tmp_path, isolated_memory_db,
     assert page_reads == ["entity-pr-42"]
 
 
-def test_map_reads_entity_metadata_and_ignores_stale_label(
+def test_map_derives_metadata_without_a_separate_entity_table(
     tmp_path, isolated_memory_db, monkeypatch
 ):
     from sqlalchemy import event
@@ -399,10 +414,6 @@ def test_map_reads_entity_metadata_and_ignores_stale_label(
     _enable(monkeypatch)
     service = MemoryService(base_dir=tmp_path, db_engine=isolated_memory_db)
     asyncio.run(service.store("PR #42", scope="global", key="synthetic"))
-    with isolated_memory_db.begin() as connection:
-        connection.execute(
-            text("UPDATE memory_entities SET kind='repo', label='stale' WHERE entity_id='pr:42'")
-        )
     queries = []
 
     def record_query(connection, cursor, statement, parameters, context, executemany):
@@ -415,30 +426,30 @@ def test_map_reads_entity_metadata_and_ignores_stale_label(
         event.remove(isolated_memory_db, "before_cursor_execute", record_query)
     assert result["entities"][0]["label"] == "42"
     assert result["counts_by_kind"] == {"pr": 1}
-    assert any("JOIN memory_entities" in query for query in queries)
+    assert "memory_entities" not in inspect(isolated_memory_db).get_table_names()
+    assert not any("JOIN memory_entities" in query for query in queries)
 
 
-def test_entity_metadata_updates_only_affected_identifiers(
-    tmp_path, isolated_memory_db, monkeypatch
-):
+def test_sync_uses_only_mention_projection(tmp_path, isolated_memory_db, monkeypatch):
     from sqlalchemy import event
 
     _enable(monkeypatch)
     service = MemoryService(base_dir=tmp_path, db_engine=isolated_memory_db)
     asyncio.run(service.store("PR #1", scope="global", key="one"))
     asyncio.run(service.store("PR #2", scope="global", key="two"))
-    deletes = []
+    projection_writes = []
 
     def record_delete(_connection, _cursor, statement, parameters, _context, _executemany):
-        if statement.startswith("DELETE FROM memory_entities"):
-            deletes.append((statement, parameters))
+        if statement.startswith(("DELETE FROM memory_mentions", "INSERT INTO memory_mentions")):
+            projection_writes.append(statement)
 
     event.listen(isolated_memory_db, "before_cursor_execute", record_delete)
     try:
         asyncio.run(service.store("PR #1", scope="global", key="one"))
     finally:
         event.remove(isolated_memory_db, "before_cursor_execute", record_delete)
-    assert deletes and all("WHERE entity_id=" in statement for statement, _ in deletes)
+    assert projection_writes
+    assert "memory_entities" not in inspect(isolated_memory_db).get_table_names()
 
 
 def test_map_parses_each_index_once(tmp_path, isolated_memory_db, monkeypatch):
@@ -685,6 +696,50 @@ def test_entity_hidden_from_other_private_scope(tmp_path, isolated_memory_db, mo
     }
 
 
+def test_vault_bound_exact_reads_still_prefilter_other_agent_ids(
+    tmp_path, isolated_memory_db, monkeypatch
+):
+    from cli_agent_orchestrator.services.vault.binding import VaultBinding
+    from cli_agent_orchestrator.services.vault.config import FolderMapping
+
+    _enable(monkeypatch)
+    service = MemoryService(base_dir=tmp_path, db_engine=isolated_memory_db)
+    for agent_profile in ("alpha", "beta"):
+        asyncio.run(
+            service.store(
+                "PR #42",
+                scope="agent",
+                key=f"note-{agent_profile}",
+                terminal_context={"agent_profile": agent_profile},
+            )
+        )
+    original_sources = service._resolve_sources
+    binding = VaultBinding(
+        scope="agent",
+        scope_id="alpha",
+        vault_id="synthetic",
+        root=str(tmp_path),
+        mapping=FolderMapping(folder="Agents", scope="agent", scope_id="alpha"),
+    )
+
+    def bound_sources(scope, context, *, scan_all):
+        directories, _, maximum, config = original_sources(scope, context, scan_all=scan_all)
+        return directories, [binding], maximum, config
+
+    monkeypatch.setattr(service, "_resolve_sources", bound_sources)
+    monkeypatch.setattr(settings_service, "is_memory_lifecycle_enabled", lambda: True)
+    checked = []
+
+    async def vault_exact_read(key, *, scope, scope_id, **_kwargs):
+        checked.append((scope_id, key))
+        return SimpleNamespace(scope=scope, scope_id=scope_id, key=key)
+
+    monkeypatch.setattr(service, "read_exact_key", vault_exact_read)
+    summary = asyncio.run(service.entity_map(terminal_context={"agent_profile": "alpha"}))
+    assert summary["entities"][0]["mention_count"] == 1
+    assert checked == [("alpha", "note-alpha"), ("alpha", "entity-pr-42")]
+
+
 def test_entity_page_is_only_hub_when_visible(tmp_path, isolated_memory_db, monkeypatch):
     _enable(monkeypatch)
     service = MemoryService(base_dir=tmp_path, db_engine=isolated_memory_db)
@@ -693,6 +748,36 @@ def test_entity_page_is_only_hub_when_visible(tmp_path, isolated_memory_db, monk
     asyncio.run(service.store("Hub", scope="session", key="entity-pr-42", terminal_context=context))
     summary = asyncio.run(service.entity_map(terminal_context=context))
     assert summary["entities"][0]["hub_key"] == "entity-pr-42"
+
+
+def test_context_free_hub_reads_mention_scope_id(tmp_path, isolated_memory_db, monkeypatch):
+    _enable(monkeypatch)
+    service = MemoryService(base_dir=tmp_path, db_engine=isolated_memory_db)
+    beta = {"session_name": "beta"}
+    asyncio.run(service.store("PR #42", scope="session", key="note", terminal_context=beta))
+    asyncio.run(
+        service.store("Beta hub", scope="session", key="entity-pr-42", terminal_context=beta)
+    )
+    asyncio.run(
+        service.store(
+            "Alpha hub",
+            scope="session",
+            key="entity-pr-42",
+            terminal_context={"session_name": "alpha"},
+        )
+    )
+    original_read = service.read_exact_key
+    hub_reads = []
+
+    async def tracked_read(key, **kwargs):
+        if key == "entity-pr-42":
+            hub_reads.append(kwargs.get("scope_id"))
+        return await original_read(key, **kwargs)
+
+    monkeypatch.setattr(service, "read_exact_key", tracked_read)
+    summary = asyncio.run(service.entity_map())
+    assert summary["entities"][0]["hub_key"] == "entity-pr-42"
+    assert hub_reads == ["beta"]
 
 
 def test_invalid_map_arguments_are_rejected(tmp_path, isolated_memory_db, monkeypatch):

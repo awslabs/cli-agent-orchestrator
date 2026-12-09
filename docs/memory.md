@@ -303,7 +303,7 @@ edge production.
 Set `memory.entities.enabled=true` to derive entities from native Markdown notes.
 Use `cao config set memory.entities.enabled true` or edit `settings.json`;
 `CAO_MEMORY_ENTITIES_ENABLED` overrides the file value.
-The default is `false`: no entity tables are created, mentions are not extracted,
+The default is `false`: no entity projection table is created, mentions are not extracted,
 and `memory_map` is not registered in the MCP tool list. Restart the server after
 enabling it; run `cao memory repair --apply` to rebuild the projection from existing
 topics. `memory.enabled=false` also disables entity reads and writes.
@@ -335,7 +335,7 @@ continue normally after a configuration typo.
 Run `cao memory repair --apply` after fixing an invalid alias configuration or
 changing aliases; removing a mapping and rebuilding reverses the merge without
 changing Markdown. Repair also removes
-stale mention projections. Notes that repair skips keep their previous mentions;
+stale mention projections in `memory_mentions`. Notes that repair skips keep their previous mentions;
 they are not re-derived. Forgetting a native note removes its mentions.
 
 `memory_map(scope?, entity_id?, kind?, limit=20)` returns visible entity counts
@@ -351,8 +351,8 @@ For ordinary native notes, map work is linear in the selected index entries
 plus candidate mentions: each note's safe file path and parseability are checked
 before aggregation. Vault mappings, migration receipts, lifecycle and curator
 checks use the full exact-key read policy instead.
-Entity kind and label are read from the derived entity table only when they
-match the validated mention ID; stale metadata falls back to that ID.
+The only entity projection is `memory_mentions`: kind and label are parsed from
+each validated mention ID, rather than stored in a redundant entity table.
 That fallback runs off the event loop and costs about 1.8 ms per note (about
 18 seconds for 10,000 notes). Any migration receipt, an enabled vault config,
 enabled lifecycle checks or the curator role triggers it.

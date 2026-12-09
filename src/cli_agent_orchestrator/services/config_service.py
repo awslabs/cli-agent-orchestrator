@@ -521,7 +521,7 @@ def _get_owned_section(path: str, default: Any) -> Any:
             return settings_service.is_memory_auto_supersede_enabled()
         if key == "entities.enabled":
             entities = settings_service.get_memory_settings().get("entities", {})
-            return entities.get("enabled", False) if isinstance(entities, dict) else False
+            return entities.get("enabled") is True if isinstance(entities, dict) else False
         if key == "ranking.default_sort":
             ranking = settings_service.get_memory_settings().get("ranking", {})
             return ranking.get("default_sort", default) if isinstance(ranking, dict) else default
@@ -577,7 +577,7 @@ def _get_value(path: str, default: Any = None, override: Optional[Any] = None) -
         from cli_agent_orchestrator.services import settings_service
 
         entities = settings_service.get_memory_settings().get("entities", {})
-        return entities.get("enabled", False) if isinstance(entities, dict) else False
+        return entities.get("enabled") is True if isinstance(entities, dict) else False
     if path == "memory.vault" or path == "memory.vault.enabled":
         from cli_agent_orchestrator.services import settings_service
 

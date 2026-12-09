@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import json
 import logging
 import re
 from collections import defaultdict
@@ -100,6 +99,8 @@ def _canonical(entity_id: str, aliases: dict[str, str]) -> str:
 
 
 def extract_mentions(topic: str, aliases: dict[str, str]) -> dict[str, str]:
+    from cli_agent_orchestrator.services.memory_content_links import see_also_sections
+
     header = _HEADER_TAGS.search(topic)
     tags = header.group(1).split(",") if header else []
     mentions: dict[str, str] = {}
@@ -112,7 +113,13 @@ def extract_mentions(topic: str, aliases: dict[str, str]) -> dict[str, str]:
         except ValueError:
             continue
         mentions[_canonical(f"{kind}:{name}", aliases)] = "tag"
-    authored_text = re.sub(r"(?ms)^## See Also\n.*?(?=^## |\Z)", "", topic)
+    lines = topic.splitlines()
+    excluded = {
+        line_number
+        for start, end, _ in see_also_sections(lines)
+        for line_number in range(start, end)
+    }
+    authored_text = "\n".join(line for index, line in enumerate(lines) if index not in excluded)
     for match in _REFERENCE.finditer(authored_text):
         if len(mentions) >= _MAX_MENTIONS:
             break
@@ -143,55 +150,6 @@ def ensure_tables(connection: Any) -> None:
     connection.execute(
         text("CREATE INDEX IF NOT EXISTS ix_memory_mentions_entity ON memory_mentions(entity_id)")
     )
-    connection.execute(
-        text(
-            "CREATE TABLE IF NOT EXISTS memory_entities ("
-            "entity_id TEXT PRIMARY KEY, kind TEXT NOT NULL, label TEXT NOT NULL, "
-            "aliases_json TEXT NOT NULL)"
-        )
-    )
-
-
-def _replace_entities(
-    connection: Any, aliases: dict[str, str], affected: Optional[set[str]] = None
-) -> None:
-    if affected is None:
-        connection.execute(text("DELETE FROM memory_entities"))
-        identifiers = connection.execute(
-            text("SELECT DISTINCT entity_id FROM memory_mentions ORDER BY entity_id")
-        ).scalars()
-    else:
-        identifiers = sorted(affected)
-        for entity_id in identifiers:
-            connection.execute(
-                text("DELETE FROM memory_entities WHERE entity_id=:entity_id"),
-                {"entity_id": entity_id},
-            )
-    for entity_id in identifiers:
-        if not _valid_projection_id(entity_id):
-            continue
-        if (
-            affected is not None
-            and not connection.execute(
-                text("SELECT 1 FROM memory_mentions WHERE entity_id=:entity_id LIMIT 1"),
-                {"entity_id": entity_id},
-            ).first()
-        ):
-            continue
-        kind, name = parse_entity_id(entity_id)
-        matching = sorted(alias for alias in aliases if _canonical(alias, aliases) == entity_id)
-        connection.execute(
-            text(
-                "INSERT INTO memory_entities (entity_id, kind, label, aliases_json) "
-                "VALUES (:entity_id, :kind, :label, :aliases_json)"
-            ),
-            {
-                "entity_id": entity_id,
-                "kind": kind,
-                "label": name,
-                "aliases_json": json.dumps(matching),
-            },
-        )
 
 
 def sync_topic(engine: Any, scope: str, scope_id: Optional[str], key: str, topic: str) -> None:
@@ -201,14 +159,6 @@ def sync_topic(engine: Any, scope: str, scope_id: Optional[str], key: str, topic
     mentions = extract_mentions(topic, aliases)
     with engine.begin() as connection:
         ensure_tables(connection)
-        affected = set(
-            connection.execute(
-                text(
-                    "SELECT entity_id FROM memory_mentions WHERE scope=:scope AND scope_id=:scope_id AND key=:key"
-                ),
-                {"scope": scope, "scope_id": scope_id or "", "key": key},
-            ).scalars()
-        ) | set(mentions)
         connection.execute(
             text(
                 "DELETE FROM memory_mentions WHERE scope=:scope AND scope_id=:scope_id AND key=:key"
@@ -229,30 +179,20 @@ def sync_topic(engine: Any, scope: str, scope_id: Optional[str], key: str, topic
                     "origin": origin,
                 },
             )
-        _replace_entities(connection, aliases, affected)
 
 
 def forget_topic(engine: Any, scope: str, scope_id: Optional[str], key: str) -> None:
-    enabled, aliases = configuration()
+    enabled, _ = configuration()
     if not enabled:
         return
     with engine.begin() as connection:
         ensure_tables(connection)
-        affected = set(
-            connection.execute(
-                text(
-                    "SELECT entity_id FROM memory_mentions WHERE scope=:scope AND scope_id=:scope_id AND key=:key"
-                ),
-                {"scope": scope, "scope_id": scope_id or "", "key": key},
-            ).scalars()
-        )
         connection.execute(
             text(
                 "DELETE FROM memory_mentions WHERE scope=:scope AND scope_id=:scope_id AND key=:key"
             ),
             {"scope": scope, "scope_id": scope_id or "", "key": key},
         )
-        _replace_entities(connection, aliases, affected)
 
 
 def rebuild(
@@ -324,7 +264,6 @@ def rebuild(
                         "origin": origin,
                     },
                 )
-        _replace_entities(connection, aliases)
 
 
 async def map_entities(
@@ -437,10 +376,8 @@ def _map_entities_sync(
         rows = (
             db.execute(
                 text(
-                    "SELECT m.scope, m.scope_id, m.key, m.entity_id, m.origin, m.status, "
-                    "e.kind AS entity_kind, e.label AS entity_label "
-                    "FROM memory_mentions AS m LEFT JOIN memory_entities AS e "
-                    "ON e.entity_id=m.entity_id"
+                    "SELECT m.scope, m.scope_id, m.key, m.entity_id, m.origin, m.status "
+                    "FROM memory_mentions AS m"
                     + where_clause
                     + " ORDER BY m.scope, m.scope_id, m.key, m.entity_id"
                 ),
@@ -584,9 +521,6 @@ def _map_entities_sync(
         entity_kind, label = parse_entity_id(identifier)
         if kind is not None and kind != entity_kind:
             continue
-        stored_kind, stored_label = mentions[0]["entity_kind"], mentions[0]["entity_label"]
-        if (stored_kind, stored_label) == (entity_kind, label):
-            entity_kind, label = stored_kind, stored_label
         entities.append(
             {
                 "entity_id": identifier,
