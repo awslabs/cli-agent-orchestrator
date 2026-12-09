@@ -5918,7 +5918,7 @@ class MemoryService:
             if check is not None:
                 vault_entries = (
                     ()
-                    if len(scope_memories) >= MEMORY_MAX_PER_SCOPE
+                    if len(scope_memories) >= candidate_limit
                     else check.eligible_in_order(
                         vault_entries,
                         lambda c: memory_eligibility.MemoryIdentity(
@@ -6111,35 +6111,43 @@ class MemoryService:
 
         settings = get_memory_injection_v2_settings()
         collected: list[Memory] = []
-        self.get_memory_context(terminal_context, collector=collected, candidate_limit=24)
-        identities = {
-            (memory.key, memory.scope, self._effective_scope_id(memory), memory.source_kind)
-            for memory in collected
-        }
-        with self._get_db_session() as db:
-            metadata = (
-                {
-                    (row.key, row.scope, row.scope_id, row.source_kind): row
-                    for row in db.query(MemoryMetadataModel)
-                    .filter(MemoryMetadataModel.key.in_([identity[0] for identity in identities]))
-                    .all()
-                    if (row.key, row.scope, row.scope_id, row.source_kind) in identities
-                }
-                if identities
-                else {}
-            )
-            for memory in collected:
-                row = metadata.get(
-                    (memory.key, memory.scope, self._effective_scope_id(memory), memory.source_kind)
-                )
-                if row is not None:
-                    memory.access_count = row.access_count
-                    memory.source_provider = row.source_provider
+        self.get_memory_context(terminal_context, collector=collected, candidate_limit=512)
+
+        def enrich(memories: list[Memory]) -> None:
+            identities = {
+                (memory.key, memory.scope, self._effective_scope_id(memory), memory.source_kind)
+                for memory in memories
+            }
+            with self._get_db_session() as db:
+                metadata = {}
+                keys = sorted({identity[0] for identity in identities})
+                for offset in range(0, len(keys), 400):
+                    for row in (
+                        db.query(MemoryMetadataModel)
+                        .filter(MemoryMetadataModel.key.in_(keys[offset : offset + 400]))
+                        .all()
+                    ):
+                        identity = (row.key, row.scope, row.scope_id, row.source_kind)
+                        if identity in identities:
+                            metadata[identity] = row
+                for memory in memories:
+                    row = metadata.get(
+                        (
+                            memory.key,
+                            memory.scope,
+                            self._effective_scope_id(memory),
+                            memory.source_kind,
+                        )
+                    )
+                    if row is not None:
+                        memory.access_count = row.access_count
+                        memory.source_provider = row.source_provider
 
         v2_check = memory_eligibility.begin_check(
             memory_eligibility.EligibilityRequest.from_context("injected_context", terminal_context)
         )
         neighbours: dict[str, list[Memory]] = {}
+        enrich(collected)
         ranked_candidates = rank_injection_candidates(collected, task_description[:1000])[:8]
         grouped: dict[tuple[str, Optional[str]], list[Memory]] = {}
         for memory in ranked_candidates:
@@ -6147,18 +6155,20 @@ class MemoryService:
                 grouped.setdefault((memory.scope, self._effective_scope_id(memory)), []).append(
                     memory
                 )
-        for (scope, scope_id), group in grouped.items():
-            related_keys = self._related_keys_lookup(
-                [memory.key for memory in group], scope, scope_id
-            )
-            for memory in group:
-                for key in self._parse_related_keys(related_keys.get(memory.key), scope=scope)[:2]:
-                    identity = memory_eligibility.MemoryIdentity(key, scope, scope_id, "native")
-                    if v2_check is None or v2_check.reasons([identity]):
+        for group in grouped.values():
+            for memory, keys in self._related_target_plan(group):
+                for key in keys[:2]:
+                    identity = memory_eligibility.MemoryIdentity(
+                        key, memory.scope, self._effective_scope_id(memory), "native"
+                    )
+                    if v2_check is not None and v2_check.reasons([identity]):
                         continue
-                    related = self._load_related_memory(key, scope, scope_id)
+                    related = self._load_related_memory(
+                        key, memory.scope, self._effective_scope_id(memory)
+                    )
                     if related:
                         neighbours.setdefault(memory.key, []).append(related)
+        enrich([related for group in neighbours.values() for related in group])
 
         lessons = [
             memory

@@ -816,13 +816,20 @@ Set it to `v2` for a small task-ranked index in each terminal's first message:
 a reference-data preamble, up to six explicit standing rules, eight short hooks
 ranked against the first 1,000 characters of the task, up to two related notes,
 and an optional agent feedback slot (at most five lines and 600 characters).
+For interactive launches without a task, hooks and lessons use access count then
+recency. Ranking considers up to the newest 512 visible notes per scope, rather
+than just the first 24; older notes beyond that bound are not considered.
+Related notes follow active `relates_to` edges, falling back to legacy
+`related_keys`, even when lifecycle checks are disabled. Cross-key supersede
+exclusion requires `memory.lifecycle.enabled=true`.
 It does not create reminders or write project files. A rule is text the operator
 explicitly placed in `memory.injection.pinned_rules`; memory notes are never
 promoted into rules based on their type or source alone. A note written by a
 different provider is marked unconfirmed in the task index. Notes tagged
 `provider-import` do not enter any slot until they have an access count above zero;
-explicitly tagged `kind=state` notes are excluded. There is no persisted `kind`
-field yet, so unlabelled state notes cannot reliably be identified.
+notes tagged `state`, `kind=state`, `kind:state`, or `kind = state` are excluded.
+There is no persisted `kind` field yet, so unlabelled state notes cannot
+reliably be identified.
 
 `memory.injection.pinned_rules` defaults to `[]` and accepts up to six single-line
 strings of at most 300 characters each. `memory.injection.lessons` defaults to
@@ -834,7 +841,8 @@ defaults, and an invalid mode uses `v1`. These options do not change v1 output.
 
 Provider project-file writes are disabled by default because `.claude/CLAUDE.md`,
 `AGENTS.md`, and Kiro steering files can be tracked and accidentally committed.
-Set `memory.injection.write_project_files=true` to restore the legacy writes.
+Set `memory.injection.write_project_files=true` to restore legacy writes in v1;
+v2 never writes project files, including with this setting enabled.
 With the default, CAO removes its old delimited blocks from Claude Code and Codex
 files, or its recognizable Kiro steering file; tracked files can therefore show
 as modified or deleted once. Cleanup restores a user file exactly when it ended
