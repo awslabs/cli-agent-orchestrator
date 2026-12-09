@@ -10,6 +10,8 @@ For the on-demand memory ranking diagnostic, see [Memory explain](memory.md#on-d
 
 `memory.injection.clear_on_empty` and `memory.injection.v1_fixes` default to `true`. Set either key to `false` with `cao config set` to disable that injection-hygiene behavior. `memory.injection.write_project_files` defaults to `false`; set it to `true` to opt into legacy provider memory writes under the terminal working directory.
 
+`memory.injection.mode` defaults to `v1`; set it to `v2` for task-ranked first-message notes. `memory.injection.budget_chars` is a JSON map of provider character budgets (defaults: Claude Code and Codex 3,000; Kiro CLI 2,000; other providers 2,400); each value must be 151–20,000. `memory.injection.pinned_rules` is a JSON list of up to six operator-authored one-line rules (300 characters each), default `[]`. `memory.injection.lessons` defaults to `false`; set it to `true` to include up to five agent feedback lines. For maps and lists, pass a JSON value to `cao config set`.
+
 `memory.ranking.default_sort` defaults to `recency`; set it to `bm25` to opt query recall into BM25-first results. No-query listings remain recency ordered.
 
 `memory.relationships.content_links` defaults to `false`; set it to `true` to
