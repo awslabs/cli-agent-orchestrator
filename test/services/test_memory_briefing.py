@@ -1,6 +1,7 @@
 """Synthetic contract tests for optional worker memory briefings (#1329)."""
 
 import asyncio
+import threading
 from types import SimpleNamespace
 from unittest.mock import patch
 
