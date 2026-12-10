@@ -394,6 +394,31 @@ Three JSON bodies carry delegation-decision fields for the decision points
 (`POST /sessions/{session_name}/terminals`), `CreateSessionBody` (`POST /sessions`),
 and `RunStepRequest` (`POST /terminals/run-step`).
 
+- `memory_pack: object | null` (default `null`) is accepted on all three bodies.
+  Only local terminal creation and run-step support a pack; `POST /sessions`
+  returns `400` ("memory_pack is only supported on local assign and handoff").
+  Packs require `memory.enabled` and `memory.briefing.enabled` and a local
+  memory owner; remote placement is unsupported. The pack accepts only:
+  `keys` (up to 10 nonempty strings of at most 256 characters each, without
+  control characters, `<`, `>`, `\\`, or `/`; normalized to at most 60
+  characters), `query` (string of at most 200 characters), and `access`
+  (`"read_write"` only; default `"read_write"`). Keys and query default to
+  empty. Invalid packs return `400` with the validation detail:
+  "memory accepts only keys, query and access",
+  "memory.keys must be a list of at most 10 nonempty keys",
+  "memory.keys must contain valid keys",
+  "memory.query must be at most 200 characters", or
+  "memory.access only supports read_write; read_only is not yet available".
+  The remaining `400` details are "worker memory briefing is unavailable for
+  remote placement", "worker memory briefing requires memory.enabled",
+  "worker memory briefing requires memory.briefing.enabled", and
+  "worker memory briefing requires a local memory owner".
+- `memory_briefing: object` is present on the returned `Terminal` and
+  `RunStepResponse` when an explicit pack was supplied and resolved. It has
+  `briefed` key/scope pairs (at most eight), `dropped` key/reason pairs, and
+  `digest` (a hash of note identities and versions, not note bodies).
+  Without an explicit pack the response omits `memory_briefing`.
+
 - `delegation_message: string | null` (default `null`) is accepted by all three
   bodies. If supplied, an empty string returns `422`; otherwise it must be a
   nonempty string or omitted entirely. On `CreateTerminalBody`/`CreateSessionBody`

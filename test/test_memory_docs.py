@@ -6,6 +6,19 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 MEMORY_DOC = REPO_ROOT / "docs" / "memory.md"
 CONFIGURATION_DOC = REPO_ROOT / "docs" / "configuration.md"
 CHANGELOG = REPO_ROOT / "CHANGELOG.md"
+API_DOC = REPO_ROOT / "docs" / "api.md"
+
+
+def test_briefing_api_fields_and_error_contract_are_documented():
+    fields = API_DOC.read_text(encoding="utf-8").split("#### Delegation body fields", 1)[1]
+    for term in (
+        "memory_pack",
+        "memory_briefing",
+        "memory.keys must be a list of at most 10 nonempty keys",
+        "memory.query must be at most 200 characters",
+        "memory_pack is only supported on local assign and handoff",
+    ):
+        assert term in fields
 
 
 def test_context_injection_discloses_process_local_restart_limit():
