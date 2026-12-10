@@ -56,6 +56,10 @@ class SchemaTooNewError(SchemaError):
     """The recorded version is not understood by this binary."""
 
 
+class SchemaHistoryGapError(SchemaTooNewError):
+    """Applied schema history has a missing migration."""
+
+
 class UnrecognisedSchemaError(SchemaError):
     """The database does not have a recognised CAO layout."""
 
@@ -273,7 +277,7 @@ def _check_record_rows(rows: list[tuple]) -> int:
         step not in {row[0] for row in rows if row[2] == "applied"}
         for step in range(1, applied + 1)
     ):
-        raise SchemaTooNewError(
+        raise SchemaHistoryGapError(
             "Unknown gap in schema history; restore a matching backup (see docs/updating.md)"
         )
     return applied
@@ -301,6 +305,14 @@ def require_writable(connection: sqlite3.Connection, path: Path) -> None:
     try:
         _check_record_rows(rows)
     except SchemaError as error:
+        if isinstance(error, SchemaTooNewError) and not isinstance(error, SchemaHistoryGapError):
+            recorded = max((row[0] for row in rows), default=0)
+            writer = next((row[3] for row in rows if row[0] == recorded), "unknown")
+            raise SchemaTooNewError(
+                f"{path}: schema version {recorded} written by CAO {writer} is unknown "
+                "to this process; restart this process with the installed CAO "
+                "(upgrade CAO if necessary)"
+            ) from error
         raise type(error)(
             f"{path}: {error}; a CAO process started before the upgrade must be restarted"
         ) from error

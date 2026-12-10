@@ -250,8 +250,9 @@ def test_guard_uses_classifier_refusal_and_preserves_sqlite_errors(versioned_db,
             schema_migrations._classify(connection)
         with pytest.raises(schema_migrations.SchemaTooNewError) as guard:
             schema_migrations.require_writable(connection, versioned_db)
-        assert str(classifier.value) in str(guard.value)
-        assert "must be restarted" in str(guard.value)
+        assert "future-writer" in str(guard.value)
+        assert "restart this process with the installed CAO" in str(guard.value)
+        assert "restore" not in str(guard.value).lower()
         monkeypatch.setattr(
             schema_migrations,
             "_check_record_rows",
