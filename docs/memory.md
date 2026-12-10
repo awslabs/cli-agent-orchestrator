@@ -858,13 +858,15 @@ Related notes follow active `relates_to` edges, falling back to legacy
 `related_keys`, even when lifecycle checks are disabled. Cross-key supersede
 exclusion requires `memory.lifecycle.enabled=true`.
 The v2 selector does not schedule follow-up actions or write project files. By default,
-only operator-written `memory.injection.pinned_rules` text is a standing rule.
-With `memory.injection.note_rulings=true` (off by default), a native `kind=ruling`
-note stored through the local `cao memory store` operator command may follow the
-settings rules in the same six-rule slot. MCP, remote and other contextless stores
-never gain operator ruling status. Agent-stored notes never become standing rules.
-The operator-source classification is not an OS security boundary: an agent with
-filesystem write access can already edit the settings and native topic files. A note written by a
+only `memory.injection.pinned_rules` text is a standing rule.
+`memory.injection.note_rulings` defaults to `[]`: list native ruling-note keys
+there to place their text after the settings rules in the same six-rule slot.
+The list is an explicit approval, not a provenance check: agents may store
+`kind=ruling` notes, but none is pinned until its key is listed. Removing a key
+unpins it. The setting applies to notes in scopes visible to the current reader;
+because approval matches keys, use distinct keys across scopes where needed.
+The settings file is the operator's control, not an OS security boundary: a process
+with filesystem write access can change settings and native topic files. A note written by a
 different provider is marked unconfirmed in the task index. Notes tagged
 `provider-import` do not enter any slot until they have an access count above zero;
 notes tagged `state`, `kind=state`, `kind:state`, or `kind = state` are excluded.
@@ -874,11 +876,14 @@ and keeps an existing note's kind on append. Older and vault notes remain unset;
 vault-mapped stores reject an explicit `kind` rather than silently dropping it.
 CAO does not infer kind from prose or tags. State pointers are text, never executed.
 
-To store an operator note locally: `cao memory store 'Deploy only after review' --scope global --key deploy-review --kind ruling`.
+To store a note locally: `cao memory store 'Deploy only after review' --scope global --key deploy-review --kind ruling`.
 The command accepts `--scope`, `--memory-type`, `--key`, `--tags` and `--kind`;
-an agent terminal invoking it cannot grant operator-ruling status. MCP `memory_store`
-and the remote owner store route accept the same optional `kind`, but neither grants
-operator-ruling status. Remote operator ruling support requires a later authenticated design.
+it grants no special status. MCP `memory_store` and the remote owner store route
+also accept `kind`. An operator approves a ruling by listing its key under
+`memory.injection.note_rulings` in CAO settings, with `memory.injection.mode=v2`.
+The list accepts up to 256 unique native note keys (`a-z`, `0-9`, `-`; 1–60 characters);
+invalid entries invalidate the whole list. Older boolean values fail closed:
+`false` becomes `[]`; `true` becomes `[]` with a warning naming the list form.
 
 `memory.injection.pinned_rules` defaults to `[]` and accepts up to six single-line
 strings of at most 300 characters each. `memory.injection.lessons` defaults to

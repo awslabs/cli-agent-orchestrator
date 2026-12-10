@@ -3,6 +3,7 @@
 import json
 import logging
 import os
+import re
 from pathlib import Path
 from typing import Any, Callable, Dict, List, NamedTuple, Optional, Set, Tuple
 
@@ -1013,10 +1014,13 @@ def get_memory_injection_v2_settings() -> dict:
     if type(lessons) is not bool:
         logger.warning("Invalid memory.injection.lessons; using false")
         lessons = False
-    note_rulings = raw.get("note_rulings", False)
-    if type(note_rulings) is not bool:
-        logger.warning("Invalid memory.injection.note_rulings; using false")
-        note_rulings = False
+    note_rulings = raw.get("note_rulings", [])
+    if not _valid_note_ruling_keys(note_rulings):
+        if note_rulings is not False:
+            logger.warning(
+                "Invalid memory.injection.note_rulings; expected a list of note keys, using []"
+            )
+        note_rulings = []
     return {
         "mode": mode,
         "budget_chars": budgets,
@@ -1024,6 +1028,20 @@ def get_memory_injection_v2_settings() -> dict:
         "pinned_rules": rules,
         "note_rulings": note_rulings,
     }
+
+
+def _valid_note_ruling_keys(value: Any) -> bool:
+    return (
+        isinstance(value, list)
+        and len(value) <= 256
+        and all(
+            isinstance(key, str)
+            and 1 <= len(key) <= 60
+            and re.fullmatch(r"[a-z0-9-]+", key) is not None
+            for key in value
+        )
+        and len(set(value)) == len(value)
+    )
 
 
 def get_vault_config(*, canonicalize: bool = True):
@@ -1524,8 +1542,8 @@ def set_memory_setting(key: str, value: Any) -> Dict[str, Any]:
             )
         coerced = value
     elif key == "injection.note_rulings":
-        if type(value) is not bool:
-            raise ValueError("injection.note_rulings must be a bool")
+        if not _valid_note_ruling_keys(value):
+            raise ValueError("injection.note_rulings must be a list of at most 256 note keys")
         coerced = value
     elif key == "injection.mode":
         if value not in ("v1", "v2") or not isinstance(value, str):

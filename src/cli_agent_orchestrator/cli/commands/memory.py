@@ -17,7 +17,6 @@ from cli_agent_orchestrator.constants import MEMORY_ARCHIVE_DEFAULT_FORMAT, MEMO
 from cli_agent_orchestrator.models.memory import MemoryScope, MemoryType
 from cli_agent_orchestrator.services.memory_service import MemoryDisabledError, MemoryService
 from cli_agent_orchestrator.services.settings_service import is_non_accessing_inspection_enabled
-from cli_agent_orchestrator.utils.mcp_resolution import CAO_TERMINAL_ID_ENV
 
 logger = logging.getLogger(__name__)
 
@@ -74,7 +73,7 @@ def memory():
 def store_note(
     content: str, scope: str, memory_type: str, key: Optional[str], tags: str, kind: Optional[str]
 ):
-    """Store a local operator note."""
+    """Store a local note."""
     try:
         memory = _run_async(
             _get_memory_service().store(
@@ -85,7 +84,6 @@ def store_note(
                 tags=tags,
                 kind=kind,
                 terminal_context=_cwd_context(),
-                _operator_cli=not bool(os.environ.get(CAO_TERMINAL_ID_ENV)),
             )
         )
     except (ValueError, MemoryDisabledError) as error:

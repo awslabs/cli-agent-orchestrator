@@ -1007,7 +1007,6 @@ class MemoryService:
         *,
         auto_supersede: bool = True,
         _restore_expected_content: Optional[str] = None,
-        _operator_cli: bool = False,
     ) -> Memory:
         """Store or update a memory. Upserts wiki file + index.md.
 
@@ -1155,7 +1154,6 @@ class MemoryService:
             append_section,
         )
 
-        explicit_ruling = kind == "ruling"
         wiki_path = self.get_wiki_path(scope, scope_id, key)
         wiki_path.parent.mkdir(parents=True, exist_ok=True)
 
@@ -1401,10 +1399,7 @@ class MemoryService:
             if terminal_context:
                 source_provider_in_ctx = terminal_context.get("provider")
                 source_terminal_id_in_ctx = terminal_context.get("terminal_id")
-            if _operator_cli and explicit_ruling:
-                source_provider_in_ctx = OPERATOR_CLI_PROVIDER
-                source_terminal_id_in_ctx = None
-            elif source_provider_in_ctx == OPERATOR_CLI_PROVIDER:
+            if source_provider_in_ctx == OPERATOR_CLI_PROVIDER:
                 source_provider_in_ctx = None
             try:
                 self._upsert_metadata(
@@ -1455,10 +1450,7 @@ class MemoryService:
         if terminal_context:
             source_provider = terminal_context.get("provider")
             source_terminal_id = terminal_context.get("terminal_id")
-        if _operator_cli and explicit_ruling:
-            source_provider = OPERATOR_CLI_PROVIDER
-            source_terminal_id = None
-        elif source_provider == OPERATOR_CLI_PROVIDER:
+        if source_provider == OPERATOR_CLI_PROVIDER:
             source_provider = None
 
         memory = Memory(
@@ -6226,7 +6218,7 @@ class MemoryService:
             candidate_query=task_description[:1000],
             include_agent_scope=include_lessons,
         )
-        if settings.get("note_rulings", False):
+        if settings.get("note_rulings", []):
             ruling_candidates: list[Memory] = []
             self.get_memory_context(
                 terminal_context,
@@ -6237,7 +6229,9 @@ class MemoryService:
             collected.extend(
                 memory
                 for memory in ruling_candidates
-                if memory.kind == "ruling" and memory.source_kind == "native"
+                if memory.kind == "ruling"
+                and memory.source_kind == "native"
+                and memory.key in settings["note_rulings"]
             )
 
         def enrich(memories: list[Memory]) -> None:
@@ -6316,7 +6310,7 @@ class MemoryService:
                 provider, settings["budget_chars"]["default"]
             ),
             pinned_rules=settings["pinned_rules"],
-            note_rulings=settings.get("note_rulings", False),
+            note_rulings=settings.get("note_rulings", []),
             lessons=lessons,
             include_lessons=include_lessons,
             neighbours=neighbours,

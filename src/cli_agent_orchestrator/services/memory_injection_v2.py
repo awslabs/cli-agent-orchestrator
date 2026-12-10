@@ -12,7 +12,6 @@ from pathlib import Path
 from typing import Any, Mapping, Sequence, cast
 
 from cli_agent_orchestrator.services.memory_injection import render_memory_block
-from cli_agent_orchestrator.services.memory_kind import OPERATOR_CLI_PROVIDER
 
 PROVIDER_BUDGETS = {"claude_code": 3000, "codex": 3000, "kiro_cli": 2000, "default": 2400}
 PREAMBLE = (
@@ -160,7 +159,7 @@ def build_injection_v2(
     provider: str = "default",
     budget_chars: int | None = None,
     pinned_rules: Sequence[str] = (),
-    note_rulings: bool = False,
+    note_rulings: Sequence[str] = (),
     lessons: Sequence[Any] = (),
     include_lessons: bool = True,
     neighbours: Mapping[str, Sequence[Any]] | None = None,
@@ -193,16 +192,21 @@ def build_injection_v2(
             lines.extend([heading, *selected])
 
     rules = [_safe_line(rule, limit=300) for rule in pinned_rules[:6] if isinstance(rule, str)]
-    if note_rulings:
-        used_rulings: set[tuple[str, str, str | None]] = set()
+    approved_keys = (
+        set(note_rulings)
+        if isinstance(note_rulings, (list, tuple))
+        and all(isinstance(key, str) for key in note_rulings)
+        else set()
+    )
+    used_rulings: set[tuple[str, str, str | None]] = set()
+    if approved_keys:
         for memory in memories:
             if len(rules) >= 6:
                 break
             if (
                 _eligible(memory)
                 and getattr(memory, "kind", None) == "ruling"
-                and getattr(memory, "source_provider", None) == OPERATOR_CLI_PROVIDER
-                and getattr(memory, "source_terminal_id", None) is None
+                and memory.key in approved_keys
                 and getattr(memory, "source_kind", "native") == "native"
                 and "provider-import"
                 not in {tag.strip().lower() for tag in str(getattr(memory, "tags", "")).split(",")}
@@ -231,10 +235,8 @@ def build_injection_v2(
     for memory in ranked:
         if hook_count >= 8:
             break
-        if note_rulings and getattr(memory, "source_provider", None) == OPERATOR_CLI_PROVIDER:
-            continue
         identity = (memory.key, memory.scope, _injection_scope_id(memory))
-        if identity in used:
+        if identity in used or identity in used_rulings:
             continue
         used.add(identity)
         hook = f"- [{memory.scope}] {_safe_line(memory.key, limit=60)}: {_safe_line(memory.content)}{attribution(memory)}"
