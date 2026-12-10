@@ -70,8 +70,47 @@ def test_expired_cargo_deny_entry_fails_closed(tmp_path, days_ago):
         audit.check_stage_b_ignores(tmp_path, TODAY)
 
 
-def test_checked_in_stage_b_ignores_pass():
+def test_checked_in_stage_b_ignores_pass(monkeypatch):
+    monkeypatch.setattr(
+        audit,
+        "entry_added_dates",
+        lambda root, path, base, ids, today: {entry_id: today for entry_id in ids},
+    )
     audit.check_stage_b_ignores(ROOT, datetime.now(timezone.utc).date())
+
+
+def test_checked_in_stage_b_ignores_pass_in_a_shallow_checkout(tmp_path, monkeypatch):
+    source = tmp_path / "source"
+    source.mkdir()
+    subprocess.run(["git", "init", "-q"], cwd=source, check=True)
+    (source / "tui").mkdir()
+    today = datetime.now(timezone.utc).date()
+    (source / "tui" / "deny.toml").write_text(
+        f"[advisories]\nignore = [\n  # added: {today} expired_at: {today + timedelta(days=14)}\n"
+        '  "RUSTSEC-2026-0001",\n]\n'
+    )
+    subprocess.run(["git", "add", "tui/deny.toml"], cwd=source, check=True)
+    subprocess.run(
+        ["git", "-c", "user.name=Test", "-c", "user.email=local", "commit", "-qm", "ignore"],
+        cwd=source,
+        check=True,
+    )
+    shallow = tmp_path / "shallow"
+    subprocess.run(
+        ["git", "clone", "-q", "--depth", "1", f"file://{source}", str(shallow)], check=True
+    )
+    assert (
+        subprocess.run(
+            ["git", "rev-parse", "--is-shallow-repository"],
+            cwd=shallow,
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout.strip()
+        == "true"
+    )
+    monkeypatch.setitem(globals(), "ROOT", shallow)
+    test_checked_in_stage_b_ignores_pass(monkeypatch)
 
 
 def test_stage_b_errors_fail_the_gate_before_scanning(tmp_path):
