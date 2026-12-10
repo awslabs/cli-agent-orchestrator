@@ -7,7 +7,14 @@ from sqlalchemy import create_engine, text
 
 from cli_agent_orchestrator import constants
 from cli_agent_orchestrator.clients import database, schema_migrations
-from cli_agent_orchestrator.services import approval_store, workflow_journal
+from cli_agent_orchestrator.services import (
+    approval_store,
+    memory_gateway,
+    workflow_journal,
+    workflow_service,
+    workflow_spec_service,
+)
+from cli_agent_orchestrator.services.memory_reconciliation import MemoryReconciliationService
 from cli_agent_orchestrator.services.memory_service import MemoryService
 
 
@@ -33,7 +40,9 @@ def _stamp_future(path):
         )
 
 
-@pytest.mark.parametrize("writer", [workflow_journal._connect, workflow_journal._connect_event, approval_store._connect])
+@pytest.mark.parametrize(
+    "writer", [workflow_journal._connect, workflow_journal._connect_event, approval_store._connect]
+)
 def test_lazy_writers_refuse_before_migration(versioned_db, writer):
     _stamp_future(versioned_db)
     before = hashlib.sha256(versioned_db.read_bytes()).digest()
@@ -41,9 +50,12 @@ def test_lazy_writers_refuse_before_migration(versioned_db, writer):
         writer()
     assert hashlib.sha256(versioned_db.read_bytes()).digest() == before
     with sqlite3.connect(versioned_db) as connection:
-        assert connection.execute(
-            "SELECT name FROM sqlite_master WHERE name='workflow_run'"
-        ).fetchone() is None
+        assert (
+            connection.execute(
+                "SELECT name FROM sqlite_master WHERE name='workflow_run'"
+            ).fetchone()
+            is None
+        )
 
 
 def test_engine_refuses_reused_connection_after_upgrade(versioned_db):
@@ -73,6 +85,27 @@ def test_memory_store_refuses_before_creating_file(versioned_db, tmp_path):
     assert not list(memory_dir.rglob("*.md")) if memory_dir.exists() else True
 
 
+def test_local_gateway_refuses_before_creating_file(versioned_db, tmp_path, monkeypatch):
+    monkeypatch.delenv("CAO_MEMORY_API_URL", raising=False)
+    _stamp_future(versioned_db)
+    before = hashlib.sha256(versioned_db.read_bytes()).digest()
+    memory_dir = tmp_path / "wiki"
+    monkeypatch.setattr(memory_gateway, "MemoryService", lambda: MemoryService(base_dir=memory_dir))
+    with pytest.raises(schema_migrations.SchemaTooNewError, match="upgrade CAO"):
+        asyncio.run(
+            memory_gateway.store_memory(
+                content="Important note",
+                scope="global",
+                memory_type="project",
+                key="important-note",
+                tags="",
+                terminal_context=None,
+            )
+        )
+    assert hashlib.sha256(versioned_db.read_bytes()).digest() == before
+    assert not list(memory_dir.rglob("*.md")) if memory_dir.exists() else True
+
+
 def test_guard_allows_missing_and_lazy_only_database(tmp_path):
     path = tmp_path / "lazy.db"
     schema_migrations.require_writable_path(path)
@@ -80,3 +113,107 @@ def test_guard_allows_missing_and_lazy_only_database(tmp_path):
     with sqlite3.connect(path) as connection:
         connection.execute("CREATE TABLE workflow_run (run_id TEXT)")
     schema_migrations.require_writable_path(path)
+
+
+@pytest.mark.parametrize(
+    "writer",
+    [
+        lambda: workflow_journal.delete_run("unknown"),
+        lambda: approval_store.grant("plan-v1:test", "tester"),
+        lambda: workflow_service.update_run_generation("unknown", "new"),
+        workflow_spec_service._connect,
+    ],
+)
+def test_remaining_raw_writers_refuse_without_changes(versioned_db, writer):
+    _stamp_future(versioned_db)
+    before = hashlib.sha256(versioned_db.read_bytes()).digest()
+    with pytest.raises(schema_migrations.SchemaTooNewError, match="upgrade CAO"):
+        writer()
+    assert hashlib.sha256(versioned_db.read_bytes()).digest() == before
+
+
+def test_reconciliation_refuses_before_index_migration(versioned_db):
+    _stamp_future(versioned_db)
+    before = hashlib.sha256(versioned_db.read_bytes()).digest()
+    service = MemoryReconciliationService()
+    service._strict_index = True
+    with pytest.raises(schema_migrations.SchemaTooNewError, match="upgrade CAO"):
+        service._ensure_null_scope_unique_index()
+    assert hashlib.sha256(versioned_db.read_bytes()).digest() == before
+
+
+def test_guard_uses_classifier_refusal_and_preserves_sqlite_errors(versioned_db, monkeypatch):
+    _stamp_future(versioned_db)
+    with sqlite3.connect(versioned_db) as connection:
+        with pytest.raises(schema_migrations.SchemaTooNewError) as classifier:
+            schema_migrations._classify(connection)
+        with pytest.raises(schema_migrations.SchemaTooNewError) as guard:
+            schema_migrations.require_writable(connection, versioned_db)
+        assert str(classifier.value) in str(guard.value)
+        assert "must be restarted" in str(guard.value)
+        monkeypatch.setattr(
+            schema_migrations,
+            "_check_record_rows",
+            lambda rows: (_ for _ in ()).throw(sqlite3.OperationalError("test read failure")),
+        )
+        with pytest.raises(sqlite3.OperationalError, match="test read failure"):
+            schema_migrations.require_writable(connection, versioned_db)
+
+
+def test_rerunnable_started_is_allowed(versioned_db):
+    with sqlite3.connect(versioned_db) as connection:
+        connection.execute("UPDATE cao_schema_migrations SET state='started', applied_at=NULL")
+        schema_migrations.require_writable(connection, versioned_db)
+
+
+def test_interrupted_nonrerunnable_is_refused(versioned_db, monkeypatch):
+    second = schema_migrations.Migration(2, "unfinished", lambda connection: None, True, False)
+    monkeypatch.setattr(schema_migrations, "MIGRATIONS", (*schema_migrations.MIGRATIONS, second))
+    monkeypatch.setattr(schema_migrations, "HEAD", 2)
+    with sqlite3.connect(versioned_db) as connection:
+        connection.execute(
+            "INSERT INTO cao_schema_migrations VALUES "
+            "(2, 'unfinished', 'started', 'future', 'now', NULL, 'backup.db')"
+        )
+    before = hashlib.sha256(versioned_db.read_bytes()).digest()
+    with pytest.raises(schema_migrations.MigrationInterruptedError, match="backup.db"):
+        schema_migrations.require_writable_path(versioned_db)
+    assert hashlib.sha256(versioned_db.read_bytes()).digest() == before
+
+
+def test_cli_refuses_all_subcommands_but_allows_help(versioned_db):
+    from click.testing import CliRunner
+
+    from cli_agent_orchestrator.cli.commands.memory import memory
+
+    _stamp_future(versioned_db)
+    before = hashlib.sha256(versioned_db.read_bytes()).digest()
+    commands = [
+        ["repair"],
+        ["list"],
+        ["show", "note"],
+        ["delete", "note"],
+        ["clear", "--scope", "global"],
+        ["lint"],
+        ["compact"],
+        ["heal"],
+        ["export", "--scope", "global", "-o", "output.json"],
+        ["import", "missing.json", "--scope", "global"],
+        ["promote", "test-agent"],
+        ["vault", "status"],
+        ["vault", "scan"],
+        ["vault", "reconcile"],
+        ["vault", "rebuild"],
+        ["vault", "migrate", "--scope", "global"],
+        ["relationships", "list"],
+        ["relationships", "inspect", "example"],
+        ["relationships", "promote", "example"],
+        ["relationships", "reject", "example"],
+    ]
+    for command in commands:
+        result = CliRunner().invoke(memory, command)
+        assert result.exit_code != 0, (command, result.output)
+        assert "upgrade CAO" in result.output, (command, result.output)
+        assert "Traceback" not in result.output
+        assert hashlib.sha256(versioned_db.read_bytes()).digest() == before
+    assert CliRunner().invoke(memory, ["list", "--help"]).exit_code == 0

@@ -1,7 +1,6 @@
 import ast
 from pathlib import Path
 
-
 ALLOWED = {
     "clients/database.py",
     "clients/schema_migrations.py",
@@ -18,7 +17,8 @@ def _unguarded_openings(source: str, filename: str) -> list[str]:
         for node in ast.walk(tree)
         if isinstance(node, ast.Call)
         and (
-            isinstance(node.func, ast.Name) and node.func.id == "create_engine"
+            isinstance(node.func, ast.Name)
+            and node.func.id == "create_engine"
             or isinstance(node.func, ast.Attribute)
             and isinstance(node.func.value, ast.Name)
             and node.func.value.id == "sqlite3"
