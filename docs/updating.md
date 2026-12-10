@@ -62,21 +62,28 @@ backup: it can omit transactions or WAL data.
 
 Use `cao db status` to inspect the database without creating it, taking the
 migration lock or running an upgrade. It shows the schema classification,
-recorded migration history, this binary's HEAD and pending steps, the server
-and migration lock holders, and snapshot sizes. A missing database reports
+recorded migration history, this binary's HEAD and pending steps, the last
+recorded server and migration lock holders, and snapshot sizes. Lock-file
+records may be stale even when their PID is alive; PID liveness does not prove
+the lock is held. A missing database reports
 `no database yet`. For machine-readable output, `cao db status --json` returns
 a JSON object with `path` (string), `classification` (one of `no database yet`,
-`fresh`, `legacy`, `vN`, `too new`, `foreign`, `interrupted (rerunnable: the next
+`fresh`, `legacy`, `vN`, `too new`, `foreign`, `unreadable`, `interrupted (rerunnable: the next
 start re-runs it)` or `interrupted (not rerunnable: restore from the backup)`), `records` (array
 of objects with `version`, `name`, `state`, `cao_version`, `started_at`,
 `applied_at`, `backup_path`), `head` (integer), `pending` (array of objects
 with `version` and `name`), `server_lock_holder` (object with `pid`, `port`,
-`started_at`, `version`, or null), `migration_lock_holder` (lock-file text or
-null), and `backups` (newest-first array of objects with `path`, `size` in
-bytes and `mtime_ns`). This is diagnostic output, not a compatibility check:
+`started_at`, `version`, or null), `migration_lock_holder` (last recorded lock-file
+text or null), `server_lock_alive` and `migration_lock_alive` (PID liveness
+booleans or null), `error` (diagnostic string or null), and `backups`
+(snapshots newest first, then ignored entries; objects with `path`, `size` in
+bytes, `mtime_ns`, `snapshot` boolean and the embedded `timestamp` or null).
+This is diagnostic output, not a compatibility check:
 even an incompatible schema is reported rather than upgraded or refused.
 
-Use `cao db backups` to list snapshots newest first. `cao db backups --keep 3`
+Use `cao db backups` to list CAO snapshots newest first by the timestamp in
+their filenames; other files are shown as ignored and never count toward
+retention. `cao db backups --keep 3`
 previews retention without deleting anything; add `--apply` to delete eligible
 older snapshots under the migration lock. At least one snapshot must be kept.
 Backups named by a `started` migration or by the migration-backup record are

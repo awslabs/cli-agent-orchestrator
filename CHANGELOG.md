@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-- Add read-only `cao db status [--json]` and dry-run-by-default `cao db backups`
+- **Database diagnostics and backups** (#775): add read-only `cao db status [--json]` and dry-run-by-default `cao db backups`
   with explicit, migration-locked `--keep N --apply` retention (#775).
 
 - **`cao-runner` stops cleanly on SIGTERM and SIGINT** (#745). It removes its ready file at

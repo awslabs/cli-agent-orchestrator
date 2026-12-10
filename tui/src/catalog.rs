@@ -236,6 +236,8 @@ pub(crate) const DISPLAY_ORDER: [CommandId; COMMAND_COUNT] = [
     CommandId::ConfigList,
     CommandId::ConfigPath,
     CommandId::ConfigSet,
+    CommandId::DbBackups,
+    CommandId::DbStatus,
     CommandId::DecisionsDisable,
     CommandId::DecisionsEnable,
     CommandId::DecisionsExclude,
@@ -251,8 +253,6 @@ pub(crate) const DISPLAY_ORDER: [CommandId; COMMAND_COUNT] = [
     CommandId::DecisionsTable,
     CommandId::DecisionsTier,
     CommandId::DecisionsTune,
-    CommandId::DbBackups,
-    CommandId::DbStatus,
     CommandId::EnvGet,
     CommandId::EnvList,
     CommandId::EnvSet,
@@ -2046,7 +2046,8 @@ mod tests {
     /// one-shot request cannot carry. The twelve `cao decisions` leaves are also HIDE because
     /// they are local operator controls, and so are the three `cao decisions match` leaves
     /// {show, check, explain} that #1199 added: they read the local model catalog in-process,
-    /// with no HTTP route. With these additions, the distribution is **24/18/72 = 114**.
+    /// with no HTTP route. The two `cao db` leaves are HIDE: local operator diagnostics have
+    /// no HTTP route, and `backups --apply` deletes files. The distribution is **24/18/72 = 114**.
     #[test]
     fn the_policy_distribution_is_twentyfour_eighteen_seventytwo() {
         let (in_app, handoff, hidden) = distribution();
