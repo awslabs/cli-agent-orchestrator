@@ -440,8 +440,10 @@ every layer has passed.
   script after 145 minutes. So a phase gets only the time that is left before
   that limit. When that is less than the step timeout, the status of each seat
   of the phase gives that time. A phase with less than 300 seconds does not run,
-  and the review is then Incomplete. If each earlier phase uses all of its time,
-  the voters and the adjudicator do not run.
+  and the review is then Incomplete. With the default step timeout of 2,700
+  seconds, if each earlier phase uses all of its time, the adjudicator does not
+  run. When the panel reviewers do not agree at stage 1, the voters also do not
+  run.
 - `vote-1` decides a split at stage 1 alone, with model A and the voter
   effort. It gets the two reports in seat order, without the names of the
   reviewers.
