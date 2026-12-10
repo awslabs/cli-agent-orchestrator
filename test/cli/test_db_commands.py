@@ -13,8 +13,13 @@ from pytest import fixture
 from cli_agent_orchestrator import constants
 from cli_agent_orchestrator.cli.main import cli
 from cli_agent_orchestrator.clients import schema_migrations as migrations
+from cli_agent_orchestrator.utils import server_lock
 
 parametrize = pytest.mark.parametrize
+
+
+def snapshot(path, index):
+    return path.parent / "backups" / f"{path.stem}.v0-to-v1.20261201T0000{index:08d}Z.db"
 
 
 @fixture
@@ -99,6 +104,67 @@ def test_status_without_database(db_path):
     assert result.exit_code == 0
     assert "no database yet" in result.output
     assert not db_path.exists()
+    assert json.loads(invoke("status", "--json").output)["pending"] == [
+        {"version": 1, "name": "baseline_2_5"}
+    ]
+
+
+def test_status_does_not_create_database_directory(tmp_path, monkeypatch):
+    directory = tmp_path / "absent" / "db"
+    monkeypatch.setattr(constants, "DATABASE_FILE", directory / "cao.db")
+    for args in (("status",), ("status", "--json")):
+        result = invoke(*args)
+        assert result.exit_code == 0, result.output
+        assert not directory.exists()
+
+
+@parametrize("contents", [b"not a sqlite database", None])
+def test_status_reports_unreadable_or_malformed_database(db_path, contents):
+    if contents is None:
+        with sqlite3.connect(db_path) as connection:
+            connection.execute("CREATE TABLE cao_schema_migrations (version INTEGER)")
+    else:
+        db_path.write_bytes(contents)
+    result = invoke("status", "--json")
+    assert result.exit_code == 0, result.output
+    data = json.loads(result.output)
+    assert data["classification"] in ("foreign", "unreadable")
+    assert data["error"]
+    assert data["path"] == str(db_path)
+
+
+def test_status_labels_stale_lock_records(db_path, monkeypatch):
+    lock = db_path.parent / constants.SCHEMA_MIGRATE_LOCK_NAME
+    lock.write_text("pid 999999999, phase applying v1")
+    holder = server_lock.ServerLockHolder(
+        pid=999999999, port=9889, started_at="today", version="v1"
+    )
+    monkeypatch.setattr(server_lock, "read_holder", lambda path: holder)
+    result = invoke("status")
+    assert result.exit_code == 0, result.output
+    assert "last recorded" in result.output.lower()
+    assert "pid 999999999" in result.output
+    json_result = invoke("status", "--json")
+    data = json.loads(json_result.output)
+    assert data["migration_lock_alive"] is False
+    assert data["server_lock_alive"] is False
+
+
+def test_status_reports_living_recorded_pid(db_path, monkeypatch):
+    lock = db_path.parent / constants.SCHEMA_MIGRATE_LOCK_NAME
+    lock.write_text(f"pid {os.getpid()}, phase checking")
+    monkeypatch.setattr(
+        server_lock,
+        "read_holder",
+        lambda path: server_lock.ServerLockHolder(
+            pid=os.getpid(), port=9889, started_at="today", version="v1"
+        ),
+    )
+    result = invoke("status", "--json")
+    assert result.exit_code == 0, result.output
+    data = json.loads(result.output)
+    assert data["migration_lock_alive"] is True
+    assert data["server_lock_alive"] is True
 
 
 def test_status_opens_sqlite_read_only(db_path, monkeypatch):
@@ -116,7 +182,8 @@ def test_status_opens_sqlite_read_only(db_path, monkeypatch):
 
 
 def test_backups_dry_run_and_apply_preserves_references(db_path, monkeypatch, tmp_path):
-    record(db_path, state="started", backup_path=str(db_path.parent / "backups" / "old.db"))
+    old, middle, new, newest = [snapshot(db_path, index) for index in range(1, 5)]
+    record(db_path, state="started", backup_path=str(old))
     with sqlite3.connect(db_path) as connection:
         connection.execute(
             "CREATE TABLE cao_schema_migration_backups (target_version INTEGER, from_version INTEGER, "
@@ -124,23 +191,22 @@ def test_backups_dry_run_and_apply_preserves_references(db_path, monkeypatch, tm
         )
         connection.execute(
             "INSERT INTO cao_schema_migration_backups VALUES (1, 0, ?, 0)",
-            (str(db_path.parent / "backups" / "middle.db"),),
+            (str(middle),),
         )
     backup_dir = db_path.parent / "backups"
     backup_dir.mkdir()
-    outside = tmp_path / "outside.db"
+    outside = tmp_path / newest.name
     outside.write_text("outside")
-    for name in ("old.db", "middle.db", "new.db", "newest.db"):
-        (backup_dir / name).write_text(name)
-    (backup_dir / "link.db").symlink_to(outside)
-    for index, name in enumerate(("old.db", "middle.db", "new.db", "newest.db")):
-        os.utime(backup_dir / name, (index + 100, index + 100))
+    for index, candidate in enumerate((old, middle, new, newest)):
+        candidate.write_text(str(index))
+        os.utime(candidate, (index + 100, index + 100))
+    link = snapshot(db_path, 0)
+    link.symlink_to(outside)
+    os.utime(link, (50, 50), follow_symlinks=False)
     dry = invoke("backups", "--keep", "1")
     assert dry.exit_code == 0, dry.output
-    assert all(
-        (backup_dir / name).exists() for name in ("old.db", "middle.db", "new.db", "newest.db")
-    )
-    assert "new.db" in dry.output
+    assert all(candidate.exists() for candidate in (old, middle, new, newest))
+    assert str(new) in dry.output
     original = migrations._migration_lock
     active = False
 
@@ -162,10 +228,96 @@ def test_backups_dry_run_and_apply_preserves_references(db_path, monkeypatch, tm
     monkeypatch.setattr(os, "unlink", checked_unlink)
     applied = invoke("backups", "--keep", "1", "--apply")
     assert applied.exit_code == 0, applied.output
-    assert not (backup_dir / "new.db").exists()
-    assert all((backup_dir / name).exists() for name in ("old.db", "middle.db", "newest.db"))
-    assert (backup_dir / "link.db").is_symlink()
+    assert not new.exists()
+    assert all(candidate.exists() for candidate in (old, middle, newest))
+    assert link.is_symlink()
     assert outside.read_text() == "outside"
+
+
+def test_moved_home_preserves_started_and_backup_table_references(db_path):
+    first, second, newest = [snapshot(db_path, index) for index in range(3)]
+    first.parent.mkdir()
+    for candidate in (first, second, newest):
+        candidate.write_text("snapshot")
+    previous_directory = db_path.parent.parent / "previous-db" / "backups"
+    record(
+        db_path,
+        state="started",
+        backup_path=str(previous_directory / first.name),
+    )
+    with sqlite3.connect(db_path) as connection:
+        connection.execute("CREATE TABLE cao_schema_migration_backups (backup_path TEXT)")
+        connection.execute(
+            "INSERT INTO cao_schema_migration_backups VALUES (?)",
+            (str(previous_directory / second.name),),
+        )
+    result = invoke("backups", "--keep", "1", "--apply")
+    assert result.exit_code == 0, result.output
+    assert all(candidate.exists() for candidate in (first, second, newest))
+
+
+def test_handmade_file_does_not_take_snapshot_slot(db_path):
+    first, newest = snapshot(db_path, 1), snapshot(db_path, 2)
+    first.parent.mkdir()
+    first.write_text("first")
+    newest.write_text("newest")
+    handmade = first.parent / "notes.txt"
+    handmade.write_text("not a backup")
+    os.utime(handmade, (9999999999, 9999999999))
+    os.utime(first, (500, 500))
+    os.utime(newest, (100, 100))
+    result = invoke("backups", "--keep", "1", "--apply")
+    assert result.exit_code == 0, result.output
+    assert not first.exists()
+    assert newest.exists()
+    assert handmade.read_text() == "not a backup"
+    assert f"not a snapshot): {handmade}" in result.output
+
+
+def test_invalid_snapshot_timestamp_does_not_take_retention_slot(db_path):
+    valid = snapshot(db_path, 1)
+    valid.parent.mkdir()
+    valid.write_text("valid")
+    invalid = valid.parent / f"{db_path.stem}.v0-to-v1.20269999T999999999999Z.db"
+    invalid.write_text("invalid")
+    result = invoke("backups", "--keep", "1", "--apply")
+    assert result.exit_code == 0, result.output
+    assert valid.exists()
+    assert invalid.exists()
+    assert f"not a snapshot): {invalid}" in result.output
+
+
+def test_backups_apply_without_database_directory(tmp_path, monkeypatch):
+    directory = tmp_path / "absent" / "db"
+    monkeypatch.setattr(constants, "DATABASE_FILE", directory / "cao.db")
+    result = invoke("backups", "--keep", "1", "--apply")
+    assert result.exit_code == 0, result.output
+    assert "no backups" in result.output
+    assert not directory.exists()
+
+
+def test_listing_backups_works_with_corrupt_database(db_path):
+    db_path.write_text("not sqlite")
+    candidate = snapshot(db_path, 1)
+    candidate.parent.mkdir()
+    candidate.write_text("snapshot")
+    result = invoke("backups")
+    assert result.exit_code == 0, result.output
+    assert str(candidate) in result.output
+
+
+def test_backups_scandir_error_is_clean(db_path, monkeypatch):
+    backup_dir = db_path.parent / "backups"
+    backup_dir.mkdir()
+
+    def denied(path):
+        raise PermissionError("backups unreadable")
+
+    monkeypatch.setattr(os, "scandir", denied)
+    result = invoke("backups")
+    assert result.exit_code != 0
+    assert "backups unreadable" in result.output
+    assert "Traceback" not in result.output
 
 
 def test_backups_rejects_zero(db_path):
