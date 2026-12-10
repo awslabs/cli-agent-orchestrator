@@ -2,9 +2,11 @@
 
 import json
 import os
+import re
 import sqlite3
 import stat
 from contextlib import closing
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -21,18 +23,37 @@ def _backups(path: Path) -> list[dict[str, Any]]:
     if not directory.is_dir() or directory.is_symlink():
         return []
     entries = []
+    pattern = re.compile(rf"{re.escape(path.stem)}\.v\d+-to-v\d+\.(\d{{8}}T\d{{12}}Z)\.db")
     with os.scandir(directory) as iterator:
         for entry in iterator:
-            if entry.is_file(follow_symlinks=False):
-                stat = entry.stat(follow_symlinks=False)
+            regular = entry.is_file(follow_symlinks=False)
+            if regular or entry.is_symlink():
+                file_stat = entry.stat(follow_symlinks=False)
+                match = pattern.fullmatch(entry.name) if regular else None
+                if match:
+                    try:
+                        datetime.strptime(match.group(1), "%Y%m%dT%H%M%S%fZ")
+                    except ValueError:
+                        match = None
                 entries.append(
                     {
                         "path": str(directory / entry.name),
-                        "size": stat.st_size,
-                        "mtime_ns": stat.st_mtime_ns,
+                        "size": file_stat.st_size,
+                        "mtime_ns": file_stat.st_mtime_ns,
+                        "snapshot": match is not None,
+                        "timestamp": match.group(1) if match else None,
                     }
                 )
-    return sorted(entries, key=lambda item: (item["mtime_ns"], item["path"]), reverse=True)
+    return sorted(
+        entries,
+        key=lambda item: (
+            item["snapshot"],
+            item["timestamp"] or "",
+            item["mtime_ns"],
+            item["path"],
+        ),
+        reverse=True,
+    )
 
 
 def _records(connection: sqlite3.Connection) -> list[dict[str, Any]]:
@@ -52,7 +73,7 @@ def _records(connection: sqlite3.Connection) -> list[dict[str, Any]]:
 
 def _protected(connection: sqlite3.Connection) -> set[str]:
     protected = {
-        row["backup_path"]
+        Path(row["backup_path"]).name
         for row in _records(connection)
         if row["state"] == "started" and row["backup_path"]
     }
@@ -60,7 +81,7 @@ def _protected(connection: sqlite3.Connection) -> set[str]:
         "SELECT 1 FROM sqlite_master WHERE type='table' AND name='cao_schema_migration_backups'"
     ).fetchone():
         protected.update(
-            row[0]
+            Path(row[0]).name
             for row in connection.execute("SELECT backup_path FROM cao_schema_migration_backups")
             if row[0]
         )
@@ -69,6 +90,20 @@ def _protected(connection: sqlite3.Connection) -> set[str]:
 
 def _read_only(path: Path) -> sqlite3.Connection:
     return sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)
+
+
+def _pid_alive(pid: int | None) -> bool | None:
+    if pid is None or pid < 1:
+        return None
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except OSError:
+        return False
+    return True
 
 
 @group()
@@ -97,36 +132,56 @@ def status(as_json: bool) -> None:
         lock_text = lock.read_text(encoding="ascii", errors="replace").strip() or None
     except OSError:
         lock_text = None
+    lock_pid = re.match(r"pid (\d+), phase ", lock_text or "")
+    try:
+        backup_entries = _backups(path)
+        backup_error = None
+    except OSError as error:
+        backup_entries = []
+        backup_error = str(error)
     data: dict[str, Any] = {
         "path": str(path),
         "classification": "no database yet",
         "records": [],
         "head": migrations.HEAD,
-        "pending": [],
+        "pending": [{"version": step.version, "name": step.name} for step in migrations.MIGRATIONS],
         "server_lock_holder": server,
+        "server_lock_alive": _pid_alive(holder.pid if holder else None),
         "migration_lock_holder": lock_text,
-        "backups": _backups(path),
+        "migration_lock_alive": _pid_alive(int(lock_pid.group(1)) if lock_pid else None),
+        "backups": backup_entries,
+        "error": backup_error,
     }
     if path.is_file():
         try:
             with closing(_read_only(path)) as connection:
-                data["records"] = _records(connection)
                 try:
                     current, fresh, _ = migrations._classify_safe(connection, path)
                     data["classification"] = (
-                        "fresh" if fresh else "legacy" if not data["records"] else f"v{current}"
+                        "fresh" if fresh else "legacy" if current == 0 else f"v{current}"
                     )
                     data["pending"] = [
                         {"version": step.version, "name": step.name}
                         for step in migrations.MIGRATIONS
                         if step.version > current
                     ]
-                except migrations.SchemaTooNewError:
+                except migrations.SchemaTooNewError as error:
                     data["classification"] = "too new"
-                except migrations.UnrecognisedSchemaError:
+                    data["error"] = str(error)
+                except migrations.UnrecognisedSchemaError as error:
                     data["classification"] = "foreign"
-                except migrations.MigrationInterruptedError:
+                    data["error"] = str(error)
+                except migrations.MigrationInterruptedError as error:
                     data["classification"] = "interrupted (not rerunnable: restore from the backup)"
+                    data["error"] = str(error)
+                except migrations.SchemaError as error:
+                    data["classification"] = "unreadable"
+                    data["error"] = str(error)
+                try:
+                    data["records"] = _records(connection)
+                except sqlite3.DatabaseError as error:
+                    data["classification"] = "foreign"
+                    data["error"] = str(error)
                 steps_by_version = {step.version: step for step in migrations.MIGRATIONS}
                 started = [
                     steps_by_version[row["version"]]
@@ -153,20 +208,34 @@ def status(as_json: bool) -> None:
                         )
                     ]
         except (sqlite3.DatabaseError, OSError, migrations.SchemaError) as error:
-            raise click.ClickException(str(error)) from error
+            data["classification"] = "unreadable"
+            data["error"] = str(error)
     if as_json:
         click.echo(json.dumps(data, sort_keys=True))
     else:
         click.echo(f"Database: {path} — {data['classification']}")
-        click.echo(f"Schema HEAD: {data['head']}; pending: {data['pending']}")
-        click.echo(f"Migration lock: {lock_text or 'none'}; server: {server or 'none'}")
+        if data["error"]:
+            click.echo(f"Diagnostic: {data['error']}")
+        pending = ", ".join(f"v{step['version']} {step['name']}" for step in data["pending"])
+        click.echo(f"Schema HEAD: {data['head']}; pending: {pending or 'none'}")
+        server_text = (
+            f"pid {holder.pid}, port {holder.port}, version {holder.version}" if holder else "none"
+        )
+        click.echo(
+            f"Migration lock (last recorded): {lock_text or 'none'}; pid alive: {data['migration_lock_alive']}"
+        )
+        click.echo(
+            f"Server lock (last recorded): {server_text}; pid alive: {data['server_lock_alive']}"
+        )
         for row in data["records"]:
             click.echo(
                 f"  v{row['version']} {row['name']} {row['state']} ({row['cao_version']}) "
                 f"started {row['started_at']}, applied {row['applied_at']}, backup {row['backup_path']}"
             )
         for item in data["backups"]:
-            click.echo(f"  {item['path']} ({item['size']} bytes)")
+            click.echo(
+                f"  {'snapshot' if item['snapshot'] else 'not a snapshot'}: {item['path']} ({item['size']} bytes)"
+            )
 
 
 @command()
@@ -179,30 +248,39 @@ def backups(keep: int | None, apply: bool) -> None:
     if apply and keep is None:
         raise click.UsageError("--apply requires --keep N")
     path = constants.DATABASE_FILE
-    if keep is None or not apply:
-        _manage_backups(path, keep, False)
-    else:
-        try:
+    try:
+        if apply and not path.parent.is_dir():
+            click.echo("no backups")
+        elif keep is None or not apply:
+            _manage_backups(path, keep, False)
+        else:
             with migrations._migration_lock(path):
                 _manage_backups(path, keep, True)
-        except (OSError, sqlite3.DatabaseError, migrations.SchemaError) as error:
-            raise click.ClickException(str(error)) from error
+    except (OSError, sqlite3.DatabaseError, migrations.SchemaError) as error:
+        raise click.ClickException(str(error)) from error
 
 
 def _manage_backups(path: Path, keep: int | None, apply: bool) -> None:
     entries = _backups(path)
+    if not entries:
+        click.echo("no backups")
+        return
     protected: set[str] = set()
-    if path.is_file():
+    if keep is not None and path.is_file() and any(entry["snapshot"] for entry in entries):
         try:
             with closing(_read_only(path)) as connection:
                 protected = _protected(connection)
         except (OSError, sqlite3.DatabaseError) as error:
             raise click.ClickException(f"Cannot inspect backup references: {error}") from error
     directory = path.parent / "backups"
-    for index, entry in enumerate(entries):
+    snapshot_index = 0
+    for entry in entries:
         candidate = Path(entry["path"])
+        if not entry["snapshot"]:
+            click.echo(f"ignored (not a snapshot): {candidate} ({entry['size']} bytes)")
+            continue
         action = "keep"
-        if keep is not None and index >= keep and str(candidate) not in protected:
+        if keep is not None and snapshot_index >= keep and candidate.name not in protected:
             action = "delete" if apply else "would delete"
             if apply:
                 descriptor = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
@@ -229,6 +307,7 @@ def _manage_backups(path: Path, keep: int | None, apply: bool) -> None:
                 finally:
                     os.close(descriptor)
         click.echo(f"{action}: {candidate} ({entry['size']} bytes)")
+        snapshot_index += 1
 
 
 db.add_command(status)
