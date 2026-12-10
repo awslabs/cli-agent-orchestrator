@@ -106,6 +106,29 @@ def test_local_gateway_refuses_before_creating_file(versioned_db, tmp_path, monk
     assert not list(memory_dir.rglob("*.md")) if memory_dir.exists() else True
 
 
+@pytest.mark.parametrize("through_gateway", [False, True])
+def test_forget_refuses_without_deleting_wiki_file(
+    versioned_db, tmp_path, monkeypatch, through_gateway
+):
+    monkeypatch.delenv("CAO_MEMORY_API_URL", raising=False)
+    service = MemoryService(base_dir=tmp_path / "wiki")
+    wiki_path = service.get_wiki_path("global", None, "preserved")
+    wiki_path.parent.mkdir(parents=True, exist_ok=True)
+    wiki_path.write_text("Important note")
+    monkeypatch.setattr(memory_gateway, "MemoryService", lambda: service)
+    _stamp_future(versioned_db)
+    before = hashlib.sha256(versioned_db.read_bytes()).digest()
+    with pytest.raises(schema_migrations.SchemaTooNewError, match="upgrade CAO"):
+        if through_gateway:
+            asyncio.run(
+                memory_gateway.forget_memory(key="preserved", scope="global", terminal_context=None)
+            )
+        else:
+            asyncio.run(service.forget("preserved", scope="global"))
+    assert wiki_path.read_text() == "Important note"
+    assert hashlib.sha256(versioned_db.read_bytes()).digest() == before
+
+
 def test_guard_allows_missing_and_lazy_only_database(tmp_path):
     path = tmp_path / "lazy.db"
     schema_migrations.require_writable_path(path)
