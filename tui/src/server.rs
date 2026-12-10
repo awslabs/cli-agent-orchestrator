@@ -333,6 +333,8 @@ fn route(id: CommandId) -> Option<Route> {
         CommandId::EnvList => None,
         CommandId::EnvSet => None,
         CommandId::EnvUnset => None,
+        CommandId::DbBackups => None,
+        CommandId::DbStatus => None,
 
         // ── `cao flow *` — all six HIDE ──────────────────────────────────────────────────
         // Click marks the group `hidden=True` (`cli/commands/schedule.py:133`); it is a
