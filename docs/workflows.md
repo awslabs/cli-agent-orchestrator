@@ -11,13 +11,14 @@ There are two authoring tiers:
   supports real branching, concurrent fan-out, per-iteration Python over agent output,
   and parameterized inputs. The [`cao-workflow` skill](../skills/cao-workflow/SKILL.md)
   teaches it. (The old declarative `workflow-author` YAML skill is **retired**.)
-- **YAML tier** (simpler, more limited) — a declarative spec for a fixed sequence. It is
-  easier to author and lint, but its `parallel` / `pipeline` / `loop` modes are
-  **reserved and not yet executable** in the current build (they validate as
-  `pass_reserved`, they do not run). Reach for it for a sequential spec, where a step can
-  run or be skipped on one comparison against an earlier step's answer (see
-  [YAML step field: `when`](#yaml-step-field-when)); for anything with more control flow,
-  write a script. YAML specs are made and edited in the web
+- **YAML tier** (simpler, more limited) — a declarative list of steps, run one at a time.
+  Each step's `next` says where the run goes: a step below it, the end of the run, or a
+  decision whose cases each compare one field of an answer (see
+  [Spec format versions](#spec-format-versions)). A step can also run or be skipped on one
+  comparison (see [YAML step field: `when`](#yaml-step-field-when)). It is easier to author
+  and lint, but its `parallel` / `pipeline` / `loop` modes are **reserved and not yet
+  executable** in the current build (they validate as `pass_reserved`, they do not run). For
+  loops, fan-out or more than one comparison at a time, write a script. YAML specs are made and edited in the web
   UI's workflow builder (see [Workflows in the Web UI](web-ui.md#workflows)), or over HTTP
   with `tier: "yaml"` on `POST /workflows` and `PUT /workflows/{name}`, behind the same
   guarded write path as Python specs (see [Workflows in the API overview](api.md#workflows)).
@@ -317,7 +318,7 @@ version: 2
 name: nightly-check
 steps:
   - id: check
-    provider: kiro_cli
+    provider: claude_code
     agent: dlq-checker
     prompt: Check the DLQ and give a verdict.
     output_schema:
@@ -327,13 +328,13 @@ steps:
       required: [verdict]
     next: report
   - id: report
-    provider: kiro_cli
+    provider: claude_code
     agent: report-writer
     when: "steps.check.output.verdict == 'pass'"
     prompt: Write the nightly report.
     next: escalate
   - id: escalate
-    provider: kiro_cli
+    provider: claude_code
     agent: escalator
     when: "steps.check.output.verdict == 'fail'"
     prompt: "Escalate the DLQ check. Verdict: {{steps.check.output.verdict}}"
@@ -423,7 +424,13 @@ A run whose steps all completed or were skipped this way ends `completed`.
 
 **Resume** keeps the completed steps and their answers, and re-runs every other step,
 skipped ones included. Each condition is evaluated again against the same answers, so it
-gives the same result. [Re-running one step](#re-running-one-step) with
+gives the same result. There is one exception. A step can fail on its `when` or a `next`
+case because the answer it reads cannot be used: it was never validated, it lacks
+the field, or it does not match its step's `output_schema`. That answer would stop the step
+the same way on every resume. So resume runs the step that gave the answer again, with its
+side effects. It also runs again every kept step whose prompt or `when` used that answer,
+directly or through another such step. Only the comparison that stopped the step counts,
+so a step the run never reached, or a later case of the same decision, causes no rerun. [Re-running one step](#re-running-one-step) with
 `cao workflow step` runs a conditional step whatever its condition says, and never changes
 the run.
 
@@ -461,7 +468,7 @@ version: 2
 name: order-check
 steps:
   - id: classify
-    provider: kiro_cli
+    provider: claude_code
     agent: classifier
     prompt: Classify the order as A or B.
     output_schema:
@@ -475,12 +482,12 @@ steps:
       - when: "steps.classify.output.path == 'B'"
         to: handle-b
   - id: handle-a
-    provider: kiro_cli
+    provider: claude_code
     agent: worker
     prompt: Handle path A.
     next:
   - id: handle-b
-    provider: kiro_cli
+    provider: claude_code
     agent: worker
     prompt: Handle path B.
     next:
