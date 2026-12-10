@@ -58,6 +58,7 @@ import json
 import os
 import subprocess
 import sys
+import tomllib
 from pathlib import Path
 
 import pytest
@@ -76,6 +77,31 @@ SENTINEL_MODULES = (
     "cli_agent_orchestrator.services.agui.run_plane",
     "cli_agent_orchestrator.clients.database",
 )
+
+
+def _assert_pinned_config(path: Path) -> None:
+    config = tomllib.loads(path.read_text(encoding="utf-8"))["tool"]
+    assert config["ruff"]["lint"]["select"] == ["F401", "F821", "F822", "F841"]
+    assert config["mypy"]["strict"] is True
+
+
+def test_dead_code_gate_configuration_is_pinned() -> None:
+    _assert_pinned_config(PYPROJECT)
+
+
+@pytest.mark.parametrize(
+    ("mutation", "replacement"),
+    [('"F401", ', ""), (', "F841"', ""), ("strict = true", "strict = false")],
+)
+def test_dead_code_gate_rejects_config_mutations(
+    tmp_path: Path, mutation: str, replacement: str
+) -> None:
+    text = PYPROJECT.read_text(encoding="utf-8")
+    assert mutation in text
+    broken = tmp_path / "pyproject.toml"
+    broken.write_text(text.replace(mutation, replacement, 1), encoding="utf-8")
+    with pytest.raises(AssertionError):
+        _assert_pinned_config(broken)
 
 
 def modules_under(src_root: Path) -> set[str]:
