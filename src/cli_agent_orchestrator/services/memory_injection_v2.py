@@ -206,6 +206,7 @@ def build_injection_v2(
             if (
                 _eligible(memory)
                 and getattr(memory, "kind", None) == "ruling"
+                and memory.scope == "global"
                 and memory.key in approved_keys
                 and getattr(memory, "source_kind", "native") == "native"
                 and "provider-import"

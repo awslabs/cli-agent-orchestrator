@@ -922,6 +922,21 @@ async def heal(
                     if cap is not None and n_this_type >= cap:
                         truncated_by_type[t] = truncated_by_type.get(t, 0) + 1
                         continue
+                    from cli_agent_orchestrator.services.settings_service import (
+                        get_memory_injection_v2_settings,
+                    )
+
+                    approved_keys = get_memory_injection_v2_settings()["note_rulings"]
+                    if issue.key in approved_keys or issue.related_key in approved_keys:
+                        actions.append(
+                            HealAction(
+                                _ACTION_TYPE[t],
+                                issue.key,
+                                status="skipped",
+                                description="approved standing rule; only the operator changes it",
+                            )
+                        )
+                        continue
                     action = await healer(svc, issue, scope, scope_id, db)
                     actions.append(action)
                     # Only actionable work consumes the blast-radius budget; a

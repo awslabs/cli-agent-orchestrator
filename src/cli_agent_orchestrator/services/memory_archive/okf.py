@@ -297,6 +297,11 @@ class OkfArchiveBackend(MemoryArchiveBackend):
         if sanitized != key:
             self._reject(report, rel, "filename stem fails key sanitizer round-trip")
             return
+        try:
+            self._svc._require_writable_key(key)
+        except ValueError as error:
+            self._reject(report, rel, str(error))
+            return
 
         try:
             post = frontmatter.loads(path.read_text(encoding="utf-8"))

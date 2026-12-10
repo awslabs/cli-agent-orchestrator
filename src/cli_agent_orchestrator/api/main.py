@@ -11931,6 +11931,8 @@ async def internal_memory_store(
         )
     except MemoryPartialWriteError as error:
         return _memory_partial_write_response(error)
+    except ValueError as error:
+        raise HTTPException(status_code=400, detail=str(error)) from error
     result: Dict[str, Any] = {
         "memory": memory.model_dump(mode="json"),
         "action": memory.action,
@@ -12042,6 +12044,8 @@ async def internal_memory_restore(
         )
     except PermissionError as error:
         raise HTTPException(status_code=403, detail=str(error)) from error
+    except ValueError as error:
+        raise HTTPException(status_code=400, detail=str(error)) from error
     except MemoryPartialWriteError as error:
         return _memory_partial_write_response(error)
 
@@ -12053,13 +12057,18 @@ async def internal_memory_forget(
 ) -> Dict[str, Any]:
     """Forget memory using context resolved by a remote worker node."""
     _require_memory_enabled()
-    deleted = await _get_memory_service().forget(
-        key=body.key,
-        scope=body.scope.value,
-        terminal_context=(
-            body.terminal_context.model_dump(exclude_none=True) if body.terminal_context else None
-        ),
-    )
+    try:
+        deleted = await _get_memory_service().forget(
+            key=body.key,
+            scope=body.scope.value,
+            terminal_context=(
+                body.terminal_context.model_dump(exclude_none=True)
+                if body.terminal_context
+                else None
+            ),
+        )
+    except ValueError as error:
+        raise HTTPException(status_code=400, detail=str(error)) from error
     return {"deleted": deleted}
 
 

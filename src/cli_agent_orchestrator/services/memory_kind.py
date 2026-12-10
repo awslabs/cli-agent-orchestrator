@@ -3,6 +3,7 @@
 import re
 
 KINDS = frozenset({"fact", "ruling", "state"})
+# Legacy spoofed-provenance marker is still cleared on store; it never grants approval.
 OPERATOR_CLI_PROVIDER = "cao-operator-cli"
 _KIND_LINE = re.compile(r"^<!-- cao-kind: (fact|ruling|state) -->$")
 

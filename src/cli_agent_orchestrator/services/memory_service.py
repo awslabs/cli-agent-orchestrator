@@ -900,6 +900,20 @@ class MemoryService:
         """Return whether sanitization discarded characters past the 60-char cap."""
         return memory_key_was_truncated(key)
 
+    @staticmethod
+    def _require_writable_key(key: str, *, approved_rule: bool = False) -> bool:
+        from cli_agent_orchestrator.services.settings_service import (
+            get_memory_injection_v2_settings,
+        )
+
+        approved = key in get_memory_injection_v2_settings()["note_rulings"]
+        if approved and not approved_rule:
+            raise ValueError(
+                f"{key} is an approved standing rule; only the operator changes it, "
+                "with cao memory store … --approved-rule"
+            )
+        return approved
+
     # -------------------------------------------------------------------------
     # Path helpers
     # -------------------------------------------------------------------------
@@ -1007,6 +1021,7 @@ class MemoryService:
         *,
         auto_supersede: bool = True,
         _restore_expected_content: Optional[str] = None,
+        _approved_rule: bool = False,
     ) -> Memory:
         """Store or update a memory. Upserts wiki file + index.md.
 
@@ -1096,6 +1111,7 @@ class MemoryService:
             key = self.auto_generate_key(content)
         else:
             key = self._sanitize_key(key)
+        approved_key = self._require_writable_key(key, approved_rule=_approved_rule)
 
         tags = normalize_memory_tags(tags)
         validate_kind(kind)
@@ -1167,6 +1183,7 @@ class MemoryService:
         replaced_version = False
         try:
             fcntl.flock(topic_lock_fd, fcntl.LOCK_EX)
+            self._require_writable_key(key, approved_rule=_approved_rule)
 
             # Check if topic file already exists (upsert)
             is_update = wiki_path.exists()
@@ -1350,7 +1367,12 @@ class MemoryService:
             # would only regurgitate the canonical ``# {key}`` header.
             last_compiled_at: Optional[datetime] = None
             try:
-                if is_update and compile_mode_available and compile_mode == "llm":
+                if (
+                    is_update
+                    and compile_mode_available
+                    and compile_mode == "llm"
+                    and not approved_key
+                ):
                     self._schedule_background_compile(
                         scope=scope,
                         scope_id=scope_id,
@@ -1640,6 +1662,7 @@ class MemoryService:
                 f"caller scope {caller_scope!r} may not write target scope {scope!r}"
             )
         canonical = self._sanitize_key(key)
+        self._require_writable_key(canonical)
         scope_id = self.resolve_scope_id(scope, terminal_context)
         from cli_agent_orchestrator.services.settings_service import get_vault_config
         from cli_agent_orchestrator.services.vault.binding import resolve
@@ -1761,6 +1784,7 @@ class MemoryService:
                 terminal_context=terminal_context,
                 auto_supersede=False,
                 _restore_expected_content=text,
+                _approved_rule=True,
             )
         except MemoryRestoreConflict:
             if _conflict_retries > 0:
@@ -2235,6 +2259,12 @@ class MemoryService:
         Returns a status string ("applied", "stale", "error", or
         "fallback:<reason>") — background callers ignore it; the sweep reports it.
         """
+        from cli_agent_orchestrator.services.settings_service import (
+            get_memory_injection_v2_settings,
+        )
+
+        if key in get_memory_injection_v2_settings()["note_rulings"]:
+            return "stale"
         from cli_agent_orchestrator.services import wiki_compiler
         from cli_agent_orchestrator.services.settings_service import (
             get_compile_timeout_s,
@@ -2410,6 +2440,8 @@ class MemoryService:
             return "error"
         try:
             fcntl.flock(topic_lock_fd, fcntl.LOCK_EX)
+            if key in get_memory_injection_v2_settings()["note_rulings"]:
+                return "stale"
             # Drop the result if a concurrent store() changed the file.
             try:
                 current = wiki_path.read_text(encoding="utf-8")
@@ -5563,6 +5595,7 @@ class MemoryService:
             raise MemoryDisabledError(MEMORY_DISABLED_MESSAGE)
 
         key = self._sanitize_key(key)
+        self._require_writable_key(key)
         if scope_id is None:
             scope_id = self.resolve_scope_id(scope, terminal_context)
         if target not in {"binding", "native"}:
@@ -6229,7 +6262,8 @@ class MemoryService:
             collected.extend(
                 memory
                 for memory in ruling_candidates
-                if memory.kind == "ruling"
+                if memory.scope == "global"
+                and memory.kind == "ruling"
                 and memory.source_kind == "native"
                 and memory.key in settings["note_rulings"]
             )

@@ -1290,6 +1290,14 @@ class MemoryReconciliationService:
     @staticmethod
     def _add_heading_backup_first(topic: _Topic) -> None:
         """Add one canonical heading after durably preserving the original bytes."""
+        from cli_agent_orchestrator.services.settings_service import (
+            get_memory_injection_v2_settings,
+        )
+
+        if topic.identity.key in get_memory_injection_v2_settings()["note_rulings"]:
+            raise ValueError(
+                f"{topic.identity.key} is an approved standing rule; only the operator changes it, with cao memory store … --approved-rule"
+            )
         path = topic.file_path
         original = path.read_text(encoding="utf-8")
         backup = path.with_suffix(f"{path.suffix}.bak")

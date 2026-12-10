@@ -70,8 +70,17 @@ def memory():
 @click.option("--key")
 @click.option("--tags", default="")
 @click.option("--kind", type=click.Choice(["fact", "ruling", "state"]))
+@click.option(
+    "--approved-rule", is_flag=True, help="Change a listed standing rule (operator only)."
+)
 def store_note(
-    content: str, scope: str, memory_type: str, key: Optional[str], tags: str, kind: Optional[str]
+    content: str,
+    scope: str,
+    memory_type: str,
+    key: Optional[str],
+    tags: str,
+    kind: Optional[str],
+    approved_rule: bool,
 ):
     """Store a local note."""
     try:
@@ -84,6 +93,7 @@ def store_note(
                 tags=tags,
                 kind=kind,
                 terminal_context=_cwd_context(),
+                _approved_rule=approved_rule,
             )
         )
     except (ValueError, MemoryDisabledError) as error:
