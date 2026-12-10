@@ -27,6 +27,7 @@ from test.fixtures.app_state import app_state_items
 from test.providers.kiro_helper_support import operator_home  # noqa: F401
 from test.services.test_ephemeral_claim import audit, claim  # noqa: F401
 from test.services.test_ephemeral_service import CALLER, SPEC, create, create_store  # noqa: F401
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
 import psutil
@@ -95,6 +96,21 @@ def _own_descendant_pids() -> list[int]:
     return [child.pid for child in psutil.Process().children(recursive=True)]
 
 
+def test_kiro_process_filter_keeps_psutil_platform_fallback_unpatched(kiro, monkeypatch):
+    def fallback_ppid_map():
+        parents = {}
+        for pid in psutil.pids():
+            try:
+                parents[pid] = psutil._psplatform.Process(pid).ppid()
+            except (psutil.NoSuchProcess, psutil.ZombieProcess):
+                pass
+        return parents
+
+    monkeypatch.delattr(psutil._psplatform, "ppid_map", raising=False)
+    monkeypatch.setattr(psutil, "_ppid_map", fallback_ppid_map)
+    assert private_home.pids_using_home(kiro.cao_home, lambda pid, home: False, "kiro") == set()
+
+
 @pytest.fixture
 def kiro(create_store, operator_home, tmp_path, monkeypatch):  # noqa: F811
     env = create_store
@@ -146,7 +162,9 @@ def kiro(create_store, operator_home, tmp_path, monkeypatch):  # noqa: F811
     )
     factory = Mock(return_value=provider)
     monkeypatch.setattr(terminal_service.provider_manager, "create_provider", factory)
-    monkeypatch.setattr(private_home.psutil, "pids", _own_descendant_pids)
+    monkeypatch.setattr(
+        private_home, "psutil", SimpleNamespace(**{**vars(psutil), "pids": _own_descendant_pids})
+    )
     session_env.clear_session_env("cao-session")
     probe = Mock(wraps=probe_kiro_capabilities)
     yield SimpleEnv(
