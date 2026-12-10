@@ -334,6 +334,39 @@ def test_v1_skips_state_and_unset_note_remains_identical(service, tmp_path):
     )
 
 
+def test_curator_recall_drops_state_but_explicit_recall_keeps_it(service, tmp_path, monkeypatch):
+    from cli_agent_orchestrator.mcp_server import server
+
+    asyncio.run(
+        service.store("Synthetic state note", scope="global", key="curator-state", kind="state")
+    )
+    asyncio.run(
+        service.store("Synthetic fact note", scope="global", key="curator-fact", kind="fact")
+    )
+    context = {"agent_profile": "memory_manager", "provider": "codex", "cwd": str(tmp_path)}
+    monkeypatch.setattr(server, "_get_terminal_context_from_env", lambda: context)
+    monkeypatch.setattr(
+        "cli_agent_orchestrator.services.memory_service.MemoryService", lambda: service
+    )
+    monkeypatch.setattr(settings_service, "is_memory_enabled", lambda: True)
+    tool = getattr(server.memory_recall, "fn", server.memory_recall)
+    kwargs = dict(
+        query="Synthetic",
+        scope="global",
+        memory_type=None,
+        limit=10,
+        search_mode=None,
+        sort_by=None,
+        include_related=False,
+    )
+    curated = asyncio.run(tool(**kwargs))
+    assert curated["success"] is True, curated
+    assert [item["key"] for item in curated["memories"]] == ["curator-fact"]
+    context["agent_profile"] = "developer"
+    explicit = asyncio.run(tool(**kwargs))
+    assert "curator-state" in {item["key"] for item in explicit["memories"]}
+
+
 def test_ruling_from_cli_pin_end_to_end(service, tmp_path, monkeypatch):
     monkeypatch.setattr(
         settings_service,

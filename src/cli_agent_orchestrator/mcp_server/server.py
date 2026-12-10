@@ -2106,7 +2106,11 @@ async def memory_recall(
 
         if (terminal_context or {}).get("agent_profile") == MEMORY_MANAGER_PROFILE:
             injectable_scopes = {"session", "project", "global"}
-            memories = [memory for memory in memories if memory.scope in injectable_scopes]
+            memories = [
+                memory
+                for memory in memories
+                if memory.scope in injectable_scopes and getattr(memory, "kind", None) != "state"
+            ]
         # One serializer for both recall surfaces (this tool and
         # POST /internal/memory/recall); see models/memory.py.
         return {
