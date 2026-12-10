@@ -1153,6 +1153,7 @@ class MemoryService:
         )
 
         validate_kind(kind)
+        explicit_ruling = kind == "ruling"
         wiki_path = self.get_wiki_path(scope, scope_id, key)
         wiki_path.parent.mkdir(parents=True, exist_ok=True)
 
@@ -1398,7 +1399,7 @@ class MemoryService:
             if terminal_context:
                 source_provider_in_ctx = terminal_context.get("provider")
                 source_terminal_id_in_ctx = terminal_context.get("terminal_id")
-            if _operator_cli and kind == "ruling":
+            if _operator_cli and explicit_ruling:
                 source_provider_in_ctx = OPERATOR_CLI_PROVIDER
                 source_terminal_id_in_ctx = None
             elif source_provider_in_ctx == OPERATOR_CLI_PROVIDER:
@@ -1452,7 +1453,7 @@ class MemoryService:
         if terminal_context:
             source_provider = terminal_context.get("provider")
             source_terminal_id = terminal_context.get("terminal_id")
-        if _operator_cli and kind == "ruling":
+        if _operator_cli and explicit_ruling:
             source_provider = OPERATOR_CLI_PROVIDER
             source_terminal_id = None
         elif source_provider == OPERATOR_CLI_PROVIDER:

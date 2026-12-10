@@ -110,6 +110,27 @@ def test_cli_with_terminal_id_cannot_pin(service, tmp_path, monkeypatch):
     )
 
 
+def test_operator_append_without_explicit_ruling_does_not_pin(service, tmp_path, monkeypatch):
+    from cli_agent_orchestrator.cli.commands import memory as memory_command
+
+    asyncio.run(service.store("Agent-selected ruling", scope="global", key="seeded", kind="ruling"))
+    monkeypatch.setattr(memory_command, "_get_memory_service", lambda: service)
+    monkeypatch.delenv("CAO_TERMINAL_ID", raising=False)
+    result = CliRunner().invoke(
+        memory_command.memory,
+        ["store", "Ordinary operator update", "--scope", "global", "--key", "seeded"],
+    )
+    assert result.exit_code == 0, result.output
+    with service._get_db_session() as db:
+        assert db.query(MemoryMetadataModel).filter_by(key="seeded").one().source_provider is None
+    assert (
+        "Ordinary operator update"
+        not in _ruling_block(service, tmp_path, monkeypatch)
+        .split("## Standing rules")[-1]
+        .split("## For this task")[0]
+    )
+
+
 def test_ruling_with_terminal_id_cannot_pin(service, tmp_path, monkeypatch):
     asyncio.run(
         service.store(
