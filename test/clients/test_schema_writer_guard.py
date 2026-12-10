@@ -298,9 +298,25 @@ def test_interrupted_nonrerunnable_is_refused(versioned_db, monkeypatch):
             "(2, 'unfinished', 'started', 'future', 'now', NULL, 'backup.db')"
         )
     before = hashlib.sha256(versioned_db.read_bytes()).digest()
-    with pytest.raises(schema_migrations.MigrationInterruptedError, match="backup.db"):
+    with pytest.raises(schema_migrations.MigrationInterruptedError, match="backup.db") as refusal:
         schema_migrations.require_writable_path(versioned_db)
+    assert "migration in progress, retry" in str(refusal.value).lower()
+    assert "must be restarted" not in str(refusal.value)
     assert hashlib.sha256(versioned_db.read_bytes()).digest() == before
+
+
+def test_history_gap_does_not_advise_restart(versioned_db, monkeypatch):
+    second = schema_migrations.Migration(2, "second", lambda connection: None, True, False)
+    third = schema_migrations.Migration(3, "third", lambda connection: None, True, False)
+    monkeypatch.setattr(schema_migrations, "MIGRATIONS", (*schema_migrations.MIGRATIONS, second, third))
+    monkeypatch.setattr(schema_migrations, "HEAD", 3)
+    with sqlite3.connect(versioned_db) as connection:
+        connection.execute(
+            "INSERT INTO cao_schema_migrations VALUES (3, 'third', 'applied', 'test', 'now', 'now', NULL)"
+        )
+    with pytest.raises(schema_migrations.SchemaTooNewError, match="gap") as refusal:
+        schema_migrations.require_writable_path(versioned_db)
+    assert "must be restarted" not in str(refusal.value)
 
 
 def test_nonrerunnable_migration_can_use_guarded_engine(versioned_db, monkeypatch):
