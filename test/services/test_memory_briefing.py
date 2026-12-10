@@ -3,7 +3,7 @@
 import asyncio
 import threading
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 import pytest
 
@@ -186,6 +186,37 @@ def test_briefing_lookup_does_not_block_event_loop_thread():
 
     with patch("cli_agent_orchestrator.services.memory_service.MemoryService", WorkerService):
         asyncio.run(prepare_briefing("synthetic-worker", {"keys": ["safe"]}))
+
+
+def test_briefing_metadata_write_does_not_block_event_loop_thread():
+    from cli_agent_orchestrator.clients.database import SessionLocal, TerminalModel
+    from cli_agent_orchestrator.services import memory_briefing
+
+    with SessionLocal() as session:
+        session.add(
+            TerminalModel(
+                id="synthetic-worker",
+                tmux_session="synthetic",
+                tmux_window="worker",
+                provider="codex",
+            )
+        )
+        session.commit()
+    loop_thread = threading.get_ident()
+    store = memory_briefing._store_briefing_metadata
+    record = {"briefed": [], "dropped": [], "digest": "synthetic"}
+
+    def check_thread(terminal_id, metadata):
+        assert threading.get_ident() != loop_thread
+        return store(terminal_id, metadata)
+
+    with (
+        patch.object(memory_briefing, "prepare_briefing", new=AsyncMock(return_value=("", record))),
+        patch.object(memory_briefing, "_store_briefing_metadata", side_effect=check_thread),
+    ):
+        assert asyncio.run(memory_briefing.attach_briefing("synthetic-worker", {})) == record
+    with SessionLocal() as session:
+        assert session.get(TerminalModel, "synthetic-worker").memory_briefing_json is not None
 
 
 def test_foreign_provider_label_comes_from_metadata():
