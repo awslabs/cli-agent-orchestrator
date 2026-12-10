@@ -1,5 +1,3 @@
-import asyncio
-
 from sqlalchemy import create_engine
 
 from cli_agent_orchestrator.clients.database import Base, MemoryMetadataModel
