@@ -26,7 +26,9 @@ def test_ephemeral_docs_describe_shipped_status_and_remaining_limits() -> None:
     assert "**Planned E3 sweep" not in design
     assert "**Coverage:** Planned E3" not in design
     assert "no orphan sweep ships" not in design
-    assert "No startup/periodic orphan sweep or GC-row/audit-retention pruning ships yet" not in design
+    assert (
+        "No startup/periodic orphan sweep or GC-row/audit-retention pruning ships yet" not in design
+    )
 
     setup = (REPO / "docs" / "ephemeral-agents-agent-setup.md").read_text(encoding="utf-8")
     assert re.search(r"get their explicit OK\s+before step 4", setup)
