@@ -398,9 +398,9 @@ and `RunStepRequest` (`POST /terminals/run-step`).
   Only local terminal creation and run-step support a pack; `POST /sessions`
   returns `400` ("memory_pack is only supported on local assign and handoff").
   Packs require `memory.enabled` and `memory.briefing.enabled` and a local
-  memory owner; remote placement is unsupported. The pack accepts only:
+  memory owner. The pack accepts only:
   `keys` (up to 10 nonempty strings of at most 256 characters each, without
-  control characters, `<`, `>`, `\\`, or `/`; normalized to at most 60
+  control characters, `<`, `>`, `\`, or `/`; normalized to at most 60
   characters), `query` (string of at most 200 characters), and `access`
   (`"read_write"` only; default `"read_write"`). Keys and query default to
   empty. Invalid packs return `400` with the validation detail:
@@ -409,10 +409,10 @@ and `RunStepRequest` (`POST /terminals/run-step`).
   "memory.keys must contain valid keys",
   "memory.query must be at most 200 characters", or
   "memory.access only supports read_write; read_only is not yet available".
-  The remaining `400` details are "worker memory briefing is unavailable for
-  remote placement", "worker memory briefing requires memory.enabled",
-  "worker memory briefing requires memory.briefing.enabled", and
-  "worker memory briefing requires a local memory owner".
+  The remaining `400` details are "worker memory briefing requires
+  memory.enabled", "worker memory briefing requires memory.briefing.enabled",
+  "worker memory briefing requires a local memory owner", and, for run-step
+  reuse, "memory_pack cannot be combined with reuse_terminal_id".
 - `memory_briefing: object` is present on the returned `Terminal` and
   `RunStepResponse` when an explicit pack was supplied and resolved. It has
   `briefed` key/scope pairs (at most eight), `dropped` key/reason pairs, and

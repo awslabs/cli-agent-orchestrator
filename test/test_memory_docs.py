@@ -36,6 +36,14 @@ def test_briefing_api_fields_and_error_contract_are_documented():
         assert term in fields
 
 
+def test_briefing_api_documents_only_reachable_errors_and_single_backslash():
+    fields = API_DOC.read_text().split("#### Delegation body fields", 1)[1]
+    assert "memory_pack cannot be combined with reuse_terminal_id" in fields
+    assert "worker memory briefing is unavailable for remote placement" not in fields
+    assert "`\\`" in fields
+    assert "`\\\\`" not in fields
+
+
 def test_context_injection_discloses_process_local_restart_limit():
     context_injection = MEMORY_DOC.read_text(encoding="utf-8").split(
         "## Context Injection", maxsplit=1
