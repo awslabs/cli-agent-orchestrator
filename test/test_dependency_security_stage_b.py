@@ -3,7 +3,7 @@
 import importlib.util
 import os
 import subprocess
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
@@ -71,7 +71,7 @@ def test_expired_cargo_deny_entry_fails_closed(tmp_path, days_ago):
 
 
 def test_checked_in_stage_b_ignores_pass():
-    audit.check_stage_b_ignores(ROOT, TODAY)
+    audit.check_stage_b_ignores(ROOT, datetime.now(timezone.utc).date())
 
 
 def test_stage_b_errors_fail_the_gate_before_scanning(tmp_path):
