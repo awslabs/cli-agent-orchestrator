@@ -201,7 +201,8 @@ findings, the status of each check of `REVIEW.md`, the coverage of each
 reviewer, and the agents with their models. When the review stopped at stage
 1, the comment gives only the result, the risk level, the stage 1 decision and
 the agents, and the risk level comes from the stage 1 reports. The checks
-section names the policy file and the start of its SHA-256. A hidden marker at
+section names the policy file and the start of its SHA-256. When the review
+stopped at stage 1, the stage 1 decision names them. A hidden marker at
 the end holds only validated values, such as the run
 ID and the result. A later run finds the earlier review comments by this marker
 and by their author. It never edits or deletes them. Each run reviews the PR at
@@ -565,10 +566,13 @@ profiles and the PR, and all three come from the dispatched ref.
 - Each step of a seat can use 2,700 seconds. A second try of a seat gets only
   the time that is left of these seconds. In panel mode, up to five phases run
   one after another: the reviewers of stage 1, `vote-1` if they do not agree,
-  and the three phases of the line review. So the review step of the job can
-  use 250 minutes. In ten live `kiro_cli` single runs on one PR with about 35
-  files and 8,900 added lines, the seat used 19 to more than 30 minutes. These
-  runs were before stage 1, which adds one step for each reviewer.
+  and the three phases of the line review. CAO stops the review script after 145
+  minutes, and the review step of the job can use 150 minutes. So a phase gets
+  only the time that is left before the CAO limit. A phase that gets less than
+  300 seconds does not run, and the review is then Incomplete. In ten live
+  `kiro_cli` single runs on one PR with about 35 files and 8,900 added lines,
+  the seat used 19 to more than 30 minutes. These runs were before stage 1,
+  which adds one step for each reviewer.
 - The review must fit one GitHub comment. The full text is used first, then a
   compact text, then a cut text with a note. The cut is at the end of a line, so
   it cannot split a code span. The `pr-review-result` artifact keeps
@@ -736,8 +740,9 @@ If a run stops before it ends, for example at a halted step, continue it with
 and does not run them again, and the run takes back its own `panel` directory in
 the evidence. A `panel` directory of another run blocks the review, so give each
 new run a new evidence directory. If a seat ran a second try before the stop,
-the resume can stop with a divergence (HTTP 409), because the second try gets a
-different time limit. Then start a new run with a new `--run-id` and a new
+or a phase got less than the step time because the run was near the CAO time
+limit, the resume can stop with a divergence (HTTP 409), because that step then
+gets a different time limit. Then start a new run with a new `--run-id` and a new
 evidence directory.
 
 `/abs/evidence/review.json` holds the result. Before you post it or share it,

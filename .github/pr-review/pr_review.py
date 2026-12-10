@@ -159,6 +159,17 @@ RUN_VIEW_TIMEOUT = 30.0
 # starts, and the shim adds only 30 s (_TRANSPORT_SLACK). 150 s covers that gap.
 SETTLE_TIMEOUT = 150.0
 SETTLE_POLL_INTERVAL = 5.0
+# CAO stops this script after WORKFLOW_SCRIPT_TIMEOUT seconds, and then no review is
+# written. test/test_pr_review_workflow.py keeps this value equal to CAO's.
+CAO_SCRIPT_TIMEOUT = 8_700
+# The time that the phases of a review can use. The other 60 s are for the start of
+# the script and for writing review.json.
+RUN_BUDGET = CAO_SCRIPT_TIMEOUT - 60
+# The most time that a phase can use after its step timeout. A step call can end up to
+# 30 s after the step timeout (the shim's _TRANSPORT_SLACK), and then the seat reads the
+# run view. After that, settled_view can wait for SETTLE_TIMEOUT, one more poll interval
+# and one more read of the run view.
+PHASE_SLACK = 30 + 2 * RUN_VIEW_TIMEOUT + SETTLE_TIMEOUT + SETTLE_POLL_INTERVAL
 OPEN_STEP_STATES = ("pending", "running")
 TIMED_OUT = "timed out"
 # The step ID of the second try of a seat (see run_phase).
@@ -183,6 +194,10 @@ CONFIDENCE_LEVELS = ("high", "medium", "low")
 CHECK_HEADING_RE = re.compile(r"### ([A-Za-z]{1,3}[0-9]{1,3})\. (\S.*)")
 # Leaves room under MAX_SECTIONS_UTF16 for the note about a cut.
 SECTIONS_BUDGET_UTF16 = 59_000
+# The most of one agent text that the full and the compact review body show. The
+# full limit is above each schema limit, so the escapes of clean_text fit too.
+FULL_TEXT_LIMIT = 1_000
+COMPACT_TEXT_LIMIT = 300
 REVIEWER_SEATS = ("reviewer-a", "reviewer-b")
 VOTER_SEATS = ("vote-1", "vote-2")
 SEAT_PROFILES = {
@@ -263,6 +278,7 @@ RULE_STAGE_MISSING = (
     f"decide, {STOPPED}"
 )
 NOT_RUN_STOPPED = "not run: the review stopped at stage 1"
+NOT_RUN_NO_TIME = "not run: too little time was left before the CAO time limit"
 
 # The policy file owns the review rules and the severity scale. These rules stay in
 # the prompt, so a change to the policy cannot give an agent more access.
@@ -1108,23 +1124,23 @@ def run_phase(
     read_view: ViewReader,
     clock: Callable[[], float] = time.monotonic,
     *,
+    timeout: int,
     suffix: str = "",
 ) -> dict[str, tuple[str, Optional[str], Optional[str]]]:
     """Run the seats of one phase at once. A seat with no valid report runs once more.
 
     The step ID of a seat is its name with ``suffix``, so a seat can run in more than
     one stage. Returns, for each seat, the step ID of its last try, the failure note
-    of that try, and the status of its first try if the seat ran twice. The second
-    try has the same profile, model and prompt, and the time that is left of the step
-    timeout, so a phase takes no longer than before. A seat does not run again if
-    its step call timed out, its step did not end, or less than MIN_STEP_TIMEOUT
-    is left.
+    of that try, and the status of its first try if the seat ran twice. Each seat
+    gets ``timeout`` seconds. The second try has the same profile, model and prompt,
+    and the time that is left of ``timeout``, so it does not make the phase longer.
+    A seat does not run again if its step call timed out, its step did not end, or
+    less than MIN_STEP_TIMEOUT is left.
 
     The time that is left comes from the clock. This workflow never resumes a run.
     On a resume, the second try gets a different timeout, and CAO stops the run
     at that step with a divergence (409) instead of doing different work.
     """
-    timeout = config["step_timeout"]
 
     def run(seat: str, prompt: str) -> tuple[str, Optional[str], Optional[str]]:
         start = clock()
@@ -1159,10 +1175,22 @@ def phase_reports(
     read_view: ViewReader,
     clock: Callable[[], float] = time.monotonic,
     *,
+    deadline: float,
     suffix: str = "",
 ) -> tuple[dict[str, Optional[dict[str, Any]]], dict[str, str]]:
-    """Run one phase. Returns the valid report (or None) and the status of each seat."""
-    ran = run_phase(config, prompts, schema, runner, read_view, clock, suffix=suffix)
+    """Run one phase. Returns the valid report (or None) and the status of each seat.
+
+    Each seat gets the step timeout, or less, so that the phase ends before
+    ``deadline``. If less than MIN_STEP_TIMEOUT is left, no seat runs. This time
+    also comes from the clock, so a resume can give a seat another timeout (see
+    run_phase).
+    """
+    timeout = min(config["step_timeout"], int(deadline - clock() - PHASE_SLACK))
+    if timeout < MIN_STEP_TIMEOUT:
+        return {seat: None for seat in prompts}, {seat: NOT_RUN_NO_TIME for seat in prompts}
+    ran = run_phase(
+        config, prompts, schema, runner, read_view, clock, timeout=timeout, suffix=suffix
+    )
     view = settled_view(
         read_view, [key for key, failure, _ in ran.values() if failure == TIMED_OUT]
     )
@@ -1195,6 +1223,8 @@ def justification_stage(
     runner: SeatRunner,
     read_view: ViewReader,
     clock: Callable[[], float] = time.monotonic,
+    *,
+    deadline: float,
 ) -> dict[str, Any]:
     """Stage 1. It runs on each review, before the line review, with the same reviewers.
 
@@ -1202,6 +1232,7 @@ def justification_stage(
     decides alone. Two reviewers decide when they agree. When they do not agree,
     TIE_BREAK_SEAT reads both reports without the names of the reviewers and
     decides. A panel reviewer with no valid report gives the decision incomplete.
+    Each phase ends before ``deadline`` (see phase_reports).
     Raises ``Blocked`` if no reviewer returns a valid report.
     """
     mode = config["reviewers"]
@@ -1216,6 +1247,7 @@ def justification_stage(
         runner,
         read_view,
         clock,
+        deadline=deadline,
         suffix=JUSTIFICATION_SUFFIX,
     )
     if all(reports[seat] is None for seat in reviewers):
@@ -1246,6 +1278,7 @@ def justification_stage(
             runner,
             read_view,
             clock,
+            deadline=deadline,
             suffix=JUSTIFICATION_SUFFIX,
         )
         reports.update(found)
@@ -1669,7 +1702,7 @@ def _candidate_block(
     compact: bool,
     panel: bool,
 ) -> list[str]:
-    limit = 300 if compact else 1_000
+    limit = COMPACT_TEXT_LIMIT if compact else FULL_TEXT_LIMIT
     severity = item["final_severity"]
     lines = [
         f"### {item['id']} · {severity} · {clean_text(item['title'], 200)}",
@@ -1719,6 +1752,11 @@ def _status_text(status: str) -> str:
     return status.replace("_", " ")
 
 
+def _policy_text(policy: dict[str, Any]) -> str:
+    """The policy file and the start of its SHA-256, so a reader can see which policy ran."""
+    return f"Policy {code_span(policy['path'].name)}, SHA-256 `{policy['sha256'][:12]}`"
+
+
 def _check_lines(context: dict[str, Any], compact: bool) -> list[str]:
     policy = context["config"]["policy"]
     checks = line_checks(policy["checks"])
@@ -1731,8 +1769,7 @@ def _check_lines(context: dict[str, Any], compact: bool) -> list[str]:
     lines = [
         "## Checks",
         "",
-        f"Policy {code_span(policy['path'].name)}, SHA-256 `{policy['sha256'][:12]}`, "
-        f"{len(checks)} line checks. {covered}",
+        f"{_policy_text(policy)}, {len(checks)} line checks. {covered}",
         "",
         "| Check | " + " | ".join(reviewers) + " |",
         "|---" * (len(reviewers) + 1) + "|",
@@ -1771,7 +1808,8 @@ def _check_lines(context: dict[str, Any], compact: bool) -> list[str]:
 def _justification_lines(context: dict[str, Any], compact: bool) -> list[str]:
     """The decision of stage 1, its rule, and the result of each seat for each check."""
     stage = context["justification"]
-    checks = justification_checks(context["config"]["policy"]["checks"])
+    policy = context["config"]["policy"]
+    checks = justification_checks(policy["checks"])
     seats = list(stage["statuses"])
     reports = stage["reports"]
     lines = [
@@ -1779,6 +1817,11 @@ def _justification_lines(context: dict[str, Any], compact: bool) -> list[str]:
         "",
         f"**{JUSTIFICATION_TITLES[stage['decision']]}.** {stage['rule']}",
         "",
+    ]
+    if stage["decision"] != "justified":
+        # A review that stops here has no Checks section, which names the policy.
+        lines += [f"{_policy_text(policy)}, {len(checks)} stage 1 checks.", ""]
+    lines += [
         "| Check | " + " | ".join(seats) + " |",
         "|---" * (len(seats) + 1) + "|",
     ]
@@ -1794,9 +1837,10 @@ def _justification_lines(context: dict[str, Any], compact: bool) -> list[str]:
         ]
         lines.append(f"| {name} | " + " | ".join(cells) + " |")
     lines.append("")
+    limit = COMPACT_TEXT_LIMIT if compact else FULL_TEXT_LIMIT
     notes = [
         f"- {seat}, {check_id} {_status_text(item['result'])}: "
-        f"{clean_text(item['reason'], 300)} Evidence: {clean_text(item['evidence'], 300)}"
+        f"{clean_text(item['reason'], limit)} Evidence: {clean_text(item['evidence'], limit)}"
         for seat in seats
         if reports.get(seat)
         for check_id, _ in checks
@@ -2040,6 +2084,8 @@ def run_review(
     read_view: ViewReader,
     clock: Callable[[], float] = time.monotonic,
 ) -> dict[str, Any]:
+    # CAO stops this script after CAO_SCRIPT_TIMEOUT, so each phase must end before this.
+    deadline = clock() + RUN_BUDGET
     files = evidence["files"]
     file_count = len(files)
     mode = config["reviewers"]
@@ -2047,7 +2093,9 @@ def run_review(
     line_ids = [check_id for check_id, _ in line_checks(config["policy"]["checks"])]
     editorial_files = editorial_file_indices(files) if EDITORIAL_CHECK_ID in line_ids else ()
     panel_dir = claim_panel_dir(config["evidence_dir"])
-    stage = justification_stage(config, file_count, panel_dir, runner, read_view, clock)
+    stage = justification_stage(
+        config, file_count, panel_dir, runner, read_view, clock, deadline=deadline
+    )
     if stage["decision"] != "justified":
         return _review_record(
             {
@@ -2076,7 +2124,13 @@ def run_review(
     schema = reviewer_schema(file_count, line_ids)
     prompt = reviewer_prompt(config, file_count, schema, editorial_files)
     found, statuses = phase_reports(
-        config, {seat: prompt for seat in reviewers}, schema, runner, read_view, clock
+        config,
+        {seat: prompt for seat in reviewers},
+        schema,
+        runner,
+        read_view,
+        clock,
+        deadline=deadline,
     )
     reports.update(found)
     panel.update(statuses)
@@ -2103,7 +2157,13 @@ def run_review(
         schema = voter_schema(count)
         prompt = voter_prompt(config, file_count, count, schema)
         found, statuses = phase_reports(
-            config, {seat: prompt for seat in VOTER_SEATS}, schema, runner, read_view, clock
+            config,
+            {seat: prompt for seat in VOTER_SEATS},
+            schema,
+            runner,
+            read_view,
+            clock,
+            deadline=deadline,
         )
         reports.update(found)
         panel.update(statuses)
@@ -2126,7 +2186,13 @@ def run_review(
         schema = adjudicator_schema(count)
         prompt = adjudicator_prompt(config, file_count, count, schema)
         found, statuses = phase_reports(
-            config, {"adjudicator": prompt}, schema, runner, read_view, clock
+            config,
+            {"adjudicator": prompt},
+            schema,
+            runner,
+            read_view,
+            clock,
+            deadline=deadline,
         )
         reports.update(found)
         panel.update(statuses)

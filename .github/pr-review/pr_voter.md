@@ -36,8 +36,8 @@ Schema of your report.
   `refute`.
 - In stage 1, a result is not true because a reviewer wrote it. Report a
   check `not_met` only with evidence.
-- Give the head path and line of the evidence for each vote and each
-  stage 1 result.
+- Give the head path and line of the evidence for each vote. For each stage 1
+  result, give the head path and line, or the passage, of the evidence.
 - When you finish, call `workflow_return` once with your report and the
   schema from the task message. If it answers `validated: false`, correct the
   report and call it again. Then reply with the single word `done`.

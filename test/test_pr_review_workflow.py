@@ -30,6 +30,7 @@ from markdown_it import MarkdownIt
 
 from cao_workflow import ShimHTTPError, ShimTransportError
 from cao_workflow._transport import _TRANSPORT_SLACK
+from cli_agent_orchestrator.constants import WORKFLOW_RUN_REQUEST_TIMEOUT, WORKFLOW_SCRIPT_TIMEOUT
 from cli_agent_orchestrator.services.script_lint import lint_script
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -530,6 +531,27 @@ class LateCao(FakeCao):
             self.steps[self.late] = self.ended
             self.ended = None
         return view
+
+
+class SlowCao(FakeCao):
+    """Each phase uses all of its time: the step timeout and PHASE_SLACK.
+
+    The seats of one phase run at the same time, so only the first seat of a phase
+    moves the clock.
+    """
+
+    def __init__(self, outcomes: dict[str, Any], slack: float) -> None:
+        super().__init__(outcomes)
+        self.slack = slack
+        self.now = 0.0
+
+    def clock(self) -> float:
+        return self.now
+
+    def step(self, engine: str, profile: str, prompt: str, **options: Any) -> str:
+        if not options["step_id"].startswith(("reviewer-b", "vote-2")):
+            self.now += options["timeout"] + self.slack
+        return super().step(engine, profile, prompt, **options)
 
 
 def _run_review(
@@ -1546,6 +1568,33 @@ def test_render_sections_shows_the_checks_the_risk_and_single_mode(
     assert not_checked_note in compact and checked_note not in compact
 
 
+def test_render_sections_names_the_policy_of_a_stop_and_shows_the_stage_1_text(
+    pr_review: ModuleType, workspace: dict[str, Path]
+) -> None:
+    context = _context(pr_review, workspace["source"], [])
+    report = _justification_report("J1")
+    report["checks"]["J1"].update(reason="r" * 400, evidence="e" * 400)
+    context["justification"].update(
+        decision="not_justified",
+        rule=pr_review.RULE_NOT_JUSTIFIED["panel"],
+        verdicts=dict.fromkeys(REVIEWERS, "not_justified"),
+        reports=dict.fromkeys(REVIEWERS, report),
+    )
+    context["states"] = ["not_justified"]
+    sha = hashlib.sha256(POLICY_TEXT.encode("utf-8")).hexdigest()
+    policy = f"Policy `REVIEW.md`, SHA-256 `{sha[:12]}`, 2 stage 1 checks."
+
+    text = pr_review.render_sections(context, False)
+    compact = pr_review.render_sections(context, True)
+
+    # A stop has no Checks section, so the stage 1 decision names the policy.
+    assert "## Checks" not in text
+    assert policy in text and policy in compact
+    # The full body shows all the text that the schema allows. The compact body cuts it.
+    assert f"- reviewer-a, J1 not met: {'r' * 400} Evidence: {'e' * 400}\n" in text
+    assert f"- reviewer-a, J1 not met: {'r' * 299}… Evidence: {'e' * 299}…\n" in compact
+
+
 def test_render_sections_names_an_idle_reviewer_in_the_full_and_compact_body(
     pr_review: ModuleType, workspace: dict[str, Path]
 ) -> None:
@@ -1825,6 +1874,7 @@ def _run_one_seat(
         runner,
         lambda: {"reviewer-a": {"id": "reviewer-a", "state": state, "output_json": None}},
         lambda: next(times),
+        timeout=config["step_timeout"],
     )
     return ran, calls
 
@@ -2169,6 +2219,79 @@ def test_run_review_gives_the_tie_break_voter_the_stage_1_reports_without_review
     [call] = [c for c in cao.calls if c["step_id"] == "vote-1-justification"]
     assert (call["profile"], call["model"]) == ("pr_voter", "model-a")
     assert f"without the names of the reviewers: {path}\n" in call["prompt"]
+
+
+def test_each_prompt_lists_only_the_checks_of_its_stage(
+    pr_review: ModuleType,
+    workspace: dict[str, Path],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    cao = FakeCao(
+        {
+            **SPLIT_STAGE,
+            "vote-1-justification": _justification_report(risk=False),
+            "reviewer-a": _reviewer_report(),
+            "reviewer-b": _reviewer_report(),
+        }
+    )
+
+    _run_review(pr_review, workspace, monkeypatch, cao)
+
+    prompts = {call["step_id"]: call["prompt"] for call in cao.calls}
+    assert set(prompts) == {*STAGE_STEPS, "vote-1-justification", *REVIEWERS}
+    stage_list = "The stage 1 checks of the policy:\n- J1. First principles\n- J2. Design\n\n"
+    line_list = "The line checks of the policy:\n- A1. Correctness\n- A2. Security\n\n"
+    for step_id, prompt in prompts.items():
+        stage_1 = step_id.endswith(pr_review.JUSTIFICATION_SUFFIX)
+        assert (stage_list in prompt, line_list in prompt) == (stage_1, not stage_1), step_id
+        assert ("- J1." in prompt, "- A1." in prompt) == (stage_1, not stage_1), step_id
+
+
+@pytest.mark.parametrize("reviewers", ["panel", "single"])
+def test_run_review_ends_each_phase_before_the_cao_script_limit(
+    pr_review: ModuleType,
+    github_review: ModuleType,
+    workspace: dict[str, Path],
+    monkeypatch: pytest.MonkeyPatch,
+    reviewers: str,
+) -> None:
+    # Each phase uses all of its time, and the panel needs the stage 1 voter.
+    cao = SlowCao(
+        {
+            **SPLIT_STAGE,
+            "vote-1-justification": _justification_report(risk=False),
+            "reviewer-a": _reviewer_report(_finding(severity="P2")),
+            "reviewer-b": _reviewer_report(),
+        },
+        pr_review.PHASE_SLACK,
+    )
+    monkeypatch.setattr(pr_review, "step", cao.step)
+    seat_time = pr_review.MAX_STEP_TIMEOUT
+    config = pr_review.load_config(_inputs(workspace, reviewers=reviewers, step_timeout=seat_time))
+    evidence = pr_review.load_evidence(config["evidence_dir"])
+
+    review = pr_review.run_review(config, evidence, pr_review.run_seat, cao.read_view, cao.clock)
+
+    timeouts = {call["step_id"]: call["timeout"] for call in cao.calls}
+    assert cao.now <= pr_review.RUN_BUDGET
+    if reviewers == "single":
+        assert timeouts == {"reviewer-a-justification": seat_time, "reviewer-a": seat_time}
+        assert review["panel"] == {"reviewer-a": "valid"}
+    else:
+        # The line reviewers get the time that is left, and the later phases do not run.
+        line_time = timeouts["reviewer-a"]
+        assert timeouts == {
+            **dict.fromkeys([*STAGE_STEPS, "vote-1-justification"], seat_time),
+            **dict.fromkeys(REVIEWERS, line_time),
+        }
+        assert pr_review.MIN_STEP_TIMEOUT <= line_time < seat_time
+        assert review["panel"] == {
+            **dict.fromkeys(REVIEWERS, "valid"),
+            **dict.fromkeys(("vote-1", "vote-2", "adjudicator"), pr_review.NOT_RUN_NO_TIME),
+        }
+        assert "incomplete" in review["result_states"]
+        assert review["review_complete"] is False
+    _assert_publishable(github_review, review)
 
 
 def test_run_review_is_incomplete_when_no_reviewer_checked_a_check(
@@ -5901,20 +6024,18 @@ def test_workflow_permissions_are_least_privilege(workflow: dict[Any, Any]) -> N
     }
 
 
-def test_the_time_limits_hold_a_panel_run_at_the_default_seat_time(
-    workflow: dict[Any, Any], pr_review: ModuleType, workspace: dict[str, Path]
+def test_the_review_step_outlasts_the_cao_limits(
+    workflow: dict[Any, Any], pr_review: ModuleType
 ) -> None:
-    inputs = _inputs(workspace)
-    del inputs["step_timeout"]
-    seat = pr_review.load_config(inputs)["step_timeout"]
-    assert seat == pr_review.INPUTS["step_timeout"]["default"]
-    # The panel phases run in sequence: two in stage 1 (the reviewers, then the
-    # voter if they do not agree) and three in the line review. Each phase can use
-    # the seat time, the shim slack and SETTLE_TIMEOUT.
-    phase = seat + _TRANSPORT_SLACK + pr_review.SETTLE_TIMEOUT
+    # pr_review.py keeps its own copies of the CAO script limit and the shim slack.
+    assert pr_review.CAO_SCRIPT_TIMEOUT == WORKFLOW_SCRIPT_TIMEOUT
+    view_reads = 2 * pr_review.RUN_VIEW_TIMEOUT
+    settle = pr_review.SETTLE_TIMEOUT + pr_review.SETTLE_POLL_INTERVAL
+    assert pr_review.PHASE_SLACK == _TRANSPORT_SLACK + view_reads + settle
+    # `cao workflow run` waits for the run at most WORKFLOW_RUN_REQUEST_TIMEOUT.
     job = workflow["jobs"]["review"]
     step_minutes = _step(job, "Run the review")["timeout-minutes"]
-    assert step_minutes * 60 >= 5 * phase
+    assert step_minutes * 60 >= WORKFLOW_RUN_REQUEST_TIMEOUT
     assert job["timeout-minutes"] > step_minutes
 
 

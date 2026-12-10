@@ -436,8 +436,11 @@ every layer has passed.
 - A second try of a seat gets only the time that is left of its step timeout.
   A seat that failed late gets no second try.
 - Stage 1 adds one phase, or two when the panel reviewers do not agree. A
-  panel review runs up to five phases in sequence, so the review step can use
-  250 minutes and the job 280.
+  panel review runs up to five phases in sequence, but CAO stops the review
+  script after 145 minutes. So a phase gets only the time that is left before
+  that limit, and a phase with less than 300 seconds does not run. The review
+  is then Incomplete. If each earlier phase uses all of its time, the voters and
+  the adjudicator do not run.
 - `vote-1` decides a split at stage 1 alone, with model A and the voter
   effort. It gets the two reports in seat order, without the names of the
   reviewers.

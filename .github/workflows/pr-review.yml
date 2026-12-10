@@ -177,14 +177,14 @@ jobs:
     concurrency:
       group: pr-review-agents-${{ inputs.engine }}-${{ needs.prepare.outputs.slot }}
       queue: max
-    # In panel mode, up to five phases run in sequence: stage 1 (the reviewers,
-    # then one voter if they do not agree), then the reviewers, the voters and the
-    # adjudicator of the line review. Each phase can use the step timeout of
-    # pr_review.py (2700 s by default), plus 180 s for the shim slack and
-    # SETTLE_TIMEOUT. That is 240 minutes. The second try of a seat gets only the
-    # time that is left of its step timeout, so it adds nothing.
-    # The review step has 250, and the other steps have the rest.
-    timeout-minutes: 280
+    # CAO stops the review script after 145 minutes (WORKFLOW_SCRIPT_TIMEOUT), and
+    # `cao workflow run` waits at most 147 minutes. In panel mode, up to five phases
+    # run in sequence: stage 1 (the reviewers, then one voter if they do not agree),
+    # then the reviewers, the voters and the adjudicator of the line review.
+    # pr_review.py gives each phase only the time that is left before the CAO limit
+    # (RUN_BUDGET), and a phase with too little time does not run.
+    # The review step has 150, and the other steps have the rest.
+    timeout-minutes: 180
     permissions:
       # Check out CAO and the PR head.
       contents: read
@@ -472,7 +472,7 @@ jobs:
           cao workflow create pr_review --from-file "$review_dir/pr_review.py" --json > /dev/null
 
       - name: Run the review
-        timeout-minutes: 250
+        timeout-minutes: 150
         env:
           ENGINE: ${{ inputs.engine }}
           REVIEWERS: ${{ needs.prepare.outputs.reviewers }}
