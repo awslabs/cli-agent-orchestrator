@@ -1493,7 +1493,8 @@ def test_schedule_and_decision_mcp_surface_schema_error(schema_db, monkeypatch):
         )
     result = CliRunner().invoke(schedule, ["list"])
     assert result.exit_code != 0
-    assert "restore the backup" in result.output
+    assert "restart this process" in result.output
+    assert "restore" not in result.output.lower()
     assert "Traceback" not in result.output
     init_result = CliRunner().invoke(init_command)
     assert init_result.exit_code != 0
