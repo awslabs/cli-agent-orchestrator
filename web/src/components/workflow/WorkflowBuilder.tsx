@@ -31,6 +31,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { AlertTriangle, ArrowDown, ArrowUp, Info, ListChecks, Loader2, Plus, Save, Trash2, Workflow, X } from 'lucide-react'
 import { api, type ApiError, type ProviderInfo, type WorkflowDefRow, type WorkflowValidation, type WorkflowWriteResult } from '../../api'
 import { useStore } from '../../store'
+import { useModalPresence } from '../useModalPresence'
 import { useGeneration, type GenerationToken } from '../../hooks/useGeneration'
 import { ValidationFindings } from '../ValidationFindings'
 import { ConfirmModal } from '../ConfirmModal'
@@ -272,6 +273,7 @@ function YamlLimitsNote() {
 }
 
 export function WorkflowBuilder(props: WorkflowBuilderProps) {
+  useModalPresence()
   const { onClose, onSaved } = props
   const editing = props.mode === 'edit'
   const editName = props.mode === 'edit' ? props.name : ''

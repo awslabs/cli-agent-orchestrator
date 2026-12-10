@@ -24,6 +24,26 @@ describe('Store', () => {
     expect(state.snackbar).toBeNull()
   })
 
+  it('notifies subscribers only when failed polling changes the connection state', async () => {
+    useStore.setState({ connected: false, sessionsFetchAttempted: false })
+    vi.spyOn(api, 'listSessions').mockRejectedValue(new Error('Offline'))
+    const notified = vi.fn()
+    const unsubscribe = useStore.subscribe(notified)
+    try {
+      await useStore.getState().fetchSessions()
+      expect(notified).toHaveBeenCalledTimes(1)
+      expect(useStore.getState().sessionsFetchAttempted).toBe(true)
+      await useStore.getState().fetchSessions()
+      expect(notified).toHaveBeenCalledTimes(1)
+      useStore.setState({ connected: true })
+      await useStore.getState().fetchSessions()
+      expect(notified).toHaveBeenCalledTimes(3)
+      expect(useStore.getState().connected).toBe(false)
+    } finally {
+      unsubscribe()
+    }
+  })
+
   it('preserves session details when polling fails', async () => {
     const detail = { session: { id: 'cao-demo', name: 'cao-demo', status: 'active' }, terminals: [] } as SessionDetail
     useStore.setState({ activeSession: 'cao-demo', activeSessionDetail: detail })

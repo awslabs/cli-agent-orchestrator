@@ -2,6 +2,16 @@
 
 ## What exists
 
+- Below 1024 px, the phone shell offers Agents (Home), Inbox, New agent and More
+  in a bottom bar. The desktop Agents tab is Sessions on phones. While the page
+  is visible, Inbox polls each session and backs off after failures. Tap a row
+  to open that agent. New opens its dialog on `#/new` and closes it when
+  the hash changes. The return rule is described under How a user reaches it.
+  A failed spawn from New keeps the form open; one from the Sessions Spawn Agent
+  button closes it.
+  Covering dialogs make the phone bar inert; the inline Add Agent form does not,
+  even after its session is deselected.
+  On desktop, phone-only Inbox and More hashes display Home instead.
 - Ephemeral terminals show a small marker beside the profile in Home, the agent
   panel, Workspace agent tabs and switcher, and the phone agent detail view;
   ordinary terminals have no marker.
@@ -26,6 +36,9 @@
 
 ## How a user reaches it
 
+- Tap the phone bottom bar or open `#/inbox`, `#/more` or `#/new`. Cancel or a
+  successful spawn returns by browser Back when New was opened in this page;
+  a direct `#/new` link returns to Sessions without adding a history entry.
 - Look beside an ephemeral profile in the Home and agent panel lists, in the
   Workspace agent tabs or quick switcher (Alt+K, or Ctrl/Cmd+K outside a terminal),
   and in the phone agent detail view to see its `ephemeral` marker.
@@ -54,6 +67,11 @@ Expect the provider, stale-prompt, double-tap and write-scope cases to pass.
 Observed on this branch: `60 passed, 2 warnings in 1.24s` (pytest command above with the isolated test temp root;
 warnings from existing Pydantic model config deprecations).
 With Node installed, run `cd web && npm test -- --run src/test/message-bar.test.tsx src/test/latest-output.test.tsx`.
+For the phone shell, run `cd web && npm test -- src/test/bottom-bar.test.tsx src/test/inbox-screen.test.tsx src/test/more-screen.test.tsx src/test/app-routes.test.tsx`.
+Expect four passing test files covering navigation, Inbox loading and failures, More, and hash routes.
+From `web/`, run `npm run test:e2e:install` once, then
+`npx playwright test e2e/phone.spec.ts e2e/desktop.spec.ts --project=chromium-390x844 --project=desktop-1280 --project=desktop-1024 --workers=1`.
+Expect phone and desktop Chromium checks to pass against the fixture-backed production build.
 To exercise the ephemeral marker, run:
 
 ```bash
