@@ -3318,6 +3318,7 @@ class MemoryService:
         scan_all: bool = False,
         *,
         record_access: bool = True,
+        injection_only: bool = False,
     ) -> Optional[Memory]:
         """Read one exact key without routing the lookup through ranked search."""
         if not _is_memory_enabled():
@@ -3326,8 +3327,8 @@ class MemoryService:
         key = self._sanitize_key(key)
         terminal_id = (terminal_context or {}).get("terminal_id")
         policy = _resolve_injection_policy(
-            False,
-            consumer="explicit_recall",
+            injection_only,
+            consumer="injected_context" if injection_only else "explicit_recall",
             terminal_id=terminal_id,
         )
         selected_scope_id = scope_id
@@ -3392,9 +3393,9 @@ class MemoryService:
                 key,
                 scope=binding.scope,
                 scope_id=binding.scope_id,
-                require_injectable=False,
+                require_injectable=injection_only,
                 terminal_id=terminal_id,
-                consumer="explicit_recall",
+                consumer="injected_context" if injection_only else "explicit_recall",
                 policy=policy,
             )
             if memory is not None and (

@@ -118,12 +118,19 @@ def resolve_memory_pack(
     pack: Mapping[str, Any], context: Mapping[str, Any], available: Sequence[Any]
 ) -> tuple[list[Any], list[dict[str, str]]]:
     """Filter already-loaded candidates; missing and invisible keys look identical."""
+    from cli_agent_orchestrator.services.memory_injection_v2 import _eligible
+
     request = validate_memory_pack(pack)
     selected: list[Any] = []
     dropped: list[dict[str, str]] = []
     for key in request["keys"]:
         match = next(
-            (item for item in available if item.key == key and _visible(item, context)), None
+            (
+                item
+                for item in available
+                if item.key == key and _visible(item, context) and _eligible(item)
+            ),
+            None,
         )
         if match is None:
             dropped.append({"key": key, "reason": UNAVAILABLE})
@@ -134,7 +141,7 @@ def resolve_memory_pack(
     if request["query"]:
         words = request["query"].casefold().split()
         ranked = sorted(
-            (item for item in available if _visible(item, context)),
+            (item for item in available if _visible(item, context) and _eligible(item)),
             key=lambda item: sum(word in f"{item.key} {item.content}".casefold() for word in words),
             reverse=True,
         )
@@ -179,7 +186,9 @@ async def prepare_briefing(terminal_id: str, pack: Mapping[str, Any]) -> tuple[s
         raise ValueError("worker memory context unavailable")
     available: list[Any] = []
     for key in request["keys"]:
-        memory = await service.read_exact_key(key, terminal_context=context, record_access=False)
+        memory = await service.read_exact_key(
+            key, terminal_context=context, record_access=False, injection_only=True
+        )
         if memory is not None:
             available.append(memory)
     if request["query"]:
@@ -189,31 +198,48 @@ async def prepare_briefing(terminal_id: str, pack: Mapping[str, Any]) -> tuple[s
             collector=candidates,
             candidate_query=request["query"],
             candidate_limit=48,
+            include_agent_scope=False,
         )
         available.extend(candidates)
-    selected, dropped = resolve_memory_pack(request, context, available)
-    if selected:
+    if available:
         from cli_agent_orchestrator.clients.database import MemoryMetadataModel, SessionLocal
 
+        def identity(item: Any) -> tuple[str, str, str | None, str]:
+            scope_id = _injection_scope_id(item)
+            if item.scope == "project" and scope_id is None:
+                scope_id = service.resolve_scope_id("project", context)
+            return (item.key, item.scope, scope_id, getattr(item, "source_kind", "native"))
+
+        identities = {
+            identity(item) for item in available
+        }
         with SessionLocal() as db:
-            for item in selected:
-                if getattr(item, "source_provider", None):
-                    continue
-                scope_id = _injection_scope_id(item)
-                if item.scope == "project" and scope_id is None:
-                    scope_id = service.resolve_scope_id("project", context)
-                source = (
-                    db.query(MemoryMetadataModel.source_provider)
-                    .filter(
-                        MemoryMetadataModel.key == item.key,
-                        MemoryMetadataModel.scope == item.scope,
-                        MemoryMetadataModel.scope_id == scope_id,
-                        MemoryMetadataModel.source_kind == getattr(item, "source_kind", "native"),
-                    )
-                    .first()
+            metadata = {
+                (row.key, row.scope, row.scope_id, row.source_kind): row
+                for row in db.query(MemoryMetadataModel)
+                .filter(MemoryMetadataModel.key.in_({identity[0] for identity in identities}))
+                .all()
+                if (row.key, row.scope, row.scope_id, row.source_kind) in identities
+            }
+            for item in available:
+                row = metadata.get(identity(item))
+                if row is not None:
+                    item.access_count = row.access_count
+                    item.source_provider = row.source_provider
+        from cli_agent_orchestrator.services import memory_eligibility
+
+        check = memory_eligibility.begin_check(
+            memory_eligibility.EligibilityRequest.from_context("injected_context", context)
+        )
+        if check is not None:
+            available = list(
+                check.eligible_in_order(
+                    available,
+                    lambda item: memory_eligibility.MemoryIdentity(*identity(item)),
+                    48,
                 )
-                if source:
-                    item.source_provider = source[0]
+            )
+    selected, dropped = resolve_memory_pack(request, context, available)
     briefed = [{"key": item.key, "scope": item.scope} for item in selected]
     block = (
         render_memory_pack(selected, provider=context.get("provider") or "default")
