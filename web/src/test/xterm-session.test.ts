@@ -170,6 +170,46 @@ describe('createXtermSession', () => {
     s.dispose()
   })
 
+  it('carries sub-row movement across a swipe without duplicating wheel steps', () => {
+    const s = createXtermSession('t1')
+    sized(s.element, 800, 384)
+    const screen = s.element.querySelector<HTMLElement>('.xterm-screen')!
+    const wheels: WheelEvent[] = []
+    screen.addEventListener('wheel', event => wheels.push(event))
+
+    touch(screen, 'touchstart', 100)
+    for (const [y, count] of [[90, 0], [80, 1], [70, 1], [60, 2], [50, 3], [40, 3]]) {
+      touch(screen, 'touchmove', y)
+      expect(wheels.map(event => event.deltaY)).toEqual(Array(count).fill(1))
+    }
+    touch(screen, 'touchend', 40, 0)
+    s.dispose()
+  })
+
+  it('drops swipe distance and pending tap after touchcancel', () => {
+    const s = createXtermSession('t1')
+    sized(s.element, 800, 384)
+    const screen = s.element.querySelector<HTMLElement>('.xterm-screen')!
+    const wheels = vi.fn()
+    screen.addEventListener('wheel', wheels)
+
+    touch(screen, 'touchstart', 100)
+    touch(screen, 'touchmove', 75)
+    expect(wheels).toHaveBeenCalledTimes(1)
+    touch(screen, 'touchcancel', 75, 0)
+    expect(touch(screen, 'touchmove', 59).defaultPrevented).toBe(false)
+    touch(screen, 'touchend', 59, 0)
+    expect(wheels).toHaveBeenCalledTimes(1)
+    expect(focused).not.toHaveBeenCalled()
+
+    touch(screen, 'touchstart', 100)
+    expect(touch(screen, 'touchmove', 95).defaultPrevented).toBe(false)
+    touch(screen, 'touchend', 95, 0)
+    expect(focused).toHaveBeenCalledTimes(1)
+    expect(wheels).toHaveBeenCalledTimes(1)
+    s.dispose()
+  })
+
   it('leaves a tap to focus without generating wheel input', () => {
     const s = createXtermSession('t1')
     const wheels = vi.fn()

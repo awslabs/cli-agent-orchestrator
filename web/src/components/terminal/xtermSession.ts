@@ -114,6 +114,7 @@ export function createXtermSession(terminalId: string, fontSize = DEFAULT_FONT_S
     touchY = null
     touchStartY = null
     touchPixels = 0
+    touchMoved = false
   }
   element.addEventListener('touchstart', onTouchStart)
   element.addEventListener('touchmove', onTouchMove, { passive: false })
