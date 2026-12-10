@@ -117,12 +117,12 @@ prompt text:
 - Each stage 1 report must match a schema that has one `met` or `not_met`
   result for each stage 1 check, and no verdict. The script gives each
   verdict and the decision.
-- `review.json` keeps the decision, and the verdict and report status of each
-  seat. Before any GitHub call, `publish` gets the decision again from the
-  verdicts. It also checks that a stop has no finding and has its decision as
-  its only state, and that only a stop has the state Not justified. If a
-  check fails, the run posts no review comment, and its neutral check says
-  that the review did not finish.
+- `review.json` keeps the decision, and the verdict, report status and stage 1
+  report of each seat. Before any GitHub call, `publish` gets the decision
+  again from the verdicts. It also checks that a stop has no finding and has
+  its decision as its only state, and that only a stop has the state Not
+  justified. If a check fails, the run posts no review comment, and its
+  neutral check says that the review did not finish.
 
 ### The review policy
 
@@ -576,7 +576,7 @@ profiles and the PR, and all three come from the dispatched ref.
 - The review must fit one GitHub comment. The full text is used first, then a
   compact text, then a cut text with a note. The cut is at the end of a line, so
   it cannot split a code span. The `pr-review-result` artifact keeps
-  `review.json` with every finding for 7 days.
+  `review.json` with every finding and each stage 1 report for 7 days.
 - `publish` reads at most 5,000 comments of the PR to find the earlier review
   comment. If the PR has more, `publish` posts no comment.
 - To act on the PR, `publish` reads at most 1,000 reviews of the PR and 1,000

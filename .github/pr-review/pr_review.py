@@ -2291,6 +2291,9 @@ def _review_record(context: dict[str, Any], panel_dir: Path) -> dict[str, Any]:
             "verdicts": stage["verdicts"],
             "panel": stage["statuses"],
         },
+        # The compact body cuts the stage 1 text, so the artifact keeps the full reports.
+        # The publisher does not read them.
+        "justification_reports": stage["reports"],
         "sections": compose_sections(context),
         "panel": context["panel"],
         "findings": settled,

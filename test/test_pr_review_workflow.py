@@ -2183,6 +2183,13 @@ def test_run_review_runs_the_line_review_only_after_stage_1_finds_the_pr_justifi
         verdicts,
         set(verdicts),
     )
+    # The artifact keeps the full text of each stage 1 report.
+    assert review["justification_reports"] == {
+        seat: (
+            cao.outcomes.get(f"{seat}-justification", _justification_report()) if verdict else None
+        )
+        for seat, verdict in verdicts.items()
+    }
     assert review["result_states"] == (["no_blocking_findings"] if justified else [decision])
     assert review["review_complete"] is justified
     assert review["not_checked_ids"] == ([] if justified else CHECK_IDS)
