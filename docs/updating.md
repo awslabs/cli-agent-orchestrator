@@ -62,8 +62,10 @@ backup: it can omit transactions or WAL data.
 
 Other database-writing entry points check the record before writing, including
 the CLI, gateway and local memory paths. Older CAO 3.x processes, including
-agents' long-lived MCP servers, also refuse ORM reads when the database was
-upgraded by a newer binary. Restart them after upgrading CAO. An in-flight
+agents' long-lived MCP servers, also refuse read-only `cao memory list` and
+`cao memory show` commands and the MCP `memory_recall` tool when a newer
+binary upgrades the database. Restart CAO processes and restart agent sessions
+to restart their MCP servers after upgrading CAO. An in-flight
 write can still pass its check immediately before another process commits a
 new schema version; the guard does not make a check and subsequent write atomic.
 
