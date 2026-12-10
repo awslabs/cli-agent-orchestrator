@@ -32,8 +32,8 @@ import pytest
 from fastapi.testclient import TestClient
 
 from cli_agent_orchestrator.api.main import app
-from cli_agent_orchestrator.models.workflow import ScriptSpec
 from cli_agent_orchestrator.clients.schema_migrations import SchemaTooNewError
+from cli_agent_orchestrator.models.workflow import ScriptSpec
 from cli_agent_orchestrator.services import approval_gate, approval_store, script_runner
 
 PLAN_ID = "plan-v1:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
