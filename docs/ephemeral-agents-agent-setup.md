@@ -21,8 +21,9 @@ For what ephemeral agents and decisions are, see [Ephemeral agents](ephemeral-ag
 
 ## Before you start
 
-- **Ephemeral agents are experimental.** Read the current warning in
-  [Ephemeral agents](ephemeral-agents.md) to the user and get their explicit OK
+- **Ephemeral agents are experimental.** Read the status paragraph and
+  [Honesty statement](ephemeral-agents.md#honesty-statement) in [Ephemeral agents](ephemeral-agents.md)
+  to the user and get their explicit OK
   before step 4.
 - **The worked example is Jev**, a hosted decider from TypeSafe. Its package is
   `cao-decider-jev`, and it registers the decider name `jev`. CAO doesn't bundle or endorse any

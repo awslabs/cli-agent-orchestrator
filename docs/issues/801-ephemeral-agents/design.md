@@ -2,7 +2,7 @@
 
 **Issue:** [#801](https://github.com/awslabs/cli-agent-orchestrator/issues/801)
 **Depends on:** [#810](https://github.com/awslabs/cli-agent-orchestrator/issues/810) (decision platform)
-**Status:** E1–E2 shipped; E3's core shipped in #1091 and #1103; E4–E5 planned.
+**Status:** E1–E2 shipped; E3 lifecycle cleanup, band-list parity and the ephemeral marker shipped in #1091, #1103, #1622 and #1630; E4 Part A's runtime-creation refusal shipped in #1627 and Part B remains planned; E5 model-tier auto and effort auto shipped in #1136 and #1171, with remaining integration planned.
 **E1:** [#866](https://github.com/awslabs/cli-agent-orchestrator/pull/866)
 (`8ddbd814ede42f3c2d7e67d76aae4306421fc036`),
 [#881](https://github.com/awslabs/cli-agent-orchestrator/pull/881)
@@ -27,14 +27,15 @@ without line numbers; they are not attributed to that main commit.
    assign/handoff launch the returned name; their public schemas are unchanged.
 2. E1 stores a canonical spec, deterministic profile and archive, enforces the
    native-tool ceiling, and releases live files on teardown. E3 (#1079) adds
-   orphan sweeping and retention; remaining lifecycle hardening is a follow-up.
-   #1063 ships empty skill catalogs, every-load profile integrity and workflow
-   cancellation gating.
+   orphan sweeping and retention; the sweep, retention, opt-in live-name cap,
+   band-list parity and ephemeral marker have shipped. #1063 ships empty skill
+   catalogs, every-load profile integrity and workflow cancellation gating.
 3. E1 is opt-in and off by default. Claude Code enforces native tools; Codex is
    operator opt-in with advisory tools. Neither is a same-user privilege boundary.
-4. E2 (#1100) ships explicit/default model tiers and effort without a decider. E4
-   plans script-authored workflow specs; E5 plans auto through #810, with placement
-   awaiting M7. These later-slice contracts are proposals, not shipped promises.
+4. E2 (#1100) ships explicit/default model tiers and effort without a decider.
+   E4 Part A's runtime-creation refusal shipped in #1627; Part B plans
+   script-authored workflow specs. E5 model-tier auto and effort auto shipped in
+   #1136 and #1171; remaining integration and placement still await review.
 
 ## Status
 
@@ -45,10 +46,12 @@ without line numbers; they are not attributed to that main commit.
   and #905 (delegation). #1063 implements the E1 integrity, catalog and cancellation
   follow-ups. As-built notes and section 0 describe the pinned code, including #954/#955.
 - **E2 (#1100)** shipped explicit/default model tier and effort without a decider.
-  **E3's core (#1091, #1103)** shipped the sweep, retention and the opt-in
-  max_live_per_session cap; the band-list parity test ships in #1622. E4–E5
-  remain planned. The feature stays disabled outside testing until the remaining
-  E3 lifecycle work and the E4 workflow runtime-creation refusal ship.
+  **E3 (#1091, #1103, #1622, #1630)** shipped lifecycle cleanup, band-list
+  parity and the ephemeral marker. **E4 Part A (#1627)** shipped the default
+  refusal of runtime creation inside workflow steps; E4 Part B remains planned.
+  **E5** model-tier auto (#1136) and effort auto (#1171) shipped; the remaining
+  integration work is planned. The setting remains false by default; changing
+  that default is a maintainer decision, not part of this plan.
 - The ephemeral marker is shown in terminal status, the web UI and creation logs;
   the creator id is not shown on those surfaces yet and remains planned.
 - Decisions about future behavior await maintainer confirmation (section 9).
@@ -973,7 +976,7 @@ comment establishes a maintainer decision.
   join launch records but does not create a public MCP replay contract.
 
 ## 3. Slices (in order, each independently mergeable)
-E1 and E2 (#1100) have shipped; E3's core (#1091, #1103) has shipped and the items named above remain open; E4–E5 remain planned. #863 already supplies the decision core and tier reader.
+E1 and E2 (#1100) have shipped; E3 lifecycle cleanup, band-list parity and the marker shipped in #1091, #1103, #1622 and #1630. E4 Part A shipped in #1627, while Part B remains planned. E5 model-tier auto and effort auto shipped in #1136 and #1171; remaining integration is planned. #863 already supplies the decision core and tier reader.
 
 **E1a: Security groundwork — shipped in #866 (`8ddbd814`).**
 
@@ -1115,10 +1118,9 @@ amendment notes; the optional floor remains separately pending MF1–MF6.
     remove only eligible GC archives, never archives of pending/claimed/live terminals;
   - e2e (local, not CI): SIGKILL cao-server while an assigned child is live, remove the child row, restart: the file is
     swept and the audit copy kept.
-- *Unblocks:* lifecycle hardening only. A default enablement also requires E4 runtime-creation refusal; E3 alone is
-  insufficient.
+- *Unblocks:* lifecycle hardening; E4 Part A's runtime-creation refusal shipped in #1627.
 
-**E4: Workflow specs declared in the script — planned**
+**E4: Workflow specs declared in the script — Part A shipped; Part B planned**
 
 For a missing optional seam module, use pytest.importorskip or
 pytest.mark.skipif(importlib.util.find_spec(...) is None), not a module-top
@@ -1127,7 +1129,7 @@ exist. The explicit future-site skip keys on the missing run-step agent_spec
 site, not on engine.py or an arbitrary missing method. Once that site exists,
 missing integration must fail: prove that the spy exercised a real launch site
 rather than passing vacuously before integration.
-- *Requires:* #810's run-step handler site, in either order: E4 makes run-step's `agent_spec` branch skip it if it is on
+- *Part B requires:* #810's run-step handler site, in either order: E4 makes run-step's `agent_spec` branch skip it if it is on
   main when E4 merges, and otherwise #810 S1c, which adds it, carries the skip. E4's spy test ships either way, skipped
   only while the S1c run-step `agent_spec` launch site is absent. The decision
   engine already exists (#863/#954); its presence cannot key this skip. Once the
@@ -1145,10 +1147,10 @@ rather than passing vacuously before integration.
   - fingerprint `ephemeral:<spec_sha256>`, computed once in the handler and passed to `run_agent_step` as
     `fingerprint_agent`, so the gate and the stored record agree;
   - `workflow_tool_ceiling`, and `agent_spec_requires_script_step`;
-  - refuse creation from inside a step (matched by `script_step_of_terminal`) unless `allow_runtime_in_workflows`;
+  - shipped in E4 Part A (#1627): refuse creation from inside a step (matched by `script_step_of_terminal`) unless `allow_runtime_in_workflows`;
   - `validate_static_specs(source)` for #637;
   - the SDK fast-fails on `model` with an `EphemeralAgent`, and run-step rejects it server-side;
-  - the SDK accepts `auto`, and the server rejects it until E5;
+  - the SDK accepts `auto`, but the workflow EXECUTE path rejects it until the remaining E5 workflow support ships;
   - policy refusals on run-step are HTTP 400 with the dict detail `{"kind": "ephemeral_policy", "rule", "message"}` (see
     section 4).
 - *Files:* `src/cao_workflow/__init__.py`, `src/cao_workflow/models.py`, `api/main.py`, `services/agent_step.py`
@@ -1179,21 +1181,24 @@ rather than passing vacuously before integration.
     shadow, a spy that enters through the run-step route in `api/main.py` (where S1c adds its site) and wraps
     the real prepare_launch seam, prove the site executed and show that every call
     made for an `agent_spec` step is E's own, with
-    `target_kind=EPHEMERAL` and `allowed_providers` set: none before E5, one from E5. The step makes no decider request,
+    `target_kind=EPHEMERAL` and `allowed_providers` set: none before E5 workflow integration, one after it lands. The step makes no decider request,
     any #810 record for it comes from that call, and its launched model equals `finalize`'s;
   - e2e (local, not CI): kill the script mid-step; the BR-31 sweep removes the live file (AC-2.6).
 - *Unblocks:* scenario 2; #827 and #637 can wire it in.
 
-**E5: auto via #810 — planned, awaiting maintainer confirmation**
+**E5: auto via #810 — model-tier auto shipped in #1136; effort auto shipped in #1171; remaining work planned**
 
-- *Requires:* E2, E4 for workflow support, and the reviewed #810 integration.
+- Model-tier auto shipped in #1136 and effort auto shipped in #1171. This section
+  tracks the remaining workflow integration and open design questions.
+- *Remaining requirements:* E4 Part B workflow support and the reviewed #810 integration.
   #863's core is present; exported reason-map/parity seams and M7 placement must
-  be checked against main before implementation. Do not hard-code an assumed
+  be checked against main before further implementation. Do not hard-code an assumed
   rejection set or infer current integration from a historical S1 schedule.
-- *Scope:* accept literal auto; claim before a decision; apply bounded fallback
-  or a usable capped answer; finalize before load and bind. Keep one decision
-  path on assign, both handoff paths, and workflow EXECUTE. Never ask about an
-  omitted/explicit field or let a decider grant tools/providers.
+- *Scope:* the already-shipped create-and-handoff paths support model-tier and
+  effort auto; the remaining workflow EXECUTE path must accept literal auto,
+  claim before a decision, apply bounded fallback or a usable capped answer, and
+  finalize before load and bind. Never ask about an omitted/explicit field or
+  let a decider grant tools/providers.
 - Reuse pure policy validation already adopted in proposed E2. Map engine
   refusals to E's stable public rules (A5-2), including policy_changed_since_create
   only for tightening, and policy_config_error:<key> for a broken block. Unknown
@@ -1553,8 +1558,9 @@ about what main implements, nor a claim of maintainer approval.
 
 E2's M1–M7 and optional min_tier MF1–MF6 remain pending; see the linked public
 proposals in the status block. #1063 implements every-load profile_sha256,
-`skills: []` and workflow_cancel gating. E3 lifecycle follow-ups remain open.
-The document does not say the E side has no open items.
+`skills: []` and workflow_cancel gating. E3's lifecycle implementation shipped
+in #1091, #1103, #1622 and #1630; its cleanup defaults still await maintainer
+confirmation. The document does not say the E side has no open items.
 
 ## 7. Assumptions
 
