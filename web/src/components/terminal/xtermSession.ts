@@ -84,9 +84,11 @@ export function createXtermSession(terminalId: string, fontSize = DEFAULT_FONT_S
     touchY = nextY
     if (!touchMoved && Math.abs(touchStartY! - nextY) <= TOUCH_TAP_SLOP_PX) return
     if (movement === 0) return
-    touchPixels += touchMoved ? movement : touchStartY! - nextY
+    const scrollPixels = touchMoved ? movement : touchStartY! - nextY
     touchMoved = true
     event.preventDefault()
+    if (term.modes.mouseTrackingMode === 'none') return
+    touchPixels += scrollPixels
     const lineHeight = element.clientHeight / term.rows || term.options.fontSize! * (term.options.lineHeight ?? 1)
     const steps = Math.trunc(touchPixels / lineHeight)
     touchPixels -= steps * lineHeight

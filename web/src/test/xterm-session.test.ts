@@ -5,17 +5,23 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 
 const fit = vi.fn()
 const focused = vi.fn()
+const tracking = vi.hoisted(() => ({ mouseTrackingMode: 'vt200' }))
 vi.mock('@xterm/xterm', () => ({
   Terminal: class {
     rows = 24
     cols = 80
     options: Record<string, unknown> = {}
+    modes = tracking
+    onDataCallback: ((data: string) => void) | undefined
     loadAddon() {}
     element: HTMLElement | undefined
     open(host: HTMLElement) {
       this.element = document.createElement('div')
       const screen = document.createElement('div')
       screen.className = 'xterm-screen'
+      screen.addEventListener('wheel', event => {
+        if (this.modes.mouseTrackingMode === 'none') this.onDataCallback?.(event.deltaY > 0 ? '\u001b[B' : '\u001b[A')
+      })
       this.element.appendChild(screen)
       host.appendChild(this.element)
     }
@@ -23,7 +29,7 @@ vi.mock('@xterm/xterm', () => ({
     focus() { focused() }
     dispose() {}
     onSelectionChange() {}
-    onData() {}
+    onData(callback: (data: string) => void) { this.onDataCallback = callback }
     attachCustomKeyEventHandler() {}
     getSelection() { return '' }
   },
@@ -55,6 +61,7 @@ function sized(el: HTMLElement, w: number, h: number) {
 beforeEach(() => {
   fit.mockReset()
   focused.mockReset()
+  tracking.mouseTrackingMode = 'vt200'
   vi.stubGlobal('WebSocket', FakeSocket)
   vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} })
 })
@@ -144,6 +151,22 @@ describe('createXtermSession', () => {
     touch(screen, 'touchstart', 50)
     touch(screen, 'touchmove', 82)
     expect(wheels.map(event => event.deltaY)).toEqual([1, 1, 1, -1, -1])
+    expect(FakeSocket.last.sent.filter(message => JSON.parse(message).type === 'input')).toEqual([])
+    s.dispose()
+  })
+
+  it('never sends a swipe as keyboard input when mouse tracking is off', () => {
+    tracking.mouseTrackingMode = 'none'
+    const s = createXtermSession('t1')
+    sized(s.element, 800, 384)
+    const screen = s.element.querySelector<HTMLElement>('.xterm-screen')!
+    const wheels = vi.fn()
+    screen.addEventListener('wheel', wheels)
+
+    touch(screen, 'touchstart', 100)
+    touch(screen, 'touchmove', 52)
+    expect(FakeSocket.last.sent.filter(message => JSON.parse(message).type === 'input')).toEqual([])
+    expect(wheels).not.toHaveBeenCalled()
     s.dispose()
   })
 
