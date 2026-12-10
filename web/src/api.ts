@@ -284,6 +284,7 @@ export interface Session {
 }
 
 export interface Terminal {
+  ephemeral?: boolean
   description: string | null
   id: string
   name: string
@@ -301,6 +302,7 @@ export interface SessionDetail {
 }
 
 export interface TerminalMeta {
+  ephemeral?: boolean
   description: string | null
   id: string
   pending_inbox_count?: number

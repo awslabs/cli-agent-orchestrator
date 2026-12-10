@@ -12,6 +12,9 @@
   Covering dialogs make the phone bar inert; the inline Add Agent form does not,
   even after its session is deselected.
   On desktop, phone-only Inbox and More hashes display Home instead.
+- Ephemeral terminals show a small marker beside the profile in Home, the agent
+  panel, Workspace agent tabs and switcher, and the phone agent detail view;
+  ordinary terminals have no marker.
 - The phone agent screen shows recent plain-text output, not full scrollback.
   Its rolling buffer can reset on input or truncate older bytes; the live terminal
   remains available separately (`src/cli_agent_orchestrator/services/terminal_service.py:6921`,
@@ -36,6 +39,9 @@
 - Tap the phone bottom bar or open `#/inbox`, `#/more` or `#/new`. Cancel or a
   successful spawn returns by browser Back when New was opened in this page;
   a direct `#/new` link returns to Sessions without adding a history entry.
+- Look beside an ephemeral profile in the Home and agent panel lists, in the
+  Workspace agent tabs or quick switcher (Alt+K, or Ctrl/Cmd+K outside a terminal),
+  and in the phone agent detail view to see its `ephemeral` marker.
 - Open an agent from Home on a phone, or navigate to `#/agent/<terminal-id>`.
   Tabs have their own hash routes.
 - When the terminal waits for an answer and reports `status_generation`, tap a
@@ -66,6 +72,13 @@ Expect four passing test files covering navigation, Inbox loading and failures, 
 From `web/`, run `npm run test:e2e:install` once, then
 `npx playwright test e2e/phone.spec.ts e2e/desktop.spec.ts --project=chromium-390x844 --project=desktop-1280 --project=desktop-1024 --workers=1`.
 Expect phone and desktop Chromium checks to pass against the fixture-backed production build.
+To exercise the ephemeral marker, run:
+
+```bash
+npm --prefix web test -- --run src/test/agent-description-views.test.tsx src/test/agent-detail.test.tsx src/test/workspace-panel.test.tsx
+```
+
+Expect the marker on ephemeral terminal rows only.
 
 ## What usually lies
 

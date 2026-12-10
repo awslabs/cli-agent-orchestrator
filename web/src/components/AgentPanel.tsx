@@ -416,6 +416,7 @@ export function AgentPanel({ openSpawn = false, onSpawnClose }: AgentPanelProps 
                     <StatusBadge status={terminalStatuses[t.id] || null} />
                     <span className="text-xs text-gray-500">{t.provider}</span>
                     {t.agent_profile && <span className="text-xs text-emerald-400">{t.agent_profile}</span>}
+                    {t.ephemeral === true && <span className="text-[10px] text-amber-300">ephemeral</span>}
                   </div>
                   <div className="flex items-center gap-2">
                     <button
