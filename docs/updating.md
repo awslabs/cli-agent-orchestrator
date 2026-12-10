@@ -60,6 +60,13 @@ refuses an upgrade if it cannot make and verify a backup, or if available space
 is less than twice the database file's size. Never use a live file copy as a
 backup: it can omit transactions or WAL data.
 
+Other database-writing entry points check the record before writing, including
+the CLI, gateway and local memory paths. Older CAO 3.x processes, including
+agents' long-lived MCP servers, also refuse ORM reads when the database was
+upgraded by a newer binary. Restart them after upgrading CAO. An in-flight
+write can still pass its check immediately before another process commits a
+new schema version; the guard does not make a check and subsequent write atomic.
+
 If startup refuses a newer, unknown or interrupted migration, stop **every**
 CAO process first. Move `CAO_HOME_DIR/db/cli-agent-orchestrator.db` and any
 matching `-journal`, `-wal` and `-shm` files aside, then copy the indicated backup into
