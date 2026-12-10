@@ -14,6 +14,7 @@ from cli_agent_orchestrator.services.memory_injection_v2 import (
     rank_injection_candidates,
     select_index_candidates,
 )
+from cli_agent_orchestrator.services.memory_provider_import_policy import PROVIDER_IMPORT_MARKER
 from cli_agent_orchestrator.services.settings_service import get_memory_injection_v2_settings
 
 pytestmark = pytest.mark.usefixtures("isolated_memory_db")
@@ -51,7 +52,12 @@ def test_task_ranked_hooks_and_provider_budget():
 
 
 def test_imported_unused_never_appears_in_any_slot():
-    imported = note("imported", "Deploy pipeline", tags="other, provider-import", access_count=0)
+    imported = note(
+        "imported",
+        f"{PROVIDER_IMPORT_MARKER}\nDeploy pipeline",
+        tags="other, provider-import",
+        access_count=0,
+    )
     used = note("used", "Deploy pipeline", tags="provider-import", access_count=1)
     assert imported_unused(imported)
     assert not imported_unused(used)
@@ -1100,6 +1106,7 @@ def test_service_reads_real_scoped_candidates_and_excludes_unused_import(tmp_pat
             key="imported-pipeline",
             tags="provider-import",
             terminal_context=context,
+            _allow_provider_import=True,
         )
     )
     block = service.get_memory_context_v2(context, "Deploy pipeline")

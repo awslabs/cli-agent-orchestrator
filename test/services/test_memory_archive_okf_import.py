@@ -7,6 +7,7 @@ export test file.
 """
 
 import asyncio
+from dataclasses import asdict
 from datetime import datetime, timezone
 
 import pytest
@@ -85,7 +86,121 @@ class TestTargetScopeValidation:
 
 
 class TestRoundTrip:
+    def test_reserved_tag_warning_only_for_written_notes(self, svc, backend, bundle, monkeypatch):
+        _run(svc.store("Existing guidance", scope="global", key="already"))
+        for key in ("already", "bad", "fresh"):
+            _write_topic(
+                bundle, key, f"Distinct {key} guidance", fm_extra='tags: ["provider-import"]\n'
+            )
+        original_validate = svc._validate_store_request
+
+        def validate_store(content, scope, memory_type, key, tags, terminal_context, **kwargs):
+            if key == "bad":
+                raise ValueError("synthetic validation rejection")
+            return original_validate(
+                content, scope, memory_type, key, tags, terminal_context, **kwargs
+            )
+
+        monkeypatch.setattr(svc, "_validate_store_request", validate_store)
+        preview = backend.import_bundle(bundle, "global", "skip", True)
+        result = backend.import_bundle(bundle, "global", "skip", False)
+        preview_data, result_data = asdict(preview), asdict(result)
+        preview_data.pop("dry_run")
+        result_data.pop("dry_run")
+        assert preview_data == result_data
+        assert result.skipped_conflict == result.rejected == result.imported == 1
+        assert result.warnings == {"fresh.md": "reserved provider-import tag removed"}
+
+    @pytest.mark.parametrize("dry_run", [False, True])
+    def test_cross_tier_precheck_keeps_existing_note(
+        self, svc, backend, bundle, monkeypatch, dry_run
+    ):
+        _run(svc.store("Original guidance", scope="global", key="clash"))
+        original = _stored_text(svc, "clash")
+        row_id = _metadata_row(svc, "clash").id
+        _write_topic(bundle, "clash", "New guidance")
+
+        def collision(*args, **kwargs):
+            raise ValueError("cross-tier collision")
+
+        monkeypatch.setattr(svc, "_assert_no_cross_tier_collision", collision)
+        result = backend.import_bundle(bundle, "global", "replace", dry_run)
+        assert result.errors == {"clash.md": "cross-tier collision"}
+        assert _stored_text(svc, "clash") == original
+        assert _metadata_row(svc, "clash").id == row_id
+
+    def test_merge_back_into_import_keeps_provenance_without_removed_warning(self, svc, tmp_path):
+        _run(
+            svc.store(
+                "Imported guidance",
+                scope="global",
+                key="imported",
+                tags="provider-import",
+                _allow_provider_import=True,
+                terminal_context={"provider": "claude_code"},
+            )
+        )
+        bundle = tmp_path / "source-bundle"
+        OkfArchiveBackend(svc).export_bundle("global", None, bundle, False, False)
+        backend = OkfArchiveBackend(svc)
+        preview = backend.import_bundle(bundle, "global", "merge", True)
+        result = backend.import_bundle(bundle, "global", "merge", False)
+        assert preview.warnings == result.warnings == {}
+        assert result.merged == 1
+        assert _metadata_row(svc, "imported").source_provider == "claude_code"
+        assert _metadata_row(svc, "imported").tags == "provider-import"
+
     """Design test 1: export → import into a FRESH base_dir → recallable."""
+
+    @pytest.mark.parametrize("policy", ["skip", "replace"])
+    def test_imported_note_round_trip_strips_reserved_tag(self, tmp_path, policy):
+        source = _make_svc(tmp_path, "source")
+        _run(
+            source.store(
+                "Imported guidance",
+                scope="global",
+                key="imported",
+                tags="provider-import,other",
+                _allow_provider_import=True,
+            )
+        )
+        bundle = tmp_path / "import-bundle"
+        OkfArchiveBackend(source).export_bundle("global", None, bundle, False, False)
+        target = _make_svc(tmp_path, "target")
+        if policy == "replace":
+            _run(target.store("Old guidance", scope="global", key="imported"))
+        backend = OkfArchiveBackend(target)
+        preview = backend.import_bundle(bundle, "global", policy, True)
+        result = backend.import_bundle(bundle, "global", policy, False)
+        preview_data = asdict(preview)
+        result_data = asdict(result)
+        preview_data.pop("dry_run")
+        result_data.pop("dry_run")
+        assert preview_data == result_data
+        assert result.warnings == {"imported.md": "reserved provider-import tag removed"}
+        assert result.replaced == (policy == "replace")
+        assert result.imported == (policy == "skip")
+        assert "Imported guidance" in _stored_text(target, "imported")
+        assert _metadata_row(target, "imported").tags == "other"
+
+    def test_invalid_replacement_keeps_original_and_access_history(self, svc, backend, bundle):
+        _run(svc.store("Original guidance", scope="global", key="clash"))
+        _run(svc.recall(query="Original guidance", scope="global", scan_all=True))
+        before = _stored_text(svc, "clash")
+        row_before = _metadata_row(svc, "clash")
+        row_identity = row_before.id
+        access_count = row_before.access_count
+        _write_topic(
+            bundle, "clash", "Rejected guidance", fm_extra='tags: ["a\\nprovider-import -->"]\n'
+        )
+        preview = backend.import_bundle(bundle, "global", "replace", True)
+        result = backend.import_bundle(bundle, "global", "replace", False)
+        assert preview.rejected == result.rejected == 1
+        assert preview.errors == result.errors
+        assert _stored_text(svc, "clash") == before
+        row_after = _metadata_row(svc, "clash")
+        assert row_after.id == row_identity
+        assert row_after.access_count == access_count
 
     def test_global_round_trip(self, tmp_path):
         src_svc = _make_svc(tmp_path, "src")

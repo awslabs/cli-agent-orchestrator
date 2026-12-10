@@ -39,7 +39,11 @@ from cli_agent_orchestrator.models.memory import (
     SupersededMemory,
 )
 from cli_agent_orchestrator.services import memory_eligibility
-from cli_agent_orchestrator.services.memory_archive.base import ExportReport, ImportReport
+from cli_agent_orchestrator.services.memory_archive.base import (
+    ExportReport,
+    ImportReport,
+    MemoryImportConflict,
+)
 from cli_agent_orchestrator.services.memory_format import (
     TOPIC_HEADER_RE,
     normalize_memory_tags,
@@ -106,6 +110,20 @@ def _topic_header_match(preamble: str) -> Optional[re.Match[str]]:
         ),
         None,
     )
+
+
+def _topic_header_tags(preamble: str) -> Optional[str]:
+    header = _topic_header_match(preamble)
+    if header:
+        return header.group("tags")
+    lines = preamble.splitlines()
+    if not lines:
+        return None
+    header_line = lines[1] if lines[0].startswith("# ") and len(lines) > 1 else lines[0]
+    if not header_line.startswith("<" + "!-- id: "):
+        return None
+    tags_match = re.search(r"\| tags: (.*?) -->", header_line)
+    return tags_match.group(1) if tags_match else None
 
 
 def _version_header_metadata(preamble: str) -> list[tuple[int, re.Match[str]]]:
@@ -983,6 +1001,68 @@ class MemoryService:
 
         return bool(occurred_at_would_clamp(occurred_at, latest_section_at, now))
 
+    def _validate_store_request(
+        self,
+        content: str,
+        scope: str,
+        memory_type: str,
+        key: Optional[str],
+        tags: str,
+        terminal_context: Optional[dict],
+        *,
+        _allow_provider_import: bool = False,
+    ) -> tuple[str, Optional[str], str]:
+        if not _is_memory_enabled():
+            raise MemoryDisabledError(MEMORY_DISABLED_MESSAGE)
+        MemoryScope(scope)
+        MemoryType(memory_type)
+        if scope == MemoryScope.FEDERATED.value:
+            from cli_agent_orchestrator.services.secret_gate import scan_for_secrets
+
+            hit = scan_for_secrets(content)
+            if hit:
+                logger.warning("federated_secret_rejected")
+                raise ValueError(f"federated write rejected: matched credential pattern {hit!r}")
+        from cli_agent_orchestrator.services.memory_scoring import scope_write_allowed
+
+        caller_scope = self.resolve_caller_scope(terminal_context)
+        if not scope_write_allowed(caller_scope, scope):
+            logger.warning(
+                "cross_scope_store_rejected caller=%s target=%s key=%s",
+                caller_scope,
+                scope,
+                key,
+            )
+            raise PermissionError(
+                f"caller scope {caller_scope!r} may not write target scope {scope!r}"
+            )
+        scope_id = self.resolve_scope_id(scope, terminal_context)
+        if scope == MemoryScope.PROJECT.value and scope_id is None:
+            raise ValueError(
+                "Cannot store project-scoped memory without a working "
+                "directory. Pass terminal_context with 'cwd' set."
+            )
+        if scope == MemoryScope.SESSION.value and scope_id is None:
+            raise ValueError(
+                "Cannot store session-scoped memory without a session "
+                "identifier. Pass terminal_context with 'session_name' "
+                "or 'session' set."
+            )
+        if scope == MemoryScope.AGENT.value and scope_id is None:
+            raise ValueError(
+                "Cannot store agent-scoped memory without an agent "
+                "profile. Pass terminal_context with 'agent_profile' set."
+            )
+        key = self.auto_generate_key(content) if key is None else self._sanitize_key(key)
+        tags = normalize_memory_tags(tags)
+        if (
+            not _allow_provider_import
+            and re.search(r"(?<![\w-])provider-import(?![\w-])", tags, re.I)
+            and ("-->" in tags or len(tags.splitlines()) > 1)
+        ):
+            raise ValueError("tags cannot contain a provider-import header marker")
+        return key, scope_id, tags
+
     async def store(
         self,
         content: str,
@@ -995,6 +1075,7 @@ class MemoryService:
         *,
         auto_supersede: bool = True,
         _restore_expected_content: Optional[str] = None,
+        _allow_provider_import: bool = False,
     ) -> Memory:
         """Store or update a memory. Upserts wiki file + index.md.
 
@@ -1021,71 +1102,20 @@ class MemoryService:
         are never automatically superseded.
         ``auto_supersede=False`` skips that step (``restore()`` itself).
         """
-        if not _is_memory_enabled():
-            raise MemoryDisabledError(MEMORY_DISABLED_MESSAGE)
-
-        # Validate
-        MemoryScope(scope)
-        MemoryType(memory_type)
-
-        # Federated writes are credential-gated. The machine-wide shared
-        # tier rejects content matching common secret patterns. The log
-        # line carries the pattern NAME only — never content bytes.
-        if scope == MemoryScope.FEDERATED.value:
-            from cli_agent_orchestrator.services.secret_gate import scan_for_secrets
-
-            hit = scan_for_secrets(content)
-            if hit:
-                # Do not log detector output; emit only a constant event marker.
-                logger.warning("federated_secret_rejected")
-                raise ValueError(f"federated write rejected: matched credential pattern {hit!r}")
-
-        # Store-time cross-scope write guard. A caller may
-        # only write a scope it is authorised for (SCOPE_RANK). The caller
-        # scope defaults to "global" (operator) unless terminal_context sets
-        # an explicit ``caller_scope`` — so existing CLI/operator callers are
-        # unaffected. The rejection log carries no content bytes.
-        from cli_agent_orchestrator.services.memory_scoring import scope_write_allowed
-
-        caller_scope = self.resolve_caller_scope(terminal_context)
-        if not scope_write_allowed(caller_scope, scope):
-            logger.warning(
-                "cross_scope_store_rejected caller=%s target=%s key=%s",
-                caller_scope,
-                scope,
-                key,
-            )
-            raise PermissionError(
-                f"caller scope {caller_scope!r} may not write target scope {scope!r}"
-            )
-
-        scope_id = self.resolve_scope_id(scope, terminal_context)
-        # Non-global scoped memories require a resolvable scope_id for
-        # on-disk isolation. Without it, writes could collapse into a
-        # shared scope directory and leak memories across projects,
-        # sessions, or agents.
-        if scope == MemoryScope.PROJECT.value and scope_id is None:
-            raise ValueError(
-                "Cannot store project-scoped memory without a working "
-                "directory. Pass terminal_context with 'cwd' set."
-            )
-        if scope == MemoryScope.SESSION.value and scope_id is None:
-            raise ValueError(
-                "Cannot store session-scoped memory without a session "
-                "identifier. Pass terminal_context with 'session_name' "
-                "or 'session' set."
-            )
-        if scope == MemoryScope.AGENT.value and scope_id is None:
-            raise ValueError(
-                "Cannot store agent-scoped memory without an agent "
-                "profile. Pass terminal_context with 'agent_profile' set."
-            )
-        if key is None:
-            key = self.auto_generate_key(content)
-        else:
-            key = self._sanitize_key(key)
-
-        tags = normalize_memory_tags(tags)
+        key, scope_id, tags = self._validate_store_request(
+            content,
+            scope,
+            memory_type,
+            key,
+            tags,
+            terminal_context,
+            _allow_provider_import=_allow_provider_import,
+        )
+        from cli_agent_orchestrator.services.memory_provider_import_policy import (
+            PROVIDER_IMPORT_MARKER,
+            has_provider_import_tag,
+            is_provider_import,
+        )
         from cli_agent_orchestrator.services.settings_service import get_vault_config
         from cli_agent_orchestrator.services.vault.binding import (
             NativeBinding,
@@ -1097,6 +1127,8 @@ class MemoryService:
         if vault_config.enabled:
             scope_binding = resolve(scope, scope_id, vault_config=vault_config)
             if isinstance(scope_binding, VaultBinding):
+                if not _allow_provider_import and has_provider_import_tag(tags):
+                    raise ValueError("provider-import is a reserved tag")
                 vault = next(
                     (item for item in vault_config.vaults if item.id == scope_binding.vault_id),
                     None,
@@ -1155,6 +1187,11 @@ class MemoryService:
 
             # Check if topic file already exists (upsert)
             is_update = wiki_path.exists()
+            if _allow_provider_import and is_update:
+                raise MemoryImportConflict("provider import topic already exists")
+            imported_update = False
+            if not is_update and has_provider_import_tag(tags) and not _allow_provider_import:
+                raise ValueError("provider-import is a reserved tag")
             if _restore_expected_content is not None and not is_update:
                 raise MemoryRestoreConflict("topic removed before restore")
             memory_id = str(uuid.uuid4())
@@ -1163,6 +1200,45 @@ class MemoryService:
             if is_update:
                 # Read existing file to get original created_at and id from comment
                 existing_content = wiki_path.read_text(encoding="utf-8")
+                if not _allow_provider_import:
+                    imported_header = _topic_header_match(existing_content.split("\n## ", 1)[0])
+                    from cli_agent_orchestrator.clients.database import MemoryMetadataModel
+
+                    with self._get_db_session() as db:
+                        row = (
+                            db.query(MemoryMetadataModel)
+                            .filter_by(
+                                key=key, scope=scope, scope_id=scope_id, source_kind="native"
+                            )
+                            .first()
+                        )
+                        imported_update = bool(
+                            (
+                                imported_header
+                                and is_provider_import(
+                                    imported_header.group("tags"), existing_content
+                                )
+                                and (row is None or row.source_provider == "claude_code")
+                            )
+                            or (
+                                row
+                                and row.source_provider == "claude_code"
+                                and is_provider_import(row.tags, existing_content)
+                            )
+                        )
+                    if imported_update:
+                        if "-->" in tags or len(tags.splitlines()) > 1:
+                            raise ValueError("imported memory tags cannot contain header breaks")
+                        tags = normalize_memory_tags(
+                            "provider-import,"
+                            + ",".join(
+                                part
+                                for part in tags.split(",")
+                                if part.lower() != "provider-import"
+                            )
+                        )
+                    elif has_provider_import_tag(tags):
+                        raise ValueError("provider-import is a reserved tag")
                 if (
                     _restore_expected_content is not None
                     and existing_content != _restore_expected_content
@@ -1197,6 +1273,8 @@ class MemoryService:
                     f"<!-- id: {memory_id} | scope: {scope} | "
                     f"type: {memory_type} | tags: {tags} -->\n"
                 )
+                if _allow_provider_import:
+                    existing_content += PROVIDER_IMPORT_MARKER + "\n"
             appended = append_section(
                 existing_content,
                 MemoryAppendEntry(content=content, occurred_at=occurred_at, now=now),
@@ -1375,6 +1453,8 @@ class MemoryService:
             if terminal_context:
                 source_provider_in_ctx = terminal_context.get("provider")
                 source_terminal_id_in_ctx = terminal_context.get("terminal_id")
+            if imported_update:
+                source_provider_in_ctx = "claude_code"
             try:
                 self._upsert_metadata(
                     key=key,
@@ -1385,6 +1465,7 @@ class MemoryService:
                     tags=tags,
                     source_provider=source_provider_in_ctx,
                     source_terminal_id=source_terminal_id_in_ctx,
+                    preserve_provenance=imported_update,
                     token_estimate=len(content) // 4,
                     last_compiled_at=last_compiled_at,
                 )
@@ -1424,6 +1505,8 @@ class MemoryService:
         if terminal_context:
             source_provider = terminal_context.get("provider")
             source_terminal_id = terminal_context.get("terminal_id")
+        if imported_update:
+            source_provider = "claude_code"
 
         memory = Memory(
             id=memory_id,
@@ -2516,8 +2599,9 @@ class MemoryService:
 
     @staticmethod
     def _tags_from_file(content: str) -> str:
-        m = re.search(r"\| tags: (.*?) -->", content)
-        return normalize_memory_tags(m.group(1)) if m else ""
+        preamble = content.split("\n## ", 1)[0]
+        tags = _topic_header_tags(preamble)
+        return normalize_memory_tags(tags) if tags is not None else ""
 
     # -------------------------------------------------------------------------
     # Cross-references (See-Also)
@@ -3436,10 +3520,15 @@ class MemoryService:
             policy.is_curator
             or (terminal_context or {}).get("agent_profile") == MEMORY_MANAGER_PROFILE
         ):
+            from cli_agent_orchestrator.services.memory_provider_import_policy import (
+                CuratorImportSource,
+            )
+
             check = memory_eligibility.begin_check(
                 memory_eligibility.EligibilityRequest.from_context(
                     "curated_recall", terminal_context
-                )
+                ),
+                extra_sources=(CuratorImportSource(self),),
             )
         if check is not None:
             results = list(
@@ -3560,10 +3649,15 @@ class MemoryService:
             recall_policy.is_curator
             or (terminal_context or {}).get("agent_profile") == MEMORY_MANAGER_PROFILE
         ):
+            from cli_agent_orchestrator.services.memory_provider_import_policy import (
+                CuratorImportSource,
+            )
+
             check = memory_eligibility.begin_check(
                 memory_eligibility.EligibilityRequest.from_context(
                     "curated_recall", terminal_context
-                )
+                ),
+                extra_sources=(CuratorImportSource(self),),
             )
         eligibility_kwargs: dict[str, Any] = {"eligibility": check} if check is not None else {}
 
@@ -3898,7 +3992,11 @@ class MemoryService:
         request = memory_eligibility.EligibilityRequest.from_context(
             "injected_context", terminal_context
         )
-        check = memory_eligibility.begin_check(request)
+        from cli_agent_orchestrator.services.memory_provider_import_policy import (
+            CuratorImportSource,
+        )
+
+        check = memory_eligibility.begin_check(request, extra_sources=(CuratorImportSource(self),))
         if superseded_failed:
             if check is None:
                 check = memory_eligibility.EligibilityCheck(request, [])
@@ -4397,7 +4495,25 @@ class MemoryService:
         if record_access:
             # Best-effort access_count increment (non-blocking).
             try:
-                self._increment_access_count(sliced)
+                reinforced = sliced
+                if eligibility is not None and eligibility.request.purpose == "curated_recall":
+                    from cli_agent_orchestrator.services.memory_provider_import_policy import (
+                        has_provider_import_tag,
+                        is_provider_import,
+                    )
+
+                    reinforced = []
+                    for memory in sliced:
+                        if not has_provider_import_tag(memory.tags):
+                            reinforced.append(memory)
+                            continue
+                        try:
+                            content = Path(memory.file_path).read_text(encoding="utf-8")
+                        except (OSError, UnicodeError, TypeError):
+                            continue
+                        if not is_provider_import(memory.tags, content):
+                            reinforced.append(memory)
+                self._increment_access_count(reinforced)
             except Exception as e:  # noqa: BLE001 — non-blocking promise
                 logger.warning(
                     "memory_increment_failed attempted=%d scope=%s",
@@ -5305,8 +5421,11 @@ class MemoryService:
         memory_id = id_match.group(1) if id_match else str(uuid.uuid4())
 
         # Extract tags from comment
-        tags_match = re.search(r"\| tags: (.*?) -->", file_content)
-        tags = normalize_memory_tags(tags_match.group(1)) if tags_match else entry.get("tags", "")
+        preamble = file_content.split("\n## ", 1)[0]
+        header_tags = _topic_header_tags(preamble)
+        tags = (
+            normalize_memory_tags(header_tags) if header_tags is not None else entry.get("tags", "")
+        )
 
         # Extract scope from comment
         scope_match = re.search(r"scope: (\S+)", file_content)
@@ -5785,6 +5904,10 @@ class MemoryService:
         if not _is_memory_enabled():
             return ""
 
+        from cli_agent_orchestrator.services.memory_provider_import_policy import (
+            eligible_for_start_note,
+        )
+
         if candidate_limit is None:
             candidate_limit = MEMORY_MAX_PER_SCOPE
 
@@ -5962,7 +6085,9 @@ class MemoryService:
                     memory = parse_indexed_candidate(self, resolved_wiki, file_content, entry)
                 else:
                     memory = self._parse_wiki_file(resolved_wiki, file_content, entry)
-                if memory:
+                if memory and eligible_for_start_note(
+                    self, memory, self._effective_scope_id(memory)
+                ):
                     scope_memories.append(memory)
                     if check is not None and len(scope_memories) >= candidate_limit:
                         break
@@ -6070,7 +6195,12 @@ class MemoryService:
                         )
                     else:
                         related_mem = self._load_related_memory(rk, scope_val, scope_id)
-                    if related_mem is None:
+                    if related_mem is None or (
+                        source_kind == "native"
+                        and not eligible_for_start_note(
+                            self, related_mem, self._effective_scope_id(related_mem)
+                        )
+                    ):
                         continue
                     related_mem.is_related = True  # transient render label
                     scope_memories.append(related_mem)
