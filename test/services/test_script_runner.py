@@ -2762,3 +2762,282 @@ async def test_prepared_drive_rejects_durable_generation_advance_without_spawnin
     row = workflow_journal.get_run(run_id)
     assert row is not None and row.state == RunState.CANCELLED.value and row.generation == "2"
     assert run_id not in script_runner._active_drives
+
+
+@pytest.mark.asyncio
+async def test_prepared_drive_defers_to_resume_holding_active_drives_before_registry_swap(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+):
+    """F1: if a concurrent resume has already claimed _active_drives (Gate 2) but not yet
+    swapped run_registry while a queued attempt awaits get_run, the queued attempt must
+    settle locally as CANCELLED without spawning, writing the journal, or discarding
+    the resume's _active_drives claim."""
+    import threading
+
+    run_id = "prepared-resume-active-drives-window"
+    source = "print('should never run')\n"
+    _seed_script_run(run_id)
+    record = _make_record(run_id, process=None, generation="1")
+    script_runner.run_registry[run_id] = record
+
+    real_get_run = workflow_journal.get_run
+    entered_get_run = asyncio.Event()
+    release_get_run = threading.Event()
+    loop = asyncio.get_running_loop()
+
+    def _blocking_get_run(rid: str):
+        row = real_get_run(rid)
+        if rid == run_id:
+            loop.call_soon_threadsafe(entered_get_run.set)
+            assert release_get_run.wait(timeout=2.0)
+        return row
+
+    counts = {"spawn": 0, "stage": 0}
+
+    async def _fail_spawn(*args, **kwargs):
+        counts["spawn"] += 1
+        raise AssertionError("superseded attempt must not spawn alongside resume")
+
+    def _fail_stage(*args, **kwargs):
+        counts["stage"] += 1
+        raise AssertionError("superseded attempt must not stage snapshot")
+
+    monkeypatch.setattr(workflow_journal, "get_run", _blocking_get_run)
+    monkeypatch.setattr(script_runner.asyncio, "create_subprocess_exec", _fail_spawn)
+    monkeypatch.setattr(script_runner, "_materialize_snapshot", _fail_stage)
+
+    env = build_env(run_id, "1", {})
+    task = asyncio.create_task(
+        run_script_workflow_prepared(
+            record, source=source, env=env, working_directory=str(tmp_path)
+        )
+    )
+    await asyncio.wait_for(entered_get_run.wait(), timeout=2.0)
+
+    # Simulate resume_script_run passing Gate 2 and claiming _active_drives before
+    # swapping run_registry[run_id].
+    script_runner._active_drives.add(run_id)
+    try:
+        release_get_run.set()
+        result = await asyncio.wait_for(task, timeout=2.0)
+
+        assert counts == {"spawn": 0, "stage": 0}
+        assert result.state == RunState.CANCELLED and result.kind == "cancelled"
+        # Must NOT discard the concurrent resume's _active_drives claim or overwrite journal.
+        assert run_id in script_runner._active_drives
+        row = real_get_run(run_id)
+        assert row is not None and row.state == RunState.RUNNING.value and row.generation == "1"
+    finally:
+        script_runner._active_drives.discard(run_id)
+
+
+@pytest.mark.asyncio
+async def test_prepared_drive_observes_cancel_arriving_during_journal_read(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+):
+    """F2: a cancellation that arrives while get_run is in flight (after reading a still-RUNNING
+    row) must be observed by the synchronous post-await live recheck before staging or spawning."""
+    import threading
+
+    run_id = "prepared-cancel-during-get-run"
+    source = "print('should never run')\n"
+    _seed_script_run(run_id)
+    record = _make_record(run_id, process=None, generation="1")
+    script_runner.run_registry[run_id] = record
+
+    real_get_run = workflow_journal.get_run
+    entered_get_run = asyncio.Event()
+    release_get_run = threading.Event()
+    loop = asyncio.get_running_loop()
+
+    def _blocking_get_run(rid: str):
+        # Reads RUNNING row BEFORE cancellation occurs.
+        row = real_get_run(rid)
+        if rid == run_id:
+            loop.call_soon_threadsafe(entered_get_run.set)
+            assert release_get_run.wait(timeout=2.0)
+        return row
+
+    counts = {"spawn": 0, "stage": 0}
+
+    async def _fail_spawn(*args, **kwargs):
+        counts["spawn"] += 1
+        raise AssertionError("mid-check cancelled attempt must not spawn")
+
+    def _fail_stage(*args, **kwargs):
+        counts["stage"] += 1
+        raise AssertionError("mid-check cancelled attempt must not stage snapshot")
+
+    monkeypatch.setattr(workflow_journal, "get_run", _blocking_get_run)
+    monkeypatch.setattr(script_runner.asyncio, "create_subprocess_exec", _fail_spawn)
+    monkeypatch.setattr(script_runner, "_materialize_snapshot", _fail_stage)
+
+    env = build_env(run_id, "1", {})
+    task = asyncio.create_task(
+        run_script_workflow_prepared(
+            record, source=source, env=env, working_directory=str(tmp_path)
+        )
+    )
+    await asyncio.wait_for(entered_get_run.wait(), timeout=2.0)
+
+    # Cancel arrives on the event loop AFTER pre-await check and AFTER get_run read RUNNING.
+    record.cancelled = True
+    release_get_run.set()
+    result = await asyncio.wait_for(task, timeout=2.0)
+
+    assert counts == {"spawn": 0, "stage": 0}
+    assert result.state == RunState.CANCELLED and result.kind == "cancelled"
+    row = real_get_run(run_id)
+    assert row is not None and row.state == RunState.CANCELLED.value
+    assert run_id not in script_runner._active_drives
+
+
+@pytest.mark.asyncio
+async def test_prepared_drive_rejects_same_generation_journal_cancelled_without_writes(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+):
+    """F2/F3: when the live record is unflagged at generation '1' but the durable journal
+    already records CANCELLED at the same generation '1', run_script_workflow_prepared must
+    settle locally with zero spawns and zero redundant journal writes."""
+    from cli_agent_orchestrator.services import workflow_service
+
+    run_id = "prepared-same-gen-journal-cancelled"
+    source = "print('should never run')\n"
+    _seed_script_run(run_id)
+    workflow_journal.update_run_state(run_id, RunState.CANCELLED.value, "2026-12-10T00:00:00Z")
+
+    record = _make_record(run_id, process=None, generation="1")
+    script_runner.run_registry[run_id] = record
+
+    counts = {"spawn": 0, "stage": 0, "gen_write": 0, "state_write": 0}
+
+    async def _fail_spawn(*args, **kwargs):
+        counts["spawn"] += 1
+        raise AssertionError("journal-cancelled attempt must not spawn")
+
+    def _fail_stage(*args, **kwargs):
+        counts["stage"] += 1
+        raise AssertionError("journal-cancelled attempt must not stage snapshot")
+
+    def _fail_gen_write(*args, **kwargs):
+        counts["gen_write"] += 1
+        raise AssertionError("already-settled cancel must not rewrite generation")
+
+    def _fail_state_write(*args, **kwargs):
+        counts["state_write"] += 1
+        raise AssertionError("already-settled cancel must not rewrite state")
+
+    monkeypatch.setattr(script_runner.asyncio, "create_subprocess_exec", _fail_spawn)
+    monkeypatch.setattr(script_runner, "_materialize_snapshot", _fail_stage)
+    monkeypatch.setattr(workflow_service, "update_run_generation", _fail_gen_write)
+    monkeypatch.setattr(workflow_journal, "update_run_state", _fail_state_write)
+
+    env = build_env(run_id, "1", {})
+    result = await run_script_workflow_prepared(
+        record, source=source, env=env, working_directory=str(tmp_path)
+    )
+
+    assert counts == {"spawn": 0, "stage": 0, "gen_write": 0, "state_write": 0}
+    assert result.state == RunState.CANCELLED and result.kind == "cancelled"
+    assert record.cancelled is True and record.state == RunState.CANCELLED
+    assert run_id not in script_runner._active_drives
+
+
+@pytest.mark.asyncio
+async def test_prepared_drive_queued_cancel_skips_redundant_generation_write_and_fences_settle(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+):
+    """F3: (a) once cancel_script_run has persisted gen '2' + CANCELLED, the waking stale
+    prepared task performs zero update_run_generation writes (cannot revert a concurrent
+    resume's gen '3' bump); (b) when the journal row is not yet CANCELLED, settling holds
+    _active_drives across _finalize so Gate 2 fences out concurrent resumes."""
+    from cli_agent_orchestrator.services import workflow_service
+
+    # Part A: cancel_script_run already persisted gen 2 + CANCELLED -> 0 journal writes on wake.
+    run_id_a = "prepared-no-gen-rollback"
+    source = "print('should never run')\n"
+    _seed_script_run(run_id_a)
+    record_a = _make_record(run_id_a, process=None, generation="1")
+    script_runner.run_registry[run_id_a] = record_a
+    monkeypatch.setattr(script_runner, "_reconcile_orphans", _noop_sweep)
+    await cancel_script_run(record_a)
+
+    gen_writes: List[str] = []
+    real_update_gen = workflow_service.update_run_generation
+
+    def _spy_gen(rid: str, gen: str):
+        gen_writes.append(f"{rid}:{gen}")
+        return real_update_gen(rid, gen)
+
+    monkeypatch.setattr(workflow_service, "update_run_generation", _spy_gen)
+    result_a = await run_script_workflow_prepared(
+        record_a, source=source, env=build_env(run_id_a, "1", {}), working_directory=str(tmp_path)
+    )
+    assert result_a.state == RunState.CANCELLED
+    assert gen_writes == []
+
+    # Part B: live record cancelled while durable row is still RUNNING -> _finalize runs
+    # with _active_drives claimed (blocking Gate 2) and releases it on exit.
+    run_id_b = "prepared-fenced-settle"
+    _seed_script_run(run_id_b)
+    record_b = _make_record(run_id_b, process=None, generation="1")
+    record_b.cancelled = True
+    script_runner.run_registry[run_id_b] = record_b
+
+    observed_active_during_finalize: List[bool] = []
+    real_finalize = script_runner._finalize
+
+    async def _spy_finalize(rec, **kwargs):
+        observed_active_during_finalize.append(rec.run_id in script_runner._active_drives)
+        return await real_finalize(rec, **kwargs)
+
+    monkeypatch.setattr(script_runner, "_finalize", _spy_finalize)
+    result_b = await run_script_workflow_prepared(
+        record_b, source=source, env=build_env(run_id_b, "1", {}), working_directory=str(tmp_path)
+    )
+    assert result_b.state == RunState.CANCELLED
+    assert observed_active_during_finalize == [True]
+    assert run_id_b not in script_runner._active_drives
+    row_b = workflow_journal.get_run(run_id_b)
+    assert row_b is not None and row_b.state == RunState.CANCELLED.value
+
+
+@pytest.mark.asyncio
+async def test_prepared_drive_corrupt_durable_generation_fails_closed_to_cancelled(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+):
+    """F8: an unparseable non-integer durable generation must fail closed and settle the
+    journal row to CANCELLED rather than treating it as superseded and leaving it RUNNING."""
+    from cli_agent_orchestrator.services.workflow_service import update_run_generation
+
+    run_id = "prepared-corrupt-gen"
+    source = "print('should never run')\n"
+    _seed_script_run(run_id)
+    update_run_generation(run_id, "not-an-int")
+
+    record = _make_record(run_id, process=None, generation="1")
+    script_runner.run_registry[run_id] = record
+
+    counts = {"spawn": 0, "stage": 0}
+
+    async def _fail_spawn(*args, **kwargs):
+        counts["spawn"] += 1
+        raise AssertionError("corrupt generation must not spawn")
+
+    def _fail_stage(*args, **kwargs):
+        counts["stage"] += 1
+        raise AssertionError("corrupt generation must not stage snapshot")
+
+    monkeypatch.setattr(script_runner.asyncio, "create_subprocess_exec", _fail_spawn)
+    monkeypatch.setattr(script_runner, "_materialize_snapshot", _fail_stage)
+
+    env = build_env(run_id, "1", {})
+    result = await run_script_workflow_prepared(
+        record, source=source, env=env, working_directory=str(tmp_path)
+    )
+
+    assert counts == {"spawn": 0, "stage": 0}
+    assert result.state == RunState.CANCELLED and result.kind == "cancelled"
+    row = workflow_journal.get_run(run_id)
+    assert row is not None and row.state == RunState.CANCELLED.value
+    assert run_id not in script_runner._active_drives
