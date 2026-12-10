@@ -214,6 +214,8 @@ def test_fake_llm_compilation_preserves_one_kind_and_clean_rule_body(
         topic, topic.read_text(), {"key": "compiled-rule", "scope": "global"}
     )
     assert parsed.content == "Rule one. Rule two."
+    recalled = asyncio.run(service.recall(query="Rule one", scope="global"))
+    assert recalled[0].content == "Rule one. Rule two."
     rules = (
         _ruling_block(service, tmp_path, monkeypatch)
         .split("## Standing rules")[-1]
