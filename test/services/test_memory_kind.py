@@ -229,6 +229,20 @@ def test_unknown_kind_refused_without_writing(service):
     assert not service.get_wiki_path("global", None, "topic").exists()
 
 
+@pytest.mark.parametrize("kind", ["fact", "ruling", "state", "command"])
+def test_vault_mapped_store_refuses_any_explicit_kind(service, tmp_path, monkeypatch, kind):
+    from test.fixtures.vault_factory import build_vault_fixture
+
+    from cli_agent_orchestrator.services.vault.config import VaultConfig
+
+    vault = build_vault_fixture(tmp_path).vault
+    monkeypatch.setattr(
+        settings_service, "get_vault_config", lambda: VaultConfig(enabled=True, vaults=[vault])
+    )
+    with pytest.raises(ValueError, match="kind"):
+        asyncio.run(service.store("Vault note", scope="global", key="vault-explicit", kind=kind))
+
+
 def test_state_never_in_v2_hooks_neighbours_or_lessons():
     state = note("state", "state")
     primary = note("primary", None)

@@ -1099,6 +1099,7 @@ class MemoryService:
             key = self._sanitize_key(key)
 
         tags = normalize_memory_tags(tags)
+        validate_kind(kind)
         from cli_agent_orchestrator.services.settings_service import get_vault_config
         from cli_agent_orchestrator.services.vault.binding import (
             NativeBinding,
@@ -1110,6 +1111,8 @@ class MemoryService:
         if vault_config.enabled:
             scope_binding = resolve(scope, scope_id, vault_config=vault_config)
             if isinstance(scope_binding, VaultBinding):
+                if kind is not None:
+                    raise ValueError("vault-mapped memories do not support kind; omit kind")
                 vault = next(
                     (item for item in vault_config.vaults if item.id == scope_binding.vault_id),
                     None,
@@ -1152,7 +1155,6 @@ class MemoryService:
             append_section,
         )
 
-        validate_kind(kind)
         explicit_ruling = kind == "ruling"
         wiki_path = self.get_wiki_path(scope, scope_id, key)
         wiki_path.parent.mkdir(parents=True, exist_ok=True)
