@@ -24,6 +24,8 @@ CLI
 * ``--ignore-file``  default ``<repo>/.github/dependency-security/trivyignore.yaml``; a missing
   file means no entries. Only this script reads it: Trivy runs with its ignore file disabled
   (``--ignorefile /dev/null``) and the file's name is not one Trivy auto-loads.
+  The gate also validates stage B suppressions in ``tui/deny.toml`` and the root
+  ``.trivyignore.yaml`` when present; annotations use comments for their added date.
 * ``--shipped-set``  read this ``shipped-set.json`` instead of running the producers
   (tests and local proof). It is validated exactly like producer output.
 * ``--today``        override the date used for expiry (tests only).
@@ -165,6 +167,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import tomllib
 from collections import deque
 from datetime import date, datetime, timezone
 from pathlib import Path
@@ -436,6 +439,7 @@ def scan(
     hashes = {}
     today = today or datetime.now(timezone.utc).date()
     try:
+        check_stage_b_ignores(root, today)
         inputs = tracked_inputs(root)
         expected = {
             path.as_posix(): LOCKFILES[path.name] for path in inputs if path.name in LOCKFILES
@@ -1177,6 +1181,100 @@ def _as_date(value: object, field: str, position: str) -> date:
     raise IgnoreFileError(f"{position}: {field} must be an ISO date (YYYY-MM-DD)")
 
 
+def _check_ignore_dates(
+    added: object, expiry: object, today: date, position: str
+) -> tuple[date, date]:
+    added_date = _as_date(added, "added", position)
+    expiry_date = _as_date(expiry, "expired_at", position)
+    if added_date > today:
+        raise IgnoreFileError(f"{position}: added is in the future")
+    if expiry_date <= added_date:
+        raise IgnoreFileError(f"{position}: expired_at must be after added")
+    if (expiry_date - added_date).days > IGNORE_MAX_DAYS:
+        raise IgnoreFileError(f"{position}: expired_at exceeds the {IGNORE_MAX_DAYS}-day limit")
+    if (expiry_date - today).days > IGNORE_MAX_DAYS:
+        raise IgnoreFileError(f"{position}: expired_at exceeds {IGNORE_MAX_DAYS} days from today")
+    return added_date, expiry_date
+
+
+def check_stage_b_ignores(root: Path, today: date) -> None:
+    """Validate stage B annotations without adding keys unsupported by cargo-deny/Trivy."""
+    deny_path = root / "tui" / "deny.toml"
+    if deny_path.is_file():
+        try:
+            text = deny_path.read_text(encoding="utf-8")
+            configured = tomllib.loads(text).get("advisories", {}).get("ignore", [])
+        except (OSError, UnicodeError, ValueError) as exc:
+            raise IgnoreFileError(f"tui/deny.toml: unreadable: {exc}") from exc
+        if not isinstance(configured, list) or any(
+            not isinstance(item, str) for item in configured
+        ):
+            raise IgnoreFileError("tui/deny.toml: advisories.ignore must be a list of IDs")
+        section = re.search(r"(?ms)^\[advisories\]\s*\n(.*?)(?=^\[|\Z)", text)
+        ignore = re.search(r"(?ms)^ignore\s*=\s*\[(.*?)\]", section.group(1)) if section else None
+        if configured and ignore is None:
+            raise IgnoreFileError("tui/deny.toml: missing dated ignore entries")
+        entries = []
+        if ignore:
+            marker = None
+            for line in ignore.group(1).splitlines():
+                stripped = line.strip()
+                if not stripped:
+                    continue
+                if stripped.startswith("#"):
+                    marker = re.fullmatch(r"# added: (\S+) expired_at: (\S+)", stripped)
+                    continue
+                match = re.fullmatch(r'"([^"]+)",?\s*(?:#.*)?', stripped)
+                if not match or not marker:
+                    raise IgnoreFileError("tui/deny.toml: each ignore needs added and expired_at")
+                entries.append(match.group(1))
+                _check_ignore_dates(marker.group(1), marker.group(2), today, match.group(1))
+                marker = None
+        if entries != configured:
+            raise IgnoreFileError("tui/deny.toml: each ignore needs added and expired_at")
+
+    trivy_path = root / ".trivyignore.yaml"
+    if trivy_path.is_file():
+        try:
+            import yaml
+
+            text = trivy_path.read_text(encoding="utf-8")
+            document = yaml.safe_load(text)
+        except (OSError, UnicodeError, yaml.YAMLError) as exc:
+            raise IgnoreFileError(f".trivyignore.yaml: unreadable: {exc}") from exc
+        if (
+            not isinstance(document, dict)
+            or set(document) != {"vulnerabilities"}
+            or not isinstance(document["vulnerabilities"], list)
+        ):
+            raise IgnoreFileError(".trivyignore.yaml: vulnerabilities must be a list")
+        annotations = []
+        marker = None
+        for line in text.splitlines():
+            stripped = line.strip()
+            if stripped.startswith("#"):
+                marker = re.fullmatch(r"# added: (\S+)", stripped)
+            elif stripped.startswith("- id:"):
+                annotations.append(marker.group(1) if marker else None)
+                marker = None
+            elif stripped:
+                marker = None
+        records = document["vulnerabilities"]
+        if len(records) != len(annotations):
+            raise IgnoreFileError(".trivyignore.yaml: each vulnerability needs an added comment")
+        for record, added in zip(records, annotations):
+            if not isinstance(record, dict) or not added:
+                raise IgnoreFileError(".trivyignore.yaml: each vulnerability needs added")
+            if set(record) - {"id", "statement", "expired_at", "purl", "paths"}:
+                raise IgnoreFileError(".trivyignore.yaml: unsupported vulnerability fields")
+            identifier = record.get("id")
+            if not isinstance(identifier, str) or not identifier.strip():
+                raise IgnoreFileError(".trivyignore.yaml: missing id")
+            if not isinstance(record.get("statement"), str) or not record["statement"].strip():
+                raise IgnoreFileError(f"{identifier}: missing statement")
+            _check_ignore_dates(added, record.get("expired_at"), today, identifier)
+
+
 def load_ignore_file(path: Path, today: date) -> list[dict]:
     """Validate and return entries (each gains ``state``: ``valid`` or ``expired``).
 
@@ -1215,25 +1313,7 @@ def load_ignore_file(path: Path, today: date) -> list[dict]:
             raise IgnoreFileError(f"{position}: id and statement must be strings")
         if not isinstance(record["url"], str) or not record["url"].startswith("https://"):
             raise IgnoreFileError(f"{position}: url must be an https URL")
-        added = _as_date(record["added"], "added", position)
-        expires = _as_date(record["expired_at"], "expired_at", position)
-        if added > today:
-            raise IgnoreFileError(
-                f"{position}: added {added.isoformat()} is in the future; an entry cannot be "
-                "back-dated to stretch the 14-day limit"
-            )
-        if expires <= added:
-            raise IgnoreFileError(f"{position}: expired_at must be after added")
-        if (expires - added).days > IGNORE_MAX_DAYS:
-            raise IgnoreFileError(
-                f"{position}: expired_at is {(expires - added).days} days after added; "
-                f"the limit is {IGNORE_MAX_DAYS}"
-            )
-        if (expires - today).days > IGNORE_MAX_DAYS:
-            raise IgnoreFileError(
-                f"{position}: expired_at is {(expires - today).days} days from today; "
-                f"the limit is {IGNORE_MAX_DAYS}"
-            )
+        added, expires = _check_ignore_dates(record["added"], record["expired_at"], today, position)
         paths = record.get("paths")
         purl = record.get("purl")
         if paths is not None and (

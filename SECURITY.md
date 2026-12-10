@@ -194,7 +194,16 @@ project that ships code means adding a producer and a policy entry. Build locall
 
 A shipped finding with no fix can be accepted for at most 14 days in
 [`.github/dependency-security/trivyignore.yaml`](.github/dependency-security/trivyignore.yaml).
-Each entry needs `id`, an https `url`, a reachability `statement`, `added`, `expired_at` and
+Stage B suppressions live in `tui/deny.toml` (`[advisories].ignore`) and, if present,
+the root `.trivyignore.yaml` used by the `security` job. The same 14-day window
+applies to every entry in all three files. Cargo-deny rejects unknown keys: put
+`# added: YYYY-MM-DD expired_at: YYYY-MM-DD` immediately before each advisory
+ID in its `ignore` array. In the root Trivy file, put `# added: YYYY-MM-DD`
+immediately before each `- id:` and use Trivy's `expired_at` and `statement`
+fields on that entry. `scripts/dependency_security.py` validates both stage B
+files as well as its own stage C file; see the proposed security-job step when
+enabling a root Trivy ignore file (the current root-ignore guard rejects it).
+Each stage C entry needs `id`, an https `url`, a reachability `statement`, `added`, `expired_at` and
 a scope: `paths` (lockfiles) or `purl` (`pkg:npm/<name>[@<version>]`); an entry scoped to
 nothing is rejected. The window is checked against the YAML `added` (not in the future) and
 against the date the entry first appeared in the base branch's history of the file; a
