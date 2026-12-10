@@ -1,7 +1,10 @@
 import asyncio
 import contextvars
 import hashlib
+import os
 import sqlite3
+import subprocess
+import sys
 import threading
 from concurrent.futures import ThreadPoolExecutor
 
@@ -41,6 +44,42 @@ def _stamp_future(path):
             "INSERT INTO cao_schema_migrations VALUES (2, 'future', 'applied', "
             "'future-writer', 'now', 'now', NULL)"
         )
+
+
+def test_production_engine_checks_current_and_future_schema(tmp_path):
+    script = """
+import sqlite3
+from cli_agent_orchestrator import constants
+from cli_agent_orchestrator.clients import database, schema_migrations
+
+with sqlite3.connect(constants.DATABASE_FILE) as connection:
+    connection.execute(schema_migrations.CREATE_RECORD)
+    connection.execute(
+        "INSERT INTO cao_schema_migrations VALUES "
+        "(1, 'baseline_2_5', 'applied', '3.0', 'now', 'now', NULL)"
+    )
+with database.engine.connect() as connection:
+    connection.exec_driver_sql("SELECT 1")
+with sqlite3.connect(constants.DATABASE_FILE) as connection:
+    connection.execute(
+        "INSERT INTO cao_schema_migrations VALUES "
+        "(2, 'future', 'applied', 'future-writer', 'now', 'now', NULL)"
+    )
+try:
+    with database.engine.connect() as connection:
+        connection.exec_driver_sql("SELECT 1")
+except schema_migrations.SchemaTooNewError:
+    pass
+else:
+    raise AssertionError("production engine accepted a future schema")
+"""
+    subprocess.run(
+        [sys.executable, "-c", script],
+        env={**os.environ, "CAO_HOME_DIR": str(tmp_path)},
+        check=True,
+        capture_output=True,
+        text=True,
+    )
 
 
 @pytest.mark.parametrize(
