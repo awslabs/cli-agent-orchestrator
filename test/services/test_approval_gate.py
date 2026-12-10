@@ -19,10 +19,12 @@ Four carry the unit's load:
 """
 
 import json
+import sqlite3
 
 import pytest
 
 from cli_agent_orchestrator.services import approval_gate, approval_store, settings_service
+from cli_agent_orchestrator.clients.schema_migrations import SchemaTooNewError
 from cli_agent_orchestrator.services.approval_gate import (
     PlanApprovalRequiredError,
     PlanIdentityUnavailableError,
@@ -187,17 +189,16 @@ def test_a_store_fault_is_not_reported_as_a_missing_approval(enforcement_on, mon
     assert "Approve this plan identifier" not in message
 
 
-def test_a_database_error_refuses_rather_than_permits(enforcement_on, monkeypatch):
+@pytest.mark.parametrize("fault", [sqlite3.OperationalError, SchemaTooNewError])
+def test_a_database_error_refuses_rather_than_permits(enforcement_on, monkeypatch, fault):
     """A store fault refuses rather than permits — the fail-closed posture is preserved.
 
     The refusal is now a distinct :class:`PlanApprovalUnavailableError` (issue #696) rather than
     :class:`PlanApprovalRequiredError`, but it is still a refusal: an unreadable store never admits
     a run.
     """
-    import sqlite3
-
     def unreadable_store(*_args, **_kwargs):
-        raise sqlite3.OperationalError("database is locked")
+        raise fault("database is locked")
 
     monkeypatch.setattr(approval_store, "_connect", unreadable_store)
     with pytest.raises(approval_gate.PlanApprovalUnavailableError):

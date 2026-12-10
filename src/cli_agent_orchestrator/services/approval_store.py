@@ -38,6 +38,7 @@ from datetime import datetime, timezone
 from typing import Optional
 
 from cli_agent_orchestrator.clients.database import _migrate_workflow_plan_approval
+from cli_agent_orchestrator.clients.schema_migrations import SchemaError
 from cli_agent_orchestrator.constants import DATABASE_FILE
 from cli_agent_orchestrator.utils.sqlite_connection import closing_transaction
 
@@ -111,7 +112,7 @@ def approval_state(plan_id: str) -> str:
             row = conn.execute(
                 "SELECT 1 FROM workflow_plan_approval WHERE plan_id = ?", (plan_id,)
             ).fetchone()
-    except sqlite3.Error:
+    except (sqlite3.Error, SchemaError):
         # A database fault is not "no approval". UNKNOWN keeps the run fail-closed (the gate refuses)
         # while preserving that the cause was a store the gate could not read, not a missing approval.
         return UNKNOWN
@@ -135,7 +136,7 @@ def get_approval(plan_id: str) -> Optional[PlanApproval]:
                 "SELECT plan_id, approved_at, approved_by FROM workflow_plan_approval WHERE plan_id = ?",
                 (plan_id,),
             ).fetchone()
-    except sqlite3.Error:
+    except (sqlite3.Error, SchemaError):
         return None
     if row is None:
         return None

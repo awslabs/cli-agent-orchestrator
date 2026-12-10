@@ -17,6 +17,7 @@ import pytest
 
 from cli_agent_orchestrator import constants
 from cli_agent_orchestrator.clients import database as database_client
+from cli_agent_orchestrator.clients.schema_migrations import SchemaTooNewError
 from cli_agent_orchestrator.services import approval_store
 
 
@@ -141,6 +142,16 @@ def test_a_store_fault_is_unknown_not_absent(db_path, monkeypatch):
     assert approval_store.approval_state("plan-v1:anything") == approval_store.UNKNOWN
     # The boolean view stays fail-closed: a fault is not permission.
     assert approval_store.is_approved("plan-v1:anything") is False
+
+
+def test_a_schema_refusal_is_unknown_and_diagnostic_lookup_is_total(db_path, monkeypatch):
+    def unavailable_store(*_args, **_kwargs):
+        raise SchemaTooNewError("future schema")
+
+    monkeypatch.setattr(approval_store, "_connect", unavailable_store)
+    assert approval_store.approval_state("plan-v1:anything") == approval_store.UNKNOWN
+    assert approval_store.is_approved("plan-v1:anything") is False
+    assert approval_store.get_approval("plan-v1:anything") is None
 
 
 # ---------------------------------------------------------------------------
