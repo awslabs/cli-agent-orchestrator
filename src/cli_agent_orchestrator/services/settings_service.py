@@ -112,6 +112,7 @@ def _load_result() -> Tuple[Dict[str, Any], bool]:
 
 EPHEMERAL_DEFAULTS = {
     "enabled": False,
+    "allow_runtime_in_workflows": False,
     "allowed_providers": ["claude_code"],
     "max_brief_bytes": 8192,
     "pending_ttl_seconds": 900,

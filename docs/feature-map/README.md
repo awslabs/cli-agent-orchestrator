@@ -73,7 +73,7 @@ first, then sessions and delegation, then the rest, and finally an end-to-end jo
 | 8 | workflows | `cao workflow` | to come |
 | 9 | flows-and-schedule | `cao schedule` | to come |
 | 10 | memory-and-graph | `cao memory`, the vault | to come |
-| 11 | ephemeral-agents | | to come |
+| 11 | [ephemeral-agents](ephemeral-agents.md) | `create_ephemeral_agent`, `POST /ephemeral-agents`, `ephemeral.*` | [Drive](ephemeral-agents.md#how-to-drive-it) |
 | 12 | agent-plugins-and-skills | `cao skills` | to come |
 | 13 | fleet-and-remote | `cao fleet`, `cao worker` | to come |
 | 14 | [web-ui-tui-and-ag-ui](web-ui-tui-and-ag-ui.md) | phone agent screen, `/terminals/{id}/answer` | [Drive](web-ui-tui-and-ag-ui.md#how-to-drive-it) |
