@@ -4,15 +4,23 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 
 const fit = vi.fn()
+const focused = vi.fn()
 vi.mock('@xterm/xterm', () => ({
   Terminal: class {
     rows = 24
     cols = 80
     options: Record<string, unknown> = {}
     loadAddon() {}
-    open() {}
+    element: HTMLElement | undefined
+    open(host: HTMLElement) {
+      this.element = document.createElement('div')
+      const screen = document.createElement('div')
+      screen.className = 'xterm-screen'
+      this.element.appendChild(screen)
+      host.appendChild(this.element)
+    }
     write() {}
-    focus() {}
+    focus() { focused() }
     dispose() {}
     onSelectionChange() {}
     onData() {}
@@ -46,6 +54,7 @@ function sized(el: HTMLElement, w: number, h: number) {
 
 beforeEach(() => {
   fit.mockReset()
+  focused.mockReset()
   vi.stubGlobal('WebSocket', FakeSocket)
   vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} })
 })
@@ -55,6 +64,15 @@ afterEach(() => {
 })
 
 const resizes = () => FakeSocket.last.sent.filter(m => JSON.parse(m).type === 'resize')
+
+function touch(element: HTMLElement, type: string, y: number, fingers = 1) {
+  const event = new Event(type, { bubbles: true, cancelable: true })
+  Object.defineProperty(event, 'touches', {
+    value: Array.from({ length: fingers }, (_, identifier) => ({ identifier, clientX: 100, clientY: y })),
+  })
+  element.dispatchEvent(event)
+  return event
+}
 
 describe('createXtermSession', () => {
   it('fits and sends its size once it is shown in a sized container', () => {
@@ -105,5 +123,69 @@ describe('createXtermSession', () => {
 
     expect(s.closed).toBe(true)
     s.dispose()
+  })
+
+  it('turns both swipe directions into one wheel event per terminal row', () => {
+    const s = createXtermSession('t1')
+    sized(s.element, 800, 384)
+    const screen = s.element.querySelector<HTMLElement>('.xterm-screen')!
+    const wheels: WheelEvent[] = []
+    screen.addEventListener('wheel', event => wheels.push(event))
+
+    touch(screen, 'touchstart', 100)
+    const up = touch(screen, 'touchmove', 52)
+    expect(up.defaultPrevented).toBe(true)
+    expect(wheels.map(event => event.deltaY)).toEqual([1, 1, 1])
+    expect(wheels.every(event => event.deltaMode === WheelEvent.DOM_DELTA_LINE)).toBe(true)
+    expect(wheels.every(event => event.clientX === 100 && event.clientY === 52)).toBe(true)
+
+    touch(screen, 'touchend', 52, 0)
+    touch(screen, 'touchstart', 50)
+    touch(screen, 'touchmove', 82)
+    expect(wheels.map(event => event.deltaY)).toEqual([1, 1, 1, -1, -1])
+    s.dispose()
+  })
+
+  it('leaves a tap to focus without generating wheel input', () => {
+    const s = createXtermSession('t1')
+    const wheels = vi.fn()
+    s.element.addEventListener('wheel', wheels)
+    touch(s.element, 'touchstart', 60)
+    touch(s.element, 'touchend', 60, 0)
+    expect(focused).toHaveBeenCalledTimes(1)
+    expect(wheels).not.toHaveBeenCalled()
+    s.dispose()
+  })
+
+  it('does not alter a desktop wheel event', () => {
+    const s = createXtermSession('t1')
+    const wheel = new WheelEvent('wheel', { deltaY: 90, bubbles: true, cancelable: true })
+    const received = vi.fn()
+    s.element.addEventListener('wheel', received)
+    s.element.querySelector('.xterm-screen')!.dispatchEvent(wheel)
+    expect(received).toHaveBeenCalledExactlyOnceWith(wheel)
+    expect(wheel.defaultPrevented).toBe(false)
+    s.dispose()
+  })
+
+  it('ignores a two-finger gesture, including its remaining finger', () => {
+    const s = createXtermSession('t1')
+    sized(s.element, 800, 384)
+    const wheels = vi.fn()
+    s.element.addEventListener('wheel', wheels)
+    touch(s.element, 'touchstart', 100, 2)
+    touch(s.element, 'touchmove', 30, 2)
+    touch(s.element, 'touchmove', 10)
+    expect(wheels).not.toHaveBeenCalled()
+    s.dispose()
+  })
+
+  it('removes touch listeners when disposed from the Workspace pool', () => {
+    const s = createXtermSession('t1')
+    const remove = vi.spyOn(s.element, 'removeEventListener')
+    s.dispose()
+    expect(remove.mock.calls.map(([type]) => type)).toEqual(expect.arrayContaining([
+      'touchstart', 'touchmove', 'touchend', 'touchcancel',
+    ]))
   })
 })

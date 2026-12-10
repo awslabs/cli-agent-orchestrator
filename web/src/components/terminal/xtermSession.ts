@@ -61,6 +61,55 @@ export function createXtermSession(terminalId: string, fontSize = DEFAULT_FONT_S
   term.loadAddon(fitAddon)
   term.open(element)
 
+  let touchY: number | null = null
+  let touchPixels = 0
+  let touchMoved = false
+  const onTouchStart = (event: TouchEvent) => {
+    touchY = event.touches.length === 1 ? event.touches[0].clientY : null
+    touchPixels = 0
+    touchMoved = false
+  }
+  const onTouchMove = (event: TouchEvent) => {
+    if (event.touches.length !== 1 || touchY === null) {
+      touchY = null
+      return
+    }
+    const nextY = event.touches[0].clientY
+    const movement = touchY - nextY
+    touchY = nextY
+    if (movement === 0) return
+    touchMoved = true
+    event.preventDefault()
+    touchPixels += movement
+    const lineHeight = element.clientHeight / term.rows || term.options.fontSize! * (term.options.lineHeight ?? 1)
+    const steps = Math.trunc(touchPixels / lineHeight)
+    touchPixels -= steps * lineHeight
+    const screen = term.element?.querySelector('.xterm-screen') ?? term.element
+    for (let step = 0; step < Math.abs(steps); step++) {
+      screen?.dispatchEvent(new WheelEvent('wheel', {
+        bubbles: true,
+        cancelable: true,
+        deltaMode: WheelEvent.DOM_DELTA_LINE,
+        deltaY: Math.sign(steps),
+        clientX: event.touches[0].clientX,
+        clientY: nextY,
+      }))
+    }
+  }
+  const onTouchEnd = (event: TouchEvent) => {
+    if (event.touches.length === 0 && touchY !== null && !touchMoved) term.focus()
+    touchY = null
+    touchPixels = 0
+  }
+  const onTouchCancel = () => {
+    touchY = null
+    touchPixels = 0
+  }
+  element.addEventListener('touchstart', onTouchStart)
+  element.addEventListener('touchmove', onTouchMove, { passive: false })
+  element.addEventListener('touchend', onTouchEnd)
+  element.addEventListener('touchcancel', onTouchCancel)
+
   const ws = new WebSocket(terminalSocketUrl(terminalId))
   ws.binaryType = 'arraybuffer'
 
@@ -139,6 +188,10 @@ export function createXtermSession(terminalId: string, fontSize = DEFAULT_FONT_S
       disposed = true
       clearTimeout(resizeTimer)
       resizeObserver.disconnect()
+      element.removeEventListener('touchstart', onTouchStart)
+      element.removeEventListener('touchmove', onTouchMove)
+      element.removeEventListener('touchend', onTouchEnd)
+      element.removeEventListener('touchcancel', onTouchCancel)
       ws.close()
       term.dispose()
       element.remove()
