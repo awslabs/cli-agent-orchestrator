@@ -300,9 +300,7 @@ async def test_create_terminal_pack_reaches_first_message_and_not_logs(create_mo
 
 @pytest.mark.asyncio
 async def test_audit_write_failure_does_not_tear_down_created_worker(create_mocks):
-    from cli_agent_orchestrator.clients.database import (
-        create_terminal as db_create_terminal,
-    )
+    from cli_agent_orchestrator.clients.database import create_terminal as db_create_terminal
     from cli_agent_orchestrator.clients.database import get_terminal_metadata
     from cli_agent_orchestrator.services import terminal_service
 
@@ -313,7 +311,10 @@ async def test_audit_write_failure_does_not_tear_down_created_worker(create_mock
             "cli_agent_orchestrator.services.settings_service.is_memory_briefing_enabled",
             return_value=True,
         ),
-        patch("cli_agent_orchestrator.services.memory_briefing.prepare_briefing", return_value=("", record)),
+        patch(
+            "cli_agent_orchestrator.services.memory_briefing.prepare_briefing",
+            return_value=("", record),
+        ),
         patch(
             "cli_agent_orchestrator.services.memory_briefing.persist_briefing_record",
             side_effect=OSError("audit unavailable"),

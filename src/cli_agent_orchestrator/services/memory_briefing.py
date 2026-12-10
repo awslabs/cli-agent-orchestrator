@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
-import asyncio
 from typing import Any, Mapping, Sequence
 
 from cli_agent_orchestrator.services.memory_injection_v2 import _injection_scope_id, _safe_line

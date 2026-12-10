@@ -3827,7 +3827,11 @@ async def _create_terminal_unguarded(
             try:
                 await asyncio.to_thread(persist_briefing_record, terminal_id)
             except Exception:
-                logger.warning("Failed to persist worker briefing audit for terminal %s", terminal_id, exc_info=True)
+                logger.warning(
+                    "Failed to persist worker briefing audit for terminal %s",
+                    terminal_id,
+                    exc_info=True,
+                )
         return terminal
 
     except Exception as e:

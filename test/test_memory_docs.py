@@ -16,7 +16,9 @@ def test_feature_map_memory_area_does_not_claim_guide_is_a_drive_file():
 
 
 def test_briefing_guide_explains_pack_limits_without_follow_up():
-    section = MEMORY_DOC.read_text().split("## Briefing a worker", 1)[1].split("## How It Works", 1)[0]
+    section = (
+        MEMORY_DOC.read_text().split("## Briefing a worker", 1)[1].split("## How It Works", 1)[0]
+    )
     for term in ("`keys`", "`query`", "`access`", "slash", "256", "200", "ten"):
         assert term in section
     assert "follow-up" not in section

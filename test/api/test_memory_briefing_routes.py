@@ -140,20 +140,42 @@ def test_run_step_and_handoff_result_carry_briefing(client):
         get_wd,
         wait,
         status,
-        patch("cli_agent_orchestrator.clients.database.get_terminal_metadata", return_value={"memory_briefing": record}),
+        patch(
+            "cli_agent_orchestrator.clients.database.get_terminal_metadata",
+            return_value={"memory_briefing": record},
+        ),
     ):
         result = asyncio.run(run_agent_step("kiro_cli", "developer", "task", memory_pack=pack))
     assert result.memory_briefing == record
     with (
-        patch("cli_agent_orchestrator.services.settings_service.is_memory_enabled", return_value=True),
-        patch("cli_agent_orchestrator.services.settings_service.is_memory_briefing_enabled", return_value=True),
-        patch("cli_agent_orchestrator.services.memory_gateway.remote_memory_url", return_value=None),
+        patch(
+            "cli_agent_orchestrator.services.settings_service.is_memory_enabled", return_value=True
+        ),
+        patch(
+            "cli_agent_orchestrator.services.settings_service.is_memory_briefing_enabled",
+            return_value=True,
+        ),
+        patch(
+            "cli_agent_orchestrator.services.memory_gateway.remote_memory_url", return_value=None
+        ),
         patch.object(main, "run_agent_step", new=AsyncMock(return_value=result)) as step,
     ):
-        response = client.post("/terminals/run-step", json={"provider": "kiro_cli", "agent": "developer", "prompt": "task", "memory_pack": pack})
+        response = client.post(
+            "/terminals/run-step",
+            json={
+                "provider": "kiro_cli",
+                "agent": "developer",
+                "prompt": "task",
+                "memory_pack": pack,
+            },
+        )
     assert response.status_code == 200
     assert step.call_args.kwargs["memory_pack"] == pack
     assert response.json()["memory_briefing"] == record
     with patch("cli_agent_orchestrator.utils.orchestration.requests.post", return_value=response):
-        handoff = asyncio.run(_run_step_and_build_result({"memory_pack": pack}, "developer", "kiro_cli", 10, time.time()))
+        handoff = asyncio.run(
+            _run_step_and_build_result(
+                {"memory_pack": pack}, "developer", "kiro_cli", 10, time.time()
+            )
+        )
     assert handoff.memory_briefing == record

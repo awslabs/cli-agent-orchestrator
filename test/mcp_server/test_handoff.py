@@ -1319,13 +1319,18 @@ class TestHandoffCreateTimeoutRecovery:
         ]
         normalized = {"keys": ["safe"], "query": "", "access": "read_write"}
         with (
-            patch("cli_agent_orchestrator.services.memory_briefing.check_memory_pack", return_value=normalized),
+            patch(
+                "cli_agent_orchestrator.services.memory_briefing.check_memory_pack",
+                return_value=normalized,
+            ),
             patch("cli_agent_orchestrator.utils.orchestration.requests") as mock_requests,
         ):
             mock_requests.exceptions = requests.exceptions
             mock_requests.Timeout = requests.Timeout
             result = asyncio.run(
-                _handoff_impl("developer", "Do task", memory={"keys": ["safe"]}, on_terminal_id=lambda _: None)
+                _handoff_impl(
+                    "developer", "Do task", memory={"keys": ["safe"]}, on_terminal_id=lambda _: None
+                )
             )
         assert result.terminal_id == "dev-t9"
         assert len(mock_create.call_args_list) == 3

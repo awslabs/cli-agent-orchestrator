@@ -2852,7 +2852,11 @@ def terminal_id_in_use(terminal_id: str) -> bool:
             return True
         if db.query(InboxModel.id).filter(InboxModel.receiver_id == terminal_id).first():
             return True
-        if db.query(MemoryBriefingRecordModel.terminal_id).filter_by(terminal_id=terminal_id).first():
+        if (
+            db.query(MemoryBriefingRecordModel.terminal_id)
+            .filter_by(terminal_id=terminal_id)
+            .first()
+        ):
             return True
         return False
 
