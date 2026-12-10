@@ -862,11 +862,14 @@ only `memory.injection.pinned_rules` text is a standing rule.
 `memory.injection.note_rulings` defaults to `[]`: list native ruling-note keys
 there to place their text after the settings rules in the same six-rule slot.
 The list is an explicit approval, not a provenance check: agents may store
-`kind=ruling` notes, but none is pinned until its key is listed. Removing a key
-unpins it. The setting applies to notes in scopes visible to the current reader;
-because approval matches keys, use distinct keys across scopes where needed.
-The settings file is the operator's control, not an OS security boundary: a process
-with filesystem write access can change settings and native topic files. A note written by a
+`kind=ruling` notes under unlisted keys, but only a listed `kind=ruling` note in
+**global scope** enters the standing-rules slot. Removing its key unpins it.
+Listed keys are write-protected in every scope: MCP, HTTP, remote stores, importers,
+restore, forget, compilation and the local CLI without `--approved-rule` refuse
+changes. The operator can change a listed global rule through the local
+`cao memory store … --approved-rule` command. The settings file and CLI flag are
+operator controls, not an OS security boundary: an agent with shell access could
+invoke the flag or edit settings and native topic files. A note written by a
 different provider is marked unconfirmed in the task index. Notes tagged
 `provider-import` do not enter any slot until they have an access count above zero;
 notes tagged `state`, `kind=state`, `kind:state`, or `kind = state` are excluded.
@@ -876,10 +879,11 @@ and keeps an existing note's kind on append. Older and vault notes remain unset;
 vault-mapped stores reject an explicit `kind` rather than silently dropping it.
 CAO does not infer kind from prose or tags. State pointers are text, never executed.
 
-To store a note locally: `cao memory store 'Deploy only after review' --scope global --key deploy-review --kind ruling`.
-The command accepts `--scope`, `--memory-type`, `--key`, `--tags` and `--kind`;
-it grants no special status. MCP `memory_store` and the remote owner store route
-also accept `kind`. An operator approves a ruling by listing its key under
+To store or update an approved note locally: `cao memory store 'Deploy only after review' --scope global --key deploy-review --kind ruling --approved-rule`.
+The command accepts `--scope`, `--memory-type`, `--key`, `--tags`, `--kind` and
+`--approved-rule`; only the explicit flag permits writing listed keys.
+MCP `memory_store` and the remote owner store route accept `kind`, but cannot
+change listed keys. An operator approves a ruling by listing its key under
 `memory.injection.note_rulings` in CAO settings, with `memory.injection.mode=v2`.
 The list accepts up to 256 unique native note keys (`a-z`, `0-9`, `-`; 1–60 characters);
 invalid entries invalidate the whole list. Older boolean values fail closed:
