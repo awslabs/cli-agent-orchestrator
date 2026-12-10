@@ -17,6 +17,7 @@ from cli_agent_orchestrator.constants import MEMORY_ARCHIVE_DEFAULT_FORMAT, MEMO
 from cli_agent_orchestrator.models.memory import MemoryScope, MemoryType
 from cli_agent_orchestrator.services.memory_service import MemoryDisabledError, MemoryService
 from cli_agent_orchestrator.services.settings_service import is_non_accessing_inspection_enabled
+from cli_agent_orchestrator.utils.mcp_resolution import CAO_TERMINAL_ID_ENV
 
 logger = logging.getLogger(__name__)
 
@@ -57,6 +58,39 @@ def _validate_key(key: str) -> str:
 @click.group()
 def memory():
     """Manage CAO memories."""
+
+
+@memory.command(name="store")
+@click.argument("content")
+@click.option(
+    "--scope", type=click.Choice([scope.value for scope in MemoryScope]), default="project"
+)
+@click.option(
+    "--memory-type", type=click.Choice([kind.value for kind in MemoryType]), default="project"
+)
+@click.option("--key")
+@click.option("--tags", default="")
+@click.option("--kind", type=click.Choice(["fact", "ruling", "state"]))
+def store_note(
+    content: str, scope: str, memory_type: str, key: Optional[str], tags: str, kind: Optional[str]
+):
+    """Store a local operator note; only this surface can mark operator rulings."""
+    try:
+        memory = _run_async(
+            _get_memory_service().store(
+                content=content,
+                scope=scope,
+                memory_type=memory_type,
+                key=key,
+                tags=tags,
+                kind=kind,
+                terminal_context=_cwd_context(),
+                _operator_cli=not bool(os.environ.get(CAO_TERMINAL_ID_ENV)),
+            )
+        )
+    except (ValueError, MemoryDisabledError) as error:
+        raise click.ClickException(str(error)) from error
+    click.echo(f"Stored {memory.scope}/{memory.key}")
 
 
 @dataclasses.dataclass(frozen=True)

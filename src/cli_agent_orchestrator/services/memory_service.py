@@ -46,6 +46,12 @@ from cli_agent_orchestrator.services.memory_format import (
     parse_index_entry,
 )
 from cli_agent_orchestrator.services.memory_injection import render_memory_block
+from cli_agent_orchestrator.services.memory_kind import (
+    OPERATOR_CLI_PROVIDER,
+    read_kind,
+    set_kind,
+    validate_kind,
+)
 from cli_agent_orchestrator.services.vault.binding import VaultBinding
 from cli_agent_orchestrator.services.vault.reader import (
     MEMORY_MANAGER_PROFILE,
@@ -89,7 +95,12 @@ _VERSION_METADATA_RE = re.compile(r"^<!-- memory-version: (\{[^\n]*\}) -->\n?", 
 def _version_header_end(lines: list[str]) -> int:
     header_end = 0
     for index, line in enumerate(lines):
-        if line.startswith("# ") or line.startswith("<!-- id: ") or not line.strip():
+        if (
+            line.startswith("# ")
+            or line.startswith("<!-- id: ")
+            or line.startswith("<!-- cao-kind: ")
+            or not line.strip()
+        ):
             header_end = index + 1
             continue
         break
@@ -992,9 +1003,11 @@ class MemoryService:
         tags: str = "",
         terminal_context: Optional[dict] = None,
         occurred_at: Optional[datetime] = None,
+        kind: Optional[str] = None,
         *,
         auto_supersede: bool = True,
         _restore_expected_content: Optional[str] = None,
+        _operator_cli: bool = False,
     ) -> Memory:
         """Store or update a memory. Upserts wiki file + index.md.
 
@@ -1139,6 +1152,7 @@ class MemoryService:
             append_section,
         )
 
+        validate_kind(kind)
         wiki_path = self.get_wiki_path(scope, scope_id, key)
         wiki_path.parent.mkdir(parents=True, exist_ok=True)
 
@@ -1159,10 +1173,14 @@ class MemoryService:
                 raise MemoryRestoreConflict("topic removed before restore")
             memory_id = str(uuid.uuid4())
             created_at = now
+            previous_kind: Optional[str] = None
 
             if is_update:
                 # Read existing file to get original created_at and id from comment
                 existing_content = wiki_path.read_text(encoding="utf-8")
+                previous_kind = read_kind(existing_content)
+                if kind is None and _restore_expected_content is None:
+                    kind = previous_kind
                 if (
                     _restore_expected_content is not None
                     and existing_content != _restore_expected_content
@@ -1197,6 +1215,8 @@ class MemoryService:
                     f"<!-- id: {memory_id} | scope: {scope} | "
                     f"type: {memory_type} | tags: {tags} -->\n"
                 )
+            if kind is not None or (is_update and _restore_expected_content is not None):
+                existing_content = set_kind(existing_content, kind)
             appended = append_section(
                 existing_content,
                 MemoryAppendEntry(content=content, occurred_at=occurred_at, now=now),
@@ -1250,7 +1270,10 @@ class MemoryService:
                             is not None
                         ]
                     metadata = self._render_version_metadata(
-                        old_version, old_header.group("type").strip(), old_header.group("tags")
+                        old_version,
+                        old_header.group("type").strip(),
+                        old_header.group("tags"),
+                        previous_kind,
                     )
                     preamble_end = new_content.find("\n## ")
                     if preamble_end != -1:
@@ -1375,6 +1398,11 @@ class MemoryService:
             if terminal_context:
                 source_provider_in_ctx = terminal_context.get("provider")
                 source_terminal_id_in_ctx = terminal_context.get("terminal_id")
+            if _operator_cli and kind == "ruling":
+                source_provider_in_ctx = OPERATOR_CLI_PROVIDER
+                source_terminal_id_in_ctx = None
+            elif source_provider_in_ctx == OPERATOR_CLI_PROVIDER:
+                source_provider_in_ctx = None
             try:
                 self._upsert_metadata(
                     key=key,
@@ -1424,6 +1452,11 @@ class MemoryService:
         if terminal_context:
             source_provider = terminal_context.get("provider")
             source_terminal_id = terminal_context.get("terminal_id")
+        if _operator_cli and kind == "ruling":
+            source_provider = OPERATOR_CLI_PROVIDER
+            source_terminal_id = None
+        elif source_provider == OPERATOR_CLI_PROVIDER:
+            source_provider = None
 
         memory = Memory(
             id=memory_id,
@@ -1433,6 +1466,7 @@ class MemoryService:
             scope_id=scope_id,
             file_path=str(wiki_path),
             tags=tags,
+            kind=kind,
             source_provider=source_provider,
             source_terminal_id=source_terminal_id,
             created_at=created_at,
@@ -1468,13 +1502,16 @@ class MemoryService:
         return f"{stamp}#{index}:{hashlib.sha256(f'{note_id}:{body}'.encode()).hexdigest()[:12]}"
 
     @staticmethod
-    def _render_version_metadata(version: str, memory_type: str, tags: str) -> str:
+    def _render_version_metadata(
+        version: str, memory_type: str, tags: str, kind: Optional[str] = None
+    ) -> str:
         # Keep JSON rendering separate from the Markdown persister for the #737 guard.
         import json
 
-        return json.dumps(
-            {"version": version, "type": memory_type, "tags": tags}, ensure_ascii=True
-        )
+        metadata = {"version": version, "type": memory_type, "tags": tags}
+        if kind is not None:
+            metadata["kind"] = kind
+        return json.dumps(metadata, ensure_ascii=True)
 
     @staticmethod
     def _metadata_for_version(raw: str, version: str) -> Optional[dict[str, str]]:
@@ -1725,6 +1762,7 @@ class MemoryService:
                 ),
                 key=canonical,
                 tags=metadata["tags"] if metadata else (header.group("tags") if header else ""),
+                kind=metadata.get("kind") if metadata else None,
                 terminal_context=terminal_context,
                 auto_supersede=False,
                 _restore_expected_content=text,
@@ -2260,6 +2298,8 @@ class MemoryService:
             return f"fallback:{result.fallback_reason}"
 
         compiled_content = result.compiled_content
+        if read_kind(expected_content) is not None:
+            compiled_content = set_kind(compiled_content, read_kind(expected_content))
 
         # Second-pass cross-reference detection (See-Also). Only runs when
         # the first pass actually used the LLM — append mode and fallbacks
@@ -5486,6 +5526,7 @@ class MemoryService:
             scope_id=entry.get("scope_id"),
             file_path=str(wiki_file),
             tags=tags,
+            kind=read_kind(file_content),
             source_provider=None,
             source_terminal_id=None,
             created_at=created_at,
@@ -5962,7 +6003,7 @@ class MemoryService:
                     memory = parse_indexed_candidate(self, resolved_wiki, file_content, entry)
                 else:
                     memory = self._parse_wiki_file(resolved_wiki, file_content, entry)
-                if memory:
+                if memory and (collector is not None or memory.kind != "state"):
                     scope_memories.append(memory)
                     if check is not None and len(scope_memories) >= candidate_limit:
                         break
@@ -6070,7 +6111,7 @@ class MemoryService:
                         )
                     else:
                         related_mem = self._load_related_memory(rk, scope_val, scope_id)
-                    if related_mem is None:
+                    if related_mem is None or related_mem.kind == "state":
                         continue
                     related_mem.is_related = True  # transient render label
                     scope_memories.append(related_mem)
@@ -6178,6 +6219,19 @@ class MemoryService:
             candidate_query=task_description[:1000],
             include_agent_scope=include_lessons,
         )
+        if settings.get("note_rulings", False):
+            ruling_candidates: list[Memory] = []
+            self.get_memory_context(
+                terminal_context,
+                collector=ruling_candidates,
+                candidate_limit=256,
+                include_agent_scope=False,
+            )
+            collected.extend(
+                memory
+                for memory in ruling_candidates
+                if memory.kind == "ruling" and memory.source_kind == "native"
+            )
 
         def enrich(memories: list[Memory]) -> None:
             identities = {
@@ -6208,6 +6262,7 @@ class MemoryService:
                     if row is not None:
                         memory.access_count = row.access_count
                         memory.source_provider = row.source_provider
+                        memory.source_terminal_id = row.source_terminal_id
 
         v2_check = memory_eligibility.begin_check(
             memory_eligibility.EligibilityRequest.from_context("injected_context", terminal_context)
@@ -6254,6 +6309,7 @@ class MemoryService:
                 provider, settings["budget_chars"]["default"]
             ),
             pinned_rules=settings["pinned_rules"],
+            note_rulings=settings.get("note_rulings", False),
             lessons=lessons,
             include_lessons=include_lessons,
             neighbours=neighbours,

@@ -11860,6 +11860,7 @@ class InternalMemoryStoreRequest(BaseModel):
     # broke working callers. See LenientMemoryKey.
     key: Optional[LenientMemoryKey] = None
     tags: str = ""
+    kind: Optional[Literal["fact", "ruling", "state"]] = None
     terminal_context: Optional[InternalMemoryContext] = None
 
 
@@ -11921,6 +11922,7 @@ async def internal_memory_store(
             memory_type=body.memory_type.value,
             key=body.key,
             tags=body.tags,
+            kind=body.kind,
             terminal_context=(
                 body.terminal_context.model_dump(exclude_none=True)
                 if body.terminal_context

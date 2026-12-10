@@ -1013,11 +1013,16 @@ def get_memory_injection_v2_settings() -> dict:
     if type(lessons) is not bool:
         logger.warning("Invalid memory.injection.lessons; using false")
         lessons = False
+    note_rulings = raw.get("note_rulings", False)
+    if type(note_rulings) is not bool:
+        logger.warning("Invalid memory.injection.note_rulings; using false")
+        note_rulings = False
     return {
         "mode": mode,
         "budget_chars": budgets,
         "lessons": lessons,
         "pinned_rules": rules,
+        "note_rulings": note_rulings,
     }
 
 
@@ -1517,6 +1522,10 @@ def set_memory_setting(key: str, value: Any) -> Dict[str, Any]:
             raise ValueError(
                 f"ranking.default_sort must be one of {sorted(DEFAULT_SORT_VALUES)}, got {value!r}"
             )
+        coerced = value
+    elif key == "injection.note_rulings":
+        if type(value) is not bool:
+            raise ValueError("injection.note_rulings must be a bool")
         coerced = value
     elif key == "injection.mode":
         if value not in ("v1", "v2") or not isinstance(value, str):

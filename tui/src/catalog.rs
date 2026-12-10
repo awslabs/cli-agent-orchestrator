@@ -117,7 +117,7 @@ use std::vec::Vec;
 /// because a reader comparing the design's 60 against this 61 would otherwise suspect drift.
 /// (#321)
 // Local launch-decision controls add fifteen hidden commands.
-const COMMAND_COUNT: usize = 118;
+const COMMAND_COUNT: usize = 119;
 
 /// What the TUI does with a command.
 ///
@@ -272,6 +272,7 @@ pub(crate) const DISPLAY_ORDER: [CommandId; COMMAND_COUNT] = [
     CommandId::MemoryImport,
     CommandId::MemoryLint,
     CommandId::MemoryList,
+    CommandId::MemoryStore,
     CommandId::MemoryPromote,
     CommandId::MemoryRelationshipsInspect,
     CommandId::MemoryRelationshipsList,
@@ -458,6 +459,8 @@ pub enum CommandId {
     MemoryLint,
     /// `cao memory list`
     MemoryList,
+    /// `cao memory store`
+    MemoryStore,
     /// `cao memory promote`
     MemoryPromote,
     /// `cao memory relationships inspect`
@@ -1205,6 +1208,15 @@ fn entry(id: CommandId) -> Command {
             summary: "List stored memories.",
             policy: Policy::InApp,
             params: &[Param { name: "--scope", required: false, kind: ParamKind::Text }, Param { name: "--type", required: false, kind: ParamKind::Text }, Param { name: "--all", required: false, kind: ParamKind::Flag }],
+            handoff_reason: None,
+        },
+        CommandId::MemoryStore => Command {
+            id: CommandId::MemoryStore,
+            parent: Some("memory"),
+            leaf_name: "store",
+            summary: "Store a local operator note.",
+            policy: Policy::Hidden,
+            params: &[],
             handoff_reason: None,
         },
         CommandId::MemoryPromote => Command {
@@ -2119,11 +2131,11 @@ mod tests {
 
         assert_eq!(in_app, 24, "expected 24 IN-APP commands, found {in_app}");
         assert_eq!(handoff, 18, "expected 18 HANDOFF commands, found {handoff}");
-        assert_eq!(hidden, 76, "expected 76 HIDE commands, found {hidden}");
+        assert_eq!(hidden, 77, "expected 77 HIDE commands, found {hidden}");
         assert_eq!(
             in_app + handoff + hidden,
-            118,
-            "the three policy counts must account for all 118 leaf commands of the Click tree"
+            119,
+            "the three policy counts must account for all 119 leaf commands of the Click tree"
         );
 
         // The three counts summing to 118 does not prove 118 *distinct* commands were counted: a
@@ -2133,8 +2145,8 @@ mod tests {
         let distinct: BTreeSet<CommandId> = DISPLAY_ORDER.iter().copied().collect();
         assert_eq!(
             distinct.len(),
-            118,
-            "DISPLAY_ORDER must list 118 DISTINCT commands; a duplicate would let one command go \
+            119,
+            "DISPLAY_ORDER must list 119 DISTINCT commands; a duplicate would let one command go \
              uncounted while the totals still summed correctly"
         );
     }
@@ -2256,6 +2268,7 @@ mod tests {
                     CommandId::MemoryImport => CommandId::MemoryImport,
                     CommandId::MemoryLint => CommandId::MemoryLint,
                     CommandId::MemoryList => CommandId::MemoryList,
+                    CommandId::MemoryStore => CommandId::MemoryStore,
                     CommandId::MemoryPromote => CommandId::MemoryPromote,
                     CommandId::MemoryRelationshipsInspect => CommandId::MemoryRelationshipsInspect,
                     CommandId::MemoryRelationshipsList => CommandId::MemoryRelationshipsList,
@@ -2379,6 +2392,7 @@ mod tests {
                 CommandId::MemoryImport,
                 CommandId::MemoryLint,
                 CommandId::MemoryList,
+                CommandId::MemoryStore,
                 CommandId::MemoryPromote,
                 CommandId::MemoryRelationshipsInspect,
                 CommandId::MemoryRelationshipsList,

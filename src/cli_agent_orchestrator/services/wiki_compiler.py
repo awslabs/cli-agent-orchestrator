@@ -185,6 +185,8 @@ def _header_prefix(existing: str) -> str:
         idx = lines.index(prefix[0])
         if idx + 1 < len(lines) and _ID_HEADER_RE.match(lines[idx + 1].strip()):
             prefix.append(lines[idx + 1])
+            if idx + 2 < len(lines) and lines[idx + 2].startswith("<!-- cao-kind: "):
+                prefix.append(lines[idx + 2])
     return "\n".join(prefix) + "\n" if prefix else ""
 
 

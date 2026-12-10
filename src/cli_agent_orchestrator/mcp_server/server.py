@@ -1941,6 +1941,7 @@ async def memory_store(
         default=None,
         description="Comma-separated tags for search (e.g. 'testing,pytest')",
     ),
+    kind: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Store a persistent memory. Content is saved to a wiki file and indexed.
 
@@ -1952,6 +1953,7 @@ async def memory_store(
     that should be available across agent sessions.
     """
     from cli_agent_orchestrator.services.memory_gateway import remote_memory_url, store_memory
+    from cli_agent_orchestrator.services.memory_kind import validate_kind
     from cli_agent_orchestrator.services.memory_service import MemoryService
     from cli_agent_orchestrator.services.settings_service import is_memory_enabled
 
@@ -1961,6 +1963,7 @@ async def memory_store(
         return {"success": False, "disabled": True, "error": MEMORY_DISABLED_MESSAGE}
 
     try:
+        validate_kind(kind)
         terminal_context = _get_terminal_context_from_env()
         if remote_memory_url():
             memory = await store_memory(
@@ -1969,6 +1972,7 @@ async def memory_store(
                 memory_type=memory_type,
                 key=key,
                 tags=tags or "",
+                kind=kind,
                 terminal_context=terminal_context,
             )
         else:
@@ -1978,6 +1982,7 @@ async def memory_store(
                 memory_type=memory_type,
                 key=key,
                 tags=tags or "",
+                kind=kind,
                 terminal_context=terminal_context,
             )
         result = {
