@@ -186,6 +186,43 @@ def test_kind_survives_append_parse_and_old_header(service):
     )
 
 
+def test_fake_llm_compilation_preserves_one_kind_and_clean_rule_body(
+    service, tmp_path, monkeypatch
+):
+    from cli_agent_orchestrator.services import wiki_compiler
+    from cli_agent_orchestrator.services.memory_kind import set_kind
+
+    monkeypatch.setattr(settings_service, "get_compile_mode", lambda: "append")
+    asyncio.run(
+        service.store(
+            "Rule one.", scope="global", key="compiled-rule", kind="ruling", _operator_cli=True
+        )
+    )
+    topic = service.get_wiki_path("global", None, "compiled-rule")
+    original = topic.read_text()
+
+    async def fake_llm(client, system, user, *, timeout_s):
+        return "\n".join([*original.splitlines()[:3], "", "Rule one. Rule two."])
+
+    monkeypatch.setattr(wiki_compiler, "_llm_call", fake_llm)
+    monkeypatch.setattr(wiki_compiler, "_build_llm_client", lambda *args, **kwargs: object())
+    result = asyncio.run(wiki_compiler.compile(original, "Rule two.", topic_key="compiled-rule"))
+    assert result.used_llm, result.fallback_reason
+    topic.write_text(set_kind(result.compiled_content, "ruling"))
+    assert topic.read_text().count("<!-- cao-kind: ruling -->") == 1
+    parsed = service._parse_wiki_file(
+        topic, topic.read_text(), {"key": "compiled-rule", "scope": "global"}
+    )
+    assert parsed.content == "Rule one. Rule two."
+    rules = (
+        _ruling_block(service, tmp_path, monkeypatch)
+        .split("## Standing rules")[-1]
+        .split("## For this task")[0]
+    )
+    assert "Rule one. Rule two." in rules
+    assert "cao-kind" not in rules
+
+
 def test_unknown_kind_refused_without_writing(service):
     with pytest.raises(ValueError, match="kind"):
         asyncio.run(service.store("Unsafe", scope="global", key="topic", kind="command"))

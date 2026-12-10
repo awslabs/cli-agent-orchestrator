@@ -5371,6 +5371,10 @@ class MemoryService:
         body_lines = lines[header_index + 1 :] if header_index >= 0 else lines
         while body_lines and not body_lines[0].strip():
             body_lines.pop(0)
+        if body_lines and body_lines[0] == f"<!-- cao-kind: {read_kind(file_content)} -->":
+            body_lines.pop(0)
+            while body_lines and not body_lines[0].strip():
+                body_lines.pop(0)
         if body_lines and body_lines[0].startswith("# "):
             body_lines.pop(0)
             while body_lines and not body_lines[0].strip():

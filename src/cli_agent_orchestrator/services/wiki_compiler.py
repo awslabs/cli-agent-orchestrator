@@ -274,7 +274,7 @@ def _postprocess_compiled(
     """Make CAO, rather than the untrusted LLM, own compiled-topic metadata."""
     lines: list[str] = []
     for line in compiled.splitlines():
-        if _COMPILED_MARKER_RE.fullmatch(line):
+        if _COMPILED_MARKER_RE.fullmatch(line) or line.strip().startswith("<!-- cao-kind: "):
             continue
         lines.append(_TIMESTAMP_TOKEN_RE.sub(r"### Entry\1", line))
 
