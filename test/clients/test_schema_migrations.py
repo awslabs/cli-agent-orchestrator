@@ -1061,8 +1061,10 @@ def test_started_nonrerunnable_step_is_refused(schema_db, monkeypatch):
             "INSERT INTO cao_schema_migrations VALUES "
             "(2, 'unfinished', 'started', 'future', 'now', NULL, 'backup.db')"
         )
-    with pytest.raises(migrations.MigrationInterruptedError, match="backup.db"):
+    with pytest.raises(migrations.MigrationInterruptedError, match="was interrupted") as refusal:
         database_module.init_db()
+    assert "backup.db" in str(refusal.value)
+    assert "migration in progress" not in str(refusal.value)
 
 
 def test_unknown_registry_version_is_refused(schema_db):

@@ -269,8 +269,8 @@ def _check_record_rows(rows: list[tuple]) -> int:
             )
         if state == "started" and not known[step_version].rerunnable:
             raise MigrationInterruptedError(
-                f"Migration {step_version}: migration in progress, retry; if interrupted, "
-                f"restore {backup_path or 'a known-good backup'} (see docs/updating.md)"
+                f"Migration {step_version} was interrupted; restore "
+                f"{backup_path or 'a known-good backup'} (see docs/updating.md)"
             )
     applied = max((row[0] for row in rows if row[2] == "applied"), default=0)
     if any(
@@ -313,6 +313,8 @@ def require_writable(connection: sqlite3.Connection, path: Path) -> None:
                 "to this process; restart this process with the installed CAO "
                 "(upgrade CAO if necessary)"
             ) from error
+        if isinstance(error, MigrationInterruptedError):
+            raise MigrationInterruptedError(f"{path}: migration in progress, retry; {error}") from error
         raise type(error)(f"{path}: {error}") from error
 
 
