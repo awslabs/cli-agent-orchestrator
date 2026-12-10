@@ -210,10 +210,6 @@ ALLOWED: Dict[str, str] = {
     "clients/tmux.py::create_session": EXPORTS_REAL_ID,
     "clients/tmux.py::create_window": EXPORTS_REAL_ID,
     "clients/tmux.py::create_pane": EXPORTS_REAL_ID,
-    "cli/commands/memory.py::store_note": (
-        "reads only whether the CLI is running inside a terminal before classifying "
-        "a locally stored ruling; it never writes an MCP server identity"
-    ),
     "backends/herdr_backend.py::_build_env_args": EXPORTS_REAL_ID,
     "backends/herdr_app_backend.py::_env": EXPORTS_REAL_ID,
     # -- reads of the caller's own identity --------------------------------
@@ -246,7 +242,6 @@ ALLOWED: Dict[str, str] = {
 #: legitimate read -- the per-write rule has to survive the allowlist too. When
 #: one of these changes, re-read the site and update the number with its reason.
 ALLOWED_OCCURRENCES: Dict[str, int] = {
-    "cli/commands/memory.py::store_note": 1,
     "agent_plugins/mcp_delivery.py::_deliverable": 0,
     "backends/herdr_app_backend.py::_env": 1,
     "backends/herdr_backend.py::_build_env_args": 1,
