@@ -7,9 +7,10 @@ by hand for one pull request. The workflow runs CAO agents on a GitHub Actions
 runner. The agents read the PR head as files, apply the review policy and
 return reports that a fixed schema checks. One agent or a panel reviews the PR.
 The panel has two reviewers, two voters and an adjudicator. By default, the
-workflow chooses the panel for the first review of a PR and after a review with
-many blocking findings, and one agent otherwise. A maintainer can also choose at
-dispatch. Each review has two stages. In stage 1, the reviewers decide from
+workflow chooses the panel for the first review of a PR, after a review that
+stopped at stage 1 and after a review with many blocking findings. It chooses
+one agent otherwise. A maintainer can also choose at dispatch. Each review has
+two stages. In stage 1, the reviewers decide from
 first principles and the design if the PR should exist in its current form.
 Only a justified PR gets stage 2, the line review. Code, not the agents,
 applies the stage 1 rule, and the publisher checks it again. Each run posts a
@@ -365,7 +366,7 @@ reason given. "Later" means work after this design.
 | Pinned or auditable CLI version, model, rubric, timeout and credentials | #464 | Kiro CLI with a SHA-256 check; Copilot CLI from a lockfile; the models and the step timeout in `review.json`; the SHA-256 of `REVIEW.md` in the comment; the key in the `ai-review` environment (see [Owner decisions](#owner-decisions)) | Met |
 | Fail and block the merge for a validated, high-confidence `Must Fix` | #464 | The check never fails. The workflow requests changes for each accepted P1 or P2, also in single mode, where no second agent checks the finding. GitHub does not document whether a change request from the workflow bot blocks a merge. | Partly met |
 | Shadow mode on 20 to 30 PRs before blocking | #464 | The owners chose to request changes before the step 11 eval of #1350 scores the reviewer on labelled cases. | Differs |
-| No multi-agent panels | #464, out of scope | The default `auto` runs the panel for the first review of a PR and after a review with many accepted P1 or P2 findings, as the owners chose. | Differs |
+| No multi-agent panels | #464, out of scope | The default `auto` runs the panel for the first review of a PR and after a review with many accepted P1 or P2 findings, as the owners chose, and after a review that stopped at stage 1. | Differs |
 
 ## Design choices and rejected alternatives
 

@@ -46,7 +46,7 @@ on:
           - kiro_cli
           - copilot_cli
       reviewers:
-        description: "auto (the default): panel for the first review of the PR, or when the previous review accepted more than 1 P1 or more than 5 P1 and P2 findings; otherwise single. single: one agent reviews. panel: two reviewers, two voters and an adjudicator"
+        description: "auto (the default): panel for the first review of the PR, after a review that stopped at stage 1, or when the previous review accepted more than 1 P1 or more than 5 P1 and P2 findings; otherwise single. single: one agent reviews. panel: two reviewers, two voters and an adjudicator"
         required: true
         type: choice
         default: auto

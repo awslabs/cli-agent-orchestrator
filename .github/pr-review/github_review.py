@@ -71,9 +71,10 @@ ENGINES = ("kiro_cli", "copilot_cli")
 REVIEWER_MODES = ("single", "panel")
 # ``auto`` is a dispatch choice only. ``prepare`` turns it into a reviewer mode.
 REVIEWER_CHOICES = ("auto", *REVIEWER_MODES)
-# The auto rule: panel for the first review of a PR, or when the previous review
-# accepted more than AUTO_PANEL_P1 P1 findings, or more than AUTO_PANEL_P1_P2 P1
-# and P2 findings together. Otherwise single.
+# The auto rule: panel for the first review of a PR, after a review that stopped
+# at stage 1, or when the previous review accepted more than AUTO_PANEL_P1 P1
+# findings, or more than AUTO_PANEL_P1_P2 P1 and P2 findings together. Otherwise
+# single.
 AUTO_PANEL_P1 = 1
 AUTO_PANEL_P1_P2 = 5
 SEVERITIES = ("P1", "P2", "P3")
