@@ -121,6 +121,61 @@ def test_stage_b_errors_fail_the_gate_before_scanning(tmp_path):
     assert "added" in report["error"]
 
 
+def test_stage_b_missing_history_result_fails_closed(tmp_path, monkeypatch):
+    (tmp_path / "tui").mkdir()
+    (tmp_path / "tui" / "deny.toml").write_text(
+        '[advisories]\nignore = [\n  # added: 2026-11-17 expired_at: 2026-11-24\n  "RUSTSEC-2026-0001",\n]\n'
+    )
+    monkeypatch.setattr(audit, "entry_added_dates", lambda *args: {})
+    with pytest.raises(audit.IgnoreFileError, match="missing history"):
+        audit.check_stage_b_ignores(tmp_path, TODAY)
+
+
+def test_stage_b_unreadable_base_history_fails_closed(tmp_path):
+    (tmp_path / "tui").mkdir()
+    (tmp_path / "tui" / "deny.toml").write_text(
+        '[advisories]\nignore = [\n  # added: 2026-11-17 expired_at: 2026-11-24\n  "RUSTSEC-2026-0001",\n]\n'
+    )
+    subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
+    with pytest.raises(audit.IgnoreFileError, match="cannot read the history"):
+        audit.check_stage_b_ignores(tmp_path, TODAY, base_rev="missing-base-revision")
+
+
+@pytest.mark.parametrize("days,valid", [(14, True), (15, False)])
+def test_stage_b_git_date_boundary(tmp_path, monkeypatch, days, valid):
+    (tmp_path / "tui").mkdir()
+    expiry = (date(2026, 11, 10) + timedelta(days=days)).isoformat()
+    (tmp_path / "tui" / "deny.toml").write_text(
+        f'[advisories]\nignore = [\n  # added: 2026-11-17 expired_at: {expiry}\n  "RUSTSEC-2026-0001",\n]\n'
+    )
+    monkeypatch.setattr(
+        audit,
+        "entry_added_dates",
+        lambda root, path, base, ids, today: {entry_id: date(2026, 11, 10) for entry_id in ids},
+    )
+    if valid:
+        audit.check_stage_b_ignores(tmp_path, TODAY)
+    else:
+        with pytest.raises(audit.IgnoreFileError, match="first added"):
+            audit.check_stage_b_ignores(tmp_path, TODAY)
+
+
+def test_scan_uses_base_history_for_stage_b(tmp_path, monkeypatch):
+    (tmp_path / "tui").mkdir()
+    (tmp_path / "tui" / "deny.toml").write_text(
+        '[advisories]\nignore = [\n  # added: 2026-11-17 expired_at: 2026-11-24\n  "RUSTSEC-2026-0001",\n]\n'
+    )
+    monkeypatch.setattr(
+        audit,
+        "entry_added_dates",
+        lambda root, path, base, ids, today: {
+            entry_id: date(2026, 10, 1) if base == "base" else TODAY for entry_id in ids
+        },
+    )
+    report = audit.scan(tmp_path, shipped={}, today=TODAY, base_rev="base")
+    assert report["status"] == "error" and "first added" in report["error"]
+
+
 @pytest.mark.parametrize(
     ("format_name", "id_text"),
     [

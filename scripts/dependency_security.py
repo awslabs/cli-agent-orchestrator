@@ -1208,6 +1208,8 @@ def _check_stage_b_history(
         root, path, base_rev, [entry_id for entry_id, _ in entries], today
     )
     for entry_id, expires in entries:
+        if entry_id not in git_dates:
+            raise IgnoreFileError(f"{entry_id}: missing history date")
         added = min(git_dates[entry_id], today)
         if expires > today and (expires - added).days > IGNORE_MAX_DAYS:
             raise IgnoreFileError(
