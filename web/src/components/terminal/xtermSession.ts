@@ -11,6 +11,8 @@ import { FitAddon } from '@xterm/addon-fit'
 import '@xterm/xterm/css/xterm.css'
 import { terminalSocketUrl } from '../../api'
 
+const TOUCH_TAP_SLOP_PX = 10
+
 export interface XtermSession {
   readonly terminalId: string
   /** Host element; append it to a sized container to display the terminal. */
@@ -62,25 +64,29 @@ export function createXtermSession(terminalId: string, fontSize = DEFAULT_FONT_S
   term.open(element)
 
   let touchY: number | null = null
+  let touchStartY: number | null = null
   let touchPixels = 0
   let touchMoved = false
   const onTouchStart = (event: TouchEvent) => {
     touchY = event.touches.length === 1 ? event.touches[0].clientY : null
+    touchStartY = touchY
     touchPixels = 0
     touchMoved = false
   }
   const onTouchMove = (event: TouchEvent) => {
     if (event.touches.length !== 1 || touchY === null) {
       touchY = null
+      touchStartY = null
       return
     }
     const nextY = event.touches[0].clientY
     const movement = touchY - nextY
     touchY = nextY
+    if (!touchMoved && Math.abs(touchStartY! - nextY) <= TOUCH_TAP_SLOP_PX) return
     if (movement === 0) return
+    touchPixels += touchMoved ? movement : touchStartY! - nextY
     touchMoved = true
     event.preventDefault()
-    touchPixels += movement
     const lineHeight = element.clientHeight / term.rows || term.options.fontSize! * (term.options.lineHeight ?? 1)
     const steps = Math.trunc(touchPixels / lineHeight)
     touchPixels -= steps * lineHeight
@@ -99,10 +105,12 @@ export function createXtermSession(terminalId: string, fontSize = DEFAULT_FONT_S
   const onTouchEnd = (event: TouchEvent) => {
     if (event.touches.length === 0 && touchY !== null && !touchMoved) term.focus()
     touchY = null
+    touchStartY = null
     touchPixels = 0
   }
   const onTouchCancel = () => {
     touchY = null
+    touchStartY = null
     touchPixels = 0
   }
   element.addEventListener('touchstart', onTouchStart)

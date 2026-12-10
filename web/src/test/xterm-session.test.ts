@@ -133,6 +133,7 @@ describe('createXtermSession', () => {
     screen.addEventListener('wheel', event => wheels.push(event))
 
     touch(screen, 'touchstart', 100)
+    expect(touch(screen, 'touchmove', 98).defaultPrevented).toBe(false)
     const up = touch(screen, 'touchmove', 52)
     expect(up.defaultPrevented).toBe(true)
     expect(wheels.map(event => event.deltaY)).toEqual([1, 1, 1])
@@ -153,6 +154,27 @@ describe('createXtermSession', () => {
     touch(s.element, 'touchstart', 60)
     touch(s.element, 'touchend', 60, 0)
     expect(focused).toHaveBeenCalledTimes(1)
+    expect(wheels).not.toHaveBeenCalled()
+    s.dispose()
+  })
+
+  it('keeps a jittery tap eligible to focus and click', () => {
+    const s = createXtermSession('t1')
+    sized(s.element, 800, 384)
+    const screen = s.element.querySelector<HTMLElement>('.xterm-screen')!
+    const wheels = vi.fn()
+    const clicks = vi.fn()
+    screen.addEventListener('wheel', wheels)
+    screen.addEventListener('click', clicks)
+
+    touch(screen, 'touchstart', 100)
+    for (const y of [97, 94, 92]) {
+      expect(touch(screen, 'touchmove', y).defaultPrevented).toBe(false)
+    }
+    touch(screen, 'touchend', 92, 0)
+    screen.click()
+    expect(focused).toHaveBeenCalledTimes(1)
+    expect(clicks).toHaveBeenCalledTimes(1)
     expect(wheels).not.toHaveBeenCalled()
     s.dispose()
   })
