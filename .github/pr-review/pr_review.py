@@ -195,7 +195,8 @@ CHECK_HEADING_RE = re.compile(r"### ([A-Za-z]{1,3}[0-9]{1,3})\. (\S.*)")
 # Leaves room under MAX_SECTIONS_UTF16 for the note about a cut.
 SECTIONS_BUDGET_UTF16 = 59_000
 # The most of one agent text that the full and the compact review body show. The
-# full limit is above each schema limit, so the escapes of clean_text fit too.
+# full limit is above each schema limit, so it leaves room for most escapes of
+# clean_text. review.json keeps the full text.
 FULL_TEXT_LIMIT = 1_000
 COMPACT_TEXT_LIMIT = 300
 REVIEWER_SEATS = ("reviewer-a", "reviewer-b")
