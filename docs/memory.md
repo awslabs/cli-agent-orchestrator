@@ -921,8 +921,9 @@ exclusion requires `memory.lifecycle.enabled=true`.
 The v2 selector does not schedule follow-up actions or write project files. A rule is text the operator
 explicitly placed in `memory.injection.pinned_rules`; memory notes are never
 promoted into rules based on their type or source alone. A note written by a
-different provider is marked unconfirmed in the task index. Notes tagged
-`provider-import` do not enter any slot until they have an access count above zero;
+different provider is marked unconfirmed in the task index. Genuine provider imports
+(the `provider-import` tag plus the provenance marker) with `access_count=0` are held
+back from every slot; a legacy tag without the marker is ordinary.
 notes tagged `state`, `kind=state`, `kind:state`, or `kind = state` are excluded.
 There is no persisted `kind` field yet, so unlabelled state notes cannot
 reliably be identified.

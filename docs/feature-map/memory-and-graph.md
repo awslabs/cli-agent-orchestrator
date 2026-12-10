@@ -51,9 +51,15 @@ Imported: ./provider-notes -> scope global
 - **Symptom:** An unused imported note does not appear in first-message context.
   **Cause:** The v1 and v2 start-note gates use the same tag-and-preamble-marker
   detector, then check access history; a legacy tag without the marker is ordinary.
-  **Fix:** Explicitly recall the note before expecting it in context
-  (`src/cli_agent_orchestrator/services/memory_provider_import_policy.py:93`,
-  `src/cli_agent_orchestrator/services/memory_service.py:6088`).
+  **Fix:** Use MCP `memory_recall` or `POST /internal/memory/recall` to explicitly
+  recall the note; CLI `cao memory list/show` do not count by default
+  (`src/cli_agent_orchestrator/mcp_server/server.py:2092`,
+  `src/cli_agent_orchestrator/services/memory_service.py:3578`,
+  `src/cli_agent_orchestrator/api/main.py:11948`,
+  `src/cli_agent_orchestrator/api/main.py:11875`,
+  `src/cli_agent_orchestrator/services/settings_service.py:1103`,
+  `src/cli_agent_orchestrator/cli/commands/memory.py:750`,
+  `src/cli_agent_orchestrator/cli/commands/memory.py:815`).
 - **Symptom:** Curator recall suddenly returns no native notes.
   **Cause:** The `provider.import` metadata DB query failed, so its entire native
   candidate batch is excluded. **Fix:** Restore database access and retry;
