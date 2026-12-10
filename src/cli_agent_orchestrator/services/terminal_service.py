@@ -3825,7 +3825,7 @@ async def _create_terminal_unguarded(
             from cli_agent_orchestrator.services.memory_briefing import persist_briefing_record
 
             try:
-                await asyncio.to_thread(persist_briefing_record, terminal_id)
+                persist_briefing_record(terminal_id)
             except Exception:
                 logger.warning(
                     "Failed to persist worker briefing audit for terminal %s",

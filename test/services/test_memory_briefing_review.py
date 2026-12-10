@@ -3,6 +3,7 @@
 import asyncio
 import logging
 import tempfile
+import threading
 from test.services.test_memory_briefing import note
 from test.services.vault.test_vault_injection_renderer import _injectable_renderer
 from unittest.mock import patch
@@ -327,6 +328,64 @@ async def test_audit_write_failure_does_not_tear_down_created_worker(create_mock
             memory_pack={"keys": ["safe"]},
         )
     assert get_terminal_metadata(worker.id)["memory_briefing"] == record
+    create_mocks.backend.kill_window.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_audit_write_cancellation_keeps_briefing_on_live_worker(create_mocks):
+    from cli_agent_orchestrator.clients.database import create_terminal as db_create_terminal
+    from cli_agent_orchestrator.services import terminal_service
+    from cli_agent_orchestrator.services.memory_briefing import _pending_blocks
+
+    create_mocks.db_create_terminal.side_effect = db_create_terminal
+    entered = threading.Event()
+    release = threading.Event()
+    cancel_fired = threading.Event()
+    record = {"briefed": [], "dropped": [], "digest": "synthetic"}
+
+    def blocked_audit(terminal_id):
+        entered.set()
+        assert release.wait(3)
+
+    loop = asyncio.get_running_loop()
+
+    def cancel_at_audit(task):
+        if entered.wait(3):
+            loop.call_soon_threadsafe(task.cancel)
+            cancel_fired.set()
+        release.set()
+
+    with (
+        patch(
+            "cli_agent_orchestrator.services.settings_service.is_memory_briefing_enabled",
+            return_value=True,
+        ),
+        patch(
+            "cli_agent_orchestrator.services.memory_briefing.prepare_briefing",
+            return_value=("briefing hook", record),
+        ),
+        patch(
+            "cli_agent_orchestrator.services.memory_briefing.persist_briefing_record",
+            side_effect=blocked_audit,
+        ),
+    ):
+        task = asyncio.create_task(
+            terminal_service.create_terminal(
+                provider="claude_code",
+                agent_profile="developer",
+                session_name="cao-test-session",
+                memory_pack={"keys": ["safe"]},
+            )
+        )
+        observer = threading.Thread(target=cancel_at_audit, args=(task,))
+        observer.start()
+        try:
+            worker = await task
+        finally:
+            release.set()
+            observer.join(timeout=3)
+    assert entered.is_set() and cancel_fired.is_set()
+    assert _pending_blocks[worker.id] == "briefing hook"
     create_mocks.backend.kill_window.assert_not_called()
 
 
