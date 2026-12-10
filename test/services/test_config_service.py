@@ -38,6 +38,29 @@ def _isolated_settings(tmp_path, monkeypatch):
     return {"settings": fake_settings, "legacy": fake_legacy}
 
 
+@pytest.mark.parametrize(
+    ("memory", "expected"),
+    [
+        ({"briefing": {"enabled": True}}, True),
+        ({"briefing": {"enabled": False}}, False),
+        ({}, False),
+        ({"briefing": {"enabled": "true"}}, False),
+        ({"briefing": "true"}, False),
+    ],
+)
+def test_briefing_reader_requires_explicit_boolean_opt_in(_isolated_settings, memory, expected):
+    _isolated_settings["settings"].write_text(json.dumps({"memory": memory}))
+    assert settings_service.is_memory_briefing_enabled() is expected
+
+
+def test_briefing_reader_fails_closed_on_read_error(monkeypatch):
+    def fail_read():
+        raise OSError("synthetic read failure")
+
+    monkeypatch.setattr(settings_service, "get_memory_settings", fail_read)
+    assert settings_service.is_memory_briefing_enabled() is False
+
+
 class TestPrecedence:
     """CLI override > CAO_* env var > settings.json > built-in default."""
 
