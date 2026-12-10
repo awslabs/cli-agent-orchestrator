@@ -298,6 +298,37 @@ async def test_create_terminal_pack_reaches_first_message_and_not_logs(create_mo
     assert worker.memory_briefing == record
 
 
+@pytest.mark.asyncio
+async def test_audit_write_failure_does_not_tear_down_created_worker(create_mocks):
+    from cli_agent_orchestrator.clients.database import (
+        create_terminal as db_create_terminal,
+    )
+    from cli_agent_orchestrator.clients.database import get_terminal_metadata
+    from cli_agent_orchestrator.services import terminal_service
+
+    create_mocks.db_create_terminal.side_effect = db_create_terminal
+    record = {"briefed": [], "dropped": [], "digest": "synthetic"}
+    with (
+        patch(
+            "cli_agent_orchestrator.services.settings_service.is_memory_briefing_enabled",
+            return_value=True,
+        ),
+        patch("cli_agent_orchestrator.services.memory_briefing.prepare_briefing", return_value=("", record)),
+        patch(
+            "cli_agent_orchestrator.services.memory_briefing.persist_briefing_record",
+            side_effect=OSError("audit unavailable"),
+        ),
+    ):
+        worker = await terminal_service.create_terminal(
+            provider="claude_code",
+            agent_profile="developer",
+            session_name="cao-test-session",
+            memory_pack={"keys": ["safe"]},
+        )
+    assert get_terminal_metadata(worker.id)["memory_briefing"] == record
+    create_mocks.backend.kill_window.assert_not_called()
+
+
 def test_assign_create_success_survives_briefing_lookup_failure():
     from cli_agent_orchestrator.utils.orchestration import _assign_impl
 
@@ -443,6 +474,12 @@ def test_attach_defers_audit_until_create_success():
     persist_briefing_record("audit-worker")
     with SessionLocal() as session:
         assert session.get(MemoryBriefingRecordModel, "audit-worker") is not None
+    from cli_agent_orchestrator.clients.database import terminal_id_in_use
+
+    with SessionLocal() as session:
+        session.query(TerminalModel).filter_by(id="audit-worker").delete()
+        session.commit()
+    assert terminal_id_in_use("audit-worker") is True
 
 
 @pytest.mark.asyncio
