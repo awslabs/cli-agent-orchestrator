@@ -452,6 +452,6 @@ def test_cli_maps_interrupted_migration_to_click_exception(versioned_db, monkeyp
     before = hashlib.sha256(versioned_db.read_bytes()).digest()
     result = CliRunner().invoke(memory, ["list"])
     assert result.exit_code == 1
-    assert "Migration 2 was interrupted" in result.output
+    assert "migration in progress, retry" in result.output
     assert "Traceback" not in result.output
     assert hashlib.sha256(versioned_db.read_bytes()).digest() == before
