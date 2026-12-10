@@ -8,7 +8,17 @@
 # the bundle. install.sh refuses to replace, and uninstall.sh refuses to remove, a CAO.app folder with neither, with one
 # exception, a copy the Herdr updater replaced (app_copy_replaced): Herdr's updater runs inside the copy and swaps the
 # whole bundle for a stock Herdr release, which drops both marks. Such a bundle is never deleted, only moved aside.
+#
+# The copy is also protected against that swap, in two layers that hold whichever way the window is opened (the launcher, the
+# Dock, Spotlight, Finder): the build puts HERDR_APP_NO_UPDATE=1 in the plist's LSEnvironment, which Launch Services gives
+# to every launch of the bundle (Herdr 0.1.21 and later turn updating off when it is set), and the folder is flagged uchg
+# once it is in place, so an updater that does not know the variable still cannot move the bundle aside (it logs "cannot
+# move ... aside: Operation not permitted" and swaps nothing). Whatever moves, replaces or removes the copy clears the flag
+# first (app_copy_unlock) and the new copy is flagged again (app_copy_lock). The plist key below records the scheme, so a copy
+# an earlier installer built without it is rebuilt.
 COPY_MARK_KEY=CAOWindowSourceVersion
+COPY_PROTECT_KEY=CAOWindowProtection
+COPY_PROTECT_LEVEL=1
 COPY_MARKER_FILE=Contents/Resources/cao-window-copy
 COPY_BUNDLE_ID=dev.herdr.app.cao
 HERDR_BUNDLE_ID=dev.herdr.app
@@ -60,6 +70,20 @@ app_copy_replaced() {
     [ "$(plist_get "$1/Contents/Info.plist" CFBundleIdentifier || true)" = "$HERDR_BUNDLE_ID" ]
 }
 
+# app_copy_is_current DIR VERSION: true when DIR is made from Herdr VERSION by the current scheme (our key and the protection key).
+app_copy_is_current() {
+    [ "$(app_copy_mark "$1" 2>/dev/null || true)" = "$2" ] \
+        && [ "$(plist_get "$1/Contents/Info.plist" "$COPY_PROTECT_KEY" 2>/dev/null || true)" = "$COPY_PROTECT_LEVEL" ]
+}
+
+# app_copy_lock DIR: flags DIR uchg (immutable: it cannot be renamed or removed, which is what the updater's swap needs). A
+# failure is not fatal, the plist layer still holds; it is said on stderr, and the return is 1.
+app_copy_lock() {
+    chflags uchg "$1" 2>/dev/null || { ac_err "could not flag $1 against Herdr's updater (chflags uchg failed); the plist setting still turns updating off in Herdr 0.1.21 and later"; return 1; }
+}
+# app_copy_unlock DIR: takes the flag off DIR, so it can be moved or removed. Quiet: most folders were never flagged.
+app_copy_unlock() { chflags nouchg "$1" 2>/dev/null || true; }
+
 # app_copy_staged COPY: true when any of the updater's files stands next to COPY.
 app_copy_staged() {
     for ac_s in $COPY_STAGING_SUFFIXES; do
@@ -84,6 +108,7 @@ app_copy_set_aside() {
     mkdir -- "$ac_aside" || { ac_err "cannot create $ac_aside"; return 1; }
     for ac_s in $COPY_STAGING_SUFFIXES; do
         if [ -e "$1$ac_s" ] || [ -L "$1$ac_s" ]; then
+            app_copy_unlock "$1$ac_s"     # a flag must not follow a bundle into the aside folder, where the user deletes it by hand
             mv -- "$1$ac_s" "$ac_aside/" || { ac_err "cannot move $1$ac_s to $ac_aside"; return 1; }
         fi
     done
@@ -111,7 +136,7 @@ app_copy_cleanup() {
         /*/.CAO-old.*.app)
             if [ -d "$APP_OLD" ] && [ ! -L "$APP_OLD" ]; then
                 if [ -e "$APP_OLD_FOR" ] || [ -L "$APP_OLD_FOR" ]; then rm -r -- "$APP_OLD" 2>/dev/null || true
-                else mv -- "$APP_OLD" "$APP_OLD_FOR" 2>/dev/null || true; fi
+                else mv -- "$APP_OLD" "$APP_OLD_FOR" 2>/dev/null && app_copy_lock "$APP_OLD_FOR" || true; fi
             fi ;;
     esac
     APP_OLD= APP_OLD_FOR=
@@ -132,8 +157,10 @@ app_copy_leftovers() {
         ! kill -0 "$al_pid" 2>/dev/null || continue     # a run in progress owns it
         if [ ! -e "$1" ] && [ ! -L "$1" ]; then
             case $al_f in */.CAO-old.*) app_copy_is_ours "$al_f" || continue
-                mv -- "$al_f" "$1" && ac_err "put back $1 from $al_f, which an interrupted rebuild left" ;; esac
+                app_copy_unlock "$al_f"
+                mv -- "$al_f" "$1" && { app_copy_lock "$1" || true; ac_err "put back $1 from $al_f, which an interrupted rebuild left"; } ;; esac
         elif app_copy_is_ours "$1"; then
+            app_copy_unlock "$al_f"
             rm -r -- "$al_f" && ac_err "removed $al_f, which an interrupted rebuild left"
         fi
     done
@@ -156,7 +183,11 @@ app_copy_build() {
     ab_plist=$APP_NEW/Contents/Info.plist
     plist_put "$ab_plist" CFBundleName CAO && plist_put "$ab_plist" CFBundleDisplayName CAO \
         && plist_put "$ab_plist" CFBundleIdentifier "$COPY_BUNDLE_ID" && plist_put "$ab_plist" CFBundleIconFile CAO.icns \
-        && plist_put "$ab_plist" "$COPY_MARK_KEY" "$4" || { ac_fail "cannot edit $ab_plist"; return 1; }
+        && plist_put "$ab_plist" "$COPY_MARK_KEY" "$4" && plist_put "$ab_plist" "$COPY_PROTECT_KEY" "$COPY_PROTECT_LEVEL" \
+        || { ac_fail "cannot edit $ab_plist"; return 1; }
+    # The updater's off switch of Herdr 0.1.21 and later, in the environment Launch Services gives every launch of the bundle.
+    plistbuddy -c "Add :LSEnvironment dict" "$ab_plist" >/dev/null 2>&1 || true
+    plist_put "$ab_plist" LSEnvironment:HERDR_APP_NO_UPDATE 1 || { ac_fail "cannot edit $ab_plist"; return 1; }
     # An icon named through an asset catalog would win over the file; Herdr 0.1.18 to 0.1.20 have none, a later one might.
     plistbuddy -c "Delete :CFBundleIconName" "$ab_plist" >/dev/null 2>&1 || true
     mkdir -p -- "$APP_NEW/Contents/Resources" && cp -- "$3" "$APP_NEW/Contents/Resources/CAO.icns" \
@@ -179,8 +210,10 @@ app_copy_place() {
         if app_copy_is_ours "$1"; then
             app_copy_set_aside "$1" "$2" 0 || { app_copy_drop_new; return 1; }
             APP_OLD_FOR=$1 APP_OLD=${1%/*}/.CAO-old.$$.app
-            mv -- "$1" "$APP_OLD" || { APP_OLD= APP_OLD_FOR=; ac_fail "cannot move the old $1 out of the way"; return 1; }
+            app_copy_unlock "$1"
+            mv -- "$1" "$APP_OLD" || { app_copy_lock "$1" || true; APP_OLD= APP_OLD_FOR=; ac_fail "cannot move the old $1 out of the way"; return 1; }
         elif app_copy_replaced "$1"; then
+            app_copy_unlock "$1"     # a flag that outlived the swap must not follow the bundle into the aside folder
             app_copy_set_aside "$1" "$2" 1 || { app_copy_drop_new; return 1; }
         else
             ac_fail "$1 is no longer a copy this installer made; it was left in place"; return 1
@@ -193,6 +226,9 @@ app_copy_place() {
         app_copy_cleanup; ac_err "cannot move the new copy to $1"; return 1
     fi
     APP_NEW=
+    # Launch Services reads a bundle's name and icon again when the bundle's modification time is newer than what it cached.
+    touch "$1" 2>/dev/null || true
+    app_copy_lock "$1" || true
     if [ -n "$APP_OLD" ]; then
         rm -r -- "$APP_OLD" || ac_err "could not remove the old copy $APP_OLD; delete it yourself"
         APP_OLD= APP_OLD_FOR=
@@ -218,19 +254,26 @@ app_copy_heal() {
     ah_copy=$1 ah_app=$2 ah_icon=$3
     app_copy_running "$ah_copy" || app_copy_leftovers "$ah_copy"
     [ -d "$ah_copy" ] && [ ! -L "$ah_copy" ] || return 1
-    if app_copy_running "$ah_copy"; then return 0; fi
+    if app_copy_running "$ah_copy"; then
+        # Nothing is rebuilt or moved under a running window; a flag that was lost is put back, which changes no file.
+        ! app_copy_is_ours "$ah_copy" || app_copy_lock "$ah_copy" || true
+        return 0
+    fi
     ah_ver=$(plist_get "$ah_app/Contents/Info.plist" CFBundleShortVersionString || true)
     ah_epoch=$(date +%s)
     if app_copy_is_ours "$ah_copy"; then
         ah_mark=$(app_copy_mark "$ah_copy" 2>/dev/null || true)
-        if [ -z "$ah_ver" ] || [ "$ah_mark" = "$ah_ver" ]; then
+        if [ -z "$ah_ver" ] || app_copy_is_current "$ah_copy" "$ah_ver"; then
             [ -n "$ah_ver" ] || ac_err "cannot read the version of $ah_app, so $ah_copy is opened as it is"
+            app_copy_lock "$ah_copy" || true
             app_copy_staged "$ah_copy" || return 0
             app_copy_set_aside "$ah_copy" "$ah_epoch" 0 || return 0
             ac_err "moved the files of a Herdr update that $ah_copy had staged to $AC_ASIDE, so the update does not replace the copy"
             return 0
         fi
-        ah_why="$ah_copy was made from Herdr ${ah_mark:-(no version recorded)} and $ah_app is $ah_ver" ah_moved="the updater's files"
+        if [ "$ah_mark" = "$ah_ver" ]; then ah_why="$ah_copy has no protection against Herdr's updater (the installer that made it did not set one)"
+        else ah_why="$ah_copy was made from Herdr ${ah_mark:-(no version recorded)} and $ah_app is $ah_ver"; fi
+        ah_moved="the updater's files"
     elif app_copy_replaced "$ah_copy"; then
         if [ -z "$ah_ver" ]; then ac_err "$ah_copy was replaced by a Herdr update, and the version of $ah_app cannot be read; opening $ah_app instead"; return 1; fi
         ah_why="a Herdr update replaced $ah_copy with Herdr $(plist_get "$ah_copy/Contents/Info.plist" CFBundleShortVersionString || echo '(unknown version)')"

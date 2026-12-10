@@ -547,6 +547,14 @@ def _tui_status_bar_start(lines: list[str]) -> Optional[int]:
         if (
             previous >= bottom
             and index - previous <= 3
+            and lines[previous].startswith("  ")
+            and re.search(r"\?\s+for shortcuts", lines[index])
+            and _find_bordered_idle_composer(lines, previous) is not None
+        ):
+            return previous
+        if (
+            previous >= bottom
+            and index - previous <= 3
             and not re.match(rf"^\s*{IDLE_PROMPT_PATTERN}", lines[previous])
             and re.search(r"\?\s+for shortcuts", lines[index])
             and re.search(r"·\s+[~/]", lines[previous])
@@ -561,6 +569,47 @@ def _tui_status_bar_start(lines: list[str]) -> Optional[int]:
             if start < 0 or not re.match(rf"^\s*{IDLE_PROMPT_PATTERN}", lines[start]):
                 return previous
         return index
+    return None
+
+
+def _include_background_notice(lines: list[str], start: int) -> int:
+    """Include a notice only when a completion footer immediately precedes it."""
+    notice = start - 1
+    while notice >= 0 and not lines[notice].strip():
+        notice -= 1
+    if notice < 0 or not _BACKGROUND_TERMINALS_RE.fullmatch(lines[notice]):
+        return start
+    preceding = notice - 1
+    while preceding >= 0 and not lines[preceding].strip():
+        preceding -= 1
+    # Bare clocks are ambiguous without the provider version here.
+    if preceding >= 0 and _is_completion_footer(lines[preceding], BARE_CLOCK_FOOTER_VERSIONS[1]):
+        return notice
+    return start
+
+
+def _find_bordered_idle_composer(lines: list[str], end: int) -> Optional[int]:
+    """Find a bordered idle composer immediately above the given boundary."""
+    lower = end - 1
+    while lower >= 0 and not lines[lower].strip():
+        lower -= 1
+
+    if lower < 2:
+        return None
+
+    upper = lower - 2
+    border = lines[lower].strip()
+
+    if (
+        re.fullmatch(r"─{3,}", border)
+        and lines[upper].strip() == border
+        and re.fullmatch(
+            STARTUP_IDLE_PLACEHOLDER_PATTERN,
+            lines[lower - 1],
+        )
+    ):
+        return upper
+
     return None
 
 
@@ -580,6 +629,13 @@ def _compute_tui_footer_cutoff(all_lines: list) -> int:
     if footer_start_idx is None:
         return len("\n".join(all_lines))
 
+    # Newer Codex TUIs draw horizontal borders around the idle composer.
+    # Require matching borders and a known placeholder to avoid consuming
+    # arbitrary user messages or horizontal rules from the transcript.
+    composer_start = _find_bordered_idle_composer(all_lines, footer_start_idx)
+    if composer_start is not None:
+        return len("\n".join(all_lines[: _include_background_notice(all_lines, composer_start)]))
+
     # Scan upward from the status bar to include blank lines and the
     # suggestion hint (› with text) that are part of the TUI footer chrome.
     crossed_continuation = False
@@ -592,18 +648,7 @@ def _compute_tui_footer_cutoff(all_lines: list) -> int:
             footer_start_idx = j
             # A notice without a preceding completion footer could be reply text.
             # This remains a visual heuristic: a reply can imitate both rows.
-            notice_idx = j - 1
-            while notice_idx >= 0 and not all_lines[notice_idx].strip():
-                notice_idx -= 1
-            if notice_idx >= 0 and _BACKGROUND_TERMINALS_RE.fullmatch(all_lines[notice_idx]):
-                preceding = notice_idx - 1
-                while preceding >= 0 and not all_lines[preceding].strip():
-                    preceding -= 1
-                # Bare clocks are ambiguous without the provider version here.
-                if preceding >= 0 and _is_completion_footer(
-                    all_lines[preceding], BARE_CLOCK_FOOTER_VERSIONS[1]
-                ):
-                    footer_start_idx = notice_idx
+            footer_start_idx = _include_background_notice(all_lines, j)
             break
         elif line.startswith("  "):
             # Explore provisionally: these may be response rows during a
@@ -854,8 +899,12 @@ def _body_rows(text: str) -> list[str]:
     clean = strip_terminal_escapes(text).rstrip("\n")
     rows = clean.splitlines()
     tui_footer = any(re.search(TUI_FOOTER_PATTERN, row) for row in rows[-IDLE_PROMPT_TAIL_LINES:])
+    composer_start = _find_bordered_idle_composer(rows, len(rows))
+
     if tui_footer:
         cutoff = _compute_tui_footer_cutoff(rows)
+    elif composer_start is not None:
+        cutoff = len("\n".join(rows[: _include_background_notice(rows, composer_start)]))
     else:
         # The status bar may be outside a resized viewport while the composer
         # remains visible. Exclude only a bottom prompt-like row; if it was
@@ -1480,16 +1529,89 @@ def _find_assistant_marker(text: str) -> Optional[re.Match[str]]:
     return None
 
 
+def _activity_cell_tree_row_end(cell_tail: str) -> Optional[int]:
+    """Return where the ``└`` row of an activity cell ends, or None if it has none.
+
+    ``cell_tail`` is what follows the summary row, starting at the newline
+    that ends it. Between the summary and its ``└`` row there may be ``│``
+    rows of a multi-line command, and the rest of a row that tmux cut at the
+    pane width: a row that starts in column 0 or 1, is not blank and is not a
+    bullet. Any other row means the summary has no tree row. See
+    _find_response_marker.
+
+    The rows are walked one at a time and each is looked at once, so the cost
+    is linear in the length of the text. A single regex for this needs a
+    repeat inside a repeat, which is the shape that can backtrack.
+    """
+    if not cell_tail.startswith("\n"):
+        return None
+    position = 1
+    while position <= len(cell_tail):
+        newline = cell_tail.find("\n", position)
+        row_end = len(cell_tail) if newline == -1 else newline
+        row = cell_tail[position:row_end]
+        content = row.lstrip()
+        if content.startswith("└"):
+            return row_end if newline == -1 else row_end + 1
+        is_command_row = content.startswith("│")
+        is_cut_row = bool(content) and len(row) - len(content) <= 1 and content[0] != "•"
+        if not (is_command_row or is_cut_row):
+            return None
+        position = row_end + 1
+    return None
+
+
 def _find_response_marker(text: str) -> Optional[re.Match[str]]:
     """Find the first model-reply marker after a structural activity prelude.
 
-    Native Codex activity cells have a ``•`` summary followed by a ``└`` tree
-    continuation.  Require at least two complete cells before advancing the
-    response boundary: a single tree-formatted group may be a legitimate
-    answer, while two consecutive cells are strong evidence of TUI activity.
-    Compact bullet groups remain ambiguous and are preserved.  This trades a
-    rare false positive for avoiding silent truncation of ordinary replies and
-    deliberately avoids matching English verbs such as ``Read`` or ``Called``.
+    Codex draws each activity cell and the model's reply as a ``•`` row at
+    column 0. Under the summary of a command or a file-exploration cell
+    (``Ran``, ``Exited``, ``Explored``) it draws a ``└`` tree row straight
+    away, even for a command that prints nothing (``└ (no output)``); a
+    multi-line command has ``│`` rows between the two. The reply is its own
+    column-0 cell below the last activity cell, and everything the model
+    writes in it, bullets included, is indented (captures of 0.171.0 in
+    test/providers/fixtures/codex_541_*.txt, issue #541; the ``│`` rows are in
+    codex_approval_long_preview_raw.txt).
+
+    So only a column-0 ``•`` whose next row is that tree row counts as an
+    activity cell, and the reply starts at the first column-0 marker after the
+    last such cell. One cell is enough: before #541 two were required, and a
+    turn with a single command returned Codex's opening line, the cell and the
+    reply together.
+
+    One kind of row may sit between the summary and its tree row without
+    being Codex's: when the pane gets narrower after Codex drew a long row,
+    tmux cuts that row at the new width and a capture returns the rest as a
+    row of its own. Codex indents every row it draws under a summary by two
+    columns or more, so a row that starts in column 0 or 1 there is read as
+    such a rest, and the cell still counts. This holds for every Codex
+    capture in test/providers/fixtures; a release that drew its own rows
+    there would have them read as a rest. A rest that starts with two or more
+    spaces (the row was cut in front of them) is not recognized, and that
+    cell is not counted.
+
+    An indented ``•`` is never a cell and never the start of the reply once a
+    cell has been seen: it is a bullet inside the reply, or a line of command
+    output. A ``└`` further down a reply (a file tree the model drew, a quoted
+    cell) does not make that reply an activity cell either.
+
+    Three cases are not cut, because the layout alone cannot decide them:
+
+    - Compact bullet groups with no ``└`` row are preserved whole. They look
+      the same as a reply made of several bullets.
+    - A cell that has no ``└`` row is not counted. The one known kind is a
+      one-file edit, drawn as ``• Edited <file> (+1 -1)`` with the diff rows
+      under it (codex_approval_edits_raw.txt, 0.147.0, waiting for approval).
+      A turn whose last activity is such an edit returns that row and its
+      diff in front of the reply, and everything above them too when no
+      counted cell comes first.
+    - When the last cell is the last column-0 marker, the text is preserved
+      whole unless there are two or more cells and plain prose follows the
+      last one. A single tree-formatted group at the end may be the reply
+      itself.
+
+    English verbs such as ``Read`` or ``Called`` are deliberately not matched.
     """
 
     def line_end(start: int) -> int:
@@ -1504,34 +1626,36 @@ def _find_response_marker(text: str) -> Optional[re.Match[str]]:
     if not matches:
         return None
 
+    # Markers that start a cell: no indentation in front of them.
+    top_level = [match for match in matches if not text[match.start()].isspace()]
+
     complete_cells = []
     prose_start = None
-    for index, match in enumerate(matches):
-        next_start = matches[index + 1].start() if index + 1 < len(matches) else len(text)
+    for index, match in enumerate(top_level):
+        next_start = top_level[index + 1].start() if index + 1 < len(top_level) else len(text)
         cell_tail = text[line_end(match.start()) : next_start]
-        continuation = re.search(r"^[^\S\n]*└[^\n]*(?:\n|$)", cell_tail, re.MULTILINE)
+        tree_row_end = (
+            _activity_cell_tree_row_end(cell_tail) if text[match.start()] == "•" else None
+        )
         contains_mcp_call = re.search(MCP_TOOL_CALL_PATTERN, cell_tail, re.MULTILINE)
-        if continuation and not contains_mcp_call:
+        if tree_row_end is not None and not contains_mcp_call:
             complete_cells.append(index)
-            if index == len(matches) - 1:
-                remaining = cell_tail[continuation.end() :]
+            if index == len(top_level) - 1:
+                remaining = cell_tail[tree_row_end:]
                 separator = re.search(r"^[^\S\n]*\n", remaining, re.MULTILINE)
                 following = re.search(r"\S", remaining[separator.end() :]) if separator else None
                 if separator and following:
                     candidate = (
-                        line_end(match.start())
-                        + continuation.end()
-                        + separator.end()
-                        + following.start()
+                        line_end(match.start()) + tree_row_end + separator.end() + following.start()
                     )
                     if text[candidate] != "›":
                         prose_start = candidate
 
-    if len(complete_cells) >= 2:
+    if complete_cells:
         last_cell = complete_cells[-1]
-        if last_cell + 1 < len(matches):
-            return matches[last_cell + 1]
-        if prose_start is not None:
+        if last_cell + 1 < len(top_level):
+            return top_level[last_cell + 1]
+        if len(complete_cells) >= 2 and prose_start is not None:
             return re.compile("").match(text, prose_start)
 
     return matches[0]
@@ -2731,12 +2855,19 @@ class CodexProvider(BaseProvider):
         Without the status bar, the composer row can pass for the last user
         message, so the turn is read from the user message above it.
         """
-        body_end = clean_output.rfind("\n")
-        if body_end == -1 or not re.match(
-            rf"\s*{IDLE_PROMPT_PATTERN}", clean_output[body_end + 1 :]
-        ):
-            return False
-        body = clean_output[:body_end]
+        lines = clean_output.splitlines()
+        composer_start = _find_bordered_idle_composer(lines, len(lines))
+
+        if composer_start is not None:
+            composer_start = _include_background_notice(lines, composer_start)
+            body = "\n".join(lines[:composer_start])
+        else:
+            body_end = clean_output.rfind("\n")
+            if body_end == -1 or not re.match(
+                rf"\s*{IDLE_PROMPT_PATTERN}", clean_output[body_end + 1 :]
+            ):
+                return False
+            body = clean_output[:body_end]
         if self._empty_current_dispatch(body):
             return True
         user = None
@@ -2933,6 +3064,15 @@ class CodexProvider(BaseProvider):
         has_idle_prompt_at_end = any(
             re.match(rf"\s*{IDLE_PROMPT_PATTERN}", line, re.IGNORECASE) for line in bottom_lines
         )
+
+        # A bordered idle composer may extend beyond the bounded tail
+        # when blank rows separate it from the status bar.
+        if not has_idle_prompt_at_end and tui_footer_detected:
+            footer_start = _tui_status_bar_start(all_lines)
+            if footer_start is not None:
+                has_idle_prompt_at_end = (
+                    _find_bordered_idle_composer(all_lines, footer_start) is not None
+                )
 
         # Only treat ERROR/WAITING prompts as actionable if they appear after the last user message
         # and are not part of an assistant response.
@@ -3169,7 +3309,8 @@ class CodexProvider(BaseProvider):
         # the shared strip which also normalises \r and column-1 cursor moves to
         # newlines — this is fed a tmux capture-pane render (already laid out),
         # so the line-based extraction below still anchors correctly.
-        clean_output = strip_terminal_escapes(script_output)
+        # Ignore blank viewport padding when locating the bounded footer tail.
+        clean_output = strip_terminal_escapes(script_output).rstrip()
 
         # Use the same dispatch/footer evidence as status classification so an
         # empty turn returns an actual empty string instead of the CAO annotation.
@@ -3184,8 +3325,14 @@ class CodexProvider(BaseProvider):
         tui_footer_detected = any(
             re.search(TUI_FOOTER_PATTERN, line) for line in all_lines[-IDLE_PROMPT_TAIL_LINES:]
         )
+        composer_start = _find_bordered_idle_composer(all_lines, len(all_lines))
+
         if tui_footer_detected:
             cutoff_pos = _compute_tui_footer_cutoff(all_lines)
+        elif composer_start is not None:
+            cutoff_pos = len(
+                "\n".join(all_lines[: _include_background_notice(all_lines, composer_start)])
+            )
         else:
             cutoff_pos = len(clean_output)
             lines_with_ends = clean_output.splitlines(keepends=True)
@@ -3231,8 +3378,8 @@ class CodexProvider(BaseProvider):
                     return refusal_text
 
             # Extraction uses a stricter anchor than status detection: skip MCP
-            # calls and at least two complete native activity cells before the
-            # model's actual reply, while preserving ambiguous compact groups.
+            # calls and the complete native activity cells before the model's
+            # actual reply, while preserving ambiguous compact groups.
             asst_after_user = _find_response_marker(clean_output[last_user.start() :])
 
             if asst_after_user:

@@ -1602,10 +1602,16 @@ def test_terminal_recorder_none_for_non_script_record():
         spec=WorkflowSpec.model_validate(
             {
                 "name": "wf",
-                "version": "1",
+                "version": 2,
                 "mode": "sequential",
                 "steps": [
-                    {"id": "s1", "provider": "kiro_cli", "agent": "developer", "prompt": "do it"}
+                    {
+                        "id": "s1",
+                        "provider": "kiro_cli",
+                        "agent": "developer",
+                        "prompt": "do it",
+                        "next": None,
+                    }
                 ],
             }
         ),

@@ -166,6 +166,7 @@ Check the code with `echo $?` right after the command.
 | C70 | An agent that waits on the workers it assigned shows the waiting mark and "waiting on N workers", not done or Replied, until the reply arrives | | | |
 | C71 | Cmd-Tab, the Dock and Mission Control name the window CAO, with the CAO icon; Herdr's own window still says Herdr | | | |
 | C72 | A copy Herdr's updater replaced is moved aside and rebuilt by the launcher before the window opens | | | |
+| C73 | The copy is protected against Herdr's updater: the plist sets HERDR_APP_NO_UPDATE, the folder is flagged, and a window left running keeps the CAO name after it quits | | | |
 | U01 | Esc, Enter and Tab arrive in the dialog | | | |
 | U02 | Textarea change events and `set_value` | | | |
 | U03 | `randomUUID`, clipboard, and timers | | | |
@@ -1312,6 +1313,7 @@ Needs the same install as C71. It stands in for a Herdr update: it puts a stock 
 - **Do:** quit the CAO window (Cmd+Q in it). Then, in a terminal outside any Herdr window:
 
   ```sh
+  chflags nouchg ~/Applications/CAO.app   # the copy is flagged against the updater (C73); a flagged folder cannot be moved
   mv ~/Applications/CAO.app ~/Applications/CAO.app.c72-mine && cp -cR /Applications/Herdr.app ~/Applications/CAO.app
   mkdir ~/Applications/CAO.app.new.noindex && echo '{"version":"0.0.0"}' > ~/Applications/CAO.app.new.json.noindex
   ~/.local/bin/"$CHK_LAUNCHER"
@@ -1321,6 +1323,25 @@ Needs the same install as C71. It stands in for a Herdr update: it puts a stock 
 - **You should see:** the launcher prints one line that says a Herdr update replaced `CAO.app` and that it rebuilt it as CAO, naming a folder `CAO.app.replaced-<epoch>.noindex`. The window opens and Cmd+Tab says `CAO` with the CAO icon. PlistBuddy prints `CAO`, `codesign -v` prints `signed`, and `ls` shows `CAO.app`, `CAO.app.c72-mine` and the `.replaced-` folder (which holds the stock bundle and the two staged files), and no `CAO.app.new.noindex` or `CAO.app.new.json.noindex`.
 - **Broken means:** Herdr in Cmd+Tab, the staged files still next to `CAO.app`, a stock bundle that is gone rather than moved, or a launcher that opened the Herdr app without saying why.
 - **Clean up:** quit the window, then `rm -r ~/Applications/CAO.app.c72-mine ~/Applications/CAO.app.replaced-*.noindex`.
+
+### C73 The copy is protected against Herdr's updater
+
+Needs the same install as C71, with the Herdr app at 0.1.21 or later for the environment check.
+
+- **Do:** in a terminal outside any Herdr window, with the CAO window open (opened with the launcher, then once from the Dock or Spotlight after you quit it):
+
+  ```sh
+  /usr/libexec/PlistBuddy -c 'Print :LSEnvironment' -c 'Print :CAOWindowProtection' ~/Applications/CAO.app/Contents/Info.plist
+  ls -ldO ~/Applications/CAO.app
+  mv ~/Applications/CAO.app ~/Applications/CAO.app.c73 ; echo "mv exit=$?"
+  ps eww -p "$(pgrep -f 'Applications/CAO.app/Contents/MacOS/Herdr' | head -1)" | tr ' ' '\n' | grep '^HERDR_APP_NO_UPDATE='
+  HERDR_APP_HOME="$CHK_HOME" herdr-app do app.check_updates
+  ```
+
+  Leave the window open for ten minutes, quit it with Cmd+Q, and run `ls -d ~/Applications/CAO.app*` and `/usr/libexec/PlistBuddy -c 'Print :CFBundleName' ~/Applications/CAO.app/Contents/Info.plist`.
+- **You should see:** `HERDR_APP_NO_UPDATE = 1` and `1` from PlistBuddy; `uchg` in the `ls` line; `mv exit=1` with `Operation not permitted`; the process has `HERDR_APP_NO_UPDATE=1` (also after an open from the Dock or Spotlight); `app.check_updates` answers `updates are disabled by HERDR_APP_NO_UPDATE`. After the quit, `CAO.app` is still there, still named `CAO`, with no `CAO.app.old.noindex`. Staged `.new.noindex` files may be there on a Herdr older than 0.1.21; the launcher moves them aside.
+- **Broken means:** no `uchg` flag, a `mv` that works, no variable in the process, or `Herdr` as the bundle name after the quit.
+- **Report back:** which Herdr version the copy was made from, and what `ls -d ~/Applications/CAO.app*` showed after the quit.
 
 ## Part C2. UNVERIFIED Herdr behavior
 
@@ -1736,6 +1757,7 @@ Lines for later fixes:
 | An agent that waits on its workers shows the muted spinner and "waiting on N workers", not done or Replied | C70 |
 | Cmd-Tab, the Dock and Mission Control say CAO with the CAO icon (the app copy), Herdr's own window says Herdr; Keep in Dock; a rerun is up to date | C71 |
 | The launcher rebuilds a copy Herdr's updater replaced, and moves the updater's files aside | C72 |
+| The copy sets HERDR_APP_NO_UPDATE and is flagged uchg, so the updater cannot swap it | C73 |
 | The filter header and its clear control | C50 |
 | "Started by schedule X" opens the right sidebar at that schedule | C51 |
 | The top bar with one shown agent shows its one tab; its two bare-word buttons | C52, C53, U26 |
