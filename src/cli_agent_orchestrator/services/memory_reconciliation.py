@@ -1440,7 +1440,9 @@ class MemoryReconciliationService:
         from cli_agent_orchestrator.clients.database import (
             _migrate_memory_scope_null_uniqueness,
         )
+        from cli_agent_orchestrator.clients.schema_migrations import require_writable_path
 
+        require_writable_path()
         _migrate_memory_scope_null_uniqueness(engine=self._db_engine, strict=self._strict_index)
 
     def _migration_rollback_record(

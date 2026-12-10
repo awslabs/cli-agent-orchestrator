@@ -314,6 +314,12 @@ def _connect() -> sqlite3.Connection:
     so this is this module's one interpolated statement and its source must
     stay a trusted constant.
     """
+    from cli_agent_orchestrator.clients.schema_migrations import (
+        connect_checked,
+        require_writable_path,
+    )
+
+    require_writable_path()
     from cli_agent_orchestrator.clients.database import (
         _migrate_workflow_run,
         _migrate_workflow_run_step,
@@ -330,7 +336,7 @@ def _connect() -> sqlite3.Connection:
         _migrate_workflow_run_step()
     # The caller owns the connection and closes it (closing_transaction); until it is
     # handed back, a failure here closes it.
-    conn = sqlite3.connect(path)
+    conn = connect_checked(path)
     try:
         conn.execute(f"PRAGMA busy_timeout = {WORKFLOW_JOURNAL_BUSY_TIMEOUT_MS}")
     except BaseException:
@@ -1448,6 +1454,12 @@ def _connect_event() -> sqlite3.Connection:
     what makes NFR-PERF-1-T pass. The migrators are imported lazily inside the
     function (mirrors ``_connect``'s lazy import) to avoid an import cycle.
     """
+    from cli_agent_orchestrator.clients.schema_migrations import (
+        connect_checked,
+        require_writable_path,
+    )
+
+    require_writable_path()
     from cli_agent_orchestrator.clients.database import (
         _migrate_workflow_run_event,
         _migrate_workflow_run_seq,
@@ -1460,7 +1472,7 @@ def _connect_event() -> sqlite3.Connection:
         _migrate_workflow_run_seq()
         _event_migrated_paths.add(path)
     # The caller owns the connection and closes it (closing_transaction).
-    return sqlite3.connect(path)
+    return connect_checked(path)
 
 
 # ---------------------------------------------------------------------------
@@ -1864,6 +1876,9 @@ def delete_run(run_id: str) -> None:
     otherwise deleting an unknown id on a cold DB, before any ``insert_run``,
     would fault on a missing table rather than being the BR-12 no-op.
     """
+    from cli_agent_orchestrator.clients.schema_migrations import require_writable_path
+
+    require_writable_path()
     from cli_agent_orchestrator.clients.database import (
         _migrate_workflow_run,
         _migrate_workflow_run_step,

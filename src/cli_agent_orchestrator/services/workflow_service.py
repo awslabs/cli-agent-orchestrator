@@ -1776,11 +1776,10 @@ def update_run_generation(run_id: str, generation: str) -> None:
     write-helper contract (module docstring), and the caller (U4/U5, out of
     scope for U3) decides whether to retry or abort the resume/cancel.
     """
-    import sqlite3
-
+    from cli_agent_orchestrator.clients.schema_migrations import connect_checked
     from cli_agent_orchestrator.constants import DATABASE_FILE
 
-    with closing_transaction(sqlite3.connect(str(DATABASE_FILE))) as conn:
+    with closing_transaction(connect_checked(DATABASE_FILE)) as conn:
         conn.execute(
             "UPDATE workflow_run SET generation = ? WHERE run_id = ?",
             (generation, run_id),

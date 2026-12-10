@@ -850,6 +850,9 @@ class MemoryService:
         """
         if not _is_memory_enabled():
             raise MemoryDisabledError(MEMORY_DISABLED_MESSAGE)
+        from cli_agent_orchestrator.clients.schema_migrations import require_writable_path
+
+        require_writable_path(self._db_engine.url.database if self._db_engine is not None else None)
 
         # Validate
         MemoryScope(scope)
@@ -4186,6 +4189,9 @@ class MemoryService:
         """
         if not _is_memory_enabled():
             raise MemoryDisabledError(MEMORY_DISABLED_MESSAGE)
+        from cli_agent_orchestrator.clients.schema_migrations import require_writable_path
+
+        require_writable_path(self._db_engine.url.database if self._db_engine is not None else None)
 
         key = self._sanitize_key(key)
         if scope_id is None:

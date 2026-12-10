@@ -31,6 +31,7 @@ from sqlalchemy import (
     Text,
     UniqueConstraint,
     create_engine,
+    event,
     exists,
     func,
     literal_column,
@@ -1357,6 +1358,29 @@ def _ensure_db_dir() -> None:
 # Module-level singletons
 _ensure_db_dir()
 engine = create_engine(DATABASE_URL, connect_args={"check_same_thread": False})
+
+
+def guard_engine(target_engine):
+    from pathlib import Path
+
+    from cli_agent_orchestrator import constants
+    from cli_agent_orchestrator.clients.schema_migrations import require_writable
+
+    event.listen(
+        target_engine,
+        "checkout",
+        lambda connection, record, proxy: require_writable(
+            connection,
+            (
+                constants.DATABASE_FILE
+                if target_engine is engine
+                else Path(target_engine.url.database)
+            ),
+        ),
+    )
+
+
+guard_engine(engine)
 SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
 
 

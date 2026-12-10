@@ -72,9 +72,15 @@ def _connect() -> sqlite3.Connection:
     establishes nothing — which is a lot of machinery for three columns. Revisit if this table ever lands on a
     hot path.
     """
+    from cli_agent_orchestrator.clients.schema_migrations import (
+        connect_checked,
+        require_writable_path,
+    )
+
+    require_writable_path(DATABASE_FILE)
     _migrate_workflow_plan_approval()
     # The caller owns the connection and closes it (closing_transaction).
-    return sqlite3.connect(str(DATABASE_FILE))
+    return connect_checked(DATABASE_FILE)
 
 
 def grant(plan_id: str, approved_by: str) -> None:

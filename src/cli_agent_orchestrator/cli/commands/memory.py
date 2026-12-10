@@ -19,7 +19,23 @@ logger = logging.getLogger(__name__)
 
 
 def _get_memory_service() -> MemoryService:
+    _require_schema()
     return MemoryService()
+
+
+def _require_schema() -> None:
+    from cli_agent_orchestrator.clients.schema_migrations import SchemaError, require_writable_path
+
+    try:
+        require_writable_path()
+    except SchemaError as error:
+        raise click.ClickException(str(error)) from error
+
+
+class _SchemaCheckedCommand(click.Command):
+    def invoke(self, ctx):
+        _require_schema()
+        return super().invoke(ctx)
 
 
 def _cwd_context() -> dict:
@@ -56,7 +72,7 @@ def memory():
     """Manage CAO memories."""
 
 
-@memory.command(name="repair")
+@memory.command(name="repair", cls=_SchemaCheckedCommand)
 @click.option(
     "--apply",
     "do_apply",
@@ -75,6 +91,7 @@ def repair_cmd(do_apply, receipt_id):
 
     Reconciles the surviving canonical topics. Dry-run unless --apply.
     """
+    _require_schema()
     from cli_agent_orchestrator.services.memory_reconciliation import (
         MemoryReconciliationError,
         MemoryReconciliationService,
@@ -119,6 +136,7 @@ def repair_cmd(do_apply, receipt_id):
 
 def _vault_config():
     """Load the configured release-one vault or fail with a CLI-visible error."""
+    _require_schema()
     from cli_agent_orchestrator.services.settings_service import get_vault_config
 
     try:
@@ -172,7 +190,7 @@ def vault():
     """Inspect and maintain the configured Obsidian vault."""
 
 
-@vault.command(name="status")
+@vault.command(name="status", cls=_SchemaCheckedCommand)
 @click.option(
     "--format",
     "out_format",
@@ -243,7 +261,7 @@ def vault_status(out_format):
         )
 
 
-@vault.command(name="scan")
+@vault.command(name="scan", cls=_SchemaCheckedCommand)
 @click.option(
     "--fingerprints",
     is_flag=True,
@@ -300,7 +318,7 @@ def vault_scan(fingerprints, dry_run):
         click.echo(f"{note.status}: {note.vault_relpath}")
 
 
-@vault.command(name="reconcile")
+@vault.command(name="reconcile", cls=_SchemaCheckedCommand)
 @click.option(
     "--apply",
     "do_apply",
@@ -317,13 +335,14 @@ def vault_scan(fingerprints, dry_run):
 )
 def vault_reconcile(do_apply, out_format):
     """Reconcile scanned vault notes into derived state."""
+    _require_schema()
     from cli_agent_orchestrator.services.vault.reconcile import reconcile
 
     _config, configured_vault = _configured_vault()
     _render_vault_payload(reconcile(configured_vault, apply=do_apply), out_format)
 
 
-@vault.command(name="rebuild")
+@vault.command(name="rebuild", cls=_SchemaCheckedCommand)
 @click.option(
     "--apply",
     "do_apply",
@@ -336,6 +355,7 @@ def vault_rebuild(do_apply):
 
     Requires --apply; vault access counts reset by design.
     """
+    _require_schema()
     from cli_agent_orchestrator.services.vault.reconcile import rebuild
 
     if not do_apply:
@@ -346,7 +366,7 @@ def vault_rebuild(do_apply):
     _render_vault_payload(rebuild(configured_vault), "table")
 
 
-@vault.command(name="migrate")
+@vault.command(name="migrate", cls=_SchemaCheckedCommand)
 @click.option(
     "--scope",
     type=click.Choice(["global", "project", "agent"], case_sensitive=False),
@@ -407,7 +427,7 @@ def vault_migrate(scope, scope_id, do_apply, delete_source, confirm_delete_sourc
     _render_vault_payload(report, "table")
 
 
-@memory.command(name="list")
+@memory.command(name="list", cls=_SchemaCheckedCommand)
 @click.option(
     "--scope",
     type=click.Choice([s.value for s in MemoryScope], case_sensitive=False),
@@ -552,7 +572,7 @@ def _print_explain_table(diagnostic: dict) -> None:
     )
 
 
-@memory.command()
+@memory.command(cls=_SchemaCheckedCommand)
 @click.argument("key")
 @click.option(
     "--scope",
@@ -601,7 +621,7 @@ def show(key, scope):
     click.echo(match.content)
 
 
-@memory.command()
+@memory.command(cls=_SchemaCheckedCommand)
 @click.argument("key")
 @click.option(
     "--scope",
@@ -634,7 +654,7 @@ def delete(key, scope, yes):
         raise click.ClickException(f"Memory '{key}' not found in scope '{scope}'.")
 
 
-@memory.command()
+@memory.command(cls=_SchemaCheckedCommand)
 @click.option(
     "--scope",
     type=click.Choice([s.value for s in MemoryScope], case_sensitive=False),
@@ -680,7 +700,7 @@ def clear(scope, yes):
     click.echo(f"Cleared {deleted_count} {scope}-scoped memory(ies).")
 
 
-@memory.command(name="lint")
+@memory.command(name="lint", cls=_SchemaCheckedCommand)
 @click.option(
     "--scope",
     type=click.Choice([s.value for s in MemoryScope], case_sensitive=False),
@@ -785,7 +805,7 @@ def lint_cmd(scope, out_format):
     raise click.exceptions.Exit(compute_exit_code(issues))
 
 
-@memory.command(name="compact")
+@memory.command(name="compact", cls=_SchemaCheckedCommand)
 @click.option(
     "--scope",
     type=click.Choice([s.value for s in MemoryScope], case_sensitive=False),
@@ -834,7 +854,7 @@ def compact_cmd(scope, key):
     click.echo(f"\nSummary: {summary}")
 
 
-@memory.command(name="heal")
+@memory.command(name="heal", cls=_SchemaCheckedCommand)
 @click.option(
     "--scope",
     # Only global/project are resolvable from cwd context here; session/agent
@@ -994,7 +1014,7 @@ def _resolve_export_scope_id(svc: MemoryService, scope: str) -> "str | None":
     return None
 
 
-@memory.command(name="export")
+@memory.command(name="export", cls=_SchemaCheckedCommand)
 @click.option(
     "--format",
     "fmt",
@@ -1085,7 +1105,7 @@ def export_cmd(fmt, scope, output, include_private, include_history, redact, pru
         click.echo(f"  skipped '{key}': matched {', '.join(patterns)}")
 
 
-@memory.command(name="import")
+@memory.command(name="import", cls=_SchemaCheckedCommand)
 @click.argument("path")
 @click.option(
     "--format",
@@ -1223,7 +1243,7 @@ def _reject_builtin_profile_path(path: Path) -> None:
         )
 
 
-@memory.command(name="promote")
+@memory.command(name="promote", cls=_SchemaCheckedCommand)
 @click.argument("agent_name")
 @click.option(
     "--apply",
@@ -1259,6 +1279,7 @@ def promote_cmd(agent_name, do_apply, min_recalls, profile_path):
         PromotionService,
     )
 
+    _require_schema()
     target = profile_path if profile_path is not None else _resolve_profile_path(agent_name)
     if not target.is_file():
         raise click.ClickException(f"Profile file not found: {target}")
@@ -1307,6 +1328,7 @@ def promote_cmd(agent_name, do_apply, min_recalls, profile_path):
 
 
 def _relationship_service():
+    _require_schema()
     from cli_agent_orchestrator.services.memory_relationship_service import (
         MemoryRelationshipService,
     )
@@ -1329,7 +1351,7 @@ def relationships():
     """Inspect and curate typed memory relationships."""
 
 
-@relationships.command(name="list")
+@relationships.command(name="list", cls=_SchemaCheckedCommand)
 @click.option("--scope", default="global", help="Scope (default: global).")
 @click.option("--scope-id", default=None, help="Explicit scope_id (else resolved from cwd).")
 @click.option("--source-key", default=None, help="Filter to one source memory key.")
@@ -1368,7 +1390,7 @@ def relationships_list(scope, scope_id, source_key, status_filter, stale, out_fo
         )
 
 
-@relationships.command(name="inspect")
+@relationships.command(name="inspect", cls=_SchemaCheckedCommand)
 @click.argument("relationship_id")
 @click.option("--format", "out_format", type=click.Choice(["table", "json"]), default="table")
 def relationships_inspect(relationship_id, out_format):
@@ -1389,7 +1411,7 @@ def relationships_inspect(relationship_id, out_format):
         click.echo(f"{k:18}: {v}")
 
 
-@relationships.command(name="promote")
+@relationships.command(name="promote", cls=_SchemaCheckedCommand)
 @click.argument("relationship_id")
 def relationships_promote(relationship_id):
     """Promote a proposal to active."""
@@ -1401,7 +1423,7 @@ def relationships_promote(relationship_id):
     click.echo(f"{dto.id}: status -> {dto.status}")
 
 
-@relationships.command(name="reject")
+@relationships.command(name="reject", cls=_SchemaCheckedCommand)
 @click.argument("relationship_id")
 def relationships_reject(relationship_id):
     """Reject a proposal."""

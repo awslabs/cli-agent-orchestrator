@@ -250,25 +250,7 @@ def _change_counter(path: Path) -> int:
         return int.from_bytes(database_file.read(4), "big")
 
 
-def _classify(connection: sqlite3.Connection) -> tuple[int, bool, str | None]:
-    tables = {
-        row[0]
-        for row in connection.execute(
-            "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'"
-        )
-    }
-    if not tables:
-        return 0, True, None
-    if RECORD_TABLE not in tables:
-        if "terminals" not in tables:
-            raise UnrecognisedSchemaError(
-                "Unrecognised database schema; restore a CAO backup (see docs/updating.md)"
-            )
-        return 0, False, None
-    rows = connection.execute(
-        "SELECT version, name, state, cao_version, backup_path "
-        "FROM cao_schema_migrations ORDER BY version"
-    ).fetchall()
+def _check_record_rows(rows: list[tuple]) -> int:
     known = {step.version: step for step in MIGRATIONS}
     for step_version, name, state, writer, backup_path in rows:
         if step_version not in known or step_version > HEAD or name != known[step_version].name:
@@ -290,6 +272,66 @@ def _classify(connection: sqlite3.Connection) -> tuple[int, bool, str | None]:
         raise SchemaTooNewError(
             "Unknown gap in schema history; restore a matching backup (see docs/updating.md)"
         )
+    return applied
+
+
+def require_writable(connection: sqlite3.Connection, path: Path) -> None:
+    record = connection.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (RECORD_TABLE,)
+    ).fetchone()
+    if record is None:
+        return
+    rows = connection.execute(
+        "SELECT version, name, state, cao_version, backup_path "
+        "FROM cao_schema_migrations ORDER BY version"
+    ).fetchall()
+    try:
+        _check_record_rows(rows)
+    except SchemaError as error:
+        raise type(error)(
+            f"{path}: {error}; a CAO process started before the upgrade must be restarted"
+        ) from error
+
+
+def require_writable_path(path: Path | None = None) -> None:
+    path = Path(path if path is not None else constants.DATABASE_FILE)
+    if not path.is_file():
+        return
+    with closing(sqlite3.connect(f"{path.resolve().as_uri()}?mode=rw", uri=True)) as connection:
+        require_writable(connection, path)
+
+
+def connect_checked(path: Path | str | None = None) -> sqlite3.Connection:
+    path = Path(path if path is not None else constants.DATABASE_FILE)
+    connection = sqlite3.connect(path)
+    try:
+        require_writable(connection, path)
+    except BaseException:
+        connection.close()
+        raise
+    return connection
+
+
+def _classify(connection: sqlite3.Connection) -> tuple[int, bool, str | None]:
+    tables = {
+        row[0]
+        for row in connection.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'"
+        )
+    }
+    if not tables:
+        return 0, True, None
+    if RECORD_TABLE not in tables:
+        if "terminals" not in tables:
+            raise UnrecognisedSchemaError(
+                "Unrecognised database schema; restore a CAO backup (see docs/updating.md)"
+            )
+        return 0, False, None
+    rows = connection.execute(
+        "SELECT version, name, state, cao_version, backup_path "
+        "FROM cao_schema_migrations ORDER BY version"
+    ).fetchall()
+    applied = _check_record_rows(rows)
     pending_backup = next((row[4] for row in rows if row[2] == "started"), None)
     if applied < HEAD and pending_backup is None and "cao_schema_migration_backups" in tables:
         columns = {
