@@ -780,6 +780,7 @@ fn route(id: CommandId) -> Option<Route> {
         // (#583 Bolt 3, authoring-cli-verbs)
         CommandId::WorkflowCreate => None,
         CommandId::WorkflowUpdate => None,
+        CommandId::WorkflowUpgrade => None,
         // HIDE (issue #640), so it is unreachable through `commands()` and needs no route — the
         // arm exists because this `match` is exhaustive, not because a route was withheld. A route
         // does exist (`POST /workflows/runs/{run_id}/steps/{step_id}:replay`); it is unrouted here

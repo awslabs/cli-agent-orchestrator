@@ -22,7 +22,8 @@ emit_output({"note": note.output, "review": review.output})
     label: "Sequential YAML spec, two steps",
     tier: "yaml",
     name: "hello-review-yaml",
-    source: `name: hello-review-yaml
+    source: `version: 2
+name: hello-review-yaml
 description: Write a one-line note, then review it.
 mode: sequential
 steps:
@@ -30,10 +31,12 @@ steps:
     provider: claude_code
     agent: developer
     prompt: Write a one-line hello note. Return it only.
+    next: review
   - id: review
     provider: claude_code
     agent: reviewer
     prompt: "Critique this note in one line: {{steps.write.output}}"
+    next:
 `,
   },
 ];

@@ -147,6 +147,15 @@ const RUN_OUTCOME_WORDS: Record<string, string> = {
   'run.cancelled': 'cancelled',
 }
 
+/** Why a step was skipped, in plain words, by the reason its `step.skipped` event names. */
+const SKIP_REASON_PHRASES: Record<string, string> = {
+  upstream_halt: 'an earlier step stopped the run',
+  cancelled: 'the run was cancelled',
+  condition_false: 'its condition was false',
+  upstream_skipped: "it uses a skipped step's answer",
+  not_on_path: 'the workflow took another path',
+}
+
 /**
  * A plain label for each event, in the order given (seq order).
  *
@@ -179,7 +188,8 @@ export function eventLabels(events: WorkflowEvent[], runStartedAt?: string | nul
       case 'step.failed':
         return 'Step failed'
       case 'step.skipped':
-        return ev.reason ? `Step skipped (${ev.reason})` : 'Step skipped'
+        if (!ev.reason) return 'Step skipped'
+        return `Step skipped (${SKIP_REASON_PHRASES[ev.reason] ?? ev.reason})`
       case 'run.started':
         if (at != null) runStart = at
         return ev.event_type
