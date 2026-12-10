@@ -799,7 +799,7 @@ def test_import_is_absent_from_start_notes_until_used(svc, source):
     assert "Provider-only guidance" in svc.get_memory_context(context)
 
 
-@pytest.mark.parametrize("kind", ["unused", "recalled", "legacy"])
+@pytest.mark.parametrize("kind", ["unused", "recalled", "legacy", "related"])
 def test_v2_provider_import_uses_provenance_and_access(svc, source, kind):
     context = {"terminal_id": "test-terminal", "cwd": str(svc.base_dir), "provider": "codex"}
     if kind == "legacy":
@@ -824,6 +824,13 @@ def test_v2_provider_import_uses_provenance_and_access(svc, source, kind):
         key = "imported-deployment"
         note(source, "imported-deployment", phrase)
         assert import_notes(svc, source).imported == 1
+        if kind == "related":
+            asyncio.run(svc.store("Ordinary deployment guidance", scope="global", key="ordinary"))
+            with svc._get_db_session() as db:
+                db.query(MemoryMetadataModel).filter_by(key="ordinary").update(
+                    {"related_keys": key}
+                )
+                db.commit()
         if kind == "recalled":
             memories = asyncio.run(svc.recall(query=phrase, scope="global"))
             assert any(memory.key == "imported-deployment" for memory in memories)
@@ -836,7 +843,16 @@ def test_v2_provider_import_uses_provenance_and_access(svc, source, kind):
                     == 1
                 )
 
-    block = svc.get_memory_context_v2(context, "deployment guidance")
+    block = svc.get_memory_context_v2(
+        context, "ordinary" if kind == "related" else "deployment guidance"
+    )
+    if kind == "related":
+        assert "ordinary:" in block
+        assert f"{key} [related]:" not in block
+        memories = asyncio.run(svc.recall(query=phrase, scope="global"))
+        assert any(memory.key == key for memory in memories)
+        assert f"{key} [related]:" in svc.get_memory_context_v2(context, "ordinary")
+        return
     assert (f"{key}:" in block) is (kind != "unused")
 
 

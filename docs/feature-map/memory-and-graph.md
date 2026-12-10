@@ -53,7 +53,7 @@ Imported: ./provider-notes -> scope global
   detector, then check access history; a legacy tag without the marker is ordinary.
   **Fix:** Explicitly recall the note before expecting it in context
   (`src/cli_agent_orchestrator/services/memory_provider_import_policy.py:93`,
-  `src/cli_agent_orchestrator/services/memory_service.py:6021`).
+  `src/cli_agent_orchestrator/services/memory_service.py:6088`).
 - **Symptom:** Curator recall suddenly returns no native notes.
   **Cause:** The `provider.import` metadata DB query failed, so its entire native
   candidate batch is excluded. **Fix:** Restore database access and retry;
@@ -65,7 +65,7 @@ Imported: ./provider-notes -> scope global
   rather than expecting an OKF import to reconstruct provider identity
   (`src/cli_agent_orchestrator/services/memory_archive/okf.py:338`,
   `docs/memory.md:845`). A successful replace starts a new note, losing access
-  history and typed relationships (`src/cli_agent_orchestrator/services/memory_service.py:5706`).
+  history and typed relationships (`src/cli_agent_orchestrator/services/memory_service.py:5710`).
 - **Symptom:** A directory with more than 500 candidate notes imports fewer than
   its file count. **Cause:** The importer limits direct candidate notes and skips
   `MEMORY.md`. **Fix:** Check the skipped-limit field and split the batch
