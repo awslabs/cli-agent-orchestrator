@@ -881,7 +881,7 @@ Provider project-file writes are disabled by default because `.claude/CLAUDE.md`
 `AGENTS.md`, and Kiro steering files can be tracked and accidentally committed.
 Set `memory.injection.write_project_files=true` to restore legacy writes in v1;
 v2 never writes project files, including with this setting enabled.
-On switching to v2, provider plugins remove existing CAO-managed blocks from
+On switching to v2, the provider memory integration removes existing CAO-managed blocks from
 project files (or the recognizable Kiro steering file), even with legacy
 `memory.injection.write_project_files=true`. If those files are tracked,
 `git status` will show them as changed or deleted after cleanup.

@@ -12,7 +12,7 @@ For the on-demand memory ranking diagnostic, see [Memory explain](memory.md#on-d
 
 `memory.injection.mode` defaults to `v1`; set it to `v2` for task-ranked first-message notes. `memory.injection.budget_chars` is a JSON map with accepted keys `claude_code`, `codex`, `kiro_cli`, and `default` (defaults: Claude Code and Codex 3,000; Kiro CLI 2,000; other providers use `default` at 2,400); each value must be 151–20,000. `cao config get` returns the full effective map, including defaults for providers omitted from the saved map. `memory.injection.pinned_rules` is a JSON list of up to six operator-authored one-line rules (300 characters each), default `[]`. `memory.injection.lessons` defaults to `false`; set it to `true` to include up to five agent feedback lines. `memory.learning_enabled=true` also turns lessons on. For maps and lists, pass a JSON value to `cao config set`. These four v2 settings are read from the settings file, not environment overrides.
 
-When upgrading from `v1` to `v2`, provider plugins remove existing CAO-managed
+When upgrading from `v1` to `v2`, the provider memory integration removes existing CAO-managed
 blocks from project files, even if `memory.injection.write_project_files=true`.
 Tracked files may appear changed or deleted in `git status`; v2 does not write
 new project-file blocks.
