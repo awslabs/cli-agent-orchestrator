@@ -7,6 +7,7 @@ import subprocess
 import sys
 import threading
 from concurrent.futures import ThreadPoolExecutor
+from types import SimpleNamespace
 
 import pytest
 from sqlalchemy import create_engine, text
@@ -80,6 +81,33 @@ else:
         capture_output=True,
         text=True,
     )
+
+
+@pytest.mark.parametrize(
+    "tool_name,options", [("decisions_list", {}), ("decisions_purge", {"all_records": True})]
+)
+def test_ops_decisions_refuse_stale_schema_without_backup_advice(versioned_db, tool_name, options):
+    from cli_agent_orchestrator.ops_mcp_server.decision_tools import register_decision_tools
+
+    tools = {}
+    register_decision_tools(SimpleNamespace(tool=lambda fn: tools.setdefault(fn.__name__, fn)))
+    _stamp_future(versioned_db)
+    result = tools[tool_name](**options)
+    assert result["success"] is False
+    assert "restart this process" in result["message"]
+    assert "restore" not in result["message"].lower()
+
+
+def test_schedule_list_refuses_stale_schema_without_backup_advice(versioned_db):
+    from click.testing import CliRunner
+
+    from cli_agent_orchestrator.cli.commands.schedule import schedule
+
+    _stamp_future(versioned_db)
+    result = CliRunner().invoke(schedule, ["list"])
+    assert result.exit_code == 1
+    assert "restart this process" in result.output
+    assert "restore" not in result.output.lower()
 
 
 @pytest.mark.parametrize(
