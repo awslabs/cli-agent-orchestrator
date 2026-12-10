@@ -2,7 +2,10 @@
 // "Orchestrator (CAO engine)" node comes first, then one node per step, in
 // order. Each edge goes from the orchestrator to its step and is labelled with
 // the step number and the call type. A reserved call type (assign,
-// send_message) is drawn dashed and labelled "not built yet".
+// send_message) is drawn dashed and labelled "not built yet". A step that runs
+// only when its condition holds is drawn dashed, with the condition under it.
+// Each node also says where the run goes after it ("then check-dlq", "then the
+// run ends", "decides between 2 paths"), which is the step's `next`.
 //
 // With `states`, each step also shows its state as an icon, a glyph and text,
 // so the state never depends on colour alone (stateCues). The builder shows
@@ -21,6 +24,10 @@ export interface FlowStep {
   call?: StepCall | null
   agent?: string
   provider?: string
+  /** When the step runs, in plain words ("if check.verdict is pass"). Unset when it always runs. */
+  condition?: string | null
+  /** Where the run goes after it, in plain words ("then check-dlq"). Unset when it is not known. */
+  next?: string | null
 }
 
 export interface WorkflowFlowProps {
@@ -115,7 +122,8 @@ interface FlowRowProps {
 
 function FlowRow({ step, number, last, state, stateKey }: FlowRowProps) {
   const reserved = isReservedCall(step.call)
-  const edgeColor = reserved ? 'border-amber-500/80' : 'border-gray-500'
+  const conditional = !!step.condition
+  const edgeColor = reserved ? 'border-amber-500/80' : conditional ? 'border-emerald-500/70' : 'border-gray-500'
   const derived = stateKey ? STATE_VIEWS[stateKey]?.cue : undefined
   const border = (derived && NODE_BORDER[derived]) || 'border-gray-700'
   return (
@@ -125,24 +133,39 @@ function FlowRow({ step, number, last, state, stateKey }: FlowRowProps) {
         aria-hidden="true"
         className={`absolute left-4 top-0 border-l-2 border-gray-600 ${last ? 'h-1/2' : 'h-full'}`}
       />
+      {/* The edge: its label above the line, and "not built yet" or the condition below
+          it. The rows above and below share their height (1fr each), so a condition that
+          wraps to two lines grows the row and the line stays level with the node. */}
       <div
-        className="relative flex w-44 shrink-0 items-center py-5"
+        className="grid w-44 shrink-0 grid-rows-[1fr_auto_1fr] py-1"
         data-testid={`flow-edge-${number}`}
         data-call={step.call ?? ''}
         data-reserved={reserved ? 'true' : 'false'}
       >
-        <span
-          aria-hidden="true"
-          data-testid={`flow-edge-line-${number}`}
-          className={`flex-1 border-t-2 ${reserved ? 'border-dashed' : 'border-solid'} ${edgeColor}`}
-        />
-        <ChevronRight size={14} aria-hidden="true" className={`-ml-1.5 shrink-0 ${reserved ? 'text-amber-500/80' : 'text-gray-500'}`} />
-        <span className="absolute left-3 top-0.5 whitespace-nowrap text-[11px] text-gray-300">
+        <span className="self-end whitespace-nowrap pb-0.5 pl-3 text-[11px] text-gray-300">
           <span className="sr-only">Orchestrator to step </span>
           <span>{step.call ? `${number} · ${step.call}` : `${number}`}</span>
         </span>
-        {reserved && (
-          <span className="absolute bottom-0.5 left-3 whitespace-nowrap text-[11px] text-amber-300">not built yet</span>
+        <div className="flex items-center">
+          <span
+            aria-hidden="true"
+            data-testid={`flow-edge-line-${number}`}
+            className={`flex-1 border-t-2 ${reserved || conditional ? 'border-dashed' : 'border-solid'} ${edgeColor}`}
+          />
+          <ChevronRight size={14} aria-hidden="true" className={`-ml-1.5 shrink-0 ${reserved ? 'text-amber-500/80' : conditional ? 'text-emerald-500/80' : 'text-gray-500'}`} />
+        </div>
+        {reserved ? (
+          <span className="self-start whitespace-nowrap pl-3 pt-0.5 text-[11px] text-amber-300">not built yet</span>
+        ) : conditional ? (
+          <span
+            className="line-clamp-2 self-start break-words pl-3 pr-3 pt-0.5 font-mono text-[10.5px] leading-snug text-emerald-300"
+            title={step.condition ?? undefined}
+            data-testid={`flow-condition-${number}`}
+          >
+            {step.condition}
+          </span>
+        ) : (
+          <span aria-hidden="true" />
         )}
       </div>
       <div className={`my-1.5 min-w-0 flex-1 rounded-lg border ${border} bg-gray-900/60 px-3 py-2`}>
@@ -160,6 +183,11 @@ function FlowRow({ step, number, last, state, stateKey }: FlowRowProps) {
           <p className="mt-0.5 truncate text-gray-500" title={[step.agent, step.provider].filter(Boolean).join(' on ')}>
             {step.agent || 'no agent'}
             {step.provider ? ` on ${step.provider}` : ''}
+          </p>
+        )}
+        {step.next && (
+          <p className="mt-0.5 truncate font-mono text-[10.5px] text-sky-300" title={step.next} data-testid={`flow-next-${number}`}>
+            {step.next}
           </p>
         )}
       </div>

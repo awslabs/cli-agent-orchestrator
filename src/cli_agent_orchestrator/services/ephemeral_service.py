@@ -339,6 +339,11 @@ def _validate_provider_route(settings: dict[str, Any]) -> None:
 
 
 def validate_block(settings: dict[str, Any]) -> None:
+    if type(settings["allow_runtime_in_workflows"]) is not bool:
+        raise EphemeralPolicyError(
+            "policy_config_error:allow_runtime_in_workflows",
+            "ephemeral.allow_runtime_in_workflows must be a boolean",
+        )
     providers = settings["allowed_providers"]
     # A tuple membership test, so an unhashable JSON entry refuses rather than raising.
     if (
@@ -764,6 +769,14 @@ def create_ephemeral_agent(
                 "max_depth_exceeded",
                 "ephemeral agents cannot create ephemeral agents (ephemeral.max_depth=1)",
             )
+        from cli_agent_orchestrator.services.script_runner import workflow_step_of_terminal
+
+        workflow_step = workflow_step_of_terminal(caller_id)
+        if workflow_step and not config["allow_runtime_in_workflows"]:
+            raise EphemeralPolicyError(
+                "runtime_ephemeral_disabled_in_workflows",
+                "ephemeral creation from a workflow step requires operator opt-in",
+            )
         if "@cao-mcp-server" not in creator_tools and "*" not in creator_tools:
             raise EphemeralPolicyError("tool_exceeds_creator", "@cao-mcp-server")
         if _declares_auto(spec):
@@ -877,6 +890,12 @@ def create_ephemeral_agent(
                 )
                 profile_digest = hashlib.sha256(profile).hexdigest()
                 archive = {
+                    "runtime_unapproved": workflow_step is not None,
+                    **(
+                        {"workflow_run_id": workflow_step[0], "workflow_step_id": workflow_step[1]}
+                        if workflow_step
+                        else {}
+                    ),
                     "launch_values": {
                         "model_tier": _launch_value(spec.model_tier, tier),
                         "effort": _launch_value(spec.effort, effort),

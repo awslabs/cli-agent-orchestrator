@@ -79,6 +79,21 @@ def resolves(monkeypatch):
 # ---------------------------------------------------------------------------
 
 
+def test_v2_live_resolution_keeps_first_1000_task_characters(monkeypatch):
+    from cli_agent_orchestrator.services import memory_gateway, settings_service
+
+    gateway = Mock(return_value="<cao-memory>synthetic</cao-memory>")
+    monkeypatch.setattr(memory_gateway, "memory_context_for_terminal", gateway)
+    monkeypatch.setattr(
+        settings_service, "get_memory_injection_v2_settings", lambda: {"mode": "v2"}
+    )
+    assert (
+        frozen_run_memory._resolve_live("worker", "x" * 1100)
+        == "<cao-memory>synthetic</cao-memory>"
+    )
+    gateway.assert_called_once_with("worker", task_description="x" * 1000)
+
+
 def test_the_record_is_persisted_before_the_block_is_returned(
     journalled_run, resolves, monkeypatch
 ):

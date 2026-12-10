@@ -2104,6 +2104,10 @@ class MemoryService:
         scope_id: Optional[str],
     ) -> bool:
         """Return receipt dormancy plus current exclusion/index policy."""
+        from cli_agent_orchestrator.services.memory_injection_v2 import batch_dormancy_checked
+
+        if batch_dormancy_checked.get():
+            return False
         from cli_agent_orchestrator.clients.database import (
             VAULT_NOTE_SCOPE_ID_SENTINEL,
             VaultExclusionModel,
@@ -5885,6 +5889,11 @@ class MemoryService:
         self,
         terminal_context: dict,
         budget_chars: int = 3000,
+        *,
+        collector: Optional[list[Memory]] = None,
+        candidate_limit: Optional[int] = None,
+        candidate_query: Optional[str] = None,
+        include_agent_scope: bool = True,
     ) -> str:
         """Build an injection block from explicit caller context.
 
@@ -5899,11 +5908,16 @@ class MemoryService:
             eligible_for_start_note,
         )
 
+        if candidate_limit is None:
+            candidate_limit = MEMORY_MAX_PER_SCOPE
+
         scopes_in_order = [
             MemoryScope.SESSION.value,
             MemoryScope.PROJECT.value,
             MemoryScope.GLOBAL.value,
         ]
+        if collector is not None and include_agent_scope:
+            scopes_in_order.append(MemoryScope.AGENT.value)
 
         scope_char_cap = min(
             MEMORY_SCOPE_BUDGET_CHARS,
@@ -5988,6 +6002,15 @@ class MemoryService:
                     deduplicated_entries.append(item)
                 scope_entries = deduplicated_entries
 
+            if candidate_query is not None:
+                from cli_agent_orchestrator.services.memory_injection_v2 import (
+                    select_index_candidates,
+                )
+
+                scope_entries = select_index_candidates(
+                    scope_entries, candidate_query, candidate_limit
+                )
+
             scope_memories: list[Memory] = []
             native_entries = (
                 scope_entries
@@ -5997,11 +6020,39 @@ class MemoryService:
                     lambda item: memory_eligibility.MemoryIdentity(
                         item[2]["key"], scope_val, scope_id, "native"
                     ),
-                    MEMORY_MAX_PER_SCOPE,
+                    candidate_limit,
                 )
             )
+            receipt_identities: set[tuple[str, str]] = set()
+            if candidate_query is not None:
+                from cli_agent_orchestrator.clients.database import (
+                    VAULT_NOTE_SCOPE_ID_SENTINEL,
+                    VaultMigrationReceiptModel,
+                )
+
+                native_entries = list(native_entries)
+                keys = {entry["key"] for _, _, entry in native_entries}
+                if keys:
+                    stored_scope_ids = {
+                        entry.get("scope_id") or VAULT_NOTE_SCOPE_ID_SENTINEL
+                        for _, _, entry in native_entries
+                    }
+                    with self._get_db_session() as db:
+                        receipt_identities = {
+                            (key, stored_scope_id)
+                            for key, stored_scope_id in db.query(
+                                VaultMigrationReceiptModel.cao_key,
+                                VaultMigrationReceiptModel.scope_id,
+                            )
+                            .filter(
+                                VaultMigrationReceiptModel.scope == scope_val,
+                                VaultMigrationReceiptModel.scope_id.in_(stored_scope_ids),
+                                VaultMigrationReceiptModel.cao_key.in_(keys),
+                            )
+                            .all()
+                        }
             for native_wiki_dir, wiki_resolved, entry in native_entries:
-                if len(scope_memories) >= MEMORY_MAX_PER_SCOPE:
+                if len(scope_memories) >= candidate_limit:
                     break
                 wiki_file = native_wiki_dir / entry["relative_path"]
                 resolved_wiki = Path(os.path.realpath(str(wiki_file)))
@@ -6017,12 +6068,28 @@ class MemoryService:
                 if not resolved_wiki.exists():
                     continue
                 file_content = resolved_wiki.read_text(encoding="utf-8")
-                memory = self._parse_wiki_file(resolved_wiki, file_content, entry)
+                if (
+                    candidate_query is not None
+                    and (entry["key"], entry.get("scope_id") or VAULT_NOTE_SCOPE_ID_SENTINEL)
+                    in receipt_identities
+                ):
+                    if self._native_identity_is_migration_dormant(
+                        entry["key"], entry["scope"], entry.get("scope_id")
+                    ):
+                        continue
+                if candidate_query is not None:
+                    from cli_agent_orchestrator.services.memory_injection_v2 import (
+                        parse_indexed_candidate,
+                    )
+
+                    memory = parse_indexed_candidate(self, resolved_wiki, file_content, entry)
+                else:
+                    memory = self._parse_wiki_file(resolved_wiki, file_content, entry)
                 if memory and eligible_for_start_note(
                     self, memory, self._effective_scope_id(memory)
                 ):
                     scope_memories.append(memory)
-                    if check is not None and len(scope_memories) >= MEMORY_MAX_PER_SCOPE:
+                    if check is not None and len(scope_memories) >= candidate_limit:
                         break
 
             vault_entries: Iterable[VaultCandidate] = self._vault_candidates(
@@ -6035,7 +6102,7 @@ class MemoryService:
             if check is not None:
                 vault_entries = (
                     ()
-                    if len(scope_memories) >= MEMORY_MAX_PER_SCOPE
+                    if len(scope_memories) >= candidate_limit
                     else check.eligible_in_order(
                         vault_entries,
                         lambda c: memory_eligibility.MemoryIdentity(
@@ -6044,11 +6111,11 @@ class MemoryService:
                             cast(Optional[str], c.metadata.scope_id),
                             "vault",
                         ),
-                        MEMORY_MAX_PER_SCOPE,
+                        candidate_limit,
                     )
                 )
             for candidate in vault_entries:
-                if len(scope_memories) >= MEMORY_MAX_PER_SCOPE:
+                if len(scope_memories) >= candidate_limit:
                     break
                 memory = load_candidate(
                     candidate,
@@ -6057,8 +6124,12 @@ class MemoryService:
                 )
                 if memory:
                     scope_memories.append(memory)
-                    if check is not None and len(scope_memories) >= MEMORY_MAX_PER_SCOPE:
+                    if check is not None and len(scope_memories) >= candidate_limit:
                         break
+
+            if collector is not None:
+                collector.extend(scope_memories)
+                continue
 
             # One-level cross-reference expansion. Looks up ``related_keys``
             # for primary entries via SQLite (source of truth, not the
@@ -6207,6 +6278,116 @@ class MemoryService:
 
         context = "## Context from CAO Memory\n" + "\n".join(lines)
         return render_memory_block(context)
+
+    def get_memory_context_v2_for_terminal(self, terminal_id: str, task_description: str) -> str:
+        """Render task-scoped first-message context without the v1 curator."""
+        context = self._get_terminal_context(terminal_id)
+        return self.get_memory_context_v2(context, task_description) if context else ""
+
+    def get_memory_context_v2(self, terminal_context: dict, task_description: str) -> str:
+        """Use injection-safe candidate loading and graph checks for the v2 index."""
+        if not _is_memory_enabled():
+            return ""
+        from cli_agent_orchestrator.clients.database import MemoryMetadataModel
+        from cli_agent_orchestrator.services.memory_injection_v2 import (
+            build_injection_v2,
+            rank_injection_candidates,
+        )
+        from cli_agent_orchestrator.services.settings_service import (
+            get_memory_injection_v2_settings,
+            is_learning_enabled,
+        )
+
+        settings = get_memory_injection_v2_settings()
+        include_lessons = is_learning_enabled() or settings["lessons"]
+        collected: list[Memory] = []
+        self.get_memory_context(
+            terminal_context,
+            collector=collected,
+            candidate_limit=48,
+            candidate_query=task_description[:1000],
+            include_agent_scope=include_lessons,
+        )
+
+        def enrich(memories: list[Memory]) -> None:
+            identities = {
+                (memory.key, memory.scope, self._effective_scope_id(memory), memory.source_kind)
+                for memory in memories
+            }
+            with self._get_db_session() as db:
+                metadata = {}
+                keys = sorted({identity[0] for identity in identities})
+                for offset in range(0, len(keys), 400):
+                    for row in (
+                        db.query(MemoryMetadataModel)
+                        .filter(MemoryMetadataModel.key.in_(keys[offset : offset + 400]))
+                        .all()
+                    ):
+                        identity = (row.key, row.scope, row.scope_id, row.source_kind)
+                        if identity in identities:
+                            metadata[identity] = row
+                for memory in memories:
+                    row = metadata.get(
+                        (
+                            memory.key,
+                            memory.scope,
+                            self._effective_scope_id(memory),
+                            memory.source_kind,
+                        )
+                    )
+                    if row is not None:
+                        memory.access_count = row.access_count
+                        memory.source_provider = row.source_provider
+
+        v2_check = memory_eligibility.begin_check(
+            memory_eligibility.EligibilityRequest.from_context("injected_context", terminal_context)
+        )
+        neighbours: dict[str, list[Memory]] = {}
+        enrich(collected)
+        hook_candidates = [
+            memory for memory in collected if memory.scope != MemoryScope.AGENT.value
+        ]
+        ranked_candidates = rank_injection_candidates(hook_candidates, task_description[:1000])[:8]
+        grouped: dict[tuple[str, Optional[str]], list[Memory]] = {}
+        for memory in ranked_candidates:
+            if memory.source_kind == "native" and memory.scope != MemoryScope.AGENT.value:
+                grouped.setdefault((memory.scope, self._effective_scope_id(memory)), []).append(
+                    memory
+                )
+        for group in grouped.values():
+            for memory, keys in self._related_target_plan(group):
+                for key in keys[:2]:
+                    identity = memory_eligibility.MemoryIdentity(
+                        key, memory.scope, self._effective_scope_id(memory), "native"
+                    )
+                    if v2_check is not None and v2_check.reasons([identity]):
+                        continue
+                    related = self._load_related_memory(
+                        key, memory.scope, self._effective_scope_id(memory)
+                    )
+                    if related:
+                        neighbours.setdefault(memory.key, []).append(related)
+        enrich([related for group in neighbours.values() for related in group])
+
+        lessons = [
+            memory
+            for memory in collected
+            if memory.scope == MemoryScope.AGENT.value
+            and memory.memory_type == MemoryType.FEEDBACK.value
+        ]
+        provider = terminal_context.get("provider") or "default"
+        return build_injection_v2(
+            hook_candidates,
+            task_description[:1000],
+            provider=provider,
+            budget_chars=settings["budget_chars"].get(
+                provider, settings["budget_chars"]["default"]
+            ),
+            pinned_rules=settings["pinned_rules"],
+            lessons=lessons,
+            include_lessons=include_lessons,
+            neighbours=neighbours,
+        )
 
     def _record_vault_injection_clip(
         self, scope: str, scope_id: Optional[str], dropped: list[Memory]

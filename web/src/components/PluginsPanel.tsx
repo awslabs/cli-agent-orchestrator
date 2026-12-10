@@ -8,6 +8,7 @@ import {
   PluginValidationReport,
 } from '../api'
 import { useStore } from '../store'
+import { useModalPresence } from './useModalPresence'
 import { Puzzle, Trash2, Plus, ShieldAlert, RefreshCw, ChevronDown, ChevronRight } from 'lucide-react'
 
 /**
@@ -92,6 +93,7 @@ export function PluginsPanel() {
   // Remove confirmation. `pending` holds the plugin awaiting an explicit
   // confirmation; DELETE is not issued until it is confirmed.
   const [pending, setPending] = useState<InstalledPlugin | null>(null)
+  useModalPresence(!!pending)
   const [purgeData, setPurgeData] = useState(false)
 
   const load = useCallback(async () => {
