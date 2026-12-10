@@ -86,6 +86,8 @@ their filenames; other files are shown as ignored and never count toward
 retention. `cao db backups --keep 3`
 previews retention without deleting anything; add `--apply` to delete eligible
 older snapshots under the migration lock. At least one snapshot must be kept.
+Applying retention requires an existing database so CAO can protect backups
+referenced by its migration records; restore the database before using `--apply`.
 Backups named by a `started` migration or by the migration-backup record are
 always retained. Symlinks and files outside `db/backups/` are never deleted.
 Without an explicit `--keep`, all snapshots remain; CAO never prunes them

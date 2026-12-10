@@ -101,6 +101,8 @@ def _pid_alive(pid: int | None) -> bool | None:
         return False
     except PermissionError:
         return True
+    except (OverflowError, ValueError):
+        return None
     except OSError:
         return False
     return True
@@ -168,27 +170,31 @@ def status(as_json: bool) -> None:
                 except migrations.SchemaTooNewError as error:
                     data["classification"] = "too new"
                     data["error"] = str(error)
+                    data["pending"] = []
                 except migrations.UnrecognisedSchemaError as error:
                     data["classification"] = "foreign"
                     data["error"] = str(error)
+                    data["pending"] = []
                 except migrations.MigrationInterruptedError as error:
                     data["classification"] = "interrupted (not rerunnable: restore from the backup)"
                     data["error"] = str(error)
                 except migrations.SchemaError as error:
                     data["classification"] = "unreadable"
                     data["error"] = str(error)
+                    data["pending"] = []
                 try:
                     data["records"] = _records(connection)
                 except sqlite3.DatabaseError as error:
                     data["classification"] = "foreign"
-                    data["error"] = str(error)
+                    data["pending"] = []
+                    data["error"] = data["error"] or str(error)
                 steps_by_version = {step.version: step for step in migrations.MIGRATIONS}
                 started = [
                     steps_by_version[row["version"]]
                     for row in data["records"]
                     if row["state"] == "started" and row["version"] in steps_by_version
                 ]
-                if started and data["classification"] not in ("too new", "foreign"):
+                if started and data["classification"] not in ("too new", "foreign", "unreadable"):
                     data["classification"] = (
                         "interrupted (rerunnable: the next start re-runs it)"
                         if all(step.rerunnable for step in started)
@@ -210,6 +216,7 @@ def status(as_json: bool) -> None:
         except (sqlite3.DatabaseError, OSError, migrations.SchemaError) as error:
             data["classification"] = "unreadable"
             data["error"] = str(error)
+            data["pending"] = []
     if as_json:
         click.echo(json.dumps(data, sort_keys=True))
     else:
@@ -248,10 +255,12 @@ def backups(keep: int | None, apply: bool) -> None:
     if apply and keep is None:
         raise click.UsageError("--apply requires --keep N")
     path = constants.DATABASE_FILE
+    if apply and not path.is_file():
+        raise click.ClickException(
+            f"Database missing at {path}; restore it before applying backup retention"
+        )
     try:
-        if apply and not path.parent.is_dir():
-            click.echo("no backups")
-        elif keep is None or not apply:
+        if keep is None or not apply:
             _manage_backups(path, keep, False)
         else:
             with migrations._migration_lock(path):
