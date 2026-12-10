@@ -52,6 +52,17 @@ def test_stage_b_missing_added_is_rejected(tmp_path, format_name):
         audit.check_stage_b_ignores(tmp_path, TODAY)
 
 
+@pytest.mark.parametrize("days_ago", [0, 1])
+def test_expired_cargo_deny_entry_fails_closed(tmp_path, days_ago):
+    (tmp_path / "tui").mkdir()
+    expiry = (TODAY - timedelta(days=days_ago)).isoformat()
+    (tmp_path / "tui" / "deny.toml").write_text(
+        f'[advisories]\nignore = [\n  # added: 2026-11-10 expired_at: {expiry}\n  "RUSTSEC-2026-0001",\n]\n'
+    )
+    with pytest.raises(audit.IgnoreFileError, match="expired"):
+        audit.check_stage_b_ignores(tmp_path, TODAY)
+
+
 def test_checked_in_stage_b_ignores_pass():
     audit.check_stage_b_ignores(ROOT, TODAY)
 

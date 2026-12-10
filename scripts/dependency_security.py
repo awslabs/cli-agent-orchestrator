@@ -1228,7 +1228,11 @@ def check_stage_b_ignores(root: Path, today: date) -> None:
                 if not match or not marker:
                     raise IgnoreFileError("tui/deny.toml: each ignore needs added and expired_at")
                 entries.append(match.group(1))
-                _check_ignore_dates(marker.group(1), marker.group(2), today, match.group(1))
+                _, expires = _check_ignore_dates(
+                    marker.group(1), marker.group(2), today, match.group(1)
+                )
+                if expires <= today:
+                    raise IgnoreFileError(f"{match.group(1)}: expired cargo-deny ignore entry")
                 marker = None
         if entries != configured:
             raise IgnoreFileError("tui/deny.toml: each ignore needs added and expired_at")
