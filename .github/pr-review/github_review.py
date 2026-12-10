@@ -71,28 +71,38 @@ ENGINES = ("kiro_cli", "copilot_cli")
 REVIEWER_MODES = ("single", "panel")
 # ``auto`` is a dispatch choice only. ``prepare`` turns it into a reviewer mode.
 REVIEWER_CHOICES = ("auto", *REVIEWER_MODES)
-# The auto rule: panel for the first review of a PR, or when the previous review
-# accepted more than AUTO_PANEL_P1 P1 findings, or more than AUTO_PANEL_P1_P2 P1
-# and P2 findings together. Otherwise single.
+# The auto rule: panel for the first review of a PR, after a review that stopped
+# at stage 1, or when the previous review accepted more than AUTO_PANEL_P1 P1
+# findings, or more than AUTO_PANEL_P1_P2 P1 and P2 findings together. Otherwise
+# single.
 AUTO_PANEL_P1 = 1
 AUTO_PANEL_P1_P2 = 5
 SEVERITIES = ("P1", "P2", "P3")
 # Precedence order: the first state is the result.
 RESULT_STATES = (
+    "not_justified",
     "changes_required",
     "owner_decision_required",
     "incomplete",
     "no_blocking_findings",
 )
 STATE_TITLES = {
+    "not_justified": "Not justified",
     "changes_required": "Changes required",
     "owner_decision_required": "Owner decision required",
     "incomplete": "Incomplete",
     "no_blocking_findings": "No blocking findings",
 }
+# The decisions of stage 1, the justification stage.
+JUSTIFICATION_DECISIONS = ("justified", "not_justified", "incomplete")
+# The stage 1 checks that each review policy must have (see REVIEW.md).
+REQUIRED_JUSTIFICATION_IDS = ("J1", "J2")
 RISK_LEVELS = ("high", "medium", "low")
 PANEL_SEATS = ("reviewer-a", "reviewer-b", "vote-1", "vote-2", "adjudicator")
 MODE_SEATS = {"single": ("reviewer-a",), "panel": PANEL_SEATS}
+REVIEWER_SEATS = ("reviewer-a", "reviewer-b")
+# The seat that decides stage 1 when the two panel reviewers do not agree.
+TIE_BREAK_SEAT = "vote-1"
 ID_GROUPS = (
     "accepted_finding_ids",
     "rejected_finding_ids",
@@ -323,11 +333,15 @@ def auto_reviewers(ours: list[tuple[int, int, dict[str, Any]]]) -> tuple[str, st
 
     The previous review is the newest comment of the latest run. A marker without
     valid severity counts cannot show that the previous review was small, so it
-    counts as no previous review.
+    counts as no previous review. A review that stopped at stage 1 has no line
+    review, so its counts show nothing, and it also counts as no previous review.
     """
     if not ours:
         return "panel", "this is the first review of the PR"
     _, run_id, record = max(ours, key=lambda item: (item[1], item[0]))
+    decision = record.get("justification")
+    if decision in JUSTIFICATION_DECISIONS and decision != "justified":
+        return "panel", f"the previous review (run {run_id}) stopped at stage 1"
     counts = record.get("severity_counts")
     if not (
         isinstance(counts, dict)
@@ -755,6 +769,33 @@ def _valid_risk(risk: Any) -> bool:
     )
 
 
+def justification_decision(reviewers: str, verdicts: Any) -> Optional[str]:
+    """The stage 1 decision that the seat verdicts give, or None if stage 1 cannot give them.
+
+    This is the rule of pr_review.justification_stage, checked again before any
+    GitHub write. One reviewer decides alone. Two reviewers decide when they agree,
+    and TIE_BREAK_SEAT decides when they do not agree. A reviewer with no verdict
+    (null) makes the decision incomplete. When no reviewer has a verdict, the review
+    job stops before it writes review.json.
+    """
+    if not isinstance(verdicts, dict) or not all(
+        verdict in (None, "justified", "not_justified") for verdict in verdicts.values()
+    ):
+        return None
+    seats = [seat for seat in MODE_SEATS[reviewers] if seat in REVIEWER_SEATS]
+    given = [verdicts.get(seat) for seat in seats]
+    split = None not in given and len(set(given)) > 1
+    if set(verdicts) != ({*seats, TIE_BREAK_SEAT} if split else set(seats)):
+        return None
+    if all(verdict is None for verdict in given):
+        return None
+    if None in given:
+        return "incomplete"
+    if split:
+        return verdicts[TIE_BREAK_SEAT] or "incomplete"
+    return given[0]
+
+
 def validate_review(
     review: Any, repo: str, number: int, head_sha: str, engine: str, reviewers: str
 ) -> None:
@@ -827,10 +868,42 @@ def validate_review(
         len(set(finding_ids)) == len(finding_ids) and sorted(grouped) == sorted(finding_ids),
         "every finding ID must be in exactly one group",
     )
+    _require(
+        set(REQUIRED_JUSTIFICATION_IDS) <= set(check_ids),
+        "check_ids do not have the stage 1 checks",
+    )
+    justification = review.get("justification")
+    _require(
+        isinstance(justification, dict) and set(justification) == {"decision", "verdicts", "panel"},
+        "justification is not a stage 1 record",
+    )
+    decision = justification["decision"]
+    _require(
+        decision in JUSTIFICATION_DECISIONS
+        and justification_decision(reviewers, justification["verdicts"]) == decision,
+        "the stage 1 decision does not follow from the stage 1 verdicts",
+    )
+    stage_panel = justification["panel"]
+    _require(
+        isinstance(stage_panel, dict)
+        and set(stage_panel) == set(justification["verdicts"])
+        and all(isinstance(status, str) and status for status in stage_panel.values()),
+        "the stage 1 panel does not match the stage 1 verdicts",
+    )
+    _require(
+        decision == "justified" or (states == [decision] and not finding_ids),
+        "a review that stopped at stage 1 must have its decision as its only state, "
+        "and no finding",
+    )
+    _require(
+        decision != "justified" or "not_justified" not in states,
+        "not_justified is a state only of a review that stopped at stage 1",
+    )
     complete = review.get("review_complete")
     _require(type(complete) is bool, "review_complete")
     _require(
-        complete == ("incomplete" not in states), "review_complete does not match result_states"
+        complete == set(states).isdisjoint({"incomplete", "not_justified"}),
+        "review_complete does not match result_states",
     )
     _require(
         not (complete and not_checked), "review_complete is true, but not_checked_ids is not empty"
@@ -866,6 +939,7 @@ def build_marker(review: dict[str, Any], run_id: str, run_attempt: str) -> str:
         **{key: review[key] for key in ID_GROUPS},
         "severity_counts": review["severity_counts"],
         "review_complete": review["review_complete"],
+        "justification": review["justification"]["decision"],
     }
     text = json.dumps(record, separators=(",", ":"), sort_keys=True)
     if "-->" in text or "--!>" in text or "\n" in text:
@@ -1097,6 +1171,8 @@ def change_request_plan(states: list[str], drift: str) -> tuple[str, str]:
     """
     if "changes_required" in states:
         return "request", "the review accepted a P1 or P2 finding"
+    if "not_justified" in states:
+        return "keep", "this review stopped at stage 1, the justification stage"
     if "incomplete" in states:
         return "keep", "this review is incomplete"
     if drift:
@@ -1108,7 +1184,7 @@ def ci_approval_plan(states: list[str], drift: str) -> tuple[bool, str]:
     """Whether ``publish`` approves the waiting CI runs of the reviewed head, and why.
 
     An approval lets the code of a fork run in CI, so an open P1 or P2, an owner
-    question or an incomplete review leaves the runs to a maintainer.
+    question, a stop at stage 1 or an incomplete review leaves the runs to a maintainer.
     """
     if states != ["no_blocking_findings"]:
         return False, f"the result is {STATE_TITLES[states[0]]}"
