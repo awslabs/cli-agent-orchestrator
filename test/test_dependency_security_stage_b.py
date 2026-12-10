@@ -82,8 +82,16 @@ def test_stage_b_errors_fail_the_gate_before_scanning(tmp_path):
     assert "added" in report["error"]
 
 
-@pytest.mark.parametrize("format_name", ["deny", "trivy"])
-def test_stage_b_renewal_cannot_reset_git_date(tmp_path, format_name):
+@pytest.mark.parametrize(
+    ("format_name", "id_text"),
+    [
+        ("deny", "RUSTSEC-2026-0001"),
+        ("trivy", "CVE-2026-0001"),
+        pytest.param("trivy", '"CVE\\x2D2026-0001"', id="T1-yaml-escape"),
+        pytest.param("trivy", '"CVE-2026-\\\n    0001"', id="T1b-continuation"),
+    ],
+)
+def test_stage_b_renewal_cannot_reset_git_date(tmp_path, format_name, id_text):
     subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
     if format_name == "deny":
         (tmp_path / "tui").mkdir()
@@ -92,7 +100,7 @@ def test_stage_b_renewal_cannot_reset_git_date(tmp_path, format_name):
         def content(added, expiry):
             return (
                 f"[advisories]\nignore = [\n  # added: {added} expired_at: {expiry}\n"
-                '  "RUSTSEC-2026-0001",\n]\n'
+                f'  "{id_text}",\n]\n'
             )
 
     else:
@@ -100,7 +108,7 @@ def test_stage_b_renewal_cannot_reset_git_date(tmp_path, format_name):
 
         def content(added, expiry):
             return (
-                f"vulnerabilities:\n  # added: {added}\n  - id: CVE-2026-0001\n"
+                f"vulnerabilities:\n  # added: {added}\n  - id: {id_text}\n"
                 f"    expired_at: {expiry}\n    statement: Not reachable\n"
             )
 
@@ -126,9 +134,11 @@ def test_stage_b_renewal_cannot_reset_git_date(tmp_path, format_name):
         },
     )
     path.write_text(content("2026-11-17", "2026-11-24"))
-    with pytest.raises(audit.IgnoreFileError, match="first added"):
+    expected = "literal unquoted" if id_text.startswith('"') else "first added"
+    with pytest.raises(audit.IgnoreFileError, match=expected):
         audit.check_stage_b_ignores(tmp_path, TODAY)
     report = audit.scan(tmp_path, shipped={}, today=TODAY)
-    assert report["status"] == "error" and "first added" in report["error"]
-    path.write_text(content("2026-11-17", "2026-11-24").replace("2026-0001", "2026-0002"))
+    assert report["status"] == "error" and expected in report["error"]
+    replacement = "RUSTSEC-2026-0002" if format_name == "deny" else "CVE-2026-0002"
+    path.write_text(content("2026-11-17", "2026-11-24").replace(id_text, replacement))
     audit.check_stage_b_ignores(tmp_path, TODAY)

@@ -1282,7 +1282,10 @@ def check_stage_b_ignores(root: Path, today: date, base_rev: str | None = None) 
             if stripped.startswith("#"):
                 marker = re.fullmatch(r"# added: (\S+)", stripped)
             elif stripped.startswith("- id:"):
-                annotations.append(marker.group(1) if marker else None)
+                raw_id = re.fullmatch(r"- id: ([A-Za-z0-9._:-]+)(?:\s+#.*)?", stripped)
+                annotations.append(
+                    (marker.group(1) if marker else None, raw_id.group(1) if raw_id else None)
+                )
                 marker = None
             elif stripped:
                 marker = None
@@ -1290,7 +1293,7 @@ def check_stage_b_ignores(root: Path, today: date, base_rev: str | None = None) 
         if len(records) != len(annotations):
             raise IgnoreFileError(".trivyignore.yaml: each vulnerability needs an added comment")
         dated_entries = []
-        for record, added in zip(records, annotations):
+        for record, (added, raw_id) in zip(records, annotations):
             if not isinstance(record, dict) or not added:
                 raise IgnoreFileError(".trivyignore.yaml: each vulnerability needs added")
             if set(record) - {"id", "statement", "expired_at", "purl", "paths"}:
@@ -1298,6 +1301,8 @@ def check_stage_b_ignores(root: Path, today: date, base_rev: str | None = None) 
             identifier = record.get("id")
             if not isinstance(identifier, str) or not identifier.strip():
                 raise IgnoreFileError(".trivyignore.yaml: missing id")
+            if raw_id != identifier:
+                raise IgnoreFileError(f"{identifier}: id must be a literal unquoted YAML token")
             if not isinstance(record.get("statement"), str) or not record["statement"].strip():
                 raise IgnoreFileError(f"{identifier}: missing statement")
             _, expires = _check_ignore_dates(added, record.get("expired_at"), today, identifier)
