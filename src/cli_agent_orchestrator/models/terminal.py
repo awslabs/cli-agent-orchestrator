@@ -133,6 +133,7 @@ class Terminal(BaseModel):
     provider: ProviderType = Field(..., description="CLI tool provider")
     session_name: str = Field(..., description="Session name")
     agent_profile: Optional[str] = Field(None, description="Agent profile")
+    memory_briefing: Optional[dict[str, Any]] = None
     model: Optional[str] = Field(None, description="Model requested at launch")
     model_honored: Optional[bool] = Field(
         None, description="Whether the provider applies the requested launch model"
@@ -301,6 +302,7 @@ class AgentStepResult(BaseModel):
     """
 
     terminal_id: str
+    memory_briefing: Optional[dict[str, Any]] = None
     last_message: str
     status: TerminalStatus
     # True only when run_agent_step itself deleted the worker terminal it created

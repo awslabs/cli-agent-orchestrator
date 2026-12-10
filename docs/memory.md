@@ -23,6 +23,24 @@ CAO's memory system gives agents persistent, cross-session storage. Agents store
 Vault-backed memory behavior, configuration, indexing, and retention limits are
 documented in [Obsidian Vault Knowledge Source](obsidian-vault.md).
 
+## Briefing a worker
+
+Set `memory.briefing.enabled` to `true` in CAO settings to opt in (default:
+`false`). A local `assign` or `handoff` can then pass
+`memory={"keys": ["example-key"], "query": "task topic"}`. The worker receives
+up to eight one-line reference hooks in its **first message only**, alongside
+ordinary startup memory. Omitting `memory` leaves existing startup behavior
+unchanged. Keys are resolved under the **worker's**, not the caller's, scope
+visibility; unavailable and inaccessible keys both appear as
+`{"key": "...", "reason": "unavailable"}` in `memory_briefing.dropped`.
+
+At most ten keys and a 200-character query are accepted. The result and the
+worker's terminal record contain only briefed key/scope pairs, dropped key/reason
+pairs and a digest, not note bodies. The `memory.enabled` switch takes precedence;
+remote placement and remote memory owners do not support a pack. `access` currently
+accepts only `read_write`; `read_only` remains a follow-up. A separate follow-up
+adds a content-free receipt of worker memory writes to result paths.
+
 ## How It Works
 
 1. **Agent stores a memory** via `memory_store` MCP tool during a session

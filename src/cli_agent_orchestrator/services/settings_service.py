@@ -958,6 +958,15 @@ def is_memory_injection_write_project_files_enabled() -> bool:
     return _memory_injection_flag("write_project_files")
 
 
+def is_memory_briefing_enabled() -> bool:
+    """Whether an explicit worker briefing is allowed (opt-in)."""
+    try:
+        briefing = get_memory_settings().get("briefing", {})
+        return isinstance(briefing, dict) and briefing.get("enabled") is True
+    except Exception:
+        return False
+
+
 def get_memory_injection_v2_settings() -> dict:
     """Read opt-in v2 settings; malformed persisted values fail closed."""
     from cli_agent_orchestrator.services.memory_injection_v2 import (
