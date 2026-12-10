@@ -122,7 +122,8 @@ means an assumption in section 7.
 - **Release, shipped in #898/#905.** `services/ephemeral_service.py:659` removes
   the two exact regular live files best-effort and retains the archive.
   `services/ephemeral_service.py:1057` retains the GC row and terminal marker.
-  No startup/periodic orphan sweep or GC-row/audit-retention pruning ships yet.
+  At the E1 baseline, the startup/periodic orphan sweep and GC-row/audit-retention
+  pruning had not shipped; E3 (#1091, #1103) subsequently shipped them.
 - **Generated keys, shipped in #881.** `services/ephemeral_service.py:246`
   writes name, description, provider, allowedTools and CAO-only mcpServers.
   It writes neither model nor effort. #1063 adds `skills: []`, so
@@ -455,13 +456,14 @@ Policy removal and workflow end_claim GC transitions also try immediate exact-fi
 deletion. Expiry is lazy: a later claim or bind must observe it before deletion;
 untouched expired pending names keep their live files. Thus release is not the only deletion path (section 0).
 
-**As built (E1): no sweep.** E1 has lazy pending/lease expiry only. A creation crash
+**As built (E1, before E3): no sweep.** E1 has lazy pending/lease expiry only. A creation crash
 can leave rowless files; a bind-to-row-insert crash can leave launched residue.
-Best-effort deletion can fail. These artifacts persist until E3 cleanup, so the
-feature remains disabled outside tests. **E3 (#1079)** adds the startup and periodic
-sweeps, rowless-file deletion and retention described in `docs/ephemeral-agents.md`.
+Best-effort deletion can fail. These artifacts persisted until E3 cleanup shipped;
+the E1-era guidance was to keep the feature disabled outside tests. **E3 (#1091, #1103)**
+shipped the startup and periodic sweeps, rowless-file deletion and retention described in
+`docs/ephemeral-agents.md`.
 
-**Planned E3 sweep (proposal, awaiting maintainer confirmation).** Startup and
+**E3 sweep (shipped in #1091 and #1103; original design).** Startup and
 periodic sweeps must preserve a launched row with a live terminal, regardless of
 TTL. Pending expired/owner-gone rows collect. In-lease claims survive; a lapsed
 terminal-owned claim returns to pending or collects past TTL; workflow-owned
@@ -515,12 +517,12 @@ contains the alternatives and full rules.
 **As built: shipped in #866/#881/#898/#905.** E1 validates enabled state, allowed
 providers, positive max_brief_bytes/pending_ttl_seconds/claim_lease_seconds, and
 max_depth exactly 1. It enforces the recorded literal-atom tool ceiling and stored
-provider/tools at bind. The JSON below also contains proposed E2/E3/E4 keys:
+provider/tools at bind. The JSON below also contains E2/E3/E4 keys proposed at the E1 baseline:
 max/default tier and effort and model_tiers are ignored with warnings in E1.
 **E2 (#1100)** validates them strictly instead, through `PolicyBounds.validate`
 and the tier table; max_live_per_session ships in E3 (#1079) as an opt-in cap
-that defaults to 0 (no cap); workflow_tool_ceiling and runtime refusal remain
-planned.
+that defaults to 0 (no cap); `workflow_tool_ceiling` remains planned, while the
+runtime-creation refusal shipped in E4 Part A (#1627).
 The caller denial now includes workflow_cancel: #1063 refuses cancellation
 by ephemerals while child_may_delegate is false. #912 binds answer/delete to self
 or workers the caller created; with delegation disabled, an ephemeral can act
@@ -782,8 +784,8 @@ h = step("claude_code", triage, "Triage build 1234", recovery="idempotent")
   - `script_step_of(env_vars) -> (run_id, step_id) | None` is the existing guard behind the BR-31 recorders
     (`script_runner.py`), extracted. It matches only when `CAO_WORKFLOW_RUN_ID` and `CAO_WORKFLOW_STEP_ID` name a live
     `ScriptRunRecord`. Run-step uses it for the request's own launch.
-  - `script_step_of_terminal(terminal_id) -> (run_id, step_id) | None` matches a terminal recorded as the
-    `StepRunState.terminal_id` of a live script run (`services/workflow_service.py`). It serves calls made by an agent
+  - `workflow_step_of_terminal(terminal_id) -> (run_id, step_id) | None` matches a terminal recorded as the
+    `StepRunState.terminal_id` of a live YAML or script run (`services/workflow_service.py`). It serves calls made by an agent
     inside a step terminal: the runtime-creation refusal and `in_workflow`.
   - **It is advisory.** The records are keyed on the `env_vars` that the run-step caller supplies, and the API is
     unauthenticated by default [A5]. A forged match needs a live run and step id; it skips the decider and applies
@@ -805,12 +807,12 @@ h = step("claude_code", triage, "Triage build 1234", recovery="idempotent")
 - This is scenario 1 running inside a step terminal, so the ceiling is that terminal's allowlist.
 - The plan does not approve it; the audit marks it `runtime_unapproved`.
 - It is refused by default (`allow_runtime_in_workflows=false`). Step terminals are identified by
-  `script_step_of_terminal` [A6]. The detector is advisory: a miss lets the create through as an ordinary scenario-1
+  `workflow_step_of_terminal` [A6]. The detector is advisory: a miss lets the create through as an ordinary scenario-1
   create, bounded by that terminal's own allowlist.
 - No engine change is needed.
 - The agent's `assign`/`handoff` goes through the delegation handler, so it is a session launch. It can consult a
   decider, with the fact `in_workflow=true` (Q13, proposed decision, awaiting maintainer confirmation). `in_workflow`
-  comes from `script_step_of_terminal(caller)`, server-side, never from the environment. It is a fact only, never an
+  comes from `workflow_step_of_terminal(caller)`, server-side, never from the environment. It is a fact only, never an
   eligibility switch, and it is advisory for the reason above.
 
 **Consequences.** One optional request field, one SDK helper, one fingerprint rule computed once for both sites, and one
@@ -1072,7 +1074,7 @@ amendment notes; the optional floor remains separately pending MF1–MF6.
   Terminal
   model/model_honored checks are possible in E2; honored=false is only a provider-test-double case (A9-2).
 
-**E3: Hardening — planned proposals, awaiting confirmation**
+**E3: Hardening — lifecycle cleanup shipped in #1091 and #1103; band-list and marker in #1622 and #1630**
 - *Scope:*
   - the startup and periodic sweep (ADR-4): per-state rules, claimed rows never swept as in progress, the
     `launch_grace_seconds` grace for launched rows (skipped by the startup pass), and orphan files deleted by exact path
@@ -1138,7 +1140,7 @@ rather than passing vacuously before integration.
   - SDK `ephemeral()`/`EphemeralAgent`, local literal sets plus a set-equality test, and serialization in
     `_execute_step`;
   - `RunStepRequest.agent_spec` with the exactly-one validator and the other 422 shape rules (ADR-7);
-  - the script-step detector in `services/script_runner.py` (`script_step_of`, `script_step_of_terminal`); inspect the
+  - the script-step detector in `services/script_runner.py` (`script_step_of`, `workflow_step_of_terminal`); inspect the
     pinned script-run seams and reuse existing helpers rather than assuming the historical S1 schedule (ADR-7);
   - the run-step order (ADR-7): shape, the replay gate, then on EXECUTE only the policy check followed by create and
     claim in one call, binding by `claim_id`, then `run_agent_step`;
@@ -1147,7 +1149,7 @@ rather than passing vacuously before integration.
   - fingerprint `ephemeral:<spec_sha256>`, computed once in the handler and passed to `run_agent_step` as
     `fingerprint_agent`, so the gate and the stored record agree;
   - `workflow_tool_ceiling`, and `agent_spec_requires_script_step`;
-  - shipped in E4 Part A (#1627): refuse creation from inside a step (matched by `script_step_of_terminal`) unless `allow_runtime_in_workflows`;
+  - shipped in E4 Part A (#1627): refuse creation from inside a step (matched by `workflow_step_of_terminal`) unless `allow_runtime_in_workflows`;
   - `validate_static_specs(source)` for #637;
   - the SDK fast-fails on `model` with an `EphemeralAgent`, and run-step rejects it server-side;
   - the SDK accepts `auto`, but the workflow EXECUTE path rejects it until the remaining E5 workflow support ships;
@@ -1194,7 +1196,7 @@ rather than passing vacuously before integration.
   #863's core is present; exported reason-map/parity seams and M7 placement must
   be checked against main before further implementation. Do not hard-code an assumed
   rejection set or infer current integration from a historical S1 schedule.
-- *Scope:* the already-shipped create-and-handoff paths support model-tier and
+- *Scope:* the already-shipped create-and-assign/handoff paths support model-tier and
   effort auto; the remaining workflow EXECUTE path must accept literal auto,
   claim before a decision, apply bounded fallback or a usable capped answer, and
   finalize before load and bind. Never ask about an omitted/explicit field or
@@ -1301,7 +1303,7 @@ Kiro is Hard for the v3 engine on allow-listed kiro-cli versions, pending the op
     `effort_exceeds_policy`, naming `medium`.
   - *Given* `max_effort` set with no `default_effort`. *Then* `policy_config_error` (the default-effort requirement).
 
-**Coverage:** Planned E3.
+**Coverage:** Shipped E3 lifecycle cleanup (#1091, #1103).
 
 - **AC-1.6 Cleanup after a crash.**
   - *Given* T created an ephemeral and T's terminal died before launching it (row removed). *When* the sweep runs.
@@ -1479,7 +1481,7 @@ Kiro is Hard for the v3 engine on allow-listed kiro-cli versions, pending the op
 **Coverage:** Planned E4; auto/decider criteria require E5.
 
 - **AC-2.8 Creation from inside a step.** *Given* `allow_runtime_in_workflows=false`. *When* an agent in a step
-  terminal (matched by `script_step_of_terminal`) calls `create_ephemeral_agent`. *Then*
+  terminal (matched by `workflow_step_of_terminal`) calls `create_ephemeral_agent`. *Then*
   `runtime_ephemeral_disabled_in_workflows`.
 
 **Coverage:** Planned E4; auto/decider criteria require E5.
@@ -1512,7 +1514,7 @@ Kiro is Hard for the v3 engine on allow-listed kiro-cli versions, pending the op
 **Coverage:** Planned E4; auto/decider criteria require E5.
 
 - **AC-2.12: delegation inside a step (Q13, E5).** *Given* `model.route` on, `allow_runtime_in_workflows=true`, and a
-  step agent whose terminal is matched by `script_step_of_terminal`. *When* it creates an `auto` ephemeral and assigns
+  step agent whose terminal is matched by `workflow_step_of_terminal`. *When* it creates an `auto` ephemeral and assigns
   it. *Then* one decider request, `in_workflow=true` as a fact only, reason not `out_of_scope`.
 
 ## 5. Risks (ranked)
@@ -1525,8 +1527,8 @@ Kiro is Hard for the v3 engine on allow-listed kiro-cli versions, pending the op
 3. E5 contract dependency: #863 exists, but placement/facts/refusal seams need review.
 4. E4 fingerprint drift can break replay; pin canonical spec equality at both sites.
 5. Prompt injection remains possible through brief/description; tools cannot be granted by text.
-6. E1 crash residue/failed deletion can persist indefinitely: no orphan sweep ships.
-   Planned E3 must serialize create/sweep and retry exact GC paths.
+6. E1 crash residue/failed deletion could persist indefinitely before E3.
+   E3 (#1091, #1103) shipped the orphan sweep, serialized create/sweep and exact GC-path retries.
 7. Reserved-pattern installed profiles become unreadable; startup warns and APIs refuse new ones.
 8. Terminal model records report requested model/provider capability, not observed vendor resolution.
 9. Enabled creation advertises a new tool. #1063 suppresses the inherited catalog; named skill loading remains.
@@ -1614,7 +1616,8 @@ Audit records rendered values; terminal model/model_honored already record launc
 a canonical spec fingerprint rather than the random name, and EXECUTE-only policy
 checks. Replays allocate nothing and do not revalidate tightened policy. Own-step
 launches do not consult a decider; runtime creation is refused by default.
-Run-step shape checks, detector, static preflight and SDK helper are not shipped.
+Run-step shape checks, static preflight and SDK helper are not shipped; the
+`workflow_step_of_terminal` runtime-creation detector shipped in E4 Part A (#1627).
 
 **Proposed E5 integration (awaiting M7 and Q11–Q13).** Claim first, decide only
 literal auto fields, apply caps/fallback, finalize before any profile load, then

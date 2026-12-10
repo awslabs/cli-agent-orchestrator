@@ -102,6 +102,8 @@ the two steps that need it: periodic collection of launched names with no termin
 deletion of rowless live files. An unusable `retention_days` skips retention. An unusable
 interval falls back to the default.
 
+### Provider routing and store locking
+
 `provider_route.equivalent` lists the sets of providers that you, the operator, accept as
 equivalent containment. A decider may move a `provider: "auto"` launch only to another
 provider in the set that holds its fallback, so the sets bound what a decider reading
