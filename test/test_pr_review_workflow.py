@@ -2231,6 +2231,52 @@ def test_run_review_runs_the_line_review_only_after_stage_1_finds_the_pr_justifi
     _assert_publishable(github_review, review)
 
 
+@pytest.mark.parametrize(
+    ("stage", "rows"),
+    [
+        pytest.param(
+            {**SPLIT_STAGE, "vote-1-justification": _justification_report(risk=False)},
+            [
+                "| reviewer-a | default | valid | valid |",
+                "| reviewer-b | default | valid | valid |",
+                "| vote-1 | default | valid | not run: no candidate findings |",
+                "| vote-2 | default | not run | not run: no candidate findings |",
+                "| adjudicator | default | not run | not run: no candidate findings |",
+            ],
+            id="the-voter-decides-a-split",
+        ),
+        pytest.param(
+            {
+                "reviewer-a-justification": _justification_report("J1"),
+                "reviewer-b-justification": _justification_report("J1", "J2"),
+            },
+            [
+                "| reviewer-a | default | valid | not run: the review stopped at stage 1 |",
+                "| reviewer-b | default | valid | not run: the review stopped at stage 1 |",
+                "| vote-1 | default | not run | not run: the review stopped at stage 1 |",
+                "| vote-2 | default | not run | not run: the review stopped at stage 1 |",
+                "| adjudicator | default | not run | not run: the review stopped at stage 1 |",
+            ],
+            id="the-review-stops-at-stage-1",
+        ),
+    ],
+)
+def test_the_agents_table_gives_the_stage_1_and_line_review_status_of_each_seat(
+    pr_review: ModuleType,
+    workspace: dict[str, Path],
+    monkeypatch: pytest.MonkeyPatch,
+    stage: dict[str, Any],
+    rows: list[str],
+) -> None:
+    cao = FakeCao({**stage, "reviewer-a": _reviewer_report(), "reviewer-b": _reviewer_report()})
+
+    review = _run_review(pr_review, workspace, monkeypatch, cao)
+
+    header = ["| Agent | Model | Stage 1 report | Line review report |", "|---|---|---|---|"]
+    agents = review["sections"].split("## Agents\n\n", 1)[1].split("\n\n", 1)[0]
+    assert agents.splitlines() == [*header, *rows]
+
+
 def test_run_review_gives_the_tie_break_voter_the_stage_1_reports_without_reviewer_names(
     pr_review: ModuleType,
     workspace: dict[str, Path],
