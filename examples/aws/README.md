@@ -87,7 +87,11 @@ steps:
       partition_key_type: "S"
       limit: "1"
     prompt: "Read the newest order for this customer."
+    next:
 ```
+
+The snippet shows one step. A full workflow also starts with `version: 2` and a `name`, and
+every step has a `next` (empty here, so the run ends after it).
 
 The engine adds the values to the step prompt under "Parameters for this
 step:", and the profile's instructions tell the agent to use them in place of

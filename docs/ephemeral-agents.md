@@ -7,7 +7,16 @@ Keep `ephemeral.enabled` false outside testing. It defaults to false. Creating
 an ephemeral agent from a recorded running workflow step is now refused by
 default, but this check is advisory: it does not reliably cover timed-out
 attempts, delegated children, or untrusted caller IDs (#1080). Further lifecycle
-cleanup safeguards are also unfinished (#1079).
+cleanup safeguards are also unfinished (#1079), including the band-list parity
+test in #1622. The cleanup described below is not enough on its own.
+
+Ephemeral terminals are marked in `cao session status <session> --workers` (and its
+`--json` output), by `Ephemeral: yes` in single-terminal text status, beside profiles
+in Home, the agent panel, Workspace agent tabs and switcher, and the phone agent
+detail view, and with `ephemeral=true` on their creation log line. In a session
+with an ephemeral worker, ordinary table rows have a blank `EPHEMERAL` cell;
+sessions without one keep the old table, and ordinary creation logs stay unchanged.
+`--json` adds `"ephemeral": false` for ordinary terminals.
 
 To have an agent set up ephemeral agents and a decider for you, point it at
 [the setup runbook](ephemeral-agents-agent-setup.md).

@@ -72,6 +72,55 @@ Apply these rules with the general rules.
   not from another document. A control binds only the people who cannot
   bypass it.
 
+## Stage 1: justification
+
+A review has two stages. Stage 1 applies J1 and J2 to the whole PR: it decides
+if the PR should exist in its current form. If a check is not met, the review
+stops and reports the reason, and no line check runs. A stop is not a change
+request. The author can answer with evidence or change the approach, and a
+maintainer starts a new review.
+
+Report `not_met` only with evidence: cite the PR description, the linked
+issue, or a path or a passage at the head. Doubt, taste or a short PR
+description is not a reason. If the evidence shows no problem, the check is
+met.
+
+### J1. First principles
+
+The PR has a reason to exist, and each change serves it.
+
+- **Intent.** State the intent in one sentence: a fix or an addition. List
+  each change that a user, a caller or an operator can see. In a fix, name
+  each change that the fix does not need.
+- **Should it exist.** For each change, ask what fails if you delete it. A
+  requirement that the PR copies from another project or an old design, and
+  that the contract does not ask for, is not a reason.
+- **Does it exist already.** Search this repository, the standard library and
+  the current dependencies. A second way to do the same thing needs a reason.
+- **Does it fix the cause.** A fix changes the cause, not only the symptom.
+  Find each sibling of the cause and give its path. A fix that leaves a
+  sibling open says why.
+
+### J2. Design
+
+The approach fits the problem and this repository.
+
+- **Solves the problem.** The approach solves the stated problem end to end,
+  from the trigger to the result that a user sees.
+- **Layer and owner.** The change is in the layer and the module that own the
+  behavior. It adds no second owner for the same state or rule.
+- **Proportion.** Name the strongest simpler alternative, such as a smaller
+  change or an existing capability. J2 is not met if that alternative meets
+  the same contract.
+- **One-way doors.** A change to a public API, a schema, a config key, saved
+  data or a default has a compatibility or rollback path. A5 owns the
+  compatibility details; J2 asks only if the change can be undone.
+
+## Stage 2: line checks
+
+If stage 1 finds the PR justified, the same reviewers apply these checks to
+the changed lines.
+
 ### A1. Correctness
 
 The change does what its contract says, for each allowed input.
@@ -318,5 +367,7 @@ When a review misses a defect, add the lesson to the check that should have
 found it. Keep each rule short and generic, merge it with a rule that says the
 same thing, and give the source in the commit message. Only a check uses a
 `### A1. Title` heading, because the workflow reads the checks from these
-lines. The workflow reads this file from the dispatched ref; a copy in the PR
-is evidence only. `.github/CODEOWNERS` gives this file to `@awslabs/multiq`.
+lines. A check with a `J` ID is a stage 1 check. The workflow needs J1, J2
+and at least one line check. The workflow reads this file from the dispatched
+ref; a copy in the PR is evidence only. `.github/CODEOWNERS` gives this file
+to `@awslabs/multiq`.
