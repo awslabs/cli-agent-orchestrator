@@ -156,6 +156,10 @@ class MemoryReconciliationError(RuntimeError):
         )
 
 
+class ApprovedHeadingRefusal(ValueError):
+    """A listed key cannot have its note text rewritten by repair."""
+
+
 class MigrationReceiptNotFoundError(ValueError):
     """The explicitly selected migration receipt does not exist."""
 
@@ -1295,7 +1299,7 @@ class MemoryReconciliationService:
         )
 
         if topic.identity.key in get_memory_injection_v2_settings()["note_rulings"]:
-            raise ValueError(
+            raise ApprovedHeadingRefusal(
                 f"{topic.identity.key} is an approved standing rule; only the operator changes it, with cao memory store … --approved-rule"
             )
         path = topic.file_path
@@ -1458,7 +1462,19 @@ class MemoryReconciliationService:
                             continue
                         added_heading = add_headings and parsed.used_fallback_dates
                         if added_heading:
-                            self._add_heading_backup_first(parsed)
+                            try:
+                                self._add_heading_backup_first(parsed)
+                            except ApprovedHeadingRefusal as error:
+                                results.append(
+                                    replace(
+                                        record,
+                                        status="skipped",
+                                        finding=RepairFinding(
+                                            kind="approved_standing_rule", message=str(error)
+                                        ),
+                                    )
+                                )
+                                continue
                             parsed = self._parse_candidate(candidate, identity_rows)
                             if isinstance(parsed, RepairRecord):
                                 results.append(parsed)
@@ -1584,6 +1600,15 @@ class MemoryReconciliationService:
                                     candidate,
                                     fresh_by_identity.get(identity, ()),
                                 )
+                            except ApprovedHeadingRefusal as error:
+                                results[index] = replace(
+                                    record,
+                                    status="skipped",
+                                    finding=RepairFinding(
+                                        kind="approved_standing_rule", message=str(error)
+                                    ),
+                                )
+                                continue
                             except Exception:
                                 continue
                             if isinstance(parsed, RepairRecord):

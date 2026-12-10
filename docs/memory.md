@@ -864,9 +864,15 @@ there to place their text after the settings rules in the same six-rule slot.
 The list is an explicit approval, not a provenance check: agents may store
 `kind=ruling` notes under unlisted keys, but only a listed `kind=ruling` note in
 **global scope** enters the standing-rules slot. Removing its key unpins it.
-Listed keys are write-protected in every scope: MCP, HTTP, remote stores, importers,
-restore, forget, compilation and the local CLI without `--approved-rule` refuse
-changes. The operator can change a listed global rule through the local
+Listing a key approves that note's **current text**: a global ruling written
+before listing (including one written by an agent) is pinned as is. Inspect it
+with `cao memory show <key> --scope global` before listing, or rewrite it with
+`--approved-rule` afterward. Paths that change a listed note's text are
+guarded in every scope: MCP, HTTP, remote stores, importers, restore,
+compilation and the local CLI without `--approved-rule` refuse such writes;
+forget is also refused. Vault migration with `--delete-source`, fixture
+quarantine and a `supersedes` relationship can still unpin a listed rule,
+but cannot change its text. The operator can change a listed global rule through the local
 `cao memory store … --approved-rule` command. The settings file and CLI flag are
 operator controls, not an OS security boundary: an agent with shell access could
 invoke the flag or edit settings and native topic files. A note written by a

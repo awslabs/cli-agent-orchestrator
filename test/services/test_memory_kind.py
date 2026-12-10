@@ -98,6 +98,36 @@ def test_approved_key_refuses_append_replace_and_normalized_alias(service, monke
     asyncio.run(service.store("Ordinary note", scope="global", key="unlisted"))
 
 
+def test_store_rechecks_approved_key_after_acquiring_topic_lock(service, monkeypatch):
+    from cli_agent_orchestrator.services import memory_service
+
+    asyncio.run(service.store("Existing text", scope="global", key="deploy-review", kind="ruling"))
+    topic = service.get_wiki_path("global", None, "deploy-review")
+    original = topic.read_text()
+    approved = []
+    monkeypatch.setattr(
+        settings_service,
+        "get_memory_injection_v2_settings",
+        lambda: {"note_rulings": approved},
+    )
+    original_flock = memory_service.fcntl.flock
+
+    def approve_after_lock(lock_file, operation):
+        result = original_flock(lock_file, operation)
+        if (
+            lock_file.name == str(topic.parent / f".{topic.stem}.lock")
+            and operation == memory_service.fcntl.LOCK_EX
+        ):
+            approved.append("deploy-review")
+        return result
+
+    monkeypatch.setattr(memory_service.fcntl, "flock", approve_after_lock)
+    with pytest.raises(ValueError, match="approved standing rule"):
+        asyncio.run(service.store("Agent rewrite", scope="global", key="deploy-review"))
+    assert approved == ["deploy-review"]
+    assert topic.read_text() == original
+
+
 def test_approved_key_refuses_restore_forget_and_other_scopes(service, monkeypatch, tmp_path):
     monkeypatch.setattr(settings_service, "is_memory_auto_supersede_enabled", lambda: True)
     monkeypatch.setattr(settings_service, "get_compile_mode", lambda: "append")
