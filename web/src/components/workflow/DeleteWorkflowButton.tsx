@@ -16,19 +16,19 @@ interface DeleteWorkflowButtonProps {
 export function DeleteWorkflowButton({ name, onDeleted }: DeleteWorkflowButtonProps) {
   const [open, setOpen] = useState(false)
   const [loading, setLoading] = useState(false)
-  const showSnackbar = useStore(s => s.showSnackbar)
+  const showNotice = useStore(s => s.showWorkflowNotice)
 
   const handleConfirm = async () => {
     if (loading) return
     setLoading(true)
     try {
       await api.deleteWorkflow(name)
-      showSnackbar({ type: 'success', message: `Deleted workflow ${name}` })
+      showNotice({ type: 'success', message: `Deleted workflow ${name}` })
       setOpen(false)
       onDeleted?.(name)
     } catch (e) {
       const err = e as ApiError
-      showSnackbar({ type: 'error', message: err?.detail || err?.message || 'Failed to delete the workflow' })
+      showNotice({ type: 'error', message: err?.detail || err?.message || 'Failed to delete the workflow' })
     } finally {
       setLoading(false)
     }

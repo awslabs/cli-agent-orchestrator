@@ -2,6 +2,9 @@
 
 ## What exists
 
+- Ephemeral terminals show a small marker beside the profile in Home, the agent
+  panel, Workspace agent tabs and switcher, and the phone agent detail view;
+  ordinary terminals have no marker.
 - The phone agent screen shows recent plain-text output, not full scrollback.
   Its rolling buffer can reset on input or truncate older bytes; the live terminal
   remains available separately (`src/cli_agent_orchestrator/services/terminal_service.py:6921`,
@@ -23,6 +26,9 @@
 
 ## How a user reaches it
 
+- Look beside an ephemeral profile in the Home and agent panel lists, in the
+  Workspace agent tabs or quick switcher (Alt+K, or Ctrl/Cmd+K outside a terminal),
+  and in the phone agent detail view to see its `ephemeral` marker.
 - Open an agent from Home on a phone, or navigate to `#/agent/<terminal-id>`.
   Tabs have their own hash routes.
 - When the terminal waits for an answer and reports `status_generation`, tap a
@@ -48,6 +54,13 @@ Expect the provider, stale-prompt, double-tap and write-scope cases to pass.
 Observed on this branch: `60 passed, 2 warnings in 1.24s` (pytest command above with the isolated test temp root;
 warnings from existing Pydantic model config deprecations).
 With Node installed, run `cd web && npm test -- --run src/test/message-bar.test.tsx src/test/latest-output.test.tsx`.
+To exercise the ephemeral marker, run:
+
+```bash
+npm --prefix web test -- --run src/test/agent-description-views.test.tsx src/test/agent-detail.test.tsx src/test/workspace-panel.test.tsx
+```
+
+Expect the marker on ephemeral terminal rows only.
 
 ## What usually lies
 

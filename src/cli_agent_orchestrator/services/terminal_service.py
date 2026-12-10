@@ -3705,6 +3705,7 @@ async def _create_terminal_unguarded(
 
         logger.info(
             f"Created terminal: {terminal_id} in session: {session_name} (new_session={new_session})"
+            f"{' ephemeral=true' if terminal.ephemeral else ''}"
         )
         dispatch_plugin_event(
             registry,

@@ -216,6 +216,7 @@ function QuickSwitcher({ items, onPick, onClose }: {
             >
               <StatusDot status={item.status} />
               <span className="text-gray-200">{agentLabel(item.terminal)}</span>
+              {item.terminal.ephemeral === true && <span className="text-[10px] text-amber-300">ephemeral</span>}
               <span className="text-xs font-mono text-gray-500">{item.terminal.id}</span>
               <span className="ml-auto text-xs text-gray-500 font-mono">{item.session}</span>
               {item.flag && <AttentionBadge flag={item.flag} />}
@@ -417,6 +418,7 @@ export function WorkspacePanel() {
                       <StatusDot status={ws.statuses[t.id]} />
                       <Bot size={12} className="shrink-0" />
                       <span className={flag ? 'font-semibold text-white' : ''}>{agentLabel(t)}</span>
+                      {t.ephemeral === true && <span className="text-[10px] text-amber-300">ephemeral</span>}
                       {flag && <AttentionBadge flag={flag} />}
                     </button>
                   )

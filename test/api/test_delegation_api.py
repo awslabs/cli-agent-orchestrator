@@ -488,8 +488,11 @@ class TestYamlSubmitJournalsTheCaller:
         workflow_service.run_registry.clear()
         workflow_service._active_drives.clear()
         spec = WorkflowSpec(
+            version=2,
             name="wf",
-            steps=[WorkflowStep(id="s1", provider="claude_code", agent="dev", prompt="go")],
+            steps=[
+                WorkflowStep(id="s1", provider="claude_code", agent="dev", prompt="go", next=None)
+            ],
         )
         monkeypatch.setattr(
             "cli_agent_orchestrator.services.workflow_spec_service.get_workflow",

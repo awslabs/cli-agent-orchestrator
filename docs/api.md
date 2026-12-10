@@ -481,14 +481,35 @@ than calling these routes directly.
 - `GET /workflows/{name}` returns the parsed spec. For a YAML spec the body also carries `path`,
   `source` (the file text) and `content_hash` (the sha256 of the file bytes). That hash is the
   `expected_hash` a YAML `PUT` compares. Each YAML step carries `call` and `params`, which are
-  `null` when the file does not set them. A Python spec's body is unchanged.
+  `null` when the file does not set them. A YAML body also carries `format_version`, the format
+  the file is written in, and `needs_upgrade`. For a format 1 file the parsed spec is its
+  upgraded form, so it reads as format 2. A Python spec's body is unchanged.
 - `DELETE /workflows/{name}` deletes a spec and its index row (`200`); requires `cao:admin`.
   An unknown or already-deleted name returns `404`; invalid paths return `400`.
+- `GET /workflows/{name}/upgrade` previews a YAML workflow's upgrade to the current spec
+  format (`200`); requires `cao:read`, `cao:write` or `cao:admin`. The body carries
+  `from_version`, `to_version`, `needs_upgrade`, the `source` and the `upgraded_source`, the
+  `removed_keys` the upgrade drops (keys format 1 ignored, a step's `when` included),
+  whether the file `has_comments` (comments are not kept), and the `content_hash` the
+  `POST` compares. A `.py` file with the same stem returns `409`.
+- `POST /workflows/{name}/upgrade` writes that upgrade (`200`) with a body of `{expected_hash}`;
+  requires `cao:write` or `cao:admin`. It recomputes the upgrade from the file on disk, so a
+  file changed since the preview is refused with `409`. It writes to the file the preview
+  read, which keeps its name even when that differs from the workflow's `name:`.
+  - A `409` from either upgrade route has `detail: {message, kind}`. `kind` is
+    `stale_hash` when the file changed since the preview, so reading the upgrade again fixes
+    it. It is `tier_collision` when a `.py` file has the same stem, and `write_conflict` when
+    the file is not directly in the workflows folder. Reading the upgrade again fixes neither.
+  - A run started from an older file is refused with `409` and an upgrade message; resume is
+    not refused.
 - `POST /workflows/validate` accepts exactly one of `path` or `source` (`200`);
   requires `cao:read`, `cao:write` or `cao:admin`. The `source` form validates a draft
   without writing a file. Its optional `tier` picks the check: `"python"` (the default) lints
   the source as a script, and `"yaml"` returns the YAML result
-  `{status, reserved_notes, errors}`. Validation or size failures are reported in the `200`
+  `{status, reserved_notes, errors, format_version, removed_keys}`. `status` is `pass`,
+  `pass_reserved`, `fail` or `upgrade_required`. `upgrade_required` means a format 1 file whose
+  upgraded form validates; `removed_keys` lists what its upgrade would drop, and
+  `format_version` is the format the file is written in. Validation or size failures are reported in the `200`
   result. Supplying both forms or neither, sending `tier` with `path`, or sending source that
   cannot be encoded as UTF-8 returns `400`.
   - For a YAML spec, in either form, once the grammar check passes, each step's params are
@@ -510,9 +531,11 @@ The spec-route scope checks apply when authentication is enabled.
   `{run_id, state, links}` as soon as the run is durably journaled, then drives the run in
   the background. The `links` map always carries `self`/`status`/`result`/`cancel`;
   `events` appears only on a build that serves the events route, so treat it as optional.
-- Both run routes refuse a YAML workflow that uses a reserved mode, or a step whose `call` is
-  `assign` or `send_message`, with `501`. The refusal comes before the run is journaled, so
-  no run row exists for it.
+- Both run routes refuse a YAML workflow that uses a reserved mode, a step whose `call` is
+  `assign` or `send_message`, or a step that sets a loop field (`until`, `max_iterations`,
+  `on_stall`, `on_no_progress`), with `501`. The refusal comes before the run is journaled,
+  so no run row exists for it. A step's `when` is not reserved: see
+  [YAML step field: `when`](workflows.md#yaml-step-field-when).
 - Both run routes refuse a YAML workflow with `422` when a step's params do not fit the
   params its profile declares. `detail` is a string holding every error, joined by `; `. The
   refusal comes before the run is journaled. Resume and step replay use the journaled spec and
@@ -568,7 +591,9 @@ The spec-route scope checks apply when authentication is enabled.
   input 400; a path outside that directory or not `.md` 403; no such file 404; too large
   413 (refused, never truncated).
 - `POST /workflows/runs/{run_id}/cancel` cooperatively cancels a run;
-  `POST /workflows/runs/{run_id}/resume` re-drives a crashed/failed one.
+  `POST /workflows/runs/{run_id}/resume` re-drives a crashed/failed one. Resume answers `501`
+  when the run's journaled spec sets a loop field, which a run journaled before that refusal
+  existed can do.
 - `POST /workflows/runs/{run_id}/steps/{step_id}:replay` re-executes **one** recorded step
   live, resolving its prompt from that run's journal (spec snapshot, resolved inputs,
   predecessor outputs). Optional body `{prompt_override}` replaces the prompt *template*
@@ -597,6 +622,17 @@ The spec-route scope checks apply when authentication is enabled.
     (`step.completed`, `step.attempt.failed`, `step.failed` or `step.skipped`). The
     structured-output reprompt runs on a new terminal within the same attempt and emits
     its own `terminal.created`, with the same `attempt`, after `step.reprompted`.
+  - `step.skipped` carries a `reason`: `upstream_halt` (an earlier step halted the run),
+    `cancelled` (the run was cancelled), `condition_false` (the step's `when` did not
+    hold), `upstream_skipped` (the step's prompt uses the answer of a skipped step) or
+    `not_on_path` (no step that ran sent the run to it). A step skipped by its condition,
+    by `upstream_skipped` or by `not_on_path` never started, so it has no attempt events.
+    A decision step skipped by `upstream_skipped` still decides its `next`. Validation
+    gives such a step an `else`, and a case that reads a skipped step is false. If a case
+    reads a step that has no validated answer, the step then also emits `step.failed`
+    with `error_kind` `condition`. A step whose `when` cannot be decided, because the
+    step it reads has no validated answer, emits `step.failed` with `error_kind`
+    `condition` and `attempt` 0.
 - `GET /workflows/runs/{run_id}/compare?against={other_run_id}` reports per-step
   differences between two runs. Outputs are compared at the reference level, never by
   diffing payloads. An unknown id on **either** side is a 404, not a partial compare.
