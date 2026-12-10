@@ -1740,6 +1740,10 @@ async def resume_script_run(
             f"run '{run_id}' is currently executing; cannot resume a live run"
         )
 
+    admitted_record = run_registry.get(run_id)
+    admitted_generation = getattr(admitted_record, "generation", None)
+    admitted_cancelled = getattr(admitted_record, "cancelled", False)
+
     # Mark the drive live IMMEDIATELY after Gate 2 passes — before the generation
     # bump or any other await — so a second concurrent resume for the SAME run_id
     # hits Gate 2 even while this resume is still pre-spawn (TOCTOU: without this,
@@ -1881,18 +1885,40 @@ async def resume_script_run(
             caller_id=bound_caller(row.caller_id, caller_id),
         )
 
+        def check_admission() -> None:
+            current_record = run_registry.get(run_id)
+            current_row = workflow_journal.get_run(run_id)
+            if (
+                current_record is not admitted_record
+                or (
+                    admitted_record is not None
+                    and (
+                        getattr(admitted_record, "generation", None) != admitted_generation
+                        or (getattr(admitted_record, "cancelled", False) and not admitted_cancelled)
+                    )
+                )
+                or current_row is None
+                or (
+                    current_row.state == RunState.CANCELLED.value and row.state != current_row.state
+                )
+                or current_row.generation not in (row.generation, _bump(row.generation))
+            ):
+                raise ResumeNotAllowedError(
+                    f"run '{run_id}' was cancelled or superseded during resume"
+                )
+
         # --- Execution: bump + PERSIST generation BEFORE spawn (INV-6, load-bearing) ---
+        check_admission()
         record.generation = _bump(row.generation)
         # NOT best-effort: an unpersisted bump would let an orphan's old-generation
         # calls through (U3's update_run_generation raises on failure by design).
         await asyncio.to_thread(update_run_generation, run_id, record.generation)
+        check_admission()
         run_registry[run_id] = record
 
         # Re-open the durable row to RUNNING (best-effort) so a status read reflects it.
         try:
-            await asyncio.to_thread(
-                workflow_journal.update_run_state, run_id, RunState.RUNNING.value, None
-            )
+            workflow_journal.update_run_state(run_id, RunState.RUNNING.value, None)
         except (
             Exception
         ) as e:  # noqa: BLE001 — journal reopen write is best-effort; live floor serves (INV-4)

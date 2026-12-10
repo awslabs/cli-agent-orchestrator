@@ -1016,6 +1016,86 @@ async def test_resume_toctou_second_concurrent_resume_rejected(monkeypatch: pyte
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("interleaving", ["cancel", "generation", "uncontested", "cancel-before"])
+async def test_resume_admission_does_not_undo_cancel_or_superseding_generation(
+    monkeypatch: pytest.MonkeyPatch, interleaving: str
+):
+    from cli_agent_orchestrator.api import main as api_main
+    from cli_agent_orchestrator.services import workflow_service
+
+    run_id = f"resume-admission-{interleaving}"
+    _seed_script_run(run_id, state="running")
+    record = ScriptRunRecord(
+        run_id=run_id,
+        workflow_name="wf",
+        state=RunState.RUNNING,
+        cancelled=False,
+        current_step_id=None,
+        step_states={},
+        process=None,
+        generation="1",
+        started_at="2026-07-08T00:00:00Z",
+        finished_at=None,
+        tier="script",
+    )
+    script_runner.run_registry[run_id] = record
+    monkeypatch.setattr(script_runner, "_reconcile_orphans", _noop_sweep)
+    spawned = []
+
+    async def fake_exec(*args, **kwargs):
+        spawned.append(args)
+        return _FakeProcess(exit_rc=0, stdout=b"CAO_WORKFLOW_OUTPUT:null\n")
+
+    monkeypatch.setattr(script_runner.asyncio, "create_subprocess_exec", fake_exec)
+    if interleaving == "cancel-before":
+        response = await api_main.cancel_workflow_run_endpoint(run_id, [])
+        assert response["success"]
+        result = await resume_script_run(run_id)
+        assert result.state == RunState.COMPLETED
+        assert len(spawned) == 1
+        return
+
+    entered = threading.Event()
+    release = threading.Event()
+    original_update = workflow_service.update_run_generation
+
+    def paused_update(updated_run_id, generation):
+        entered.set()
+        if not release.wait(5):
+            raise TimeoutError("resume admission was not released")
+        return original_update(updated_run_id, generation)
+
+    monkeypatch.setattr(workflow_service, "update_run_generation", paused_update)
+    resume = asyncio.create_task(resume_script_run(run_id))
+    try:
+        assert await asyncio.to_thread(entered.wait, 5)
+        if interleaving == "cancel":
+            monkeypatch.setattr(workflow_service, "update_run_generation", original_update)
+            response = await api_main.cancel_workflow_run_endpoint(run_id, [])
+            assert response["success"]
+            assert workflow_journal.get_run(run_id).state == "cancelled"
+        elif interleaving == "generation":
+            with pytest.raises(ResumeNotAllowedError):
+                await resume_script_run(run_id)
+            record.generation = "3"
+            original_update(run_id, "3")
+        assert spawned == []
+    finally:
+        release.set()
+
+    if interleaving == "uncontested":
+        result = await asyncio.wait_for(resume, 5)
+        assert result.state == RunState.COMPLETED
+        assert len(spawned) == 1
+    else:
+        with pytest.raises(ResumeNotAllowedError, match="cancelled|superseded"):
+            await asyncio.wait_for(resume, 5)
+        assert spawned == []
+        if interleaving == "cancel":
+            assert workflow_journal.get_run(run_id).state == "cancelled"
+
+
+@pytest.mark.asyncio
 async def test_resume_traversal_run_id_rejected_no_file_written(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ):
