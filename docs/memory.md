@@ -71,7 +71,7 @@ RECALL
 
 SQLite is the index and source of truth for metadata queries; the wiki files hold the
 content. The CLI read/maintenance commands (`list`, `show`, `lint`, `compact`, `heal`)
-go through the same `MemoryService` — only **writing new memories** is MCP-exclusive.
+go through the same `MemoryService`; the local operator CLI can also write with `cao memory store`.
 
 ## Scope vs. Type — the one distinction that trips people up
 
@@ -141,7 +141,8 @@ memory_store(
   scope="project",          # optional, default: "project"
   memory_type="feedback",   # optional, default: "project"
   key="testing-framework",  # optional, auto-generated from content if omitted
-  tags="testing,pytest"     # optional
+  tags="testing,pytest",    # optional
+  kind="fact"               # optional: fact, ruling, state; defaults to unset
 )
 ```
 
@@ -150,11 +151,10 @@ each as `{key, scope, reason, undo}`. See
 [Automatic supersede and undo](#automatic-supersede-and-undo) below. The field is
 absent when nothing was superseded.
 
-> **Storing is MCP-only.** There is no `cao memory store` command — the CLI can
-> `list`/`show`/`delete`/`clear`/`lint`/`compact`/`heal`/`export`/`import`, but *writing* a
-> memory always goes through the `memory_store` MCP tool (`import` is the one
-> exception: it bulk-writes bundle topics, each routed through the same store
-> pipeline).
+> Agents can write via `memory_store`; `cao memory store` is a new local operator
+> command for writing notes. `import` bulk-writes bundle topics through the
+> same store pipeline. Only the local operator command can designate a ruling
+> eligible for the opt-in standing-rules slot.
 
 #### Storing into each scope
 
@@ -857,14 +857,27 @@ visibility when auditing v2 results.
 Related notes follow active `relates_to` edges, falling back to legacy
 `related_keys`, even when lifecycle checks are disabled. Cross-key supersede
 exclusion requires `memory.lifecycle.enabled=true`.
-The v2 selector does not schedule follow-up actions or write project files. A rule is text the operator
-explicitly placed in `memory.injection.pinned_rules`; memory notes are never
-promoted into rules based on their type or source alone. A note written by a
+The v2 selector does not schedule follow-up actions or write project files. By default,
+only operator-written `memory.injection.pinned_rules` text is a standing rule.
+With `memory.injection.note_rulings=true` (off by default), a native `kind=ruling`
+note stored through the local `cao memory store` operator command may follow the
+settings rules in the same six-rule slot. MCP, remote and other contextless stores
+never gain operator ruling status. Agent-stored notes never become standing rules.
+The operator-source classification is not an OS security boundary: an agent with
+filesystem write access can already edit the settings and native topic files. A note written by a
 different provider is marked unconfirmed in the task index. Notes tagged
 `provider-import` do not enter any slot until they have an access count above zero;
 notes tagged `state`, `kind=state`, `kind:state`, or `kind = state` are excluded.
-There is no persisted `kind` field yet, so unlabelled state notes cannot
-reliably be identified.
+Native notes can optionally persist `kind=fact|ruling|state`; `kind=state` is never
+injected (v1 or v2), but remains recallable. Omitted kind leaves a new note unset
+and keeps an existing note's kind on append. Older and vault notes remain unset;
+CAO does not infer kind from prose or tags. State pointers are text, never executed.
+
+To store an operator note locally: `cao memory store 'Deploy only after review' --scope global --key deploy-review --kind ruling`.
+The command accepts `--scope`, `--memory-type`, `--key`, `--tags` and `--kind`;
+an agent terminal invoking it cannot grant operator-ruling status. MCP `memory_store`
+and the remote owner store route accept the same optional `kind`, but neither grants
+operator-ruling status. Remote operator ruling support requires a later authenticated design.
 
 `memory.injection.pinned_rules` defaults to `[]` and accepts up to six single-line
 strings of at most 300 characters each. `memory.injection.lessons` defaults to
