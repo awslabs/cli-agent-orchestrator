@@ -106,8 +106,9 @@ def test_reuse_rejects_memory_pack_before_running_step(client):
     from cli_agent_orchestrator.api import main
     from cli_agent_orchestrator.models.terminal import AgentStepResult, TerminalStatus
 
+    terminal_id = "abcd" + "5678"
     step_result = AgentStepResult(
-        terminal_id="abcd5678", last_message="done", status=TerminalStatus.COMPLETED
+        terminal_id=terminal_id, last_message="done", status=TerminalStatus.COMPLETED
     )
     with (
         patch(
@@ -128,7 +129,7 @@ def test_reuse_rejects_memory_pack_before_running_step(client):
                 "provider": "codex",
                 "agent": "developer",
                 "prompt": "task",
-                "reuse_terminal_id": "abcd5678",
+                "reuse_terminal_id": terminal_id,
                 "memory_pack": {"keys": ["safe"]},
             },
         )
@@ -203,8 +204,9 @@ def test_briefed_early_handoff_reuses_without_pack_and_returns_creation_record(c
     from cli_agent_orchestrator.utils import orchestration
 
     record = {"briefed": [{"key": "orig", "scope": "global"}], "dropped": [], "digest": "a" * 64}
+    terminal_id = "abcd" + "5678"
     step_result = AgentStepResult(
-        terminal_id="abcd5678", last_message="done", status=TerminalStatus.COMPLETED
+        terminal_id=terminal_id, last_message="done", status=TerminalStatus.COMPLETED
     )
     seen = []
 
@@ -231,7 +233,7 @@ def test_briefed_early_handoff_reuses_without_pack_and_returns_creation_record(c
             ),
         ),
         patch.object(
-            orchestration, "_create_terminal", return_value=("abcd5678", "kiro_cli")
+            orchestration, "_create_terminal", return_value=(terminal_id, "kiro_cli")
         ) as create,
         patch.object(orchestration, "_get_briefing_record", return_value=record) as get_record,
         patch.object(
@@ -250,10 +252,10 @@ def test_briefed_early_handoff_reuses_without_pack_and_returns_creation_record(c
         "query": "",
         "access": "read_write",
     }
-    assert seen == ["abcd5678"]
+    assert seen == [terminal_id]
     assert result.success is True
     assert result.memory_briefing == record
-    assert run_step.call_args.kwargs["reuse_terminal_id"] == "abcd5678"
+    assert run_step.call_args.kwargs["reuse_terminal_id"] == terminal_id
     assert run_step.call_args.kwargs["memory_pack"] is None
-    get_record.assert_called_once_with("abcd5678")
+    get_record.assert_called_once_with(terminal_id)
     delete.assert_called_once()
