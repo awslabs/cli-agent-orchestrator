@@ -2823,11 +2823,10 @@ def _migrate_terminals_schema() -> None:
 def terminal_id_in_use(terminal_id: str) -> bool:
     """Whether ``terminal_id`` must not be issued to a new terminal (#1088).
 
-    ``terminals.id`` proves the id is live. The other two reads are what make a
-    DELETED id still dangerous: both tables join on this string and outlive the
-    terminal row (they are purged only by ``cleanup_service`` at
-    ``RETENTION_DAYS``), even though ``delete_terminal`` removes the row that
-    used to prove the id was taken.
+    ``terminals.id`` proves the id is live. The retained tables can make a
+    DELETED id dangerous after ``delete_terminal`` removes that row.
+    ``idempotency_keys`` and ``inbox`` are purged by ``cleanup_service`` after
+    ``RETENTION_DAYS``; ``memory_briefing_records`` has no retention.
 
     - ``idempotency_keys.terminal_id``: a retry resolves its key to this id and
       then looks the row up. If a new terminal reused it, ``get_terminal``
@@ -2836,10 +2835,12 @@ def terminal_id_in_use(terminal_id: str) -> bool:
     - ``inbox.receiver_id``: reconciliation joins a PENDING message's receiver
       id to ``terminals``, so a reused id types the deleted receiver's stale
       message into the new terminal's live session.
+    - ``memory_briefing_records.terminal_id``: reusing a briefed id collides
+      with its permanent audit record when the new worker is briefed.
 
     Checking every status, not just PENDING: a delivered row still makes the
-    new terminal look like the receiver of history it never received. Once the
-    row ages out of retention, reuse is harmless and this returns False.
+    new terminal look like the receiver of history it never received. Even after
+    retained rows age out, a briefing audit row reserves its id permanently.
     """
     with SessionLocal() as db:
         if db.query(TerminalModel.id).filter(TerminalModel.id == terminal_id).first():

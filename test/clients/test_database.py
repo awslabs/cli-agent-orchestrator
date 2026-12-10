@@ -12,6 +12,13 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import sessionmaker
 
 from cli_agent_orchestrator.clients import database as db_mod
+
+
+def test_terminal_id_in_use_documents_nonexpiring_briefing_audit():
+    doc = db_mod.terminal_id_in_use.__doc__
+    assert "memory_briefing_records" in doc
+    assert "no retention" in doc
+    assert "other two reads" not in doc
 from cli_agent_orchestrator.clients.database import (
     Base,
     IdempotencyKeyModel,
