@@ -179,3 +179,65 @@ def test_run_step_and_handoff_result_carry_briefing(client):
             )
         )
     assert handoff.memory_briefing == record
+
+
+def test_briefed_early_handoff_reuses_without_pack_and_returns_creation_record(client):
+    from cli_agent_orchestrator.api import main
+    from cli_agent_orchestrator.models.terminal import AgentStepResult, TerminalStatus
+    from cli_agent_orchestrator.utils import orchestration
+
+    record = {"briefed": [{"key": "orig", "scope": "global"}], "dropped": [], "digest": "a" * 64}
+    step_result = AgentStepResult(
+        terminal_id="abcd5678", last_message="done", status=TerminalStatus.COMPLETED
+    )
+    seen = []
+
+    def run_real_route(url, **kwargs):
+        assert url.endswith("/terminals/run-step")
+        return client.post("/terminals/run-step", json=kwargs["json"])
+
+    with (
+        patch(
+            "cli_agent_orchestrator.services.settings_service.is_memory_enabled", return_value=True
+        ),
+        patch(
+            "cli_agent_orchestrator.services.settings_service.is_memory_briefing_enabled",
+            return_value=True,
+        ),
+        patch(
+            "cli_agent_orchestrator.services.memory_gateway.remote_memory_url", return_value=None
+        ),
+        patch.object(
+            orchestration,
+            "_resolve_handoff_provider",
+            return_value=orchestration.HandoffContext(
+                provider="kiro_cli", session_name=None, caller_id=None, allowed_tools=None
+            ),
+        ),
+        patch.object(
+            orchestration, "_create_terminal", return_value=("abcd5678", "kiro_cli")
+        ) as create,
+        patch.object(orchestration, "_get_briefing_record", return_value=record) as get_record,
+        patch.object(
+            orchestration, "_delete_terminal_impl", return_value={"success": True}
+        ) as delete,
+        patch.object(orchestration.requests, "post", side_effect=run_real_route),
+        patch.object(main, "run_agent_step", new=AsyncMock(return_value=step_result)) as run_step,
+    ):
+        result = asyncio.run(
+            orchestration._handoff_impl(
+                "developer", "Do task", memory={"keys": ["orig"]}, on_terminal_id=seen.append
+            )
+        )
+    assert create.call_args.kwargs["memory_pack"] == {
+        "keys": ["orig"],
+        "query": "",
+        "access": "read_write",
+    }
+    assert seen == ["abcd5678"]
+    assert result.success is True
+    assert result.memory_briefing == record
+    assert run_step.call_args.kwargs["reuse_terminal_id"] == "abcd5678"
+    assert run_step.call_args.kwargs["memory_pack"] is None
+    get_record.assert_called_once_with("abcd5678")
+    delete.assert_called_once()

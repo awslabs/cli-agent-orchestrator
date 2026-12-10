@@ -2645,8 +2645,6 @@ async def _handoff_impl(
             "teardown": False,
             "timeout": float(timeout),
         }
-        if memory is not None:
-            payload["memory_pack"] = memory
         if provider == ProviderType.KIRO_CLI.value and engine is not None:
             payload["engine"] = engine
         result = await _run_step_and_build_result(
@@ -2658,6 +2656,11 @@ async def _handoff_impl(
             caller_deletes_terminal=True,
         )
         if result.success:
+            if memory is not None:
+                try:
+                    result.memory_briefing = _get_briefing_record(terminal_id)
+                except Exception:
+                    logger.warning("Handoff briefing read unavailable for terminal %s", terminal_id)
             # Best-effort, mirroring run_agent_step's own teardown philosophy
             # (services/agent_step.py: "never let cleanup mask" a settled
             # step): a cleanup failure must not turn this already-successful
