@@ -568,8 +568,10 @@ profiles and the PR, and all three come from the dispatched ref.
   one after another: the reviewers of stage 1, `vote-1` if they do not agree,
   and the three phases of the line review. CAO stops the review script after 145
   minutes, and the review step of the job can use 150 minutes. So a phase gets
-  only the time that is left before the CAO limit. A phase that gets less than
-  300 seconds does not run, and the review is then Incomplete. In ten live
+  only the time that is left before the CAO limit. When that is less than the
+  step timeout, the status of each seat of the phase gives that time. A phase
+  that gets less than 300 seconds does not run, and the review is then
+  Incomplete. In ten live
   `kiro_cli` single runs on one PR with about 35 files and 8,900 added lines,
   the seat used 19 to more than 30 minutes. These runs were before stage 1,
   which adds one step for each reviewer.

@@ -1182,13 +1182,20 @@ def phase_reports(
     """Run one phase. Returns the valid report (or None) and the status of each seat.
 
     Each seat gets the step timeout, or less, so that the phase ends before
-    ``deadline``. If less than MIN_STEP_TIMEOUT is left, no seat runs. This time
-    also comes from the clock, so a resume can give a seat another timeout (see
-    run_phase).
+    ``deadline``. review.json records only the step timeout, so when the phase
+    gets less, the status of each seat gives that time. If less than
+    MIN_STEP_TIMEOUT is left, no seat runs. This time also comes from the clock,
+    so a resume can give a seat another timeout (see run_phase).
     """
     timeout = min(config["step_timeout"], int(deadline - clock() - PHASE_SLACK))
     if timeout < MIN_STEP_TIMEOUT:
         return {seat: None for seat in prompts}, {seat: NOT_RUN_NO_TIME for seat in prompts}
+    cut = (
+        f"; this phase had {timeout} s, not the step timeout of {config['step_timeout']} s, "
+        "so that it ends before the CAO time limit"
+        if timeout < config["step_timeout"]
+        else ""
+    )
     ran = run_phase(
         config, prompts, schema, runner, read_view, clock, timeout=timeout, suffix=suffix
     )
@@ -1200,7 +1207,9 @@ def phase_reports(
     for seat, (key, failure, first) in ran.items():
         reports[seat], detail = seat_report(view, key, schema)
         status = _seat_status(failure, detail)
-        statuses[seat] = status if first is None else f"{status} (second try; first try: {first})"
+        if first is not None:
+            status += f" (second try; first try: {first})"
+        statuses[seat] = status + cut
     return reports, statuses
 
 

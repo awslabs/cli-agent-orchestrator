@@ -363,7 +363,7 @@ reason given. "Later" means work after this design.
 | Trust boundary, attacker capability and exploit path for a security finding | #464 | Check A4 in `REVIEW.md` asks for them in the finding text. The schema has no separate fields. | Met by the policy |
 | Reject malformed output, stale SHAs, invalid lines and unknown severities | #464 | Schema checks in CAO, the driver and the publisher; misplaced findings are dropped; a stale head is refused | Met |
 | One persistent check or summary, not repeated comments | #464 | One neutral check and at most one change request for each reviewed head; a new comment for each run | Partly met |
-| Pinned or auditable CLI version, model, rubric, timeout and credentials | #464 | Kiro CLI with a SHA-256 check; Copilot CLI from a lockfile; the models and the step timeout in `review.json`; the SHA-256 of `REVIEW.md` in the comment; the key in the `ai-review` environment (see [Owner decisions](#owner-decisions)) | Met |
+| Pinned or auditable CLI version, model, rubric, timeout and credentials | #464 | Kiro CLI with a SHA-256 check; Copilot CLI from a lockfile; the models and the step timeout in `review.json`, and a shorter time of a phase in the status of each seat of that phase; the SHA-256 of `REVIEW.md` in the comment; the key in the `ai-review` environment (see [Owner decisions](#owner-decisions)) | Met |
 | Fail and block the merge for a validated, high-confidence `Must Fix` | #464 | The check never fails. The workflow requests changes for each accepted P1 or P2, also in single mode, where no second agent checks the finding. GitHub does not document whether a change request from the workflow bot blocks a merge. | Partly met |
 | Shadow mode on 20 to 30 PRs before blocking | #464 | The owners chose to request changes before the step 11 eval of #1350 scores the reviewer on labelled cases. | Differs |
 | No multi-agent panels | #464, out of scope | The default `auto` runs the panel for the first review of a PR and after a review with many accepted P1 or P2 findings, as the owners chose, and after a review that stopped at stage 1. | Differs |
@@ -438,9 +438,10 @@ every layer has passed.
 - Stage 1 adds one phase, or two when the panel reviewers do not agree. A
   panel review runs up to five phases in sequence, but CAO stops the review
   script after 145 minutes. So a phase gets only the time that is left before
-  that limit, and a phase with less than 300 seconds does not run. The review
-  is then Incomplete. If each earlier phase uses all of its time, the voters and
-  the adjudicator do not run.
+  that limit. When that is less than the step timeout, the status of each seat
+  of the phase gives that time. A phase with less than 300 seconds does not run,
+  and the review is then Incomplete. If each earlier phase uses all of its time,
+  the voters and the adjudicator do not run.
 - `vote-1` decides a split at stage 1 alone, with model A and the voter
   effort. It gets the two reports in seat order, without the names of the
   reviewers.

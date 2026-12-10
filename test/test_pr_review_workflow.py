@@ -2292,8 +2292,16 @@ def test_run_review_ends_each_phase_before_the_cao_script_limit(
             **dict.fromkeys(REVIEWERS, line_time),
         }
         assert pr_review.MIN_STEP_TIMEOUT <= line_time < seat_time
+        # review.json records only the step timeout, so a seat of a shorter phase
+        # gives the time of its phase. A phase with the full step timeout does not.
+        cut = (
+            f"; this phase had {int(line_time)} s, not the step timeout of {seat_time} s, "
+            "so that it ends before the CAO time limit"
+        )
+        assert review["step_timeout"] == seat_time
+        assert review["justification"]["panel"] == dict.fromkeys([*REVIEWERS, "vote-1"], "valid")
         assert review["panel"] == {
-            **dict.fromkeys(REVIEWERS, "valid"),
+            **dict.fromkeys(REVIEWERS, "valid" + cut),
             **dict.fromkeys(("vote-1", "vote-2", "adjudicator"), pr_review.NOT_RUN_NO_TIME),
         }
         assert "incomplete" in review["result_states"]
