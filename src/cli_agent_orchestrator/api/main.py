@@ -6596,6 +6596,10 @@ async def run_step(
     a ``job_id`` behave exactly as before (no persistence overhead).
     """
     job_id = body.job_id  # None when the caller omits it (backward-compatible)
+    if body.memory_pack is not None and body.reuse_terminal_id is not None:
+        raise HTTPException(
+            status_code=400, detail="memory_pack cannot be combined with reuse_terminal_id"
+        )
     if body.memory_pack is not None:
         from cli_agent_orchestrator.services.memory_briefing import check_memory_pack
 

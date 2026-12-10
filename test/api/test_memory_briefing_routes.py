@@ -98,3 +98,22 @@ def test_bad_memory_pack_is_rejected_before_spawning(client, route):
             )
     assert response.status_code == 400
     spawn.assert_not_called()
+
+
+def test_reuse_rejects_memory_pack_before_running_step(client):
+    from cli_agent_orchestrator.api import main
+
+    with patch.object(main, "run_agent_step", new_callable=AsyncMock) as run_step:
+        response = client.post(
+            "/terminals/run-step",
+            json={
+                "provider": "codex",
+                "agent": "developer",
+                "prompt": "task",
+                "reuse_terminal_id": "abcd5678",
+                "memory_pack": {"keys": ["safe"]},
+            },
+        )
+    assert response.status_code == 400
+    assert response.json()["detail"] == "memory_pack cannot be combined with reuse_terminal_id"
+    run_step.assert_not_called()
