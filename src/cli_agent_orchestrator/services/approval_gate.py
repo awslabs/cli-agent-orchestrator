@@ -217,7 +217,8 @@ def ensure_plan_approved(
         logger.error("workflow approval store unavailable for plan_id %s", plan_id)
         raise PlanApprovalUnavailableError(
             f"Could not read the approval store for plan '{plan_id}'. "
-            "The run was refused. Restore database access and retry.",
+            "The run was refused. Restore database access and retry. "
+            "If the schema was upgraded, restart this process with the installed CAO.",
             plan_id=plan_id,
         )
 

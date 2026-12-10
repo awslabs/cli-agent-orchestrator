@@ -32,6 +32,7 @@ takes approval BEFORE running. ``approval-gate``'s refusal message MUST carry th
 has nothing to act on.
 """
 
+import logging
 import sqlite3
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -41,6 +42,8 @@ from cli_agent_orchestrator.clients.database import _migrate_workflow_plan_appro
 from cli_agent_orchestrator.clients.schema_migrations import SchemaError
 from cli_agent_orchestrator.constants import DATABASE_FILE
 from cli_agent_orchestrator.utils.sqlite_connection import closing_transaction
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -112,7 +115,10 @@ def approval_state(plan_id: str) -> str:
             row = conn.execute(
                 "SELECT 1 FROM workflow_plan_approval WHERE plan_id = ?", (plan_id,)
             ).fetchone()
-    except (sqlite3.Error, SchemaError):
+    except SchemaError as error:
+        logger.error("approval store schema refused: %s", error)
+        return UNKNOWN
+    except sqlite3.Error:
         # A database fault is not "no approval". UNKNOWN keeps the run fail-closed (the gate refuses)
         # while preserving that the cause was a store the gate could not read, not a missing approval.
         return UNKNOWN

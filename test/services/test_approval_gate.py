@@ -206,6 +206,19 @@ def test_a_database_error_refuses_rather_than_permits(enforcement_on, monkeypatc
         ensure_plan_approved(tier="script", manifest_json=MANIFEST)
 
 
+def test_schema_refusal_is_logged_and_gate_preserves_restart_advice(
+    enforcement_on, monkeypatch, caplog
+):
+    def stale_store(*_args, **_kwargs):
+        raise SchemaTooNewError("restart this process with the installed CAO")
+
+    monkeypatch.setattr(approval_store, "_connect", stale_store)
+    with pytest.raises(approval_gate.PlanApprovalUnavailableError) as refusal:
+        ensure_plan_approved(tier="script", manifest_json=MANIFEST)
+    assert "restart this process with the installed CAO" in caplog.text
+    assert "restart this process with the installed CAO" in str(refusal.value)
+
+
 def test_an_unknown_store_state_is_a_distinct_refusal_carrying_the_plan_id(
     enforcement_on, monkeypatch
 ):
