@@ -385,6 +385,25 @@ def test_v1_skips_state_and_unset_note_remains_identical(service, tmp_path):
     )
 
 
+def test_v1_related_state_is_not_injected(service, tmp_path):
+    context = {
+        "terminal_id": "reader",
+        "session_name": "synthetic",
+        "provider": "codex",
+        "cwd": str(tmp_path),
+    }
+    asyncio.run(service.store("Anchor guidance", scope="global", key="anchor"))
+    asyncio.run(
+        service.store("Private state pointer", scope="global", key="state-link", kind="state")
+    )
+    with service._get_db_session() as db:
+        db.query(MemoryMetadataModel).filter_by(key="anchor").one().related_keys = "state-link"
+        db.commit()
+    block = service.get_memory_context(context)
+    assert "Anchor guidance" in block
+    assert "Private state pointer" not in block
+
+
 def test_curator_recall_drops_state_but_explicit_recall_keeps_it(service, tmp_path, monkeypatch):
     from cli_agent_orchestrator.mcp_server import server
 
