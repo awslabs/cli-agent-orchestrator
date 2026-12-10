@@ -246,7 +246,7 @@ def test_reconciliation_refuses_before_index_migration(versioned_db):
 def test_guard_uses_classifier_refusal_and_preserves_sqlite_errors(versioned_db, monkeypatch):
     _stamp_future(versioned_db)
     with sqlite3.connect(versioned_db) as connection:
-        with pytest.raises(schema_migrations.SchemaTooNewError) as classifier:
+        with pytest.raises(schema_migrations.SchemaTooNewError):
             schema_migrations._classify(connection)
         with pytest.raises(schema_migrations.SchemaTooNewError) as guard:
             schema_migrations.require_writable(connection, versioned_db)
@@ -308,7 +308,9 @@ def test_interrupted_nonrerunnable_is_refused(versioned_db, monkeypatch):
 def test_history_gap_does_not_advise_restart(versioned_db, monkeypatch):
     second = schema_migrations.Migration(2, "second", lambda connection: None, True, False)
     third = schema_migrations.Migration(3, "third", lambda connection: None, True, False)
-    monkeypatch.setattr(schema_migrations, "MIGRATIONS", (*schema_migrations.MIGRATIONS, second, third))
+    monkeypatch.setattr(
+        schema_migrations, "MIGRATIONS", (*schema_migrations.MIGRATIONS, second, third)
+    )
     monkeypatch.setattr(schema_migrations, "HEAD", 3)
     with sqlite3.connect(versioned_db) as connection:
         connection.execute(

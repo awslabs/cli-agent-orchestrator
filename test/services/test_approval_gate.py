@@ -23,8 +23,8 @@ import sqlite3
 
 import pytest
 
-from cli_agent_orchestrator.services import approval_gate, approval_store, settings_service
 from cli_agent_orchestrator.clients.schema_migrations import SchemaTooNewError
+from cli_agent_orchestrator.services import approval_gate, approval_store, settings_service
 from cli_agent_orchestrator.services.approval_gate import (
     PlanApprovalRequiredError,
     PlanIdentityUnavailableError,
@@ -197,6 +197,7 @@ def test_a_database_error_refuses_rather_than_permits(enforcement_on, monkeypatc
     :class:`PlanApprovalRequiredError`, but it is still a refusal: an unreadable store never admits
     a run.
     """
+
     def unreadable_store(*_args, **_kwargs):
         raise fault("database is locked")
 
