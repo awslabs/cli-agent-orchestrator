@@ -20,12 +20,26 @@ def file(path, added=1, deleted=0):
     return {"path": path, "additions": added, "deletions": deleted}
 
 
+def test_source_path_rules_exist():
+    missing = []
+    for rule, paths in risk_label.PATH_RULES.items():
+        if rule == "dependencies":
+            continue
+        for path in paths:
+            target = ROOT / path
+            if not (target.is_dir() if path.endswith("/") else target.is_file()):
+                missing.append(path)
+    assert missing == []
+
+
 @pytest.mark.parametrize(
     ("path", "rule"),
     [
-        ("src/cli_agent_orchestrator/providers/status.py", "provider_status"),
-        ("src/cli_agent_orchestrator/utils/provider_status.py", "provider_status"),
+        ("src/cli_agent_orchestrator/providers/manager.py", "provider_status"),
+        ("src/cli_agent_orchestrator/services/status_monitor.py", "provider_status"),
         ("src/cli_agent_orchestrator/utils/enforcement.py", "tool_permissions"),
+        ("src/cli_agent_orchestrator/utils/tool_mapping.py", "tool_permissions"),
+        ("src/cli_agent_orchestrator/utils/caller_tools.py", "tool_permissions"),
         ("src/cli_agent_orchestrator/mcp_server/server.py", "mcp_api"),
         ("src/cli_agent_orchestrator/api/main.py", "mcp_api"),
         ("pyproject.toml", "dependencies"),

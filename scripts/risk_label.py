@@ -18,13 +18,12 @@ PATH_RULES = {
     "provider_status": (
         "src/cli_agent_orchestrator/providers/",
         "src/cli_agent_orchestrator/services/status_monitor.py",
-        "src/cli_agent_orchestrator/utils/provider_status.py",
     ),
     "tool_permissions": (
         "src/cli_agent_orchestrator/utils/enforcement.py",
         "src/cli_agent_orchestrator/utils/opencode_permissions.py",
-        "src/cli_agent_orchestrator/services/tool_permissions.py",
-        "src/cli_agent_orchestrator/services/permission_service.py",
+        "src/cli_agent_orchestrator/utils/tool_mapping.py",
+        "src/cli_agent_orchestrator/utils/caller_tools.py",
     ),
     "mcp_api": (
         "src/cli_agent_orchestrator/mcp_server/",
