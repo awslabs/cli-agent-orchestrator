@@ -71,9 +71,11 @@ import os
 import re
 import subprocess
 
-# CAO's lint warns on this import. time paces the wait in settled_view and gives the
-# second try of a seat the time that is left (run_phase). No time value reaches a
-# step ID or a prompt.
+# CAO's lint warns on this import. time paces the wait in settled_view. It also limits
+# the step timeout of each phase to the time that is left before the deadline of the
+# review (run_review, phase_reports), and gives the second try of a seat the time that
+# is left (run_phase). So a resume can give a step another timeout (see run_phase).
+# No time value reaches a step ID or a prompt.
 import time
 import unicodedata
 import urllib.request
