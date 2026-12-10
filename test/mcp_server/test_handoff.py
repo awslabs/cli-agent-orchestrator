@@ -532,8 +532,8 @@ class TestHandoffEarlyTerminalId:
     additive rather than a behavior change to the existing tool."""
 
     @patch("cli_agent_orchestrator.utils.orchestration._get_cleanup_nudge", return_value="")
-    @patch("cli_agent_orchestrator.utils.orchestration._create_terminal")
     @patch("cli_agent_orchestrator.utils.orchestration._resolve_handoff_provider")
+    @patch("cli_agent_orchestrator.utils.orchestration._create_terminal")
     def test_on_terminal_id_called_before_run_step_completes(
         self, mock_create, mock_provider, _nudge
     ):
