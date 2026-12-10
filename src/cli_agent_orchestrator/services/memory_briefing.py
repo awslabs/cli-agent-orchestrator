@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import asyncio
 from typing import Any, Mapping, Sequence
 
 from cli_agent_orchestrator.services.memory_injection_v2 import _injection_scope_id, _safe_line
@@ -22,12 +23,19 @@ def discard_briefing_block(terminal_id: str) -> None:
 
 async def attach_briefing(terminal_id: str, pack: Mapping[str, Any]) -> dict[str, Any]:
     """Resolve once before first delivery and persist only key/scope/digest metadata."""
+    block, record = await prepare_briefing(terminal_id, pack)
+    await asyncio.to_thread(_store_briefing_metadata, terminal_id, record)
+    if block:
+        _pending_blocks[terminal_id] = block
+    return record
+
+
+def _store_briefing_metadata(terminal_id: str, record: Mapping[str, Any]) -> None:
     from cli_agent_orchestrator.clients.database import (
         SessionLocal,
         TerminalModel,
     )
 
-    block, record = await prepare_briefing(terminal_id, pack)
     with SessionLocal() as db:
         count = (
             db.query(TerminalModel)
@@ -37,9 +45,6 @@ async def attach_briefing(terminal_id: str, pack: Mapping[str, Any]) -> dict[str
         if count != 1:
             raise ValueError("worker memory context unavailable")
         db.commit()
-    if block:
-        _pending_blocks[terminal_id] = block
-    return record
 
 
 def persist_briefing_record(terminal_id: str) -> None:
@@ -190,6 +195,10 @@ def render_memory_pack(memories: Sequence[Any], *, provider: str) -> str:
 
 async def prepare_briefing(terminal_id: str, pack: Mapping[str, Any]) -> tuple[str, dict[str, Any]]:
     """Load under the *registered worker* identity; persist no article content."""
+    return await asyncio.to_thread(_prepare_briefing_sync, terminal_id, pack)
+
+
+def _prepare_briefing_sync(terminal_id: str, pack: Mapping[str, Any]) -> tuple[str, dict[str, Any]]:
     from cli_agent_orchestrator.services.memory_service import MemoryService
 
     request = validate_memory_pack(pack)
@@ -199,8 +208,10 @@ async def prepare_briefing(terminal_id: str, pack: Mapping[str, Any]) -> tuple[s
         raise ValueError("worker memory context unavailable")
     available: list[Any] = []
     for key in request["keys"]:
-        memory = await service.read_exact_key(
-            key, terminal_context=context, record_access=False, injection_only=True
+        memory = asyncio.run(
+            service.read_exact_key(
+                key, terminal_context=context, record_access=False, injection_only=True
+            )
         )
         if memory is not None:
             available.append(memory)

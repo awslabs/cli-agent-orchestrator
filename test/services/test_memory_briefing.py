@@ -169,6 +169,24 @@ def test_briefing_keys_and_query_use_registered_worker_context():
     assert "query-hit" in block
 
 
+def test_briefing_lookup_does_not_block_event_loop_thread():
+    from cli_agent_orchestrator.services.memory_briefing import prepare_briefing
+
+    loop_thread = threading.get_ident()
+
+    class WorkerService:
+        def _get_terminal_context(self, terminal_id):
+            assert threading.get_ident() != loop_thread
+            return {"terminal_id": terminal_id, "provider": "codex"}
+
+        async def read_exact_key(self, key, *, terminal_context, record_access, injection_only):
+            assert threading.get_ident() != loop_thread
+            return None
+
+    with patch("cli_agent_orchestrator.services.memory_service.MemoryService", WorkerService):
+        asyncio.run(prepare_briefing("synthetic-worker", {"keys": ["safe"]}))
+
+
 def test_foreign_provider_label_comes_from_metadata():
     from cli_agent_orchestrator.clients.database import MemoryMetadataModel, SessionLocal
     from cli_agent_orchestrator.services.memory_briefing import prepare_briefing
