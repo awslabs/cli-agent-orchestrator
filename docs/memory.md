@@ -26,25 +26,29 @@ documented in [Obsidian Vault Knowledge Source](obsidian-vault.md).
 ## Briefing a worker
 
 Run `cao config set memory.briefing.enabled true` to opt in (default: `false`);
-check it with `cao config get memory.briefing.enabled`. A local `assign` or `handoff` can then pass
-`memory={"keys": ["example-key"], "query": "task topic"}`. The worker receives
-up to eight one-line reference hooks in its **first message only**, alongside
-ordinary startup memory. Omitting `memory` leaves existing startup behavior
-unchanged. Keys are resolved under the **worker's**, not the caller's, scope
-visibility and the same injection eligibility and scopes (session, project,
-global) as ordinary startup memory;
-unavailable and inaccessible keys both appear as
-`{"key": "...", "reason": "unavailable"}` in `memory_briefing.dropped`.
-Keys are normalized before lookup, and visible keys beyond the eight-hook
-limit appear in `dropped` with reason `over_limit`.
+check it with `cao config get memory.briefing.enabled`. A local `assign` or
+`handoff` can pass `memory={"keys": ["example-key"], "query": "task topic"}`.
+The optional pack accepts:
 
-At most ten keys and a 200-character query are accepted. The result and the
-worker's terminal record contain only briefed key/scope pairs, dropped key/reason
-pairs and a digest of note identities and versions, not note bodies. Without an
-explicit pack, API responses omit `memory_briefing`. The `memory.enabled` switch
-takes precedence; remote placement and remote memory owners do not support a pack. `access` currently
-accepts only `read_write`; `read_only` remains a follow-up. A separate follow-up
-adds a content-free receipt of worker memory writes to result paths.
+- `keys`: up to ten nonempty keys, each at most 256 characters. Control
+  characters and `<`, `>`, backslash, and slash (`/`) are rejected. Keys are
+  normalized before lookup.
+- `query`: a string of at most 200 characters.
+- `access`: `read_write` only (the default); `read_only` is not supported.
+
+The worker receives up to eight one-line reference hooks in its **first
+message only**, alongside ordinary startup memory. Omitting the pack leaves
+startup behavior unchanged. Keys use the **worker's** scope visibility, not
+the caller's, and ordinary injection eligibility (session, project, global).
+Unavailable and inaccessible keys both appear in `memory_briefing.dropped` as
+`{"key": "...", "reason": "unavailable"}`. Visible keys beyond the eight-hook
+limit have reason `over_limit`.
+
+The result and terminal record contain only briefed key/scope pairs, dropped
+key/reason pairs, and a digest of note identities and versions, not note bodies.
+Without an explicit pack, API responses omit `memory_briefing`.
+The `memory.enabled` switch takes precedence. Remote placement and remote
+memory owners do not support a pack.
 
 ## How It Works
 
