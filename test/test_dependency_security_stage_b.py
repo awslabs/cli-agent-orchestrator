@@ -112,7 +112,7 @@ def test_stage_b_renewal_cannot_reset_git_date(tmp_path, format_name):
             "-c",
             "user.name=Test",
             "-c",
-            "user.email=test@example.invalid",
+            "user.email=local",
             "commit",
             "-qm",
             "old ignore",
