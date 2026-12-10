@@ -1,6 +1,8 @@
 """Stage B suppressions must obey the same 14-day policy as stage C."""
 
 import importlib.util
+import os
+import subprocess
 from datetime import date, timedelta
 from pathlib import Path
 
@@ -18,7 +20,7 @@ TODAY = date(2026, 11, 18)
 
 @pytest.mark.parametrize("days,valid", [(15, False), (14, True)])
 @pytest.mark.parametrize("format_name", ["deny", "trivy"])
-def test_stage_b_expiry(tmp_path, days, valid, format_name):
+def test_stage_b_expiry(tmp_path, monkeypatch, days, valid, format_name):
     added = TODAY.isoformat()
     expiry = (TODAY + timedelta(days=days)).isoformat()
     if format_name == "deny":
@@ -31,6 +33,11 @@ def test_stage_b_expiry(tmp_path, days, valid, format_name):
             f"vulnerabilities:\n  # added: {added}\n  - id: CVE-2026-0001\n    expired_at: {expiry}\n    statement: Not reachable\n"
         )
     if valid:
+        monkeypatch.setattr(
+            audit,
+            "entry_added_dates",
+            lambda root, path, base, ids, today: {entry_id: today for entry_id in ids},
+        )
         audit.check_stage_b_ignores(tmp_path, TODAY)
     else:
         with pytest.raises(audit.IgnoreFileError, match="14"):
@@ -73,3 +80,55 @@ def test_stage_b_errors_fail_the_gate_before_scanning(tmp_path):
     report = audit.scan(tmp_path, shipped={}, today=TODAY)
     assert report["status"] == "error"
     assert "added" in report["error"]
+
+
+@pytest.mark.parametrize("format_name", ["deny", "trivy"])
+def test_stage_b_renewal_cannot_reset_git_date(tmp_path, format_name):
+    subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
+    if format_name == "deny":
+        (tmp_path / "tui").mkdir()
+        path = tmp_path / "tui" / "deny.toml"
+
+        def content(added, expiry):
+            return (
+                f"[advisories]\nignore = [\n  # added: {added} expired_at: {expiry}\n"
+                '  "RUSTSEC-2026-0001",\n]\n'
+            )
+
+    else:
+        path = tmp_path / ".trivyignore.yaml"
+
+        def content(added, expiry):
+            return (
+                f"vulnerabilities:\n  # added: {added}\n  - id: CVE-2026-0001\n"
+                f"    expired_at: {expiry}\n    statement: Not reachable\n"
+            )
+
+    path.write_text(content("2026-10-01", "2026-10-14"))
+    subprocess.run(["git", "add", path.relative_to(tmp_path).as_posix()], cwd=tmp_path, check=True)
+    subprocess.run(
+        [
+            "git",
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.invalid",
+            "commit",
+            "-qm",
+            "old ignore",
+        ],
+        cwd=tmp_path,
+        check=True,
+        env={
+            **os.environ,
+            "GIT_AUTHOR_DATE": "2026-10-01T12:00:00+00:00",
+            "GIT_COMMITTER_DATE": "2026-10-01T12:00:00+00:00",
+        },
+    )
+    path.write_text(content("2026-11-17", "2026-11-24"))
+    with pytest.raises(audit.IgnoreFileError, match="first added"):
+        audit.check_stage_b_ignores(tmp_path, TODAY)
+    report = audit.scan(tmp_path, shipped={}, today=TODAY)
+    assert report["status"] == "error" and "first added" in report["error"]
+    path.write_text(content("2026-11-17", "2026-11-24").replace("2026-0001", "2026-0002"))
+    audit.check_stage_b_ignores(tmp_path, TODAY)

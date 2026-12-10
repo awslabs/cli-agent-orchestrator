@@ -201,7 +201,8 @@ applies to every entry in all three files. Cargo-deny rejects unknown keys: put
 ID in its `ignore` array. In the root Trivy file, put `# added: YYYY-MM-DD`
 immediately before each `- id:` and use Trivy's `expired_at` and `statement`
 fields on that entry. `scripts/dependency_security.py` validates both stage B
-files as well as its own stage C file; see the proposed security-job step when
+files against the first appearance of each advisory ID in the base branch's
+history, as well as validating its own stage C file; see the proposed security-job step when
 enabling a root Trivy ignore file (the current root-ignore guard rejects it).
 Each stage C entry needs `id`, an https `url`, a reachability `statement`, `added`, `expired_at` and
 a scope: `paths` (lockfiles) or `purl` (`pkg:npm/<name>[@<version>]`); an entry scoped to

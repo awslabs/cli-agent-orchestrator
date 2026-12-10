@@ -439,7 +439,7 @@ def scan(
     hashes = {}
     today = today or datetime.now(timezone.utc).date()
     try:
-        check_stage_b_ignores(root, today)
+        check_stage_b_ignores(root, today, base_rev)
         inputs = tracked_inputs(root)
         expected = {
             path.as_posix(): LOCKFILES[path.name] for path in inputs if path.name in LOCKFILES
@@ -1197,7 +1197,26 @@ def _check_ignore_dates(
     return added_date, expiry_date
 
 
-def check_stage_b_ignores(root: Path, today: date) -> None:
+def _check_stage_b_history(
+    root: Path,
+    path: Path,
+    base_rev: str | None,
+    today: date,
+    entries: list[tuple[str, date]],
+) -> None:
+    git_dates = entry_added_dates(
+        root, path, base_rev, [entry_id for entry_id, _ in entries], today
+    )
+    for entry_id, expires in entries:
+        added = min(git_dates[entry_id], today)
+        if expires > today and (expires - added).days > IGNORE_MAX_DAYS:
+            raise IgnoreFileError(
+                f"{entry_id}: expired_at is more than {IGNORE_MAX_DAYS} days after "
+                f"the entry was first added to the base ({added.isoformat()})"
+            )
+
+
+def check_stage_b_ignores(root: Path, today: date, base_rev: str | None = None) -> None:
     """Validate stage B annotations without adding keys unsupported by cargo-deny/Trivy."""
     deny_path = root / "tui" / "deny.toml"
     if deny_path.is_file():
@@ -1215,6 +1234,7 @@ def check_stage_b_ignores(root: Path, today: date) -> None:
         if configured and ignore is None:
             raise IgnoreFileError("tui/deny.toml: missing dated ignore entries")
         entries = []
+        dated_entries = []
         if ignore:
             marker = None
             for line in ignore.group(1).splitlines():
@@ -1233,9 +1253,12 @@ def check_stage_b_ignores(root: Path, today: date) -> None:
                 )
                 if expires <= today:
                     raise IgnoreFileError(f"{match.group(1)}: expired cargo-deny ignore entry")
+                dated_entries.append((match.group(1), expires))
                 marker = None
         if entries != configured:
             raise IgnoreFileError("tui/deny.toml: each ignore needs added and expired_at")
+        if dated_entries:
+            _check_stage_b_history(root, deny_path, base_rev, today, dated_entries)
 
     trivy_path = root / ".trivyignore.yaml"
     if trivy_path.is_file():
@@ -1266,6 +1289,7 @@ def check_stage_b_ignores(root: Path, today: date) -> None:
         records = document["vulnerabilities"]
         if len(records) != len(annotations):
             raise IgnoreFileError(".trivyignore.yaml: each vulnerability needs an added comment")
+        dated_entries = []
         for record, added in zip(records, annotations):
             if not isinstance(record, dict) or not added:
                 raise IgnoreFileError(".trivyignore.yaml: each vulnerability needs added")
@@ -1276,7 +1300,10 @@ def check_stage_b_ignores(root: Path, today: date) -> None:
                 raise IgnoreFileError(".trivyignore.yaml: missing id")
             if not isinstance(record.get("statement"), str) or not record["statement"].strip():
                 raise IgnoreFileError(f"{identifier}: missing statement")
-            _check_ignore_dates(added, record.get("expired_at"), today, identifier)
+            _, expires = _check_ignore_dates(added, record.get("expired_at"), today, identifier)
+            dated_entries.append((identifier, expires))
+        if dated_entries:
+            _check_stage_b_history(root, trivy_path, base_rev, today, dated_entries)
 
 
 def load_ignore_file(path: Path, today: date) -> list[dict]:
