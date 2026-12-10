@@ -49,7 +49,8 @@ Imported: ./provider-notes -> scope global
 ## What usually lies
 
 - **Symptom:** An unused imported note does not appear in first-message context.
-  **Cause:** The start-note gate checks source provenance and access history.
+  **Cause:** The v1 and v2 start-note gates use the same tag-and-preamble-marker
+  detector, then check access history; a legacy tag without the marker is ordinary.
   **Fix:** Explicitly recall the note before expecting it in context
   (`src/cli_agent_orchestrator/services/memory_provider_import_policy.py:93`,
   `src/cli_agent_orchestrator/services/memory_service.py:6021`).

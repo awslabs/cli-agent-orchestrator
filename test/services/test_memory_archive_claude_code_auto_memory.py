@@ -799,6 +799,47 @@ def test_import_is_absent_from_start_notes_until_used(svc, source):
     assert "Provider-only guidance" in svc.get_memory_context(context)
 
 
+@pytest.mark.parametrize("kind", ["unused", "recalled", "legacy"])
+def test_v2_provider_import_uses_provenance_and_access(svc, source, kind):
+    context = {"terminal_id": "test-terminal", "cwd": str(svc.base_dir), "provider": "codex"}
+    if kind == "legacy":
+        asyncio.run(
+            svc.store(
+                "Synthetic legacy deployment guidance",
+                scope="global",
+                key="legacy-deployment",
+                tags="provider-import",
+                _allow_provider_import=True,
+            )
+        )
+        wiki = svc.get_wiki_path("global", None, "legacy-deployment")
+        wiki.write_text(
+            wiki.read_text(encoding="utf-8").replace(PROVIDER_IMPORT_MARKER + "\n", ""),
+            encoding="utf-8",
+        )
+        phrase = "Synthetic legacy deployment guidance"
+        key = "legacy-deployment"
+    else:
+        phrase = "Synthetic imported deployment guidance"
+        key = "imported-deployment"
+        note(source, "imported-deployment", phrase)
+        assert import_notes(svc, source).imported == 1
+        if kind == "recalled":
+            memories = asyncio.run(svc.recall(query=phrase, scope="global"))
+            assert any(memory.key == "imported-deployment" for memory in memories)
+            with svc._get_db_session() as db:
+                assert (
+                    db.query(MemoryMetadataModel)
+                    .filter_by(key="imported-deployment")
+                    .one()
+                    .access_count
+                    == 1
+                )
+
+    block = svc.get_memory_context_v2(context, "deployment guidance")
+    assert (f"{key}:" in block) is (kind != "unused")
+
+
 def test_legacy_provider_tag_without_marker_is_ordinary(svc):
     asyncio.run(
         svc.store(
