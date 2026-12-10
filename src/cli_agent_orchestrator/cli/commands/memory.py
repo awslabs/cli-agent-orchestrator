@@ -74,7 +74,7 @@ def memory():
 def store_note(
     content: str, scope: str, memory_type: str, key: Optional[str], tags: str, kind: Optional[str]
 ):
-    """Store a local operator note; only this surface can mark operator rulings."""
+    """Store a local operator note."""
     try:
         memory = _run_async(
             _get_memory_service().store(
