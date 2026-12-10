@@ -1476,13 +1476,22 @@ class TestCompatibility:
 
     def test_the_scope_dependency_is_unchanged(self):
         """SR-1: this unit adds fields to an already-guarded route. It must not
-        weaken or duplicate the authorisation path."""
+        weaken or duplicate the authorisation path.
+
+        Issue #829 changed the pinned text on purpose. The tiers are the same
+        (write or admin); the scope set now comes from ``get_run_step_scopes``,
+        which also accepts the run token of a script-tier run on this one route.
+        ``test_run_step_run_token.py`` covers what that token can and cannot do.
+        """
         from cli_agent_orchestrator.api.main import run_step
 
         signature = inspect.signature(run_step)
         assert "_scopes" in signature.parameters
         source = inspect.getsource(run_step)
-        assert "Depends(require_any_scope(SCOPE_WRITE, SCOPE_ADMIN))" in source
+        assert (
+            "require_any_scope(SCOPE_WRITE, SCOPE_ADMIN, scopes_from=get_run_step_scopes)" in source
+        )
+        assert source.count("require_any_scope(") == 1
 
 
 # ---------------------------------------------------------------------------

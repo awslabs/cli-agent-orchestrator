@@ -86,7 +86,7 @@ def _capture(monkeypatch, response: _Response) -> "list[dict]":
     """Patch the transport and return the list the posted bodies land in."""
     bodies: "list[dict]" = []
 
-    def fake_post(url, body, timeout=None):
+    def fake_post(url, body, timeout=None, bearer=None):
         bodies.append(dict(body))
         return response
 
