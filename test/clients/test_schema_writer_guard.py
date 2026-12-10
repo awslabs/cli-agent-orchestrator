@@ -1,6 +1,7 @@
 import asyncio
 import hashlib
 import sqlite3
+from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 from sqlalchemy import create_engine, text
@@ -202,6 +203,41 @@ def test_interrupted_nonrerunnable_is_refused(versioned_db, monkeypatch):
     with pytest.raises(schema_migrations.MigrationInterruptedError, match="backup.db"):
         schema_migrations.require_writable_path(versioned_db)
     assert hashlib.sha256(versioned_db.read_bytes()).digest() == before
+
+
+def test_nonrerunnable_migration_can_use_guarded_engine(versioned_db, monkeypatch):
+    engine = create_engine(f"sqlite:///{versioned_db}")
+    database.guard_engine(engine)
+
+    def apply_step(connection):
+        with ThreadPoolExecutor(max_workers=1) as worker:
+            with pytest.raises(schema_migrations.MigrationInterruptedError):
+                worker.submit(schema_migrations.require_writable_path, versioned_db).result()
+        with engine.connect() as checked_out:
+            checked_out.execute(text("SELECT 1"))
+        with schema_migrations.connect_checked(versioned_db) as checked:
+            checked.execute("SELECT 1")
+        schema_migrations.require_writable_path(versioned_db)
+        connection.execute("CREATE TABLE migration_probe (id INTEGER)")
+
+    second = schema_migrations.Migration(2, "orm_step", apply_step, False, False)
+    monkeypatch.setattr(schema_migrations, "MIGRATIONS", (*schema_migrations.MIGRATIONS, second))
+    monkeypatch.setattr(schema_migrations, "HEAD", 2)
+    try:
+        schema_migrations.migrate()
+        with sqlite3.connect(versioned_db) as connection:
+            assert connection.execute(
+                "SELECT state FROM cao_schema_migrations WHERE version=2"
+            ).fetchone() == ("applied",)
+            connection.execute(
+                "INSERT INTO cao_schema_migrations VALUES "
+                "(3, 'future', 'applied', 'future-writer', 'now', 'now', NULL)"
+            )
+        with pytest.raises(schema_migrations.SchemaTooNewError):
+            with engine.connect() as checked_out:
+                checked_out.execute(text("SELECT 1"))
+    finally:
+        engine.dispose()
 
 
 def test_cli_refuses_all_subcommands_but_allows_help(versioned_db):

@@ -14,6 +14,7 @@ import shutil
 import sqlite3
 import time
 from contextlib import closing, contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from importlib.metadata import PackageNotFoundError, version
@@ -33,6 +34,7 @@ from cli_agent_orchestrator.utils import server_lock
 logger = logging.getLogger(__name__)
 SCHEMA_MIGRATE_LOCK_TIMEOUT_S = constants.SCHEMA_MIGRATE_LOCK_TIMEOUT_S
 RECORD_TABLE = "cao_schema_migrations"
+_RUNNING_SCHEMA_MIGRATION: ContextVar[bool] = ContextVar("running_schema_migration", default=False)
 CREATE_RECORD = """CREATE TABLE IF NOT EXISTS cao_schema_migrations (
     version INTEGER PRIMARY KEY,
     name TEXT NOT NULL,
@@ -276,6 +278,8 @@ def _check_record_rows(rows: list[tuple]) -> int:
 
 
 def require_writable(connection: sqlite3.Connection, path: Path) -> None:
+    if _RUNNING_SCHEMA_MIGRATION.get():
+        return
     record = connection.execute(
         "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (RECORD_TABLE,)
     ).fetchone()
@@ -294,6 +298,8 @@ def require_writable(connection: sqlite3.Connection, path: Path) -> None:
 
 
 def require_writable_path(path: Path | None = None) -> None:
+    if _RUNNING_SCHEMA_MIGRATION.get():
+        return
     path = Path(path if path is not None else constants.DATABASE_FILE)
     if not path.is_file():
         return
@@ -465,7 +471,11 @@ def migrate(*, caller: str = "cli") -> None:
                         "VALUES (?, ?, 'started', ?, ?, NULL, ?)",
                         (step.version, step.name, _writer_version(), _now(), backup_path),
                     )
-                    step.apply(connection)
+                    token = _RUNNING_SCHEMA_MIGRATION.set(True)
+                    try:
+                        step.apply(connection)
+                    finally:
+                        _RUNNING_SCHEMA_MIGRATION.reset(token)
                     connection.execute(
                         "UPDATE cao_schema_migrations SET state='applied', applied_at=? "
                         "WHERE version=?",
