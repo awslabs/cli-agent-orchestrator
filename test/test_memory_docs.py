@@ -9,6 +9,12 @@ CHANGELOG = REPO_ROOT / "CHANGELOG.md"
 API_DOC = REPO_ROOT / "docs" / "api.md"
 
 
+def test_feature_map_memory_area_does_not_claim_guide_is_a_drive_file():
+    feature_map = (REPO_ROOT / "docs" / "feature-map" / "README.md").read_text()
+    row = next(line for line in feature_map.splitlines() if line.startswith("| 10 |"))
+    assert row.rstrip().endswith("| to come |")
+
+
 def test_briefing_api_fields_and_error_contract_are_documented():
     fields = API_DOC.read_text(encoding="utf-8").split("#### Delegation body fields", 1)[1]
     for term in (
