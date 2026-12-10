@@ -78,6 +78,7 @@ from cli_agent_orchestrator.clients.database import (
     init_db,
     upsert_handoff_result,
 )
+from cli_agent_orchestrator.clients.schema_migrations import SchemaError
 from cli_agent_orchestrator.constants import (
     ALLOWED_HOSTS,
     API_BASE_URL,
@@ -2225,6 +2226,13 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+
+@app.exception_handler(SchemaError)
+async def _schema_refused(request: Request, exc: SchemaError) -> JSONResponse:
+    return JSONResponse(
+        status_code=status.HTTP_503_SERVICE_UNAVAILABLE, content={"detail": str(exc)}
+    )
 
 
 @app.exception_handler(ServerHostCodeRefused)

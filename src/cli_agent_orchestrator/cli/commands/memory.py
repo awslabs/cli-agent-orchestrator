@@ -6,6 +6,7 @@ import json
 import logging
 import os
 import re
+import sqlite3
 from pathlib import Path
 
 import click
@@ -27,7 +28,7 @@ def _require_schema() -> None:
 
     try:
         require_writable_path()
-    except SchemaError as error:
+    except (SchemaError, sqlite3.DatabaseError) as error:
         raise click.ClickException(str(error)) from error
 
 

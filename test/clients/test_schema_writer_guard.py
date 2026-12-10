@@ -110,6 +110,32 @@ def test_schedule_list_refuses_stale_schema_without_backup_advice(versioned_db):
     assert "restore" not in result.output.lower()
 
 
+def test_http_schema_refusal_reports_restart_advice(versioned_db):
+    from fastapi.testclient import TestClient
+
+    from cli_agent_orchestrator.api.main import app
+
+    _stamp_future(versioned_db)
+    client = TestClient(app, base_url="http://localhost", raise_server_exceptions=False)
+    response = client.get("/workflows/runs/nope/plan")
+    assert response.status_code == 503
+    assert "restart this process" in response.json()["detail"]
+
+
+def test_memory_cli_maps_unreadable_database_to_click_error(tmp_path, monkeypatch):
+    from click.testing import CliRunner
+
+    from cli_agent_orchestrator.cli.commands.memory import memory
+
+    path = tmp_path / "corrupt.db"
+    path.write_bytes(b"not a sqlite database")
+    monkeypatch.setattr(constants, "DATABASE_FILE", path)
+    result = CliRunner().invoke(memory, ["list"])
+    assert result.exit_code == 1
+    assert "Error:" in result.output
+    assert "not a database" in result.output
+
+
 @pytest.mark.parametrize(
     "writer", [workflow_journal._connect, workflow_journal._connect_event, approval_store._connect]
 )
