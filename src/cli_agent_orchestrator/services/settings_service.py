@@ -24,7 +24,7 @@ _DEFAULTS = {
 
 _BOOL_TRUE_VALUES = frozenset({"1", "true", "yes", "on"})
 _BOOL_FALSE_VALUES = frozenset({"0", "false", "no", "off"})
-# Single source for every ``memory.injection.*`` flag and its safe fallback.
+# Defaults for the three v1 injection flags; v2 settings are resolved separately.
 MEMORY_INJECTION_DEFAULTS = {
     "clear_on_empty": True,
     "v1_fixes": True,
@@ -957,6 +957,69 @@ def is_memory_injection_write_project_files_enabled() -> bool:
     return _memory_injection_flag("write_project_files")
 
 
+def get_memory_injection_v2_settings() -> dict:
+    """Read opt-in v2 settings; malformed persisted values fail closed."""
+    from cli_agent_orchestrator.services.memory_injection_v2 import (
+        MIN_BUDGET_CHARS,
+        PROVIDER_BUDGETS,
+    )
+
+    raw = get_memory_settings().get("injection", {})
+    if not isinstance(raw, dict):
+        raw = {}
+    mode = raw.get("mode", "v1")
+    if mode not in ("v1", "v2"):
+        logger.warning("Invalid memory.injection.mode; using v1")
+        mode = "v1"
+    configured_budgets = raw.get("budget_chars", {})
+    invalid_budgets = not isinstance(configured_budgets, dict)
+    if invalid_budgets:
+        configured_budgets = {}
+    budgets = PROVIDER_BUDGETS.copy()
+    for provider, amount in configured_budgets.items():
+        if (
+            provider not in PROVIDER_BUDGETS
+            or type(amount) is not int
+            or not MIN_BUDGET_CHARS <= amount <= 20000
+        ):
+            invalid_budgets = True
+        else:
+            budgets[provider] = amount
+    if invalid_budgets:
+        logger.warning("Invalid memory.injection.budget_chars; using defaults for invalid entries")
+    rules = raw.get("pinned_rules")
+    if not isinstance(rules, list) or len(rules) > 6:
+        if "pinned_rules" in raw:
+            logger.warning("Invalid memory.injection.pinned_rules; using no rules")
+        rules = []
+    else:
+        valid_rules = []
+        invalid_rule = False
+        for rule in rules:
+            if (
+                not isinstance(rule, str)
+                or not rule.strip()
+                or len(rule) > 300
+                or len(rule.splitlines()) != 1
+            ):
+                invalid_rule = True
+                continue
+            valid_rules.append(rule)
+        if invalid_rule:
+            logger.warning("Ignoring invalid memory.injection.pinned_rules entries")
+        rules = valid_rules
+    lessons = raw.get("lessons", False)
+    if type(lessons) is not bool:
+        logger.warning("Invalid memory.injection.lessons; using false")
+        lessons = False
+    return {
+        "mode": mode,
+        "budget_chars": budgets,
+        "lessons": lessons,
+        "pinned_rules": rules,
+    }
+
+
 def get_vault_config(*, canonicalize: bool = True):
     """Load the validated ``memory.vault`` object with a disable-only env gate.
 
@@ -1398,6 +1461,10 @@ def set_memory_setting(key: str, value: Any) -> Dict[str, Any]:
         ``injection.clear_on_empty`` (bool) — replace stale provider blocks on empty retrieval.
         ``injection.v1_fixes`` (bool) — enable injection traversal and clipping fixes.
         ``injection.write_project_files`` (bool) — opt-in provider project-file writes.
+        ``injection.mode`` (str) — ``v1`` or opt-in ``v2``.
+        ``injection.budget_chars`` (dict) — per-provider character budgets.
+        ``injection.pinned_rules`` (list) — up to six single-line operator rules.
+        ``injection.lessons`` (bool) — include feedback in v2.
         ``ranking.default_sort`` (str) — ``recency`` or ``bm25`` query recall default.
         ``non_accessing_inspection`` (bool) — operator reads without access bumps.
         ``parser.lenient`` (bool) — parse valid native topics without canonical timestamps.
@@ -1450,7 +1517,46 @@ def set_memory_setting(key: str, value: Any) -> Dict[str, Any]:
                 f"ranking.default_sort must be one of {sorted(DEFAULT_SORT_VALUES)}, got {value!r}"
             )
         coerced = value
-    elif key.startswith("injection.") and key.split(".", 1)[1] in MEMORY_INJECTION_DEFAULTS:
+    elif key == "injection.mode":
+        if value not in ("v1", "v2") or not isinstance(value, str):
+            raise ValueError("injection.mode must be v1 or v2")
+        coerced = value
+    elif key == "injection.budget_chars":
+        from cli_agent_orchestrator.services.memory_injection_v2 import (
+            MIN_BUDGET_CHARS,
+            PROVIDER_BUDGETS,
+        )
+
+        defaults = PROVIDER_BUDGETS
+        if not isinstance(value, dict) or any(
+            provider not in defaults
+            or type(amount) is not int
+            or not MIN_BUDGET_CHARS <= amount <= 20000
+            for provider, amount in value.items()
+        ):
+            raise ValueError(
+                f"injection.budget_chars must map known providers to integers {MIN_BUDGET_CHARS}..20000"
+            )
+        coerced = value
+    elif key == "injection.pinned_rules":
+        if (
+            not isinstance(value, list)
+            or len(value) > 6
+            or any(
+                not isinstance(rule, str)
+                or not rule.strip()
+                or len(rule) > 300
+                or len(rule.splitlines()) != 1
+                for rule in value
+            )
+        ):
+            raise ValueError(
+                "injection.pinned_rules must contain at most 6 one-line rules (300 chars each)"
+            )
+        coerced = value
+    elif key == "injection.lessons" or (
+        key.startswith("injection.") and key.split(".", 1)[1] in MEMORY_INJECTION_DEFAULTS
+    ):
         if not isinstance(value, bool):
             raise ValueError(f"{key} must be a bool")
         coerced = value

@@ -32,6 +32,7 @@ from pydantic import BaseModel, Field
 
 from cli_agent_orchestrator.constants import CAO_HOME_DIR
 from cli_agent_orchestrator.services import settings_service
+from cli_agent_orchestrator.services.memory_injection_v2 import PROVIDER_BUDGETS
 from cli_agent_orchestrator.services.vault.config import VaultConfig
 from cli_agent_orchestrator.utils.atomic_file import locked_atomic_rewrite, locked_atomic_write
 
@@ -75,6 +76,18 @@ class InjectionConfig(BaseModel):
     clear_on_empty: bool = True
     v1_fixes: bool = True
     write_project_files: bool = False
+    mode: Literal["v1", "v2"] = "v1"
+    budget_chars: Dict[str, int] = Field(default_factory=lambda: PROVIDER_BUDGETS.copy())
+    pinned_rules: List[str] = Field(default_factory=list)
+    lessons: bool = False
+
+
+_INJECTION_V2_DEFAULTS = {
+    "mode": "v1",
+    "budget_chars": PROVIDER_BUDGETS,
+    "pinned_rules": [],
+    "lessons": False,
+}
 
 
 class RankingConfig(BaseModel):
@@ -504,6 +517,8 @@ def _get_owned_section(path: str, default: Any) -> Any:
             return settings_service.is_memory_parser_lenient()
         if key.startswith("injection."):
             injection_key = key.split(".", 1)[1]
+            if injection_key in _INJECTION_V2_DEFAULTS:
+                return settings_service.get_memory_injection_v2_settings()[injection_key]
             if injection_key not in settings_service.MEMORY_INJECTION_DEFAULTS:
                 raise KeyError(path)
             injection = settings_service.get_memory_settings().get("injection", {})
@@ -686,6 +701,7 @@ def _set_keep_finished_value(path: str, value: Any) -> Any:
 _ALL_PATHS = sorted(
     set(_PATH_TO_ENV.keys())
     | {f"memory.injection.{key}" for key in settings_service.MEMORY_INJECTION_DEFAULTS}
+    | {f"memory.injection.{key}" for key in _INJECTION_V2_DEFAULTS}
     | {
         "agents.dirs",
         "agents.extra_dirs",
@@ -801,7 +817,9 @@ class ConfigService:
                 injection=InjectionConfig(
                     **{
                         key: _get_value(f"memory.injection.{key}", default=default)
-                        for key, default in settings_service.MEMORY_INJECTION_DEFAULTS.items()
+                        for key, default in (
+                            settings_service.MEMORY_INJECTION_DEFAULTS | _INJECTION_V2_DEFAULTS
+                        ).items()
                     }
                 ),
                 ranking=RankingConfig(
