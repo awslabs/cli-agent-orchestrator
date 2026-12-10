@@ -2191,6 +2191,7 @@ def _lookup_committed_handoff_terminal(
     model: Optional[str],
     use_worktree: bool,
     idempotency_key: str,
+    memory_pack: Optional[Dict[str, Any]] = None,
     description: Optional[str] = None,
     claim: Optional[EphemeralClaim] = None,
 ) -> Optional[str]:
@@ -2221,6 +2222,7 @@ def _lookup_committed_handoff_terminal(
             create_timeout=synchronous_create_timeout(agent_profile),
             idempotency_key=idempotency_key,
             lookup_only=True,
+            memory_pack=memory_pack,
             description=description,
             **claim_kwargs,
         )
@@ -2570,6 +2572,7 @@ async def _handoff_impl(
                 model=model,
                 use_worktree=use_worktree,
                 idempotency_key=create_key,
+                memory_pack=memory,
                 description=description,
                 **claim_kwargs,
             )
