@@ -12,6 +12,7 @@ import logging
 import os
 import shutil
 import sqlite3
+import threading
 import time
 from contextlib import closing, contextmanager
 from contextvars import ContextVar
@@ -35,6 +36,7 @@ logger = logging.getLogger(__name__)
 SCHEMA_MIGRATE_LOCK_TIMEOUT_S = constants.SCHEMA_MIGRATE_LOCK_TIMEOUT_S
 RECORD_TABLE = "cao_schema_migrations"
 _RUNNING_SCHEMA_MIGRATION: ContextVar[bool] = ContextVar("running_schema_migration", default=False)
+_MIGRATION_ACTIVE: tuple[int, int] | None = None
 CREATE_RECORD = """CREATE TABLE IF NOT EXISTS cao_schema_migrations (
     version INTEGER PRIMARY KEY,
     name TEXT NOT NULL,
@@ -277,8 +279,15 @@ def _check_record_rows(rows: list[tuple]) -> int:
     return applied
 
 
+def _migration_skip_active() -> bool:
+    return _RUNNING_SCHEMA_MIGRATION.get() and _MIGRATION_ACTIVE == (
+        os.getpid(),
+        threading.get_ident(),
+    )
+
+
 def require_writable(connection: sqlite3.Connection, path: Path) -> None:
-    if _RUNNING_SCHEMA_MIGRATION.get():
+    if _migration_skip_active():
         return
     record = connection.execute(
         "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (RECORD_TABLE,)
@@ -298,7 +307,7 @@ def require_writable(connection: sqlite3.Connection, path: Path) -> None:
 
 
 def require_writable_path(path: Path | None = None) -> None:
-    if _RUNNING_SCHEMA_MIGRATION.get():
+    if _migration_skip_active():
         return
     path = Path(path if path is not None else constants.DATABASE_FILE)
     if not path.is_file():
@@ -409,6 +418,7 @@ def check() -> None:
 
 def migrate(*, caller: str = "cli") -> None:
     """Refuse incompatible files before running any legacy schema operation."""
+    global _MIGRATION_ACTIVE
     path = constants.DATABASE_FILE
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     with _migration_lock(path) as lock_descriptor:
@@ -472,9 +482,12 @@ def migrate(*, caller: str = "cli") -> None:
                         (step.version, step.name, _writer_version(), _now(), backup_path),
                     )
                     token = _RUNNING_SCHEMA_MIGRATION.set(True)
+                    previous_owner = _MIGRATION_ACTIVE
+                    _MIGRATION_ACTIVE = (os.getpid(), threading.get_ident())
                     try:
                         step.apply(connection)
                     finally:
+                        _MIGRATION_ACTIVE = previous_owner
                         _RUNNING_SCHEMA_MIGRATION.reset(token)
                     connection.execute(
                         "UPDATE cao_schema_migrations SET state='applied', applied_at=? "

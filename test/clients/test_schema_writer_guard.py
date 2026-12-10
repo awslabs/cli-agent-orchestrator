@@ -1,6 +1,8 @@
 import asyncio
+import contextvars
 import hashlib
 import sqlite3
+import threading
 from concurrent.futures import ThreadPoolExecutor
 
 import pytest
@@ -294,6 +296,50 @@ def test_nonrerunnable_migration_can_use_guarded_engine(versioned_db, monkeypatc
                 checked_out.execute(text("SELECT 1"))
     finally:
         engine.dispose()
+
+
+def test_migration_skip_does_not_escape_to_task_or_thread(versioned_db, monkeypatch):
+    proceed = threading.Event()
+    created = []
+
+    async def check_later():
+        schema_migrations.require_writable_path(versioned_db)
+
+    def check_inherited_context():
+        assert proceed.wait(timeout=10)
+        schema_migrations.require_writable_path(versioned_db)
+
+    async def run_migration():
+        with ThreadPoolExecutor(max_workers=1) as worker:
+
+            def apply_step(connection):
+                created.append(asyncio.create_task(check_later()))
+                created.append(
+                    worker.submit(contextvars.copy_context().run, check_inherited_context)
+                )
+                connection.execute("CREATE TABLE context_probe (id INTEGER)")
+
+            second = schema_migrations.Migration(2, "context_step", apply_step, False, False)
+            monkeypatch.setattr(
+                schema_migrations, "MIGRATIONS", (*schema_migrations.MIGRATIONS, second)
+            )
+            monkeypatch.setattr(schema_migrations, "HEAD", 2)
+            try:
+                schema_migrations.migrate()
+                with sqlite3.connect(versioned_db) as connection:
+                    connection.execute(
+                        "INSERT INTO cao_schema_migrations VALUES "
+                        "(3, 'future', 'applied', 'future-writer', 'now', 'now', NULL)"
+                    )
+                proceed.set()
+                with pytest.raises(schema_migrations.SchemaTooNewError):
+                    await created[0]
+                with pytest.raises(schema_migrations.SchemaTooNewError):
+                    created[1].result(timeout=10)
+            finally:
+                proceed.set()
+
+    asyncio.run(run_migration())
 
 
 def test_cli_refuses_all_subcommands_but_allows_help(versioned_db):
