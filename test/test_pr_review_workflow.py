@@ -2090,6 +2090,16 @@ SPLIT_STAGE = {
     "reviewer-a-justification": _justification_report(),
     "reviewer-b-justification": _justification_report("J1"),
 }
+# Stage 1 reports that the schema rejects. The schema has no verdict field, and
+# the results of the first report do not give the verdict that it claims. The
+# second report has no result for J2, and each result that it gives is met.
+CLAIMED_VERDICT = {**_justification_report("J1"), "verdict": "justified"}
+MISSING_CHECK = {
+    **_justification_report(),
+    "checks": {"J1": _justification_report()["checks"]["J1"]},
+}
+# The steps of a reviewer that returns a malformed stage 1 report on each try.
+B_TRIES = ("reviewer-b-justification", "reviewer-b-justification-retry")
 
 
 @pytest.mark.parametrize(
@@ -2142,6 +2152,24 @@ SPLIT_STAGE = {
             {"reviewer-a": "justified", "reviewer-b": None},
             lambda module: module.RULE_STAGE_MISSING,
             id="a-reviewer-returns-no-report",
+        ),
+        pytest.param(
+            "panel",
+            dict.fromkeys(B_TRIES, CLAIMED_VERDICT),
+            [[*STAGE_STEPS, "reviewer-b-justification-retry"]],
+            "incomplete",
+            {"reviewer-a": "justified", "reviewer-b": None},
+            lambda module: module.RULE_STAGE_MISSING,
+            id="a-reviewer-returns-a-report-with-a-verdict-field",
+        ),
+        pytest.param(
+            "panel",
+            dict.fromkeys(B_TRIES, MISSING_CHECK),
+            [[*STAGE_STEPS, "reviewer-b-justification-retry"]],
+            "incomplete",
+            {"reviewer-a": "justified", "reviewer-b": None},
+            lambda module: module.RULE_STAGE_MISSING,
+            id="a-reviewer-returns-a-report-without-a-check",
         ),
         pytest.param(
             "single",
