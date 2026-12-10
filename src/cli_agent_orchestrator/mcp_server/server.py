@@ -1951,7 +1951,6 @@ async def memory_store(
 
     Use this to persist facts, decisions, user preferences, and project conventions
     that should be available across agent sessions.
-    Keys approved under memory.injection.note_rulings cannot be changed through MCP.
     """
     from cli_agent_orchestrator.services.memory_gateway import remote_memory_url, store_memory
     from cli_agent_orchestrator.services.memory_kind import validate_kind
