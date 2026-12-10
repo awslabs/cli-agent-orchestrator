@@ -74,13 +74,13 @@ except schema_migrations.SchemaTooNewError:
 else:
     raise AssertionError("production engine accepted a future schema")
 """
-    subprocess.run(
+    result = subprocess.run(
         [sys.executable, "-c", script],
         env={**os.environ, "CAO_HOME_DIR": str(tmp_path)},
-        check=True,
         capture_output=True,
         text=True,
     )
+    assert result.returncode == 0, result.stderr
 
 
 @pytest.mark.parametrize(
@@ -271,7 +271,7 @@ def test_reconciliation_refuses_before_index_migration(versioned_db):
     assert hashlib.sha256(versioned_db.read_bytes()).digest() == before
 
 
-def test_guard_uses_classifier_refusal_and_preserves_sqlite_errors(versioned_db, monkeypatch):
+def test_guard_refuses_future_schema_and_preserves_sqlite_errors(versioned_db, monkeypatch):
     _stamp_future(versioned_db)
     with sqlite3.connect(versioned_db) as connection:
         with pytest.raises(schema_migrations.SchemaTooNewError):

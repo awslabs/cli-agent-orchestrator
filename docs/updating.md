@@ -61,11 +61,13 @@ is less than twice the database file's size. Never use a live file copy as a
 backup: it can omit transactions or WAL data.
 
 Other database-writing entry points check the record before writing, including
-the CLI, gateway and local memory paths. Older CAO 3.x processes, including
-agents' long-lived MCP servers, also refuse read-only `cao memory list` and
-`cao memory show` commands and the MCP `memory_recall` tool when a newer
-binary upgrades the database. Restart CAO processes and restart agent sessions
-to restart their MCP servers after upgrading CAO. An in-flight
+the CLI, gateway and local memory paths. After a newer binary upgrades the
+database, older CAO 3.x processes refuse memory CLI commands such as
+`cao memory list`, `cao memory show`, `cao memory export`, `cao memory lint`,
+`cao memory vault status` and `cao memory relationships list` or `inspect`.
+Agents' long-lived MCP servers also refuse `memory_recall` when it
+accesses the database. Restart CAO processes and restart agent sessions to
+restart their MCP servers after upgrading CAO. An in-flight
 write can still pass its check immediately before another process commits a
 new schema version; the guard does not make a check and subsequent write atomic.
 

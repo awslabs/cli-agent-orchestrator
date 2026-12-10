@@ -311,10 +311,12 @@ def require_writable(connection: sqlite3.Connection, path: Path) -> None:
             raise SchemaTooNewError(
                 f"{path}: schema version {recorded} written by CAO {writer} is unknown "
                 "to this process; restart this process with the installed CAO "
-                "(upgrade CAO if necessary)"
+                "(upgrade CAO if necessary); see docs/updating.md"
             ) from error
         if isinstance(error, MigrationInterruptedError):
-            raise MigrationInterruptedError(f"{path}: migration in progress, retry; {error}") from error
+            raise MigrationInterruptedError(
+                f"{path}: migration in progress, retry; {error}"
+            ) from error
         raise type(error)(f"{path}: {error}") from error
 
 
