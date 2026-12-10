@@ -1,0 +1,37 @@
+import asyncio
+
+from sqlalchemy import create_engine
+
+from cli_agent_orchestrator.clients.database import Base, MemoryMetadataModel
+from cli_agent_orchestrator.services.memory_service import MemoryService
+
+
+def test_remote_internal_store_cannot_spoof_operator_provider(client, tmp_path, monkeypatch):
+    service = MemoryService(
+        base_dir=tmp_path / "memory",
+        db_engine=create_engine(
+            f"sqlite:///{tmp_path / 'memory.db'}", connect_args={"check_same_thread": False}
+        ),
+    )
+    Base.metadata.create_all(service._db_engine)
+    monkeypatch.setattr("cli_agent_orchestrator.api.main._get_memory_service", lambda: service)
+    monkeypatch.setattr(
+        "cli_agent_orchestrator.services.settings_service.is_memory_enabled", lambda: True
+    )
+    response = client.post(
+        "/internal/memory/store",
+        json={
+            "content": "Remote spoofed ruling",
+            "scope": "global",
+            "key": "remote-spoof",
+            "kind": "ruling",
+            "terminal_context": {"provider": "cao-operator-cli"},
+        },
+    )
+    assert response.status_code == 200, response.text
+    with service._get_db_session() as db:
+        assert (
+            db.query(MemoryMetadataModel).filter_by(key="remote-spoof").one().source_provider
+            is None
+        )
+    assert response.json()["memory"]["source_provider"] is None
