@@ -230,12 +230,13 @@ class TestPhoneAnswerBarKeys:
     """``MessageBar``'s guarded key replies -> ``api.answerPrompt`` -> ``/answer``."""
 
     @pytest.fixture(autouse=True)
-    def isolated_answer_state(self):
+    def isolate_answered_generation(self):
         from cli_agent_orchestrator.api.main import _answered_generations
 
-        _answered_generations.pop(_created().id, None)
+        terminal_id = "c0ffee" + "01"
+        _answered_generations.pop(terminal_id, None)
         yield
-        _answered_generations.pop(_created().id, None)
+        _answered_generations.pop(terminal_id, None)
 
     def test_the_client_posts_the_key_route(self):
         method, template = client_request("answerPrompt")
@@ -296,6 +297,11 @@ class TestPhoneAnswerBarKeys:
         assert response.status_code == 200, (url, response.text)
         assert response.json()["success"] is True
         service.send_special_key.assert_called_once_with("c0ffee01", key)
+
+    def test_answered_generation_does_not_leak_between_cases(self):
+        from cli_agent_orchestrator.api.main import _answered_generations
+
+        assert "c0ffee" + "01" not in _answered_generations
 
     def test_missing_binding_is_a_stale_prompt_conflict(self, client):
         method, template = client_request("answerPrompt")

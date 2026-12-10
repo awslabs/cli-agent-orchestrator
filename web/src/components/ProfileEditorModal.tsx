@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { useStore } from '../store'
+import { useModalPresence } from './useModalPresence'
 import { api, ApiError, ProfileValidationMessage } from '../api'
 import { rewriteFrontmatterName } from './ProfileCreateModal'
 import { ValidationFindings } from './ValidationFindings'
@@ -68,6 +69,7 @@ const inputClass =
  * loaded or typed.
  */
 export function ProfileEditorModal({ open, mode, name, onClose, onSaved }: ProfileEditorModalProps) {
+  useModalPresence(open)
   const [content, setContent] = useState('')
   const [cloneName, setCloneName] = useState('')
   const [loading, setLoading] = useState(true)

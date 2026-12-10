@@ -9,6 +9,12 @@ Code citations in this entry were checked against commit `5a417bb55c4c32a1c7cc02
 
 ## What exists
 
+Memory injection uses a provider's runtime start prompt on interactive v2
+launches, including sessions with a context manager; v1 preserves curator
+selection for the first CAO-delivered task. On a v2 launch, provider plugins
+remove existing CAO-managed project-file blocks even if legacy writes are opted
+in; tracked files can appear changed in `git status`.
+
 - **`ProviderType`** (`models/provider.py:4-21`): 13 real providers and `mock_cli`.
   Each has one class under `src/cli_agent_orchestrator/providers/`.
 - **Statuses** a provider reports: `IDLE`, `PROCESSING`, `COMPLETED`,
