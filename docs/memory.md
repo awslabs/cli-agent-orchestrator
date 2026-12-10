@@ -25,8 +25,8 @@ documented in [Obsidian Vault Knowledge Source](obsidian-vault.md).
 
 ## Briefing a worker
 
-Set `memory.briefing.enabled` to `true` in CAO settings to opt in (default:
-`false`). A local `assign` or `handoff` can then pass
+Run `cao config set memory.briefing.enabled true` to opt in (default: `false`);
+check it with `cao config get memory.briefing.enabled`. A local `assign` or `handoff` can then pass
 `memory={"keys": ["example-key"], "query": "task topic"}`. The worker receives
 up to eight one-line reference hooks in its **first message only**, alongside
 ordinary startup memory. Omitting `memory` leaves existing startup behavior

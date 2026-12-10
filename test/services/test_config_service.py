@@ -41,6 +41,18 @@ def _isolated_settings(tmp_path, monkeypatch):
 class TestPrecedence:
     """CLI override > CAO_* env var > settings.json > built-in default."""
 
+    def test_briefing_opt_in_round_trip_and_invalid_value(self, _isolated_settings):
+        assert ConfigService.get("memory.briefing.enabled") is False
+        ConfigService.set("memory.briefing.enabled", True)
+        assert ConfigService.get("memory.briefing.enabled") is True
+        assert settings_service.is_memory_briefing_enabled() is True
+        assert json.loads(_isolated_settings["settings"].read_text())["memory"]["briefing"] == {
+            "enabled": True
+        }
+        with pytest.raises(ValueError, match="briefing.enabled must be a bool"):
+            ConfigService.set("memory.briefing.enabled", "true")
+        assert ConfigService.get("memory.briefing.enabled") is True
+
     def test_returns_builtin_default_when_nothing_set(self, _isolated_settings):
         assert ConfigService.get("terminal.backend") == "tmux"
 
