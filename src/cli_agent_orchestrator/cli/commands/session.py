@@ -190,6 +190,7 @@ def status(session_name, terminal_id, workers, as_json):
                 "model": target.get("model"),
                 "model_honored": target.get("model_honored"),
                 "status": target.get("status"),
+                "ephemeral": target.get("ephemeral") is True,
                 "last_output": last_output,
             },
         }
@@ -202,6 +203,7 @@ def status(session_name, terminal_id, workers, as_json):
                     "model": t.get("model"),
                     "model_honored": t.get("model_honored"),
                     "status": t.get("status"),
+                    "ephemeral": t.get("ephemeral") is True,
                     # #1225: only for a kept worker, so the output is unchanged otherwise.
                     **({"kept_until": t["kept_until"]} if t.get("kept_until") else {}),
                 }
@@ -218,6 +220,8 @@ def status(session_name, terminal_id, workers, as_json):
     click.echo(f"Model:    {target_model}")
     click.echo(f"Honored:  {target_honored}")
     click.echo(f"Status:   {target.get('status', 'N/A')}")
+    if target.get("ephemeral") is True:
+        click.echo("Ephemeral: yes")
 
     if last_output:
         lines = last_output.splitlines()
@@ -235,20 +239,25 @@ def status(session_name, terminal_id, workers, as_json):
             # #1225: a KEPT UNTIL column, only when some worker is kept, so the
             # table is unchanged while keeping finished agents is off.
             any_kept = any(t.get("kept_until") for t in worker_terminals)
+            any_ephemeral = any(t.get("ephemeral") is True for t in worker_terminals)
+            ephemeral_header = f" {'EPHEMERAL':<9}" if any_ephemeral else ""
             kept_header = f" {'KEPT UNTIL':<20}" if any_kept else ""
             click.echo(
                 f"\n{'ID':<12} {'AGENT':<20} {'PROVIDER':<15} "
-                f"{'MODEL':<20} {'HONORED':<8} {'STATUS':<15}{kept_header}"
+                f"{'MODEL':<20} {'HONORED':<8} {'STATUS':<15}{ephemeral_header}{kept_header}"
             )
-            click.echo("-" * (116 if any_kept else 95))
+            click.echo("-" * ((116 if any_kept else 95) + (10 if any_ephemeral else 0)))
             for t in worker_terminals:
                 worker_model, worker_honored = _format_launch_model(t)
+                ephemeral_cell = (
+                    f" {'yes' if t.get('ephemeral') is True else '':<9}" if any_ephemeral else ""
+                )
                 kept_cell = f" {_format_kept_until(t.get('kept_until')):<20}" if any_kept else ""
                 click.echo(
                     f"{t['id']:<12} {t.get('agent_profile', 'N/A'):<20} "
                     f"{t.get('provider', 'N/A'):<15} "
                     f"{worker_model:<20} "
-                    f"{worker_honored:<8} {t.get('status', 'N/A'):<15}{kept_cell}"
+                    f"{worker_honored:<8} {t.get('status', 'N/A'):<15}{ephemeral_cell}{kept_cell}"
                 )
         else:
             click.echo("\nNo worker terminals")

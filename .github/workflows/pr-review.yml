@@ -9,7 +9,7 @@ name: PR Review
 # repository variable PR_REVIEW_SLOTS sets the number of slots, and the default
 # is two (see the review job). The job log shows the
 # CAO and agent logs of the run. The result is one issue comment on the PR,
-# which later runs update in place, and one neutral check run on the reviewed
+# which later runs do not change, and one neutral check run on the reviewed
 # head. Then the workflow acts on the PR. If the review accepts a P1 or P2
 # finding, it requests changes. If a later complete review of the current head
 # accepts none, it dismisses its earlier change requests. If the result is No
@@ -46,7 +46,7 @@ on:
           - kiro_cli
           - copilot_cli
       reviewers:
-        description: "auto (the default): panel for the first review of the PR, or when the previous review accepted more than 1 P1 or more than 5 P1 and P2 findings; otherwise single. single: one agent reviews. panel: two reviewers, two voters and an adjudicator"
+        description: "auto (the default): panel for the first review of the PR, after a review that stopped at stage 1, or when the previous review accepted more than 1 P1 or more than 5 P1 and P2 findings; otherwise single. single: one agent reviews. panel: two reviewers, two voters and an adjudicator"
         required: true
         type: choice
         default: auto
@@ -68,7 +68,7 @@ on:
 permissions: {}
 
 # One review of a PR at a time. A later dispatch for the same PR cancels the
-# earlier run, so the newest run owns the one review comment.
+# earlier run if it is still in progress. A comment it already posted stays.
 concurrency:
   group: pr-review-${{ inputs.pr }}
   cancel-in-progress: true
@@ -84,9 +84,10 @@ env:
   # .github/pr-review/README.md.
   KIRO_MODEL_A: claude-opus-5.5
   KIRO_MODEL_B: claude-opus-5.5
-  # chat.modelDefaults of the Kiro seats: settings for each model ID, such as
-  # the reasoning effort (https://kiro.dev/docs/models/effort/).
-  KIRO_MODEL_DEFAULTS: '{"claude-opus-5.5": {"output_config": {"effort": "max"}}}'
+  # Workspace model defaults take precedence over user model defaults.
+  # https://kiro.dev/docs/models/effort/#precedence
+  KIRO_MODEL_DEFAULTS: '{"claude-opus-5.5": {"output_config": {"effort": "high"}}}'
+  KIRO_VOTER_MODEL_DEFAULTS: '{"claude-opus-5.5": {"output_config": {"effort": "medium"}}}'
 
 jobs:
   prepare:
@@ -176,10 +177,12 @@ jobs:
     concurrency:
       group: pr-review-agents-${{ inputs.engine }}-${{ needs.prepare.outputs.slot }}
       queue: max
-    # In panel mode, the three phases run in sequence. Each phase can use the
-    # step timeout of pr_review.py (2700 s by default), plus 180 s for the shim
-    # slack and SETTLE_TIMEOUT. That is 144 minutes. The second try of a seat
-    # gets only the time that is left of its step timeout, so it adds nothing.
+    # CAO stops the review script after 145 minutes (WORKFLOW_SCRIPT_TIMEOUT), and
+    # `cao workflow run` waits at most 147 minutes. In panel mode, up to five phases
+    # run in sequence: stage 1 (the reviewers, then one voter if they do not agree),
+    # then the reviewers, the voters and the adjudicator of the line review.
+    # pr_review.py gives each phase only the time that is left before the CAO limit
+    # (RUN_BUDGET), and a phase with too little time does not run.
     # The review step has 150, and the other steps have the rest.
     timeout-minutes: 180
     permissions:
@@ -311,9 +314,10 @@ jobs:
           npm ci --ignore-scripts --no-audit --no-fund
           test -x node_modules/.bin/copilot
 
-      - name: Prepare the CAO home and an empty agent working directory
+      - name: Prepare the CAO home and agent working directories
         env:
           ENGINE: ${{ inputs.engine }}
+          REVIEWERS: ${{ needs.prepare.outputs.reviewers }}
         run: |
           base="$RUNNER_TEMP/pr-review"
           mkdir -p "$base/home/.aws/cli-agent-orchestrator" "$base/work"
@@ -326,13 +330,19 @@ jobs:
           printf '%s\n' '{"workflow": {"require_approval": false}}' \
             > "$base/home/.aws/cli-agent-orchestrator/settings.json"
           if [ "$ENGINE" = kiro_cli ]; then
-            # The user settings of the Kiro seats. The seats start in the empty
-            # working directory, so no workspace settings take precedence.
+            model_defaults() {
+              jq -en --argjson defaults "$1" '$defaults | objects | {"chat.modelDefaults": .}'
+            }
             mkdir -p "$base/home/.kiro/settings"
-            jq -n --argjson defaults "$KIRO_MODEL_DEFAULTS" \
-              'if ($defaults | type) == "object" then {"chat.modelDefaults": $defaults}
-               else error("KIRO_MODEL_DEFAULTS is not a JSON object") end' \
+            model_defaults "$KIRO_MODEL_DEFAULTS" \
               > "$base/home/.kiro/settings/cli.json"
+            if [ "$REVIEWERS" = panel ]; then
+              # Only voters start here. Do not change the shared user settings
+              # between phases: a late seat can still be using them.
+              mkdir -p "$base/vote-work/.kiro/settings"
+              model_defaults "$KIRO_VOTER_MODEL_DEFAULTS" \
+                > "$base/vote-work/.kiro/settings/cli.json"
+            fi
           fi
 
       - name: Start cao-server
@@ -488,6 +498,9 @@ jobs:
             --input "reviewers=$REVIEWERS"
             --input "policy=$policy"
           )
+          if [ "$ENGINE" = kiro_cli ] && [ "$REVIEWERS" = panel ]; then
+            args+=(--input "voter_work_dir=$base/vote-work")
+          fi
           if [ -n "$MODEL_A" ]; then args+=(--input "model_a=$MODEL_A"); fi
           if [ -n "$MODEL_B" ]; then args+=(--input "model_b=$MODEL_B"); fi
           set +e
@@ -513,13 +526,15 @@ jobs:
             exit 1
           fi
           echo "The CAO run completed."
-          # One line for each seat: its model and the status of its report.
-          # pr_review.py writes the status from fixed text, schema paths and
+          # One line for each seat in each stage: its model and the status of its
+          # report. pr_review.py writes the status from fixed text, schema paths and
           # checked error kinds only, never from agent text.
           review="$base/evidence/review.json"
           if [ -f "$review" ]; then
-            jq -r '.models as $models | .panel // {} | to_entries[]
-              | "\(.key) (model \($models[.key] // "" | if . == "" then "CLI default" else . end)): \(.value)"' \
+            jq -r '.models as $models
+              | ((.justification.panel // {} | to_entries[] | ["stage 1", .key, .value]),
+                (.panel // {} | to_entries[] | ["line review", .key, .value]))
+              | "\(.[0]), \(.[1]) (model \($models[.[1]] // "" | if . == "" then "CLI default" else . end)): \(.[2])"' \
               "$review"
           fi
 
@@ -682,7 +697,7 @@ jobs:
     permissions:
       # Check out the review scripts.
       contents: read
-      # Read the PR, its commits, comments and reviews. Post or update the review
+      # Read the PR, its commits, comments and reviews. Post a new review
       # comment, request changes, dismiss the earlier change requests of this
       # workflow, and assign the maintainer. A PR comment and an assignee are
       # issue writes, but this permission is enough.

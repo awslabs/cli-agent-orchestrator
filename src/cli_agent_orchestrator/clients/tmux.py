@@ -1540,6 +1540,8 @@ class TmuxClient:
             # a failure here should not block getting a working session.
             try:
                 original_window_id = session.windows[0].window_id
+                if original_window_id is None:
+                    raise RuntimeError("new window has no window_id")
                 quoted_name = "'" + window_name.replace("'", "'\\''") + "'"
                 session.windows[0].cmd(
                     "set-hook",
@@ -1673,13 +1675,16 @@ class TmuxClient:
             # which automatic-rename/allow-rename don't gate. Install the
             # same anti-rename hook here.
             try:
+                new_window_id = window.window_id
+                if new_window_id is None:
+                    raise RuntimeError("new window has no window_id")
                 quoted_name = "'" + window.name.replace("'", "'\\''") + "'"
                 window.cmd(
                     "set-hook",
                     "-t",
-                    window.window_id,
+                    new_window_id,
                     "window-renamed",
-                    f"rename-window -t {window.window_id} {quoted_name}",
+                    f"rename-window -t {new_window_id} {quoted_name}",
                 )
             except Exception as rename_hook_error:
                 logger.warning(

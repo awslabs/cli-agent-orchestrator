@@ -63,13 +63,63 @@ Apply these rules with the general rules.
 - **Trace, and say what you did not check.** The review agents only read: they
   trace the code and do not run it. A risk that you name is a candidate
   finding, not a note: trace its trigger, or mark the check not checked.
-- **Prove each finding.** A finding needs a failing input or a code path at the
-  head. A suggested fix is untested code: check it against the same inputs, or
-  say that it is not tested.
+- **Prove each finding.** Cite a failing input, a code path or a passage at the
+  head. For a passage, explain what a reader would misunderstand or be unable
+  to do. Check a suggested code fix against the same inputs, or say it is
+  untested.
 - **Check a claim at its source.** Take a claim about a tool or a control from
   the vendor docs, the config that the tool reads, the ruleset or the run log,
   not from another document. A control binds only the people who cannot
   bypass it.
+
+## Stage 1: justification
+
+A review has two stages. Stage 1 applies J1 and J2 to the whole PR: it decides
+if the PR should exist in its current form. If a check is not met, the review
+stops and reports the reason, and no line check runs. A stop is not a change
+request. The author can answer with evidence or change the approach, and a
+maintainer starts a new review.
+
+Report `not_met` only with evidence: cite the PR description, the linked
+issue, or a path or a passage at the head. Doubt, taste or a short PR
+description is not a reason. If the evidence shows no problem, the check is
+met.
+
+### J1. First principles
+
+The PR has a reason to exist, and each change serves it.
+
+- **Intent.** State the intent in one sentence: a fix or an addition. List
+  each change that a user, a caller or an operator can see. In a fix, name
+  each change that the fix does not need.
+- **Should it exist.** For each change, ask what fails if you delete it. A
+  requirement that the PR copies from another project or an old design, and
+  that the contract does not ask for, is not a reason.
+- **Does it exist already.** Search this repository, the standard library and
+  the current dependencies. A second way to do the same thing needs a reason.
+- **Does it fix the cause.** A fix changes the cause, not only the symptom.
+  Find each sibling of the cause and give its path. A fix that leaves a
+  sibling open says why.
+
+### J2. Design
+
+The approach fits the problem and this repository.
+
+- **Solves the problem.** The approach solves the stated problem end to end,
+  from the trigger to the result that a user sees.
+- **Layer and owner.** The change is in the layer and the module that own the
+  behavior. It adds no second owner for the same state or rule.
+- **Proportion.** Name the strongest simpler alternative, such as a smaller
+  change or an existing capability. J2 is not met if that alternative meets
+  the same contract.
+- **One-way doors.** A change to a public API, a schema, a config key, saved
+  data or a default has a compatibility or rollback path. A5 owns the
+  compatibility details; J2 asks only if the change can be undone.
+
+## Stage 2: line checks
+
+If stage 1 finds the PR justified, the same reviewers apply these checks to
+the changed lines.
 
 ### A1. Correctness
 
@@ -225,20 +275,46 @@ Logs, errors, timeouts, retries, cleanup and what an operator sees on failure.
 
 ### A9. Maintainability
 
-Docs, changelog text, the names of new concepts, and duplicate code.
+The names of new concepts, duplicate code, and contracts kept in sync.
 
-- **Claims match the code.** Check each claim in the docs, the changelog, code
-  comments and the PR text against the head code. Each documented command,
-  procedure and example works as written, from its stated prerequisites and
-  from a realistic existing state.
-- **Plain English.** Docs, READMEs, and the pages and blog posts in
-  `docusaurus/` use plain English that a person understands on the first read:
-  short sentences, common words, one term for one thing, and each term
-  explained at its first use. No AI style, such as filler, hype, jargon,
-  strings of dashes or repeated bold headings. A blog post first says what CAO
-  is, who uses it and what the change does, and names who did the work.
-  Report serious AI style as P2, for example AI style that runs through a
-  section or hides what the text means. Report another writing problem as P3.
+- **Keep claims current.** Check code comments and PR claims against the code.
+  Check that the PR also updates the docs, examples and changelog when behavior
+  changes.
+
+### A10. Documentation and editorial quality
+
+Apply this check to reader-facing changes in any format, including READMEs,
+guides, reference pages, release notes and blog posts. Read each changed page
+in context, not just the diff. For a blog post, read from the title and preview
+to the last section, including captions and author credit.
+
+- **Read as a newcomer.** Identify the intended reader and what the page helps
+  them understand or do. Put the point first. Use active voice, simple tenses
+  and one main idea per sentence. Use the same term for the same thing.
+  Define terms before use and put conditions before the steps that depend on
+  them. Use numbered steps for a procedure. Flag filler, repeated framing,
+  unexplained jargon or unsupported claims by citing the passage and explaining
+  how it gets in the reader's way. Do not guess who or what wrote it.
+- **Verify the content.** Trace claims, commands and examples to the relevant
+  implementation, release or source. Check the prerequisites, expected
+  results, and limits a reader needs. Distinguish a real run from a mock or
+  illustration, and a proposal from shipped behavior. Do not run PR code.
+- **Read the blog as an article.** The title and preview stand on their own.
+  The opening gives a concrete problem, incident or task and why it matters.
+  Show what happened, what the team learned and what limits remain. End with
+  a takeaway or next step. A new or substantially rewritten post ends with a
+  short, verified introduction to its credited authors. A byline is not an
+  introduction. See [Writing a blog post](CONTRIBUTING.md#writing-a-blog-post)
+  for an example of the standard.
+- **Report coverage and impact.** In the check note, identify the material
+  reviewed and what you verified even if there are no findings. Use
+  `not_checked` for partial coverage and `not_applicable` only if no
+  reader-facing content is affected. Use P2 if the writing keeps readers from
+  understanding the main point or completing a supported task, or if a required
+  author introduction is missing. Use P3 for local wording problems that do
+  not stop a reader. Use P1 only for the failures in the severity table, not
+  for writing style. A passing build does not replace this check or the blog
+  editor's review.
 
 ## Severity
 
@@ -291,5 +367,7 @@ When a review misses a defect, add the lesson to the check that should have
 found it. Keep each rule short and generic, merge it with a rule that says the
 same thing, and give the source in the commit message. Only a check uses a
 `### A1. Title` heading, because the workflow reads the checks from these
-lines. The workflow reads this file from the dispatched ref; a copy in the PR
-is evidence only. `.github/CODEOWNERS` gives this file to `@awslabs/multiq`.
+lines. A check with a `J` ID is a stage 1 check. The workflow needs J1, J2
+and at least one line check. The workflow reads this file from the dispatched
+ref; a copy in the PR is evidence only. `.github/CODEOWNERS` gives this file
+to `@awslabs/multiq`.

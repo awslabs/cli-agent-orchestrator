@@ -59,6 +59,12 @@ CONFIRMATION_SYMBOLS = (
 # may stay unconfirmed. Keep each reason specific enough to re-audit; a path that
 # becomes fire-and-forget must move out of this table, not have its reason edited.
 ALLOWED_UNCONFIRMED: Dict[Tuple[str, str], str] = {
+    ("api/main.py", "paste_answer"): (
+        "KNOWN GAP: /answer shares /input's terminal paste-and-Enter dispatch "
+        "contract. A swallowed Enter cannot safely be retried for an approval "
+        "without reading the prompt again; the generation lock prevents a blind "
+        "second answer, but success means delivery was attempted, not confirmed."
+    ),
     ("services/terminal_service.py", "send_input"): (
         "The primitive's own bool-contract wrapper over dispatch_input."
     ),

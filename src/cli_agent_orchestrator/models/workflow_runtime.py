@@ -158,6 +158,9 @@ class WorkflowIndexRow(BaseModel):
     step_count: Optional[int]
     description: str = ""
     indexed_at: str
+    #: The YAML format the file is written in, or None for a Python workflow. Older than
+    #: ``WORKFLOW_FORMAT_VERSION`` means the file must be upgraded before it runs.
+    format_version: Optional[int] = None
 
 
 class StepOutputRecord(BaseModel):

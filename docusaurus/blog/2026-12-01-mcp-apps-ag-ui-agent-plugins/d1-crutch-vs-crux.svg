@@ -1,0 +1,59 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="560" viewBox="0 0 1000 560" role="img" aria-labelledby="title desc">
+  <title id="title">Two ways to use AI for writing. Left: one model rewrites after each reviewer comment and the output stays boring. Right: a person sets intent and holds the gate while a CAO supervisor hands drafting, verifying, opposing and cold reading to separate agents</title>
+  <desc id="desc">Two ways to use AI for writing. Left: one model rewrites after each reviewer comment and the output stays boring. Right: a person sets intent and holds the gate while a CAO supervisor hands drafting, verifying, opposing and cold reading to separate agents</desc>
+  <defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path d="M0 0L10 5L0 10Z" fill="#2563eb"/></marker><marker id="g" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path d="M0 0L10 5L0 10Z" fill="#94a3b8"/></marker><style>text{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}.t{font-size:15px;font-weight:700;fill:#0f172a}.c{font-size:12px;fill:#475569}.h{font-size:17px;font-weight:700;fill:#0f172a}.m{font-size:12px;fill:#475569;font-style:italic}.k{font-size:13px;font-weight:700;fill:#2563eb}</style></defs>
+  <rect width="1000" height="560" fill="#ffffff"/>
+  <rect x="10" y="10" width="420" height="540" rx="12" fill="#f8fafc" stroke="#94a3b8" stroke-width="1"/>
+  <text class="h" x="220" y="42" text-anchor="middle">AI as one writer</text>
+  <rect x="120" y="70" width="200" height="52" rx="10" fill="#ffffff" stroke="#94a3b8" stroke-width="1.5"/>
+  <text class="t" x="220.0" y="93.0" text-anchor="middle">Person</text>
+  <text class="c" x="220.0" y="113.0" text-anchor="middle">writes the prompt</text>
+  <line x1="220" y1="122" x2="220" y2="166" stroke="#94a3b8" stroke-width="2" marker-end="url(#g)"/>
+  <rect x="120" y="168" width="200" height="52" rx="10" fill="#ffffff" stroke="#94a3b8" stroke-width="1.5"/>
+  <text class="t" x="220.0" y="199.0" text-anchor="middle">One model writes</text>
+  <line x1="220" y1="220" x2="220" y2="264" stroke="#94a3b8" stroke-width="2" marker-end="url(#g)"/>
+  <rect x="120" y="266" width="200" height="52" rx="10" fill="#ffffff" stroke="#94a3b8" stroke-width="1.5"/>
+  <text class="t" x="220.0" y="297.0" text-anchor="middle">Reviewer comment</text>
+  <path d="M120 292 C 92 292, 92 194, 118 194" fill="none" stroke="#94a3b8" stroke-width="2" marker-end="url(#g)"/>
+  <text class="m" x="50" y="230" text-anchor="middle">rewrite,</text>
+  <text class="m" x="50" y="246" text-anchor="middle">more hedges</text>
+  <text class="m" x="50" y="262" text-anchor="middle">each round</text>
+  <line x1="220" y1="318" x2="220" y2="392" stroke="#94a3b8" stroke-width="2" marker-end="url(#g)"/>
+  <rect x="100" y="394" width="240" height="64" rx="10" fill="#ffffff" stroke="#94a3b8" stroke-width="1.5"/>
+  <text class="t" x="220.0" y="423.0" text-anchor="middle">Output</text>
+  <text class="c" x="220.0" y="443.0" text-anchor="middle">passed review, boring</text>
+  <text class="m" x="220" y="512" text-anchor="middle">More models and more rounds did not change it.</text>
+  <rect x="450" y="10" width="540" height="540" rx="12" fill="#ffffff" stroke="#2563eb" stroke-width="1.5"/>
+  <text class="h" x="720" y="42" text-anchor="middle">Drafters and checkers (run with CAO)</text>
+  <rect x="600" y="60" width="240" height="52" rx="10" fill="#eff6ff" stroke="#2563eb" stroke-width="2.5"/>
+  <text class="t" x="720.0" y="83.0" text-anchor="middle">Person</text>
+  <text class="c" x="720.0" y="103.0" text-anchor="middle">sets intent, holds the gate</text>
+  <line x1="720" y1="112" x2="720" y2="140" stroke="#2563eb" stroke-width="2" marker-end="url(#a)"/>
+  <text class="m" x="710" y="131" text-anchor="end">go, or one hold message to the agents</text>
+  <rect x="620" y="142" width="200" height="40" rx="10" fill="#eff6ff" stroke="#2563eb" stroke-width="1.5"/>
+  <text class="t" x="720.0" y="167.0" text-anchor="middle">CAO supervisor</text>
+  <line x1="680" y1="182" x2="590" y2="214" stroke="#2563eb" stroke-width="2" marker-end="url(#a)"/>
+  <line x1="760" y1="182" x2="850" y2="214" stroke="#2563eb" stroke-width="2" marker-end="url(#a)"/>
+  <rect x="490" y="216" width="200" height="50" rx="10" fill="#eff6ff" stroke="#2563eb" stroke-width="1.5"/>
+  <text class="t" x="590.0" y="238.0" text-anchor="middle">Drafter A</text>
+  <text class="c" x="590.0" y="258.0" text-anchor="middle">one model family</text>
+  <rect x="750" y="216" width="200" height="50" rx="10" fill="#eff6ff" stroke="#2563eb" stroke-width="1.5"/>
+  <text class="t" x="850.0" y="238.0" text-anchor="middle">Drafter B</text>
+  <text class="c" x="850.0" y="258.0" text-anchor="middle">another model family</text>
+  <line x1="590" y1="266" x2="680" y2="296" stroke="#2563eb" stroke-width="2" marker-end="url(#a)"/>
+  <line x1="850" y1="266" x2="760" y2="296" stroke="#2563eb" stroke-width="2" marker-end="url(#a)"/>
+  <rect x="600" y="298" width="240" height="50" rx="10" fill="#eff6ff" stroke="#2563eb" stroke-width="1.5"/>
+  <text class="t" x="720.0" y="320.0" text-anchor="middle">Verifier</text>
+  <text class="c" x="720.0" y="340.0" text-anchor="middle">a different model family</text>
+  <line x1="720" y1="348" x2="720" y2="370" stroke="#2563eb" stroke-width="2" marker-end="url(#a)"/>
+  <rect x="600" y="372" width="240" height="40" rx="10" fill="#eff6ff" stroke="#2563eb" stroke-width="1.5"/>
+  <text class="t" x="720.0" y="397.0" text-anchor="middle">Opponent reviewer</text>
+  <line x1="720" y1="412" x2="720" y2="434" stroke="#2563eb" stroke-width="2" marker-end="url(#a)"/>
+  <rect x="600" y="436" width="240" height="50" rx="10" fill="#eff6ff" stroke="#2563eb" stroke-width="1.5"/>
+  <text class="t" x="720.0" y="458.0" text-anchor="middle">Cold reader</text>
+  <text class="c" x="720.0" y="478.0" text-anchor="middle">no shared context</text>
+  <path d="M840 461 C 978 461, 978 86, 842 86" fill="none" stroke="#2563eb" stroke-width="2" marker-end="url(#a)"/>
+  <text class="m" x="908" y="328" text-anchor="middle">back to</text>
+  <text class="m" x="908" y="344" text-anchor="middle">the gate</text>
+  <text class="k" x="720" y="522" text-anchor="middle">Output: checked, then judged by a person</text>
+</svg>

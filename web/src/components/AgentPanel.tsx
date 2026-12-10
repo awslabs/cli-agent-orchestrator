@@ -129,11 +129,13 @@ export function AgentPanel() {
     if (!message) return
     setSendingInput(terminalId)
     try {
-      await api.sendInput(terminalId, message)
+      await api.sendInput(terminalId, message, true)
       setSendInputValues(prev => ({ ...prev, [terminalId]: '' }))
       showSnackbar({ type: 'success', message: `Message sent to terminal ${terminalId}` })
-    } catch {
-      showSnackbar({ type: 'error', message: `Failed to send message to terminal ${terminalId}` })
+    } catch (error) {
+      const failure = error as { status?: number; kind?: string }
+      showSnackbar({ type: 'error', message: failure.status === 409 && failure.kind === 'terminal_waiting_for_answer'
+        ? 'The agent is waiting for an answer: open it to answer.' : `Failed to send message to terminal ${terminalId}` })
     }
     setSendingInput(null)
   }
@@ -399,6 +401,7 @@ export function AgentPanel() {
                     <StatusBadge status={terminalStatuses[t.id] || null} />
                     <span className="text-xs text-gray-500">{t.provider}</span>
                     {t.agent_profile && <span className="text-xs text-emerald-400">{t.agent_profile}</span>}
+                    {t.ephemeral === true && <span className="text-[10px] text-amber-300">ephemeral</span>}
                   </div>
                   <div className="flex items-center gap-2">
                     <button

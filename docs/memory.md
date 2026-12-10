@@ -145,6 +145,11 @@ memory_store(
 )
 ```
 
+A successful result may include `superseded`: the versions this store replaced,
+each as `{key, scope, reason, undo}`. See
+[Automatic supersede and undo](#automatic-supersede-and-undo) below. The field is
+absent when nothing was superseded.
+
 > **Storing is MCP-only.** There is no `cao memory store` command — the CLI can
 > `list`/`show`/`delete`/`clear`/`lint`/`compact`/`heal`/`export`/`import`, but *writing* a
 > memory always goes through the `memory_store` MCP tool (`import` is the one
@@ -309,6 +314,68 @@ memory_forget(
 )
 ```
 
+### `memory_restore`
+
+Undo an automatic supersede that a `memory_store` result reported.
+
+```
+memory_restore(
+  key="bridge-schedule",
+  scope="project",          # optional, default: "project"
+  version="2026-11-25T08:00:00Z#0:<digest>"  # exact hint from the store result
+)
+```
+
+The requested previous entry is appended under the same key with authored links
+intact. The version hint includes a timestamp, entry ordinal and digest of the
+topic ID and entry content,
+so hints cannot be used for another note. Unchanged repeated writes do not invalidate
+an earlier hint. Repeating the request returns `already_restored` without another
+write and returns the same `reverse_undo` hint; a later different replacement
+makes an old hint return `stale_version`.
+Restore reinstates previous type and tags when their version metadata is present;
+otherwise it uses the current values and returns `metadata_restored: false`. A malformed
+topic header block with no version metadata is refused as `metadata_unavailable` rather
+than guessing a type or tags; no undo hint is issued for such a topic. A valid header
+returns a `reverse_undo` hint for reversing the restoration; a malformed header does
+not, even when version metadata permits restoration. Partial writes during restore carry
+that hint as `partial_write.reverse_undo`; HTTP restore versions over 256 characters
+return 422. Per-version type and tags are recorded in bounded topic-file metadata
+comments while automatic supersede is on.
+An absent key returns `not_found`. The caller needs the same write access as
+`memory_store`; vault-mapped keys cannot be restored this way.
+
+### Automatic supersede and undo
+
+Automatic reporting is opt-in. In `append` mode, a changed write under an
+existing key in the same scope reports `reason: "same_key"` with a version-pinned
+undo hint. The previous entry remains in the topic file under its own heading.
+In `llm` compile mode, CAO does not report automatic supersede or offer an undo
+hint: compilation can merge away prior entries. `memory_restore` refuses in this
+mode with `error_kind: llm_mode`. Compaction ends undo for that topic. Links
+and similarity across keys never cause automatic supersede; content links
+remain normal relationships.
+Same-key writes already show their latest entry in recall, so no other key is
+hidden or resurrected by this feature.
+
+Every supersede and every undo writes one line to the memory audit log
+(`logs/memory/<date>.md`): `memory_superseded` or `memory_supersede_undone`,
+with the key, scope, reason and superseding key. The line never contains note
+content.
+
+`memory.supersede.auto` defaults to `false`. Set it to `true` to report same-key
+replacements in append mode. Env override: `CAO_MEMORY_SUPERSEDE_AUTO`.
+Off produces no supersede audit lines; `memory_restore` is unavailable as an
+MCP tool and the internal restore route refuses requests while off. Registration
+is read at MCP server startup; restart the server after enabling the setting.
+For remote workers, enable the setting on both the worker MCP server and the
+memory owner before startup; otherwise the worker may receive an undo hint for
+a `memory_restore` tool it does not expose.
+
+The setting doesn't change the opt-in
+`memory.lifecycle.enabled` rules below, which apply to every active `supersedes`
+edge.
+
 ### Injection eligibility sources
 
 The in-tree `services.memory_eligibility` registry provides batch lifecycle
@@ -369,7 +436,7 @@ memory, so the recorded block remains the one delivered with the step's first
 message. Another terminal creation does not invalidate that snapshot. A fresh
 workflow run resolves current memory.
 
-Explicit recall retains superseded memories. With lifecycle enabled, recency
+Explicit recall retains lifecycle-superseded memories. With lifecycle enabled, recency
 moves them last without changing membership; usage demotes them before the
 stable scope pass and slice. Score/relevance keep their existing always-on
 demotion; the flag adds annotation only in those modes. A transient
@@ -567,9 +634,21 @@ legacy unanchored `## YYYY-MM-DDTHH:MM:SSZ` match; only when no such match exist
 lenient grammar recognize a timestamp, at minute or second precision, anywhere in a level-2
 or deeper heading. Header-only files remain invisible.
 
-In the default mode, recall content omits the derived `## See Also` block for every topic,
-including topics with canonical entry headings. To load related topics with the recalled
-results, call `memory_recall(include_related=true)`.
+In the default (lenient) mode, recall omits exact `## See Also` sections for every topic,
+including topics with canonical entry headings. With content links on, recall also hides
+sections headed by `## See Also` with trailing spaces or a tab. With content links off (the
+default), recall retains authored lines under those trailing-whitespace headings but removes
+generated-shape links (Markdown links to related memory topics in the generated
+`- [title](../scope/key.md)` form) and a heading left empty by their removal. Compilation
+with links off passes authored sections to the model,
+which may rewrite them. When the topic or compiled output has a trailing-whitespace
+`## See Also` heading,
+compilation replaces every exact `## See Also` section if there are active targets; without
+targets, it removes generated-shape links from exact sections but keeps authored lines. To
+load related topics with the recalled results, call `memory_recall(include_related=true)`.
+In non-lenient mode, non-compiled topics use the legacy split and return the latest
+canonical entry unstripped, leaving its `## See Also` sections and links visible.
+Compiled topics still strip those sections as above.
 
 Set `memory.parser.lenient` to `false` to restore the legacy behavior, where a topic without
 a canonical entry heading is skipped:
@@ -651,8 +730,8 @@ the vault reader.
 - **Same as before:** for LF text, memory content-link edges have the same fence
   behavior as before this change. In general, their targets are a subset of the
   previous targets.
-- **Headings:** a heading with trailing spaces or a tab is not the exact
-  `## See Also` section and remains authored content.
+- **Headings:** `## See Also` with trailing spaces or a tab is a See Also
+  section. Leading spaces and headings with extra text are not.
 
 With the setting on, compilation hides the `## See Also` section from the model
 and writes authored lines back afterward, including fence markers. The compiler

@@ -66,8 +66,10 @@ if [ -n "$APP_COPY" ]; then
         *) APP_COPY_BAD=1 ;;
     esac
     [ -z "${APP_COPY_BAD:-}" ] || die 2 "the manifest's appCopy path is not an absolute path to a folder named *.app: $APP_COPY; nothing was changed"
+    # A Herdr bundle the updater put at the recorded path (app_copy_replaced) is not ours to delete: it is left in place
+    # with a note below, and the uninstall goes on.
     if [ -e "$APP_COPY" ] || [ -L "$APP_COPY" ]; then
-        app_copy_is_ours "$APP_COPY" \
+        app_copy_is_ours "$APP_COPY" || app_copy_replaced "$APP_COPY" \
             || die 2 "the manifest names $APP_COPY as the app copy, but it is not a folder whose Info.plist has $COPY_MARK_KEY or that holds $COPY_MARKER_FILE (not a copy install.sh made); nothing was changed"
     fi
 fi
@@ -116,13 +118,28 @@ done
 # The app copy goes before the home does, so a failure leaves the manifest that names it and a rerun can finish. It is
 # removed, not moved aside like the home: it holds nothing of the user's, and a rerun of install.sh builds it again.
 if [ -n "$APP_COPY" ]; then
-    if [ -e "$APP_COPY" ] || [ -L "$APP_COPY" ]; then
+    if app_copy_replaced "$APP_COPY"; then
+        echo "uninstall: note: left $APP_COPY in place: a Herdr update replaced the copy with a Herdr bundle, which is not the copy install.sh made; delete it yourself if you do not want it" >&2
+    elif [ -e "$APP_COPY" ] || [ -L "$APP_COPY" ]; then
         app_copy_is_ours "$APP_COPY" || die 1 "$APP_COPY is no longer a copy install.sh made; it was left in place, and so was the window's home"
+        app_copy_unlock "$APP_COPY"      # the copy is flagged against Herdr's updater; a flagged folder cannot be removed
         rm -r -- "$APP_COPY" || die 1 "cannot remove $APP_COPY; the window's home was left in place, fix that and run uninstall again"
         echo "uninstall: removed $APP_COPY"
     else
         echo "uninstall: warning: the app copy $APP_COPY named in the manifest was not found; nothing to remove there" >&2
     fi
+    # What the launcher or install.sh set aside (Herdr bundles the updater put in place of the copy) and what the updater left next
+    # to the copy are Herdr downloads, not the installer's own files: they are named, not removed.
+    for left in "$APP_COPY".replaced-*.noindex "$APP_COPY".new.noindex "$APP_COPY".new.json.noindex "$APP_COPY".old.noindex; do
+        if [ -e "$left" ] || [ -L "$left" ]; then
+            echo "uninstall: note: left $left in place: Herdr update files next to the copy; delete it yourself if you do not want it" >&2
+        fi
+    done
+    for left in "${APP_COPY%/*}"/.CAO-old.*.app "${APP_COPY%/*}"/.CAO-new.*.app; do
+        if [ -e "$left" ] || [ -L "$left" ]; then
+            echo "uninstall: note: left $left in place: a folder an interrupted rebuild of the copy left; delete it yourself if you do not want it" >&2
+        fi
+    done
 fi
 # A name that is taken (a second uninstall in the same second) would make mv move the home inside it.
 stamp=$(date +%s)

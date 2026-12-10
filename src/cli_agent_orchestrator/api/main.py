@@ -3,6 +3,7 @@
 import array
 import asyncio
 import fcntl
+import hashlib
 import json
 import logging
 import os
@@ -13,9 +14,11 @@ import stat
 import struct
 import subprocess
 import termios
+import threading
 import time
+import uuid
 import weakref
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, contextmanager
 from dataclasses import asdict, replace
 from datetime import datetime, timezone
 from pathlib import Path
@@ -217,6 +220,13 @@ from cli_agent_orchestrator.services.log_writer import log_writer
 from cli_agent_orchestrator.services.profile_search import (
     DEFAULT_LIMIT as PROFILE_SEARCH_DEFAULT_LIMIT,
 )
+from cli_agent_orchestrator.services.prompt_answer_service import (
+    HermesNumberedAnswerUnavailableError,
+    UnsupportedPromptAnswerError,
+    dispatch_http_prompt_chip,
+    prompt_chip_answers,
+    validate_answer,
+)
 from cli_agent_orchestrator.services.provider_error_classifier import KIND_PROVIDER_ERROR
 from cli_agent_orchestrator.services.settings_service import (
     SESSION_LABEL_MAX_LENGTH,
@@ -228,6 +238,7 @@ from cli_agent_orchestrator.services.terminal_service import (
     TERMINAL_RANGE_MAX_LENGTH,
     IdempotencyKeyNotFound,
     IdempotentCreateFailed,
+    InputNotSentError,
     OutputMode,
     TerminalInputBlockedError,
     _notify_elastic_terminal_ended,
@@ -996,6 +1007,18 @@ class WorkflowUpdateRequest(BaseModel):
     )
     tier: Literal["python", "yaml"] = Field(
         default="python", description="Spec tier: 'python' (the default) or 'yaml'"
+    )
+
+
+class WorkflowUpgradeRequest(BaseModel):
+    """Request body for ``POST /workflows/{name}/upgrade``.
+
+    Only the hash: the server computes the upgraded text from the file itself, so this
+    route can confirm an upgrade but never write text of the caller's own.
+    """
+
+    expected_hash: str = Field(
+        description="The content_hash GET /workflows/{name}/upgrade returned for the file"
     )
 
 
@@ -6029,6 +6052,190 @@ async def get_terminal_working_directory(
         )
 
 
+class PromptAnswerRequest(BaseModel):
+    answer: Optional[str] = None
+    key: Optional[str] = None
+    status_generation: int
+    prompt_digest: Optional[str] = None
+    server_run_id: Optional[str] = None
+
+
+_prompt_answer_locks_guard = threading.Lock()
+_prompt_answer_locks: Dict[str, Tuple[threading.Lock, int]] = {}
+_answered_generations: Dict[str, int] = {}
+_prompt_answer_server_run_id = uuid.uuid4().hex
+
+
+def _prompt_digest(terminal: Dict, output: str) -> str:
+    from cli_agent_orchestrator.utils.text import strip_terminal_escapes
+
+    window = [line for line in strip_terminal_escapes(output).splitlines()[-30:] if line.strip()][
+        -8:
+    ]
+    snapshot = json.dumps(
+        [terminal.get("provider"), terminal.get("output_generation"), window],
+        ensure_ascii=False,
+    )
+    return hashlib.sha256(snapshot.encode("utf-8")).hexdigest()
+
+
+@contextmanager
+def _hold_prompt_answer_lock(terminal_id: str):
+    with _prompt_answer_locks_guard:
+        lock, refs = _prompt_answer_locks.get(terminal_id, (threading.Lock(), 0))
+        _prompt_answer_locks[terminal_id] = (lock, refs + 1)
+    try:
+        with lock:
+            yield
+    finally:
+        with _prompt_answer_locks_guard:
+            _, refs = _prompt_answer_locks[terminal_id]
+            if refs == 1:
+                del _prompt_answer_locks[terminal_id]
+            else:
+                _prompt_answer_locks[terminal_id] = (lock, refs - 1)
+
+
+@app.get("/terminals/{terminal_id}/answer-options")
+async def terminal_answer_options(
+    terminal_id: TerminalId,
+    _scopes: List[str] = Depends(require_any_scope(SCOPE_READ, SCOPE_WRITE, SCOPE_ADMIN)),
+) -> Dict:
+    try:
+
+        def read_options() -> Dict:
+            with _hold_prompt_answer_lock(terminal_id):
+                terminal = terminal_service.get_terminal(terminal_id)
+                if terminal.get("status") != "waiting_user_answer":
+                    return {"answers": []}
+                output = terminal_service.get_output(terminal_id)
+                return {
+                    "answers": prompt_chip_answers(terminal.get("provider", ""), output),
+                    "prompt_digest": _prompt_digest(terminal, output),
+                    "server_run_id": _prompt_answer_server_run_id,
+                }
+
+        return await asyncio.to_thread(read_options)
+    except (ValueError, TerminalNotFoundError) as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Failed to read prompt options: {exc}")
+
+
+@app.post("/terminals/{terminal_id}/answer")
+async def answer_terminal_prompt(
+    request: Request,
+    terminal_id: TerminalId,
+    body: PromptAnswerRequest,
+    _scopes: List[str] = Depends(require_any_scope(SCOPE_WRITE, SCOPE_ADMIN)),
+) -> Dict:
+    if (body.answer is None) == (body.key is None):
+        raise HTTPException(status_code=400, detail="Specify exactly one of answer or key")
+    if body.answer is not None:
+        validation_error = validate_answer(body.answer)
+        if validation_error:
+            raise HTTPException(status_code=400, detail=validation_error)
+    if body.key is not None and body.key not in {"Enter", "Escape", "Up", "Down"}:
+        raise HTTPException(status_code=400, detail="Invalid prompt key")
+
+    def dispatch() -> Dict:
+        with _hold_prompt_answer_lock(terminal_id):
+            terminal = terminal_service.get_terminal(terminal_id)
+            if terminal.get("status") != "waiting_user_answer":
+                raise HTTPException(
+                    status_code=409, detail="Terminal is not waiting for a user answer"
+                )
+            generation = terminal.get("status_generation")
+            if generation is None or generation != body.status_generation:
+                raise HTTPException(status_code=409, detail="The visible prompt has changed")
+            if _answered_generations.get(terminal_id) == generation:
+                raise HTTPException(status_code=409, detail="This prompt has already been answered")
+            if body.prompt_digest is None or body.server_run_id is None:
+                raise HTTPException(status_code=409, detail="The visible prompt has changed")
+            output = terminal_service.get_output(terminal_id)
+            if (
+                body.server_run_id != _prompt_answer_server_run_id
+                or body.prompt_digest != _prompt_digest(terminal, output)
+            ):
+                raise HTTPException(status_code=409, detail="The visible prompt has changed")
+
+            may_have_sent = False
+
+            def send_key(key: str) -> None:
+                nonlocal may_have_sent
+                try:
+                    terminal_service.send_special_key(terminal_id, key)
+                except (ValueError, TerminalInputBlockedError, InputNotSentError):
+                    raise
+                except Exception:
+                    may_have_sent = True
+                    raise
+                else:
+                    may_have_sent = True
+
+            def paste_answer(message: str) -> None:
+                nonlocal may_have_sent
+                registry = get_plugin_registry(request)
+                try:
+                    terminal_service.dispatch_input(terminal_id, message, registry=registry)
+                except (TerminalInputBlockedError, InputNotSentError, ValueError):
+                    raise
+                except Exception:
+                    may_have_sent = True
+                    raise
+                else:
+                    may_have_sent = True
+
+            committing = body.key not in {"Up", "Down"}
+            try:
+                if body.key is not None:
+                    send_key(body.key)
+                    result = {
+                        "success": True,
+                        "terminal_id": terminal_id,
+                        "message": "Prompt key delivered.",
+                    }
+                else:
+                    assert body.answer is not None
+                    if terminal.get("provider") not in {"hermes", "codex"}:
+                        raise UnsupportedPromptAnswerError("unsupported_prompt_answer")
+                    result = dispatch_http_prompt_chip(
+                        terminal_id,
+                        body.answer,
+                        terminal.get("provider", ""),
+                        output,
+                        send_key,
+                        paste_answer,
+                    )
+            except Exception:
+                if committing and may_have_sent:
+                    _answered_generations[terminal_id] = generation
+                raise
+            if committing:
+                _answered_generations[terminal_id] = generation
+            return result
+
+    try:
+        return await asyncio.to_thread(dispatch)
+    except HTTPException:
+        raise
+    except UnsupportedPromptAnswerError:
+        raise HTTPException(status_code=422, detail={"kind": "unsupported_prompt_answer"})
+    except HermesNumberedAnswerUnavailableError as exc:
+        raise HTTPException(
+            status_code=422,
+            detail={"kind": "hermes_numbered_answer_unavailable", "message": str(exc)},
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    except TerminalNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    except TerminalInputBlockedError as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Failed to answer prompt: {exc}")
+
+
 @app.post("/terminals/{terminal_id}/input")
 async def send_terminal_input(
     request: Request,
@@ -6036,6 +6243,7 @@ async def send_terminal_input(
     message: str,
     sender_id: Optional[str] = None,
     orchestration_type: Optional[OrchestrationType] = None,
+    refuse_if_waiting: bool = False,
     _scopes: List[str] = Depends(require_any_scope(SCOPE_WRITE, SCOPE_ADMIN)),
 ) -> Dict:
     """Paste a message into a terminal and name the turn it starts.
@@ -6060,14 +6268,25 @@ async def send_terminal_input(
         #
         # Called instead of the ``send_input`` bool wrapper purely to keep the
         # boundary it computes; the behaviour is identical.
-        boundary: Optional[int] = await asyncio.to_thread(
-            terminal_service.dispatch_input,
-            terminal_id,
-            message,
-            registry=get_plugin_registry(request),
-            sender_id=sender_id,
-            orchestration_type=orchestration_type,
-        )
+        if refuse_if_waiting:
+            boundary: Optional[int] = await asyncio.to_thread(
+                terminal_service.dispatch_input,
+                terminal_id,
+                message,
+                registry=get_plugin_registry(request),
+                sender_id=sender_id,
+                orchestration_type=orchestration_type,
+                refuse_if_waiting=True,
+            )
+        else:
+            boundary = await asyncio.to_thread(
+                terminal_service.dispatch_input,
+                terminal_id,
+                message,
+                registry=get_plugin_registry(request),
+                sender_id=sender_id,
+                orchestration_type=orchestration_type,
+            )
         # Event-inbox backends (herdr) never advance the output generation, so
         # dispatch_input's boundary is always the meaningless int 0 for them —
         # naming it would make the CLI skip its 3-second grace sleep while
@@ -6077,6 +6296,11 @@ async def send_terminal_input(
             boundary = None
         return {"success": True, "dispatch_boundary": boundary}
     except TerminalInputBlockedError as e:
+        if refuse_if_waiting and e.reason == TerminalInputBlockedReason.WAITING_USER_ANSWER:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail={"kind": "terminal_waiting_for_answer", "message": str(e)},
+            )
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(e))
     except ValueError as e:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
@@ -7897,6 +8121,7 @@ async def start_workflow_run_endpoint(
         ScriptSpec,
         StepParamError,
         TierCollisionError,
+        UpgradeRequired,
     )
     from cli_agent_orchestrator.services import (
         script_runner,
@@ -7914,6 +8139,10 @@ async def start_workflow_run_endpoint(
     except FileNotFoundError as e:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
     except TierCollisionError as e:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(e))
+    except UpgradeRequired as e:
+        # The file is valid in an older YAML format: it runs once it is upgraded.
+        # A ValueError subclass, so this arm precedes the bare one.
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(e))
     except ValueError as e:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
@@ -8045,6 +8274,7 @@ async def submit_workflow_run_endpoint(
         ScriptSpec,
         StepParamError,
         TierCollisionError,
+        UpgradeRequired,
     )
     from cli_agent_orchestrator.models.workflow_runtime import RunState, StepState
     from cli_agent_orchestrator.services import (
@@ -8093,6 +8323,10 @@ async def submit_workflow_run_endpoint(
     except FileNotFoundError as e:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
     except TierCollisionError as e:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(e))
+    except UpgradeRequired as e:
+        # The file is valid in an older YAML format: it runs once it is upgraded.
+        # A ValueError subclass, so this arm precedes the bare one.
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(e))
     except ValueError as e:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
@@ -8259,8 +8493,10 @@ async def submit_workflow_run_endpoint(
         # The reserved step-call guard, beside it for the same reason: the blocking
         # path refuses an ``assign`` / ``send_message`` step in ``start_run``, and this
         # path must refuse it before the insert below, so no row exists for it.
+        # Likewise a reserved step field (the loop fields).
         try:
             workflow_service._refuse_reserved_calls(spec)
+            workflow_service._refuse_reserved_step_fields(spec)
         except NotBuiltYetError as e:
             raise HTTPException(status_code=status.HTTP_501_NOT_IMPLEMENTED, detail=str(e))
         # Step params against the params each step's profile declares, beside the
@@ -10107,6 +10343,10 @@ async def resume_workflow_run_endpoint(
         # 422 by literal code: the ``status`` alias name differs across Starlette
         # versions in the CI matrix; the integer is stable and warning-free.
         raise HTTPException(status_code=422, detail=str(e))
+    except workflow_service.NotBuiltYetError as e:
+        # A snapshot that sets a reserved step field (a loop field) is refused as a new
+        # run would be, before anything is re-driven.
+        raise HTTPException(status_code=status.HTTP_501_NOT_IMPLEMENTED, detail=str(e))
     except ValueError as e:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
     except workflow_service.WorkflowEngineError as e:
@@ -10198,6 +10438,96 @@ async def _project_graph_with_timeout(
                 "provider": provider,
                 "metadata": {"graph_projection_timeout": True},
             },
+        )
+
+
+def _upgrade_conflict(error: Exception, kind: str) -> HTTPException:
+    """A 409 from the upgrade routes, as ``{message, kind}``.
+
+    Three refusals share 409, and only ``stale_hash`` (the file changed after its
+    preview) is fixed by reading the upgrade again. ``tier_collision`` (a ``.py``
+    file with the same stem) and ``write_conflict`` (the file is not directly in the
+    workflows folder) are not, so clients branch on ``kind`` instead of the message.
+    """
+    return HTTPException(
+        status_code=status.HTTP_409_CONFLICT, detail={"message": str(error), "kind": kind}
+    )
+
+
+# Declared after every ``/workflows/runs/...`` route: ``/workflows/{name}/upgrade`` would
+# otherwise capture ``GET /workflows/runs/upgrade``, the inspection of a run named "upgrade".
+@app.get("/workflows/{name}/upgrade")
+async def preview_workflow_upgrade(
+    name: str,
+    _scopes: List[str] = Depends(require_any_scope(SCOPE_READ, SCOPE_WRITE, SCOPE_ADMIN)),
+) -> Dict:
+    """Show a YAML workflow's upgrade to the current format, without writing it.
+
+    The body carries the file text and the upgraded text, both format numbers, the keys
+    the upgrade removes, whether the file has comments (the upgraded text cannot keep
+    them), and the ``content_hash`` that ``POST /workflows/{name}/upgrade`` requires.
+    """
+    from cli_agent_orchestrator.models.workflow import TierCollisionError
+    from cli_agent_orchestrator.services import workflow_spec_service
+
+    try:
+        return workflow_spec_service.upgrade_preview(name)
+    except KeyError:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail=f"unknown workflow '{name}'"
+        )
+    except FileNotFoundError as e:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
+    except TierCollisionError as e:
+        raise _upgrade_conflict(e, "tier_collision")
+    except ValueError as e:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
+
+
+@app.post("/workflows/{name}/upgrade")
+async def apply_workflow_upgrade(
+    name: str,
+    body: WorkflowUpgradeRequest,
+    _scopes: List[str] = Depends(require_any_scope(SCOPE_WRITE, SCOPE_ADMIN)),
+) -> Dict:
+    """Write a YAML workflow's upgrade to the current format, as the preview showed it.
+
+    The server recomputes the upgraded text from the file on disk. ``expected_hash``
+    must be the preview's ``content_hash``, so a file edited since the preview is
+    refused with 409 rather than upgraded unseen. The write goes through the same
+    service function as ``PUT /workflows/{name}``. ``StaleSpecError`` and
+    ``WorkflowWriteConflictError`` are ``ValueError`` subclasses, so their arms come first.
+    """
+    from cli_agent_orchestrator.models.workflow import StaleSpecError, TierCollisionError
+    from cli_agent_orchestrator.services import workflow_spec_service
+
+    try:
+        return _yaml_write_body(workflow_spec_service.apply_upgrade(name, body.expected_hash))
+    except (KeyError, workflow_spec_service.WorkflowNotFoundError):
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail=f"unknown workflow '{name}'"
+        )
+    except FileNotFoundError as e:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
+    except StaleSpecError as e:
+        raise _upgrade_conflict(e, "stale_hash")
+    except TierCollisionError as e:
+        raise _upgrade_conflict(e, "tier_collision")
+    except workflow_spec_service.WorkflowWriteConflictError as e:
+        raise _upgrade_conflict(e, "write_conflict")
+    except workflow_spec_service.SpecPathRefusedError:
+        logger.error("workflow upgrade refused unsafe spec path", exc_info=True)
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=_WORKFLOW_AUTHORING_PATH_REFUSED_DETAIL,
+        )
+    except ValueError as e:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
+    except OSError:
+        logger.error("workflow upgrade storage failed", exc_info=True)
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=_WORKFLOW_AUTHORING_STORAGE_DETAIL,
         )
 
 
@@ -11485,20 +11815,25 @@ def _get_memory_service():
     return MemoryService()
 
 
-def _memory_partial_write_response(error: Any) -> JSONResponse:
+def _memory_partial_write_response(error: Any, *, include_superseded: bool = True) -> JSONResponse:
     """Preserve the typed partial-write contract across the HTTP boundary."""
+    partial_write = {
+        "key": error.key,
+        "scope": error.scope,
+        "scope_id": error.scope_id,
+        "file_path": error.file_path,
+        "completed_phases": error.completed_phases,
+        "repair_command": error.repair_command,
+    }
+    if include_superseded and error.superseded:
+        partial_write["superseded"] = [item.model_dump(mode="json") for item in error.superseded]
+    if error.reverse_undo is not None:
+        partial_write["reverse_undo"] = error.reverse_undo
     return JSONResponse(
         status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
         content={
             "error_kind": error.error_kind,
-            "partial_write": {
-                "key": error.key,
-                "scope": error.scope,
-                "scope_id": error.scope_id,
-                "file_path": error.file_path,
-                "completed_phases": error.completed_phases,
-                "repair_command": error.repair_command,
-            },
+            "partial_write": partial_write,
         },
     )
 
@@ -11538,6 +11873,13 @@ class InternalMemoryRecallRequest(BaseModel):
     sort_by: Optional[str] = None
     include_related: bool = False
     record_access: bool = True
+
+
+class InternalMemoryRestoreRequest(BaseModel):
+    key: LenientMemoryKey  # see InternalMemoryStoreRequest.key
+    scope: MemoryScope = MemoryScope.PROJECT
+    version: Optional[str] = Field(default=None, max_length=256)
+    terminal_context: Optional[InternalMemoryContext] = None
 
 
 class InternalMemoryRelatedRequest(BaseModel):
@@ -11585,10 +11927,13 @@ async def internal_memory_store(
         )
     except MemoryPartialWriteError as error:
         return _memory_partial_write_response(error)
-    return {
+    result: Dict[str, Any] = {
         "memory": memory.model_dump(mode="json"),
         "action": memory.action,
     }
+    if memory.superseded:
+        result["superseded"] = [item.model_dump(mode="json") for item in memory.superseded]
+    return result
 
 
 @app.post("/internal/memory/recall")
@@ -11666,6 +12011,35 @@ async def internal_memory_related(
     if result.get("error_kind") == "ambiguous_scope":
         return JSONResponse(status_code=409, content=result)
     return result
+
+
+@app.post("/internal/memory/restore")
+async def internal_memory_restore(
+    body: InternalMemoryRestoreRequest,
+    _scopes: List[str] = Depends(require_any_scope(SCOPE_WRITE, SCOPE_ADMIN)),
+) -> Any:
+    """Undo an automatic supersede for a remote CAO worker (#1335)."""
+    _require_memory_enabled()
+    from cli_agent_orchestrator.services.memory_service import MemoryPartialWriteError
+
+    try:
+        return cast(
+            Dict[str, Any],
+            await _get_memory_service().restore(
+                body.key,
+                scope=body.scope.value,
+                version=body.version,
+                terminal_context=(
+                    body.terminal_context.model_dump(exclude_none=True)
+                    if body.terminal_context
+                    else None
+                ),
+            ),
+        )
+    except PermissionError as error:
+        raise HTTPException(status_code=403, detail=str(error)) from error
+    except MemoryPartialWriteError as error:
+        return _memory_partial_write_response(error)
 
 
 @app.post("/internal/memory/forget")
@@ -12503,7 +12877,7 @@ async def create_lesson_endpoint(
             terminal_context=lesson_context,
         )
     except MemoryPartialWriteError as error:
-        return _memory_partial_write_response(error)
+        return _memory_partial_write_response(error, include_superseded=False)
     except MemoryDisabledError:
         # Race: the gate passed and memory was switched off before the write
         # landed. LEARNING_DISABLED_MESSAGE rather than the memory message so

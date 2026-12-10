@@ -8,7 +8,7 @@ You run it twice: once with CAO on a remote machine, and once with CAO and the a
 
 **You need:**
 
-- A Mac with the Herdr app 0.1.16 or later. Your normal Herdr window can stay open: the checklist never changes it.
+- A Mac with the Herdr app 0.1.16 or later (0.1.20 changed the shape of Herdr's own layout; the installer handles both). Your normal Herdr window can stay open: the checklist never changes it.
 - `hc` 0.1.21 or later and `jq` on the Mac. Check with `hc --version` and `jq --version`.
 - A CAO host you can reach with `ssh` (remote run), with `uv`, a checkout of this repository, and `hc` 0.1.21 or later on it. The checklist starts its own scratch cao-server there (B0), on the `herdr-app` backend with no auth token, so it never stops or freezes the server your real agents use.
 - `herdr-app` on the Mac. Check with `which herdr-app`. The Herdr app puts it, and `hc`, in `~/.local/bin` as links.
@@ -165,6 +165,8 @@ Check the code with `echo $?` right after the command.
 | C69 | The top-left of the sidebar shows the CAO mark and says CAO, with the search and fold buttons | | | |
 | C70 | An agent that waits on the workers it assigned shows the waiting mark and "waiting on N workers", not done or Replied, until the reply arrives | | | |
 | C71 | Cmd-Tab, the Dock and Mission Control name the window CAO, with the CAO icon; Herdr's own window still says Herdr | | | |
+| C72 | A copy Herdr's updater replaced is moved aside and rebuilt by the launcher before the window opens | | | |
+| C73 | The copy is protected against Herdr's updater: the plist sets HERDR_APP_NO_UPDATE, the folder is flagged, and a window left running keeps the CAO name after it quits | | | |
 | U01 | Esc, Enter and Tab arrive in the dialog | | | |
 | U02 | Textarea change events and `set_value` | | | |
 | U03 | `randomUUID`, clipboard, and timers | | | |
@@ -350,10 +352,10 @@ HC_SESSION="$CHK_CORE" chk_hc machine ls
 ```
 
 - **You should see:**
-  - `ls`: `cao-window-install.json`, `layouts`, `mods`, `shared.json` (and `settings.json` when your main home has one, and `themes` when that `settings.json` names a theme your main home has), and in `mods`: `cao-window-brand`, `cao-window-panel`, `cao-window-side`, `cao-window-status`, `cao-window-tabs`. There is no `cao-window-toast` folder.
+  - `ls`: `app-copy` (when the installer made the app copy), `cao-window-install.json`, `layouts`, `mods`, `shared.json` (and `settings.json` when your main home has one, and `themes` when that `settings.json` names a theme your main home has), and in `mods`: `cao-window-brand`, `cao-window-panel`, `cao-window-side`, `cao-window-status`, `cao-window-tabs`. There is no `cao-window-toast` folder.
   - `shared.json`: `"layout": "cao-window"` and `"frame.welcomed": "finished"`.
   - The manifest: `home` is your `$CHK_HOME`, `core` is `caocheck`, `machine` is `cao`, `caoCore` is `caochk`, `caoSshHost` is your host (or `local` is `true`), `app` is `/Applications/Herdr.app`, and `props` holds `machine`, `caoPort` (9890), `talkableProfiles`, `hiddenRootProfiles`, `quietMinutes`, `holdMaxSeconds`, `draftProfile`, `draftProviders`, and `contextPercentRegex`.
-  - The file count: 93 on a first install without a copied `settings.json`, 94 with one (95 when a theme file is copied too); three of them are the side mod's own drawings (`crown.svg`, `pin-filled.svg`, `pin-tilted.svg`), two the tabs mod's button icons (`flows.svg`, `workflows.svg`), and eighteen are the brand mod's folder (`mod.json`, `main.js`, the fourteen shared modules and the two drawings of the CAO mark, `cao-mark.svg` and `cao-mark-dark.svg`). A different number is only a note. A missing launcher or layout entry is a FAIL.
+  - The file count: 93 on a first install without a copied `settings.json`, 94 with one (95 when a theme file is copied too), and two more on macOS when the installer made the app copy (`app-copy/app-copy.sh` and `app-copy/CAO.icns`, which the launcher uses to rebuild the copy); three of them are the side mod's own drawings (`crown.svg`, `pin-filled.svg`, `pin-tilted.svg`), two the tabs mod's button icons (`flows.svg`, `workflows.svg`), and eighteen are the brand mod's folder (`mod.json`, `main.js`, the fourteen shared modules and the two drawings of the CAO mark, `cao-mark.svg` and `cao-mark-dark.svg`). A different number is only a note. A missing launcher or layout entry is a FAIL.
   - `hc machine ls` in the scratch core lists exactly one machine, `cao`. You ran it with `chk_hc`, so this is the window's core and not your main one.
 - **Broken means:** a `cao-window-toast` folder (the switch is off by default), a machine other than `cao`, or the main home named in the manifest.
 
@@ -1304,6 +1306,43 @@ Needs macOS and an install made without `--no-app-copy` (the default), so that `
 - **Broken means:** `Herdr` under the CAO tile or in Cmd+Tab, the Herdr icon on the CAO tile, a second CAO tile beside the pinned one, a pinned tile that opens your main window, an installer that rebuilds on the second run, or `Herdr.app` changed (its icon or name).
 - **Report back:** what Cmd+Tab and the Dock show for each window, whether the icon is the CAO one at Dock size and in Cmd+Tab, and what the second run printed. If a pinned-tile click (not the launcher) opens something, say what: it starts the app without the window's home.
 
+### C72 A copy the updater replaced is rebuilt before the window opens
+
+Needs the same install as C71. It stands in for a Herdr update: it puts a stock Herdr bundle where `CAO.app` is, as Herdr's updater does, without waiting for a release.
+
+- **Do:** quit the CAO window (Cmd+Q in it). Then, in a terminal outside any Herdr window:
+
+  ```sh
+  chflags nouchg ~/Applications/CAO.app   # the copy is flagged against the updater (C73); a flagged folder cannot be moved
+  mv ~/Applications/CAO.app ~/Applications/CAO.app.c72-mine && cp -cR /Applications/Herdr.app ~/Applications/CAO.app
+  mkdir ~/Applications/CAO.app.new.noindex && echo '{"version":"0.0.0"}' > ~/Applications/CAO.app.new.json.noindex
+  ~/.local/bin/"$CHK_LAUNCHER"
+  ```
+
+  Then press **Cmd+Tab**, and run `/usr/libexec/PlistBuddy -c 'Print :CFBundleName' ~/Applications/CAO.app/Contents/Info.plist`, `codesign -v ~/Applications/CAO.app && echo signed` and `ls -d ~/Applications/CAO.app*`.
+- **You should see:** the launcher prints one line that says a Herdr update replaced `CAO.app` and that it rebuilt it as CAO, naming a folder `CAO.app.replaced-<epoch>.noindex`. The window opens and Cmd+Tab says `CAO` with the CAO icon. PlistBuddy prints `CAO`, `codesign -v` prints `signed`, and `ls` shows `CAO.app`, `CAO.app.c72-mine` and the `.replaced-` folder (which holds the stock bundle and the two staged files), and no `CAO.app.new.noindex` or `CAO.app.new.json.noindex`.
+- **Broken means:** Herdr in Cmd+Tab, the staged files still next to `CAO.app`, a stock bundle that is gone rather than moved, or a launcher that opened the Herdr app without saying why.
+- **Clean up:** quit the window, then `rm -r ~/Applications/CAO.app.c72-mine ~/Applications/CAO.app.replaced-*.noindex`.
+
+### C73 The copy is protected against Herdr's updater
+
+Needs the same install as C71, with the Herdr app at 0.1.21 or later for the environment check.
+
+- **Do:** in a terminal outside any Herdr window, with the CAO window open (opened with the launcher, then once from the Dock or Spotlight after you quit it):
+
+  ```sh
+  /usr/libexec/PlistBuddy -c 'Print :LSEnvironment' -c 'Print :CAOWindowProtection' ~/Applications/CAO.app/Contents/Info.plist
+  ls -ldO ~/Applications/CAO.app
+  mv ~/Applications/CAO.app ~/Applications/CAO.app.c73 ; echo "mv exit=$?"
+  ps eww -p "$(pgrep -f 'Applications/CAO.app/Contents/MacOS/Herdr' | head -1)" | tr ' ' '\n' | grep '^HERDR_APP_NO_UPDATE='
+  HERDR_APP_HOME="$CHK_HOME" herdr-app do app.check_updates
+  ```
+
+  Leave the window open for ten minutes, quit it with Cmd+Q, and run `ls -d ~/Applications/CAO.app*` and `/usr/libexec/PlistBuddy -c 'Print :CFBundleName' ~/Applications/CAO.app/Contents/Info.plist`.
+- **You should see:** `HERDR_APP_NO_UPDATE = 1` and `1` from PlistBuddy; `uchg` in the `ls` line; `mv exit=1` with `Operation not permitted`; the process has `HERDR_APP_NO_UPDATE=1` (also after an open from the Dock or Spotlight); `app.check_updates` answers `updates are disabled by HERDR_APP_NO_UPDATE`. After the quit, `CAO.app` is still there, still named `CAO`, with no `CAO.app.old.noindex`. Staged `.new.noindex` files may be there on a Herdr older than 0.1.21; the launcher moves them aside.
+- **Broken means:** no `uchg` flag, a `mv` that works, no variable in the process, or `Herdr` as the bundle name after the quit.
+- **Report back:** which Herdr version the copy was made from, and what `ls -d ~/Applications/CAO.app*` showed after the quit.
+
 ## Part C2. UNVERIFIED Herdr behavior
 
 These checks cover Herdr behavior that nothing could run before this checklist: the Herdr app's API shapes the window depends on. Most pass while you do the C lines. For each one, write what you saw, even for a pass. The text under **Report back** is what to send.
@@ -1717,6 +1756,8 @@ Lines for later fixes:
 | The top-left of the sidebar shows the CAO mark and says `CAO`, with the search and fold buttons | C69 |
 | An agent that waits on its workers shows the muted spinner and "waiting on N workers", not done or Replied | C70 |
 | Cmd-Tab, the Dock and Mission Control say CAO with the CAO icon (the app copy), Herdr's own window says Herdr; Keep in Dock; a rerun is up to date | C71 |
+| The launcher rebuilds a copy Herdr's updater replaced, and moves the updater's files aside | C72 |
+| The copy sets HERDR_APP_NO_UPDATE and is flagged uchg, so the updater cannot swap it | C73 |
 | The filter header and its clear control | C50 |
 | "Started by schedule X" opens the right sidebar at that schedule | C51 |
 | The top bar with one shown agent shows its one tab; its two bare-word buttons | C52, C53, U26 |

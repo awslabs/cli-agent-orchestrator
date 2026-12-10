@@ -6,7 +6,7 @@ agents never hold a GitHub write token and the publisher never runs an agent:
 
 - ``prepare`` reads the PR, refuses a closed PR, skips a draft, and writes
   ``pr.json``. For the reviewers mode ``auto``, it reads the marker of the
-  earlier review comment and chooses ``single`` or ``panel`` (see
+  latest earlier review comment and chooses ``single`` or ``panel`` (see
   ``auto_reviewers``).
 - ``collect`` checks that the checkout is the head that ``prepare`` read. Then
   it writes ``diff.patch`` and ``changed_files.json`` from the merge base with
@@ -18,9 +18,9 @@ agents never hold a GitHub write token and the publisher never runs an agent:
   variable (raw, Base64 or hex) or a known token pattern. It never prints a value.
   It does not check a variable that is not set or is shorter than 8 characters.
 - ``publish`` validates ``review.json`` and reads the PR again. Then it posts
-  one review comment on the PR, or updates the comment of an earlier run in
-  place, and adds a neutral check run to the reviewed head. Then it acts on the
-  PR. If the review accepts a P1 or P2 finding, it requests changes. If a later
+  a new review comment on the PR and adds a neutral check run to the reviewed
+  head. It never edits or deletes the comment of an earlier run. Then it acts on
+  the PR. If the review accepts a P1 or P2 finding, it requests changes. If a later
   complete review of the current head accepts none, it dismisses its earlier
   change requests. If the result is No blocking findings, it approves the
   waiting CI runs of the reviewed head. It assigns the maintainer who started
@@ -71,28 +71,38 @@ ENGINES = ("kiro_cli", "copilot_cli")
 REVIEWER_MODES = ("single", "panel")
 # ``auto`` is a dispatch choice only. ``prepare`` turns it into a reviewer mode.
 REVIEWER_CHOICES = ("auto", *REVIEWER_MODES)
-# The auto rule: panel for the first review of a PR, or when the previous review
-# accepted more than AUTO_PANEL_P1 P1 findings, or more than AUTO_PANEL_P1_P2 P1
-# and P2 findings together. Otherwise single.
+# The auto rule: panel for the first review of a PR, after a review that stopped
+# at stage 1, or when the previous review accepted more than AUTO_PANEL_P1 P1
+# findings, or more than AUTO_PANEL_P1_P2 P1 and P2 findings together. Otherwise
+# single.
 AUTO_PANEL_P1 = 1
 AUTO_PANEL_P1_P2 = 5
 SEVERITIES = ("P1", "P2", "P3")
 # Precedence order: the first state is the result.
 RESULT_STATES = (
+    "not_justified",
     "changes_required",
     "owner_decision_required",
     "incomplete",
     "no_blocking_findings",
 )
 STATE_TITLES = {
+    "not_justified": "Not justified",
     "changes_required": "Changes required",
     "owner_decision_required": "Owner decision required",
     "incomplete": "Incomplete",
     "no_blocking_findings": "No blocking findings",
 }
+# The decisions of stage 1, the justification stage.
+JUSTIFICATION_DECISIONS = ("justified", "not_justified", "incomplete")
+# The stage 1 checks that each review policy must have (see REVIEW.md).
+REQUIRED_JUSTIFICATION_IDS = ("J1", "J2")
 RISK_LEVELS = ("high", "medium", "low")
 PANEL_SEATS = ("reviewer-a", "reviewer-b", "vote-1", "vote-2", "adjudicator")
 MODE_SEATS = {"single": ("reviewer-a",), "panel": PANEL_SEATS}
+REVIEWER_SEATS = ("reviewer-a", "reviewer-b")
+# The seat that decides stage 1 when the two panel reviewers do not agree.
+TIE_BREAK_SEAT = "vote-1"
 ID_GROUPS = (
     "accepted_finding_ids",
     "rejected_finding_ids",
@@ -108,12 +118,12 @@ MARKER_RE = re.compile(r"<!-- cao-pr-review: (\{[^\n]*?\}) -->")
 FIRST_LINE = (
     "AI-assisted review run by the `pr-review` workflow (CAO, `{engine}`, "
     "reviewers `{reviewers}`), started by @{actor}. This is not an approval. "
-    "A later run of the workflow updates this comment in place."
+    "A later run of the workflow posts a new comment and does not change this one."
 )
 SUMMARY_FIRST_LINE = (
     "AI-assisted review of {repo}#{number} at `{head_sha}`, run by the `pr-review` "
     "workflow (CAO, `{engine}`, reviewers `{reviewers}`). This is not an approval. "
-    "The `publish` job reports whether it posted or updated the review comment on the PR."
+    "The `publish` job reports whether it posted the review comment on the PR."
 )
 CHECK_RUN_NAME = "PR review (advisory)"
 ADVISORY_NOTE = "This check is advisory. It is always neutral and never blocks a merge."
@@ -136,11 +146,11 @@ FAILURE_TITLE = "Review did not finish (advisory)"
 PUBLISH_FAILURE_TITLE = "Review not published (advisory)"
 FAILURE_TEXT = (
     "The review job of {repo}#{number} at `{head_sha}` ended with the result "
-    "`{job_result}`. This run did not post or update a review comment."
+    "`{job_result}`. This run did not post a review comment."
 )
 PUBLISH_FAILURE_TEXT = (
     "The review of {repo}#{number} at `{head_sha}` finished, but this run did not post "
-    "or update the review comment. The workflow run log gives the reason."
+    "the review comment. The workflow run log gives the reason."
 )
 FAILURE_SUMMARY = (
     "{text} A review comment on the PR, if there is one, is from an earlier run.\n"
@@ -321,13 +331,17 @@ def _normalize_body(text: str) -> str:
 def auto_reviewers(ours: list[tuple[int, int, dict[str, Any]]]) -> tuple[str, str]:
     """The reviewer mode for ``auto`` and the reason, from the earlier review comments.
 
-    The previous review is the marker of the latest run. A marker without valid
-    severity counts cannot show that the previous review was small, so it counts as
-    no previous review.
+    The previous review is the newest comment of the latest run. A marker without
+    valid severity counts cannot show that the previous review was small, so it
+    counts as no previous review. A review that stopped at stage 1 has no line
+    review, so its counts show nothing, and it also counts as no previous review.
     """
     if not ours:
         return "panel", "this is the first review of the PR"
-    _, run_id, record = max(ours, key=lambda item: item[1])
+    _, run_id, record = max(ours, key=lambda item: (item[1], item[0]))
+    decision = record.get("justification")
+    if decision in JUSTIFICATION_DECISIONS and decision != "justified":
+        return "panel", f"the previous review (run {run_id}) stopped at stage 1"
     counts = record.get("severity_counts")
     if not (
         isinstance(counts, dict)
@@ -755,6 +769,33 @@ def _valid_risk(risk: Any) -> bool:
     )
 
 
+def justification_decision(reviewers: str, verdicts: Any) -> Optional[str]:
+    """The stage 1 decision that the seat verdicts give, or None if stage 1 cannot give them.
+
+    This is the rule of pr_review.justification_stage, checked again before any
+    GitHub write. One reviewer decides alone. Two reviewers decide when they agree,
+    and TIE_BREAK_SEAT decides when they do not agree. A reviewer with no verdict
+    (null) makes the decision incomplete. When no reviewer has a verdict, the review
+    job stops before it writes review.json.
+    """
+    if not isinstance(verdicts, dict) or not all(
+        verdict in (None, "justified", "not_justified") for verdict in verdicts.values()
+    ):
+        return None
+    seats = [seat for seat in MODE_SEATS[reviewers] if seat in REVIEWER_SEATS]
+    given = [verdicts.get(seat) for seat in seats]
+    split = None not in given and len(set(given)) > 1
+    if set(verdicts) != ({*seats, TIE_BREAK_SEAT} if split else set(seats)):
+        return None
+    if all(verdict is None for verdict in given):
+        return None
+    if None in given:
+        return "incomplete"
+    if split:
+        return verdicts[TIE_BREAK_SEAT] or "incomplete"
+    return given[0]
+
+
 def validate_review(
     review: Any, repo: str, number: int, head_sha: str, engine: str, reviewers: str
 ) -> None:
@@ -827,10 +868,42 @@ def validate_review(
         len(set(finding_ids)) == len(finding_ids) and sorted(grouped) == sorted(finding_ids),
         "every finding ID must be in exactly one group",
     )
+    _require(
+        set(REQUIRED_JUSTIFICATION_IDS) <= set(check_ids),
+        "check_ids do not have the stage 1 checks",
+    )
+    justification = review.get("justification")
+    _require(
+        isinstance(justification, dict) and set(justification) == {"decision", "verdicts", "panel"},
+        "justification is not a stage 1 record",
+    )
+    decision = justification["decision"]
+    _require(
+        decision in JUSTIFICATION_DECISIONS
+        and justification_decision(reviewers, justification["verdicts"]) == decision,
+        "the stage 1 decision does not follow from the stage 1 verdicts",
+    )
+    stage_panel = justification["panel"]
+    _require(
+        isinstance(stage_panel, dict)
+        and set(stage_panel) == set(justification["verdicts"])
+        and all(isinstance(status, str) and status for status in stage_panel.values()),
+        "the stage 1 panel does not match the stage 1 verdicts",
+    )
+    _require(
+        decision == "justified" or (states == [decision] and not finding_ids),
+        "a review that stopped at stage 1 must have its decision as its only state, "
+        "and no finding",
+    )
+    _require(
+        decision != "justified" or "not_justified" not in states,
+        "not_justified is a state only of a review that stopped at stage 1",
+    )
     complete = review.get("review_complete")
     _require(type(complete) is bool, "review_complete")
     _require(
-        complete == ("incomplete" not in states), "review_complete does not match result_states"
+        complete == set(states).isdisjoint({"incomplete", "not_justified"}),
+        "review_complete does not match result_states",
     )
     _require(
         not (complete and not_checked), "review_complete is true, but not_checked_ids is not empty"
@@ -866,6 +939,7 @@ def build_marker(review: dict[str, Any], run_id: str, run_attempt: str) -> str:
         **{key: review[key] for key in ID_GROUPS},
         "severity_counts": review["severity_counts"],
         "review_complete": review["review_complete"],
+        "justification": review["justification"]["decision"],
     }
     text = json.dumps(record, separators=(",", ":"), sort_keys=True)
     if "-->" in text or "--!>" in text or "\n" in text:
@@ -927,7 +1001,7 @@ def _our_comments(
     if truncated:
         raise Stop(
             1,
-            f"Blocked: {repo}#{number} has too many comments to find the review comment. "
+            f"Blocked: {repo}#{number} has too many comments to find the earlier review comments. "
             "Nothing is published.",
         )
     ours = []
@@ -1097,6 +1171,8 @@ def change_request_plan(states: list[str], drift: str) -> tuple[str, str]:
     """
     if "changes_required" in states:
         return "request", "the review accepted a P1 or P2 finding"
+    if "not_justified" in states:
+        return "keep", "this review stopped at stage 1, the justification stage"
     if "incomplete" in states:
         return "keep", "this review is incomplete"
     if drift:
@@ -1108,7 +1184,7 @@ def ci_approval_plan(states: list[str], drift: str) -> tuple[bool, str]:
     """Whether ``publish`` approves the waiting CI runs of the reviewed head, and why.
 
     An approval lets the code of a fork run in CI, so an open P1 or P2, an owner
-    question or an incomplete review leaves the runs to a maintainer.
+    question, a stop at stage 1 or an incomplete review leaves the runs to a maintainer.
     """
     if states != ["no_blocking_findings"]:
         return False, f"the result is {STATE_TITLES[states[0]]}"
@@ -1329,7 +1405,7 @@ def publish(
     if newer:
         return _report(
             0,
-            f"Skipped: a newer workflow run ({max(newer)}) published the review comment on "
+            f"Skipped: a newer workflow run ({max(newer)}) published a review comment on "
             f"{repo}#{number}. Nothing is published.",
         )
 
@@ -1344,18 +1420,13 @@ def publish(
         warning=warning,
     )
     pr_url = f"{server_url}/{repo}/pull/{number}"
-    # Update the oldest earlier comment in place, so the PR keeps one review comment.
-    target = ours[0][0] if ours else None
-    if target is not None:
-        method, path = "PATCH", f"repos/{repo}/issues/comments/{target}"
-    else:
-        method, path = "POST", f"repos/{repo}/issues/{number}/comments"
+    # Each run reviews the PR at another time, and often at another head, so it
+    # posts a new comment. An edit would keep the new result at the place and
+    # date of an earlier run, and GitHub sends no notification for an edit.
+    path = f"repos/{repo}/issues/{number}/comments"
     if dry_run_out is not None:
         # A new comment has no ID yet, so its check run links to the PR.
-        comment_url = f"{pr_url}#issuecomment-{target}" if target is not None else pr_url
-        check_run = review_check_run(
-            review, run_id=run_id, run_url=run_url, comment_url=comment_url
-        )
+        check_run = review_check_run(review, run_id=run_id, run_url=run_url, comment_url=pr_url)
         actions = {
             "change_request": change_request_plan(review["result_states"], drift)[0],
             "approve_ci_runs": ci_approval_plan(review["result_states"], drift)[0],
@@ -1364,7 +1435,7 @@ def publish(
         _write_json(
             dry_run_out,
             {
-                "comment": {"method": method, "path": path, "body": body},
+                "comment": {"method": "POST", "path": path, "body": body},
                 "check_run": check_run,
                 "actions": actions,
             },
@@ -1372,13 +1443,13 @@ def publish(
         return _report(0, f"Dry run: the requests are in {dry_run_out}. Nothing is posted.")
 
     try:
-        written = _gh_api(path, method=method, payload={"body": body})
+        written = _gh_api(path, method="POST", payload={"body": body})
     except GhError as exc:
         raise Stop(1, f"Blocked: {exc}. Nothing is posted again.") from exc
     # From here on, a failure must not report that this run changed no comment.
     _set_outputs(github_output, comment_written="true")
     comment_id = written.get("id") if isinstance(written, dict) else None
-    if type(comment_id) is not int or (target is not None and comment_id != target):
+    if type(comment_id) is not int:
         raise Stop(1, "Blocked: GitHub returned an unexpected comment ID. Check the PR by hand.")
     _verify_comment(repo, number, comment_id, body, reviewer_login)
     comment_url = f"{pr_url}#issuecomment-{comment_id}"
@@ -1388,9 +1459,8 @@ def publish(
         check_run,
         f"Review comment {comment_id} is posted, but the check run is not added.",
     )
-    action = "Posted" if target is None else "Updated"
     lines = [
-        f"{action} review comment {comment_id} on {repo}#{number} for head {head_sha}. "
+        f"Posted review comment {comment_id} on {repo}#{number} for head {head_sha}. "
         f"Added neutral check run {check_id}."
     ]
     # A failed action does not undo an earlier write or stop the next action.

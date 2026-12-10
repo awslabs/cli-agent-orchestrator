@@ -1484,6 +1484,60 @@ class TestInBandProviderError:
         assert result.status == TerminalStatus.COMPLETED
         assert result.last_message == refusal
 
+    def test_codex_daybreak_ownership_is_read_from_a_rendered_pane(self):
+        """A family told apart by its column (Codex ``content_filtered``) is judged on
+        a rendered pane read, never on the raw stream; other families keep the raw
+        buffer."""
+        refusal = "ⓘ This content can’t be shown\n  Apply for Daybreak: https://example.test"
+        rendered = f"› Audit auth\n{refusal}\n› "
+        create, send, delete, get_output, exit_cli, get_wd, wait, status = _patch_terminal_layer(
+            output=refusal
+        )
+        raw = MagicMock(side_effect=AssertionError("the raw stream must not decide"))
+        with (
+            create,
+            send,
+            delete,
+            get_output,
+            exit_cli,
+            wait,
+            status,
+            patch(f"{_MODULE}.terminal_service.get_output_context", raw, create=True),
+            patch(
+                f"{_MODULE}.terminal_service.get_rendered_output_context",
+                return_value=rendered,
+                create=True,
+            ) as rendered_read,
+        ):
+            with pytest.raises(StepExecutionError, match="content_filtered"):
+                asyncio.run(run_agent_step("codex", "dev", "x"))
+        rendered_read.assert_called_once_with("abc12345")
+        raw.assert_not_called()
+
+    def test_codex_daybreak_quoted_in_a_rendered_reply_is_an_answer(self):
+        refusal = "ⓘ This content can’t be shown"
+        rendered = f"› Quote it\n•\n  {refusal}\n› "
+        create, send, delete, get_output, exit_cli, get_wd, wait, status = _patch_terminal_layer(
+            output=refusal
+        )
+        with (
+            create,
+            send,
+            delete,
+            get_output,
+            exit_cli,
+            wait,
+            status,
+            patch(
+                f"{_MODULE}.terminal_service.get_rendered_output_context",
+                return_value=rendered,
+                create=True,
+            ),
+        ):
+            result = asyncio.run(run_agent_step("codex", "dev", "x"))
+        assert result.status == TerminalStatus.COMPLETED
+        assert result.last_message == refusal
+
     def test_missing_raw_context_degrades_to_completed(self):
         """Best-effort capture failures must not turn a would-match answer into a failure."""
         create, send, delete, get_output, exit_cli, get_wd, wait, status = _patch_terminal_layer(

@@ -176,11 +176,12 @@ if [ -d "$HOME_DIR" ] && [ -n "$(ls -A -- "$HOME_DIR" 2>/dev/null)" ] \
     refuse_home "it is not empty and holds no cao-window-install.json, so it is not a home this installer made; use an empty or new folder. Nothing was written"
 fi
 # What the last run asked for, read before this run writes its own manifest: the machine step below uses it.
-PREV_EXISTS=false PREV_LOCAL=false PREV_HOST=''
+PREV_EXISTS=false PREV_LOCAL=false PREV_HOST='' PREV_COPY=''
 if [ -f "$HOME_DIR/cao-window-install.json" ] && jq -e 'type == "object"' "$HOME_DIR/cao-window-install.json" >/dev/null 2>&1; then
     PREV_EXISTS=true
     PREV_LOCAL=$(jq -r 'if .local == true then "true" else "false" end' "$HOME_DIR/cao-window-install.json")
     PREV_HOST=$(jq -r 'if (.caoSshHost | type) == "string" then .caoSshHost else "" end' "$HOME_DIR/cao-window-install.json")
+    PREV_COPY=$(jq -r 'if (.appCopy | type) == "object" and (.appCopy.path | type) == "string" then .appCopy.path else "" end' "$HOME_DIR/cao-window-install.json")
 fi
 
 OS=$(uname -s)
@@ -215,15 +216,17 @@ fi
 # CAO.app is a clone of the Herdr app with its own name, so the app switcher, the Dock and Mission Control say CAO. It is
 # ours while its Info.plist carries $COPY_MARK_KEY, the Herdr version it was made from, or the bundle holds $COPY_MARKER_FILE
 # (app-copy.sh); a rerun rebuilds it when that version differs from the app's or the plist lost the key, or when the copy
-# is gone, and otherwise leaves it alone.
-COPY=''; COPY_BUILD=0; ICON_SRC=$HERE/assets/CAO.icns
+# is gone, and otherwise leaves it alone. Herdr's updater runs inside the copy and can swap the whole bundle for a stock
+# Herdr release: a bundle with Herdr's own id at the path the last install recorded as its copy is moved aside and rebuilt.
+# The updater's staged files next to the copy are moved aside too, or the next start of the copy would install them.
+COPY=''; COPY_BUILD=0; COPY_REPLACED=0; COPY_STAGED=0; ICON_SRC=$HERE/assets/CAO.icns
 if [ "$OS" = Darwin ] && [ "$NO_APP_COPY" = 0 ]; then
     [ -n "$APP_COPY_DIR" ] || APP_COPY_DIR=$HOME/Applications
     APP_COPY_DIR=$(canon "$APP_COPY_DIR")
     COPY=$APP_COPY_DIR/CAO.app
     [ -f "$APP/Contents/Info.plist" ] || die 2 "$APP is not a Herdr app bundle (it has no Contents/Info.plist), so no CAO.app can be made from it; pass --app PATH, or --no-app-copy to open the Herdr app itself"
     [ -f "$ICON_SRC" ] || die 2 "$ICON_SRC is missing from this example; nothing was written"
-    for tool in codesign xattr; do
+    for tool in codesign xattr chflags; do
         command -v "$tool" >/dev/null 2>&1 || die 3 "$tool is not on PATH, and CAO.app needs it (pass --no-app-copy to skip the copy)"
     done
     plist_has_tool || die 3 "PlistBuddy was not found (it is /usr/libexec/PlistBuddy on macOS), and CAO.app needs it (pass --no-app-copy to skip the copy)"
@@ -232,15 +235,19 @@ if [ "$OS" = Darwin ] && [ "$NO_APP_COPY" = 0 ]; then
         die 2 "refusing --app-copy-dir $APP_COPY_DIR: CAO.app would be, hold or lie inside the Herdr app ($APP_CANON); nothing was written"
     fi
     if [ -e "$COPY" ] || [ -L "$COPY" ]; then
-        app_copy_is_ours "$COPY" \
-            || die 2 "refusing to replace $COPY: it is not a copy this installer made (its Info.plist has no $COPY_MARK_KEY and it holds no $COPY_MARKER_FILE). Move it away or pass --app-copy-dir; nothing was written"
-        # A copy whose plist lost the key (an update changed it in place) records no version, so it is rebuilt.
-        recorded=$(app_copy_mark "$COPY" 2>/dev/null || true)
-        [ "$recorded" = "$APP_RAW" ] || COPY_BUILD=1
+        if app_copy_is_ours "$COPY"; then
+            # A copy whose plist lost the key records no version, so it is rebuilt.
+            app_copy_is_current "$COPY" "$APP_RAW" || COPY_BUILD=1
+        elif [ -n "$PREV_COPY" ] && [ "$PREV_COPY" = "$COPY" ] && app_copy_replaced "$COPY"; then
+            COPY_BUILD=1; COPY_REPLACED=1
+        else
+            die 2 "refusing to replace $COPY: it is not a copy this installer made (its Info.plist has no $COPY_MARK_KEY and it holds no $COPY_MARKER_FILE, and it is not a Herdr bundle at the path this home's last install recorded for its copy). Move it away or pass --app-copy-dir; nothing was written"
+        fi
     else
         COPY_BUILD=1
     fi
-    if [ "$COPY_BUILD" = 1 ]; then
+    ! app_copy_staged "$COPY" || COPY_STAGED=1
+    if [ "$COPY_BUILD" = 1 ] || [ "$COPY_STAGED" = 1 ]; then
         ac_d=$APP_COPY_DIR
         while [ ! -d "$ac_d" ]; do
             if [ -e "$ac_d" ] || [ -L "$ac_d" ]; then die 1 "$ac_d exists and is not a folder; nothing was written"; fi
@@ -253,13 +260,9 @@ fi
 # --- stage everything in a temp folder; write only at the end ---
 WORK=$(mktemp -d); STAGE=$WORK/stage
 OWN_TMP=
-# The folder a copy is built in. Only a folder of exactly this name, which this run made, is ever removed.
-APP_NEW=
-rm_app_new() {
-    case $APP_NEW in /*/.CAO-new.*.app) [ ! -e "$APP_NEW" ] || rm -r -- "$APP_NEW" ;; esac
-    APP_NEW=
-}
-trap 'rm -rf "$WORK"; [ -z "$OWN_TMP" ] || rm -f -- "$OWN_TMP"; rm_app_new' EXIT
+# APP_NEW (app-copy.sh) is the folder a copy is built in and APP_OLD the old copy while it is swapped out; app_copy_cleanup puts
+# the old one back or removes it, and removes only folders of exactly those names.
+trap 'rm -rf "$WORK"; [ -z "$OWN_TMP" ] || rm -f -- "$OWN_TMP"; app_copy_cleanup' EXIT
 trap 'exit 1' HUP INT TERM
 mkdir -p "$STAGE/layouts"
 
@@ -372,6 +375,12 @@ if [ -f "$STAGE/settings.json" ]; then
     fi
 fi
 
+# The launcher checks the copy before it opens it and rebuilds one the updater replaced; it does that with these two files,
+# so it needs nothing from this example's folder.
+if [ -n "$COPY" ]; then
+    mkdir -p "$STAGE/app-copy" && cp -- "$HERE/bin/app-copy.sh" "$STAGE/app-copy/app-copy.sh" && cp -- "$ICON_SRC" "$STAGE/app-copy/CAO.icns" \
+        || die 1 "cannot stage the launcher's copy of bin/app-copy.sh and the icon"
+fi
 fill_launcher "$HERE/bin/herdr-cao.in" "$WORK/launcher" "$OS" "$APP" "$HOME_DIR" "$CORE" "$COPY" || exit $?
 
 # Manifest: options and the SHA-256 of every file written. No timestamps, so a rerun is identical.
@@ -425,38 +434,26 @@ check_target "$BIN_DIR/$LAUNCHER_NAME"
 # --- write phase ---
 CHANGED=0
 # The app copy first: when it cannot be built nothing else is written. It is built next to its target, on the same
-# volume, so the clone is cheap and the move at the end is a rename; the old copy (ours, checked again here) goes only
-# when the new one is signed and verified.
+# volume, so the clone is cheap and the move at the end is a rename; the old copy (checked again here) goes only when the
+# new one is signed and verified: removed when it is ours, moved aside when the updater replaced it (app-copy.sh).
 if [ "$COPY_BUILD" = 1 ]; then
-    mkdir -p -- "$APP_COPY_DIR" || die 1 "cannot create $APP_COPY_DIR; nothing was written"
-    APP_NEW=$APP_COPY_DIR/.CAO-new.$$.app
-    # cp -c clones on APFS (59 MB shared with the Herdr app, not duplicated). A volume that cannot clone gets a plain copy.
-    if ! cp -cR "$APP" "$APP_NEW" 2>/dev/null; then
-        rm_app_new; APP_NEW=$APP_COPY_DIR/.CAO-new.$$.app
-        cp -R "$APP" "$APP_NEW" || die 1 "cannot copy $APP to $APP_NEW"
+    app_copy_build "$APP" "$COPY" "$ICON_SRC" "$APP_RAW" || exit 1
+    app_copy_place "$COPY" "$(date +%s)" || exit 1
+    CHANGED=1
+    if [ "$COPY_REPLACED" = 1 ]; then
+        echo "install: $COPY had been replaced by a Herdr update; moved that bundle to $AC_ASIDE and built $COPY again from $APP ($APP_RAW)"
+    else
+        echo "install: built $COPY from $APP ($APP_RAW)"
     fi
-    PLIST=$APP_NEW/Contents/Info.plist
-    plist_put "$PLIST" CFBundleName CAO && plist_put "$PLIST" CFBundleDisplayName CAO \
-        && plist_put "$PLIST" CFBundleIdentifier dev.herdr.app.cao && plist_put "$PLIST" CFBundleIconFile CAO.icns \
-        && plist_put "$PLIST" "$COPY_MARK_KEY" "$APP_RAW" || die 1 "cannot edit $PLIST"
-    # An icon named through an asset catalog would win over the file; Herdr 0.1.18 has none, a later one might.
-    plistbuddy -c "Delete :CFBundleIconName" "$PLIST" >/dev/null 2>&1 || true
-    mkdir -p -- "$APP_NEW/Contents/Resources" && cp -- "$ICON_SRC" "$APP_NEW/Contents/Resources/CAO.icns" || die 1 "cannot put the icon in $APP_NEW"
-    # The marker is written before the bundle is signed, so the signature covers it.
-    printf '%s\n' "$APP_RAW" > "$APP_NEW/$COPY_MARKER_FILE" || die 1 "cannot mark $APP_NEW as ours"
-    # The changed plist breaks the original signature; an ad-hoc one makes the bundle valid again (it has no Team ID, so
-    # Herdr's own entitlements and updater trust do not carry over; see the README).
-    xattr -cr "$APP_NEW" || die 1 "xattr -cr failed on $APP_NEW"
-    codesign --force --deep -s - "$APP_NEW" || die 1 "codesign could not sign $APP_NEW"
-    codesign -v "$APP_NEW" || die 1 "codesign could not verify $APP_NEW"
-    if [ -e "$COPY" ] || [ -L "$COPY" ]; then
-        app_copy_is_ours "$COPY" || die 1 "$COPY is no longer a copy this installer made; it was left in place"
-        rm -r -- "$COPY" || die 1 "cannot remove the old $COPY"
-    fi
-    mv -- "$APP_NEW" "$COPY" || die 1 "cannot move the new copy to $COPY"
-    APP_NEW=
-    CHANGED=1; echo "install: built $COPY from $APP ($APP_RAW)"
+    [ "$COPY_REPLACED" = 1 ] || [ -z "$AC_ASIDE" ] || echo "install: moved the files of a Herdr update staged next to $COPY to $AC_ASIDE"
+elif [ "$COPY_STAGED" = 1 ]; then
+    app_copy_set_aside "$COPY" "$(date +%s)" 0 || exit 1
+    CHANGED=1; echo "install: moved the files of a Herdr update staged next to $COPY to $AC_ASIDE, so the update does not replace the copy"
 fi
+# A copy that is already current keeps its flag: put it back when it was lost (this changes no file, so a rerun stays "up to date").
+[ -z "$COPY" ] || [ "$COPY_BUILD" = 1 ] || app_copy_lock "$COPY" || true
+# Folders a killed rebuild left next to the copy (app-copy.sh); the place step above has dealt with them when it ran.
+[ -z "$COPY" ] || [ "$COPY_BUILD" = 1 ] || AC_WHO=install app_copy_leftovers "$COPY"
 # The window's home is private to its owner whatever the umask: its manifest names the launcher and the core session
 # that uninstall acts on. It is made before anything is written into it and fixed on every run, so a home an earlier
 # run left readable by others is closed again even when nothing else changes. No "--" after the mode: macOS chmod
