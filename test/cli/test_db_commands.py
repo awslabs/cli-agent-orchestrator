@@ -76,6 +76,8 @@ def test_status_classifies_without_changing_file_or_lock(
     assert result.exit_code == 0, result.output
     data = json.loads(result.output)
     assert data["classification"] == classification
+    if layout in ("newer", "foreign"):
+        assert data["pending"] == []
     assert data["path"] == str(db_path)
     assert data["head"] == 1
     assert isinstance(data["records"], list)
@@ -130,6 +132,8 @@ def test_status_reports_unreadable_or_malformed_database(db_path, contents):
     data = json.loads(result.output)
     assert data["classification"] in ("foreign", "unreadable")
     assert data["error"]
+    assert "restore a known-good backup" in data["error"]
+    assert data["pending"] == []
     assert data["path"] == str(db_path)
 
 
@@ -165,6 +169,24 @@ def test_status_reports_living_recorded_pid(db_path, monkeypatch):
     data = json.loads(result.output)
     assert data["migration_lock_alive"] is True
     assert data["server_lock_alive"] is True
+
+
+def test_out_of_range_lock_pids_do_not_refuse_status(db_path, monkeypatch):
+    huge_pid = 10**30
+    lock = db_path.parent / constants.SCHEMA_MIGRATE_LOCK_NAME
+    lock.write_text(f"pid {huge_pid}, phase checking")
+    monkeypatch.setattr(
+        server_lock,
+        "read_holder",
+        lambda path: server_lock.ServerLockHolder(
+            pid=huge_pid, port=9889, started_at="today", version="v1"
+        ),
+    )
+    result = invoke("status", "--json")
+    assert result.exit_code == 0, result.output
+    data = json.loads(result.output)
+    assert data["migration_lock_alive"] is None
+    assert data["server_lock_alive"] is None
 
 
 def test_status_opens_sqlite_read_only(db_path, monkeypatch):
@@ -257,6 +279,8 @@ def test_moved_home_preserves_started_and_backup_table_references(db_path):
 
 
 def test_handmade_file_does_not_take_snapshot_slot(db_path):
+    with sqlite3.connect(db_path):
+        pass
     first, newest = snapshot(db_path, 1), snapshot(db_path, 2)
     first.parent.mkdir()
     first.write_text("first")
@@ -275,6 +299,8 @@ def test_handmade_file_does_not_take_snapshot_slot(db_path):
 
 
 def test_invalid_snapshot_timestamp_does_not_take_retention_slot(db_path):
+    with sqlite3.connect(db_path):
+        pass
     valid = snapshot(db_path, 1)
     valid.parent.mkdir()
     valid.write_text("valid")
@@ -291,9 +317,21 @@ def test_backups_apply_without_database_directory(tmp_path, monkeypatch):
     directory = tmp_path / "absent" / "db"
     monkeypatch.setattr(constants, "DATABASE_FILE", directory / "cao.db")
     result = invoke("backups", "--keep", "1", "--apply")
-    assert result.exit_code == 0, result.output
-    assert "no backups" in result.output
+    assert result.exit_code != 0
+    assert "database" in result.output.lower()
     assert not directory.exists()
+
+
+def test_backups_refuses_apply_without_database_even_if_snapshots_exist(db_path):
+    first, second = snapshot(db_path, 1), snapshot(db_path, 2)
+    first.parent.mkdir()
+    first.write_text("first")
+    second.write_text("second")
+    assert invoke("backups").exit_code == 0
+    result = invoke("backups", "--keep", "1", "--apply")
+    assert result.exit_code != 0
+    assert "database" in result.output.lower()
+    assert first.exists() and second.exists()
 
 
 def test_listing_backups_works_with_corrupt_database(db_path):
