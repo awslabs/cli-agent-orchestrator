@@ -79,7 +79,8 @@ first, then sessions and delegation, then the rest, and finally an end-to-end jo
 | 14 | [web-ui-tui-and-ag-ui](web-ui-tui-and-ag-ui.md) | phone agent screen, `/terminals/{id}/answer` | [Drive](web-ui-tui-and-ag-ui.md#how-to-drive-it) |
 | 15 | decisions | `cao decisions` | to come |
 | 16 | mcp-server-and-apps | `cao mcp-server` | to come |
-| 17 | journeys | end-to-end paths across areas: launch, delegate, get the result back | to come |
+| 17 | ci-risk-label | Informational classification of PR changed paths | [ci-risk-label.md](ci-risk-label.md) |
+| 18 | journeys | end-to-end paths across areas: launch, delegate, get the result back | to come |
 
 ## Adding an entry
 

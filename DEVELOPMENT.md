@@ -357,6 +357,17 @@ Create a pull request on GitHub. CI will automatically run tests and code qualit
 
 ## CI/CD
 
+### Informational PR risk label (step 7b)
+
+`scripts/risk_label.py` reads a JSON array of changed files from stdin; each file has
+`path`, `additions`, and `deletions` fields. It prints a JSON label with matched rules,
+then one human-readable line. CODEOWNERS-owned paths are `risk: high`; unowned sensitive
+paths or changes of at least 800 non-lockfile lines or 40 non-lockfile files are
+`risk: medium`; the rest are `risk: low`. The thresholds are placeholders pending
+the publish script's sensitive-path list. This label is informational, never a
+required check or merge blocker. PR 2 adds the trusted workflow that applies it.
+See [the CI risk-label feature map](docs/feature-map/ci-risk-label.md) for a local drive step.
+
 ### Comprehensive Workflow (`ci.yml`)
 
 Runs on pushes to `main`, PRs targeting `main`, and merge queue groups:
