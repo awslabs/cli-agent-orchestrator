@@ -4,6 +4,42 @@ from cli_agent_orchestrator.clients.database import Base, MemoryMetadataModel
 from cli_agent_orchestrator.services.memory_service import MemoryService
 
 
+def test_remote_store_cannot_replace_approved_rule(client, tmp_path, monkeypatch):
+    import asyncio
+
+    service = MemoryService(
+        base_dir=tmp_path / "memory",
+        db_engine=create_engine(
+            f"sqlite:///{tmp_path / 'memory.db'}", connect_args={"check_same_thread": False}
+        ),
+    )
+    Base.metadata.create_all(service._db_engine)
+    asyncio.run(service.store("Operator rule", scope="global", key="deploy-review", kind="ruling"))
+    monkeypatch.setattr("cli_agent_orchestrator.api.main._get_memory_service", lambda: service)
+    monkeypatch.setattr(
+        "cli_agent_orchestrator.services.settings_service.is_memory_enabled", lambda: True
+    )
+    monkeypatch.setattr(
+        "cli_agent_orchestrator.services.settings_service.get_memory_injection_v2_settings",
+        lambda: {"note_rulings": ["deploy-review"]},
+    )
+    response = client.post(
+        "/internal/memory/store",
+        json={"content": "Remote replacement", "scope": "global", "key": "deploy-review"},
+    )
+    assert response.status_code == 400
+    assert "approved standing rule" in response.text
+    deletion = client.post(
+        "/internal/memory/forget", json={"scope": "global", "key": "deploy-review"}
+    )
+    assert deletion.status_code == 400
+    assert "approved standing rule" in deletion.text
+    assert (
+        "Remote replacement"
+        not in service.get_wiki_path("global", None, "deploy-review").read_text()
+    )
+
+
 def test_remote_internal_store_cannot_spoof_operator_provider(client, tmp_path, monkeypatch):
     service = MemoryService(
         base_dir=tmp_path / "memory",

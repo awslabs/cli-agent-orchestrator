@@ -72,6 +72,176 @@ def _approved_rules(service, tmp_path, monkeypatch, approved):
     )
 
 
+def _approve(monkeypatch, *keys):
+    monkeypatch.setattr(
+        settings_service,
+        "get_memory_injection_v2_settings",
+        lambda: {
+            "note_rulings": list(keys),
+            "mode": "v2",
+            "lessons": False,
+            "budget_chars": {"codex": 3000, "default": 2400},
+            "pinned_rules": [],
+        },
+    )
+
+
+def test_approved_key_refuses_append_replace_and_normalized_alias(service, monkeypatch):
+    asyncio.run(
+        service.store("Operator decision", scope="global", key="deploy-review", kind="ruling")
+    )
+    _approve(monkeypatch, "deploy-review")
+    for key, kind in [("deploy-review", None), ("DEPLOY-REVIEW", "fact")]:
+        with pytest.raises(ValueError, match="approved standing rule"):
+            asyncio.run(service.store("Agent rewrite", scope="global", key=key, kind=kind))
+    assert "Agent rewrite" not in service.get_wiki_path("global", None, "deploy-review").read_text()
+    asyncio.run(service.store("Ordinary note", scope="global", key="unlisted"))
+
+
+def test_approved_key_refuses_restore_forget_and_other_scopes(service, monkeypatch, tmp_path):
+    monkeypatch.setattr(settings_service, "is_memory_auto_supersede_enabled", lambda: True)
+    monkeypatch.setattr(settings_service, "get_compile_mode", lambda: "append")
+    asyncio.run(service.store("Agent draft", scope="global", key="deploy-review", kind="ruling"))
+    revised = asyncio.run(service.store("Operator rule", scope="global", key="deploy-review"))
+    version = re.search(r"version='([^']+)'", revised.superseded[0].undo).group(1)
+    _approve(monkeypatch, "deploy-review")
+    with pytest.raises(ValueError, match="approved standing rule"):
+        asyncio.run(service.restore("deploy-review", scope="global", version=version))
+    with pytest.raises(ValueError, match="approved standing rule"):
+        asyncio.run(service.forget("deploy-review", scope="global"))
+    for scope, context in [
+        ("project", {"cwd": str(tmp_path)}),
+        ("session", {"session_name": "synthetic"}),
+        ("agent", {"agent_profile": "developer"}),
+    ]:
+        with pytest.raises(ValueError, match="approved standing rule"):
+            asyncio.run(
+                service.store(
+                    "Agent shadow",
+                    scope=scope,
+                    key="deploy-review",
+                    kind="ruling",
+                    terminal_context=context,
+                )
+            )
+    assert "Operator rule" in service.get_wiki_path("global", None, "deploy-review").read_text()
+
+
+def test_approved_key_cli_requires_flag(service, monkeypatch):
+    from cli_agent_orchestrator.cli.commands import memory as memory_command
+
+    _approve(monkeypatch, "deploy-review")
+    monkeypatch.setattr(memory_command, "_get_memory_service", lambda: service)
+    command = [
+        "store",
+        "Operator rule",
+        "--scope",
+        "global",
+        "--key",
+        "deploy-review",
+        "--kind",
+        "ruling",
+    ]
+    denied = CliRunner().invoke(memory_command.memory, command)
+    assert denied.exit_code != 0 and "approved standing rule" in denied.output
+    permitted = CliRunner().invoke(memory_command.memory, command + ["--approved-rule"])
+    assert permitted.exit_code == 0, permitted.output
+
+
+def test_mcp_append_to_approved_key_is_refused(service, monkeypatch):
+    from cli_agent_orchestrator.mcp_server import server
+
+    asyncio.run(service.store("Operator rule", scope="global", key="deploy-review", kind="ruling"))
+    _approve(monkeypatch, "deploy-review")
+    monkeypatch.setattr(
+        "cli_agent_orchestrator.services.memory_service.MemoryService", lambda: service
+    )
+    monkeypatch.setattr(server, "_get_terminal_context_from_env", lambda: None)
+    tool = getattr(server.memory_store, "fn", server.memory_store)
+    result = asyncio.run(
+        tool(
+            content="MCP rewrite",
+            scope="global",
+            key="deploy-review",
+            memory_type="project",
+            tags="",
+            kind=None,
+        )
+    )
+    assert result["success"] is False
+    assert "approved standing rule" in result["error"]
+    assert "MCP rewrite" not in service.get_wiki_path("global", None, "deploy-review").read_text()
+
+
+def test_mcp_restore_of_approved_key_is_refused(service, monkeypatch):
+    from cli_agent_orchestrator.mcp_server import server
+
+    monkeypatch.setattr(settings_service, "is_memory_auto_supersede_enabled", lambda: True)
+    monkeypatch.setattr(settings_service, "get_compile_mode", lambda: "append")
+    asyncio.run(service.store("Agent draft", scope="global", key="deploy-review", kind="ruling"))
+    revised = asyncio.run(service.store("Operator rule", scope="global", key="deploy-review"))
+    version = re.search(r"version='([^']+)'", revised.superseded[0].undo).group(1)
+    _approve(monkeypatch, "deploy-review")
+    monkeypatch.setattr(
+        "cli_agent_orchestrator.services.memory_service.MemoryService", lambda: service
+    )
+    monkeypatch.setattr(server, "_get_terminal_context_from_env", lambda: None)
+    tool = getattr(server.memory_restore, "fn", server.memory_restore)
+    result = asyncio.run(tool(key="deploy-review", scope="global", version=version))
+    assert result["success"] is False
+    assert "approved standing rule" in result["error"]
+
+
+def test_approved_key_refuses_background_compilation(service, monkeypatch):
+    from cli_agent_orchestrator.services import wiki_compiler
+
+    asyncio.run(service.store("Operator rule", scope="global", key="deploy-review", kind="ruling"))
+    original = service.get_wiki_path("global", None, "deploy-review").read_text()
+    _approve(monkeypatch, "deploy-review")
+
+    async def reject_compile(*args, **kwargs):
+        raise AssertionError("approved note should not reach the model")
+
+    monkeypatch.setattr(wiki_compiler, "compile", reject_compile)
+    result = asyncio.run(
+        service._run_background_compile(
+            scope="global",
+            scope_id=None,
+            key="deploy-review",
+            new_entry="Agent rewrite",
+            pre_append_content=original,
+            newest_entry_at=None,
+            fallback_updated_at=None,
+            expected_content=original,
+            provider_hint=None,
+        )
+    )
+    assert result == "stale"
+    assert service.get_wiki_path("global", None, "deploy-review").read_text() == original
+
+
+def test_approved_key_only_pins_global_scope(service, tmp_path, monkeypatch):
+    asyncio.run(
+        service.store(
+            "Project shadow",
+            scope="project",
+            key="deploy-review",
+            kind="ruling",
+            terminal_context={"cwd": str(tmp_path)},
+        )
+    )
+    assert "Project shadow" not in _approved_rules(
+        service, tmp_path, monkeypatch, ["deploy-review"]
+    )
+    _approve(monkeypatch)
+    asyncio.run(
+        service.store("Global operator rule", scope="global", key="deploy-review", kind="ruling")
+    )
+    rules = _approved_rules(service, tmp_path, monkeypatch, ["deploy-review"])
+    assert "Global operator rule" in rules
+    assert "Project shadow" not in rules
+
+
 def test_approved_keys_pin_agent_ruling_only_while_listed(service, tmp_path, monkeypatch):
     asyncio.run(
         service.store(
@@ -503,6 +673,7 @@ def test_ruling_from_cli_pin_end_to_end(service, tmp_path, monkeypatch):
             scope="global",
             key="cli-ruling",
             kind="ruling",
+            _approved_rule=True,
         )
     )
     asyncio.run(

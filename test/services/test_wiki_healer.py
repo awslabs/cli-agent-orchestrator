@@ -25,7 +25,7 @@ import pytest
 from sqlalchemy import create_engine
 
 from cli_agent_orchestrator.clients.database import Base, MemoryMetadataModel
-from cli_agent_orchestrator.services import audit_log, wiki_healer
+from cli_agent_orchestrator.services import audit_log, settings_service, wiki_healer
 from cli_agent_orchestrator.services.memory_service import MemoryService
 from cli_agent_orchestrator.services.wiki_healer import (
     STALE_CLAIM_PRESTRIP_PARAGRAPH_MAX_BYTES,
@@ -218,6 +218,25 @@ class TestDryRun:
 
 
 class TestOrphanFix:
+    def test_approved_key_is_not_healed(self, svc, audit_base, monkeypatch):
+        wiki_path = _make_orphan(svc, "listed-orphan")
+        monkeypatch.setattr(
+            settings_service,
+            "get_memory_injection_v2_settings",
+            lambda: {"note_rulings": ["listed-orphan"]},
+        )
+        report = _run(
+            heal(
+                [_make_issue(issue_type="orphan_page", key="listed-orphan")],
+                scope="global",
+                scope_id=None,
+                apply=True,
+                svc=svc,
+            )
+        )
+        assert wiki_path.exists()
+        assert report.actions[0].status == "skipped"
+
     def test_orphan_applied_deletes_everything(self, svc, audit_base):
         wiki_path = _make_orphan(svc, "stale-orphan")
         assert wiki_path.exists()

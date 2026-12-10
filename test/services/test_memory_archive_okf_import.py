@@ -13,6 +13,7 @@ import pytest
 from sqlalchemy import create_engine
 
 from cli_agent_orchestrator.clients.database import Base, MemoryMetadataModel
+from cli_agent_orchestrator.services import settings_service
 from cli_agent_orchestrator.services.memory_archive.okf import OkfArchiveBackend
 from cli_agent_orchestrator.services.memory_service import MemoryService
 
@@ -51,6 +52,21 @@ def _write_topic(bundle, key, body, fm_extra="", fm_type="reference"):
         f"---\n{type_line}title: {key}\n{fm_extra}---\n\n# {key}\n\n{body}\n",
         encoding="utf-8",
     )
+
+
+def test_import_rejects_approved_key_even_on_replace(svc, backend, bundle, monkeypatch):
+    _run(svc.store("Operator rule", scope="global", key="deploy-review", kind="ruling"))
+    _write_topic(bundle, "deploy-review", "Imported rewrite")
+    monkeypatch.setattr(
+        settings_service,
+        "get_memory_injection_v2_settings",
+        lambda: {"note_rulings": ["deploy-review"]},
+    )
+    for policy in ("skip", "merge", "replace"):
+        for dry_run in (False, True):
+            report = backend.import_bundle(bundle, "global", policy, dry_run)
+            assert report.rejected == 1
+    assert "Operator rule" in svc.get_wiki_path("global", None, "deploy-review").read_text()
 
 
 def _stored_text(svc, key, scope="global", scope_id=None):
