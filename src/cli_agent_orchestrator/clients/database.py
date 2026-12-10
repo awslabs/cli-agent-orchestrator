@@ -1366,6 +1366,8 @@ def guard_engine(target_engine):
     from cli_agent_orchestrator import constants
     from cli_agent_orchestrator.clients.schema_migrations import require_writable
 
+    if target_engine is not engine and target_engine.url.database in (None, ":memory:"):
+        return
     event.listen(
         target_engine,
         "checkout",

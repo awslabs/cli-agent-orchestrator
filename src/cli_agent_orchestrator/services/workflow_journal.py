@@ -314,15 +314,13 @@ def _connect() -> sqlite3.Connection:
     so this is this module's one interpolated statement and its source must
     stay a trusted constant.
     """
-    from cli_agent_orchestrator.clients.schema_migrations import (
-        connect_checked,
-        require_writable_path,
-    )
-
-    require_writable_path()
     from cli_agent_orchestrator.clients.database import (
         _migrate_workflow_run,
         _migrate_workflow_run_step,
+    )
+    from cli_agent_orchestrator.clients.schema_migrations import (
+        connect_checked,
+        require_writable_path,
     )
     from cli_agent_orchestrator.constants import (
         DATABASE_FILE,
@@ -332,6 +330,7 @@ def _connect() -> sqlite3.Connection:
     path = str(DATABASE_FILE)  # read at call time, never cached (BR-5)
     needs_migration = path not in _MIGRATED_PATHS
     if needs_migration:
+        require_writable_path()
         _migrate_workflow_run()
         _migrate_workflow_run_step()
     # The caller owns the connection and closes it (closing_transaction); until it is
@@ -1454,20 +1453,19 @@ def _connect_event() -> sqlite3.Connection:
     what makes NFR-PERF-1-T pass. The migrators are imported lazily inside the
     function (mirrors ``_connect``'s lazy import) to avoid an import cycle.
     """
-    from cli_agent_orchestrator.clients.schema_migrations import (
-        connect_checked,
-        require_writable_path,
-    )
-
-    require_writable_path()
     from cli_agent_orchestrator.clients.database import (
         _migrate_workflow_run_event,
         _migrate_workflow_run_seq,
+    )
+    from cli_agent_orchestrator.clients.schema_migrations import (
+        connect_checked,
+        require_writable_path,
     )
     from cli_agent_orchestrator.constants import DATABASE_FILE
 
     path = str(DATABASE_FILE)
     if path not in _event_migrated_paths:
+        require_writable_path()
         _migrate_workflow_run_event()
         _migrate_workflow_run_seq()
         _event_migrated_paths.add(path)

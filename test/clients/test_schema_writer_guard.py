@@ -86,6 +86,42 @@ def test_memory_store_refuses_before_creating_file(versioned_db, tmp_path):
     assert not list(memory_dir.rglob("*.md")) if memory_dir.exists() else True
 
 
+def test_memory_store_checks_injected_engine_path(versioned_db, tmp_path, monkeypatch):
+    _stamp_future(versioned_db)
+    before = hashlib.sha256(versioned_db.read_bytes()).digest()
+    monkeypatch.setattr(constants, "DATABASE_FILE", tmp_path / "other.db")
+    engine = create_engine(f"sqlite:///{versioned_db}")
+    memory_dir = tmp_path / "wiki"
+    try:
+        service = MemoryService(base_dir=memory_dir, db_engine=engine)
+        with pytest.raises(schema_migrations.SchemaTooNewError, match="upgrade CAO"):
+            asyncio.run(service.store("Important note", scope="global", key="important-note"))
+        assert not list(memory_dir.rglob("*.md")) if memory_dir.exists() else True
+        assert hashlib.sha256(versioned_db.read_bytes()).digest() == before
+    finally:
+        engine.dispose()
+
+
+def test_in_memory_engine_ignores_unrelated_file_version(versioned_db, tmp_path):
+    _stamp_future(versioned_db)
+    before = hashlib.sha256(versioned_db.read_bytes()).digest()
+    engine = create_engine("sqlite://")
+    database.guard_engine(engine)
+    service = MemoryService(base_dir=tmp_path / "wiki", db_engine=engine)
+    wiki_path = service.get_wiki_path("global", None, "preserved")
+    wiki_path.parent.mkdir(parents=True, exist_ok=True)
+    wiki_path.write_text("Important note")
+    try:
+        with engine.connect() as connection:
+            connection.execute(text("SELECT 1"))
+        result = asyncio.run(service.forget("preserved", scope="global", target="native"))
+        assert bool(result)
+        assert not wiki_path.exists()
+        assert hashlib.sha256(versioned_db.read_bytes()).digest() == before
+    finally:
+        engine.dispose()
+
+
 def test_local_gateway_refuses_before_creating_file(versioned_db, tmp_path, monkeypatch):
     monkeypatch.delenv("CAO_MEMORY_API_URL", raising=False)
     _stamp_future(versioned_db)
@@ -184,6 +220,26 @@ def test_guard_uses_classifier_refusal_and_preserves_sqlite_errors(versioned_db,
             schema_migrations.require_writable(connection, versioned_db)
 
 
+def test_checked_raw_connection_closes_on_refusal(versioned_db, monkeypatch):
+    _stamp_future(versioned_db)
+    real_connect = sqlite3.connect
+    opened = []
+
+    def recording_connect(*args, **kwargs):
+        connection = real_connect(*args, **kwargs)
+        opened.append(connection)
+        return connection
+
+    monkeypatch.setattr(schema_migrations.sqlite3, "connect", recording_connect)
+    before = hashlib.sha256(versioned_db.read_bytes()).digest()
+    with pytest.raises(schema_migrations.SchemaTooNewError):
+        schema_migrations.connect_checked(versioned_db)
+    assert len(opened) == 1
+    with pytest.raises(sqlite3.ProgrammingError):
+        opened[0].execute("SELECT 1")
+    assert hashlib.sha256(versioned_db.read_bytes()).digest() == before
+
+
 def test_rerunnable_started_is_allowed(versioned_db):
     with sqlite3.connect(versioned_db) as connection:
         connection.execute("UPDATE cao_schema_migrations SET state='started', applied_at=NULL")
@@ -276,3 +332,24 @@ def test_cli_refuses_all_subcommands_but_allows_help(versioned_db):
         assert "Traceback" not in result.output
         assert hashlib.sha256(versioned_db.read_bytes()).digest() == before
     assert CliRunner().invoke(memory, ["list", "--help"]).exit_code == 0
+
+
+def test_cli_maps_interrupted_migration_to_click_exception(versioned_db, monkeypatch):
+    from click.testing import CliRunner
+
+    from cli_agent_orchestrator.cli.commands.memory import memory
+
+    second = schema_migrations.Migration(2, "unfinished", lambda connection: None, True, False)
+    monkeypatch.setattr(schema_migrations, "MIGRATIONS", (*schema_migrations.MIGRATIONS, second))
+    monkeypatch.setattr(schema_migrations, "HEAD", 2)
+    with sqlite3.connect(versioned_db) as connection:
+        connection.execute(
+            "INSERT INTO cao_schema_migrations VALUES "
+            "(2, 'unfinished', 'started', 'future', 'now', NULL, 'backup.db')"
+        )
+    before = hashlib.sha256(versioned_db.read_bytes()).digest()
+    result = CliRunner().invoke(memory, ["list"])
+    assert result.exit_code == 1
+    assert "Migration 2 was interrupted" in result.output
+    assert "Traceback" not in result.output
+    assert hashlib.sha256(versioned_db.read_bytes()).digest() == before

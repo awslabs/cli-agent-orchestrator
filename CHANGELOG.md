@@ -7,8 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-- Check the schema version before direct database writes from the CLI, gateway,
-  memory service, journal and ORM; refuse older processes after a later upgrade.
+- **Writers check the schema version** (#775). Direct database writes from the CLI,
+  gateway, memory service, journal and ORM refuse older processes after a later upgrade.
 
 - **`cao-runner` stops cleanly on SIGTERM and SIGINT** (#745). It removes its ready file at
   once, takes no new call, closes the hub connection with code 1001 (at most 5 s) and exits 0,

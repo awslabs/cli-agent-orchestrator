@@ -19,7 +19,6 @@ logger = logging.getLogger(__name__)
 
 
 def _get_memory_service() -> MemoryService:
-    _require_schema()
     return MemoryService()
 
 
@@ -91,7 +90,6 @@ def repair_cmd(do_apply, receipt_id):
 
     Reconciles the surviving canonical topics. Dry-run unless --apply.
     """
-    _require_schema()
     from cli_agent_orchestrator.services.memory_reconciliation import (
         MemoryReconciliationError,
         MemoryReconciliationService,
@@ -136,7 +134,6 @@ def repair_cmd(do_apply, receipt_id):
 
 def _vault_config():
     """Load the configured release-one vault or fail with a CLI-visible error."""
-    _require_schema()
     from cli_agent_orchestrator.services.settings_service import get_vault_config
 
     try:
@@ -335,7 +332,6 @@ def vault_scan(fingerprints, dry_run):
 )
 def vault_reconcile(do_apply, out_format):
     """Reconcile scanned vault notes into derived state."""
-    _require_schema()
     from cli_agent_orchestrator.services.vault.reconcile import reconcile
 
     _config, configured_vault = _configured_vault()
@@ -355,7 +351,6 @@ def vault_rebuild(do_apply):
 
     Requires --apply; vault access counts reset by design.
     """
-    _require_schema()
     from cli_agent_orchestrator.services.vault.reconcile import rebuild
 
     if not do_apply:
@@ -1279,7 +1274,6 @@ def promote_cmd(agent_name, do_apply, min_recalls, profile_path):
         PromotionService,
     )
 
-    _require_schema()
     target = profile_path if profile_path is not None else _resolve_profile_path(agent_name)
     if not target.is_file():
         raise click.ClickException(f"Profile file not found: {target}")
@@ -1328,7 +1322,6 @@ def promote_cmd(agent_name, do_apply, min_recalls, profile_path):
 
 
 def _relationship_service():
-    _require_schema()
     from cli_agent_orchestrator.services.memory_relationship_service import (
         MemoryRelationshipService,
     )

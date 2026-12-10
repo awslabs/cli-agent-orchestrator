@@ -542,7 +542,7 @@ def test_a_failing_pragma_closes_the_connection_and_propagates(
     monkeypatch.setattr(workflow_journal.sqlite3, "connect", connect)
     with pytest.raises(sqlite3.OperationalError, match="simulated pragma failure"):
         _connect()
-    assert len(opened) == 2
+    assert len(opened) == 1
     for connection in opened:
         with pytest.raises(sqlite3.ProgrammingError):
             connection.execute("SELECT 1")
