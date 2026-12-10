@@ -104,8 +104,24 @@ def test_bad_memory_pack_is_rejected_before_spawning(client, route):
 
 def test_reuse_rejects_memory_pack_before_running_step(client):
     from cli_agent_orchestrator.api import main
+    from cli_agent_orchestrator.models.terminal import AgentStepResult, TerminalStatus
 
-    with patch.object(main, "run_agent_step", new_callable=AsyncMock) as run_step:
+    step_result = AgentStepResult(
+        terminal_id="abcd5678", last_message="done", status=TerminalStatus.COMPLETED
+    )
+    with (
+        patch(
+            "cli_agent_orchestrator.services.settings_service.is_memory_enabled", return_value=True
+        ),
+        patch(
+            "cli_agent_orchestrator.services.settings_service.is_memory_briefing_enabled",
+            return_value=True,
+        ),
+        patch(
+            "cli_agent_orchestrator.services.memory_gateway.remote_memory_url", return_value=None
+        ),
+        patch.object(main, "run_agent_step", new=AsyncMock(return_value=step_result)) as run_step,
+    ):
         response = client.post(
             "/terminals/run-step",
             json={
