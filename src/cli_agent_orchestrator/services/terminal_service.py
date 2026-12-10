@@ -3821,9 +3821,17 @@ async def _create_terminal_unguarded(
             _close_launch_if_row_gone_best_effort(launch_record_id)
         if sync_init_waiter is not None:
             sync_init_waiter.settle()
+        if memory_pack is not None:
+            from cli_agent_orchestrator.services.memory_briefing import persist_briefing_record
+
+            persist_briefing_record(terminal_id)
         return terminal
 
     except Exception as e:
+        if terminal_id is not None:
+            from cli_agent_orchestrator.services.memory_briefing import discard_briefing_block
+
+            discard_briefing_block(terminal_id)
         # A delegation-ceiling refusal (#948, Steps 0c/0d) is raised before
         # anything is allocated: the launch was refused, not attempted.
         _bind_decision_launch(
@@ -6358,7 +6366,11 @@ def get_terminal(terminal_id: str) -> Dict:
             "provider": metadata["provider"],
             "session_name": metadata["tmux_session"],
             "agent_profile": metadata["agent_profile"],
-            "memory_briefing": metadata.get("memory_briefing"),
+            **(
+                {"memory_briefing": metadata["memory_briefing"]}
+                if metadata.get("memory_briefing") is not None
+                else {}
+            ),
             "model": metadata.get("model"),
             "model_honored": metadata.get("model_honored"),
             "ephemeral": metadata.get("ephemeral", False),

@@ -31,13 +31,17 @@ Set `memory.briefing.enabled` to `true` in CAO settings to opt in (default:
 up to eight one-line reference hooks in its **first message only**, alongside
 ordinary startup memory. Omitting `memory` leaves existing startup behavior
 unchanged. Keys are resolved under the **worker's**, not the caller's, scope
-visibility; unavailable and inaccessible keys both appear as
+visibility and the same injection eligibility as ordinary startup memory;
+unavailable and inaccessible keys both appear as
 `{"key": "...", "reason": "unavailable"}` in `memory_briefing.dropped`.
+Keys are normalized before lookup, and visible keys beyond the eight-hook
+limit appear in `dropped` with reason `over_limit`.
 
 At most ten keys and a 200-character query are accepted. The result and the
 worker's terminal record contain only briefed key/scope pairs, dropped key/reason
-pairs and a digest, not note bodies. The `memory.enabled` switch takes precedence;
-remote placement and remote memory owners do not support a pack. `access` currently
+pairs and a digest of note identities and versions, not note bodies. Without an
+explicit pack, API responses omit `memory_briefing`. The `memory.enabled` switch
+takes precedence; remote placement and remote memory owners do not support a pack. `access` currently
 accepts only `read_write`; `read_only` remains a follow-up. A separate follow-up
 adds a content-free receipt of worker memory writes to result paths.
 

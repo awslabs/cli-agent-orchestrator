@@ -3094,12 +3094,17 @@ def _assign_impl(
             **claim_kwargs,
         )
 
+        briefing_record = None
+        if memory is not None:
+            try:
+                briefing_record = _get_briefing_record(terminal_id)
+            except Exception:
+                logger.warning("Assignment briefing read unavailable for terminal %s", terminal_id)
+
         return {
             "success": True,
             "terminal_id": terminal_id,
-            **(
-                {"memory_briefing": _get_briefing_record(terminal_id)} if memory is not None else {}
-            ),
+            **({"memory_briefing": briefing_record} if briefing_record is not None else {}),
             "message": _append_decision_note(
                 (
                     f"Task assigned to {agent_profile} (terminal: {terminal_id}). "

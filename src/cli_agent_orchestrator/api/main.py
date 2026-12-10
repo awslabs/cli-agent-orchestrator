@@ -899,7 +899,7 @@ class RunStepResponse(BaseModel):
         ),
     )
     last_message: str
-    memory_briefing: Optional[dict] = None
+    memory_briefing: Optional[dict] = Field(default=None, exclude_if=lambda value: value is None)
     status: str
     torn_down: bool = Field(
         default=False,

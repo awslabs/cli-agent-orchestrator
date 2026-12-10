@@ -23,7 +23,6 @@ def discard_briefing_block(terminal_id: str) -> None:
 async def attach_briefing(terminal_id: str, pack: Mapping[str, Any]) -> dict[str, Any]:
     """Resolve once before first delivery and persist only key/scope/digest metadata."""
     from cli_agent_orchestrator.clients.database import (
-        MemoryBriefingRecordModel,
         SessionLocal,
         TerminalModel,
     )
@@ -37,14 +36,33 @@ async def attach_briefing(terminal_id: str, pack: Mapping[str, Any]) -> dict[str
         )
         if count != 1:
             raise ValueError("worker memory context unavailable")
-        db.add(MemoryBriefingRecordModel(terminal_id=terminal_id, record_json=json.dumps(record)))
         db.commit()
     if block:
         _pending_blocks[terminal_id] = block
     return record
 
 
+def persist_briefing_record(terminal_id: str) -> None:
+    from cli_agent_orchestrator.clients.database import (
+        MemoryBriefingRecordModel,
+        SessionLocal,
+        TerminalModel,
+    )
+
+    with SessionLocal() as db:
+        terminal = db.get(TerminalModel, terminal_id)
+        if terminal is not None and terminal.memory_briefing_json is not None:
+            db.add(
+                MemoryBriefingRecordModel(
+                    terminal_id=terminal_id, record_json=terminal.memory_briefing_json
+                )
+            )
+            db.commit()
+
+
 def validate_memory_pack(pack: Mapping[str, Any]) -> dict[str, Any]:
+    from cli_agent_orchestrator.services.memory_service import normalize_memory_key
+
     if not isinstance(pack, dict) or set(pack) - {"keys", "query", "access"}:
         raise ValueError("memory accepts only keys, query and access")
     keys = pack.get("keys", [])
@@ -66,7 +84,11 @@ def validate_memory_pack(pack: Mapping[str, Any]) -> dict[str, Any]:
         raise ValueError("memory.query must be at most 200 characters")
     if access != "read_write":
         raise ValueError("memory.access only supports read_write; read_only is not yet available")
-    return {"keys": keys, "query": query, "access": access}
+    try:
+        normalized_keys = [normalize_memory_key(key)[:60] for key in keys]
+    except ValueError as exc:
+        raise ValueError("memory.keys must contain valid keys") from exc
+    return {"keys": normalized_keys, "query": query, "access": access}
 
 
 def check_memory_pack(pack: Mapping[str, Any], *, target_host: str | None = None) -> dict[str, Any]:
@@ -134,6 +156,8 @@ def resolve_memory_pack(
         )
         if match is None:
             dropped.append({"key": key, "reason": UNAVAILABLE})
+        elif len(selected) >= 8:
+            dropped.append({"key": key, "reason": "over_limit"})
         elif (match.scope, match.scope_id, match.key) not in {
             (item.scope, item.scope_id, item.key) for item in selected
         }:
@@ -210,11 +234,9 @@ async def prepare_briefing(terminal_id: str, pack: Mapping[str, Any]) -> tuple[s
                 scope_id = service.resolve_scope_id("project", context)
             return (item.key, item.scope, scope_id, getattr(item, "source_kind", "native"))
 
-        identities = {
-            identity(item) for item in available
-        }
+        identities = {identity(item) for item in available}
         with SessionLocal() as db:
-            metadata = {
+            metadata: dict[Any, Any] = {
                 (row.key, row.scope, row.scope_id, row.source_kind): row
                 for row in db.query(MemoryMetadataModel)
                 .filter(MemoryMetadataModel.key.in_({identity[0] for identity in identities}))
@@ -246,6 +268,16 @@ async def prepare_briefing(terminal_id: str, pack: Mapping[str, Any]) -> tuple[s
         if selected
         else ""
     )
-    digest = hashlib.sha256(block.encode("utf-8")).hexdigest()
+    versions = [
+        (
+            item.key,
+            item.scope,
+            _injection_scope_id(item),
+            getattr(item, "source_kind", "native"),
+            item.updated_at.isoformat() if getattr(item, "updated_at", None) else None,
+        )
+        for item in selected
+    ]
+    digest = hashlib.sha256(json.dumps(versions, sort_keys=True).encode("utf-8")).hexdigest()
     result = {"briefed": briefed, "dropped": dropped, "digest": digest}
     return block, result
