@@ -3867,6 +3867,12 @@ async def _create_terminal_unguarded(
             if sync_init_waiter is not None:
                 sync_init_waiter.settle(e)
         raise
+    except BaseException:
+        if terminal_id is not None and memory_pack is not None:
+            from cli_agent_orchestrator.services.memory_briefing import discard_briefing_block
+
+            discard_briefing_block(terminal_id)
+        raise
     finally:
         # Every exit, including cancellation, settles the waiter so no replay
         # can wait forever on a create that is no longer running.

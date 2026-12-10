@@ -111,23 +111,12 @@ def check_memory_pack(pack: Mapping[str, Any], *, target_host: str | None = None
 
 
 def _visible(memory: Any, context: Mapping[str, Any]) -> bool:
-    from cli_agent_orchestrator.services.vault.reader import MEMORY_MANAGER_PROFILE
-
     scope = memory.scope
-    if context.get("agent_profile") == MEMORY_MANAGER_PROFILE and scope not in (
-        "session",
-        "project",
-        "global",
-    ):
-        return False
-    if scope in ("global", "federated"):
+    if scope == "global":
         return True
     if scope == "session":
         session_name = context.get("session_name")
         return session_name is not None and bool(memory.scope_id == session_name)
-    if scope == "agent":
-        profile = context.get("agent_profile")
-        return profile is not None and bool(memory.scope_id == profile)
     if scope == "project":
         from cli_agent_orchestrator.services.memory_service import MemoryService
 

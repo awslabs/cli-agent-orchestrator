@@ -93,10 +93,23 @@ def test_real_store_superseded_key_is_unavailable(tmp_path, monkeypatch, isolate
 
 @pytest.mark.parametrize("selection", ["key", "query"])
 def test_real_vault_noninjectable_key_is_unavailable(tmp_path, monkeypatch, selection):
+    from cli_agent_orchestrator.clients.database import TerminalModel
     from cli_agent_orchestrator.services import settings_service
 
     monkeypatch.setattr(tempfile, "tempdir", str(tmp_path.parent))
-    service, _session_factory, _vault_root, config = _injectable_renderer(tmp_path, monkeypatch)
+    service, session_factory, _vault_root, config = _injectable_renderer(tmp_path, monkeypatch)
+    with session_factory() as session:
+        session.add(
+            TerminalModel(
+                id="worker",
+                tmux_session="renderer-session",
+                tmux_window="worker",
+                provider="claude_code",
+                agent_profile="developer",
+                working_directory=str(tmp_path / "project"),
+            )
+        )
+        session.commit()
     vault = config.vaults[0]
     mappings = [mapping.model_copy(update={"inject": False}) for mapping in vault.mappings]
     disabled = config.model_copy(
@@ -109,6 +122,45 @@ def test_real_vault_noninjectable_key_is_unavailable(tmp_path, monkeypatch, sele
     assert record["briefed"] == []
     if selection == "key":
         assert record["dropped"] == [{"key": "design", "reason": "unavailable"}]
+
+
+@pytest.mark.parametrize("scope", ["agent", "federated"])
+@pytest.mark.parametrize("selection", ["key", "query"])
+def test_worker_agent_and_federated_scopes_never_hook(tmp_path, monkeypatch, scope, selection):
+    service, context = _service(tmp_path, monkeypatch)
+    asyncio.run(
+        service.store(
+            content="ALPHA_SCOPE_NOINJECT note",
+            scope=scope,
+            memory_type="reference",
+            key="scope-plan",
+            terminal_context=context,
+        )
+    )
+    request = {"keys": ["scope-plan"]} if selection == "key" else {"query": "ALPHA_SCOPE_NOINJECT"}
+    block, record = _prepare(service, request)
+    assert "ALPHA_SCOPE_NOINJECT" not in block
+    assert record["briefed"] == []
+    if selection == "key":
+        assert record["dropped"] == [{"key": "scope-plan", "reason": "unavailable"}]
+
+
+def test_real_store_query_refuses_worker_agent_scope_at_loader(tmp_path, monkeypatch):
+    service, context = _service(tmp_path, monkeypatch)
+    asyncio.run(
+        service.store(
+            content="ALPHA_AGENT_QUERY note",
+            scope="agent",
+            memory_type="reference",
+            key="agent-plan",
+            terminal_context=context,
+        )
+    )
+    with patch.object(service, "get_memory_context", wraps=service.get_memory_context) as loader:
+        block, record = _prepare(service, {"query": "ALPHA_AGENT_QUERY"})
+    assert loader.call_args.kwargs["include_agent_scope"] is False
+    assert "ALPHA_AGENT_QUERY" not in block
+    assert record["briefed"] == []
 
 
 def test_overflow_keys_are_reported():
@@ -415,6 +467,42 @@ async def test_failed_create_discards_pending_briefing(create_mocks):
             RuntimeError("failed init")
         )
         with pytest.raises(RuntimeError, match="failed init"):
+            await terminal_service.create_terminal(
+                provider="claude_code",
+                agent_profile="developer",
+                session_name="cao-test-session",
+                memory_pack={"keys": ["safe"]},
+            )
+    assert "term-abc123" not in _pending_blocks
+
+
+@pytest.mark.asyncio
+async def test_cancelled_create_discards_attached_briefing(create_mocks):
+    from cli_agent_orchestrator.clients.database import create_terminal as db_create_terminal
+    from cli_agent_orchestrator.services import terminal_service
+    from cli_agent_orchestrator.services.memory_briefing import _pending_blocks
+
+    create_mocks.db_create_terminal.side_effect = db_create_terminal
+    record = {"briefed": [], "dropped": [], "digest": "synthetic"}
+
+    async def cancel_after_attach():
+        assert "term-abc123" in _pending_blocks
+        raise asyncio.CancelledError()
+
+    with (
+        patch(
+            "cli_agent_orchestrator.services.settings_service.is_memory_briefing_enabled",
+            return_value=True,
+        ),
+        patch(
+            "cli_agent_orchestrator.services.memory_briefing.prepare_briefing",
+            return_value=("ALPHA_PRIVATE", record),
+        ),
+    ):
+        create_mocks.provider_manager.create_provider.return_value.initialize.side_effect = (
+            cancel_after_attach
+        )
+        with pytest.raises(asyncio.CancelledError):
             await terminal_service.create_terminal(
                 provider="claude_code",
                 agent_profile="developer",

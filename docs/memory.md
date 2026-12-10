@@ -31,7 +31,8 @@ Set `memory.briefing.enabled` to `true` in CAO settings to opt in (default:
 up to eight one-line reference hooks in its **first message only**, alongside
 ordinary startup memory. Omitting `memory` leaves existing startup behavior
 unchanged. Keys are resolved under the **worker's**, not the caller's, scope
-visibility and the same injection eligibility as ordinary startup memory;
+visibility and the same injection eligibility and scopes (session, project,
+global) as ordinary startup memory;
 unavailable and inaccessible keys both appear as
 `{"key": "...", "reason": "unavailable"}` in `memory_briefing.dropped`.
 Keys are normalized before lookup, and visible keys beyond the eight-hook
