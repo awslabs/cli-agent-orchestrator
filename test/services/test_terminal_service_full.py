@@ -1,6 +1,7 @@
 """Full tests for terminal service."""
 
 import asyncio
+import logging
 import os
 import threading
 import time
@@ -71,6 +72,7 @@ class TestCreateTerminal:
         mock_delete_terminals_by_session,
         registry_bound,
         description,
+        caplog,
     ):
         """Test creating terminal with new session."""
         mock_gen_id.return_value = "test1234"
@@ -85,13 +87,30 @@ class TestCreateTerminal:
         mock_fifo_dir.__truediv__ = MagicMock(return_value="fake.fifo")
 
         mock_db_create.return_value = {"ephemeral": registry_bound}
-        result = await create_terminal(
-            "kiro_cli",
-            "developer",
-            new_session=True,
-            description=description,
-            metadata={"ephemeral": not registry_bound},
-        )
+        with caplog.at_level(logging.INFO, logger=terminal_service.__name__):
+            result = await create_terminal(
+                "kiro_cli",
+                "developer",
+                new_session=True,
+                description=description,
+                metadata={"ephemeral": not registry_bound, "purpose": "private purpose"},
+                initial_message="private sentinel brief",
+            )
+        created = [
+            record.getMessage()
+            for record in caplog.records
+            if "Created terminal:" in record.getMessage()
+        ]
+        assert created == [
+            "Created terminal: test1234 in session: cao-session (new_session=True)"
+            + (" ephemeral=true" if registry_bound else "")
+        ]
+        for record in caplog.records:
+            assert "private sentinel brief" not in record.getMessage()
+            assert "private purpose" not in record.getMessage()
+            if description:
+                assert description not in record.getMessage()
+            assert "Developer" not in record.getMessage()
         from cli_agent_orchestrator.utils.description import normalize_description
 
         expected_description = normalize_description(description, truncate=True)

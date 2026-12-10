@@ -46,9 +46,11 @@ without line numbers; they are not attributed to that main commit.
   follow-ups. As-built notes and section 0 describe the pinned code, including #954/#955.
 - **E2 (#1100)** shipped explicit/default model tier and effort without a decider.
   **E3's core (#1091, #1103)** shipped the sweep, retention and the opt-in
-  max_live_per_session cap; the band-list parity test and the ephemeral marker
-  remain open. E4–E5 remain planned. The feature stays disabled outside testing
-  until those E3 items and the E4 workflow runtime-creation refusal ship.
+  max_live_per_session cap; the band-list parity test remains open. E4–E5 remain
+  planned. The feature stays disabled outside testing
+  until that E3 item and the E4 workflow runtime-creation refusal ship.
+- The ephemeral marker is shown in terminal status, the web UI and creation logs;
+  the creator id is not shown on those surfaces yet and remains planned.
 - Decisions about future behavior await maintainer confirmation (section 9).
   Implementation evidence does not establish maintainer approval.
 
@@ -1077,6 +1079,7 @@ amendment notes; the optional floor remains separately pending MF1–MF6.
     #1063 independently of E3; they are not open lifecycle work;
   - the ephemeral marker in terminal lists, the dashboard and logs (E1a already adds the top-level `ephemeral` field to
     cao-server's terminal JSON);
+    the creator id display described in ADR-8 is not shown yet and remains planned;
 - *Files:* `services/ephemeral_service.py`, `services/cleanup_service.py`, `api/main.py` (lifespan task), terminal
   list/dashboard serializers.
 - *Tests* (CI unit tests unless marked e2e):
