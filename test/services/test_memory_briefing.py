@@ -18,6 +18,7 @@ def note(key, content, scope="global", scope_id=None, provider="codex"):
         scope=scope,
         scope_id=scope_id,
         source_provider=provider,
+        source_kind="native",
     )
 
 
@@ -142,15 +143,21 @@ def test_briefing_keys_and_query_use_registered_worker_context():
                 "provider": "codex",
             }
 
-        async def read_exact_key(self, key, *, terminal_context, record_access):
+        async def read_exact_key(self, key, *, terminal_context, record_access, injection_only):
             assert terminal_context["terminal_id"] == "synthetic-worker"
             assert record_access is False
+            assert injection_only is True
             return note(key, "safe summary") if key == "shared" else None
 
-        def get_memory_context(self, context, *, collector, candidate_query, candidate_limit):
+        def get_memory_context(
+            self, context, *, collector, candidate_query, candidate_limit, include_agent_scope
+        ):
             assert context["terminal_id"] == "synthetic-worker"
             assert candidate_query == "query"
             collector.extend([note("query-hit", "query summary")])
+
+        def _effective_scope_id(self, item):
+            return item.scope_id
 
     with patch("cli_agent_orchestrator.services.memory_service.MemoryService", SyntheticService):
         block, record = asyncio.run(
@@ -184,7 +191,7 @@ def test_foreign_provider_label_comes_from_metadata():
         def _get_terminal_context(self, terminal_id):
             return {"terminal_id": terminal_id, "provider": "kiro_cli"}
 
-        async def read_exact_key(self, key, *, terminal_context, record_access):
+        async def read_exact_key(self, key, *, terminal_context, record_access, injection_only):
             return note(key, "short summary", provider=None)
 
     with patch("cli_agent_orchestrator.services.memory_service.MemoryService", WorkerService):
@@ -226,7 +233,10 @@ def test_durable_briefing_record_has_no_content_and_block_is_first_message_only(
         TerminalModel,
         get_terminal_metadata,
     )
-    from cli_agent_orchestrator.services.memory_briefing import attach_briefing
+    from cli_agent_orchestrator.services.memory_briefing import (
+        attach_briefing,
+        persist_briefing_record,
+    )
 
     with SessionLocal() as session:
         session.add(
@@ -251,6 +261,9 @@ def test_durable_briefing_record_has_no_content_and_block_is_first_message_only(
     metadata = get_terminal_metadata("briefing-test-worker")
     assert metadata["memory_briefing"] == record
     assert "safe hook" not in repr(metadata)
+    with SessionLocal() as session:
+        assert session.get(MemoryBriefingRecordModel, "briefing-test-worker") is None
+    persist_briefing_record("briefing-test-worker")
     with SessionLocal() as session:
         session.query(TerminalModel).filter(TerminalModel.id == "briefing-test-worker").delete()
         session.commit()

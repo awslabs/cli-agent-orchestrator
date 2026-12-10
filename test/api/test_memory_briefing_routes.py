@@ -1,0 +1,100 @@
+"""HTTP coverage for the optional delegation briefing request."""
+
+from unittest.mock import AsyncMock, patch
+
+import pytest
+
+
+def test_http_get_without_pack_omits_briefing_field(client):
+    from cli_agent_orchestrator.api import main
+
+    with patch.object(
+        main.terminal_service,
+        "get_terminal",
+        return_value={
+            "id": "abcd" + "5678",
+            "name": "worker",
+            "provider": "codex",
+            "session_name": "session",
+        },
+    ):
+        response = client.get("/terminals/" + "abcd" + "5678")
+    assert response.status_code == 200
+    assert "memory_briefing" not in response.json()
+
+
+def test_http_create_forwards_pack_and_returns_content_free_record(client):
+    from cli_agent_orchestrator.api import main
+    from cli_agent_orchestrator.models.terminal import Terminal
+
+    pack = {"keys": ["safe"], "query": "useful"}
+    record = {"briefed": [{"key": "safe", "scope": "global"}], "dropped": [], "digest": "a" * 64}
+    worker = Terminal(
+        id="abcd" + "5678",
+        name="worker",
+        provider="claude_code",
+        session_name="test-session",
+        memory_briefing=record,
+    )
+    with (
+        patch(
+            "cli_agent_orchestrator.services.settings_service.is_memory_enabled", return_value=True
+        ),
+        patch(
+            "cli_agent_orchestrator.services.settings_service.is_memory_briefing_enabled",
+            return_value=True,
+        ),
+        patch(
+            "cli_agent_orchestrator.services.memory_gateway.remote_memory_url", return_value=None
+        ),
+        patch.object(
+            main.terminal_service, "create_terminal", new_callable=AsyncMock, return_value=worker
+        ) as spawn,
+    ):
+        response = client.post(
+            "/sessions/test-session/terminals",
+            params={
+                "agent_profile": "developer",
+                "caller_id": "dcba" + "8765",
+                "provider": "claude_code",
+            },
+            json={"memory_pack": pack},
+        )
+    assert response.status_code == 201
+    assert spawn.call_args.kwargs["memory_pack"] == pack
+    assert response.json()["memory_briefing"] == record
+
+
+@pytest.mark.parametrize("route", ["create", "run-step"])
+def test_bad_memory_pack_is_rejected_before_spawning(client, route):
+    from cli_agent_orchestrator.api import main
+
+    pack = {"keys": ["bad/key"]}
+    with (
+        patch(
+            "cli_agent_orchestrator.services.settings_service.is_memory_enabled", return_value=True
+        ),
+        patch(
+            "cli_agent_orchestrator.services.settings_service.is_memory_briefing_enabled",
+            return_value=True,
+        ),
+        patch.object(main.terminal_service, "create_terminal") as spawn,
+    ):
+        if route == "create":
+            response = client.post(
+                "/sessions/cao-test-session/terminals",
+                params={"agent_profile": "developer", "caller_id": "dcba" + "8765"},
+                json={"memory_pack": pack},
+            )
+        else:
+            response = client.post(
+                "/terminals/run-step",
+                json={
+                    "provider": "codex",
+                    "agent": "developer",
+                    "prompt": "task",
+                    "memory_pack": pack,
+                },
+            )
+    assert response.status_code == 400
+    spawn.assert_not_called()
