@@ -1,11 +1,16 @@
 """An unfinished waiting-label request cannot write into the next test."""
 
+import os
 import threading
 
 import pytest
 
 from cli_agent_orchestrator.backends import registry
 from cli_agent_orchestrator.services import delegation_callback_service as labels
+
+pytestmark = pytest.mark.skipif(
+    "PYTEST_XDIST_WORKER" in os.environ, reason="ordered tests require one process"
+)
 
 started = threading.Event()
 release = threading.Event()

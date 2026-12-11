@@ -1,5 +1,6 @@
 """A late write into another session cannot change the helper's environment."""
 
+import os
 import threading
 from test.providers.kiro_helper_support import operator_home  # noqa: F401
 from test.services.test_ephemeral_service import create_store  # noqa: F401
@@ -8,6 +9,10 @@ from test.services.test_kiro_helper_launch import kiro, launch  # noqa: F401
 import pytest
 
 from cli_agent_orchestrator.services import session_env
+
+pytestmark = pytest.mark.skipif(
+    "PYTEST_XDIST_WORKER" in os.environ, reason="ordered tests require one process"
+)
 
 release = threading.Event()
 writer = None
