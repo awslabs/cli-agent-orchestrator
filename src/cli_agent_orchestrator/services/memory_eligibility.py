@@ -196,10 +196,12 @@ def unregister_source(name: str) -> None:
     _SOURCES.pop(name, None)
 
 
-def begin_check(request: EligibilityRequest) -> Optional[EligibilityCheck]:
+def begin_check(
+    request: EligibilityRequest, extra_sources: Sequence[EligibilitySource] = ()
+) -> Optional[EligibilityCheck]:
     enabled = []
     errors: list[str] = []
-    for source in tuple(_SOURCES.values()):
+    for source in (*tuple(_SOURCES.values()), *extra_sources):
         try:
             if source.is_enabled():
                 enabled.append(source)

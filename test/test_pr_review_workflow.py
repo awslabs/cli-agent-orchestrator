@@ -6286,8 +6286,8 @@ def test_kiro_cli_uses_one_set_key_picked_at_random(
     picked: set[str] = set()
     # Run until each set key is picked. With two keys, 64 runs leave a chance
     # of 2**-63 that one key is never picked.
-    for _ in range(64):
-        result, seen = _start_kiro_cli(workflow, tmp_path, keys)
+    for attempt in range(64):
+        result, seen = _start_kiro_cli(workflow, tmp_path / f"attempt-{attempt}", keys)
 
         assert result.returncode == 0, result.stdout + result.stderr
         assert seen is not None and seen["KIRO_API_KEY"] in keys.values()

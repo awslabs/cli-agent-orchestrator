@@ -12,6 +12,10 @@ from pathlib import Path
 from typing import Any, Mapping, Sequence, cast
 
 from cli_agent_orchestrator.services.memory_injection import render_memory_block
+from cli_agent_orchestrator.services.memory_provider_import_policy import (
+    has_provider_import_tag,
+    is_provider_import,
+)
 
 PROVIDER_BUDGETS = {"claude_code": 3000, "codex": 3000, "kiro_cli": 2000, "default": 2400}
 PREAMBLE = (
@@ -67,8 +71,15 @@ def select_index_candidates(entries: Sequence[Any], task: str, limit: int) -> li
 
 def imported_unused(memory: Any) -> bool:
     """Imported notes need a recorded use before any startup slot can include them."""
-    tags = {part.strip().lower() for part in str(getattr(memory, "tags", "")).split(",")}
-    return "provider-import" in tags and getattr(memory, "access_count", 0) == 0
+    tags = str(getattr(memory, "tags", ""))
+    if not has_provider_import_tag(tags) or getattr(memory, "access_count", 0) != 0:
+        return False
+    path = getattr(memory, "file_path", None)
+    try:
+        content = Path(path).read_text(encoding="utf-8") if path else memory.content
+    except OSError:
+        return True
+    return is_provider_import(tags, content)
 
 
 def _eligible(memory: Any) -> bool:

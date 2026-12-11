@@ -15,6 +15,11 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any, Awaitable, Callable, Optional, Tuple
 
+from cli_agent_orchestrator.services.memory_provider_import_policy import (
+    PROVIDER_IMPORT_MARKER,
+    has_provider_import_tag,
+)
+
 logger = logging.getLogger(__name__)
 
 
@@ -267,6 +272,7 @@ def _compiled_entry_count(existing: str, new_entry: str) -> int:
 def _postprocess_compiled(
     compiled: str,
     *,
+    existing: str = "",
     newest_entry_at: str,
     entry_count: int,
     compiled_at: str,
@@ -274,7 +280,11 @@ def _postprocess_compiled(
     """Make CAO, rather than the untrusted LLM, own compiled-topic metadata."""
     lines: list[str] = []
     for line in compiled.splitlines():
-        if _COMPILED_MARKER_RE.fullmatch(line) or line.strip().startswith("<!-- cao-kind: "):
+        if (
+            _COMPILED_MARKER_RE.fullmatch(line)
+            or line.strip().startswith("<!-- cao-kind: ")
+            or line.strip() == PROVIDER_IMPORT_MARKER
+        ):
             continue
         lines.append(_TIMESTAMP_TOKEN_RE.sub(r"### Entry\1", line))
 
@@ -297,6 +307,18 @@ def _postprocess_compiled(
     prefix = lines[:header_end]
     while prefix and not prefix[-1].strip():
         prefix.pop()
+    original_preamble = existing.split("\n## ", 1)[0]
+    original_tags = next(
+        (
+            match.group(1).rsplit(" | tags: ", 1)[-1]
+            for line in original_preamble.splitlines()
+            if (match := _ID_HEADER_RE.fullmatch(line.strip())) is not None
+            and " | tags: " in match.group(1)
+        ),
+        "",
+    )
+    if has_provider_import_tag(original_tags) and PROVIDER_IMPORT_MARKER in original_preamble:
+        prefix.append(PROVIDER_IMPORT_MARKER)
     body = lines[header_end:]
     while body and not body[0].strip():
         body.pop(0)
@@ -757,6 +779,7 @@ async def compile(
     )
     processed = _postprocess_compiled(
         raw,
+        existing=existing_content or "",
         newest_entry_at=canonical_entry_at,
         entry_count=_compiled_entry_count(existing_content or "", new_entry or ""),
         compiled_at=datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
