@@ -115,28 +115,52 @@ def check_memory_pack(pack: Mapping[str, Any], *, target_host: str | None = None
     return validated
 
 
-def _visible(memory: Any, context: Mapping[str, Any]) -> bool:
+def _visible(memory: Any, project_ids: set[str], session_id: str | None) -> bool:
     scope = memory.scope
     if scope == "global":
         return True
     if scope == "session":
-        session_name = context.get("session_name")
-        return session_name is not None and bool(memory.scope_id == session_name)
+        return session_id is not None and memory.scope_id == session_id
     if scope == "project":
-        from cli_agent_orchestrator.services.memory_service import MemoryService
-
-        expected = MemoryService().resolve_scope_id("project", dict(context))
-        return expected is not None and _injection_scope_id(memory) == expected
+        return _injection_scope_id(memory) in project_ids
     return False
 
 
 def resolve_memory_pack(
-    pack: Mapping[str, Any], context: Mapping[str, Any], available: Sequence[Any]
+    pack: Mapping[str, Any],
+    context: Mapping[str, Any],
+    available: Sequence[Any],
+    *,
+    service: Any = None,
 ) -> tuple[list[Any], list[dict[str, str]]]:
     """Filter already-loaded candidates; missing and invisible keys look identical."""
     from cli_agent_orchestrator.services.memory_injection_v2 import _eligible
 
     request = validate_memory_pack(pack)
+    if service is None:
+        from cli_agent_orchestrator.services.memory_service import MemoryService
+
+        service = MemoryService()
+    session_id = (
+        service.resolve_scope_id("session", dict(context))
+        if any(item.scope == "session" for item in available)
+        else None
+    )
+    project_ids: set[str] = set()
+    if any(item.scope == "project" for item in available):
+        expected = service.resolve_scope_id("project", dict(context))
+        if expected is not None:
+            project_ids.add(expected)
+            try:
+                from cli_agent_orchestrator.clients.database import list_aliases_for_project
+
+                project_ids.update(
+                    alias["alias"]
+                    for alias in list_aliases_for_project(expected)
+                    if alias.get("kind") == "cwd_hash"
+                )
+            except (KeyError, TypeError):
+                project_ids = {expected}
     selected: list[Any] = []
     dropped: list[dict[str, str]] = []
     for key in request["keys"]:
@@ -144,7 +168,7 @@ def resolve_memory_pack(
             (
                 item
                 for item in available
-                if item.key == key and _visible(item, context) and _eligible(item)
+                if item.key == key and _visible(item, project_ids, session_id) and _eligible(item)
             ),
             None,
         )
@@ -159,7 +183,11 @@ def resolve_memory_pack(
     if request["query"]:
         words = request["query"].casefold().split()
         ranked = sorted(
-            (item for item in available if _visible(item, context) and _eligible(item)),
+            (
+                item
+                for item in available
+                if _visible(item, project_ids, session_id) and _eligible(item)
+            ),
             key=lambda item: sum(word in f"{item.key} {item.content}".casefold() for word in words),
             reverse=True,
         )
@@ -261,7 +289,7 @@ def _prepare_briefing_sync(terminal_id: str, pack: Mapping[str, Any]) -> tuple[s
                     48,
                 )
             )
-    selected, dropped = resolve_memory_pack(request, context, available)
+    selected, dropped = resolve_memory_pack(request, context, available, service=service)
     briefed = [{"key": item.key, "scope": item.scope} for item in selected]
     block = (
         render_memory_pack(selected, provider=context.get("provider") or "default")

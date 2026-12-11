@@ -23,6 +23,82 @@ def note(key, content, scope="global", scope_id=None, provider="codex"):
     )
 
 
+def test_real_store_alias_and_sanitized_session_are_visible(tmp_path, monkeypatch):
+    from cli_agent_orchestrator.clients.database import record_project_alias
+    from cli_agent_orchestrator.services import memory_service, settings_service
+    from cli_agent_orchestrator.services.memory_briefing import prepare_briefing
+    from cli_agent_orchestrator.services.memory_service import MemoryService
+    from cli_agent_orchestrator.services.vault.config import VaultConfig
+
+    service = MemoryService(base_dir=tmp_path / "wiki")
+    context = {
+        "terminal_id": "worker",
+        "cwd": str(tmp_path),
+        "session_name": "team--work_",
+        "provider": "codex",
+    }
+    monkeypatch.setattr(memory_service, "_is_memory_enabled", lambda: True)
+    monkeypatch.setattr(settings_service, "get_vault_config", lambda: VaultConfig(enabled=False))
+    original_resolve = memory_service.resolve_project_id
+    monkeypatch.setattr(memory_service, "resolve_project_id", lambda cwd: "legacy-project")
+    asyncio.run(
+        service.store("alias hook", scope="project", key="alias-note", terminal_context=context)
+    )
+    monkeypatch.setattr(memory_service, "resolve_project_id", original_resolve)
+    asyncio.run(
+        service.store("session hook", scope="session", key="session-note", terminal_context=context)
+    )
+    canonical = service.resolve_scope_id("project", context)
+    record_project_alias(canonical, "legacy-project", "cwd_hash")
+    assert (
+        asyncio.run(
+            service.read_exact_key("alias-note", terminal_context=context, injection_only=True)
+        )
+        is not None
+    )
+    assert (
+        asyncio.run(
+            service.read_exact_key("session-note", terminal_context=context, injection_only=True)
+        )
+        is not None
+    )
+    original_scope = service.resolve_scope_id
+    project_calls = []
+
+    def counted_scope(scope, terminal_context):
+        if scope == "project":
+            project_calls.append(scope)
+        return original_scope(scope, terminal_context)
+
+    monkeypatch.setattr(service, "resolve_scope_id", counted_scope)
+    monkeypatch.setattr(service, "_get_terminal_context", lambda terminal_id: context)
+    with patch.object(memory_service, "MemoryService", return_value=service):
+        block, record = asyncio.run(
+            prepare_briefing("worker", {"keys": ["alias-note", "session-note"]})
+        )
+    assert [entry["key"] for entry in record["briefed"]] == ["alias-note", "session-note"]
+    assert "alias hook" in block and "session hook" in block
+    assert len(project_calls) == 3
+
+
+def test_foreign_project_and_session_remain_invisible(tmp_path):
+    from cli_agent_orchestrator.services.memory_briefing import resolve_memory_pack
+
+    context = {"cwd": str(tmp_path), "session_name": "team--work_"}
+    available = [
+        note("other-project", "secret", scope="project", scope_id="foreign"),
+        note("other-session", "secret", scope="session", scope_id="foreign"),
+    ]
+    selected, dropped = resolve_memory_pack(
+        {"keys": ["other-project", "other-session"], "query": "secret"}, context, available
+    )
+    assert selected == []
+    assert dropped == [
+        {"key": "other-project", "reason": "unavailable"},
+        {"key": "other-session", "reason": "unavailable"},
+    ]
+
+
 def test_key_and_query_hooks_are_first_message_only():
     from cli_agent_orchestrator.services.memory_briefing import render_memory_pack
 
