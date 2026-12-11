@@ -1287,6 +1287,25 @@ def test_remove_corrupt_registration_by_name(tmp_path, monkeypatch, name, entry)
     assert not path.exists()
 
 
+def test_remove_corrupt_registration_warns_about_managed_ssh_artifacts(box, tmp_path, monkeypatch):
+    from cli_agent_orchestrator.services.remote import registry
+
+    monkeypatch.setattr(registry, "CAO_HOME_DIR", tmp_path / "cao")
+    monkeypatch.setattr("cli_agent_orchestrator.cli.commands.remote.Path.home", lambda: tmp_path)
+    path = registry.registry_dir() / f"{box.name}.json"
+    path.parent.mkdir(parents=True)
+    path.write_text("{broken", encoding="utf-8")
+    update_ssh_config(box, tmp_path)
+    config = tmp_path / ".ssh" / "config"
+    result = CliRunner().invoke(cli, ["remote", "remove", box.name, "--yes"])
+    assert result.exit_code == 0
+    assert not path.exists()
+    assert "Host cao-box-1" in config.read_text(encoding="utf-8")
+    assert "cao-box-1" in result.output
+    assert "config" in result.output and "cao_known_hosts" in result.output
+    assert "Warning:" in result.output
+
+
 @pytest.mark.parametrize("exception", [OSError("unreadable config"), UnicodeError("bad encoding")])
 def test_remove_cleanup_file_errors_are_one_line(box, tmp_path, monkeypatch, exception):
     from cli_agent_orchestrator.services.remote import registry

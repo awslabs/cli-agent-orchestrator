@@ -79,6 +79,11 @@ def remove_cmd(box: str, yes: bool) -> None:
             remote_box = load(box)
         except RemoteConfigError:
             remove(box)
+            click.echo(
+                f"Warning: could not clean managed SSH artifacts for cao-{box}; "
+                f"inspect ~/.ssh/config and ~/.ssh/cao_known_hosts manually.",
+                err=True,
+            )
             click.echo(f"Removed remote box '{box}'.")
             return
         home = Path.home()
