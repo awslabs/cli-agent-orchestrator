@@ -9,6 +9,7 @@ from sqlalchemy.orm import sessionmaker
 from cli_agent_orchestrator.clients import database
 from cli_agent_orchestrator.models.delegation import EdgeSource, EdgeState
 from cli_agent_orchestrator.services import event_store
+from cli_agent_orchestrator.utils.sqlite_connection import closing_transaction
 
 
 @pytest.fixture
@@ -49,7 +50,7 @@ def test_queue_open_close_once_and_no_message_body(lifecycle_db):
         "assignment.closed",
     ]
     assert events[0]["payload"]["size_bytes"] == len(secret.encode())
-    with sqlite3.connect(lifecycle_db) as conn:
+    with closing_transaction(sqlite3.connect(lifecycle_db)) as conn:
         assert secret not in str(conn.execute("SELECT payload FROM cao_events").fetchall())
 
 
