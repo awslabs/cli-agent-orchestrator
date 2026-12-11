@@ -1743,7 +1743,7 @@ def test_successful_key_install_runs_post_install_recheck(
     )
     assert installed
     assert sum(command[0] == "ssh" and "true" in command for command in runner.argv) == (
-        2
+        3 if recheck_succeeds else 2
     )
     assert sum(command[0] == "ssh" and "-V" in command for command in runner.argv) == (
         2 if recheck_succeeds else 1
