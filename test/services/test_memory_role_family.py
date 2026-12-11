@@ -2,12 +2,15 @@
 
 import asyncio
 import json
+import logging
 from test.services.test_ephemeral_service import CALLER, SPEC, create_store  # noqa: F401
 
 import pytest
 
+from cli_agent_orchestrator.clients import database
 from cli_agent_orchestrator.models.agent_profile import ProfileMemory
 from cli_agent_orchestrator.services import config_service, ephemeral_service, settings_service
+from cli_agent_orchestrator.services.memory_role_family import role_family_scope_id
 from cli_agent_orchestrator.services.memory_service import MemoryService
 from cli_agent_orchestrator.services.profile_validator import validate_frontmatter
 from cli_agent_orchestrator.utils import agent_profiles
@@ -249,6 +252,76 @@ def test_damaged_spec_cannot_select_a_family(create_store, monkeypatch):
     spec["memory_family"] = "reviewer"
     spec_path.write_text(json.dumps(spec), encoding="utf-8")
     assert MemoryService().resolve_scope_id("agent", _context(helper)) is None
+
+
+def test_damaged_spec_store_explains_failed_verification(create_store, monkeypatch, tmp_path):
+    create_store[4]["memory"] = {"role_family": {"enabled": True}}
+    helper = _helper(create_store, monkeypatch, family="builder")
+    spec_path = create_store[2] / "ephemeral" / "live" / f"{helper}.spec.json"
+    spec_path.write_text('{"invalid": true}', encoding="utf-8")
+    with pytest.raises(ValueError, match="helper's spec could not be verified"):
+        asyncio.run(
+            MemoryService(base_dir=tmp_path / "notes").store(
+                content="Synthetic note", scope="agent", terminal_context=_context(helper)
+            )
+        )
+
+
+def test_ephemeral_database_fault_fails_closed_without_breaking_project(
+    create_store, monkeypatch, tmp_path, caplog
+):
+    create_store[4]["memory"] = {"role_family": {"enabled": True}}
+    helper = _helper(create_store, monkeypatch, family="builder")
+
+    def fail_read(_name):
+        raise RuntimeError("synthetic database fault")
+
+    monkeypatch.setattr(database, "get_ephemeral_agent", fail_read)
+    service = MemoryService(base_dir=tmp_path / "notes")
+    assert role_family_scope_id(helper) == ""
+    assert service.resolve_scope_id("agent", _context(helper)) is None
+    context = {**_context(helper), "cwd": str(tmp_path)}
+    asyncio.run(service.recall(scope="project", terminal_context=context))
+    assert "synthetic database fault" in caplog.text
+
+
+def test_invalid_installed_name_is_logged_only_at_debug(create_store, caplog):
+    create_store[4]["memory"] = {"role_family": {"enabled": True}}
+    with caplog.at_level(logging.DEBUG):
+        assert role_family_scope_id("role..builder\nspoof") is None
+    assert not [record for record in caplog.records if record.levelno >= logging.WARNING]
+    assert "role..builder\\nspoof" in caplog.text
+    assert "role..builder\nspoof" not in caplog.text
+
+
+def test_family_scope_export_round_trips_into_helper_global_context(
+    create_store, monkeypatch, tmp_path
+):
+    create_store[4]["memory"] = {"role_family": {"enabled": True}}
+    helper = _helper(create_store, monkeypatch, family="builder")
+    other = _helper(create_store, monkeypatch, family="builder")
+    installed = create_store[3] / "developer.md"
+    installed.write_text("---\nname: developer\n---\nInstalled", encoding="utf-8")
+    service = MemoryService(base_dir=tmp_path / "notes")
+    for name, key in ((helper, "family-note"), ("developer", "installed-note")):
+        asyncio.run(
+            service.store(
+                content=f"Synthetic {key}", scope="agent", key=key, terminal_context=_context(name)
+            )
+        )
+    for scope_id, expected in ((None, 2), ("role.builder", 1)):
+        bundle = tmp_path / f"bundle-{expected}"
+        report = service.export_memories("okf", "agent", scope_id, bundle, False, False)
+        assert report.exported == expected
+        assert (bundle / "role.builder" / "family-note.md").exists()
+        imported = service.import_memories(
+            "okf", bundle, "global", terminal_context=_context(other)
+        )
+        assert imported.imported + imported.skipped_conflict >= 1
+    assert "family-note" in [
+        note.key
+        for note in asyncio.run(service.recall(scope="global", terminal_context=_context(other)))
+    ]
 
 
 def test_disabled_family_is_inert_and_prompt_is_unchanged(create_store, monkeypatch):
