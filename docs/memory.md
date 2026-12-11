@@ -6,8 +6,8 @@ CAO's memory system gives agents persistent, cross-session storage. Agents store
 ## Capabilities
 
 - **Five scopes** (`global`, `project`, `session`, `agent`, `federated`) and four type labels.
-- **Store / recall / related / forget** via MCP tools; **list / show / delete** via
-  the `cao memory` CLI.
+- **Store / recall / related / forget** via MCP tools; **store / list / show / delete**
+  via the `cao memory` CLI.
 - **Markdown wiki storage** with a SQLite metadata index.
 - **Search**: keyword (BM25), recency, or hybrid; results ranked by recency, a
   composite 3-factor score (BM25 + recency + usage), or usage.
@@ -51,8 +51,8 @@ keyword search runs over the wiki **content**, while recency, usage, and the com
 STORE
   agent (MCP) ─┐
                ├─▶ memory_store ─▶ MemoryService ─┬─▶ Markdown wiki file  (CONTENT)
-  (no CLI      │   (resolves scope_id)            │   memory/.../wiki/{scope}/{key}.md
-   store path) ┘                                  │
+  cao memory   │   (resolves scope_id)            │   memory/.../wiki/{scope}/{key}.md
+  store ───────┘                                  │
                                                   └─▶ SQLite: memory_metadata  (upsert)
                                                       (METADATA / INDEX — source of truth)
                                                       1 row/file: key, scope, scope_id,
@@ -565,6 +565,12 @@ diagnostic. This switch does not gate opt-in `sort_by="relevance"`.
 ## CLI Commands
 
 ```bash
+# Store a note; approval is controlled by memory.injection.note_rulings
+cao memory store 'Ship after review' --scope global --key release-check --kind ruling
+cao memory store 'Deployment pending' --scope global --key deploy-state --kind state
+# Update an already listed key explicitly
+cao memory store 'Ship after review and checks' --scope global --key release-check --kind ruling --approved-rule
+
 # List memories (shows global + current project by default)
 cao memory list
 cao memory list --all              # all projects
