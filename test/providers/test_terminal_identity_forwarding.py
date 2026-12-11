@@ -322,6 +322,19 @@ class TestEachProviderInjectsTheRealId:
         assert f'"{CAO_TERMINAL_ID_ENV}" = "a1b2c3d4"' in rendered
         assert pinned not in rendered or pinned.strip() == ""
 
+    def test_vibe(self, pinned, tmp_path, monkeypatch):
+        """Vibe's MCP overlay file carries the launching terminal's id, not the pinned one."""
+        from cli_agent_orchestrator.providers import vibe_cli
+
+        servers = {"my-server": {"command": "my-server", "env": {CAO_TERMINAL_ID_ENV: pinned}}}
+        monkeypatch.setattr(vibe_cli, "CAO_HOME_DIR", tmp_path)
+        monkeypatch.setattr(vibe_cli, "load_agent_profile", lambda _name: _profile(servers))
+        monkeypatch.setattr(vibe_cli.shutil, "which", lambda _name: "/usr/bin/vibe")
+        provider = vibe_cli.VibeCliProvider("a1b2c3d4", "s", "w", agent_profile="worker")
+        provider._build_command()
+        (entry,) = json.loads((provider._root / "mcp.json").read_text(encoding="utf-8"))
+        assert entry["env"][CAO_TERMINAL_ID_ENV] == "a1b2c3d4"
+
     def test_minimax_code(self, pinned, tmp_path):
         from cli_agent_orchestrator.providers.minimax_code import MiniMaxCodeProvider
 

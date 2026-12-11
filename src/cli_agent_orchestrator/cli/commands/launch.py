@@ -57,6 +57,7 @@ PROVIDERS_REQUIRING_WORKSPACE_ACCESS = {
     "mcode",
     "opencode_cli",
     "omp",
+    "vibe",
 }
 
 # Validation constraints for ``--env`` forwarded vars live in

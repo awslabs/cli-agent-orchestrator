@@ -348,7 +348,7 @@ OpenCode's `opencode.json` with no per-provider work.
 | When | Providers |
 |---|---|
 | **Install time** — written into a config file the CLI reads later | `kiro_cli`, `opencode_cli` |
-| **Launch time** — recomputed each time a terminal is created | `claude_code`, `codex`, `kimi_cli`, `cursor_cli`, `copilot_cli`, `antigravity_cli`, `omp`, `grok_cli`, `mcode`, `qwen_cli` |
+| **Launch time** — recomputed each time a terminal is created | `claude_code`, `codex`, `kimi_cli`, `cursor_cli`, `copilot_cli`, `antigravity_cli`, `omp`, `grok_cli`, `mcode`, `qwen_cli`, `vibe` |
 | **Never** — the provider builds no MCP configuration at all | `hermes`, `mock_cli` |
 
 The last row is *reported*, not silent: installing an agent for one of those
@@ -458,7 +458,7 @@ Some entries are rejected, always with a report and never silently:
 
   | Delivery | Providers | How |
   |---|---|---|
-  | Native field | `codex`, `antigravity_cli`, `opencode_cli`, `kimi_cli`, `qwen_cli` | The format documents a working-directory key, so CAO writes it directly. Codex `mcp_servers.<id>.cwd` and Antigravity `cwd` are documented; OpenCode's `McpLocalConfig.cwd`, FastMCP's `StdioMCPServer.cwd` (Kimi), and Qwen's `MCPServerConfig.cwd` are in their schemas. |
+  | Native field | `codex`, `antigravity_cli`, `opencode_cli`, `kimi_cli`, `qwen_cli`, `vibe` | The format documents a working-directory key, so CAO writes it directly. Codex `mcp_servers.<id>.cwd` and Antigravity `cwd` are documented; OpenCode's `McpLocalConfig.cwd`, FastMCP's `StdioMCPServer.cwd` (Kimi), Qwen's `MCPServerConfig.cwd` and Vibe's `MCPStdio.cwd` are in their schemas. |
   | `/bin/sh` wrapper | `grok_cli`, `mcode`, `kiro_cli`, `claude_code`, `cursor_cli`, `copilot_cli`, `omp` | The format has **no** working-directory key, so the command becomes `/bin/sh -c 'cd -- "$1" && shift && exec "$@"' cao-cwd-shim <cwd> <command> <args…>`. `exec` replaces the shell, the environment passes through, and argument boundaries survive because each argument stays a separate argv element. |
   | Nothing to carry | `hermes`, `mock_cli` | These build no MCP configuration at all and already report `mcp.provider_unsupported` per server. |
 

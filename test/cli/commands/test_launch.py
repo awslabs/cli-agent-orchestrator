@@ -1227,6 +1227,15 @@ def test_minimax_code_requires_workspace_access_confirmation():
     assert "mcode" in PROVIDERS_REQUIRING_WORKSPACE_ACCESS
 
 
+def test_vibe_requires_workspace_access_confirmation():
+    """Vibe reads and writes the workspace, so `cao launch` asks before it starts."""
+    from cli_agent_orchestrator.cli.commands.launch import (
+        PROVIDERS_REQUIRING_WORKSPACE_ACCESS,
+    )
+
+    assert "vibe" in PROVIDERS_REQUIRING_WORKSPACE_ACCESS
+
+
 # ── Server-side initial_message delivery (caom-7it) ────────────────────
 
 

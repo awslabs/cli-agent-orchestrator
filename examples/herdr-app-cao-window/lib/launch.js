@@ -70,6 +70,7 @@ export function envCheck(rows) {
 export const PROVIDER_ENFORCEMENT = Object.freeze({
   claude_code: "native", kiro_cli: "native", copilot_cli: "native", opencode_cli: "native", grok_cli: "native",
   kimi_cli: "prompt", qwen_cli: "prompt", codex: "prompt", antigravity_cli: "prompt", omp: "prompt", mcode: "prompt",
+  vibe: "prompt",
   hermes: "none", cursor_cli: "none", mock_cli: "none",
 });
 export const INSTALL_TIME_PROVIDERS = Object.freeze(["opencode_cli", "kiro_cli"]);

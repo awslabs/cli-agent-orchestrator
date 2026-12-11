@@ -30,6 +30,7 @@ CLI Agent Orchestrator (CAO) is a lightweight orchestration system for managing 
 | Hermes | `hermes` |
 | Cursor CLI | `cursor_cli` |
 | Antigravity CLI | `antigravity_cli` |
+| Mistral Vibe | `vibe` |
 
 > **Note:** Antigravity CLI is the Google-backed provider (formerly Gemini CLI).
 
