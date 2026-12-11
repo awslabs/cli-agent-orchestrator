@@ -5018,6 +5018,8 @@ async def list_sessions(
         # Off the event loop: under the remote backend this asks every connected
         # runner in turn, each call bounded only by the runner call timeout (#745).
         return await asyncio.to_thread(session_service.list_sessions)
+    except SchemaError:
+        raise
     except Exception as e:
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
