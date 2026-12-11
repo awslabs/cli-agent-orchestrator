@@ -393,10 +393,10 @@ export function layoutNode(node, id) {
 }
 
 // This window draws its rail form when the sidebar's width is under 200 px, whatever made it that narrow: the fold button or a drag of the
-// sidebar's edge. Herdr's own mods draw theirs under 160 px (workspace-chrome/main.js:15, `narrow`); this window's lists do not fit
-// there. Its honesty labels are drawn whole and the one `inferred from the session name` already clips at 200 px, so the full lists keep
-// exactly the room they had before the minimum came down (it was 200 px): the sidebar's own minimum is 44 px now, and nothing between 44 and
-// 200 px draws the full lists. The width is the layout's `size.px` of the `sidebar` column; a sidebar sized in another way is not a rail.
+// sidebar's edge. Herdr's own mods draw theirs under 160 px (workspace-chrome/main.js:15, `narrow`); this window's lists are not
+// drawn there. 200 px is the old minimum of the sidebar, the narrowest width the full lists were built and checked at, so they keep exactly
+// the room they had before the minimum came down: the sidebar's own minimum is 44 px now, and nothing between 44 and 200 px draws the
+// full lists. The width is the layout's `size.px` of the `sidebar` column; a sidebar sized in another way is not a rail.
 export const SIDEBAR_RAIL_PX = 200;
 
 // The width the sidebar returns to when no earlier width was kept (the layout's own 268 px).
