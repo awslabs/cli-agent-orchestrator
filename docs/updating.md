@@ -62,12 +62,16 @@ backup: it can omit transactions or WAL data.
 
 Other database-writing entry points check the record before writing, including
 the CLI, gateway and local memory paths. After a newer binary upgrades the
-database, older CAO 3.x processes refuse memory CLI commands such as
+database, older CAO 3.x processes refuse all database access, not only memory
+commands: `cao schedule`, `cao decisions` and workflow journal writes refuse,
+and older `cao-server` processes return HTTP 503 on database routes. Examples
+of affected memory commands include
 `cao memory list`, `cao memory show`, `cao memory export`, `cao memory lint`,
 `cao memory vault status` and `cao memory relationships list` or `inspect`.
 Agents' long-lived MCP servers also refuse `memory_recall` when it
-accesses the database. Restart CAO processes and restart agent sessions to
-restart their MCP servers after upgrading CAO. An in-flight
+accesses the database. A migration still in progress instead says "retry when
+it finishes". Restart CAO processes and restart agent sessions to restart
+their MCP servers after upgrading CAO. An in-flight
 write can still pass its check immediately before another process commits a
 new schema version; the guard does not make a check and subsequent write atomic.
 
