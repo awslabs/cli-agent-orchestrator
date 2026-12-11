@@ -319,13 +319,13 @@ def test_edit_before_config_write_is_not_overwritten(box, tmp_path, monkeypatch)
     config = tmp_path / ".ssh" / "config"
     config.parent.mkdir()
     config.write_text("Host initial\n", encoding="utf-8")
-    original_insert = writer._insert_before_hosts
+    original_insert = writer._prepend_managed_blocks
 
-    def edit_during_update(content, block, newline):
+    def edit_during_update(content, block):
         config.write_text("Host concurrent\n", encoding="utf-8")
-        return original_insert(content, block, newline)
+        return original_insert(content, block)
 
-    monkeypatch.setattr(writer, "_insert_before_hosts", edit_during_update)
+    monkeypatch.setattr(writer, "_prepend_managed_blocks", edit_during_update)
     with pytest.raises(ConnectError, match="SSH config changed during update"):
         update_ssh_config(box, tmp_path)
     assert config.read_text(encoding="utf-8") == "Host concurrent\n"

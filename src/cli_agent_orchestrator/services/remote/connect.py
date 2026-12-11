@@ -88,6 +88,7 @@ def _managed_blocks(box: RemoteBox, newline: str) -> str:
         END_MARKER.format(host=f"{host}-dash"),
         MARKER.format(host=host),
         *common,
+        # Close the managed Host stanza before any user settings appended after it.
         "Host *",
         END_MARKER.format(host=host),
         "",
@@ -131,7 +132,7 @@ def _without_spans(content: str, spans: list[tuple[int, int]]) -> str:
     return "".join(lines)
 
 
-def _insert_before_hosts(content: str, block: str, newline: str) -> str:
+def _prepend_managed_blocks(content: str, block: str) -> str:
     return block + content
 
 
@@ -166,7 +167,7 @@ def update_ssh_config(
     host = f"cao-{box.name}"
     spans = _managed_spans(original, (host, f"{host}-dash"))
     replacement = _managed_blocks(box, newline)
-    updated = _insert_before_hosts(_without_spans(original, spans), replacement, newline)
+    updated = _prepend_managed_blocks(_without_spans(original, spans), replacement)
     if updated == original:
         return False
     previous = original.encode("utf-8", errors="surrogateescape") if existed else None
