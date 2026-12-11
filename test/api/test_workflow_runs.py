@@ -2505,6 +2505,84 @@ def test_shared_policy_accepts_normal_temp_subdirectory(client, request, tmp_pat
     assert env["prepared" if is_submit else "spy"]["working_directory"] == os.path.realpath(root)
 
 
+def _register_completed_run_for_status(monkeypatch, tmp_path, row_state, row_step):
+    from cli_agent_orchestrator.clients.database import (
+        _migrate_workflow_run,
+        _migrate_workflow_run_step,
+    )
+    from cli_agent_orchestrator.services import workflow_journal
+
+    monkeypatch.setattr("cli_agent_orchestrator.constants.DATABASE_FILE", tmp_path / "status.db")
+    _migrate_workflow_run()
+    _migrate_workflow_run_step()
+    if row_state is not None:
+        workflow_journal.insert_run(
+            run_id="status-terminal",
+            workflow_name="wf",
+            spec_snapshot="{}",
+            inputs_json="{}",
+            state=row_state,
+            started_at="2026-07-27T00:00:00Z",
+        )
+        workflow_journal.update_run_current_step("status-terminal", row_step)
+    record = workflow_service.RunRecord(
+        run_id="status-terminal",
+        workflow_name="wf",
+        spec=_SPEC,
+        inputs={},
+        state=RunState.COMPLETED,
+        step_states={},
+        started_at="2026-07-27T00:00:00Z",
+    )
+    record.current_step_id = None
+    record.finished_at = "2026-07-27T00:00:09Z"
+    workflow_service.run_registry.clear()
+    workflow_service.run_registry[record.run_id] = record
+
+
+@pytest.mark.asyncio
+async def test_status_uses_journal_step_while_terminal_write_is_pending(monkeypatch, tmp_path):
+    import httpx
+
+    from cli_agent_orchestrator.api import main as api_main
+
+    _register_completed_run_for_status(monkeypatch, tmp_path, "running", "a")
+    try:
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=api_main.app), base_url="http://localhost"
+        ) as client:
+            response = await client.get("/workflows/runs/status-terminal")
+        assert response.status_code == 200
+        body = response.json()
+        assert (body["state"], body["current_step_id"], body["finished_at"]) == (
+            "running",
+            "a",
+            None,
+        )
+    finally:
+        workflow_service.run_registry.clear()
+
+
+@pytest.mark.asyncio
+async def test_status_keeps_live_terminal_state_when_journal_row_is_missing(
+    monkeypatch, tmp_path
+):
+    import httpx
+
+    from cli_agent_orchestrator.api import main as api_main
+
+    _register_completed_run_for_status(monkeypatch, tmp_path, None, None)
+    try:
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=api_main.app), base_url="http://localhost"
+        ) as client:
+            response = await client.get("/workflows/runs/status-terminal")
+        assert response.status_code == 200, response.text
+        assert response.json()["state"] == "completed"
+    finally:
+        workflow_service.run_registry.clear()
+
+
 @pytest.mark.parametrize("terminal_state", [RunState.COMPLETED, RunState.CANCELLED])
 @pytest.mark.asyncio
 async def test_status_and_result_agree_while_the_terminal_write_is_in_flight(
