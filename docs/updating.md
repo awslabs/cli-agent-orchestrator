@@ -109,6 +109,11 @@ Applying retention requires an existing database so CAO can protect backups
 referenced by its migration records; restore the database before using `--apply`.
 Backups named by a `started` migration or by the migration-backup record are
 always retained. Symlinks and files outside `db/backups/` are never deleted.
+Before unlinking, CAO opens a snapshot without following symlinks and checks
+its identity, size and modification time while holding the directory and file
+descriptors. POSIX unlinks by filename, so another process with write access
+to `db/backups/` can still replace that name between the final check and
+unlink. Do not modify that directory concurrently with `--apply`.
 Without an explicit `--keep`, all snapshots remain; CAO never prunes them
 automatically.
 

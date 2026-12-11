@@ -660,6 +660,40 @@ def test_backups_apply_opens_candidate_without_following_symlink(db_path, monkey
     assert outside.read_text() == "outside"
 
 
+def test_backups_apply_keeps_checked_file_open_until_unlink(db_path, monkeypatch):
+    record(db_path)
+    older, newer = snapshot(db_path, 1), snapshot(db_path, 2)
+    older.parent.mkdir()
+    older.write_text("older")
+    newer.write_text("newer")
+    original_open = os.open
+    original_close = os.close
+    original_unlink = os.unlink
+    opened = set()
+
+    def observe_open(path, flags, *args, **kwargs):
+        descriptor = original_open(path, flags, *args, **kwargs)
+        if path == older.name and "dir_fd" in kwargs:
+            opened.add(descriptor)
+        return descriptor
+
+    def observe_close(descriptor):
+        opened.discard(descriptor)
+        return original_close(descriptor)
+
+    def checked_unlink(path, *args, **kwargs):
+        if path == older.name and "dir_fd" in kwargs:
+            assert opened
+        return original_unlink(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "open", observe_open)
+    monkeypatch.setattr(os, "close", observe_close)
+    monkeypatch.setattr(os, "unlink", checked_unlink)
+    result = invoke("backups", "--keep", "1", "--apply")
+    assert result.exit_code == 0, result.output
+    assert not older.exists() and newer.exists()
+
+
 def test_backups_apply_requires_keep(db_path):
     result = invoke("backups", "--apply")
     assert result.exit_code != 0

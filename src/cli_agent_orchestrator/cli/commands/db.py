@@ -349,9 +349,9 @@ def _manage_backups(path: Path, keep: int | None, apply: bool) -> None:
                             raise click.ClickException(
                                 f"Backup changed during inspection: {candidate}"
                             )
+                        os.unlink(candidate.name, dir_fd=descriptor)
                     finally:
                         os.close(file_descriptor)
-                    os.unlink(candidate.name, dir_fd=descriptor)
                 finally:
                     os.close(descriptor)
         click.echo(f"{action}: {candidate} ({entry['size']} bytes)")
