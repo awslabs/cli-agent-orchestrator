@@ -892,3 +892,40 @@ def test_derivation_finds_exactly_the_modules_that_name_a_client(tmp_path: Path)
         "fakepkg.services.opens_tmux_at_module",
     ]
     assert all(reason for reason in derived.values())
+
+
+# The durable event store (Data Foundation P0, PR #1654). Only cao-server owns the
+# ``events`` table: ``event_log_service`` (the ring cao-server attaches to the
+# table) and ``data_foundation`` (the sink, the refill read and the prunes) are
+# off limits to every MCP module, whatever import form, at any scope. MCP history
+# is read over ``GET /events/history``.
+EVENT_STORE_MODULES = (
+    "cli_agent_orchestrator.services.event_log_service",
+    "cli_agent_orchestrator.services.data_foundation",
+)
+
+
+def _event_store_imports(path: Path) -> List[str]:
+    tree = ast.parse(path.read_text(encoding="utf-8"))
+    hits: List[str] = []
+    for node in ast.walk(tree):
+        names: List[str] = []
+        if isinstance(node, ast.Import):
+            names = [alias.name for alias in node.names]
+        elif isinstance(node, ast.ImportFrom):
+            base = node.module or ""
+            names = [base] + [f"{base}.{alias.name}" for alias in node.names]
+        for name in names:
+            # The bare module name also catches ``from ..services import event_log_service``.
+            if any(name.split(".")[-1] == m.rsplit(".", 1)[1] for m in EVENT_STORE_MODULES):
+                hits.append(f"{path.name}:{node.lineno} {name}")
+    return hits
+
+
+def test_mcp_server_never_imports_the_event_store() -> None:
+    pkg = Path(cli_agent_orchestrator.__file__).resolve().parent
+    hits: List[str] = []
+    for root in ("mcp_server", "ops_mcp_server"):
+        for path in sorted((pkg / root).rglob("*.py")):
+            hits.extend(_event_store_imports(path))
+    assert hits == [], f"MCP modules must read event history over HTTP: {hits}"

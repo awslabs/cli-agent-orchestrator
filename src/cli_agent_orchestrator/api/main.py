@@ -2200,6 +2200,9 @@ async def lifespan(app: FastAPI):
     except Exception:
         logger.warning("Error shutting down OTel telemetry", exc_info=True)
     logger.info("Shutting down CLI Agent Orchestrator server...")
+    # Data Foundation P0: stop the event sink before the lock goes, bounded, so a
+    # disk backlog cannot outlive the lock and race the next server's writes.
+    await asyncio.to_thread(data_foundation.shutdown_event_sink)
     # Last: the kernel would drop it at exit anyway, but releasing explicitly
     # lets an in-process restart (tests) re-acquire without a process boundary.
     server_lock_handle.release()

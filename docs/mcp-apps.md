@@ -66,7 +66,8 @@ build or a missing frontend build degrades gracefully (logged, never fatal).
 
 - `render_dashboard` / `render_agent_view` — return a snapshot the host renders in
   the matching `ui://cao/*` view.
-- `cao_fetch_history` — replays normalized events from the ring buffer (app-only;
+- `cao_fetch_history` — replays normalized events from cao-server's ring buffer,
+  read over `GET /events/history` with the MCP server's credentials (app-only;
   used for iframe re-hydration after a re-mount).
 - `subscribe_events` — returns the live SSE endpoint descriptor. Its `base_url` is
   the server's address; a wildcard bind (`CAO_API_HOST=0.0.0.0`) is reported as

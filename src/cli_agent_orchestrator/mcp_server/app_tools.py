@@ -9,16 +9,18 @@ Tools implemented here:
 
 * ``render_dashboard``  — fleet snapshot         (visibility ``["model","app"]``)
 * ``render_agent_view`` — per-agent detail        (visibility ``["model","app"]``)
-* ``cao_fetch_history`` — replay the ring buffer   (visibility ``["app"]``)
+* ``cao_fetch_history`` — replay the server's event ring over HTTP (visibility ``["app"]``)
 * ``subscribe_events``  — SSE endpoint descriptor   (visibility ``["app"]``)
 * ``render_graph_view`` — GraphView wire shape       (visibility ``["model","app"]``)
 * ``submit_command``    — single mutation choke point **(Phase II skeleton)**
 
 **HTTP-only boundary.** Every read of Backplane state goes through
 the FastAPI surface over ``API_BASE_URL`` (``requests``) or through process-local
-read-only services (``event_log_service``, ``ui_state_service``). This module — and
-all of ``mcp_server/`` — must never import ``clients.tmux`` or ``clients.database``;
-the guard test enforces it.
+read-only services (``ui_state_service``). Event history is read from
+``GET /events/history`` (authenticated, scope-checked), never from this process's
+own ``event_log_service`` ring or the ``events`` table. This module — and all of
+``mcp_server/`` — must never import ``clients.tmux``, ``clients.database`` or
+``event_log_service``; the guard tests enforce it.
 
 **Scopes seam (default-off).** The scope helper
 (:func:`get_scopes_for_local_token`) and ``SCOPE_*`` constants are imported from
@@ -53,7 +55,6 @@ from cli_agent_orchestrator.security.auth import (
     local_auth_misconfig_error,
 )
 from cli_agent_orchestrator.services.config_service import ConfigService
-from cli_agent_orchestrator.services.event_log_service import get_event_log
 from cli_agent_orchestrator.services.event_primitives import normalize_kind
 from cli_agent_orchestrator.services.ui_state_service import (
     build_agent_detail_snapshot,
@@ -245,9 +246,18 @@ def _render_agent_view_impl(terminal_id: str) -> Dict[str, Any]:
 
 
 def _cao_fetch_history_impl(limit: int = 500, kinds: Optional[List[str]] = None) -> Dict[str, Any]:
-    """Replay the ring buffer, normalized to the six primitives, newest-last."""
+    """Replay cao-server's event ring via ``GET /events/history``, newest-last.
 
-    raw = get_event_log().history(limit=limit, kinds=kinds)
+    Over HTTP so the configured server's history is returned (a remote Backplane
+    included) under its auth and scope checks, never this process's ring or the
+    ``events`` table (PR #1654 review).
+    """
+
+    params: Dict[str, Any] = {"limit": limit}
+    if kinds:
+        params["kinds"] = ",".join(kinds)
+    payload = _get_json("/events/history", **params)
+    raw = payload.get("events", []) if isinstance(payload, dict) else []
     events: List[Dict[str, Any]] = []
     for event in raw:
         detail = event.get("detail", {}) or {}

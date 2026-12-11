@@ -22,6 +22,7 @@ import logging
 import threading
 import time
 from concurrent.futures import Future, ThreadPoolExecutor
+from concurrent.futures import TimeoutError as FutureTimeout
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional
 
@@ -41,6 +42,9 @@ SINK_CAPACITY = 10_000
 
 #: How often cao-server prunes expired events while it runs.
 PRUNE_INTERVAL_S = 3600.0
+
+#: Longest the server waits at shutdown for queued event writes before it drops them.
+SINK_SHUTDOWN_TIMEOUT_S = 5.0
 
 
 def event_store_enabled() -> bool:
@@ -74,7 +78,17 @@ def spawn_edges_retention_days() -> int:
 
 
 def _cutoff(days: int) -> Optional[datetime]:
-    return None if days == 0 else datetime.now(timezone.utc) - timedelta(days=days)
+    """Rows older than this expire; ``None`` keeps all. Never raises.
+
+    A window past the calendar's start (``retention_days=10000000``) saturates to
+    the earliest datetime, so nothing expires instead of the sweep raising.
+    """
+    if days == 0:
+        return None
+    try:
+        return datetime.now(timezone.utc) - timedelta(days=days)
+    except OverflowError:
+        return datetime.min.replace(tzinfo=timezone.utc)
 
 
 def prune_expired_events() -> int:
@@ -116,7 +130,13 @@ def disk_projection(event: Dict[str, Any]) -> Dict[str, Any]:
     detail = event.get("detail")
     if not isinstance(detail, dict) or not isinstance(detail.get("ui"), dict):
         return event
-    ui = {"component": detail["ui"].get("component"), "props_stored": False}
+    src = detail["ui"]
+    ui: Dict[str, Any] = {"component": src.get("component"), "props_stored": False}
+    # A refusal record's fold count (services/agui/refusal.py) is metadata: keep a
+    # positive integer only, as the AG-UI adapter does (agui_stream.py, more_refused).
+    more = src.get("more_refused")
+    if isinstance(more, int) and not isinstance(more, bool) and more > 0:
+        ui["more_refused"] = more
     return {**event, "detail": {**detail, "ui": ui}}
 
 
@@ -151,10 +171,14 @@ class EventSink:
         self._pending = 0
         self.dropped = 0
         self._last_drop_log = 0.0
+        self._closed = False
 
     def submit(self, event: Dict[str, Any]) -> None:
         """Queue ``event`` for disk. Call with the ring's lock held to keep disk order."""
         with self._lock:
+            if self._closed:
+                self.dropped += 1
+                return
             if self._pending >= self._capacity:
                 self.dropped += 1
                 now = time.monotonic()
@@ -183,10 +207,34 @@ class EventSink:
             with self._lock:
                 self._pending -= 1
 
-    def flush(self, timeout: float = 30.0) -> None:
-        """Wait for every row queued so far (tests, shutdown)."""
+    def shutdown(self, timeout: float = SINK_SHUTDOWN_TIMEOUT_S) -> int:
+        """Stop taking rows, drain the queue for up to ``timeout``, cancel the rest.
+
+        Returns how many queued rows were cancelled. At most the one write already
+        running outlives this call, so the interpreter's join of the worker thread
+        at exit is bounded too.
+        """
         with self._lock:
+            self._closed = True
             executor = self._executor
+        if executor is None:
+            return 0
+        try:
+            executor.submit(lambda: None).result(timeout=timeout)
+        except FutureTimeout:
+            pass
+        executor.shutdown(wait=False, cancel_futures=True)
+        with self._lock:
+            # A cancelled _write never runs its finally, so _pending still counts it.
+            cancelled = self._pending - (1 if self._pending else 0)
+        if cancelled:
+            logger.warning("Event store shutdown: %d queued row(s) not written to disk", cancelled)
+        return cancelled
+
+    def flush(self, timeout: float = 30.0) -> None:
+        """Wait for every row queued so far (tests)."""
+        with self._lock:
+            executor = None if self._closed else self._executor
         if executor is not None:
             done: Future[None] = executor.submit(lambda: None)
             done.result(timeout=timeout)
@@ -203,6 +251,24 @@ def get_event_sink() -> EventSink:
         if _sink is None:
             _sink = EventSink()
         return _sink
+
+
+def shutdown_event_sink(timeout: float = SINK_SHUTDOWN_TIMEOUT_S) -> int:
+    """Bounded stop of the sink, if one exists (cao-server shutdown). Never raises.
+
+    The singleton is dropped, so a server restarted in the same process (tests)
+    gets a fresh sink.
+    """
+    global _sink
+    with _sink_lock:
+        sink, _sink = _sink, None
+    if sink is None:
+        return 0
+    try:
+        return sink.shutdown(timeout)
+    except Exception:
+        logger.warning("Event store shutdown failed", exc_info=True)
+        return 0
 
 
 def flush_event_sink(timeout: float = 30.0) -> None:

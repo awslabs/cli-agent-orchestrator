@@ -237,6 +237,63 @@ class TestOn:
         assert secret not in stored
         assert json.loads(stored)["ui"] == {"component": "approval_card", "props_stored": False}
 
+    def _stored_detail(self, event_id: str) -> dict:
+        data_foundation.flush_event_sink()
+        with database.SessionLocal() as db:
+            row = db.query(EventModel).filter(EventModel.id == event_id).one()
+        return json.loads(row.detail_json)
+
+    def test_emit_ui_route_props_never_reach_disk(self, store_on, monkeypatch):
+        from fastapi.testclient import TestClient
+
+        import cli_agent_orchestrator.api.main as main
+
+        monkeypatch.setenv("CAO_AGUI_ENABLED", "true")
+        monkeypatch.setattr(main, "is_auth_enabled", lambda: False)
+        secret = "ship it? the key is hunter2"
+        resp = TestClient(main.app, base_url="http://localhost").post(
+            "/agui/v1/emit_ui",
+            json={"component": "approval_card", "props": {"title": secret}, "terminal_id": "t1"},
+        )
+        assert resp.status_code == 200, resp.text
+        event_id = resp.json()["event_id"]
+        live = [e for e in get_event_log().history() if e["id"] == event_id]
+        assert live[0]["detail"]["ui"]["props"] == {"title": secret}
+        stored = self._stored_detail(event_id)
+        assert secret not in json.dumps(stored)
+        assert stored["ui"] == {"component": "approval_card", "props_stored": False}
+
+    def test_in_process_emitter_props_never_reach_disk(self, store_on, monkeypatch):
+        from cli_agent_orchestrator.services.agui.base import InProcessUiEmitter
+
+        monkeypatch.setenv("CAO_AGUI_ENABLED", "true")
+        monkeypatch.setattr("cli_agent_orchestrator.services.sse_bus.get_bus", MagicMock)
+        secret = "approve the payroll export, signed by the owner"
+        InProcessUiEmitter().emit_intent("choice_prompt", {"question": secret}, terminal_id="t2")
+        event = get_event_log().history()[-1]
+        assert event["detail"]["ui"]["props"] == {"question": secret}
+        stored = self._stored_detail(event["id"])
+        assert secret not in json.dumps(stored)
+        assert stored["ui"] == {"component": "choice_prompt", "props_stored": False}
+
+    @pytest.mark.parametrize(
+        "more, kept",
+        [(3, 3), (0, None), (-2, None), (True, None), ("5", None), (2.0, None)],
+    )
+    def test_a_refusal_keeps_only_a_positive_integer_fold_count(self, more, kept):
+        event = {"id": "r", "detail": {"ui": {"component": "x.1234abcd", "more_refused": more}}}
+        ui = data_foundation.disk_projection(event)["detail"]["ui"]
+        assert ui.get("more_refused") == kept
+        assert ui["component"] == "x.1234abcd"
+
+    def test_a_refusal_record_round_trips_its_fold_count(self, store_on):
+        from cli_agent_orchestrator.services.agui.refusal import refusal_detail
+
+        event = get_event_log().append("other", None, None, refusal_detail("x.1234abcd", 4))
+        assert self._stored_detail(event["id"])["ui"]["more_refused"] == 4
+        _restart()
+        assert get_event_log().history()[-1]["detail"]["ui"]["more_refused"] == 4
+
     def test_a_process_that_never_attaches_never_touches_the_store(self, store_on, monkeypatch):
         """The MCP server builds its own ring: no refill read and no disk write."""
         _append(2)
@@ -418,6 +475,78 @@ class TestRetention:
             cleanup_service.cleanup_old_data()
         edges.assert_called_once()
         events.assert_called_once()
+
+    def test_a_huge_retention_saturates_instead_of_raising(self, store_on, monkeypatch):
+        _append(1)
+        data_foundation.flush_event_sink()
+        self._age_rows(30)
+        monkeypatch.setenv("CAO_EVENT_STORE_RETENTION_DAYS", "10000000")
+        monkeypatch.setenv("CAO_SPAWN_EDGES_RETENTION_DAYS", "10000000")
+        assert data_foundation._cutoff(10_000_000) == datetime.min.replace(tzinfo=timezone.utc)
+        assert data_foundation.prune_expired_events() == 0
+        assert data_foundation.prune_expired_spawn_edges() == 0
+        assert len(_stored()) == 1
+
+    def test_startup_cleanup_survives_a_huge_retention(self, isolated_memory_db, monkeypatch):
+        from cli_agent_orchestrator.services import cleanup_service
+
+        monkeypatch.setenv("CAO_EVENT_STORE_RETENTION_DAYS", "10000000")
+        monkeypatch.setenv("CAO_SPAWN_EDGES_RETENTION_DAYS", "10000000")
+        cleanup_service.cleanup_old_data()  # raised OverflowError before
+
+
+class TestSinkShutdown:
+    def test_shutdown_is_bounded_and_cancels_the_backlog(self, isolated_memory_db, monkeypatch):
+        import threading
+        import time
+
+        gate = threading.Event()
+        started = threading.Event()
+
+        def slow_insert(rows):
+            started.set()
+            gate.wait(10)
+
+        monkeypatch.setattr(database, "insert_events", slow_insert)
+        sink = data_foundation.EventSink()
+        try:
+            for i in range(5):
+                sink.submit({"id": f"e{i}"})
+            assert started.wait(5)
+            t0 = time.monotonic()
+            cancelled = sink.shutdown(timeout=0.2)
+            assert time.monotonic() - t0 < 2
+            assert cancelled == 4  # the one running write is left to finish
+            sink.submit({"id": "late"})
+            assert sink.dropped == 1
+        finally:
+            gate.set()
+
+    def test_shutdown_drains_a_short_queue(self, isolated_memory_db, monkeypatch):
+        written: list = []
+        monkeypatch.setattr(database, "insert_events", lambda rows: written.extend(rows))
+        sink = data_foundation.EventSink()
+        for i in range(3):
+            sink.submit({"id": f"e{i}"})
+        assert sink.shutdown(timeout=5) == 0
+        assert [r["id"] for r in written] == ["e0", "e1", "e2"]
+
+    def test_module_shutdown_drops_the_singleton(self, isolated_memory_db):
+        first = data_foundation.get_event_sink()
+        assert data_foundation.shutdown_event_sink() == 0
+        assert data_foundation.get_event_sink() is not first
+
+    def test_lifespan_starts_the_prune_task_and_stops_the_sink_before_the_lock(self):
+        import inspect
+
+        import cli_agent_orchestrator.api.main as main
+
+        src = inspect.getsource(main.lifespan)
+        assert "asyncio.create_task(data_foundation.event_store_prune_daemon())" in src
+        assert "event_prune_task.cancel()" in src
+        stop = src.index("data_foundation.shutdown_event_sink")
+        assert stop < src.index("server_lock_handle.release()")
+        assert stop > src.index("await registry.teardown()")
 
 
 class TestMigrations:

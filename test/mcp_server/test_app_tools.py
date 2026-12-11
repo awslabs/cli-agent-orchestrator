@@ -65,15 +65,59 @@ def test_render_dashboard_builds_snapshot_from_http() -> None:
 def test_cao_fetch_history_returns_normalized_events() -> None:
     """History replay returns events with a kind in the closed vocabulary."""
 
-    from cli_agent_orchestrator.services.event_log_service import EventLog
+    event = {
+        "id": "e1",
+        "kind": "launch",
+        "terminal_id": "abcd1234",
+        "session_name": "cao-foo",
+        "detail": {"event_type": "post_create_terminal"},
+    }
+    calls: List[Dict[str, Any]] = []
 
-    log = EventLog()
-    log.append("launch", "abcd1234", "cao-foo", {"event_type": "post_create_terminal"})
-    with patch.object(app_tools, "get_event_log", return_value=log):
-        result = app_tools._cao_fetch_history_impl(limit=10)
+    def _fake_get(url: str, params=None, headers=None, timeout=None):
+        calls.append({"url": url, "params": params})
+        resp = MagicMock()
+        resp.raise_for_status.return_value = None
+        resp.json.return_value = {"events": [event]}
+        return resp
+
+    with patch.object(app_tools.requests, "get", _fake_get):
+        result = app_tools._cao_fetch_history_impl(limit=10, kinds=["launch", "handoff"])
 
     assert len(result["events"]) == 1
     assert result["events"][0]["kind"] == "launch"
+    assert calls == [
+        {
+            "url": f"{app_tools.API_BASE_URL}/events/history",
+            "params": {"limit": 10, "kinds": "launch,handoff"},
+        }
+    ]
+
+
+def test_cao_fetch_history_never_reads_the_local_ring_or_events_table(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """With the durable store on, the MCP process still asks cao-server over HTTP."""
+
+    from cli_agent_orchestrator.clients import database
+    from cli_agent_orchestrator.services import data_foundation, event_log_service
+
+    monkeypatch.setenv("CAO_EVENT_STORE_ENABLED", "true")
+    boom = MagicMock(side_effect=AssertionError("MCP process touched local event state"))
+    monkeypatch.setattr(event_log_service, "get_event_log", boom)
+    monkeypatch.setattr(data_foundation, "load_recent_events", boom)
+    monkeypatch.setattr(database, "load_recent_events", boom)
+    monkeypatch.setattr(database, "SessionLocal", boom)
+
+    def _fake_get(url: str, params=None, headers=None, timeout=None):
+        resp = MagicMock()
+        resp.raise_for_status.return_value = None
+        resp.json.return_value = {"events": []}
+        return resp
+
+    with patch.object(app_tools.requests, "get", _fake_get):
+        assert app_tools._cao_fetch_history_impl(limit=5) == {"events": []}
+    boom.assert_not_called()
 
 
 def test_subscribe_events_descriptor(monkeypatch: pytest.MonkeyPatch) -> None:

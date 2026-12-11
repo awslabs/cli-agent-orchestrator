@@ -32,7 +32,7 @@ first.
   parent_terminal_id from spawn_edges order by id"`. With the store off, the AG-UI
   replay ring is empty after a restart, as before; with it on, a pre-restart
   Last-Event-ID still replays. Only `cao-server` attaches the ring to the table (its
-  lifespan); the MCP server keeps its own in-memory ring. Agent UI `props` are not
+  lifespan); the MCP server reads history over `GET /events/history`. Agent UI `props` are not
   stored. Expired events are pruned at startup and hourly.
 - Settings and env vars: [configuration.md](../configuration.md). API reference:
   [api.md](../api.md).
