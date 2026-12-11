@@ -2,13 +2,13 @@
 
 import jsii
 from aws_cdk import (
-    BootstraplessSynthesizer,
     CfnCondition,
     CfnOutput,
     CfnParameter,
     CfnRule,
     CfnRuleAssertion,
     Fn,
+    LegacyStackSynthesizer,
     RemovalPolicy,
     Size,
     Stack,
@@ -38,7 +38,7 @@ class ParameterImage:
 
 class CaoBoxStack(Stack):
     def __init__(self, scope: Construct, construct_id: str, **kwargs: object) -> None:
-        super().__init__(scope, construct_id, synthesizer=BootstraplessSynthesizer(), **kwargs)
+        super().__init__(scope, construct_id, synthesizer=LegacyStackSynthesizer(), **kwargs)
 
         # Typed CloudFormation parameters keep the offline app independent of account lookups.
         vpc_id = CfnParameter(self, "VpcId", type="AWS::EC2::VPC::Id")
@@ -52,13 +52,22 @@ class CaoBoxStack(Stack):
         image = CfnParameter(
             self,
             "ImageId",
-            type="AWS::SSM::Parameter::Value<AWS::EC2::Image::Id>",
-            default="/aws/service/canonical/ubuntu/server/24.04/stable/current/arm64/hvm/ebs-gp3/ami-id",
+            type="AWS::EC2::Image::Id",
         )
         root_size = CfnParameter(self, "RootVolumeGiB", type="Number", default=50, min_value=1)
         data_size = CfnParameter(self, "DataVolumeGiB", type="Number", default=200, min_value=1)
-        profiles = CfnParameter(self, "InferenceProfileArns", type="CommaDelimitedList")
-        models = CfnParameter(self, "FoundationModelArns", type="CommaDelimitedList")
+        profiles = CfnParameter(
+            self,
+            "InferenceProfileArns",
+            type="CommaDelimitedList",
+            allowed_pattern=r"^arn:aws[a-z-]*:bedrock:[a-z0-9-]+:\d+:inference-profile/[A-Za-z0-9.:-]+$",
+        )
+        models = CfnParameter(
+            self,
+            "FoundationModelArns",
+            type="CommaDelimitedList",
+            allowed_pattern=r"^arn:aws[a-z-]*:bedrock:[a-z0-9-]*::foundation-model/[A-Za-z0-9.:-]+$",
+        )
         backups = CfnParameter(
             self, "EnableBackups", default="false", allowed_values=["true", "false"]
         )

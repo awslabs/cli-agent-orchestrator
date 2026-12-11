@@ -1,7 +1,9 @@
 """Offline drift checks for the optional remote EC2 CDK stack."""
 
 import json
+import os
 import re
+import subprocess
 import sys
 from pathlib import Path
 
@@ -17,20 +19,25 @@ from cao_box_stack import CaoBoxStack  # noqa: E402
 
 @pytest.fixture
 def template():
-    return assertions.Template.from_stack(CaoBoxStack(App(analytics_reporting=False), "CaoBox")).to_json()
+    return assertions.Template.from_stack(
+        CaoBoxStack(App(analytics_reporting=False), "CaoBox")
+    ).to_json()
 
 
 def test_no_bootstrap_roles_or_metadata(tmp_path):
-    app = App(outdir=str(tmp_path), analytics_reporting=False)
-    CaoBoxStack(app, "CaoBox")
-    assembly = app.synth()
-    artifact = assembly.get_stack_artifact("CaoBox")
+    subprocess.run(
+        [sys.executable, str(SAMPLE / "cdk" / "app.py")],
+        check=True,
+        env={**os.environ, "CDK_OUTDIR": str(tmp_path)},
+    )
     manifest = json.loads((tmp_path / "manifest.json").read_text())
     properties = manifest["artifacts"]["CaoBox"]["properties"]
     assert "assumeRoleArn" not in properties
     assert "cloudFormationExecutionRoleArn" not in properties
     assert "cdk-hnb659fds" not in json.dumps(manifest)
-    assert "CDKMetadata" not in artifact.template["Resources"]
+    deployed = json.loads((tmp_path / properties["templateFile"]).read_text())
+    assert "CDKMetadata" not in deployed["Resources"]
+    assert len(deployed["Resources"]) == 10
 
 
 def test_only_documented_resource_types_and_counts(template):
@@ -70,9 +77,7 @@ def test_no_ingress_and_strict_metadata(template):
 def test_ami_is_pinned_across_stack_updates(template):
     assert template["Parameters"]["ImageId"]["Type"] == "AWS::EC2::Image::Id"
     assert "Default" not in template["Parameters"]["ImageId"]
-    assert template["Resources"]["BoxInstance"]["Properties"]["ImageId"] == {
-        "Ref": "ImageId"
-    }
+    assert template["Resources"]["BoxInstance"]["Properties"]["ImageId"] == {"Ref": "ImageId"}
 
 
 def test_arn_parameters_reject_wildcards(template):
@@ -111,7 +116,13 @@ def test_backup_key_policy_and_rotation(template):
                     "AWS": {
                         "Fn::Join": [
                             "",
-                            ["arn:", {"Ref": "AWS::Partition"}, ":iam::", {"Ref": "AWS::AccountId"}, ":root"],
+                            [
+                                "arn:",
+                                {"Ref": "AWS::Partition"},
+                                ":iam::",
+                                {"Ref": "AWS::AccountId"},
+                                ":root",
+                            ],
                         ]
                     }
                 },
