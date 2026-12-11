@@ -982,11 +982,14 @@ def _drain_launch_status_writer():
 def _isolate_waiting_label_publisher():
     from cli_agent_orchestrator.services import delegation_callback_service as labels
 
-    yield
-    publisher = labels._publisher
-    publisher.flush(1)
-    publisher.stop()
-    labels._publisher = labels._WaitingLabelPublisher()
+    def reset():
+        publisher = labels._publisher
+        publisher.flush(1)
+        publisher.stop()
+        labels._publisher = labels._WaitingLabelPublisher()
+
+    yield reset
+    reset()
 
 
 @pytest.fixture(autouse=True)
@@ -1008,10 +1011,14 @@ def _restore_forwarded_session_env():
         original = {
             name: dict(values) for name, values in session_env._session_forwarded_env.items()
         }
-    yield
-    with session_env._lock:
-        session_env._session_forwarded_env.clear()
-        session_env._session_forwarded_env.update(original)
+
+    def restore():
+        with session_env._lock:
+            session_env._session_forwarded_env.clear()
+            session_env._session_forwarded_env.update(original)
+
+    yield restore
+    restore()
 
 
 @pytest.fixture(autouse=True)
