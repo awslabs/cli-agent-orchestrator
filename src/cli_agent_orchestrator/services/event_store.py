@@ -240,7 +240,7 @@ def sweep(*, retention_days: int, retention_max_rows: int) -> int:
     """Prune by both age and row count, retaining AUTOINCREMENT's high-water mark."""
     if not get_event_settings()["enabled"]:
         return 0
-    cutoff = (datetime.now(timezone.utc) - timedelta(days=retention_days)).isoformat()
+    cutoff = (datetime.now(timezone.utc) - timedelta(days=min(retention_days, 365000))).isoformat()
     try:
         migrate()
         with closing_transaction(_connect()) as conn:
