@@ -17,7 +17,11 @@ logger = logging.getLogger(__name__)
 BUSY_TIMEOUT_MS = 2500
 MAX_PAYLOAD_BYTES = 4096
 _gap_lock = threading.Lock()
+_session_end_lock = threading.Lock()
 _gaps: dict[str, int] = {}
+EVENT_FIELDS = frozenset(
+    {"subject_type", "subject_id", "actor_type", "actor_id", "correlation_id", "traceparent"}
+)
 
 
 def _connect() -> sqlite3.Connection:
@@ -83,6 +87,9 @@ def append(
     kind: str, *, payload: dict, conn: Optional[sqlite3.Connection] = None, **fields: Any
 ) -> Optional[int]:
     """Join a caller's transaction, or append in a failure-isolated transaction."""
+    unknown = fields.keys() - EVENT_FIELDS
+    if unknown:
+        raise ValueError(f"Unknown event fields: {', '.join(sorted(unknown))}")
     clean = validate_payload(kind, payload)
     if len(json.dumps(clean).encode("utf-8")) > MAX_PAYLOAD_BYTES:
         raise ValueError("Event payload exceeds metadata size limit")
@@ -115,9 +122,38 @@ def emit(kind: str, *, payload: dict, **fields: Any) -> Optional[int]:
     """Never let event validation or database availability fail a user's operation."""
     try:
         return append(kind, payload=payload, **fields)
-    except (ValueError, TypeError):
+    except Exception:
         logger.warning("Event metadata rejected: %s", kind, exc_info=True)
         return None
+
+
+def maybe_emit_session_ended(session_name: str, *, existed: bool = False) -> None:
+    """Record a real session's last removal once, including teardown retries."""
+    from cli_agent_orchestrator.clients.database import list_terminals_by_session
+
+    try:
+        with _session_end_lock:
+            if list_terminals_by_session(session_name):
+                return
+            migrate()
+            with closing_transaction(_connect()) as conn:
+                last = conn.execute(
+                    "SELECT kind FROM cao_events WHERE subject_type = 'session' "
+                    "AND subject_id = ? AND kind IN ('session.created', 'session.ended') "
+                    "ORDER BY seq DESC LIMIT 1",
+                    (session_name,),
+                ).fetchone()
+            if last is not None and last[0] == "session.ended":
+                return
+            if existed or (last is not None and last[0] == "session.created"):
+                emit(
+                    "session.ended",
+                    subject_type="session",
+                    subject_id=session_name,
+                    payload={"reason": "deleted"},
+                )
+    except Exception:
+        logger.warning("Could not record session end", exc_info=True)
 
 
 def read(

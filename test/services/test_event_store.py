@@ -33,7 +33,7 @@ def test_failed_append_counts_gap_and_sweep_honors_days(tmp_path, monkeypatch):
 
     monkeypatch.setattr(event_store, "DATABASE_FILE", tmp_path / "events.sqlite")
     event_store.migrate()
-    event_store.append("session.created", session_name="old", payload={})
+    event_store.append("session.created", subject_type="session", subject_id="old", payload={})
     with closing_transaction(sqlite3.connect(tmp_path / "events.sqlite")) as conn:
         conn.execute("UPDATE cao_events SET ts = '2000-01-01T00:00:00+00:00'")
     assert event_store.sweep(retention_days=30, retention_max_rows=100) == 1

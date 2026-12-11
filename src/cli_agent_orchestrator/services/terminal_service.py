@@ -3726,6 +3726,8 @@ async def _create_terminal_unguarded(
         )
         from cli_agent_orchestrator.services.event_store import emit
 
+        if new_session:
+            emit("session.created", subject_type="session", subject_id=session_name, payload={})
         emit(
             "terminal.created",
             subject_type="terminal",
@@ -7629,7 +7631,7 @@ def delete_terminal_row(
 
 
 def _emit_post_kill_terminal(
-    registry: PluginRegistry | None, terminal_id: str, metadata: Dict
+    registry: PluginRegistry | None, terminal_id: str, metadata: Dict, *, end_reason: str = "deleted"
 ) -> None:
     """Dispatch ``post_kill_terminal`` for a terminal whose row is already gone."""
     from cli_agent_orchestrator.services.event_store import emit
@@ -7638,7 +7640,7 @@ def _emit_post_kill_terminal(
         "terminal.ended",
         subject_type="terminal",
         subject_id=terminal_id,
-        payload={"reason": "deleted"},
+        payload={"reason": end_reason},
     )
     dispatch_plugin_event(
         registry,
@@ -7704,9 +7706,12 @@ def delete_terminal(
         # The teardown is finished and durable by here; an event that cannot be
         # built must not turn a completed delete into a failure.
         try:
-            _emit_post_kill_terminal(registry, terminal_id, metadata)
+            _emit_post_kill_terminal(registry, terminal_id, metadata, end_reason=end_reason)
         except Exception as exc:  # noqa: BLE001 - the delete already succeeded
             logger.warning("Failed to emit post_kill_terminal for %s: %s", terminal_id, exc)
+        from cli_agent_orchestrator.services.event_store import maybe_emit_session_ended
+
+        maybe_emit_session_ended(str(session_name), existed=True)
     return deleted
 
 

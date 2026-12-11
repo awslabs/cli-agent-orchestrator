@@ -4076,6 +4076,22 @@ def delete_terminals_by_ids(terminal_ids: List[str], *, end_reason: str) -> int:
         return 0
     ids = list(dict.fromkeys(terminal_ids))
     with SessionLocal() as db:
+        session_names = [
+            row[0]
+            for row in db.query(TerminalModel.tmux_session)
+            .filter(TerminalModel.id.in_(ids))
+            .distinct()
+            .all()
+        ]
+        closed_edge_ids = [
+            row[0]
+            for row in db.query(DelegationEdgeModel.id)
+            .filter(
+                DelegationEdgeModel.state == EdgeState.OPEN.value,
+                or_(DelegationEdgeModel.worker_id.in_(ids), DelegationEdgeModel.caller_id.in_(ids)),
+            )
+            .all()
+        ]
         deleted_ids = [
             terminal_id
             for terminal_id in ids
@@ -4093,6 +4109,13 @@ def delete_terminals_by_ids(terminal_ids: List[str], *, end_reason: str) -> int:
             synchronize_session=False,
         )
         db.commit()
+    for edge_id in closed_edge_ids:
+        _closed_event(edge_id, EdgeState.WORKER_ENDED)
+    if deleted_ids:
+        from cli_agent_orchestrator.services.event_store import maybe_emit_session_ended
+
+        for session_name in session_names:
+            maybe_emit_session_ended(session_name, existed=True)
     if deleted_ids:
         _finalize_launch_records_best_effort(deleted_ids, end_reason)
     return len(deleted_ids)
@@ -4581,21 +4604,21 @@ def close_edges_replied_by(message_ids: List[int]) -> int:
             )
             for message in delivered
         ]
-        count = (
-            db.query(DelegationEdgeModel)
-            .filter(
-                or_(marked_by_these, *answered_by_these),
-                DelegationEdgeModel.state == EdgeState.OPEN.value,
-            )
-            .update(
-                {
-                    DelegationEdgeModel.state: EdgeState.REPLIED.value,
-                    DelegationEdgeModel.closed_at: _utcnow(),
-                },
-                synchronize_session=False,
-            )
+        query = db.query(DelegationEdgeModel).filter(
+            or_(marked_by_these, *answered_by_these),
+            DelegationEdgeModel.state == EdgeState.OPEN.value,
+        )
+        closed_ids = [row[0] for row in query.with_entities(DelegationEdgeModel.id).all()]
+        count = query.update(
+            {
+                DelegationEdgeModel.state: EdgeState.REPLIED.value,
+                DelegationEdgeModel.closed_at: _utcnow(),
+            },
+            synchronize_session=False,
         )
         db.commit()
+        for edge_id in closed_ids:
+            _closed_event(edge_id, EdgeState.REPLIED)
         return count
 
 
@@ -4622,6 +4645,7 @@ def close_edges_with_delivered_reply(caller_id: str, message_id: int) -> int:
             .all()
         )
         closed = 0
+        closed_ids = []
         for edge in edges:
             replied = (
                 db.query(InboxModel.id)
@@ -4636,8 +4660,11 @@ def close_edges_with_delivered_reply(caller_id: str, message_id: int) -> int:
             if replied is not None:
                 edge.state = EdgeState.REPLIED.value
                 edge.closed_at = _utcnow()
+                closed_ids.append(edge.id)
                 closed += 1
         db.commit()
+        for edge_id in closed_ids:
+            _closed_event(edge_id, EdgeState.REPLIED)
         return closed
 
 
