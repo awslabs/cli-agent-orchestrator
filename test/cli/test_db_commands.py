@@ -366,6 +366,47 @@ def test_listing_backups_works_with_corrupt_database(db_path):
     assert str(candidate) in result.output
 
 
+def test_backups_apply_fails_closed_for_corrupt_database(db_path):
+    db_path.write_text("not sqlite")
+    older, newer = snapshot(db_path, 1), snapshot(db_path, 2)
+    older.parent.mkdir()
+    older.write_text("older")
+    newer.write_text("newer")
+    result = invoke("backups", "--keep", "1", "--apply")
+    assert result.exit_code != 0
+    assert "Cannot inspect backup references" in result.output
+    assert older.read_text() == "older"
+    assert newer.read_text() == "newer"
+
+
+def test_backups_apply_refuses_changed_snapshot(db_path, monkeypatch):
+    with sqlite3.connect(db_path) as connection:
+        connection.execute("CREATE TABLE terminals (id INTEGER)")
+    older, newer = snapshot(db_path, 1), snapshot(db_path, 2)
+    older.parent.mkdir()
+    older.write_text("older")
+    newer.write_text("newer")
+    original = db_commands._backups
+
+    def change_after_listing(path):
+        entries = original(path)
+        older.write_text("modified after inspection")
+        return entries
+
+    monkeypatch.setattr(db_commands, "_backups", change_after_listing)
+    result = invoke("backups", "--keep", "1", "--apply")
+    assert result.exit_code != 0
+    assert "Backup changed during inspection" in result.output
+    assert older.read_text() == "modified after inspection"
+    assert newer.read_text() == "newer"
+
+
+def test_backups_apply_requires_keep(db_path):
+    result = invoke("backups", "--apply")
+    assert result.exit_code != 0
+    assert "--apply requires --keep N" in result.output
+
+
 def test_backups_scandir_error_is_clean(db_path, monkeypatch):
     backup_dir = db_path.parent / "backups"
     backup_dir.mkdir()
