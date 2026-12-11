@@ -376,7 +376,10 @@ def test_backups_dry_run_and_apply_preserves_references(db_path, monkeypatch, tm
     dry = invoke("backups", "--keep", "1")
     assert dry.exit_code == 0, dry.output
     assert all(candidate.exists() for candidate in (old, middle, new, newest))
-    assert str(new) in dry.output
+    assert f"would delete: {new} " in dry.output
+    assert f"keep: {old} " in dry.output
+    assert f"keep: {middle} " in dry.output
+    assert f"keep: {newest} " in dry.output
     original = migrations._migration_lock
     active = False
 
