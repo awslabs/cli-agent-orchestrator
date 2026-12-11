@@ -10,7 +10,18 @@ Use MCP `memory_store` and `memory_recall`, or the local `cao memory store` comm
 
 ## How to drive it
 
-Use an isolated CAO home (see [feature-map setup](README.md#conventions)) and local server. Run `cao memory store 'Ship after review' --scope global --key release-check --kind ruling`, then `cao memory recall release-check`; the note appears with its native kind. Store `--kind state` under another key and verify recall still returns it but the next first-message block does not. Set `memory.injection.mode=v2` and list `release-check` under `memory.injection.note_rulings`, start a fresh terminal, and verify the global ruling appears under Standing rules; the state note must not appear. An update now needs `cao memory store … --approved-rule`; an agent with shell access can invoke the flag, so it is not an OS boundary. Remove the key to unpin it.
+Use an isolated CAO home (see [feature-map setup](README.md#conventions)) with initialized storage. Run `cao memory store 'Ship after review' --scope global --key release-check --kind ruling`, then `cao memory show release-check --scope global | sed -n '1,5p'`. A scratch-home run prints:
+
+```text
+Stored global/release-check
+Key:     release-check
+Scope:   global
+Type:    project
+Kind:    ruling
+Tags:    (none)
+```
+
+The first line is the store command's output; the remaining lines are the show command's output. Store `--kind state` under another key and verify `show` still returns it but the next first-message block does not. Set `memory.injection.mode=v2` and list `release-check` under `memory.injection.note_rulings`, start a fresh terminal, and verify the global ruling appears under Standing rules; the state note must not appear. An update now needs `cao memory store … --approved-rule`; an agent with shell access can invoke the flag, so it is not an OS boundary. Remove the key to unpin it.
 
 ## What usually lies
 

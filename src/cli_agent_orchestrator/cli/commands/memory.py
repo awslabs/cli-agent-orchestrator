@@ -856,6 +856,8 @@ def show(key, scope):
     click.echo(f"Key:     {match.key}")
     click.echo(f"Scope:   {match.scope}")
     click.echo(f"Type:    {match.memory_type}")
+    if match.kind is not None:
+        click.echo(f"Kind:    {match.kind}")
     click.echo(f"Tags:    {match.tags or '(none)'}")
     click.echo(f"Created: {match.created_at.strftime('%Y-%m-%d %H:%M:%S')}")
     click.echo(f"Updated: {match.updated_at.strftime('%Y-%m-%d %H:%M:%S')}")
