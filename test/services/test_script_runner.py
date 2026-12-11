@@ -1259,6 +1259,14 @@ async def test_resume_after_interrupted_cancel(monkeypatch: pytest.MonkeyPatch, 
     assert len(spawned) == 1
 
 
+@pytest.mark.parametrize("state,generation", [("cancelled", "9"), ("running", "2")])
+def test_restore_generation_only_for_the_expected_cancelled_bump(state: str, generation: str):
+    run_id = f"restore-guard-{state}"
+    _seed_script_run(run_id, state=state, generation=generation)
+    assert not workflow_journal.restore_generation_if_cancelled(run_id, "1", "2")
+    assert workflow_journal.get_run(run_id).generation == generation
+
+
 @pytest.mark.asyncio
 async def test_resume_refuses_journal_fallback_cancel_during_admission(
     monkeypatch: pytest.MonkeyPatch,
@@ -1503,6 +1511,7 @@ async def test_resume_admission_does_not_undo_cancel_or_superseding_generation(
         assert spawned == []
         if interleaving == "cancel":
             assert workflow_journal.get_run(run_id).state == "cancelled"
+            assert workflow_journal.get_run(run_id).generation == record.generation
 
 
 @pytest.mark.asyncio
