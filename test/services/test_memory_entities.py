@@ -137,9 +137,7 @@ def test_host_text_matches_alias_key_only():
     from cli_agent_orchestrator.services.memory_entities import extract_mentions
 
     aliases = {"host:workstation": "host:machine"}
-    assert extract_mentions("The workstation is offline.", aliases) == {
-        "host:machine": "content"
-    }
+    assert extract_mentions("The workstation is offline.", aliases) == {"host:machine": "content"}
     assert extract_mentions("The machine and laptop are offline.", aliases) == {}
 
 
