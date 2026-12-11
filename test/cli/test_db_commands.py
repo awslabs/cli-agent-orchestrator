@@ -213,21 +213,9 @@ def test_status_real_sqlite_write_lock_is_unreadable(db_path):
         writer.rollback()
 
 
-def test_status_json_documentation_lists_fields_and_classifications():
+def test_status_json_documentation_lists_fields_and_classifications(db_path):
     docs = (Path(__file__).parents[2] / "docs" / "updating.md").read_text()
-    for field in (
-        "path",
-        "classification",
-        "records",
-        "head",
-        "pending",
-        "server_lock_holder",
-        "server_lock_alive",
-        "migration_lock_holder",
-        "migration_lock_alive",
-        "backups",
-        "error",
-    ):
+    for field in json.loads(invoke("status", "--json").output):
         assert f"| `{field}` |" in docs
     for classification in (
         "no database yet",
@@ -237,8 +225,13 @@ def test_status_json_documentation_lists_fields_and_classifications():
         "too new",
         "foreign",
         "unreadable",
+        "interrupted (rerunnable: the next start re-runs it)",
+        "interrupted (not rerunnable: restore from the backup)",
     ):
         assert f"- `{classification}`" in docs
+    assert "not a SQLite database" in docs
+    assert "unknown step name" in docs
+    assert "retryable SQLite errors" in docs
 
 
 def test_status_labels_stale_lock_records(db_path, monkeypatch):

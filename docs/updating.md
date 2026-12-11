@@ -88,9 +88,12 @@ the lock is held. A missing database reports
 - `fresh`: database has no schema yet.
 - `legacy`: recognised schema without a migration record.
 - `vN`: recorded migration version N.
-- `too new`: database version is newer than this binary.
-- `foreign`: unrecognised schema or malformed migration records.
-- `unreadable`: database could not be read (including retryable SQLite errors).
+- `too new`: the migration version is newer than this binary, an unknown step name
+  is recorded, or migration history has a gap.
+- `foreign`: unrecognised schema or malformed migration records, including a
+  file that is not a SQLite database and SQLite schema corruption.
+- `unreadable`: a database read failed with retryable SQLite errors, or the
+  database file could not be opened; retry when SQLite becomes available.
 - `interrupted (rerunnable: the next start re-runs it)`: a started step can be retried.
 - `interrupted (not rerunnable: restore from the backup)`: restore is required.
 
