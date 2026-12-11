@@ -860,6 +860,36 @@ def test_map_list_partial_counts_filtered_rows_and_skips_hubs(
     assert touched == ["fixture"]
 
 
+def test_map_list_stops_hub_reads_when_deadline_expires_mid_loop(
+    tmp_path, isolated_memory_db, monkeypatch
+):
+    from cli_agent_orchestrator.services import memory_entities
+
+    _enable(monkeypatch)
+    service = MemoryService(base_dir=tmp_path, db_engine=isolated_memory_db)
+    asyncio.run(service.store("PR #42 and issue #7", scope="global", key="fixture"))
+    monkeypatch.setattr(settings_service, "is_memory_lifecycle_enabled", lambda: True)
+    clock = [0.0]
+    touched = []
+    original_read = service.read_exact_key
+
+    async def read(key, **kwargs):
+        touched.append(key)
+        if key == "fixture":
+            return await original_read(key, **kwargs)
+        clock[0] += 0.12
+        return None
+
+    monkeypatch.setattr(memory_entities, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+    monkeypatch.setattr(memory_entities, "_MAP_SCAN_TIMEOUT", 0.1)
+    monkeypatch.setattr(service, "read_exact_key", read)
+    result = asyncio.run(service.entity_map())
+    assert result["success"] is True
+    assert [item["entity_id"] for item in result["entities"]] == ["issue:7", "pr:42"]
+    assert all(item["hub_key"] is None for item in result["entities"])
+    assert touched == ["fixture", "entity-issue-7"]
+
+
 def test_vault_note_does_not_expose_hidden_native_replica_mentions(tmp_path, monkeypatch):
     from test.services.vault.test_vault_injection_renderer import _injectable_renderer
 
