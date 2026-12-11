@@ -33,7 +33,10 @@ The optional pack accepts:
 - `keys`: up to ten nonempty keys, each at most 256 characters. Control
   characters and `<`, `>`, backslash, and slash (`/`) are rejected. Keys are
   normalized before lookup.
-- `query`: a string of at most 200 characters.
+- `query`: a string of at most 200 characters. Matching uses case-insensitive
+  whole word tokens in note keys and bodies, ignoring tokens shorter than three
+  characters, all-digit tokens, and common words (`the`, `and`, `for`, `from`,
+  `that`, `this`, `with`). More matching tokens rank first; ties preserve recall order.
 - `access`: `read_write` only (the default); `read_only` is not supported.
 
 The worker receives up to eight one-line reference hooks in its **first

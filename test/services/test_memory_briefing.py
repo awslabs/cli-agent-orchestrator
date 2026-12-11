@@ -99,6 +99,14 @@ def test_foreign_project_and_session_remain_invisible(tmp_path):
     ]
 
 
+def test_query_ignores_short_words_and_matches_whole_tokens():
+    from cli_agent_orchestrator.services.memory_briefing import resolve_memory_pack
+
+    candidates = [note("unrelated", "the other topic"), note("fix-database", "fix database issue")]
+    selected, _ = resolve_memory_pack({"query": "fix the db"}, {}, candidates)
+    assert [item.key for item in selected] == ["fix-database"]
+
+
 def test_key_and_query_hooks_are_first_message_only():
     from cli_agent_orchestrator.services.memory_briefing import render_memory_pack
 

@@ -7,10 +7,15 @@ import hashlib
 import json
 from typing import Any, Mapping, Sequence
 
-from cli_agent_orchestrator.services.memory_injection_v2 import _injection_scope_id, _safe_line
+from cli_agent_orchestrator.services.memory_injection_v2 import (
+    _TOKEN,
+    _injection_scope_id,
+    _safe_line,
+)
 
 UNAVAILABLE = "unavailable"
 _pending_blocks: dict[str, str] = {}
+_QUERY_STOP_WORDS = {"and", "for", "from", "that", "the", "this", "with"}
 
 
 def take_briefing_block(terminal_id: str) -> str:
@@ -181,18 +186,26 @@ def resolve_memory_pack(
         }:
             selected.append(match)
     if request["query"]:
-        words = request["query"].casefold().split()
+        words = {
+            word
+            for word in _TOKEN.findall(request["query"].casefold())
+            if len(word) >= 3 and not word.isdigit() and word not in _QUERY_STOP_WORDS
+        }
+
+        def match_count(item: Any) -> int:
+            return len(words.intersection(_TOKEN.findall(f"{item.key} {item.content}".casefold())))
+
         ranked = sorted(
             (
                 item
                 for item in available
                 if _visible(item, project_ids, session_id) and _eligible(item)
             ),
-            key=lambda item: sum(word in f"{item.key} {item.content}".casefold() for word in words),
+            key=match_count,
             reverse=True,
         )
         for item in ranked:
-            if not any(word in f"{item.key} {item.content}".casefold() for word in words):
+            if not match_count(item):
                 break
             if (item.scope, item.scope_id, item.key) not in {
                 (existing.scope, existing.scope_id, existing.key) for existing in selected
