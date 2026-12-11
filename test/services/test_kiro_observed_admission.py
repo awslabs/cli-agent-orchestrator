@@ -392,7 +392,7 @@ async def test_observed_live_refusal_tears_down_before_task(kiro, observed, monk
     with pytest.raises((KiroV3Refusal, KiroAgentIdentityError)):
         await launch(kiro)
     assert providers and not providers[0].identity_verified
-    kiro.backend.kill_window.assert_called_once_with("cao-session", "child")
+    kiro.backend.kill_window.assert_called_once_with("cao-helper-session", "child")
     assert pane.texts == [pane.command]
     if fault in {"wrong-header", "global-marker", "sealed-home"}:
         assert pane.keys == []
