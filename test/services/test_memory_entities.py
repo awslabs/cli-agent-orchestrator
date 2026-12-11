@@ -889,6 +889,8 @@ def test_map_list_stops_hub_reads_when_deadline_expires_mid_loop(
     assert [item["entity_id"] for item in result["entities"]] == ["issue:7", "pr:42"]
     assert all(item["hub_key"] is None for item in result["entities"])
     assert touched == ["fixture", "entity-issue-7"]
+    assert result["partial"] is True
+    assert result["scanned_rows"] == result["total_rows"] == 2
 
 
 def test_vault_note_does_not_expose_hidden_native_replica_mentions(tmp_path, monkeypatch):

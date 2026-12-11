@@ -594,6 +594,7 @@ def _map_entities_sync(
     for item in entities:
         counts[item["kind"]] += 1
     returned_entities = entities[:limit]
+    hub_lookup_partial = False
     for item in returned_entities if scanned_rows == len(rows) else ():
         entity_kind, label = item["kind"], item["label"]
         page_key = f"entity-{entity_kind}-{label.replace('/', '-').replace('@', '-')}"
@@ -605,6 +606,7 @@ def _map_entities_sync(
             hub_scopes = {}
         for hub_scope, hub_scope_id in hub_scopes:
             if not (fast_policy and receipts_empty) and time.monotonic() >= deadline:
+                hub_lookup_partial = True
                 break
             if fast_policy and receipts_empty and hub_scope in source_cache:
                 search_dirs, bindings, _, _ = source_cache[hub_scope]
@@ -627,11 +629,13 @@ def _map_entities_sync(
             if page is not None and (page.scope, page.scope_id or "") == (hub_scope, hub_scope_id):
                 item["hub_key"] = page.key
                 break
+        if hub_lookup_partial:
+            break
     result = {
         "success": True,
         "counts_by_kind": dict(sorted(counts.items())),
         "entities": returned_entities,
     }
-    if scanned_rows < len(rows):
+    if scanned_rows < len(rows) or hub_lookup_partial:
         result.update(partial=True, scanned_rows=scanned_rows, total_rows=len(rows))
     return result

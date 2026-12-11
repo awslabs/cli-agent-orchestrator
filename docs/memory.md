@@ -371,8 +371,9 @@ starting before the worker enters its thread pool, including any queue wait.
 It checks between mention rows and before each exact read, returning
 `partial=true` with `scanned_rows` and `total_rows` rather than continuing after
 the deadline. These fields count mention rows, not distinct notes; partial
-counts and mentions cover only scanned rows, and partial list results have no
-resolved `hub_key`. A single slow read cannot be interrupted and may still
+counts and mentions cover only scanned rows. Partial row scans skip hub reads;
+if the deadline expires during hub reads, earlier entities may have a resolved
+`hub_key`, but later ones may not. A single slow read cannot be interrupted and may still
 exceed the remote timeout. An empty partial detail result does not prove the
 entity is absent. Any migration receipt, an enabled vault config, enabled
 lifecycle checks or the curator role
