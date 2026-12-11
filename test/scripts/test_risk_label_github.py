@@ -89,15 +89,16 @@ def test_fail_closed_file_count(module, fake, count, expected, tmp_path, monkeyp
     assert sum("/compare/" in str(cmd) for cmd, _ in calls) == 1
 
 
-@pytest.mark.parametrize("count,state", [(299, "ok"), (300, "refused")])
-def test_compare_boundary(module, fake, count, state):
+def test_compare_boundary(module, fake):
     replies, calls = fake
-    replies[("GET", comparison())] = {"files": files(count)}
-    entry = module.classify_one(REPO, pr(changed_files=count), Path("test.py"))
-    assert entry["state"] == state
-    if state == "refused":
-        assert entry["reason"] == "truncated"
-    assert sum(cmd[0] == "python3" for cmd, _ in calls) == (count == 299)
+    for count, state in ((299, "ok"), (300, "refused")):
+        replies[("GET", comparison())] = {"files": files(count)}
+        calls.clear()
+        entry = module.classify_one(REPO, pr(changed_files=count), Path("test.py"))
+        assert entry["state"] == state
+        if state == "refused":
+            assert entry["reason"] == "truncated"
+        assert sum(cmd[0] == "python3" for cmd, _ in calls) == (count == 299)
 
 
 def test_bad_base_sha_refused_before_compare(module, fake):
@@ -123,7 +124,7 @@ def test_budget_degrades_to_stripping(module, fake, tmp_path, monkeypatch):
     assert entries[1]["reason"] == "budget"
     assert sum("rate_limit" in str(cmd) for cmd, _ in calls) == 1
     assert not any("/pulls/13" in str(cmd) for cmd, _ in calls)
-    replies[("GET", "rate_limit")] = {"resources": {"core": {"remaining": 100}}}
+    replies[("GET", "rate_limit")] = {"resources": {"core": {"remaining": 14}}}
     replies[("GET", f"repos/{REPO}/labels?per_page=100&page=1")] = [
         {"name": label} for label in module.RISK_LABELS
     ]
@@ -265,6 +266,7 @@ def test_unsupported_main_codeowners_is_run_wide_failure(
 def test_closed_dispatch_fails_before_files(module, fake, tmp_path, monkeypatch, capsys):
     fake[0][("GET", f"repos/{REPO}/pulls/12")] = pr(state="closed")
     monkeypatch.setenv("GITHUB_OUTPUT", str(tmp_path / "out"))
+    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(tmp_path / "summary"))
     assert module.main(["classify", "--repo", REPO, "--pr", "12", "--script", "test.py"]) == 1
     assert "Requested PR is not open" in capsys.readouterr().err
     assert not (tmp_path / "out").exists()
@@ -275,6 +277,7 @@ def test_open_pr_pagination_limit_fails_before_output(module, fake, tmp_path, mo
     for page in range(1, 101):
         fake[0][("GET", f"repos/{REPO}/pulls?state=open&per_page=100&page={page}")] = [pr()] * 100
     monkeypatch.setenv("GITHUB_OUTPUT", str(tmp_path / "out"))
+    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(tmp_path / "summary"))
     assert module.main(["classify", "--repo", REPO, "--pr", "", "--script", "test.py"]) == 1
     assert "Open PR list exceeded pagination limit" in capsys.readouterr().err
     assert not (tmp_path / "out").exists()
@@ -406,6 +409,7 @@ def test_apply_replace_refused_and_error(module, fake, monkeypatch):
         lambda row: row.update(pr="12"),
         lambda row: row.update(head="bad"),
         lambda row: row.update(label="risk: unknown"),
+        lambda row: row.update(base="main..other"),
     ],
 )
 def test_invalid_document_never_writes(module, fake, monkeypatch, mutate, capsys):

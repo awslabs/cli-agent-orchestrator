@@ -16,8 +16,8 @@ name: Risk Label
 #   pull request's changed files from the API as data and passes them to
 #   risk_label.py as JSON on stdin.
 # - Two jobs. `classify` has a read-only token. `apply` is the only job that
-#   can write. It receives only pull request numbers, head SHAs and one of the
-#   three label names, checks each, and adds or removes risk labels only.
+#   can write. It validates pull request numbers, head SHAs, base refs, file
+#   counts and labels before adding or removing risk labels only.
 
 run-name: "Risk label (${{ github.event_name == 'workflow_dispatch' && inputs.pr || 'every open PR' }})"
 
