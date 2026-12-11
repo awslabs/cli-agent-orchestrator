@@ -4,8 +4,10 @@ import hashlib
 import json
 import os
 import sqlite3
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from pathlib import Path
+from threading import Event
 
 import pytest
 from click.testing import CliRunner
@@ -418,6 +420,34 @@ def test_backups_apply_fails_closed_for_corrupt_database(db_path):
     assert "Cannot inspect backup references" in result.output
     assert older.read_text() == "older"
     assert newer.read_text() == "newer"
+
+
+def test_backups_apply_refuses_database_moved_during_lock_wait(db_path, monkeypatch):
+    referenced, middle, newest = [snapshot(db_path, index) for index in range(1, 4)]
+    referenced.parent.mkdir()
+    for candidate in (referenced, middle, newest):
+        candidate.write_text("snapshot")
+    record(db_path, state="started", backup_path=str(referenced))
+    waiting = Event()
+    original = migrations._migration_lock
+
+    @contextmanager
+    def signalled_lock(path):
+        waiting.set()
+        with original(path) as descriptor:
+            yield descriptor
+
+    monkeypatch.setattr(migrations, "_migration_lock", signalled_lock)
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        with original(db_path):
+            future = executor.submit(invoke, "backups", "--keep", "1", "--apply")
+            assert waiting.wait(timeout=5)
+            assert not future.done()
+            db_path.rename(db_path.with_suffix(".moved"))
+        result = future.result(timeout=5)
+    assert result.exit_code != 0
+    assert "Database missing" in result.output
+    assert all(candidate.exists() for candidate in (referenced, middle, newest))
 
 
 def test_backups_apply_refuses_changed_snapshot(db_path, monkeypatch):

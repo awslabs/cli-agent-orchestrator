@@ -278,6 +278,10 @@ def backups(keep: int | None, apply: bool) -> None:
 
 
 def _manage_backups(path: Path, keep: int | None, apply: bool) -> None:
+    if apply and not path.is_file():
+        raise click.ClickException(
+            f"Database missing at {path}; restore it before applying backup retention"
+        )
     entries = _backups(path)
     if not entries:
         click.echo("no backups")
