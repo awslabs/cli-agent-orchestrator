@@ -171,7 +171,7 @@ cao session list --json
 ```
 
 **What you should see:** `Session created: cao-first-<provider>`, and in the JSON that
-session with `"provider"` set to yours and `"status": "idle"`.
+session with `"provider"` set to yours and `"status": "idle"` inside its `"conductor"` object.
 
 - `waiting_user_answer`: a prompt is open in the pane, a sign-in or a first-run question.
   Steps 2 and 3 weren't finished. The user attaches (`tmux attach -t cao-first-<provider>`)

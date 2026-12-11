@@ -364,8 +364,8 @@ cao session list --json
 ```
 
 **What you should see:** `Session created: cao-first` and `Terminal created: code_supervisor-<id>`;
-then a JSON list with `"session": "cao-first"`, `"provider"` set to your provider, and a
-`"status"` of `idle` (statuses are lowercase in JSON).
+then a JSON list with `"session": "cao-first"` and a `"conductor"` object whose
+`"provider"` is yours and whose `"status"` is `idle` (statuses are lowercase in JSON).
 
 - `waiting_user_answer`: the provider shows a prompt in the pane, almost always its sign-in
   or a first-run question. Go to step 10 and have the user look. Don't type into it yourself.
@@ -416,8 +416,9 @@ cao session status cao-first --json
 ```
 
 **What you should see:** a one-line reply that names `assign`, `handoff` and `send_message`.
-Then read it in a second place: the JSON's `"status"` is `completed` or `idle`, and its
-`"last_output"` holds the same reply. The user can see it in the attached pane too.
+Then read it in a second place: the JSON's `"conductor"` object has a `"status"` of
+`completed` or `idle`, and its `"last_output"` holds the same reply. The user can see it
+in the attached pane too.
 
 - `Terminal ... is currently processing. Wait for it to finish before sending.`: wait,
   then run the status command again.
