@@ -3,8 +3,8 @@ feature: providers
 title: Set up a provider for CAO
 applies_to: GET /health "components"."claude"; cao install --provider; cao launch --provider; cao session list --json; tmux list-panes; provider CLIs claude, codex and kiro-cli with the flags each section probes
 user_steps: [2, 3]
-consent_before: [1, 5, 7]
-touches: [provider CLI install, provider login files, CAO home, ~/.kiro/agents]
+consent_before: [1, 4, 5, 6, 7]
+touches: [provider CLI install, provider login files, CAO home, ~/.kiro/agents, ~/.claude/settings.json]
 undo: true
 ---
 
@@ -21,7 +21,8 @@ its step 5. You can also use it on its own, to add a provider to a CAO that alre
   like a hang until the launch times out;
 - `cao-server` looks for the CLI on **its own** `PATH`, and the pane runs it from a login
   shell's `PATH`. A CLI your shell finds can be missing for either one;
-- a key exported in your shell doesn't reach the pane: only an allowlist of variables does;
+- CAO filters explicit forwarding, but the shared tmux server's global environment may
+  pass an exported key into the pane;
 - an agent can start fine but without CAO's MCP tools, and then it can't `assign` or
   `handoff` anything.
 
@@ -46,8 +47,9 @@ This page only covers getting one set up.
 ### Rules for the agent
 
 1. **Stop at the first failed check** and report it. Don't guess past a refusal.
-2. **Ask for the user's explicit OK before** installing a CLI (step 1), installing a profile
-   or launching (step 5), and every undo (step 7).
+2. **Ask for the user's explicit OK before** installing a CLI (step 1), restarting the server
+   (step 4), backing up or installing a profile and launching (step 5), sending a paid model
+   prompt (step 6), and every undo (step 7).
 3. **Logins, keys and consent are the user's.** Never type at their prompts or handle a
    token. Hand them the exact command (steps 2 and 3).
 4. **Never print secrets.** No bare `env` or `printenv`, no echoed values, no `cat` of a key
@@ -90,11 +92,13 @@ in the pane, and anyone who can attach to that pane (the web UI included) can se
 > own terminal. Wait for them to say it's done.
 
 Prefer the CLI's own login over an exported key. The login is stored in a file under your
-home folder, which the pane reads like any other process. An exported key doesn't reach the
-pane: only the allowlist in [install.md step 2](install.md#2-install-the-prerequisites)
-does, and names starting `CLAUDE` or `CODEX_` (except the six Claude auth flags)
-are refused even with `cao launch --env`. Shell and interpreter startup variables
-are refused too; see [the full rules](../tmux.md#forwarding-env-vars-to-spawned-agents).
+home folder, which the pane reads like any other process. CAO filters its explicit
+forwarding, but the default tmux server's global environment is also inherited by panes;
+an exported key present when tmux started can reach an agent. Check both names-only lists
+in [install.md step 10](install.md#10-attach-and-check-what-reached-the-pane) before launch.
+Names starting `CLAUDE` or `CODEX_` (except the six Claude auth flags) are refused with
+`cao launch --env`. Shell and interpreter startup variables are refused too; see
+[the full rules](../tmux.md#forwarding-env-vars-to-spawned-agents).
 
 **What you may check yourself:** the provider section's status command. It reports whether a
 login exists, never the token.
@@ -152,8 +156,19 @@ For Claude Code, the server also reports this itself in `/health` (see its secti
 If you came from [install.md](install.md), go back to its step 8 now: it installs the profile
 and launches.
 
-On its own, with the user's OK, install the profile for this provider and launch it the same
-way, with an explicit `--provider`:
+On its own, `cao install --provider` writes `<CAO home>/agent-store/code_supervisor.md`
+and `<CAO home>/agent-context/code_supervisor.md`. It **replaces the recorded `provider:`**
+in the profile, changing the provider used by later launches without `--provider`. Before
+installing, with the user's OK, use `cao config path` to confirm the CAO home matches the
+server's home, then check whether both files exist and preserve copies in a safe local
+location the user chooses. Do not print the files: the profile may contain private text.
+Record which were absent and do not overwrite an existing backup. For Kiro, also record
+whether `~/.kiro/agents/code_supervisor.json` existed and back it up if it did. For Claude
+Code, also record whether `~/.claude/settings.json` existed and back it up before launch,
+as in [install step 9](install.md#9-launch-with-an-explicit---provider).
+
+With the user's OK, install the profile for this provider and launch it with an explicit
+`--provider`:
 
 ```bash
 PROVIDER='<claude_code | codex | kiro_cli>'
@@ -161,8 +176,10 @@ cao install code_supervisor --provider "$PROVIDER"
 cao launch --agents code_supervisor --provider "$PROVIDER" --headless --session-name "first-$PROVIDER" </dev/null
 ```
 
-The launch stops at `Proceed? [Y/n]: Error:` after printing the tool policy, and creates
-nothing. Show the user the policy. With their OK, run it again with `--auto-approve`, and
+For the three documented ids only (`claude_code`, `codex`, `kiro_cli`), the preview stops
+at `Proceed? [Y/n]: Error:` after printing the tool policy and creates nothing. With
+other ids such as `mock_cli`, the command creates a session; do not use it as a preview.
+Show the user the policy. With their OK, run it again with `--auto-approve`, and
 read the status:
 
 ```bash
@@ -193,11 +210,11 @@ SESSION="cao-first-$PROVIDER"     # or cao-first, if you came from install.md
 First the check that needs no model call, from the provider section. It proves CAO handed
 the server to the CLI. Then the check that proves the agent can use it: ask it.
 
+Get the user's OK first: this is one prompt to the model.
+
 ```bash
 cao session send "$SESSION" "Reply with one line: the names of your tools that come from cao-mcp-server, comma-separated." --timeout 300
 ```
-
-Get the user's OK first: this is one prompt to the model.
 
 **What you should see:** a reply that names `assign`, `handoff` and `send_message`. If they
 are missing, the provider section's no-model check says where it broke.
@@ -208,7 +225,19 @@ Each of these stops something or removes files, so get the user's OK.
 
 1. Stop the session: `cao shutdown --session "cao-first-$PROVIDER"`.
    **What you should see:** `✓ Shutdown session 'cao-first-<provider>'`.
-2. Remove what `cao install` wrote for this provider, listed in its section.
+2. With the user's OK, restore the saved `agent-store/code_supervisor.md` and
+   `agent-context/code_supervisor.md` copies from step 5 (including the previous
+   `provider:`). If either file was absent before setup, ask the user to remove that
+   newly created file instead, after checking it hasn't acquired later edits. Likewise,
+   restore the saved Kiro agent file if it existed or ask the user to remove it if this
+   setup created it. Never overwrite later changes silently. These are files under the
+   CAO home reported by `cao config path`, not necessarily the default home.
+3. If Claude Code was launched, with the user's OK restore the backed-up
+   `~/.claude/settings.json` after checking for later edits. If it did not exist before,
+   ask whether to remove the new file or just its `skipDangerousModePermissionPrompt`
+   key; do not discard later settings. CAO sets that key to `true` at launch
+   (`providers/claude_code.py`, `_ensure_skip_bypass_prompt_setting`), which also suppresses
+   the warning in the user's own `claude --dangerously-skip-permissions` runs.
 
 These are **the user's** steps: logging out of the provider (its section names the command),
 and uninstalling the CLI.
@@ -289,8 +318,9 @@ stuck: compare `claude --version` with the Claude Code page's troubleshooting. C
 own `SendMessage` and similar built-ins are removed from every restricted agent, so an answer
 never goes nowhere (Claude Code page, "Tool Restrictions").
 
-**7. Undo.** `cao install` writes no Claude Code file. Logging out (`claude auth logout`) is the
-user's.
+**7. Undo.** `cao install` writes no Claude Code file, but launching writes
+`~/.claude/settings.json`. Restore it as in step 7 above; logging out
+(`claude auth logout`) is the user's.
 
 ## Codex (`codex`)
 
