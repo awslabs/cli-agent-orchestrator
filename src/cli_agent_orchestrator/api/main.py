@@ -1823,6 +1823,22 @@ async def _prime_host_sampler_if_enabled() -> None:
         await asyncio.to_thread(prime_host_sampler)
 
 
+async def sweep_events_daily() -> None:
+    from cli_agent_orchestrator.services import event_store
+
+    while True:
+        try:
+            event_settings = settings_service.get_event_settings()
+            await asyncio.to_thread(
+                event_store.sweep,
+                retention_days=event_settings["retention_days"],
+                retention_max_rows=event_settings["retention_max_rows"],
+            )
+        except Exception:
+            logger.warning("Event retention sweep failed", exc_info=True)
+        await asyncio.sleep(86400)
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     """Application lifespan events."""
@@ -1967,21 +1983,6 @@ async def lifespan(app: FastAPI):
     # matching cleanup_old_data above: sweep_runs never raises (read failures
     # degrade to a 0-run no-op) and bounds are read from settings.
     asyncio.create_task(asyncio.to_thread(_sweep_workflow_runs_at_startup))
-    from cli_agent_orchestrator.services import event_store
-
-    async def sweep_events_daily() -> None:
-        while True:
-            try:
-                event_settings = settings_service.get_event_settings()
-                await asyncio.to_thread(
-                    event_store.sweep,
-                    retention_days=event_settings["retention_days"],
-                    retention_max_rows=event_settings["retention_max_rows"],
-                )
-            except Exception:
-                logger.warning("Event retention sweep failed", exc_info=True)
-            await asyncio.sleep(86400)
-
     event_sweep_task = asyncio.create_task(sweep_events_daily())
 
     # Start flow daemon as background task

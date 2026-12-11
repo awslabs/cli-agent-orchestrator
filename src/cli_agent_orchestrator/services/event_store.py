@@ -176,11 +176,11 @@ def read(
             return None
         try:
             timestamp = datetime.fromisoformat(value)
-        except ValueError as exc:
+            if timestamp.tzinfo is None:
+                timestamp = timestamp.replace(tzinfo=timezone.utc)
+            return timestamp.astimezone(timezone.utc).isoformat()
+        except (ValueError, OverflowError) as exc:
             raise ValueError(f"Invalid {field} timestamp") from exc
-        if timestamp.tzinfo is None:
-            timestamp = timestamp.replace(tzinfo=timezone.utc)
-        return timestamp.astimezone(timezone.utc).isoformat()
 
     since = normalize_time(since, "since")
     until = normalize_time(until, "until")

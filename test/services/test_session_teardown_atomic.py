@@ -404,7 +404,9 @@ def test_non_last_terminal_delete_does_not_end_session(real_db, runtime, monkeyp
     set_backend(backend)
     _seed(backend, "cao-non-last", [("t1", "w1"), ("t2", "w2")], runtime)
     monkeypatch.setattr(event_store, "DATABASE_FILE", real_db.url.database)
-    event_store.append("session.created", subject_type="session", subject_id="cao-non-last", payload={})
+    event_store.append(
+        "session.created", subject_type="session", subject_id="cao-non-last", payload={}
+    )
     assert terminal_service.delete_terminal("t1", end_reason="stale_cleanup")
     assert [row["kind"] for row in event_store.read()["events"]].count("session.ended") == 0
 
@@ -414,7 +416,9 @@ def test_bulk_subset_delete_does_not_end_session(real_db, runtime, monkeypatch):
     set_backend(backend)
     _seed(backend, "cao-subset", [("t1", "w1"), ("t2", "w2")], runtime)
     monkeypatch.setattr(event_store, "DATABASE_FILE", real_db.url.database)
-    event_store.append("session.created", subject_type="session", subject_id="cao-subset", payload={})
+    event_store.append(
+        "session.created", subject_type="session", subject_id="cao-subset", payload={}
+    )
     assert database.delete_terminals_by_ids(["t1"], end_reason="flow_recycle") == 1
     assert [row["kind"] for row in event_store.read()["events"]].count("session.ended") == 0
 

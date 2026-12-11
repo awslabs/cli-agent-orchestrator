@@ -53,10 +53,19 @@ async def test_daily_event_sweep_continues_after_failure(monkeypatch):
     async def next_iteration(_seconds):
         assert attempts == 1
 
-    monkeypatch.setattr(main.event_store, "sweep", failing_sweep)
-    monkeypatch.setattr(main.settings_service, "get_event_settings", lambda: {"retention_days": 30, "retention_max_rows": 100})
+    async def run_sweep(func, **kwargs):
+        func(**kwargs)
+
+    monkeypatch.setattr(event_store, "sweep", failing_sweep)
+    monkeypatch.setattr(
+        main.settings_service,
+        "get_event_settings",
+        lambda: {"retention_days": 30, "retention_max_rows": 100},
+    )
+    monkeypatch.setattr(main.asyncio, "to_thread", run_sweep)
     monkeypatch.setattr(main.asyncio, "sleep", next_iteration)
-    await main.sweep_events_daily()
+    with pytest.raises(asyncio.CancelledError):
+        await main.sweep_events_daily()
     assert attempts == 2
 
 
