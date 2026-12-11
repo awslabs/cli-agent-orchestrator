@@ -443,7 +443,7 @@ def _journal_current_step(record: RunRecord) -> None:
 
 
 def _journal_run_state(record: RunRecord) -> None:
-    """Best-effort guarded terminal state write; called off the loop by _ajournal."""
+    """Best-effort terminal state write; called off the loop by _ajournal."""
     from cli_agent_orchestrator.services.terminal_run_write import write_terminal_run_state
 
     write_terminal_run_state(record.run_id, record.state.value, record.finished_at, logger)

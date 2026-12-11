@@ -655,13 +655,7 @@ def restore_generation_if_cancelled(run_id: str, previous: str, bumped: str) -> 
         return cursor.rowcount == 1
 
 
-def settle_run_state_if_running(
-    run_id: str,
-    state: str,
-    finished_at: Optional[str],
-    error: Optional[str] = None,
-    kind: Optional[str] = None,
-) -> bool:
+def settle_run_state_if_running(run_id: str, state: str, finished_at: Optional[str]) -> bool:
     """Settle a run's state ONLY while the row is still ``running``; report whether it did.
 
     The conditional sibling of ``update_run_state``, added for the background
@@ -685,18 +679,10 @@ def settle_run_state_if_running(
     from cli_agent_orchestrator.models.workflow_runtime import RunState
 
     with closing_transaction(_connect()) as conn:
-        if error is not None or kind is not None:
-            cursor = conn.execute(
-                "UPDATE workflow_run SET state = ?, finished_at = ?, error = ?, kind = ? "
-                "WHERE run_id = ? AND state = ?",
-                (state, finished_at, error, kind, run_id, RunState.RUNNING.value),
-            )
-        else:
-            cursor = conn.execute(
-                "UPDATE workflow_run SET state = ?, finished_at = ? "
-                "WHERE run_id = ? AND state = ?",
-                (state, finished_at, run_id, RunState.RUNNING.value),
-            )
+        cursor = conn.execute(
+            "UPDATE workflow_run SET state = ?, finished_at = ? " "WHERE run_id = ? AND state = ?",
+            (state, finished_at, run_id, RunState.RUNNING.value),
+        )
         return cursor.rowcount > 0
 
 

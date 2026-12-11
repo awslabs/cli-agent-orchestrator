@@ -2,6 +2,13 @@
 
 import asyncio
 import threading
+from test.services.test_script_runner import (  # noqa: F401 (autouse fixture import)
+    _FakeProcess,
+    _make_record,
+    _noop_sweep,
+    _patched_journal,
+    _seed_script_run,
+)
 
 import pytest
 
@@ -14,13 +21,6 @@ from cli_agent_orchestrator.services.script_runner import (
     run_script_workflow_prepared,
 )
 from cli_agent_orchestrator.services.workflow_service import ResumeNotAllowedError
-from test.services.test_script_runner import (
-    _FakeProcess,
-    _make_record,
-    _noop_sweep,
-    _patched_journal,
-    _seed_script_run,
-)
 
 
 @pytest.mark.asyncio

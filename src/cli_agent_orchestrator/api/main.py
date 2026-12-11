@@ -7847,22 +7847,32 @@ async def _run_in_background(
     from cli_agent_orchestrator.models.workflow_runtime import RunState
     from cli_agent_orchestrator.services import script_runner, workflow_journal, workflow_service
 
-    async def _failed_backstop(why: str) -> None:
+    def _failed_backstop(why: str) -> None:
         """Mark the run FAILED **only if still RUNNING**; itself guarded so it can never re-raise."""
-        from cli_agent_orchestrator.services.terminal_run_write import write_terminal_run_state
-
-        settled = await asyncio.to_thread(
-            write_terminal_run_state, run_id, RunState.FAILED.value, workflow_service._now(), logger
-        )
-        active_record = workflow_service.run_registry.get(run_id)
-        if settled and active_record is record and active_record is not None:
-            active_record.state = RunState.FAILED
-            active_record.finished_at = workflow_service._now()
-        if settled is False:
-            logger.info(
-                "background workflow run '%s' already settled; FAILED backstop " "not written (%s)",
+        try:
+            settled = workflow_journal.settle_run_state_if_running(
+                run_id, RunState.FAILED.value, workflow_service._now()
+            )
+            active_record = workflow_service.run_registry.get(run_id)
+            if settled and active_record is record and active_record is not None:
+                active_record.state = RunState.FAILED
+                active_record.finished_at = workflow_service._now()
+            if not settled:
+                # BR-2b: the engine already settled this row. Logged explicitly —
+                # an unobservable no-op is indistinguishable from a broken guard
+                # when this is read back after an incident.
+                logger.info(
+                    "background workflow run '%s' already settled; FAILED backstop "
+                    "not written (%s)",
+                    run_id,
+                    why,
+                )
+        except Exception:  # noqa: BLE001 — the backstop is itself best-effort
+            logger.error(
+                "background workflow run '%s' FAILED-backstop journal write failed (%s)",
                 run_id,
                 why,
+                exc_info=True,
             )
 
     queued_generation = record.generation if tier == "script" else None
@@ -7938,13 +7948,13 @@ async def _run_in_background(
         # BR-2a: cancellation is NOT an Exception subclass — settle the durable row
         # before letting the cancellation continue to propagate.
         logger.warning("background workflow run '%s' drive cancelled; marking FAILED", run_id)
-        await _failed_backstop("cancelled")
+        _failed_backstop("cancelled")
         raise
     except Exception:  # noqa: BLE001 — BR-1: the task must never re-raise into the loop
         logger.error("background workflow run '%s' drive failed", run_id, exc_info=True)
         # BR-2: the engine's own write-through normally settles the terminal state;
         # this only fires if the exception escaped before the engine settled the row.
-        await _failed_backstop("drive raised")
+        _failed_backstop("drive raised")
 
 
 class PlanApprovalRequest(BaseModel):

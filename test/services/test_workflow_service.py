@@ -40,7 +40,6 @@ _SCHEMA = {"type": "object", "properties": {"answer": {"type": "string"}}, "requ
 def _flaky_terminal_write(monkeypatch):
     attempts = []
     original_update = workflow_journal.update_run_state
-    original_settle = workflow_journal.settle_run_state_if_running
 
     def flaky(writer):
         def write(run_id, state, finished_at, *args):
@@ -52,7 +51,6 @@ def _flaky_terminal_write(monkeypatch):
         return write
 
     monkeypatch.setattr(workflow_journal, "update_run_state", flaky(original_update))
-    monkeypatch.setattr(workflow_journal, "settle_run_state_if_running", flaky(original_settle))
     return attempts
 
 

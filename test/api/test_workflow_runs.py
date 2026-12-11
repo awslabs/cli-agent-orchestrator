@@ -1426,57 +1426,6 @@ async def test_run_in_background_backstop_write_failure_swallowed(monkeypatch, t
     await _run_in_background(record, _SPEC, "bg-fail-2", "yaml", {})
 
 
-@pytest.mark.asyncio
-async def test_background_backstop_retries_off_loop(monkeypatch, tmp_path):
-    from cli_agent_orchestrator.api.main import _run_in_background
-    from cli_agent_orchestrator.clients.database import (
-        _migrate_workflow_run,
-        _migrate_workflow_run_step,
-    )
-
-    monkeypatch.setattr("cli_agent_orchestrator.constants.DATABASE_FILE", tmp_path / "retry.db")
-    _migrate_workflow_run()
-    _migrate_workflow_run_step()
-    workflow_journal.insert_run(
-        run_id="bg-retry",
-        workflow_name="wf",
-        spec_snapshot="{}",
-        inputs_json="{}",
-        state="running",
-        started_at="2026-07-27T00:00:00Z",
-    )
-
-    async def fail_drive(record):
-        raise RuntimeError("drive failed")
-
-    monkeypatch.setattr(workflow_service, "start_run_prepared", fail_drive)
-    original_settle = workflow_journal.settle_run_state_if_running
-    attempts = []
-    loop_thread = threading.get_ident()
-
-    def flaky_settle(*args):
-        attempts.append(threading.get_ident())
-        if len(attempts) < 3:
-            raise sqlite3.OperationalError("transient journal failure")
-        return original_settle(*args)
-
-    monkeypatch.setattr(workflow_journal, "settle_run_state_if_running", flaky_settle)
-    record = workflow_service.RunRecord(
-        run_id="bg-retry",
-        workflow_name="wf",
-        spec=_SPEC,
-        inputs={},
-        state=RunState.RUNNING,
-        step_states={},
-        started_at="2026-07-27T00:00:00Z",
-    )
-    await _run_in_background(record, _SPEC, "bg-retry", "yaml", {})
-
-    assert len(attempts) == 3
-    assert all(thread != loop_thread for thread in attempts)
-    assert workflow_journal.get_run("bg-retry").state == "failed"
-
-
 # ---------------------------------------------------------------------------
 # issue #505 review — background-drive lifecycle: strong task reference (BG-1),
 # cancellation-aware FAILED backstop (BR-2a), admission bound (AB-1).
@@ -2668,15 +2617,15 @@ async def test_status_and_result_agree_while_the_terminal_write_is_in_flight(
     spec = workflow_spec_service.create_workflow("terminal", "print('done')\n")
     gate = threading.Event()
     entered = threading.Event()
-    settle_run_state = workflow_journal.settle_run_state_if_running
+    update_run_state = workflow_journal.update_run_state
 
     def slow_update(run_id, state, *args, **kwargs):
         if state == terminal_state.value:
             entered.set()
             gate.wait(10)
-        return settle_run_state(run_id, state, *args, **kwargs)
+        return update_run_state(run_id, state, *args, **kwargs)
 
-    monkeypatch.setattr(workflow_journal, "settle_run_state_if_running", slow_update)
+    monkeypatch.setattr(workflow_journal, "update_run_state", slow_update)
 
     async def drive(record, path, env, *, working_directory=None):
         if terminal_state == RunState.CANCELLED:
@@ -2768,15 +2717,15 @@ async def test_yaml_status_and_result_agree_while_the_terminal_write_is_in_fligh
     workflow_service.run_registry[record.run_id] = record
     entered = threading.Event()
     gate = threading.Event()
-    settle_run_state = workflow_journal.settle_run_state_if_running
+    update_run_state = workflow_journal.update_run_state
 
     def slow_update(run_id, state, *args, **kwargs):
         if state == "completed":
             entered.set()
             gate.wait(10)
-        return settle_run_state(run_id, state, *args, **kwargs)
+        return update_run_state(run_id, state, *args, **kwargs)
 
-    monkeypatch.setattr(workflow_journal, "settle_run_state_if_running", slow_update)
+    monkeypatch.setattr(workflow_journal, "update_run_state", slow_update)
     task = asyncio.create_task(workflow_service._drive(record, []))
     try:
         async with httpx.AsyncClient(

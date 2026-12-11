@@ -143,7 +143,6 @@ class ScriptRunRecord:
     finished_at: Optional[str]
     tier: str = "script"
     working_directory: Optional[str] = None
-    timeout_started: bool = False
     # The terminal that started (or resumed) this run, when an agent did
     # (``WorkflowRunRequest.caller_id``). The run-step handler reads it from THIS
     # record for every step the script dispatches and passes it to
@@ -1340,28 +1339,24 @@ async def _drive_process(
     try:
         await _await_exit_within_bound(process, WORKFLOW_SCRIPT_TIMEOUT)
     except TimeoutBound:
-        record.timeout_started = True
-        try:
-            # Timeout arm: reap -> sweep -> bump+persist generation (INV-6, the
-            # straggler fence a timeout-reaped run needs) -> FAILED,kind=timeout.
-            await _terminate(process, WORKFLOW_SCRIPT_TERM_GRACE)
-            for task in drain:
-                task.cancel()
-            await asyncio.gather(*drain, return_exceptions=True)
-            _close_pipes(process)
-            await _reconcile_orphans(record.run_id)
-            record.generation = _bump(record.generation)
-            await _persist_generation_best_effort(record)
-            stderr_tail = stderr_ring.text()
-            return await _finalize(
-                record,
-                state=RunState.FAILED,
-                kind="timeout",
-                error=(stderr_tail + "\n[wall-clock timeout]").strip(),
-                warnings=[f"run exceeded the {WORKFLOW_SCRIPT_TIMEOUT}s wall-clock bound"],
-            )
-        finally:
-            record.timeout_started = False
+        # Timeout arm: reap -> sweep -> bump+persist generation (INV-6, the
+        # straggler fence a timeout-reaped run needs) -> FAILED,kind=timeout.
+        await _terminate(process, WORKFLOW_SCRIPT_TERM_GRACE)
+        for task in drain:
+            task.cancel()
+        await asyncio.gather(*drain, return_exceptions=True)
+        _close_pipes(process)
+        await _reconcile_orphans(record.run_id)
+        record.generation = _bump(record.generation)
+        await _persist_generation_best_effort(record)
+        stderr_tail = stderr_ring.text()
+        return await _finalize(
+            record,
+            state=RunState.FAILED,
+            kind="timeout",
+            error=(stderr_tail + "\n[wall-clock timeout]").strip(),
+            warnings=[f"run exceeded the {WORKFLOW_SCRIPT_TIMEOUT}s wall-clock bound"],
+        )
 
     # Flush both tails. The script has exited, but a process it started in the
     # background can still hold its stdout/stderr open, so the drain gets the
@@ -2060,9 +2055,6 @@ async def cancel_script_run(record: ScriptRunRecord) -> None:
     # --- Idempotency: a second cancel is a no-op (BR-19) ---
     if record.cancelled:
         logger.info("cancel: run '%s' already cancelling — no-op", record.run_id)
-        return
-    if record.timeout_started:
-        record.cancelled = True
         return
     record.cancelled = True
     _cancels_in_progress.add(record.run_id)

@@ -80,7 +80,6 @@ from cli_agent_orchestrator.services.workflow_service import (
 
 def _fail_initial_terminal_writes(monkeypatch, failures=2):
     original_update = workflow_journal.update_run_state
-    original_settle = workflow_journal.settle_run_state_if_running
     attempts = []
 
     def flaky(writer):
@@ -93,7 +92,6 @@ def _fail_initial_terminal_writes(monkeypatch, failures=2):
         return write
 
     monkeypatch.setattr(workflow_journal, "update_run_state", flaky(original_update))
-    monkeypatch.setattr(workflow_journal, "settle_run_state_if_running", flaky(original_settle))
     return attempts
 
 
@@ -163,28 +161,28 @@ async def test_terminal_write_exhaustion_logs_and_does_not_raise(
 
 
 @pytest.mark.asyncio
-async def test_terminal_retry_cannot_overwrite_newer_settlement(monkeypatch, _patched_journal):
+async def test_terminal_retry_replaces_stale_settlement(monkeypatch, _patched_journal):
     from cli_agent_orchestrator.services.terminal_run_write import write_terminal_run_state
 
     run_id = "retry-stale"
     _seed_script_run(run_id, generation="1")
-    original_settle = workflow_journal.settle_run_state_if_running
+    original_update = workflow_journal.update_run_state
     attempts = []
 
-    def interrupted_settle(*args):
+    def interrupted_update(*args):
         attempts.append(args)
         if len(attempts) == 1:
-            workflow_journal.update_run_state(run_id, "cancelled", "newer")
+            original_update(run_id, "cancelled", "newer")
             raise sqlite3.OperationalError("transient journal failure")
-        return original_settle(*args)
+        return original_update(*args)
 
-    monkeypatch.setattr(workflow_journal, "settle_run_state_if_running", interrupted_settle)
+    monkeypatch.setattr(workflow_journal, "update_run_state", interrupted_update)
     await asyncio.to_thread(
         write_terminal_run_state, run_id, "completed", "older", script_runner.logger
     )
 
     assert len(attempts) == 2
-    assert workflow_journal.get_run(run_id).state == "cancelled"
+    assert workflow_journal.get_run(run_id).state == "completed"
 
 
 # ---------------------------------------------------------------------------
@@ -1258,7 +1256,7 @@ async def test_resume_refuses_cancel_while_final_journal_write_pending(
     monkeypatch.setattr(script_runner, "_reconcile_orphans", _noop_sweep)
     entered = threading.Event()
     release = threading.Event()
-    original_settle = workflow_journal.settle_run_state_if_running
+    original_update = workflow_journal.update_run_state
     spawned = []
 
     def paused_cancel_write(updated_run_id, state, finished_at, *args, **kwargs):
@@ -1266,13 +1264,13 @@ async def test_resume_refuses_cancel_while_final_journal_write_pending(
             entered.set()
             if not release.wait(5):
                 raise TimeoutError("cancel journal write was not released")
-        return original_settle(updated_run_id, state, finished_at, *args, **kwargs)
+        return original_update(updated_run_id, state, finished_at, *args, **kwargs)
 
     async def unexpected_spawn(*args, **kwargs):
         spawned.append(args)
         pytest.fail("resume spawned before cancellation finished")
 
-    monkeypatch.setattr(workflow_journal, "settle_run_state_if_running", paused_cancel_write)
+    monkeypatch.setattr(workflow_journal, "update_run_state", paused_cancel_write)
     monkeypatch.setattr(script_runner.asyncio, "create_subprocess_exec", unexpected_spawn)
     cancel = asyncio.create_task(cancel_script_run(record))
     try:
@@ -1290,7 +1288,7 @@ async def test_resume_refuses_cancel_while_final_journal_write_pending(
 
 
 @pytest.mark.asyncio
-async def test_resume_after_timeout_arm_wins_concurrent_cancel(monkeypatch: pytest.MonkeyPatch):
+async def test_resume_after_timeout_arm_overwrites_finished_cancel(monkeypatch: pytest.MonkeyPatch):
     from cli_agent_orchestrator.api import main as api_main
     from cli_agent_orchestrator.services import workflow_service
 
