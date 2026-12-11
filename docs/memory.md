@@ -338,7 +338,9 @@ IDs, for example `{"host:workstation": "host:machine"}`. The default is `{}`.
 Alias IDs must use canonical form (for example, `pr:42`, not `pr:042`).
 Edit this structured mapping directly in `settings.json`; the config CLI only
 sets the boolean `memory.entities.enabled` switch.
-Configured host aliases also match stand-alone host names in note text. Invalid
+In note text, a stand-alone alias key name such as `workstation` adds a mention
+of its canonical ID (`host:machine`); canonical and unaliased host names in text
+are not matched. Invalid
 alias configurations disable entity indexing with a warning; startup and forget
 continue normally after a configuration typo.
 Run `cao memory repair --apply` after fixing an invalid alias configuration or
@@ -363,18 +365,16 @@ anything: two scopes mentioning the same entity cannot reveal each other's notes
 A hidden entity and an absent entity both return `not_found`.
 For ordinary native notes, map work is linear in the selected index entries
 plus candidate mentions: each note's safe file path and parseability are checked
-before aggregation. The exact-key fallback runs off the event loop and took
-about 1.8 ms per note (about 18 seconds for 10,000 notes) in the author's
-harness. Remote calls have a 30-second client timeout: at that measured rate,
-about 16,000 notes could exhaust it. The fallback has a 25-second deadline
-starting before the worker enters its thread pool, including any queue wait.
-It checks between mention rows and before each exact read, returning
-`partial=true` with `scanned_rows` and `total_rows` rather than continuing after
-the deadline. These fields count mention rows, not distinct notes; partial
-counts and mentions cover only scanned rows. Partial row scans skip hub reads;
-if the deadline expires during hub reads, earlier entities may have a resolved
-`hub_key`, but later ones may not. A single slow read cannot be interrupted and may still
-exceed the remote timeout. An empty partial detail result does not prove the
+before aggregation. The exact-key fallback runs off the event loop and stops at
+a 25-second deadline, returning `partial=true` with `scanned_rows` and
+`total_rows` if the row scan or list-mode hub lookup is cut short. The deadline
+starts before the worker enters its thread pool, including any queue wait, and
+is checked between mention rows and before each exact read. These fields count
+mention rows, not distinct notes; partial counts and mentions cover only scanned
+rows. Partial row scans skip hub reads; if the deadline expires during hub
+reads, earlier entities may have a resolved `hub_key`, but later ones may not.
+The remote client timeout is 30 seconds. A single slow read cannot be interrupted
+and may still exceed it. An empty partial detail result does not prove the
 entity is absent. Any migration receipt, an enabled vault config, enabled
 lifecycle checks or the curator role
 triggers that full per-note read policy instead of the ordinary native fast path.
