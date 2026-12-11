@@ -846,7 +846,7 @@ def create_ephemeral_agent(
                 "brief_too_large",
                 f"{size} bytes exceeds ephemeral.max_brief_bytes={config['max_brief_bytes']}",
             )
-        for content in (brief, spec.description or "", spec.purpose):
+        for content in (brief, spec.description or "", spec.purpose, spec.memory_family or ""):
             hit = scan_for_secrets(content)
             if hit:
                 raise EphemeralPolicyError("secret_detected", hit)

@@ -696,7 +696,7 @@ Create has these refusals too:
 | 400 | `max_depth_exceeded` | an ephemeral agent tried to create one |
 | 400 | `runtime_ephemeral_disabled_in_workflows` | the creator is a recorded running workflow step and operator opt-in is off |
 | 400 | `brief_too_large` | the normalized brief exceeds `ephemeral.max_brief_bytes` |
-| 400 | `secret_detected` | the brief, description or purpose looks like it holds a credential |
+| 400 | `secret_detected` | the brief, description, purpose or memory_family looks like it holds a credential |
 | 409 | `max_live_exceeded` | the session is at `ephemeral.max_live_per_session` |
 | 409 | `name_space_exhausted` | no free name was found for this purpose; retry |
 | 503 | `store_busy`, `store_lock_unavailable` | see [Operator settings](#operator-settings) |
