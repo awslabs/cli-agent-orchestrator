@@ -27,10 +27,12 @@ The output starts with `{"label": "risk: low", "rules": []}`, followed by
 - Symptom: the risk label reflects an older revision. Cause: scheduled runs can lag
   by at least 15 minutes and skip PRs whose heads change before application.
   Fix: wait for the next run or manually dispatch `Risk Label` from `main`.
-- Symptom: a PR has no risk label. Cause: 3000 or more changed files, an empty
-  change, or an input the classifier rejects is refused rather than given a
-  possibly inaccurate low-risk label. Fix: inspect the run summary and split
+- Symptom: a PR has no risk label. Cause: 3000 or more changed files, 300 or more
+  files in its SHA-pinned comparison, an empty change, an API error, or a rejected
+  classifier input leaves no label rather than a possibly inaccurate low-risk label. Fix: inspect the run summary and split
   the change or fix its inputs; create all three repository labels before enabling.
+- Symptom: a run fails without label changes. Cause: the API rate-limit pre-check
+  lacks enough budget for the batch. Fix: wait for the budget to refresh and retry.
 - Symptom: `risk: high` looks like an approval. Cause: only CODEOWNERS ownership
   raises risk to high (`scripts/risk_label.py:149`, `scripts/risk_label.py:162`).
   Fix: check `.github/CODEOWNERS` and obtain the required review separately.

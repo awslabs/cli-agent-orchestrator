@@ -54,10 +54,10 @@ jobs:
     outputs:
       labels: ${{ steps.classify.outputs.labels }}
     steps:
-      - name: Check out the label scripts from main
+      - name: Check out the label scripts at the workflow commit
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: main
+          ref: ${{ github.sha }}
           path: trusted
           persist-credentials: false
           sparse-checkout: |
@@ -86,10 +86,10 @@ jobs:
       contents: read # check out the label script
       pull-requests: write # add or remove a risk label (an issue write this permission allows)
     steps:
-      - name: Check out the label script from main
+      - name: Check out the label script at the workflow commit
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: main
+          ref: ${{ github.sha }}
           path: trusted
           persist-credentials: false
           sparse-checkout: |

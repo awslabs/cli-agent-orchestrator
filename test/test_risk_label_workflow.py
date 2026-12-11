@@ -49,7 +49,7 @@ def test_only_trusted_main_scripts_are_checked_out():
         checkout, command = job["steps"]
         assert re.fullmatch(r"actions/checkout@[0-9a-f]{40}", checkout["uses"])
         options = checkout["with"]
-        assert options["ref"] == "main"
+        assert options["ref"] == "${{ github.sha }}"
         assert options["persist-credentials"] is False
         assert options["path"] == "trusted"
         assert options["sparse-checkout"].strip() == sparse

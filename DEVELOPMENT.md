@@ -369,12 +369,15 @@ the sensitive-path policy and limits planned in [issue #1350](https://github.com
 The currently implemented sensitive-path list is `PATH_RULES` in `scripts/risk_label.py`;
 only `.github/CODEOWNERS` coverage raises risk to high. `.github/workflows/risk-label.yml`
 runs every 15 minutes or on manual dispatch from `main`. Its read-only `classify` job
-fetches open pull requests and computes their labels using trusted scripts from `main`;
+fetches open pull requests and computes their labels using trusted scripts at the workflow's `main` commit;
 the separate `apply` job replaces only the three `risk:` labels. Before enabling it,
 maintainers must create `risk: low`, `risk: medium`, and `risk: high` in repository settings.
-For 3000 or more changed files, an empty change, or rejected input, it removes any old
-risk label; API errors leave that PR unchanged and fail the run. A changed PR head is
-skipped until the next tick. Maintainer edits to risk labels are overwritten on the
+For 3000 or more changed files (checked before fetching), 300 or more files in the
+SHA-pinned compare response, an empty change, or rejected input, it removes any old
+risk label. Per-PR API errors also remove a matching head's risk label and fail the run;
+low API rate-limit budget stops the job before writes. A changed PR head is
+skipped until the next tick. At 47 PRs, expect roughly 145 API calls per tick
+(about 580 hourly), plus any label changes. Maintainer edits to risk labels are overwritten on the
 next tick. This is informational, never a required check or merge blocker.
 See [the CI risk-label feature map](docs/feature-map/ci-risk-label.md) for a local drive step.
 
