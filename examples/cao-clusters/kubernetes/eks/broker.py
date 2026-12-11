@@ -1168,6 +1168,15 @@ def gateway_memory_recall(
     return _gateway_memory("/internal/memory/recall", body, x_cao_worker_id, x_cao_release_token)
 
 
+@app.post("/internal/memory/get")
+def gateway_memory_get(
+    body: dict[str, Any],
+    x_cao_worker_id: Optional[str] = Header(default=None),
+    x_cao_release_token: Optional[str] = Header(default=None),
+) -> Response:
+    return _gateway_memory("/internal/memory/get", body, x_cao_worker_id, x_cao_release_token)
+
+
 @app.post("/internal/memory/forget")
 def gateway_memory_forget(
     body: dict[str, Any],

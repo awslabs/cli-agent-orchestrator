@@ -90,6 +90,10 @@ _INJECTION_V2_DEFAULTS = {
 }
 
 
+class RecallConfig(BaseModel):
+    v2_fields: bool = False
+
+
 class RankingConfig(BaseModel):
     default_sort: Literal["recency", "bm25"] = "recency"
 
@@ -107,6 +111,7 @@ class MemoryConfig(BaseModel):
     explain_enabled: bool = True
     non_accessing_inspection: bool = True
     parser: MemoryParserConfig = Field(default_factory=MemoryParserConfig)
+    recall: RecallConfig = Field(default_factory=RecallConfig)
     relationships: RelationshipsConfig = Field(default_factory=RelationshipsConfig)
     supersede: SupersedeConfig = Field(default_factory=SupersedeConfig)
     lifecycle: LifecycleConfig = Field(default_factory=LifecycleConfig)
@@ -265,6 +270,7 @@ ENV_REGISTRY: Dict[str, Tuple[str, str, Any]] = {
     "CAO_MEMORY_ENABLED": ("memory.enabled", "bool", True),
     "CAO_MEMORY_EXPLAIN_ENABLED": ("memory.explain_enabled", "bool", True),
     "CAO_MEMORY_NON_ACCESSING_INSPECTION": ("memory.non_accessing_inspection", "bool", True),
+    "CAO_MEMORY_RECALL_V2_FIELDS": ("memory.recall.v2_fields", "bool", False),
     "CAO_MEMORY_LIFECYCLE_ENABLED": ("memory.lifecycle.enabled", "bool", False),
     "CAO_MEMORY_SUPERSEDE_AUTO": ("memory.supersede.auto", "bool", False),
     "CAO_MEMORY_RELATIONSHIPS_CONTENT_LINKS": (
@@ -530,6 +536,8 @@ def _get_owned_section(path: str, default: Any) -> Any:
                 if isinstance(injection, dict)
                 else injection_default
             )
+        if key == "recall.v2_fields":
+            return settings_service.is_memory_recall_v2_fields_enabled()
         if key == "relationships.content_links":
             return settings_service.is_memory_content_links_enabled()
         if key == "supersede.auto":
@@ -721,6 +729,7 @@ _ALL_PATHS = sorted(
         "memory.flush_threshold",
         "memory.compile_timeout_s",
         "memory.parser.lenient",
+        "memory.recall.v2_fields",
         "memory.relationships.content_links",
         "memory.supersede.auto",
         "memory.ranking.default_sort",
@@ -812,6 +821,9 @@ class ConfigService:
                 explain_enabled=settings_service.is_memory_explain_enabled(),
                 non_accessing_inspection=settings_service.is_non_accessing_inspection_enabled(),
                 parser=MemoryParserConfig(lenient=settings_service.is_memory_parser_lenient()),
+                recall=RecallConfig(
+                    v2_fields=settings_service.is_memory_recall_v2_fields_enabled()
+                ),
                 relationships=RelationshipsConfig(
                     content_links=settings_service.is_memory_content_links_enabled()
                 ),

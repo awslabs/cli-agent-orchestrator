@@ -6,7 +6,7 @@ CAO's memory system gives agents persistent, cross-session storage. Agents store
 ## Capabilities
 
 - **Five scopes** (`global`, `project`, `session`, `agent`, `federated`) and four type labels.
-- **Store / recall / related / forget** via MCP tools; **list / show / delete** via
+- **Store / recall / get / related / forget** via MCP tools; **list / show / delete** via
   the `cao memory` CLI.
 - **Markdown wiki storage** with a SQLite metadata index.
 - **Search**: keyword (BM25), recency, or hybrid; results ranked by recency, a
@@ -262,9 +262,38 @@ memory_recall(
   limit=10,                # optional, default 10, max 100
   search_mode=None,        # optional: "hybrid" (default), "bm25", "metadata"
   sort_by=None,            # optional: "recency" (default), "score", "usage", "relevance"
-  include_related=False    # optional, expand cross-referenced memories
+  include_related=False,   # optional, expand cross-referenced memories
+  detail="full"            # optional: "full" or a 300-character "snippet"
 )
 ```
+
+Use `detail="snippet"` for a compact matched-term window plus a `memory_get`
+hint. The result order is unchanged. Fetch a note's latest entry on demand
+with:
+
+```
+memory_get(
+  key="review-checklist",
+  scope="project",         # optional when the key is unique among visible scopes
+  include_history=False,   # optional, include entries last-written first
+  max_chars=8000           # optional response-body cap
+)
+```
+
+`memory_get` uses the same scope visibility and vault policy as recall. If an
+unscoped key exists in more than one visible scope it returns
+`ambiguous_scope` with those scopes; a missing key returns `not_found`, and an
+invalid scope returns `invalid_argument` with the allowed scopes. Like an
+explicit MCP recall, a successful get counts as access. Pass
+`include_history=True` to return all available entries last-written first
+(reverse file order; an earlier-dated entry can still sit later in the file). The
+`max_chars` cap applies independently to the latest-entry `content` and the
+combined `history` body. `links_out` and `links_in` each return at most five
+links the caller can read. At most 64 distinct neighbours are checked per get,
+so readable links beyond that check limit may be omitted. A link that cannot
+be read is left out; if the relationship read fails, both link fields are
+`null` and `links_error` identifies the relationship read failure instead of
+reporting empty lists.
 
 `sort_by` controls ranking: `recency` (newest first), `score` (composite 3-factor —
 BM25 relevance + recency + usage), or `usage` (most accessed). When no `scope` is
@@ -302,6 +331,16 @@ the existing same-scope relationship predicate. `memory.lifecycle.enabled`
 does not undo this lexical-mode demotion. Explicit recall does not
 exclude superseded memories. Default recall and injection are unchanged.
 An older remote memory owner may reject the new sort value; upgrade both nodes.
+
+`memory.recall.v2_fields` defaults to `false`. Enabling it adds `fact_date`,
+`edited_at`, `match`, `status`, and `earlier_entries` to recall results, and
+makes latest-entry truncation visible through `content_truncated`. With the
+setting off and `detail="full"`, the pinned recall response is unchanged.
+`fact_date` is the earliest valid entry timestamp, including for a compiled
+article, while `edited_at` is the latest.
+For remote recall, the worker's `memory.recall.v2_fields` setting controls whether
+it requests the optional v2 fields when the owner runs this version. An older
+owner does not return those fields, regardless of the worker's setting.
 
 ### `memory_related`
 
@@ -1019,8 +1058,8 @@ scope is independently capped — at most `MEMORY_MAX_PER_SCOPE` (10) entries an
 the injection budget. Project injection follows recorded `cwd_hash` aliases, matching
 explicit recall. An oversized first item is reduced to its first sentence plus
 `… (full note: <key>)`; later items that fit are still considered instead of the whole
-scope stopping at the oversized item. (`memory_get` is not available yet, so the suffix
-names the key directly.)
+scope stopping at the oversized item. Use `memory_get(key=...)` with the suffix's
+key to read the full note.
 
 Empty-result cleanup applies only to opted-in project-file writes. Set
 `memory.injection.clear_on_empty` to `false` to keep
@@ -1036,9 +1075,11 @@ start-prompt context injection: with the switch off, the owner is never called a
 is injected, exactly as when there is no remote owner at all. The frozen-replay path applies
 the same switch itself, before resolving through the gateway (`frozen_run_memory.py:144`) and
 again before injecting a recorded block (`terminal_service.py:455`). The `memory_store`,
-`memory_recall` and `memory_forget` MCP tools check the same switch before they branch to a
-remote owner, so with the switch off a write or delete is refused locally and never reaches
-the owner either.
+`memory_recall`, `memory_get`, `memory_related`, `memory_restore` and
+`memory_forget` MCP tools
+check the same switch before they branch to a remote owner, so with the switch
+off writes, recalls, related reads, exact reads and deletes are refused locally
+and never reach the owner either.
 
 ## Saving Memories
 
@@ -1163,9 +1204,11 @@ When you discover something worth remembering — user preferences, project conv
 important decisions, recurring corrections — store it immediately using the `memory_store`
 CAO tool. Keep each memory to 1–2 sentences. Store decisions and conclusions, not conversation.
 Use `memory_recall` to check if you already know something before asking the user.
+Use `detail="snippet"` for compact search results and `memory_get` when you need
+one result's latest entry (or available history when requested).
 
-Note: `memory_store` and `memory_recall` are CAO's cross-provider memory tools, distinct from
-any provider-native memory system.
+Note: `memory_store`, `memory_recall`, and `memory_get` are CAO's cross-provider
+memory tools, distinct from any provider-native memory system.
 ```
 
 ## Self-Learning (builds on memory)
