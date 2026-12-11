@@ -1179,6 +1179,87 @@ async def test_resume_refuses_cancel_while_final_journal_write_pending(
 
 
 @pytest.mark.asyncio
+async def test_resume_after_timeout_arm_overwrites_finished_cancel(monkeypatch: pytest.MonkeyPatch):
+    from cli_agent_orchestrator.api import main as api_main
+    from cli_agent_orchestrator.services import workflow_service
+
+    run_id = "resume-after-timeout-and-cancel"
+    _seed_script_run(run_id)
+    record = _make_record(run_id, process=None, generation="1")
+    script_runner.run_registry[run_id] = record
+    spawned = []
+    drive_in_sweep = asyncio.Event()
+    release_sweep = asyncio.Event()
+    drive = None
+
+    async def fake_exec(*args, **kwargs):
+        process = _FakeProcess(exit_rc=0, stdout=b"CAO_WORKFLOW_OUTPUT:null\n", hang=not spawned)
+        spawned.append(process)
+        return process
+
+    async def paused_drive_sweep(*args):
+        if asyncio.current_task() is drive:
+            drive_in_sweep.set()
+            await release_sweep.wait()
+
+    monkeypatch.setattr(script_runner.asyncio, "create_subprocess_exec", fake_exec)
+    monkeypatch.setattr(script_runner, "_reconcile_orphans", paused_drive_sweep)
+    monkeypatch.setattr(script_runner, "WORKFLOW_SCRIPT_TIMEOUT", 0.2)
+    drive = asyncio.create_task(
+        run_script_workflow_prepared(record, source="print('x')\n", env=build_env(run_id, "1", {}))
+    )
+    try:
+        await asyncio.wait_for(drive_in_sweep.wait(), 5)
+        assert (await api_main.cancel_workflow_run_endpoint(run_id, []))["success"]
+    finally:
+        release_sweep.set()
+    assert (await asyncio.wait_for(drive, 5)).state == RunState.FAILED
+    assert record.cancelled and record.state == RunState.FAILED
+    assert workflow_journal.get_run(run_id).state == "failed"
+    assert run_id not in script_runner._cancels_in_progress
+    assert run_id not in workflow_service._active_drives
+    assert (await asyncio.wait_for(resume_script_run(run_id), 5)).state == RunState.COMPLETED
+    assert len(spawned) == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("interruption", ["raises", "task-cancelled"])
+async def test_resume_after_interrupted_cancel(monkeypatch: pytest.MonkeyPatch, interruption: str):
+    run_id = f"resume-after-aborted-cancel-{interruption}"
+    _seed_script_run(run_id)
+    record = _make_record(run_id, process=None, generation="1")
+    script_runner.run_registry[run_id] = record
+    in_sweep = asyncio.Event()
+
+    async def interrupted_sweep(*args):
+        in_sweep.set()
+        if interruption == "raises":
+            raise RuntimeError("orphan sweep failed")
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(script_runner, "_reconcile_orphans", interrupted_sweep)
+    cancel = asyncio.create_task(cancel_script_run(record))
+    await asyncio.wait_for(in_sweep.wait(), 5)
+    if interruption == "task-cancelled":
+        assert run_id in script_runner._cancels_in_progress
+        cancel.cancel()
+    with pytest.raises((RuntimeError, asyncio.CancelledError)):
+        await cancel
+    assert record.cancelled and record.state == RunState.RUNNING
+    assert run_id not in script_runner._cancels_in_progress
+    monkeypatch.setattr(script_runner, "_reconcile_orphans", _noop_sweep)
+    spawned = []
+
+    async def fake_exec(*args, **kwargs):
+        spawned.append(args)
+        return _FakeProcess(exit_rc=0, stdout=b"CAO_WORKFLOW_OUTPUT:null\n")
+
+    monkeypatch.setattr(script_runner.asyncio, "create_subprocess_exec", fake_exec)
+    assert (await asyncio.wait_for(resume_script_run(run_id), 5)).state == RunState.COMPLETED
+    assert len(spawned) == 1
+
+
+@pytest.mark.asyncio
 async def test_resume_refuses_journal_fallback_cancel_during_admission(
     monkeypatch: pytest.MonkeyPatch,
 ):

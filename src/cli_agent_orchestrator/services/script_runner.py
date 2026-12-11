@@ -1897,10 +1897,6 @@ async def resume_script_run(
                     and (
                         getattr(admitted_record, "generation", None) != admitted_generation
                         or (getattr(admitted_record, "cancelled", False) and not admitted_cancelled)
-                        or (
-                            admitted_cancelled
-                            and getattr(admitted_record, "state", None) != RunState.CANCELLED
-                        )
                     )
                 )
                 or current_row is None
