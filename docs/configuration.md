@@ -186,8 +186,8 @@ agent's terminal.
 | `sweep_interval_seconds` | `300` | Seconds between periodic sweeps, at most one day. |
 | `retention_days` | `14` | Days a collected name's archive and registry row are kept, counted only once its terminal and live files are gone. |
 
-See [Ephemeral agents](ephemeral-agents.md) for policy limits, model tier and effort policy,
-and lifecycle cleanup. Keep the feature disabled outside testing.
+See [Ephemeral agents](ephemeral-agents.md) for status, policy limits, model tier and effort policy,
+and lifecycle cleanup; `ephemeral.enabled` defaults to false, and turning it on is the operator's decision.
 
 ### Kiro v3 (`kiro`)
 
