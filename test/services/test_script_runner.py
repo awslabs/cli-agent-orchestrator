@@ -1059,7 +1059,9 @@ async def test_resume_refuses_cancel_already_in_progress(monkeypatch: pytest.Mon
 
 
 @pytest.mark.asyncio
-async def test_resume_refuses_journal_fallback_cancel_during_admission(monkeypatch: pytest.MonkeyPatch):
+async def test_resume_refuses_journal_fallback_cancel_during_admission(
+    monkeypatch: pytest.MonkeyPatch,
+):
     from cli_agent_orchestrator.api import main as api_main
     from cli_agent_orchestrator.services import workflow_service
 
