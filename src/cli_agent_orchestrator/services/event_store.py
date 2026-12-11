@@ -123,6 +123,9 @@ def emit(kind: str, *, payload: dict, **fields: Any) -> Optional[int]:
     try:
         return append(kind, payload=payload, **fields)
     except Exception:
+        with _gap_lock:
+            path = str(DATABASE_FILE)
+            _gaps[path] = _gaps.get(path, 0) + 1
         logger.warning("Event metadata rejected: %s", kind, exc_info=True)
         return None
 
@@ -168,6 +171,19 @@ def read(
     since: Optional[str] = None,
     until: Optional[str] = None,
 ) -> dict:
+    def normalize_time(value: Optional[str], field: str) -> Optional[str]:
+        if value is None:
+            return None
+        try:
+            timestamp = datetime.fromisoformat(value)
+        except ValueError as exc:
+            raise ValueError(f"Invalid {field} timestamp") from exc
+        if timestamp.tzinfo is None:
+            timestamp = timestamp.replace(tzinfo=timezone.utc)
+        return timestamp.astimezone(timezone.utc).isoformat()
+
+    since = normalize_time(since, "since")
+    until = normalize_time(until, "until")
     migrate()
     filters = ["seq > ?"]
     params: list[Any] = [after]
@@ -216,9 +232,9 @@ def sweep(*, retention_days: int, retention_max_rows: int) -> int:
     """Prune by both age and row count, retaining AUTOINCREMENT's high-water mark."""
     if not get_event_settings()["enabled"]:
         return 0
-    migrate()
     cutoff = (datetime.now(timezone.utc) - timedelta(days=retention_days)).isoformat()
     try:
+        migrate()
         with closing_transaction(_connect()) as conn:
             row = conn.execute(
                 "SELECT seq FROM cao_events ORDER BY seq DESC LIMIT 1 OFFSET ?",

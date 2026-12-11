@@ -1426,7 +1426,13 @@ def _event(kind: str, *, payload: Dict[str, Any], subject_type: str, subject_id:
     emit(kind, payload=payload, subject_type=subject_type, subject_id=subject_id)
 
 
-def _queued_event(inbox_id: int, sender_id: str, receiver_id: str, message: str) -> None:
+def _queued_event(
+    inbox_id: int,
+    sender_id: str,
+    receiver_id: str,
+    message: str,
+    orchestration_type: Optional[str] = None,
+) -> None:
     _event(
         "message.queued",
         subject_type="message",
@@ -1436,6 +1442,7 @@ def _queued_event(inbox_id: int, sender_id: str, receiver_id: str, message: str)
             "sender_id": sender_id,
             "receiver_id": receiver_id,
             "size_bytes": len(message.encode("utf-8")),
+            "orchestration_type": orchestration_type,
         },
     )
 
@@ -4112,8 +4119,15 @@ def delete_terminals_by_ids(terminal_ids: List[str], *, end_reason: str) -> int:
     for edge_id in closed_edge_ids:
         _closed_event(edge_id, EdgeState.WORKER_ENDED)
     if deleted_ids:
-        from cli_agent_orchestrator.services.event_store import maybe_emit_session_ended
+        from cli_agent_orchestrator.services.event_store import emit, maybe_emit_session_ended
 
+        for terminal_id in deleted_ids:
+            emit(
+                "terminal.ended",
+                subject_type="terminal",
+                subject_id=terminal_id,
+                payload={"reason": end_reason},
+            )
         for session_name in session_names:
             maybe_emit_session_ended(session_name, existed=True)
     if deleted_ids:
@@ -4122,7 +4136,12 @@ def delete_terminals_by_ids(terminal_ids: List[str], *, end_reason: str) -> int:
 
 
 def create_inbox_message(
-    sender_id: str, receiver_id: str, message: str, *, is_system_notice: bool = False
+    sender_id: str,
+    receiver_id: str,
+    message: str,
+    *,
+    is_system_notice: bool = False,
+    orchestration_type: Optional[str] = None,
 ) -> InboxMessage:
     """Create inbox message with status=MessageStatus.PENDING.
 
@@ -4146,7 +4165,7 @@ def create_inbox_message(
         db.add(inbox_msg)
         db.commit()
         db.refresh(inbox_msg)
-        _queued_event(inbox_msg.id, sender_id, receiver_id, message)
+        _queued_event(inbox_msg.id, sender_id, receiver_id, message, orchestration_type)
         return InboxMessage(
             id=inbox_msg.id,
             sender_id=inbox_msg.sender_id,

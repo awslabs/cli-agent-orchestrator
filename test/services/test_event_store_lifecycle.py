@@ -98,6 +98,46 @@ def test_bulk_teardown_closes_assignment_once(lifecycle_db):
     assert database.delete_terminals_by_ids(["worker"], end_reason="deleted") == 0
     closed = [row for row in event_store.read()["events"] if row["kind"] == "assignment.closed"]
     assert [row["subject_id"] for row in closed] == [str(edge.id)]
+    ended = [row for row in event_store.read()["events"] if row["kind"] == "terminal.ended"]
+    assert [(row["subject_id"], row["payload"]["reason"]) for row in ended] == [
+        ("worker", "deleted")
+    ]
+
+
+def test_queued_orchestration_type_is_recorded_when_supplied(lifecycle_db):
+    message = database.create_inbox_message(
+        "caller", "worker", "private body", orchestration_type="assign"
+    )
+    events = [row for row in event_store.read()["events"] if row["kind"] == "message.queued"]
+    assert events[-1]["subject_id"] == str(message.id)
+    assert events[-1]["payload"]["orchestration_type"] == "assign"
+
+
+def test_assign_deliver_close_reads_back_in_order(lifecycle_db, monkeypatch):
+    from cli_agent_orchestrator.models.terminal import TerminalStatus
+    from cli_agent_orchestrator.services import inbox_service
+
+    monkeypatch.setattr(inbox_service, "INBOX_SUBMIT_CONFIRMATION", False)
+    monkeypatch.setattr(
+        inbox_service.status_monitor, "get_status", lambda _terminal: TerminalStatus.IDLE
+    )
+    monkeypatch.setattr(
+        inbox_service.terminal_service, "dispatch_input", lambda *_args, **_kw: None
+    )
+    message = database.create_inbox_message("caller", "worker", "task")
+    edge = database.create_delegation_edge(
+        "caller", "worker", EdgeSource.ASSIGN, message_id=message.id
+    )
+    assert inbox_service.InboxService().deliver_pending("worker") == 1
+    assert database.close_delegation_edge(edge.id, EdgeState.REPLIED)
+    events = event_store.read()["events"]
+    assert [row["kind"] for row in events] == [
+        "message.queued",
+        "assignment.opened",
+        "message.delivered",
+        "assignment.closed",
+    ]
+    assert events[2]["payload"]["attempts"] == 1
 
 
 def test_close_with_message_emits_once(lifecycle_db):

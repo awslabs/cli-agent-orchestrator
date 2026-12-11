@@ -28,7 +28,7 @@ def test_append_cursor_filters_and_content_boundary(tmp_path, monkeypatch):
         assert "SECRET-BODY" not in str(conn.execute("SELECT payload FROM cao_events").fetchall())
 
 
-def test_failed_append_counts_gap_and_sweep_honors_days(tmp_path, monkeypatch):
+def test_sweep_honors_days(tmp_path, monkeypatch):
     from cli_agent_orchestrator.services import event_store
 
     monkeypatch.setattr(event_store, "DATABASE_FILE", tmp_path / "events.sqlite")
@@ -101,7 +101,9 @@ def test_retention_preserves_recent_events_and_enforces_row_cap(tmp_path, monkey
     third = event_store.append("session.created", payload={})
     assert first is not None and second is not None and third is not None
     with closing_transaction(sqlite3.connect(path)) as conn:
-        conn.execute("UPDATE cao_events SET ts = '2000-01-01T00:00:00+00:00' WHERE seq = ?", (first,))
+        conn.execute(
+            "UPDATE cao_events SET ts = '2000-01-01T00:00:00+00:00' WHERE seq = ?", (first,)
+        )
     assert event_store.sweep(retention_days=30, retention_max_rows=2) == 1
     assert [row["seq"] for row in event_store.read()["events"][:2]] == [second, third]
     assert event_store.read(after=first)["truncated"] is False
@@ -116,3 +118,47 @@ def test_unknown_event_field_is_rejected(tmp_path, monkeypatch):
     monkeypatch.setattr(event_store, "DATABASE_FILE", tmp_path / "events.sqlite")
     with pytest.raises(ValueError, match="session_name"):
         event_store.append("session.created", session_name="typo", payload={})
+
+
+def test_time_filters_accept_z_and_reject_invalid_values(tmp_path, monkeypatch):
+    from cli_agent_orchestrator.services import event_store
+
+    monkeypatch.setattr(event_store, "DATABASE_FILE", tmp_path / "events.sqlite")
+    seq = event_store.append("session.created", payload={})
+    assert seq is not None
+    timestamp = event_store.read()["events"][0]["ts"]
+    boundary = timestamp[:19] + "Z"
+    assert [row["seq"] for row in event_store.read(since=boundary)["events"]] == [seq]
+    assert [row["seq"] for row in event_store.read(until=boundary)["events"]] == []
+    with pytest.raises(ValueError, match="since"):
+        event_store.read(since="not-a-timestamp")
+
+
+def test_sweep_migration_failure_is_best_effort(tmp_path, monkeypatch):
+    from cli_agent_orchestrator.services import event_store
+
+    monkeypatch.setattr(event_store, "DATABASE_FILE", tmp_path / "events.sqlite")
+
+    def unavailable():
+        raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr(event_store, "migrate", unavailable)
+    assert event_store.sweep(retention_days=30, retention_max_rows=10) == 0
+
+
+def test_emit_isolates_unexpected_settings_failure(tmp_path, monkeypatch):
+    from cli_agent_orchestrator.services import event_store
+
+    monkeypatch.setattr(event_store, "DATABASE_FILE", tmp_path / "events.sqlite")
+
+    def unreadable():
+        raise RecursionError("corrupt settings")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(event_store, "get_event_settings", unreadable)
+        assert event_store.emit("session.created", payload={}) is None
+    assert event_store.append("session.created", payload={}) is not None
+    assert [row["kind"] for row in event_store.read()["events"]] == [
+        "store.gap",
+        "session.created",
+    ]

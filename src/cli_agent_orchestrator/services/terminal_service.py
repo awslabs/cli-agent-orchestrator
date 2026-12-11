@@ -7623,6 +7623,14 @@ def delete_terminal_row(
     except Exception as exc:  # noqa: BLE001 - best-effort; the row is already gone
         logger.warning("Could not close delegation edges of %s: %s", terminal_id, exc)
     if deleted:
+        from cli_agent_orchestrator.services.event_store import emit
+
+        emit(
+            "terminal.ended",
+            subject_type="terminal",
+            subject_id=terminal_id,
+            payload={"reason": end_reason},
+        )
         ephemeral_service.release(terminal_id, "terminal_gone")
     logger.info(f"Deleted terminal: {terminal_id}")
     if deleted and metadata and registry is not None:
@@ -7631,17 +7639,9 @@ def delete_terminal_row(
 
 
 def _emit_post_kill_terminal(
-    registry: PluginRegistry | None, terminal_id: str, metadata: Dict, *, end_reason: str = "deleted"
+    registry: PluginRegistry | None, terminal_id: str, metadata: Dict
 ) -> None:
     """Dispatch ``post_kill_terminal`` for a terminal whose row is already gone."""
-    from cli_agent_orchestrator.services.event_store import emit
-
-    emit(
-        "terminal.ended",
-        subject_type="terminal",
-        subject_id=terminal_id,
-        payload={"reason": end_reason},
-    )
     dispatch_plugin_event(
         registry,
         "post_kill_terminal",
@@ -7706,7 +7706,7 @@ def delete_terminal(
         # The teardown is finished and durable by here; an event that cannot be
         # built must not turn a completed delete into a failure.
         try:
-            _emit_post_kill_terminal(registry, terminal_id, metadata, end_reason=end_reason)
+            _emit_post_kill_terminal(registry, terminal_id, metadata)
         except Exception as exc:  # noqa: BLE001 - the delete already succeeded
             logger.warning("Failed to emit post_kill_terminal for %s: %s", terminal_id, exc)
         from cli_agent_orchestrator.services.event_store import maybe_emit_session_ended

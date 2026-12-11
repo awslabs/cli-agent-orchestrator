@@ -1971,12 +1971,15 @@ async def lifespan(app: FastAPI):
 
     async def sweep_events_daily() -> None:
         while True:
-            event_settings = settings_service.get_event_settings()
-            await asyncio.to_thread(
-                event_store.sweep,
-                retention_days=event_settings["retention_days"],
-                retention_max_rows=event_settings["retention_max_rows"],
-            )
+            try:
+                event_settings = settings_service.get_event_settings()
+                await asyncio.to_thread(
+                    event_store.sweep,
+                    retention_days=event_settings["retention_days"],
+                    retention_max_rows=event_settings["retention_max_rows"],
+                )
+            except Exception:
+                logger.warning("Event retention sweep failed", exc_info=True)
             await asyncio.sleep(86400)
 
     event_sweep_task = asyncio.create_task(sweep_events_daily())
@@ -2540,7 +2543,7 @@ async def events_stream(
 
 
 @app.get("/journal")
-async def journal(
+def journal(
     after: int = Query(default=0, ge=0),
     limit: int = Query(default=100, ge=1, le=500),
     kind: Optional[str] = None,
@@ -2554,16 +2557,19 @@ async def journal(
     """Read the durable metadata-only event timeline in ascending sequence order."""
     from cli_agent_orchestrator.services.event_store import read
 
-    return read(
-        after=after,
-        limit=limit,
-        kinds=[kind] if kind else None,
-        subject_type=subject_type,
-        subject_id=subject_id,
-        correlation_id=correlation_id,
-        since=since,
-        until=until,
-    )
+    try:
+        return read(
+            after=after,
+            limit=limit,
+            kinds=[kind] if kind else None,
+            subject_type=subject_type,
+            subject_id=subject_id,
+            correlation_id=correlation_id,
+            since=since,
+            until=until,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
 @app.get("/events/history")

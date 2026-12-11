@@ -548,7 +548,7 @@ class InboxService:
                         "message.delivered",
                         subject_type="message",
                         subject_id=str(message.id),
-                        payload={"inbox_id": message.id, "attempts": message.delivery_attempts},
+                        payload={"inbox_id": message.id, "attempts": message.delivery_attempts + 1},
                     )
                 self._settle_reply_edges(terminal_id, batch)
             except TerminalNotFoundError as e:

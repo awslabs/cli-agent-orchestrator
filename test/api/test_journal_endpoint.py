@@ -18,6 +18,10 @@ def test_journal_rejects_invalid_cursor(client):
     assert client.get("/journal", params={"after": -1}).status_code == 422
 
 
+def test_journal_rejects_invalid_time(client):
+    assert client.get("/journal", params={"since": "not-a-timestamp"}).status_code == 422
+
+
 def test_journal_requires_scope_when_auth_enabled(client, monkeypatch):
     token = "local-test-token"
     monkeypatch.setenv("CAO_AUTH_LOCAL_TOKEN", token)
