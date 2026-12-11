@@ -515,6 +515,26 @@ def test_backups_apply_refuses_database_moved_during_lock_wait(db_path, monkeypa
     assert all(candidate.exists() for candidate in (referenced, middle, newest))
 
 
+def test_backups_apply_refuses_database_moved_after_listing(db_path, monkeypatch):
+    referenced, newer = snapshot(db_path, 1), snapshot(db_path, 2)
+    referenced.parent.mkdir()
+    referenced.write_text("referenced")
+    newer.write_text("newer")
+    record(db_path, state="started", backup_path=str(referenced))
+    original = db_commands._backups
+
+    def move_after_listing(path):
+        entries = original(path)
+        path.rename(path.with_suffix(".moved"))
+        return entries
+
+    monkeypatch.setattr(db_commands, "_backups", move_after_listing)
+    result = invoke("backups", "--keep", "1", "--apply")
+    assert result.exit_code != 0
+    assert referenced.read_text() == "referenced"
+    assert newer.read_text() == "newer"
+
+
 def test_backups_apply_refuses_changed_snapshot(db_path, monkeypatch):
     with sqlite3.connect(db_path) as connection:
         connection.execute("CREATE TABLE terminals (id INTEGER)")

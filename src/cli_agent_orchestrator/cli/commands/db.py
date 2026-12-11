@@ -299,7 +299,11 @@ def _manage_backups(path: Path, keep: int | None, apply: bool) -> None:
         click.echo("no backups")
         return
     protected: set[str] = set()
-    if keep is not None and path.is_file() and any(entry["snapshot"] for entry in entries):
+    if (
+        keep is not None
+        and (apply or path.is_file())
+        and any(entry["snapshot"] for entry in entries)
+    ):
         try:
             with closing(_read_only(path)) as connection:
                 protected = _protected(connection)
