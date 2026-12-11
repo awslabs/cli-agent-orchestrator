@@ -106,6 +106,80 @@ def test_fail_closed_file_count(module, fake, count, expected, tmp_path, monkeyp
     assert sum("/compare/" in str(cmd) for cmd, _ in calls) == (0 if count else 1)
 
 
+@pytest.mark.parametrize("count,state", [(299, "ok"), (300, "refused")])
+def test_compare_boundary(module, fake, count, state):
+    replies, calls = fake
+    replies[("GET", comparison())] = {"files": files(count)}
+    entry = module.classify_one(REPO, pr(changed_files=count), Path("test.py"))
+    assert entry["state"] == state
+    if state == "refused":
+        assert entry["reason"] == "truncated"
+    assert sum(cmd[0] == "python3" for cmd, _ in calls) == (count == 299)
+
+
+def test_bad_base_sha_refused_before_compare(module, fake):
+    pull = pr()
+    pull["base"]["sha"] = "not-a-sha"
+    entry = module.classify_one(REPO, pull, Path("test.py"))
+    assert entry["state"] == "error"
+    assert not any("/compare/" in str(cmd) for cmd, _ in fake[1])
+
+
+def test_budget_degrades_to_stripping(module, fake, tmp_path, monkeypatch):
+    replies, calls = fake
+    listing = [pr(12, ["risk: low"]), pr(13, ["risk: high"])]
+    replies[("GET", f"repos/{REPO}/pulls?state=open&per_page=100&page=1")] = listing
+    replies[("GET", comparison())] = {"files": files()}
+    replies[("GET", "rate_limit")] = {"resources": {"core": {"remaining": 18}}}
+    monkeypatch.setenv("GITHUB_OUTPUT", str(tmp_path / "out"))
+    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(tmp_path / "summary"))
+    assert module.main(["classify", "--repo", REPO, "--pr", "", "--script", "test.py"]) == 0
+    entries = json.loads((tmp_path / "out").read_text().split("=", 1)[1])
+    assert [entry["state"] for entry in entries] == ["ok", "refused"]
+    assert entries[1]["reason"] == "budget"
+    assert sum("rate_limit" in str(cmd) for cmd, _ in calls) == 1
+    assert not any("/pulls/13" in str(cmd) for cmd, _ in calls)
+    replies[("GET", "rate_limit")] = {"resources": {"core": {"remaining": 100}}}
+    replies[("GET", f"repos/{REPO}/labels?per_page=100&page=1")] = [
+        {"name": label} for label in module.RISK_LABELS
+    ]
+    replies[("GET", f"repos/{REPO}/pulls/12")] = listing[0]
+    replies[("GET", f"repos/{REPO}/pulls/13")] = listing[1]
+    monkeypatch.setenv("LABELS", json.dumps(entries))
+    assert module.main(["apply", "--repo", REPO]) == 1
+    assert [(cmd[cmd.index("--method") + 1], next(v for v in cmd if v.startswith("repos/"))) for cmd, _ in calls if "DELETE" in cmd] == [
+        ("DELETE", f"repos/{REPO}/issues/12/labels/risk%3A%20low"),
+        ("DELETE", f"repos/{REPO}/issues/13/labels/risk%3A%20high"),
+    ]
+
+
+def test_budget_below_reserve_stops_before_output(module, fake, tmp_path, monkeypatch):
+    fake[0][("GET", "rate_limit")] = {"resources": {"core": {"remaining": 1}}}
+    monkeypatch.setenv("GITHUB_OUTPUT", str(tmp_path / "out"))
+    assert module.main(["classify", "--repo", REPO, "--pr", "", "--script", "test.py"]) == 1
+    assert not (tmp_path / "out").exists()
+    assert all(cmd[0] != "gh" or "rate_limit" in str(cmd) for cmd, _ in fake[1])
+
+
+def test_apply_changed_base_and_file_count_strip(module, fake, monkeypatch):
+    replies, calls = fake
+    replies[("GET", f"repos/{REPO}/labels?per_page=100&page=1")] = [
+        {"name": label} for label in module.RISK_LABELS
+    ]
+    changed = pr(12, ["risk: low"])
+    changed["base"]["ref"] = "other"
+    replies[("GET", f"repos/{REPO}/pulls/12")] = changed
+    mismatched = pr(13, ["risk: low"], changed_files=2)
+    mismatched["base"]["ref"] = "main"
+    replies[("GET", f"repos/{REPO}/pulls/13")] = mismatched
+    monkeypatch.setenv("LABELS", json.dumps([
+        {"pr": 12, "head": SHA, "base": "main", "files_count": 1, "label": "risk: high", "rules": [], "state": "ok"},
+        {"pr": 13, "head": SHA, "base": "main", "files_count": 1, "label": "risk: low", "rules": [], "state": "ok"},
+    ]))
+    assert module.main(["apply", "--repo", REPO]) == 1
+    assert not any("POST" in cmd or "DELETE" in cmd for cmd, _ in calls)
+
+
 def test_rejected_invalid_and_isolated_errors(module, fake, tmp_path, monkeypatch):
     replies, calls = fake
     monkeypatch.setenv("GITHUB_OUTPUT", str(tmp_path / "out"))
