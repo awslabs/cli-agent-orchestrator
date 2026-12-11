@@ -1,5 +1,6 @@
 import sqlite3
-from test.api.test_schema_refusal_poll_routes import _wrap_db_read, versioned_db
+from test.api.test_schema_refusal_poll_routes import _wrap_db_read
+from test.api.test_schema_refusal_poll_routes import versioned_db as versioned_db
 
 from fastapi.testclient import TestClient
 
