@@ -1016,6 +1016,49 @@ async def test_resume_toctou_second_concurrent_resume_rejected(monkeypatch: pyte
 
 
 @pytest.mark.asyncio
+async def test_resume_refuses_cancel_already_in_progress(monkeypatch: pytest.MonkeyPatch):
+    run_id = "resume-cancel-in-progress"
+    _seed_script_run(run_id)
+    record = ScriptRunRecord(
+        run_id=run_id,
+        workflow_name="wf",
+        state=RunState.RUNNING,
+        cancelled=False,
+        current_step_id=None,
+        step_states={},
+        process=None,
+        generation="1",
+        started_at="2026-07-08T00:00:00Z",
+        finished_at=None,
+        tier="script",
+    )
+    script_runner.run_registry[run_id] = record
+    sweeping = asyncio.Event()
+    finish_sweep = asyncio.Event()
+
+    async def paused_sweep(*args):
+        sweeping.set()
+        await finish_sweep.wait()
+
+    async def unexpected_spawn(*args, **kwargs):
+        pytest.fail("resume spawned while cancel was in progress")
+
+    monkeypatch.setattr(script_runner, "_reconcile_orphans", paused_sweep)
+    monkeypatch.setattr(script_runner.asyncio, "create_subprocess_exec", unexpected_spawn)
+    cancel = asyncio.create_task(cancel_script_run(record))
+    try:
+        await asyncio.wait_for(sweeping.wait(), 5)
+        assert record.cancelled and record.state == RunState.RUNNING
+        assert workflow_journal.get_run(run_id).state == "running"
+        with pytest.raises(ResumeNotAllowedError, match="cancelled or superseded"):
+            await asyncio.wait_for(resume_script_run(run_id), 5)
+    finally:
+        finish_sweep.set()
+        await asyncio.wait_for(cancel, 5)
+    assert workflow_journal.get_run(run_id).state == "cancelled"
+
+
+@pytest.mark.asyncio
 async def test_resume_refuses_journal_fallback_cancel_during_admission(monkeypatch: pytest.MonkeyPatch):
     from cli_agent_orchestrator.api import main as api_main
     from cli_agent_orchestrator.services import workflow_service
