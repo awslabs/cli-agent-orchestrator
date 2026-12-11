@@ -1016,6 +1016,45 @@ async def test_resume_toctou_second_concurrent_resume_rejected(monkeypatch: pyte
 
 
 @pytest.mark.asyncio
+async def test_resume_refuses_journal_fallback_cancel_during_admission(monkeypatch: pytest.MonkeyPatch):
+    from cli_agent_orchestrator.api import main as api_main
+    from cli_agent_orchestrator.services import workflow_service
+
+    run_id = "resume-journal-fallback-cancel"
+    _seed_script_run(run_id)
+    assert run_id not in script_runner.run_registry
+    entered = threading.Event()
+    release = threading.Event()
+    original_update = workflow_service.update_run_generation
+    spawned = []
+
+    def paused_update(updated_run_id, generation):
+        entered.set()
+        if not release.wait(5):
+            raise TimeoutError("resume admission was not released")
+        return original_update(updated_run_id, generation)
+
+    async def unexpected_spawn(*args, **kwargs):
+        spawned.append(args)
+        pytest.fail("journal-fallback cancellation did not fence spawn")
+
+    monkeypatch.setattr(workflow_service, "update_run_generation", paused_update)
+    monkeypatch.setattr(script_runner.asyncio, "create_subprocess_exec", unexpected_spawn)
+    resume = asyncio.create_task(resume_script_run(run_id))
+    try:
+        assert await asyncio.to_thread(entered.wait, 5)
+        response = await api_main.cancel_workflow_run_endpoint(run_id, [])
+        assert response["success"]
+        assert workflow_journal.get_run(run_id).state == "cancelled"
+    finally:
+        release.set()
+    with pytest.raises(ResumeNotAllowedError, match="cancelled or superseded"):
+        await asyncio.wait_for(resume, 5)
+    assert spawned == []
+    assert workflow_journal.get_run(run_id).state == "cancelled"
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("interleaving", ["cancel", "generation", "uncontested", "cancel-before"])
 async def test_resume_admission_does_not_undo_cancel_or_superseding_generation(
     monkeypatch: pytest.MonkeyPatch, interleaving: str
