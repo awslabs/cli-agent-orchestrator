@@ -351,12 +351,8 @@ BARE_TIMEOUT_ALLOWLIST = {
         "cli_agent_orchestrator/providers/copilot_cli.py",
         "_accept_trust_prompts(timeout=5)",
     ): "second trust-dialog pass; shorter because the dialog is already up",
-    (
-        "cli_agent_orchestrator/providers/opencode_cli.py",
-        "wait_until_status(timeout=120)",
-    ): "the comment above derives 120s from first-run npm install plus "
-    "concurrent multi-agent launches -- this is the shape the rule wants, "
-    "except the number is still a literal rather than a named constant",
+    # opencode_cli wait_until_status(timeout=120) allowlist row removed: the
+    # call site now passes timeout=120.0 if first_wait else remaining.
     (
         "cli_agent_orchestrator/providers/hermes.py",
         "wait_until_status(timeout=120)",

@@ -228,7 +228,15 @@ No in-depth entries yet. Facts checked so far:
 - `hermes`: CAO writes no MCP config for it. Configure the CAO MCP server in the Hermes
   profile yourself ([hermes.md](../hermes.md#mcp-configuration)).
 - `opencode_cli`: inbox delivery is polled, logged as `trigger: opencode-poll`
-  (`services/inbox_service.py:1016-1027`).
+  (`services/inbox_service.py:1016-1027`). During init, `get_status` turns
+  IDLE or COMPLETED into UNKNOWN while the foreground is still the launch
+  shell, or when that read fails. The shell is an in-progress start for a few
+  polls only, and only when the pane has no ready frame and no error text. A
+  missing binary fails at once when English bash or zsh names opencode
+  ("opencode: command not found" or "command not found: opencode"). A child
+  program's "command not found" does not. `get_status_from_screen` (the pyte
+  viewport) does not apply this gate.
+  Once OpenCode has taken the pane, a return to the shell fails immediately.
 - `cursor_cli`: the binary is called `agent` (see above).
 
 Entries for `kimi_cli`, `qwen_cli`, `copilot_cli`, `antigravity_cli`, `omp`, `grok_cli`

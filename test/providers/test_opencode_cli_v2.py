@@ -11,7 +11,11 @@ import pytest
 
 from cli_agent_orchestrator.models.terminal import TerminalStatus
 from cli_agent_orchestrator.providers.base import OutputExtractionRejected, ProviderExitedError
-from cli_agent_orchestrator.providers.opencode_cli import EXIT_CHECK_INTERVAL_S, OpenCodeCliProvider
+from cli_agent_orchestrator.providers.opencode_cli import (
+    EXIT_CHECK_INTERVAL_S,
+    SHELL_ONLY_GRACE_POLLS,
+    OpenCodeCliProvider,
+)
 from cli_agent_orchestrator.utils.opencode_cli import detect_opencode_major
 
 
@@ -549,8 +553,430 @@ async def test_initialize_captures_history_before_launch_off_event_loop(major, f
         assert all(captures[1:])
 
 
+LAUNCH_SHELL_PANE = "user@host ~ % opencode mini --standalone --agent developer\n"
+
+
+@pytest.mark.asyncio
+async def test_startup_check_does_not_treat_pre_takeover_shell_as_exit():
+    """A pane still on the launch shell, with no error and no ready frame, is
+    an in-progress start, not a failed one. herdr-app can report this while
+    OpenCode has not yet replaced the shell.
+    """
+    p = provider()
+    p._shell_baseline = "bash"
+    p._startup_history = "user@host ~ % "
+    with patch("cli_agent_orchestrator.providers.opencode_cli.get_backend") as backend:
+        backend.return_value.get_pane_current_command.return_value = "bash"
+        backend.return_value.get_history.return_value = LAUNCH_SHELL_PANE
+        await p._check_startup()
+
+
+def test_native_idle_on_launch_shell_is_not_ready_during_init():
+    """herdr native IDLE before the TUI takes the pane must not look ready."""
+    p = provider()
+    p._shell_baseline = "bash"
+    with (
+        patch("cli_agent_orchestrator.providers.opencode_cli.get_backend") as backend,
+        patch("cli_agent_orchestrator.backends.registry._backend") as native,
+    ):
+        backend.return_value.get_pane_current_command.return_value = "bash"
+        native.get_native_status.return_value = TerminalStatus.IDLE
+        native.get_history.return_value = LAUNCH_SHELL_PANE
+        native.supports_event_inbox.return_value = True
+        assert p.get_status("") == TerminalStatus.UNKNOWN
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("major,footer", [(1, "ctrl+p commands"), (2, "ctrl+p menu")])
+async def test_initialize_waits_out_eager_native_idle_then_succeeds(major, footer):
+    """Native IDLE on the launch shell must not abort or complete init.
+
+    After OpenCode takes the pane and paints its idle footer, initialize
+    succeeds for both CLI generations. This drives native IDLE only; the
+    buffer path is covered separately.
+    """
+    p = provider(major)
+    phase = {"launched": False, "ready": False}
+    prompt = "user@host ~ % "
+
+    def pane_command(*_args):
+        if phase["ready"]:
+            return "opencode"
+        return "bash"
+
+    def history(*_args, **_kwargs):
+        if not phase["launched"]:
+            return prompt
+        text = prompt + "opencode mini --standalone --agent developer\n"
+        if phase["ready"]:
+            return text + footer
+        return text
+
+    async def wait_ready(*args, on_poll, **kwargs):
+        del args, kwargs
+        for _ in range(3):
+            status = p.get_status("")
+            await on_poll()
+            assert status not in {TerminalStatus.IDLE, TerminalStatus.COMPLETED}
+        phase["ready"] = True
+        status = p.get_status("")
+        await on_poll()
+        return status in {TerminalStatus.IDLE, TerminalStatus.COMPLETED}
+
+    with (
+        patch("cli_agent_orchestrator.providers.opencode_cli.get_backend") as backend,
+        patch("cli_agent_orchestrator.backends.registry._backend") as native,
+        patch(
+            "cli_agent_orchestrator.providers.opencode_cli.wait_for_shell",
+            new=AsyncMock(return_value=True),
+        ),
+        patch(
+            "cli_agent_orchestrator.providers.opencode_cli.detect_opencode_major",
+            return_value=major,
+        ),
+        patch(
+            "cli_agent_orchestrator.providers.opencode_cli.wait_until_status",
+            side_effect=wait_ready,
+        ),
+    ):
+        backend.return_value.get_pane_current_command.side_effect = pane_command
+        backend.return_value.get_history.side_effect = history
+        backend.return_value.send_keys.side_effect = lambda *_args: phase.update(launched=True)
+        native.get_pane_current_command.side_effect = pane_command
+        native.get_history.side_effect = history
+        native.get_native_status.return_value = TerminalStatus.IDLE
+        native.supports_event_inbox.return_value = True
+        assert await p.initialize() is True
+        assert p._initialized
+
+
+@pytest.mark.asyncio
+async def test_startup_fails_fast_after_takeover_returns_to_shell():
+    """Once OpenCode has been in the foreground, a silent return to the shell
+    must abort init immediately, even with no recognised error text.
+    """
+    p = provider()
+    p._shell_baseline = "bash"
+    p._startup_history = "user@host ~ % "
+    with patch("cli_agent_orchestrator.providers.opencode_cli.get_backend") as backend:
+        backend.return_value.get_pane_current_command.return_value = "opencode"
+        backend.return_value.get_history.return_value = LAUNCH_SHELL_PANE + "starting\n"
+        await p._check_startup()
+        backend.return_value.get_pane_current_command.return_value = "bash"
+        backend.return_value.get_history.return_value = LAUNCH_SHELL_PANE + "user@host ~ % "
+        with pytest.raises(ProviderExitedError, match="failed during initialization"):
+            await p._check_startup()
+
+
+@pytest.mark.asyncio
+async def test_a_child_command_not_found_does_not_abort_a_live_opencode():
+    """A child of OpenCode printing "command not found" is not a missing binary."""
+    p = provider()
+    p._shell_baseline = "bash"
+    p._startup_history = "user@host ~ % "
+    with patch("cli_agent_orchestrator.providers.opencode_cli.get_backend") as backend:
+        backend.return_value.get_pane_current_command.return_value = "opencode"
+        backend.return_value.get_history.return_value = (
+            "user@host ~ % opencode\nsh: rg: command not found\n"
+        )
+        await p._check_startup()
+    assert p._opencode_took_over is True
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "output",
+    [
+        "bash: opencode: command not found",
+        "zsh: command not found: opencode",
+        "opencode: command not found",
+    ],
+)
+async def test_startup_fails_fast_on_shell_command_not_found(output):
+    p = provider()
+    p._shell_baseline = "bash"
+    p._startup_history = "user@host ~ % "
+    with patch("cli_agent_orchestrator.providers.opencode_cli.get_backend") as backend:
+        backend.return_value.get_pane_current_command.return_value = "bash"
+        backend.return_value.get_history.return_value = "user@host ~ % opencode\n" + output
+        with pytest.raises(ProviderExitedError, match="failed during initialization"):
+            await p._check_startup()
+
+
+@pytest.mark.asyncio
+async def test_initialize_timeout_reports_when_opencode_never_took_the_pane():
+    p = provider()
+    pane = "user@host ~ % opencode mini --standalone --agent developer\n"
+
+    async def wait_never(*args, on_poll, **kwargs):
+        del args, kwargs
+        await on_poll()
+        return False
+
+    with (
+        patch("cli_agent_orchestrator.providers.opencode_cli.get_backend") as backend,
+        patch(
+            "cli_agent_orchestrator.providers.opencode_cli.wait_for_shell",
+            new=AsyncMock(return_value=True),
+        ),
+        patch(
+            "cli_agent_orchestrator.providers.opencode_cli.detect_opencode_major",
+            return_value=2,
+        ),
+        patch(
+            "cli_agent_orchestrator.providers.opencode_cli.wait_until_status",
+            side_effect=wait_never,
+        ),
+    ):
+        backend.return_value.get_pane_current_command.return_value = "bash"
+        backend.return_value.get_history.return_value = pane
+        with pytest.raises(TimeoutError, match="never replaced the shell") as exc:
+            await p.initialize()
+    assert "Pane tail:" in str(exc.value)
+    assert "opencode mini" in str(exc.value)
+
+
+@pytest.mark.asyncio
+async def test_initialize_timeout_after_takeover_keeps_pane_tail():
+    p = provider()
+    pane = "user@host ~ % opencode\nstarting\n"
+
+    async def wait_after_takeover(*args, on_poll, **kwargs):
+        del args, kwargs
+        await on_poll()
+        return False
+
+    with (
+        patch("cli_agent_orchestrator.providers.opencode_cli.get_backend") as backend,
+        patch(
+            "cli_agent_orchestrator.providers.opencode_cli.wait_for_shell",
+            new=AsyncMock(return_value=True),
+        ),
+        patch(
+            "cli_agent_orchestrator.providers.opencode_cli.detect_opencode_major",
+            return_value=2,
+        ),
+        patch(
+            "cli_agent_orchestrator.providers.opencode_cli.wait_until_status",
+            side_effect=wait_after_takeover,
+        ),
+    ):
+        backend.return_value.get_pane_current_command.side_effect = [
+            "bash",  # baseline
+            "opencode",  # on_poll / takeover
+            "opencode",  # timeout lookup, if any
+        ]
+        backend.return_value.get_history.return_value = pane
+        with pytest.raises(TimeoutError, match="Pane tail:") as exc:
+            await p.initialize()
+    assert "never replaced the shell" not in str(exc.value)
+    assert "starting" in str(exc.value)
+
+
+@pytest.mark.asyncio
+async def test_initialize_timeout_accepts_an_empty_pane():
+    p = provider()
+
+    async def wait_never(*args, on_poll, **kwargs):
+        del args, kwargs
+        await on_poll()
+        return False
+
+    with (
+        patch("cli_agent_orchestrator.providers.opencode_cli.get_backend") as backend,
+        patch(
+            "cli_agent_orchestrator.providers.opencode_cli.wait_for_shell",
+            new=AsyncMock(return_value=True),
+        ),
+        patch(
+            "cli_agent_orchestrator.providers.opencode_cli.detect_opencode_major",
+            return_value=2,
+        ),
+        patch(
+            "cli_agent_orchestrator.providers.opencode_cli.wait_until_status",
+            side_effect=wait_never,
+        ),
+    ):
+        backend.return_value.get_pane_current_command.return_value = "bash"
+        backend.return_value.get_history.return_value = None
+        with pytest.raises(TimeoutError, match="never replaced the shell") as exc:
+            await p.initialize()
+    assert "Pane tail:" not in str(exc.value)
+
+
+def test_buffer_idle_on_launch_shell_is_not_ready_during_init():
+    """tmux has no native status. A footer in the buffer is still not ready
+    while the launch shell is in front and init has not finished.
+    """
+    p = provider(1)
+    p._shell_baseline = "bash"
+    with (
+        patch("cli_agent_orchestrator.providers.opencode_cli.get_backend") as backend,
+        patch.object(p, "_resolve_native_status", return_value=None),
+    ):
+        backend.return_value.get_pane_current_command.return_value = "bash"
+        assert p.get_status("ctrl+p commands") == TerminalStatus.UNKNOWN
+
+
+def test_native_completed_on_launch_shell_is_not_ready_during_init():
+    p = provider()
+    p._shell_baseline = "bash"
+    with (
+        patch("cli_agent_orchestrator.providers.opencode_cli.get_backend") as backend,
+        patch("cli_agent_orchestrator.backends.registry._backend") as native,
+    ):
+        backend.return_value.get_pane_current_command.return_value = "bash"
+        native.get_native_status.return_value = TerminalStatus.COMPLETED
+        native.get_history.return_value = LAUNCH_SHELL_PANE
+        native.supports_event_inbox.return_value = True
+        assert p.get_status("") == TerminalStatus.UNKNOWN
+
+
+def test_unknown_foreground_is_not_ready_and_does_not_latch():
+    p = provider()
+    p._shell_baseline = "bash"
+    with (
+        patch("cli_agent_orchestrator.providers.opencode_cli.get_backend") as backend,
+        patch("cli_agent_orchestrator.backends.registry._backend") as native,
+    ):
+        backend.return_value.get_pane_current_command.return_value = None
+        native.get_native_status.return_value = TerminalStatus.IDLE
+        native.get_history.return_value = LAUNCH_SHELL_PANE
+        native.supports_event_inbox.return_value = True
+        assert p.get_status("") == TerminalStatus.UNKNOWN
+        assert p._opencode_took_over is False
+
+
+@pytest.mark.asyncio
+async def test_unknown_foreground_then_shell_does_not_look_like_a_crash():
+    p = provider()
+    p._shell_baseline = "bash"
+    p._startup_history = "user@host ~ % "
+    with patch("cli_agent_orchestrator.providers.opencode_cli.get_backend") as backend:
+        backend.return_value.get_history.return_value = LAUNCH_SHELL_PANE
+        backend.return_value.get_pane_current_command.return_value = None
+        await p._check_startup()
+        assert p._opencode_took_over is False
+        backend.return_value.get_pane_current_command.return_value = "bash"
+        await p._check_startup()
+        assert p._opencode_took_over is False
+
+
+@pytest.mark.asyncio
+async def test_shell_only_grace_then_fails():
+    p = provider()
+    p._shell_baseline = "bash"
+    p._startup_history = "user@host ~ % "
+    with patch("cli_agent_orchestrator.providers.opencode_cli.get_backend") as backend:
+        backend.return_value.get_pane_current_command.return_value = "bash"
+        backend.return_value.get_history.return_value = "sh: 1: opencode: not found\n"
+        for _ in range(SHELL_ONLY_GRACE_POLLS):
+            await p._check_startup()
+        with pytest.raises(ProviderExitedError, match="failed during initialization"):
+            await p._check_startup()
+
+
+@pytest.mark.asyncio
+async def test_initialize_does_not_accept_a_launch_shell_ready_status():
+    p = provider()
+    calls = {"n": 0}
+
+    async def wait_ready(*args, on_poll, **kwargs):
+        del args, kwargs
+        await on_poll()
+        calls["n"] += 1
+        return calls["n"] == 1
+
+    with (
+        patch("cli_agent_orchestrator.providers.opencode_cli.get_backend") as backend,
+        patch(
+            "cli_agent_orchestrator.providers.opencode_cli.wait_for_shell",
+            new=AsyncMock(return_value=True),
+        ),
+        patch(
+            "cli_agent_orchestrator.providers.opencode_cli.detect_opencode_major",
+            return_value=2,
+        ),
+        patch(
+            "cli_agent_orchestrator.providers.opencode_cli.wait_until_status",
+            side_effect=wait_ready,
+        ),
+        patch(
+            "cli_agent_orchestrator.providers.opencode_cli.asyncio.sleep",
+            new=AsyncMock(),
+        ),
+    ):
+        backend.return_value.get_pane_current_command.return_value = "bash"
+        backend.return_value.get_history.return_value = LAUNCH_SHELL_PANE
+        with pytest.raises(TimeoutError, match="never replaced the shell"):
+            await p.initialize()
+    assert p._initialized is False
+    assert calls["n"] >= 2
+
+
+@pytest.mark.asyncio
+async def test_initialize_resets_a_stale_takeover_latch():
+    p = provider()
+    p._opencode_took_over = True
+    phase = {"ready": False}
+    footer = "ctrl+p menu"
+
+    def pane_command(*_args):
+        return "opencode" if phase["ready"] else "bash"
+
+    def history(*_args, **_kwargs):
+        text = LAUNCH_SHELL_PANE
+        if phase["ready"]:
+            return text + footer
+        return text
+
+    async def wait_ready(*args, on_poll, **kwargs):
+        del args, kwargs
+        await on_poll()
+        phase["ready"] = True
+        await on_poll()
+        return True
+
+    with (
+        patch("cli_agent_orchestrator.providers.opencode_cli.get_backend") as backend,
+        patch("cli_agent_orchestrator.backends.registry._backend") as native,
+        patch(
+            "cli_agent_orchestrator.providers.opencode_cli.wait_for_shell",
+            new=AsyncMock(return_value=True),
+        ),
+        patch(
+            "cli_agent_orchestrator.providers.opencode_cli.detect_opencode_major",
+            return_value=2,
+        ),
+        patch(
+            "cli_agent_orchestrator.providers.opencode_cli.wait_until_status",
+            side_effect=wait_ready,
+        ),
+    ):
+        backend.return_value.get_pane_current_command.side_effect = pane_command
+        backend.return_value.get_history.side_effect = history
+        native.get_pane_current_command.side_effect = pane_command
+        native.get_history.side_effect = history
+        native.get_native_status.return_value = TerminalStatus.IDLE
+        native.supports_event_inbox.return_value = True
+        assert await p.initialize() is True
+        assert p._initialized
+
+
+def test_cleanup_clears_the_takeover_latch():
+    p = provider()
+    p._opencode_took_over = True
+    p._shell_baseline = "bash"
+    p._initialized = True
+    p.cleanup()
+    assert p._opencode_took_over is False
+    assert p._shell_baseline is None
+    assert p._initialized is False
+
+
 @pytest.mark.parametrize("ansi", [False, True])
 def test_manager_restores_legacy_permission_dialog(ansi):
+
     from cli_agent_orchestrator.providers.manager import ProviderManager
     from cli_agent_orchestrator.utils.text import strip_terminal_escapes
 
