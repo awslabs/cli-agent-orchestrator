@@ -1,0 +1,347 @@
+"""Data Foundation P0: the opt-in durable event store and the lineage/event retention.
+
+``data_foundation.events.enabled`` (env ``CAO_EVENT_STORE_ENABLED``) is off by
+default. Off: nothing is written and the ring starts empty, as before. On: every
+``EventLog`` row is mirrored to the ``events`` table, a restarted process refills
+its ring from it, an AG-UI Last-Event-ID taken before the restart replays exactly
+the later rows, and retention prunes old rows.
+"""
+
+from __future__ import annotations
+
+import sqlite3
+from datetime import datetime, timedelta, timezone
+from test._support.agui_stream_harness import LegacyFramingClient
+from unittest.mock import MagicMock, patch
+
+import pytest
+
+from cli_agent_orchestrator.clients import database
+from cli_agent_orchestrator.clients.database import EventModel, SpawnEdgeInput
+from cli_agent_orchestrator.services import data_foundation, event_log_service
+from cli_agent_orchestrator.services.config_service import ConfigService
+from cli_agent_orchestrator.services.event_log_service import get_event_log, reset_event_log
+
+
+@pytest.fixture
+def store_on(monkeypatch, isolated_memory_db):
+    monkeypatch.setenv("CAO_EVENT_STORE_ENABLED", "true")
+    reset_event_log()
+    yield
+    data_foundation.flush_event_sink()
+    reset_event_log()
+
+
+@pytest.fixture
+def store_off(monkeypatch, isolated_memory_db):
+    monkeypatch.delenv("CAO_EVENT_STORE_ENABLED", raising=False)
+    reset_event_log()
+    yield
+    data_foundation.flush_event_sink()
+    reset_event_log()
+
+
+def _stored() -> list:
+    data_foundation.flush_event_sink()
+    with database.SessionLocal() as db:
+        return [
+            (row.seq, row.id, row.kind, row.terminal_id)
+            for row in db.query(EventModel).order_by(EventModel.seq)
+        ]
+
+
+def _append(n: int) -> list:
+    log = get_event_log()
+    return [
+        log.append("launch", f"term-{i}", "sess", {"event_type": "post_create_terminal", "i": i})
+        for i in range(n)
+    ]
+
+
+class TestSetting:
+    def test_off_by_default(self, monkeypatch):
+        monkeypatch.delenv("CAO_EVENT_STORE_ENABLED", raising=False)
+        assert data_foundation.event_store_enabled() is False
+        assert ConfigService.get_config().data_foundation.events.enabled is False
+
+    def test_env_var_turns_it_on(self, monkeypatch):
+        monkeypatch.setenv("CAO_EVENT_STORE_ENABLED", "1")
+        assert data_foundation.event_store_enabled() is True
+
+    def test_settings_file_turns_it_on_and_validates(self, monkeypatch):
+        monkeypatch.delenv("CAO_EVENT_STORE_ENABLED", raising=False)
+        ConfigService.set("data_foundation.events.enabled", True)
+        assert data_foundation.event_store_enabled() is True
+        ConfigService.set("data_foundation.events.retention_days", 3)
+        assert data_foundation.event_store_retention_days() == 3
+        ConfigService.set("data_foundation.spawn_edges.retention_days", 0)
+        assert data_foundation.spawn_edges_retention_days() == 0
+        with pytest.raises(ValueError):
+            ConfigService.set("data_foundation.events.enabled", "yes")
+        with pytest.raises(ValueError):
+            ConfigService.set("data_foundation.events.retention_days", -1)
+        with pytest.raises(ValueError):
+            ConfigService.set("data_foundation.events.retention_days", True)
+        with pytest.raises(ValueError):
+            ConfigService.set("data_foundation.nope", 1)
+        ConfigService.set("data_foundation.events.enabled", False)
+        assert data_foundation.event_store_enabled() is False
+
+    def test_invalid_retention_reads_as_default(self, monkeypatch):
+        monkeypatch.setenv("CAO_EVENT_STORE_RETENTION_DAYS", "-5")
+        assert data_foundation.event_store_retention_days() == 14
+
+
+class TestOff:
+    def test_nothing_is_written_and_the_ring_starts_empty(self, store_off):
+        _append(3)
+        assert len(get_event_log()) == 3
+        assert _stored() == []
+        reset_event_log()
+        assert len(get_event_log()) == 0
+
+    @pytest.mark.asyncio
+    async def test_publisher_still_noops_without_agui(self, store_off, monkeypatch):
+        from cli_agent_orchestrator.plugins.builtin import event_log_publisher as pub
+
+        monkeypatch.setattr(pub, "agui_surface_enabled", lambda: False)
+        bus = MagicMock()
+        monkeypatch.setattr(pub, "get_bus", lambda: bus)
+        pub.EventLogPublisher()._emit("post_create_terminal", "t1", "s", {"event_type": "x"})
+        assert len(get_event_log()) == 0
+        assert _stored() == []
+        bus.publish.assert_not_called()
+
+
+class TestOn:
+    def test_rows_are_written_in_order_with_the_same_ids(self, store_on):
+        events = _append(5)
+        rows = _stored()
+        assert [r[1] for r in rows] == [e["id"] for e in events]
+        assert [r[0] for r in rows] == sorted(r[0] for r in rows)
+        assert {r[3] for r in rows} == {f"term-{i}" for i in range(5)}
+
+    def test_a_restart_refills_the_ring_from_disk(self, store_on):
+        events = _append(4)
+        data_foundation.flush_event_sink()
+        reset_event_log()  # a new process: the singleton is rebuilt
+        refilled = get_event_log().history()
+        assert [e["id"] for e in refilled] == [e["id"] for e in events]
+        assert refilled[0]["detail"] == events[0]["detail"]
+        assert get_event_log().after_id(events[1]["id"]) == refilled[2:]
+        # Refilled rows are not written again.
+        assert len(_stored()) == 4
+
+    def test_refill_keeps_only_the_ring_capacity_newest(self, store_on):
+        rows = [
+            {
+                "id": f"id-{i}",
+                "kind": "other",
+                "terminal_id": None,
+                "session_name": None,
+                "timestamp": datetime.now(timezone.utc).isoformat(),
+                "detail": {},
+            }
+            for i in range(event_log_service.RING_CAPACITY + 5)
+        ]
+        database.insert_events(rows)
+        reset_event_log()
+        history = get_event_log().history()
+        assert len(history) == event_log_service.RING_CAPACITY
+        assert history[-1]["id"] == rows[-1]["id"]
+        assert history[0]["id"] == rows[5]["id"]
+
+    def test_events_carry_their_terminals_trace_ids(self, store_on):
+        record_id = database.create_launch_record(
+            terminal_id="aaaa0001",
+            session_name="s",
+            provider="kiro_cli",
+            target_name="dev",
+            target_kind="installed",
+            launched_model=None,
+            model_honored=None,
+            spawn_edge=SpawnEdgeInput(
+                primitive="operator_launch",
+                parent_source="root",
+                parent_terminal_id=None,
+                parent_launch_id=None,
+                root_reason="operator",
+                run_id=None,
+                trace_id="a" * 32,
+                span_id="b" * 16,
+                parent_span_id=None,
+            ),
+        )
+        assert record_id is not None
+        get_event_log().append("launch", "aaaa0001", "s", {})
+        data_foundation.flush_event_sink()
+        with database.SessionLocal() as db:
+            row = db.query(EventModel).one()
+        assert (row.trace_id, row.span_id) == ("a" * 32, "b" * 16)
+
+    def test_a_full_backlog_drops_disk_writes_only(self, store_on, monkeypatch):
+        sink = data_foundation.EventSink(capacity=0)
+        monkeypatch.setattr(data_foundation, "_sink", sink)
+        _append(2)
+        assert len(get_event_log()) == 2
+        assert sink.dropped == 2
+        assert _stored() == []
+
+    @pytest.mark.asyncio
+    async def test_publisher_records_without_agui_but_never_publishes(self, store_on, monkeypatch):
+        from cli_agent_orchestrator.plugins.builtin import event_log_publisher as pub
+
+        monkeypatch.setattr(pub, "agui_surface_enabled", lambda: False)
+        bus = MagicMock()
+        monkeypatch.setattr(pub, "get_bus", lambda: bus)
+        pub.EventLogPublisher()._emit("post_create_terminal", "t1", "s", {"event_type": "x"})
+        assert len(get_event_log()) == 1
+        assert len(_stored()) == 1
+        bus.publish.assert_not_called()
+
+    def test_agui_last_event_id_replay_survives_a_restart(self, store_on, monkeypatch):
+        import cli_agent_orchestrator.api.main as main
+
+        events = _append(3)
+        data_foundation.flush_event_sink()
+        reset_event_log()  # restart
+
+        class _EmptyBus:
+            def register(self, overflow_close: bool = False):
+                return object()
+
+            def unregister(self, sub):
+                pass
+
+            async def drain(self, sub):
+                for _ in ():
+                    yield _
+
+        monkeypatch.setenv("CAO_AGUI_ENABLED", "true")
+        monkeypatch.setattr(main, "is_auth_enabled", lambda: False)
+        monkeypatch.setattr("cli_agent_orchestrator.services.sse_bus.get_bus", lambda: _EmptyBus())
+        client = LegacyFramingClient(main.app, base_url="http://localhost")
+        with client.stream(
+            "GET", "/agui/v1/stream", headers={"Last-Event-ID": events[0]["id"]}
+        ) as resp:
+            assert resp.status_code == 200
+            body = "".join(resp.iter_text())
+        assert f"id: {events[0]['id']}" not in body
+        assert body.count(f"id: {events[1]['id']}") == 1
+        assert body.count(f"id: {events[2]['id']}") == 1
+
+
+class TestRetention:
+    def _age_rows(self, days: int) -> None:
+        old = datetime.now(timezone.utc) - timedelta(days=days)
+        with database.SessionLocal() as db:
+            db.query(EventModel).update({"created_at": old})
+            db.query(database.SpawnEdgeModel).update({"created_at": old})
+            db.commit()
+
+    def test_old_events_are_pruned_and_zero_keeps_all(self, store_on, monkeypatch):
+        _append(3)
+        data_foundation.flush_event_sink()
+        self._age_rows(30)
+        _append(1)
+        monkeypatch.setenv("CAO_EVENT_STORE_RETENTION_DAYS", "0")
+        assert data_foundation.prune_expired_events() == 0
+        assert len(_stored()) == 4
+        monkeypatch.setenv("CAO_EVENT_STORE_RETENTION_DAYS", "14")
+        assert data_foundation.prune_expired_events() == 3
+        assert len(_stored()) == 1
+
+    def test_ended_edges_are_pruned_but_a_live_launch_keeps_its_edge(self, isolated_memory_db):
+        def launch(terminal_id: str) -> None:
+            database.create_launch_record(
+                terminal_id=terminal_id,
+                session_name="s",
+                provider="kiro_cli",
+                target_name="dev",
+                target_kind="installed",
+                launched_model=None,
+                model_honored=None,
+                spawn_edge=SpawnEdgeInput(
+                    "operator_launch",
+                    "root",
+                    None,
+                    None,
+                    "operator",
+                    None,
+                    "a" * 32,
+                    "b" * 16,
+                    None,
+                ),
+            )
+
+        launch("live0001")
+        launch("done0001")
+        database.finalize_launch_records(["done0001"], "deleted")
+        self._age_rows(120)
+        assert data_foundation.prune_expired_spawn_edges() == 1
+        assert [e["terminal_id"] for e in database.list_spawn_edges()] == ["live0001"]
+        # The launch record itself is never deleted.
+        assert database.get_launch_record("done0001") is not None
+
+    def test_startup_cleanup_runs_both_sweeps(self, isolated_memory_db):
+        from cli_agent_orchestrator.services import cleanup_service
+
+        with (
+            patch.object(data_foundation, "prune_expired_spawn_edges", return_value=0) as edges,
+            patch.object(data_foundation, "prune_expired_events", return_value=0) as events,
+        ):
+            cleanup_service.cleanup_old_data()
+        edges.assert_called_once()
+        events.assert_called_once()
+
+
+class TestMigrations:
+    def test_existing_database_gains_both_tables_idempotently(self, tmp_path, monkeypatch):
+        from cli_agent_orchestrator import constants
+
+        db_file = tmp_path / "old.db"
+        sqlite3.connect(db_file).close()
+        monkeypatch.setattr(constants, "DATABASE_FILE", db_file)
+        for _ in range(2):
+            database._migrate_add_spawn_edges()
+            database._migrate_add_events()
+        conn = sqlite3.connect(db_file)
+        try:
+            tables = {
+                r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")
+            }
+            indexes = {
+                r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='index'")
+            }
+        finally:
+            conn.close()
+        assert {"spawn_edges", "events"} <= tables
+        assert {
+            "ux_spawn_edges_launch_id",
+            "ix_spawn_edges_terminal_id",
+            "ix_spawn_edges_parent_terminal_id",
+            "ix_spawn_edges_run_id",
+            "ix_spawn_edges_created_at",
+            "ux_events_id",
+            "ix_events_terminal_seq",
+            "ix_events_created_at",
+        } <= indexes
+
+    def test_one_launch_one_edge_is_a_database_fact(self, isolated_memory_db):
+        from sqlalchemy.exc import IntegrityError
+
+        with database.SessionLocal() as db:
+            for _ in range(2):
+                db.add(
+                    database.SpawnEdgeModel(
+                        launch_id=1,
+                        terminal_id="t",
+                        primitive="unknown",
+                        parent_source="root",
+                        session_name="s",
+                        trace_id="a",
+                        span_id="b",
+                    )
+                )
+            with pytest.raises(IntegrityError):
+                db.commit()

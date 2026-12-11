@@ -144,6 +144,26 @@ class AppsConfig(BaseModel):
     static_dir: Optional[str] = None
 
 
+class DataFoundationEventsConfig(BaseModel):
+    """``data_foundation.events`` (Data Foundation P0): the opt-in durable event store."""
+
+    enabled: bool = False
+    retention_days: int = 14
+
+
+class DataFoundationSpawnEdgesConfig(BaseModel):
+    """``data_foundation.spawn_edges``: lineage retention (rows are always written)."""
+
+    retention_days: int = 90
+
+
+class DataFoundationConfig(BaseModel):
+    events: DataFoundationEventsConfig = Field(default_factory=DataFoundationEventsConfig)
+    spawn_edges: DataFoundationSpawnEdgesConfig = Field(
+        default_factory=DataFoundationSpawnEdgesConfig
+    )
+
+
 class NetworkConfig(BaseModel):
     """env-var only; settings.json values are not yet honored.
 
@@ -192,6 +212,7 @@ class CAOConfig(BaseModel):
     memory: MemoryConfig = Field(default_factory=MemoryConfig)
     terminal: TerminalConfig = Field(default_factory=TerminalConfig)
     apps: AppsConfig = Field(default_factory=AppsConfig)
+    data_foundation: DataFoundationConfig = Field(default_factory=DataFoundationConfig)
     network: NetworkConfig = Field(default_factory=NetworkConfig)
     auth: AuthConfig = Field(default_factory=AuthConfig)
     logging: LoggingConfig = Field(default_factory=LoggingConfig)
@@ -230,6 +251,9 @@ _OWNED_DEFAULTS: Dict[str, Any] = {
     "terminal.keep_finished.on_cap": "teardown_oldest",
     "apps.enabled": False,
     "apps.static_dir": None,
+    "data_foundation.events.enabled": False,
+    "data_foundation.events.retention_days": 14,
+    "data_foundation.spawn_edges.retention_days": 90,
     "auth.jwks_uri": "",
     "auth.audience": "",
     "auth.issuer": "",
@@ -254,6 +278,9 @@ ENV_REGISTRY: Dict[str, Tuple[str, str, Any]] = {
     "CAO_TERMINAL_PANE_LAYOUT": ("terminal.pane_layout", "str", "tiled"),
     "CAO_MCP_APPS_ENABLED": ("apps.enabled", "bool", False),
     "CAO_MCP_APPS_STATIC_DIR": ("apps.static_dir", "str", None),
+    "CAO_EVENT_STORE_ENABLED": ("data_foundation.events.enabled", "bool", False),
+    "CAO_EVENT_STORE_RETENTION_DAYS": ("data_foundation.events.retention_days", "int", 14),
+    "CAO_SPAWN_EDGES_RETENTION_DAYS": ("data_foundation.spawn_edges.retention_days", "int", 90),
     "CAO_AUTH_JWKS_URI": ("auth.jwks_uri", "str", ""),
     "CAO_AUTH_AUDIENCE": ("auth.audience", "str", ""),
     "CAO_AUTH_ISSUER": ("auth.issuer", "str", ""),
@@ -671,10 +698,45 @@ def _set_value(path: str, value: Any) -> Any:
         return settings_service.set_memory_setting(key, value)
     if path == "terminal" or path.startswith(settings_service.KEEP_FINISHED_SETTING):
         return _set_keep_finished_value(path, value)
+    if path.startswith("data_foundation"):
+        _check_data_foundation_value(path, value)
 
     keys = _LEGACY_KEY_MAP.get(path, tuple(path.split(".")))
     _mutate_raw(lambda data: _set_nested(data, keys, value))
     return value
+
+
+def _check_data_foundation_value(path: str, value: Any) -> None:
+    """Refuse a bad ``data_foundation.*`` value before anything is written."""
+    if path == "data_foundation.events.enabled":
+        if not isinstance(value, bool):
+            raise ValueError(f"{path} must be a bool, got {type(value).__name__}")
+        return
+    if path in {
+        "data_foundation.events.retention_days",
+        "data_foundation.spawn_edges.retention_days",
+    }:
+        # bool is an int subclass -- reject it so True/False can't pass as 1/0.
+        if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+            raise ValueError(f"{path} must be an int >= 0 (0 keeps rows forever)")
+        return
+    raise ValueError(f"Unknown data_foundation setting: {path}")
+
+
+def _data_foundation_config() -> DataFoundationConfig:
+    """The resolved block; an invalid value reads as its default."""
+    from cli_agent_orchestrator.services.data_foundation import (
+        event_store_enabled,
+        event_store_retention_days,
+        spawn_edges_retention_days,
+    )
+
+    return DataFoundationConfig(
+        events=DataFoundationEventsConfig(
+            enabled=event_store_enabled(), retention_days=event_store_retention_days()
+        ),
+        spawn_edges=DataFoundationSpawnEdgesConfig(retention_days=spawn_edges_retention_days()),
+    )
 
 
 def _set_keep_finished_value(path: str, value: Any) -> Any:
@@ -848,6 +910,7 @@ class ConfigService:
                 enabled=_get_value("apps.enabled", default=False),
                 static_dir=_get_value("apps.static_dir", default=None),
             ),
+            data_foundation=_data_foundation_config(),
             network=NetworkConfig(
                 allowed_hosts=_get_value("network.allowed_hosts", default=[]),
                 cors_origins=_get_value("network.cors_origins", default=[]),

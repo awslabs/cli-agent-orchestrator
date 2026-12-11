@@ -560,6 +560,9 @@ Every `CAO_*` variable below maps 1:1 to a `settings.json` key and is resolved t
 | `CAO_TERMINAL_PANE_LAYOUT` | `terminal.pane_layout` | str |
 | `CAO_MCP_APPS_ENABLED` | `apps.enabled` | bool |
 | `CAO_MCP_APPS_STATIC_DIR` | `apps.static_dir` | str |
+| `CAO_EVENT_STORE_ENABLED` | `data_foundation.events.enabled` | bool (default off) |
+| `CAO_EVENT_STORE_RETENTION_DAYS` | `data_foundation.events.retention_days` | int (`0` = forever) |
+| `CAO_SPAWN_EDGES_RETENTION_DAYS` | `data_foundation.spawn_edges.retention_days` | int (`0` = forever) |
 | `CAO_LOG_LEVEL` | `logging.level` | str |
 | `CAO_MEMORY_ENABLED` | `memory.enabled` | bool |
 | `CAO_MEMORY_LIFECYCLE_ENABLED` | `memory.lifecycle.enabled` | bool |

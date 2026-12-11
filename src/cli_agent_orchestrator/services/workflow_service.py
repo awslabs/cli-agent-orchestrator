@@ -984,6 +984,7 @@ async def _collect_structured_output(
                 on_step_terminal_ready=recorder,
                 cancel_event=record.cancel_event,
                 delegating_terminal_id=record.caller_id,
+                spawn_primitive="workflow_step",
             )
         except Exception as exc:
             await recorder.settle_failed(exc)
@@ -1079,6 +1080,7 @@ async def _run_step(record: RunRecord, step: WorkflowStep) -> None:
                     # The agent that started the run bounds every step it dispatches
                     # (utils/delegation.py); None for an operator-started run.
                     delegating_terminal_id=record.caller_id,
+                    spawn_primitive="workflow_step",
                 )
             except Exception as exc:
                 await recorder.settle_failed(exc)
@@ -2572,6 +2574,7 @@ async def replay_single_step(
                     "CAO_WORKFLOW_STEP_ID": step_id,
                 },
                 delegating_terminal_id=caller_id,
+                spawn_primitive="workflow_step",
             )
         except StepExecutionError as e:
             # Recorded, not raised (the drive loop's posture). Deliberately NO retry

@@ -11,13 +11,22 @@ Privacy boundary: the ``detail`` field stores **metadata only** — message bodi
 are never persisted here. Callers (notably ``EventLogPublisher``) are responsible
 for passing only metadata; this module never inspects or strips bodies, it simply
 stores what it is given verbatim, so the contract is "give me metadata only".
+
+Durable store (Data Foundation P0): when ``data_foundation.events.enabled`` is on,
+``append`` also queues each row for the ``events`` SQLite table, and the first
+``get_event_log()`` of a process refills the ring from it, so a Last-Event-ID
+taken before a restart is still found after it. Off by default; off means no
+disk write and an empty ring at start, exactly as before.
 """
 
+import logging
 import threading
 import uuid
 from collections import deque
 from datetime import datetime, timedelta, timezone
 from typing import Deque, Dict, List, Optional
+
+logger = logging.getLogger(__name__)
 
 # Maximum number of events retained in the ring buffer at any time.
 RING_CAPACITY = 500
@@ -69,9 +78,36 @@ class EventLog:
             "timestamp": datetime.now(timezone.utc).isoformat(),
             "detail": detail,  # metadata only — never message bodies
         }
+        from cli_agent_orchestrator.services import data_foundation
+
+        persist = data_foundation.event_store_enabled()
         with self._lock:
             self._buf.append(event)
+            if persist:
+                # Queued under the lock so disk order matches ring order.
+                data_foundation.get_event_sink().submit(event)
         return event
+
+    def refill_from_store(self) -> int:
+        """Load the newest stored rows inside the TTL into an empty ring; return how many.
+
+        Used once per process, when the singleton is built with the store on.
+        Never raises: a failed read leaves the ring empty, as before.
+        """
+        try:
+            from cli_agent_orchestrator.services import data_foundation
+
+            rows = data_foundation.load_recent_events(
+                datetime.now(timezone.utc) - TTL, RING_CAPACITY
+            )
+        except Exception as e:
+            logger.warning(f"Event store refill failed: {e}")
+            return 0
+        with self._lock:
+            if self._buf:
+                return 0
+            self._buf.extend(rows)
+        return len(rows)
 
     def history(
         self,
@@ -227,7 +263,12 @@ def get_event_log() -> EventLog:
     if _log is None:
         with _log_lock:
             if _log is None:
-                _log = EventLog()
+                log = EventLog()
+                from cli_agent_orchestrator.services import data_foundation
+
+                if data_foundation.event_store_enabled():
+                    log.refill_from_store()
+                _log = log
     return _log
 
 

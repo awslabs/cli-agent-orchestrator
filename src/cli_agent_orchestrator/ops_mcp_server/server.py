@@ -1,5 +1,6 @@
 """CAO operations MCP server implementation."""
 
+import os
 from typing import Annotated, Any, Dict, List, Optional
 
 import requests  # type: ignore[import-untyped]
@@ -346,6 +347,10 @@ async def _launch_session_impl(
 
     if not session_name:
         body = {**(body or {}), "description": None}
+    # Data Foundation P0, lineage only (normally unset: ops MCP runs outside CAO).
+    shell_terminal_id = os.environ.get("CAO_TERMINAL_ID")
+    if shell_terminal_id:
+        body = {**(body or {}), "launched_from_terminal_id": shell_terminal_id}
 
     # Two latency regimes behind one POST (issue #710). With ``initial_message``
     # in the body cao-server defers provider init and answers at once, so the

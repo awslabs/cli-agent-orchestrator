@@ -1,0 +1,185 @@
+"""Data Foundation P0: settings, the durable event sink, and retention sweeps.
+
+The durable event store is OFF by default (``data_foundation.events.enabled``,
+env ``CAO_EVENT_STORE_ENABLED``). With it off nothing is written to the
+``events`` table and the in-memory ``EventLog`` behaves exactly as before.
+
+``spawn_edges`` rows are written whatever the setting, like ``launch_records``
+(see ``docs/design/data-foundation-p0.md`` section 5.2). Their retention is
+``data_foundation.spawn_edges.retention_days``.
+
+Disk writes never block the caller: ``EventLog.append`` hands each row to one
+FIFO writer thread (order preserved), and a backlog past ``SINK_CAPACITY``
+drops the row from disk only.
+"""
+
+from __future__ import annotations
+
+import logging
+import threading
+import time
+from concurrent.futures import Future, ThreadPoolExecutor
+from datetime import datetime, timedelta, timezone
+from typing import Any, Dict, List, Optional
+
+from cli_agent_orchestrator.services.config_service import ConfigService
+
+logger = logging.getLogger(__name__)
+
+EVENTS_ENABLED_KEY = "data_foundation.events.enabled"
+EVENTS_RETENTION_KEY = "data_foundation.events.retention_days"
+SPAWN_EDGES_RETENTION_KEY = "data_foundation.spawn_edges.retention_days"
+
+DEFAULT_EVENTS_RETENTION_DAYS = 14
+DEFAULT_SPAWN_EDGES_RETENTION_DAYS = 90
+
+#: Most rows waiting for the writer thread; past it a row is dropped from disk only.
+SINK_CAPACITY = 10_000
+
+#: How often the writer prunes expired events while the server runs.
+PRUNE_INTERVAL_S = 3600.0
+
+
+def event_store_enabled() -> bool:
+    """Whether ``EventLog`` rows are also written to the ``events`` table."""
+    try:
+        return ConfigService.get(EVENTS_ENABLED_KEY, default=False) is True
+    except Exception:
+        logger.warning("Could not read %s; the event store stays off", EVENTS_ENABLED_KEY)
+        return False
+
+
+def _retention_days(key: str, default: int) -> int:
+    try:
+        value = ConfigService.get(key, default=default)
+    except Exception:
+        return default
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        logger.warning("Ignoring invalid %s=%r; using %d", key, value, default)
+        return default
+    return value
+
+
+def event_store_retention_days() -> int:
+    """Days stored events are kept; ``0`` keeps them forever."""
+    return _retention_days(EVENTS_RETENTION_KEY, DEFAULT_EVENTS_RETENTION_DAYS)
+
+
+def spawn_edges_retention_days() -> int:
+    """Days ended launches' lineage edges are kept; ``0`` keeps them forever."""
+    return _retention_days(SPAWN_EDGES_RETENTION_KEY, DEFAULT_SPAWN_EDGES_RETENTION_DAYS)
+
+
+def _cutoff(days: int) -> Optional[datetime]:
+    return None if days == 0 else datetime.now(timezone.utc) - timedelta(days=days)
+
+
+def prune_expired_events() -> int:
+    """Delete stored events past their retention window. Never raises."""
+    cutoff = _cutoff(event_store_retention_days())
+    if cutoff is None:
+        return 0
+    try:
+        from cli_agent_orchestrator.clients import database
+
+        return database.prune_events(cutoff)
+    except Exception as e:
+        logger.warning(f"Event store prune failed: {e}")
+        return 0
+
+
+def prune_expired_spawn_edges() -> int:
+    """Delete ended launches' edges past their retention window. Never raises."""
+    cutoff = _cutoff(spawn_edges_retention_days())
+    if cutoff is None:
+        return 0
+    try:
+        from cli_agent_orchestrator.clients import database
+
+        return database.prune_spawn_edges(cutoff)
+    except Exception as e:
+        logger.warning(f"Spawn edge prune failed: {e}")
+        return 0
+
+
+def load_recent_events(since: datetime, limit: int) -> List[Dict[str, Any]]:
+    """The stored rows the ring refills from (see ``database.load_recent_events``). May raise."""
+    from cli_agent_orchestrator.clients import database
+
+    return database.load_recent_events(since, limit)
+
+
+class EventSink:
+    """One FIFO writer thread for ``events`` rows, bounded, never blocking the caller."""
+
+    def __init__(self, capacity: int = SINK_CAPACITY) -> None:
+        self._capacity = capacity
+        self._executor: Optional[ThreadPoolExecutor] = None
+        self._lock = threading.Lock()
+        self._pending = 0
+        self.dropped = 0
+        self._last_drop_log = 0.0
+        self._last_prune = time.monotonic()
+
+    def submit(self, event: Dict[str, Any]) -> None:
+        """Queue ``event`` for disk. Call with the ring's lock held to keep disk order."""
+        with self._lock:
+            if self._pending >= self._capacity:
+                self.dropped += 1
+                now = time.monotonic()
+                if now - self._last_drop_log >= 60.0:
+                    self._last_drop_log = now
+                    logger.warning(
+                        "Event store backlog full; %d row(s) not written to disk", self.dropped
+                    )
+                return
+            self._pending += 1
+            if self._executor is None:
+                self._executor = ThreadPoolExecutor(
+                    max_workers=1, thread_name_prefix="cao-event-store"
+                )
+            executor = self._executor
+        executor.submit(self._write, event)
+
+    def _write(self, event: Dict[str, Any]) -> None:
+        try:
+            from cli_agent_orchestrator.clients import database
+
+            database.insert_events([event])
+        except Exception as e:
+            logger.warning(f"Event store write failed for {event.get('id')}: {e}")
+        finally:
+            with self._lock:
+                self._pending -= 1
+        if time.monotonic() - self._last_prune >= PRUNE_INTERVAL_S:
+            self._last_prune = time.monotonic()
+            prune_expired_events()
+
+    def flush(self, timeout: float = 30.0) -> None:
+        """Wait for every row queued so far (tests, shutdown)."""
+        with self._lock:
+            executor = self._executor
+        if executor is not None:
+            done: Future[None] = executor.submit(lambda: None)
+            done.result(timeout=timeout)
+
+
+_sink: Optional[EventSink] = None
+_sink_lock = threading.Lock()
+
+
+def get_event_sink() -> EventSink:
+    """The process-wide sink (lazily created)."""
+    global _sink
+    with _sink_lock:
+        if _sink is None:
+            _sink = EventSink()
+        return _sink
+
+
+def flush_event_sink(timeout: float = 30.0) -> None:
+    """Wait for the queued event writes, if a sink exists."""
+    with _sink_lock:
+        sink = _sink
+    if sink is not None:
+        sink.flush(timeout)

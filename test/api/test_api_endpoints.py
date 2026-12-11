@@ -448,6 +448,9 @@ class TestCreateSession:
             # This request does not, so it gets the must-exist behavior.
             create_working_directory=False,
             caller_ceiling=None,
+            # Data Foundation P0: lineage only.
+            spawn_primitive="operator_launch",
+            launched_from_terminal_id=None,
         )
 
     def test_create_session_forwards_use_worktree_true(self, client):

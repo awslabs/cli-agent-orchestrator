@@ -23,6 +23,7 @@ import hashlib
 import json
 import logging
 import os
+import secrets
 import threading
 import time
 import uuid
@@ -51,6 +52,8 @@ from cli_agent_orchestrator.backends.registry import get_backend
 from cli_agent_orchestrator.clients.database import delete_terminals_by_session  # noqa: F401  # isort: skip  # fmt: skip
 from cli_agent_orchestrator.clients.database import (
     LAUNCH_TARGET_KINDS,
+    SPAWN_PRIMITIVES,
+    SpawnEdgeInput,
     close_open_edges_for_terminal,
     count_runtime_allocated_terminals,
     create_inbox_message,
@@ -65,10 +68,13 @@ from cli_agent_orchestrator.clients.database import (
 from cli_agent_orchestrator.clients.database import (
     finalize_launch_records as db_finalize_launch_records,
 )
+from cli_agent_orchestrator.clients.database import get_idempotency_record, get_kept_terminal
+from cli_agent_orchestrator.clients.database import get_run_trace_id as db_get_run_trace_id
+from cli_agent_orchestrator.clients.database import get_session_incarnation
 from cli_agent_orchestrator.clients.database import (
-    get_idempotency_record,
-    get_kept_terminal,
-    get_session_incarnation,
+    get_spawn_parent_info as db_get_spawn_parent_info,
+)
+from cli_agent_orchestrator.clients.database import (
     get_terminal_metadata,
     list_all_terminals,
     list_pending_deferred_init_external_owner_terminal_ids,
@@ -453,6 +459,123 @@ def _record_launch_best_effort(**values: Any) -> Optional[int]:
         logger.warning("Launch record create failed", exc_info=True)
         return None
     return record_id if isinstance(record_id, int) else None
+
+
+def _new_trace_id() -> str:
+    return secrets.token_hex(16)
+
+
+def _new_span_id() -> str:
+    return secrets.token_hex(8)
+
+
+def _spawn_root_reason(spawn_primitive: str, caller_ceiling: Optional[list[str]]) -> str:
+    # A ceiling asserted by a client is a cross-node inbound create (#948); it
+    # wins over the primitive because an operator-shaped remote create has no
+    # local operator.
+    if caller_ceiling is not None:
+        return "remote_inbound"
+    if spawn_primitive in ("operator_launch", "operator_add"):
+        return "operator"
+    if spawn_primitive == "scheduled_flow":
+        return "scheduled_flow"
+    return "unknown"
+
+
+def _resolve_spawn_parent(
+    *,
+    caller_id: Optional[str],
+    delegating_terminal_id: Optional[str],
+    env_vars: Optional[dict[str, str]],
+    launched_from_terminal_id: Optional[str],
+    spawn_primitive: str,
+    caller_ceiling: Optional[list[str]],
+) -> SpawnEdgeInput:
+    """Resolve one launch's lineage edge (Data Foundation P0). Never raises.
+
+    Fallback order: ``caller_id`` -> ``delegating_terminal_id`` -> the workflow
+    run in ``CAO_WORKFLOW_RUN_ID`` -> ``launched_from_terminal_id`` (only when it
+    names a local terminal row) -> an explicit root with a reason. The result
+    is lineage only: nothing here routes a callback or bounds a tool.
+    """
+    try:
+        return _resolve_spawn_parent_unguarded(
+            caller_id=caller_id,
+            delegating_terminal_id=delegating_terminal_id,
+            env_vars=env_vars,
+            launched_from_terminal_id=launched_from_terminal_id,
+            spawn_primitive=spawn_primitive,
+            caller_ceiling=caller_ceiling,
+        )
+    except Exception:
+        logger.warning("Spawn parent resolution failed; recording a root edge", exc_info=True)
+        return SpawnEdgeInput(
+            primitive=spawn_primitive if spawn_primitive in SPAWN_PRIMITIVES else "unknown",
+            parent_source="root",
+            parent_terminal_id=None,
+            parent_launch_id=None,
+            root_reason="unknown",
+            run_id=None,
+            trace_id=_new_trace_id(),
+            span_id=_new_span_id(),
+            parent_span_id=None,
+        )
+
+
+def _resolve_spawn_parent_unguarded(
+    *,
+    caller_id: Optional[str],
+    delegating_terminal_id: Optional[str],
+    env_vars: Optional[dict[str, str]],
+    launched_from_terminal_id: Optional[str],
+    spawn_primitive: str,
+    caller_ceiling: Optional[list[str]],
+) -> SpawnEdgeInput:
+    primitive = spawn_primitive
+    if primitive not in SPAWN_PRIMITIVES:
+        logger.warning(
+            f"spawn_primitive {primitive!r} is not one of SPAWN_PRIMITIVES; recording 'unknown'"
+        )
+        primitive = "unknown"
+    # An inbound create on a worker node: its parent lives on another node.
+    if caller_ceiling is not None and primitive in ("handoff", "assign"):
+        primitive = f"remote_{primitive}"
+    run_id = (env_vars or {}).get("CAO_WORKFLOW_RUN_ID") or None
+
+    parent_terminal_id: Optional[str] = None
+    parent_source = "root"
+    if caller_id:
+        parent_terminal_id, parent_source = caller_id, "caller"
+    elif delegating_terminal_id:
+        parent_terminal_id, parent_source = delegating_terminal_id, "delegating"
+    elif run_id:
+        parent_source = "workflow_run"
+    elif launched_from_terminal_id:
+        info = db_get_spawn_parent_info(launched_from_terminal_id)
+        if info.terminal_exists:
+            parent_terminal_id, parent_source = launched_from_terminal_id, "shell_env"
+
+    parent_launch_id: Optional[int] = None
+    trace_id: Optional[str] = None
+    parent_span_id: Optional[str] = None
+    if parent_terminal_id is not None:
+        info = db_get_spawn_parent_info(parent_terminal_id)
+        parent_launch_id, trace_id, parent_span_id = info.launch_id, info.trace_id, info.span_id
+    elif parent_source == "workflow_run" and run_id:
+        trace_id = db_get_run_trace_id(run_id)
+    return SpawnEdgeInput(
+        primitive=primitive,
+        parent_source=parent_source,
+        parent_terminal_id=parent_terminal_id,
+        parent_launch_id=parent_launch_id,
+        root_reason=(
+            _spawn_root_reason(primitive, caller_ceiling) if parent_source == "root" else None
+        ),
+        run_id=run_id,
+        trace_id=trace_id or _new_trace_id(),
+        span_id=_new_span_id(),
+        parent_span_id=parent_span_id,
+    )
 
 
 def _close_launch_if_row_gone_best_effort(record_id: int) -> None:
@@ -2108,6 +2231,8 @@ async def create_terminal(
     *,
     inject_memory_at_start: bool = False,
     memory_pack: Optional[dict[str, Any]] = None,
+    spawn_primitive: str = "unknown",
+    launched_from_terminal_id: Optional[str] = None,
 ) -> Terminal:
     """Create a new terminal with an initialized CLI agent.
 
@@ -2156,6 +2281,14 @@ async def create_terminal(
             terminal is bounded by it exactly as by a stored ceiling. The
             client sends its own stored ceiling and refuses to place on a node
             that does not advertise ``delegation_ceiling`` in ``/health``.
+        spawn_primitive: Data Foundation P0. Which ``SPAWN_PRIMITIVES`` member
+            this launch is; recorded on its ``spawn_edges`` row only. Every
+            in-process caller passes it (``test_spawn_edges_paths.py``).
+        launched_from_terminal_id: Data Foundation P0, lineage only. The
+            ``CAO_TERMINAL_ID`` of the shell that asked for this launch. It is
+            the parent only when no stronger key resolves one and it names a
+            local terminal row; it never reaches ``caller_id``, never bounds a
+            ceiling and never routes a callback.
         engine: Explicit Kiro engine. For Kiro, it must agree with the selected
             profile's engine when both are present; omitted resolves to v2.
         kiro_capability_probe: Optional test seam for the bounded wrapper probe.
@@ -2399,6 +2532,8 @@ async def create_terminal(
             caller_ceiling=caller_ceiling,
             inject_memory_at_start=inject_memory_at_start,
             memory_pack=memory_pack,
+            spawn_primitive=spawn_primitive,
+            launched_from_terminal_id=launched_from_terminal_id,
             ephemeral_state=state,
         )
     except BaseException as exc:
@@ -2445,6 +2580,8 @@ async def _create_terminal_unguarded(
     *,
     inject_memory_at_start: bool = False,
     memory_pack: Optional[dict[str, Any]] = None,
+    spawn_primitive: str = "unknown",
+    launched_from_terminal_id: Optional[str] = None,
     ephemeral_state: _EphemeralLaunchState,
 ) -> Terminal:
     """Create body; the caller compensates an unbound claim or a cancelled bind."""
@@ -3816,6 +3953,14 @@ async def _create_terminal_unguarded(
             provider_session_id=resume_session_id or fresh_claude_session_id,
             record_ids=launch_plan.record_ids if launch_plan is not None else (),
             caller_id=caller_id,
+            spawn_edge=_resolve_spawn_parent(
+                caller_id=caller_id,
+                delegating_terminal_id=delegating_terminal_id,
+                env_vars=env_vars,
+                launched_from_terminal_id=launched_from_terminal_id,
+                spawn_primitive=spawn_primitive,
+                caller_ceiling=caller_ceiling,
+            ),
         )
         # A teardown does not wait for a create: one that deleted the row
         # before the record existed (during init, or between the row commit

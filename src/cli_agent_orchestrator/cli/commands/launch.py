@@ -525,6 +525,11 @@ def launch(
             # seam for memory. Other create callers default to the first-message
             # route because the request field itself defaults to false.
             body["inject_memory_at_start"] = True
+        # Data Foundation P0, lineage only: a launch from inside a CAO terminal
+        # records that terminal as its parent (never a caller identity).
+        shell_terminal_id = os.environ.get("CAO_TERMINAL_ID")
+        if shell_terminal_id:
+            body["launched_from_terminal_id"] = shell_terminal_id
         if body:
             post_kwargs["json"] = body
 

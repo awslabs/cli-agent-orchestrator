@@ -598,6 +598,270 @@ class LaunchStatusEventModel(Base):
     )
 
 
+#: Data Foundation P0: how a launch came to exist, one per ``spawn_edges`` row.
+#: ``remote_*`` are inbound creates on a worker node (cross-node parents are a
+#: follow-up). ``unknown`` is the fail-closed value for anything else.
+SPAWN_PRIMITIVES = (
+    "operator_launch",
+    "operator_add",
+    "handoff",
+    "assign",
+    "workflow_step",
+    "scheduled_flow",
+    "sidecar",
+    "remote_handoff",
+    "remote_assign",
+    "unknown",
+)
+
+
+class SpawnEdgeModel(Base):
+    """Data Foundation P0: one lineage edge per launch, keyed on ``launch_records.id``.
+
+    Content-free like ``launch_records``: ids, labels and trace ids only. UNIQUE
+    ``launch_id`` makes "one launch, one edge" a database fact. ``parent_*`` are
+    NULL for a root, and ``root_reason`` then says why. Never touched by
+    teardown; only the retention sweep deletes rows.
+    """
+
+    __tablename__ = "spawn_edges"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    launch_id = Column(Integer, nullable=False)
+    parent_launch_id = Column(Integer, nullable=True)
+    terminal_id = Column(String, nullable=False)
+    parent_terminal_id = Column(String, nullable=True)
+    primitive = Column(String, nullable=False)
+    run_id = Column(String, nullable=True)
+    parent_source = Column(String, nullable=False)
+    root_reason = Column(String, nullable=True)
+    session_name = Column(String, nullable=False)
+    trace_id = Column(String, nullable=False)
+    span_id = Column(String, nullable=False)
+    parent_span_id = Column(String, nullable=True)
+    created_at = Column(UTCDateTime, nullable=False, default=_utcnow)
+    __table_args__ = (
+        Index("ux_spawn_edges_launch_id", "launch_id", unique=True),
+        Index("ix_spawn_edges_terminal_id", "terminal_id"),
+        Index("ix_spawn_edges_parent_terminal_id", "parent_terminal_id"),
+        Index("ix_spawn_edges_run_id", "run_id"),
+        Index("ix_spawn_edges_created_at", "created_at"),
+        {"sqlite_autoincrement": True},
+    )
+
+
+class EventModel(Base):
+    """Data Foundation P0: durable mirror of an ``EventLog`` row (opt-in store).
+
+    ``seq`` is monotonic and never reused, so order survives restart and
+    pruning; ``id`` is the existing uuid event id (the SSE ``id:`` and the
+    Last-Event-ID cursor). ``detail_json`` is the metadata-only ``detail``.
+    Written only while ``data_foundation.events.enabled`` is on.
+    """
+
+    __tablename__ = "events"
+
+    seq = Column(Integer, primary_key=True, autoincrement=True)
+    id = Column(String, nullable=False)
+    kind = Column(String, nullable=False)
+    terminal_id = Column(String, nullable=True)
+    session_name = Column(String, nullable=True)
+    ts = Column(String, nullable=False)
+    detail_json = Column(Text, nullable=False)
+    trace_id = Column(String, nullable=True)
+    span_id = Column(String, nullable=True)
+    created_at = Column(UTCDateTime, nullable=False, default=_utcnow)
+    __table_args__ = (
+        Index("ux_events_id", "id", unique=True),
+        Index("ix_events_terminal_seq", "terminal_id", "seq"),
+        Index("ix_events_created_at", "created_at"),
+        {"sqlite_autoincrement": True},
+    )
+
+
+class SpawnEdgeInput(NamedTuple):
+    """The resolved lineage for one launch; ``create_launch_record`` adds the ids."""
+
+    primitive: str
+    parent_source: str
+    parent_terminal_id: Optional[str]
+    parent_launch_id: Optional[int]
+    root_reason: Optional[str]
+    run_id: Optional[str]
+    trace_id: str
+    span_id: str
+    parent_span_id: Optional[str]
+
+
+class SpawnParentInfo(NamedTuple):
+    """What lineage needs to know about a candidate parent terminal."""
+
+    terminal_exists: bool
+    launch_id: Optional[int]
+    trace_id: Optional[str]
+    span_id: Optional[str]
+
+
+def get_spawn_parent_info(terminal_id: str) -> SpawnParentInfo:
+    """Read the parent's terminal row, newest launch and newest edge. May raise."""
+    with SessionLocal() as db:
+        terminal_exists = (
+            db.query(TerminalModel.id).filter(TerminalModel.id == terminal_id).first() is not None
+        )
+        launch_id = (
+            db.query(func.max(LaunchRecordModel.id))
+            .filter(LaunchRecordModel.terminal_id == terminal_id)
+            .scalar()
+        )
+        edge = (
+            db.query(SpawnEdgeModel.trace_id, SpawnEdgeModel.span_id)
+            .filter(SpawnEdgeModel.terminal_id == terminal_id)
+            .order_by(SpawnEdgeModel.id.desc())
+            .first()
+        )
+    return SpawnParentInfo(
+        terminal_exists=terminal_exists,
+        launch_id=launch_id,
+        trace_id=edge[0] if edge else None,
+        span_id=edge[1] if edge else None,
+    )
+
+
+def get_run_trace_id(run_id: str) -> Optional[str]:
+    """The ``trace_id`` of the first edge recorded for workflow run ``run_id``. May raise."""
+    with SessionLocal() as db:
+        row = (
+            db.query(SpawnEdgeModel.trace_id)
+            .filter(SpawnEdgeModel.run_id == run_id)
+            .order_by(SpawnEdgeModel.id.asc())
+            .first()
+        )
+    return row[0] if row else None
+
+
+def list_spawn_edges(terminal_id: Optional[str] = None) -> List[Dict[str, Any]]:
+    """All edges (or one terminal's), oldest first, as plain dicts."""
+    with SessionLocal() as db:
+        query = db.query(SpawnEdgeModel)
+        if terminal_id is not None:
+            query = query.filter(SpawnEdgeModel.terminal_id == terminal_id)
+        rows = query.order_by(SpawnEdgeModel.id.asc()).all()
+        return [
+            {column.name: getattr(row, column.name) for column in SpawnEdgeModel.__table__.columns}
+            for row in rows
+        ]
+
+
+def insert_events(rows: Sequence[Dict[str, Any]]) -> None:
+    """Persist ``EventLog`` rows in order; a row whose ``id`` exists is skipped. May raise."""
+    if not rows:
+        return
+    with SessionLocal() as db:
+        ids = [row["id"] for row in rows]
+        existing = {
+            event_id for (event_id,) in db.query(EventModel.id).filter(EventModel.id.in_(ids))
+        }
+        # Each event carries its terminal's newest edge trace ids, when it has one.
+        terminal_ids = {row["terminal_id"] for row in rows if row.get("terminal_id")}
+        trace: Dict[str, Tuple[str, str]] = {}
+        if terminal_ids:
+            for tid, trace_id, span_id in (
+                db.query(
+                    SpawnEdgeModel.terminal_id, SpawnEdgeModel.trace_id, SpawnEdgeModel.span_id
+                )
+                .filter(SpawnEdgeModel.terminal_id.in_(terminal_ids))
+                .order_by(SpawnEdgeModel.id.asc())
+            ):
+                trace[tid] = (trace_id, span_id)
+        for row in rows:
+            if row["id"] in existing:
+                continue
+            existing.add(row["id"])
+            trace_id, span_id = trace.get(row.get("terminal_id") or "", (None, None))
+            db.add(
+                EventModel(
+                    id=row["id"],
+                    kind=row["kind"],
+                    terminal_id=row.get("terminal_id"),
+                    session_name=row.get("session_name"),
+                    ts=row["timestamp"],
+                    detail_json=_json.dumps(row.get("detail") or {}, default=str),
+                    trace_id=trace_id,
+                    span_id=span_id,
+                    created_at=_utcnow(),
+                )
+            )
+        db.commit()
+
+
+def load_recent_events(since: datetime, limit: int) -> List[Dict[str, Any]]:
+    """The newest ``limit`` stored events created at or after ``since``, oldest first.
+
+    Returned in the ``EventLog`` row shape (``id``, ``kind``, ``terminal_id``,
+    ``session_name``, ``timestamp``, ``detail``). May raise.
+    """
+    with SessionLocal() as db:
+        rows = (
+            db.query(EventModel)
+            .filter(EventModel.created_at >= since)
+            .order_by(EventModel.seq.desc())
+            .limit(limit)
+            .all()
+        )
+        out: List[Dict[str, Any]] = []
+        for row in reversed(rows):
+            try:
+                detail = _json.loads(row.detail_json)
+            except ValueError:
+                detail = {}
+            out.append(
+                {
+                    "id": row.id,
+                    "kind": row.kind,
+                    "terminal_id": row.terminal_id,
+                    "session_name": row.session_name,
+                    "timestamp": row.ts,
+                    "detail": detail if isinstance(detail, dict) else {},
+                }
+            )
+        return out
+
+
+def prune_events(cutoff: datetime) -> int:
+    """Delete stored events created before ``cutoff``; return how many. May raise."""
+    with SessionLocal() as db:
+        deleted = (
+            db.query(EventModel)
+            .filter(EventModel.created_at < cutoff)
+            .delete(synchronize_session=False)
+        )
+        db.commit()
+        return int(deleted or 0)
+
+
+def prune_spawn_edges(cutoff: datetime) -> int:
+    """Delete edges created before ``cutoff`` whose launch has ended. May raise.
+
+    An edge whose launch is still open (``launch_records.ended_at IS NULL``) is
+    kept whatever its age, so a long-lived supervisor keeps its link. An edge
+    whose launch row is missing counts as ended.
+    """
+    with SessionLocal() as db:
+        open_launch_ids = db.query(LaunchRecordModel.id).filter(
+            LaunchRecordModel.ended_at.is_(None)
+        )
+        deleted = (
+            db.query(SpawnEdgeModel)
+            .filter(
+                SpawnEdgeModel.created_at < cutoff,
+                SpawnEdgeModel.launch_id.notin_(open_launch_ids),
+            )
+            .delete(synchronize_session=False)
+        )
+        db.commit()
+        return int(deleted or 0)
+
+
 def create_launch_record(
     terminal_id: str,
     session_name: str,
@@ -609,12 +873,17 @@ def create_launch_record(
     provider_session_id: Optional[str] = None,
     record_ids: tuple[int, ...] = (),
     caller_id: Optional[str] = None,
+    spawn_edge: Optional[SpawnEdgeInput] = None,
 ) -> Optional[int]:
     """Write the one content-free launch row for a freshly created terminal.
 
     Returns the new row's id, or None if the write failed. Best-effort: never
     raises. A failure here must never fail or alter the launch it describes
     (issue #1082 acceptance criteria).
+
+    With ``spawn_edge`` (Data Foundation P0) its ``spawn_edges`` row is written
+    in the SAME transaction, keyed on the new record's id: the launch and its
+    edge exist together or not at all.
     """
     try:
         with SessionLocal() as db:
@@ -634,6 +903,16 @@ def create_launch_record(
             db.add(record)
             db.flush()
             record_id = cast(int, record.id)
+            if spawn_edge is not None:
+                db.add(
+                    SpawnEdgeModel(
+                        launch_id=record_id,
+                        terminal_id=terminal_id,
+                        session_name=session_name,
+                        created_at=record.created_at,
+                        **spawn_edge._asdict(),
+                    )
+                )
             db.commit()
         return record_id
     except Exception as e:
@@ -1421,6 +1700,92 @@ def init_db() -> None:
     # Appended LAST (reply-delivery-failure). Three additive columns on inbox and
     # delegation_edges, no backfill, so registry order is immaterial here too.
     _migrate_delivery_failure_columns()
+    # Appended LAST (Data Foundation P0, PR1). Two new tables with no shared
+    # columns, so registry order is immaterial here too.
+    _migrate_add_spawn_edges()
+    _migrate_add_events()
+
+
+def _migrate_add_spawn_edges() -> None:
+    """Create ``spawn_edges`` and its indexes on existing databases (Data Foundation P0).
+
+    Fresh databases get it from ``create_all``. Idempotent and never raises, in
+    the shape of ``_migrate_add_handoff_results``.
+    """
+    import sqlite3
+
+    from cli_agent_orchestrator.constants import DATABASE_FILE
+
+    try:
+        with closing_transaction(sqlite3.connect(str(DATABASE_FILE))) as conn:
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS spawn_edges (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    launch_id INTEGER NOT NULL,
+                    parent_launch_id INTEGER,
+                    terminal_id VARCHAR NOT NULL,
+                    parent_terminal_id VARCHAR,
+                    primitive VARCHAR NOT NULL,
+                    run_id VARCHAR,
+                    parent_source VARCHAR NOT NULL,
+                    root_reason VARCHAR,
+                    session_name VARCHAR NOT NULL,
+                    trace_id VARCHAR NOT NULL,
+                    span_id VARCHAR NOT NULL,
+                    parent_span_id VARCHAR,
+                    created_at DATETIME NOT NULL
+                )
+                """)
+            conn.execute(
+                "CREATE UNIQUE INDEX IF NOT EXISTS ux_spawn_edges_launch_id ON spawn_edges (launch_id)"
+            )
+            for name, column in (
+                ("ix_spawn_edges_terminal_id", "terminal_id"),
+                ("ix_spawn_edges_parent_terminal_id", "parent_terminal_id"),
+                ("ix_spawn_edges_run_id", "run_id"),
+                ("ix_spawn_edges_created_at", "created_at"),
+            ):
+                conn.execute(f"CREATE INDEX IF NOT EXISTS {name} ON spawn_edges ({column})")
+            conn.commit()
+    except Exception as e:
+        logger.warning(f"Migration check for spawn_edges failed: {e}")
+
+
+def _migrate_add_events() -> None:
+    """Create ``events`` and its indexes on existing databases (Data Foundation P0).
+
+    Fresh databases get it from ``create_all``. Idempotent and never raises. The
+    table is created whatever the setting; rows are written only while
+    ``data_foundation.events.enabled`` is on.
+    """
+    import sqlite3
+
+    from cli_agent_orchestrator.constants import DATABASE_FILE
+
+    try:
+        with closing_transaction(sqlite3.connect(str(DATABASE_FILE))) as conn:
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS events (
+                    seq INTEGER PRIMARY KEY AUTOINCREMENT,
+                    id VARCHAR NOT NULL,
+                    kind VARCHAR NOT NULL,
+                    terminal_id VARCHAR,
+                    session_name VARCHAR,
+                    ts VARCHAR NOT NULL,
+                    detail_json TEXT NOT NULL,
+                    trace_id VARCHAR,
+                    span_id VARCHAR,
+                    created_at DATETIME NOT NULL
+                )
+                """)
+            conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS ux_events_id ON events (id)")
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS ix_events_terminal_seq ON events (terminal_id, seq)"
+            )
+            conn.execute("CREATE INDEX IF NOT EXISTS ix_events_created_at ON events (created_at)")
+            conn.commit()
+    except Exception as e:
+        logger.warning(f"Migration check for events failed: {e}")
 
 
 def _restrict_db_file_permissions() -> None:

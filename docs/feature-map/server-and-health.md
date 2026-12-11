@@ -22,6 +22,16 @@ first.
   terminal count (`cli/commands/info.py:33-78`).
 - **`GET /health`**: the server's version, active terminal backend and a few
   binary probes (`api/main.py:2350-2405`).
+- **Lineage and the durable event store** (Data Foundation P0,
+  [design](../design/data-foundation-p0.md)): every launch writes one `spawn_edges` row
+  (parent or explicit root, primitive, trace ids) next to its `launch_records` row. The
+  `events` table mirrors the in-memory event log only when
+  `data_foundation.events.enabled` (`CAO_EVENT_STORE_ENABLED`) is on; it is off by
+  default. Drive: `CAO_EVENT_STORE_ENABLED=true cao-server`, launch a team, then
+  `sqlite3 <home>/db/cli-agent-orchestrator.db "select primitive, parent_source,
+  parent_terminal_id from spawn_edges order by id"`. With the store off, the AG-UI
+  replay ring is empty after a restart, as before; with it on, a pre-restart
+  Last-Event-ID still replays.
 - Settings and env vars: [configuration.md](../configuration.md). API reference:
   [api.md](../api.md).
 
