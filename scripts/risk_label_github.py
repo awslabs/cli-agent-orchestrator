@@ -50,8 +50,11 @@ def changed_files(repo, number):
     entries, capped = pages(f"repos/{repo}/pulls/{number}/files", MAX_FILE_PAGES)
     files = []
     for entry in entries:
-        item = {"path": entry["filename"], "additions": entry["additions"],
-                "deletions": entry["deletions"]}
+        item = {
+            "path": entry["filename"],
+            "additions": entry["additions"],
+            "deletions": entry["deletions"],
+        }
         if "previous_filename" in entry:
             item["previous_path"] = entry["previous_filename"]
         files.append(item)
@@ -65,7 +68,12 @@ def valid_pr_input(value):
 def classify_one(repo, pull, script):
     number = pull["number"]
     head = pull["head"]["sha"]
-    if type(number) is not int or not PR_RE.fullmatch(str(number)) or not isinstance(head, str) or not SHA_RE.fullmatch(head):
+    if (
+        type(number) is not int
+        or not PR_RE.fullmatch(str(number))
+        or not isinstance(head, str)
+        or not SHA_RE.fullmatch(head)
+    ):
         raise ValueError("Invalid pull request identity")
     entry = {"pr": number, "head": head, "label": None, "rules": [], "state": "error"}
     try:
@@ -74,16 +82,22 @@ def classify_one(repo, pull, script):
             entry.update(state="refused", reason="truncated" if truncated else "empty")
             return entry
         result = subprocess.run(
-            ["python3", str(script)], input=json.dumps(files), text=True,
-            capture_output=True, check=False, env={"PATH": os.environ.get("PATH", "")}
+            ["python3", str(script)],
+            input=json.dumps(files),
+            text=True,
+            capture_output=True,
+            check=False,
+            env={"PATH": os.environ.get("PATH", "")},
         )
         if result.returncode:
             entry.update(state="refused", reason="rejected")
             return entry
         answer = json.loads(result.stdout.splitlines()[0])
         label, rules = answer["label"], answer["rules"]
-        if label not in RISK_LABELS or not isinstance(rules, list) or not all(
-            isinstance(rule, str) and RULE_RE.fullmatch(rule) for rule in rules
+        if (
+            label not in RISK_LABELS
+            or not isinstance(rules, list)
+            or not all(isinstance(rule, str) and RULE_RE.fullmatch(rule) for rule in rules)
         ):
             raise ValueError("Invalid classification result")
         entry.update(state="ok", label=label, rules=rules)
@@ -111,7 +125,9 @@ def classify(repo, selected, script):
     with open(summary, "a", encoding="utf-8") as stream:
         stream.write("| PR | State | Label | Rules |\n| --- | --- | --- | --- |\n")
         for entry in results:
-            stream.write(f"| #{entry['pr']} | {entry['state']} | {entry['label'] or ''} | {', '.join(entry['rules'])} |\n")
+            stream.write(
+                f"| #{entry['pr']} | {entry['state']} | {entry['label'] or ''} | {', '.join(entry['rules'])} |\n"
+            )
     return 0
 
 
@@ -121,9 +137,14 @@ def validate_entries(raw):
         raise ValueError("Expected a list of classifications")
     numbers = set()
     for entry in entries:
-        if not isinstance(entry, dict) or not {"pr", "head", "label", "rules", "state"} <= entry.keys():
+        if (
+            not isinstance(entry, dict)
+            or not {"pr", "head", "label", "rules", "state"} <= entry.keys()
+        ):
             raise ValueError("Invalid classification entry")
-        number, head, label, rules, state = (entry[key] for key in ("pr", "head", "label", "rules", "state"))
+        number, head, label, rules, state = (
+            entry[key] for key in ("pr", "head", "label", "rules", "state")
+        )
         if type(number) is not int or not PR_RE.fullmatch(str(number)) or number in numbers:
             raise ValueError("Invalid or duplicate PR number")
         numbers.add(number)
@@ -133,7 +154,9 @@ def validate_entries(raw):
             raise ValueError("Invalid state or label")
         if state != "ok" and label is not None:
             raise ValueError("Unexpected label")
-        if not isinstance(rules, list) or not all(isinstance(rule, str) and RULE_RE.fullmatch(rule) for rule in rules):
+        if not isinstance(rules, list) or not all(
+            isinstance(rule, str) and RULE_RE.fullmatch(rule) for rule in rules
+        ):
             raise ValueError("Invalid rules")
         if state == "refused" and entry.get("reason") not in ("empty", "truncated", "rejected"):
             raise ValueError("Invalid refusal reason")

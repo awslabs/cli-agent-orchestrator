@@ -36,20 +36,27 @@ def fake(monkeypatch):
             if isinstance(answer, Exception):
                 return subprocess.CompletedProcess(cmd, 1, "", "API failed")
             return subprocess.CompletedProcess(cmd, 0, json.dumps(answer), "")
-        return subprocess.CompletedProcess(cmd, 0, '{"label":"risk: low","rules":[]}\nignored', "")
+        answer = replies.get(("SCRIPT", cmd[-1]), (0, '{"label":"risk: low","rules":[]}\nignored'))
+        return subprocess.CompletedProcess(cmd, answer[0], answer[1], "")
 
     monkeypatch.setattr(subprocess, "run", run)
     return replies, calls
 
 
 def pr(number=12, labels=None, head=SHA, state="open"):
-    return {"number": number, "head": {"sha": head}, "state": state,
-            "labels": [{"name": name} for name in (labels or [])]}
+    return {
+        "number": number,
+        "head": {"sha": head},
+        "state": state,
+        "labels": [{"name": name} for name in (labels or [])],
+    }
 
 
 def files(count=1):
-    return [{"filename": f"docs/page-{index}.md", "additions": 1, "deletions": 0}
-            for index in range(count)]
+    return [
+        {"filename": f"docs/page-{index}.md", "additions": 1, "deletions": 0}
+        for index in range(count)
+    ]
 
 
 def test_file_mapping_and_pagination(module, fake):
@@ -60,8 +67,12 @@ def test_file_mapping_and_pagination(module, fake):
     replies[("GET", base + "2")][0]["previous_filename"] = "old-name"
     mapped, truncated = module.changed_files(REPO, 12)
     assert len(mapped) == 105 and not truncated
-    assert mapped[100] == {"path": "docs/page-0.md", "previous_path": "old-name",
-                           "additions": 1, "deletions": 0}
+    assert mapped[100] == {
+        "path": "docs/page-0.md",
+        "previous_path": "old-name",
+        "additions": 1,
+        "deletions": 0,
+    }
     assert len(calls) == 2
 
 
@@ -87,7 +98,8 @@ def test_rejected_invalid_and_isolated_errors(module, fake, tmp_path, monkeypatc
     replies[("GET", f"repos/{REPO}/pulls?state=open&per_page=100&page=1")] = [pr(12), pr(13)]
     replies[("GET", f"repos/{REPO}/pulls/12/files?per_page=100&page=1")] = RuntimeError()
     replies[("GET", f"repos/{REPO}/pulls/13/files?per_page=100&page=1")] = [
-        {"filename": "<b>x</b>\n@user", "additions": 1, "deletions": 0}]
+        {"filename": "<b>x</b>\n@user", "additions": 1, "deletions": 0}
+    ]
     assert module.main(["classify", "--repo", REPO, "--pr", "", "--script", "test.py"]) == 0
     results = json.loads((tmp_path / "out").read_text().split("=", 1)[1])
     assert [entry["state"] for entry in results] == ["error", "ok"]
@@ -100,8 +112,46 @@ def test_rejected_invalid_and_isolated_errors(module, fake, tmp_path, monkeypatc
     assert module.main(["classify", "--repo", REPO, "--pr", "", "--script", "test.py"]) != 0
 
 
-@pytest.mark.parametrize("value,accepted", [("", True), ("12", True), ("012", False),
-                                            ("-1", False), ("1;id", False), ("1 2", False)])
+@pytest.mark.parametrize(
+    "answer,state,reason",
+    [
+        ((2, ""), "refused", "rejected"),
+        ((0, '{"label":"risk: unknown","rules":[]}'), "error", None),
+        ((0, '{"label":"risk: low","rules":["bad-rule"]}'), "error", None),
+    ],
+)
+def test_classifier_rejections(module, fake, tmp_path, monkeypatch, answer, state, reason):
+    replies, _ = fake
+    replies[("GET", f"repos/{REPO}/pulls/12")] = pr()
+    replies[("GET", f"repos/{REPO}/pulls/12/files?per_page=100&page=1")] = files()
+    replies[("SCRIPT", "test.py")] = answer
+    monkeypatch.setenv("GITHUB_OUTPUT", str(tmp_path / "out"))
+    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(tmp_path / "summary"))
+    assert module.main(["classify", "--repo", REPO, "--pr", "12", "--script", "test.py"]) == 0
+    result = json.loads((tmp_path / "out").read_text().split("=", 1)[1])[0]
+    assert result["state"] == state
+    assert result.get("reason") == reason
+
+
+def test_paging_hard_limit(module, fake):
+    replies, calls = fake
+    for page in range(1, module.MAX_FILE_PAGES + 1):
+        replies[("GET", f"repos/{REPO}/pulls/12/files?per_page=100&page={page}")] = files(100)
+    mapped, truncated = module.changed_files(REPO, 12)
+    assert len(mapped) == 3000 and truncated
+    assert len(calls) == module.MAX_FILE_PAGES
+
+
+def test_exact_file_cap_refuses_even_without_paging_flag(module, monkeypatch):
+    monkeypatch.setattr(module, "pages", lambda *_args, **_kwargs: (files(3000), False))
+    mapped, truncated = module.changed_files(REPO, 12)
+    assert len(mapped) == 3000 and truncated
+
+
+@pytest.mark.parametrize(
+    "value,accepted",
+    [("", True), ("12", True), ("012", False), ("-1", False), ("1;id", False), ("1 2", False)],
+)
 def test_pr_input(module, value, accepted):
     assert module.valid_pr_input(value) is accepted
 
@@ -109,32 +159,77 @@ def test_pr_input(module, value, accepted):
 def test_apply_replace_refused_and_error(module, fake, monkeypatch):
     replies, calls = fake
     replies[("GET", f"repos/{REPO}/labels?per_page=100&page=1")] = [
-        {"name": label} for label in module.RISK_LABELS]
-    for number, labels in [(12, ["risk: medium", "dependencies"]),
-                           (13, ["risk: low", "risk: medium"]), (14, ["risk: high"]),
-                           (15, ["risk: low"])]:
+        {"name": label} for label in module.RISK_LABELS
+    ]
+    for number, labels in [
+        (12, ["risk: medium", "dependencies"]),
+        (13, ["risk: low", "risk: medium"]),
+        (14, ["risk: high"]),
+        (15, ["risk: low"]),
+    ]:
         replies[("GET", f"repos/{REPO}/pulls/{number}")] = pr(number, labels)
-    entries = [{"pr": 12, "head": SHA, "label": "risk: high", "rules": [], "state": "ok"},
-               {"pr": 13, "head": SHA, "label": "risk: low", "rules": [], "state": "ok"},
-               {"pr": 14, "head": SHA, "label": None, "rules": [], "state": "refused", "reason": "empty"},
-               {"pr": 15, "head": SHA, "label": None, "rules": [], "state": "error"}]
+    entries = [
+        {"pr": 12, "head": SHA, "label": "risk: high", "rules": [], "state": "ok"},
+        {"pr": 13, "head": SHA, "label": "risk: low", "rules": [], "state": "ok"},
+        {"pr": 14, "head": SHA, "label": None, "rules": [], "state": "refused", "reason": "empty"},
+        {"pr": 15, "head": SHA, "label": None, "rules": [], "state": "error"},
+    ]
     monkeypatch.setenv("LABELS", json.dumps(entries))
     assert module.main(["apply", "--repo", REPO]) == 1
-    writes = [(cmd[cmd.index("--method") + 1], next(v for v in cmd if v.startswith("repos/")))
-              for cmd, _ in calls if cmd[0] == "gh" and "GET" not in cmd]
-    assert writes == [("POST", f"repos/{REPO}/issues/12/labels"),
-                      ("DELETE", f"repos/{REPO}/issues/12/labels/risk%3A%20medium"),
-                      ("DELETE", f"repos/{REPO}/issues/13/labels/risk%3A%20medium"),
-                      ("DELETE", f"repos/{REPO}/issues/14/labels/risk%3A%20high")]
+    writes = [
+        (cmd[cmd.index("--method") + 1], next(v for v in cmd if v.startswith("repos/")))
+        for cmd, _ in calls
+        if cmd[0] == "gh" and "GET" not in cmd
+    ]
+    assert writes == [
+        ("POST", f"repos/{REPO}/issues/12/labels"),
+        ("DELETE", f"repos/{REPO}/issues/12/labels/risk%3A%20medium"),
+        ("DELETE", f"repos/{REPO}/issues/13/labels/risk%3A%20medium"),
+        ("DELETE", f"repos/{REPO}/issues/14/labels/risk%3A%20high"),
+    ]
     assert all("dependencies" not in path for _, path in writes)
 
 
-@pytest.mark.parametrize("mutate", [lambda row: row.update(pr="12"),
-                                     lambda row: row.update(head="bad"),
-                                     lambda row: row.update(label="risk: unknown")])
+@pytest.mark.parametrize(
+    "mutate",
+    [
+        lambda row: row.update(pr="12"),
+        lambda row: row.update(head="bad"),
+        lambda row: row.update(label="risk: unknown"),
+    ],
+)
 def test_invalid_document_never_writes(module, fake, monkeypatch, mutate):
     row = {"pr": 12, "head": SHA, "label": "risk: low", "rules": [], "state": "ok"}
     mutate(row)
     monkeypatch.setenv("LABELS", json.dumps([row]))
     assert module.main(["apply", "--repo", REPO]) == 1
     assert not any("POST" in cmd or "DELETE" in cmd for cmd, _ in fake[1])
+
+
+def test_missing_label_and_bad_json_never_write(module, fake, monkeypatch):
+    replies, calls = fake
+    monkeypatch.setenv("LABELS", "not-json")
+    assert module.main(["apply", "--repo", REPO]) == 1
+    assert calls == []
+    monkeypatch.setenv(
+        "LABELS",
+        json.dumps([{"pr": 12, "head": SHA, "label": "risk: high", "rules": [], "state": "ok"}]),
+    )
+    replies[("GET", f"repos/{REPO}/labels?per_page=100&page=1")] = [{"name": "risk: low"}]
+    assert module.main(["apply", "--repo", REPO]) == 1
+    assert not any("POST" in cmd or "DELETE" in cmd for cmd, _ in calls)
+
+
+@pytest.mark.parametrize("changed", [pr(head="b" * 40), pr(state="closed")])
+def test_changed_or_closed_pr_skips_writes(module, fake, monkeypatch, changed):
+    replies, calls = fake
+    replies[("GET", f"repos/{REPO}/labels?per_page=100&page=1")] = [
+        {"name": label} for label in module.RISK_LABELS
+    ]
+    replies[("GET", f"repos/{REPO}/pulls/12")] = changed
+    monkeypatch.setenv(
+        "LABELS",
+        json.dumps([{"pr": 12, "head": SHA, "label": "risk: high", "rules": [], "state": "ok"}]),
+    )
+    assert module.main(["apply", "--repo", REPO]) == 0
+    assert not any("POST" in cmd or "DELETE" in cmd for cmd, _ in calls)

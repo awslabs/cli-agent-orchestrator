@@ -22,12 +22,8 @@ def test_trigger_permissions_and_concurrency():
     }
     assert doc["permissions"] == {}
     assert set(doc["jobs"]) == {"classify", "apply"}
-    assert doc["jobs"]["classify"]["permissions"] == {
-        "contents": "read", "pull-requests": "read"
-    }
-    assert doc["jobs"]["apply"]["permissions"] == {
-        "contents": "read", "pull-requests": "write"
-    }
+    assert doc["jobs"]["classify"]["permissions"] == {"contents": "read", "pull-requests": "read"}
+    assert doc["jobs"]["apply"]["permissions"] == {"contents": "read", "pull-requests": "write"}
     assert doc["concurrency"] == {"group": "risk-label", "cancel-in-progress": False}
     assert "github.repository == 'awslabs/cli-agent-orchestrator'" in doc["jobs"]["classify"]["if"]
     assert "github.ref == 'refs/heads/main'" in doc["jobs"]["classify"]["if"]
@@ -43,7 +39,9 @@ def test_only_trusted_main_scripts_are_checked_out():
         "scripts/risk_label_github.py",
     ]
     allowed_env = {
-        "${{ github.token }}", "${{ inputs.pr }}", "${{ needs.classify.outputs.labels }}"
+        "${{ github.token }}",
+        "${{ inputs.pr }}",
+        "${{ needs.classify.outputs.labels }}",
     }
     for job, sparse in zip(doc["jobs"].values(), expected):
         assert len(job["steps"]) == 2
@@ -74,14 +72,28 @@ def test_label_set_matches_classifier_and_source_has_only_label_writes():
     classifier = load("risk_label")
     github = load("risk_label_github")
     samples = ["README.md", "pyproject.toml", ".github/CODEOWNERS"]
-    labels = {classifier.classify([{"path": path, "additions": 1, "deletions": 0}])["label"] for path in samples}
+    labels = {
+        classifier.classify([{"path": path, "additions": 1, "deletions": 0}])["label"]
+        for path in samples
+    }
     assert set(github.RISK_LABELS) == labels == {"risk: low", "risk: medium", "risk: high"}
-    literals = set(re.findall(r'["\'](risk: [a-z]+)["\']', (ROOT / "scripts/risk_label.py").read_text()))
+    literals = set(
+        re.findall(r'["\'](risk: [a-z]+)["\']', (ROOT / "scripts/risk_label.py").read_text())
+    )
     assert set(github.RISK_LABELS) >= literals
     source = (ROOT / "scripts/risk_label_github.py").read_text()
-    assert not any(endpoint in source for endpoint in (
-        "/reviews", "/comments", "check-runs", "statuses", "/merge", "requested_reviewers", "PATCH"
-    ))
+    assert not any(
+        endpoint in source
+        for endpoint in (
+            "/reviews",
+            "/comments",
+            "check-runs",
+            "statuses",
+            "/merge",
+            "requested_reviewers",
+            "PATCH",
+        )
+    )
 
 
 def test_no_exemptions_or_ci_gate_wiring():
