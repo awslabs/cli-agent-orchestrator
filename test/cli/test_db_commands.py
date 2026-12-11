@@ -258,6 +258,17 @@ def test_status_labels_stale_lock_records(db_path, monkeypatch):
     assert data["server_lock_alive"] is False
 
 
+def test_status_ignores_deeply_nested_server_lock_json(db_path, monkeypatch):
+    lock = db_path.parent / "server.lock"
+    lock.write_text("[" * 200000 + "]" * 200000)
+    monkeypatch.setattr(server_lock, "SERVER_LOCK_FILE", lock)
+    result = invoke("status", "--json")
+    assert result.exit_code == 0, result.output
+    data = json.loads(result.output)
+    assert data["server_lock_holder"] is None
+    assert data["server_lock_alive"] is None
+
+
 def test_status_reports_living_recorded_pid(db_path, monkeypatch):
     lock = db_path.parent / constants.SCHEMA_MIGRATE_LOCK_NAME
     lock.write_text(f"pid {os.getpid()}, phase checking")
