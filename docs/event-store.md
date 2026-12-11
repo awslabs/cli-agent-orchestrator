@@ -38,3 +38,4 @@ stops before that append cannot persist its pending count; an outbox would be
 needed for stronger guarantees. Payloads are schema-checked and capped at
 4096 bytes; extensions require an in-process namespace registration and
 cannot claim `audit.*`, which is reserved for a later audit implementation.
+`append(..., conn=connection)` instead joins the caller's open SQLite transaction and raises on failure; no PR-1 lifecycle writer uses it yet.

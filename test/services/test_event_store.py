@@ -38,7 +38,9 @@ def test_failed_append_counts_gap_and_sweep_honors_days(tmp_path, monkeypatch):
     assert [event["kind"] for event in event_store.read()["events"]] == ["store.pruned"]
 
 
-def test_append_with_connection_joins_caller_transaction_and_raises_on_failure(tmp_path, monkeypatch):
+def test_append_with_connection_joins_caller_transaction_and_raises_on_failure(
+    tmp_path, monkeypatch
+):
     from cli_agent_orchestrator.services import event_store
 
     path = tmp_path / "atomic.sqlite"
@@ -62,6 +64,10 @@ def test_append_with_connection_joins_caller_transaction_and_raises_on_failure(t
         with pytest.raises(sqlite3.OperationalError):
             event_store.append("session.created", payload={}, conn=conn)
         conn.rollback()
+        with monkeypatch.context() as patch:
+            patch.setattr(event_store, "get_event_settings", lambda: {"enabled": False})
+            with pytest.raises(RuntimeError, match="disabled"):
+                event_store.append("session.created", payload={}, conn=conn)
     event_store.append("session.ended", payload={})
     assert "store.gap" not in [row["kind"] for row in event_store.read()["events"]]
 
@@ -80,6 +86,4 @@ def test_append_without_connection_isolated_and_recovers_gap(tmp_path, monkeypat
         patch.setattr(event_store, "_connect", unavailable)
         assert event_store.append("session.created", payload={}) is None
     assert event_store.append("session.created", payload={}) is not None
-    assert [row["kind"] for row in event_store.read()["events"]] == [
-        "store.gap", "session.created"
-    ]
+    assert [row["kind"] for row in event_store.read()["events"]] == ["store.gap", "session.created"]

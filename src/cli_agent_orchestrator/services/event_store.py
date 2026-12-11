@@ -79,13 +79,19 @@ def _insert(conn: sqlite3.Connection, kind: str, payload: dict, **fields: Any) -
     return cursor.lastrowid
 
 
-def append(kind: str, *, payload: dict, **fields: Any) -> Optional[int]:
-    """Append after a state commit; invalid content is rejected, I/O failures isolated."""
+def append(
+    kind: str, *, payload: dict, conn: Optional[sqlite3.Connection] = None, **fields: Any
+) -> Optional[int]:
+    """Join a caller's transaction, or append in a failure-isolated transaction."""
     clean = validate_payload(kind, payload)
     if len(json.dumps(clean).encode("utf-8")) > MAX_PAYLOAD_BYTES:
         raise ValueError("Event payload exceeds metadata size limit")
     if not get_event_settings()["enabled"]:
+        if conn is not None:
+            raise RuntimeError("Event store is disabled")
         return None
+    if conn is not None:
+        return _insert(conn, kind, clean, **fields)
     path = str(DATABASE_FILE)
     try:
         with _gap_lock:
