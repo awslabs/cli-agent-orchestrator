@@ -107,7 +107,7 @@ def test_bad_base_sha_refused_before_compare(module, fake):
     pull["base"]["sha"] = "not-a-sha"
     entry = module.classify_one(REPO, pull, Path("test.py"))
     assert entry["state"] == "error"
-    assert not any("/compare/" in str(cmd) for cmd, _ in fake[1])
+    assert not any("/files" in str(cmd) for cmd, _ in fake[1])
 
 
 def test_budget_degrades_to_stripping(module, fake, tmp_path, monkeypatch):
@@ -371,7 +371,36 @@ def test_closed_dispatch_fails_before_files(module, fake, tmp_path, monkeypatch,
     assert module.main(["classify", "--repo", REPO, "--pr", "12", "--script", "test.py"]) == 1
     assert "Requested PR is not open" in capsys.readouterr().err
     assert not (tmp_path / "out").exists()
-    assert not any("/files" in str(cmd) for cmd, _ in fake[1])
+    assert not any("/compare/" in str(cmd) for cmd, _ in fake[1])
+
+
+def test_invalid_base_does_not_block_other_pr_labels(module, fake, tmp_path, monkeypatch):
+    invalid = pr(labels=["risk: low"])
+    invalid["base"]["ref"] = "feat+x"
+    normal = pr(number=13, head="c" * 40)
+    fake[0][("GET", f"repos/{REPO}/pulls?state=open&per_page=100&page=1")] = [
+        invalid,
+        normal,
+    ]
+    fake[0][("GET", f"repos/{REPO}/compare/{'b' * 40}...{'c' * 40}")] = {"files": files()}
+    fake[0][("GET", f"repos/{REPO}/pulls/12")] = invalid
+    fake[0][("GET", f"repos/{REPO}/pulls/13")] = normal
+    fake[0][("GET", f"repos/{REPO}/labels?per_page=100&page=1")] = [
+        {"name": label} for label in module.RISK_LABELS
+    ]
+    monkeypatch.setenv("GITHUB_OUTPUT", str(tmp_path / "out"))
+    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(tmp_path / "summary"))
+
+    assert module.main(["classify", "--repo", REPO, "--pr", "", "--script", "test.py"]) == 0
+    entries = json.loads((tmp_path / "out").read_text().split("=", 1)[1])
+    assert entries[0]["state"] == "error"
+    assert "base" not in entries[0]
+    assert entries[1]["state"] == "ok"
+    monkeypatch.setenv("LABELS", json.dumps(entries))
+    assert module.main(["apply", "--repo", REPO]) == 1
+    writes = [(cmd, kwargs) for cmd, kwargs in fake[1] if "POST" in cmd or "DELETE" in cmd]
+    assert any("issues/12/labels/risk%3A%20low" in str(cmd) for cmd, _ in writes)
+    assert any("issues/13/labels" in str(cmd) and "POST" in cmd for cmd, _ in writes)
 
 
 def test_open_pr_pagination_limit_fails_before_output(module, fake, tmp_path, monkeypatch, capsys):

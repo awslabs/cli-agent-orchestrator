@@ -101,15 +101,17 @@ def entry_for(pull):
         or not SHA_RE.fullmatch(head)
     ):
         raise ValueError("Invalid pull request identity")
-    return {
+    entry = {
         "pr": number,
         "head": head,
         "label": None,
         "rules": [],
         "state": "error",
-        "base": pull["base"]["ref"],
         "had_risk": has_risk_label(pull),
     }
+    if valid_ref(pull["base"]["ref"]):
+        entry["base"] = pull["base"]["ref"]
+    return entry
 
 
 def valid_pr_input(value):
@@ -137,7 +139,7 @@ def verify_codeowners(script):
 def classify_one(repo, pull, script):
     entry = entry_for(pull)
     try:
-        if not valid_ref(entry["base"]):
+        if "base" not in entry:
             raise ValueError("Invalid base ref")
         if "changed_files" in pull and (
             type(pull["changed_files"]) is not int or pull["changed_files"] < 0
