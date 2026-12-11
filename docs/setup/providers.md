@@ -215,22 +215,36 @@ cao install code_supervisor --provider "$PROVIDER"
 ```
 
 Immediately after install, before another write, record a hash for each file it wrote
-(including a newly created file). The hash files must not already exist:
+(including a newly created file). The hash files must not already exist. Write each
+hash to a temporary file so a failed hash cannot leave an empty final hash file:
 
 ```bash
 (
 set -e -o pipefail
+hash_file() {
+  local source="$1" target="$2" temporary
+  [ -f "$source" ] || { echo 'post-install file missing: stop and ask'; return 1; }
+  [ ! -e "$target" ] || { echo 'post-install hash exists: stop and ask'; return 1; }
+  temporary="$(mktemp "${target}.tmp.XXXXXX")" || { echo 'cannot create temporary hash: stop and ask'; return 1; }
+  if ! shasum -a 256 "$source" | cut -d' ' -f1 > "$temporary"; then
+    rm -f "$temporary"
+    echo 'hash command failed: stop and ask'
+    return 1
+  fi
+  if ! mv "$temporary" "$target"; then
+    rm -f "$temporary"
+    echo 'cannot save post-install hash: stop and ask'
+    return 1
+  fi
+}
 for NAME in agent-store/code_supervisor.md agent-context/code_supervisor.md; do
   LABEL="$(basename "$(dirname "$NAME")")-code_supervisor.md"
-  [ ! -e "$BACKUP_DIR/$LABEL.sha256" ] || exit 1
-  shasum -a 256 "$CAO_HOME/$NAME" | cut -d' ' -f1 > "$BACKUP_DIR/$LABEL.sha256" || exit 1
+  hash_file "$CAO_HOME/$NAME" "$BACKUP_DIR/$LABEL.sha256" || exit 1
 done
 if [ "$PROVIDER" = kiro_cli ]; then
-  [ ! -e "$BACKUP_DIR/kiro-code_supervisor.json.sha256" ] || exit 1
-  shasum -a 256 "$HOME/.kiro/agents/code_supervisor.json" | cut -d' ' -f1 > "$BACKUP_DIR/kiro-code_supervisor.json.sha256" || exit 1
+  hash_file "$HOME/.kiro/agents/code_supervisor.json" "$BACKUP_DIR/kiro-code_supervisor.json.sha256" || exit 1
 fi
-)
-cao launch --agents code_supervisor --provider "$PROVIDER" --headless --session-name "first-$PROVIDER" </dev/null
+) && cao launch --agents code_supervisor --provider "$PROVIDER" --headless --session-name "first-$PROVIDER" </dev/null
 ```
 
 For the three documented ids only (`claude_code`, `codex`, `kiro_cli`), the preview stops
