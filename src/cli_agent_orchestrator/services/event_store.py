@@ -90,14 +90,13 @@ def append(kind: str, *, payload: dict, **fields: Any) -> Optional[int]:
     try:
         with _gap_lock:
             pending = _gaps.get(path, 0)
-        with closing_transaction(_connect()) as conn:
-            migrate()
+            with closing_transaction(_connect()) as conn:
+                migrate()
+                if pending:
+                    _insert(conn, "store.gap", {"dropped": pending})
+                sequence = _insert(conn, kind, clean, **fields)
             if pending:
-                _insert(conn, "store.gap", {"dropped": pending})
-            sequence = _insert(conn, kind, clean, **fields)
-        if pending:
-            with _gap_lock:
-                _gaps[path] = max(0, _gaps.get(path, 0) - pending)
+                _gaps[path] = 0
         return sequence
     except (OSError, sqlite3.Error):
         with _gap_lock:

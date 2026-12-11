@@ -62,4 +62,5 @@ def test_event_write_failure_does_not_fail_queue(lifecycle_db, monkeypatch):
         message = database.create_inbox_message("caller", "worker", "not in events")
     assert message.id is not None
     event_store.append("session.created", payload={}, subject_type="session", subject_id="cao-test")
-    assert "store.gap" in [row["kind"] for row in event_store.read()["events"]]
+    event_store.append("session.ended", payload={}, subject_type="session", subject_id="cao-test")
+    assert [row["kind"] for row in event_store.read()["events"]].count("store.gap") == 1
