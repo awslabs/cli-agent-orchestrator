@@ -89,3 +89,30 @@ def test_append_without_connection_isolated_and_recovers_gap(tmp_path, monkeypat
         assert event_store.append("session.created", payload={}) is None
     assert event_store.append("session.created", payload={}) is not None
     assert [row["kind"] for row in event_store.read()["events"]] == ["store.gap", "session.created"]
+
+
+def test_retention_preserves_recent_events_and_enforces_row_cap(tmp_path, monkeypatch):
+    from cli_agent_orchestrator.services import event_store
+
+    path = tmp_path / "retention.sqlite"
+    monkeypatch.setattr(event_store, "DATABASE_FILE", path)
+    first = event_store.append("session.created", payload={})
+    second = event_store.append("session.created", payload={})
+    third = event_store.append("session.created", payload={})
+    assert first is not None and second is not None and third is not None
+    with closing_transaction(sqlite3.connect(path)) as conn:
+        conn.execute("UPDATE cao_events SET ts = '2000-01-01T00:00:00+00:00' WHERE seq = ?", (first,))
+    assert event_store.sweep(retention_days=30, retention_max_rows=2) == 1
+    assert [row["seq"] for row in event_store.read()["events"][:2]] == [second, third]
+    assert event_store.read(after=first)["truncated"] is False
+    assert event_store.read(after=0)["truncated"] is False
+    assert event_store.sweep(retention_days=30, retention_max_rows=1) == 2
+    assert event_store.read(after=first)["truncated"] is True
+
+
+def test_unknown_event_field_is_rejected(tmp_path, monkeypatch):
+    from cli_agent_orchestrator.services import event_store
+
+    monkeypatch.setattr(event_store, "DATABASE_FILE", tmp_path / "events.sqlite")
+    with pytest.raises(ValueError, match="session_name"):
+        event_store.append("session.created", session_name="typo", payload={})

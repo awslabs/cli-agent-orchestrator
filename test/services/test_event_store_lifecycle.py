@@ -65,3 +65,48 @@ def test_event_write_failure_does_not_fail_queue(lifecycle_db, monkeypatch):
     event_store.append("session.created", payload={}, subject_type="session", subject_id="cao-test")
     event_store.append("session.ended", payload={}, subject_type="session", subject_id="cao-test")
     assert [row["kind"] for row in event_store.read()["events"]].count("store.gap") == 1
+
+
+def test_delivered_reply_closes_assignment_once(lifecycle_db):
+    edge = database.create_delegation_edge("caller", "worker", EdgeSource.SEND_MESSAGE)
+    reply = database.create_inbox_message("worker", "caller", "reply")
+    assert database.mark_reply_in_flight(edge.id, reply.id)
+    assert database.close_edges_replied_by([reply.id]) == 1
+    assert database.close_edges_replied_by([reply.id]) == 0
+    closed = [row for row in event_store.read()["events"] if row["kind"] == "assignment.closed"]
+    assert [row["subject_id"] for row in closed] == [str(edge.id)]
+
+
+def test_sweep_closes_delivered_reply_once(lifecycle_db):
+    edge = database.create_delegation_edge("caller", "worker", EdgeSource.SEND_MESSAGE)
+    reply = database.create_inbox_message("worker", "caller", "reply")
+    assert database.mark_reply_in_flight(edge.id, reply.id)
+    with database.SessionLocal() as session:
+        session.query(database.InboxModel).filter(database.InboxModel.id == reply.id).update(
+            {database.InboxModel.status: "delivered"}
+        )
+        session.commit()
+    assert database.close_edges_with_delivered_reply("caller", reply.id) == 1
+    assert database.close_edges_with_delivered_reply("caller", reply.id) == 0
+    closed = [row for row in event_store.read()["events"] if row["kind"] == "assignment.closed"]
+    assert [row["subject_id"] for row in closed] == [str(edge.id)]
+
+
+def test_bulk_teardown_closes_assignment_once(lifecycle_db):
+    edge = database.create_delegation_edge("caller", "worker", EdgeSource.ASSIGN)
+    assert database.delete_terminals_by_ids(["worker"], end_reason="deleted") == 1
+    assert database.delete_terminals_by_ids(["worker"], end_reason="deleted") == 0
+    closed = [row for row in event_store.read()["events"] if row["kind"] == "assignment.closed"]
+    assert [row["subject_id"] for row in closed] == [str(edge.id)]
+
+
+def test_close_with_message_emits_once(lifecycle_db):
+    edge = database.create_delegation_edge("caller", "worker", EdgeSource.ASSIGN)
+    assert database.close_delegation_edge_with_message(
+        edge.id, EdgeState.REPLIED, "worker", "caller", "done"
+    )
+    assert not database.close_delegation_edge_with_message(
+        edge.id, EdgeState.REPLIED, "worker", "caller", "done"
+    )
+    closed = [row for row in event_store.read()["events"] if row["kind"] == "assignment.closed"]
+    assert [row["subject_id"] for row in closed] == [str(edge.id)]
