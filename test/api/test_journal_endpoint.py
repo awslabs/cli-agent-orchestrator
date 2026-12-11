@@ -19,7 +19,8 @@ def test_journal_rejects_invalid_cursor(client):
 
 
 def test_journal_requires_scope_when_auth_enabled(client, monkeypatch):
-    monkeypatch.setenv("CAO_AUTH_LOCAL_TOKEN", "local-test-token")
+    token = "local-test-token"
+    monkeypatch.setenv("CAO_AUTH_LOCAL_TOKEN", token)
     assert client.get("/journal").status_code == 401
-    response = client.get("/journal", headers={"Authorization": "Bearer local-test-token"})
+    response = client.get("/journal", headers={"Authorization": f"Bearer {token}"})
     assert response.status_code == 200
