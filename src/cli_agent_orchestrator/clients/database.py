@@ -1446,9 +1446,15 @@ def _closed_event(edge_id: int, state: EdgeState) -> None:
             row = db.query(DelegationEdgeModel).filter(DelegationEdgeModel.id == edge_id).first()
             if row is not None:
                 _event(
-                    "assignment.closed", subject_type="assignment", subject_id=str(edge_id),
-                    payload={"caller_id": row.caller_id, "worker_id": row.worker_id,
-                             "source": row.source, "state": state.value},
+                    "assignment.closed",
+                    subject_type="assignment",
+                    subject_id=str(edge_id),
+                    payload={
+                        "caller_id": row.caller_id,
+                        "worker_id": row.worker_id,
+                        "source": row.source,
+                        "state": state.value,
+                    },
                 )
     except Exception:
         logger.warning("Could not describe closed assignment %s", edge_id, exc_info=True)

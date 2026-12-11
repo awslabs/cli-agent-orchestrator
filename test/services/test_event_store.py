@@ -10,8 +10,12 @@ def test_append_cursor_filters_and_content_boundary(tmp_path, monkeypatch):
 
     monkeypatch.setattr(event_store, "DATABASE_FILE", tmp_path / "events.sqlite")
     event_store.migrate()
-    first = event_store.append("session.created", subject_type="session", subject_id="one", payload={})
-    second = event_store.append("session.ended", subject_type="session", subject_id="two", payload={"reason": "deleted"})
+    first = event_store.append(
+        "session.created", subject_type="session", subject_id="one", payload={}
+    )
+    second = event_store.append(
+        "session.ended", subject_type="session", subject_id="two", payload={"reason": "deleted"}
+    )
     assert first is not None and second is not None
     assert first < second
     page = event_store.read(after=first, kinds=["session.ended"], session_name="two")

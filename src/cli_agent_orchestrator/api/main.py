@@ -2555,9 +2555,14 @@ async def journal(
     from cli_agent_orchestrator.services.event_store import read
 
     return read(
-        after=after, limit=limit, kinds=[kind] if kind else None,
-        subject_type=subject_type, subject_id=subject_id,
-        correlation_id=correlation_id, since=since, until=until,
+        after=after,
+        limit=limit,
+        kinds=[kind] if kind else None,
+        subject_type=subject_type,
+        subject_id=subject_id,
+        correlation_id=correlation_id,
+        since=since,
+        until=until,
     )
 
 

@@ -544,8 +544,12 @@ class InboxService:
                 from cli_agent_orchestrator.services.event_store import emit
 
                 for message in batch:
-                    emit("message.delivered", subject_type="message", subject_id=str(message.id),
-                         payload={"inbox_id": message.id, "attempts": message.delivery_attempts})
+                    emit(
+                        "message.delivered",
+                        subject_type="message",
+                        subject_id=str(message.id),
+                        payload={"inbox_id": message.id, "attempts": message.delivery_attempts},
+                    )
                 self._settle_reply_edges(terminal_id, batch)
             except TerminalNotFoundError as e:
                 requeued_pending = True

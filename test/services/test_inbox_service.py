@@ -3106,6 +3106,15 @@ class TestDeliveryOutcome:
         assert self.failed.call_args.kwargs["reported_ids"] == {7}
         assert self.failed.call_args.kwargs["uncertain"] is False
 
+    def test_delivered_event_waits_for_successful_dispatch(self):
+        with patch("cli_agent_orchestrator.services.event_store.emit") as emit:
+            self.term.dispatch_input.side_effect = self._not_sent("lost terminal.read")
+            self._deliver(report_to_sender=7)
+            emit.assert_not_called()
+            self.term.dispatch_input.side_effect = None
+            self._deliver()
+            assert any(call.args == ("message.delivered",) for call in emit.call_args_list)
+
     def test_failed_attempt_records_its_error(self):
         self.term.dispatch_input.side_effect = self._not_sent("lost terminal.read")
         self._deliver(report_to_sender=7)

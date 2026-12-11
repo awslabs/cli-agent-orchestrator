@@ -949,8 +949,12 @@ def delete_session(session_name: str, registry: PluginRegistry | None = None) ->
         for terminal_id, metadata in torn_down:
             from cli_agent_orchestrator.services.event_store import emit
 
-            emit("terminal.ended", subject_type="terminal", subject_id=terminal_id,
-                 payload={"reason": "session_deleted"})
+            emit(
+                "terminal.ended",
+                subject_type="terminal",
+                subject_id=terminal_id,
+                payload={"reason": "session_deleted"},
+            )
             try:
                 dispatch_plugin_event(
                     registry,
@@ -968,8 +972,12 @@ def delete_session(session_name: str, registry: PluginRegistry | None = None) ->
             "post_kill_session",
             PostKillSessionEvent(session_id=session_name, session_name=session_name),
         )
-        emit("session.ended", subject_type="session", subject_id=session_name,
-             payload={"reason": "deleted"})
+        emit(
+            "session.ended",
+            subject_type="session",
+            subject_id=session_name,
+            payload={"reason": "deleted"},
+        )
         return result
 
     except Exception as e:

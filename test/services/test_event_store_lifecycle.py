@@ -21,10 +21,14 @@ def lifecycle_db(tmp_path, monkeypatch):
     event_store.migrate()
     with database.SessionLocal() as session:
         for terminal_id in ("caller", "worker"):
-            session.add(database.TerminalModel(
-                id=terminal_id, tmux_session="cao-test", tmux_window=terminal_id,
-                provider="mock_cli",
-            ))
+            session.add(
+                database.TerminalModel(
+                    id=terminal_id,
+                    tmux_session="cao-test",
+                    tmux_window=terminal_id,
+                    provider="mock_cli",
+                )
+            )
         session.commit()
     yield path
     engine.dispose()
@@ -33,13 +37,16 @@ def lifecycle_db(tmp_path, monkeypatch):
 def test_queue_open_close_once_and_no_message_body(lifecycle_db):
     secret = "PRIVATE-PROMPT-BODY"
     message = database.create_inbox_message("caller", "worker", secret)
-    edge = database.create_delegation_edge("caller", "worker", EdgeSource.SEND_MESSAGE,
-                                            message_id=message.id)
+    edge = database.create_delegation_edge(
+        "caller", "worker", EdgeSource.SEND_MESSAGE, message_id=message.id
+    )
     assert database.close_delegation_edge(edge.id, EdgeState.REPLIED)
     assert not database.close_delegation_edge(edge.id, EdgeState.REPLIED)
     events = event_store.read()["events"]
     assert [row["kind"] for row in events] == [
-        "message.queued", "assignment.opened", "assignment.closed"
+        "message.queued",
+        "assignment.opened",
+        "assignment.closed",
     ]
     assert events[0]["payload"]["size_bytes"] == len(secret.encode())
     with sqlite3.connect(lifecycle_db) as conn:
@@ -50,9 +57,9 @@ def test_event_write_failure_does_not_fail_queue(lifecycle_db, monkeypatch):
     def unavailable():
         raise sqlite3.OperationalError("database is locked")
 
-    monkeypatch.setattr(event_store, "_connect", unavailable)
-    message = database.create_inbox_message("caller", "worker", "not in events")
+    with monkeypatch.context() as patch:
+        patch.setattr(event_store, "_connect", unavailable)
+        message = database.create_inbox_message("caller", "worker", "not in events")
     assert message.id is not None
-    monkeypatch.undo()
     event_store.append("session.created", payload={}, subject_type="session", subject_id="cao-test")
     assert "store.gap" in [row["kind"] for row in event_store.read()["events"]]

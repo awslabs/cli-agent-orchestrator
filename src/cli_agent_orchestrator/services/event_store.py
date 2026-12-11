@@ -74,7 +74,9 @@ def _insert(conn: sqlite3.Connection, kind: str, payload: dict, **fields: Any) -
             json.dumps(payload, separators=(",", ":")),
         ),
     )
-    return int(cursor.lastrowid)
+    if cursor.lastrowid is None:
+        raise sqlite3.OperationalError("Event insert returned no sequence")
+    return cursor.lastrowid
 
 
 def append(kind: str, *, payload: dict, **fields: Any) -> Optional[int]:
@@ -133,7 +135,9 @@ def read(
         for kind in kinds:
             if kind.endswith(".*"):
                 clauses.append("kind LIKE ? ESCAPE '\\'")
-                params.append(kind[:-1].replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%")
+                params.append(
+                    kind[:-1].replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+                )
             else:
                 clauses.append("kind = ?")
                 params.append(kind)
@@ -184,7 +188,7 @@ def sweep(*, retention_days: int, retention_max_rows: int) -> int:
                 "SELECT COUNT(*), MIN(seq), MAX(seq) FROM cao_events WHERE ts < ? OR seq < ?",
                 (cutoff, floor),
             ).fetchone()
-            count = removed[0]
+            count = int(removed[0])
             if count:
                 conn.execute("DELETE FROM cao_events WHERE ts < ? OR seq < ?", (cutoff, floor))
                 _insert(

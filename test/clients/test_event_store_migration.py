@@ -17,5 +17,10 @@ def test_migration_is_idempotent_for_existing_database(tmp_path, monkeypatch):
     with sqlite3.connect(path) as conn:
         assert conn.execute("SELECT id FROM existing_data").fetchone() == (42,)
         assert {row[1] for row in conn.execute("PRAGMA table_info(cao_events)")} >= {
-            "seq", "ts", "kind", "payload", "tenant_id", "actor_id"
+            "seq",
+            "ts",
+            "kind",
+            "payload",
+            "tenant_id",
+            "actor_id",
         }

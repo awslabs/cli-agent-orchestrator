@@ -3726,9 +3726,16 @@ async def _create_terminal_unguarded(
         )
         from cli_agent_orchestrator.services.event_store import emit
 
-        emit("terminal.created", subject_type="terminal", subject_id=terminal_id,
-             payload={"provider": provider, "agent_profile": terminal.agent_profile,
-                      "caller_id": caller_id})
+        emit(
+            "terminal.created",
+            subject_type="terminal",
+            subject_id=terminal_id,
+            payload={
+                "provider": provider,
+                "agent_profile": terminal.agent_profile,
+                "caller_id": caller_id,
+            },
+        )
         dispatch_plugin_event(
             registry,
             "post_create_terminal",
@@ -7627,8 +7634,12 @@ def _emit_post_kill_terminal(
     """Dispatch ``post_kill_terminal`` for a terminal whose row is already gone."""
     from cli_agent_orchestrator.services.event_store import emit
 
-    emit("terminal.ended", subject_type="terminal", subject_id=terminal_id,
-         payload={"reason": "deleted"})
+    emit(
+        "terminal.ended",
+        subject_type="terminal",
+        subject_id=terminal_id,
+        payload={"reason": "deleted"},
+    )
     dispatch_plugin_event(
         registry,
         "post_kill_terminal",
