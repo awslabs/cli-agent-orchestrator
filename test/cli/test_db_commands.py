@@ -211,6 +211,15 @@ def test_out_of_range_lock_pids_do_not_refuse_status(db_path, monkeypatch):
     assert data["server_lock_alive"] is None
 
 
+def test_extremely_long_lock_pid_does_not_refuse_status(db_path):
+    lock = db_path.parent / constants.SCHEMA_MIGRATE_LOCK_NAME
+    lock.write_text(f"pid {'9' * 4400}, phase checking")
+    result = invoke("status", "--json")
+    assert result.exit_code == 0, result.output
+    data = json.loads(result.output)
+    assert data["migration_lock_alive"] is None
+
+
 def test_status_opens_sqlite_read_only(db_path, monkeypatch):
     with sqlite3.connect(db_path) as connection:
         connection.execute("CREATE TABLE terminals (id INTEGER)")
