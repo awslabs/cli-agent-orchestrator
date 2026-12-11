@@ -1104,8 +1104,6 @@ def test_unusable_config_stops_before_root_read(box, tmp_path, damage):
             "# >>> cao remote: cao-box-1 (managed by CAO; edits are replaced) >>>\n",
             encoding="utf-8",
         )
-    elif damage == "encoding":
-        config.write_bytes(b"\xff")
     else:
         target = tmp_path / "dotfiles" / "config"
         target.parent.mkdir()
@@ -1149,8 +1147,6 @@ def test_unusable_config_cli_exits_cleanly(box, tmp_path, monkeypatch, damage):
             "# >>> cao remote: cao-box-1 (managed by CAO; edits are replaced) >>>\n",
             encoding="utf-8",
         )
-    elif damage == "encoding":
-        config.write_bytes(b"\xff")
     else:
         target = tmp_path / "dotfiles" / "config"
         target.parent.mkdir()
