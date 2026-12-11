@@ -107,6 +107,14 @@ def test_query_ignores_short_words_and_matches_whole_tokens():
     assert [item.key for item in selected] == ["fix-database"]
 
 
+@pytest.mark.parametrize("query", ["db", "2026"])
+def test_query_ignores_short_and_all_digit_tokens(query):
+    from cli_agent_orchestrator.services.memory_briefing import resolve_memory_pack
+
+    selected, _ = resolve_memory_pack({"query": query}, {}, [note("matching", query)])
+    assert selected == []
+
+
 @pytest.mark.parametrize("query_scope_id", [None, "canonical-project"])
 def test_key_and_query_dedupe_same_alias_note(tmp_path, query_scope_id):
     from cli_agent_orchestrator.services.memory_briefing import resolve_memory_pack
@@ -128,6 +136,25 @@ def test_key_and_query_dedupe_same_alias_note(tmp_path, query_scope_id):
         )
     assert dropped == []
     assert [item.key for item in selected] == ["same"]
+
+
+def test_non_cwd_alias_is_not_visible(tmp_path):
+    from cli_agent_orchestrator.services.memory_briefing import resolve_memory_pack
+
+    candidate = note("other", "specific hook", scope="project", scope_id="unrelated-alias")
+    with (
+        patch("cli_agent_orchestrator.services.memory_service.MemoryService") as service,
+        patch(
+            "cli_agent_orchestrator.clients.database.list_aliases_for_project",
+            return_value=[{"kind": "git_remote", "alias": "unrelated-alias"}],
+        ),
+    ):
+        service.return_value.resolve_scope_id.return_value = "canonical-project"
+        selected, dropped = resolve_memory_pack(
+            {"keys": ["other"], "query": "specific"}, {"cwd": str(tmp_path)}, [candidate]
+        )
+    assert selected == []
+    assert dropped == [{"key": "other", "reason": "unavailable"}]
 
 
 def test_key_and_query_hooks_are_first_message_only():
