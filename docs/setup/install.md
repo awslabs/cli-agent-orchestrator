@@ -448,8 +448,8 @@ Then read it in a second place: the JSON's `"conductor"` object has a `"status"`
 `completed` or `idle`, and its `"last_output"` holds the same reply. The user can see it
 in the attached pane too.
 
-- `Terminal ... is currently processing. Wait for it to finish before sending.`: wait,
-  then run the status command again.
+- `Terminal ... is currently processing. Wait for it to finish before sending.`: wait
+  until status is idle or completed, then rerun the `cao session send` command above.
 - A reply without `assign` and `handoff`: the supervisor has no CAO tools. Go to the provider
   guide's MCP tools check.
 
