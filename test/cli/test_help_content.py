@@ -38,6 +38,11 @@ def test_short_help_is_not_truncated():
         assert "..." not in listing, " ".join(p) or "cao"
 
 
+def test_root_help_lists_db_before_decisions():
+    listing = _help([]).split("Commands:", 1)[1]
+    assert listing.index("  db ") < listing.index("  decisions ")
+
+
 def test_destructive_commands_warn():
     for p in (
         ["shutdown"],
