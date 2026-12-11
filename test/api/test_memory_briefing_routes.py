@@ -6,6 +6,9 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
+# Synthetic ID used by mocked terminal responses, not a live worker.
+TERMINAL_ID = "abcd5678"
+
 
 def test_http_get_without_pack_omits_briefing_field(client):
     from cli_agent_orchestrator.api import main
@@ -14,13 +17,13 @@ def test_http_get_without_pack_omits_briefing_field(client):
         main.terminal_service,
         "get_terminal",
         return_value={
-            "id": "abcd" + "5678",
+            "id": TERMINAL_ID,
             "name": "worker",
             "provider": "codex",
             "session_name": "session",
         },
     ):
-        response = client.get("/terminals/" + "abcd" + "5678")
+        response = client.get("/terminals/" + TERMINAL_ID)
     assert response.status_code == 200
     assert "memory_briefing" not in response.json()
 
@@ -32,7 +35,7 @@ def test_http_create_forwards_pack_and_returns_content_free_record(client):
     pack = {"keys": ["safe"], "query": "useful"}
     record = {"briefed": [{"key": "safe", "scope": "global"}], "dropped": [], "digest": "a" * 64}
     worker = Terminal(
-        id="abcd" + "5678",
+        id=TERMINAL_ID,
         name="worker",
         provider="claude_code",
         session_name="test-session",
@@ -106,7 +109,7 @@ def test_reuse_rejects_memory_pack_before_running_step(client):
     from cli_agent_orchestrator.api import main
     from cli_agent_orchestrator.models.terminal import AgentStepResult, TerminalStatus
 
-    terminal_id = "abcd" + "5678"
+    terminal_id = TERMINAL_ID
     step_result = AgentStepResult(
         terminal_id=terminal_id, last_message="done", status=TerminalStatus.COMPLETED
     )
@@ -204,7 +207,7 @@ def test_briefed_early_handoff_reuses_without_pack_and_returns_creation_record(c
     from cli_agent_orchestrator.utils import orchestration
 
     record = {"briefed": [{"key": "orig", "scope": "global"}], "dropped": [], "digest": "a" * 64}
-    terminal_id = "abcd" + "5678"
+    terminal_id = TERMINAL_ID
     step_result = AgentStepResult(
         terminal_id=terminal_id, last_message="done", status=TerminalStatus.COMPLETED
     )

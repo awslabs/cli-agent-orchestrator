@@ -4,6 +4,7 @@ import asyncio
 import logging
 import tempfile
 import threading
+from datetime import datetime, timezone
 from test.services.test_memory_briefing import note
 from test.services.vault.test_vault_injection_renderer import _injectable_renderer
 from unittest.mock import patch
@@ -472,6 +473,7 @@ def test_missing_briefing_is_omitted_from_serialized_results():
 
 def test_digest_is_not_based_on_summary_text(tmp_path, monkeypatch):
     service, context = _service(tmp_path, monkeypatch)
+    entry_time = datetime(2020, 1, 1, tzinfo=timezone.utc)
     asyncio.run(
         service.store(
             content="guessable first text",
@@ -479,6 +481,7 @@ def test_digest_is_not_based_on_summary_text(tmp_path, monkeypatch):
             memory_type="reference",
             key="safe",
             terminal_context=context,
+            occurred_at=entry_time,
         )
     )
     first_block, first = _prepare(service, {"keys": ["safe"]})
@@ -494,6 +497,7 @@ def test_digest_is_not_based_on_summary_text(tmp_path, monkeypatch):
             memory_type="reference",
             key="safe",
             terminal_context=context,
+            occurred_at=entry_time,
         )
     )
     with SessionLocal() as session:
