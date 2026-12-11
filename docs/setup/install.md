@@ -54,7 +54,7 @@ one supervisor answering.
 ### Rules for the agent
 
 1. **Stop at the first failed check** and report it. Don't guess past a refusal.
-2. **Ask for the user's explicit OK before** installing anything (steps 2, 3 and 7),
+2. **Ask for the user's explicit OK before** installing anything (steps 2 and 3),
    editing shell rc files (step 4), starting or restarting the server (steps 6 and 7),
    writing the agent profile (step 8), launching (step 9), sending the smoke-test prompt
    (step 11) and every undo (step 12).
