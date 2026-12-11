@@ -773,6 +773,32 @@ def test_restore_without_version_metadata_preserves_state_kind(service, monkeypa
     assert "Original status" not in service.get_memory_context({"cwd": str(tmp_path)})
 
 
+def test_restore_rechecks_approval_after_topic_lock(service, monkeypatch):
+    from cli_agent_orchestrator.services import memory_service
+
+    monkeypatch.setattr(settings_service, "is_memory_auto_supersede_enabled", lambda: True)
+    monkeypatch.setattr(settings_service, "get_compile_mode", lambda: "append")
+    asyncio.run(service.store("Original decision", scope="global", key="version", kind="ruling"))
+    revised = asyncio.run(service.store("Changed decision", scope="global", key="version"))
+    version = re.search(r"version='([^']+)'", revised.superseded[0].undo).group(1)
+    topic = service.get_wiki_path("global", None, "version")
+    original = topic.read_text()
+    approved = []
+    monkeypatch.setattr(settings_service, "get_approved_note_rulings", lambda: approved)
+    original_flock = memory_service.fcntl.flock
+
+    def approve_after_lock(lock_file, operation):
+        result = original_flock(lock_file, operation)
+        if lock_file.name == str(topic.parent / f".{topic.stem}.lock") and operation == memory_service.fcntl.LOCK_EX:
+            approved.append("version")
+        return result
+
+    monkeypatch.setattr(memory_service.fcntl, "flock", approve_after_lock)
+    with pytest.raises(ValueError, match="approved standing rule"):
+        asyncio.run(service.restore("version", scope="global", version=version))
+    assert topic.read_text() == original
+
+
 def test_invalid_persisted_ruling_setting_fails_closed(monkeypatch):
     monkeypatch.setattr(
         settings_service, "get_memory_settings", lambda: {"injection": {"note_rulings": "true"}}

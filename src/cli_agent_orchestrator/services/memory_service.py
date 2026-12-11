@@ -1782,7 +1782,7 @@ class MemoryService:
                 terminal_context=terminal_context,
                 auto_supersede=False,
                 _restore_expected_content=text,
-                _approved_rule=True,
+                _approved_rule=False,
             )
         except MemoryRestoreConflict:
             if _conflict_retries > 0:
