@@ -4,7 +4,7 @@ title: Install CAO and launch a first supervisor
 applies_to: cao --version; cao install --provider; cao launch --provider --headless --auto-approve --session-name; cao session list --json; cao session send; cao shutdown --session; GET /health with "status" and "components"
 user_steps: [2, 5, 6, 10]
 consent_before: [2, 3, 4, 6, 7, 8, 9, 11, 12]
-touches: [system packages, uv tool environment, ~/.local/bin, shell rc files, CAO home, provider config, tmux]
+touches: [system packages, uv tool environment, ~/.local/bin, shell rc files, CAO home, provider config, ~/.claude/settings.json, tmux]
 undo: true
 ---
 
@@ -22,11 +22,12 @@ enough for you to read along.
   so the CLI talks to a server running different code;
 - `cao-server` starts provider CLIs with **its own** `PATH`. A CLI your shell finds can be
   missing for the server, and the launch then waits a minute and reports only a timeout;
-- only a short allowlist of environment variables reaches an agent's pane, so a key you
-  exported in your shell is quietly missing there;
+- CAO filters the variables it explicitly forwards, but the shared tmux server's global
+  environment also reaches panes and may contain exported keys;
 - a provider that isn't logged in sits on its sign-in screen inside the pane, which looks
   like a hang;
-- `cao-server` runs in the foreground: closing its terminal stops every session.
+- `cao-server` runs in the foreground: closing its terminal stops orchestration, **not**
+  the agents still running in tmux.
 
 Each step below ends with a check, so a failure shows up at that step.
 
@@ -38,9 +39,12 @@ one supervisor answering.
 
 - **This is for a machine without a running CAO.** If step 1 finds a `cao-server` already
   answering, stop and ask: updating is [Updating CAO](../updating.md), not this guide.
-- **This guide writes no `settings.json`.** It installs packages, puts commands on your
-  `PATH`, writes CAO's home folder (`~/.aws/cli-agent-orchestrator/`) and one agent profile,
-  and starts a server.
+- **A Claude Code launch changes `~/.claude/settings.json`.** CAO sets
+  `skipDangerousModePermissionPrompt: true` there (see
+  `providers/claude_code.py`, `_ensure_skip_bypass_prompt_setting`). This also suppresses
+  the warning for your own `claude --dangerously-skip-permissions` runs. Step 9 backs up
+  the file first; step 12 explains how to restore it. This guide also installs packages,
+  changes `PATH`, writes CAO's home and a profile, and starts a server.
 - **Prerequisites:** macOS or Linux, a shell with `curl` and `lsof`, and an account for one
   provider: Claude Code, Codex or Kiro CLI. If one is missing, stop and ask. On anything
   other than macOS or Linux, stop: CAO doesn't run there.
@@ -57,7 +61,8 @@ one supervisor answering.
 3. **Logins, keys and `sudo` are the user's.** Never type at their prompts or handle a
    token or a password. Hand them the exact command (steps 2, 5 and 10).
 4. **Never print secrets.** No bare `env` or `printenv`, no echoed values, no `cat` of a key
-   file, no `cao env list`. Report variable names only (`env | cut -d= -f1 | sort`).
+   file, no `cao env list`. Report variable names only
+   (`awk 'BEGIN { for (key in ENVIRON) print key }' | sort`).
 5. **Use exact names** from this page or from the user, never a short name you heard.
 6. **Ask one question at a time**, and don't ask again for something you already have.
 7. **Never stop a process you didn't start.** Find processes by port, never by matching
@@ -154,22 +159,25 @@ uv python find '>=3.11'
 **What you should see:** `tmux ok`, and a path to a Python 3.11 or later.
 `No interpreter found` means no suitable Python: go back to the Python part.
 
-**What tmux passes to agents.** CAO starts every agent in its own tmux pane, and the pane
-gets **only** these variables from the server's environment (`clients/tmux.py`,
+**What tmux passes to agents.** CAO uses the default, shared tmux server. Its **global
+environment** reaches every pane, in addition to the variables CAO explicitly forwards
+from the server (`clients/tmux.py`,
 `_ESSENTIAL_ENV_KEYS` and `_forwarded_server_env`): `HOME`, `PATH`, `SHELL`, `USER`, `LANG`,
 `LC_ALL`, `LC_CTYPE`, `TERM`, `SSH_AUTH_SOCK`, `DISPLAY`, `XDG_RUNTIME_DIR`, `QWEN_HOME`,
 `QWEN_RUNTIME_DIR`, `DO_NOT_TRACK`, the six `CLAUDE_CODE_USE_*` and `CLAUDE_CODE_SKIP_*`
 auth flags, and names starting `CAO_`, `KIRO_`, `MISE_` or `AWS_` (values under 2048
-bytes). Anything else, `ANTHROPIC_API_KEY` and `OPENAI_API_KEY` included, does not arrive
-unless the pane's own shell sets it in its rc files, or you pass it with
+bytes). Other variables, including `ANTHROPIC_API_KEY` and `OPENAI_API_KEY`, can arrive
+through tmux's global environment (inherited when tmux first started), through the pane's
+shell rc files, or via
 `cao launch --env KEY=VALUE`. Names starting `CLAUDE` (other than those six flags), `CODEX_`
 or `__MISE_` are refused even with `--env`; loader, shell and interpreter startup
 variables, including `AWS_CONFIG_FILE` and `AWS_SHARED_CREDENTIALS_FILE`, are also
 refused. The full rules are in
 [Forwarding env vars to spawned agents](../tmux.md#forwarding-env-vars-to-spawned-agents).
-That's why [the provider guide](providers.md) logs in with each CLI's own login, which is
-stored in a file, rather than with an exported key. Step 10 checks what really reached the
-pane.
+That's why [the provider guide](providers.md) uses each CLI's own login rather than an
+exported key. Step 10 checks both CAO's forwarded slice and tmux's global environment;
+stop if either contains a key the user did not intend to share with agents. Claude Code
+may use an inherited `ANTHROPIC_API_KEY` instead of the user's subscription login.
 
 ## 3. Install CAO
 
@@ -232,8 +240,9 @@ know the folder that holds the CLI (for example `~/.local/bin`).
 
 ## 6. Start `cao-server` and check `/health`
 
-`cao-server` runs in the foreground until it's stopped, and every CAO session lives only as
-long as it does. It starts each provider CLI with **its own** environment, so start it from a
+`cao-server` runs in the foreground until it's stopped. Stopping it does **not** stop the
+tmux sessions or provider CLIs: stop agents with `cao shutdown --session …` before stopping
+the server (step 12). It starts each provider CLI with **its own** environment, so start it from a
 shell where step 5's CLI resolves. Ask the user how they want to run it:
 
 - **A. In a terminal they keep open** (best for a first run; they can watch its log). This is
@@ -361,6 +370,27 @@ prints `No active sessions`). Show the user those lines.
 With the user's OK to that policy, launch for real. `--auto-approve` only answers that prompt.
 It doesn't change the policy:
 
+For `claude_code`, before the first launch, check whether Claude's settings file already
+exists and back it up without printing its contents. Stop if the backup name already exists;
+ask the user to choose another name rather than overwriting it. Record whether the file
+existed for step 12. CAO's launch sets `skipDangerousModePermissionPrompt: true` in this
+file, not just in the temporary MCP configuration:
+
+```bash
+SETTINGS="$HOME/.claude/settings.json"
+BACKUP="$HOME/.claude/settings.json.before-cao-setup"
+if [ -e "$SETTINGS" ]; then
+  [ ! -e "$BACKUP" ] || { echo 'backup exists: stop and ask'; exit 1; }
+  cp -p "$SETTINGS" "$BACKUP"
+  echo 'settings existed: backup saved (contents not shown)'
+else
+  echo 'settings absent before launch: record this for undo'
+fi
+```
+
+Get the user's OK before making this backup or launching. In particular, an existing
+setting of `false` becomes `true`; the backup preserves the prior value and other settings.
+
 ```bash
 cao launch --agents code_supervisor --provider "$PROVIDER" --headless --auto-approve --session-name first
 cao session list --json
@@ -399,12 +429,15 @@ and `/` answers `404`. Use `tmux attach` there.
 ```bash
 tmux has-session -t cao-first && echo "session is up"
 tmux show-environment -t cao-first | grep -v '^-' | cut -d= -f1 | sort
+tmux show-environment -g | grep -v '^-' | cut -d= -f1 | sort
 ```
 
-**What you should see:** `session is up`, then only variable **names** (the `cut` drops the
-values): `CAO_TERMINAL_ID`, `HOME`, `PATH`, `SHELL`, `TERM` and the others from the
-allowlist in step 2. A name the provider needs that isn't listed didn't reach the pane; the
-provider guide says which ones matter.
+**What you should see:** `session is up`, then only variable **names** (tmux escapes
+newlines in values, and `cut` drops the values). The first list is CAO's session slice;
+the second is the shared tmux server's global environment. Both can reach the pane, as
+can variables set by its shell. If either lists a key the user didn't intend to share,
+stop and ask before continuing. A name absent from the first list may still arrive through
+tmux or the pane's shell; the provider guide says which names matter.
 
 Then confirm CAO's MCP tools reached the supervisor: follow the provider guide's
 [MCP tools check](providers.md#6-confirm-caos-mcp-tools-show-up).
@@ -464,6 +497,13 @@ Each of these stops something or removes files, so get the user's OK for each.
    which holds its database, logs, memory and installed profiles) and, for Kiro,
    `~/.kiro/agents/code_supervisor.json` stay. Deleting them is **the user's** call.
 
+   For a Claude Code launch, `~/.claude/settings.json` also stays. With the user's OK,
+   restore the step 9 backup if one was saved, after checking that later user edits won't
+   be overwritten: `cp -p "$HOME/.claude/settings.json.before-cao-setup" "$HOME/.claude/settings.json"`.
+   If the file did not exist before step 9, ask the user whether to remove the new file;
+   it may contain later settings they want to keep. Do not remove it blindly. The user
+   may instead remove only `skipDangerousModePermissionPrompt` after reviewing the file.
+
 These are **the user's** steps: removing uv, Python or tmux if step 2 installed them, undoing
 `uv tool update-shell`'s rc-file lines, and logging out of the provider.
 
@@ -477,8 +517,8 @@ These are **the user's** steps: removing uv, Python or tmux if step 2 installed 
 | Status `waiting_user_answer` right after launch | A sign-in or first-run screen in the pane | Step 10: the user attaches and completes it |
 | `Failed to connect to cao-server` | The server isn't running, or runs on another port | Step 6; set `CAO_API_PORT` in this shell too if the user picked a port |
 | `command -v cao` empty, or two different `cao` paths | uv's bin folder isn't on the `PATH`, or another install comes first | Step 4 |
-| An agent can't see a key you exported | Only the step 2 allowlist reaches a pane | Use the CLI's own login (provider guide), or set it in the pane shell's rc file |
-| Every session gone at once | The terminal running `cao-server` was closed | Step 6, option B, or keep that terminal open |
+| An agent can't see an exported key, or sees an unexpected one | CAO forwards a filtered slice, but the shared tmux global environment and pane shell can add keys | Check both names-only lists in step 10; use the CLI's own login rather than exported keys |
+| Server stops while agents remain active | tmux sessions outlive `cao-server` | Restart only with the user's OK; stop agents with `cao shutdown --session …` before stopping the server |
 
 ## FAQ
 
@@ -496,6 +536,5 @@ own, and every later command names the same session. The user attaches in step 1
 
 When done, tell the user in plain words: which CAO version and source were installed, the
 provider used, every check that passed, every user step they did, how the server is running
-(and that closing its terminal stops every session, for option A), and how to stop it and
-undo. Remind them to always pass `--provider` to `cao launch`, unless Kiro CLI is the
-provider they use.
+(closing its terminal stops CAO, not agents' tmux sessions), and how to stop it and
+undo. Remind them to pass `--provider` to make the intended provider explicit.
