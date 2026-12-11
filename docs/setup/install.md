@@ -254,6 +254,7 @@ shell where step 5's CLI resolves. Ask the user how they want to run it:
   >
   > ```bash
   > command -v '<provider CLI>'     # substitute claude, codex or kiro-cli before running
+  > printf '%s\n' "$PATH"         # give this PATH value to the agent for step 7
   > cao-server
   > ```
   >
@@ -308,7 +309,8 @@ curl -sf "http://127.0.0.1:${CAO_API_PORT:-9889}/health" | python3 -c 'import js
 **What you should see**, for `claude_code`: `claude: ok`. For the other providers, follow the
 provider guide's [server and pane `PATH` check](providers.md#4-check-the-server-and-the-pane-find-the-same-cli),
 which needs the `PATH` the server started with: in option B that is this shell's `PATH`; in
-option A, use the `command -v` result the user recorded before starting it in step 6.
+option A, use the `PATH` value the user recorded before starting it in step 6, not the
+executable path from `command -v`.
 
 - `claude: unavailable` while `command -v claude` works in your shell: the server was
   started with another `PATH`. A launch would wait about two minutes and then fail with
