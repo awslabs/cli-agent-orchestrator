@@ -12,6 +12,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the schema, guarded writers and ORM connections in older CAO processes refuse,
   including read-only memory commands and MCP recall; read-only `cao decisions status`
   still reports. Restart those processes with the installed CAO.
+- **Database diagnostics and backups** (#775): add read-only `cao db status
+  [--json]` and dry-run-by-default `cao db backups` with explicit,
+  migration-locked `--keep N --apply` retention.
 
 - **`cao-runner` stops cleanly on SIGTERM and SIGINT** (#745). It removes its ready file at
   once, takes no new call, closes the hub connection with code 1001 (at most 5 s) and exits 0,

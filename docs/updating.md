@@ -88,6 +88,64 @@ their MCP servers after upgrading CAO. An in-flight
 write can still pass its check immediately before another process commits a
 new schema version; the guard does not make a check and subsequent write atomic.
 
+Use `cao db status` to inspect the database without creating it, taking the
+migration lock or running an upgrade. It shows the schema classification,
+recorded migration history, this binary's HEAD and pending steps, the last
+recorded server and migration lock holders, and snapshot sizes. Lock-file
+records may be stale even when their PID is alive; PID liveness does not prove
+the lock is held. A missing database reports
+`no database yet`. For machine-readable output, `cao db status --json` returns:
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `path` | string | Database file path. |
+| `classification` | string | Schema or diagnostic state (values below). |
+| `records` | array of objects | Migration records with `version`, `name`, `state`, `cao_version`, `started_at`, `applied_at`, and `backup_path`. |
+| `head` | integer | Latest migration version known to this binary. |
+| `pending` | array of objects | Pending steps with `version` and `name`. |
+| `server_lock_holder` | object or null | Last recorded server holder: `pid`, `port`, `started_at`, `version`. |
+| `server_lock_alive` | boolean or null | Recorded server PID liveness, or null when unknown. |
+| `migration_lock_holder` | string or null | Last recorded migration lock-file text. |
+| `migration_lock_alive` | boolean or null | Recorded migration PID liveness, or null when unknown. |
+| `backups` | array of objects | Snapshots newest first, then ignored entries; each has `path`, `size` (bytes), `mtime_ns`, `snapshot` (boolean), and `timestamp` (string or null). |
+| `error` | string or null | Diagnostic error, if any. |
+
+`classification` values:
+
+- `no database yet`: database file is missing.
+- `fresh`: database has no schema yet.
+- `legacy`: recognised schema without a migration record.
+- `vN`: recorded migration version N.
+- `too new`: the migration version is newer than this binary, an unknown step name
+  is recorded, or migration history has a gap.
+- `foreign`: unrecognised schema or malformed migration records, including a
+  file that is not a SQLite database and SQLite schema corruption.
+- `unreadable`: a database read failed with retryable SQLite errors, or the
+  database file could not be opened; retry when SQLite becomes available.
+- `interrupted (rerunnable: the next start re-runs it)`: a started step can be retried.
+- `interrupted (not rerunnable: restore from the backup)`: restore is required.
+
+This is diagnostic output, not a compatibility check:
+even an incompatible schema is reported rather than upgraded or refused.
+
+Use `cao db backups` to list CAO snapshots newest first by the timestamp in
+their filenames; other files are shown as ignored and never count toward
+retention. `cao db backups --keep 3`
+previews retention without deleting anything; add `--apply` to delete eligible
+older snapshots under the migration lock. At least one snapshot must be kept.
+Previewing or applying retention requires an existing database with at least one
+migration record so CAO can protect referenced backups. Without either, the
+preview refuses to show a deletion plan; restore the database before using `--apply`.
+Backups named by a `started` migration or by the migration-backup record are
+always retained. Symlinks and files outside `db/backups/` are never deleted.
+Before unlinking, CAO opens a snapshot without following symlinks and checks
+its identity, size and modification time while holding the directory and file
+descriptors. POSIX unlinks by filename, so another process with write access
+to `db/backups/` can still replace that name between the final check and
+unlink. Do not modify that directory concurrently with `--apply`.
+Without an explicit `--keep`, all snapshots remain; CAO never prunes them
+automatically.
+
 If startup refuses a newer, unknown or interrupted migration, stop **every**
 CAO process first. Move `CAO_HOME_DIR/db/cli-agent-orchestrator.db` and any
 matching `-journal`, `-wal` and `-shm` files aside, then copy the indicated backup into
