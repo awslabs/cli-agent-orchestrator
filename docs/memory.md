@@ -354,7 +354,7 @@ Forgetting a native note removes its mentions.
 entities) in list mode. Each entity has `entity_id`, `kind`, `label`,
 `mention_count` and optional `hub_key`. With `entity_id`, it returns `success`,
 `entity_id`, `mentions` (bounded content-free hooks with `scope`, `scope_id`,
-`key`, `hook`, `origin`, `status`), `mention_count`, and `truncated`.
+`key`, `hook`, `origin`, `status`).
 In detail mode, `hook` equals the note key (not a content-derived excerpt like
 `memory_related`), `mention_count` is the full visible total, and `truncated=true`
 when the returned hooks are limited.
