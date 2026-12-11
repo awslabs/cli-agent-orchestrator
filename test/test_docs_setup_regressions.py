@@ -32,6 +32,42 @@ def test_install_profile_undo_covers_every_provider() -> None:
     assert "hash-guarded undo" in undo
 
 
+def test_option_a_records_server_path_not_executable_path() -> None:
+    guide = (SETUP / "install.md").read_text()
+    option_a = guide.split("**A. In a terminal", 1)[1].split("**B. In the background", 1)[0]
+    server_check = guide.split("## 7. Check", 1)[1].split("## 8.", 1)[0]
+    assert "printf '%s\\n' \"$PATH\"" in option_a
+    assert "use the `PATH` value the user recorded" in server_check
+    assert "use the `command -v` result" not in server_check
+
+
+def test_install_lead_ins_follow_prerequisites() -> None:
+    guide = (SETUP / "install.md").read_text()
+    install = guide.split("## 8. Install", 1)[1].split("## 9.", 1)[0]
+    preview = guide.split("## 9.", 1)[1].split("## 10.", 1)[0]
+    assert install.index("run its backup block") < install.index("from step 5:")
+    assert preview.index("Follow [the key-only capture procedure]") < preview.index(
+        "`--auto-approve` doesn't change the policy:"
+    )
+
+
+def test_backup_folder_is_new_and_private() -> None:
+    guide = (SETUP / "providers.md").read_text()
+    backup = guide.split("CAO_HOME=", 1)[1].split("Choose the provider id", 1)[0]
+    assert 'mkdir -m 700 "$BACKUP_DIR"' in backup
+    assert 'chmod 700 "$BACKUP_DIR"' not in backup
+
+
+def test_install_hash_block_does_not_launch_early() -> None:
+    guide = (SETUP / "providers.md").read_text()
+    hash_section = guide.split("Immediately after install", 1)[1]
+    block = hash_section.split("```bash\n", 1)[1].split("\n```", 1)[0]
+    assert "cao launch" not in block
+    assert "HASHES_OK=0" in block
+    assert "HASHES_OK=1" in block
+    assert 'test "$HASHES_OK" = 1 && cao launch' in hash_section
+
+
 def test_busy_terminal_resends_smoke_test() -> None:
     guide = (SETUP / "install.md").read_text()
     busy = guide.split("Terminal ... is currently processing.", 1)[1].split("\n-", 1)[0]
@@ -47,7 +83,8 @@ def test_hash_recording_guards_preview_and_partial_files() -> None:
     assert 'shasum -a 256 "$source" | cut -d\' \' -f1 > "$temporary"' in hash_block
     assert "temporary" in hash_block
     assert 'hash_file "$CAO_HOME/$NAME" "$BACKUP_DIR/$LABEL.sha256" || exit 1' in hash_block
-    assert ") && cao launch" in hash_block
+    assert ") && HASHES_OK=1" in hash_block
+    assert 'test "$HASHES_OK" = 1 && cao launch' in hash_block
 
 
 @pytest.mark.parametrize("scenario", ["success", "failed_hash", "existing_hash", "missing_file"])
@@ -55,6 +92,8 @@ def test_hash_block_only_previews_after_success(tmp_path: Path, scenario: str) -
     guide = (SETUP / "providers.md").read_text()
     hash_section = guide.split("Immediately after install", 1)[1]
     block = hash_section.split("```bash\n", 1)[1].split("\n```", 1)[0]
+    preview = hash_section.split("Only in this standalone provider flow", 1)[1]
+    preview = preview.split("```bash\n", 1)[1].split("\n```", 1)[0]
     home = tmp_path / "home"
     backup = tmp_path / "backup"
     binaries = tmp_path / "bin"
@@ -83,7 +122,9 @@ def test_hash_block_only_previews_after_success(tmp_path: Path, scenario: str) -
         "CAO_HOME": str(home),
         "PROVIDER": "codex",
     }
-    result = subprocess.run(["bash", "-c", block], capture_output=True, text=True, env=environment)
+    result = subprocess.run(
+        ["bash", "-c", block + "\n" + preview], capture_output=True, text=True, env=environment
+    )
     hash_file = backup / "agent-store-code_supervisor.md.sha256"
     if scenario == "success":
         assert result.returncode == 0

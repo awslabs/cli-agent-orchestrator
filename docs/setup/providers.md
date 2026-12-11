@@ -170,19 +170,19 @@ in the profile, changing the provider used by later launches without `--provider
 installing, with the user's OK, use `cao config path` to confirm the CAO home matches the
 server's home, then check whether both files exist and preserve copies in a safe local
 location the user chooses. Do not print the files: the profile may contain private text.
-Record which were absent and do not overwrite an existing backup. For Kiro, also record
+Record which were absent and use a new private backup folder; refuse an existing folder.
+For Kiro, also record
 whether `~/.kiro/agents/code_supervisor.json` existed and back it up if it did. For Claude
 Code, capture only the key's prior state with [the settings procedure](#claude-settings-undo)
 before launch; do not copy the whole settings file.
 
 ```bash
 CAO_HOME="$(dirname "$(cao config path)")"
-BACKUP_DIR='<private backup folder chosen by user>'
+BACKUP_DIR='<new private backup folder chosen by user>'
 PROVIDER='<claude_code | codex | kiro_cli>'
 (
 set -e -o pipefail
-test -d "$BACKUP_DIR" || { echo 'backup folder missing: stop and ask'; exit 1; }
-chmod 700 "$BACKUP_DIR" || exit 1
+mkdir -m 700 "$BACKUP_DIR" || { echo 'backup folder exists or cannot be created: stop and ask'; exit 1; }
 for NAME in agent-store/code_supervisor.md agent-context/code_supervisor.md; do
   SOURCE="$CAO_HOME/$NAME"
   TARGET="$BACKUP_DIR/$(basename "$(dirname "$NAME")")-code_supervisor.md"
@@ -203,7 +203,8 @@ fi
 )
 ```
 
-Choose the provider id before this block. A backup folder may contain private data:
+Choose the provider id before this block. Choose a new folder in an existing parent;
+`mkdir -m 700` refuses an existing folder without changing its permissions. A backup folder may contain private data:
 keep it local and private. If the server used a different `CAO_HOME_DIR`, stop and ask
 rather than backing up the wrong home; `cao config path` reflects this shell's home.
 
@@ -341,6 +342,8 @@ for label, path in files.items():
         path.unlink()
     saved.unlink(missing_ok=True)
     (backup / (label + ".sha256")).unlink()
+if not any(backup.iterdir()):
+    backup.rmdir()
 print("guarded undo complete; backup copies deleted")
 PY
 ```
@@ -360,6 +363,8 @@ for label in ("agent-store-code_supervisor.md", "agent-context-code_supervisor.m
               "kiro-code_supervisor.json"):
     (backup / label).unlink(missing_ok=True)
     (backup / (label + ".sha256")).unlink(missing_ok=True)
+if not any(backup.iterdir()):
+    backup.rmdir()
 print("private backup copies deleted (contents not shown)")
 PY
 ```
