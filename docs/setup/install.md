@@ -320,15 +320,15 @@ executable path from `command -v`.
 
 ## 8. Install the `code_supervisor` profile for that provider
 
-`code_supervisor` is the built-in supervisor. With the user's OK, install it for the provider
-from step 5:
-
 For every provider, with the user's OK, use [step 5's backup and post-install hash
 procedure](providers.md#5-launch-under-cao): run its backup block before `cao install`
 below, then its hash block immediately afterward. Do not run its separate install or
 launch commands; step 9 handles launch here. Use a private folder the user chooses.
 Record which files were absent too; keep the folder and hashes for step 12. For Kiro,
 the procedure also covers its agent file. Never print file contents.
+
+`code_supervisor` is the built-in supervisor. With the user's OK, install it for the provider
+from step 5:
 
 ```bash
 PROVIDER='<claude_code | codex | kiro_cli>'
@@ -376,7 +376,6 @@ cao launch --agents code_supervisor --provider "$PROVIDER" --headless --session-
 prints `No active sessions`). Show the user those lines.
 
 With the user's OK to that policy, launch for real. `--auto-approve` only answers that prompt.
-It doesn't change the policy:
 
 For `claude_code`, get the user's OK **before** recording the prior key state or
 launching. Follow [the key-only capture procedure](providers.md#claude-settings-undo)
@@ -384,6 +383,8 @@ before launch. Invalid JSON requires stopping and asking the user: CAO would rep
 its contents, so key-only undo could not recover them. CAO sets
 `skipDangerousModePermissionPrompt: true` in this persistent file. In particular,
 an existing setting of `false` becomes `true`.
+
+`--auto-approve` doesn't change the policy:
 
 ```bash
 cao launch --agents code_supervisor --provider "$PROVIDER" --headless --auto-approve --session-name first
