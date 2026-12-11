@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import faulthandler
 import shutil
 import signal
 import socket
@@ -86,6 +87,7 @@ def test_a_missing_or_bad_box_env_fails(sandbox, short_home) -> None:
 
 def test_a_herdr_session_that_differs_from_the_box_session_fails(sandbox, short_home) -> None:
     def fail_if_stalled(signum, frame):
+        faulthandler.dump_traceback(all_threads=True)
         raise TimeoutError("the mismatched-session socket test stalled for 90 seconds")
 
     previous_handler = signal.signal(signal.SIGALRM, fail_if_stalled)

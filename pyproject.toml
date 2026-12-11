@@ -502,6 +502,9 @@ warn_return_any = true
 warn_unused_configs = true
 
 [tool.pytest.ini_options]
+# Healthy calls in CI stay below 117 s; 900 s gives slower runners ample headroom
+# while dumping all worker threads well before the 60-minute CI job timeout.
+faulthandler_timeout = 900
 # CPython 3.13+ emits a ResourceWarning for an unclosed sqlite3.Connection, but Python ignores
 # ResourceWarning by default. pytest-cov (enabled by addopts, CI, and the nightly --cov job)
 # adds a global `default` filter for exactly this message in its `pytest_runtestloop` wrapper,
