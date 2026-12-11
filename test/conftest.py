@@ -979,6 +979,17 @@ def _drain_launch_status_writer():
 
 
 @pytest.fixture(autouse=True)
+def _isolate_waiting_label_publisher():
+    from cli_agent_orchestrator.services import delegation_callback_service as labels
+
+    yield
+    publisher = labels._publisher
+    publisher.flush(1)
+    publisher.stop()
+    labels._publisher = labels._WaitingLabelPublisher()
+
+
+@pytest.fixture(autouse=True)
 def _reset_backend_registry():
     """Prevent leaked backend singletons from crossing test boundaries (fixes #522)."""
     from cli_agent_orchestrator.backends import registry
