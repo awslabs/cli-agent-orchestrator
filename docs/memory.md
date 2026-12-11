@@ -947,6 +947,8 @@ invoke the flag or edit settings and native topic files. A note written by a
 different provider is marked unconfirmed in the task index. Notes tagged
 `provider-import` and carrying the provenance marker do not enter ordinary slots
 until their access count is above zero; a legacy tag without the marker is ordinary.
+An imported ruling remains ineligible for the standing-rules slot even after an
+explicit recall; listing its key logs a warning instead of pinning it.
 Notes tagged `state`, `kind=state`, `kind:state`, or `kind = state` are excluded.
 Native notes can optionally persist `kind=fact|ruling|state`; `kind=state` is never
 injected (v1 or v2), but remains recallable. Omitted kind leaves a new note unset

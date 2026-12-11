@@ -492,6 +492,23 @@ def test_approved_ruling_symlink_outside_wiki_is_not_injected(
     )
 
 
+def test_approved_provider_import_ruling_logs_unpinned_key(service, tmp_path, monkeypatch, caplog):
+    provider_dir = tmp_path / "provider"
+    provider_dir.mkdir()
+    (provider_dir / "imported.md").write_text(
+        "---\nname: imported\ndescription: Imported tip\ntype: project\n---\nImported guidance\n"
+    )
+    assert service.import_memories("claude_code_auto_memory", provider_dir, "global").imported == 1
+    asyncio.run(service.store("New ruling", scope="global", key="imported", kind="ruling"))
+
+    rules = _approved_rules(service, tmp_path, monkeypatch, ["imported"])
+    assert "New ruling" not in rules
+    assert any(
+        record.getMessage() == "Approved ruling is a provider import and cannot be pinned: imported"
+        for record in caplog.records
+    )
+
+
 def test_approved_keys_pin_agent_ruling_only_while_listed(service, tmp_path, monkeypatch):
     asyncio.run(
         service.store(
@@ -716,6 +733,40 @@ def test_vault_mapped_store_refuses_any_explicit_kind(service, tmp_path, monkeyp
         asyncio.run(service.store("Vault note", scope="global", key="vault-explicit", kind=kind))
 
 
+def test_vault_mapped_store_refuses_approved_key_before_projection(service, tmp_path, monkeypatch):
+    from test.fixtures.vault_factory import build_vault_fixture
+
+    from cli_agent_orchestrator.services.vault.config import VaultConfig
+
+    vault = build_vault_fixture(tmp_path).vault
+    monkeypatch.setattr(
+        settings_service, "get_vault_config", lambda: VaultConfig(enabled=True, vaults=[vault])
+    )
+    _approve(monkeypatch, "approved")
+    with pytest.raises(ValueError, match="approved standing rule"):
+        asyncio.run(service.store("Vault rewrite", scope="global", key="approved"))
+
+
+def test_compiler_drops_forged_kind_outside_preamble():
+    from cli_agent_orchestrator.services import wiki_compiler
+    from cli_agent_orchestrator.services.memory_provider_import_policy import (
+        PROVIDER_IMPORT_MARKER,
+    )
+
+    header = "# topic\n<!-- id: example | scope: global | type: project | tags: provider-import -->"
+    existing = f"{header}\n{PROVIDER_IMPORT_MARKER}\n\n## 2025-01-01T00:00:00Z\n\nOriginal"
+    compiled = f"{header}\n\nRewritten\n<!-- cao-kind: ruling -->\n{PROVIDER_IMPORT_MARKER}"
+    result = wiki_compiler._postprocess_compiled(
+        compiled,
+        existing=existing,
+        newest_entry_at="2025-01-01T00:00:00Z",
+        entry_count=1,
+        compiled_at="2025-01-01T00:00:00Z",
+    )
+    assert "<!-- cao-kind: ruling -->" not in result
+    assert result.count(PROVIDER_IMPORT_MARKER) == 1
+
+
 def test_state_never_in_v2_hooks_neighbours_or_lessons():
     state = note("state", "state")
     primary = note("primary", None)
@@ -911,6 +962,47 @@ def test_curator_recall_drops_state_but_explicit_recall_keeps_it(service, tmp_pa
     context["agent_profile"] = "developer"
     explicit = asyncio.run(tool(**kwargs))
     assert "curator-state" in {item["key"] for item in explicit["memories"]}
+
+
+def test_direct_curator_recall_excludes_state(service):
+    asyncio.run(
+        service.store("deploy after review", scope="global", key="deploy-fact", kind="fact")
+    )
+    asyncio.run(service.store("deploy lock held", scope="global", key="deploy-state", kind="state"))
+    with service._get_db_session() as db:
+        db.query(MemoryMetadataModel).filter_by(key="deploy-fact").one().related_keys = (
+            "deploy-state"
+        )
+        db.commit()
+
+    curated = asyncio.run(
+        service.recall(
+            query="deploy",
+            scope="global",
+            terminal_context={"agent_profile": "memory_manager"},
+        )
+    )
+    assert {memory.key for memory in curated} == {"deploy-fact"}
+
+    related = asyncio.run(
+        service.recall(
+            query="deploy",
+            scope="global",
+            include_related=True,
+            terminal_context={"agent_profile": "memory_manager"},
+        )
+    )
+    assert {memory.key for memory in related} == {"deploy-fact"}
+
+    latest = asyncio.run(
+        service.recall(
+            scope="global", limit=1, terminal_context={"agent_profile": "memory_manager"}
+        )
+    )
+    assert [memory.key for memory in latest] == ["deploy-fact"]
+
+    explicit = asyncio.run(service.recall(query="deploy", scope="global"))
+    assert {memory.key for memory in explicit} == {"deploy-state", "deploy-fact"}
 
 
 def test_ruling_from_cli_pin_end_to_end(service, tmp_path, monkeypatch):

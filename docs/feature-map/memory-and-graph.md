@@ -29,6 +29,7 @@ The first line is the store command's output; the remaining lines are the show c
 
 - `memory_type=user` is a classification, not proof that a person wrote a note (`docs/memory.md`).
 - Source is not approval: an agent can store `kind=ruling`, but a note is pinned only while its key is listed in CAO settings (`services/memory_injection_v2.py`).
+- A listed `provider-import` ruling never enters Standing rules, even after recall; CAO logs why it cannot be pinned. Curated first-message recall also excludes `kind=state` notes, while an explicit user recall can still return them.
 - The settings file is the operator's control, not an OS boundary: a process allowed to edit settings and topic files can already change them (`docs/memory.md`).
 
 ## Provider imports

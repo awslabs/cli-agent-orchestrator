@@ -1115,6 +1115,33 @@ def test_dry_run_and_real_import_reject_disabled_memory(svc, source, monkeypatch
     assert not svc.get_wiki_path("global", None, "disabled").exists()
 
 
+@pytest.mark.parametrize(
+    ("settings", "expected_error"),
+    [
+        ('{"memory": {"injection": {"note_rulings": ["approved"]}}}', "approved standing rule"),
+        ("{", "approval settings"),
+    ],
+)
+def test_import_dry_run_matches_approved_rule_refusal(
+    svc, source, tmp_path, monkeypatch, settings, expected_error
+):
+    from cli_agent_orchestrator.services import settings_service
+
+    note(source, "approved", "Imported rule proposal")
+    settings_file = tmp_path / "home" / "settings.json"
+    settings_file.parent.mkdir()
+    settings_file.write_text(settings)
+    monkeypatch.setattr(settings_service, "SETTINGS_FILE", settings_file)
+
+    preview = import_notes(svc, source, dry_run=True)
+    actual = import_notes(svc, source)
+    assert preview.imported == actual.imported == 0
+    assert preview.rejected == actual.rejected == 1
+    assert expected_error in preview.errors["approved.md"]
+    assert preview.errors == actual.errors
+    assert not svc.get_wiki_path("global", None, "approved").exists()
+
+
 def test_repair_restores_import_provenance_without_exposing_unused_note(svc, source):
     from cli_agent_orchestrator.services.memory_reconciliation import MemoryReconciliationService
 

@@ -3595,13 +3595,14 @@ class MemoryService:
         ):
             from cli_agent_orchestrator.services.memory_provider_import_policy import (
                 CuratorImportSource,
+                CuratorStateSource,
             )
 
             check = memory_eligibility.begin_check(
                 memory_eligibility.EligibilityRequest.from_context(
                     "curated_recall", terminal_context
                 ),
-                extra_sources=(CuratorImportSource(self),),
+                extra_sources=(CuratorImportSource(self), CuratorStateSource(self)),
             )
         if check is not None:
             results = list(
@@ -3724,13 +3725,14 @@ class MemoryService:
         ):
             from cli_agent_orchestrator.services.memory_provider_import_policy import (
                 CuratorImportSource,
+                CuratorStateSource,
             )
 
             check = memory_eligibility.begin_check(
                 memory_eligibility.EligibilityRequest.from_context(
                     "curated_recall", terminal_context
                 ),
-                extra_sources=(CuratorImportSource(self),),
+                extra_sources=(CuratorImportSource(self), CuratorStateSource(self)),
             )
         eligibility_kwargs: dict[str, Any] = {"eligibility": check} if check is not None else {}
 
@@ -6407,6 +6409,10 @@ class MemoryService:
             include_agent_scope=include_lessons,
         )
         if settings.get("note_rulings", []):
+            from cli_agent_orchestrator.services.memory_provider_import_policy import (
+                has_provider_import_tag,
+            )
+
             native_dirs, vault_bindings, _, _ = self._resolve_sources(
                 "global", terminal_context, scan_all=False
             )
@@ -6449,6 +6455,11 @@ class MemoryService:
                     and memory.kind == "ruling"
                     and memory.source_kind == "native"
                 ):
+                    if has_provider_import_tag(memory.tags):
+                        logger.warning(
+                            "Approved ruling is a provider import and cannot be pinned: %s", key
+                        )
+                        continue
                     collected.append(memory)
                 else:
                     logger.warning("Approved ruling is not an eligible native ruling: %s", key)
