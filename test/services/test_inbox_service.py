@@ -3115,6 +3115,15 @@ class TestDeliveryOutcome:
             self._deliver()
             assert any(call.args == ("message.delivered",) for call in emit.call_args_list)
 
+    def test_redelivery_records_another_delivered_event(self):
+        with patch("cli_agent_orchestrator.services.event_store.emit") as emit:
+            self._deliver()
+            self._deliver()
+            assert [call.args for call in emit.call_args_list] == [
+                ("message.delivered",),
+                ("message.delivered",),
+            ]
+
     def test_failed_attempt_records_its_error(self):
         self.term.dispatch_input.side_effect = self._not_sent("lost terminal.read")
         self._deliver(report_to_sender=7)

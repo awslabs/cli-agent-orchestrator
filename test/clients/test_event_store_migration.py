@@ -3,6 +3,25 @@
 import sqlite3
 
 
+def test_fresh_database_has_ordered_event_table(tmp_path, monkeypatch):
+    from cli_agent_orchestrator.clients import database
+    from cli_agent_orchestrator.services import event_store
+
+    path = tmp_path / "fresh.sqlite"
+    monkeypatch.setattr(event_store, "DATABASE_FILE", path)
+    database._migrate_event_store()
+    with sqlite3.connect(path) as conn:
+        assert {row[1] for row in conn.execute("PRAGMA table_info(cao_events)")} >= {
+            "seq",
+            "id",
+            "kind",
+            "kind_version",
+            "subject_id",
+            "owner_id",
+        }
+        assert len(list(conn.execute("PRAGMA index_list(cao_events)"))) >= 4
+
+
 def test_migration_is_idempotent_for_existing_database(tmp_path, monkeypatch):
     from cli_agent_orchestrator.clients import database
     from cli_agent_orchestrator.services import event_store

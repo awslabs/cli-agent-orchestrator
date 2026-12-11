@@ -47,6 +47,7 @@ from cli_agent_orchestrator.plugins import (
     PostKillSessionEvent,
     PostKillTerminalEvent,
 )
+from cli_agent_orchestrator.services.event_store import emit
 from cli_agent_orchestrator.services.plugin_dispatch import dispatch_plugin_event
 from cli_agent_orchestrator.services.session_env import clear_session_env
 from cli_agent_orchestrator.services.session_lock import session_lifecycle_lock
@@ -190,8 +191,6 @@ async def create_session(
             session_name=terminal.session_name,
         ),
     )
-    from cli_agent_orchestrator.services.event_store import emit
-
     emit("session.created", subject_type="session", subject_id=terminal.session_name, payload={})
     return terminal
 
@@ -947,8 +946,6 @@ def delete_session(session_name: str, registry: PluginRegistry | None = None) ->
         # remaining terminals their event. ``dispatch_plugin_event`` already
         # isolates the hook itself; this covers building the event around it.
         for terminal_id, metadata in torn_down:
-            from cli_agent_orchestrator.services.event_store import emit
-
             emit(
                 "terminal.ended",
                 subject_type="terminal",
