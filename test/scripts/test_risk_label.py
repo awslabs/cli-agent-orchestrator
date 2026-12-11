@@ -84,6 +84,13 @@ def test_low_and_all_matching_rules():
     assert result == {"label": "risk: medium", "rules": ["other_scripts", "large_lines"]}
 
 
+def test_renamed_owned_path_remains_high_and_old_rules_apply():
+    entry = {**file("README.md"), "previous_path": ".github/workflows/check.yml"}
+    assert risk_label.classify([entry]) == {"label": "risk: high", "rules": ["codeowners"]}
+    entry["previous_path"] = "scripts/risk_label.py"
+    assert risk_label.classify([entry]) == {"label": "risk: medium", "rules": ["other_scripts"]}
+
+
 def _representative(pattern):
     if pattern.startswith("**/"):
         return (pattern[3:], f"nested/{pattern[3:]}")

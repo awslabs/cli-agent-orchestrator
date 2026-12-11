@@ -1,6 +1,7 @@
 """Informational PR risk label; PR 2 applies it, never as a required check.
 
 Read a JSON array of {"path": str, "additions": int, "deletions": int} from stdin.
+Renames may include "previous_path" for the path before the rename.
 Print the label and all matched rule names as JSON, then one human-readable line.
 Only CODEOWNERS coverage yields high; size thresholds are placeholders pending
 the publish script's sensitive-path list and limits.
@@ -119,6 +120,7 @@ def classify(files, codeowners=CODEOWNERS):
     changed_files = 0
     for item in files:
         path = item["path"]
+        previous_path = item.get("previous_path")
         additions = item["additions"]
         deletions = item["deletions"]
         if (
@@ -130,12 +132,24 @@ def classify(files, codeowners=CODEOWNERS):
             or type(deletions) is not int
             or additions < 0
             or deletions < 0
+            or previous_path is not None
+            and (
+                not isinstance(previous_path, str)
+                or not previous_path
+                or previous_path.startswith("/")
+                or any(segment in ("", ".", "..") for segment in previous_path.split("/"))
+            )
         ):
             raise ValueError("invalid changed file entry")
-        owned |= is_owned(path, patterns)
-        for rule, rule_patterns in PATH_RULES.items():
-            if rule not in rules and any(path_matches(path, pattern) for pattern in rule_patterns):
-                rules.append(rule)
+        for candidate in (path, previous_path):
+            if candidate is None:
+                continue
+            owned |= is_owned(candidate, patterns)
+            for rule, rule_patterns in PATH_RULES.items():
+                if rule not in rules and any(
+                    path_matches(candidate, pattern) for pattern in rule_patterns
+                ):
+                    rules.append(rule)
         if not is_lockfile(path):
             changed_lines += additions + deletions
             changed_files += 1
