@@ -1258,7 +1258,7 @@ async def test_resume_refuses_cancel_while_final_journal_write_pending(
     monkeypatch.setattr(script_runner, "_reconcile_orphans", _noop_sweep)
     entered = threading.Event()
     release = threading.Event()
-    original_update = workflow_journal.update_run_state
+    original_settle = workflow_journal.settle_run_state_if_running
     spawned = []
 
     def paused_cancel_write(updated_run_id, state, finished_at, *args, **kwargs):
@@ -1266,13 +1266,13 @@ async def test_resume_refuses_cancel_while_final_journal_write_pending(
             entered.set()
             if not release.wait(5):
                 raise TimeoutError("cancel journal write was not released")
-        return original_update(updated_run_id, state, finished_at, *args, **kwargs)
+        return original_settle(updated_run_id, state, finished_at, *args, **kwargs)
 
     async def unexpected_spawn(*args, **kwargs):
         spawned.append(args)
         pytest.fail("resume spawned before cancellation finished")
 
-    monkeypatch.setattr(workflow_journal, "update_run_state", paused_cancel_write)
+    monkeypatch.setattr(workflow_journal, "settle_run_state_if_running", paused_cancel_write)
     monkeypatch.setattr(script_runner.asyncio, "create_subprocess_exec", unexpected_spawn)
     cancel = asyncio.create_task(cancel_script_run(record))
     try:
