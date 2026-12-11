@@ -8650,9 +8650,10 @@ async def get_workflow_run_endpoint(
     U3 (issue #504) ENRICHES this endpoint IN PLACE to the ``RunInspection``
     shape — a UNION SUPERSET of the pre-U3 ``get_run_status`` snapshot, never a
     replacement (BR-2, SEAM). The authoritative run state / current step / step
-    (id, state, attempts) come from ``get_run_status`` (so the #505 status/result
-    clients that read those fields keep working); U3 additionally overlays the
-    durable run metadata
+    (id, state, attempts) come from ``get_run_status``, except that a terminal
+    state is reported only once the journal row is terminal (so the #505
+    status/result clients that read those fields keep working); U3 additionally
+    overlays the durable run metadata
     (``workflow_name``, ``started_at``, ``finished_at``, ``tier``) and the U1
     per-step columns (``output_json``, ``error``, ``error_kind``,
     ``terminal_id``, ``reprompted``, ``call_fingerprint``).
@@ -8741,9 +8742,9 @@ async def get_workflow_run_endpoint(
     run_state = status_snapshot.state.value
     current_step_id = status_snapshot.current_step_id
     if (
-        run_state in {"completed", "failed", "cancelled"}
+        run_state in _TERMINAL_RUN_STATES
         and run_row is not None
-        and run_row.state not in {"completed", "failed", "cancelled"}
+        and run_row.state not in _TERMINAL_RUN_STATES
     ):
         run_state = run_row.state
         current_step_id = run_row.current_step_id
