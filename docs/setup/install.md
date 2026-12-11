@@ -1,0 +1,494 @@
+---
+feature: install
+title: Install CAO and launch a first supervisor
+applies_to: cao --version; cao install --provider; cao launch --provider --headless --auto-approve --session-name; cao session list --json; cao session send; cao shutdown --session; GET /health with "status" and "components"
+user_steps: [2, 5, 10]
+consent_before: [2, 3, 4, 6, 7, 8, 9, 11, 12]
+touches: [system packages, uv tool environment, ~/.local/bin, shell rc files, CAO home, provider config, tmux]
+undo: yes
+---
+
+# Install CAO and launch a first supervisor: a runbook an agent can follow
+
+This page is for the case where you ask your agent to "install CAO for me" or "get CAO
+running on this machine". It is written so the agent can follow it step by step, and plain
+enough for you to read along.
+
+**Why a runbook.** Most of the ways a first install goes wrong are silent:
+
+- the default provider is Kiro CLI, so a launch without `--provider` fails on a machine that
+  only has Claude Code or Codex;
+- the `cao` on your `PATH` can belong to another install than the `cao-server` you started,
+  so the CLI talks to a server running different code;
+- `cao-server` starts provider CLIs with **its own** `PATH`. A CLI your shell finds can be
+  missing for the server, and the launch then waits a minute and reports only a timeout;
+- only a short allowlist of environment variables reaches an agent's pane, so a key you
+  exported in your shell is quietly missing there;
+- a provider that isn't logged in sits on its sign-in screen inside the pane, which looks
+  like a hang;
+- `cao-server` runs in the foreground: closing its terminal stops every session.
+
+Each step below ends with a check, so a failure shows up at that step.
+
+For what CAO is, see the [README](../../README.md). For the providers, this guide hands over
+to [Set up a provider for CAO](providers.md). This page only covers getting CAO installed and
+one supervisor answering.
+
+## Before you start
+
+- **This is for a machine without a running CAO.** If step 1 finds a `cao-server` already
+  answering, stop and ask: updating is [Updating CAO](../updating.md), not this guide.
+- **This guide writes no `settings.json`.** It installs packages, puts commands on your
+  `PATH`, writes CAO's home folder (`~/.aws/cli-agent-orchestrator/`) and one agent profile,
+  and starts a server.
+- **Prerequisites:** macOS or Linux, a shell with `curl` and `lsof`, and an account for one
+  provider: Claude Code, Codex or Kiro CLI. If one is missing, stop and ask. On anything
+  other than macOS or Linux, stop: CAO doesn't run there.
+- **The first launch talks to a model.** The smoke test in step 11 sends one short prompt,
+  which your provider account pays for.
+
+### Rules for the agent
+
+1. **Stop at the first failed check** and report it. Don't guess past a refusal.
+2. **Ask for the user's explicit OK before** installing anything (steps 2, 3 and 7),
+   editing shell rc files (step 4), starting or restarting the server (steps 6 and 7),
+   writing the agent profile (step 8), launching (step 9), sending the smoke-test prompt
+   (step 11) and every undo (step 12).
+3. **Logins, keys and `sudo` are the user's.** Never type at their prompts or handle a
+   token or a password. Hand them the exact command (steps 2, 5 and 10).
+4. **Never print secrets.** No bare `env` or `printenv`, no echoed values, no `cat` of a key
+   file, no `cao env list`. Report variable names only (`env | cut -d= -f1 | sort`).
+5. **Use exact names** from this page or from the user, never a short name you heard.
+6. **Ask one question at a time**, and don't ask again for something you already have.
+7. **Never stop a process you didn't start.** Find processes by port, never by matching
+   command-line text.
+
+> **User step.** Marks a step you hand to the user. Wait for them to say it's done.
+
+**Check before use** marks a command this page can't verify offline (a vendor's install
+link). Check it against the vendor's current docs first.
+
+## The steps at a glance
+
+1. Preflight: what is already here.
+2. Install the prerequisites: Python, uv and tmux 3.3+.
+3. Install CAO.
+4. Check the `cao` on your `PATH` is the one you installed.
+5. Get one provider ready (the login is the user's).
+6. Start `cao-server` and check `/health`.
+7. Check the server runs this install, and can find the provider.
+8. Install the `code_supervisor` profile for that provider.
+9. Launch with an explicit `--provider`.
+10. Attach, and check what reached the pane.
+11. Smoke test.
+12. Stop, and undo.
+
+## 1. Preflight
+
+Read-only. Run it in the shell you will start `cao-server` from:
+
+```bash
+uname -s                                   # Darwin or Linux
+command -v uv && uv --version
+uv python find '>=3.11' 2>/dev/null || python3 --version
+tmux -V
+command -v curl lsof
+command -v cao && cao --version
+PORT="${CAO_API_PORT:-9889}"
+curl -sf --max-time 2 "http://127.0.0.1:${PORT}/health" || echo "nothing answers on port $PORT"
+```
+
+**What you should see:** `Darwin` or `Linux`; paths for `curl` and `lsof`; and
+`nothing answers on port 9889`. Write down which of uv, Python 3.11+, tmux 3.3+ and `cao`
+are missing: step 2 installs only those.
+
+- A JSON line with `"service": "cli-agent-orchestrator"` means a CAO server already runs here.
+  Stop and ask the user: they may want [Updating CAO](../updating.md), or a second server on
+  another port (set `CAO_API_PORT` in every shell that uses it).
+- `cao` already on the `PATH` with no server running: ask the user whether to keep that
+  install or replace it. Step 4 checks which one wins.
+- Anything other than `Darwin` or `Linux`: stop.
+
+## 2. Install the prerequisites
+
+Install only what step 1 found missing. Each install changes the system, so get the user's
+OK first. A command that needs `sudo` is a **user step**: the password is theirs.
+
+**uv.** Use the vendor's instructions (**check before use**:
+<https://docs.astral.sh/uv/getting-started/installation/>). Prefer a package manager
+(`brew install uv` on macOS). If the user picks the standalone installer, download the
+script to a file, let them read it, and let them run it: never pipe a download into a shell.
+uv's installer puts `uv` in `~/.local/bin`.
+
+**Python 3.11 or later.** CAO needs 3.11+ (`requires-python = ">=3.11"` in
+`pyproject.toml`). If `uv python find '>=3.11'` found none, either install one with the
+system's package manager, or let uv fetch a managed one (this downloads a Python build):
+
+```bash
+uv python install 3.12
+```
+
+**tmux 3.3 or later.** On macOS, `brew install tmux`. On Linux, the distribution's package
+is fine if it's 3.3 or later (Ubuntu 24.04 ships 3.4; older releases can ship less). If the
+package is too old, the repo's [`tmux-install.sh`](../../tmux-install.sh) tries the package
+manager and then builds from source. It runs `sudo`, so it's a user step, and it offers to
+replace `~/.tmux.conf` (the user answers that prompt).
+
+> **User step** (for anything that needs `sudo`). For example, on Debian or Ubuntu:
+>
+> ```bash
+> sudo apt-get install -y tmux
+> ```
+
+**Check:** run step 1's commands again, then the tmux version test:
+
+```bash
+python3 - "$(tmux -V)" <<'EOF'
+import re, sys
+m = re.search(r"(\d+)\.(\d+)", sys.argv[1])
+print("tmux ok" if m and (int(m[1]), int(m[2])) >= (3, 3) else "tmux too old: need 3.3 or later")
+EOF
+uv python find '>=3.11'
+```
+
+**What you should see:** `tmux ok`, and a path to a Python 3.11 or later.
+`No interpreter found` means no suitable Python: go back to the Python part.
+
+**What tmux passes to agents.** CAO starts every agent in its own tmux pane, and the pane
+gets **only** these variables from the server's environment (`clients/tmux.py`,
+`_ESSENTIAL_ENV_KEYS` and `_forwarded_server_env`): `HOME`, `PATH`, `SHELL`, `USER`, `LANG`,
+`LC_ALL`, `LC_CTYPE`, `TERM`, `SSH_AUTH_SOCK`, `DISPLAY`, `XDG_RUNTIME_DIR`, `QWEN_HOME`,
+`QWEN_RUNTIME_DIR`, `DO_NOT_TRACK`, the six `CLAUDE_CODE_USE_*` and `CLAUDE_CODE_SKIP_*`
+auth flags, and names starting `CAO_`, `KIRO_`, `MISE_` or `AWS_` (values under 2048
+bytes). Anything else, `ANTHROPIC_API_KEY` and `OPENAI_API_KEY` included, does not arrive
+unless the pane's own shell sets it in its rc files, or you pass it with
+`cao launch --env KEY=VALUE`. Names starting `CLAUDE` (other than those six flags), `CODEX_`
+or `__MISE_` are refused even with `--env`. The full rules are in
+[Forwarding env vars to spawned agents](../tmux.md#forwarding-env-vars-to-spawned-agents).
+That's why [the provider guide](providers.md) logs in with each CLI's own login, which is
+stored in a file, rather than with an exported key. Step 10 checks what really reached the
+pane.
+
+## 3. Install CAO
+
+Get the user's OK, then install CAO as a uv tool. Ask which source they want:
+
+```bash
+# The current main branch (what the README installs):
+uv tool install git+https://github.com/awslabs/cli-agent-orchestrator.git@main --upgrade
+
+# Or the latest tagged release from PyPI:
+uv tool install cli-agent-orchestrator --upgrade
+```
+
+**What you should see:** the last line is
+`Installed 4 executables: cao, cao-mcp-server, cao-ops-mcp-server, cao-server`.
+
+```bash
+uv tool list --show-paths | grep -A4 '^cli-agent-orchestrator'
+```
+
+**What you should see:** `cli-agent-orchestrator v<version> (<path>)`, then the four
+executables, each under the folder `uv tool dir --bin` prints (`~/.local/bin` by default).
+
+- `No interpreter found` or a Python version error: step 2's Python check didn't pass.
+- A warning that ends `is not on your PATH`: go on to step 4, which fixes it.
+
+## 4. Check the `cao` on your `PATH` is the one you installed
+
+```bash
+readlink -f "$(command -v cao)"
+readlink -f "$(uv tool dir --bin)/cao"
+cao --version
+```
+
+**What you should see:** the same path twice, under `$(uv tool dir)/cli-agent-orchestrator/`,
+and `cao, version <version>`.
+
+- `command -v cao` prints nothing: uv's bin folder isn't on the `PATH`. With the user's OK,
+  run `uv tool update-shell` (it edits the shell's rc files), then open a new terminal and
+  check again.
+- Two different paths: another `cao` comes first on the `PATH` (an older pipx or venv
+  install, say). Show the user both paths and ask which to keep. Don't remove either
+  yourself.
+
+## 5. Get one provider ready
+
+Ask the user which provider to use: Claude Code (`claude_code`), Codex (`codex`) or Kiro CLI
+(`kiro_cli`). Keep the exact provider id: every later step passes it as `--provider`.
+
+Then follow [Set up a provider for CAO](providers.md) for that provider up to and including
+its **first run** step. That covers installing the CLI, **the user's login**, a first run in a
+normal terminal, and checking that the CLI resolves in a fresh login shell. Come back here
+before its "launch under CAO" step.
+
+**What you should see:** the provider guide's first-run and `PATH` checks passed, and you
+know the folder that holds the CLI (for example `~/.local/bin`).
+
+## 6. Start `cao-server` and check `/health`
+
+`cao-server` runs in the foreground until it's stopped, and every CAO session lives only as
+long as it does. It starts each provider CLI with **its own** environment, so start it from a
+shell where step 5's CLI resolves. Ask the user how they want to run it:
+
+- **A. In a terminal they keep open** (best for a first run; they can watch its log). This is
+  the user's to do:
+
+  > **User step.** In a new terminal, where the provider's CLI is on the `PATH`:
+  >
+  > ```bash
+  > cao-server
+  > ```
+  >
+  > Leave that terminal open.
+
+- **B. In the background, started by the agent**, with the user's OK. Its log goes to a file
+  in CAO's log folder:
+
+  ```bash
+  LOG="$HOME/.aws/cli-agent-orchestrator/logs/cao-server.foreground.log"
+  mkdir -p "$(dirname "$LOG")"
+  nohup cao-server >>"$LOG" 2>&1 </dev/null &
+  echo "started cao-server, pid $!"
+  ```
+
+  Keep the pid: it is how step 12 stops this server and nothing else.
+
+Either way, wait for it the way the
+[restart snippet](snippets.md#restart-the-server-and-wait-for-health) does, trying once a
+second, and never with a fixed `sleep`:
+
+```bash
+PORT="${CAO_API_PORT:-9889}"
+UP=""
+for i in $(seq 1 30); do
+  if curl -sf --max-time 2 "http://127.0.0.1:${PORT}/health" >/dev/null; then UP=1; break; fi
+  sleep 1
+done
+[ -n "$UP" ] && curl -sf "http://127.0.0.1:${PORT}/health" || echo "no answer on port $PORT after 30 tries"
+```
+
+**What you should see:** one JSON object with `"status": "ok"`,
+`"service": "cli-agent-orchestrator"`, `"version"` equal to what `cao --version` printed, and
+`"terminal_backend": "tmux"`.
+
+- `no answer`: read the end of the server's log (option B's file, or the user's terminal)
+  and report it.
+- The server exits with `cao: another server (PID <pid>, port <port>, started <time>) already owns <CAO home>`:
+  a CAO server already uses this CAO home. Go back to step 1; don't stop that server.
+- `address already in use`: another program holds the port. Go back to step 1.
+- A different `"version"`: the server isn't this install. Step 7 shows which one it is.
+
+## 7. Check the server runs this install, and can find the provider
+
+Follow [Find the server's Python](snippets.md#find-the-servers-python). Keep the `ps` line.
+
+**What you should see:** the import succeeds, the last line prints the same path twice,
+and that path is step 4's path. Then the `cao` you'll type, and the server it talks to, are
+the same install.
+
+Now check the server's `PATH` finds the provider. For Claude Code the server answers that
+itself:
+
+```bash
+curl -sf "http://127.0.0.1:${CAO_API_PORT:-9889}/health" | python3 -c 'import json, sys; print("claude:", json.load(sys.stdin)["components"]["claude"])'
+```
+
+**What you should see**, for `claude_code`: `claude: ok`. For the other providers, follow the
+provider guide's [server and pane `PATH` check](providers.md#4-check-the-server-and-the-pane-find-the-same-cli),
+which needs the `PATH` the server started with: in option B that is this shell's `PATH`; in
+option A, ask the user to run `command -v <cli>` in the server's terminal before they start it.
+
+- `claude: unavailable` while `command -v claude` works in your shell: the server was
+  started with another `PATH`. A launch would wait about two minutes and then fail with
+  `cao-server refused the launch (500): Failed to create session: Claude Code initialization timed out after 60s`.
+  With the user's OK, stop the server (only if you started it: option B's pid), start it
+  again from a shell where the CLI resolves, and rerun the checks in step 6 and this step.
+
+## 8. Install the `code_supervisor` profile for that provider
+
+`code_supervisor` is the built-in supervisor. With the user's OK, install it for the provider
+from step 5:
+
+```bash
+PROVIDER='<claude_code | codex | kiro_cli>'
+cao install code_supervisor --provider "$PROVIDER"
+```
+
+**What you should see:**
+
+```text
+✓ Agent 'code_supervisor' installed successfully
+✓ Context file: <CAO home>/agent-context/code_supervisor.md
+```
+
+For `kiro_cli` there is a third line, `✓ kiro_cli agent: ~/.kiro/agents/code_supervisor.json`.
+Kiro reads that file, and the provider guide checks it in its
+[Kiro section](providers.md#kiro-cli-v2-kiro_cli).
+
+- `Error: Invalid value for '--provider': '<id>' is not one of ...`: the provider id isn't
+  exact. Use one of the three ids above.
+
+## 9. Launch with an explicit `--provider`
+
+**Always pass `--provider`.** Without it, CAO uses the profile's provider and then the default,
+`kiro_cli`. On a machine without Kiro that fails with:
+
+```text
+Error: cao-server refused the launch (400): Kiro engine 'v2' cannot start because 'kiro-cli' was not found. Install Kiro CLI or select another provider.
+```
+
+Launch from the project folder the agents should work in. CAO asks for confirmation after it
+prints the tool policy, and an agent's shell can't answer that prompt. So first show the user
+the policy with a run that stops at the prompt and creates nothing:
+
+```bash
+cd '<project folder>'
+cao launch --agents code_supervisor --provider "$PROVIDER" --headless --session-name first </dev/null
+```
+
+**What you should see:** `Agent 'code_supervisor' launching on <provider>:`, then the
+`Allowed:`, `Blocked:`, `Delegates:`, `Enforcement:` and `Directory:` lines, and finally
+`Proceed? [Y/n]: Error:` with exit status 1. No session exists yet (`cao session list`
+prints `No active sessions`). Show the user those lines.
+
+With the user's OK to that policy, launch for real. `--auto-approve` only answers that prompt.
+It doesn't change the policy:
+
+```bash
+cao launch --agents code_supervisor --provider "$PROVIDER" --headless --auto-approve --session-name first
+cao session list --json
+```
+
+**What you should see:** `Session created: cao-first` and `Terminal created: code_supervisor-<id>`;
+then a JSON list with `"session": "cao-first"`, `"provider"` set to your provider, and a
+`"status"` of `idle` (statuses are lowercase in JSON).
+
+- `waiting_user_answer`: the provider shows a prompt in the pane, almost always its sign-in
+  or a first-run question. Go to step 10 and have the user look. Don't type into it yourself.
+- `(500): Failed to create session: ... initialization timed out after 60s`: the CLI didn't
+  start in the pane. Rerun step 7's `PATH` check, and the provider guide's first run.
+- The user would rather work in the session than have it detached: they can run the same
+  launch without `--headless` and `--auto-approve` in their own terminal. It asks
+  `Proceed?`, then attaches.
+
+## 10. Attach, and check what reached the pane
+
+> **User step.** In a terminal of their own:
+>
+> ```bash
+> tmux attach -t cao-first
+> ```
+>
+> They should see the provider's prompt, not a sign-in screen. To leave without stopping
+> it: Ctrl-b, then d.
+
+The [web UI](../web-ui.md) at `http://localhost:9889` is the other way in, on an install from
+PyPI: the bundle ships in the released wheel. `web_ui/` is build output that git doesn't
+track, so an install built from source, such as the `@main` line in step 3, has no bundle,
+and `/` answers `404`. Use `tmux attach` there.
+
+**What you may check yourself:**
+
+```bash
+tmux has-session -t cao-first && echo "session is up"
+tmux show-environment -t cao-first | grep -v '^-' | cut -d= -f1 | sort
+```
+
+**What you should see:** `session is up`, then only variable **names** (the `cut` drops the
+values): `CAO_TERMINAL_ID`, `HOME`, `PATH`, `SHELL`, `TERM` and the others from the
+allowlist in step 2. A name the provider needs that isn't listed didn't reach the pane; the
+provider guide says which ones matter.
+
+Then confirm CAO's MCP tools reached the supervisor: follow the provider guide's
+[MCP tools check](providers.md#6-confirm-caos-mcp-tools-show-up).
+
+## 11. Smoke test
+
+Get the user's OK: this sends one prompt to the model.
+
+```bash
+cao session send cao-first "Reply with one line: the names of your tools that come from cao-mcp-server, comma-separated." --timeout 300
+cao session status cao-first --json
+```
+
+**What you should see:** a one-line reply that names `assign`, `handoff` and `send_message`.
+Then read it in a second place: the JSON's `"status"` is `completed` or `idle`, and its
+`"last_output"` holds the same reply. The user can see it in the attached pane too.
+
+- `Terminal ... is currently processing. Wait for it to finish before sending.`: wait,
+  then run the status command again.
+- A reply without `assign` and `handoff`: the supervisor has no CAO tools. Go to the provider
+  guide's MCP tools check.
+
+When both agree, CAO is installed and a supervisor answers.
+
+## 12. Stop, and undo
+
+Each of these stops something or removes files, so get the user's OK for each.
+
+1. **Stop the session:**
+
+   ```bash
+   cao shutdown --session cao-first
+   cao session list
+   ```
+
+   **What you should see:** `✓ Shutdown session 'cao-first'`, then `No active sessions`.
+
+2. **Stop the server.** Option A: the user presses Ctrl-C in its terminal. Option B: stop the
+   pid step 6 printed, only if it's still the process on the port:
+
+   ```bash
+   PORT="${CAO_API_PORT:-9889}"
+   PID="$(lsof -nP -iTCP:"$PORT" -sTCP:LISTEN -t | head -n 1)"
+   [ "$PID" = '<pid from step 6>' ] && kill "$PID" || echo "the listener is not the server you started: stop and ask"
+   ```
+
+   **What you should see:** nothing, and then step 1's `nothing answers on port 9889`.
+
+3. **Remove the profile and CAO** (only if the user wants CAO gone):
+
+   ```bash
+   uv tool uninstall cli-agent-orchestrator
+   ```
+
+   This removes the four commands. CAO's home folder (`~/.aws/cli-agent-orchestrator/`,
+   which holds its database, logs, memory and installed profiles) and, for Kiro,
+   `~/.kiro/agents/code_supervisor.json` stay. Deleting them is **the user's** call.
+
+These are **the user's** steps: removing uv, Python or tmux if step 2 installed them, undoing
+`uv tool update-shell`'s rc-file lines, and logging out of the provider.
+
+## Symptom → fix
+
+| Symptom | Likely cause | Fix |
+| --- | --- | --- |
+| `cao-server refused the launch (400): Kiro engine 'v2' cannot start because 'kiro-cli' was not found` | No `--provider`, so the default `kiro_cli` was used | Pass `--provider` (step 9) |
+| `(500): Failed to create session: Claude Code initialization timed out after 60s` after about two minutes | `claude` isn't on the server's `PATH`, or Claude Code is waiting at a first-run screen | Step 7's `/health` check; the provider guide's first run |
+| `Proceed? [Y/n]: Error:` and exit 1 | The launch confirm ran without a terminal to answer it | Expected in step 9's preview; pass `--auto-approve` only after the user's OK |
+| Status `waiting_user_answer` right after launch | A sign-in or first-run screen in the pane | Step 10: the user attaches and completes it |
+| `Failed to connect to cao-server` | The server isn't running, or runs on another port | Step 6; set `CAO_API_PORT` in this shell too if the user picked a port |
+| `command -v cao` empty, or two different `cao` paths | uv's bin folder isn't on the `PATH`, or another install comes first | Step 4 |
+| An agent can't see a key you exported | Only the step 2 allowlist reaches a pane | Use the CLI's own login (provider guide), or set it in the pane shell's rc file |
+| Every session gone at once | The terminal running `cao-server` was closed | Step 6, option B, or keep that terminal open |
+
+## FAQ
+
+**Can the agent do the whole thing?** Everything except the provider login, any `sudo`, the
+attach and the OKs.
+
+**What leaves this machine?** The installs download packages from PyPI (and from GitHub for
+the `@main` source). The smoke test sends one prompt to your provider. CAO itself listens on
+`127.0.0.1` only.
+
+**Why `--headless` and a session name?** So an agent can launch without a terminal of its
+own, and every later command names the same session. The user attaches in step 10.
+
+## Report to the user
+
+When done, tell the user in plain words: which CAO version and source were installed, the
+provider used, every check that passed, every user step they did, how the server is running
+(and that closing its terminal stops every session, for option A), and how to stop it and
+undo. Remind them to always pass `--provider` to `cao launch`, unless Kiro CLI is the
+provider they use.

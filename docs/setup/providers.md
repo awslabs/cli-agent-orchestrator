@@ -1,0 +1,472 @@
+---
+feature: providers
+title: Set up a provider for CAO
+applies_to: GET /health "components"."claude"; cao install --provider; cao launch --provider; cao session list --json; tmux list-panes; provider CLIs claude, codex and kiro-cli with the flags each section probes
+user_steps: [2, 3]
+consent_before: [1, 5, 7]
+touches: [provider CLI install, provider login files, CAO home, ~/.kiro/agents]
+undo: yes
+---
+
+# Set up a provider for CAO: a runbook an agent can follow
+
+This page is for the case where you ask your agent to "set up Claude Code (or Codex, or
+Kiro) for CAO". It is written so the agent can follow it step by step, and plain enough for
+you to read along. [Install CAO and launch a first supervisor](install.md) sends you here at
+its step 5. You can also use it on its own, to add a provider to a CAO that already runs.
+
+**Why a runbook.** Most of the ways a provider setup goes wrong are silent:
+
+- a provider that isn't logged in shows its sign-in screen inside CAO's pane, and that looks
+  like a hang until the launch times out;
+- `cao-server` looks for the CLI on **its own** `PATH`, and the pane runs it from a login
+  shell's `PATH`. A CLI your shell finds can be missing for either one;
+- a key exported in your shell doesn't reach the pane: only an allowlist of variables does;
+- an agent can start fine but without CAO's MCP tools, and then it can't `assign` or
+  `handoff` anything.
+
+Each step below ends with a check, so a failure shows up at that step.
+
+The steps are the same for every provider. The provider sections below give each step's
+exact commands: [Claude Code](#claude-code-claude_code), [Codex](#codex-codex) and
+[Kiro CLI v2](#kiro-cli-v2-kiro_cli). Hermes, Kimi and OpenCode come next, then Copilot,
+Cursor, Antigravity, Qwen, MiniMax, OMP and Grok; until then, use their own pages, linked from
+the [README](../../README.md#prerequisites). For how each provider behaves under CAO, see its
+page: [Claude Code](../claude-code.md), [Codex](../codex-cli.md), [Kiro CLI](../kiro-cli.md).
+This page only covers getting one set up.
+
+## Before you start
+
+- **The login is the user's.** It opens a browser or asks for a code or a key, so the agent
+  hands it over and waits (step 2).
+- **Prerequisites:** a CAO install that passes [install.md](install.md) step 4, and an
+  account for the provider. If either is missing, stop and ask.
+- **macOS or Linux.** On anything else, stop and ask.
+
+### Rules for the agent
+
+1. **Stop at the first failed check** and report it. Don't guess past a refusal.
+2. **Ask for the user's explicit OK before** installing a CLI (step 1), installing a profile
+   or launching (step 5), and every undo (step 7).
+3. **Logins, keys and consent are the user's.** Never type at their prompts or handle a
+   token. Hand them the exact command (steps 2 and 3).
+4. **Never print secrets.** No bare `env` or `printenv`, no echoed values, no `cat` of a key
+   file or of a provider's login file, no `cao env list`. Report variable names only.
+5. **Use exact names** from this page or from the user, never a short name you heard. The
+   provider ids are `claude_code`, `codex` and `kiro_cli`.
+6. **Ask one question at a time**, and don't ask again for something you already have.
+
+> **User step.** Marks a step you hand to the user. Wait for them to say it's done.
+
+**Check before use** marks a command this page can't verify offline (a vendor's install
+link, a screen inside the CLI). Check it against the vendor's current docs first.
+
+## The steps at a glance
+
+1. Install the CLI.
+2. Log in, outside CAO (the user's step).
+3. The first run, in a normal terminal (the user's step).
+4. Check the server and the pane find the same CLI.
+5. Launch under CAO.
+6. Confirm CAO's MCP tools show up.
+7. Undo, if needed.
+
+## 1. Install the CLI
+
+With the user's OK, install the CLI the provider section names. Then probe it: the version,
+and the flags CAO passes when it starts the CLI. The version alone can't tell you which
+flags a build has.
+
+**What you should see:** the provider section's version line, and every flag it lists.
+A missing flag means this build of the CLI is too old or too new for this CAO: report it
+and stop.
+
+## 2. Log in, outside CAO
+
+Log in in a normal terminal, never inside a CAO pane. Inside CAO, a sign-in screen just sits
+in the pane, and anyone who can attach to that pane (the web UI included) can see it.
+
+> **User step.** Give the user the login command from the provider section, to run in their
+> own terminal. Wait for them to say it's done.
+
+Prefer the CLI's own login over an exported key. The login is stored in a file under your
+home folder, which the pane reads like any other process. An exported key doesn't reach the
+pane: only the allowlist in [install.md step 2](install.md#2-install-the-prerequisites)
+does, and names starting `CLAUDE` or `CODEX_` are refused even with `cao launch --env`.
+
+**What you may check yourself:** the provider section's status command. It reports whether a
+login exists, never the token.
+
+## 3. The first run, in a normal terminal
+
+Every CLI asks questions the first time it runs: a theme, a trust prompt for the folder, an
+offer to switch to something new. CAO answers the few it knows; any other one blocks the
+pane until the launch times out.
+
+> **User step.** In the project folder the agents will work in, the user runs the CLI once
+> (the command is in the provider section), answers its first-run questions, sends one short
+> prompt, sees a reply, and exits.
+
+**What you should see:** the user reports a reply. Then the account works from that folder,
+and nothing is left to answer the first time.
+
+## 4. Check the server and the pane find the same CLI
+
+CAO looks for the CLI on `cao-server`'s `PATH`, then types the command into a new tmux pane.
+That pane runs a login shell, which reads your shell's startup files again and can change
+the `PATH` (tmux starts a login shell unless `default-command` is set). Both must find the
+same program.
+
+You need the `PATH` the server started with. If you started it from this shell, that's
+`$PATH`. If the user started it (a terminal, `launchd`, `systemd`), ask them for it: don't
+read the server's environment. Then:
+
+```bash
+CLI='<claude | codex | kiro-cli>'
+SERVER_PATH='<the PATH cao-server started with>'
+echo "default-command: [$(tmux show-options -gv default-command 2>/dev/null)]"   # [] means panes run a login shell
+PANE_SHELL="$(tmux show-options -gv default-shell 2>/dev/null || echo "$SHELL")"
+echo "server finds: $(env PATH="$SERVER_PATH" sh -c 'command -v "$1"' _ "$CLI")"
+echo "pane finds:   $(env PATH="$SERVER_PATH" "$PANE_SHELL" -lic "command -v $CLI" 2>/dev/null | tail -n 1)"
+```
+
+**What you should see:** `default-command: []`, and the same path after `server finds:` and
+`pane finds:`. Run the provider section's version command with that path to be sure it's the
+build you probed in step 1.
+
+- Nothing after `server finds:`: the server can't find the CLI. Restart the server from a
+  shell where it can (with the user's OK, following
+  [Restart the server and wait for `/health`](snippets.md#restart-the-server-and-wait-for-health)),
+  or ask the user to add the CLI's folder to the server's `PATH`.
+- Nothing, or a different path, after `pane finds:`: a startup file changes the `PATH` in the
+  pane. Show the user both paths; fixing their startup files is their call.
+- Something inside the brackets after `default-command:`: panes run that instead of a login
+  shell. Ask the user what it is.
+
+For Claude Code, the server also reports this itself in `/health` (see its section).
+
+## 5. Launch under CAO
+
+If you came from [install.md](install.md), go back to its step 8 now: it installs the profile
+and launches.
+
+On its own, with the user's OK, install the profile for this provider and launch it the same
+way, with an explicit `--provider`:
+
+```bash
+PROVIDER='<claude_code | codex | kiro_cli>'
+cao install code_supervisor --provider "$PROVIDER"
+cao launch --agents code_supervisor --provider "$PROVIDER" --headless --session-name "first-$PROVIDER" </dev/null
+```
+
+The launch stops at `Proceed? [Y/n]: Error:` after printing the tool policy, and creates
+nothing. Show the user the policy. With their OK, run it again with `--auto-approve`, and
+read the status:
+
+```bash
+cao launch --agents code_supervisor --provider "$PROVIDER" --headless --auto-approve --session-name "first-$PROVIDER"
+cao session list --json
+```
+
+**What you should see:** `Session created: cao-first-<provider>`, and in the JSON that
+session with `"provider"` set to yours and `"status": "idle"`.
+
+- `waiting_user_answer`: a prompt is open in the pane, a sign-in or a first-run question.
+  Steps 2 and 3 weren't finished. The user attaches (`tmux attach -t cao-first-<provider>`)
+  and looks; don't type into it yourself.
+- `initialization timed out after 60s`: go back to step 4.
+
+## 6. Confirm CAO's MCP tools show up
+
+`code_supervisor` gets CAO's tools from `cao-mcp-server`, which CAO adds to the CLI's MCP
+configuration at launch. For Claude Code and Codex, CAO points it at the server's own
+install (`utils/mcp_resolution.py`, `resolve_cao_mcp_command`), so the `PATH` doesn't matter
+there. For Kiro, `cao install` writes the path it finds on the `PATH` into the agent file.
+
+```bash
+SESSION="cao-first-$PROVIDER"     # or cao-first, if you came from install.md
+```
+
+First the check that needs no model call, from the provider section. It proves CAO handed
+the server to the CLI. Then the check that proves the agent can use it: ask it.
+
+```bash
+cao session send "$SESSION" "Reply with one line: the names of your tools that come from cao-mcp-server, comma-separated." --timeout 300
+```
+
+Get the user's OK first: this is one prompt to the model.
+
+**What you should see:** a reply that names `assign`, `handoff` and `send_message`. If they
+are missing, the provider section's no-model check says where it broke.
+
+## 7. Undo
+
+Each of these stops something or removes files, so get the user's OK.
+
+1. Stop the session: `cao shutdown --session "cao-first-$PROVIDER"`.
+   **What you should see:** `✓ Shutdown session 'cao-first-<provider>'`.
+2. Remove what `cao install` wrote for this provider, listed in its section.
+
+These are **the user's** steps: logging out of the provider (its section names the command),
+and uninstalling the CLI.
+
+---
+
+## Claude Code (`claude_code`)
+
+From [Claude Code](../claude-code.md) and `providers/claude_code.py`.
+
+**1. Install.** `npm install -g @anthropic-ai/claude-code` (needs Node and npm), or
+Anthropic's native installer (**check before use**: Anthropic's setup docs; download the
+script and let the user read it, never pipe it into a shell). Probe:
+
+```bash
+claude --version              # e.g. "2.1.332 (Claude Code)"
+claude --help | grep -o -- '--dangerously-skip-permissions\|--mcp-config\|--strict-mcp-config\|--disallowedTools' | sort -u
+```
+
+**What you should see:** a version line, and all four flags. CAO passes
+`--dangerously-skip-permissions` (or `--permission-mode` when the profile sets
+`permissionMode`), `--mcp-config` with `--strict-mcp-config`, and one `--disallowedTools`
+per blocked tool (`_build_claude_command`).
+
+**2. Log in** (user step). In their own terminal:
+
+```bash
+claude auth login       # or run `claude` and sign in on its first screen
+```
+
+[Claude Code](../claude-code.md) also names `claude setup-token`, which "Set[s] up a
+long-lived authentication token (requires Claude subscription)" (its `--help`). That token
+is the user's; the agent never sees it. If it ends up in an environment variable, note that
+names starting `CLAUDE` don't reach a CAO pane, apart from the six `CLAUDE_CODE_USE_*` and
+`CLAUDE_CODE_SKIP_*` flags. Those six, with the `AWS_*` variables, are what Claude Code on
+Amazon Bedrock uses, and they do reach it.
+
+**Check** (shows the state, not the token or the account):
+
+```bash
+claude auth status --json | python3 -c 'import json, sys; d = json.load(sys.stdin); print("loggedIn:", d.get("loggedIn"), "authMethod:", d.get("authMethod"))'
+```
+
+**What you should see:** `loggedIn: True` and an `authMethod` other than `none`.
+`loggedIn: False` (and exit status 1 from `claude auth status`) means step 2 isn't done.
+
+**3. First run** (user step): `claude` in the project folder. CAO starts Claude Code with
+`--dangerously-skip-permissions`, which skips the folder trust question, and answers the
+bypass-permissions and Bedrock model-upgrade dialogs itself (Claude Code page, "How CAO knows
+Claude Code has started"). Any other first-run question needs this run.
+
+**4. `PATH`.** Besides step 4's check, the server reports whether `claude` is on its `PATH`:
+
+```bash
+curl -sf "http://127.0.0.1:${CAO_API_PORT:-9889}/health" | python3 -c 'import json, sys; print("claude:", json.load(sys.stdin)["components"]["claude"])'
+```
+
+**What you should see:** `claude: ok`. `claude: unavailable` means a launch would fail after
+about two minutes with `Failed to create session: Claude Code initialization timed out after 60s`.
+
+**6. MCP tools, no model call.** CAO writes the MCP configuration for each Claude Code
+terminal to a file in CAO's home and deletes it when the terminal goes. Print only the server
+names in it:
+
+```bash
+TID="$(cao session list --json | python3 -c 'import json, sys; print(next(s["conductor"]["id"] for s in json.load(sys.stdin) if s["session"] == sys.argv[1]))' "$SESSION")"
+python3 - "${CAO_HOME_DIR:-$HOME/.aws/cli-agent-orchestrator}/tmp/$TID.mcp.json" <<'EOF'
+import json, sys
+print(sorted(json.load(open(sys.argv[1]))["mcpServers"]))  # names only; the entries carry env
+EOF
+```
+
+**What you should see:** a list that includes `'cao-mcp-server'`. In the pane, the user can
+also run `/mcp`, which lists `cao-mcp-server` as connected.
+
+**Silent failures.** A newer Claude Code whose spinner CAO doesn't match yet leaves the status
+stuck: compare `claude --version` with the Claude Code page's troubleshooting. Claude Code's
+own `SendMessage` and similar built-ins are removed from every restricted agent, so an answer
+never goes nowhere (Claude Code page, "Tool Restrictions").
+
+**7. Undo.** `cao install` writes no Claude Code file. Logging out (`claude auth logout`) is the
+user's.
+
+## Codex (`codex`)
+
+From [Codex CLI](../codex-cli.md) and `providers/codex.py`.
+
+**1. Install.** `npm install -g @openai/codex` (needs Node and npm). Probe:
+
+```bash
+codex --version               # e.g. "codex-cli 0.155.1"; CAO needs 0.150 or later
+codex --help | grep -o -- '--no-alt-screen\|--disable\|--dangerously-bypass-approvals-and-sandbox\|-c, --config' | sort -u
+```
+
+**What you should see:** a version of 0.150 or later, and all four flags. CAO passes
+`--no-alt-screen`, `--disable shell_snapshot`, `--yolo` (the short form of
+`--dangerously-bypass-approvals-and-sandbox`) unless the profile sets `codexProfile`, and one
+`-c` override per setting, MCP servers included (Codex CLI page, "Launch Flags" and "MCP
+Server Integration"). Before 0.150, Codex lacks the `omit_tools_from` key that keeps CAO's
+tools out of its deferred tool search, and a supervisor reports that `cao-mcp-server`
+"failed to start".
+
+**2. Log in** (user step). In their own terminal:
+
+```bash
+codex login                   # opens a browser
+codex login --device-auth     # on a machine without a browser: prints a code to enter elsewhere
+```
+
+`--device-auth` is the form [Remote CAO](../remote.md) uses. With an API key instead, the
+user runs `codex login --with-api-key`, which reads the key from stdin (its `--help`). An
+exported `OPENAI_API_KEY` doesn't reach a CAO pane, and `CODEX_*` names are refused by
+`cao launch --env`.
+
+**Check:**
+
+```bash
+codex login status
+```
+
+**What you should see:** exit status 0 and a line that isn't `Not logged in`. `Not logged in`
+(exit status 1) means step 2 isn't done.
+
+**3. First run** (user step): `codex` in the project folder. Launched under CAO without a
+login, Codex leaves its sign-in menu on screen, and CAO can't answer it: the status reads
+`waiting_user_answer`. That pane can be attached through the web UI, so do the login here,
+not there (Codex CLI page, security note).
+
+**4. `PATH`.** Step 4's check, with `CLI=codex`.
+
+**6. MCP tools, no model call.** CAO passes the MCP server as `-c mcp_servers.cao-mcp-server.*`
+overrides on Codex's command line. Find the Codex process under the pane's shell and print
+only the matching key names:
+
+```bash
+PANE_PID="$(tmux list-panes -t "$SESSION" -F '#{pane_pid}' | head -n 1)"
+for pid in $(pgrep -P "$PANE_PID"); do
+  ps -o args= -p "$pid" | grep -o 'mcp_servers\.cao-mcp-server\.[a-z_]*' | sort -u
+done
+```
+
+**What you should see:** lines such as `mcp_servers.cao-mcp-server.command`,
+`mcp_servers.cao-mcp-server.omit_tools_from` and `mcp_servers.cao-mcp-server.tool_timeout_sec`.
+`grep -o` prints only the key names, not the values on that command line. Nothing printed: the
+CLI in the pane isn't the one CAO started (go back to step 4). In the pane, the user can also
+run `/mcp` (**check before use**: Codex's slash commands).
+
+**Silent failures.** Model ids depend on the login (Codex CLI page). `--yolo` makes Codex's
+own sandbox settings inert; to contain a worker, see that page's `codexProfile` and
+`use_worktree` notes.
+
+**7. Undo.** `cao install` writes no Codex file. Logging out (`codex logout`) is the user's.
+
+## Kiro CLI v2 (`kiro_cli`)
+
+From [Kiro CLI](../kiro-cli.md), `providers/kiro_cli.py` and `providers/kiro_capabilities.py`.
+This is the v2 engine, CAO's default. The v3 engine is a preview with its own guide on the
+roadmap; don't follow Kiro's offer to switch.
+
+**1. Install.** Follow Kiro's instructions (**check before use**:
+<https://kiro.dev/docs/getting-started/installation/>). Probe the way CAO does before every
+launch, with `kiro-cli --help` and `kiro-cli chat --help` (`kiro_capabilities.py`):
+
+```bash
+kiro-cli --version            # e.g. "kiro-cli 3.5.0"
+kiro-cli chat --help </dev/null | grep -o -- '--agent-engine\|--trust-all-tools' | sort -u
+```
+
+**What you should see:** a version line, `--agent-engine` and `--trust-all-tools`. CAO runs
+`kiro-cli chat --agent-engine v2 --trust-all-tools [--model <m>] --agent <name>` (Kiro CLI
+page, "Launch Command"). Without `--agent-engine`, CAO refuses the v2 launch.
+
+**2. Log in** (user step). In their own terminal:
+
+```bash
+kiro-cli login                # its --help lists --license (free or pro), --identity-provider, --region and --social
+```
+
+**Check:**
+
+```bash
+kiro-cli whoami
+```
+
+**What you should see:** exit status 0 and a line that says the user is logged in. `Not logged in`
+(exit status 1) means step 2 isn't done. CAO's own end-to-end tests use the same check
+(`test/e2e/conftest.py`).
+
+**3. First run** (user step): `kiro-cli chat` in the project folder.
+
+**4. `PATH`.** Step 4's check, with `CLI=kiro-cli`. Without `kiro-cli` on the server's `PATH`,
+the launch is refused at once with
+`Kiro engine 'v2' cannot start because 'kiro-cli' was not found. Install Kiro CLI or select another provider.`
+
+**5. The agent file.** Kiro can't launch without an installed agent, so `cao install` writes
+one: `✓ kiro_cli agent: ~/.kiro/agents/code_supervisor.json`. Check that `CAO_AGENTS_DIR` and
+`KIRO_HOME` are unset (names only), then read the file's MCP entries:
+
+```bash
+env | cut -d= -f1 | grep -x 'CAO_AGENTS_DIR\|KIRO_HOME' || echo "neither is set"
+python3 - "$HOME/.kiro/agents/code_supervisor.json" <<'EOF'
+import json, os, sys
+spec = json.load(open(sys.argv[1]))
+print("servers:", sorted(spec["mcpServers"]))
+print("command:", os.path.realpath(spec["mcpServers"]["cao-mcp-server"]["command"]))
+print("tools:", spec["tools"])
+EOF
+echo "install: $(readlink -f "$(uv tool dir --bin)/cao-mcp-server")"
+```
+
+**What you should see:** `neither is set`; `servers:` includes `cao-mcp-server`; `command:`
+and `install:` print the same path (CAO writes the `cao-mcp-server` it finds on the `PATH`
+when you run `cao install`); `tools:` includes `@cao-mcp-server`.
+
+- A `command:` from another install: `cao install` ran from a shell whose `PATH` found
+  another CAO. Fix the `PATH` ([install.md step 4](install.md#4-check-the-cao-on-your-path-is-the-one-you-installed)),
+  then install again.
+- A `.kiro/agents/code_supervisor.json` in the project folder wins over the installed one
+  (Kiro CLI page, troubleshooting 7). Check with `ls .kiro/agents 2>/dev/null` there, and ask
+  the user before launching if it's present.
+
+**6. MCP tools, no model call.** Step 5's agent file is that check. Never add `--legacy-ui`,
+in a wrapper script or anywhere else: it selects Kiro's v1 engine, which gives the agent no
+MCP tools while the log still says `✓ cao-mcp-server loaded` (Kiro CLI page, troubleshooting 6).
+
+**Silent failures.** CAO refuses a launch where Kiro started another agent
+(`agent "<name>" not found, using "kiro_default"`), with `Kiro agent '<name>' was not found`
+or `Kiro started agent 'kiro_default' instead of '<name>'`. The fix is
+`cao install <name> --provider kiro_cli` (Kiro CLI page, troubleshooting 7). In a workflow
+step, Kiro can stop at an interactive prompt ([Workflows](../workflows.md)).
+
+**7. Undo.** With the user's OK, remove `~/.kiro/agents/code_supervisor.json` if this setup
+created it. Logging out (`kiro-cli logout`) is the user's.
+
+---
+
+## Symptom → fix
+
+| Symptom | Likely cause | Fix |
+| --- | --- | --- |
+| Status `waiting_user_answer` right after launch | A sign-in or first-run screen in the pane | Steps 2 and 3, in a normal terminal |
+| `initialization timed out after 60s` | The CLI isn't on the server's or the pane's `PATH`, or it waits at a first-run question | Steps 4 and 3 |
+| `claude: unavailable` in `/health` | `claude` isn't on the server's `PATH` | Claude Code, step 4 |
+| `Kiro engine 'v2' cannot start because 'kiro-cli' was not found` | No `kiro-cli` on the server's `PATH`, or no `--provider` given | Pass `--provider`, or Kiro step 4 |
+| A supervisor says `cao-mcp-server` failed to start, on Codex | Codex older than 0.150 | Codex step 1 |
+| A Kiro agent says it has no `assign` or `handoff` tool | `--legacy-ui` reached the command line (v1 engine) | Kiro step 6 |
+| An agent can't see an exported key | Only the allowlist reaches a pane | Step 2: use the CLI's own login |
+| `--env key '<name>' uses a blocked prefix (CLAUDE, CODEX_, __MISE_) reserved for provider env` | `cao launch --env` refuses those names | Use the CLI's own login |
+
+## FAQ
+
+**Can the agent do the whole thing?** Everything except the login, the first run and the OKs.
+
+**What leaves this machine?** The CLI install, the login (between the user and the provider),
+and the prompts the agents send to the provider.
+
+**Why log in outside CAO?** Inside CAO the sign-in screen waits in a pane nobody is watching,
+and that pane can be attached from the web UI.
+
+## Report to the user
+
+When done, tell the user in plain words: the provider and CLI version, every check that
+passed, the steps they did (login and first run), and that the CLI must stay on the server's
+`PATH`: after a CLI upgrade that moves it, run step 4 again.
