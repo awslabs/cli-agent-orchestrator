@@ -339,6 +339,9 @@ if ENABLE_WORKING_DIRECTORY:
     ) -> HandoffResult:
         """Hand off a task to another agent via CAO terminal and wait for completion.
 
+        When memory.receipt.enabled is on, the result includes content-free
+        memory_written entries for successful stores by this worker.
+
         Optionally supply description: a short phrase for the operator identifying
         the child responsibility (64 Unicode code points, truncated on creation).
 
@@ -466,6 +469,9 @@ else:
     ) -> HandoffResult:
         """Hand off a task to another agent via CAO terminal and wait for completion.
 
+        When memory.receipt.enabled is on, the result includes content-free
+        memory_written entries for successful stores by this worker.
+
         Optionally supply description: a short phrase for the operator identifying
         the child responsibility (64 Unicode code points, truncated on creation).
 
@@ -566,6 +572,10 @@ Example message: "Analyze the logs. When done, send results back to terminal ee3
 - Directory must exist and be accessible"""
 
     desc += """
+When memory.receipt.enabled is on, the one existing supervisor-visible reply
+or auto-forward includes a server-generated, content-free memory_written block;
+the assignment response itself is sent before worker writes exist.
+
 
 ## Model
 
@@ -1016,7 +1026,11 @@ async def send_message(
 async def complete_assignment(
     message: str = Field(description="Final result to deliver to the assigning supervisor"),
 ) -> Dict[str, Any]:
-    """Deliver an elastic worker's final result, then release the worker itself."""
+    """Deliver an elastic worker's final result, then release the worker itself.
+
+    With memory.receipt.enabled, return memory_written and append the content-free
+    server receipt to this one delivered result before releasing the worker.
+    """
     worker_id = os.environ.get("CAO_ELASTIC_WORKER_ID", "").strip()
     broker_url = os.environ.get("CAO_ELASTIC_BROKER_URL", "").strip().rstrip("/")
     release_token = os.environ.get("CAO_ELASTIC_RELEASE_TOKEN", "").strip()
@@ -1026,7 +1040,28 @@ async def complete_assignment(
             "error": "complete_assignment is only available inside an elastic worker",
         }
 
-    delivered = _send_message_impl(None, message)
+    receipt = None
+    from cli_agent_orchestrator.services.settings_service import is_memory_receipt_enabled
+
+    if is_memory_receipt_enabled():
+        from cli_agent_orchestrator.services.memory_write_receipt import (
+            append_receipt_block,
+            read_receipt,
+        )
+
+        source_terminal_id = _current_terminal_id()
+        if not source_terminal_id:
+            return {"success": False, "error_kind": "memory_receipt_unavailable"}
+        try:
+            receipt = await asyncio.to_thread(read_receipt, source_terminal_id)
+            message = append_receipt_block(message, receipt)
+        except Exception:
+            return {"success": False, "error_kind": "memory_receipt_unavailable"}
+    delivered = (
+        _send_message_impl(None, message, server_receipt=True)
+        if receipt is not None
+        else _send_message_impl(None, message)
+    )
     if delivered.get("delivery") == "uncertain":
         # The result may already be with the supervisor: releasing would end the
         # worker on a result nobody saw, and a blind resend could deliver it twice.
@@ -1063,6 +1098,7 @@ async def complete_assignment(
         "delivered": delivered,
         "worker_id": worker_id,
         "release_scheduled": True,
+        **({"memory_written": receipt} if receipt is not None else {}),
     }
 
 
@@ -1280,6 +1316,7 @@ def get_handoff_result(
             "terminal_id": data.get("terminal_id"),
             "last_message": data.get("last_message"),
             "error_message": data.get("error_message"),
+            **({"memory_written": data["memory_written"]} if "memory_written" in data else {}),
         }
     except requests.HTTPError as e:
         if e.response is not None and e.response.status_code == 404:

@@ -334,6 +334,20 @@ class MemoryBriefingRecordModel(Base):
     created_at = Column(UTCDateTime, nullable=False, default=_utcnow)
 
 
+class MemoryWriteEventModel(Base):
+    """Content-free, source-terminal-bound successful memory store event."""
+
+    __tablename__ = "memory_write_events"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    terminal_id = Column(String, nullable=False, index=True)
+    key = Column(String, nullable=False)
+    scope = Column(String, nullable=False)
+    op = Column(String, nullable=False)
+    undo = Column(String, nullable=True)
+    created_at = Column(UTCDateTime, nullable=False, default=_utcnow)
+
+
 class KeptTerminalModel(Base):
     """A finished child terminal CAO is keeping instead of tearing down (#1225).
 
@@ -1296,6 +1310,7 @@ class HandoffResultModel(Base):
     terminal_id = Column(String, nullable=True)
     last_message = Column(Text, nullable=True)
     error_message = Column(Text, nullable=True)
+    memory_written = Column(Text, nullable=True)
     created_at = Column(DateTime(timezone=True), default=_utcnow)
     updated_at = Column(DateTime(timezone=True), default=_utcnow, onupdate=_utcnow)
 
@@ -1421,6 +1436,19 @@ def init_db() -> None:
     # Appended LAST (reply-delivery-failure). Three additive columns on inbox and
     # delegation_edges, no backfill, so registry order is immaterial here too.
     _migrate_delivery_failure_columns()
+    _migrate_handoff_memory_written()
+
+
+def _migrate_handoff_memory_written() -> None:
+    """Add the optional frozen receipt to older durable handoff rows."""
+    import sqlite3
+
+    from cli_agent_orchestrator.constants import DATABASE_FILE
+
+    with closing_transaction(sqlite3.connect(str(DATABASE_FILE))) as conn:
+        columns = {row[1] for row in conn.execute("PRAGMA table_info(handoff_results)")}
+        if "memory_written" not in columns:
+            conn.execute("ALTER TABLE handoff_results ADD COLUMN memory_written TEXT")
 
 
 def _restrict_db_file_permissions() -> None:
@@ -4089,6 +4117,24 @@ def create_inbox_message(
     with SessionLocal() as db:
         if not db.query(TerminalModel).filter(TerminalModel.id == receiver_id).first():
             raise ValueError(f"Terminal '{receiver_id}' not found")
+        from cli_agent_orchestrator.services.settings_service import is_memory_receipt_enabled
+
+        if is_memory_receipt_enabled() and (
+            db.query(DelegationEdgeModel.id)
+            .filter(
+                DelegationEdgeModel.worker_id == sender_id,
+                DelegationEdgeModel.caller_id == receiver_id,
+                DelegationEdgeModel.state == EdgeState.OPEN.value,
+            )
+            .first()
+            and db.query(TerminalModel.id).filter(TerminalModel.id == sender_id).first()
+        ):
+            from cli_agent_orchestrator.services.memory_write_receipt import (
+                append_receipt_block,
+                receipt_in_session,
+            )
+
+            message = append_receipt_block(message, receipt_in_session(db, sender_id))
         inbox_msg = InboxModel(
             sender_id=sender_id,
             receiver_id=receiver_id,
@@ -4266,6 +4312,7 @@ def upsert_handoff_result(
     terminal_id: Optional[str] = None,
     last_message: Optional[str] = None,
     error_message: Optional[str] = None,
+    memory_written: Optional[List[Dict[str, str]]] = None,
 ) -> None:
     """Create or update the durable record for a handoff step (issue #447).
 
@@ -4298,6 +4345,7 @@ def upsert_handoff_result(
                 terminal_id=terminal_id,
                 last_message=last_message,
                 error_message=error_message,
+                memory_written=_json.dumps(memory_written) if memory_written is not None else None,
                 created_at=now,
                 updated_at=now,
             )
@@ -4310,6 +4358,8 @@ def upsert_handoff_result(
                 row.last_message = last_message
             if error_message is not None:
                 row.error_message = error_message
+            if memory_written is not None:
+                row.memory_written = _json.dumps(memory_written)
             row.updated_at = now
         db.commit()
 
@@ -4320,7 +4370,7 @@ def get_handoff_result(job_id: str) -> Optional[dict]:
         row = db.query(HandoffResultModel).filter(HandoffResultModel.job_id == job_id).first()
         if row is None:
             return None
-        return {
+        result = {
             "job_id": row.job_id,
             "state": row.state,
             "terminal_id": row.terminal_id,
@@ -4329,6 +4379,9 @@ def get_handoff_result(job_id: str) -> Optional[dict]:
             "created_at": row.created_at,
             "updated_at": row.updated_at,
         }
+        if row.memory_written is not None:
+            result["memory_written"] = _json.loads(row.memory_written)
+        return result
 
 
 def delete_old_handoff_results(cutoff: datetime) -> int:

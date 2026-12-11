@@ -900,6 +900,9 @@ class RunStepResponse(BaseModel):
     )
     last_message: str
     memory_briefing: Optional[dict] = Field(default=None, exclude_if=lambda value: value is None)
+    memory_written: Optional[list[dict[str, str]]] = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     status: str
     torn_down: bool = Field(
         default=False,
@@ -7010,6 +7013,7 @@ async def run_step(
             # False for a kept worker: it was not torn down (#1203 / #1225).
             torn_down=result.torn_down,
             memory_briefing=result.memory_briefing,
+            memory_written=result.memory_written,
             kept_until=keep_outcome.kept_until if keep_outcome.kept else None,
             keep_note=keep_outcome.note,
         )

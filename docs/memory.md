@@ -57,6 +57,34 @@ Without an explicit pack, API responses omit `memory_briefing`.
 The `memory.enabled` switch takes precedence. Remote placement and remote
 memory owners do not support a pack.
 
+## Worker write receipts
+
+Run `cao config set memory.receipt.enabled true` to opt in (default: `false`).
+When a worker calls the existing `memory_store` tool, CAO persists a
+content-free event under that worker's terminal ID after the memory write.
+The successful `handoff` result and timed-out `get_handoff_result` retrieval
+carry `memory_written: [{"key": "...", "scope": "...", "op": "created"}]`;
+`op` may be `created`, `updated`, or `superseded`. A same-key supersede
+includes the exact version-pinned `undo` hint when available. The receipt
+never includes the note body, tags, file path, or scope ID.
+
+Ordinary `assign` returns at launch, before any worker writes exist. Its
+supervisor instead sees the receipt in a server-generated `[CAO memory receipt]`
+block on the **existing** reply or auto-forward message. An elastic worker's
+`complete_assignment` result also carries `memory_written` and delivers the
+same block with its one supervisor result. CAO escapes worker text that looks
+like a receipt delimiter; a worker's own reply cannot close the server block.
+No second message or mid-task notice is sent, and disabling the setting leaves
+the original result shape intact. This switch never grants `memory_store` to a
+worker whose tool allowlist excludes it.
+
+If the memory itself is durably saved but the required receipt/metadata
+transaction fails, `memory_store` returns `success=false` with
+`error_kind="memory_receipt_partial_write"` and `partial_write` repair details;
+it does not falsely claim an empty successful receipt. A vault write whose
+receipt cannot be persisted returns the same outcome. Restore a superseded
+note with the existing `memory_restore` tool and its pinned `undo` hint.
+
 ## How It Works
 
 1. **Agent stores a memory** via `memory_store` MCP tool during a session

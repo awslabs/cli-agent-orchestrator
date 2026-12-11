@@ -307,6 +307,9 @@ class AgentStepResult(BaseModel):
     memory_briefing: Optional[dict[str, Any]] = Field(
         default=None, exclude_if=lambda value: value is None
     )
+    memory_written: Optional[list[dict[str, str]]] = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     last_message: str
     status: TerminalStatus
     # True only when run_agent_step itself deleted the worker terminal it created

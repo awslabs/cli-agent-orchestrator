@@ -910,6 +910,13 @@ async def run_agent_step(
     # is the only other place this result lives, so a crash during teardown
     # must not be able to lose it. Off the loop (sqlite I/O); best-effort — a
     # write failure must not turn a successful step into a reported failure.
+    memory_written = None
+    from cli_agent_orchestrator.services.settings_service import is_memory_receipt_enabled
+
+    if is_memory_receipt_enabled():
+        from cli_agent_orchestrator.services.memory_write_receipt import read_receipt
+
+        memory_written = await asyncio.to_thread(read_receipt, terminal_id)
     if job_id:
         try:
             await asyncio.to_thread(
@@ -918,6 +925,7 @@ async def run_agent_step(
                 "completed",
                 terminal_id=terminal_id,
                 last_message=last_message,
+                memory_written=memory_written,
             )
         except Exception:  # noqa: BLE001 — persistence is best-effort; step already succeeded
             # Prefix only, never the whole id -- job_id is the sole retrieval
@@ -956,6 +964,7 @@ async def run_agent_step(
         status=TerminalStatus.COMPLETED,
         torn_down=torn_down,
         memory_briefing=memory_briefing,
+        memory_written=memory_written,
     )
 
 
