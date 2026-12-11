@@ -2230,6 +2230,7 @@ app.add_middleware(
 
 @app.exception_handler(SchemaError)
 async def _schema_refused(request: Request, exc: SchemaError) -> JSONResponse:
+    logger.error("schema refused %s %s: %s", request.method, request.url.path, exc)
     return JSONResponse(
         status_code=status.HTTP_503_SERVICE_UNAVAILABLE, content={"detail": str(exc)}
     )
