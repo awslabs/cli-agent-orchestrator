@@ -141,27 +141,31 @@ and moves.
 
 **scope_id resolution.** `global` and `federated` need no id (`scope_id=None`). Every
 other scope requires a resolvable id, taken from the terminal's context — `project` from
-`realpath(cwd)`, `session` from `session_name`, `agent` from `agent_profile`. If a
-non-`global`/non-`federated` store can't resolve an id, it raises `ValueError` rather
+`realpath(cwd)`, `session` from `session_name`, `agent` from `agent_profile`
+(or `role.<family>` when `memory.role_family.enabled` and the local profile opts in).
+If a non-`global`/non-`federated` store can't resolve an id, it raises `ValueError` rather
 than writing to the wrong place.
 
-`memory.role_family.enabled` is a boolean, **off by default**. With it enabled,
-local ephemeral helpers use `role.<memory_family>` for agent scope; when the
-optional `memory_family` is omitted, they use `role.<purpose>`. An installed
-profile may join a family by declaring `memory: {family: builder}` in its
-frontmatter. Family names use the same 3–32-character lowercase/underscore
-grammar as ephemeral purposes. Installed profiles without that opt-in keep
-their own scope; no installed-profile name can normalize to a `role.` family
-scope ID. A corrupt ephemeral spec also has no agent scope. Family sharing is
-confined to one CAO home: remote memory requests are resolved against the memory
-owner's local registry; a remote helper's own spec is never consulted. Any agent
-that may create helpers on this home can choose any family, including an installed
-profile's opted-in family. `cao memory promote <profile>` does not see an opted-in
-profile's family lessons. Profile names differing only in case already share a
-directory on case-insensitive filesystems. Session-scope isolation is unchanged.
-Turning the setting off restores the old scope IDs without deleting notes.
-A `memory_family` supplied while off is stored in the spec but changes neither
-the scope nor the first-message prompt.
+Run `cao config set memory.role_family.enabled true` to opt in; it is **off by
+default**. Local ephemeral helpers then use `role.<memory_family>` for agent
+scope, or `role.<purpose>` when `memory_family` is omitted. Installed profiles
+may join by declaring `memory: {family: builder}` in frontmatter.
+
+- Family names follow the same 3–32-character lowercase/underscore grammar as
+  ephemeral purposes. Installed profiles without `memory.family` keep their own
+  scope; no installed-profile name can normalize to a `role.` family scope ID.
+- A corrupt ephemeral spec has no agent scope. Family sharing stays within one
+  CAO home: remote memory requests use the memory owner's local registry, not
+  the remote helper's spec. Helper prompt guidance is omitted when a remote
+  memory owner is configured.
+- Any helper creator can choose an opted-in installed profile's family, even
+  without the `store_lesson` capability. That helper's
+  `memory_store(scope="agent", memory_type="feedback")` writes to the same
+  family scope, bypassing the cross-agent `store_lesson` capability gate.
+- `cao memory promote <profile>` does not see family lessons for an opted-in
+  installed profile. Session-scope isolation is unchanged. Turning the setting
+  off restores old scope IDs without deleting notes. A `memory_family` supplied
+  while off stays in the spec but changes neither scope nor first-message prompt.
 
 > **Note:** `session` and `agent` scopes are stored *under* the `global` container,
 > nested by their `scope_id`. Only `project` and `federated` get their own top-level
@@ -241,7 +245,7 @@ memory_store(
   key="auth-decision",
 )
 
-# agent — scope_id = agent_profile, from the terminal context
+# agent — scope_id = agent_profile, or role.<family> when memory.role_family.enabled
 memory_store(
   content="As the reviewer, always check for missing error handling first",
   scope="agent",
@@ -266,7 +270,7 @@ memory_store(
 | `federated` | nothing |
 | `project` | `cwd` → hashed to `project_id` (or `CAO_PROJECT_ID` / git remote override) |
 | `session` | `session_name` |
-| `agent` | `agent_profile` |
+| `agent` | `agent_profile` (or `role.<family>` when `memory.role_family.enabled`) |
 
 ### `memory_recall`
 
@@ -1077,7 +1081,7 @@ surfaces stored memories back into later sessions automatically.
 │       │   └── {session_name}/
 │       │       └── {key}.md
 │       └── agent/
-│           └── {agent_profile}/
+│           └── {agent_profile or role.<family> when memory.role_family.enabled}/
 │               └── {key}.md
 ├── {project_id}/                 # e.g. 14ae6bda7bac (sha256(realpath(cwd))[:12])
 │   └── wiki/

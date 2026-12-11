@@ -74,6 +74,11 @@ the assign/handoff result. A missing or inaccessible key reports the same
 
 ## What usually lies
 
+- **Symptom:** A helper's family note is not visible to another helper.
+  **Cause:** Role families are off by default or remote memory is configured.
+  **Fix:** Set `memory.role_family.enabled=true` on the local memory owner and
+  use the same family for both helpers; remote memory resolves its own registry.
+
 - **Symptom:** The worker receives no briefing hooks. **Cause:** Briefing is
   disabled, the pack was omitted, or no eligible worker-visible note matched.
   **Fix:** Enable `memory.briefing.enabled`, pass `memory={"keys": [...]}` on a
