@@ -307,6 +307,7 @@ async def map_entities(
     limit: int = 20,
     terminal_context: Optional[dict[str, Any]] = None,
 ) -> dict[str, Any]:
+    deadline = time.monotonic() + _MAP_SCAN_TIMEOUT
     return await asyncio.to_thread(
         _map_entities_sync,
         service,
@@ -315,6 +316,7 @@ async def map_entities(
         kind=kind,
         limit=limit,
         terminal_context=terminal_context,
+        deadline=deadline,
     )
 
 
@@ -326,6 +328,7 @@ def _map_entities_sync(
     kind: Optional[str],
     limit: int,
     terminal_context: Optional[dict[str, Any]],
+    deadline: float,
 ) -> dict[str, Any]:
     enabled, aliases = configuration()
     if not enabled:
@@ -397,7 +400,6 @@ def _map_entities_sync(
         and (terminal_context or {}).get("agent_profile") != MEMORY_MANAGER_PROFILE
         and not is_memory_lifecycle_enabled()
     )
-    deadline = time.monotonic() + _MAP_SCAN_TIMEOUT
     with service._get_db_session() as db:
         ensure_tables(db)
         try:
@@ -503,6 +505,9 @@ def _map_entities_sync(
                     else None
                 )
             else:
+                if time.monotonic() >= deadline:
+                    scanned_rows -= 1
+                    break
                 candidate = asyncio.run(
                     service.read_exact_key(
                         row["key"],
@@ -599,6 +604,8 @@ def _map_entities_sync(
         else:
             hub_scopes = {}
         for hub_scope, hub_scope_id in hub_scopes:
+            if not (fast_policy and receipts_empty) and time.monotonic() >= deadline:
+                break
             if fast_policy and receipts_empty and hub_scope in source_cache:
                 search_dirs, bindings, _, _ = source_cache[hub_scope]
                 if not bindings and not any(
