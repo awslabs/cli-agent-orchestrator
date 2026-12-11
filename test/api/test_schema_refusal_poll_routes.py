@@ -63,11 +63,22 @@ def _wrap_db_read(result, *, wrapped=False):
             "/terminals/abcd1234",
             main.terminal_service,
             "get_terminal",
-            {"id": "abcd1234", "name": "test", "provider": "claude_code", "session_name": "cao-test"},
+            {
+                "id": "abcd1234",
+                "name": "test",
+                "provider": "claude_code",
+                "session_name": "cao-test",
+            },
             True,
         ),
         ("/terminals/abcd1234/output", main.terminal_service, "get_output", "", True),
-        ("/terminals/abcd1234/output/range?offset=0&length=1", main.terminal_service, "read_output_range", "", True),
+        (
+            "/terminals/abcd1234/output/range?offset=0&length=1",
+            main.terminal_service,
+            "read_output_range",
+            "",
+            True,
+        ),
     ],
 )
 def test_poll_route_refuses_future_database(
@@ -84,4 +95,3 @@ def test_poll_route_refuses_future_database(
     response = client.get(path)
     assert response.status_code == 503
     assert "restart this process" in response.json()["detail"]
-
