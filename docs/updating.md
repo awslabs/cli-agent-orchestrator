@@ -66,18 +66,34 @@ recorded migration history, this binary's HEAD and pending steps, the last
 recorded server and migration lock holders, and snapshot sizes. Lock-file
 records may be stale even when their PID is alive; PID liveness does not prove
 the lock is held. A missing database reports
-`no database yet`. For machine-readable output, `cao db status --json` returns
-a JSON object with `path` (string), `classification` (one of `no database yet`,
-`fresh`, `legacy`, `vN`, `too new`, `foreign`, `unreadable`, `interrupted (rerunnable: the next
-start re-runs it)` or `interrupted (not rerunnable: restore from the backup)`), `records` (array
-of objects with `version`, `name`, `state`, `cao_version`, `started_at`,
-`applied_at`, `backup_path`), `head` (integer), `pending` (array of objects
-with `version` and `name`), `server_lock_holder` (object with `pid`, `port`,
-`started_at`, `version`, or null), `migration_lock_holder` (last recorded lock-file
-text or null), `server_lock_alive` and `migration_lock_alive` (PID liveness
-booleans or null), `error` (diagnostic string or null), and `backups`
-(snapshots newest first, then ignored entries; objects with `path`, `size` in
-bytes, `mtime_ns`, `snapshot` boolean and the embedded `timestamp` or null).
+`no database yet`. For machine-readable output, `cao db status --json` returns:
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `path` | string | Database file path. |
+| `classification` | string | Schema or diagnostic state (values below). |
+| `records` | array of objects | Migration records with `version`, `name`, `state`, `cao_version`, `started_at`, `applied_at`, and `backup_path`. |
+| `head` | integer | Latest migration version known to this binary. |
+| `pending` | array of objects | Pending steps with `version` and `name`. |
+| `server_lock_holder` | object or null | Last recorded server holder: `pid`, `port`, `started_at`, `version`. |
+| `server_lock_alive` | boolean or null | Recorded server PID liveness, or null when unknown. |
+| `migration_lock_holder` | string or null | Last recorded migration lock-file text. |
+| `migration_lock_alive` | boolean or null | Recorded migration PID liveness, or null when unknown. |
+| `backups` | array of objects | Snapshots newest first, then ignored entries; each has `path`, `size` (bytes), `mtime_ns`, `snapshot` (boolean), and `timestamp` (string or null). |
+| `error` | string or null | Diagnostic error, if any. |
+
+`classification` values:
+
+- `no database yet`: database file is missing.
+- `fresh`: database has no schema yet.
+- `legacy`: recognised schema without a migration record.
+- `vN`: recorded migration version N.
+- `too new`: database version is newer than this binary.
+- `foreign`: unrecognised schema or malformed migration records.
+- `unreadable`: database could not be read (including retryable SQLite errors).
+- `interrupted (rerunnable: the next start re-runs it)`: a started step can be retried.
+- `interrupted (not rerunnable: restore from the backup)`: restore is required.
+
 This is diagnostic output, not a compatibility check:
 even an incompatible schema is reported rather than upgraded or refused.
 

@@ -5,6 +5,7 @@ import json
 import os
 import sqlite3
 from contextlib import contextmanager
+from pathlib import Path
 
 import pytest
 from click.testing import CliRunner
@@ -160,6 +161,17 @@ def test_status_keeps_retryable_sqlite_failure_unreadable(db_path, monkeypatch):
     data = json.loads(result.output)
     assert data["classification"] == "unreadable"
     assert "retry when SQLite is available" in data["error"]
+
+
+def test_status_json_documentation_lists_fields_and_classifications():
+    docs = (Path(__file__).parents[2] / "docs" / "updating.md").read_text()
+    for field in (
+        "path", "classification", "records", "head", "pending", "server_lock_holder",
+        "server_lock_alive", "migration_lock_holder", "migration_lock_alive", "backups", "error",
+    ):
+        assert f"| `{field}` |" in docs
+    for classification in ("no database yet", "fresh", "legacy", "vN", "too new", "foreign", "unreadable"):
+        assert f"- `{classification}`" in docs
 
 
 def test_status_labels_stale_lock_records(db_path, monkeypatch):
