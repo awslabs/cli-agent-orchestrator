@@ -19,6 +19,9 @@
   Its rolling buffer can reset on input or truncate older bytes; the live terminal
   remains available separately (`src/cli_agent_orchestrator/services/terminal_service.py:6921`,
   `web/src/components/mobile/AgentDetail.tsx:82`).
+- In the live terminal, a one-finger vertical swipe sends line-sized wheel events
+  through xterm, so tmux mouse mode can scroll its history. Taps still focus the
+  keyboard; desktop wheel input and terminal resizing are unchanged.
 - `status_generation` versions the terminal status, but two different prompts
   can share a generation. The phone sends the digest of the server's recent
   output and output generation, plus the server run ID from `/answer-options`.
@@ -67,6 +70,8 @@ Expect the provider, stale-prompt, double-tap and write-scope cases to pass.
 Observed on this branch: `60 passed, 2 warnings in 1.24s` (pytest command above with the isolated test temp root;
 warnings from existing Pydantic model config deprecations).
 With Node installed, run `cd web && npm test -- --run src/test/message-bar.test.tsx src/test/latest-output.test.tsx`.
+Run `cd web && npm test -- src/test/xterm-session.test.ts` to check swipe direction,
+tap focus, desktop wheel, multi-touch and listener cleanup.
 For the phone shell, run `cd web && npm test -- src/test/bottom-bar.test.tsx src/test/inbox-screen.test.tsx src/test/more-screen.test.tsx src/test/app-routes.test.tsx`.
 Expect four passing test files covering navigation, Inbox loading and failures, More, and hash routes.
 From `web/`, run `npm run test:e2e:install` once, then

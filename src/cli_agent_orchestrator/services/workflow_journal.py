@@ -644,6 +644,17 @@ def update_run_state(
         )
 
 
+def restore_generation_if_cancelled(run_id: str, previous: str, bumped: str) -> bool:
+    """Undo an unspawned journal-only resume bump after a concurrent cancel."""
+    with closing_transaction(_connect()) as conn:
+        cursor = conn.execute(
+            "UPDATE workflow_run SET generation = ? "
+            "WHERE run_id = ? AND state = ? AND generation = ?",
+            (previous, run_id, "cancelled", bumped),
+        )
+        return cursor.rowcount == 1
+
+
 def settle_run_state_if_running(run_id: str, state: str, finished_at: Optional[str]) -> bool:
     """Settle a run's state ONLY while the row is still ``running``; report whether it did.
 

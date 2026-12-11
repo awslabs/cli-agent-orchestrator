@@ -959,6 +959,15 @@ def is_memory_injection_write_project_files_enabled() -> bool:
     return _memory_injection_flag("write_project_files")
 
 
+def is_memory_briefing_enabled() -> bool:
+    """Whether an explicit worker briefing is allowed (opt-in)."""
+    try:
+        briefing = get_memory_settings().get("briefing", {})
+        return isinstance(briefing, dict) and briefing.get("enabled") is True
+    except Exception:
+        return False
+
+
 def get_memory_injection_v2_settings() -> dict:
     """Read opt-in v2 settings; malformed persisted values fail closed."""
     from cli_agent_orchestrator.services.memory_injection_v2 import (
@@ -1500,6 +1509,7 @@ def set_memory_setting(key: str, value: Any) -> Dict[str, Any]:
         ``enabled`` (bool) — master switch for the memory subsystem.
         ``explain_enabled`` (bool) — on-demand CLI relevance diagnostic.
         ``lifecycle.enabled`` (bool) — opt-in supersedes lifecycle.
+        ``briefing.enabled`` (bool) — opt-in worker briefing packs.
         ``injection.clear_on_empty`` (bool) — replace stale provider blocks on empty retrieval.
         ``injection.v1_fixes`` (bool) — enable injection traversal and clipping fixes.
         ``injection.write_project_files`` (bool) — opt-in provider project-file writes.
@@ -1547,9 +1557,9 @@ def set_memory_setting(key: str, value: Any) -> Dict[str, Any]:
                 f"instruction_promotion_enabled must be a bool, got {type(value).__name__}"
             )
         coerced = value
-    elif key == "lifecycle.enabled":
+    elif key in {"lifecycle.enabled", "briefing.enabled"}:
         if not isinstance(value, bool):
-            raise ValueError("lifecycle.enabled must be a bool")
+            raise ValueError(f"{key} must be a bool")
         coerced = value
     elif key == "ranking.default_sort":
         from cli_agent_orchestrator.services.memory_scoring import DEFAULT_SORT_VALUES
@@ -1645,6 +1655,11 @@ def set_memory_setting(key: str, value: Any) -> Dict[str, Any]:
             if not isinstance(lifecycle, dict):
                 lifecycle = {}
             memory["lifecycle"] = {**lifecycle, "enabled": coerced}
+        elif key == "briefing.enabled":
+            briefing = memory.get("briefing", {})
+            if not isinstance(briefing, dict):
+                briefing = {}
+            memory["briefing"] = {**briefing, "enabled": coerced}
         elif key == "parser.lenient":
             parser = memory.get("parser", {})
             if not isinstance(parser, dict):

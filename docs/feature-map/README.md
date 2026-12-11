@@ -72,14 +72,15 @@ first, then sessions and delegation, then the rest, and finally an end-to-end jo
 | 7 | tool-restrictions-and-security | | to come |
 | 8 | workflows | `cao workflow` | to come |
 | 9 | flows-and-schedule | `cao schedule` | to come |
-| 10 | [memory-and-graph](memory-and-graph.md) | `cao memory`, the vault | [Drive](memory-and-graph.md#how-to-drive-it) |
+| 10 | [memory-and-graph](memory-and-graph.md) | `cao memory`, the vault, worker briefing | [Drive](memory-and-graph.md#how-to-drive-it) |
 | 11 | [ephemeral-agents](ephemeral-agents.md) | `create_ephemeral_agent`, `POST /ephemeral-agents`, `ephemeral.*` | [Drive](ephemeral-agents.md#how-to-drive-it) |
 | 12 | agent-plugins-and-skills | `cao skills` | to come |
 | 13 | fleet-and-remote | `cao fleet`, `cao worker` | to come |
 | 14 | [web-ui-tui-and-ag-ui](web-ui-tui-and-ag-ui.md) | phone agent screen, `/terminals/{id}/answer` | [Drive](web-ui-tui-and-ag-ui.md#how-to-drive-it) |
 | 15 | decisions | `cao decisions` | to come |
 | 16 | mcp-server-and-apps | `cao mcp-server` | to come |
-| 17 | journeys | end-to-end paths across areas: launch, delegate, get the result back | to come |
+| 17 | ci-risk-label | Informational classification of PR changed paths | [ci-risk-label.md](ci-risk-label.md) |
+| 18 | journeys | end-to-end paths across areas: launch, delegate, get the result back | to come |
 
 ## Adding an entry
 
