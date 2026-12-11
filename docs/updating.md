@@ -66,7 +66,18 @@ database, older CAO 3.x processes refuse guarded writers and ORM database
 connections, not every read-only command. `cao schedule` and the `cao decisions`
 `list` and `purge` commands refuse, as do workflow journal writes; read-only
 `cao decisions status` still reports. Older `cao-server` processes return HTTP
-503 when a schema refusal reaches a database route. Examples of affected
+503 with restart advice in `detail` for a schema refusal on `GET /sessions`,
+`GET /sessions/{name}`, `GET /sessions/{name}/terminals`,
+`GET /terminals/{id}`, `GET /terminals/{id}/working-directory`,
+`GET /terminals/{id}/output` and `GET /terminals/{id}/output/range`.
+The shared runner-error handling also returns 503 on schema refusal for
+`POST /sessions`, `DELETE /sessions/{name}`, both terminal-creation routes under
+`/sessions/{name}/terminals`, terminal input, key, exit, run-step and deletion,
+inbox-message creation, and flow runs. Other broad-catch routes, including
+`GET /terminals/{id}/siblings` and `GET /terminals/{id}/inbox/messages`,
+still return 500 with the same restart advice in `detail`; they are not the
+session and terminal status/output paths polled by the CLI, MCP dashboard and
+web UI. A schema refusal never means the database write succeeded. Examples of affected
 memory commands include
 `cao memory list`, `cao memory show`, `cao memory export`, `cao memory lint`,
 `cao memory vault status` and `cao memory relationships list` or `inspect`.
