@@ -100,7 +100,13 @@ def test_approved_key_refuses_append_replace_and_normalized_alias(service, monke
 
 
 @pytest.mark.parametrize(
-    "settings", ['{"memory": {"injection": {"note_rulings": "deploy-review"}}}', "{"]
+    "settings",
+    [
+        '{"memory": {"injection": {"note_rulings": "deploy-review"}}}',
+        '{"memory": {"injection": {"note_rulings": false}}}',
+        '{"memory": {"injection": {"note_rulings": true}}}',
+        "{",
+    ],
 )
 def test_writes_refused_when_approval_settings_are_unknown(
     service, monkeypatch, tmp_path, settings
@@ -142,6 +148,33 @@ def test_store_rechecks_approved_key_after_acquiring_topic_lock(service, monkeyp
     with pytest.raises(ValueError, match="approved standing rule"):
         asyncio.run(service.store("Agent rewrite", scope="global", key="deploy-review"))
     assert approved == ["deploy-review"]
+    assert topic.read_text() == original
+
+
+def test_forget_rechecks_approved_key_after_acquiring_topic_lock(service, monkeypatch):
+    from cli_agent_orchestrator.services import memory_service
+
+    asyncio.run(
+        service.store("Operator decision", scope="global", key="deploy-review", kind="ruling")
+    )
+    topic = service.get_wiki_path("global", None, "deploy-review")
+    original = topic.read_text()
+    approved = []
+    monkeypatch.setattr(settings_service, "get_approved_note_rulings", lambda: approved)
+    original_flock = memory_service.fcntl.flock
+
+    def approve_after_lock(lock_file, operation):
+        result = original_flock(lock_file, operation)
+        if (
+            lock_file.name == str(topic.parent / f".{topic.stem}.lock")
+            and operation == memory_service.fcntl.LOCK_EX
+        ):
+            approved.append("deploy-review")
+        return result
+
+    monkeypatch.setattr(memory_service.fcntl, "flock", approve_after_lock)
+    with pytest.raises(ValueError, match="approved standing rule"):
+        asyncio.run(service.forget("deploy-review", scope="global"))
     assert topic.read_text() == original
 
 
@@ -193,6 +226,20 @@ def test_approved_key_cli_requires_flag(service, monkeypatch):
     assert denied.exit_code != 0 and "approved standing rule" in denied.output
     permitted = CliRunner().invoke(memory_command.memory, command + ["--approved-rule"])
     assert permitted.exit_code == 0, permitted.output
+
+
+def test_cli_show_reports_persisted_kind(service, monkeypatch):
+    from cli_agent_orchestrator.cli.commands import memory as memory_command
+
+    asyncio.run(
+        service.store("Deployment pending", scope="global", key="deploy-state", kind="state")
+    )
+    monkeypatch.setattr(memory_command, "_get_memory_service", lambda: service)
+    result = CliRunner().invoke(
+        memory_command.memory, ["show", "deploy-state", "--scope", "global"]
+    )
+    assert result.exit_code == 0, result.output
+    assert "Kind:    state" in result.output
 
 
 def test_mcp_append_to_approved_key_is_refused(service, monkeypatch):
@@ -267,6 +314,90 @@ def test_approved_key_refuses_background_compilation(service, monkeypatch):
     assert service.get_wiki_path("global", None, "deploy-review").read_text() == original
 
 
+@pytest.mark.parametrize("settings", ["{", '{"memory": {"injection": {"note_rulings": true}}}'])
+def test_background_compile_refuses_unknown_approval_settings(
+    service, tmp_path, monkeypatch, settings
+):
+    from cli_agent_orchestrator.services import wiki_compiler
+
+    asyncio.run(
+        service.store("Operator original", scope="global", key="deploy-review", kind="ruling")
+    )
+    topic = service.get_wiki_path("global", None, "deploy-review")
+    original = topic.read_text()
+    settings_file = tmp_path / "home" / "settings.json"
+    settings_file.parent.mkdir()
+    settings_file.write_text(settings)
+    monkeypatch.setattr(settings_service, "SETTINGS_FILE", settings_file)
+
+    async def fake_llm(client, system, user, *, timeout_s):
+        return "\n".join([*original.splitlines()[:3], "", "LLM REWRITTEN RULE."])
+
+    monkeypatch.setattr(wiki_compiler, "_llm_call", fake_llm)
+    monkeypatch.setattr(wiki_compiler, "_build_llm_client", lambda *args, **kwargs: object())
+    result = asyncio.run(
+        service._run_background_compile(
+            scope="global",
+            scope_id=None,
+            key="deploy-review",
+            new_entry="new rule",
+            pre_append_content=original,
+            newest_entry_at=None,
+            fallback_updated_at=None,
+            expected_content=original,
+            provider_hint=None,
+        )
+    )
+    assert result == "stale"
+    assert topic.read_text() == original
+
+
+def test_background_compile_rechecks_approval_after_lock(service, monkeypatch):
+    from cli_agent_orchestrator.services import memory_service, wiki_compiler
+
+    asyncio.run(
+        service.store("Operator original", scope="global", key="deploy-review", kind="ruling")
+    )
+    topic = service.get_wiki_path("global", None, "deploy-review")
+    original = topic.read_text()
+    approved = []
+    monkeypatch.setattr(settings_service, "get_approved_note_rulings", lambda: approved)
+
+    async def fake_llm(client, system, user, *, timeout_s):
+        return "\n".join([*original.splitlines()[:3], "", "LLM REWRITTEN RULE."])
+
+    monkeypatch.setattr(wiki_compiler, "_llm_call", fake_llm)
+    monkeypatch.setattr(wiki_compiler, "_build_llm_client", lambda *args, **kwargs: object())
+    original_flock = memory_service.fcntl.flock
+
+    def approve_after_lock(lock_file, operation):
+        result = original_flock(lock_file, operation)
+        if (
+            lock_file.name == str(topic.parent / f".{topic.stem}.lock")
+            and operation == memory_service.fcntl.LOCK_EX
+        ):
+            approved.append("deploy-review")
+        return result
+
+    monkeypatch.setattr(memory_service.fcntl, "flock", approve_after_lock)
+    result = asyncio.run(
+        service._run_background_compile(
+            scope="global",
+            scope_id=None,
+            key="deploy-review",
+            new_entry="new rule",
+            pre_append_content=original,
+            newest_entry_at=None,
+            fallback_updated_at=None,
+            expected_content=original,
+            provider_hint=None,
+        )
+    )
+    assert result == "stale"
+    assert approved == ["deploy-review"]
+    assert topic.read_text() == original
+
+
 def test_approved_key_only_pins_global_scope(service, tmp_path, monkeypatch):
     asyncio.run(
         service.store(
@@ -296,6 +427,36 @@ def test_approved_ruling_is_pinned_beyond_global_candidate_limit(service, tmp_pa
     for index in range(257):
         asyncio.run(service.store(f"New note {index}", scope="global", key=f"recent-{index}"))
     assert "Old standing decision" in _approved_rules(service, tmp_path, monkeypatch, ["old-rule"])
+
+
+def test_approved_ruling_respects_unavailable_native_sources(service, tmp_path, monkeypatch):
+    asyncio.run(service.store("Native leftover", scope="global", key="old-rule", kind="ruling"))
+    monkeypatch.setattr(
+        MemoryService, "_resolve_sources", lambda *args, **kwargs: ([], [], 4096, None)
+    )
+    assert "Native leftover" not in _approved_rules(service, tmp_path, monkeypatch, ["old-rule"])
+
+
+def test_approved_ruling_respects_eligibility(service, tmp_path, monkeypatch):
+    from cli_agent_orchestrator.services import memory_eligibility
+
+    asyncio.run(service.store("Superseded decision", scope="global", key="old-rule", kind="ruling"))
+    check = SimpleNamespace(
+        eligible_in_order=lambda entries, identity, chunk: iter(()),
+        reasons=lambda identities: {identities[0]: ("superseded",)} if identities else {},
+        exclusion_summary=lambda scope, scope_id: (0, []),
+    )
+    monkeypatch.setattr(memory_eligibility, "begin_check", lambda request: check)
+    assert "Superseded decision" not in _approved_rules(
+        service, tmp_path, monkeypatch, ["old-rule"]
+    )
+
+
+def test_approved_ruling_missing_key_warns(service, tmp_path, monkeypatch, caplog):
+    assert "Missing decision" not in _approved_rules(
+        service, tmp_path, monkeypatch, ["missing-rule"]
+    )
+    assert "missing-rule" in caplog.text
 
 
 def test_approved_keys_pin_agent_ruling_only_while_listed(service, tmp_path, monkeypatch):
@@ -457,13 +618,14 @@ def test_kind_survives_append_parse_and_old_header(service):
     )
 
 
+@pytest.mark.parametrize("kind", ["state", "ruling"])
 def test_fake_llm_compilation_preserves_one_kind_and_clean_rule_body(
-    service, tmp_path, monkeypatch
+    service, tmp_path, monkeypatch, kind
 ):
     from cli_agent_orchestrator.services import wiki_compiler
 
     monkeypatch.setattr(settings_service, "get_compile_mode", lambda: "append")
-    asyncio.run(service.store("Rule one.", scope="global", key="compiled-rule", kind="state"))
+    asyncio.run(service.store("Rule one.", scope="global", key="compiled-rule", kind=kind))
     topic = service.get_wiki_path("global", None, "compiled-rule")
     original = topic.read_text()
 
@@ -486,14 +648,19 @@ def test_fake_llm_compilation_preserves_one_kind_and_clean_rule_body(
         )
     )
     assert result == "applied"
-    assert topic.read_text().count("<!-- cao-kind: state -->") == 1
+    assert topic.read_text().count(f"<!-- cao-kind: {kind} -->") == 1
     parsed = service._parse_wiki_file(
         topic, topic.read_text(), {"key": "compiled-rule", "scope": "global"}
     )
     assert parsed.content == "Rule one. Rule two."
     recalled = asyncio.run(service.recall(query="Rule one", scope="global"))
     assert recalled[0].content == "Rule one. Rule two."
-    assert "Rule one. Rule two." not in service.get_memory_context({"cwd": str(tmp_path)})
+    if kind == "state":
+        assert "Rule one. Rule two." not in service.get_memory_context({"cwd": str(tmp_path)})
+    else:
+        rules = _approved_rules(service, tmp_path, monkeypatch, ["compiled-rule"])
+        assert "Rule one. Rule two." in rules
+        assert "cao-kind" not in rules
 
 
 def test_unknown_kind_refused_without_writing(service):

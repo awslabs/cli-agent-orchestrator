@@ -899,8 +899,10 @@ MCP `memory_store` and the remote owner store route accept `kind`, but cannot
 change listed keys. An operator approves a ruling by listing its key under
 `memory.injection.note_rulings` in CAO settings, with `memory.injection.mode=v2`.
 The list accepts up to 256 unique native note keys (`a-z`, `0-9`, `-`; 1–60 characters);
-invalid entries invalidate the whole list. Older boolean values fail closed:
-`false` becomes `[]`; `true` becomes `[]` with a warning naming the list form.
+invalid entries invalidate the whole list. For injection, older boolean values
+fall back to `[]` (with a warning for `true`). For writes, an unreadable settings
+file or any invalid `note_rulings` value, including either boolean, blocks all
+memory writes until the operator corrects the settings.
 
 `memory.injection.pinned_rules` defaults to `[]` and accepts up to six single-line
 strings of at most 300 characters each. `memory.injection.lessons` defaults to

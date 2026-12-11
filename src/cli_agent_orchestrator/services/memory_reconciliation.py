@@ -25,6 +25,7 @@ from cli_agent_orchestrator.services.memory_format import (
     normalize_memory_tags,
     parse_index_entry,
 )
+from cli_agent_orchestrator.services.memory_kind import read_kind
 
 _KEY_RE = re.compile(r"^[a-z0-9-]{1,60}$")
 _SCOPE_ID_RE = re.compile(r"^[A-Za-z0-9._-]{1,128}$")
@@ -1295,10 +1296,14 @@ class MemoryReconciliationService:
     def _add_heading_backup_first(topic: _Topic) -> None:
         """Add one canonical heading after durably preserving the original bytes."""
         from cli_agent_orchestrator.services.settings_service import (
-            get_memory_injection_v2_settings,
+            get_approved_note_rulings,
         )
 
-        if topic.identity.key in get_memory_injection_v2_settings()["note_rulings"]:
+        try:
+            approved = topic.identity.key in get_approved_note_rulings()
+        except ValueError as error:
+            raise ApprovedHeadingRefusal(str(error)) from error
+        if approved:
             raise ApprovedHeadingRefusal(
                 f"{topic.identity.key} is an approved standing rule; only the operator changes it, with cao memory store … --approved-rule"
             )
@@ -1314,11 +1319,12 @@ class MemoryReconciliationService:
             os.replace(str(backup_tmp), str(backup))
 
         lines = original.splitlines()
+        preamble_end = 3 if read_kind(original) is not None else 2
         rendered = [
-            *lines[:2],
+            *lines[:preamble_end],
             "",
             f"## {topic.updated_text}",
-            *lines[2:],
+            *lines[preamble_end:],
         ]
         rewritten = "\n".join(rendered).rstrip() + "\n"
         topic_tmp = path.parent / f".{path.name}.heading.tmp"

@@ -1943,7 +1943,9 @@ async def memory_store(
     ),
     kind: Annotated[
         Optional[Literal["fact", "ruling", "state"]],
-        Field(description="Note kind: fact, ruling, or state. State notes are recallable but never injected."),
+        Field(
+            description="Note kind: fact, ruling, or state. State notes are recallable but never injected."
+        ),
     ] = None,
 ) -> Dict[str, Any]:
     """Store a persistent memory. Content is saved to a wiki file and indexed.

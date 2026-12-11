@@ -2258,10 +2258,14 @@ class MemoryService:
         "fallback:<reason>") — background callers ignore it; the sweep reports it.
         """
         from cli_agent_orchestrator.services.settings_service import (
-            get_memory_injection_v2_settings,
+            get_approved_note_rulings,
         )
 
-        if key in get_memory_injection_v2_settings()["note_rulings"]:
+        try:
+            approved = key in get_approved_note_rulings()
+        except ValueError:
+            return "stale"
+        if approved:
             return "stale"
         from cli_agent_orchestrator.services import wiki_compiler
         from cli_agent_orchestrator.services.settings_service import (
@@ -2438,7 +2442,11 @@ class MemoryService:
             return "error"
         try:
             fcntl.flock(topic_lock_fd, fcntl.LOCK_EX)
-            if key in get_memory_injection_v2_settings()["note_rulings"]:
+            try:
+                approved = key in get_approved_note_rulings()
+            except ValueError:
+                return "stale"
+            if approved:
                 return "stale"
             # Drop the result if a concurrent store() changed the file.
             try:
@@ -5628,6 +5636,17 @@ class MemoryService:
     def _forget_native_memory(self, key: str, scope: str, scope_id: Optional[str]) -> ForgetResult:
         """Remove only CAO-owned native state, without binding resolution."""
         wiki_path = self.get_wiki_path(scope, scope_id, key)
+        wiki_path.parent.mkdir(parents=True, exist_ok=True)
+        lock_path = wiki_path.parent / f".{wiki_path.stem}.lock"
+        with open(lock_path, "w") as lock_file:
+            fcntl.flock(lock_file, fcntl.LOCK_EX)
+            self._require_writable_key(key)
+            return self._forget_native_memory_locked(key, scope, scope_id)
+
+    def _forget_native_memory_locked(
+        self, key: str, scope: str, scope_id: Optional[str]
+    ) -> ForgetResult:
+        wiki_path = self.get_wiki_path(scope, scope_id, key)
         if not wiki_path.exists():
             # Drop any stale SQLite row so metadata stays consistent
             # with the wiki even when the file vanished out-of-band.
@@ -6250,13 +6269,40 @@ class MemoryService:
             include_agent_scope=include_lessons,
         )
         if settings.get("note_rulings", []):
+            native_dirs, vault_bindings, _, _ = self._resolve_sources(
+                "global", terminal_context, scan_all=False
+            )
+            native_root = self.base_dir / "global"
+            wiki_root = native_root / "wiki" / "global"
+            eligibility = memory_eligibility.begin_check(
+                memory_eligibility.EligibilityRequest.from_context(
+                    "injected_context", terminal_context
+                )
+            )
             for key in settings["note_rulings"]:
-                topic = self.get_wiki_path("global", None, key)
-                if not topic.is_file():
+                identity = memory_eligibility.MemoryIdentity(key, "global", None, "native")
+                if (
+                    native_root not in native_dirs
+                    or vault_bindings
+                    or (eligibility is not None and eligibility.reasons([identity]))
+                ):
+                    logger.warning("Approved ruling unavailable for injection: %s", key)
+                    continue
+                try:
+                    topic = self.get_wiki_path("global", None, key)
+                    if (
+                        not topic.resolve().is_relative_to(wiki_root.resolve())
+                        or not topic.is_file()
+                    ):
+                        logger.warning("Approved ruling missing or unsafe: %s", key)
+                        continue
+                    file_content = topic.read_text(encoding="utf-8")
+                except (OSError, ValueError):
+                    logger.warning("Approved ruling unreadable or unsafe: %s", key)
                     continue
                 memory = self._parse_wiki_file(
                     topic,
-                    topic.read_text(encoding="utf-8"),
+                    file_content,
                     {"key": key, "scope": "global", "scope_id": None},
                 )
                 if (
@@ -6266,6 +6312,8 @@ class MemoryService:
                     and memory.source_kind == "native"
                 ):
                     collected.append(memory)
+                else:
+                    logger.warning("Approved ruling is not an eligible native ruling: %s", key)
 
         def enrich(memories: list[Memory]) -> None:
             identities = {

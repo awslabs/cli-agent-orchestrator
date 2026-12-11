@@ -218,12 +218,33 @@ class TestDryRun:
 
 
 class TestOrphanFix:
+    def test_unreadable_approval_settings_skip_heal(self, svc, audit_base, monkeypatch, tmp_path):
+        wiki_path = _make_orphan(svc, "listed-orphan")
+        settings_file = tmp_path / "home" / "settings.json"
+        settings_file.parent.mkdir()
+        settings_file.write_text("{")
+        monkeypatch.setattr(settings_service, "SETTINGS_FILE", settings_file)
+        report = _run(
+            heal(
+                [_make_issue(issue_type="orphan_page", key="listed-orphan")],
+                scope="global",
+                scope_id=None,
+                apply=True,
+                svc=svc,
+            )
+        )
+        assert wiki_path.exists()
+        assert report.actions[0].status == "skipped"
+
     def test_approved_key_is_not_healed(self, svc, audit_base, monkeypatch):
         wiki_path = _make_orphan(svc, "listed-orphan")
         monkeypatch.setattr(
             settings_service,
             "get_memory_injection_v2_settings",
             lambda: {"note_rulings": ["listed-orphan"]},
+        )
+        monkeypatch.setattr(
+            settings_service, "get_approved_note_rulings", lambda: ["listed-orphan"]
         )
         report = _run(
             heal(

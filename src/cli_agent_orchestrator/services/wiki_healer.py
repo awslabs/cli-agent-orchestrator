@@ -923,10 +923,21 @@ async def heal(
                         truncated_by_type[t] = truncated_by_type.get(t, 0) + 1
                         continue
                     from cli_agent_orchestrator.services.settings_service import (
-                        get_memory_injection_v2_settings,
+                        get_approved_note_rulings,
                     )
 
-                    approved_keys = get_memory_injection_v2_settings()["note_rulings"]
+                    try:
+                        approved_keys = get_approved_note_rulings()
+                    except ValueError:
+                        actions.append(
+                            HealAction(
+                                _ACTION_TYPE[t],
+                                issue.key,
+                                status="skipped",
+                                description="approval settings unavailable; refusing memory write",
+                            )
+                        )
+                        continue
                     if issue.key in approved_keys or issue.related_key in approved_keys:
                         actions.append(
                             HealAction(
