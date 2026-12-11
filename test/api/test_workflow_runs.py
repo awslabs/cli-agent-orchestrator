@@ -2564,9 +2564,7 @@ async def test_status_uses_journal_step_while_terminal_write_is_pending(monkeypa
 
 
 @pytest.mark.asyncio
-async def test_status_keeps_live_terminal_state_when_journal_row_is_missing(
-    monkeypatch, tmp_path
-):
+async def test_status_keeps_live_terminal_state_when_journal_row_is_missing(monkeypatch, tmp_path):
     import httpx
 
     from cli_agent_orchestrator.api import main as api_main
