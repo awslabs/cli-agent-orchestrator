@@ -1428,21 +1428,30 @@ def _event(kind: str, *, payload: Dict[str, Any], subject_type: str, subject_id:
 
 def _queued_event(inbox_id: int, sender_id: str, receiver_id: str, message: str) -> None:
     _event(
-        "message.queued", subject_type="message", subject_id=str(inbox_id),
-        payload={"inbox_id": inbox_id, "sender_id": sender_id, "receiver_id": receiver_id,
-                 "size_bytes": len(message.encode("utf-8"))},
+        "message.queued",
+        subject_type="message",
+        subject_id=str(inbox_id),
+        payload={
+            "inbox_id": inbox_id,
+            "sender_id": sender_id,
+            "receiver_id": receiver_id,
+            "size_bytes": len(message.encode("utf-8")),
+        },
     )
 
 
 def _closed_event(edge_id: int, state: EdgeState) -> None:
-    with SessionLocal() as db:
-        row = db.query(DelegationEdgeModel).filter(DelegationEdgeModel.id == edge_id).first()
-        if row is not None:
-            _event(
-                "assignment.closed", subject_type="assignment", subject_id=str(edge_id),
-                payload={"caller_id": row.caller_id, "worker_id": row.worker_id,
-                         "source": row.source, "state": state.value},
-            )
+    try:
+        with SessionLocal() as db:
+            row = db.query(DelegationEdgeModel).filter(DelegationEdgeModel.id == edge_id).first()
+            if row is not None:
+                _event(
+                    "assignment.closed", subject_type="assignment", subject_id=str(edge_id),
+                    payload={"caller_id": row.caller_id, "worker_id": row.worker_id,
+                             "source": row.source, "state": state.value},
+                )
+    except Exception:
+        logger.warning("Could not describe closed assignment %s", edge_id, exc_info=True)
 
 
 def _restrict_db_file_permissions() -> None:
@@ -4449,7 +4458,9 @@ def create_delegation_edge(
         edge = _edge_from_row(row)
         db.commit()
         _event(
-            "assignment.opened", subject_type="assignment", subject_id=str(edge.id),
+            "assignment.opened",
+            subject_type="assignment",
+            subject_id=str(edge.id),
             payload={"caller_id": caller_id, "worker_id": worker_id, "source": source.value},
         )
         return edge
@@ -4707,9 +4718,14 @@ def record_delivery_failure(message_id: int, error: str) -> int:
         row.last_error = error
         db.commit()
         _event(
-            "message.failed", subject_type="message", subject_id=str(message_id),
-            payload={"inbox_id": message_id, "attempts": attempts,
-                     "error_kind": "delivery_failure"},
+            "message.failed",
+            subject_type="message",
+            subject_id=str(message_id),
+            payload={
+                "inbox_id": message_id,
+                "attempts": attempts,
+                "error_kind": "delivery_failure",
+            },
         )
         return attempts
 
@@ -4800,11 +4816,11 @@ def close_delegation_edge_with_message(
         queued = None
         if count and db.query(TerminalModel).filter(TerminalModel.id == receiver_id).first():
             queued = InboxModel(
-                    sender_id=sender_id,
-                    receiver_id=receiver_id,
-                    message=message,
-                    status=MessageStatus.PENDING.value,
-                    is_system_notice=1 if is_system_notice else 0,
+                sender_id=sender_id,
+                receiver_id=receiver_id,
+                message=message,
+                status=MessageStatus.PENDING.value,
+                is_system_notice=1 if is_system_notice else 0,
             )
             db.add(queued)
             db.flush()

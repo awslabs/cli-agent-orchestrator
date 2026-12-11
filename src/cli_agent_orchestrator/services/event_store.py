@@ -29,8 +29,7 @@ def _connect() -> sqlite3.Connection:
 
 def migrate() -> None:
     with closing_transaction(_connect()) as conn:
-        conn.execute(
-            """CREATE TABLE IF NOT EXISTS cao_events (
+        conn.execute("""CREATE TABLE IF NOT EXISTS cao_events (
                 seq INTEGER PRIMARY KEY AUTOINCREMENT,
                 id TEXT NOT NULL UNIQUE,
                 ts TEXT NOT NULL,
@@ -45,11 +44,14 @@ def migrate() -> None:
                 payload TEXT NOT NULL,
                 tenant_id TEXT,
                 owner_id TEXT
-            )"""
-        )
+            )""")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_cao_events_kind_seq ON cao_events(kind, seq)")
-        conn.execute("CREATE INDEX IF NOT EXISTS idx_cao_events_subject_seq ON cao_events(subject_type, subject_id, seq)")
-        conn.execute("CREATE INDEX IF NOT EXISTS idx_cao_events_correlation_seq ON cao_events(correlation_id, seq)")
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_cao_events_subject_seq ON cao_events(subject_type, subject_id, seq)"
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_cao_events_correlation_seq ON cao_events(correlation_id, seq)"
+        )
         conn.execute("CREATE INDEX IF NOT EXISTS idx_cao_events_ts_seq ON cao_events(ts, seq)")
 
 
@@ -112,10 +114,16 @@ def emit(kind: str, *, payload: dict, **fields: Any) -> Optional[int]:
 
 
 def read(
-    *, after: int = 0, limit: int = 100, kinds: Optional[list[str]] = None,
-    subject_type: Optional[str] = None, subject_id: Optional[str] = None,
-    session_name: Optional[str] = None, correlation_id: Optional[str] = None,
-    since: Optional[str] = None, until: Optional[str] = None,
+    *,
+    after: int = 0,
+    limit: int = 100,
+    kinds: Optional[list[str]] = None,
+    subject_type: Optional[str] = None,
+    subject_id: Optional[str] = None,
+    session_name: Optional[str] = None,
+    correlation_id: Optional[str] = None,
+    since: Optional[str] = None,
+    until: Optional[str] = None,
 ) -> dict:
     migrate()
     filters = ["seq > ?"]
@@ -124,14 +132,18 @@ def read(
         clauses = []
         for kind in kinds:
             if kind.endswith(".*"):
-                clauses.append("kind LIKE ?")
-                params.append(kind[:-1].replace("%", "\\%"))
+                clauses.append("kind LIKE ? ESCAPE '\\'")
+                params.append(kind[:-1].replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%")
             else:
                 clauses.append("kind = ?")
                 params.append(kind)
         filters.append("(" + " OR ".join(clauses) + ")")
-    for column, value in (("subject_type", subject_type), ("subject_id", subject_id),
-                          ("correlation_id", correlation_id), ("ts", since)):
+    for column, value in (
+        ("subject_type", subject_type),
+        ("subject_id", subject_id),
+        ("correlation_id", correlation_id),
+        ("ts", since),
+    ):
         if value is not None:
             filters.append(f"{column} {'>' if column == 'ts' else '='} ?")
             params.append(value)
@@ -148,8 +160,11 @@ def read(
             (*params, limit),
         ).fetchall()
     events = [{**dict(row), "payload": json.loads(row["payload"])} for row in rows]
-    return {"events": events, "next_after": events[-1]["seq"] if events else after,
-            "truncated": after > 0 and oldest is not None and after < oldest - 1}
+    return {
+        "events": events,
+        "next_after": events[-1]["seq"] if events else after,
+        "truncated": after > 0 and oldest is not None and after < oldest - 1,
+    }
 
 
 def sweep(*, retention_days: int, retention_max_rows: int) -> int:
@@ -172,7 +187,11 @@ def sweep(*, retention_days: int, retention_max_rows: int) -> int:
             count = removed[0]
             if count:
                 conn.execute("DELETE FROM cao_events WHERE ts < ? OR seq < ?", (cutoff, floor))
-                _insert(conn, "store.pruned", {"deleted": count, "first_seq": removed[1], "last_seq": removed[2]})
+                _insert(
+                    conn,
+                    "store.pruned",
+                    {"deleted": count, "first_seq": removed[1], "last_seq": removed[2]},
+                )
             return count
     except (OSError, sqlite3.Error):
         logger.warning("Event retention sweep failed", exc_info=True)
