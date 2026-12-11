@@ -8650,9 +8650,9 @@ async def get_workflow_run_endpoint(
     U3 (issue #504) ENRICHES this endpoint IN PLACE to the ``RunInspection``
     shape — a UNION SUPERSET of the pre-U3 ``get_run_status`` snapshot, never a
     replacement (BR-2, SEAM). The authoritative run state / current step / step
-    (id, state, attempts) still come from ``get_run_status`` UNCHANGED (so the
-    #505 status/result clients that read those fields keep working, live-first
-    and identical); U3 additionally overlays the durable run metadata
+    (id, state, attempts) come from ``get_run_status`` (so the #505 status/result
+    clients that read those fields keep working); U3 additionally overlays the
+    durable run metadata
     (``workflow_name``, ``started_at``, ``finished_at``, ``tier``) and the U1
     per-step columns (``output_json``, ``error``, ``error_kind``,
     ``terminal_id``, ``reprompted``, ``call_fingerprint``).
@@ -8662,7 +8662,9 @@ async def get_workflow_run_endpoint(
     step enrichment reads the durable tables directly via ``get_run`` /
     ``get_steps`` — so a run is fully inspectable after a restart with
     ``run_registry`` cleared, and NO read path requires the registry to hold an
-    entry. A never-acked or corrupt-snapshot run degrades to 404 exactly as
+    entry. A run is observably terminal only once its terminal state is durable:
+    while a terminal write is in flight, the journal's non-terminal state wins.
+    A never-acked or corrupt-snapshot run degrades to 404 exactly as
     ``get_run_status`` does today (BR-7).
 
     SCOPE-GATED (PR #526 review, BLOCKING): the enrichment puts every step's full
@@ -8718,9 +8720,9 @@ async def get_workflow_run_endpoint(
     """
     from cli_agent_orchestrator.services import workflow_journal, workflow_service
 
-    # (1) Authoritative state/steps via the UNCHANGED existing seam. Raises
+    # (1) Live state/steps via the existing seam. Raises
     #     KeyError -> 404 on a never-acked / corrupt-snapshot run (BR-7). This is
-    #     the field set #505 reads; it is reused verbatim, never weakened.
+    #     the field set #505 reads; terminal state is checked against the row below.
     try:
         # OFF-LOOP too: on a registry cache miss this reads the journal itself
         # (the cold-read fallback / _rebuild_record_from_journal), so it is a
@@ -8736,6 +8738,15 @@ async def get_workflow_run_endpoint(
     #     (``_EVENTS_FOLLOW_POLL_INTERVAL_S``). Matches the SSE and DELETE arms,
     #     which already wrap the same functions.
     run_row = await asyncio.to_thread(workflow_journal.get_run, run_id)
+    run_state = status_snapshot.state.value
+    current_step_id = status_snapshot.current_step_id
+    if (
+        run_state in {"completed", "failed", "cancelled"}
+        and run_row is not None
+        and run_row.state not in {"completed", "failed", "cancelled"}
+    ):
+        run_state = run_row.state
+        current_step_id = run_row.current_step_id
     step_rows = {
         row.step_id: row for row in await asyncio.to_thread(workflow_journal.get_steps, run_id)
     }
@@ -8803,8 +8814,8 @@ async def get_workflow_run_endpoint(
     return RunInspection(
         run_id=status_snapshot.run_id,
         workflow_name=workflow_name,
-        state=status_snapshot.state.value,
-        current_step_id=status_snapshot.current_step_id,
+        state=run_state,
+        current_step_id=current_step_id,
         started_at=started_at,
         finished_at=finished_at,
         tier=tier,
