@@ -1,0 +1,179 @@
+"""Content-free, failure-isolated SQLite event timeline."""
+
+import json
+import logging
+import sqlite3
+import threading
+import uuid
+from datetime import datetime, timedelta, timezone
+from typing import Any, Optional
+
+from cli_agent_orchestrator.constants import DATABASE_FILE
+from cli_agent_orchestrator.models.event_store import validate_payload
+from cli_agent_orchestrator.services.settings_service import get_event_settings
+from cli_agent_orchestrator.utils.sqlite_connection import closing_transaction
+
+logger = logging.getLogger(__name__)
+BUSY_TIMEOUT_MS = 2500
+MAX_PAYLOAD_BYTES = 4096
+_gap_lock = threading.Lock()
+_gaps: dict[str, int] = {}
+
+
+def _connect() -> sqlite3.Connection:
+    conn = sqlite3.connect(str(DATABASE_FILE), timeout=BUSY_TIMEOUT_MS / 1000)
+    conn.execute(f"PRAGMA busy_timeout={BUSY_TIMEOUT_MS}")
+    conn.row_factory = sqlite3.Row
+    return conn
+
+
+def migrate() -> None:
+    with closing_transaction(_connect()) as conn:
+        conn.execute(
+            """CREATE TABLE IF NOT EXISTS cao_events (
+                seq INTEGER PRIMARY KEY AUTOINCREMENT,
+                id TEXT NOT NULL UNIQUE,
+                ts TEXT NOT NULL,
+                kind TEXT NOT NULL,
+                kind_version INTEGER NOT NULL,
+                subject_type TEXT,
+                subject_id TEXT,
+                actor_type TEXT,
+                actor_id TEXT,
+                correlation_id TEXT,
+                traceparent TEXT,
+                payload TEXT NOT NULL,
+                tenant_id TEXT,
+                owner_id TEXT
+            )"""
+        )
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_cao_events_kind_seq ON cao_events(kind, seq)")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_cao_events_subject_seq ON cao_events(subject_type, subject_id, seq)")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_cao_events_correlation_seq ON cao_events(correlation_id, seq)")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_cao_events_ts_seq ON cao_events(ts, seq)")
+
+
+def _insert(conn: sqlite3.Connection, kind: str, payload: dict, **fields: Any) -> int:
+    cursor = conn.execute(
+        """INSERT INTO cao_events
+        (id, ts, kind, kind_version, subject_type, subject_id, actor_type, actor_id,
+         correlation_id, traceparent, payload, tenant_id, owner_id)
+        VALUES (?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, NULL, NULL)""",
+        (
+            str(uuid.uuid4()),
+            datetime.now(timezone.utc).isoformat(),
+            kind,
+            fields.get("subject_type"),
+            fields.get("subject_id"),
+            fields.get("actor_type"),
+            fields.get("actor_id"),
+            fields.get("correlation_id"),
+            fields.get("traceparent"),
+            json.dumps(payload, separators=(",", ":")),
+        ),
+    )
+    return int(cursor.lastrowid)
+
+
+def append(kind: str, *, payload: dict, **fields: Any) -> Optional[int]:
+    """Append after a state commit; invalid content is rejected, I/O failures isolated."""
+    clean = validate_payload(kind, payload)
+    if len(json.dumps(clean).encode("utf-8")) > MAX_PAYLOAD_BYTES:
+        raise ValueError("Event payload exceeds metadata size limit")
+    if not get_event_settings()["enabled"]:
+        return None
+    path = str(DATABASE_FILE)
+    try:
+        with _gap_lock:
+            pending = _gaps.get(path, 0)
+        with closing_transaction(_connect()) as conn:
+            migrate()
+            if pending:
+                _insert(conn, "store.gap", {"dropped": pending})
+            sequence = _insert(conn, kind, clean, **fields)
+        if pending:
+            with _gap_lock:
+                _gaps[path] = max(0, _gaps.get(path, 0) - pending)
+        return sequence
+    except (OSError, sqlite3.Error):
+        with _gap_lock:
+            _gaps[path] = _gaps.get(path, 0) + 1
+        logger.warning("Event append failed; queued store.gap", exc_info=True)
+        return None
+
+
+def emit(kind: str, *, payload: dict, **fields: Any) -> Optional[int]:
+    """Never let event validation or database availability fail a user's operation."""
+    try:
+        return append(kind, payload=payload, **fields)
+    except (ValueError, TypeError):
+        logger.warning("Event metadata rejected: %s", kind, exc_info=True)
+        return None
+
+
+def read(
+    *, after: int = 0, limit: int = 100, kinds: Optional[list[str]] = None,
+    subject_type: Optional[str] = None, subject_id: Optional[str] = None,
+    session_name: Optional[str] = None, correlation_id: Optional[str] = None,
+    since: Optional[str] = None, until: Optional[str] = None,
+) -> dict:
+    migrate()
+    filters = ["seq > ?"]
+    params: list[Any] = [after]
+    if kinds:
+        clauses = []
+        for kind in kinds:
+            if kind.endswith(".*"):
+                clauses.append("kind LIKE ?")
+                params.append(kind[:-1].replace("%", "\\%"))
+            else:
+                clauses.append("kind = ?")
+                params.append(kind)
+        filters.append("(" + " OR ".join(clauses) + ")")
+    for column, value in (("subject_type", subject_type), ("subject_id", subject_id),
+                          ("correlation_id", correlation_id), ("ts", since)):
+        if value is not None:
+            filters.append(f"{column} {'>' if column == 'ts' else '='} ?")
+            params.append(value)
+    if session_name is not None:
+        filters.append("subject_type = 'session' AND subject_id = ?")
+        params.append(session_name)
+    if until is not None:
+        filters.append("ts <= ?")
+        params.append(until)
+    with closing_transaction(_connect()) as conn:
+        oldest = conn.execute("SELECT MIN(seq) FROM cao_events").fetchone()[0]
+        rows = conn.execute(
+            "SELECT * FROM cao_events WHERE " + " AND ".join(filters) + " ORDER BY seq LIMIT ?",
+            (*params, limit),
+        ).fetchall()
+    events = [{**dict(row), "payload": json.loads(row["payload"])} for row in rows]
+    return {"events": events, "next_after": events[-1]["seq"] if events else after,
+            "truncated": after > 0 and oldest is not None and after < oldest - 1}
+
+
+def sweep(*, retention_days: int, retention_max_rows: int) -> int:
+    """Prune by both age and row count, retaining AUTOINCREMENT's high-water mark."""
+    if not get_event_settings()["enabled"]:
+        return 0
+    migrate()
+    cutoff = (datetime.now(timezone.utc) - timedelta(days=retention_days)).isoformat()
+    try:
+        with closing_transaction(_connect()) as conn:
+            row = conn.execute(
+                "SELECT seq FROM cao_events ORDER BY seq DESC LIMIT 1 OFFSET ?",
+                (retention_max_rows - 1,),
+            ).fetchone()
+            floor = row["seq"] if row else 0
+            removed = conn.execute(
+                "SELECT COUNT(*), MIN(seq), MAX(seq) FROM cao_events WHERE ts < ? OR seq < ?",
+                (cutoff, floor),
+            ).fetchone()
+            count = removed[0]
+            if count:
+                conn.execute("DELETE FROM cao_events WHERE ts < ? OR seq < ?", (cutoff, floor))
+                _insert(conn, "store.pruned", {"deleted": count, "first_seq": removed[1], "last_seq": removed[2]})
+            return count
+    except (OSError, sqlite3.Error):
+        logger.warning("Event retention sweep failed", exc_info=True)
+        return 0

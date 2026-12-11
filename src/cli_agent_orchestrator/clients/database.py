@@ -1410,6 +1410,14 @@ def init_db() -> None:
     # Appended LAST (reply-delivery-failure). Three additive columns on inbox and
     # delegation_edges, no backfill, so registry order is immaterial here too.
     _migrate_delivery_failure_columns()
+    _migrate_event_store()
+
+
+def _migrate_event_store() -> None:
+    """Add the independent global journal after the legacy migration chain."""
+    from cli_agent_orchestrator.services.event_store import migrate
+
+    migrate()
 
 
 def _restrict_db_file_permissions() -> None:

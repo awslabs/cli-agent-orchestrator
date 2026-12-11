@@ -1,0 +1,101 @@
+"""Version-one metadata-only event vocabulary."""
+
+from typing import Optional
+
+from pydantic import BaseModel, ConfigDict
+
+
+class EventPayload(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+
+class Empty(EventPayload):
+    pass
+
+
+class SessionEnded(EventPayload):
+    reason: Optional[str] = None
+
+
+class TerminalCreated(EventPayload):
+    provider: Optional[str] = None
+    agent_profile: Optional[str] = None
+    caller_id: Optional[str]
+
+
+class TerminalEnded(EventPayload):
+    reason: Optional[str] = None
+
+
+class MessageQueued(EventPayload):
+    inbox_id: int
+    sender_id: str
+    receiver_id: str
+    orchestration_type: Optional[str] = None
+    size_bytes: int
+
+
+class MessageOutcome(EventPayload):
+    inbox_id: int
+    attempts: int
+    error_kind: Optional[str] = None
+
+
+class AssignmentOpened(EventPayload):
+    caller_id: str
+    worker_id: str
+    source: str
+
+
+class AssignmentClosed(AssignmentOpened):
+    state: str
+
+
+class StoreGap(EventPayload):
+    dropped: int
+
+
+class StorePruned(EventPayload):
+    deleted: int
+    first_seq: int
+    last_seq: int
+
+
+CORE_KINDS: dict[str, type[EventPayload]] = {
+    "session.created": Empty,
+    "session.ended": SessionEnded,
+    "terminal.created": TerminalCreated,
+    "terminal.ended": TerminalEnded,
+    "message.queued": MessageQueued,
+    "message.delivered": MessageOutcome,
+    "message.failed": MessageOutcome,
+    "assignment.opened": AssignmentOpened,
+    "assignment.closed": AssignmentClosed,
+    "store.gap": StoreGap,
+    "store.pruned": StorePruned,
+}
+
+EXTENSION_KINDS: dict[str, type[EventPayload]] = {}
+RESERVED_NAMESPACES = frozenset({"audit", "store", "session", "terminal", "message", "assignment"})
+
+
+def register_namespace(namespace: str, payload_model: type[EventPayload]) -> None:
+    """Register an in-process extension before writing any of its events."""
+    if not namespace.isidentifier() or namespace in RESERVED_NAMESPACES:
+        raise ValueError("Invalid or reserved event namespace")
+    if not issubclass(payload_model, EventPayload):
+        raise ValueError("Extension payload must forbid unknown fields")
+    if namespace in EXTENSION_KINDS:
+        raise ValueError("Event namespace already registered")
+    EXTENSION_KINDS[namespace] = payload_model
+
+
+def validate_payload(kind: str, payload: dict) -> dict:
+    if kind in CORE_KINDS:
+        model = CORE_KINDS[kind]
+    else:
+        namespace, _, suffix = kind.partition(".")
+        if not suffix or namespace not in EXTENSION_KINDS:
+            raise ValueError("Unknown event kind")
+        model = EXTENSION_KINDS[namespace]
+    return model.model_validate(payload).model_dump(exclude_unset=True)
