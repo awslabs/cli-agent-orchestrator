@@ -536,8 +536,10 @@ codex login --device-auth     # on a machine without a browser: prints a code to
 
 `--device-auth` is the form [Remote CAO](../remote.md) uses. With an API key instead, the
 user runs `codex login --with-api-key`, which reads the key from stdin (its `--help`). An
-exported `OPENAI_API_KEY` doesn't reach a CAO pane, and `CODEX_*` names are refused by
-`cao launch --env`.
+exported `OPENAI_API_KEY` can reach a CAO pane through the tmux server's global
+environment or the pane's shell, even though CAO does not explicitly forward it.
+Check the names-only tmux environment as in step 2; prefer the CLI's own login.
+`CODEX_*` names are refused by `cao launch --env`.
 
 **Check:**
 
@@ -672,7 +674,7 @@ Logging out (`kiro-cli logout`) is the user's.
 | `Kiro engine 'v2' cannot start because 'kiro-cli' was not found` | No `kiro-cli` on the server's `PATH`, or no `--provider` given | Pass `--provider`, or Kiro step 4 |
 | A supervisor says `cao-mcp-server` failed to start, on Codex | Codex older than 0.150 | Codex step 1 |
 | A Kiro agent says it has no `assign` or `handoff` tool | `--legacy-ui` reached the command line (v1 engine) | Kiro step 6 |
-| An agent can't see an exported key | Only the allowlist reaches a pane | Step 2: use the CLI's own login |
+| An agent can't see an exported key, or sees an unexpected one | CAO's explicit forwarding is filtered, but the tmux global environment and pane shell can add keys | Step 2: check tmux's global names and use the CLI's own login |
 | `--env key '<name>' uses a blocked prefix (CLAUDE, CODEX_, __MISE_) reserved for provider env` | `cao launch --env` refuses those names | Use the CLI's own login |
 
 ## FAQ
