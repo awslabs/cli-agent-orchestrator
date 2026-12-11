@@ -495,9 +495,11 @@ def render_profile(
 
     if role_family_enabled is None:
         role_family_enabled = is_memory_role_family_enabled()
+    from cli_agent_orchestrator.services.memory_gateway import remote_memory_url
+
     family = (
         (spec.memory_family or spec.purpose)
-        if role_family_enabled and is_memory_enabled()
+        if role_family_enabled and is_memory_enabled() and not remote_memory_url()
         else None
     )
     prefix, suffix = render_prompt_parts(name, caller_id, spec.purpose, tools, family)
