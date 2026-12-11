@@ -10924,6 +10924,7 @@ async def create_inbox_message_endpoint(
             sender_id,
             receiver_id,
             message,
+            orchestration_type="send_message",
         )
     except ValueError as e:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
