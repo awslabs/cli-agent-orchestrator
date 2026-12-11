@@ -38,13 +38,26 @@ def test_source_path_rules_exist():
         ("src/cli_agent_orchestrator/providers/manager.py", "provider_status"),
         ("src/cli_agent_orchestrator/services/status_monitor.py", "provider_status"),
         ("src/cli_agent_orchestrator/utils/enforcement.py", "tool_permissions"),
+        ("src/cli_agent_orchestrator/utils/opencode_permissions.py", "tool_permissions"),
         ("src/cli_agent_orchestrator/utils/tool_mapping.py", "tool_permissions"),
         ("src/cli_agent_orchestrator/utils/caller_tools.py", "tool_permissions"),
         ("src/cli_agent_orchestrator/mcp_server/server.py", "mcp_api"),
+        ("src/cli_agent_orchestrator/ops_mcp_server/server.py", "mcp_api"),
         ("src/cli_agent_orchestrator/api/main.py", "mcp_api"),
         ("pyproject.toml", "dependencies"),
         ("uv.lock", "dependencies"),
+        ("requirements.txt", "dependencies"),
+        ("requirements/dev.txt", "dependencies"),
+        ("Pipfile", "dependencies"),
+        ("Pipfile.lock", "dependencies"),
+        ("poetry.lock", "dependencies"),
+        ("web/package.json", "dependencies"),
         ("web/package-lock.json", "dependencies"),
+        ("web/pnpm-lock.yaml", "dependencies"),
+        ("web/yarn.lock", "dependencies"),
+        ("Cargo.toml", "dependencies"),
+        ("Cargo.lock", "dependencies"),
+        ("examples/aidlc-portfolio/bun.lock", "dependencies"),
         ("scripts/risk_label.py", "other_scripts"),
     ],
 )
@@ -212,3 +225,25 @@ def test_cli_json_and_human_line():
         "rules": ["other_scripts"],
     }
     assert result.stdout.splitlines()[1] == "risk: medium (other_scripts)"
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {},
+        [file("/absolute")],
+        [file("a/../b")],
+        [file("a//b")],
+        [file("a/./b")],
+        [{**file("a"), "additions": True}],
+        [{**file("a"), "deletions": -1}],
+        [{"path": "a", "additions": 1}],
+        [{**file("a"), "previous_path": "../b"}],
+    ],
+)
+def test_cli_rejects_invalid_changed_files(payload):
+    result = subprocess.run(
+        [sys.executable, str(SCRIPT)], input=json.dumps(payload), text=True, capture_output=True
+    )
+    assert result.returncode == 2
+    assert "error:" in result.stderr
