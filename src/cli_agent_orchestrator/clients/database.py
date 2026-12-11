@@ -4040,6 +4040,12 @@ def delete_terminal(terminal_id: str, *, end_reason: str) -> bool:
         db.commit()
     if deleted:
         _finalize_launch_records_best_effort([terminal_id], end_reason)
+        _event(
+            "terminal.ended",
+            subject_type="terminal",
+            subject_id=terminal_id,
+            payload={"reason": end_reason},
+        )
     return deleted > 0
 
 

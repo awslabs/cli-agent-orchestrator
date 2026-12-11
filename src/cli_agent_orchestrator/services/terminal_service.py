@@ -7623,14 +7623,6 @@ def delete_terminal_row(
     except Exception as exc:  # noqa: BLE001 - best-effort; the row is already gone
         logger.warning("Could not close delegation edges of %s: %s", terminal_id, exc)
     if deleted:
-        from cli_agent_orchestrator.services.event_store import emit
-
-        emit(
-            "terminal.ended",
-            subject_type="terminal",
-            subject_id=terminal_id,
-            payload={"reason": end_reason},
-        )
         ephemeral_service.release(terminal_id, "terminal_gone")
     logger.info(f"Deleted terminal: {terminal_id}")
     if deleted and metadata and registry is not None:
