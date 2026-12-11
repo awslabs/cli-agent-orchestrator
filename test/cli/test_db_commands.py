@@ -165,6 +165,39 @@ def test_status_keeps_retryable_sqlite_failure_unreadable(db_path, monkeypatch):
     assert "retry when SQLite is available" in data["error"]
 
 
+def test_status_keeps_too_new_when_migration_records_are_malformed(db_path):
+    with sqlite3.connect(db_path) as connection:
+        connection.execute(
+            "CREATE TABLE cao_schema_migrations (version INTEGER, name TEXT, state TEXT, "
+            "cao_version TEXT, backup_path TEXT)"
+        )
+        connection.execute(
+            "INSERT INTO cao_schema_migrations VALUES (99, 'future', 'applied', 'future', NULL)"
+        )
+    result = invoke("status", "--json")
+    assert result.exit_code == 0, result.output
+    data = json.loads(result.output)
+    assert data["classification"] == "too new"
+    assert data["pending"] == []
+
+
+def test_status_records_busy_after_classification_is_unreadable(db_path, monkeypatch):
+    with sqlite3.connect(db_path) as connection:
+        connection.execute("CREATE TABLE terminals (id INTEGER)")
+    busy = sqlite3.OperationalError("database is locked")
+    busy.sqlite_errorcode = sqlite3.SQLITE_BUSY
+
+    def busy_records(connection):
+        raise busy
+
+    monkeypatch.setattr(db_commands, "_records", busy_records)
+    result = invoke("status", "--json")
+    assert result.exit_code == 0, result.output
+    data = json.loads(result.output)
+    assert data["classification"] == "unreadable"
+    assert "retry when SQLite is available" in data["error"]
+
+
 def test_status_json_documentation_lists_fields_and_classifications():
     docs = (Path(__file__).parents[2] / "docs" / "updating.md").read_text()
     for field in (

@@ -157,8 +157,10 @@ def status(as_json: bool) -> None:
     if path.is_file():
         try:
             with closing(_read_only(path)) as connection:
+                classification_succeeded = False
                 try:
                     current, fresh, _ = migrations._classify_safe(connection, path)
+                    classification_succeeded = True
                     data["classification"] = (
                         "fresh" if fresh else "legacy" if current == 0 else f"v{current}"
                     )
@@ -185,8 +187,14 @@ def status(as_json: bool) -> None:
                 try:
                     data["records"] = _records(connection)
                 except sqlite3.DatabaseError as error:
-                    if data["classification"] != "unreadable":
-                        data["classification"] = "foreign"
+                    if classification_succeeded:
+                        schema_error = migrations._schema_read_error(error, path)
+                        data["classification"] = (
+                            "unreadable"
+                            if isinstance(schema_error, migrations.SchemaRetryableError)
+                            else "foreign"
+                        )
+                        data["error"] = str(schema_error)
                     data["pending"] = []
                     data["error"] = data["error"] or str(error)
                 steps_by_version = {step.version: step for step in migrations.MIGRATIONS}
