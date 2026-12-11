@@ -1049,7 +1049,7 @@ async def complete_assignment(
             return {"success": False, "error_kind": "memory_receipt_unavailable"}
         try:
             response = await asyncio.to_thread(
-                requests.get,
+                requests.post,
                 f"{API_BASE_URL}/internal/memory/write-receipt/{source_terminal_id}",
                 headers=mcp_utils._auth_headers() or None,
                 timeout=_mcp_timeout(),

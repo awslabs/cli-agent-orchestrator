@@ -12015,7 +12015,7 @@ class InternalMemoryInjectionRequest(BaseModel):
     task_description: str = Field(default="", max_length=1000)
 
 
-@app.get("/internal/memory/write-receipt/{terminal_id}")
+@app.post("/internal/memory/write-receipt/{terminal_id}")
 async def internal_memory_write_receipt(
     terminal_id: TerminalId,
     _scopes: List[str] = Depends(require_any_scope(SCOPE_ADMIN)),
