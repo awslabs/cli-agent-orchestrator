@@ -62,10 +62,12 @@ backup: it can omit transactions or WAL data.
 
 Other database-writing entry points check the record before writing, including
 the CLI, gateway and local memory paths. After a newer binary upgrades the
-database, older CAO 3.x processes refuse all database access, not only memory
-commands: `cao schedule`, `cao decisions` and workflow journal writes refuse,
-and older `cao-server` processes return HTTP 503 on database routes. Examples
-of affected memory commands include
+database, older CAO 3.x processes refuse guarded writers and ORM database
+connections, not every read-only command. `cao schedule` and the `cao decisions`
+`list` and `purge` commands refuse, as do workflow journal writes; read-only
+`cao decisions status` still reports. Older `cao-server` processes return HTTP
+503 when a schema refusal reaches a database route. Examples of affected
+memory commands include
 `cao memory list`, `cao memory show`, `cao memory export`, `cao memory lint`,
 `cao memory vault status` and `cao memory relationships list` or `inspect`.
 Agents' long-lived MCP servers also refuse `memory_recall` when it
