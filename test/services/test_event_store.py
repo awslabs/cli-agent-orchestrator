@@ -36,3 +36,50 @@ def test_failed_append_counts_gap_and_sweep_honors_days(tmp_path, monkeypatch):
         conn.execute("UPDATE cao_events SET ts = '2000-01-01T00:00:00+00:00'")
     assert event_store.sweep(retention_days=30, retention_max_rows=100) == 1
     assert [event["kind"] for event in event_store.read()["events"]] == ["store.pruned"]
+
+
+def test_append_with_connection_joins_caller_transaction_and_raises_on_failure(tmp_path, monkeypatch):
+    from cli_agent_orchestrator.services import event_store
+
+    path = tmp_path / "atomic.sqlite"
+    monkeypatch.setattr(event_store, "DATABASE_FILE", path)
+    event_store.migrate()
+    with sqlite3.connect(path) as conn:
+        conn.execute("CREATE TABLE task_state (id TEXT PRIMARY KEY)")
+        conn.execute("INSERT INTO task_state VALUES ('rolled-back')")
+        event_store.append("session.created", payload={}, conn=conn)
+        conn.rollback()
+        assert conn.execute("SELECT count(*) FROM task_state").fetchone()[0] == 0
+        assert conn.execute("SELECT count(*) FROM cao_events").fetchone()[0] == 0
+
+        conn.execute("INSERT INTO task_state VALUES ('committed')")
+        event_store.append("session.created", payload={}, conn=conn)
+        conn.commit()
+        assert conn.execute("SELECT count(*) FROM task_state").fetchone()[0] == 1
+        assert conn.execute("SELECT count(*) FROM cao_events").fetchone()[0] == 1
+
+        conn.execute("PRAGMA query_only=ON")
+        with pytest.raises(sqlite3.OperationalError):
+            event_store.append("session.created", payload={}, conn=conn)
+        conn.rollback()
+    event_store.append("session.ended", payload={})
+    assert "store.gap" not in [row["kind"] for row in event_store.read()["events"]]
+
+
+def test_append_without_connection_isolated_and_recovers_gap(tmp_path, monkeypatch):
+    from cli_agent_orchestrator.services import event_store
+
+    path = tmp_path / "best-effort.sqlite"
+    monkeypatch.setattr(event_store, "DATABASE_FILE", path)
+    event_store.migrate()
+
+    def unavailable():
+        raise sqlite3.OperationalError("database is locked")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(event_store, "_connect", unavailable)
+        assert event_store.append("session.created", payload={}) is None
+    assert event_store.append("session.created", payload={}) is not None
+    assert [row["kind"] for row in event_store.read()["events"]] == [
+        "store.gap", "session.created"
+    ]
