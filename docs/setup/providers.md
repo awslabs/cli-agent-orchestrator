@@ -95,8 +95,14 @@ in the pane, and anyone who can attach to that pane (the web UI included) can se
 Prefer the CLI's own login over an exported key. The login is stored in a file under your
 home folder, which the pane reads like any other process. CAO filters its explicit
 forwarding, but the default tmux server's global environment is also inherited by panes;
-an exported key present when tmux started can reach an agent. Check both names-only lists
-in [install.md step 10](install.md#10-attach-and-check-what-reached-the-pane) before launch.
+an exported key present when tmux started can reach an agent. Before launch, if a tmux
+server is running, check its global names only with
+`tmux show-environment -g | grep -v '^-' | cut -d= -f1`. If no tmux server is running,
+that command fails; the first launch inherits the server shell's environment instead.
+For option B, run `awk 'BEGIN { for (key in ENVIRON) print key }' | sort` in that shell;
+for option A, ask the user to check that shell's exported variable names. Have the
+user address any private keys before launch. [Install step 10](install.md#10-attach-and-check-what-reached-the-pane)
+checks the pane **after** launch, when exposure would already have happened.
 Names starting `CLAUDE` or `CODEX_` (except the six Claude auth flags) are refused with
 `cao launch --env`. Shell and interpreter startup variables are refused too; see
 [the full rules](../tmux.md#forwarding-env-vars-to-spawned-agents).
@@ -285,8 +291,8 @@ Each of these stops something or removes files, so get the user's OK.
    provider id is restored by re-running `cao install --provider` before restoring
    the unchanged backed-up files. The script never prints their contents.
 
-   ```bash
-   python3 - "$CAO_HOME" "$BACKUP_DIR" "$PROVIDER" <<'PY'
+```bash
+python3 - "$CAO_HOME" "$BACKUP_DIR" "$PROVIDER" <<'PY'
 import hashlib
 import pathlib
 import re
@@ -324,14 +330,34 @@ for label, path in files.items():
 (backup / "prior-provider").unlink()
 print("guarded undo complete; backup copies deleted")
 PY
-   ```
+```
 
    Only run this after the user chooses to undo the profile and any newly created
    files. If a guard fails, leave the backups until they choose to keep the current
-   state or resolve the edits; then delete the named backup copies and hash files
-   with their OK. This also applies to Kiro when called from install step 12.
+   state or resolve the edits. If they choose to keep the current state, delete just
+   the named backup copies and hash files with their OK:
+
+```bash
+python3 - "$BACKUP_DIR" <<'PY'
+import pathlib
+import sys
+
+backup = pathlib.Path(sys.argv[1])
+for label in ("agent-store-code_supervisor.md", "agent-context-code_supervisor.md",
+              "kiro-code_supervisor.json"):
+    (backup / label).unlink(missing_ok=True)
+    (backup / (label + ".sha256")).unlink(missing_ok=True)
+(backup / "prior-provider").unlink(missing_ok=True)
+print("private backup copies deleted (contents not shown)")
+PY
+```
+
+   This also applies to Kiro when called from install step 12.
 3. If Claude Code was launched, use [the key-only undo](#claude-settings-undo),
    not a copy of the entire settings file.
+
+These are **the user's** steps: logging out of the provider (its section names the command),
+and uninstalling the CLI.
 
 ### Claude settings undo
 
@@ -364,7 +390,8 @@ At undo, with the user's OK, check that CAO's `true` is still there and change
 only that key. If another writer changed the key, stop and ask; other keys may
 have changed and are preserved. This retains the file's mode and deletes the
 private record only after success. If the user elects to keep the current key,
-delete the record with their OK instead.
+delete the record with their OK instead using
+`python3 -c 'from pathlib import Path; Path.home().joinpath(".claude/settings.json.before-cao-setup").unlink(missing_ok=True)'`.
 
 ```bash
 python3 - "$HOME/.claude/settings.json" "$HOME/.claude/settings.json.before-cao-setup" <<'PY'
@@ -398,9 +425,6 @@ record.unlink()
 print("key restored; private record deleted (values not shown)")
 PY
 ```
-
-These are **the user's** steps: logging out of the provider (its section names the command),
-and uninstalling the CLI.
 
 ---
 
@@ -630,10 +654,9 @@ or `Kiro started agent 'kiro_default' instead of '<name>'`. The fix is
 `cao install <name> --provider kiro_cli` (Kiro CLI page, troubleshooting 7). In a workflow
 step, Kiro can stop at an interactive prompt ([Workflows](../workflows.md)).
 
-**7. Undo.** Use step 7's recorded pre-install existence check: restore the saved Kiro
-agent file if it existed; otherwise, with the user's OK and after checking for later
-edits, the user can remove the newly created file. Logging out (`kiro-cli logout`) is
-the user's.
+**7. Undo.** Use step 5's pre-install backup and post-install hash in the
+[guarded undo](#7-undo). If the hash differs, leave the file untouched and ask the user.
+Logging out (`kiro-cli logout`) is the user's.
 
 ---
 

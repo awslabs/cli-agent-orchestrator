@@ -274,8 +274,9 @@ shell where step 5's CLI resolves. Ask the user how they want to run it:
 Either way, use the wait loop in
 [Restart the server and wait for `/health`](snippets.md#restart-the-server-and-wait-for-health).
 On this first start there is no earlier process to restart or compare: run the snippet's
-check block after starting, including its `ps` start-time and args checks. Never replace
-its loop with a fixed `sleep`. Then request `/health` on the same port to check the JSON.
+check block after starting, including its `ps` start-time and args checks. Keep the
+new `ps` line; `CAO_PY` is not set yet, so step 7 checks its interpreter match.
+Never replace the loop with a fixed `sleep`. Then request `/health` on the same port.
 
 **What you should see:** one JSON object with `"status": "ok"`,
 `"service": "cli-agent-orchestrator"`, `"version"` equal to what `cao --version` printed, and
