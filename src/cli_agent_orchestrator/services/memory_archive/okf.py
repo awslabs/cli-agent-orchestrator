@@ -328,8 +328,12 @@ class OkfArchiveBackend(MemoryArchiveBackend):
             memory_type = MemoryType(str(raw_type)).value
         except ValueError:
             memory_type = MemoryType.REFERENCE.value
+        raw_kind = meta.get("kind")
+        if raw_kind is not None and not isinstance(raw_kind, str):
+            self._reject(report, rel, "invalid kind; expected fact, ruling, or state")
+            return
         try:
-            kind = validate_kind(meta.get("kind"))
+            kind = validate_kind(raw_kind)
         except ValueError:
             self._reject(report, rel, "invalid kind; expected fact, ruling, or state")
             return

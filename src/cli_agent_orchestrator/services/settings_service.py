@@ -1059,7 +1059,7 @@ def get_approved_note_rulings() -> list[str]:
     keys = injection.get("note_rulings", [])
     if not _valid_note_ruling_keys(keys):
         raise ValueError("Invalid memory approval settings; refusing memory write")
-    return keys
+    return [str(key) for key in keys]
 
 
 def get_vault_config(*, canonicalize: bool = True):
