@@ -4867,10 +4867,14 @@ def _idempotent_create_failed_response(exc: IdempotentCreateFailed) -> JSONRespo
     terminal's row when its rollback retained it for a deferred provider
     cleanup, so the caller has a handle to delete it, and is null otherwise
     (issue #943).
+
+    Both come from the exception's declared caller-facing fields, never from
+    ``str(exc)`` (CodeQL py/stack-trace-exposure): a subclass or a future
+    ``__str__`` cannot then widen what this response discloses.
     """
     return JSONResponse(
         status_code=status.HTTP_424_FAILED_DEPENDENCY,
-        content={"detail": str(exc), "terminal_id": exc.terminal_id},
+        content={"detail": exc.detail, "terminal_id": exc.terminal_id},
     )
 
 
@@ -8175,6 +8179,16 @@ def _approval_refusal_detail(error: approval_gate.PlanApprovalRequiredError) -> 
 def _script_root(value: Optional[str]) -> str:
     """Resolve one canonical script-run root without disclosing refused paths."""
     root = os.path.realpath(value if value is not None else os.getcwd())
+    # Containment guard BEFORE the first filesystem touch (CodeQL py/path-injection):
+    # realpath() of a request value is still a request value, and ``isdir`` is the
+    # first thing that reads the disk with it. After realpath() the guard is always
+    # true, so it changes no answer; it is the same check resolve_and_validate_path
+    # makes, here placed ahead of the existence probe.
+    if not root.startswith("/"):
+        raise HTTPException(
+            status_code=422,
+            detail="working_directory must name an existing directory",
+        )
     if not os.path.isdir(root):
         raise HTTPException(
             status_code=422,

@@ -109,7 +109,7 @@ describe('hostile strings render as text (AC3.4)', () => {
     await screen.findAllByRole('article')
     await user.click(screen.getByRole('button', { name: /Clean up stale/ }))
     await screen.findByRole('dialog')
-    await screen.findByText(new RegExp('stops 1 terminal: ' + SCRIPT.replace(/[()/]/g, '\\$&')))
+    await screen.findByText(new RegExp('stops 1 terminal: ' + SCRIPT.replace(/[\\^$.*+?()[\]{}|/]/g, '\\$&')))
     expect(container.querySelector('img')).toBeNull()
     expect(container.querySelector('script')).toBeNull()
   })

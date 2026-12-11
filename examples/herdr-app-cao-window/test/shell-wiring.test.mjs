@@ -1635,7 +1635,7 @@ test("The buttons never scroll: the divider and both buttons are siblings of the
   assert.ok(strip !== null);
   for (const w of ["barButton", "cao-tab-divider", "cao-bar-flows", "cao-bar-workflows", "divider"]) assert.ok(!strip.includes(w), `${w} is not inside the scrolling strip`);
   const after = r.slice(open + strip.length);
-  const order = ["cao-tab-divider", "cao-bar-flows", "cao-bar-workflows"].map((w) => after.search(w.replace(/[-]/g, "\\-")));
+  const order = ["cao-tab-divider", "cao-bar-flows", "cao-bar-workflows"].map((w) => after.indexOf(w));
   assert.ok(order.every((i) => i >= 0), "all three follow the strip");
   assert.ok(order[0] < order[1] && order[1] < order[2], "divider, then the Flows button, then the Workflows button");
   assert.match(r, /h_flex\(\)\.id\("cao-tabs"\)\.size_full\(\)/, "the bar is the row that holds the strip and the fixed items");

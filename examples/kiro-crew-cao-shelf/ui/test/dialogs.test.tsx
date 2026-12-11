@@ -93,7 +93,7 @@ describe('answer (AC6)', () => {
     const { container } = render(<App />)
     const card = await screen.findByRole('article', { name: /payments-fix/ })
     expect(await within(card).findByText(/push to origin\?/)).toBeInTheDocument()
-    expect(within(card).queryByText(/<script>/)).toBeNull()
+    expect(within(card).queryByText(/<script\b/i)).toBeNull()
     await user.click(within(card).getByRole('button', { name: 'Show prompt' }))
     expect(within(card).getByText(/<script>alert\(1\)<\/script>/)).toBeInTheDocument()
     expect(container.querySelector('script')).toBeNull()
