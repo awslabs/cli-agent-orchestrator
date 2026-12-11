@@ -2,7 +2,7 @@
 feature: install
 title: Install CAO and launch a first supervisor
 applies_to: cao --version; cao install --provider; cao launch --provider --headless --auto-approve --session-name; cao session list --json; cao session send; cao shutdown --session; GET /health with "status" and "components"
-user_steps: [2, 5, 10]
+user_steps: [2, 5, 6, 10]
 consent_before: [2, 3, 4, 6, 7, 8, 9, 11, 12]
 touches: [system packages, uv tool environment, ~/.local/bin, shell rc files, CAO home, provider config, tmux]
 undo: true
@@ -134,7 +134,7 @@ package is too old, the repo's [`tmux-install.sh`](../../tmux-install.sh) tries 
 manager and then builds from source. It runs `sudo`, so it's a user step, and it offers to
 replace `~/.tmux.conf` (the user answers that prompt).
 
-> **User step** (for anything that needs `sudo`). For example, on Debian or Ubuntu:
+> **User step.** For anything that needs `sudo`, such as this Debian or Ubuntu example:
 >
 > ```bash
 > sudo apt-get install -y tmux
@@ -223,6 +223,9 @@ Then follow [Set up a provider for CAO](providers.md) for that provider up to an
 its **first run** step. That covers installing the CLI, **the user's login**, a first run in a
 normal terminal, and checking that the CLI resolves in a fresh login shell. Come back here
 before its "launch under CAO" step.
+
+> **User step.** Hand the login and first-run commands in the provider guide to the user.
+> Wait until they confirm both are done.
 
 **What you should see:** the provider guide's first-run and `PATH` checks passed, and you
 know the folder that holds the CLI (for example `~/.local/bin`).
