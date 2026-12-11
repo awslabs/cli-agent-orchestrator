@@ -9,10 +9,13 @@ CHANGELOG = REPO_ROOT / "CHANGELOG.md"
 API_DOC = REPO_ROOT / "docs" / "api.md"
 
 
-def test_feature_map_memory_area_does_not_claim_guide_is_a_drive_file():
+def test_feature_map_memory_area_links_guide_and_mentions_worker_briefing():
     feature_map = (REPO_ROOT / "docs" / "feature-map" / "README.md").read_text()
     row = next(line for line in feature_map.splitlines() if line.startswith("| 10 |"))
-    assert row.rstrip().endswith("| to come |")
+    assert row.rstrip() == (
+        "| 10 | memory-and-graph | `cao memory`, the vault, worker briefing | "
+        "[memory-and-graph.md](memory-and-graph.md) |"
+    )
 
 
 def test_briefing_guide_explains_pack_limits_without_follow_up():

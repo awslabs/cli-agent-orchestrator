@@ -11,6 +11,7 @@ from unittest.mock import patch
 
 import pytest
 
+from cli_agent_orchestrator.services.memory_archive import get_backend
 from cli_agent_orchestrator.services.memory_briefing import prepare_briefing, resolve_memory_pack
 from cli_agent_orchestrator.services.memory_service import MemoryService
 
@@ -42,16 +43,29 @@ def _prepare(service, pack):
 @pytest.mark.parametrize("tags", ["provider-import", "kind=state"])
 def test_real_store_excludes_ineligible_notes(tmp_path, monkeypatch, selection, tags):
     service, context = _service(tmp_path, monkeypatch)
-    asyncio.run(
-        service.store(
-            content="ALPHA_PRIVATE_UNUSED note",
-            scope="global",
-            memory_type="reference",
-            key="alpha-note",
-            tags=tags,
-            terminal_context=context,
+    if tags == "provider-import":
+        source = tmp_path / "provider"
+        source.mkdir()
+        (source / "alpha-note.md").write_text(
+            "---\nname: alpha-note\ndescription: alpha\ntype: feedback\n---\n"
+            "ALPHA_PRIVATE_UNUSED note\n",
+            encoding="utf-8",
         )
-    )
+        report = get_backend("claude_code_auto_memory")(service).import_bundle(
+            source, "global", "skip", False
+        )
+        assert report.imported == 1
+    else:
+        asyncio.run(
+            service.store(
+                content="ALPHA_PRIVATE_UNUSED note",
+                scope="global",
+                memory_type="reference",
+                key="alpha-note",
+                tags=tags,
+                terminal_context=context,
+            )
+        )
     pack = {"keys": ["alpha-note"]} if selection == "key" else {"query": "ALPHA_PRIVATE"}
     block, record = _prepare(service, pack)
     assert "ALPHA_PRIVATE_UNUSED" not in block
