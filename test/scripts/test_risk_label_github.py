@@ -59,7 +59,7 @@ def pr(number=12, labels=None, head=SHA, state="open", changed_files=1):
         "head": {"sha": head},
         "state": state,
         "changed_files": changed_files,
-        "base": {"sha": "b" * 40},
+        "base": {"sha": "b" * 40, "ref": "main"},
         "labels": [{"name": name} for name in (labels or [])],
     }
 
@@ -75,27 +75,10 @@ def comparison():
     return f"repos/{REPO}/compare/{'b' * 40}...{SHA}"
 
 
-def test_file_mapping_and_pagination(module, fake):
-    replies, calls = fake
-    base = f"repos/{REPO}/pulls/12/files?per_page=100&page="
-    replies[("GET", base + "1")] = files(100)
-    replies[("GET", base + "2")] = files(5)
-    replies[("GET", base + "2")][0]["previous_filename"] = "old-name"
-    mapped, truncated = module.changed_files(REPO, 12)
-    assert len(mapped) == 105 and not truncated
-    assert mapped[100] == {
-        "path": "docs/page-0.md",
-        "previous_path": "old-name",
-        "additions": 1,
-        "deletions": 0,
-    }
-    assert len(calls) == 2
-
-
 @pytest.mark.parametrize("count,expected", [(3000, "truncated"), (0, "empty")])
 def test_fail_closed_file_count(module, fake, count, expected, tmp_path, monkeypatch):
     replies, calls = fake
-    replies[("GET", comparison())] = {"files": files(0)}
+    replies[("GET", comparison())] = {"files": files(300 if count else 0)}
     monkeypatch.setenv("GITHUB_OUTPUT", str(tmp_path / "out"))
     monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(tmp_path / "summary"))
     replies[("GET", f"repos/{REPO}/pulls/12")] = pr(changed_files=count)
@@ -103,7 +86,7 @@ def test_fail_closed_file_count(module, fake, count, expected, tmp_path, monkeyp
     result = json.loads((tmp_path / "out").read_text().split("=", 1)[1])[0]
     assert (result["state"], result["reason"]) == ("refused", expected)
     assert all(cmd[0] != "python3" or cmd[1] == "-c" for cmd, _ in calls)
-    assert sum("/compare/" in str(cmd) for cmd, _ in calls) == (0 if count else 1)
+    assert sum("/compare/" in str(cmd) for cmd, _ in calls) == 1
 
 
 @pytest.mark.parametrize("count,state", [(299, "ok"), (300, "refused")])
@@ -130,6 +113,7 @@ def test_budget_degrades_to_stripping(module, fake, tmp_path, monkeypatch):
     listing = [pr(12, ["risk: low"]), pr(13, ["risk: high"])]
     replies[("GET", f"repos/{REPO}/pulls?state=open&per_page=100&page=1")] = listing
     replies[("GET", comparison())] = {"files": files()}
+    replies[("SCRIPT", "test.py")] = (0, '{"label":"risk: high","rules":[]}')
     replies[("GET", "rate_limit")] = {"resources": {"core": {"remaining": 18}}}
     monkeypatch.setenv("GITHUB_OUTPUT", str(tmp_path / "out"))
     monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(tmp_path / "summary"))
@@ -147,7 +131,11 @@ def test_budget_degrades_to_stripping(module, fake, tmp_path, monkeypatch):
     replies[("GET", f"repos/{REPO}/pulls/13")] = listing[1]
     monkeypatch.setenv("LABELS", json.dumps(entries))
     assert module.main(["apply", "--repo", REPO]) == 1
-    assert [(cmd[cmd.index("--method") + 1], next(v for v in cmd if v.startswith("repos/"))) for cmd, _ in calls if "DELETE" in cmd] == [
+    assert [
+        (cmd[cmd.index("--method") + 1], next(v for v in cmd if v.startswith("repos/")))
+        for cmd, _ in calls
+        if "DELETE" in cmd
+    ] == [
         ("DELETE", f"repos/{REPO}/issues/12/labels/risk%3A%20low"),
         ("DELETE", f"repos/{REPO}/issues/13/labels/risk%3A%20high"),
     ]
@@ -172,12 +160,38 @@ def test_apply_changed_base_and_file_count_strip(module, fake, monkeypatch):
     mismatched = pr(13, ["risk: low"], changed_files=2)
     mismatched["base"]["ref"] = "main"
     replies[("GET", f"repos/{REPO}/pulls/13")] = mismatched
-    monkeypatch.setenv("LABELS", json.dumps([
-        {"pr": 12, "head": SHA, "base": "main", "files_count": 1, "label": "risk: high", "rules": [], "state": "ok"},
-        {"pr": 13, "head": SHA, "base": "main", "files_count": 1, "label": "risk: low", "rules": [], "state": "ok"},
-    ]))
+    monkeypatch.setenv(
+        "LABELS",
+        json.dumps(
+            [
+                {
+                    "pr": 12,
+                    "head": SHA,
+                    "base": "main",
+                    "files_count": 1,
+                    "label": "risk: high",
+                    "rules": [],
+                    "state": "ok",
+                },
+                {
+                    "pr": 13,
+                    "head": SHA,
+                    "base": "main",
+                    "files_count": 1,
+                    "label": "risk: low",
+                    "rules": [],
+                    "state": "ok",
+                },
+            ]
+        ),
+    )
     assert module.main(["apply", "--repo", REPO]) == 1
-    assert not any("POST" in cmd or "DELETE" in cmd for cmd, _ in calls)
+    assert not any("POST" in cmd for cmd, _ in calls)
+    assert [
+        next(value for value in cmd if value.startswith("repos/"))
+        for cmd, _ in calls
+        if "DELETE" in cmd
+    ] == [f"repos/{REPO}/issues/13/labels/risk%3A%20low"]
 
 
 def test_rejected_invalid_and_isolated_errors(module, fake, tmp_path, monkeypatch):
@@ -267,8 +281,9 @@ def test_open_pr_pagination_limit_fails_before_output(module, fake, tmp_path, mo
     assert len([cmd for cmd, _ in fake[1] if "pulls?state=open" in str(cmd)]) == 100
 
 
-def test_large_pr_skips_file_pages(module, fake, tmp_path, monkeypatch):
+def test_large_pr_uses_compare_cap(module, fake, tmp_path, monkeypatch):
     fake[0][("GET", f"repos/{REPO}/pulls/12")] = pr(changed_files=3000)
+    fake[0][("GET", comparison())] = {"files": files(300)}
     monkeypatch.setenv("GITHUB_OUTPUT", str(tmp_path / "out"))
     monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(tmp_path / "summary"))
     assert module.main(["classify", "--repo", REPO, "--pr", "12", "--script", "test.py"]) == 0
@@ -305,16 +320,17 @@ def test_apply_failure_logs_only_exception_class(module, fake, monkeypatch, caps
     assert not any("POST" in cmd or "DELETE" in cmd for cmd, _ in fake[1])
 
 
-def test_list_without_changed_files_fetches_pr_details(module, fake, tmp_path, monkeypatch):
+def test_list_without_changed_files_uses_compare(module, fake, tmp_path, monkeypatch):
     listing = pr()
     listing.pop("changed_files")
     fake[0][("GET", f"repos/{REPO}/pulls?state=open&per_page=100&page=1")] = [listing]
-    fake[0][("GET", f"repos/{REPO}/pulls/12")] = pr(changed_files=3000)
+    fake[0][("GET", comparison())] = {"files": files(300)}
     monkeypatch.setenv("GITHUB_OUTPUT", str(tmp_path / "out"))
     monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(tmp_path / "summary"))
     assert module.main(["classify", "--repo", REPO, "--pr", "", "--script", "test.py"]) == 0
     assert json.loads((tmp_path / "out").read_text().split("=", 1)[1])[0]["reason"] == "truncated"
-    assert not any("/compare/" in str(cmd) for cmd, _ in fake[1])
+    assert any("/compare/" in str(cmd) for cmd, _ in fake[1])
+    assert not any(f"/pulls/12" in str(cmd) for cmd, _ in fake[1])
 
 
 def test_aba_files_are_pinned_to_head(module, fake, tmp_path, monkeypatch):
@@ -339,21 +355,6 @@ def test_aba_files_are_pinned_to_head(module, fake, tmp_path, monkeypatch):
     writes = [(cmd, kwargs) for cmd, kwargs in fake[1] if "POST" in cmd or "DELETE" in cmd]
     assert len(writes) == 1
     assert json.loads(writes[0][1]["input"]) == {"labels": ["risk: high"]}
-
-
-def test_paging_hard_limit(module, fake):
-    replies, calls = fake
-    for page in range(1, module.MAX_FILE_PAGES + 1):
-        replies[("GET", f"repos/{REPO}/pulls/12/files?per_page=100&page={page}")] = files(100)
-    mapped, truncated = module.changed_files(REPO, 12)
-    assert len(mapped) == 3000 and truncated
-    assert len(calls) == module.MAX_FILE_PAGES
-
-
-def test_exact_file_cap_refuses_even_without_paging_flag(module, monkeypatch):
-    monkeypatch.setattr(module, "pages", lambda *_args, **_kwargs: (files(3000), False))
-    mapped, truncated = module.changed_files(REPO, 12)
-    assert len(mapped) == 3000 and truncated
 
 
 @pytest.mark.parametrize(

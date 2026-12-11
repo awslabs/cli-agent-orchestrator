@@ -10,10 +10,9 @@ from pathlib import Path
 from urllib.parse import quote
 
 RISK_LABELS = ("risk: low", "risk: medium", "risk: high")
-FILES_CAP = 3000
-MAX_FILE_PAGES = 30
 PR_RE = re.compile(r"[1-9][0-9]{0,9}\Z")
 SHA_RE = re.compile(r"[0-9a-f]{40}\Z")
+REF_RE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_./-]{0,199}\Z")
 RULE_RE = re.compile(r"[a-z_]+\Z")
 REPO_RE = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+\Z")
 
@@ -46,21 +45,6 @@ def pages(path, max_pages=100):
     return result, True
 
 
-def changed_files(repo, number):
-    entries, capped = pages(f"repos/{repo}/pulls/{number}/files", MAX_FILE_PAGES)
-    files = []
-    for entry in entries:
-        item = {
-            "path": entry["filename"],
-            "additions": entry["additions"],
-            "deletions": entry["deletions"],
-        }
-        if "previous_filename" in entry:
-            item["previous_path"] = entry["previous_filename"]
-        files.append(item)
-    return files, capped or len(files) >= FILES_CAP
-
-
 def pinned_files(repo, base, head):
     if not isinstance(base, str) or not SHA_RE.fullmatch(base):
         raise ValueError("Invalid base SHA")
@@ -82,9 +66,50 @@ def pinned_files(repo, base, head):
 
 
 def check_rate_limit(required):
-    remaining = api("rate_limit")["resources"]["core"]["remaining"]
+    remaining = rate_remaining()
     if type(remaining) is not int or remaining < required:
         raise ValueError("GitHub API rate limit budget is insufficient")
+
+
+def rate_remaining():
+    remaining = api("rate_limit")["resources"]["core"]["remaining"]
+    if type(remaining) is not int or remaining < 0:
+        raise ValueError("Invalid GitHub API rate limit")
+    return remaining
+
+
+def valid_ref(ref):
+    return (
+        isinstance(ref, str)
+        and REF_RE.fullmatch(ref) is not None
+        and ".." not in ref
+        and "//" not in ref
+        and not ref.endswith(("/", ".", ".lock"))
+    )
+
+
+def has_risk_label(pull):
+    return any(label["name"] in RISK_LABELS for label in pull["labels"])
+
+
+def entry_for(pull):
+    number, head = pull["number"], pull["head"]["sha"]
+    if (
+        type(number) is not int
+        or not PR_RE.fullmatch(str(number))
+        or not isinstance(head, str)
+        or not SHA_RE.fullmatch(head)
+    ):
+        raise ValueError("Invalid pull request identity")
+    return {
+        "pr": number,
+        "head": head,
+        "label": None,
+        "rules": [],
+        "state": "error",
+        "base": pull["base"]["ref"],
+        "had_risk": has_risk_label(pull),
+    }
 
 
 def valid_pr_input(value):
@@ -110,27 +135,17 @@ def verify_codeowners(script):
 
 
 def classify_one(repo, pull, script):
-    number = pull["number"]
-    head = pull["head"]["sha"]
-    if (
-        type(number) is not int
-        or not PR_RE.fullmatch(str(number))
-        or not isinstance(head, str)
-        or not SHA_RE.fullmatch(head)
-    ):
-        raise ValueError("Invalid pull request identity")
-    entry = {"pr": number, "head": head, "label": None, "rules": [], "state": "error"}
+    entry = entry_for(pull)
     try:
-        if "changed_files" not in pull:
-            pull = api(f"repos/{repo}/pulls/{number}")
-            if pull["head"]["sha"] != head:
-                raise ValueError("Pull request head moved")
-        if type(pull["changed_files"]) is not int or pull["changed_files"] < 0:
+        if not valid_ref(entry["base"]):
+            raise ValueError("Invalid base ref")
+        if "changed_files" in pull and (
+            type(pull["changed_files"]) is not int or pull["changed_files"] < 0
+        ):
             raise ValueError("Invalid changed file count")
-        if pull["changed_files"] >= FILES_CAP:
-            entry.update(state="refused", reason="truncated")
-            return entry
-        files, truncated = pinned_files(repo, pull["base"]["sha"], head)
+        files, truncated = pinned_files(repo, pull["base"]["sha"], entry["head"])
+        if not truncated:
+            entry["files_count"] = len(files)
         if truncated or not files:
             entry.update(state="refused", reason="truncated" if truncated else "empty")
             return entry
@@ -167,17 +182,40 @@ def classify(repo, selected, script):
     if not valid_pr_input(selected):
         raise ValueError("Invalid PR number")
     verify_codeowners(script)
-    check_rate_limit(140)
+    remaining = rate_remaining()
+    if remaining < 10:
+        raise ValueError("GitHub API rate limit budget is insufficient")
     if selected:
         pulls = [api(f"repos/{repo}/pulls/{selected}")]
+        remaining -= 1
         if pulls[0]["state"] != "open":
             raise ValueError("Requested PR is not open")
     else:
         pulls, truncated = pages(f"repos/{repo}/pulls?state=open")
+        remaining -= (len(pulls) // 100) + 1
         if truncated:
             raise ValueError("Open PR list exceeded pagination limit")
-    check_rate_limit(2 * len(pulls) + 40)
-    results = [classify_one(repo, pull, script) for pull in pulls]
+    reserve = 2 * sum(has_risk_label(pull) for pull in pulls) + 10
+    if remaining < reserve:
+        raise ValueError("GitHub API rate limit budget is insufficient")
+    results = []
+    budgeted = False
+    apply_extra = 0
+    for pull in pulls:
+        if (
+            not budgeted
+            and remaining - 1 - apply_extra - (2 if has_risk_label(pull) else 4) < reserve
+        ):
+            budgeted = True
+        if budgeted:
+            entry = entry_for(pull)
+            entry.update(state="refused", reason="budget")
+        else:
+            entry = classify_one(repo, pull, script)
+            remaining -= 1
+            if entry["state"] == "ok":
+                apply_extra += 2 if entry["had_risk"] else 4
+        results.append(entry)
     output = os.environ["GITHUB_OUTPUT"]
     summary = os.environ["GITHUB_STEP_SUMMARY"]
     with open(output, "a", encoding="utf-8") as stream:
@@ -218,11 +256,28 @@ def validate_entries(raw):
             isinstance(rule, str) and RULE_RE.fullmatch(rule) for rule in rules
         ):
             raise ValueError("Invalid rules")
-        if state == "refused" and entry.get("reason") not in ("empty", "truncated", "rejected"):
+        if state == "refused" and entry.get("reason") not in (
+            "empty",
+            "truncated",
+            "rejected",
+            "budget",
+        ):
             raise ValueError("Invalid refusal reason")
         if state == "error" and entry.get("reason") not in (None, "api", "invalid_output"):
             raise ValueError("Invalid error reason")
         expected = {"pr", "head", "label", "rules", "state"}
+        if "base" in entry:
+            if not valid_ref(entry["base"]):
+                raise ValueError("Invalid base ref")
+            expected.add("base")
+        if "had_risk" in entry:
+            if type(entry["had_risk"]) is not bool:
+                raise ValueError("Invalid risk-label presence")
+            expected.add("had_risk")
+        if "files_count" in entry:
+            if type(entry["files_count"]) is not int or not 0 <= entry["files_count"] < 300:
+                raise ValueError("Invalid compared file count")
+            expected.add("files_count")
         if state == "refused" or (state == "error" and "reason" in entry):
             expected.add("reason")
         if entry.keys() != expected or (state != "ok" and rules):
@@ -232,21 +287,42 @@ def validate_entries(raw):
 
 def apply(repo, raw):
     entries = validate_entries(raw)
-    check_rate_limit(3 * len(entries) + 115)
+    check_rate_limit(
+        6
+        + sum(
+            4 if entry["state"] == "ok" else 2
+            for entry in entries
+            if entry.get("had_risk", True) or entry["state"] == "ok"
+        )
+    )
     existing, truncated = pages(f"repos/{repo}/labels")
     if truncated or not set(RISK_LABELS) <= {label["name"] for label in existing}:
         raise ValueError("Repository risk labels are missing")
     errors = False
     for entry in entries:
-        if entry["state"] == "error":
+        if entry["state"] == "error" or entry.get("reason") == "budget":
             errors = True
+        if entry.get("had_risk") is False and entry["state"] != "ok":
+            continue
         number = entry["pr"]
         try:
             pull = api(f"repos/{repo}/pulls/{number}")
             if pull["state"] != "open" or pull["head"]["sha"] != entry["head"]:
                 continue
+            if "base" in entry and pull["base"]["ref"] != entry["base"]:
+                continue
+            mismatch = (
+                "files_count" in entry
+                and entry["state"] == "ok"
+                and (
+                    type(pull["changed_files"]) is not int
+                    or pull["changed_files"] != entry["files_count"]
+                )
+            )
+            if mismatch:
+                errors = True
             current = {label["name"] for label in pull["labels"]} & set(RISK_LABELS)
-            desired = entry["label"]
+            desired = None if mismatch else entry["label"]
             endpoint = f"repos/{repo}/issues/{number}/labels"
             if desired is not None and desired not in current:
                 api(endpoint, "POST", {"labels": [desired]})
