@@ -10,6 +10,9 @@ const shellQuote = createRequire(require.resolve('launch-editor'))('shell-quote'
 const CachePolicy = createRequire(require.resolve('cacheable-request'))(
   'http-cache-semantics',
 );
+const cssSelect = require('css-select');
+const cssWhat = createRequire(require.resolve('css-select'))('css-what');
+const {parseDocument} = require('htmlparser2');
 
 require('../../scripts/test-braces-security.cjs')(
   path.resolve(__dirname, '..'),
@@ -206,3 +209,61 @@ test(
     }
   },
 );
+
+test('css-what keeps escaped CSS delimiters escaped when it re-emits a selector', () => {
+  // CVE-2026-141399/141400/141401: before 8.1.0, `.a\{b` re-emitted as `.a{b`, a raw
+  // block delimiter that escapes the selector's scope in whatever consumes the string.
+  for (const [selector, emitted] of [
+    ['.a\\{b', '.a\\{b'],
+    ['.a\\}b', '.a\\}b'],
+    ['a;b', 'a\\;b'],
+  ]) {
+    assert.equal(cssWhat.stringify(cssWhat.parse(selector)), emitted);
+  }
+  for (const raw of ['div{color:red}', 'p}x{']) {
+    assert.throws(() => cssWhat.parse(raw), /Unmatched selector/);
+  }
+});
+
+test('css-select still matches ordinary selectors through the css-what it loads', () => {
+  assert.equal(cssWhat.stringify(cssWhat.parse('div > p, a.b')), 'div > p, a.b');
+  const doc = parseDocument('<div class="a"><p id="x">hi</p><span>s</span></div>');
+  assert.deepEqual(
+    cssSelect.selectAll('div.a > p#x, span:not(.z)', doc).map((node) => node.name),
+    ['p', 'span'],
+  );
+});
+
+test('renderkid\'s css-select 4 still matches selectors through css-what 8', () => {
+  // renderkid keeps its own css-select 4.3.0 and htmlparser2 6 (domhandler 4), so the
+  // override lifts that copy's css-what two majors too.
+  const fromRenderkid = createRequire(require.resolve('renderkid'));
+  const legacySelect = fromRenderkid('css-select');
+  const legacyDoc = fromRenderkid('htmlparser2').parseDocument(
+    '<div class="a"><p id="x">hi</p><span>s</span></div>',
+  );
+  assert.deepEqual(
+    legacySelect.selectAll('div.a > p#x, span:not(.z)', legacyDoc).map((node) => node.name),
+    ['p', 'span'],
+  );
+  const RenderKid = require('renderkid');
+  const kid = new RenderKid();
+  kid.style({'box > b': {marginLeft: '2'}});
+  const plain = (markup) => kid.render(markup).replace(/\u001b\[[0-9;]*m/g, '');
+  assert.equal(plain('<box><b>hi</b></box>'), '  hi');
+  assert.equal(plain('<box><i>hi</i></box>'), 'hi');
+});
+
+test('svgo still inlines selector-scoped styles through css-what 8', () => {
+  const {optimize} = require('svgo');
+  const {data} = optimize(
+    '<svg xmlns="http://www.w3.org/2000/svg"><style>g.a > rect{fill:red}</style>'
+      + '<g class="a"><rect width="1" height="1"/></g><rect width="2" height="2"/></svg>',
+    {plugins: ['inlineStyles']},
+  );
+  assert.equal(
+    data,
+    '<svg xmlns="http://www.w3.org/2000/svg"><g class="a"><rect width="1" height="1" style="fill:red"/></g>'
+      + '<rect width="2" height="2"/></svg>',
+  );
+});

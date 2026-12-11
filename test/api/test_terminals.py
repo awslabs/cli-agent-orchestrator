@@ -394,6 +394,39 @@ class TestTerminalCreationWithWorkingDirectory:
             "terminal_id": "t1",
         }
 
+    def test_replay_424_reads_the_declared_detail_not_str(self, client):
+        """CodeQL py/stack-trace-exposure: the 424 body is the exception's
+        caller-facing ``detail`` field, so a ``__str__`` that renders more (a
+        subclass, a traceback) cannot widen what the response discloses."""
+        from cli_agent_orchestrator.services.terminal_service import IdempotentCreateFailed
+
+        class Noisy(IdempotentCreateFailed):
+            def __str__(self) -> str:
+                return "Traceback (most recent call last): /srv/secret.py"
+
+        failed = Noisy("terminal 't1' for idempotency_key 'k' failed to initialize")
+        with (
+            patch(
+                "cli_agent_orchestrator.api.main.resolve_provider",
+                side_effect=lambda _, fallback_provider: fallback_provider,
+            ),
+            patch(
+                "cli_agent_orchestrator.api.main.session_service.create_session",
+                new=AsyncMock(side_effect=failed),
+            ),
+        ):
+            response = client.post(
+                "/sessions",
+                params={"provider": "kiro_cli", "agent_profile": "analyst", "idempotency_key": "k"},
+            )
+
+        assert response.status_code == 424, response.text
+        assert response.json() == {
+            "detail": "terminal 't1' for idempotency_key 'k' failed to initialize",
+            "terminal_id": None,
+        }
+        assert "Traceback" not in response.text
+
     @pytest.mark.parametrize(
         "endpoint,target",
         [

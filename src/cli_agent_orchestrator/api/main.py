@@ -417,6 +417,7 @@ class CreateTerminalBody(_CreateMessageBody):
     description: Optional[str] = None
     delegation_message: Optional[str] = Field(default=None, min_length=1)
     delegation_kind: Optional[Literal["handoff"]] = None
+    memory_pack: Optional[dict] = None
 
     @model_validator(mode="after")
     def validate_delegation(self) -> "CreateTerminalBody":
@@ -574,6 +575,7 @@ class CreateSessionBody(_CreateMessageBody):
 
     delegation_message: Optional[str] = Field(default=None, min_length=1)
     delegation_kind: Optional[Literal["handoff"]] = None
+    memory_pack: Optional[dict] = None
 
     @model_validator(mode="after")
     def validate_delegation(self) -> "CreateSessionBody":
@@ -871,6 +873,7 @@ class RunStepRequest(BaseModel):
 
     delegation_message: Optional[str] = Field(default=None, min_length=1)
     orchestration_type: Optional[Literal["handoff"]] = None
+    memory_pack: Optional[dict] = None
 
     @model_validator(mode="after")
     def validate_delegation(self) -> "RunStepRequest":
@@ -896,6 +899,7 @@ class RunStepResponse(BaseModel):
         ),
     )
     last_message: str
+    memory_briefing: Optional[dict] = Field(default=None, exclude_if=lambda value: value is None)
     status: str
     torn_down: bool = Field(
         default=False,
@@ -4863,10 +4867,14 @@ def _idempotent_create_failed_response(exc: IdempotentCreateFailed) -> JSONRespo
     terminal's row when its rollback retained it for a deferred provider
     cleanup, so the caller has a handle to delete it, and is null otherwise
     (issue #943).
+
+    Both come from the exception's declared caller-facing fields, never from
+    ``str(exc)`` (CodeQL py/stack-trace-exposure): a subclass or a future
+    ``__str__`` cannot then widen what this response discloses.
     """
     return JSONResponse(
         status_code=status.HTTP_424_FAILED_DEPENDENCY,
-        content={"detail": str(exc), "terminal_id": exc.terminal_id},
+        content={"detail": exc.detail, "terminal_id": exc.terminal_id},
     )
 
 
@@ -4978,6 +4986,11 @@ async def create_session(
     """
     initial_message = body.initial_message if body else None
     initial_message_orchestration_type = None
+    if body and body.memory_pack is not None:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="memory_pack is only supported on local assign and handoff",
+        )
     # Structural caps on group/metadata (call-me-ram, PR #433 review) are
     # enforced by CreateSessionBody's own field_validators above — invalid
     # values fail Pydantic body parsing and FastAPI returns 422 automatically,
@@ -5484,6 +5497,13 @@ async def create_terminal_in_session(
         allowed_tools_list = allowed_tools.split(",") if allowed_tools else None
 
         initial_message = body.initial_message if body else None
+        if body and body.memory_pack is not None:
+            from cli_agent_orchestrator.services.memory_briefing import check_memory_pack
+
+            try:
+                check_memory_pack(body.memory_pack)
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from None
 
         # The initial-message payload is only delivered on the deferred-init
         # path; create_terminal() ignores it otherwise. Reject it explicitly
@@ -5568,6 +5588,7 @@ async def create_terminal_in_session(
             defer_init=defer_init,
             initial_message=initial_message,
             initial_message_orchestration_type=orch_type,
+            memory_pack=body.memory_pack if body else None,
             description=body.description if body else None,
             engine=engine,
             model=model,
@@ -6579,6 +6600,17 @@ async def run_step(
     a ``job_id`` behave exactly as before (no persistence overhead).
     """
     job_id = body.job_id  # None when the caller omits it (backward-compatible)
+    if body.memory_pack is not None and body.reuse_terminal_id is not None:
+        raise HTTPException(
+            status_code=400, detail="memory_pack cannot be combined with reuse_terminal_id"
+        )
+    if body.memory_pack is not None:
+        from cli_agent_orchestrator.services.memory_briefing import check_memory_pack
+
+        try:
+            check_memory_pack(body.memory_pack)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from None
 
     # BR-31: for a script-tier run-step call, record the live terminal into the
     # shared ScriptRunRecord's step_states as soon as it exists, so U4's orphan sweep
@@ -6916,6 +6948,7 @@ async def run_step(
             provider=body.provider,
             agent=body.agent,
             prompt=body.prompt,
+            memory_pack=body.memory_pack,
             description=body.description,
             session_name=body.session_name,
             reuse_terminal_id=body.reuse_terminal_id,
@@ -6976,6 +7009,7 @@ async def run_step(
             status=response_status,
             # False for a kept worker: it was not torn down (#1203 / #1225).
             torn_down=result.torn_down,
+            memory_briefing=result.memory_briefing,
             kept_until=keep_outcome.kept_until if keep_outcome.kept else None,
             keep_note=keep_outcome.note,
         )
@@ -8145,6 +8179,16 @@ def _approval_refusal_detail(error: approval_gate.PlanApprovalRequiredError) -> 
 def _script_root(value: Optional[str]) -> str:
     """Resolve one canonical script-run root without disclosing refused paths."""
     root = os.path.realpath(value if value is not None else os.getcwd())
+    # Containment guard BEFORE the first filesystem touch (CodeQL py/path-injection):
+    # realpath() of a request value is still a request value, and ``isdir`` is the
+    # first thing that reads the disk with it. After realpath() the guard is always
+    # true, so it changes no answer; it is the same check resolve_and_validate_path
+    # makes, here placed ahead of the existence probe.
+    if not root.startswith("/"):
+        raise HTTPException(
+            status_code=422,
+            detail="working_directory must name an existing directory",
+        )
     if not os.path.isdir(root):
         raise HTTPException(
             status_code=422,

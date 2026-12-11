@@ -538,3 +538,32 @@ def test_the_submit_route_accepts_the_upgraded_file_and_journals_the_run(
     row = workflow_journal.get_run(run_id)
     assert row is not None and row.workflow_name == "old"
     assert {step.step_id for step in workflow_journal.get_steps(run_id)} == {"first", "second"}
+
+
+# ---------------------------------------------------------------------------
+# POST /workflows/validate — a Python script has no YAML format
+# ---------------------------------------------------------------------------
+def test_validating_a_python_script_reports_no_yaml_format(client):
+    """Its ``GET /workflows`` row says ``format_version`` is null; validate agrees."""
+    resp = client.post("/workflows/validate", json={"source": PYTHON_GOOD, "tier": "python"})
+
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["status"] == "pass"
+    assert resp.json()["format_version"] is None
+
+
+def test_validating_a_py_path_reports_no_yaml_format(client, spec_dir):
+    path = _write(spec_dir, "scripted.py", PYTHON_GOOD)
+
+    resp = client.post("/workflows/validate", json={"path": str(path)})
+
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["tier"] == "script"
+    assert resp.json()["format_version"] is None
+
+
+def test_validating_yaml_still_reports_its_format(client):
+    resp = client.post("/workflows/validate", json={"source": _format_2_yaml("x"), "tier": "yaml"})
+
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["format_version"] == WORKFLOW_FORMAT_VERSION
