@@ -151,10 +151,11 @@ each as `{key, scope, reason, undo}`. See
 [Automatic supersede and undo](#automatic-supersede-and-undo) below. The field is
 absent when nothing was superseded.
 
-> Agents can write via `memory_store`; `cao memory store` is a new local operator
-> command for writing notes. `import` bulk-writes bundle topics through the
-> same store pipeline. Only the local operator command can designate a ruling
-> eligible for the opt-in standing-rules slot.
+> Agents can write `kind=ruling` via `memory_store`, and the operator can write
+> it via `cao memory store`. `import` bulk-writes bundle topics through the same
+> store pipeline. A ruling becomes an approved standing rule only when its key
+> is listed in `memory.injection.note_rulings` in settings. Before listing a
+> key, inspect its current content with `cao memory show <key> --scope global`.
 
 #### Storing into each scope
 
