@@ -455,31 +455,33 @@ def test_fake_llm_compilation_preserves_one_kind_and_clean_rule_body(
     service, tmp_path, monkeypatch
 ):
     from cli_agent_orchestrator.services import wiki_compiler
-    from cli_agent_orchestrator.services.memory_kind import set_kind
 
     monkeypatch.setattr(settings_service, "get_compile_mode", lambda: "append")
-    asyncio.run(service.store("Rule one.", scope="global", key="compiled-rule", kind="ruling"))
+    asyncio.run(service.store("Rule one.", scope="global", key="compiled-rule", kind="state"))
     topic = service.get_wiki_path("global", None, "compiled-rule")
     original = topic.read_text()
 
     async def fake_llm(client, system, user, *, timeout_s):
-        return "\n".join([*original.splitlines()[:3], "", "Rule one. Rule two."])
+        return "\n".join([*original.splitlines()[:2], "", "Rule one. Rule two."])
 
     monkeypatch.setattr(wiki_compiler, "_llm_call", fake_llm)
     monkeypatch.setattr(wiki_compiler, "_build_llm_client", lambda *args, **kwargs: object())
-    result = asyncio.run(wiki_compiler.compile(original, "Rule two.", topic_key="compiled-rule"))
-    assert result.used_llm, result.fallback_reason
-    topic.write_text(set_kind(result.compiled_content, "ruling"))
-    assert topic.read_text().count("<!-- cao-kind: ruling -->") == 1
+    result = asyncio.run(
+        service._run_background_compile(
+            scope="global", scope_id=None, key="compiled-rule", new_entry="Rule two.",
+            pre_append_content=original, newest_entry_at=None, fallback_updated_at=None,
+            expected_content=original, provider_hint=None,
+        )
+    )
+    assert result == "applied"
+    assert topic.read_text().count("<!-- cao-kind: state -->") == 1
     parsed = service._parse_wiki_file(
         topic, topic.read_text(), {"key": "compiled-rule", "scope": "global"}
     )
     assert parsed.content == "Rule one. Rule two."
     recalled = asyncio.run(service.recall(query="Rule one", scope="global"))
     assert recalled[0].content == "Rule one. Rule two."
-    rules = _approved_rules(service, tmp_path, monkeypatch, ["compiled-rule"])
-    assert "Rule one. Rule two." in rules
-    assert "cao-kind" not in rules
+    assert "Rule one. Rule two." not in service.get_memory_context({"cwd": str(tmp_path)})
 
 
 def test_unknown_kind_refused_without_writing(service):
@@ -816,3 +818,12 @@ def test_mcp_rejects_unknown_kind_without_calling_service(monkeypatch):
     result = asyncio.run(tool(content="never stored", kind="command"))
     assert result["success"] is False
     assert "kind" in result["error"]
+
+
+def test_mcp_kind_schema_lists_allowed_values():
+    from cli_agent_orchestrator.mcp_server import server
+
+    tool = next(tool for tool in asyncio.run(server.mcp._list_tools()) if tool.name == "memory_store")
+    schema = tool.parameters["properties"]["kind"]
+    assert {"fact", "ruling", "state"} <= set(schema["anyOf"][0]["enum"])
+    assert "never injected" in schema["description"]
