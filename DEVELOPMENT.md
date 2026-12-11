@@ -377,6 +377,8 @@ SHA-pinned compare response, an empty change, or rejected input, it removes any 
 risk label. Per-PR API errors also remove a matching head's risk label and fail the run;
 under API budget pressure, unclassified PRs lose their risk labels and the run fails.
 Only when the budget cannot cover even those removals does the run stop without writes.
+Existing risk labels may then remain stale until the hourly budget refresh if other
+workflows exhaust the repository's shared `GITHUB_TOKEN` budget.
 A changed PR head or base is skipped until the next tick. At 47 PRs, expect roughly
 100 API calls per tick (about 400 hourly), plus any label changes. Maintainer edits to risk labels are overwritten on the
 next tick. This is informational, never a required check or merge blocker.

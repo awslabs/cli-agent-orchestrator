@@ -34,7 +34,9 @@ The output starts with `{"label": "risk: low", "rules": []}`, followed by
 - Symptom: a run fails and some risk labels disappear. Cause: the API budget
   allowed stripping stale labels but not classification. Fix: wait for refresh and retry.
 - Symptom: a run fails without label changes. Cause: not enough API budget remains
-  even to strip labels. Fix: wait for the budget to refresh and retry.
+  even to strip labels; existing risk labels may stay stale until the hourly
+  budget refresh if other workflows exhaust the repository's shared `GITHUB_TOKEN`
+  budget. Fix: wait for the budget to refresh and retry.
 - Symptom: `risk: high` looks like an approval. Cause: only CODEOWNERS ownership
   raises risk to high (`scripts/risk_label.py:149`, `scripts/risk_label.py:162`).
   Fix: check `.github/CODEOWNERS` and obtain the required review separately.
