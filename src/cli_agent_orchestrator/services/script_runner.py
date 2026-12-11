@@ -1921,6 +1921,7 @@ async def resume_script_run(
         run_registry[run_id] = record
 
         # Re-open the durable row to RUNNING (best-effort) so a status read reflects it.
+        # Keep this direct call in the same loop turn as the final admission check.
         try:
             workflow_journal.update_run_state(run_id, RunState.RUNNING.value, None)
         except (
@@ -1955,8 +1956,8 @@ async def resume_script_run(
         # live for one more resume, which is a strictly smaller fault than losing the run's
         # result — and the revoke is a compare-and-set, so retrying it later is safe.
         #
-        # CALLED DIRECTLY, NOT THROUGH ``asyncio.to_thread``, unlike every other journal call
-        # on this path — and the reason is stated as the DEFENSIVE choice it is, not as a bug
+        # CALLED DIRECTLY, NOT THROUGH ``asyncio.to_thread`` — and the reason is stated
+        # as the DEFENSIVE choice it is, not as a bug
         # fix, because the difference was measured and is not observable today. An ``await``
         # inside a ``finally`` completes only if cancellation is not re-delivered at that
         # suspension point; that depends on the interpreter version and on whether the task is
