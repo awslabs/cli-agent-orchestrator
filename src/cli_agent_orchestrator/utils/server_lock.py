@@ -124,7 +124,7 @@ def read_holder(lock_path: Path) -> Optional[ServerLockHolder]:
     """Parse the holder diagnostics, or ``None`` if unreadable or malformed."""
     try:
         raw: Any = json.loads(lock_path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+    except (OSError, ValueError, RecursionError):
         return None
     if not isinstance(raw, dict):
         return None
