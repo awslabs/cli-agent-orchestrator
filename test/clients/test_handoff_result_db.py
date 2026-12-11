@@ -38,13 +38,13 @@ def test_existing_handoff_table_gains_nullable_receipt(tmp_path, monkeypatch):
     from cli_agent_orchestrator import constants
 
     path = tmp_path / "legacy.db"
-    with sqlite3.connect(path) as conn:
+    with closing_transaction(sqlite3.connect(path)) as conn:
         conn.execute("CREATE TABLE handoff_results (job_id TEXT PRIMARY KEY, state TEXT)")
         conn.execute("INSERT INTO handoff_results VALUES ('old-job', 'completed')")
     monkeypatch.setattr(constants, "DATABASE_FILE", path)
     db_mod._migrate_handoff_memory_written()
     db_mod._migrate_handoff_memory_written()
-    with sqlite3.connect(path) as conn:
+    with closing_transaction(sqlite3.connect(path)) as conn:
         columns = {row[1] for row in conn.execute("PRAGMA table_info(handoff_results)")}
         assert "memory_written" in columns
         assert conn.execute("SELECT memory_written FROM handoff_results").fetchone() == (None,)

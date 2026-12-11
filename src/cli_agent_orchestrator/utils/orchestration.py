@@ -3147,6 +3147,12 @@ def _assign_impl(
 
 
 # Implementation function for send_message
+def _append_memory_receipt(message: str, receipt: list[dict[str, str]]) -> str:
+    from cli_agent_orchestrator.services.memory_write_receipt import append_receipt_block
+
+    return append_receipt_block(message, receipt)
+
+
 def _send_message_impl(
     receiver_id: Optional[str],
     message: str,
@@ -3256,12 +3262,9 @@ def _send_message_impl(
             from cli_agent_orchestrator.services.settings_service import is_memory_receipt_enabled
 
             if is_memory_receipt_enabled() and own_terminal_id:
-                from cli_agent_orchestrator.services.memory_write_receipt import (
-                    append_receipt_block,
-                    read_receipt,
-                )
+                from cli_agent_orchestrator.services.memory_write_receipt import read_receipt
 
-                message = append_receipt_block(message, read_receipt(own_terminal_id))
+                message = _append_memory_receipt(message, read_receipt(own_terminal_id))
         return _send_to_inbox(receiver, message, expect_reply=expect_reply)
     except requests.HTTPError as exc:
         # e.g. the receiver terminal (a recorded caller included) was deleted

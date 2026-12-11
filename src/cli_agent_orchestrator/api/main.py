@@ -12015,6 +12015,20 @@ class InternalMemoryInjectionRequest(BaseModel):
     task_description: str = Field(default="", max_length=1000)
 
 
+@app.get("/internal/memory/write-receipt/{terminal_id}")
+async def internal_memory_write_receipt(
+    terminal_id: TerminalId,
+    _scopes: List[str] = Depends(require_any_scope(SCOPE_ADMIN)),
+) -> Dict[str, Any]:
+    """Return a source-terminal-only receipt to a local, admin-scoped MCP client."""
+    from cli_agent_orchestrator.services.memory_write_receipt import read_receipt
+    from cli_agent_orchestrator.services.settings_service import is_memory_receipt_enabled
+
+    if not is_memory_receipt_enabled():
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Receipt disabled")
+    return {"memory_written": await asyncio.to_thread(read_receipt, terminal_id)}
+
+
 @app.post("/internal/memory/store")
 async def internal_memory_store(
     body: InternalMemoryStoreRequest,

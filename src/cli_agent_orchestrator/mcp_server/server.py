@@ -1044,17 +1044,23 @@ async def complete_assignment(
     from cli_agent_orchestrator.services.settings_service import is_memory_receipt_enabled
 
     if is_memory_receipt_enabled():
-        from cli_agent_orchestrator.services.memory_write_receipt import (
-            append_receipt_block,
-            read_receipt,
-        )
-
         source_terminal_id = _current_terminal_id()
         if not source_terminal_id:
             return {"success": False, "error_kind": "memory_receipt_unavailable"}
         try:
-            receipt = await asyncio.to_thread(read_receipt, source_terminal_id)
-            message = append_receipt_block(message, receipt)
+            response = await asyncio.to_thread(
+                requests.get,
+                f"{API_BASE_URL}/internal/memory/write-receipt/{source_terminal_id}",
+                headers=mcp_utils._auth_headers() or None,
+                timeout=_mcp_timeout(),
+            )
+            response.raise_for_status()
+            receipt = response.json()["memory_written"]
+            if not isinstance(receipt, list):
+                raise ValueError("invalid memory receipt response")
+            from cli_agent_orchestrator.utils.orchestration import _append_memory_receipt
+
+            message = _append_memory_receipt(message, receipt)
         except Exception:
             return {"success": False, "error_kind": "memory_receipt_unavailable"}
     delivered = (
@@ -1287,7 +1293,8 @@ def get_handoff_result(
     Returns:
         Dict with ``success``, ``state`` ("running"|"completed"|"error"),
         ``terminal_id``, ``last_message`` (populated when completed), and
-        ``error_message`` (populated when errored). ``success=False`` with a
+        ``error_message`` (populated when errored), plus opt-in ``memory_written``
+        on completed results. ``success=False`` with a
         ``message`` when the job_id is unknown or the request failed.
     """
     # Direct (non-MCP) invocation gets pydantic's FieldInfo as the default rather

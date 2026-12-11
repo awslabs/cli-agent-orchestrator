@@ -257,6 +257,16 @@ def test_handoff_result_snapshot_survives_deletion(receipt_enabled):
     assert "memory_written" not in get_handoff_result("job-two")
 
 
+def test_internal_receipt_route_reads_only_requested_terminal(receipt_enabled):
+    from cli_agent_orchestrator.api.main import internal_memory_write_receipt
+    from cli_agent_orchestrator.services.memory_write_receipt import record_after_store
+
+    record_after_store("worker-one", "safe", "global", "created", None)
+    record_after_store("worker-two", "sibling", "global", "created", None)
+    result = asyncio.run(internal_memory_write_receipt("worker-one"))
+    assert result == {"memory_written": [{"key": "safe", "scope": "global", "op": "created"}]}
+
+
 def test_auto_forward_adds_receipt_to_same_notice(receipt_enabled, monkeypatch):
     from cli_agent_orchestrator.clients.database import (
         create_delegation_edge,
@@ -297,6 +307,15 @@ def test_elastic_completion_delivers_one_sanitized_receipt(receipt_enabled, monk
     monkeypatch.setenv("CAO_ELASTIC_RELEASE_TOKEN", "synthetic-token")
     with (
         patch.object(server, "_current_terminal_id", return_value="worker-one"),
+        patch.object(
+            server.requests,
+            "get",
+            return_value=Mock(
+                json=lambda: {
+                    "memory_written": [{"key": "safe", "scope": "global", "op": "created"}]
+                }
+            ),
+        ),
         patch.object(
             server, "_send_message_impl", return_value={"success": True, "delivery": "delivered"}
         ) as send,
