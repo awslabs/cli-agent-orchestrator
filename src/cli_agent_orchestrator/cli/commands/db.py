@@ -248,9 +248,12 @@ def status(as_json: bool) -> None:
 
 @command()
 @option("--keep", type=int, help="Retain the newest N backups (minimum 1).")
-@option("--apply", is_flag=True, help="Delete eligible backups; otherwise only preview.")
+@option("--apply", is_flag=True, help="Delete eligible backups immediately without a confirmation prompt; otherwise only preview.")
 def backups(keep: int | None, apply: bool) -> None:
-    """List backups; optionally preview or apply explicit retention."""
+    """List backups; optionally preview or apply explicit retention.
+
+    --apply acts immediately; there is no confirmation prompt.
+    """
     if keep is not None and keep < 1:
         raise click.BadParameter("must be at least 1", param_hint="--keep")
     if apply and keep is None:

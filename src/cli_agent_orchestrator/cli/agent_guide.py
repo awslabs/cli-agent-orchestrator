@@ -127,7 +127,7 @@ same task.
 - These act immediately, with no confirmation prompt: `cao shutdown`,
   `cao agent cancel --delete`, `cao worker release`, `cao schedule remove`,
   `cao skills remove`, `cao memory compact`, `cao memory import --conflict replace`,
-  `cao update`.
+  `cao update`, `cao db backups --keep N --apply`.
 - Keep your own note of each session you launch (name, profile, directory,
   purpose). CAO does not record the purpose.
 

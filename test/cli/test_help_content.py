@@ -48,6 +48,7 @@ def test_destructive_commands_warn():
         ["memory", "compact"],
         ["memory", "import"],
         ["update"],
+        ["db", "backups"],
     ):
         assert "no confirmation prompt" in _help(p), " ".join(p)
 
