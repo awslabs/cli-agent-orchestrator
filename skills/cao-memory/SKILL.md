@@ -16,7 +16,7 @@ These are CAO's cross-provider memory tools (`memory_store`, `memory_recall`,
 `memory_related`, `memory_forget`), exposed by the CAO MCP server.
 `memory_restore` is exposed only when `memory.supersede.auto` is on at server startup.
 `memory_map` is exposed only when `memory.entities.enabled` is on at MCP server startup.
-Use `memory_map(entity_id="pr:42")` to find notes mentioning a PR, then `memory_recall(query="<returned key>")` to search for one.
+Use `memory_map(entity_id="pr:42")` to find notes mentioning a PR, then call `memory_recall(query=<key>, scope=<scope>)` with a returned note's key and scope; use only a result whose key matches.
 They are **distinct from any provider-native memory** the CLI tool may have.
 
 ## Scopes and types
