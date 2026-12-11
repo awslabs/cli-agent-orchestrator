@@ -414,6 +414,8 @@ def normalize_brief(brief: str) -> str:
 
 def canonical_spec_bytes(spec: EphemeralSpec) -> bytes:
     declared = spec.model_dump(mode="json")
+    if spec.memory_family is None:
+        declared.pop("memory_family")
     declared["brief"] = normalize_brief(spec.brief)
     if spec.tools is not None:
         declared["tools"] = sorted(set(spec.tools), key=TOOL_ATOMS.index)
@@ -437,15 +439,22 @@ def validate_shape(raw: Any) -> EphemeralSpec:
 
 
 def render_prompt_parts(
-    name: str, caller_id: str, purpose: str, tools: list[str]
+    name: str, caller_id: str, purpose: str, tools: list[str], memory_family: Optional[str] = None
 ) -> tuple[str, str]:
     # Markers are prompt structure, not a security boundary; the tool ceiling and honesty statement describe the boundary.
+    guidance = (
+        f"Your memory family is {memory_family}.\n"
+        f'Lessons you store with scope="agent" reach the next {memory_family} helper.\n'
+        if memory_family is not None
+        else ""
+    )
     prefix = (
         f"You are {name}, created by terminal {caller_id} for {purpose}.\n"
         f"Your tool ceiling is: {', '.join(tools)}.\n"
         f"Report results using send_message to terminal {caller_id}.\n\n"
         + FENCE_SENTENCE
         + "\n"
+        + guidance
         + BEGIN_MARKER
         + "\n"
     )
@@ -478,7 +487,10 @@ def render_profile(
     if effort is not None and effort_config is not None:
         section, key = effort_config
         metadata[section] = {key: effort}
-    prefix, suffix = render_prompt_parts(name, caller_id, spec.purpose, tools)
+    from cli_agent_orchestrator.services.settings_service import is_memory_role_family_enabled
+
+    family = spec.memory_family or spec.purpose if is_memory_role_family_enabled() else None
+    prefix, suffix = render_prompt_parts(name, caller_id, spec.purpose, tools, family)
     return cast(
         str,
         (

@@ -27,6 +27,23 @@ def test_post_success(create_store):
 
 
 @pytest.mark.asyncio
+async def test_mcp_accepts_inert_family_and_rejects_unknown_field_when_off(
+    create_store, monkeypatch
+):
+    monkeypatch.setenv("CAO_TERMINAL_ID", CALLER)
+    monkeypatch.setattr(server, "_tool_denied_reason", lambda *_: None)
+    monkeypatch.setattr(
+        server.requests, "post", lambda url, **kwargs: client().post("/ephemeral-agents", **kwargs)
+    )
+    result = await server.create_ephemeral_agent(
+        "log_triage", "Inspect logs.", memory_family="builder"
+    )
+    assert result["name"]
+    refused = await server._create_ephemeral_from_arguments({**SPEC, "unexpected_field": "private"})
+    assert refused["rule"] == "invalid_spec"
+
+
+@pytest.mark.asyncio
 async def test_workflow_runtime_refusal_reaches_http_and_mcp(create_store, monkeypatch):
     from test.services.test_ephemeral_workflow_boundary import record_step
 
@@ -174,6 +191,7 @@ async def test_mcp_forwarding_and_server_toggle(create_store, monkeypatch):
         "tools",
         "model_tier",
         "effort",
+        "memory_family",
     }
     post.return_value = Mock(
         status_code=404,
@@ -342,9 +360,8 @@ async def test_mcp_unstructured_server_error_fails_redacted(
     assert "private-brief" not in caplog.text and "private-description" not in caplog.text
 
 
-# Canonical advertised schema of the original FastMCP function registration,
-# pinned so the raw-argument tool keeps it byte-identical.
-PINNED_CREATE_TOOL_SCHEMA = '{"additionalProperties":false,"properties":{"brief":{"type":"string"},"description":{"anyOf":[{"type":"string"},{"type":"null"}],"default":null},"effort":{"anyOf":[{"enum":["low","medium","high","auto"],"type":"string"},{"type":"null"}],"default":null},"model_tier":{"anyOf":[{"enum":["small","medium","large","auto"],"type":"string"},{"type":"null"}],"default":null},"provider":{"anyOf":[{"enum":["claude_code","codex","kiro_cli","auto"],"type":"string"},{"type":"null"}],"default":null},"purpose":{"type":"string"},"tools":{"anyOf":[{"items":{"enum":["fs_read","fs_list","fs_write","execute_bash","web_fetch"],"type":"string"},"type":"array"},{"type":"null"}],"default":null}},"required":["purpose","brief"],"type":"object"}'
+# Canonical advertised schema of the FastMCP function registration with role family.
+PINNED_CREATE_TOOL_SCHEMA = '{"additionalProperties":false,"properties":{"brief":{"type":"string"},"description":{"anyOf":[{"type":"string"},{"type":"null"}],"default":null},"effort":{"anyOf":[{"enum":["low","medium","high","auto"],"type":"string"},{"type":"null"}],"default":null},"memory_family":{"anyOf":[{"type":"string"},{"type":"null"}],"default":null},"model_tier":{"anyOf":[{"enum":["small","medium","large","auto"],"type":"string"},{"type":"null"}],"default":null},"provider":{"anyOf":[{"enum":["claude_code","codex","kiro_cli","auto"],"type":"string"},{"type":"null"}],"default":null},"purpose":{"type":"string"},"tools":{"anyOf":[{"items":{"enum":["fs_read","fs_list","fs_write","execute_bash","web_fetch"],"type":"string"},"type":"array"},{"type":"null"}],"default":null}},"required":["purpose","brief"],"type":"object"}'
 
 
 @pytest.mark.asyncio

@@ -14,6 +14,9 @@ creator recorded as a running YAML or script workflow step is refused; see
 name; `POST /ephemeral-agents/{name}/claim` claims it. The creator launches it with
 `assign` or `handoff`. The operator setting `ephemeral.allow_runtime_in_workflows`
 defaults to false.
+The optional `memory_family` on create shares agent-scope notes among helpers
+in the same local family only when `memory.role_family.enabled=true` (default
+false); otherwise it is stored but inert. See [memory scopes](../memory.md#memory-scopes).
 
 ## How to drive it
 
@@ -27,6 +30,10 @@ cao init
 # Set ephemeral.enabled to true in this scratch home's settings.json.
 cao-server --port 19889
 ```
+
+For family sharing, enable `memory.role_family.enabled` in the same isolated
+home and pass `memory_family="builder"` to two helper creates. An agent-scope
+lesson written by one is recallable by the other, not by another family.
 
 In another terminal with the same scratch `CAO_HOME_DIR` and `CAO_API_PORT`,
 create a script workflow whose step calls the MCP tool (the operator must approve

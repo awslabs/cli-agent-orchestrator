@@ -391,8 +391,9 @@ nothing is asked.
 ## Create surface and stored files
 
 `POST /ephemeral-agents?caller_id=<terminal-id>` requires a registered creator and write or
-admin scope. The JSON body is the flat eight-field spec: `spec_version` (1), `purpose`,
-`brief`, `description`, `provider`, `tools`, `model_tier`, and `effort`. Optional fields
+admin scope. The JSON body is the flat spec: `spec_version` (1), `purpose`,
+`brief`, `description`, `provider`, `tools`, `model_tier`, `effort`, and
+`memory_family`. Optional fields
 can be omitted or null. Extra fields are refused. The MCP tool forwards this same body.
 
 `purpose` is 3 to 32 characters: a lowercase letter, then lowercase letters, digits or `_`
@@ -401,6 +402,16 @@ becomes the middle of the agent's name. `description` is optional, at most 280 c
 Neither may hold control characters. A body that breaks these rules, has a wrong type or
 carries an extra field is refused with `invalid_spec` (422). The message names each bad
 field, but an extra field shows only as `unknown field: extra_forbidden`.
+
+`memory_family` is optional and uses the same grammar as `purpose`. Short names
+such as `builder`, `fixer`, `reviewer`, `publisher`, `researcher`, `probe`, and
+`installer` are useful, but the list is open. With `memory.role_family.enabled`
+(off by default), local helpers share agent-scope lessons with later helpers
+of the same family. Without a family, the purpose is the fallback. Two lines
+in the generated profile prompt explain this to the helper. While the setting
+is off, the declared family is retained in the spec but does not alter scope
+or prompt bytes. See [memory scopes](memory.md#memory-scopes) for installed
+profile opt-in, collision protection, and remote limitations.
 
 Providers are Claude Code by default, or Codex or Kiro when explicitly enabled by the
 operator. `provider: "auto"` lets a decider choose between equivalent providers at launch

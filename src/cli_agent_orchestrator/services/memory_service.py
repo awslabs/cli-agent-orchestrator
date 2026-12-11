@@ -766,6 +766,12 @@ class MemoryService:
 
         if scope == MemoryScope.AGENT.value:
             raw = ctx.get("agent_profile")
+            if raw:
+                from cli_agent_orchestrator.services.memory_role_family import role_family_scope_id
+
+                family_id = role_family_scope_id(raw)
+                if family_id is not None:
+                    return family_id or None
             return self._sanitize_scope_id(raw) if raw else None
 
         return None

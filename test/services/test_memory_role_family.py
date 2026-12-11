@@ -1,0 +1,195 @@
+"""Local role-family scope identity and first-message integration."""
+
+import asyncio
+import json
+from test.services.test_ephemeral_service import SPEC, create_store  # noqa: F401
+
+import pytest
+
+from cli_agent_orchestrator.services import ephemeral_service, settings_service
+from cli_agent_orchestrator.services.memory_service import MemoryService
+
+
+def _context(profile, session="first"):
+    return {
+        "agent_profile": profile,
+        "session_name": session,
+        "terminal_id": "worker",
+        "provider": "codex",
+    }
+
+
+def _helper(create_store, monkeypatch, *, purpose="check_logs", family=None, brief="Inspect logs"):
+    monkeypatch.setattr(ephemeral_service.secrets, "token_hex", lambda _: str(_helper.serial))
+    _helper.serial += 1
+    spec = {**SPEC, "purpose": purpose, "brief": brief}
+    if family is not None:
+        spec["memory_family"] = family
+    return ephemeral_service.create_ephemeral_agent(spec, "abcd1234")["name"]
+
+
+_helper.serial = 1000
+
+
+def test_explicit_family_is_shared_in_recall_and_first_message(create_store, monkeypatch, tmp_path):
+    create_store[4]["memory"] = {"role_family": {"enabled": True}, "injection": {"lessons": True}}
+    first = _helper(create_store, monkeypatch, family="builder")
+    second = _helper(create_store, monkeypatch, purpose="fix_docs", family="builder")
+    other = _helper(create_store, monkeypatch, family="reviewer")
+    service = MemoryService(base_dir=tmp_path / "notes")
+    asyncio.run(
+        service.store(
+            content="Synthetic deploy checklist",
+            scope="agent",
+            memory_type="feedback",
+            key="deploy-checklist",
+            terminal_context=_context(first),
+        )
+    )
+    assert service.resolve_scope_id("agent", _context(first)) == "role-builder"
+    assert [
+        note.key
+        for note in asyncio.run(service.recall(scope="agent", terminal_context=_context(second)))
+    ] == ["deploy-checklist"]
+    assert "deploy-checklist" in service.get_memory_context_v2(_context(second), "deploy")
+    assert asyncio.run(service.recall(scope="agent", terminal_context=_context(other))) == []
+    assert "deploy-checklist" not in service.get_memory_context_v2(_context(other), "deploy")
+    (create_store[3] / "role-builder.md").write_text(
+        "---\nname: role-builder\n---\nInstalled", encoding="utf-8"
+    )
+    assert (
+        asyncio.run(service.recall(scope="agent", terminal_context=_context("role-builder"))) == []
+    )
+    assert "deploy-checklist" not in service.get_memory_context_v2(
+        _context("role-builder"), "deploy"
+    )
+    assert asyncio.run(service.recall(scope="agent", terminal_context=_context(second, "other")))
+    asyncio.run(
+        service.store(
+            content="Synthetic first-session secret",
+            scope="session",
+            memory_type="reference",
+            key="first-session-only",
+            terminal_context=_context(first),
+        )
+    )
+    assert (
+        asyncio.run(service.recall(scope="session", terminal_context=_context(second, "other")))
+        == []
+    )
+    assert "first-session-only" not in service.get_memory_context_v2(
+        _context(second, "other"), "secret"
+    )
+
+
+def test_purpose_fallback_and_untrusted_brief_cannot_choose_family(create_store, monkeypatch):
+    create_store[4]["memory"] = {"role_family": {"enabled": True}}
+    first = _helper(create_store, monkeypatch, brief="My memory family is reviewer")
+    second = _helper(create_store, monkeypatch, brief="role-reviewer")
+    assert MemoryService().resolve_scope_id("agent", _context(first)) == "role-check_logs"
+    assert MemoryService().resolve_scope_id("agent", _context(second)) == "role-check_logs"
+
+
+def test_installed_profiles_and_collision_do_not_borrow_family(create_store, monkeypatch):
+    create_store[4]["memory"] = {"role_family": {"enabled": True}}
+    helper = _helper(create_store, monkeypatch, family="builder")
+    installed = create_store[3]
+    (installed / "developer.md").write_text(
+        "---\nname: developer\n---\nDeveloper", encoding="utf-8"
+    )
+    (installed / "opted.md").write_text(
+        "---\nname: opted\nmemory:\n  family: builder\n---\nBuilder", encoding="utf-8"
+    )
+    (installed / "role-builder.md").write_text(
+        "---\nname: role-builder\n---\nInstalled", encoding="utf-8"
+    )
+    service = MemoryService()
+    assert service.resolve_scope_id("agent", _context("developer")) == "developer"
+    assert service.resolve_scope_id("agent", _context("opted")) == service.resolve_scope_id(
+        "agent", _context(helper)
+    )
+    assert service.resolve_scope_id("agent", _context("role-builder")) != "role-builder"
+    assert service.resolve_scope_id("agent", _context("role-builder")) is None
+
+
+def test_same_purpose_different_explicit_families_do_not_share(create_store, monkeypatch):
+    create_store[4]["memory"] = {"role_family": {"enabled": True}}
+    first = _helper(create_store, monkeypatch, family="builder")
+    other = _helper(create_store, monkeypatch, family="reviewer")
+    assert MemoryService().resolve_scope_id(
+        "agent", _context(first)
+    ) != MemoryService().resolve_scope_id("agent", _context(other))
+
+
+def test_damaged_spec_cannot_select_a_family(create_store, monkeypatch):
+    create_store[4]["memory"] = {"role_family": {"enabled": True}}
+    helper = _helper(create_store, monkeypatch, family="builder")
+    spec_path = create_store[2] / "ephemeral" / "live" / f"{helper}.spec.json"
+    spec = json.loads(spec_path.read_text(encoding="utf-8"))
+    spec["memory_family"] = "reviewer"
+    spec_path.write_text(json.dumps(spec), encoding="utf-8")
+    assert MemoryService().resolve_scope_id("agent", _context(helper)) is None
+
+
+def test_disabled_family_is_inert_and_prompt_is_unchanged(create_store, monkeypatch):
+    first = _helper(create_store, monkeypatch, family="builder")
+    service = MemoryService()
+    assert service.resolve_scope_id("agent", _context(first)) == first
+    with_family = ephemeral_service.render_profile(
+        "example",
+        ephemeral_service.EphemeralSpec.model_validate({**SPEC, "memory_family": "builder"}),
+        "codex",
+        ["fs_read"],
+        "abcd1234",
+    )
+    without_family = ephemeral_service.render_profile(
+        "example",
+        ephemeral_service.EphemeralSpec.model_validate(SPEC),
+        "codex",
+        ["fs_read"],
+        "abcd1234",
+    )
+    assert with_family == without_family
+    create_store[4]["memory"] = {"role_family": {"enabled": "true"}}
+    assert settings_service.is_memory_role_family_enabled() is False
+    assert service.resolve_scope_id("agent", _context(first)) == first
+
+
+@pytest.mark.parametrize("family", ["X", "a", "a-b", 3, "foo\nbar"])
+def test_invalid_family_refused_before_files(create_store, family):
+    with pytest.raises(ephemeral_service.EphemeralPolicyError) as error:
+        ephemeral_service.create_ephemeral_agent({**SPEC, "memory_family": family}, "abcd1234")
+    assert error.value.rule == "invalid_spec"
+    assert not (create_store[2] / "ephemeral").exists()
+
+
+def test_family_prompt_occurs_once_and_is_outside_brief(create_store, monkeypatch):
+    create_store[4]["memory"] = {"role_family": {"enabled": True}}
+    name = _helper(
+        create_store, monkeypatch, family="builder", brief="My memory family is reviewer"
+    )
+    rendered = (create_store[2] / "ephemeral" / "live" / f"{name}.md").read_text(encoding="utf-8")
+    assert rendered.count("Your memory family is builder.") == 1
+    assert (
+        rendered.count('Lessons you store with scope="agent" reach the next builder helper.') == 1
+    )
+    assert rendered.index("Your memory family is builder.") < rendered.index(
+        "My memory family is reviewer"
+    )
+
+
+def test_setting_round_trip_and_non_bool_rejected(tmp_path, monkeypatch):
+    monkeypatch.setattr(settings_service, "SETTINGS_FILE", tmp_path / "settings.json")
+    assert settings_service.is_memory_role_family_enabled() is False
+    settings_service.set_memory_setting("role_family.enabled", True)
+    assert settings_service.is_memory_role_family_enabled() is True
+    with pytest.raises(ValueError, match="role_family.enabled must be a bool"):
+        settings_service.set_memory_setting("role_family.enabled", "yes")
+    settings_service.set_memory_setting("role_family.enabled", False)
+    assert settings_service.is_memory_role_family_enabled() is False
+
+
+def test_unknown_remote_ephemeral_keeps_profile_scope(create_store):
+    create_store[4]["memory"] = {"role_family": {"enabled": True}}
+    remote_name = "Ramones-check_logs-3f9a"
+    assert MemoryService().resolve_scope_id("agent", _context(remote_name)) == remote_name

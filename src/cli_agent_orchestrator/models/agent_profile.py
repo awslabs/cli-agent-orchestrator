@@ -325,11 +325,18 @@ class ProfileParamDecl(BaseModel):
         return data
 
 
+class ProfileMemory(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    family: str = Field(pattern=r"^[a-z][a-z0-9_]{2,31}$", strict=True)
+
+
 class AgentProfile(BaseModel):
     """Agent profile configuration with Q CLI agent fields."""
 
     name: str
     description: str
+    memory: Optional[ProfileMemory] = None
     provider: Optional[str] = None  # Provider override (e.g. "claude_code", "kiro_cli")
     system_prompt: Optional[str] = None  # The markdown content
     role: Optional[str] = None  # "supervisor", "developer", "reviewer", "workflow_scout"

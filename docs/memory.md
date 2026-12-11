@@ -131,7 +131,7 @@ Scope controls where a memory is stored and who can read it back.
 | `global` | `memory/global/wiki/global/` | none (`None`) | Cross-project facts: user preferences, coding standards |
 | `project` | `memory/{project_id}/wiki/project/` | `project_id` (cwd hash / override) | Project-specific: architecture decisions, conventions |
 | `session` | `memory/global/wiki/session/{session_name}/` | `session_name` | Ephemeral: notes for current session only |
-| `agent` | `memory/global/wiki/agent/{agent_profile}/` | `agent_profile` | Role-specific: patterns the agent role always applies |
+| `agent` | `memory/global/wiki/agent/{scope_id}/` | profile name, or opted-in `role-<family>` | Role-specific: patterns the agent role always applies |
 | `federated` | `memory/federated/wiki/federated/` | none (`None`) | Machine-wide shared tier: facts shared across all projects on this host |
 
 `project` is the default scope. Project identity resolves via a precedence chain — a
@@ -144,6 +144,21 @@ other scope requires a resolvable id, taken from the terminal's context — `pro
 `realpath(cwd)`, `session` from `session_name`, `agent` from `agent_profile`. If a
 non-`global`/non-`federated` store can't resolve an id, it raises `ValueError` rather
 than writing to the wrong place.
+
+`memory.role_family.enabled` is a boolean, **off by default**. With it enabled,
+local ephemeral helpers use `role-<memory_family>` for agent scope; when the
+optional `memory_family` is omitted, they use `role-<purpose>`. An installed
+profile may join a family by declaring `memory: {family: builder}` in its
+frontmatter. Family names use the same 3–32-character lowercase/underscore
+grammar as ephemeral purposes. Installed profiles without that opt-in keep
+their own scope, except names beginning `role-`: this prefix is reserved for
+family scope IDs, so these profiles cannot read or write agent-scope notes
+while the feature is enabled. A corrupt ephemeral spec also has no agent
+scope. Family sharing is confined to one local CAO home; remote placements
+retain their existing profile-name scope. Session-scope isolation is unchanged.
+Turning the setting off restores the old scope IDs without deleting notes.
+A `memory_family` supplied while off is stored in the spec but changes neither
+the scope nor the first-message prompt.
 
 > **Note:** `session` and `agent` scopes are stored *under* the `global` container,
 > nested by their `scope_id`. Only `project` and `federated` get their own top-level
