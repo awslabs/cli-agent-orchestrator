@@ -344,6 +344,46 @@ class TestContradictionFix:
 
 
 class TestStaleClaimFix:
+    def test_body_tag_marker_cannot_turn_ordinary_note_into_import(self, svc, audit_base):
+        body = (
+            "See gone/thing.py here.\n\n"
+            + "<"
+            + "!-- x | tags: provider-import -->"
+            + "\n\nOrdinary guidance."
+        )
+        _run(
+            svc.store(
+                body,
+                scope="global",
+                key="ordinary",
+                tags="a\nb",
+                terminal_context={"provider": "claude_code"},
+            )
+        )
+        issue = _make_issue(
+            issue_type="stale_claim",
+            key="ordinary",
+            description="file not found: gone/thing.py",
+            severity="error",
+        )
+        report = _run(heal([issue], scope="global", scope_id=None, apply=True, svc=svc))
+        assert report.actions[0].status == "applied"
+        assert "provider-import" not in svc._tags_from_file(
+            svc.get_wiki_path("global", None, "ordinary").read_text()
+        ).split(",")
+        assert "provider-import" not in _row(svc, "ordinary").tags.split(",")
+        _run(
+            svc.store(
+                "Agent correction",
+                scope="global",
+                key="ordinary",
+                tags="mine",
+                terminal_context={"provider": "codex"},
+            )
+        )
+        assert _row(svc, "ordinary").source_provider == "codex"
+        assert _row(svc, "ordinary").tags == "mine"
+
     def test_strips_paragraph_and_rewrites(self, svc, audit_base):
         body = (
             "Intro paragraph that is fine.\n"

@@ -237,9 +237,12 @@ The tests prove the requirement, not only the code as written.
   that function proves nothing. Test state comes from production code, fakes
   match what the real dependency returns, and the signal that a test checks
   comes only from the path under test.
-- **Changed lines.** For each changed line, name a test that fails if the line
-  is wrong. Check each mutant too: a kill proves nothing if the mutant breaks
-  something else.
+- **Changed behavior.** For each behavior that the PR adds, changes or
+  removes in production code, name a test that fails if the behavior is
+  wrong. A behavior is a branch, a condition, a value, a result, an error path
+  or a side effect. One test can cover all the lines of one behavior. A test
+  that fails only because a mutant breaks something else does not cover the
+  behavior.
 - **Deterministic.** Count the work, not the seconds, and assert the property,
   not a count of event-loop ticks. Use a barrier for a handoff between
   threads. Restore shared state, and keep away from the real `HOME`, `~/.aws`,
