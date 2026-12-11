@@ -4714,6 +4714,8 @@ def _raise_for_wrapped_runner_error(exc: BaseException) -> None:
     seen = 0
     cause: Optional[BaseException] = exc
     while cause is not None and seen < 8:
+        if isinstance(cause, SchemaError):
+            raise cause
         if isinstance(cause, RunnerError):
             raise HTTPException(status_code=cause.status_code, detail=str(exc)) from exc
         cause, seen = cause.__cause__, seen + 1
