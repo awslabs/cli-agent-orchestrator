@@ -215,10 +215,14 @@ def ensure_plan_approved(
 
     if state == approval_store.UNKNOWN:
         logger.error("workflow approval store unavailable for plan_id %s", plan_id)
+        schema_detail = (
+            f" {state.reason}" if isinstance(state, approval_store.SchemaRefusedState) else ""
+        )
         raise PlanApprovalUnavailableError(
             f"Could not read the approval store for plan '{plan_id}'. "
             "The run was refused. Restore database access and retry. "
-            "If the schema was upgraded, restart this process with the installed CAO.",
+            "If the schema was upgraded, restart this process with the installed CAO."
+            f"{schema_detail}",
             plan_id=plan_id,
         )
 

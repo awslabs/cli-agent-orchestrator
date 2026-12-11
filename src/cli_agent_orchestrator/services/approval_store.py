@@ -108,6 +108,13 @@ ABSENT = "absent"
 UNKNOWN = "unknown"
 
 
+class SchemaRefusedState(str):
+    def __new__(cls, error: SchemaError):
+        state = super().__new__(cls, UNKNOWN)
+        state.reason = str(error)
+        return state
+
+
 def approval_state(plan_id: str) -> str:
     """Return APPROVED, ABSENT, or UNKNOWN when the database cannot be read."""
     try:
@@ -117,7 +124,7 @@ def approval_state(plan_id: str) -> str:
             ).fetchone()
     except SchemaError as error:
         logger.error("approval store schema refused: %s", error)
-        return UNKNOWN
+        return SchemaRefusedState(error)
     except sqlite3.Error:
         # A database fault is not "no approval". UNKNOWN keeps the run fail-closed (the gate refuses)
         # while preserving that the cause was a store the gate could not read, not a missing approval.

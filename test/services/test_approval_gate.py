@@ -23,7 +23,11 @@ import sqlite3
 
 import pytest
 
-from cli_agent_orchestrator.clients.schema_migrations import SchemaTooNewError
+from cli_agent_orchestrator.clients.schema_migrations import (
+    MigrationInterruptedError,
+    SchemaHistoryGapError,
+    SchemaTooNewError,
+)
 from cli_agent_orchestrator.services import approval_gate, approval_store, settings_service
 from cli_agent_orchestrator.services.approval_gate import (
     PlanApprovalRequiredError,
@@ -209,14 +213,29 @@ def test_a_database_error_refuses_rather_than_permits(enforcement_on, monkeypatc
 def test_schema_refusal_is_logged_and_gate_preserves_restart_advice(
     enforcement_on, monkeypatch, caplog
 ):
+    sentinel = "schema-writer-only-sentinel"
+
     def stale_store(*_args, **_kwargs):
-        raise SchemaTooNewError("restart this process with the installed CAO")
+        raise SchemaTooNewError(f"{sentinel}: restart this process with the installed CAO")
 
     monkeypatch.setattr(approval_store, "_connect", stale_store)
     with pytest.raises(approval_gate.PlanApprovalUnavailableError) as refusal:
         ensure_plan_approved(tier="script", manifest_json=MANIFEST)
     assert "restart this process with the installed CAO" in caplog.text
-    assert "restart this process with the installed CAO" in str(refusal.value)
+    assert sentinel in str(refusal.value)
+
+
+@pytest.mark.parametrize("fault", [MigrationInterruptedError, SchemaHistoryGapError])
+def test_schema_recovery_advice_reaches_gate(enforcement_on, monkeypatch, fault):
+    advice = "restore a matching backup (see docs/updating.md)"
+
+    def unreadable_store(*_args, **_kwargs):
+        raise fault(advice)
+
+    monkeypatch.setattr(approval_store, "_connect", unreadable_store)
+    with pytest.raises(approval_gate.PlanApprovalUnavailableError) as refusal:
+        ensure_plan_approved(tier="script", manifest_json=MANIFEST)
+    assert advice in str(refusal.value)
 
 
 def test_an_unknown_store_state_is_a_distinct_refusal_carrying_the_plan_id(
