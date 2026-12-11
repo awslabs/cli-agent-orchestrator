@@ -1,10 +1,10 @@
-"""Informational PR risk label; PR 2 applies it, never as a required check.
+"""Informational PR risk label; no workflow applies it yet.
 
 Read a JSON array of {"path": str, "additions": int, "deletions": int} from stdin.
 Renames may include "previous_path" for the path before the rename.
 Print the label and all matched rule names as JSON, then one human-readable line.
 Only CODEOWNERS coverage yields high; size thresholds are placeholders pending
-the publish script's sensitive-path list and limits.
+the sensitive-path policy and limits planned in issue #1350.
 """
 
 import argparse

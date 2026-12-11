@@ -5,12 +5,12 @@
 `scripts/risk_label.py` classifies changed paths and addition/deletion counts. Only
 paths owned by `.github/CODEOWNERS` produce `risk: high`; unowned sensitive paths or
 large changes produce `risk: medium`. The label is informational, never a required
-check or a merge blocker. See [the CI guide](../../DEVELOPMENT.md#informational-pr-risk-label-step-7b).
+check or a merge blocker. See [the CI guide](../../DEVELOPMENT.md#informational-pr-risk-label).
 
 ## How a user reaches it
 
-Run the script directly with a JSON array on stdin. PR 2 adds the trusted workflow
-that applies the label; this PR does not install a workflow.
+Run the script directly with a JSON array on stdin. No workflow applies the label yet;
+see [issue #1350](https://github.com/awslabs/cli-agent-orchestrator/issues/1350) for the planned integration.
 
 ## How to drive it
 
