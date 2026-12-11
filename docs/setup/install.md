@@ -43,7 +43,7 @@ one supervisor answering.
   `skipDangerousModePermissionPrompt: true` there (see
   `providers/claude_code.py`, `_ensure_skip_bypass_prompt_setting`). This also suppresses
   the warning for your own `claude --dangerously-skip-permissions` runs. Step 9 backs up
-  the file first; step 12 explains how to restore it. This guide also installs packages,
+  the key's prior state first; step 12 explains how to restore it. This guide also installs packages,
   changes `PATH`, writes CAO's home and a profile, and starts a server.
 - **Prerequisites:** macOS or Linux, a shell with `curl` and `lsof`, and an account for one
   provider: Claude Code, Codex or Kiro CLI. If one is missing, stop and ask. On anything
@@ -322,8 +322,9 @@ from step 5:
 
 If using Kiro, first record whether the agent file already exists, without printing it:
 `ls "$HOME/.kiro/agents/code_supervisor.json" >/dev/null 2>&1 && echo 'existed' || echo 'absent'`.
-If it exists, ask the user to save a private backup before `cao install` overwrites it.
-Keep the answer and backup path for step 12.
+With the user's OK, follow [the Kiro backup and post-install hash procedure](providers.md#5-launch-under-cao)
+before and after `cao install`, using a private folder the user chooses. Record absence
+too; keep the folder and hash for step 12. Never print the file's contents.
 
 ```bash
 PROVIDER='<claude_code | codex | kiro_cli>'
@@ -373,26 +374,12 @@ prints `No active sessions`). Show the user those lines.
 With the user's OK to that policy, launch for real. `--auto-approve` only answers that prompt.
 It doesn't change the policy:
 
-For `claude_code`, before the first launch, check whether Claude's settings file already
-exists and back it up without printing its contents. Stop if the backup name already exists;
-ask the user to choose another name rather than overwriting it. Record whether the file
-existed for step 12. CAO's launch sets `skipDangerousModePermissionPrompt: true` in this
-file, not just in the temporary MCP configuration:
-
-```bash
-SETTINGS="$HOME/.claude/settings.json"
-BACKUP="$HOME/.claude/settings.json.before-cao-setup"
-if [ -e "$SETTINGS" ]; then
-  [ ! -e "$BACKUP" ] || { echo 'backup exists: stop and ask'; exit 1; }
-  cp -p "$SETTINGS" "$BACKUP"
-  echo 'settings existed: backup saved (contents not shown)'
-else
-  echo 'settings absent before launch: record this for undo'
-fi
-```
-
-Get the user's OK before making this backup or launching. In particular, an existing
-setting of `false` becomes `true`; the backup preserves the prior value and other settings.
+For `claude_code`, get the user's OK **before** recording the prior key state or
+launching. Follow [the key-only capture procedure](providers.md#claude-settings-undo)
+before launch. Invalid JSON requires stopping and asking the user: CAO would replace
+its contents, so key-only undo could not recover them. CAO sets
+`skipDangerousModePermissionPrompt: true` in this persistent file. In particular,
+an existing setting of `false` becomes `true`.
 
 ```bash
 cao launch --agents code_supervisor --provider "$PROVIDER" --headless --auto-approve --session-name first
@@ -504,16 +491,14 @@ Each of these stops something or removes files, so get the user's OK for each.
    users, the user decides whether to delete these files or run `tmux kill-server`; never
    kill a shared tmux server on their behalf. If preserving the CAO home, say clearly that
    the profile and its recorded provider remain installed. If the Kiro agent file existed
-   before step 8, restore its backup with the user's OK after checking for later edits;
-   otherwise ask the user before deleting the new file. Step 9's Claude settings
-   backup and settings file also remain until restored or removed as described next.
+   before step 8, use [the hash-guarded undo](providers.md#7-undo) with the user's OK;
+   if its hash differs, leave it and ask the user. If it was absent, remove it only
+   with the same hash guard and user's OK. Step 9's key-state record remains until undo.
 
    For a Claude Code launch, `~/.claude/settings.json` also stays. With the user's OK,
-   restore the step 9 backup if one was saved, after checking that later user edits won't
-   be overwritten: `cp -p "$HOME/.claude/settings.json.before-cao-setup" "$HOME/.claude/settings.json"`.
-   If the file did not exist before step 9, ask the user whether to remove the new file;
-   it may contain later settings they want to keep. Do not remove it blindly. The user
-   may instead remove only `skipDangerousModePermissionPrompt` after reviewing the file.
+   use [the key-only undo](providers.md#claude-settings-undo). It checks that the key
+   still has CAO's value, then restores or deletes only that key, preserving later edits
+   to other settings. If the key changed, leave the file and ask the user.
 
 These are **the user's** steps: removing uv, Python or tmux if step 2 installed them, undoing
 `uv tool update-shell`'s rc-file lines, and logging out of the provider.

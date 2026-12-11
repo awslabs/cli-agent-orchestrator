@@ -165,29 +165,41 @@ server's home, then check whether both files exist and preserve copies in a safe
 location the user chooses. Do not print the files: the profile may contain private text.
 Record which were absent and do not overwrite an existing backup. For Kiro, also record
 whether `~/.kiro/agents/code_supervisor.json` existed and back it up if it did. For Claude
-Code, also record whether `~/.claude/settings.json` existed and back it up before launch,
-as in [install step 9](install.md#9-launch-with-an-explicit---provider).
+Code, capture only the key's prior state with [the settings procedure](#claude-settings-undo)
+before launch; do not copy the whole settings file.
 
 ```bash
 CAO_HOME="$(dirname "$(cao config path)")"
 BACKUP_DIR='<private backup folder chosen by user>'
+PROVIDER='<claude_code | codex | kiro_cli>'
+(
+set -e -o pipefail
 test -d "$BACKUP_DIR" || { echo 'backup folder missing: stop and ask'; exit 1; }
+chmod 700 "$BACKUP_DIR" || exit 1
 for NAME in agent-store/code_supervisor.md agent-context/code_supervisor.md; do
   SOURCE="$CAO_HOME/$NAME"
   TARGET="$BACKUP_DIR/$(basename "$(dirname "$NAME")")-code_supervisor.md"
+  [ ! -e "$TARGET" ] || { echo 'backup exists: stop and ask'; exit 1; }
   if [ -e "$SOURCE" ]; then
-    [ ! -e "$TARGET" ] || { echo 'backup exists: stop and ask'; exit 1; }
     cp -p "$SOURCE" "$TARGET"
     echo "$NAME existed; backup saved (contents not shown)"
   else
     echo "$NAME absent: record this for undo"
   fi
 done
-ls "$HOME/.kiro/agents/code_supervisor.json" >/dev/null 2>&1 && echo 'Kiro agent existed' || echo 'Kiro agent absent'
+if [ "$PROVIDER" = kiro_cli ]; then
+  SOURCE="$HOME/.kiro/agents/code_supervisor.json"
+  TARGET="$BACKUP_DIR/kiro-code_supervisor.json"
+  [ ! -e "$TARGET" ] || { echo 'backup exists: stop and ask'; exit 1; }
+  if [ -e "$SOURCE" ]; then cp -p "$SOURCE" "$TARGET"; else echo 'Kiro agent absent'; fi
+fi
+PRIOR_PROVIDER="$(sed -n '/^provider:/{s/^provider:[[:space:]]*//;p;q;}' "$CAO_HOME/agent-store/code_supervisor.md" 2>/dev/null || true)"
+[ ! -e "$BACKUP_DIR/prior-provider" ] || { echo 'backup exists: stop and ask'; exit 1; }
+printf '%s\n' "$PRIOR_PROVIDER" > "$BACKUP_DIR/prior-provider"
+)
 ```
 
-If the Kiro agent existed, copy it to a distinct unused name under the private backup
-folder before install; keep that name for undo. A backup folder may contain private data:
+Choose the provider id before this block. A backup folder may contain private data:
 keep it local and private. If the server used a different `CAO_HOME_DIR`, stop and ask
 rather than backing up the wrong home; `cao config path` reflects this shell's home.
 
@@ -195,8 +207,25 @@ With the user's OK, install the profile for this provider and launch it with an 
 `--provider`:
 
 ```bash
-PROVIDER='<claude_code | codex | kiro_cli>'
 cao install code_supervisor --provider "$PROVIDER"
+```
+
+Immediately after install, before another write, record a hash for each file it wrote
+(including a newly created file). The hash files must not already exist:
+
+```bash
+(
+set -e -o pipefail
+for NAME in agent-store/code_supervisor.md agent-context/code_supervisor.md; do
+  LABEL="$(basename "$(dirname "$NAME")")-code_supervisor.md"
+  [ ! -e "$BACKUP_DIR/$LABEL.sha256" ] || exit 1
+  shasum -a 256 "$CAO_HOME/$NAME" | cut -d' ' -f1 > "$BACKUP_DIR/$LABEL.sha256" || exit 1
+done
+if [ "$PROVIDER" = kiro_cli ]; then
+  [ ! -e "$BACKUP_DIR/kiro-code_supervisor.json.sha256" ] || exit 1
+  shasum -a 256 "$HOME/.kiro/agents/code_supervisor.json" | cut -d' ' -f1 > "$BACKUP_DIR/kiro-code_supervisor.json.sha256" || exit 1
+fi
+)
 cao launch --agents code_supervisor --provider "$PROVIDER" --headless --session-name "first-$PROVIDER" </dev/null
 ```
 
@@ -249,20 +278,126 @@ Each of these stops something or removes files, so get the user's OK.
 
 1. Stop the session: `cao shutdown --session "cao-first-$PROVIDER"`.
    **What you should see:** `✓ Shutdown session 'cao-first-<provider>'`.
-2. With the user's OK, copy the saved `agent-store-code_supervisor.md` and
-   `agent-context-code_supervisor.md` from step 5 back to their original paths
-   (including the previous
-   `provider:`). If either file was absent before setup, ask the user to remove that
-   newly created file instead, after checking it hasn't acquired later edits. Likewise,
-   restore the saved Kiro agent file if it existed or ask the user to remove it if this
-   setup created it. Never overwrite later changes silently. These are files under the
-   CAO home reported by `cao config path`, not necessarily the default home.
-3. If Claude Code was launched, with the user's OK restore the backed-up
-   `~/.claude/settings.json` after checking for later edits. If it did not exist before,
-   ask whether to remove the new file or just its `skipDangerousModePermissionPrompt`
-   key; do not discard later settings. CAO sets that key to `true` at launch
-   (`providers/claude_code.py`, `_ensure_skip_bypass_prompt_setting`), which also suppresses
-   the warning in the user's own `claude --dangerously-skip-permissions` runs.
+2. With the user's OK, run this in the same shell with `CAO_HOME`, `BACKUP_DIR` and
+   `PROVIDER` from step 5. It checks **every** post-install hash before changing any
+   file. If one differs, stop and ask; do not run `cao install` or overwrite it.
+   `install_service.py` records the selected provider in the profile, so an earlier
+   provider id is restored by re-running `cao install --provider` before restoring
+   the unchanged backed-up files. The script never prints their contents.
+
+   ```bash
+   python3 - "$CAO_HOME" "$BACKUP_DIR" "$PROVIDER" <<'PY'
+import hashlib
+import pathlib
+import re
+import shutil
+import subprocess
+import sys
+
+home, backup, provider = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2]), sys.argv[3]
+files = {
+    "agent-store-code_supervisor.md": home / "agent-store/code_supervisor.md",
+    "agent-context-code_supervisor.md": home / "agent-context/code_supervisor.md",
+}
+if provider == "kiro_cli":
+    files["kiro-code_supervisor.json"] = pathlib.Path.home() / ".kiro/agents/code_supervisor.json"
+prior = (backup / "prior-provider").read_text().strip()
+if prior and not re.fullmatch(r"[a-z][a-z0-9_]*", prior):
+    raise SystemExit("invalid prior provider: stop and ask")
+for label, path in files.items():
+    expected = (backup / (label + ".sha256")).read_text().strip()
+    if not re.fullmatch(r"[0-9a-f]{64}", expected) or not path.is_file():
+        raise SystemExit("missing post-install file or hash: stop and ask")
+    actual = hashlib.sha256(path.read_bytes()).hexdigest()
+    if actual != expected:
+        raise SystemExit("later edits detected: leave files unchanged and ask the user")
+if prior:
+    subprocess.run(["cao", "install", "code_supervisor", "--provider", prior], check=True)
+for label, path in files.items():
+    saved = backup / label
+    if saved.exists():
+        shutil.copy2(saved, path)
+    else:
+        path.unlink()
+    saved.unlink(missing_ok=True)
+    (backup / (label + ".sha256")).unlink()
+(backup / "prior-provider").unlink()
+print("guarded undo complete; backup copies deleted")
+PY
+   ```
+
+   Only run this after the user chooses to undo the profile and any newly created
+   files. If a guard fails, leave the backups until they choose to keep the current
+   state or resolve the edits; then delete the named backup copies and hash files
+   with their OK. This also applies to Kiro when called from install step 12.
+3. If Claude Code was launched, use [the key-only undo](#claude-settings-undo),
+   not a copy of the entire settings file.
+
+### Claude settings undo
+
+Before the first Claude launch, with the user's OK, capture only the prior state of
+`skipDangerousModePermissionPrompt` into a private file. The record never prints values.
+An invalid JSON file is not safe for a key-only undo: stop and ask the user before
+launch, because CAO would replace its contents. Do not overwrite an earlier record.
+
+```bash
+python3 - "$HOME/.claude/settings.json" "$HOME/.claude/settings.json.before-cao-setup" <<'PY'
+import json
+import os
+import pathlib
+import sys
+
+settings, record = map(pathlib.Path, sys.argv[1:])
+data = json.loads(settings.read_text()) if settings.exists() else {}
+if not isinstance(data, dict):
+    raise SystemExit("settings is not a JSON object: stop and ask")
+state = {"present": "skipDangerousModePermissionPrompt" in data,
+         "value": data.get("skipDangerousModePermissionPrompt")}
+descriptor = os.open(record, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+with os.fdopen(descriptor, "w") as stream:
+    json.dump(state, stream)
+print("prior key state saved (value not shown)")
+PY
+```
+
+At undo, with the user's OK, check that CAO's `true` is still there and change
+only that key. If another writer changed the key, stop and ask; other keys may
+have changed and are preserved. This retains the file's mode and deletes the
+private record only after success. If the user elects to keep the current key,
+delete the record with their OK instead.
+
+```bash
+python3 - "$HOME/.claude/settings.json" "$HOME/.claude/settings.json.before-cao-setup" <<'PY'
+import json
+import os
+import pathlib
+import stat
+import sys
+import tempfile
+
+settings, record = map(pathlib.Path, sys.argv[1:])
+state = json.loads(record.read_text())
+data = json.loads(settings.read_text())
+key = "skipDangerousModePermissionPrompt"
+if not isinstance(data, dict) or data.get(key) is not True:
+    raise SystemExit("key changed or settings invalid: leave unchanged and ask")
+if state["present"]:
+    data[key] = state["value"]
+else:
+    data.pop(key)
+mode = stat.S_IMODE(settings.stat().st_mode)
+descriptor, temporary = tempfile.mkstemp(dir=settings.parent, prefix=".cao-settings-undo-")
+try:
+    with os.fdopen(descriptor, "w") as stream:
+        json.dump(data, stream, indent=2)
+    os.chmod(temporary, mode)
+    os.replace(temporary, settings)
+finally:
+    pathlib.Path(temporary).unlink(missing_ok=True)
+record.unlink()
+print("key restored; private record deleted (values not shown)")
+PY
+```
 
 These are **the user's** steps: logging out of the provider (its section names the command),
 and uninstalling the CLI.
