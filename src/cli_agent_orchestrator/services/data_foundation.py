@@ -10,11 +10,14 @@ env ``CAO_EVENT_STORE_ENABLED``). With it off nothing is written to the
 
 Disk writes never block the caller: ``EventLog.append`` hands each row to one
 FIFO writer thread (order preserved), and a backlog past ``SINK_CAPACITY``
-drops the row from disk only.
+drops the row from disk only. Only a metadata projection reaches disk
+(``disk_projection``). Expired rows are pruned at startup and then every
+``PRUNE_INTERVAL_S`` by ``event_store_prune_daemon``, whether or not events arrive.
 """
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import threading
 import time
@@ -36,7 +39,7 @@ DEFAULT_SPAWN_EDGES_RETENTION_DAYS = 90
 #: Most rows waiting for the writer thread; past it a row is dropped from disk only.
 SINK_CAPACITY = 10_000
 
-#: How often the writer prunes expired events while the server runs.
+#: How often cao-server prunes expired events while it runs.
 PRUNE_INTERVAL_S = 3600.0
 
 
@@ -102,6 +105,35 @@ def prune_expired_spawn_edges() -> int:
         return 0
 
 
+def disk_projection(event: Dict[str, Any]) -> Dict[str, Any]:
+    """The copy of an ``EventLog`` row that may be stored: metadata only.
+
+    An agent UI intent (``/agui/v1/emit_ui``, ``InProcessUiEmitter``) carries
+    agent-authored ``ui.props`` (approval text, choice prompts). The live ring and
+    stream keep them; disk keeps only the component name, so a row refilled after
+    a restart replays the intent without its props.
+    """
+    detail = event.get("detail")
+    if not isinstance(detail, dict) or not isinstance(detail.get("ui"), dict):
+        return event
+    ui = {"component": detail["ui"].get("component"), "props_stored": False}
+    return {**event, "detail": {**detail, "ui": ui}}
+
+
+async def event_store_prune_daemon() -> None:
+    """cao-server task: prune expired events every ``PRUNE_INTERVAL_S``. Never dies.
+
+    Runs whatever the setting, so rows kept from when the store was on still age
+    out after it is turned off. The startup pass is ``cleanup_old_data``.
+    """
+    while True:
+        await asyncio.sleep(PRUNE_INTERVAL_S)
+        try:
+            await asyncio.to_thread(prune_expired_events)
+        except Exception:
+            logger.exception("Event store prune daemon error")
+
+
 def load_recent_events(since: datetime, limit: int) -> List[Dict[str, Any]]:
     """The stored rows the ring refills from (see ``database.load_recent_events``). May raise."""
     from cli_agent_orchestrator.clients import database
@@ -119,7 +151,6 @@ class EventSink:
         self._pending = 0
         self.dropped = 0
         self._last_drop_log = 0.0
-        self._last_prune = time.monotonic()
 
     def submit(self, event: Dict[str, Any]) -> None:
         """Queue ``event`` for disk. Call with the ring's lock held to keep disk order."""
@@ -151,9 +182,6 @@ class EventSink:
         finally:
             with self._lock:
                 self._pending -= 1
-        if time.monotonic() - self._last_prune >= PRUNE_INTERVAL_S:
-            self._last_prune = time.monotonic()
-            prune_expired_events()
 
     def flush(self, timeout: float = 30.0) -> None:
         """Wait for every row queued so far (tests, shutdown)."""

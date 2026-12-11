@@ -9,6 +9,8 @@ the later rows, and retention prunes old rows.
 
 from __future__ import annotations
 
+import asyncio
+import json
 import sqlite3
 from datetime import datetime, timedelta, timezone
 from test._support.agui_stream_harness import LegacyFramingClient
@@ -27,6 +29,7 @@ from cli_agent_orchestrator.services.event_log_service import get_event_log, res
 def store_on(monkeypatch, isolated_memory_db):
     monkeypatch.setenv("CAO_EVENT_STORE_ENABLED", "true")
     reset_event_log()
+    get_event_log().attach_store()  # what the cao-server lifespan does
     yield
     data_foundation.flush_event_sink()
     reset_event_log()
@@ -48,6 +51,27 @@ def _stored() -> list:
             (row.seq, row.id, row.kind, row.terminal_id)
             for row in db.query(EventModel).order_by(EventModel.seq)
         ]
+
+
+def _restart() -> None:
+    """A new cao-server process: the singleton is rebuilt and the lifespan attaches it."""
+    reset_event_log()
+    get_event_log().attach_store()
+
+
+def _launch(terminal_id: str, trace_id: str, span_id: str) -> None:
+    database.create_launch_record(
+        terminal_id=terminal_id,
+        session_name="s",
+        provider="kiro_cli",
+        target_name="dev",
+        target_kind="installed",
+        launched_model=None,
+        model_honored=None,
+        spawn_edge=SpawnEdgeInput(
+            "operator_launch", "root", None, None, "operator", None, trace_id, span_id, None
+        ),
+    )
 
 
 def _append(n: int) -> list:
@@ -124,7 +148,7 @@ class TestOn:
     def test_a_restart_refills_the_ring_from_disk(self, store_on):
         events = _append(4)
         data_foundation.flush_event_sink()
-        reset_event_log()  # a new process: the singleton is rebuilt
+        _restart()
         refilled = get_event_log().history()
         assert [e["id"] for e in refilled] == [e["id"] for e in events]
         assert refilled[0]["detail"] == events[0]["detail"]
@@ -145,7 +169,7 @@ class TestOn:
             for i in range(event_log_service.RING_CAPACITY + 5)
         ]
         database.insert_events(rows)
-        reset_event_log()
+        _restart()
         history = get_event_log().history()
         assert len(history) == event_log_service.RING_CAPACITY
         assert history[-1]["id"] == rows[-1]["id"]
@@ -179,6 +203,64 @@ class TestOn:
             row = db.query(EventModel).one()
         assert (row.trace_id, row.span_id) == ("a" * 32, "b" * 16)
 
+    def test_a_queued_event_keeps_its_launch_trace_across_terminal_id_reuse(self, store_on):
+        """The writer resolves trace ids by event time, not the newest edge at write time."""
+        _launch("reuse001", "a" * 32, "b" * 16)
+        before = {
+            "id": "ev-before",
+            "kind": "launch",
+            "terminal_id": "reuse001",
+            "session_name": "s",
+            "timestamp": datetime.now(timezone.utc).isoformat(),
+            "detail": {},
+        }
+        # The id is reused by launch B while ``before`` still waits for the writer.
+        _launch("reuse001", "c" * 32, "d" * 16)
+        after = {**before, "id": "ev-after", "timestamp": datetime.now(timezone.utc).isoformat()}
+        database.insert_events([before, after])
+        with database.SessionLocal() as db:
+            rows = {r.id: (r.trace_id, r.span_id) for r in db.query(EventModel)}
+        assert rows["ev-before"] == ("a" * 32, "b" * 16)
+        assert rows["ev-after"] == ("c" * 32, "d" * 16)
+
+    def test_ui_props_stay_live_but_never_reach_disk(self, store_on):
+        secret = "approve deleting prod-db? token=hunter2"
+        detail = {
+            "event_type": "agent_ui",
+            "ui": {"component": "approval_card", "props": {"text": secret}},
+        }
+        event = get_event_log().append("other", "t1", "s", detail)
+        assert get_event_log().history()[-1]["detail"]["ui"]["props"] == {"text": secret}
+        data_foundation.flush_event_sink()
+        with database.SessionLocal() as db:
+            stored = db.query(EventModel).filter(EventModel.id == event["id"]).one().detail_json
+        assert secret not in stored
+        assert json.loads(stored)["ui"] == {"component": "approval_card", "props_stored": False}
+
+    def test_a_process_that_never_attaches_never_touches_the_store(self, store_on, monkeypatch):
+        """The MCP server builds its own ring: no refill read and no disk write."""
+        _append(2)
+        data_foundation.flush_event_sink()
+        reset_event_log()  # a non-server process: nothing calls attach_store
+        load = MagicMock(side_effect=AssertionError("read the events table"))
+        monkeypatch.setattr(data_foundation, "load_recent_events", load)
+        assert get_event_log().history() == []
+        get_event_log().append("launch", "t9", "s", {})
+        assert len(_stored()) == 2
+        load.assert_not_called()
+
+    def test_only_the_server_lifespan_attaches_the_store(self):
+        from pathlib import Path
+
+        src = Path(data_foundation.__file__).resolve().parents[1]
+        callers = sorted(
+            p.relative_to(src).as_posix()
+            for p in src.rglob("*.py")
+            if "attach_store)" in p.read_text(encoding="utf-8")
+            or ".attach_store()" in p.read_text(encoding="utf-8")
+        )
+        assert callers == ["api/main.py"]
+
     def test_a_full_backlog_drops_disk_writes_only(self, store_on, monkeypatch):
         sink = data_foundation.EventSink(capacity=0)
         monkeypatch.setattr(data_foundation, "_sink", sink)
@@ -204,7 +286,7 @@ class TestOn:
 
         events = _append(3)
         data_foundation.flush_event_sink()
-        reset_event_log()  # restart
+        _restart()
 
         class _EmptyBus:
             def register(self, overflow_close: bool = False):
@@ -282,6 +364,49 @@ class TestRetention:
         assert [e["terminal_id"] for e in database.list_spawn_edges()] == ["live0001"]
         # The launch record itself is never deleted.
         assert database.get_launch_record("done0001") is not None
+
+    @pytest.mark.asyncio
+    async def test_the_prune_daemon_expires_rows_while_idle_and_after_turn_off(
+        self, store_on, monkeypatch
+    ):
+        """No writes and the store turned off: the hourly pass still deletes old rows."""
+        _append(2)
+        data_foundation.flush_event_sink()
+        self._age_rows(30)
+        monkeypatch.setenv("CAO_EVENT_STORE_ENABLED", "false")
+        sleeps: list = []
+
+        async def fake_sleep(seconds):
+            sleeps.append(seconds)
+            if len(sleeps) == 3:
+                raise asyncio.CancelledError
+
+        monkeypatch.setattr(data_foundation.asyncio, "sleep", fake_sleep)
+        prune = MagicMock(wraps=data_foundation.prune_expired_events)
+        monkeypatch.setattr(data_foundation, "prune_expired_events", prune)
+        with pytest.raises(asyncio.CancelledError):
+            await data_foundation.event_store_prune_daemon()
+        assert sleeps == [data_foundation.PRUNE_INTERVAL_S] * 3
+        assert prune.call_count == 2
+        assert _stored() == []
+
+    @pytest.mark.asyncio
+    async def test_the_prune_daemon_survives_a_failed_pass(self, monkeypatch):
+        calls: list = []
+
+        async def fake_sleep(seconds):
+            if len(calls) == 2:
+                raise asyncio.CancelledError
+
+        def boom():
+            calls.append(1)
+            raise RuntimeError("db locked")
+
+        monkeypatch.setattr(data_foundation.asyncio, "sleep", fake_sleep)
+        monkeypatch.setattr(data_foundation, "prune_expired_events", boom)
+        with pytest.raises(asyncio.CancelledError):
+            await data_foundation.event_store_prune_daemon()
+        assert len(calls) == 2
 
     def test_startup_cleanup_runs_both_sweeps(self, isolated_memory_db):
         from cli_agent_orchestrator.services import cleanup_service

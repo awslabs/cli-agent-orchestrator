@@ -752,6 +752,23 @@ def list_spawn_edges(terminal_id: Optional[str] = None) -> List[Dict[str, Any]]:
         ]
 
 
+def _edge_trace_at(
+    edges: List[Tuple[Optional[datetime], str, str]], timestamp: Any
+) -> Tuple[Optional[str], Optional[str]]:
+    """The (trace_id, span_id) of the newest edge created at or before ``timestamp``."""
+    try:
+        at = as_utc(
+            timestamp if isinstance(timestamp, datetime) else datetime.fromisoformat(timestamp)
+        )
+    except (TypeError, ValueError):
+        return (None, None)
+    found: Tuple[Optional[str], Optional[str]] = (None, None)
+    for created_at, trace_id, span_id in edges:  # oldest first
+        if created_at is not None and at is not None and created_at <= at:
+            found = (trace_id, span_id)
+    return found
+
+
 def insert_events(rows: Sequence[Dict[str, Any]]) -> None:
     """Persist ``EventLog`` rows in order; a row whose ``id`` exists is skipped. May raise."""
     if not rows:
@@ -761,23 +778,31 @@ def insert_events(rows: Sequence[Dict[str, Any]]) -> None:
         existing = {
             event_id for (event_id,) in db.query(EventModel.id).filter(EventModel.id.in_(ids))
         }
-        # Each event carries its terminal's newest edge trace ids, when it has one.
+        # Each event carries the trace ids of the edge its terminal had WHEN THE EVENT
+        # HAPPENED: the newest edge created at or before the event's timestamp. A
+        # terminal id reused while the row waited in the writer queue then cannot
+        # hand the older event the newer launch's trace.
         terminal_ids = {row["terminal_id"] for row in rows if row.get("terminal_id")}
-        trace: Dict[str, Tuple[str, str]] = {}
+        edges: Dict[str, List[Tuple[Optional[datetime], str, str]]] = {}
         if terminal_ids:
-            for tid, trace_id, span_id in (
+            for tid, created_at, trace_id, span_id in (
                 db.query(
-                    SpawnEdgeModel.terminal_id, SpawnEdgeModel.trace_id, SpawnEdgeModel.span_id
+                    SpawnEdgeModel.terminal_id,
+                    SpawnEdgeModel.created_at,
+                    SpawnEdgeModel.trace_id,
+                    SpawnEdgeModel.span_id,
                 )
                 .filter(SpawnEdgeModel.terminal_id.in_(terminal_ids))
                 .order_by(SpawnEdgeModel.id.asc())
             ):
-                trace[tid] = (trace_id, span_id)
+                edges.setdefault(tid, []).append((as_utc(created_at), trace_id, span_id))
         for row in rows:
             if row["id"] in existing:
                 continue
             existing.add(row["id"])
-            trace_id, span_id = trace.get(row.get("terminal_id") or "", (None, None))
+            trace_id, span_id = _edge_trace_at(
+                edges.get(row.get("terminal_id") or "", []), row["timestamp"]
+            )
             db.add(
                 EventModel(
                     id=row["id"],

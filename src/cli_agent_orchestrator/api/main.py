@@ -1981,6 +1981,19 @@ async def lifespan(app: FastAPI):
     except Exception:  # noqa: BLE001 — never block startup on a maintenance sweep
         logger.warning("ephemeral startup sweep failed", exc_info=True)
 
+    # Data Foundation P0: only this process attaches the event ring to the
+    # ``events`` table (refilled now if the store is on), so the MCP server and
+    # other processes never read or write it. Awaited, so a Last-Event-ID taken
+    # before a restart is found by the first request.
+    from cli_agent_orchestrator.services import data_foundation
+    from cli_agent_orchestrator.services.event_log_service import get_event_log
+
+    try:
+        await asyncio.to_thread(get_event_log().attach_store)
+    except Exception:  # noqa: BLE001 — never block startup on the optional store
+        logger.warning("event store attach failed", exc_info=True)
+    event_prune_task = asyncio.create_task(data_foundation.event_store_prune_daemon())
+
     # Run cleanup in background
     asyncio.create_task(asyncio.to_thread(cleanup_old_data))
     asyncio.create_task(cleanup_expired_memories())
@@ -2161,6 +2174,13 @@ async def lifespan(app: FastAPI):
     kept_reaper_task.cancel()
     try:
         await kept_reaper_task
+    except asyncio.CancelledError:
+        pass
+
+    # And the hourly event store prune (Data Foundation P0).
+    event_prune_task.cancel()
+    try:
+        await event_prune_task
     except asyncio.CancelledError:
         pass
 

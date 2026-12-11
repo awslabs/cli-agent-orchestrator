@@ -723,11 +723,15 @@ class TestTeamSample:
             PostSendMessageEvent,
         )
         from cli_agent_orchestrator.services import data_foundation
-        from cli_agent_orchestrator.services.event_log_service import reset_event_log
+        from cli_agent_orchestrator.services.event_log_service import (
+            get_event_log,
+            reset_event_log,
+        )
 
         monkeypatch.setenv("CAO_EVENT_STORE_ENABLED", "true")
         monkeypatch.setattr(pub, "agui_surface_enabled", lambda: False)
         reset_event_log()
+        get_event_log().attach_store()  # what the cao-server lifespan does
         publisher = pub.EventLogPublisher()
 
         async def launch(kwargs):

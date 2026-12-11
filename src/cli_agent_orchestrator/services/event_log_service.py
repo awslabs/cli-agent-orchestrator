@@ -12,11 +12,13 @@ are never persisted here. Callers (notably ``EventLogPublisher``) are responsibl
 for passing only metadata; this module never inspects or strips bodies, it simply
 stores what it is given verbatim, so the contract is "give me metadata only".
 
-Durable store (Data Foundation P0): when ``data_foundation.events.enabled`` is on,
-``append`` also queues each row for the ``events`` SQLite table, and the first
-``get_event_log()`` of a process refills the ring from it, so a Last-Event-ID
-taken before a restart is still found after it. Off by default; off means no
-disk write and an empty ring at start, exactly as before.
+Durable store (Data Foundation P0): only cao-server attaches its ring to the
+``events`` SQLite table (``attach_store``, from the server lifespan). Then, while
+``data_foundation.events.enabled`` is on, ``append`` also queues a metadata
+projection of each row for disk, and the attach refills the ring from it, so a
+Last-Event-ID taken before a restart is still found after it. Any other process
+(the MCP server) keeps a plain in-memory ring and never touches the table. Off by
+default; off means no disk write and an empty ring at start, exactly as before.
 """
 
 import logging
@@ -49,6 +51,8 @@ class EventLog:
 
         self._buf: Deque[Dict] = deque(maxlen=RING_CAPACITY)
         self._lock = threading.Lock()
+        # Set by attach_store() in cao-server only; other processes never persist.
+        self._store_attached = False
 
     def append(
         self,
@@ -80,18 +84,27 @@ class EventLog:
         }
         from cli_agent_orchestrator.services import data_foundation
 
-        persist = data_foundation.event_store_enabled()
+        persist = self._store_attached and data_foundation.event_store_enabled()
         with self._lock:
             self._buf.append(event)
             if persist:
                 # Queued under the lock so disk order matches ring order.
-                data_foundation.get_event_sink().submit(event)
+                data_foundation.get_event_sink().submit(data_foundation.disk_projection(event))
         return event
+
+    def attach_store(self) -> int:
+        """Persist this ring's rows while the store is on, and refill it now if it is.
+
+        Called once, by the cao-server lifespan. Returns how many rows were refilled.
+        """
+        from cli_agent_orchestrator.services import data_foundation
+
+        self._store_attached = True
+        return self.refill_from_store() if data_foundation.event_store_enabled() else 0
 
     def refill_from_store(self) -> int:
         """Load the newest stored rows inside the TTL into an empty ring; return how many.
 
-        Used once per process, when the singleton is built with the store on.
         Never raises: a failed read leaves the ring empty, as before.
         """
         try:
@@ -263,12 +276,7 @@ def get_event_log() -> EventLog:
     if _log is None:
         with _log_lock:
             if _log is None:
-                log = EventLog()
-                from cli_agent_orchestrator.services import data_foundation
-
-                if data_foundation.event_store_enabled():
-                    log.refill_from_store()
-                _log = log
+                _log = EventLog()
     return _log
 
 
