@@ -1897,6 +1897,10 @@ async def resume_script_run(
                     and (
                         getattr(admitted_record, "generation", None) != admitted_generation
                         or (getattr(admitted_record, "cancelled", False) and not admitted_cancelled)
+                        or (
+                            admitted_cancelled
+                            and getattr(admitted_record, "state", None) != RunState.CANCELLED
+                        )
                     )
                 )
                 or current_row is None
@@ -1915,11 +1919,21 @@ async def resume_script_run(
         # NOT best-effort: an unpersisted bump would let an orphan's old-generation
         # calls through (U3's update_run_generation raises on failure by design).
         await asyncio.to_thread(update_run_generation, run_id, record.generation)
-        check_admission()
+        try:
+            check_admission()
+        except ResumeNotAllowedError:
+            if admitted_record is None and row.state != RunState.CANCELLED.value:
+                try:
+                    workflow_journal.restore_generation_if_cancelled(
+                        run_id, row.generation, record.generation
+                    )
+                except Exception as e:  # noqa: BLE001 — do not replace the refusal
+                    logger.warning("resume: generation restore for '%s' failed: %s", run_id, e)
+            raise
         run_registry[run_id] = record
 
         # Re-open the durable row to RUNNING (best-effort) so a status read reflects it.
-        # Keep this direct call in the same loop turn as the final admission check.
+        # No await from the final admission check through registration until the child is forked.
         try:
             workflow_journal.update_run_state(run_id, RunState.RUNNING.value, None)
         except (

@@ -31,6 +31,7 @@ DB via the patched ``DATABASE_FILE`` (same fixture idiom as the U3 tests).
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import json
 import logging
 import os
@@ -1119,6 +1120,7 @@ async def test_resume_refuses_cancel_while_drive_finalized_and_sweep_pending(
         if cancel_task is not None:
             await asyncio.wait_for(cancel_task, 5)
     assert workflow_journal.get_run(run_id).state == "cancelled"
+    assert run_id not in script_runner._cancels_in_progress
 
 
 @pytest.mark.asyncio
@@ -1173,6 +1175,7 @@ async def test_resume_refuses_cancel_while_final_journal_write_pending(
         release.set()
         await asyncio.wait_for(cancel, 5)
     assert workflow_journal.get_run(run_id).state == "cancelled"
+    assert run_id not in script_runner._cancels_in_progress
 
 
 @pytest.mark.asyncio
@@ -1214,6 +1217,131 @@ async def test_resume_refuses_journal_fallback_cancel_during_admission(
         await asyncio.wait_for(resume, 5)
     assert spawned == []
     assert workflow_journal.get_run(run_id).state == "cancelled"
+    assert workflow_journal.get_run(run_id).generation == "1"
+
+
+@pytest.mark.asyncio
+async def test_resume_checks_cancellation_before_persisting_generation(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    from cli_agent_orchestrator.api import main as api_main
+    from cli_agent_orchestrator.services import workflow_service
+
+    run_id = "cancel-before-first-fence"
+    _seed_script_run(run_id)
+    entered = threading.Event()
+    release = threading.Event()
+    original_steps = workflow_journal.get_steps
+    original_update = workflow_service.update_run_generation
+    resume_bumps = []
+
+    def paused_steps(updated_run_id):
+        entered.set()
+        if not release.wait(5):
+            raise TimeoutError("resume gate was not released")
+        return original_steps(updated_run_id)
+
+    def tracked_update(updated_run_id, generation):
+        resume_bumps.append(generation)
+        return original_update(updated_run_id, generation)
+
+    monkeypatch.setattr(workflow_journal, "get_steps", paused_steps)
+    monkeypatch.setattr(workflow_service, "update_run_generation", tracked_update)
+    resume = asyncio.create_task(resume_script_run(run_id))
+    try:
+        assert await asyncio.to_thread(entered.wait, 5)
+        assert (await api_main.cancel_workflow_run_endpoint(run_id, []))["success"]
+    finally:
+        release.set()
+    with pytest.raises(ResumeNotAllowedError, match="cancelled or superseded"):
+        await asyncio.wait_for(resume, 5)
+    assert resume_bumps == []
+    assert workflow_journal.get_run(run_id).generation == "1"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("interleaving", ["cancelled", "identity", "journal-generation"])
+async def test_resume_rejects_defensive_admission_changes(
+    monkeypatch: pytest.MonkeyPatch, interleaving: str
+):
+    run_id = f"defensive-fence-{interleaving}"
+    _seed_script_run(run_id)
+    record = ScriptRunRecord(
+        run_id=run_id,
+        workflow_name="wf",
+        state=RunState.CANCELLED if interleaving == "cancelled" else RunState.RUNNING,
+        cancelled=False,
+        current_step_id=None,
+        step_states={},
+        process=None,
+        generation="1",
+        started_at="2026-07-08T00:00:00Z",
+        finished_at=None,
+        tier="script",
+    )
+    script_runner.run_registry[run_id] = record
+    original_get_run = workflow_journal.get_run
+    changed = []
+
+    def changed_at_fence(updated_run_id):
+        row = original_get_run(updated_run_id)
+        if updated_run_id == run_id and run_id in script_runner._active_drives:
+            if interleaving == "journal-generation":
+                return dataclasses.replace(row, generation="9")
+            if not changed:
+                changed.append(True)
+                if interleaving == "cancelled":
+                    record.cancelled = True
+                else:
+                    script_runner.run_registry[run_id] = dataclasses.replace(record)
+        return row
+
+    async def unexpected_spawn(*args, **kwargs):
+        pytest.fail("admission mutation was not fenced")
+
+    monkeypatch.setattr(workflow_journal, "get_run", changed_at_fence)
+    monkeypatch.setattr(script_runner.asyncio, "create_subprocess_exec", unexpected_spawn)
+    with pytest.raises(ResumeNotAllowedError, match="cancelled or superseded"):
+        await asyncio.wait_for(resume_script_run(run_id), 5)
+    assert changed or interleaving == "journal-generation"
+
+
+@pytest.mark.asyncio
+async def test_resume_does_not_yield_between_final_check_and_spawn(monkeypatch: pytest.MonkeyPatch):
+    from cli_agent_orchestrator.api import main as api_main
+    from cli_agent_orchestrator.services import workflow_service
+
+    run_id = "cancel-at-spawn"
+    _seed_script_run(run_id, state="failed")
+    original_registry = workflow_service.run_registry
+    spawned_after_cancel = []
+    cancels = []
+
+    class NotifyingRegistry(dict):
+        def __setitem__(self, key, value):
+            super().__setitem__(key, value)
+            if key == run_id:
+                cancels.append(
+                    asyncio.create_task(api_main.cancel_workflow_run_endpoint(run_id, []))
+                )
+
+    registry = NotifyingRegistry(original_registry)
+    monkeypatch.setattr(script_runner, "run_registry", registry)
+    monkeypatch.setattr(workflow_service, "run_registry", registry)
+    monkeypatch.setattr(script_runner, "_reconcile_orphans", _noop_sweep)
+
+    async def fake_exec(*args, **kwargs):
+        spawned_after_cancel.append(registry[run_id].cancelled)
+        return _FakeProcess(exit_rc=0, stdout=b"CAO_WORKFLOW_OUTPUT:null\n")
+
+    monkeypatch.setattr(script_runner.asyncio, "create_subprocess_exec", fake_exec)
+    try:
+        await asyncio.wait_for(resume_script_run(run_id), 5)
+        assert len(cancels) == 1
+        await asyncio.wait_for(cancels[0], 5)
+        assert spawned_after_cancel == [False]
+    finally:
+        original_registry.clear()
 
 
 @pytest.mark.asyncio
