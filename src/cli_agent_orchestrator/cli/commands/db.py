@@ -185,7 +185,8 @@ def status(as_json: bool) -> None:
                 try:
                     data["records"] = _records(connection)
                 except sqlite3.DatabaseError as error:
-                    data["classification"] = "foreign"
+                    if data["classification"] != "unreadable":
+                        data["classification"] = "foreign"
                     data["pending"] = []
                     data["error"] = data["error"] or str(error)
                 steps_by_version = {step.version: step for step in migrations.MIGRATIONS}

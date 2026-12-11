@@ -12,6 +12,7 @@ from pytest import fixture
 
 from cli_agent_orchestrator import constants
 from cli_agent_orchestrator.cli.main import cli
+from cli_agent_orchestrator.cli.commands import db as db_commands
 from cli_agent_orchestrator.clients import schema_migrations as migrations
 from cli_agent_orchestrator.utils import server_lock
 
@@ -135,6 +136,27 @@ def test_status_reports_unreadable_or_malformed_database(db_path, contents):
     assert "restore a known-good backup" in data["error"]
     assert data["pending"] == []
     assert data["path"] == str(db_path)
+
+
+def test_status_keeps_retryable_sqlite_failure_unreadable(db_path, monkeypatch):
+    with sqlite3.connect(db_path) as connection:
+        connection.execute("CREATE TABLE terminals (id INTEGER)")
+    busy = sqlite3.OperationalError("database is locked")
+    busy.sqlite_errorcode = sqlite3.SQLITE_BUSY
+
+    def classify(connection, path):
+        raise migrations._schema_read_error(busy, path)
+
+    def records(connection):
+        raise busy
+
+    monkeypatch.setattr(migrations, "_classify_safe", classify)
+    monkeypatch.setattr(db_commands, "_records", records)
+    result = invoke("status", "--json")
+    assert result.exit_code == 0, result.output
+    data = json.loads(result.output)
+    assert data["classification"] == "unreadable"
+    assert "retry when SQLite is available" in data["error"]
 
 
 def test_status_labels_stale_lock_records(db_path, monkeypatch):
