@@ -1001,6 +1001,20 @@ def _reset_backend_registry():
 
 
 @pytest.fixture(autouse=True)
+def _restore_forwarded_session_env():
+    from cli_agent_orchestrator.services import session_env
+
+    with session_env._lock:
+        original = {
+            name: dict(values) for name, values in session_env._session_forwarded_env.items()
+        }
+    yield
+    with session_env._lock:
+        session_env._session_forwarded_env.clear()
+        session_env._session_forwarded_env.update(original)
+
+
+@pytest.fixture(autouse=True)
 def _restore_cors_origins():
     """No test's change to the live ``CORS_ORIGINS`` list crosses a test boundary.
 

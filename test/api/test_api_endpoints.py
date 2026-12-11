@@ -1389,8 +1389,7 @@ class TestCreateTerminalInSession:
         errors = [
             record
             for record in caplog.records
-            if record.name == "cli_agent_orchestrator.api.main"
-            and record.levelno == logging.ERROR
+            if record.name == "cli_agent_orchestrator.api.main" and record.levelno == logging.ERROR
         ]
         assert len(errors) == 1
         assert errors[0].exc_info is not None
