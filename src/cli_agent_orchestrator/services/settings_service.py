@@ -576,21 +576,28 @@ def get_event_settings() -> Dict[str, Any]:
         block = {}
     result = dict(EVENT_DEFAULTS)
     for key, default in EVENT_DEFAULTS.items():
-        value = os.environ.get(EVENT_ENV_VARS[key], block.get(key, default))
-        if key == "enabled":
-            if isinstance(value, bool):
-                result[key] = value
-            elif isinstance(value, str) and value.lower() in {"true", "false", "1", "0"}:
-                result[key] = value.lower() in {"true", "1"}
-        else:
-            try:
+        env_name = EVENT_ENV_VARS[key]
+        candidates = (os.environ.get(env_name), block.get(key), default)
+        for index, value in enumerate(candidates):
+            if value is None or value == "":
+                continue
+            if key == "enabled":
                 if isinstance(value, bool):
-                    continue
-                parsed = int(value)
-                if parsed > 0 and str(value) == str(parsed):
-                    result[key] = parsed
-            except (ValueError, TypeError):
-                pass
+                    result[key] = value
+                    break
+                if isinstance(value, str) and value.lower() in {"true", "false", "1", "0"}:
+                    result[key] = value.lower() in {"true", "1"}
+                    break
+            elif not isinstance(value, bool):
+                try:
+                    parsed = int(value)
+                    if parsed > 0 and str(value) == str(parsed):
+                        result[key] = parsed
+                        break
+                except (ValueError, TypeError):
+                    pass
+            if index == 0:
+                logger.warning("Invalid %s; using settings.json or default", env_name)
     return result
 
 
