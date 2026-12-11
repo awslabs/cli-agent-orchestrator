@@ -619,6 +619,7 @@ def _probe(
     key: Path,
     mark_ready: Callable[[], None],
 ) -> int:
+    installed_key = False
     ssh = runner.run(
         ["ssh", "-o", "ForwardAgent=no", "-o", "BatchMode=yes", f"cao-{box.name}", "true"]
     )
@@ -650,16 +651,13 @@ def _probe(
         except ConnectError as exc:
             tell(f"FIX  ssh key: {exc}")
             return 1
-        checks = check_box(box, runner, home)
-        for check in checks:
-            if check.name == "ssh-connect":
-                tell(check.rendered())
-                if check.status == "FIX":
-                    return 1
+        installed_key = True
         ssh = runner.run(
             ["ssh", "-o", "ForwardAgent=no", "-o", "BatchMode=yes", f"cao-{box.name}", "true"]
         )
     if ssh.returncode:
+        if installed_key:
+            tell("FIX  ssh-connect: SSH connection failed")
         if any(
             marker in f"{ssh.stdout}\n{ssh.stderr}".lower()
             for marker in ("host key verification failed", "remote host identification has changed")
@@ -671,6 +669,10 @@ def _probe(
         return 1
     mark_ready()
     final_checks = check_box(box, runner, home)
+    if installed_key:
+        for check in final_checks:
+            if check.name == "ssh-connect" and check.status == "OK":
+                tell(check.rendered())
     if any(check.status == "FIX" for check in final_checks):
         for check in final_checks:
             if check.status == "FIX":
