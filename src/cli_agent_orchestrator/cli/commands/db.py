@@ -248,7 +248,11 @@ def status(as_json: bool) -> None:
 
 @command()
 @option("--keep", type=int, help="Retain the newest N backups (minimum 1).")
-@option("--apply", is_flag=True, help="Delete eligible backups immediately without a confirmation prompt; otherwise only preview.")
+@option(
+    "--apply",
+    is_flag=True,
+    help="Delete eligible backups immediately without a confirmation prompt; otherwise only preview.",
+)
 def backups(keep: int | None, apply: bool) -> None:
     """List backups; optionally preview or apply explicit retention.
 
