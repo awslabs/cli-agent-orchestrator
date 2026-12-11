@@ -73,6 +73,11 @@ def test_lockfile_does_not_count_toward_size():
     assert result == {"label": "risk: medium", "rules": ["dependencies"]}
 
 
+def test_bun_lockfile_is_dependency_and_exempt_from_size():
+    result = risk_label.classify([file("examples/aidlc-portfolio/bun.lock", 900)])
+    assert result == {"label": "risk: medium", "rules": ["dependencies"]}
+
+
 def test_low_and_all_matching_rules():
     assert risk_label.classify([file("README.md")]) == {"label": "risk: low", "rules": []}
     result = risk_label.classify([file("scripts/risk_label.py", 400, 400)])

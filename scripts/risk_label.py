@@ -33,6 +33,7 @@ PATH_RULES = {
     "dependencies": (
         "pyproject.toml",
         "uv.lock",
+        "bun.lock",
         "requirements.txt",
         "requirements/",
         "Pipfile",
@@ -49,6 +50,7 @@ PATH_RULES = {
 }
 LOCKFILES = (
     "uv.lock",
+    "bun.lock",
     "Pipfile.lock",
     "poetry.lock",
     "package-lock.json",
