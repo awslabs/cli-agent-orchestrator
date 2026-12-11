@@ -218,6 +218,49 @@ class TestDryRun:
 
 
 class TestOrphanFix:
+    def test_dry_run_skips_approved_before_caps(self, svc, audit_base, monkeypatch):
+        listed = _make_orphan(svc, "listed-orphan")
+        ordinary = _make_orphan(svc, "ordinary-orphan")
+        monkeypatch.setattr(
+            settings_service, "get_approved_note_rulings", lambda: ["listed-orphan"]
+        )
+        monkeypatch.setitem(wiki_healer.ISSUE_CAPS, "orphan_page", 1)
+        issues = [
+            _make_issue(issue_type="orphan_page", key="listed-orphan"),
+            _make_issue(issue_type="orphan_page", key="ordinary-orphan"),
+        ]
+
+        plan = _run(heal(issues, scope="global", scope_id=None, apply=False, svc=svc))
+        assert [(action.key, action.status) for action in plan.actions] == [
+            ("listed-orphan", "skipped"),
+            ("ordinary-orphan", "planned"),
+        ]
+        assert plan.total_suppressed == 0
+        assert listed.exists() and ordinary.exists()
+
+        applied = _run(heal(issues, scope="global", scope_id=None, apply=True, svc=svc))
+        assert [(action.key, action.status) for action in applied.actions] == [
+            ("listed-orphan", "skipped"),
+            ("ordinary-orphan", "applied"),
+        ]
+
+    def test_dry_run_skips_when_approval_settings_unreadable(self, svc, audit_base, monkeypatch):
+        def unreadable():
+            raise ValueError("invalid settings")
+
+        monkeypatch.setattr(settings_service, "get_approved_note_rulings", unreadable)
+        report = _run(
+            heal(
+                [_make_issue(issue_type="orphan_page", key="listed-orphan")],
+                scope="global",
+                scope_id=None,
+                apply=False,
+                svc=svc,
+            )
+        )
+        assert report.actions[0].status == "skipped"
+        assert "approval settings unavailable" in report.actions[0].description
+
     def test_unreadable_approval_settings_skip_heal(self, svc, audit_base, monkeypatch, tmp_path):
         wiki_path = _make_orphan(svc, "listed-orphan")
         settings_file = tmp_path / "home" / "settings.json"
