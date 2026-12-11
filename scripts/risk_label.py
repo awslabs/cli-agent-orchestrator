@@ -113,6 +113,8 @@ def path_matches(path, pattern):
 
 
 def classify(files, codeowners=CODEOWNERS):
+    if not files:
+        raise ValueError("empty changed file list")
     patterns = owned_patterns(codeowners)
     rules = []
     owned = False

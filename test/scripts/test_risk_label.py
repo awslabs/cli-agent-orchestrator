@@ -247,3 +247,11 @@ def test_cli_rejects_invalid_changed_files(payload):
     )
     assert result.returncode == 2
     assert "error:" in result.stderr
+
+
+def test_empty_changed_files_rejected():
+    result = subprocess.run(
+        [sys.executable, str(SCRIPT)], input="[]", text=True, capture_output=True
+    )
+    assert result.returncode == 2
+    assert "empty" in result.stderr
