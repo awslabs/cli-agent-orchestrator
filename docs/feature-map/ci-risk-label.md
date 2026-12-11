@@ -23,7 +23,10 @@ The output starts with `{"label": "risk: low", "rules": []}`, followed by
 
 ## What usually lies
 
-- A `risk: high` label means an owned path, not an approved review. Check the
-  actual `.github/CODEOWNERS` file; the classifier reads it at run time.
-- Large lockfile diffs do not contribute to the 800-line or 40-file thresholds,
-  but dependency changes still match the `dependencies` medium rule.
+- Symptom: `risk: high` looks like an approval. Cause: only CODEOWNERS ownership
+  raises risk to high (`scripts/risk_label.py:149`, `scripts/risk_label.py:162`).
+  Fix: check `.github/CODEOWNERS` and obtain the required review separately.
+- Symptom: a huge lockfile diff shows no `large_lines` or `large_files` rule.
+  Cause: lockfiles are excluded from size counts (`scripts/risk_label.py:155`).
+  Fix: review its dependencies rule separately (`scripts/risk_label.py:34`,
+  `scripts/risk_label.py:150`).
