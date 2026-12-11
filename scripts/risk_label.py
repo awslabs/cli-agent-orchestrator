@@ -79,8 +79,21 @@ def owned_patterns(codeowners=CODEOWNERS):
     patterns = []
     for line in codeowners.read_text(encoding="utf-8").splitlines():
         fields = line.split("#", 1)[0].split()
-        if fields and len(fields) > 1:
-            patterns.append(fields[0])
+        if not fields:
+            continue
+        pattern = fields[0]
+        suffix = pattern[3:] if pattern.startswith("**/") else pattern[1:]
+        if (
+            not pattern.startswith("/")
+            and not pattern.startswith("**/")
+            or not suffix
+            or any(character in suffix for character in "*?[]\\")
+            or pattern.startswith("**/")
+            and "/" in suffix
+            or len(fields) < 2
+        ):
+            raise ValueError(f"unsupported CODEOWNERS pattern: {pattern}")
+        patterns.append(pattern)
     return patterns
 
 

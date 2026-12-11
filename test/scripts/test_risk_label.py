@@ -176,6 +176,22 @@ def test_dropped_codeowners_pattern_mutant_dies(tmp_path):
     assert json.loads(changed.stdout.splitlines()[0])["label"] != "risk: high"
 
 
+@pytest.mark.parametrize(
+    "pattern", ["*.yml", "/scripts/*.py", "docs/", "/scripts/?.py", "/scripts/[ab].py"]
+)
+def test_unsupported_codeowners_pattern_rejected(tmp_path, pattern):
+    codeowners = tmp_path / "CODEOWNERS"
+    codeowners.write_text(f"{pattern} @example/team\n")
+    result = subprocess.run(
+        [sys.executable, str(SCRIPT), "--codeowners", str(codeowners)],
+        input=json.dumps([file("README.md")]),
+        text=True,
+        capture_output=True,
+    )
+    assert result.returncode == 2
+    assert "unsupported CODEOWNERS pattern" in result.stderr
+
+
 def test_cli_json_and_human_line():
     result = subprocess.run(
         [sys.executable, str(SCRIPT)],
