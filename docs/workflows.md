@@ -14,8 +14,10 @@ There are two authoring tiers:
 - **YAML tier** (simpler, more limited) — a declarative spec for a fixed sequence. It is
   easier to author and lint, but its `parallel` / `pipeline` / `loop` modes are
   **reserved and not yet executable** in the current build (they validate as
-  `pass_reserved`, they do not run). Reach for it only for a plain sequential spec; for
-  anything with real control flow, write a script. YAML specs are made and edited in the web
+  `pass_reserved`, they do not run). Reach for it for a sequential spec, where a step can
+  run or be skipped on one comparison against an earlier step's answer (see
+  [YAML step field: `when`](#yaml-step-field-when)); for anything with more control flow,
+  write a script. YAML specs are made and edited in the web
   UI's workflow builder (see [Workflows in the Web UI](web-ui.md#workflows)), or over HTTP
   with `tier: "yaml"` on `POST /workflows` and `PUT /workflows/{name}`, behind the same
   guarded write path as Python specs (see [Workflows in the API overview](api.md#workflows)).
@@ -134,7 +136,8 @@ Every workflow follows the same path. No step is optional.
    `cao workflow cancel <run-id>`, `cao workflow resume <run-id>`.
 
 A validation that reports `valid` (status `pass` or `pass_reserved`) exits 0; a failing
-spec exits 1 and lists each error.
+spec exits 1 and lists each error. A YAML file in an older format (status
+`upgrade_required`) also exits 1, with a line that says it needs an upgrade.
 
 ## Parameterized workflows (inputs)
 
@@ -194,6 +197,7 @@ the wrong value.
 A YAML step can carry two optional fields, `call` and `params`.
 
 ```yaml
+version: 2
 name: order-sync-check
 description: Order sync smoke check
 mode: sequential
@@ -208,6 +212,7 @@ steps:
       aws-profile-name: "beta"
       table-name: "example-table"
     prompt: "Check that the order row for {{workflow.inputs.run_label}} exists. Reply PASS or FAIL."
+    next:
 ```
 
 `call` says how the engine hands the step to its agent. The value is `handoff`, `assign` or
@@ -218,6 +223,11 @@ steps:
   `construct 'assign' is reserved (not built yet)`;
 - a run that uses one is refused with `501` on both `POST /workflows/runs` and
   `POST /workflows/runs:submit`, before anything is journaled.
+
+The loop fields (`until`, `max_iterations`, `on_stall` and `on_no_progress`) are reserved the
+same way. Validation reports `pass_reserved`, and a run that sets one is refused with `501`
+on both run routes, before anything is journaled. Resume refuses a run whose journaled spec
+sets one, with `501` too, because a run journaled before this refusal existed can carry one.
 
 `params` is a map of names to string values that the step's agent needs, such as a profile
 name or a table name. The grammar check enforces these rules:
@@ -249,9 +259,11 @@ step 'check-ddb-row': param 'table-name' contains a {{...}} placeholder. Param v
 ```
 
 Single braces, as in a JSON value like `{"a": 1}`, are allowed. The grammar check runs at
-save, validate and run, so such a value fails at each of them. A step without params gets
-exactly the prompt it got before params existed. Retries, the structured-output reprompt
-and `cao workflow step` replays send the same parameters block.
+save, validate and run, so such a value fails at each of them. A step with no params and no
+`output_schema` gets exactly the prompt it got before params existed. A step with an
+`output_schema` also gets the `workflow_return` instruction and its schema in its first
+prompt. Retries, the structured-output reprompt and `cao workflow step` replays send the same
+parameters block.
 
 **Params are journaled in plaintext**, with the rest of the spec in the run's snapshot, the
 same as inputs. Never put a secret in a param. Pass the name of a profile or a secret, and
@@ -295,6 +307,208 @@ Nothing is filled in at run start. A run sends exactly the values in the file. A
 default reaches a step only when the workflow builder wrote it into the file, so a later
 change to the profile's default cannot change what a saved workflow sends.
 
+## YAML step field: `when`
+
+A YAML step can run only when an earlier step's answer matches a value. The step names one
+field of that answer, an operator and a value:
+
+```yaml
+version: 2
+name: nightly-check
+steps:
+  - id: check
+    provider: kiro_cli
+    agent: dlq-checker
+    prompt: Check the DLQ and give a verdict.
+    output_schema:
+      type: object
+      properties:
+        verdict: {type: string, enum: [pass, fail]}
+      required: [verdict]
+    next: report
+  - id: report
+    provider: kiro_cli
+    agent: report-writer
+    when: "steps.check.output.verdict == 'pass'"
+    prompt: Write the nightly report.
+    next: escalate
+  - id: escalate
+    provider: kiro_cli
+    agent: escalator
+    when: "steps.check.output.verdict == 'fail'"
+    prompt: "Escalate the DLQ check. Verdict: {{steps.check.output.verdict}}"
+    next:
+```
+
+A skipped step still passes the run on through its `next`, so `escalate` is reached whether
+`report` ran or not. To route the run instead of guarding each step, use a `next` decision
+(see [Spec format versions](#spec-format-versions)).
+
+`when` holds exactly one comparison: `steps.<id>.output.<field>`, an operator, and a value.
+
+| Operator | Holds when the field | Value |
+|---|---|---|
+| `==` | equals the value exactly | a quoted string, a whole number, `true` or `false` |
+| `!=` | does not equal the value | the same |
+| `>` | is a whole number greater than the value | a whole number, on an `integer` field |
+| `>=` | is at least the value | the same |
+| `<` | is a whole number less than the value | the same |
+| `<=` | is at most the value | the same |
+| `contains` | holds the text, ignoring case | a quoted, non-empty string |
+| `!contains` | does not hold the text, ignoring case | the same |
+
+`contains` is for a field the agent fills with its own words, such as
+`steps.collect.output.response contains 'stuck'`. An exact `==` on free text rarely holds,
+because an agent seldom writes the same words twice. The four number comparisons work on an
+`integer` field, so `steps.count.output.n > 1` runs the step when the count is above 1. A
+word operator needs a space on each side. Nothing else parses: there is no `and` or `or`,
+and the text is never evaluated as code. A two-sided range such as `1 < n < 10` is two
+decision cases, not one comparison. Two steps with opposite conditions make a two-way
+branch. For anything bigger, write a Python workflow.
+
+The grammar check rejects a condition, with a message that names the step, when:
+
+- it does not parse;
+- it names a step that is not earlier in the list;
+- the named step's `output_schema` does not list the field under both `properties` and
+  `required`;
+- the field does not declare one type: `string`, `integer` or `boolean`;
+- for `==` and `!=`, the value has a different type, or is not one of the field's `enum`
+  values;
+- for `>`, `>=`, `<` and `<=`, the field is not an `integer`, or the value is not a whole
+  number;
+- for `contains` and `!contains`, the field is not a string, the value is not a quoted
+  non-empty string, or none of the field's `enum` values holds it.
+
+```text
+step 'report': when compares steps.check.output.verdict with 'passed', which is not one of its enum values ("pass", "fail")
+```
+
+The engine decides each condition when the run reaches the step, before the step starts:
+
+- **The named step completed.** The engine checks its answer against that step's
+  `output_schema`, then compares the field with the value.
+  For `==` and `!=` the types must match, so `1` never equals `true` and `"1"` never equals
+  `1`. If the comparison holds, the step runs as usual. If not, the step is skipped.
+- **The named step was skipped** by its own condition. The comparison is false, so this step
+  is skipped too, and a branch can follow a branch.
+- **The named step has no validated answer.** It failed under `on_failure: continue`, it
+  settled `completed_unvalidated`, or its answer does not match its `output_schema`. The
+  decision cannot be made, so the step fails with error kind `condition`, without an
+  attempt, and its own `on_failure` applies.
+
+A step with an `output_schema` returns its answer through the `workflow_return` tool. The
+engine ends that step's prompt with an instruction to do so, with the schema, so the
+answer can arrive on the first attempt.
+
+The step's agent must be able to call `workflow_return`. CAO's own tool gate always lets it
+through, but Kiro CLI gives an agent only the tools in its installed `tools` list. `cao
+install` adds `workflow_return` to that list for any profile that declares `cao-mcp-server`
+(see [Provider Enforcement](tool-restrictions.md#provider-enforcement)), so keep that server
+under `mcpServers`, and reinstall a Kiro agent installed before this. Without the tool, the
+answer never reaches the run: the step settles `completed_unvalidated` after its reprompt,
+and a step whose `when` reads it fails with error kind `condition`.
+
+A step skipped by its condition never starts: it has no terminal and no attempt. Its
+`step.skipped` event carries the reason `condition_false` and no answer text. The condition
+itself is in the run's spec snapshot.
+
+A prompt can use an earlier step's answer with `{{steps.<id>.output.<field>}}`. When that
+step was skipped, it has no answer and the prompt cannot be built, so the step that uses
+it is skipped too, with the reason `upstream_skipped`. This holds whether or not that step
+has a `when` of its own, and the skip passes on to any later step that uses its answer.
+To run a step on every path, give it a prompt that uses only steps that always run.
+
+A run whose steps all completed or were skipped this way ends `completed`.
+
+**Resume** keeps the completed steps and their answers, and re-runs every other step,
+skipped ones included. Each condition is evaluated again against the same answers, so it
+gives the same result. [Re-running one step](#re-running-one-step) with
+`cao workflow step` runs a conditional step whatever its condition says, and never changes
+the run.
+
+## Spec format versions
+
+A YAML workflow declares its format with a top-level `version:`. This CAO reads format 2.
+A file with no `version` is format 1, the format before `next` existed.
+
+### `next`: where the run goes after a step
+
+In format 2 every step has a `next`. There is no default. Its value is one of:
+
+- a step id lower in the list: the run goes to that step;
+- empty (`next:` with nothing after it): the run ends after this step;
+- a list of cases, which makes the step a decision.
+
+A decision takes the first case whose `when` holds. If none holds, it takes the `else`
+case. An empty `to:` or `else:` ends the run.
+
+A list with no `else` is allowed only when it always finds a path. Its cases must all use
+`==` on one field and cover every value of that field: a boolean, or a field with an
+`enum`. The decision also needs an answer to read. So a list with no `else` is refused when
+a case reads a step that can be skipped, or when the deciding step itself can be skipped. A
+step can be skipped when it has a `when`, or when its prompt uses the answer of a step that
+can be skipped. The message names both steps:
+
+```text
+step 'decide': its next needs an else, because step 'report' can be skipped
+```
+
+A case that reads a skipped step is false, so with an `else` the run takes the `else`.
+
+```yaml
+version: 2
+name: order-check
+steps:
+  - id: classify
+    provider: kiro_cli
+    agent: classifier
+    prompt: Classify the order as A or B.
+    output_schema:
+      type: object
+      properties:
+        path: {type: string, enum: [A, B]}
+      required: [path]
+    next:
+      - when: "steps.classify.output.path == 'A'"
+        to: handle-a
+      - when: "steps.classify.output.path == 'B'"
+        to: handle-b
+  - id: handle-a
+    provider: kiro_cli
+    agent: worker
+    prompt: Handle path A.
+    next:
+  - id: handle-b
+    provider: kiro_cli
+    agent: worker
+    prompt: Handle path B.
+    next:
+```
+
+A `next` target must be a step lower in the list, so the list stays a valid run order and a
+`next` can never loop. Every step must be reachable, and a step reads only the answers of
+steps on every path to it. A step whose `next` is a decision cannot also carry a `when` or
+use `on_failure: continue`, since either would let the run reach the decision with no answer
+to decide on. A step the run routes around is skipped with the reason `not_on_path`.
+
+### Running an older workflow
+
+A format 1 file is refused at run start with `409` and a message to upgrade it. Upgrade it
+with the Upgrade button on the Workflows page, `cao workflow upgrade <name>`, or
+`cao workflow upgrade --all` for every one that needs it. The upgrade adds `version: 2` and
+a `next` to each step, the last one empty. It keeps every key format 2 knows. It removes
+the keys format 1 ignored and lists them: keys CAO did not know, and a step's `when`,
+which format 1 never ran. So the workflow runs the same steps in the same order. Comments
+are not kept, because CAO rewrites the file. A run that started before the upgrade still
+resumes: its saved copy is upgraded in memory the same way, and the journal is left as it
+was.
+
+A file whose `version` is newer than this CAO is refused with a message to upgrade CAO.
+CAO versions before this release do not know `version` or `next`. They ignore both, and
+`when` too, so they run a format 2 file top to bottom, every branch included. Do not run a
+format 2 file on an older CAO.
+
 ## Running: submit-and-follow, detach, or block
 
 `cao workflow run` **submits the run asynchronously and then follows it** — it prints the
@@ -302,6 +516,12 @@ run id as soon as the run is durably recorded, then polls until the run reaches 
 state, exiting 0 on `completed` and 1 on `failed`/`cancelled`. Because the id is printed
 before the run finishes, the run is addressable (`status`, `wait`, `result`, `cancel`) for
 its whole life.
+
+Asynchronous submissions can wait for background-drive capacity: the concurrent background-drive
+limit is fixed at 12 (`WORKFLOW_MAX_CONCURRENT_BACKGROUND_DRIVES`). While waiting, a run reports
+`running` even though it has not started executing. If a competing script resume still holds its
+claim after 30 seconds, the waiting drive releases its capacity without marking the run failed.
+If that resume later fails, the run stays `running` without executing; cancel or resume it to recover.
 
 Three shapes:
 
@@ -579,16 +799,17 @@ audit log. Each one is logged at INFO by the server; that is the trail.
 
 ## CLI reference
 
-All sixteen verbs live under `cao workflow`.
+All seventeen verbs live under `cao workflow`.
 
 | Verb | Flags | Description |
 | --- | --- | --- |
-| `validate <file>` | `--json` | Validate an installed spec without running it. The path is resolved against the workflows directory. Exit 0 valid, 1 invalid. Use `create` or `update` to validate and install a draft. |
+| `validate <file>` | `--json` | Validate an installed spec without running it. The path is resolved against the workflows directory. Exit 0 valid, 1 invalid. Exit 1 for a file that needs an upgrade too. Use `create` or `update` to validate and install a draft. |
 | `create <name>` | `--from-file <path>` (required), `--json` | Create a **new** Python spec named `<name>` from a source file. Refuses to overwrite an existing spec — use `update`. Python only; a YAML-tier name is refused with a message naming the restriction. The source is sent as text and the **server** decides where it lands (validation, lint gate, path containment, atomic write, index update all happen server-side). Prints the new `content_hash`, which is what `update` wants next. Exit 0 created, 1 refused/errored. |
 | `update <name>` | `--from-file <path>` (required), `--expected-hash <hash>` (required), `--json` | Replace an **existing** spec's source, refusing a stale update. Refuses to create — use `create`. `--expected-hash` is required and is never computed for you: it is your assertion about what you believe you are replacing, and a hash derived from the file about to be overwritten would always match. There is no `--force`. Get the current hash from `get <name>` (the `Hash:` line). |
 | `list` | `--dir <path>`, `--json` | List indexed workflows (rebuilt from spec files on disk). Script-tier rows show `-` for step count. |
 | `get <name>` | `--json` | Show the parsed/validated spec for a name or file path. |
 | `delete <name>` | `--yes` / `-y`, `--json` | Delete a workflow's spec file and index row (prompts unless `--yes`). |
+| `upgrade <name>` | `--all`, `--yes` / `-y`, `--json` | Upgrade a YAML workflow stored in the workflows directory to the current spec format. Shows the diff, then writes after a prompt unless `--yes`. `--json` does not prompt, so it needs `--yes`, and lists each target's `removed_keys` and `has_comments`. `--all` upgrades every stored workflow that needs it: a failure does not stop the others, every result is printed, and the command exits 1 if any failed. See [Spec format versions](#spec-format-versions) below. |
 | `run <name_or_path>` | `--input k=v` (repeatable), `--run-id <id>`, `--working-directory <path>`, `--detach`, `--wait`, `--json` | Submit a run and follow it to a terminal state. `--detach` submits and exits; `--wait` blocks inline. Exit 0 completed, 1 failed/cancelled. `--json` emits `{run_id, state}` — see the breaking-change note above. |
 | `status <run_id>` | `--json` | Point-in-time status snapshot for a run (full detail, including steps). |
 | `runs` | `--state <state>`, `--limit <n>`, `--json` | List recorded runs from the durable journal, newest first. |
@@ -597,7 +818,7 @@ All sixteen verbs live under `cao workflow`.
 | `events <run_id>` | `--follow/--no-follow`, `--after-seq <n>`, `--json` | Stream live per-run ordered progress (SSE). `--no-follow` does a one-shot batch read. Requires the events route from issue #504 — on a build without it, both modes report that the stream is unavailable and point at `wait`/`status`, rather than claiming the run is unknown. |
 | `resume <run_id>` | `--decide STEP_ID=rerun\|skip` (repeatable), `--json` | Resume a crashed/failed run from its journal (blocks). Each step is replayed, executed, or halted. `--decide` resolves a halted step and authorises **exactly one attempt** — see Halts and `--decide` above. |
 | `step <run_id> <step_id>` | `--prompt-file <path>`, `--prompt-override <text>`, `--json` | Re-execute ONE recorded step live (blocks), resolving its prompt from the recorded run. Leaves the run untouched. The two prompt flags are mutually exclusive. YAML tier only. Exit 0 ran, 1 failed. |
-| `cancel <run_id>` | — | Cooperatively cancel a running workflow. |
+| `cancel <run_id>` | — | Cooperatively cancel a running workflow. A script run cancelled while waiting for background-drive capacity (reported as `running`) never starts its process; it can still be resumed. |
 | `approve <plan_id>` | `--json` | Approve a plan identifier so runs of that plan may start. Idempotent — a repeat reports the original approver and timestamp rather than overwriting them. **There is no revoke.** Requires the `cao:admin` scope when auth is enabled. Exit 0 approved (whether newly or already), 1 rejected/unreachable. See [Plan approval](#plan-approval-script-tier) below. |
 
 ## MCP tool reference (from inside an agent session)
@@ -619,7 +840,7 @@ every path and never raises into the agent loop.
 | `workflow_list` | List recorded **runs** from the durable journal (not specs). |
 | `workflow_events` | Read live per-run ordered progress. Needs the events route from issue #504. |
 | `workflow_resume` | Resume a crashed/failed run from its journal. Each step is replayed, executed, or halted; a `decisions` map (`{step_id: "rerun"\|"skip"}`) resolves a halted step and authorises **exactly one attempt**. |
-| `workflow_cancel` | Cooperatively cancel a running workflow. |
+| `workflow_cancel` | Cooperatively cancel a running workflow. A script run cancelled while waiting for background-drive capacity (reported as `running`) never starts its process; it can still be resumed. |
 | `workflow_return` | Called by a worker to hand its structured step output back to the run. |
 | `workflow_plan_approval` | **Read-only.** Report a run's plan identifier and whether that plan is approved. There is deliberately **no MCP tool that grants an approval** — see the asymmetry note below. |
 
@@ -979,7 +1200,7 @@ Each of these is a launch input the next run reads live. Binding any of them is 
 whether an operator's agent-plugin or skill change should invalidate every approval on every provider
 (today it does so only where `cao install` writes the servers to disk).
 - **Repository changes after admission.** The repository state is read once, when the run is
-  admitted. Changes made after that, including while a submitted run waits for a free slot, are not
+  admitted. Changes made after that, including while a submitted run waits for background-drive capacity, are not
   detected.
 - **Agents a step delegates to** with assign or handoff. They run with their current profiles,
   including creator-owned ephemeral agents through that separate claim/launch path. Fresh agent steps

@@ -93,6 +93,7 @@ def _ok(terminal_id: str = "t1") -> AgentStepResult:
 def _spec() -> WorkflowSpec:
     """A two-step spec whose second step templates off the first step's output."""
     return WorkflowSpec(
+        version=2,
         name="wf",
         mode="sequential",
         inputs={"topic": InputDecl(type="string", required=True)},
@@ -103,12 +104,14 @@ def _spec() -> WorkflowSpec:
                 agent="dev",
                 prompt="research {{workflow.inputs.topic}}",
                 output_schema=_SCHEMA,
+                next="s2",
             ),
             WorkflowStep(
                 id="s2",
                 provider="claude_code",
                 agent="reviewer",
                 prompt="write about {{steps.s1.output.answer}} for {{workflow.inputs.topic}}",
+                next=None,
             ),
         ],
     )

@@ -98,6 +98,7 @@ Every derived path resolves from this value, so one override moves everything â€
   },
   "ephemeral": {
     "enabled": false,
+    "allow_runtime_in_workflows": false,
     "allowed_providers": ["claude_code"]
   },
   "decisions": {
@@ -166,6 +167,7 @@ agent's terminal.
 | Setting | Default | Description |
 |---------|---------|-------------|
 | `enabled` | `false` | Enable ephemeral creation, claims and owner-only HTTP launch. |
+| `allow_runtime_in_workflows` | `false` | Allow create from a recorded active YAML or script workflow step. Detection is advisory; a delegated child is not matched. Invalid non-boolean values refuse creates, claims and launches with `policy_config_error:allow_runtime_in_workflows`. |
 | `allowed_providers` | `["claude_code"]` | Providers permitted for creation; re-checked at every claim. Codex and Kiro (`kiro_cli`) are operator opt-ins. |
 | `max_brief_bytes` | `8192` | Maximum UTF-8 bytes after brief normalization. |
 | `pending_ttl_seconds` | `900` | Checked at claim; expired names are collected when touched or swept. |
@@ -184,8 +186,8 @@ agent's terminal.
 | `sweep_interval_seconds` | `300` | Seconds between periodic sweeps, at most one day. |
 | `retention_days` | `14` | Days a collected name's archive and registry row are kept, counted only once its terminal and live files are gone. |
 
-See [Ephemeral agents](ephemeral-agents.md) for policy limits, model tier and effort policy,
-and lifecycle cleanup. Keep the feature disabled outside testing.
+See [Ephemeral agents](ephemeral-agents.md) for status, policy limits, model tier and effort policy,
+and lifecycle cleanup; `ephemeral.enabled` defaults to false, and turning it on is the operator's decision.
 
 ### Kiro v3 (`kiro`)
 
@@ -231,6 +233,10 @@ Timeouts and buffer sizes used by the CAO runtime. All values have safe defaults
 | `injection.clear_on_empty` | `true` | Replace an existing managed provider block with an empty stamped block after a successful retrieval selects no memories. |
 | `injection.v1_fixes` | `true` | Enable project-alias traversal, per-scope clipping, and skip-oversized injection hygiene fixes. |
 | `injection.write_project_files` | `false` | Opt into legacy provider memory writes under the terminal working directory. By default, CAO delivers memory through the first-message or provider start-prompt route and cleans up its old project-file blocks. |
+| `injection.mode` | `v1` | Opt into task-ranked first-message notes with `v2`. |
+| `injection.budget_chars` | Provider defaults | JSON map accepting `claude_code`, `codex`, `kiro_cli`, and `default` (Claude Code/Codex 3,000; Kiro CLI 2,000; other providers use `default` at 2,400). Values must be 151â€“20,000. `cao config get` returns the full effective map, including defaults for omitted providers. |
+| `injection.pinned_rules` | `[]` | JSON list of up to six operator-authored one-line rules (at most 300 characters each). |
+| `injection.lessons` | `false` | Include up to five agent feedback lines in v2; `memory.learning_enabled=true` also turns lessons on. |
 | `ranking.default_sort` | `"recency"` | Default query recall ranking: `recency` preserves hybrid recall, while `bm25` opts into BM25-first results. No-query listings remain recency ordered. Nested under `memory.ranking`. |
 | `relationships.content_links` | `false` | Opt into parsing same-scope `[[wikilinks]]` and authored `## See Also` links into active `content_link` relationships during store and repair. Env override: `CAO_MEMORY_RELATIONSHIPS_CONTENT_LINKS`. Missing/cross-scope targets remain unlinked and lint-visible. Disabling affects future production only: `memory_related` still shows existing human, compiler, and content-link edges. |
 | `supersede.auto` | `false` | Opt into version-pinned same-key replacement reports in append mode; links never supersede. Env override: `CAO_MEMORY_SUPERSEDE_AUTO`. See [Automatic supersede and undo](memory.md#automatic-supersede-and-undo). |

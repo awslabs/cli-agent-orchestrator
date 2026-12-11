@@ -95,13 +95,24 @@ export interface StepProgress {
  * started. A pending step has not started. A skipped step counts only when it
  * had an attempt, as a step that was running when the run was cancelled does;
  * a step skipped because an earlier one halted the run never started.
+ *
+ * In a completed run every skipped step counts: only a `when:` condition, a prompt
+ * that reads a skipped step's answer, or a decision that routed around the step
+ * (`not_on_path`), can skip a step in a run that completes (a halt fails the run, a
+ * cancel cancels it), and the run reached and decided each of them. So a run whose
+ * last step's condition was false reads "3 of 3", not "2 of 3", and so does a run a
+ * decision sent past its last steps.
  */
-export function stepProgress(steps: { state: string; attempts?: number | null }[]): StepProgress {
+export function stepProgress(
+  steps: { state: string; attempts?: number | null }[],
+  runState?: string | null,
+): StepProgress {
+  const completed = (runState || '').toLowerCase() === 'completed'
   let reached = 0
   steps.forEach((step, i) => {
     const key = (step.state || 'pending').toLowerCase()
     if (key === 'pending') return
-    if (key === 'skipped' && !(step.attempts && step.attempts > 0)) return
+    if (key === 'skipped' && !completed && !(step.attempts && step.attempts > 0)) return
     reached = i + 1
   })
   return { reached, total: steps.length }
@@ -321,6 +332,28 @@ export interface RailStep {
   skipReason: string | null
   /** The step before this one in run order, for "Starts when ... finishes". */
   previousId: string | null
+  /**
+   * For a spec whose steps route with `next`: the steps whose `next` or a case
+   * of it leads here, in file order, for "Starts after ...". null for a spec
+   * without `next` (or no spec), where the step above is the way in.
+   */
+  comesFrom: string[] | null
+}
+
+/** Whether a spec routes with `next`: some step names a step to go to, or decides. */
+function routesWithNext(specSteps: WorkflowSpecStep[] | null): boolean {
+  return (specSteps ?? []).some(s => (typeof s.next === 'string' && s.next !== '') || Array.isArray(s.next))
+}
+
+/** The steps that `next` (or a case of it) leads to, for one step. */
+function nextTargets(step: WorkflowSpecStep): string[] {
+  if (typeof step.next === 'string') return step.next ? [step.next] : []
+  if (!Array.isArray(step.next)) return []
+  const out: string[] = []
+  for (const c of step.next) {
+    for (const t of [c?.to, c?.else]) if (typeof t === 'string' && t && !out.includes(t)) out.push(t)
+  }
+  return out
 }
 
 export interface RailInput {
@@ -339,6 +372,8 @@ export function railSteps({ run, stepIds, states, running, events, specSteps, ru
   const inspected = new Map(run.steps.map(step => [step.id, step]))
   const specs = new Map((specSteps ?? []).map(step => [step.id, step]))
   const durations = stepDurations(events)
+  const routed = routesWithNext(specSteps)
+  const comesFrom = (id: string) => (specSteps ?? []).filter(s => nextTargets(s).includes(id)).map(s => s.id)
   return stepIds.map((id, i) => {
     const inspection = inspected.get(id) ?? null
     const spec = specs.get(id) ?? null
@@ -359,6 +394,7 @@ export function railSteps({ run, stepIds, states, running, events, specSteps, ru
       attemptsTotal: totalAttempts(spec),
       skipReason: skipReason(events, id),
       previousId: i > 0 ? stepIds[i - 1] : null,
+      comesFrom: routed ? comesFrom(id) : null,
     }
   })
 }

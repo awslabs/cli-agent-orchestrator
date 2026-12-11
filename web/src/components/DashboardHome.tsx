@@ -475,11 +475,13 @@ export function DashboardHome({ onNavigate, onOpenAgent, suspended = false }: Da
                                         className="flex items-center gap-2 min-w-0 text-left max-lg:min-h-11"
                                       >
                                         <span className="text-xs font-medium text-gray-300 truncate">{t.agent_profile || 'default'}</span>
+                                        {t.ephemeral === true && <span className="text-[10px] text-amber-300">ephemeral</span>}
                                         <span className="text-[10px] font-mono text-gray-600 shrink-0">{t.id.slice(0, 8)}</span>
                                       </button>
                                     ) : (
                                       <>
                                         <span className="text-xs font-medium text-gray-300 truncate">{t.agent_profile || 'default'}</span>
+                                        {t.ephemeral === true && <span className="text-[10px] text-amber-300">ephemeral</span>}
                                         <span className="text-[10px] font-mono text-gray-600">{t.id.slice(0, 8)}</span>
                                       </>
                                     )}

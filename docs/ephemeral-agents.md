@@ -3,9 +3,26 @@
 This experimental feature creates bounded, creator-owned profiles within a session.
 The creator terminal launches a name with `assign` or `handoff`. Each name launches once.
 
-Keep `ephemeral.enabled` false outside testing. It defaults to false, and stays false until
-the rest of the lifecycle cleanup work (#1079) ships and creating an ephemeral agent from
-inside a workflow step is refused (#1080). The cleanup described below is not enough on its own.
+`ephemeral.enabled` defaults to false; turning it on is the operator's decision.
+Lifecycle cleanup has shipped: the sweep, retention, opt-in live-name cap,
+band-list parity check and ephemeral marker are in place. Creating an ephemeral
+agent from inside a recorded workflow step is refused by default. The remaining
+limits are that the in-step refusal is advisory for timed-out attempts, delegated
+children and caller IDs trusted by the HTTP API (see [workflow-step refusal
+limits](#workflow-step-refusal-limits)); enforcement differs by provider and the
+child runs as the same OS user (see the [Honesty statement](#honesty-statement));
+cleanup defaults still await maintainer confirmation (see [lifecycle cleanup
+settings](#lifecycle-cleanup-settings)); and workflow steps cannot yet declare
+an ephemeral helper (#1080; see the [E4 design record](issues/801-ephemeral-agents/design.md)).
+Read those limits before you turn it on.
+
+Ephemeral terminals are marked in `cao session status <session> --workers` (and its
+`--json` output), by `Ephemeral: yes` in single-terminal text status, beside profiles
+in Home, the agent panel, Workspace agent tabs and switcher, and the phone agent
+detail view, and with `ephemeral=true` on their creation log line. In a session
+with an ephemeral worker, ordinary table rows have a blank `EPHEMERAL` cell;
+sessions without one keep the old table, and ordinary creation logs stay unchanged.
+`--json` adds `"ephemeral": false` for ordinary terminals.
 
 To have an agent set up ephemeral agents and a decider for you, point it at
 [the setup runbook](ephemeral-agents-agent-setup.md).
@@ -18,6 +35,7 @@ The operator-only `ephemeral` block in `settings.json` has these defaults:
 {
   "ephemeral": {
     "enabled": false,
+    "allow_runtime_in_workflows": false,
     "allowed_providers": ["claude_code"],
     "max_brief_bytes": 8192,
     "pending_ttl_seconds": 900,
@@ -48,7 +66,31 @@ recheck whether the feature is enabled before touching a name. Unreadable
 settings fail closed. `max_depth` accepts only integer 1. Ephemeral callers cannot create
 other ephemerals, even when `child_may_delegate` allows the existing delegation tools.
 
-The last four keys control lifecycle cleanup. Their defaults may still change (#1079).
+By default, a creator terminal recorded as an active YAML or script workflow step is
+refused. An operator can set `allow_runtime_in_workflows` to JSON `true` to permit this;
+the create archive then records `runtime_unapproved: true` and the run and step IDs.
+Any non-boolean value refuses creates, claims and launches with
+`policy_config_error:allow_runtime_in_workflows`.
+
+### Workflow-step refusal limits
+
+This detector is advisory, not an authorization boundary: it checks live in-process
+step records keyed by terminal ID, never environment variables. A delegated child of a
+step agent is not matched by the detector and remains bounded by its own recorded tool
+allowlist. A settled step or a run no longer in the registry is not matched either.
+On the script tier, a re-run of an already-settled step ID or concurrent duplicate
+calls for the same step ID may not be matched: the recorder does not reset the step
+to running. On a YAML step's completion timeout, the worker stays alive without
+automatic teardown, and the step retries (three retries by default). Each new
+attempt replaces the step's recorded terminal ID, so an earlier timed-out worker
+is no longer matched by this refusal while it remains alive; it must be torn down
+separately. The HTTP endpoint also trusts the `caller_id` supplied in the request,
+so this detector is advisory there too (see point 3 in the
+[Honesty statement](#honesty-statement)).
+
+### Lifecycle cleanup settings
+
+The last four keys control lifecycle cleanup. Their defaults still await maintainer confirmation.
 `max_live_per_session` is an opt-in cap on the pending,
 claimed and launched names one session holds. The default, `0`, means no cap, so current users
 see no change. To opt in, set a positive integer; `32` leaves room for a fleet-style
@@ -59,6 +101,8 @@ The other three keys tune the sweep described below. An unusable `launch_grace_s
 the two steps that need it: periodic collection of launched names with no terminal row, and
 deletion of rowless live files. An unusable `retention_days` skips retention. An unusable
 interval falls back to the default.
+
+### Provider routing and store locking
 
 `provider_route.equivalent` lists the sets of providers that you, the operator, accept as
 equivalent containment. A decider may move a `provider: "auto"` launch only to another
@@ -415,8 +459,9 @@ off does not strand files. Each pass applies these rules:
   share an inter-process lock, held from a create's cap check until its row is inserted. A
   pass that finds the lock held skips this step until the next pass.
 
-A pass deletes only these exact regular files under `ephemeral/live/` and the archives
-that retention allows. Each change to a row is rechecked in its own transaction, so a
+A pass deletes these exact regular files under `ephemeral/live/` and the archives
+that retention allows. It also removes a [CAO-prepared Kiro home](#kiro-helpers) once
+its terminal row is gone. Each change to a row is rechecked in its own transaction, so a
 concurrent claim or bind always wins, and a terminal insertion wins unless it comes more
 than `launch_grace_seconds` after the bind. A pass that changes anything
 logs one line of counts by reason. The line names no brief or other creator text.
@@ -638,6 +683,7 @@ Create has these refusals too:
 | 422 | `invalid_spec` | the body has a bad field, a wrong type or an extra field (see above) |
 | 400 | `creator_unresolved` | the calling terminal can't be resolved (not registered, unreadable tools or unknown provider) |
 | 400 | `max_depth_exceeded` | an ephemeral agent tried to create one |
+| 400 | `runtime_ephemeral_disabled_in_workflows` | the creator is a recorded running workflow step and operator opt-in is off |
 | 400 | `brief_too_large` | the normalized brief exceeds `ephemeral.max_brief_bytes` |
 | 400 | `secret_detected` | the brief, description or purpose looks like it holds a credential |
 | 409 | `max_live_exceeded` | the session is at `ephemeral.max_live_per_session` |

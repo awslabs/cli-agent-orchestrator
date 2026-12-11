@@ -1,11 +1,20 @@
 import { describe, expect, it } from 'vitest'
-import { parseRoute, routeHash, TAB_KEYS } from '../router'
+import { parseRoute, primaryFor, routeHash, TAB_KEYS, PHONE_SCREENS } from '../router'
 
 describe('hash routes', () => {
   it('reads every tab from its hash', () => {
-    for (const tab of TAB_KEYS) {
+    for (const tab of [...TAB_KEYS, ...PHONE_SCREENS]) {
       expect(parseRoute(routeHash({ kind: 'tab', tab }))).toEqual({ kind: 'tab', tab })
     }
+  })
+
+  it('lights Agents for Home and Sessions and maps the other shell routes', () => {
+    expect(primaryFor('home')).toBe('overview')
+    expect(primaryFor('agents')).toBe('overview')
+    expect(primaryFor('inbox')).toBe('inbox')
+    expect(primaryFor('new')).toBe('new')
+    expect(primaryFor('more')).toBe('more')
+    expect(primaryFor('flows')).toBe('more')
   })
 
   it('reads an agent route', () => {

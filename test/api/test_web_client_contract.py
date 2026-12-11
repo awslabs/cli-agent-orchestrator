@@ -229,6 +229,15 @@ PHONE_KEYS = re.findall(r"key: '([A-Za-z0-9-]+)'", MESSAGE_BAR_TSX.read_text(enc
 class TestPhoneAnswerBarKeys:
     """``MessageBar``'s guarded key replies -> ``api.answerPrompt`` -> ``/answer``."""
 
+    @pytest.fixture(autouse=True)
+    def isolate_answered_generation(self):
+        from cli_agent_orchestrator.api.main import _answered_generations
+
+        terminal_id = "c0ffee" + "01"
+        _answered_generations.pop(terminal_id, None)
+        yield
+        _answered_generations.pop(terminal_id, None)
+
     def test_the_client_posts_the_key_route(self):
         method, template = client_request("answerPrompt")
         assert method == "POST"
@@ -265,9 +274,6 @@ class TestPhoneAnswerBarKeys:
 
     @pytest.mark.parametrize("key", PHONE_KEYS)
     def test_the_shipped_request_is_accepted_by_the_real_route(self, client, key):
-        from cli_agent_orchestrator.api.main import _answered_generations
-
-        _answered_generations.pop("c0ffee01", None)
         method, template = client_request("answerPrompt")
         url = render(template, {"id": "c0ffee01"})
         with patch("cli_agent_orchestrator.api.main.terminal_service") as service:
@@ -291,6 +297,11 @@ class TestPhoneAnswerBarKeys:
         assert response.status_code == 200, (url, response.text)
         assert response.json()["success"] is True
         service.send_special_key.assert_called_once_with("c0ffee01", key)
+
+    def test_answered_generation_does_not_leak_between_cases(self):
+        from cli_agent_orchestrator.api.main import _answered_generations
+
+        assert "c0ffee" + "01" not in _answered_generations
 
     def test_missing_binding_is_a_stale_prompt_conflict(self, client):
         method, template = client_request("answerPrompt")

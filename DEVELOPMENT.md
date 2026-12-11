@@ -357,6 +357,20 @@ Create a pull request on GitHub. CI will automatically run tests and code qualit
 
 ## CI/CD
 
+### Informational PR risk label
+
+`scripts/risk_label.py` reads a JSON array of changed files from stdin; each file has
+`path`, `additions`, and `deletions` fields, and may include `previous_path` on renames.
+It prints a JSON label with matched rules,
+then one human-readable line. CODEOWNERS-owned paths are `risk: high`; unowned sensitive
+paths or changes of at least 800 non-lockfile lines or 40 non-lockfile files are
+`risk: medium`; the rest are `risk: low`. The thresholds are placeholders pending
+the sensitive-path policy and limits planned in [issue #1350](https://github.com/awslabs/cli-agent-orchestrator/issues/1350).
+The currently implemented sensitive-path list is `PATH_RULES` in `scripts/risk_label.py`;
+only `.github/CODEOWNERS` coverage raises risk to high. No workflow applies the label yet;
+running the script directly is informational, never a required check or merge blocker.
+See [the CI risk-label feature map](docs/feature-map/ci-risk-label.md) for a local drive step.
+
 ### Comprehensive Workflow (`ci.yml`)
 
 Runs on pushes to `main`, PRs targeting `main`, and merge queue groups:

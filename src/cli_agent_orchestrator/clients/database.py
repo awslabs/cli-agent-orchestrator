@@ -2320,12 +2320,16 @@ def _migrate_workflow_index() -> None:
                 cols = conn.execute("PRAGMA table_info(workflow_index)").fetchall()
                 # PRAGMA row: (cid, name, type, notnull, dflt_value, pk).
                 step_count_col = next((c for c in cols if c[1] == "step_count"), None)
-                if step_count_col is not None and step_count_col[3]:  # notnull flag set
+                # A table from before the YAML format version has no format_version
+                # column. It is derived, so it is dropped and rebuilt the same way.
+                missing_format = not any(c[1] == "format_version" for c in cols)
+                if (step_count_col is not None and step_count_col[3]) or missing_format:
                     conn.execute("DROP TABLE workflow_index")
                     conn.commit()
                     logger.info(
-                        "Migration: rebuilt workflow_index with nullable step_count "
-                        "(dropped legacy table; rebuilt from workflow files on next list)"
+                        "Migration: rebuilt workflow_index with nullable step_count and "
+                        "format_version (dropped legacy table; rebuilt from workflow files "
+                        "on next list)"
                     )
             conn.execute(
                 "CREATE TABLE IF NOT EXISTS workflow_index ("
@@ -2334,7 +2338,8 @@ def _migrate_workflow_index() -> None:
                 "mode TEXT NOT NULL, "
                 "step_count INTEGER, "  # nullable: script-tier rows carry NULL
                 "description TEXT NOT NULL DEFAULT '', "
-                "indexed_at TEXT NOT NULL"
+                "indexed_at TEXT NOT NULL, "
+                "format_version INTEGER"  # the YAML file's format; NULL for a script
                 ")"
             )
     except Exception as e:  # noqa: BLE001 — derived table; rebuilt on next list

@@ -21,11 +21,10 @@ For what ephemeral agents and decisions are, see [Ephemeral agents](ephemeral-ag
 
 ## Before you start
 
-- **Ephemeral agents are experimental.** [Ephemeral agents](ephemeral-agents.md) warns:
-  "Keep `ephemeral.enabled` false outside testing. It defaults to false, and stays false until
-  the rest of the lifecycle cleanup work (#1079) ships and creating an ephemeral agent from
-  inside a workflow step is refused (#1080)." Tell the user this warning and get their explicit
-  OK before step 4.
+- **Ephemeral agents are experimental.** Read the status paragraph and
+  [Honesty statement](ephemeral-agents.md#honesty-statement) in [Ephemeral agents](ephemeral-agents.md)
+  to the user and get their explicit OK
+  before step 4.
 - **The worked example is Jev**, a hosted decider from TypeSafe. Its package is
   `cao-decider-jev`, and it registers the decider name `jev`. CAO doesn't bundle or endorse any
   decider; any other decider package works the same way, with its own name, key and consent

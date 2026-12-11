@@ -608,6 +608,19 @@ def script_step_of(env_vars: Optional[Mapping[str, str]]) -> Optional[Tuple[str,
     return run_id, step_id
 
 
+def workflow_step_of_terminal(terminal_id: str) -> Optional[Tuple[str, str]]:
+    """Advisory match of a recorded live YAML or script step; never inspect env vars."""
+    from cli_agent_orchestrator.services import workflow_service
+
+    for run_id, record in list(workflow_service.run_registry.items()):
+        if record.state != RunState.RUNNING:
+            continue
+        for step_id, step in list(record.step_states.items()):
+            if step.state == StepState.RUNNING and step.terminal_id == terminal_id:
+                return run_id, step_id
+    return None
+
+
 def make_step_terminal_recorder(
     env_vars: Optional[Dict[str, str]],
 ) -> Optional[Callable[[str, str], None]]:
