@@ -509,7 +509,9 @@ than calling these routes directly.
   `{status, reserved_notes, errors, format_version, removed_keys}`. `status` is `pass`,
   `pass_reserved`, `fail` or `upgrade_required`. `upgrade_required` means a format 1 file whose
   upgraded form validates; `removed_keys` lists what its upgrade would drop, and
-  `format_version` is the format the file is written in. Validation or size failures are reported in the `200`
+  `format_version` is the format the file is written in. A script result (`tier:
+  "script"`, from the `"python"` source form or a `.py` path) has `format_version: null`, as
+  its `GET /workflows` row does. Validation or size failures are reported in the `200`
   result. Supplying both forms or neither, sending `tier` with `path`, or sending source that
   cannot be encoded as UTF-8 returns `400`.
   - For a YAML spec, in either form, once the grammar check passes, each step's params are
