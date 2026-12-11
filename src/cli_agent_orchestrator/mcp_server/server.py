@@ -6,7 +6,7 @@ import os
 import re
 import time
 from collections.abc import Mapping
-from typing import Annotated, Any, Dict, List, Optional, Tuple, Union
+from typing import Annotated, Any, Dict, List, Literal, Optional, Tuple, Union
 from urllib.parse import quote
 
 import requests
@@ -1941,7 +1941,10 @@ async def memory_store(
         default=None,
         description="Comma-separated tags for search (e.g. 'testing,pytest')",
     ),
-    kind: Optional[str] = None,
+    kind: Optional[Literal["fact", "ruling", "state"]] = Field(
+        default=None,
+        description="Note kind: fact, ruling, or state. State notes are recallable but never injected.",
+    ),
 ) -> Dict[str, Any]:
     """Store a persistent memory. Content is saved to a wiki file and indexed.
 
