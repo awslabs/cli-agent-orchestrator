@@ -198,6 +198,20 @@ def test_status_records_busy_after_classification_is_unreadable(db_path, monkeyp
     assert "retry when SQLite is available" in data["error"]
 
 
+def test_status_real_sqlite_write_lock_is_unreadable(db_path):
+    with sqlite3.connect(db_path) as connection:
+        connection.execute("CREATE TABLE terminals (id INTEGER)")
+    with sqlite3.connect(db_path) as writer:
+        writer.execute("BEGIN EXCLUSIVE")
+        writer.execute("INSERT INTO terminals VALUES (1)")
+        result = invoke("status", "--json")
+        assert result.exit_code == 0, result.output
+        data = json.loads(result.output)
+        assert data["classification"] == "unreadable"
+        assert "retry when SQLite is available" in data["error"]
+        writer.rollback()
+
+
 def test_status_json_documentation_lists_fields_and_classifications():
     docs = (Path(__file__).parents[2] / "docs" / "updating.md").read_text()
     for field in (
@@ -531,6 +545,66 @@ def test_backups_apply_refuses_same_size_mtime_replacement(db_path, monkeypatch,
     assert "Backup changed during inspection" in result.output
     assert older.read_text() == "other"
     assert newer.read_text() == "newer"
+
+
+@parametrize("change", ["mtime", "size"])
+def test_backups_apply_checks_each_snapshot_stat(db_path, monkeypatch, change):
+    with sqlite3.connect(db_path) as connection:
+        connection.execute("CREATE TABLE terminals (id INTEGER)")
+    older, newer = snapshot(db_path, 1), snapshot(db_path, 2)
+    older.parent.mkdir()
+    older.write_text("older")
+    newer.write_text("newer")
+    original = db_commands._backups
+
+    def change_after_listing(path):
+        entries = original(path)
+        original_mtime = older.stat().st_mtime_ns
+        if change == "mtime":
+            os.utime(older, ns=(original_mtime + 1000000000, original_mtime + 1000000000))
+        else:
+            older.write_text("longer than older")
+            os.utime(older, ns=(original_mtime, original_mtime))
+        return entries
+
+    monkeypatch.setattr(db_commands, "_backups", change_after_listing)
+    result = invoke("backups", "--keep", "1", "--apply")
+    assert result.exit_code != 0
+    assert "Backup changed during inspection" in result.output
+    assert older.exists() and newer.exists()
+
+
+def test_backups_apply_opens_candidate_without_following_symlink(db_path, monkeypatch, tmp_path):
+    with sqlite3.connect(db_path) as connection:
+        connection.execute("CREATE TABLE terminals (id INTEGER)")
+    older, newer = snapshot(db_path, 1), snapshot(db_path, 2)
+    older.parent.mkdir()
+    older.write_text("older")
+    newer.write_text("newer")
+    outside = tmp_path / "outside"
+    outside.write_text("outside")
+    original_backups = db_commands._backups
+    original_open = os.open
+    candidate_flags = []
+
+    def swap_after_listing(path):
+        entries = original_backups(path)
+        older.unlink()
+        older.symlink_to(outside)
+        return entries
+
+    def observe_open(path, flags, *args, **kwargs):
+        if path == older.name and "dir_fd" in kwargs:
+            candidate_flags.append(flags)
+        return original_open(path, flags, *args, **kwargs)
+
+    monkeypatch.setattr(db_commands, "_backups", swap_after_listing)
+    monkeypatch.setattr(os, "open", observe_open)
+    result = invoke("backups", "--keep", "1", "--apply")
+    assert result.exit_code != 0
+    assert candidate_flags and all(flags & os.O_NOFOLLOW for flags in candidate_flags)
+    assert older.is_symlink()
+    assert outside.read_text() == "outside"
 
 
 def test_backups_apply_requires_keep(db_path):
