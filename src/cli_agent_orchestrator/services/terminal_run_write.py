@@ -28,3 +28,4 @@ def write_terminal_run_state(
                 return None
             else:
                 time.sleep(0.01 * (attempt + 1))
+    return None
