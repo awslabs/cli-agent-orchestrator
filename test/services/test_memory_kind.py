@@ -99,8 +99,12 @@ def test_approved_key_refuses_append_replace_and_normalized_alias(service, monke
     asyncio.run(service.store("Ordinary note", scope="global", key="unlisted"))
 
 
-@pytest.mark.parametrize("settings", ['{"memory": {"injection": {"note_rulings": "deploy-review"}}}', "{"])
-def test_writes_refused_when_approval_settings_are_unknown(service, monkeypatch, tmp_path, settings):
+@pytest.mark.parametrize(
+    "settings", ['{"memory": {"injection": {"note_rulings": "deploy-review"}}}', "{"]
+)
+def test_writes_refused_when_approval_settings_are_unknown(
+    service, monkeypatch, tmp_path, settings
+):
     settings_file = tmp_path / "home" / "settings.json"
     settings_file.parent.mkdir()
     settings_file.write_text(settings)
@@ -286,7 +290,9 @@ def test_approved_key_only_pins_global_scope(service, tmp_path, monkeypatch):
 
 
 def test_approved_ruling_is_pinned_beyond_global_candidate_limit(service, tmp_path, monkeypatch):
-    asyncio.run(service.store("Old standing decision", scope="global", key="old-rule", kind="ruling"))
+    asyncio.run(
+        service.store("Old standing decision", scope="global", key="old-rule", kind="ruling")
+    )
     for index in range(257):
         asyncio.run(service.store(f"New note {index}", scope="global", key=f"recent-{index}"))
     assert "Old standing decision" in _approved_rules(service, tmp_path, monkeypatch, ["old-rule"])
@@ -468,9 +474,15 @@ def test_fake_llm_compilation_preserves_one_kind_and_clean_rule_body(
     monkeypatch.setattr(wiki_compiler, "_build_llm_client", lambda *args, **kwargs: object())
     result = asyncio.run(
         service._run_background_compile(
-            scope="global", scope_id=None, key="compiled-rule", new_entry="Rule two.",
-            pre_append_content=original, newest_entry_at=None, fallback_updated_at=None,
-            expected_content=original, provider_hint=None,
+            scope="global",
+            scope_id=None,
+            key="compiled-rule",
+            new_entry="Rule two.",
+            pre_append_content=original,
+            newest_entry_at=None,
+            fallback_updated_at=None,
+            expected_content=original,
+            provider_hint=None,
         )
     )
     assert result == "applied"
@@ -766,7 +778,9 @@ def test_restore_without_version_metadata_preserves_state_kind(service, monkeypa
     monkeypatch.setattr(settings_service, "is_memory_auto_supersede_enabled", lambda: True)
     monkeypatch.setattr(settings_service, "get_compile_mode", lambda: "append")
     asyncio.run(service.store("Original status", scope="global", key="version", kind="state"))
-    revised = asyncio.run(service.store("Changed status", scope="global", key="version", kind="state"))
+    revised = asyncio.run(
+        service.store("Changed status", scope="global", key="version", kind="state")
+    )
     version = re.search(r"version='([^']+)'", revised.superseded[0].undo).group(1)
     topic = service.get_wiki_path("global", None, "version")
     topic.write_text(re.sub(r"^<!-- memory-version: .*? -->\n", "", topic.read_text(), flags=re.M))
@@ -791,7 +805,10 @@ def test_restore_rechecks_approval_after_topic_lock(service, monkeypatch):
 
     def approve_after_lock(lock_file, operation):
         result = original_flock(lock_file, operation)
-        if lock_file.name == str(topic.parent / f".{topic.stem}.lock") and operation == memory_service.fcntl.LOCK_EX:
+        if (
+            lock_file.name == str(topic.parent / f".{topic.stem}.lock")
+            and operation == memory_service.fcntl.LOCK_EX
+        ):
             approved.append("version")
         return result
 
@@ -823,7 +840,9 @@ def test_mcp_rejects_unknown_kind_without_calling_service(monkeypatch):
 def test_mcp_kind_schema_lists_allowed_values():
     from cli_agent_orchestrator.mcp_server import server
 
-    tool = next(tool for tool in asyncio.run(server.mcp._list_tools()) if tool.name == "memory_store")
+    tool = next(
+        tool for tool in asyncio.run(server.mcp._list_tools()) if tool.name == "memory_store"
+    )
     schema = tool.parameters["properties"]["kind"]
     assert {"fact", "ruling", "state"} <= set(schema["anyOf"][0]["enum"])
     assert "never injected" in schema["description"]

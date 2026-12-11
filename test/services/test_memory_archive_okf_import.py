@@ -72,13 +72,19 @@ def test_import_rejects_approved_key_even_on_replace(svc, backend, bundle, monke
 
 def test_state_kind_survives_okf_round_trip(tmp_path):
     source = _make_svc(tmp_path, "source")
-    _run(source.store("Temporary deployment state", scope="global", key="deploy-state", kind="state"))
+    _run(
+        source.store("Temporary deployment state", scope="global", key="deploy-state", kind="state")
+    )
     bundle = tmp_path / "bundle"
     OkfArchiveBackend(source).export_bundle("global", None, bundle, False, False)
     destination = _make_svc(tmp_path, "destination")
-    assert OkfArchiveBackend(destination).import_bundle(bundle, "global", "skip", False).imported == 1
+    assert (
+        OkfArchiveBackend(destination).import_bundle(bundle, "global", "skip", False).imported == 1
+    )
     assert _run(destination.recall(scope="global", scan_all=True))[0].kind == "state"
-    assert "Temporary deployment state" not in destination.get_memory_context({"cwd": str(tmp_path)})
+    assert "Temporary deployment state" not in destination.get_memory_context(
+        {"cwd": str(tmp_path)}
+    )
 
 
 def test_import_rejects_unknown_kind(backend, bundle):

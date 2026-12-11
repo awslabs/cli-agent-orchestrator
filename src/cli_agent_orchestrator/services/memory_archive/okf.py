@@ -34,12 +34,12 @@ from typing import TYPE_CHECKING, Dict, List, Optional, Set, Tuple
 import frontmatter
 
 from cli_agent_orchestrator.models.memory import MemoryScope, MemoryType
-from cli_agent_orchestrator.services.memory_kind import read_kind, validate_kind
 from cli_agent_orchestrator.services.memory_archive.base import (
     ExportReport,
     ImportReport,
     MemoryArchiveBackend,
 )
+from cli_agent_orchestrator.services.memory_kind import read_kind, validate_kind
 from cli_agent_orchestrator.services.secret_gate import redact_secrets, scan_for_secrets
 from cli_agent_orchestrator.utils.path_validation import resolve_and_validate_path
 
