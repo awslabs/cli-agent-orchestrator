@@ -54,12 +54,13 @@
     ]
   },
   "engines": {
-    "node": ">=20.0"
+    "node": ">=20.19"
   },
   "overrides": {
     "fast-uri": "^3.1.9",
     "brace-expansion": "^5.0.12",
     "braces": "$braces",
+    "css-what": "^8.1.0",
     "http-cache-semantics": "^4.3.0",
     "image-size": "npm:image-size-safe@2.0.3",
     "js-yaml": "^4.3.2",

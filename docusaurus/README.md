@@ -49,6 +49,15 @@ Relevant dependency security controls include:
   scanner exemption. See [SECURITY.md](../SECURITY.md#local-dependency-mitigations)
   for source/provenance verification, the exact-version requirement, and
   conditions for returning to an official release.
+- **`css-what`** is overridden to `^8.1.0`, which fixes CVE-2026-141399,
+  CVE-2026-141400 and CVE-2026-141401: earlier releases re-emit escaped CSS
+  delimiters (`{`, `}`, `;`) raw when they stringify a selector. `css-select`
+  4.3.0 and 5.2.2 (through `renderkid`, `cheerio` and `svgo`) and `cheerio-select`
+  still declare css-what `^6`. css-what 8 is ESM-only, and they load it with
+  `require()`, so the site needs Node 20.19 or later (`engines` says so).
+  `renderkid`'s and `cheerio`'s selector matching was checked by hand against
+  8.1.0, and the full site build passes. Checks cover the re-escaped
+  delimiters and ordinary `css-select` matching through the copy it loads.
 - **`http-cache-semantics`** requires `^4.3.0`, outside the affected range
   currently recorded for
   [GHSA-ch52-4w7c-c8xp](https://github.com/advisories/GHSA-ch52-4w7c-c8xp).

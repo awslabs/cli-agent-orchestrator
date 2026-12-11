@@ -308,10 +308,15 @@ class IdempotentCreateFailed(Exception):
     ``terminal_id`` is set when that rollback kept the failed terminal's row
     because its provider deferred cleanup (issue #943): the row is then the
     only handle an operator has to find and delete it.
+
+    ``detail`` is the caller-facing message, kept as its own field so the 424
+    reads exactly what was built for the caller rather than the exception's
+    string form.
     """
 
     def __init__(self, message: str, terminal_id: Optional[str] = None) -> None:
         super().__init__(message)
+        self.detail = message
         self.terminal_id = terminal_id
 
 

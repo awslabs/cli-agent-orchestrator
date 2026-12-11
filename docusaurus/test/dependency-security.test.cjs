@@ -10,6 +10,9 @@ const shellQuote = createRequire(require.resolve('launch-editor'))('shell-quote'
 const CachePolicy = createRequire(require.resolve('cacheable-request'))(
   'http-cache-semantics',
 );
+const cssSelect = require('css-select');
+const cssWhat = createRequire(require.resolve('css-select'))('css-what');
+const {parseDocument} = require('htmlparser2');
 
 require('../../scripts/test-braces-security.cjs')(
   path.resolve(__dirname, '..'),
@@ -206,3 +209,27 @@ test(
     }
   },
 );
+
+test('css-what keeps escaped CSS delimiters escaped when it re-emits a selector', () => {
+  // CVE-2026-141399/141400/141401: before 8.1.0, `.a\{b` re-emitted as `.a{b`, a raw
+  // block delimiter that escapes the selector's scope in whatever consumes the string.
+  for (const [selector, emitted] of [
+    ['.a\\{b', '.a\\{b'],
+    ['.a\\}b', '.a\\}b'],
+    ['a;b', 'a\\;b'],
+  ]) {
+    assert.equal(cssWhat.stringify(cssWhat.parse(selector)), emitted);
+  }
+  for (const raw of ['div{color:red}', 'p}x{']) {
+    assert.throws(() => cssWhat.parse(raw), /Unmatched selector/);
+  }
+});
+
+test('css-select still matches ordinary selectors through the css-what it loads', () => {
+  assert.equal(cssWhat.stringify(cssWhat.parse('div > p, a.b')), 'div > p, a.b');
+  const doc = parseDocument('<div class="a"><p id="x">hi</p><span>s</span></div>');
+  assert.deepEqual(
+    cssSelect.selectAll('div.a > p#x, span:not(.z)', doc).map((node) => node.name),
+    ['p', 'span'],
+  );
+});
