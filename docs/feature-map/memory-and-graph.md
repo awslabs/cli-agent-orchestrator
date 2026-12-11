@@ -1,8 +1,9 @@
 # memory-and-graph
 
-Code citations in this partial entry were checked against commit
-`2e802c681d3124c5d9fb3dec0cd30698b8f6f669`. Relationship editing and vault
-operations are not covered by this drive step.
+Existing code citations in this partial entry were checked against commit
+`2e802c681d3124c5d9fb3dec0cd30698b8f6f669`; the worker-briefing
+citations below were checked against `4fb35264c764eef712da5b54dce938b3e033fdc3`.
+Relationship editing and vault operations are not covered by this drive step.
 
 ## What exists
 
@@ -15,7 +16,7 @@ Vault-bound notes use the configured vault instead of native wiki files. See
 [the memory guide](../memory.md) for scopes, eligibility and relationship details.
 Opt-in worker briefing packs resolve keys and a query under the newly registered
 worker's identity and attach up to eight one-line reference hooks to its first
-message (`src/cli_agent_orchestrator/services/memory_briefing.py`).
+message (`src/cli_agent_orchestrator/services/memory_briefing.py:239`).
 
 ## How a user reaches it
 
@@ -36,9 +37,11 @@ directory containing a direct `tip.md`, run:
 cao memory import ./provider-notes --format claude_code_auto_memory --scope global --dry-run
 cao memory import ./provider-notes --format claude_code_auto_memory --scope global
 
-# With the briefing opt-in enabled, from a CAO agent terminal:
-# assign(agent_profile="developer", message="Fix the bug", memory={"keys": ["example-key"], "query": "database fix"})
 ```
+
+Illustrative MCP call (not executed as part of the captured stdout below):
+with the briefing opt-in enabled, from a local CAO agent terminal, invoke
+`assign(agent_profile="developer", message="Fix the bug", memory={"keys": ["example-key"], "query": "database fix"})`.
 
 Captured stdout in an initialized isolated home with a synthetic `tip.md`:
 
@@ -65,11 +68,15 @@ the assign/handoff result. A missing or inaccessible key reports the same
 - **Symptom:** The worker receives no briefing hooks. **Cause:** Briefing is
   disabled, the pack was omitted, or no eligible worker-visible note matched.
   **Fix:** Enable `memory.briefing.enabled`, pass `memory={"keys": [...]}` on a
-  local assign/handoff, and check the result's `memory_briefing.dropped`.
+  local assign/handoff, and check the result's `memory_briefing.dropped`
+  (`src/cli_agent_orchestrator/services/memory_briefing.py:104`,
+  `src/cli_agent_orchestrator/services/memory_briefing.py:182`).
 - **Symptom:** A key visible to the delegating agent is unavailable to the
   worker. **Cause:** Lookup uses the worker's session and project identity;
   agent-only and federated notes are excluded. **Fix:** Use a worker-visible
-  project or global note; do not infer existence from an unavailable reason.
+  project or global note; do not infer existence from an unavailable reason
+  (`src/cli_agent_orchestrator/services/memory_briefing.py:123`,
+  `src/cli_agent_orchestrator/services/memory_briefing.py:177`).
 
 - **Symptom:** An unused imported note does not appear in first-message context.
   **Cause:** The v1 and v2 start-note gates use the same tag-and-preamble-marker
