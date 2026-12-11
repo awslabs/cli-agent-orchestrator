@@ -7,15 +7,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-- **Mistral Vibe provider (`vibe`)**. CAO can run Mistral Vibe 3.2 in a terminal:
-  `cao launch --provider vibe`, or `provider: vibe` in a profile
-  (`examples/cross-provider/developer_vibe.md`). CAO keeps the user's `~/.vibe` setup,
-  hooks included, and adds a per-terminal agent file, the profile's stdio MCP servers and a
-  session store next to the CAO logs, which stays after the terminal is deleted. The status
-  comes from Vibe's OSC 7501 reports, so a turn that a `post_agent` hook sends back stays
-  processing until it ends. The answer comes from the session journal. Tool restrictions are
-  prompt-only. See [docs/vibe-cli.md](docs/vibe-cli.md).
-
 ## [2.6.0] - 2026-12-07
 
 - **Kiro CLI: a failed response stream reads as ERROR**. When the response stream of a turn
