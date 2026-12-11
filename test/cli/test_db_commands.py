@@ -474,6 +474,10 @@ def test_backups_refuses_apply_without_database_even_if_snapshots_exist(db_path)
     first.write_text("first")
     second.write_text("second")
     assert invoke("backups").exit_code == 0
+    preview = invoke("backups", "--keep", "1")
+    assert preview.exit_code != 0
+    assert "Database missing" in preview.output
+    assert "would delete" not in preview.output
     result = invoke("backups", "--keep", "1", "--apply")
     assert result.exit_code != 0
     assert "database" in result.output.lower()
@@ -516,7 +520,9 @@ def test_backups_apply_refuses_database_without_migration_records(db_path, layou
     older.write_text("older")
     newer.write_text("newer")
     preview = invoke("backups", "--keep", "1")
-    assert preview.exit_code == 0, preview.output
+    assert preview.exit_code != 0
+    assert "migration records" in preview.output.lower()
+    assert "would delete" not in preview.output
     result = invoke("backups", "--keep", "1", "--apply")
     assert result.exit_code != 0
     assert "migration records" in result.output.lower()
@@ -531,6 +537,10 @@ def test_backups_apply_refuses_empty_migration_record_table(db_path):
     first.parent.mkdir()
     for candidate in (first, middle, newest):
         candidate.write_text("snapshot")
+    preview = invoke("backups", "--keep", "1")
+    assert preview.exit_code != 0
+    assert "migration records" in preview.output.lower()
+    assert "would delete" not in preview.output
     result = invoke("backups", "--keep", "1", "--apply")
     assert result.exit_code != 0
     assert "migration records" in result.output.lower()

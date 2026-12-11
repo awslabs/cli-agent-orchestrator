@@ -281,7 +281,7 @@ def backups(keep: int | None, apply: bool) -> None:
     if apply and keep is None:
         raise click.UsageError("--apply requires --keep N")
     path = constants.DATABASE_FILE
-    if apply and not path.is_file():
+    if keep is not None and not path.is_file():
         raise click.ClickException(
             f"Database missing at {path}; restore it before applying backup retention"
         )
@@ -312,7 +312,7 @@ def _manage_backups(path: Path, keep: int | None, apply: bool) -> None:
     ):
         try:
             with closing(_read_only(path)) as connection:
-                if apply and (
+                if (
                     not connection.execute(
                         "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",
                         (migrations.RECORD_TABLE,),
