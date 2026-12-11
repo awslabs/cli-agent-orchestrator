@@ -1420,6 +1420,31 @@ def _migrate_event_store() -> None:
     migrate()
 
 
+def _event(kind: str, *, payload: Dict[str, Any], subject_type: str, subject_id: str) -> None:
+    from cli_agent_orchestrator.services.event_store import emit
+
+    emit(kind, payload=payload, subject_type=subject_type, subject_id=subject_id)
+
+
+def _queued_event(inbox_id: int, sender_id: str, receiver_id: str, message: str) -> None:
+    _event(
+        "message.queued", subject_type="message", subject_id=str(inbox_id),
+        payload={"inbox_id": inbox_id, "sender_id": sender_id, "receiver_id": receiver_id,
+                 "size_bytes": len(message.encode("utf-8"))},
+    )
+
+
+def _closed_event(edge_id: int, state: EdgeState) -> None:
+    with SessionLocal() as db:
+        row = db.query(DelegationEdgeModel).filter(DelegationEdgeModel.id == edge_id).first()
+        if row is not None:
+            _event(
+                "assignment.closed", subject_type="assignment", subject_id=str(edge_id),
+                payload={"caller_id": row.caller_id, "worker_id": row.worker_id,
+                         "source": row.source, "state": state.value},
+            )
+
+
 def _restrict_db_file_permissions() -> None:
     """Chmod the SQLite file (+ -wal/-shm siblings if present) to 0o600.
 
@@ -4083,6 +4108,7 @@ def create_inbox_message(
         db.add(inbox_msg)
         db.commit()
         db.refresh(inbox_msg)
+        _queued_event(inbox_msg.id, sender_id, receiver_id, message)
         return InboxMessage(
             id=inbox_msg.id,
             sender_id=inbox_msg.sender_id,
@@ -4422,6 +4448,10 @@ def create_delegation_edge(
         db.flush()
         edge = _edge_from_row(row)
         db.commit()
+        _event(
+            "assignment.opened", subject_type="assignment", subject_id=str(edge.id),
+            payload={"caller_id": caller_id, "worker_id": worker_id, "source": source.value},
+        )
         return edge
 
 
@@ -4676,6 +4706,11 @@ def record_delivery_failure(message_id: int, error: str) -> int:
         row.delivery_attempts = attempts
         row.last_error = error
         db.commit()
+        _event(
+            "message.failed", subject_type="message", subject_id=str(message_id),
+            payload={"inbox_id": message_id, "attempts": attempts,
+                     "error_kind": "delivery_failure"},
+        )
         return attempts
 
 
@@ -4721,6 +4756,8 @@ def close_delegation_edge(
             synchronize_session=False,
         )
         db.commit()
+        if count:
+            _closed_event(edge_id, state)
         return count > 0
 
 
@@ -4760,17 +4797,23 @@ def close_delegation_edge_with_message(
                 synchronize_session=False,
             )
         )
+        queued = None
         if count and db.query(TerminalModel).filter(TerminalModel.id == receiver_id).first():
-            db.add(
-                InboxModel(
+            queued = InboxModel(
                     sender_id=sender_id,
                     receiver_id=receiver_id,
                     message=message,
                     status=MessageStatus.PENDING.value,
                     is_system_notice=1 if is_system_notice else 0,
-                )
             )
+            db.add(queued)
+            db.flush()
+            queued_id = queued.id
         db.commit()
+        if count:
+            _closed_event(edge_id, state)
+        if queued is not None:
+            _queued_event(queued_id, sender_id, receiver_id, message)
         return count > 0
 
 
