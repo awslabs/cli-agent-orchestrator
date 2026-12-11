@@ -65,6 +65,24 @@ def valid_pr_input(value):
     return value == "" or PR_RE.fullmatch(value) is not None
 
 
+def verify_codeowners(script):
+    command = [
+        "python3",
+        "-c",
+        "import runpy,sys; runpy.run_path(sys.argv[1])['owned_patterns']()",
+        str(script),
+    ]
+    result = subprocess.run(
+        command,
+        text=True,
+        capture_output=True,
+        check=False,
+        env={"PATH": os.environ.get("PATH", "")},
+    )
+    if result.returncode:
+        raise ValueError("Main's CODEOWNERS cannot be parsed by the risk classifier")
+
+
 def classify_one(repo, pull, script):
     number = pull["number"]
     head = pull["head"]["sha"]
@@ -109,6 +127,7 @@ def classify_one(repo, pull, script):
 def classify(repo, selected, script):
     if not valid_pr_input(selected):
         raise ValueError("Invalid PR number")
+    verify_codeowners(script)
     if selected:
         pulls = [api(f"repos/{repo}/pulls/{selected}")]
         if pulls[0]["state"] != "open":
@@ -123,10 +142,10 @@ def classify(repo, selected, script):
     with open(output, "a", encoding="utf-8") as stream:
         stream.write("labels=" + json.dumps(results, separators=(",", ":")) + "\n")
     with open(summary, "a", encoding="utf-8") as stream:
-        stream.write("| PR | State | Label | Rules |\n| --- | --- | --- | --- |\n")
+        stream.write("| PR | State | Reason | Label | Rules |\n| --- | --- | --- | --- | --- |\n")
         for entry in results:
             stream.write(
-                f"| #{entry['pr']} | {entry['state']} | {entry['label'] or ''} | {', '.join(entry['rules'])} |\n"
+                f"| #{entry['pr']} | {entry['state']} | {entry.get('reason', '')} | {entry['label'] or ''} | {', '.join(entry['rules'])} |\n"
             )
     return 0
 
@@ -160,6 +179,11 @@ def validate_entries(raw):
             raise ValueError("Invalid rules")
         if state == "refused" and entry.get("reason") not in ("empty", "truncated", "rejected"):
             raise ValueError("Invalid refusal reason")
+        expected = {"pr", "head", "label", "rules", "state"}
+        if state == "refused":
+            expected.add("reason")
+        if entry.keys() != expected or (state != "ok" and rules):
+            raise ValueError("Unexpected classification fields")
     return entries
 
 

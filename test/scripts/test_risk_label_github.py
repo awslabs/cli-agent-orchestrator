@@ -36,7 +36,11 @@ def fake(monkeypatch):
             if isinstance(answer, Exception):
                 return subprocess.CompletedProcess(cmd, 1, "", "API failed")
             return subprocess.CompletedProcess(cmd, 0, json.dumps(answer), "")
-        answer = replies.get(("SCRIPT", cmd[-1]), (0, '{"label":"risk: low","rules":[]}\nignored'))
+        answer = (
+            (0, "")
+            if cmd[1] == "-c"
+            else replies.get(("SCRIPT", cmd[-1]), (0, '{"label":"risk: low","rules":[]}\nignored'))
+        )
         return subprocess.CompletedProcess(cmd, answer[0], answer[1], "")
 
     monkeypatch.setattr(subprocess, "run", run)
@@ -87,7 +91,7 @@ def test_fail_closed_file_count(module, fake, count, expected, tmp_path, monkeyp
     assert module.main(["classify", "--repo", REPO, "--pr", "12", "--script", "test.py"]) == 0
     result = json.loads((tmp_path / "out").read_text().split("=", 1)[1])[0]
     assert (result["state"], result["reason"]) == ("refused", expected)
-    assert all(cmd[0] != "python3" for cmd, _ in calls)
+    assert all(cmd[0] != "python3" or cmd[1] == "-c" for cmd, _ in calls)
     assert sum("/files?" in str(cmd) for cmd, _ in calls) == (30 if count else 1)
 
 
@@ -106,7 +110,7 @@ def test_rejected_invalid_and_isolated_errors(module, fake, tmp_path, monkeypatc
     assert "<b>x</b>" not in (tmp_path / "summary").read_text()
     assert "<b>x</b>" not in (tmp_path / "out").read_text()
     script_calls = [kwargs for cmd, kwargs in calls if cmd[0] != "gh"]
-    assert script_calls and script_calls[0]["env"].keys() == {"PATH"}
+    assert script_calls and all(kwargs["env"].keys() == {"PATH"} for kwargs in script_calls)
     assert "test.py" in calls[-1][0]
     replies[("GET", f"repos/{REPO}/pulls?state=open&per_page=100&page=1")] = RuntimeError()
     assert module.main(["classify", "--repo", REPO, "--pr", "", "--script", "test.py"]) != 0
@@ -131,6 +135,24 @@ def test_classifier_rejections(module, fake, tmp_path, monkeypatch, answer, stat
     result = json.loads((tmp_path / "out").read_text().split("=", 1)[1])[0]
     assert result["state"] == state
     assert result.get("reason") == reason
+
+
+def test_unsupported_main_codeowners_is_run_wide_failure(module, tmp_path, monkeypatch):
+    script_dir = tmp_path / "scripts"
+    script_dir.mkdir()
+    owners = tmp_path / ".github"
+    owners.mkdir()
+    (script_dir / "risk_label.py").write_text((ROOT / "scripts/risk_label.py").read_text())
+    (owners / "CODEOWNERS").write_text("*.py @owners\n")
+    monkeypatch.setenv("GITHUB_OUTPUT", str(tmp_path / "out"))
+    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(tmp_path / "summary"))
+    assert (
+        module.main(
+            ["classify", "--repo", REPO, "--pr", "", "--script", str(script_dir / "risk_label.py")]
+        )
+        == 1
+    )
+    assert not (tmp_path / "out").exists()
 
 
 def test_paging_hard_limit(module, fake):
