@@ -34,9 +34,13 @@ The optional pack accepts:
   characters and `<`, `>`, backslash, and slash (`/`) are rejected. Keys are
   normalized before lookup.
 - `query`: a string of at most 200 characters. Matching uses case-insensitive
-  whole word tokens in note keys and bodies, ignoring tokens shorter than three
-  characters, all-digit tokens, and common words (`the`, `and`, `for`, `from`,
-  `that`, `this`, `with`). More matching tokens rank first; ties preserve recall order.
+  whole word tokens in note keys and bodies **within the candidate pool**,
+  ignoring tokens shorter than three characters, all-digit tokens, and common
+  words (`the`, `and`, `for`, `from`, `that`, `this`, `with`). The pool contains
+  at most 48 indexed notes per session, project, and global scope: the newest
+  24 plus up to 24 older notes matching query words in their keys or tags.
+  An older note matching only in its body cannot enter that pool. More matching
+  tokens rank first; ties preserve recall order. See [v2 Selection limits](#selection-limits).
 - `access`: `read_write` only (the default); `read_only` is not supported.
 
 The worker receives up to eight one-line reference hooks in its **first
@@ -925,7 +929,7 @@ and the first 1,000 characters of the task to the owner. The owner's v2
 settings govern pinned rules, provider budgets, and lessons; the worker's
 local values for those settings are ignored.
 
-Selection limits:
+### Selection limits
 
 - For interactive launches without a task, hooks and lessons rank the newest
   24 notes in each scope by access count then recency; older heavily used notes
