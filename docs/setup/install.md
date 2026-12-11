@@ -320,6 +320,11 @@ option A, use the `command -v` result the user recorded before starting it in st
 `code_supervisor` is the built-in supervisor. With the user's OK, install it for the provider
 from step 5:
 
+If using Kiro, first record whether the agent file already exists, without printing it:
+`ls "$HOME/.kiro/agents/code_supervisor.json" >/dev/null 2>&1 && echo 'existed' || echo 'absent'`.
+If it exists, ask the user to save a private backup before `cao install` overwrites it.
+Keep the answer and backup path for step 12.
+
 ```bash
 PROVIDER='<claude_code | codex | kiro_cli>'
 cao install code_supervisor --provider "$PROVIDER"
@@ -498,7 +503,9 @@ Each of these stops something or removes files, so get the user's OK for each.
    `history-limit`). With the user's OK and after checking for other CAO sessions or tmux
    users, the user decides whether to delete these files or run `tmux kill-server`; never
    kill a shared tmux server on their behalf. If preserving the CAO home, say clearly that
-   the profile and its recorded provider remain installed. Step 9's Claude settings
+   the profile and its recorded provider remain installed. If the Kiro agent file existed
+   before step 8, restore its backup with the user's OK after checking for later edits;
+   otherwise ask the user before deleting the new file. Step 9's Claude settings
    backup and settings file also remain until restored or removed as described next.
 
    For a Claude Code launch, `~/.claude/settings.json` also stays. With the user's OK,
