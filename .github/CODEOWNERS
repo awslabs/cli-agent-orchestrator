@@ -35,6 +35,8 @@
 /SECURITY.md @awslabs/multiq
 # Gate implementations and their policy tests.
 /scripts/mypy_ratchet.py @awslabs/multiq
+/scripts/risk_label.py @awslabs/multiq
+/scripts/risk_label_github.py @awslabs/multiq
 /cao_mcp_apps/scripts/coverage-ratchet.mjs @awslabs/multiq
 /scripts/test-shipped-packages.mjs @awslabs/multiq
 /scripts/assert_no_ffi.py @awslabs/multiq

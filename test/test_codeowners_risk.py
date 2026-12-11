@@ -36,6 +36,8 @@ EXPECTED_PATHS = {
     "/mypy.ini",
     "/SECURITY.md",
     "/scripts/release_preflight.py",
+    "/scripts/risk_label.py",
+    "/scripts/risk_label_github.py",
     "/scripts/bump_version.py",
     "/scripts/assert_release_version.py",
     "/scripts/release_commit.py",

@@ -58,7 +58,7 @@ def test_source_path_rules_exist():
         ("Cargo.toml", "dependencies"),
         ("Cargo.lock", "dependencies"),
         ("examples/aidlc-portfolio/bun.lock", "dependencies"),
-        ("scripts/risk_label.py", "other_scripts"),
+        ("scripts/other.py", "other_scripts"),
     ],
 )
 def test_medium_path_rules(path, rule):
@@ -93,14 +93,14 @@ def test_bun_lockfile_is_dependency_and_exempt_from_size():
 
 def test_low_and_all_matching_rules():
     assert risk_label.classify([file("README.md")]) == {"label": "risk: low", "rules": []}
-    result = risk_label.classify([file("scripts/risk_label.py", 400, 400)])
+    result = risk_label.classify([file("scripts/other.py", 400, 400)])
     assert result == {"label": "risk: medium", "rules": ["other_scripts", "large_lines"]}
 
 
 def test_renamed_owned_path_remains_high_and_old_rules_apply():
     entry = {**file("README.md"), "previous_path": ".github/workflows/check.yml"}
     assert risk_label.classify([entry]) == {"label": "risk: high", "rules": ["codeowners"]}
-    entry["previous_path"] = "scripts/risk_label.py"
+    entry["previous_path"] = "scripts/other.py"
     assert risk_label.classify([entry]) == {"label": "risk: medium", "rules": ["other_scripts"]}
 
 
@@ -215,7 +215,7 @@ def test_unsupported_codeowners_pattern_rejected(tmp_path, pattern):
 def test_cli_json_and_human_line():
     result = subprocess.run(
         [sys.executable, str(SCRIPT)],
-        input=json.dumps([file("scripts/risk_label.py")]),
+        input=json.dumps([file("scripts/other.py")]),
         text=True,
         capture_output=True,
         check=True,

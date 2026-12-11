@@ -1,0 +1,1 @@
+- Add a scheduled informational pull-request risk label with a trusted, two-job classification and application boundary.
