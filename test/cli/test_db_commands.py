@@ -4,11 +4,13 @@ import hashlib
 import json
 import os
 import sqlite3
+import stat
 import sys
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from pathlib import Path
 from threading import Event
+from types import SimpleNamespace
 
 import pytest
 from click.testing import CliRunner
@@ -692,6 +694,57 @@ def test_backups_apply_keeps_checked_file_open_until_unlink(db_path, monkeypatch
     result = invoke("backups", "--keep", "1", "--apply")
     assert result.exit_code == 0, result.output
     assert not older.exists() and newer.exists()
+
+
+def test_backups_apply_checks_path_inode_after_open(db_path, monkeypatch, tmp_path):
+    record(db_path)
+    older, newer = snapshot(db_path, 1), snapshot(db_path, 2)
+    older.parent.mkdir()
+    older.write_text("older")
+    newer.write_text("newer")
+    replacement = tmp_path / "replacement"
+    replacement.write_text("other")
+    listed_mtime = older.stat().st_mtime_ns
+    os.utime(replacement, ns=(listed_mtime, listed_mtime))
+    original_stat = os.stat
+
+    def replace_before_stat(path, *args, **kwargs):
+        if path == older.name and "dir_fd" in kwargs:
+            os.replace(replacement, older)
+        return original_stat(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "stat", replace_before_stat)
+    result = invoke("backups", "--keep", "1", "--apply")
+    assert result.exit_code != 0
+    assert "Backup changed during inspection" in result.output
+    assert older.read_text() == "other"
+    assert newer.read_text() == "newer"
+
+
+def test_backups_apply_rejects_nonregular_path_stat(db_path, monkeypatch):
+    record(db_path)
+    older, newer = snapshot(db_path, 1), snapshot(db_path, 2)
+    older.parent.mkdir()
+    older.write_text("older")
+    newer.write_text("newer")
+    original_stat = os.stat
+
+    def nonregular_path_stat(path, *args, **kwargs):
+        current = original_stat(path, *args, **kwargs)
+        if path == older.name and "dir_fd" in kwargs:
+            return SimpleNamespace(
+                st_mode=stat.S_IFIFO,
+                st_dev=current.st_dev,
+                st_ino=current.st_ino,
+            )
+        return current
+
+    monkeypatch.setattr(os, "stat", nonregular_path_stat)
+    result = invoke("backups", "--keep", "1", "--apply")
+    assert result.exit_code != 0
+    assert "Backup changed during inspection" in result.output
+    assert older.read_text() == "older"
+    assert newer.read_text() == "newer"
 
 
 def test_backups_apply_requires_keep(db_path):
