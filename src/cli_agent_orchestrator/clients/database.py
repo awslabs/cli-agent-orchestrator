@@ -242,6 +242,7 @@ class TerminalModel(Base):
     # task, and swept to ``failed``/``interrupted`` on restart so a client that
     # polls for the outcome is never left waiting on a task that no longer exists.
     initial_delivery_json = Column("initial_delivery", Text, nullable=True)
+    memory_briefing_json = Column("memory_briefing", Text, nullable=True)
     # Creation-time lifecycle ownership for deferred initialization.  True
     # means an external observer (rather than CAO itself) owns final failure
     # settlement, so runtime/lifecycle cleanup may dismantle provider resources
@@ -321,6 +322,16 @@ class TerminalModel(Base):
     # and coupling, for a hazard the upsert guard above already turns into a red
     # build. ``caller_id`` is still the right thing to read for a specific
     # terminal's spawn parent; it is not worth its price as a sort key.
+
+
+class MemoryBriefingRecordModel(Base):
+    """Content-free assignment audit that survives worker teardown."""
+
+    __tablename__ = "memory_briefing_records"
+
+    terminal_id = Column(String, primary_key=True)
+    record_json = Column(Text, nullable=False)
+    created_at = Column(UTCDateTime, nullable=False, default=_utcnow)
 
 
 class KeptTerminalModel(Base):
@@ -2764,6 +2775,9 @@ def _migrate_terminals_schema() -> None:
                 conn.execute("ALTER TABLE terminals ADD COLUMN initial_delivery TEXT")
                 conn.commit()
                 logger.info("Migration: added initial_delivery column to terminals table")
+            if "memory_briefing" not in columns:
+                conn.execute("ALTER TABLE terminals ADD COLUMN memory_briefing TEXT")
+                conn.commit()
             if "deferred_init_external_owner" not in columns:
                 conn.execute(
                     "ALTER TABLE terminals ADD COLUMN deferred_init_external_owner "
@@ -2815,11 +2829,10 @@ def _migrate_terminals_schema() -> None:
 def terminal_id_in_use(terminal_id: str) -> bool:
     """Whether ``terminal_id`` must not be issued to a new terminal (#1088).
 
-    ``terminals.id`` proves the id is live. The other two reads are what make a
-    DELETED id still dangerous: both tables join on this string and outlive the
-    terminal row (they are purged only by ``cleanup_service`` at
-    ``RETENTION_DAYS``), even though ``delete_terminal`` removes the row that
-    used to prove the id was taken.
+    ``terminals.id`` proves the id is live. The retained tables can make a
+    DELETED id dangerous after ``delete_terminal`` removes that row.
+    ``idempotency_keys`` and ``inbox`` are purged by ``cleanup_service`` after
+    ``RETENTION_DAYS``; ``memory_briefing_records`` has no retention.
 
     - ``idempotency_keys.terminal_id``: a retry resolves its key to this id and
       then looks the row up. If a new terminal reused it, ``get_terminal``
@@ -2828,10 +2841,12 @@ def terminal_id_in_use(terminal_id: str) -> bool:
     - ``inbox.receiver_id``: reconciliation joins a PENDING message's receiver
       id to ``terminals``, so a reused id types the deleted receiver's stale
       message into the new terminal's live session.
+    - ``memory_briefing_records.terminal_id``: reusing a briefed id collides
+      with its permanent audit record when the new worker is briefed.
 
     Checking every status, not just PENDING: a delivered row still makes the
-    new terminal look like the receiver of history it never received. Once the
-    row ages out of retention, reuse is harmless and this returns False.
+    new terminal look like the receiver of history it never received. Even after
+    retained rows age out, a briefing audit row reserves its id permanently.
     """
     with SessionLocal() as db:
         if db.query(TerminalModel.id).filter(TerminalModel.id == terminal_id).first():
@@ -2843,6 +2858,12 @@ def terminal_id_in_use(terminal_id: str) -> bool:
         ):
             return True
         if db.query(InboxModel.id).filter(InboxModel.receiver_id == terminal_id).first():
+            return True
+        if (
+            db.query(MemoryBriefingRecordModel.terminal_id)
+            .filter_by(terminal_id=terminal_id)
+            .first()
+        ):
             return True
         return False
 
@@ -3117,6 +3138,8 @@ def get_terminal_metadata(terminal_id: str) -> Optional[Dict[str, Any]]:
         initial_delivery = (
             _json.loads(raw_initial_delivery) if isinstance(raw_initial_delivery, str) else None
         )
+        raw_briefing = getattr(terminal, "memory_briefing_json", None)
+        memory_briefing = _json.loads(raw_briefing) if isinstance(raw_briefing, str) else None
         return {
             "id": terminal.id,
             "tmux_session": terminal.tmux_session,
@@ -3138,6 +3161,7 @@ def get_terminal_metadata(terminal_id: str) -> Optional[Dict[str, Any]]:
             "metadata": metadata,
             "deferred_init_failure": deferred_init_failure,
             "initial_delivery": initial_delivery,
+            **({"memory_briefing": memory_briefing} if memory_briefing is not None else {}),
             "deferred_init_external_owner": bool(
                 getattr(terminal, "deferred_init_external_owner", False)
             ),

@@ -200,7 +200,7 @@ export function WorkflowDetail({ entry, reloadKey, onEdit, onDeleted, onOpenRun,
                 <div data-testid="run-blocked" className="space-y-2">
                   {/* No run form at all: the engine refuses a run of an older
                       format, so offering inputs and a Run button would only
-                      lead to a 400. */}
+                      lead to a 409. */}
                   <button
                     type="button"
                     disabled

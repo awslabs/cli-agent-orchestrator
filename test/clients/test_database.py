@@ -54,6 +54,13 @@ from cli_agent_orchestrator.models.inbox import MessageStatus
 from cli_agent_orchestrator.utils.sqlite_connection import closing_transaction
 
 
+def test_terminal_id_in_use_documents_nonexpiring_briefing_audit():
+    doc = db_mod.terminal_id_in_use.__doc__
+    assert "memory_briefing_records" in doc
+    assert "no retention" in doc
+    assert "other two reads" not in doc
+
+
 @pytest.fixture
 def test_db():
     """Create an in-memory test database."""

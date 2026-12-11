@@ -1306,6 +1306,36 @@ class TestHandoffCreateTimeoutRecovery:
         assert flags == [False, False, True]
         mock_requests.post.assert_not_called()
 
+    @patch("cli_agent_orchestrator.utils.orchestration._resolve_handoff_provider")
+    @patch("cli_agent_orchestrator.utils.orchestration._create_terminal")
+    def test_briefed_timeout_lookup_reuses_normalized_pack(self, mock_create, mock_provider):
+        import requests
+
+        mock_provider.return_value = _ctx("kiro_cli")
+        mock_create.side_effect = [
+            requests.exceptions.ReadTimeout("read timed out"),
+            self._http_error(500),
+            ("dev-t9", "kiro_cli"),
+        ]
+        normalized = {"keys": ["safe"], "query": "", "access": "read_write"}
+        with (
+            patch(
+                "cli_agent_orchestrator.services.memory_briefing.check_memory_pack",
+                return_value=normalized,
+            ),
+            patch("cli_agent_orchestrator.utils.orchestration.requests") as mock_requests,
+        ):
+            mock_requests.exceptions = requests.exceptions
+            mock_requests.Timeout = requests.Timeout
+            result = asyncio.run(
+                _handoff_impl(
+                    "developer", "Do task", memory={"keys": ["safe"]}, on_terminal_id=lambda _: None
+                )
+            )
+        assert result.terminal_id == "dev-t9"
+        assert len(mock_create.call_args_list) == 3
+        assert all(call.kwargs["memory_pack"] == normalized for call in mock_create.call_args_list)
+
     @patch("cli_agent_orchestrator.utils.orchestration._create_terminal")
     def test_claim_refusal_after_a_timeout_is_unresolved(self, mock_create):
         """With a claim, _create_terminal reports a 500 as _ClaimRefused. After a

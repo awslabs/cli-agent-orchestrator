@@ -38,8 +38,43 @@ def _isolated_settings(tmp_path, monkeypatch):
     return {"settings": fake_settings, "legacy": fake_legacy}
 
 
+@pytest.mark.parametrize(
+    ("memory", "expected"),
+    [
+        ({"briefing": {"enabled": True}}, True),
+        ({"briefing": {"enabled": False}}, False),
+        ({}, False),
+        ({"briefing": {"enabled": "true"}}, False),
+        ({"briefing": "true"}, False),
+    ],
+)
+def test_briefing_reader_requires_explicit_boolean_opt_in(_isolated_settings, memory, expected):
+    _isolated_settings["settings"].write_text(json.dumps({"memory": memory}))
+    assert settings_service.is_memory_briefing_enabled() is expected
+
+
+def test_briefing_reader_fails_closed_on_read_error(monkeypatch):
+    def fail_read():
+        raise OSError("synthetic read failure")
+
+    monkeypatch.setattr(settings_service, "get_memory_settings", fail_read)
+    assert settings_service.is_memory_briefing_enabled() is False
+
+
 class TestPrecedence:
     """CLI override > CAO_* env var > settings.json > built-in default."""
+
+    def test_briefing_opt_in_round_trip_and_invalid_value(self, _isolated_settings):
+        assert ConfigService.get("memory.briefing.enabled") is False
+        ConfigService.set("memory.briefing.enabled", True)
+        assert ConfigService.get("memory.briefing.enabled") is True
+        assert settings_service.is_memory_briefing_enabled() is True
+        assert json.loads(_isolated_settings["settings"].read_text())["memory"]["briefing"] == {
+            "enabled": True
+        }
+        with pytest.raises(ValueError, match="briefing.enabled must be a bool"):
+            ConfigService.set("memory.briefing.enabled", "true")
+        assert ConfigService.get("memory.briefing.enabled") is True
 
     def test_returns_builtin_default_when_nothing_set(self, _isolated_settings):
         assert ConfigService.get("terminal.backend") == "tmux"
