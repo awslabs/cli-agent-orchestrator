@@ -352,7 +352,7 @@ def test_reconciliation_refuses_before_index_migration(versioned_db):
     assert hashlib.sha256(versioned_db.read_bytes()).digest() == before
 
 
-def test_guard_refuses_future_schema_and_preserves_sqlite_errors(versioned_db, monkeypatch):
+def test_guard_refuses_future_schema_and_maps_sqlite_errors(versioned_db, monkeypatch):
     _stamp_future(versioned_db)
     with sqlite3.connect(versioned_db) as connection:
         with pytest.raises(schema_migrations.SchemaTooNewError):
