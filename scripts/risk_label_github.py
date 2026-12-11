@@ -1,0 +1,193 @@
+"""Classify open pull requests and apply only informational risk labels."""
+
+import argparse
+import json
+import os
+import re
+import subprocess
+import sys
+from pathlib import Path
+from urllib.parse import quote
+
+RISK_LABELS = ("risk: low", "risk: medium", "risk: high")
+FILES_CAP = 3000
+MAX_FILE_PAGES = 30
+PR_RE = re.compile(r"[1-9][0-9]{0,9}\Z")
+SHA_RE = re.compile(r"[0-9a-f]{40}\Z")
+RULE_RE = re.compile(r"[a-z_]+\Z")
+REPO_RE = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+\Z")
+
+
+def api(path, method="GET", payload=None):
+    command = ["gh", "api", "--method", method, path]
+    options = {"text": True, "capture_output": True, "check": False}
+    if payload is not None:
+        command.extend(["--input", "-"])
+        options["input"] = json.dumps(payload)
+    result = subprocess.run(command, **options)
+    if result.returncode:
+        raise ValueError(f"GitHub API request failed: {method} {path}")
+    try:
+        return json.loads(result.stdout) if result.stdout.strip() else None
+    except ValueError as error:
+        raise ValueError(f"GitHub API response was not JSON: {path}") from error
+
+
+def pages(path, max_pages=100):
+    result = []
+    separator = "&" if "?" in path else "?"
+    for page in range(1, max_pages + 1):
+        batch = api(f"{path}{separator}per_page=100&page={page}")
+        if not isinstance(batch, list):
+            raise ValueError("GitHub API response was not a list")
+        result.extend(batch)
+        if len(batch) < 100:
+            return result, False
+    return result, True
+
+
+def changed_files(repo, number):
+    entries, capped = pages(f"repos/{repo}/pulls/{number}/files", MAX_FILE_PAGES)
+    files = []
+    for entry in entries:
+        item = {"path": entry["filename"], "additions": entry["additions"],
+                "deletions": entry["deletions"]}
+        if "previous_filename" in entry:
+            item["previous_path"] = entry["previous_filename"]
+        files.append(item)
+    return files, capped or len(files) >= FILES_CAP
+
+
+def valid_pr_input(value):
+    return value == "" or PR_RE.fullmatch(value) is not None
+
+
+def classify_one(repo, pull, script):
+    number = pull["number"]
+    head = pull["head"]["sha"]
+    if type(number) is not int or not PR_RE.fullmatch(str(number)) or not isinstance(head, str) or not SHA_RE.fullmatch(head):
+        raise ValueError("Invalid pull request identity")
+    entry = {"pr": number, "head": head, "label": None, "rules": [], "state": "error"}
+    try:
+        files, truncated = changed_files(repo, number)
+        if truncated or not files:
+            entry.update(state="refused", reason="truncated" if truncated else "empty")
+            return entry
+        result = subprocess.run(
+            ["python3", str(script)], input=json.dumps(files), text=True,
+            capture_output=True, check=False, env={"PATH": os.environ.get("PATH", "")}
+        )
+        if result.returncode:
+            entry.update(state="refused", reason="rejected")
+            return entry
+        answer = json.loads(result.stdout.splitlines()[0])
+        label, rules = answer["label"], answer["rules"]
+        if label not in RISK_LABELS or not isinstance(rules, list) or not all(
+            isinstance(rule, str) and RULE_RE.fullmatch(rule) for rule in rules
+        ):
+            raise ValueError("Invalid classification result")
+        entry.update(state="ok", label=label, rules=rules)
+    except (ValueError, KeyError, TypeError, IndexError, OSError):
+        pass
+    return entry
+
+
+def classify(repo, selected, script):
+    if not valid_pr_input(selected):
+        raise ValueError("Invalid PR number")
+    if selected:
+        pulls = [api(f"repos/{repo}/pulls/{selected}")]
+        if pulls[0]["state"] != "open":
+            raise ValueError("Requested PR is not open")
+    else:
+        pulls, truncated = pages(f"repos/{repo}/pulls?state=open")
+        if truncated:
+            raise ValueError("Open PR list exceeded pagination limit")
+    results = [classify_one(repo, pull, script) for pull in pulls]
+    output = os.environ["GITHUB_OUTPUT"]
+    summary = os.environ["GITHUB_STEP_SUMMARY"]
+    with open(output, "a", encoding="utf-8") as stream:
+        stream.write("labels=" + json.dumps(results, separators=(",", ":")) + "\n")
+    with open(summary, "a", encoding="utf-8") as stream:
+        stream.write("| PR | State | Label | Rules |\n| --- | --- | --- | --- |\n")
+        for entry in results:
+            stream.write(f"| #{entry['pr']} | {entry['state']} | {entry['label'] or ''} | {', '.join(entry['rules'])} |\n")
+    return 0
+
+
+def validate_entries(raw):
+    entries = json.loads(raw)
+    if not isinstance(entries, list):
+        raise ValueError("Expected a list of classifications")
+    numbers = set()
+    for entry in entries:
+        if not isinstance(entry, dict) or not {"pr", "head", "label", "rules", "state"} <= entry.keys():
+            raise ValueError("Invalid classification entry")
+        number, head, label, rules, state = (entry[key] for key in ("pr", "head", "label", "rules", "state"))
+        if type(number) is not int or not PR_RE.fullmatch(str(number)) or number in numbers:
+            raise ValueError("Invalid or duplicate PR number")
+        numbers.add(number)
+        if not isinstance(head, str) or not SHA_RE.fullmatch(head):
+            raise ValueError("Invalid head SHA")
+        if state not in ("ok", "refused", "error") or (state == "ok") != (label in RISK_LABELS):
+            raise ValueError("Invalid state or label")
+        if state != "ok" and label is not None:
+            raise ValueError("Unexpected label")
+        if not isinstance(rules, list) or not all(isinstance(rule, str) and RULE_RE.fullmatch(rule) for rule in rules):
+            raise ValueError("Invalid rules")
+        if state == "refused" and entry.get("reason") not in ("empty", "truncated", "rejected"):
+            raise ValueError("Invalid refusal reason")
+    return entries
+
+
+def apply(repo, raw):
+    entries = validate_entries(raw)
+    existing, truncated = pages(f"repos/{repo}/labels")
+    if truncated or not set(RISK_LABELS) <= {label["name"] for label in existing}:
+        raise ValueError("Repository risk labels are missing")
+    errors = False
+    for entry in entries:
+        if entry["state"] == "error":
+            errors = True
+            continue
+        number = entry["pr"]
+        try:
+            pull = api(f"repos/{repo}/pulls/{number}")
+            if pull["state"] != "open" or pull["head"]["sha"] != entry["head"]:
+                continue
+            current = {label["name"] for label in pull["labels"]} & set(RISK_LABELS)
+            desired = entry["label"]
+            endpoint = f"repos/{repo}/issues/{number}/labels"
+            if desired is not None and desired not in current:
+                api(endpoint, "POST", {"labels": [desired]})
+            for label in RISK_LABELS:
+                if label in current and label != desired:
+                    api(endpoint + "/" + quote(label, safe=""), "DELETE")
+        except (ValueError, KeyError, TypeError, IndexError):
+            errors = True
+    return int(errors)
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    commands = parser.add_subparsers(dest="command", required=True)
+    for command in ("classify", "apply"):
+        sub = commands.add_parser(command)
+        sub.add_argument("--repo", required=True)
+        if command == "classify":
+            sub.add_argument("--pr", required=True)
+            sub.add_argument("--script", type=Path, required=True)
+    arguments = parser.parse_args(argv)
+    try:
+        if not REPO_RE.fullmatch(arguments.repo):
+            raise ValueError("Invalid repository")
+        if arguments.command == "classify":
+            return classify(arguments.repo, arguments.pr, arguments.script)
+        return apply(arguments.repo, os.environ["LABELS"])
+    except (ValueError, KeyError, TypeError, OSError) as error:
+        print(f"Risk labeling failed: {error}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
