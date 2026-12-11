@@ -8,6 +8,8 @@ Native notes are Markdown topics; SQLite mirrors lookup metadata and provenance.
 
 Use MCP `memory_store` and `memory_recall`, or the local `cao memory store` command. `memory.injection.mode=v2` enables task-ranked startup notes; `memory.injection.note_rulings=["release-check"]` lists approved ruling-note keys, after explicit settings rules. The list defaults to empty.
 
+Forgetting a key that does not exist returns `absent` without creating a project memory directory or topic lock file.
+
 ## How to drive it
 
 Use an isolated CAO home (see [feature-map setup](README.md#conventions)) with initialized storage. Run `cao memory store 'Ship after review' --scope global --key release-check --kind ruling`, then `cao memory show release-check --scope global | sed -n '1,5p'`. A scratch-home run prints:

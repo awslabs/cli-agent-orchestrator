@@ -178,6 +178,18 @@ def test_forget_rechecks_approved_key_after_acquiring_topic_lock(service, monkey
     assert topic.read_text() == original
 
 
+def test_forget_absent_project_does_not_create_directory_or_lock(service):
+    scope_id = "never-used-project"
+    topic = service.get_wiki_path("project", scope_id, "never-stored")
+    assert not topic.parent.exists()
+
+    result = asyncio.run(service.forget("never-stored", scope="project", scope_id=scope_id))
+
+    assert result.action == "absent"
+    assert not topic.parent.exists()
+    assert not (service.base_dir / scope_id).exists()
+
+
 def test_approved_key_refuses_restore_forget_and_other_scopes(service, monkeypatch, tmp_path):
     monkeypatch.setattr(settings_service, "is_memory_auto_supersede_enabled", lambda: True)
     monkeypatch.setattr(settings_service, "get_compile_mode", lambda: "append")

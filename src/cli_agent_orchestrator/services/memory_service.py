@@ -5636,6 +5636,9 @@ class MemoryService:
     def _forget_native_memory(self, key: str, scope: str, scope_id: Optional[str]) -> ForgetResult:
         """Remove only CAO-owned native state, without binding resolution."""
         wiki_path = self.get_wiki_path(scope, scope_id, key)
+        if not wiki_path.parent.exists():
+            self._require_writable_key(key)
+            return self._forget_native_memory_locked(key, scope, scope_id)
         wiki_path.parent.mkdir(parents=True, exist_ok=True)
         lock_path = wiki_path.parent / f".{wiki_path.stem}.lock"
         with open(lock_path, "w") as lock_file:
