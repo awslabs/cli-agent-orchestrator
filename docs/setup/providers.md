@@ -40,8 +40,9 @@ This page only covers getting one set up.
 
 - **The login is the user's.** It opens a browser or asks for a code or a key, so the agent
   hands it over and waits (step 2).
-- **Prerequisites:** a CAO install that passes [install.md](install.md) step 4, and an
-  account for the provider. If either is missing, stop and ask.
+- **Prerequisites:** a CAO install that passes [install.md](install.md) step 4, a running
+  server that answers `/health` as in [install step 6](install.md#6-start-cao-server-and-check-health),
+  and an account for the provider. If any is missing, stop and ask.
 - **macOS or Linux.** On anything else, stop and ask.
 
 ### Rules for the agent
@@ -167,6 +168,29 @@ whether `~/.kiro/agents/code_supervisor.json` existed and back it up if it did. 
 Code, also record whether `~/.claude/settings.json` existed and back it up before launch,
 as in [install step 9](install.md#9-launch-with-an-explicit---provider).
 
+```bash
+CAO_HOME="$(dirname "$(cao config path)")"
+BACKUP_DIR='<private backup folder chosen by user>'
+test -d "$BACKUP_DIR" || { echo 'backup folder missing: stop and ask'; exit 1; }
+for NAME in agent-store/code_supervisor.md agent-context/code_supervisor.md; do
+  SOURCE="$CAO_HOME/$NAME"
+  TARGET="$BACKUP_DIR/$(basename "$(dirname "$NAME")")-code_supervisor.md"
+  if [ -e "$SOURCE" ]; then
+    [ ! -e "$TARGET" ] || { echo 'backup exists: stop and ask'; exit 1; }
+    cp -p "$SOURCE" "$TARGET"
+    echo "$NAME existed; backup saved (contents not shown)"
+  else
+    echo "$NAME absent: record this for undo"
+  fi
+done
+ls "$HOME/.kiro/agents/code_supervisor.json" >/dev/null 2>&1 && echo 'Kiro agent existed' || echo 'Kiro agent absent'
+```
+
+If the Kiro agent existed, copy it to a distinct unused name under the private backup
+folder before install; keep that name for undo. A backup folder may contain private data:
+keep it local and private. If the server used a different `CAO_HOME_DIR`, stop and ask
+rather than backing up the wrong home; `cao config path` reflects this shell's home.
+
 With the user's OK, install the profile for this provider and launch it with an explicit
 `--provider`:
 
@@ -225,8 +249,9 @@ Each of these stops something or removes files, so get the user's OK.
 
 1. Stop the session: `cao shutdown --session "cao-first-$PROVIDER"`.
    **What you should see:** `✓ Shutdown session 'cao-first-<provider>'`.
-2. With the user's OK, restore the saved `agent-store/code_supervisor.md` and
-   `agent-context/code_supervisor.md` copies from step 5 (including the previous
+2. With the user's OK, copy the saved `agent-store-code_supervisor.md` and
+   `agent-context-code_supervisor.md` from step 5 back to their original paths
+   (including the previous
    `provider:`). If either file was absent before setup, ask the user to remove that
    newly created file instead, after checking it hasn't acquired later edits. Likewise,
    restore the saved Kiro agent file if it existed or ask the user to remove it if this
@@ -470,8 +495,10 @@ or `Kiro started agent 'kiro_default' instead of '<name>'`. The fix is
 `cao install <name> --provider kiro_cli` (Kiro CLI page, troubleshooting 7). In a workflow
 step, Kiro can stop at an interactive prompt ([Workflows](../workflows.md)).
 
-**7. Undo.** With the user's OK, remove `~/.kiro/agents/code_supervisor.json` if this setup
-created it. Logging out (`kiro-cli logout`) is the user's.
+**7. Undo.** Use step 7's recorded pre-install existence check: restore the saved Kiro
+agent file if it existed; otherwise, with the user's OK and after checking for later
+edits, the user can remove the newly created file. Logging out (`kiro-cli logout`) is
+the user's.
 
 ---
 

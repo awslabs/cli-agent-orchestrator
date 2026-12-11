@@ -16,12 +16,12 @@ enough for you to read along.
 
 **Why a runbook.** Most of the ways a first install goes wrong are silent:
 
-- the default provider is Kiro CLI, so a launch without `--provider` fails on a machine that
-  only has Claude Code or Codex;
+- without `--provider`, CAO uses the installed profile's recorded provider; if there is
+  none, it defaults to Kiro CLI and can fail when only Claude Code or Codex is installed;
 - the `cao` on your `PATH` can belong to another install than the `cao-server` you started,
   so the CLI talks to a server running different code;
 - `cao-server` starts provider CLIs with **its own** `PATH`. A CLI your shell finds can be
-  missing for the server, and the launch then waits a minute and reports only a timeout;
+  missing for the server, and a Claude launch can wait about two minutes before timing out;
 - CAO filters the variables it explicitly forwards, but the shared tmux server's global
   environment also reaches panes and may contain exported keys;
 - a provider that isn't logged in sits on its sign-in screen inside the pane, which looks
@@ -226,6 +226,8 @@ and `cao, version <version>`.
 
 Ask the user which provider to use: Claude Code (`claude_code`), Codex (`codex`) or Kiro CLI
 (`kiro_cli`). Keep the exact provider id: every later step passes it as `--provider`.
+Ask for the project folder the agents will use, check `test -d '<project folder>'`, and
+keep that exact path for the provider's first run and step 9. Never guess a folder.
 
 Then follow [Set up a provider for CAO](providers.md) for that provider up to and including
 its **first run** step. That covers installing the CLI, **the user's login**, a first run in a
@@ -251,6 +253,7 @@ shell where step 5's CLI resolves. Ask the user how they want to run it:
   > **User step.** In a new terminal, where the provider's CLI is on the `PATH`:
   >
   > ```bash
+  > command -v '<provider CLI>'     # substitute claude, codex or kiro-cli before running
   > cao-server
   > ```
   >
@@ -268,19 +271,11 @@ shell where step 5's CLI resolves. Ask the user how they want to run it:
 
   Keep the pid: it is how step 12 stops this server and nothing else.
 
-Either way, wait for it the way the
-[restart snippet](snippets.md#restart-the-server-and-wait-for-health) does, trying once a
-second, and never with a fixed `sleep`:
-
-```bash
-PORT="${CAO_API_PORT:-9889}"
-UP=""
-for i in $(seq 1 30); do
-  if curl -sf --max-time 2 "http://127.0.0.1:${PORT}/health" >/dev/null; then UP=1; break; fi
-  sleep 1
-done
-[ -n "$UP" ] && curl -sf "http://127.0.0.1:${PORT}/health" || echo "no answer on port $PORT after 30 tries"
-```
+Either way, use the wait loop in
+[Restart the server and wait for `/health`](snippets.md#restart-the-server-and-wait-for-health).
+On this first start there is no earlier process to restart or compare: run the snippet's
+check block after starting, including its `ps` start-time and args checks. Never replace
+its loop with a fixed `sleep`. Then request `/health` on the same port to check the JSON.
 
 **What you should see:** one JSON object with `"status": "ok"`,
 `"service": "cli-agent-orchestrator"`, `"version"` equal to what `cao --version` printed, and
@@ -288,7 +283,7 @@ done
 
 - `no answer`: read the end of the server's log (option B's file, or the user's terminal)
   and report it.
-- The server exits with `cao: another server (PID <pid>, port <port>, started <time>) already owns <CAO home>`:
+- The server exits with a line starting `cao: another server (PID <pid>, port <port>, started <time>) already owns` (the CAO home is on the next line):
   a CAO server already uses this CAO home. Go back to step 1; don't stop that server.
 - `address already in use`: another program holds the port. Go back to step 1.
 - A different `"version"`: the server isn't this install. Step 7 shows which one it is.
@@ -312,7 +307,7 @@ curl -sf "http://127.0.0.1:${CAO_API_PORT:-9889}/health" | python3 -c 'import js
 **What you should see**, for `claude_code`: `claude: ok`. For the other providers, follow the
 provider guide's [server and pane `PATH` check](providers.md#4-check-the-server-and-the-pane-find-the-same-cli),
 which needs the `PATH` the server started with: in option B that is this shell's `PATH`; in
-option A, ask the user to run `command -v <cli>` in the server's terminal before they start it.
+option A, use the `command -v` result the user recorded before starting it in step 6.
 
 - `claude: unavailable` while `command -v claude` works in your shell: the server was
   started with another `PATH`. A launch would wait about two minutes and then fail with
@@ -346,8 +341,9 @@ Kiro reads that file, and the provider guide checks it in its
 
 ## 9. Launch with an explicit `--provider`
 
-**Always pass `--provider`.** Without it, CAO uses the profile's provider and then the default,
-`kiro_cli`. On a machine without Kiro that fails with:
+**Always pass `--provider` to make your choice explicit.** Without it, CAO uses the
+profile's recorded provider (set by `cao install --provider`), then defaults to `kiro_cli`
+only if none is recorded. If that selects Kiro on a machine without Kiro, it fails with:
 
 ```text
 Error: cao-server refused the launch (400): Kiro engine 'v2' cannot start because 'kiro-cli' was not found. Install Kiro CLI or select another provider.
@@ -355,7 +351,9 @@ Error: cao-server refused the launch (400): Kiro engine 'v2' cannot start becaus
 
 Launch from the project folder the agents should work in. CAO asks for confirmation after it
 prints the tool policy, and an agent's shell can't answer that prompt. So first show the user
-the policy with a run that stops at the prompt and creates nothing:
+the policy with a run that stops at the prompt and creates nothing for the three documented
+providers (`claude_code`, `codex`, `kiro_cli`). Other ids, such as `mock_cli`, do not have
+this confirmation gate: their launch immediately creates a session; never preview them:
 
 ```bash
 cd '<project folder>'
@@ -487,15 +485,21 @@ Each of these stops something or removes files, so get the user's OK for each.
 
    **What you should see:** nothing, and then step 1's `nothing answers on port 9889`.
 
-3. **Remove the profile and CAO** (only if the user wants CAO gone):
+3. **Uninstall CAO** (only if the user wants CAO gone):
 
    ```bash
    uv tool uninstall cli-agent-orchestrator
    ```
 
-   This removes the four commands. CAO's home folder (`~/.aws/cli-agent-orchestrator/`,
-   which holds its database, logs, memory and installed profiles) and, for Kiro,
-   `~/.kiro/agents/code_supervisor.json` stay. Deleting them is **the user's** call.
+   This removes the four commands, but leaves CAO's home folder
+   (`~/.aws/cli-agent-orchestrator/`, with its database, logs, memory and installed profile),
+   the Kiro agent file `~/.kiro/agents/code_supervisor.json` if Kiro was installed, and
+   the shared tmux server CAO may have started (with `exit-empty off` and an increased
+   `history-limit`). With the user's OK and after checking for other CAO sessions or tmux
+   users, the user decides whether to delete these files or run `tmux kill-server`; never
+   kill a shared tmux server on their behalf. If preserving the CAO home, say clearly that
+   the profile and its recorded provider remain installed. Step 9's Claude settings
+   backup and settings file also remain until restored or removed as described next.
 
    For a Claude Code launch, `~/.claude/settings.json` also stays. With the user's OK,
    restore the step 9 backup if one was saved, after checking that later user edits won't
