@@ -488,11 +488,18 @@ def render_profile(
     if effort is not None and effort_config is not None:
         section, key = effort_config
         metadata[section] = {key: effort}
-    from cli_agent_orchestrator.services.settings_service import is_memory_role_family_enabled
+    from cli_agent_orchestrator.services.settings_service import (
+        is_memory_enabled,
+        is_memory_role_family_enabled,
+    )
 
     if role_family_enabled is None:
         role_family_enabled = is_memory_role_family_enabled()
-    family = (spec.memory_family or spec.purpose) if role_family_enabled else None
+    family = (
+        (spec.memory_family or spec.purpose)
+        if role_family_enabled and is_memory_enabled()
+        else None
+    )
     prefix, suffix = render_prompt_parts(name, caller_id, spec.purpose, tools, family)
     return cast(
         str,

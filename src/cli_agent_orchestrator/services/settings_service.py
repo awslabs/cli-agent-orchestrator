@@ -149,9 +149,7 @@ def get_ephemeral_settings() -> Dict[str, Any]:
     result["_decisions"] = settings.get("decisions")
     # child_may_delegate() reads its own key from the same block.
     result["_unknown_keys"] = sorted(set(block) - set(EPHEMERAL_DEFAULTS) - {"child_may_delegate"})
-    memory = settings.get("memory")
-    family = memory.get("role_family") if isinstance(memory, dict) else None
-    result["_role_family_enabled"] = isinstance(family, dict) and family.get("enabled") is True
+    result["_role_family_enabled"] = is_memory_role_family_enabled(settings.get("memory", {}))
     return result
 
 
@@ -923,9 +921,10 @@ def get_memory_settings() -> Dict[str, Any]:
     return result
 
 
-def is_memory_role_family_enabled() -> bool:
+def is_memory_role_family_enabled(memory_settings: Optional[Dict[str, Any]] = None) -> bool:
     """Enable local role-family identity only for a literal boolean true."""
-    family = get_memory_settings().get("role_family")
+    memory = memory_settings if memory_settings is not None else get_memory_settings()
+    family = memory.get("role_family") if isinstance(memory, dict) else None
     return isinstance(family, dict) and family.get("enabled") is True
 
 

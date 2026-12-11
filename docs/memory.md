@@ -146,16 +146,19 @@ non-`global`/non-`federated` store can't resolve an id, it raises `ValueError` r
 than writing to the wrong place.
 
 `memory.role_family.enabled` is a boolean, **off by default**. With it enabled,
-local ephemeral helpers use `role-<memory_family>` for agent scope; when the
-optional `memory_family` is omitted, they use `role-<purpose>`. An installed
+local ephemeral helpers use `role.<memory_family>` for agent scope; when the
+optional `memory_family` is omitted, they use `role.<purpose>`. An installed
 profile may join a family by declaring `memory: {family: builder}` in its
 frontmatter. Family names use the same 3–32-character lowercase/underscore
 grammar as ephemeral purposes. Installed profiles without that opt-in keep
-their own scope, except names beginning `role-`: this prefix is reserved for
-family scope IDs, so these profiles cannot read or write agent-scope notes
-while the feature is enabled. A corrupt ephemeral spec also has no agent
-scope. Family sharing is confined to one local CAO home; remote placements
-retain their existing profile-name scope. Session-scope isolation is unchanged.
+their own scope; no installed-profile name can normalize to a `role.` family
+scope ID. A corrupt ephemeral spec also has no agent scope. Family sharing is
+confined to one CAO home: remote memory requests are resolved against the memory
+owner's local registry; a remote helper's own spec is never consulted. Any agent
+that may create helpers on this home can choose any family, including an installed
+profile's opted-in family. `cao memory promote <profile>` does not see an opted-in
+profile's family lessons. Profile names differing only in case already share a
+directory on case-insensitive filesystems. Session-scope isolation is unchanged.
 Turning the setting off restores the old scope IDs without deleting notes.
 A `memory_family` supplied while off is stored in the spec but changes neither
 the scope nor the first-message prompt.

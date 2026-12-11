@@ -2,15 +2,15 @@
 
 import asyncio
 import json
-from test.services.test_ephemeral_service import SPEC, create_store  # noqa: F401
+from test.services.test_ephemeral_service import CALLER, SPEC, create_store  # noqa: F401
 
 import pytest
 
-from cli_agent_orchestrator.services import ephemeral_service, settings_service
-from cli_agent_orchestrator.services import config_service
-from cli_agent_orchestrator.utils import agent_profiles
+from cli_agent_orchestrator.models.agent_profile import ProfileMemory
+from cli_agent_orchestrator.services import config_service, ephemeral_service, settings_service
 from cli_agent_orchestrator.services.memory_service import MemoryService
 from cli_agent_orchestrator.services.profile_validator import validate_frontmatter
+from cli_agent_orchestrator.utils import agent_profiles
 
 
 def _context(profile, session="first"):
@@ -114,21 +114,43 @@ def test_installed_profiles_and_collision_do_not_borrow_family(create_store, mon
     assert service.resolve_scope_id("agent", _context("role-builder")) == "role-builder"
 
 
-def test_family_note_cannot_leak_to_installed_profile_after_disabling(create_store, monkeypatch, tmp_path):
+def test_family_note_cannot_leak_to_installed_profile_after_disabling(
+    create_store, monkeypatch, tmp_path
+):
     create_store[4]["memory"] = {"role_family": {"enabled": True}}
     helper = _helper(create_store, monkeypatch, family="builder")
     service = MemoryService(base_dir=tmp_path / "notes")
-    asyncio.run(service.store(content="Private family note", scope="agent", key="family-note", terminal_context=_context(helper)))
-    (create_store[3] / "role-builder.md").write_text("---\nname: role-builder\n---\nInstalled", encoding="utf-8")
+    asyncio.run(
+        service.store(
+            content="Private family note",
+            scope="agent",
+            key="family-note",
+            terminal_context=_context(helper),
+        )
+    )
+    (create_store[3] / "role-builder.md").write_text(
+        "---\nname: role-builder\n---\nInstalled", encoding="utf-8"
+    )
     create_store[4]["memory"]["role_family"]["enabled"] = False
-    assert asyncio.run(service.recall(scope="agent", terminal_context=_context("role-builder"))) == []
+    assert (
+        asyncio.run(service.recall(scope="agent", terminal_context=_context("role-builder"))) == []
+    )
     assert "family-note" not in service.get_memory_context_v2(_context("role-builder"), "family")
 
 
 def test_installed_note_cannot_leak_to_family_after_enabling(create_store, monkeypatch, tmp_path):
-    (create_store[3] / "role-builder.md").write_text("---\nname: role-builder\n---\nInstalled", encoding="utf-8")
+    (create_store[3] / "role-builder.md").write_text(
+        "---\nname: role-builder\n---\nInstalled", encoding="utf-8"
+    )
     service = MemoryService(base_dir=tmp_path / "notes")
-    asyncio.run(service.store(content="Private installed note", scope="agent", key="installed-note", terminal_context=_context("role-builder")))
+    asyncio.run(
+        service.store(
+            content="Private installed note",
+            scope="agent",
+            key="installed-note",
+            terminal_context=_context("role-builder"),
+        )
+    )
     create_store[4]["memory"] = {"role_family": {"enabled": True}}
     helper = _helper(create_store, monkeypatch, family="builder")
     assert service.resolve_scope_id("agent", _context("role-builder")) == "role-builder"
@@ -141,15 +163,30 @@ def test_sanitized_installed_names_cannot_borrow_family(create_store, monkeypatc
     create_store[4]["memory"] = {"role_family": {"enabled": True}}
     helper = _helper(create_store, monkeypatch, family="builder")
     service = MemoryService(base_dir=tmp_path / "notes")
-    asyncio.run(service.store(content="Private family note", scope="agent", key="family-note", terminal_context=_context(helper)))
-    (create_store[3] / f"{name}.md").write_text(f"---\nname: {name}\n---\nInstalled", encoding="utf-8")
+    asyncio.run(
+        service.store(
+            content="Private family note",
+            scope="agent",
+            key="family-note",
+            terminal_context=_context(helper),
+        )
+    )
+    (create_store[3] / f"{name}.md").write_text(
+        f"---\nname: {name}\n---\nInstalled", encoding="utf-8"
+    )
     assert asyncio.run(service.recall(scope="agent", terminal_context=_context(name))) == []
     assert "family-note" not in service.get_memory_context_v2(_context(name), "family")
 
 
-def test_profile_read_fault_falls_back_without_breaking_project_recall(create_store, monkeypatch, tmp_path, caplog):
+def test_profile_read_fault_falls_back_without_breaking_project_recall(
+    create_store, monkeypatch, tmp_path, caplog
+):
     create_store[4]["memory"] = {"role_family": {"enabled": True}}
-    monkeypatch.setattr(agent_profiles, "load_agent_profile", lambda _: (_ for _ in ()).throw(RuntimeError("synthetic fault")))
+    monkeypatch.setattr(
+        agent_profiles,
+        "load_agent_profile",
+        lambda _: (_ for _ in ()).throw(RuntimeError("synthetic fault")),
+    )
     service = MemoryService(base_dir=tmp_path / "notes")
     assert service.resolve_scope_id("agent", _context("developer")) == "developer"
     context = {**_context("developer"), "cwd": str(tmp_path)}
@@ -167,13 +204,15 @@ def test_family_guidance_requires_memory_enabled(create_store, monkeypatch):
 def test_nonboolean_flag_and_off_claim_keep_profile_bytes(create_store, monkeypatch):
     baseline = _helper(create_store, monkeypatch, family="builder")
     directory = create_store[2] / "ephemeral" / "live"
-    baseline_bytes = (directory / f"{baseline}.md").read_bytes().replace(baseline.encode(), b"<name>")
+    baseline_bytes = (
+        (directory / f"{baseline}.md").read_bytes().replace(baseline.encode(), b"<name>")
+    )
     for setting in ("true", False):
         create_store[4]["memory"] = {"role_family": {"enabled": setting}}
         helper = _helper(create_store, monkeypatch, family="builder")
         path = directory / f"{helper}.md"
         assert path.read_bytes().replace(helper.encode(), b"<name>") == baseline_bytes
-        ephemeral_service.claim_ephemeral_agent(helper, {}, "abcd1234")
+        ephemeral_service.claim_ephemeral_agent(helper, {}, CALLER)
         assert path.read_bytes().replace(helper.encode(), b"<name>") == baseline_bytes
 
 
@@ -183,7 +222,14 @@ def test_config_get_and_list_role_family(create_store):
 
 
 def test_unknown_profile_memory_key_is_rejected():
-    assert any(finding.severity == "error" for finding in validate_frontmatter({"name": "opted", "memory": {"family": "builder", "extra": 1}}))
+    assert any(
+        finding.severity == "error"
+        for finding in validate_frontmatter(
+            {"name": "opted", "memory": {"family": "builder", "extra": 1}}
+        )
+    )
+    with pytest.raises(ValueError):
+        ProfileMemory.model_validate({"family": "builder", "extra": 1})
 
 
 def test_same_purpose_different_explicit_families_do_not_share(create_store, monkeypatch):
