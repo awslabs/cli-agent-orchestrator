@@ -370,8 +370,9 @@ The currently implemented sensitive-path list is `PATH_RULES` in `scripts/risk_l
 only `.github/CODEOWNERS` coverage raises risk to high. `.github/workflows/risk-label.yml`
 runs every 15 minutes or on manual dispatch from `main`. Its read-only `classify` job
 fetches open pull requests and computes their labels using trusted scripts at the workflow's `main` commit;
-the separate `apply` job replaces only the three `risk:` labels. Before enabling it,
-maintainers must create `risk: low`, `risk: medium`, and `risk: high` in repository settings.
+the separate `apply` job replaces only the three `risk:` labels. Before merging this
+workflow to `main`, maintainers must create `risk: low`, `risk: medium`, and `risk: high`
+in repository settings; runs fail until all three labels exist.
 For 300 or more files in the
 SHA-pinned compare response, an empty change, or rejected input, it removes any old
 risk label. Per-PR API errors also remove a matching head's risk label and fail the run;

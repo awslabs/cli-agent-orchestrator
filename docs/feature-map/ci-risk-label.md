@@ -25,12 +25,14 @@ The output starts with `{"label": "risk: low", "rules": []}`, followed by
 ## What usually lies
 
 - Symptom: the risk label reflects an older revision. Cause: scheduled runs can lag
-  by at least 15 minutes and skip PRs whose heads change before application.
+  by up to about 15 minutes, plus GitHub scheduler delay and run time, and skip PRs
+  whose heads change before application.
   Fix: wait for the next run or manually dispatch `Risk Label` from `main`.
 - Symptom: a PR has no risk label. Cause: 300 or more files in its SHA-pinned
   comparison, an empty change, an API error, a low API budget, or a rejected
   classifier input leaves no label rather than a possibly inaccurate low-risk label. Fix: inspect the run summary and split
-  the change or fix its inputs; create all three repository labels before enabling.
+  the change or fix its inputs; create all three repository labels before merging this
+  workflow to `main`, or runs fail until the labels exist.
 - Symptom: a run fails and some risk labels disappear. Cause: the API budget
   allowed stripping stale labels but not classification. Fix: wait for refresh and retry.
 - Symptom: a run fails without label changes. Cause: not enough API budget remains
