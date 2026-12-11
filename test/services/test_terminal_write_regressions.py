@@ -54,9 +54,10 @@ async def test_lost_resume_reopen_finishes_and_refuses_second_resume(monkeypatch
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("cancel_finishes_last", [True, False])
-async def test_cancel_in_progress_at_timeout_keeps_live_and_durable_equal(
+async def test_deterministic_cancel_timeout_orderings_keep_live_and_durable_equal(
     monkeypatch, cancel_finishes_last
 ):
+    """The unpaused two-settler race is a known pre-existing follow-up gap."""
     run_id = f"timeout-cancel-{cancel_finishes_last}"
     _seed_script_run(run_id)
     record = _make_record(run_id, process=None, generation="1")
