@@ -22,7 +22,23 @@ from cli_agent_orchestrator.cli.commands.memory import (
     lint_cmd,
     list_memories,
     show,
+    store_note,
 )
+
+
+@pytest.mark.parametrize("scope", ["session", "agent"])
+def test_store_rejects_unresolvable_scope(scope):
+    result = CliRunner().invoke(store_note, ["sample", "--scope", scope])
+    assert result.exit_code == 2
+    assert "Invalid value for '--scope'" in result.output
+
+
+def test_store_help_lists_supported_scopes():
+    result = CliRunner().invoke(store_note, ["--help"])
+    assert result.exit_code == 0
+    assert "global|project|federated" in result.output
+
+
 from cli_agent_orchestrator.clients.database import Base
 from cli_agent_orchestrator.models.memory import Memory
 from cli_agent_orchestrator.services import memory_service, settings_service

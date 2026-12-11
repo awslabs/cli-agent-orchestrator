@@ -72,7 +72,9 @@ def memory():
 @memory.command(name="store")
 @click.argument("content")
 @click.option(
-    "--scope", type=click.Choice([scope.value for scope in MemoryScope]), default="project"
+    "--scope",
+    type=click.Choice(["global", "project", "federated"]),
+    default="project",
 )
 @click.option(
     "--memory-type", type=click.Choice([kind.value for kind in MemoryType]), default="project"
