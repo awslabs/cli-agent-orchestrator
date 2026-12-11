@@ -2545,7 +2545,7 @@ async def events_stream(
 
 @app.get("/journal")
 def journal(
-    after: int = Query(default=0, ge=0),
+    after: int = Query(default=0, ge=0, le=2**63 - 1),
     limit: int = Query(default=100, ge=1, le=500),
     kind: Optional[str] = None,
     subject_type: Optional[str] = None,

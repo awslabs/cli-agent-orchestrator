@@ -20,6 +20,7 @@ def test_journal_cursor_and_prefix(client):
 
 def test_journal_rejects_invalid_cursor(client):
     assert client.get("/journal", params={"after": -1}).status_code == 422
+    assert client.get("/journal", params={"after": 2**63}).status_code == 422
 
 
 def test_journal_rejects_invalid_time(client):

@@ -176,6 +176,9 @@ def read(
     since: Optional[str] = None,
     until: Optional[str] = None,
 ) -> dict:
+    if after < 0 or after > 2**63 - 1:
+        raise ValueError("Invalid after cursor")
+
     def normalize_time(value: Optional[str], field: str) -> Optional[str]:
         if value is None:
             return None
