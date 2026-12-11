@@ -47,7 +47,7 @@ def role_family_scope_id(profile_name: str) -> Optional[str]:
         logger.warning(
             "Unable to load agent profile for role-family lookup: %r", profile_name, exc_info=True
         )
-        return None
+        return ""
     if profile.memory is not None:
         return f"role.{profile.memory.family}"
     return None

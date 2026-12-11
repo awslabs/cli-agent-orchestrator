@@ -195,10 +195,54 @@ def test_profile_read_fault_falls_back_without_breaking_project_recall(
         lambda _: (_ for _ in ()).throw(RuntimeError("synthetic fault")),
     )
     service = MemoryService(base_dir=tmp_path / "notes")
-    assert service.resolve_scope_id("agent", _context("developer")) == "developer"
+    assert service.resolve_scope_id("agent", _context("developer")) is None
     context = {**_context("developer"), "cwd": str(tmp_path)}
     asyncio.run(service.recall(scope="project", terminal_context=context))
     assert "synthetic fault" in caplog.text
+
+
+def test_opted_in_profile_read_fault_refuses_agent_store_and_recall(
+    create_store, monkeypatch, tmp_path
+):
+    create_store[4]["memory"] = {"role_family": {"enabled": True}}
+    (create_store[3] / "opted.md").write_text(
+        "---\nname: opted\nmemory:\n  family: builder\n---\nBuilder", encoding="utf-8"
+    )
+    service = MemoryService(base_dir=tmp_path / "notes")
+    asyncio.run(
+        service.store(
+            content="Family note",
+            scope="agent",
+            key="family-note",
+            terminal_context=_context("opted"),
+        )
+    )
+    monkeypatch.setattr(
+        agent_profiles,
+        "load_agent_profile",
+        lambda _: (_ for _ in ()).throw(RuntimeError("synthetic fault")),
+    )
+    with pytest.raises(ValueError):
+        asyncio.run(
+            service.store(
+                content="Must not leak",
+                scope="agent",
+                key="leaked",
+                terminal_context=_context("opted"),
+            )
+        )
+    assert asyncio.run(service.recall(scope="agent", terminal_context=_context("opted"))) == []
+
+
+def test_remote_memory_owner_has_no_family_guidance(create_store, monkeypatch):
+    create_store[4]["memory"] = {"role_family": {"enabled": True}}
+    monkeypatch.setattr(
+        "cli_agent_orchestrator.services.memory_gateway.remote_memory_url",
+        lambda: "http://memory-owner",
+    )
+    helper = _helper(create_store, monkeypatch, family="builder")
+    rendered = (create_store[2] / "ephemeral" / "live" / f"{helper}.md").read_text()
+    assert "Your memory family" not in rendered
 
 
 def test_family_guidance_requires_memory_enabled(create_store, monkeypatch):
