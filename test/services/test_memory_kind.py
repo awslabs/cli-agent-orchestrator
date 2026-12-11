@@ -760,6 +760,19 @@ def test_restore_recovers_previous_kind(service, monkeypatch):
     assert "<!-- cao-kind: ruling -->" in topic.read_text()
 
 
+def test_restore_without_version_metadata_preserves_state_kind(service, monkeypatch, tmp_path):
+    monkeypatch.setattr(settings_service, "is_memory_auto_supersede_enabled", lambda: True)
+    monkeypatch.setattr(settings_service, "get_compile_mode", lambda: "append")
+    asyncio.run(service.store("Original status", scope="global", key="version", kind="state"))
+    revised = asyncio.run(service.store("Changed status", scope="global", key="version", kind="state"))
+    version = re.search(r"version='([^']+)'", revised.superseded[0].undo).group(1)
+    topic = service.get_wiki_path("global", None, "version")
+    topic.write_text(re.sub(r"^<!-- memory-version: .*? -->\n", "", topic.read_text(), flags=re.M))
+    assert asyncio.run(service.restore("version", scope="global", version=version))["success"]
+    assert "<!-- cao-kind: state -->" in topic.read_text()
+    assert "Original status" not in service.get_memory_context({"cwd": str(tmp_path)})
+
+
 def test_invalid_persisted_ruling_setting_fails_closed(monkeypatch):
     monkeypatch.setattr(
         settings_service, "get_memory_settings", lambda: {"injection": {"note_rulings": "true"}}

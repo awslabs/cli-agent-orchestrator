@@ -1778,7 +1778,7 @@ class MemoryService:
                 ),
                 key=canonical,
                 tags=metadata["tags"] if metadata else (header.group("tags") if header else ""),
-                kind=metadata.get("kind") if metadata else None,
+                kind=metadata.get("kind") if metadata else read_kind(text),
                 terminal_context=terminal_context,
                 auto_supersede=False,
                 _restore_expected_content=text,
