@@ -31,13 +31,13 @@ def fake(monkeypatch):
         calls.append((cmd, kwargs))
         if cmd[0] == "gh":
             method = cmd[cmd.index("--method") + 1]
-            path = next(value for value in cmd if value.startswith("repos/"))
+            path = next(value for value in cmd if value.startswith(("repos/", "rate_limit")))
             answer = replies.get((method, path), [])
             if isinstance(answer, Exception):
                 return subprocess.CompletedProcess(cmd, 1, "", "API failed")
             return subprocess.CompletedProcess(cmd, 0, json.dumps(answer), "")
         answer = (
-            (0, "")
+            replies.get(("CODEOWNERS", cmd[-1]), (0, ""))
             if cmd[1] == "-c"
             else replies.get(("SCRIPT", cmd[-1]), (0, '{"label":"risk: low","rules":[]}\nignored'))
         )
@@ -47,11 +47,13 @@ def fake(monkeypatch):
     return replies, calls
 
 
-def pr(number=12, labels=None, head=SHA, state="open"):
+def pr(number=12, labels=None, head=SHA, state="open", changed_files=1):
     return {
         "number": number,
         "head": {"sha": head},
         "state": state,
+        "changed_files": changed_files,
+        "base": {"sha": "b" * 40},
         "labels": [{"name": name} for name in (labels or [])],
     }
 
@@ -137,13 +139,14 @@ def test_classifier_rejections(module, fake, tmp_path, monkeypatch, answer, stat
     assert result.get("reason") == reason
 
 
-def test_unsupported_main_codeowners_is_run_wide_failure(module, tmp_path, monkeypatch):
+def test_unsupported_main_codeowners_is_run_wide_failure(module, fake, tmp_path, monkeypatch, capsys):
     script_dir = tmp_path / "scripts"
     script_dir.mkdir()
     owners = tmp_path / ".github"
     owners.mkdir()
     (script_dir / "risk_label.py").write_text((ROOT / "scripts/risk_label.py").read_text())
     (owners / "CODEOWNERS").write_text("*.py @owners\n")
+    fake[0][("CODEOWNERS", str(script_dir / "risk_label.py"))] = (1, "")
     monkeypatch.setenv("GITHUB_OUTPUT", str(tmp_path / "out"))
     monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(tmp_path / "summary"))
     assert (
@@ -153,6 +156,62 @@ def test_unsupported_main_codeowners_is_run_wide_failure(module, tmp_path, monke
         == 1
     )
     assert not (tmp_path / "out").exists()
+    assert "CODEOWNERS cannot be parsed" in capsys.readouterr().err
+    assert not any(cmd[0] == "gh" for cmd, _ in fake[1])
+
+
+def test_closed_dispatch_fails_before_files(module, fake, tmp_path, monkeypatch, capsys):
+    fake[0][("GET", f"repos/{REPO}/pulls/12")] = pr(state="closed")
+    monkeypatch.setenv("GITHUB_OUTPUT", str(tmp_path / "out"))
+    assert module.main(["classify", "--repo", REPO, "--pr", "12", "--script", "test.py"]) == 1
+    assert "Requested PR is not open" in capsys.readouterr().err
+    assert not (tmp_path / "out").exists()
+    assert not any("/files" in str(cmd) for cmd, _ in fake[1])
+
+
+def test_open_pr_pagination_limit_fails_before_output(module, fake, tmp_path, monkeypatch, capsys):
+    for page in range(1, 101):
+        fake[0][("GET", f"repos/{REPO}/pulls?state=open&per_page=100&page={page}")] = [pr()] * 100
+    monkeypatch.setenv("GITHUB_OUTPUT", str(tmp_path / "out"))
+    assert module.main(["classify", "--repo", REPO, "--pr", "", "--script", "test.py"]) == 1
+    assert "Open PR list exceeded pagination limit" in capsys.readouterr().err
+    assert not (tmp_path / "out").exists()
+    assert len([cmd for cmd, _ in fake[1] if cmd[0] == "gh"]) == 100
+
+
+def test_large_pr_skips_file_pages(module, fake, tmp_path, monkeypatch):
+    fake[0][("GET", f"repos/{REPO}/pulls/12")] = pr(changed_files=3000)
+    monkeypatch.setenv("GITHUB_OUTPUT", str(tmp_path / "out"))
+    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(tmp_path / "summary"))
+    assert module.main(["classify", "--repo", REPO, "--pr", "12", "--script", "test.py"]) == 0
+    assert json.loads((tmp_path / "out").read_text().split("=", 1)[1])[0]["reason"] == "truncated"
+    assert not any("/files" in str(cmd) for cmd, _ in fake[1])
+
+
+def test_rate_limit_precheck_stops_without_writes(module, fake, monkeypatch, capsys):
+    fake[0][("GET", "rate_limit")] = {"resources": {"core": {"remaining": 1}}}
+    monkeypatch.setenv(
+        "LABELS", json.dumps([{"pr": 12, "head": SHA, "label": "risk: low", "rules": [], "state": "ok"}])
+    )
+    assert module.main(["apply", "--repo", REPO]) == 1
+    assert "rate limit" in capsys.readouterr().err.lower()
+    assert not any("POST" in cmd or "DELETE" in cmd for cmd, _ in fake[1])
+
+
+def test_aba_files_are_pinned_to_head(module, fake, tmp_path, monkeypatch):
+    fake[0][("GET", f"repos/{REPO}/pulls/12")] = pr()
+    fake[0][("GET", f"repos/{REPO}/compare/{'b' * 40}...{SHA}")] = {
+        "files": [{"filename": ".github/workflows/ci.yml", "additions": 1, "deletions": 0}]
+    }
+    fake[0][("GET", f"repos/{REPO}/pulls/12/files?per_page=100&page=1")] = files()
+    monkeypatch.setenv("GITHUB_OUTPUT", str(tmp_path / "out"))
+    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(tmp_path / "summary"))
+    fake[0][("SCRIPT", "test.py")] = (0, '{"label":"risk: high","rules":["owned_path"]}')
+    assert module.main(["classify", "--repo", REPO, "--pr", "12", "--script", "test.py"]) == 0
+    entry = json.loads((tmp_path / "out").read_text().split("=", 1)[1])[0]
+    assert entry["label"] == "risk: high"
+    assert any("/compare/" in str(cmd) for cmd, _ in fake[1])
+    assert not any("/pulls/12/files" in str(cmd) for cmd, _ in fake[1])
 
 
 def test_paging_hard_limit(module, fake):
@@ -208,6 +267,7 @@ def test_apply_replace_refused_and_error(module, fake, monkeypatch):
         ("DELETE", f"repos/{REPO}/issues/12/labels/risk%3A%20medium"),
         ("DELETE", f"repos/{REPO}/issues/13/labels/risk%3A%20medium"),
         ("DELETE", f"repos/{REPO}/issues/14/labels/risk%3A%20high"),
+        ("DELETE", f"repos/{REPO}/issues/15/labels/risk%3A%20low"),
     ]
     assert all("dependencies" not in path for _, path in writes)
 
@@ -220,15 +280,20 @@ def test_apply_replace_refused_and_error(module, fake, monkeypatch):
         lambda row: row.update(label="risk: unknown"),
     ],
 )
-def test_invalid_document_never_writes(module, fake, monkeypatch, mutate):
+def test_invalid_document_never_writes(module, fake, monkeypatch, mutate, capsys):
+    fake[0][("GET", f"repos/{REPO}/labels?per_page=100&page=1")] = [
+        {"name": label} for label in module.RISK_LABELS
+    ]
+    fake[0][("GET", f"repos/{REPO}/pulls/12")] = pr()
     row = {"pr": 12, "head": SHA, "label": "risk: low", "rules": [], "state": "ok"}
     mutate(row)
     monkeypatch.setenv("LABELS", json.dumps([row]))
     assert module.main(["apply", "--repo", REPO]) == 1
+    assert "Invalid" in capsys.readouterr().err
     assert not any("POST" in cmd or "DELETE" in cmd for cmd, _ in fake[1])
 
 
-def test_missing_label_and_bad_json_never_write(module, fake, monkeypatch):
+def test_missing_label_and_bad_json_never_write(module, fake, monkeypatch, capsys):
     replies, calls = fake
     monkeypatch.setenv("LABELS", "not-json")
     assert module.main(["apply", "--repo", REPO]) == 1
@@ -238,7 +303,9 @@ def test_missing_label_and_bad_json_never_write(module, fake, monkeypatch):
         json.dumps([{"pr": 12, "head": SHA, "label": "risk: high", "rules": [], "state": "ok"}]),
     )
     replies[("GET", f"repos/{REPO}/labels?per_page=100&page=1")] = [{"name": "risk: low"}]
+    replies[("GET", f"repos/{REPO}/pulls/12")] = pr()
     assert module.main(["apply", "--repo", REPO]) == 1
+    assert "Repository risk labels are missing" in capsys.readouterr().err
     assert not any("POST" in cmd or "DELETE" in cmd for cmd, _ in calls)
 
 

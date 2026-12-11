@@ -28,6 +28,7 @@ def test_trigger_permissions_and_concurrency():
     assert "github.repository == 'awslabs/cli-agent-orchestrator'" in doc["jobs"]["classify"]["if"]
     assert "github.ref == 'refs/heads/main'" in doc["jobs"]["classify"]["if"]
     assert doc["jobs"]["apply"]["needs"] == "classify"
+    assert doc["jobs"]["apply"]["if"] == "needs.classify.result == 'success'"
 
 
 def test_only_trusted_main_scripts_are_checked_out():
