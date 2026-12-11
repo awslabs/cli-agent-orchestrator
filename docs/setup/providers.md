@@ -99,8 +99,9 @@ an exported key present when tmux started can reach an agent. Before launch, if 
 server is running, check its global names only with
 `tmux show-environment -g | grep -v '^-' | cut -d= -f1`. If no tmux server is running,
 that command fails; the first launch inherits the server shell's environment instead.
-For option B, run `awk 'BEGIN { for (key in ENVIRON) print key }' | sort` in that shell;
-for option A, ask the user to check that shell's exported variable names. Have the
+If you started the server from this shell, run
+`awk 'BEGIN { for (key in ENVIRON) print key }' | sort` in that shell;
+if the user started it, ask them to check that shell's exported variable names. Have the
 user address any private keys before launch. [Install step 10](install.md#10-attach-and-check-what-reached-the-pane)
 checks the pane **after** launch, when exposure would already have happened.
 Names starting `CLAUDE` or `CODEX_` (except the six Claude auth flags) are refused with
@@ -342,9 +343,11 @@ print("private backup copies deleted (contents not shown)")
 PY
 ```
 
-   This also applies to Kiro when called from install step 12.
+   This also applies to Kiro when called from install step 12; the same undo
+   restores or removes the agent-store and agent-context profile files.
 3. If Claude Code was launched, use [the key-only undo](#claude-settings-undo),
-   not a copy of the entire settings file.
+   not a copy of the entire settings file. Another CAO Claude launch sets the
+   key again.
 
 These are **the user's** steps: logging out of the provider (its section names the command),
 and uninstalling the CLI.
@@ -355,6 +358,9 @@ Before the first Claude launch, with the user's OK, capture only the prior state
 `skipDangerousModePermissionPrompt` into a private file. The record never prints values.
 An invalid JSON file is not safe for a key-only undo: stop and ask the user before
 launch, because CAO would replace its contents. Do not overwrite an earlier record.
+If `~/.claude` does not exist, complete the provider's first run (step 3) before
+capturing the key state; if it is still missing, stop and ask rather than creating
+the directory just for the record.
 
 ```bash
 python3 - "$HOME/.claude/settings.json" "$HOME/.claude/settings.json.before-cao-setup" <<'PY'
@@ -367,7 +373,8 @@ settings, record = map(pathlib.Path, sys.argv[1:])
 data = json.loads(settings.read_text()) if settings.exists() else {}
 if not isinstance(data, dict):
     raise SystemExit("settings is not a JSON object: stop and ask")
-state = {"present": "skipDangerousModePermissionPrompt" in data,
+state = {"file_existed": settings.exists(),
+         "present": "skipDangerousModePermissionPrompt" in data,
          "value": data.get("skipDangerousModePermissionPrompt")}
 descriptor = os.open(record, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
 with os.fdopen(descriptor, "w") as stream:
@@ -378,9 +385,11 @@ PY
 
 At undo, with the user's OK, check that CAO's `true` is still there and change
 only that key. If another writer changed the key, stop and ask; other keys may
-have changed and are preserved. This retains the file's mode and deletes the
-private record only after success. If the user elects to keep the current key,
-delete the record with their OK instead using
+have changed and are preserved. If the file was originally absent and the
+resulting object is empty, remove the file with the user's OK; otherwise keep
+its mode and any other keys. The private record is deleted only after success.
+A later CAO Claude launch sets the key again. If the user elects to keep the
+current key, delete the record with their OK instead using
 `python3 -c 'from pathlib import Path; Path.home().joinpath(".claude/settings.json.before-cao-setup").unlink(missing_ok=True)'`.
 
 ```bash
@@ -402,15 +411,18 @@ if state["present"]:
     data[key] = state["value"]
 else:
     data.pop(key)
-mode = stat.S_IMODE(settings.stat().st_mode)
-descriptor, temporary = tempfile.mkstemp(dir=settings.parent, prefix=".cao-settings-undo-")
-try:
-    with os.fdopen(descriptor, "w") as stream:
-        json.dump(data, stream, indent=2)
-    os.chmod(temporary, mode)
-    os.replace(temporary, settings)
-finally:
-    pathlib.Path(temporary).unlink(missing_ok=True)
+if not state["file_existed"] and not data:
+    settings.unlink()
+else:
+    mode = stat.S_IMODE(settings.stat().st_mode)
+    descriptor, temporary = tempfile.mkstemp(dir=settings.parent, prefix=".cao-settings-undo-")
+    try:
+        with os.fdopen(descriptor, "w") as stream:
+            json.dump(data, stream, indent=2)
+        os.chmod(temporary, mode)
+        os.replace(temporary, settings)
+    finally:
+        pathlib.Path(temporary).unlink(missing_ok=True)
 record.unlink()
 print("key restored; private record deleted (values not shown)")
 PY

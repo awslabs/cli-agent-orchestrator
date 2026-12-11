@@ -490,16 +490,18 @@ Each of these stops something or removes files, so get the user's OK for each.
    the shared tmux server CAO may have started (with `exit-empty off` and an increased
    `history-limit`). With the user's OK and after checking for other CAO sessions or tmux
    users, the user decides whether to delete these files or run `tmux kill-server`; never
-   kill a shared tmux server on their behalf. If preserving the CAO home, say clearly that
-   the profile and its recorded provider remain installed. If the Kiro agent file existed
-   before step 8, use [the hash-guarded undo](providers.md#7-undo) with the user's OK;
-   if its hash differs, leave it and ask the user. If it was absent, remove it only
-   with the same hash guard and user's OK. Step 9's key-state record remains until undo.
+   kill a shared tmux server on their behalf. If preserving the CAO home without undoing
+   the profile, say clearly that the profile and its recorded provider remain installed.
+   If undoing a Kiro install, use [the hash-guarded undo](providers.md#7-undo) with the
+   user's OK: it also restores or removes the agent-store and agent-context profile
+   files, not just the Kiro agent file. If any post-install hash differs, leave all
+   those files alone and ask the user. Step 9's key-state record remains until undo.
 
    For a Claude Code launch, `~/.claude/settings.json` also stays. With the user's OK,
    use [the key-only undo](providers.md#claude-settings-undo). It checks that the key
    still has CAO's value, then restores or deletes only that key, preserving later edits
-   to other settings. If the key changed, leave the file and ask the user.
+   to other settings. If the key changed, leave the file and ask the user. A later
+   CAO Claude launch sets the key again.
 
 These are **the user's** steps: removing uv, Python or tmux if step 2 installed them, undoing
 `uv tool update-shell`'s rc-file lines, and logging out of the provider.
