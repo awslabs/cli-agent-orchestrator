@@ -465,10 +465,31 @@ def test_approved_ruling_respects_eligibility(service, tmp_path, monkeypatch):
 
 
 def test_approved_ruling_missing_key_warns(service, tmp_path, monkeypatch, caplog):
+    asyncio.run(service.store("Unrelated note", scope="global", key="unrelated"))
     assert "Missing decision" not in _approved_rules(
         service, tmp_path, monkeypatch, ["missing-rule"]
     )
-    assert "missing-rule" in caplog.text
+    assert any(
+        record.getMessage() == "Approved ruling missing or unsafe: missing-rule"
+        for record in caplog.records
+    )
+
+
+def test_approved_ruling_symlink_outside_wiki_is_not_injected(
+    service, tmp_path, monkeypatch, caplog
+):
+    asyncio.run(service.store("Escaped decision", scope="global", key="escape", kind="ruling"))
+    topic = service.get_wiki_path("global", None, "escape")
+    outside = service.base_dir / "outside-wiki.md"
+    outside.write_bytes(topic.read_bytes())
+    topic.unlink()
+    topic.symlink_to(outside)
+
+    assert "Escaped decision" not in _approved_rules(service, tmp_path, monkeypatch, ["escape"])
+    assert any(
+        record.getMessage() == "Approved ruling missing or unsafe: escape"
+        for record in caplog.records
+    )
 
 
 def test_approved_keys_pin_agent_ruling_only_while_listed(service, tmp_path, monkeypatch):
