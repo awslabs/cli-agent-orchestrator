@@ -170,19 +170,34 @@ def _migration_lock(path: Path) -> Iterator[int]:
         os.close(descriptor)
 
 
-def _migration_lock_holder(path: Path) -> str | None:
+@contextmanager
+def _migration_lock_holder(path: Path) -> Iterator[str | None]:
     lock = path.parent / constants.SCHEMA_MIGRATE_LOCK_NAME
-    descriptor = os.open(lock, os.O_CREAT | os.O_RDWR | os.O_CLOEXEC, 0o600)
+    try:
+        descriptor = os.open(lock, os.O_RDONLY | os.O_CLOEXEC)
+    except FileNotFoundError:
+        yield None
+        return
+    except OSError as error:
+        raise SchemaRetryableError(f"Cannot check schema migration lock {lock}: {error}") from error
     try:
         try:
             fcntl.flock(descriptor, fcntl.LOCK_SH | fcntl.LOCK_NB)
         except BlockingIOError:
-            os.lseek(descriptor, 0, os.SEEK_SET)
-            return (
-                os.read(descriptor, 128).decode("ascii", errors="replace").strip()
-                or "holder unknown"
-            )
-        return None
+            try:
+                os.lseek(descriptor, 0, os.SEEK_SET)
+                holder = os.read(descriptor, 128).decode("ascii", errors="replace").strip()
+            except OSError as error:
+                raise SchemaRetryableError(
+                    f"Cannot read schema migration lock {lock}: {error}"
+                ) from error
+            yield holder or "holder unknown"
+            return
+        except OSError as error:
+            raise SchemaRetryableError(
+                f"Cannot check schema migration lock {lock}: {error}"
+            ) from error
+        yield None
     finally:
         os.close(descriptor)
 
@@ -322,6 +337,27 @@ def require_writable(connection: sqlite3.Connection, path: Path) -> None:
     try:
         _check_record_rows(rows)
     except SchemaError as error:
+        if isinstance(error, MigrationInterruptedError):
+            with _migration_lock_holder(path) as holder:
+                if holder is not None:
+                    nonrerunnable = {step.version for step in MIGRATIONS if not step.rerunnable}
+                    version = next(
+                        row[0] for row in rows if row[2] == "started" and row[0] in nonrerunnable
+                    )
+                    raise MigrationInterruptedError(
+                        f"{path}: migration {version} in progress ({holder}); "
+                        "retry when it finishes"
+                    ) from error
+                rows = connection.execute(
+                    "SELECT version, name, state, cao_version, backup_path "
+                    "FROM cao_schema_migrations ORDER BY version"
+                ).fetchall()
+                try:
+                    _check_record_rows(rows)
+                except SchemaError as updated_error:
+                    error = updated_error
+                else:
+                    return
         if isinstance(error, SchemaTooNewError) and not isinstance(error, SchemaHistoryGapError):
             recorded = max((row[0] for row in rows), default=0)
             writer = next((row[3] for row in rows if row[0] == recorded), "unknown")
@@ -330,16 +366,6 @@ def require_writable(connection: sqlite3.Connection, path: Path) -> None:
                 "to this process; restart this process with the installed CAO "
                 "(upgrade CAO if necessary); see docs/updating.md"
             ) from error
-        if isinstance(error, MigrationInterruptedError):
-            holder = _migration_lock_holder(path)
-            if holder is not None:
-                nonrerunnable = {step.version for step in MIGRATIONS if not step.rerunnable}
-                version = next(
-                    row[0] for row in rows if row[2] == "started" and row[0] in nonrerunnable
-                )
-                raise MigrationInterruptedError(
-                    f"{path}: migration {version} in progress ({holder}); retry when it finishes"
-                ) from error
         raise type(error)(f"{path}: {error}") from error
 
 

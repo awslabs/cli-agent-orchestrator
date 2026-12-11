@@ -386,6 +386,91 @@ def test_nonrerunnable_migration_held_lock_advises_retry_not_restore(versioned_d
         os.close(descriptor)
 
 
+def test_completed_migration_between_read_and_probe_is_allowed(versioned_db, monkeypatch):
+    second = schema_migrations.Migration(2, "unfinished", lambda connection: None, False, False)
+    monkeypatch.setattr(schema_migrations, "MIGRATIONS", (*schema_migrations.MIGRATIONS, second))
+    monkeypatch.setattr(schema_migrations, "HEAD", 2)
+    with sqlite3.connect(versioned_db) as connection:
+        connection.execute(
+            "INSERT INTO cao_schema_migrations VALUES "
+            "(2, 'unfinished', 'started', 'future', 'now', NULL, 'backup.db')"
+        )
+    lock_path = versioned_db.parent / constants.SCHEMA_MIGRATE_LOCK_NAME
+    descriptor = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600)
+    real_flock = fcntl.flock
+    real_connect = sqlite3.connect
+    real_check = schema_migrations._check_record_rows
+    checks = 0
+    reads = 0
+    completed = False
+
+    class CheckingConnection(sqlite3.Connection):
+        def execute(self, sql, *args, **kwargs):
+            nonlocal reads
+            if sql.startswith("SELECT version, name, state, cao_version, backup_path"):
+                reads += 1
+                if reads == 2:
+                    with pytest.raises(BlockingIOError):
+                        real_flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return super().execute(sql, *args, **kwargs)
+
+    def checking_connect(*args, **kwargs):
+        return real_connect(*args, factory=CheckingConnection, **kwargs)
+
+    def finish_before_probe(probed_descriptor, operation):
+        nonlocal completed
+        if operation == fcntl.LOCK_SH | fcntl.LOCK_NB and not completed:
+            completed = True
+            with real_connect(versioned_db) as connection:
+                connection.execute(
+                    "UPDATE cao_schema_migrations SET state='applied', applied_at='now' "
+                    "WHERE version=2"
+                )
+        return real_flock(probed_descriptor, operation)
+
+    def check_while_locked(rows):
+        nonlocal checks
+        checks += 1
+        if checks == 2:
+            with pytest.raises(BlockingIOError):
+                real_flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return real_check(rows)
+
+    monkeypatch.setattr(schema_migrations.fcntl, "flock", finish_before_probe)
+    monkeypatch.setattr(schema_migrations.sqlite3, "connect", checking_connect)
+    monkeypatch.setattr(schema_migrations, "_check_record_rows", check_while_locked)
+    try:
+        schema_migrations.require_writable_path(versioned_db)
+    finally:
+        os.close(descriptor)
+    assert completed
+    assert reads == 2
+    assert checks == 2
+
+
+def test_interrupted_migration_without_lock_file_is_schema_refusal(versioned_db, monkeypatch):
+    second = schema_migrations.Migration(2, "unfinished", lambda connection: None, False, False)
+    monkeypatch.setattr(schema_migrations, "MIGRATIONS", (*schema_migrations.MIGRATIONS, second))
+    monkeypatch.setattr(schema_migrations, "HEAD", 2)
+    with sqlite3.connect(versioned_db) as connection:
+        connection.execute(
+            "INSERT INTO cao_schema_migrations VALUES "
+            "(2, 'unfinished', 'started', 'future', 'now', NULL, 'backup.db')"
+        )
+    lock_path = versioned_db.parent / constants.SCHEMA_MIGRATE_LOCK_NAME
+    real_open = os.open
+
+    def readonly_lock_open(path, flags, *args, **kwargs):
+        if path == lock_path and flags & (os.O_CREAT | os.O_RDWR):
+            raise PermissionError("database directory is read-only")
+        return real_open(path, flags, *args, **kwargs)
+
+    monkeypatch.setattr(schema_migrations.os, "open", readonly_lock_open)
+    with pytest.raises(schema_migrations.MigrationInterruptedError, match="restore backup.db"):
+        schema_migrations.require_writable_path(versioned_db)
+    assert not lock_path.exists()
+
+
 def test_history_gap_does_not_advise_restart(versioned_db, monkeypatch):
     second = schema_migrations.Migration(2, "second", lambda connection: None, True, False)
     third = schema_migrations.Migration(3, "third", lambda connection: None, True, False)
