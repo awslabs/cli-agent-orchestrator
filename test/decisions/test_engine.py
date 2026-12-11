@@ -1,5 +1,6 @@
 import asyncio
 from dataclasses import replace
+from test.decisions._waits import wait_started
 from test.fixtures.app_state import app_state_items
 from unittest.mock import Mock
 
@@ -400,7 +401,7 @@ async def test_launch_cancellation_cleans_decider_and_binds_prior_record(
         )
     )
     try:
-        await asyncio.wait_for(started.wait(), 1)
+        await wait_started(started)
         if not cancel_from_decider:
             launch.cancel()
         with pytest.raises(asyncio.CancelledError):
@@ -470,7 +471,7 @@ async def test_shadow_close_cleans_decider_and_stays_interrupted(setup_engine, m
     )
     plan = await engine.prepare_launch(req)
     try:
-        await asyncio.wait_for(started.wait(), 1)
+        await wait_started(started)
     finally:
         await engine.runner.close()
     row = store.get(plan.record_ids[0])
@@ -578,10 +579,10 @@ def test_fatal_decider_exception_reaches_owner_without_stopping_loop(
         monkeypatch.setattr(decider, "decide", fail)
         launch = asyncio.create_task(request_task())
         if when in {"cleanup", "cleanup_twice"}:
-            await asyncio.wait_for(started.wait(), 1)
+            await wait_started(started)
             launch.cancel()
             if when == "cleanup_twice":
-                await asyncio.wait_for(cleanup_started.wait(), 1)
+                await wait_started(cleanup_started)
                 launch.cancel()
         await launch
         await asyncio.sleep(0)
@@ -627,7 +628,7 @@ async def test_owner_cancel_waits_for_multiturn_cleanup_without_error_leak(
     monkeypatch.setattr(decider, "decide", block)
     launch = asyncio.create_task(engine.prepare_launch(req))
     try:
-        await asyncio.wait_for(started.wait(), 1)
+        await wait_started(started)
         launch.cancel()
         with pytest.raises(asyncio.CancelledError):
             await launch
