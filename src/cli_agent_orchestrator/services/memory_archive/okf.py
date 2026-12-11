@@ -26,7 +26,7 @@ import os
 import re
 import tarfile
 import tempfile
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING, Dict, List, Optional, Set, Tuple
@@ -97,6 +97,11 @@ class _Topic:
     def rel_path(self) -> str:
         """Bundle-relative topic path (index.md link target)."""
         return f"{self.scope_id}/{self.key}.md" if self.nested else f"{self.key}.md"
+
+
+@dataclass
+class OkfImportReport(ImportReport):
+    warnings: Dict[str, str] = field(default_factory=dict)
 
 
 class OkfArchiveBackend(MemoryArchiveBackend):
@@ -192,7 +197,7 @@ class OkfArchiveBackend(MemoryArchiveBackend):
         conflict_policy: str,
         dry_run: bool,
         terminal_context: Optional[dict] = None,
-    ) -> ImportReport:
+    ) -> OkfImportReport:
         """Import an OKF directory bundle into ``target_scope`` (D5 inbound).
 
         Every file is untrusted input: filename stems must round-trip the
@@ -223,7 +228,9 @@ class OkfArchiveBackend(MemoryArchiveBackend):
                 "project identity. Pass terminal_context with 'cwd' set."
             )
 
-        report = ImportReport(target_scope=target_scope, target_scope_id=scope_id, dry_run=dry_run)
+        report = OkfImportReport(
+            target_scope=target_scope, target_scope_id=scope_id, dry_run=dry_run
+        )
 
         for path in sorted(src_real.rglob("*.md")):
             rel = path.relative_to(src_real).as_posix()
@@ -281,7 +288,7 @@ class OkfArchiveBackend(MemoryArchiveBackend):
         conflict_policy: str,
         dry_run: bool,
         terminal_context: Optional[dict],
-        report: ImportReport,
+        report: OkfImportReport,
     ) -> None:
         """Run one bundle file through the D5 inbound pipeline.
 
@@ -323,6 +330,16 @@ class OkfArchiveBackend(MemoryArchiveBackend):
             memory_type = MemoryType.REFERENCE.value
 
         tags = self._coerce_tags(meta.get("tags"))
+        from cli_agent_orchestrator.services.memory_provider_import_policy import (
+            has_provider_import_tag,
+            is_provider_import,
+        )
+
+        stripped_import_tag = has_provider_import_tag(tags)
+        if stripped_import_tag:
+            tags = ",".join(
+                tag.strip() for tag in tags.split(",") if tag.strip().lower() != "provider-import"
+            )
         occurred_at = self._coerce_timestamp(meta.get("timestamp"), key)
 
         # Body pipeline, in order: strip See-Also (export-only in PR 1),
@@ -356,6 +373,43 @@ class OkfArchiveBackend(MemoryArchiveBackend):
         if exists and conflict_policy == "skip":
             report.skipped_conflict += 1
             return
+
+        try:
+            self._svc._validate_store_request(
+                body, target_scope, memory_type, key, tags, terminal_context
+            )
+            self._svc._assert_no_cross_tier_collision(
+                key, target_scope, scope_id, target_source_kind="native"
+            )
+        except (ValueError, PermissionError) as error:
+            self._reject(report, rel, str(error))
+            return
+
+        if stripped_import_tag:
+            retains_import = False
+            if exists and conflict_policy == "merge":
+                from cli_agent_orchestrator.clients.database import MemoryMetadataModel
+
+                with self._svc._get_db_session() as db:
+                    row = (
+                        db.query(MemoryMetadataModel)
+                        .filter_by(
+                            key=key, scope=target_scope, scope_id=scope_id, source_kind="native"
+                        )
+                        .first()
+                    )
+                    retains_import = bool(
+                        row
+                        and row.source_provider == "claude_code"
+                        and is_provider_import(row.tags, wiki_path.read_text(encoding="utf-8"))
+                    )
+                if not retains_import:
+                    preamble = wiki_path.read_text(encoding="utf-8").split("\n## ", 1)[0]
+                    retains_import = is_provider_import(
+                        preamble.split("tags: ", 1)[-1].split(" -->", 1)[0], preamble
+                    )
+            if not retains_import:
+                report.warnings[rel] = "reserved provider-import tag removed"
 
         if dry_run:
             # No store()/forget() calls — replicate store()'s D5 clamp rule

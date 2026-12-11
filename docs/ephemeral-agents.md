@@ -3,10 +3,12 @@
 This experimental feature creates bounded, creator-owned profiles within a session.
 The creator terminal launches a name with `assign` or `handoff`. Each name launches once.
 
-Keep `ephemeral.enabled` false outside testing. It defaults to false, and stays false until
-the remaining lifecycle cleanup work tracked in #1079, including the band-list parity test
-in #1622, ships and creating an ephemeral agent from inside a workflow step is refused
-(#1080). The cleanup described below is not enough on its own.
+Keep `ephemeral.enabled` false outside testing. It defaults to false. Creating
+an ephemeral agent from a recorded running workflow step is now refused by
+default, but this check is advisory: it does not reliably cover timed-out
+attempts, delegated children, or untrusted caller IDs (#1080). Further lifecycle
+cleanup safeguards are also unfinished (#1079), including the band-list parity
+test in #1622. The cleanup described below is not enough on its own.
 
 Ephemeral terminals are marked in `cao session status <session> --workers` (and its
 `--json` output), by `Ephemeral: yes` in single-terminal text status, beside profiles
@@ -27,6 +29,7 @@ The operator-only `ephemeral` block in `settings.json` has these defaults:
 {
   "ephemeral": {
     "enabled": false,
+    "allow_runtime_in_workflows": false,
     "allowed_providers": ["claude_code"],
     "max_brief_bytes": 8192,
     "pending_ttl_seconds": 900,
@@ -56,6 +59,26 @@ turned off. Claims also
 recheck whether the feature is enabled before touching a name. Unreadable
 settings fail closed. `max_depth` accepts only integer 1. Ephemeral callers cannot create
 other ephemerals, even when `child_may_delegate` allows the existing delegation tools.
+
+By default, a creator terminal recorded as an active YAML or script workflow step is
+refused. An operator can set `allow_runtime_in_workflows` to JSON `true` to permit this;
+the create archive then records `runtime_unapproved: true` and the run and step IDs.
+Any non-boolean value refuses creates, claims and launches with
+`policy_config_error:allow_runtime_in_workflows`.
+
+This detector is advisory, not an authorization boundary: it checks live in-process
+step records keyed by terminal ID, never environment variables. A delegated child of a
+step agent is not matched by the detector and remains bounded by its own recorded tool
+allowlist. A settled step or a run no longer in the registry is not matched either.
+On the script tier, a re-run of an already-settled step ID or concurrent duplicate
+calls for the same step ID may not be matched: the recorder does not reset the step
+to running. On a YAML step's completion timeout, the worker stays alive without
+automatic teardown, and the step retries (three retries by default). Each new
+attempt replaces the step's recorded terminal ID, so an earlier timed-out worker
+is no longer matched by this refusal while it remains alive; it must be torn down
+separately. The HTTP endpoint also trusts the `caller_id` supplied in the request,
+so this detector is advisory there too (see point 3 in the
+[Honesty statement](#honesty-statement)).
 
 The last four keys control lifecycle cleanup. Their defaults may still change (#1079).
 `max_live_per_session` is an opt-in cap on the pending,
@@ -647,6 +670,7 @@ Create has these refusals too:
 | 422 | `invalid_spec` | the body has a bad field, a wrong type or an extra field (see above) |
 | 400 | `creator_unresolved` | the calling terminal can't be resolved (not registered, unreadable tools or unknown provider) |
 | 400 | `max_depth_exceeded` | an ephemeral agent tried to create one |
+| 400 | `runtime_ephemeral_disabled_in_workflows` | the creator is a recorded running workflow step and operator opt-in is off |
 | 400 | `brief_too_large` | the normalized brief exceeds `ephemeral.max_brief_bytes` |
 | 400 | `secret_detected` | the brief, description or purpose looks like it holds a credential |
 | 409 | `max_live_exceeded` | the session is at `ephemeral.max_live_per_session` |

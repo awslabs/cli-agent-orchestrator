@@ -78,21 +78,106 @@ for (const tab of TABS) {
     const known = KNOWN_OVERFLOW[tab]
     if (known && page.viewportSize()!.width < known.below) test.fail(true, known.why)
     await page.goto(`/#/${tab}`)
-    await expect(page.getByRole('tab', { name: new RegExp(tab === 'home' ? 'Home' : tab, 'i') }).first()).toHaveAttribute('aria-selected', 'true')
+    await expect(page.getByTestId('screen-title')).toHaveText(tab === 'home' ? 'Agents' : tab === 'agents' ? 'Sessions' : new RegExp(`^${tab}$`, 'i'))
     await page.waitForLoadState('networkidle')
     await sideways(page)
   })
 }
 
-test('the tab strip scrolls sideways instead of widening the page', async ({ page }) => {
+test('the desktop tab strip is hidden and phone navigation stays within the viewport', async ({ page }) => {
   await page.goto('/')
   const strip = page.getByRole('tablist')
-  const box = (await strip.boundingBox())!
-  expect(box.x + box.width).toBeLessThanOrEqual(page.viewportSize()!.width + 0.5)
-  const workspace = page.getByRole('tab', { name: /Workspace/ })
-  await workspace.scrollIntoViewIfNeeded()
-  await workspace.tap()
-  await expect(workspace).toHaveAttribute('aria-selected', 'true')
+  await expect(strip).toBeHidden()
+  await expect(page.getByRole('navigation', { name: 'Primary' })).toBeVisible()
+  await sideways(page)
+})
+
+test('the phone bar reaches every destination with touch-sized targets', async ({ page }) => {
+  await page.goto('/#/home')
+  const nav = page.getByRole('navigation', { name: 'Primary' })
+  for (const [name, hash, title] of [
+    ['Inbox', 'inbox', 'Inbox'], ['More', 'more', 'More'], ['Agents', 'home', 'Agents'],
+  ] as const) {
+    const target = nav.getByRole('button', { name })
+    const box = (await target.boundingBox())!
+    expect(box.width).toBeGreaterThanOrEqual(44)
+    expect(box.height).toBeGreaterThanOrEqual(44)
+    await target.tap()
+    await expect(page).toHaveURL(new RegExp(`#/` + hash + '$'))
+    await expect(target).toHaveAttribute('aria-current', 'page')
+    await expect(page.getByTestId('screen-title')).toHaveText(title)
+  }
+})
+
+test('More opens Workspace by touch', async ({ page }) => {
+  await page.goto('/#/more')
+  await page.getByRole('list', { name: 'More pages' }).getByRole('button', { name: 'Workspace' }).tap()
+  await expect(page).toHaveURL(/#\/workspace$/)
+  await expect(page.getByTestId('screen-title')).toHaveText('Workspace')
+})
+
+for (const route of ['inbox', 'more', 'new'] as const) {
+  test(`${route} survives a reload`, async ({ page }) => {
+    await page.goto(`/#/${route}`)
+    await page.reload()
+    await expect(page).toHaveURL(new RegExp(`#/` + route + '$'))
+    if (route === 'new') await expect(page.getByRole('heading', { name: 'Spawn Agent' })).toBeVisible()
+    else await expect(page.getByTestId('screen-title')).toHaveText(route === 'inbox' ? 'Inbox' : 'More')
+  })
+}
+
+test('New closes with Back or Cancel without trapping browser history', async ({ page }) => {
+  await page.goto('/#/inbox')
+  const newAgent = page.getByRole('navigation', { name: 'Primary' }).getByRole('button', { name: 'New agent' })
+  await newAgent.tap()
+  await expect(page.getByRole('heading', { name: 'Spawn Agent' })).toBeVisible()
+  await page.getByRole('button', { name: 'Cancel' }).tap()
+  await expect(page).toHaveURL(/#\/inbox$/)
+  await expect(page.getByRole('heading', { name: 'Spawn Agent' })).toHaveCount(0)
+  await newAgent.tap()
+  await page.goBack()
+  await expect(page).toHaveURL(/#\/inbox$/)
+  await expect(page.getByRole('heading', { name: 'Spawn Agent' })).toHaveCount(0)
+  await newAgent.tap()
+  await page.evaluate(() => { window.location.hash = '#/agents' })
+  await expect(page).toHaveURL(/#\/agents$/)
+  await expect(page.getByRole('heading', { name: 'Spawn Agent' })).toHaveCount(0)
+})
+
+test('the bottom bar is inert while the Sessions spawn dialog covers it', async ({ page }) => {
+  await page.goto('/#/agents')
+  await page.getByRole('button', { name: 'Spawn Agent' }).first().tap()
+  await expect(page.getByRole('heading', { name: 'Spawn Agent' })).toBeVisible()
+  const bar = page.locator('nav[aria-label="Primary"]')
+  await expect(bar.locator('..')).toHaveAttribute('inert', '')
+  await page.getByRole('button', { name: 'Cancel' }).tap()
+  await expect(bar.locator('..')).not.toHaveAttribute('inert', '')
+})
+
+test('Add Agent inline form never traps the bottom bar, even after deselecting', async ({ page }) => {
+  await page.goto('/#/agents')
+  await page.getByText('cao-demo-alpha', { exact: true }).first().tap()
+  await page.getByRole('button', { name: 'Add Agent' }).tap()
+  const bar = page.locator('nav[aria-label="Primary"]')
+  await expect(bar.locator('..')).not.toHaveAttribute('inert', '')
+  await page.getByText('cao-demo-alpha', { exact: true }).first().tap()
+  await expect(page.getByRole('button', { name: 'Add Agent' })).toHaveCount(0)
+  await expect(bar.locator('..')).not.toHaveAttribute('inert', '')
+  await bar.getByRole('button', { name: 'Inbox' }).tap()
+  await expect(page).toHaveURL(/#\/inbox$/)
+})
+
+test('Inbox stops fetching while hidden and refreshes on return', async ({ page }) => {
+  await page.goto('/#/inbox')
+  await page.waitForLoadState('networkidle')
+  await page.evaluate(() => (window as unknown as { __setHidden: (h: boolean) => void }).__setHidden(true))
+  const hiddenAt = Date.now()
+  await page.waitForTimeout(12_000)
+  expect(api.calls.filter(call => call.at > hiddenAt)).toEqual([])
+  const shownAt = Date.now()
+  await page.evaluate(() => (window as unknown as { __setHidden: (h: boolean) => void }).__setHidden(false))
+  await expect.poll(() => api.calls.filter(call => call.at > shownAt).map(call => call.what), { timeout: 2000 })
+    .toEqual(expect.arrayContaining(['GET /sessions/cao-demo-alpha']))
 })
 
 test('reply: open an agent from Home, read its latest output, and send a message', async ({ page }) => {
@@ -184,13 +269,14 @@ test('the agent screen and its draft survive a reload, and Back returns Home', a
   await expect(page.getByRole('textbox', { name: 'Message to the agent' })).toHaveValue('half a thought')
   await page.getByRole('button', { name: 'Back' }).tap()
   await expect(page.getByRole('heading', { name: 'developer' })).toBeHidden()
-  await expect(page.getByRole('tab', { name: /Home/ })).toHaveAttribute('aria-selected', 'true')
+  await expect(page.getByRole('navigation', { name: 'Primary' }).getByRole('button', { name: 'Agents' })).toHaveAttribute('aria-current', 'page')
+  await expect(page.getByTestId('screen-title')).toHaveText('Agents')
 })
 
 test('a tab survives a reload', async ({ page }) => {
   await page.goto('/#/flows')
   await page.reload()
-  await expect(page.getByRole('tab', { name: /Flows/ })).toHaveAttribute('aria-selected', 'true')
+  await expect(page.getByTestId('screen-title')).toHaveText('Flows')
 })
 
 test('form fields are at least 16 px, so iOS does not zoom on focus', async ({ page }) => {

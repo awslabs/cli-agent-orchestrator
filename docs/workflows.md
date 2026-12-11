@@ -517,6 +517,12 @@ state, exiting 0 on `completed` and 1 on `failed`/`cancelled`. Because the id is
 before the run finishes, the run is addressable (`status`, `wait`, `result`, `cancel`) for
 its whole life.
 
+Asynchronous submissions can wait for background-drive capacity: the concurrent background-drive
+limit is fixed at 12 (`WORKFLOW_MAX_CONCURRENT_BACKGROUND_DRIVES`). While waiting, a run reports
+`running` even though it has not started executing. If a competing script resume still holds its
+claim after 30 seconds, the waiting drive releases its capacity without marking the run failed.
+If that resume later fails, the run stays `running` without executing; cancel or resume it to recover.
+
 Three shapes:
 
 | Invocation | Behavior |
@@ -812,7 +818,7 @@ All seventeen verbs live under `cao workflow`.
 | `events <run_id>` | `--follow/--no-follow`, `--after-seq <n>`, `--json` | Stream live per-run ordered progress (SSE). `--no-follow` does a one-shot batch read. Requires the events route from issue #504 — on a build without it, both modes report that the stream is unavailable and point at `wait`/`status`, rather than claiming the run is unknown. |
 | `resume <run_id>` | `--decide STEP_ID=rerun\|skip` (repeatable), `--json` | Resume a crashed/failed run from its journal (blocks). Each step is replayed, executed, or halted. `--decide` resolves a halted step and authorises **exactly one attempt** — see Halts and `--decide` above. |
 | `step <run_id> <step_id>` | `--prompt-file <path>`, `--prompt-override <text>`, `--json` | Re-execute ONE recorded step live (blocks), resolving its prompt from the recorded run. Leaves the run untouched. The two prompt flags are mutually exclusive. YAML tier only. Exit 0 ran, 1 failed. |
-| `cancel <run_id>` | — | Cooperatively cancel a running workflow. |
+| `cancel <run_id>` | — | Cooperatively cancel a running workflow. A script run cancelled while waiting for background-drive capacity (reported as `running`) never starts its process; it can still be resumed. |
 | `approve <plan_id>` | `--json` | Approve a plan identifier so runs of that plan may start. Idempotent — a repeat reports the original approver and timestamp rather than overwriting them. **There is no revoke.** Requires the `cao:admin` scope when auth is enabled. Exit 0 approved (whether newly or already), 1 rejected/unreachable. See [Plan approval](#plan-approval-script-tier) below. |
 
 ## MCP tool reference (from inside an agent session)
@@ -834,7 +840,7 @@ every path and never raises into the agent loop.
 | `workflow_list` | List recorded **runs** from the durable journal (not specs). |
 | `workflow_events` | Read live per-run ordered progress. Needs the events route from issue #504. |
 | `workflow_resume` | Resume a crashed/failed run from its journal. Each step is replayed, executed, or halted; a `decisions` map (`{step_id: "rerun"\|"skip"}`) resolves a halted step and authorises **exactly one attempt**. |
-| `workflow_cancel` | Cooperatively cancel a running workflow. |
+| `workflow_cancel` | Cooperatively cancel a running workflow. A script run cancelled while waiting for background-drive capacity (reported as `running`) never starts its process; it can still be resumed. |
 | `workflow_return` | Called by a worker to hand its structured step output back to the run. |
 | `workflow_plan_approval` | **Read-only.** Report a run's plan identifier and whether that plan is approved. There is deliberately **no MCP tool that grants an approval** — see the asymmetry note below. |
 
@@ -1194,7 +1200,7 @@ Each of these is a launch input the next run reads live. Binding any of them is 
 whether an operator's agent-plugin or skill change should invalidate every approval on every provider
 (today it does so only where `cao install` writes the servers to disk).
 - **Repository changes after admission.** The repository state is read once, when the run is
-  admitted. Changes made after that, including while a submitted run waits for a free slot, are not
+  admitted. Changes made after that, including while a submitted run waits for background-drive capacity, are not
   detected.
 - **Agents a step delegates to** with assign or handoff. They run with their current profiles,
   including creator-owned ephemeral agents through that separate claim/launch path. Fresh agent steps

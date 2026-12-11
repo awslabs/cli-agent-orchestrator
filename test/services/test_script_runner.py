@@ -36,6 +36,7 @@ import logging
 import os
 import signal
 import sys
+import threading
 from contextlib import contextmanager
 from pathlib import Path
 from types import SimpleNamespace
@@ -1110,6 +1111,569 @@ async def test_resume_happy_materializes_and_deletes_temp(monkeypatch: pytest.Mo
     exec_path = captured["args"][1]
     assert exec_path.endswith("resume-run-resume.py")
     assert not Path(exec_path).exists()
+
+
+@pytest.mark.asyncio
+async def test_cancelled_queued_background_script_never_spawns_and_can_resume(monkeypatch):
+    from cli_agent_orchestrator.api import main as api_main
+
+    monkeypatch.setattr(script_runner, "_reconcile_orphans", _noop_sweep)
+    semaphore = asyncio.Semaphore(1)
+    monkeypatch.setattr(api_main, "_drive_semaphore", semaphore)
+    spawned = []
+
+    async def fake_exec(*args, **kwargs):
+        spawned.append(args)
+        return _FakeProcess(exit_rc=0, stdout=b"CAO_WORKFLOW_OUTPUT:null\n")
+
+    monkeypatch.setattr(script_runner.asyncio, "create_subprocess_exec", fake_exec)
+    source = "print('queued')\n"
+    spec = SimpleNamespace(source=source)
+
+    def admitted_record(run_id):
+        workflow_journal.insert_run(
+            run_id=run_id,
+            workflow_name="wf",
+            spec_snapshot=json.dumps({"source": source, "path": "wf.py"}),
+            inputs_json="{}",
+            state="running",
+            started_at="2026-07-08T00:00:00Z",
+            tier="script",
+            generation="1",
+        )
+        record = ScriptRunRecord(
+            run_id=run_id,
+            workflow_name="wf",
+            state=RunState.RUNNING,
+            cancelled=False,
+            current_step_id=None,
+            step_states={},
+            process=None,
+            generation="1",
+            started_at="2026-07-08T00:00:00Z",
+            finished_at=None,
+        )
+        script_runner.run_registry[run_id] = record
+        return record
+
+    await semaphore.acquire()
+    cancelled_record = admitted_record("queued-cancel")
+    cancelled_task = asyncio.create_task(
+        api_main._run_in_background(cancelled_record, spec, "queued-cancel", "script", {})
+    )
+    await asyncio.sleep(0)
+    await cancel_script_run(cancelled_record)
+    assert workflow_journal.get_run("queued-cancel").state == "cancelled"
+    semaphore.release()
+    await cancelled_task
+    assert spawned == []
+    assert workflow_journal.get_run("queued-cancel").state == "cancelled"
+
+    await semaphore.acquire()
+    normal_record = admitted_record("queued-normal")
+    normal_task = asyncio.create_task(
+        api_main._run_in_background(normal_record, spec, "queued-normal", "script", {})
+    )
+    await asyncio.sleep(0)
+    assert spawned == []
+    semaphore.release()
+    await normal_task
+    assert len(spawned) == 1
+    assert workflow_journal.get_run("queued-normal").state == "completed"
+
+    result = await resume_script_run("queued-cancel")
+    assert result.state == RunState.COMPLETED
+    assert len(spawned) == 2
+    assert workflow_journal.get_run("queued-cancel").state == "completed"
+
+
+@pytest.mark.asyncio
+async def test_superseded_queued_background_script_does_not_spawn(monkeypatch):
+    from cli_agent_orchestrator.api import main as api_main
+
+    monkeypatch.setattr(script_runner, "_reconcile_orphans", _noop_sweep)
+    semaphore = asyncio.Semaphore(1)
+    monkeypatch.setattr(api_main, "_drive_semaphore", semaphore)
+    spawned = []
+
+    async def fake_exec(*args, **kwargs):
+        spawned.append(args)
+        return _FakeProcess(exit_rc=0, stdout=b"CAO_WORKFLOW_OUTPUT:null\n")
+
+    monkeypatch.setattr(script_runner.asyncio, "create_subprocess_exec", fake_exec)
+    run_id = "queued-superseded"
+    source = "print('queued')\n"
+    workflow_journal.insert_run(
+        run_id=run_id,
+        workflow_name="wf",
+        spec_snapshot=json.dumps({"source": source, "path": "wf.py"}),
+        inputs_json="{}",
+        state="running",
+        started_at="2026-07-08T00:00:00Z",
+        tier="script",
+        generation="1",
+    )
+    record = ScriptRunRecord(
+        run_id=run_id,
+        workflow_name="wf",
+        state=RunState.RUNNING,
+        cancelled=False,
+        current_step_id=None,
+        step_states={},
+        process=None,
+        generation="1",
+        started_at="2026-07-08T00:00:00Z",
+        finished_at=None,
+    )
+    script_runner.run_registry[run_id] = record
+
+    await semaphore.acquire()
+    queued_task = asyncio.create_task(
+        api_main._run_in_background(record, SimpleNamespace(source=source), run_id, "script", {})
+    )
+    await asyncio.sleep(0)
+    resumed = await resume_script_run(run_id)
+    assert resumed.state == RunState.COMPLETED
+    assert len(spawned) == 1
+    semaphore.release()
+    await queued_task
+    assert len(spawned) == 1
+    assert workflow_journal.get_run(run_id).state == "completed"
+
+
+@pytest.mark.asyncio
+async def test_queued_background_script_does_not_spawn_during_long_resume(monkeypatch, caplog):
+    from cli_agent_orchestrator.api import main as api_main
+    from cli_agent_orchestrator.services import workflow_service
+
+    monkeypatch.setattr(script_runner, "_reconcile_orphans", _noop_sweep)
+    semaphore = asyncio.Semaphore(1)
+    monkeypatch.setattr(api_main, "_drive_semaphore", semaphore)
+    monkeypatch.setattr(api_main, "_QUEUED_CLAIM_WAIT_SECONDS", 60)
+    caplog.set_level(logging.INFO)
+    process_started = asyncio.Event()
+    release_process = asyncio.Event()
+    spawned = []
+
+    async def fake_exec(*args, **kwargs):
+        spawned.append(args)
+        process_started.set()
+        await release_process.wait()
+        return _FakeProcess(exit_rc=0, stdout=b"CAO_WORKFLOW_OUTPUT:null\n")
+
+    monkeypatch.setattr(script_runner.asyncio, "create_subprocess_exec", fake_exec)
+    run_id = "queued-resume-admission"
+    source = "print('queued')\n"
+    workflow_journal.insert_run(
+        run_id=run_id,
+        workflow_name="wf",
+        spec_snapshot=json.dumps({"source": source, "path": "wf.py"}),
+        inputs_json="{}",
+        state="running",
+        started_at="2026-07-08T00:00:00Z",
+        tier="script",
+        generation="1",
+    )
+    record = ScriptRunRecord(
+        run_id=run_id,
+        workflow_name="wf",
+        state=RunState.RUNNING,
+        cancelled=False,
+        current_step_id=None,
+        step_states={},
+        process=None,
+        generation="1",
+        started_at="2026-07-08T00:00:00Z",
+        finished_at=None,
+    )
+    script_runner.run_registry[run_id] = record
+    entered = threading.Event()
+    proceed = threading.Event()
+    original_update = workflow_service.update_run_generation
+
+    def paused_update(*args):
+        entered.set()
+        if not proceed.wait(timeout=10):
+            raise TimeoutError("resume admission was not released")
+        return original_update(*args)
+
+    monkeypatch.setattr(workflow_service, "update_run_generation", paused_update)
+    await semaphore.acquire()
+    queued_task = asyncio.create_task(
+        api_main._run_in_background(record, SimpleNamespace(source=source), run_id, "script", {})
+    )
+    await asyncio.sleep(0)
+    resume_task = asyncio.create_task(resume_script_run(run_id))
+    try:
+        assert await asyncio.to_thread(entered.wait, 5)
+        assert run_id in workflow_service._active_drives
+        assert script_runner.run_registry[run_id] is record
+        assert workflow_journal.get_run(run_id).generation == "1"
+        semaphore.release()
+        assert not queued_task.done()
+        assert spawned == []
+    finally:
+        proceed.set()
+    try:
+        await asyncio.wait_for(process_started.wait(), 5)
+        await asyncio.wait_for(queued_task, 3)
+        queued_finished_first = not resume_task.done()
+        row_at_skip = workflow_journal.get_run(run_id).state
+        registry_swapped = script_runner.run_registry[run_id] is not record
+    finally:
+        release_process.set()
+    resumed = await asyncio.wait_for(resume_task, 5)
+    assert queued_finished_first
+    assert registry_swapped
+    assert "skipped queued spawn: record superseded" in caplog.text
+    assert row_at_skip == "running"
+    assert resumed.state == RunState.COMPLETED
+    assert len(spawned) == 1
+
+
+@pytest.mark.asyncio
+async def test_queued_background_script_spawns_if_resume_admission_fails(monkeypatch):
+    from cli_agent_orchestrator.api import main as api_main
+
+    monkeypatch.setattr(script_runner, "_reconcile_orphans", _noop_sweep)
+    semaphore = asyncio.Semaphore(1)
+    monkeypatch.setattr(api_main, "_drive_semaphore", semaphore)
+    spawned = []
+
+    async def fake_exec(*args, **kwargs):
+        spawned.append(args)
+        return _FakeProcess(exit_rc=0, stdout=b"CAO_WORKFLOW_OUTPUT:null\n")
+
+    monkeypatch.setattr(script_runner.asyncio, "create_subprocess_exec", fake_exec)
+    run_id = "queued-failed-resume"
+    source = "print('queued')\n"
+    workflow_journal.insert_run(
+        run_id=run_id,
+        workflow_name="wf",
+        spec_snapshot=json.dumps({"source": source, "path": "wf.py"}),
+        inputs_json="{}",
+        state="running",
+        started_at="2026-07-08T00:00:00Z",
+        tier="script",
+        generation="1",
+    )
+    record = ScriptRunRecord(
+        run_id=run_id,
+        workflow_name="wf",
+        state=RunState.RUNNING,
+        cancelled=False,
+        current_step_id=None,
+        step_states={},
+        process=None,
+        generation="1",
+        started_at="2026-07-08T00:00:00Z",
+        finished_at=None,
+    )
+    script_runner.run_registry[run_id] = record
+    entered = threading.Event()
+    proceed = threading.Event()
+    original_get_steps = workflow_journal.get_steps
+
+    def paused_get_steps(queried_id):
+        entered.set()
+        if not proceed.wait(timeout=10):
+            raise TimeoutError("resume admission was not released")
+        return original_get_steps(queried_id)
+
+    monkeypatch.setattr(workflow_journal, "get_steps", paused_get_steps)
+    await semaphore.acquire()
+    queued_task = asyncio.create_task(
+        api_main._run_in_background(record, SimpleNamespace(source=source), run_id, "script", {})
+    )
+    await asyncio.sleep(0)
+    resume_task = asyncio.create_task(resume_script_run(run_id, {"no-such-step": "rerun"}))
+    try:
+        assert await asyncio.to_thread(entered.wait, 5)
+        semaphore.release()
+        await asyncio.sleep(0.05)
+    finally:
+        proceed.set()
+    with pytest.raises(ValueError, match="no-such-step"):
+        await asyncio.wait_for(resume_task, 5)
+    await asyncio.wait_for(queued_task, 5)
+    assert len(spawned) == 1
+    assert workflow_journal.get_run(run_id).state == "completed"
+
+
+@pytest.mark.asyncio
+async def test_queued_background_script_claim_wait_is_bounded(monkeypatch):
+    from cli_agent_orchestrator.api import main as api_main
+    from cli_agent_orchestrator.services import workflow_service
+
+    monkeypatch.setattr(api_main, "_QUEUED_CLAIM_WAIT_SECONDS", 0.03, raising=False)
+    spawned = []
+
+    async def fake_exec(*args, **kwargs):
+        spawned.append(args)
+        return _FakeProcess(exit_rc=0, stdout=b"CAO_WORKFLOW_OUTPUT:null\n")
+
+    monkeypatch.setattr(script_runner.asyncio, "create_subprocess_exec", fake_exec)
+    run_id = "queued-stuck-claim"
+    workflow_journal.insert_run(
+        run_id=run_id,
+        workflow_name="wf",
+        spec_snapshot=json.dumps({"source": "print('queued')\n", "path": "wf.py"}),
+        inputs_json="{}",
+        state="running",
+        started_at="2026-07-08T00:00:00Z",
+        tier="script",
+        generation="1",
+    )
+    record = ScriptRunRecord(
+        run_id=run_id,
+        workflow_name="wf",
+        state=RunState.RUNNING,
+        cancelled=False,
+        current_step_id=None,
+        step_states={},
+        process=None,
+        generation="1",
+        started_at="2026-07-08T00:00:00Z",
+        finished_at=None,
+    )
+    script_runner.run_registry[run_id] = record
+    entered = threading.Event()
+    proceed = threading.Event()
+    original_get_steps = workflow_journal.get_steps
+
+    def paused_get_steps(queried_id):
+        entered.set()
+        if not proceed.wait(timeout=10):
+            raise TimeoutError("resume admission was not released")
+        return original_get_steps(queried_id)
+
+    monkeypatch.setattr(workflow_journal, "get_steps", paused_get_steps)
+    semaphore = asyncio.Semaphore(1)
+    monkeypatch.setattr(api_main, "_drive_semaphore", semaphore)
+    await semaphore.acquire()
+    queued_task = asyncio.create_task(
+        api_main._run_in_background(
+            record, SimpleNamespace(source="print('queued')\n"), run_id, "script", {}
+        )
+    )
+    await asyncio.sleep(0)
+    resume_task = asyncio.create_task(resume_script_run(run_id, {"no-such-step": "rerun"}))
+    try:
+        assert await asyncio.to_thread(entered.wait, 5)
+        semaphore.release()
+        await asyncio.wait_for(queued_task, 2)
+        journal_at_bound = workflow_journal.get_run(run_id).state
+        status_at_bound = workflow_service.get_run_status(run_id).state
+    finally:
+        proceed.set()
+    with pytest.raises(ValueError, match="no-such-step"):
+        await asyncio.wait_for(resume_task, 5)
+    assert spawned == []
+    assert journal_at_bound == "running"
+    assert status_at_bound == RunState.RUNNING
+    assert workflow_service.get_run_status(run_id).state == RunState.RUNNING
+    recovered = await resume_script_run(run_id)
+    assert recovered.state == RunState.COMPLETED
+    assert len(spawned) == 1
+
+
+@pytest.mark.asyncio
+async def test_queued_background_script_claims_without_scheduling_gap(monkeypatch):
+    from cli_agent_orchestrator.api import main as api_main
+
+    monkeypatch.setattr(script_runner, "_reconcile_orphans", _noop_sweep)
+    spawned = []
+
+    async def fake_exec(*args, **kwargs):
+        spawned.append(args)
+        return _FakeProcess(exit_rc=0, stdout=b"CAO_WORKFLOW_OUTPUT:null\n")
+
+    monkeypatch.setattr(script_runner.asyncio, "create_subprocess_exec", fake_exec)
+    run_id = "queued-no-gap"
+    source = "print('queued')\n"
+    workflow_journal.insert_run(
+        run_id=run_id,
+        workflow_name="wf",
+        spec_snapshot=json.dumps({"source": source, "path": "wf.py"}),
+        inputs_json="{}",
+        state="running",
+        started_at="2026-07-08T00:00:00Z",
+        tier="script",
+        generation="1",
+    )
+    record = ScriptRunRecord(
+        run_id=run_id,
+        workflow_name="wf",
+        state=RunState.RUNNING,
+        cancelled=False,
+        current_step_id=None,
+        step_states={},
+        process=None,
+        generation="1",
+        started_at="2026-07-08T00:00:00Z",
+        finished_at=None,
+    )
+    script_runner.run_registry[run_id] = record
+    original_get_run = workflow_journal.get_run
+    original_prepared = script_runner.run_script_workflow_prepared
+    scheduler_ran = []
+
+    def schedule_competitor(queried_id):
+        if not scheduler_ran:
+            asyncio.get_running_loop().call_soon(scheduler_ran.append, True)
+        return original_get_run(queried_id)
+
+    async def check_prepared(*args, **kwargs):
+        assert not scheduler_ran
+        return await original_prepared(*args, **kwargs)
+
+    monkeypatch.setattr(workflow_journal, "get_run", schedule_competitor)
+    monkeypatch.setattr(script_runner, "run_script_workflow_prepared", check_prepared)
+    await asyncio.wait_for(
+        api_main._run_in_background(record, SimpleNamespace(source=source), run_id, "script", {}),
+        5,
+    )
+    assert scheduler_ran
+    assert len(spawned) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "superseded_by",
+    [
+        "cancelled",
+        "record_state",
+        "record_generation",
+        "registry",
+        "journal_missing",
+        "journal_state",
+        "journal_generation",
+    ],
+)
+async def test_queued_background_script_rechecks_each_admission_condition(
+    monkeypatch, superseded_by
+):
+    from cli_agent_orchestrator.api import main as api_main
+    from cli_agent_orchestrator.services import workflow_service
+
+    semaphore = asyncio.Semaphore(1)
+    monkeypatch.setattr(api_main, "_drive_semaphore", semaphore)
+    spawned = []
+
+    async def fake_exec(*args, **kwargs):
+        spawned.append(args)
+        return _FakeProcess(exit_rc=0, stdout=b"CAO_WORKFLOW_OUTPUT:null\n")
+
+    monkeypatch.setattr(script_runner.asyncio, "create_subprocess_exec", fake_exec)
+    run_id = "queued-recheck"
+    source = "print('queued')\n"
+    workflow_journal.insert_run(
+        run_id=run_id,
+        workflow_name="wf",
+        spec_snapshot=json.dumps({"source": source, "path": "wf.py"}),
+        inputs_json="{}",
+        state="running",
+        started_at="2026-07-08T00:00:00Z",
+        tier="script",
+        generation="1",
+    )
+    record = ScriptRunRecord(
+        run_id=run_id,
+        workflow_name="wf",
+        state=RunState.RUNNING,
+        cancelled=False,
+        current_step_id=None,
+        step_states={},
+        process=None,
+        generation="1",
+        started_at="2026-07-08T00:00:00Z",
+        finished_at=None,
+    )
+    script_runner.run_registry[run_id] = record
+    await semaphore.acquire()
+    queued_task = asyncio.create_task(
+        api_main._run_in_background(record, SimpleNamespace(source=source), run_id, "script", {})
+    )
+    await asyncio.sleep(0)
+    if superseded_by == "cancelled":
+        record.cancelled = True
+    elif superseded_by == "record_state":
+        record.state = RunState.CANCELLED
+    elif superseded_by == "record_generation":
+        record.generation = "2"
+    elif superseded_by == "registry":
+        script_runner.run_registry[run_id] = object()
+    elif superseded_by == "journal_missing":
+        monkeypatch.setattr(workflow_journal, "get_run", lambda run_id: None)
+    elif superseded_by == "journal_state":
+        workflow_journal.update_run_state(run_id, "cancelled", None)
+    elif superseded_by == "journal_generation":
+        workflow_service.update_run_generation(run_id, "2")
+    semaphore.release()
+    await asyncio.wait_for(queued_task, 5)
+    assert spawned == []
+
+
+@pytest.mark.asyncio
+async def test_queued_background_script_journal_recheck_failure_still_spawns(monkeypatch, caplog):
+    from cli_agent_orchestrator.api import main as api_main
+
+    semaphore = asyncio.Semaphore(1)
+    monkeypatch.setattr(api_main, "_drive_semaphore", semaphore)
+    spawned = []
+
+    async def fake_exec(*args, **kwargs):
+        spawned.append(args)
+        return _FakeProcess(exit_rc=0, stdout=b"CAO_WORKFLOW_OUTPUT:null\n")
+
+    monkeypatch.setattr(script_runner.asyncio, "create_subprocess_exec", fake_exec)
+    run_id = "queued-journal-error"
+    source = "print('queued')\n"
+    workflow_journal.insert_run(
+        run_id=run_id,
+        workflow_name="wf",
+        spec_snapshot=json.dumps({"source": source, "path": "wf.py"}),
+        inputs_json="{}",
+        state="running",
+        started_at="2026-07-08T00:00:00Z",
+        tier="script",
+        generation="1",
+    )
+    record = ScriptRunRecord(
+        run_id=run_id,
+        workflow_name="wf",
+        state=RunState.RUNNING,
+        cancelled=False,
+        current_step_id=None,
+        step_states={},
+        process=None,
+        generation="1",
+        started_at="2026-07-08T00:00:00Z",
+        finished_at=None,
+    )
+    script_runner.run_registry[run_id] = record
+    original_get_run = workflow_journal.get_run
+    calls = 0
+
+    def transient_get_run(queried_id):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise OSError("transient journal read failure")
+        return original_get_run(queried_id)
+
+    monkeypatch.setattr(workflow_journal, "get_run", transient_get_run)
+    await semaphore.acquire()
+    queued_task = asyncio.create_task(
+        api_main._run_in_background(record, SimpleNamespace(source=source), run_id, "script", {})
+    )
+    await asyncio.sleep(0)
+    semaphore.release()
+    with caplog.at_level(logging.WARNING):
+        await asyncio.wait_for(queued_task, 5)
+    assert "journal recheck failed" in caplog.text
+    assert len(spawned) == 1
+    assert original_get_run(run_id).state == "completed"
 
 
 @pytest.mark.asyncio

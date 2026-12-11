@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import shutil
+import signal
 import socket
 import tempfile
 from pathlib import Path
@@ -84,6 +85,19 @@ def test_a_missing_or_bad_box_env_fails(sandbox, short_home) -> None:
 
 
 def test_a_herdr_session_that_differs_from_the_box_session_fails(sandbox, short_home) -> None:
+    def fail_if_stalled(signum, frame):
+        raise TimeoutError("the mismatched-session socket test stalled for 90 seconds")
+
+    previous_handler = signal.signal(signal.SIGALRM, fail_if_stalled)
+    previous_alarm = signal.alarm(90)
+    try:
+        _assert_mismatched_session_fails(sandbox, short_home)
+    finally:
+        signal.alarm(previous_alarm)
+        signal.signal(signal.SIGALRM, previous_handler)
+
+
+def _assert_mismatched_session_fails(sandbox, short_home) -> None:
     # CAO uses CAO_HERDR_SESSION: if it pointed elsewhere, CAO would find no
     # socket there and start a herdr of its own. The gate must refuse.
     sock_dir = short_home / ".config" / "herdr" / "sessions" / SESSION

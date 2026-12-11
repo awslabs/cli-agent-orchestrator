@@ -37,12 +37,13 @@ interface Store {
   activeSession: string | null
   activeSessionDetail: SessionDetail | null
   connected: boolean
+  sessionsFetchAttempted: boolean
   snackbar: Snackbar | null
   terminalStatuses: Record<string, string>
 
   fetchSessions: () => Promise<void>
   selectSession: (name: string | null) => Promise<void>
-  createSession: (provider: string, agentProfile: string, workingDirectory?: string, sessionName?: string) => Promise<void>
+  createSession: (provider: string, agentProfile: string, workingDirectory?: string, sessionName?: string) => Promise<boolean>
   deleteSession: (name: string) => Promise<void>
   showSnackbar: (snackbar: Snackbar) => void
   hideSnackbar: () => void
@@ -63,6 +64,9 @@ interface Store {
       counter, not a boolean, so overlapping holders cannot release each
       other's lock. */
   navLockCount: number
+  modalCount: number
+  acquireModal: () => void
+  releaseModal: () => void
   acquireNavLock: () => void
   releaseNavLock: () => void
   setConnected: (connected: boolean) => void
@@ -122,8 +126,10 @@ export const useStore = create<Store>((set, get) => ({
   activeSession: null,
   activeSessionDetail: null,
   connected: false,
+  sessionsFetchAttempted: false,
   snackbar: null,
   navLockCount: 0,
+  modalCount: 0,
   terminalStatuses: {},
 
   workflowRuns: [],
@@ -143,14 +149,19 @@ export const useStore = create<Store>((set, get) => ({
       // Only skip empty responses when reconnecting (connected was false),
       // not after intentional deletions.
       if (sessions.length === 0 && prev.sessions.length > 0 && !prev.connected) {
-        set({ connected: true })
+        set({ connected: true, sessionsFetchAttempted: true })
         return
       }
       if (!prev.connected || !jsonEqual(prev.sessions, sessions)) {
-        set({ sessions, connected: true })
+        set({ sessions, connected: true, sessionsFetchAttempted: true })
+      } else if (!prev.sessionsFetchAttempted) {
+        set({ sessionsFetchAttempted: true })
       }
     } catch {
-      if (get().connected) set({ connected: false })
+      const previous = get()
+      if (previous.connected || !previous.sessionsFetchAttempted) {
+        set({ connected: false, sessionsFetchAttempted: true })
+      }
     }
   },
 
@@ -190,8 +201,10 @@ export const useStore = create<Store>((set, get) => ({
       await api.createSession(provider, agentProfile, sessionName, workingDirectory)
       get().showSnackbar({ type: 'success', message: 'Session created' })
       await get().fetchSessions()
+      return true
     } catch (e: any) {
       get().showSnackbar({ type: 'error', message: e.message || 'Failed to create session' })
+      return false
     }
   },
 
@@ -233,6 +246,8 @@ export const useStore = create<Store>((set, get) => ({
   },
   acquireNavLock: () => set(state => ({ navLockCount: state.navLockCount + 1 })),
   releaseNavLock: () => set(state => ({ navLockCount: Math.max(0, state.navLockCount - 1) })),
+  acquireModal: () => set(state => ({ modalCount: state.modalCount + 1 })),
+  releaseModal: () => set(state => ({ modalCount: Math.max(0, state.modalCount - 1) })),
   setConnected: (connected) => set({ connected }),
   setTerminalStatus: (id, status) =>
     set(state => {

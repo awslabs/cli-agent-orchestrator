@@ -3,6 +3,8 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-libra
 import { useState } from 'react'
 import App from '../App'
 import { useStore } from '../store'
+import { ConfirmModal } from '../components/ConfirmModal'
+import { InboxPanel } from '../components/InboxPanel'
 
 // The panels are stubbed: this file tests the shell's routing, not the pages.
 vi.mock('../components/DashboardHome', () => ({
@@ -13,13 +15,28 @@ vi.mock('../components/DashboardHome', () => ({
   },
 }))
 vi.mock('../components/ProfilesPanel', () => ({ ProfilesPanel: () => <div data-testid="panel">profiles</div> }))
-vi.mock('../components/AgentPanel', () => ({ AgentPanel: () => <div data-testid="panel">agents</div> }))
+vi.mock('../components/AgentPanel', () => ({ AgentPanel: ({ openSpawn, onSpawnClose }: { openSpawn: boolean; onSpawnClose: () => void }) => {
+  const [confirm, setConfirm] = useState(false)
+  const [inbox, setInbox] = useState(false)
+  return <div data-testid="panel">agents {openSpawn ? 'spawn open' : 'spawn closed'}
+    <button onClick={onSpawnClose}>close spawn</button>
+    <button onClick={() => setConfirm(true)}>open confirmation</button>
+    <button onClick={() => setInbox(true)}>open inbox overlay</button>
+    <ConfirmModal open={confirm} title="Confirm test" message="Test" onConfirm={() => setConfirm(false)} onCancel={() => setConfirm(false)} />
+    {inbox && <InboxPanel terminalId="alpha001" onClose={() => setInbox(false)} />}
+  </div>
+} }))
 vi.mock('../components/FlowsPanel', () => ({ FlowsPanel: () => <div data-testid="panel">flows</div> }))
 vi.mock('../components/SettingsPanel', () => ({ SettingsPanel: () => <div data-testid="panel">settings</div> }))
 vi.mock('../components/MemoryPanel', () => ({ MemoryPanel: () => <div data-testid="panel">memory</div> }))
 vi.mock('../components/WorkflowsPanel', () => ({ WorkflowsPanel: () => <div data-testid="panel">workflows</div> }))
 vi.mock('../components/WorkspacePanel', () => ({ WorkspacePanel: () => <div data-testid="panel">workspace</div> }))
 vi.mock('../components/PluginsPanel', () => ({ PluginsPanel: () => <div data-testid="panel">plugins</div> }))
+vi.mock('../components/mobile/InboxScreen', () => ({
+  InboxScreen: ({ onOpenAgent }: { onOpenAgent: (id: string) => void }) => (
+    <div data-testid="panel">inbox<button onClick={() => onOpenAgent('alpha001')}>open inbox agent</button></div>
+  ),
+}))
 vi.mock('../components/mobile/AgentDetail', () => ({
   AgentDetail: ({ terminalId, onBack }: { terminalId: string; onBack: () => void }) => (
     <div data-testid="agent">agent {terminalId}<button onClick={onBack}>back from agent</button></div>
@@ -67,12 +84,29 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup()
+  delete (HTMLElement.prototype as unknown as { scrollIntoView?: () => void }).scrollIntoView
   vi.unstubAllGlobals()
   vi.restoreAllMocks()
   setHash('')
 })
 
 describe('tab routes', () => {
+  it('makes the phone bar inert for confirmation and inbox overlays, then releases it on close or unmount', async () => {
+    HTMLElement.prototype.scrollIntoView = vi.fn()
+    await renderApp('#/agents')
+    const bar = screen.getByRole('button', { name: 'New agent' }).closest('nav')?.parentElement
+    expect(bar).not.toHaveAttribute('inert')
+    fireEvent.click(screen.getByRole('button', { name: 'open confirmation' }))
+    expect(bar).toHaveAttribute('inert')
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+    expect(bar).not.toHaveAttribute('inert')
+    fireEvent.click(screen.getByRole('button', { name: 'open inbox overlay' }))
+    expect(bar).toHaveAttribute('inert')
+    goHash('#/home')
+    expect(bar).not.toHaveAttribute('inert')
+    goHash('#/new')
+    expect(bar).toHaveAttribute('inert')
+  })
   it('opens Home with no hash', async () => {
     await renderApp()
     expect(panel()).toContain('home')
@@ -189,11 +223,84 @@ describe('agent route', () => {
   })
 })
 
-describe('tab strip on narrow screens', () => {
-  it('scrolls sideways below the desktop breakpoint instead of widening the page', async () => {
+describe('phone shell routes', () => {
+  it('returns to Inbox when New is cancelled from its opener', async () => {
+    await renderApp('#/inbox')
+    fireEvent.click(screen.getByRole('button', { name: 'New agent' }))
+    expect(window.location.hash).toBe('#/new')
+    fireEvent.click(screen.getByRole('button', { name: 'close spawn' }))
+    await waitFor(() => expect(window.location.hash).toBe('#/inbox'))
+    expect(panel()).toContain('inbox')
+  })
+
+  it('opens New from Sessions and returns on close without trapping Back', async () => {
+    await renderApp('#/agents')
+    fireEvent.click(screen.getByRole('button', { name: 'New agent' }))
+    expect(window.location.hash).toBe('#/new')
+    expect(panel()).toContain('spawn open')
+    fireEvent.click(screen.getByRole('button', { name: 'close spawn' }))
+    await waitFor(() => expect(window.location.hash).toBe('#/agents'))
+    await act(async () => { window.history.back(); await new Promise(resolve => setTimeout(resolve, 30)) })
+    expect(panel()).not.toContain('spawn open')
+    expect(window.location.hash).not.toBe('#/new')
+  })
+
+  it('closes New on a route change and uses Sessions for a subsequent direct New route', async () => {
+    await renderApp('#/inbox')
+    fireEvent.click(screen.getByRole('button', { name: 'New agent' }))
+    expect(panel()).toContain('spawn open')
+    goHash('#/agents')
+    expect(panel()).toContain('spawn closed')
+    goHash('#/new')
+    expect(panel()).toContain('spawn open')
+    fireEvent.click(screen.getByRole('button', { name: 'close spawn' }))
+    await waitFor(() => expect(window.location.hash).toBe('#/agents'))
+  })
+
+  it('replaces a direct New route with Sessions rather than adding history', async () => {
+    await renderApp('#/new')
+    expect(panel()).toContain('spawn open')
+    expect(screen.getByRole('tab', { name: /Agents/ })).toHaveAttribute('aria-selected', 'true')
+    const replace = vi.spyOn(window.history, 'replaceState')
+    fireEvent.click(screen.getByRole('button', { name: 'close spawn' }))
+    expect(window.location.hash).toBe('#/agents')
+    expect(replace).toHaveBeenCalledWith(null, '', '#/agents')
+  })
+  it('hides the tab strip and shows the bottom bar below the desktop breakpoint', async () => {
     await renderApp()
     const strip = screen.getByRole('tablist')
-    expect(strip.className).toMatch(/\bmax-lg:overflow-x-auto\b/)
-    for (const tab of screen.getAllByRole('tab')) expect(tab.className).toMatch(/\bmax-lg:shrink-0\b/)
+    expect(strip.closest('.max-lg\\:hidden')).not.toBeNull()
+    expect(screen.getByRole('navigation', { name: 'Primary' }).className).toContain('lg:hidden')
+  })
+
+  it('opens the agent detail from the bottom-bar Inbox and returns on Back', async () => {
+    await renderApp('#/home')
+    fireEvent.click(screen.getByRole('button', { name: 'Inbox' }))
+    expect(window.location.hash).toBe('#/inbox')
+    fireEvent.click(screen.getByRole('button', { name: 'open inbox agent' }))
+    expect(window.location.hash).toBe('#/agent/alpha001')
+    expect(screen.getByTestId('agent')).toHaveTextContent('agent alpha001')
+    fireEvent.click(screen.getByRole('button', { name: 'back from agent' }))
+    await waitFor(() => expect(window.location.hash).toBe('#/inbox'))
+    expect(screen.getByTestId('panel')).toHaveTextContent('inbox')
+  })
+
+  it('resumes the inbox and More list from their hashes', async () => {
+    await renderApp('#/inbox')
+    expect(panel()).toBe('inboxopen inbox agent')
+    goHash('#/more')
+    expect(screen.getByRole('list', { name: 'More pages' })).toBeInTheDocument()
+  })
+
+  it('renders Home for phone-only hashes at desktop width', async () => {
+    vi.stubGlobal('matchMedia', vi.fn(() => ({ matches: true, addEventListener: vi.fn(), removeEventListener: vi.fn() })))
+    await renderApp('#/inbox')
+    expect(panel()).toContain('home')
+    expect(screen.getByRole('tab', { name: /Home/ })).toHaveAttribute('aria-selected', 'true')
+    expect(screen.queryByRole('list', { name: 'More pages' })).toBeNull()
+    goHash('#/more')
+    expect(panel()).toContain('home')
+    expect(screen.getByRole('tab', { name: /Home/ })).toHaveAttribute('aria-selected', 'true')
+    expect(screen.queryByRole('list', { name: 'More pages' })).toBeNull()
   })
 })

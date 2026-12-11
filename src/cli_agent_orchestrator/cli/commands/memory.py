@@ -7,6 +7,7 @@ import logging
 import os
 import re
 import shutil
+import unicodedata
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
@@ -33,6 +34,15 @@ def _cwd_context() -> dict:
 def _run_async(coro):
     """Run an async coroutine synchronously."""
     return asyncio.run(coro)
+
+
+def _safe_report_name(name: str) -> str:
+    if any(
+        unicodedata.category(character).startswith("C") or character in "\u2028\u2029"
+        for character in name
+    ):
+        return repr(name)
+    return name
 
 
 _VALID_KEY_RE = re.compile(r"^[a-z0-9\-]+$")
@@ -1315,7 +1325,7 @@ def export_cmd(fmt, scope, output, include_private, include_history, redact, pru
     "fmt",
     default=MEMORY_ARCHIVE_DEFAULT_FORMAT,
     show_default=True,
-    help="Archive format (registry-backed; 'okf' today).",
+    help="Archive format (registry-backed; 'okf' or 'claude_code_auto_memory').",
 )
 @click.option(
     "--scope",
@@ -1377,8 +1387,23 @@ def import_cmd(path, fmt, scope, conflict, dry_run):
         f"bodies escaped: {report.bodies_escaped}  "
         f"timestamps clamped: {report.timestamps_clamped}"
     )
+    if fmt == "claude_code_auto_memory":
+        click.echo(
+            f"  parsed: {report.parsed}  duplicates: {report.duplicates}  "
+            f"skipped (file count limit exceeded): {report.skipped_limit}"
+        )
+        for rel, action in sorted(report.actions.items()):
+            origin = (
+                " (origin=provider_import)"
+                if action.startswith(("imported", "would_import"))
+                else ""
+            )
+            click.echo(f"  {_safe_report_name(rel)}: {action}{origin}")
     for rel, reason in sorted(report.errors.items()):
-        click.echo(f"  rejected '{rel}': {reason}")
+        click.echo(f"  rejected '{_safe_report_name(rel)}': {reason}")
+    if fmt == "okf":
+        for rel, warning in sorted(getattr(report, "warnings", {}).items()):
+            click.echo(f"  warning '{_safe_report_name(rel)}': {warning}")
 
 
 def _resolve_profile_path(agent_name: str) -> Path:
