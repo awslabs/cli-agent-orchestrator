@@ -31,6 +31,15 @@
       "type": "string",
       "description": "Agent role. Built-in values: supervisor, developer, reviewer, workflow_scout. Custom roles are also supported via settings.json."
     },
+    "memory": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["family"],
+      "properties": {
+        "family": {"type": "string", "pattern": "^[a-z][a-z0-9_]{2,31}$"}
+      },
+      "description": "Optional local role-family identity for agent-scope notes when memory.role_family.enabled is true."
+    },
     "provider": {
       "type": "string",
       "description": "Provider override (e.g. claude_code, kiro_cli, codex)."

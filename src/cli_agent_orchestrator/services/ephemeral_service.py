@@ -469,6 +469,7 @@ def render_profile(
     caller_id: str,
     model: Optional[str] = None,
     effort: Optional[str] = None,
+    role_family_enabled: Optional[bool] = None,
 ) -> bytes:
     metadata = {
         "name": name,
@@ -489,7 +490,9 @@ def render_profile(
         metadata[section] = {key: effort}
     from cli_agent_orchestrator.services.settings_service import is_memory_role_family_enabled
 
-    family = spec.memory_family or spec.purpose if is_memory_role_family_enabled() else None
+    if role_family_enabled is None:
+        role_family_enabled = is_memory_role_family_enabled()
+    family = (spec.memory_family or spec.purpose) if role_family_enabled else None
     prefix, suffix = render_prompt_parts(name, caller_id, spec.purpose, tools, family)
     return cast(
         str,
@@ -898,7 +901,14 @@ def create_ephemeral_agent(
                 ):
                     _directory(directory)
                 profile = render_profile(
-                    name, spec, provider, tools, caller_id, model=model, effort=effort
+                    name,
+                    spec,
+                    provider,
+                    tools,
+                    caller_id,
+                    model=model,
+                    effort=effort,
+                    role_family_enabled=config.get("_role_family_enabled", False),
                 )
                 profile_digest = hashlib.sha256(profile).hexdigest()
                 archive = {
@@ -1246,7 +1256,12 @@ def _recheck_policy(
     )
 
 
-def finalize(name: str, claim_id: str, values: dict[str, Any]) -> None:
+def finalize(
+    name: str,
+    claim_id: str,
+    values: dict[str, Any],
+    role_family_enabled: Optional[bool] = None,
+) -> None:
     """Re-render the verified stored spec with the claim's stored values, for one live claim.
 
     ``values`` are ``_recheck_policy``'s: the stored tier, its current model id and the stored
@@ -1284,6 +1299,7 @@ def finalize(name: str, claim_id: str, values: dict[str, Any]) -> None:
             row["owner_id"],
             model=values.get("model"),
             effort=values.get("effort"),
+            role_family_enabled=role_family_enabled,
         )
         temp = EPHEMERAL_DIR / "live" / ("." + name + ".md." + secrets.token_hex(4) + ".tmp")
         _write_exclusive(temp, profile, owned)
@@ -1719,7 +1735,7 @@ def claim_ephemeral_agent(
         won_claim = token
         _audit_update(row, "claimed")
         values = _recheck_policy(row, config, token)
-        finalize(name, token, values)
+        finalize(name, token, values, config.get("_role_family_enabled", False))
         # #1099 (provisional): the launch may run another CLI than ``provider``, so the MCP
         # helpers shape the delegated text the same way whichever one runs. The spec finalize
         # has just verified is read again strictly: if it changed or vanished since, the

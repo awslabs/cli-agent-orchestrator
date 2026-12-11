@@ -149,6 +149,9 @@ def get_ephemeral_settings() -> Dict[str, Any]:
     result["_decisions"] = settings.get("decisions")
     # child_may_delegate() reads its own key from the same block.
     result["_unknown_keys"] = sorted(set(block) - set(EPHEMERAL_DEFAULTS) - {"child_may_delegate"})
+    memory = settings.get("memory")
+    family = memory.get("role_family") if isinstance(memory, dict) else None
+    result["_role_family_enabled"] = isinstance(family, dict) and family.get("enabled") is True
     return result
 
 

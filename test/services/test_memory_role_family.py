@@ -8,6 +8,7 @@ import pytest
 
 from cli_agent_orchestrator.services import ephemeral_service, settings_service
 from cli_agent_orchestrator.services.memory_service import MemoryService
+from cli_agent_orchestrator.services.profile_validator import validate_frontmatter
 
 
 def _context(profile, session="first"):
@@ -193,3 +194,16 @@ def test_unknown_remote_ephemeral_keeps_profile_scope(create_store):
     create_store[4]["memory"] = {"role_family": {"enabled": True}}
     remote_name = "Ramones-check_logs-3f9a"
     assert MemoryService().resolve_scope_id("agent", _context(remote_name)) == remote_name
+
+
+def test_family_profile_validation_and_claim_prompt(create_store, monkeypatch):
+    assert validate_frontmatter({"name": "opted", "memory": {"family": "builder"}}) == []
+    assert any(
+        finding.severity == "error"
+        for finding in validate_frontmatter({"name": "opted", "memory": {"family": "BAD"}})
+    )
+    create_store[4]["memory"] = {"role_family": {"enabled": True}}
+    name = _helper(create_store, monkeypatch, family="builder")
+    ephemeral_service.claim_ephemeral_agent(name, {}, "abcd1234")
+    rendered = (create_store[2] / "ephemeral" / "live" / f"{name}.md").read_text(encoding="utf-8")
+    assert rendered.count("Your memory family is builder.") == 1
