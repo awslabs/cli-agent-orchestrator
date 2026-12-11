@@ -23,6 +23,10 @@ def test_remote_store_cannot_replace_approved_rule(client, tmp_path, monkeypatch
         "cli_agent_orchestrator.services.settings_service.get_memory_injection_v2_settings",
         lambda: {"note_rulings": ["deploy-review"]},
     )
+    monkeypatch.setattr(
+        "cli_agent_orchestrator.services.settings_service.get_approved_note_rulings",
+        lambda: ["deploy-review"],
+    )
     response = client.post(
         "/internal/memory/store",
         json={"content": "Remote replacement", "scope": "global", "key": "deploy-review"},
@@ -34,6 +38,9 @@ def test_remote_store_cannot_replace_approved_rule(client, tmp_path, monkeypatch
     )
     assert deletion.status_code == 400
     assert "approved standing rule" in deletion.text
+    public_deletion = client.delete("/memory/deploy-review?scope=global")
+    assert public_deletion.status_code == 400
+    assert "approved standing rule" in public_deletion.text
     assert (
         "Remote replacement"
         not in service.get_wiki_path("global", None, "deploy-review").read_text()
