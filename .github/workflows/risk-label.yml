@@ -1,0 +1,105 @@
+name: Risk Label
+
+# Applies the informational risk label (risk: low, risk: medium or risk: high)
+# that scripts/risk_label.py computes from the changed paths of each open pull
+# request. The label is information for reviewers. It is never a required
+# check. This workflow never approves, requests changes, comments, or adds a
+# check run or a commit status, and a high label does not fail it.
+#
+# Trust boundary:
+# - No pull_request, pull_request_target or workflow_run trigger. The workflow
+#   runs on a schedule and by manual dispatch from main, so its file, its
+#   scripts and its inputs come from main, never from a pull request. A fork
+#   cannot start it.
+# - Nothing from a pull request runs or is checked out. Each job checks out
+#   only the label scripts and CODEOWNERS from main. `classify` reads each
+#   pull request's changed files from the API as data and passes them to
+#   risk_label.py as JSON on stdin.
+# - Two jobs. `classify` has a read-only token. `apply` is the only job that
+#   can write. It receives only pull request numbers, head SHAs and one of the
+#   three label names, checks each, and adds or removes risk labels only.
+
+run-name: "Risk label (${{ github.event_name == 'workflow_dispatch' && inputs.pr || 'every open PR' }})"
+
+on:
+  schedule:
+    # Every 15 minutes, off the hour, when GitHub's scheduler is least loaded.
+    - cron: "7,22,37,52 * * * *"
+  workflow_dispatch:
+    inputs:
+      pr:
+        description: Number of one open pull request to label (empty labels every open pull request)
+        required: false
+        type: string
+        default: ""
+
+permissions: {}
+
+# One run at a time, so two runs never edit the labels of one pull request at
+# once. A run that starts while another runs waits; GitHub keeps one waiting.
+concurrency:
+  group: risk-label
+  cancel-in-progress: false
+
+jobs:
+  classify:
+    name: Classify the open pull requests
+    # Only on the upstream repository, and only from main.
+    if: github.repository == 'awslabs/cli-agent-orchestrator' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read # check out the label scripts and CODEOWNERS
+      pull-requests: read # list open pull requests and read their changed files
+    outputs:
+      labels: ${{ steps.classify.outputs.labels }}
+    steps:
+      - name: Check out the label scripts from main
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          path: trusted
+          persist-credentials: false
+          sparse-checkout: |
+            scripts/risk_label.py
+            scripts/risk_label_github.py
+            .github/CODEOWNERS
+          sparse-checkout-cone-mode: false
+
+      - name: Read the changed files and compute each label
+        id: classify
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ inputs.pr }}
+        run: >-
+          python3 trusted/scripts/risk_label_github.py classify
+          --repo "$GITHUB_REPOSITORY" --pr "$PR_NUMBER"
+          --script trusted/scripts/risk_label.py
+
+  apply:
+    name: Apply the risk labels
+    needs: classify
+    if: needs.classify.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read # check out the label script
+      pull-requests: write # add or remove a risk label (an issue write this permission allows)
+    steps:
+      - name: Check out the label script from main
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          path: trusted
+          persist-credentials: false
+          sparse-checkout: |
+            scripts/risk_label_github.py
+          sparse-checkout-cone-mode: false
+
+      - name: Replace the risk label of each pull request
+        env:
+          GH_TOKEN: ${{ github.token }}
+          LABELS: ${{ needs.classify.outputs.labels }}
+        run: >-
+          python3 trusted/scripts/risk_label_github.py apply
+          --repo "$GITHUB_REPOSITORY"
