@@ -377,6 +377,21 @@ class AgentProfile(BaseModel):
     # Step values are journaled in plaintext, so a param never holds a secret.
     params: Optional[Dict[str, ProfileParamDecl]] = None
 
+    @field_validator("memory", mode="before")
+    @classmethod
+    def _check_memory(cls, value: Any, info: ValidationInfo) -> Any:
+        if value is None:
+            return None
+        try:
+            return ProfileMemory.model_validate(value)
+        except ValueError:
+            logger.warning(
+                "agent profile %r: its memory block is ignored because it is not a valid "
+                "role family. Run 'cao profile validate' for details.",
+                info.data.get("name"),
+            )
+            return None
+
     @field_validator("params", mode="before")
     @classmethod
     def _check_params(cls, value: Any, info: ValidationInfo) -> Any:
