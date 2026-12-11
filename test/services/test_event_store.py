@@ -7,6 +7,89 @@ import pytest
 from cli_agent_orchestrator.utils.sqlite_connection import closing_transaction
 
 
+def test_payload_cap(tmp_path, monkeypatch):
+    from cli_agent_orchestrator.services import event_store
+
+    monkeypatch.setattr(event_store, "DATABASE_FILE", tmp_path / "limits.sqlite")
+    with pytest.raises(ValueError, match="size limit"):
+        event_store.append("session.ended", payload={"reason": "x" * 4096})
+
+
+def test_namespace_refusals():
+    from cli_agent_orchestrator.models.event_store import EventPayload, register_namespace
+
+    for name in ("store", "message", "audit", "not-valid"):
+        with pytest.raises(ValueError):
+            register_namespace(name, EventPayload)
+    with pytest.raises(ValueError):
+        register_namespace("valid", dict)
+
+
+def test_session_end_preread_failure_counts_gap(tmp_path, monkeypatch):
+    from cli_agent_orchestrator.clients import database
+    from cli_agent_orchestrator.services import event_store
+
+    monkeypatch.setattr(event_store, "DATABASE_FILE", tmp_path / "session.sqlite")
+    monkeypatch.setattr(database, "list_terminals_by_session", lambda name: [])
+    event_store.migrate()
+
+    def unavailable():
+        raise sqlite3.OperationalError("database is locked")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(event_store, "_connect", unavailable)
+        event_store.maybe_emit_session_ended("test", existed=True)
+    event_store.append("session.created", payload={})
+    assert "store.gap" in [event["kind"] for event in event_store.read()["events"]]
+
+
+def test_sweep_extreme_retention_still_enforces_row_limit(tmp_path, monkeypatch):
+    from cli_agent_orchestrator.services import event_store
+
+    monkeypatch.setattr(event_store, "DATABASE_FILE", tmp_path / "retention.sqlite")
+    for _ in range(3):
+        event_store.append("session.created", payload={})
+    assert event_store.sweep(retention_days=10**12, retention_max_rows=2) >= 1
+
+
+def test_event_settings_precedence_and_invalid_overrides(monkeypatch, caplog):
+    from cli_agent_orchestrator.services import settings_service
+
+    monkeypatch.setattr(
+        settings_service,
+        "_load",
+        lambda: {"events": {"enabled": False, "retention_days": 7, "retention_max_rows": 12}},
+    )
+    for name in settings_service.EVENT_ENV_VARS.values():
+        monkeypatch.delenv(name, raising=False)
+    assert settings_service.get_event_settings() == {
+        "enabled": False,
+        "retention_days": 7,
+        "retention_max_rows": 12,
+    }
+    monkeypatch.setenv("CAO_EVENTS_ENABLED", "1")
+    monkeypatch.setenv("CAO_EVENTS_RETENTION_DAYS", "9")
+    monkeypatch.setenv("CAO_EVENTS_RETENTION_MAX_ROWS", "24")
+    assert settings_service.get_event_settings() == {
+        "enabled": True,
+        "retention_days": 9,
+        "retention_max_rows": 24,
+    }
+    monkeypatch.setenv("CAO_EVENTS_ENABLED", "")
+    monkeypatch.setenv("CAO_EVENTS_RETENTION_DAYS", "invalid")
+    monkeypatch.setenv("CAO_EVENTS_RETENTION_MAX_ROWS", "")
+    assert settings_service.get_event_settings() == {
+        "enabled": False,
+        "retention_days": 7,
+        "retention_max_rows": 12,
+    }
+    assert "CAO_EVENTS_RETENTION_DAYS" in caplog.text
+    monkeypatch.setattr(settings_service, "_load", lambda: {})
+    for name in settings_service.EVENT_ENV_VARS.values():
+        monkeypatch.delenv(name, raising=False)
+    assert settings_service.get_event_settings() == settings_service.EVENT_DEFAULTS
+
+
 def test_append_cursor_filters_and_content_boundary(tmp_path, monkeypatch):
     from cli_agent_orchestrator.services import event_store
 

@@ -54,6 +54,57 @@ def test_queue_open_close_once_and_no_message_body(lifecycle_db):
         assert secret not in str(conn.execute("SELECT payload FROM cao_events").fetchall())
 
 
+def test_failed_attempts_distinguish_retry_and_final(lifecycle_db):
+    message = database.create_inbox_message("caller", "worker", "private")
+    database.record_delivery_failure(message.id, "private error", final=False)
+    database.record_delivery_failure(message.id, "private error", final=True)
+    failures = [
+        event for event in event_store.read()["events"] if event["kind"] == "message.failed"
+    ]
+    assert [event["payload"]["final"] for event in failures] == [False, True]
+    assert all("private error" not in str(event) for event in failures)
+
+
+def test_orphaned_pending_message_has_final_failure(lifecycle_db):
+    from datetime import datetime, timedelta, timezone
+
+    message = database.create_inbox_message("caller", "worker", "private")
+    assert database.delete_terminal("worker", end_reason="pane_closed")
+    with database.SessionLocal() as session:
+        session.query(database.InboxModel).filter_by(id=message.id).update(
+            {"created_at": datetime.now(timezone.utc) - timedelta(days=1)}
+        )
+        session.commit()
+    assert str(message.id) in database.fail_orphaned_pending_messages(min_age_seconds=60)
+    failures = [
+        event for event in event_store.read()["events"] if event["kind"] == "message.failed"
+    ]
+    assert failures[0]["payload"]["final"] is True
+
+
+def test_single_terminal_delete_emits_once(lifecycle_db):
+    assert database.delete_terminal("worker", end_reason="pane_closed")
+    assert not database.delete_terminal("worker", end_reason="pane_closed")
+    ended = [event for event in event_store.read()["events"] if event["kind"] == "terminal.ended"]
+    assert [(event["subject_id"], event["payload"]["reason"]) for event in ended] == [
+        ("worker", "pane_closed")
+    ]
+
+
+def test_closed_event_preread_failure_counts_gap(lifecycle_db, monkeypatch):
+    edge = database.create_delegation_edge("caller", "worker", EdgeSource.ASSIGN)
+    original = database.SessionLocal
+
+    def unavailable():
+        raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr(database, "SessionLocal", unavailable)
+    database._closed_event(edge.id, EdgeState.REPLIED)
+    monkeypatch.setattr(database, "SessionLocal", original)
+    event_store.append("session.created", payload={})
+    assert "store.gap" in [event["kind"] for event in event_store.read()["events"]]
+
+
 def test_event_write_failure_does_not_fail_queue(lifecycle_db, monkeypatch):
     def unavailable():
         raise sqlite3.OperationalError("database is locked")
