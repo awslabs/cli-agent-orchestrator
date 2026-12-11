@@ -356,21 +356,26 @@ entities) in list mode. Each entity has `entity_id`, `kind`, `label`,
 `entity_id`, `mentions` (bounded content-free hooks with `scope`, `scope_id`,
 `key`, `hook`, `origin`, `status`).
 In detail mode, `hook` equals the note key (not a content-derived excerpt like
-`memory_related`), `mention_count` is the full visible total, and `truncated=true`
-when the returned hooks are limited.
+`memory_related`), `mention_count` is the full visible total (only scanned rows
+when `partial=true`), and `truncated=true` when the returned hooks are limited.
 The caller's ordinary note-read policy is applied before counting or returning
 anything: two scopes mentioning the same entity cannot reveal each other's notes.
 A hidden entity and an absent entity both return `not_found`.
 For ordinary native notes, map work is linear in the selected index entries
 plus candidate mentions: each note's safe file path and parseability are checked
-before aggregation. The exact-key fallback runs off the event loop and cost
+before aggregation. The exact-key fallback runs off the event loop and took
 about 1.8 ms per note (about 18 seconds for 10,000 notes) in the author's
 harness. Remote calls have a 30-second client timeout: at that measured rate,
-about 16,000 notes could exhaust it. The fallback now stops at 25 seconds and
-returns `partial=true` with `scanned_rows` and `total_rows`, rather than
-continuing after a timeout. Partial counts and mentions cover only scanned rows;
-an empty partial detail result does not prove the entity is absent. Any migration
-receipt, an enabled vault config, enabled lifecycle checks or the curator role
+about 16,000 notes could exhaust it. The fallback has a 25-second deadline
+starting before the worker enters its thread pool, including any queue wait.
+It checks between mention rows and before each exact read, returning
+`partial=true` with `scanned_rows` and `total_rows` rather than continuing after
+the deadline. These fields count mention rows, not distinct notes; partial
+counts and mentions cover only scanned rows, and partial list results have no
+resolved `hub_key`. A single slow read cannot be interrupted and may still
+exceed the remote timeout. An empty partial detail result does not prove the
+entity is absent. Any migration receipt, an enabled vault config, enabled
+lifecycle checks or the curator role
 triggers that full per-note read policy instead of the ordinary native fast path.
 Even one migration receipt keeps the store on this slower path.
 Repair dry-run does not report entity projection drift; only repair apply
