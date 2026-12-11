@@ -57,14 +57,15 @@ def test_extraction_is_deterministic_and_restore_is_idempotent(
 ):
     _enable(monkeypatch)
     service = MemoryService(base_dir=tmp_path, db_engine=isolated_memory_db)
-    asyncio.run(
+    stored = asyncio.run(
         service.store(
             "PR #42 and issue #7; bare #8.",
             scope="global",
             key="synthetic",
-            tags="repo:sample/widgets,provider-import,42",
+            tags="repo:sample/widgets,planning,42",
         )
     )
+    assert "planning" in stored.tags.split(",")
     expected = {
         ("global", "synthetic", "pr:42"),
         ("global", "synthetic", "issue:7"),
@@ -76,7 +77,7 @@ def test_extraction_is_deterministic_and_restore_is_idempotent(
             "PR #42 and issue #7; bare #8.",
             scope="global",
             key="synthetic",
-            tags="repo:sample/widgets,provider-import,42",
+            tags="repo:sample/widgets,planning,42",
         )
     )
     assert _rows(isolated_memory_db) == expected

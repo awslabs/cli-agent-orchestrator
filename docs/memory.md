@@ -317,7 +317,7 @@ Entity IDs have the form `<kind>:<name>[@<qualifier>]`; supported kinds are
 `host`, `repo`, `tool`, `pr`, `issue`, `person`, `role`, and `episode`. Typed tags
 such as `repo:sample/widgets`, plus explicit `PR #42` and `issue #7` references,
 produce mentions (up to 64 distinct mentions per note). Numeric PR and issue IDs
-are canonicalized (`pr:042` becomes `pr:42`). Untyped tags such as `provider-import` and ambiguous `#42`
+are canonicalized (`pr:042` becomes `pr:42`). Untyped tags such as `planning` and ambiguous `#42`
 are ignored. IDs are bounded and reject path traversal and control characters.
 Only native Markdown notes contribute mentions: vault-backed notes are not
 indexed, and a native replica hidden by a vault mapping is neither indexed nor
