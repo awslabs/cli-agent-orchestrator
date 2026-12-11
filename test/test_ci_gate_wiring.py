@@ -129,6 +129,7 @@ def test_ci_gate_needs_every_other_ci_job():
     gate = jobs["ci-gate"]
     filtered = set(jobs["filtered-gate"]["needs"]) - {"changed-paths"}
     assert set(gate["needs"]) == set(jobs) - filtered - {"ci-gate"}
+    assert "e2e-mock" in gate["needs"]
     assert filtered == {
         job_id for job_id, job in jobs.items() if job.get("needs") == "changed-paths"
     }
@@ -138,6 +139,53 @@ def test_ci_gate_needs_every_other_ci_job():
     assert (
         len(jobs["filtered-gate"]["needs"]) <= 20
     ), "Put a new top-level CI job behind an intermediate gate so ci-gate's needs stays bounded and readable."
+
+
+def test_keyless_e2e_job_runs_on_every_pr_without_secrets():
+    workflow = yaml.safe_load(CI_WORKFLOW.read_text())
+    jobs = _ci_jobs()
+    job = jobs["e2e-mock"]
+    assert job["permissions"] == {"contents": "read"}
+    assert job["timeout-minutes"] >= 30
+    assert job["timeout-minutes"] > sum(step.get("timeout-minutes", 0) for step in job["steps"])
+    setup_uv = next(step for step in job["steps"] if step.get("name") == "Install uv")
+    uv_pins = {
+        step["uses"]
+        for other_job in jobs.values()
+        for step in other_job.get("steps", [])
+        if step.get("uses", "").startswith("astral-sh/setup-uv@")
+    }
+    assert uv_pins == {setup_uv["uses"]}
+    assert "if" not in job and "needs" not in job
+    runs = [step.get("run", "") for step in job["steps"]]
+    install_tmux = next(step for step in job["steps"] if step.get("name") == "Install tmux")
+    assert install_tmux["timeout-minutes"] == 5
+    assert install_tmux["run"] == (
+        "command -v tmux || {\n"
+        "  sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 update\n"
+        "  sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 install -y --no-install-recommends tmux\n"
+        "}\n"
+    )
+    sync = next(step for step in job["steps"] if step.get("name") == "Install dependencies")
+    assert sync["timeout-minutes"] >= 20
+    assert "uv sync --locked --all-extras --dev" in sync["run"]
+    assert any(
+        "-m e2e test/e2e/test_mock_cli_orchestration.py" in run and "-u PYTEST_ADDOPTS" in run
+        for run in runs
+    )
+    e2e = next(step for step in job["steps"] if step.get("name") == "Run keyless orchestration e2e")
+    assert e2e["env"]["CAO_MUST_RUN"] == "e2e-mock"
+    assert "CAO_MUST_RUN" not in e2e["run"]
+    assert "secrets" not in str(job)
+    assert "secrets" not in str(workflow.get("env", {}))
+    logs = next(
+        step for step in job["steps"] if step.get("name") == "Show cao-server log on failure"
+    )
+    assert logs["if"] == "failure() || cancelled()"
+    basetemp = '--basetemp="${RUNNER_TEMP}/cao-e2e-pytest"'
+    assert basetemp in e2e["run"]
+    assert '"${RUNNER_TEMP}/cao-e2e-pytest"' in logs["run"]
+    assert "*/cao_home_session*/server.log" in logs["run"]
 
 
 def _filtered_jobs_mapping() -> dict[str, str]:
