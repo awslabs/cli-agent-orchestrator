@@ -1290,7 +1290,7 @@ async def test_resume_refuses_cancel_while_final_journal_write_pending(
 
 
 @pytest.mark.asyncio
-async def test_resume_after_timeout_arm_overwrites_finished_cancel(monkeypatch: pytest.MonkeyPatch):
+async def test_resume_after_timeout_arm_wins_concurrent_cancel(monkeypatch: pytest.MonkeyPatch):
     from cli_agent_orchestrator.api import main as api_main
     from cli_agent_orchestrator.services import workflow_service
 
