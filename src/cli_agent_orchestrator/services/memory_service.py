@@ -6250,21 +6250,22 @@ class MemoryService:
             include_agent_scope=include_lessons,
         )
         if settings.get("note_rulings", []):
-            ruling_candidates: list[Memory] = []
-            self.get_memory_context(
-                terminal_context,
-                collector=ruling_candidates,
-                candidate_limit=256,
-                include_agent_scope=False,
-            )
-            collected.extend(
-                memory
-                for memory in ruling_candidates
-                if memory.scope == "global"
-                and memory.kind == "ruling"
-                and memory.source_kind == "native"
-                and memory.key in settings["note_rulings"]
-            )
+            for key in settings["note_rulings"]:
+                topic = self.get_wiki_path("global", None, key)
+                if not topic.is_file():
+                    continue
+                memory = self._parse_wiki_file(
+                    topic,
+                    topic.read_text(encoding="utf-8"),
+                    {"key": key, "scope": "global", "scope_id": None},
+                )
+                if (
+                    memory is not None
+                    and memory.scope == "global"
+                    and memory.kind == "ruling"
+                    and memory.source_kind == "native"
+                ):
+                    collected.append(memory)
 
         def enrich(memories: list[Memory]) -> None:
             identities = {

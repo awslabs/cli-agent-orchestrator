@@ -285,6 +285,13 @@ def test_approved_key_only_pins_global_scope(service, tmp_path, monkeypatch):
     assert "Project shadow" not in rules
 
 
+def test_approved_ruling_is_pinned_beyond_global_candidate_limit(service, tmp_path, monkeypatch):
+    asyncio.run(service.store("Old standing decision", scope="global", key="old-rule", kind="ruling"))
+    for index in range(257):
+        asyncio.run(service.store(f"New note {index}", scope="global", key=f"recent-{index}"))
+    assert "Old standing decision" in _approved_rules(service, tmp_path, monkeypatch, ["old-rule"])
+
+
 def test_approved_keys_pin_agent_ruling_only_while_listed(service, tmp_path, monkeypatch):
     asyncio.run(
         service.store(
