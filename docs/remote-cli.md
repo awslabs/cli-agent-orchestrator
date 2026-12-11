@@ -1,8 +1,9 @@
 # Remote CLI reference
 
-`cao remote` stores local registrations for experimental Remote CAO boxes and
-checks laptop and remote prerequisites. It never creates cloud resources or
-changes a registered box during a check. The SSH stage uses the user's SSH
+`cao remote` stores local registrations for experimental Remote CAO boxes,
+checks laptop and remote prerequisites, and offers consent-gated `connect` setup.
+It never creates cloud resources or changes a registered box during a check.
+The SSH stage uses the user's SSH
 configuration, which can open SSM sessions (up to three during a full check).
 `check` always uses the SSH host `cao-<box>`; with the guide's `Host cao-box`
 configuration, register the box as `box`.
@@ -15,6 +16,7 @@ cao remote add box \
 cao remote list
 cao remote check box
 cao remote check box --json
+cao remote connect box
 cao remote remove box
 ```
 
@@ -42,31 +44,41 @@ entries in `~/.ssh/config`. A pin is the box's trusted host key in
 `~/.ssh/cao_known_hosts`. Fail closed means malformed markers stop setup rather
 than risking edits to unrelated SSH entries.
 
-`cao remote connect <box>` first prints the same checks as `check`, then asks
-before it runs AWS SSO login, creates a missing SSH key, writes CAO-owned SSH
-config blocks, or pins a host key obtained through SSM. The shared dashboard host
-inherits the same pinned key, CAO known-hosts file and `ForwardAgent no` setting;
-managed blocks precede the user's `Host` and `Match` entries. Malformed markers
-fail closed without modifying the config. `--yes` accepts those
-prompts; `--no-attach` stops after setup and prints the attach and dashboard
-commands. A changed pinned host key stops safely; verify it and use `--rekey`
-to replace it. `connect` never changes text outside its marked SSH blocks and
-does not alter the user's normal `known_hosts`. If an existing box rejects the
-key, it prints the exact `box-settings.env` line needed for manual setup,
-then can install that public key through SSM after confirmation. The remote
-script runs as the box user and appends an absent key only.
-If an existing SSH entry resolves to a different user from the registration,
-connect stops before writing the config or pin. Register with the matching
-`--user`, fix the registration, or fix the `Host cao-<box>` entry in
-`~/.ssh/config`. If the SSH probe or key installation fails or you decline
-installation after writing, connect restores only the config and pin it wrote,
-unless another process has changed them. A public key already installed on the
-box stays in `authorized_keys`. If SSH works but a final remote health or
-version check fails, connect keeps the working SSH config and pin.
+`--yes` accepts setup prompts; `--no-attach` stops after setup and prints the
+attach and dashboard commands. Before setup, malformed markers fail closed
+without modifying the config. If an existing SSH entry resolves to a different
+user from the registration, connect stops before writing the config or pin:
+register with the matching `--user`, fix the registration, or fix the
+`Host cao-<box>` entry in `~/.ssh/config`.
+
+1. `cao remote connect <box>` prints the same checks as `check`.
+2. If AWS SSO login is needed, it asks before logging in.
+3. If the SSH key is missing, it asks before creating one.
+4. It asks before writing CAO-owned SSH config blocks or pinning a host key
+   obtained through SSM. Managed blocks precede the user's `Host` and `Match`
+   entries; the shared dashboard host inherits the pinned key, CAO known-hosts
+   file and `ForwardAgent no` setting. Connect changes no text outside its
+   marked blocks and does not alter the user's normal `known_hosts`.
+5. It probes SSH. If the box rejects the key, it prints the exact
+   `box-settings.env` line for manual setup, then offers to install that public
+   key through SSM. The remote script runs as the box user and appends only an
+   absent key. It checks remote version and health after SSH succeeds.
+6. It attaches, or prints the attach and dashboard commands with `--no-attach`.
+
+If it fails:
+
+- A changed pinned host key stops setup: verify it and use `--rekey` to replace it.
+- If the SSH probe or key installation fails, or installation is declined after
+  writing, connect restores only the config and pin it wrote unless another
+  process changed them. A key already installed on the box stays in
+  `authorized_keys`.
+- If SSH works but the final remote health or version check fails, connect
+  keeps the working SSH config and pin.
 
 The first connect and an explicit `--rekey` read the box's host key through SSM
-Run Command; the AWS profile needs `ssm:SendCommand`,
-`ssm:GetCommandInvocation`, and `ssm:CancelCommand` for those actions. When a
+Run Command; public-key installation also uses Run Command. The AWS profile
+needs `ssm:SendCommand`, `ssm:GetCommandInvocation`, and `ssm:CancelCommand`
+for both the host-key read and public-key installation. When a
 valid pin already exists, connect uses it without running a root host-key read
 unless `--rekey` is set.
 Managed SSH hosts disable `UpdateHostKeys` so OpenSSH cannot add other keys
@@ -80,7 +92,7 @@ The key files are `~/.ssh/cao-<box>_ed25519` and
 `cao remote remove <box>` unregisters the box. If its managed SSH blocks or
 CAO host-key entry exist, it first offers to remove only those entries; `--yes`
 accepts that cleanup. A corrupt registration can still be removed by its valid
-name. SSH cleanup is skipped for corrupt registrations without a warning.
+name. Removal of a corrupt registration warns that SSH cleanup was skipped.
 Inspect the marker lines in `~/.ssh/config`, `~/.ssh/cao_known_hosts`, the CAO
 key files and `config.cao-backup` next to the config file or its symlink target
 manually. Declining SSH cleanup leaves the registration in place.
