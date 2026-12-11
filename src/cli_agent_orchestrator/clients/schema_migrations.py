@@ -323,6 +323,13 @@ def _migration_skip_active() -> bool:
 
 
 def require_writable(connection: sqlite3.Connection, path: Path) -> None:
+    try:
+        _require_writable(connection, path)
+    except sqlite3.DatabaseError as error:
+        raise _schema_read_error(error, path) from error
+
+
+def _require_writable(connection: sqlite3.Connection, path: Path) -> None:
     if _migration_skip_active():
         return
     record = connection.execute(
@@ -375,8 +382,11 @@ def require_writable_path(path: Path | None = None) -> None:
     path = Path(path if path is not None else constants.DATABASE_FILE)
     if not path.is_file():
         return
-    with closing(sqlite3.connect(f"{path.resolve().as_uri()}?mode=rw", uri=True)) as connection:
-        require_writable(connection, path)
+    try:
+        with closing(sqlite3.connect(f"{path.resolve().as_uri()}?mode=rw", uri=True)) as connection:
+            require_writable(connection, path)
+    except sqlite3.DatabaseError as error:
+        raise _schema_read_error(error, path) from error
 
 
 def connect_checked(path: Path | str | None = None) -> sqlite3.Connection:

@@ -11,10 +11,14 @@ from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
 
 import pytest
+from click.testing import CliRunner
 from sqlalchemy import create_engine, text
 
 from cli_agent_orchestrator import constants
+from cli_agent_orchestrator.cli.commands.decisions import decisions
+from cli_agent_orchestrator.cli.commands.schedule import schedule
 from cli_agent_orchestrator.clients import database, schema_migrations
+from cli_agent_orchestrator.decisions import operator
 from cli_agent_orchestrator.services import (
     approval_store,
     memory_gateway,
@@ -24,6 +28,39 @@ from cli_agent_orchestrator.services import (
 )
 from cli_agent_orchestrator.services.memory_reconciliation import MemoryReconciliationService
 from cli_agent_orchestrator.services.memory_service import MemoryService
+
+
+@pytest.mark.parametrize("database_shape", ["not-sqlite", "missing-columns"])
+def test_corrupt_schema_refuses_schedule_decisions_and_operator(
+    tmp_path, monkeypatch, database_shape
+):
+    home = tmp_path / "cao"
+    path = home / "db" / "cli-agent-orchestrator.db"
+    path.parent.mkdir(parents=True)
+    monkeypatch.setenv("CAO_HOME_DIR", str(home))
+    monkeypatch.setattr(constants, "DATABASE_FILE", path)
+    if database_shape == "not-sqlite":
+        path.write_bytes(b"not a sqlite database")
+    else:
+        with sqlite3.connect(path) as connection:
+            connection.execute("CREATE TABLE cao_schema_migrations (version INTEGER)")
+
+    runner = CliRunner()
+    for command, args in (
+        (schedule, ["list"]),
+        (decisions, ["list"]),
+        (decisions, ["purge", "--all"]),
+    ):
+        result = runner.invoke(command, args)
+        assert result.exit_code != 0
+        assert "restore a known-good backup (see docs/updating.md)" in result.output
+        assert "Traceback" not in result.output
+
+    for operation in (operator.records, lambda: operator.purge(all_records=True)):
+        with pytest.raises(
+            schema_migrations.UnrecognisedSchemaError, match="restore a known-good backup"
+        ):
+            operation()
 
 
 @pytest.fixture
@@ -313,7 +350,7 @@ def test_guard_refuses_future_schema_and_preserves_sqlite_errors(versioned_db, m
             "_check_record_rows",
             lambda rows: (_ for _ in ()).throw(sqlite3.OperationalError("test read failure")),
         )
-        with pytest.raises(sqlite3.OperationalError, match="test read failure"):
+        with pytest.raises(schema_migrations.SchemaRetryableError, match="test read failure"):
             schema_migrations.require_writable(connection, versioned_db)
 
 
