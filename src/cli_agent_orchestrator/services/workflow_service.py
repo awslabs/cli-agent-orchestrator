@@ -1346,6 +1346,87 @@ def _plain_next(step: WorkflowStep) -> Optional[str]:
     return None if isinstance(step.next, list) else step.next
 
 
+def _unusable_kept_answers(record: RunRecord, condition_failed: Set[str]) -> List[str]:
+    """The kept steps whose answers stopped a step from deciding.
+
+    Resume keeps every ``COMPLETED`` and ``COMPLETED_UNVALIDATED`` step and runs the
+    rest again. ``condition_failed`` holds the steps that failed on a ``when`` or a
+    ``next`` case (error kind ``condition``). When the comparison that stopped such a
+    step reads a kept answer that ``_decide_comparison`` still fails (never validated,
+    missing the field, or not matching its step's ``output_schema``), that answer would
+    fail it the same way on every resume, with no agent call. Those answering steps run
+    again. Only the comparison that really stopped the step counts: a ``next`` case list
+    is read in order, as ``_choose_next`` reads it, up to the first case that fails. So
+    an answer only a later case, or a step the run never reached, reads is kept. A step
+    that decides on its own answer runs again anyway, so it is not listed.
+    """
+    kept = (StepState.COMPLETED, StepState.COMPLETED_UNVALIDATED)
+    unusable: List[str] = []
+
+    def _source_of(step_id: str, text: str, what: str) -> Optional[str]:
+        """``None`` when the comparison holds or skips, else the step that stopped it."""
+        condition = parse_condition(text)
+        if condition is None:
+            return None
+        decision, _ = _decide_comparison(record, step_id, text, what)
+        if decision != "fail":
+            return None
+        return condition.step_id
+
+    for step in record.spec.steps:
+        if step.id not in condition_failed:
+            continue
+        source: Optional[str] = None
+        if step.when:
+            source = _source_of(step.id, step.when, "when")
+        elif isinstance(step.next, list):
+            for number, case in enumerate(step.next, start=1):
+                if case.when is None:
+                    break  # the else: the decision did not stop on a case
+                condition = parse_condition(case.when)
+                decision, _ = _decide_comparison(record, step.id, case.when, f"next case {number}")
+                if decision == "run":
+                    break
+                if decision == "fail":
+                    source = condition.step_id if condition is not None else None
+                    break
+        if source is None or source == step.id or source in unusable:
+            continue
+        named = record.step_states.get(source)
+        if named is not None and named.state in kept:
+            unusable.append(source)
+    return unusable
+
+
+def _kept_steps_built_on(record: RunRecord, rerun: Set[str]) -> Set[str]:
+    """The kept steps that used the answer of a step in ``rerun``, followed through.
+
+    A kept step whose prompt or ``when`` read such an answer was built from the answer
+    resume throws away, so it runs again too, and so does a kept step that read one of
+    those. A ``next`` case is not counted: resume decides every kept step's ``next``
+    again from the answers it then has. Every reference points up the list, so one pass
+    in list order follows the whole chain.
+    """
+    kept = (StepState.COMPLETED, StepState.COMPLETED_UNVALIDATED)
+    stale = set(rerun)
+    built_on: Set[str] = set()
+    for step in record.spec.steps:
+        if step.id in stale or record.step_states[step.id].state not in kept:
+            continue
+        reads = {
+            ref.group(1)
+            for match in _PLACEHOLDER_RE.finditer(step.prompt)
+            if (ref := _STEP_REF_RE.match(match.group(1).strip())) is not None
+        }
+        condition = parse_condition(step.when) if step.when else None
+        if condition is not None:
+            reads.add(condition.step_id)
+        if reads & stale:
+            stale.add(step.id)
+            built_on.add(step.id)
+    return built_on
+
+
 def _choose_next(record: RunRecord, step: WorkflowStep) -> Tuple[bool, Optional[str], str]:
     """Where the run goes after ``step``: ``(ok, target, reason)``.
 
@@ -1949,6 +2030,7 @@ def _rebuild_record_from_journal(run_id: str) -> Optional[RunRecord]:
                 attempts=srow.attempts,
                 output=_record_from_json(srow.output_json),
                 error=srow.error,
+                error_kind=srow.error_kind,
             )
         except ValueError as e:
             # Unknown ``state`` value etc. — one bad row must never abort the
@@ -2173,7 +2255,9 @@ async def resume_from_last_completed(
        ``ResumeCorruptError`` (-> 422).
     6. Rebuild the ``RunRecord`` cache (§2, seeds all steps), then apply the Q3=A
        skip/re-run boundary (B4-BR-9): keep ``COMPLETED``/``COMPLETED_UNVALIDATED``
-       (output reused for templating), UNCONDITIONALLY reset every other state to
+       (output reused for templating), except a kept step whose answer a condition of
+       a re-run step cannot use (``_unusable_kept_answers``), and
+       UNCONDITIONALLY reset every other state to
        ``PENDING`` (attempts=0, terminal_id=None, error=None, reprompted=False) so
        the failed step + its halted successors re-run with a fresh terminal
        (B4-BR-10). Those steps' journaled ``result_json`` and ``terminal_id`` are
@@ -2238,16 +2322,31 @@ async def resume_from_last_completed(
         # corrupt inputs_json) — surface as unknown rather than resuming garbage.
         raise KeyError(f"unknown run_id '{run_id}'")
     reset_step_ids: List[str] = []
+    # Decided before the reset, against the states as journaled.
+    condition_failed = {
+        st.step_id
+        for st in record.step_states.values()
+        if st.state == StepState.FAILED and st.error_kind == "condition"
+    }
+    rerun_kept = set(_unusable_kept_answers(record, condition_failed))
+    rerun_kept |= _kept_steps_built_on(record, rerun_kept)
     for st in record.step_states.values():
-        if st.state in (StepState.COMPLETED, StepState.COMPLETED_UNVALIDATED):
+        if (
+            st.state in (StepState.COMPLETED, StepState.COMPLETED_UNVALIDATED)
+            and st.step_id not in rerun_kept
+        ):
             continue  # keep done; output reused for {{steps.<id>.output.<field>}}
         st.state = StepState.PENDING
         st.attempts = 0
         st.reprompted = False
         st.terminal_id = None  # fresh terminal on re-run (B4-BR-10)
         st.error = None
+        st.error_kind = None
         st.output = None
         st.last_message = None
+        # The in-memory store is keyed by step, not attempt. Left in place, a re-run that
+        # returns nothing would read the previous attempt's answer as its own.
+        step_output_store.delete(run_id, st.step_id)
         reset_step_ids.append(st.step_id)
 
     # Re-open the run and re-register the rebuilt record as the live cache.

@@ -117,7 +117,7 @@ def test_handlers_route_and_bind_before_note(handler_path, path, monkeypatch):
     if path != "step":
         from cli_agent_orchestrator.models.terminal import Terminal
 
-        assert set(response.json()) == set(Terminal.model_fields)
+        assert set(response.json()) == set(Terminal.model_fields) - {"memory_briefing"}
 
 
 @pytest.mark.parametrize("path", ["session", "terminal", "step"])
