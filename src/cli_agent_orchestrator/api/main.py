@@ -7443,6 +7443,11 @@ async def approve_workflow_plan_endpoint(
     try:
         await asyncio.to_thread(approval_store.grant, plan_id, approved_by)
         recorded = await asyncio.to_thread(approval_store.get_approval, plan_id)
+    except SchemaError as error:
+        logger.error("workflow plan approval: grant for %s refused: %s", plan_id, error)
+        raise HTTPException(
+            status_code=503, detail=f"could not record approval: {error}"
+        ) from error
     except Exception as e:  # noqa: BLE001 — surfaced, never swallowed into a false success
         logger.error("workflow plan approval: grant for %s failed: %s", plan_id, e)
         raise HTTPException(status_code=500, detail=f"could not record approval: {e}")
