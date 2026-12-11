@@ -417,6 +417,7 @@ class CreateTerminalBody(_CreateMessageBody):
     description: Optional[str] = None
     delegation_message: Optional[str] = Field(default=None, min_length=1)
     delegation_kind: Optional[Literal["handoff"]] = None
+    memory_pack: Optional[dict] = None
 
     @model_validator(mode="after")
     def validate_delegation(self) -> "CreateTerminalBody":
@@ -574,6 +575,7 @@ class CreateSessionBody(_CreateMessageBody):
 
     delegation_message: Optional[str] = Field(default=None, min_length=1)
     delegation_kind: Optional[Literal["handoff"]] = None
+    memory_pack: Optional[dict] = None
 
     @model_validator(mode="after")
     def validate_delegation(self) -> "CreateSessionBody":
@@ -871,6 +873,7 @@ class RunStepRequest(BaseModel):
 
     delegation_message: Optional[str] = Field(default=None, min_length=1)
     orchestration_type: Optional[Literal["handoff"]] = None
+    memory_pack: Optional[dict] = None
 
     @model_validator(mode="after")
     def validate_delegation(self) -> "RunStepRequest":
@@ -896,6 +899,7 @@ class RunStepResponse(BaseModel):
         ),
     )
     last_message: str
+    memory_briefing: Optional[dict] = Field(default=None, exclude_if=lambda value: value is None)
     status: str
     torn_down: bool = Field(
         default=False,
@@ -4978,6 +4982,11 @@ async def create_session(
     """
     initial_message = body.initial_message if body else None
     initial_message_orchestration_type = None
+    if body and body.memory_pack is not None:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="memory_pack is only supported on local assign and handoff",
+        )
     # Structural caps on group/metadata (call-me-ram, PR #433 review) are
     # enforced by CreateSessionBody's own field_validators above — invalid
     # values fail Pydantic body parsing and FastAPI returns 422 automatically,
@@ -5484,6 +5493,13 @@ async def create_terminal_in_session(
         allowed_tools_list = allowed_tools.split(",") if allowed_tools else None
 
         initial_message = body.initial_message if body else None
+        if body and body.memory_pack is not None:
+            from cli_agent_orchestrator.services.memory_briefing import check_memory_pack
+
+            try:
+                check_memory_pack(body.memory_pack)
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from None
 
         # The initial-message payload is only delivered on the deferred-init
         # path; create_terminal() ignores it otherwise. Reject it explicitly
@@ -5568,6 +5584,7 @@ async def create_terminal_in_session(
             defer_init=defer_init,
             initial_message=initial_message,
             initial_message_orchestration_type=orch_type,
+            memory_pack=body.memory_pack if body else None,
             description=body.description if body else None,
             engine=engine,
             model=model,
@@ -6579,6 +6596,17 @@ async def run_step(
     a ``job_id`` behave exactly as before (no persistence overhead).
     """
     job_id = body.job_id  # None when the caller omits it (backward-compatible)
+    if body.memory_pack is not None and body.reuse_terminal_id is not None:
+        raise HTTPException(
+            status_code=400, detail="memory_pack cannot be combined with reuse_terminal_id"
+        )
+    if body.memory_pack is not None:
+        from cli_agent_orchestrator.services.memory_briefing import check_memory_pack
+
+        try:
+            check_memory_pack(body.memory_pack)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from None
 
     # BR-31: for a script-tier run-step call, record the live terminal into the
     # shared ScriptRunRecord's step_states as soon as it exists, so U4's orphan sweep
@@ -6916,6 +6944,7 @@ async def run_step(
             provider=body.provider,
             agent=body.agent,
             prompt=body.prompt,
+            memory_pack=body.memory_pack,
             description=body.description,
             session_name=body.session_name,
             reuse_terminal_id=body.reuse_terminal_id,
@@ -6976,6 +7005,7 @@ async def run_step(
             status=response_status,
             # False for a kept worker: it was not torn down (#1203 / #1225).
             torn_down=result.torn_down,
+            memory_briefing=result.memory_briefing,
             kept_until=keep_outcome.kept_until if keep_outcome.kept else None,
             keep_note=keep_outcome.note,
         )
@@ -7723,6 +7753,7 @@ _background_drives: "set[asyncio.Task]" = set()
 # import time, which is not necessarily the loop the app runs on (notably under
 # TestClient, which creates a fresh loop per client).
 _drive_semaphore: "Optional[asyncio.Semaphore]" = None
+_QUEUED_CLAIM_WAIT_SECONDS = 30.0
 
 
 def _get_drive_semaphore() -> asyncio.Semaphore:
@@ -7822,6 +7853,10 @@ async def _run_in_background(
             settled = workflow_journal.settle_run_state_if_running(
                 run_id, RunState.FAILED.value, workflow_service._now()
             )
+            active_record = workflow_service.run_registry.get(run_id)
+            if settled and active_record is record and active_record is not None:
+                active_record.state = RunState.FAILED
+                active_record.finished_at = workflow_service._now()
             if not settled:
                 # BR-2b: the engine already settled this row. Logged explicitly —
                 # an unobservable no-op is indistinguishable from a broken guard
@@ -7840,14 +7875,71 @@ async def _run_in_background(
                 exc_info=True,
             )
 
+    queued_generation = record.generation if tier == "script" else None
     try:
         async with _get_drive_semaphore():
             if tier == "yaml":
                 await workflow_service.start_run_prepared(record)
             else:
+                script_record = cast(script_runner.ScriptRunRecord, record)
+                claim_deadline = asyncio.get_running_loop().time() + _QUEUED_CLAIM_WAIT_SECONDS
+                # No await may intervene from the claim loop's final check to the prepared drive's add.
+                while (
+                    run_id in workflow_service._active_drives
+                    and workflow_service.run_registry.get(run_id) is record
+                    and script_record.generation == queued_generation
+                    and script_record.state == RunState.RUNNING
+                    and not script_record.cancelled
+                ):
+                    if asyncio.get_running_loop().time() >= claim_deadline:
+                        logger.warning(
+                            "background workflow run '%s' resume claim wait timed out; "
+                            "releasing background capacity without settling the run",
+                            run_id,
+                        )
+                        return
+                    await asyncio.sleep(0.05)
+                try:
+                    row = workflow_journal.get_run(run_id)
+                except Exception:  # noqa: BLE001 — a transient read must not lose an admitted run
+                    logger.warning(
+                        "background workflow run '%s' journal recheck failed", run_id, exc_info=True
+                    )
+                    row = None
+                    journal_unavailable = True
+                else:
+                    journal_unavailable = False
+                # A queued cancel or resume can supersede this attempt before capacity frees (#745).
+                if record.cancelled:
+                    reason = "cancelled"
+                elif record.state != RunState.RUNNING:
+                    reason = "record no longer running"
+                elif record.generation != queued_generation:
+                    reason = "generation superseded"
+                elif workflow_service.run_registry.get(run_id) is not record:
+                    reason = "record superseded"
+                elif run_id in workflow_service._active_drives:
+                    reason = "resume already driving"
+                elif not journal_unavailable and (
+                    row is None or row.state != RunState.RUNNING.value
+                ):
+                    reason = "journal row no longer running"
+                elif (
+                    not journal_unavailable
+                    and row is not None
+                    and row.generation != queued_generation
+                ):
+                    reason = "journal generation superseded"
+                else:
+                    reason = None
+                if reason is not None:
+                    logger.info(
+                        "background workflow run '%s' skipped queued spawn: %s", run_id, reason
+                    )
+                    return
                 env = script_runner.build_env(run_id, "1", inputs)
                 await script_runner.run_script_workflow_prepared(
-                    record,
+                    cast(script_runner.ScriptRunRecord, record),
                     source=spec.source,
                     env=env,
                     working_directory=working_directory,
@@ -11912,6 +12004,8 @@ class InternalMemoryForgetRequest(BaseModel):
 class InternalMemoryInjectionRequest(BaseModel):
     terminal_context: InternalMemoryContext
     budget_chars: int = Field(default=3000, ge=0, le=20000)
+    mode: str = Field(default="v1", pattern="^(v1|v2)$")
+    task_description: str = Field(default="", max_length=1000)
 
 
 @app.post("/internal/memory/store")
@@ -12145,10 +12239,12 @@ async def internal_memory_context(
 ) -> Dict[str, str]:
     """Build the startup memory block for a terminal owned by another node."""
     _require_memory_enabled()
-    context = _get_memory_service().get_memory_context(
-        body.terminal_context.model_dump(exclude_none=True),
-        budget_chars=body.budget_chars,
-    )
+    service = _get_memory_service()
+    terminal_context = body.terminal_context.model_dump(exclude_none=True)
+    if body.mode == "v2":
+        context = service.get_memory_context_v2(terminal_context, body.task_description)
+    else:
+        context = service.get_memory_context(terminal_context, budget_chars=body.budget_chars)
     return {"context": context}
 
 

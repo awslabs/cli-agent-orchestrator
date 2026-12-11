@@ -637,7 +637,7 @@ These are the issue's acceptance checks.
 | No open ports | `aws ec2 describe-security-groups --group-ids <sg-id> --query 'SecurityGroups[].IpPermissions'` prints `[[]]` (or only 22 from your `/32`). On the box, `ss -ltn` shows `127.0.0.1:9889` and no `0.0.0.0:9889`. |
 | Backups restore | `restore.sh --drill` says `integrity_check ok`. `restore.sh --live` brings `/health` back. |
 | Telegram | A prompt sent to the box's bot reaches the agent, and the reply comes back. |
-| No secrets in panes | In a pane started by herdr, run `env \| cut -d= -f1 \| sort`. That prints **names only**; never run a bare `env`. None of the names should be a token, key or secret. |
+| No secrets in panes | In a pane started by herdr, run `awk 'BEGIN { for (key in ENVIRON) print key }' \| sort`. That prints **names only**; never run a bare `env`. None of the names should be a token, key or secret. |
 
 ## FAQ
 

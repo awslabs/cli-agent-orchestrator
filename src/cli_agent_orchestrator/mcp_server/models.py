@@ -1,6 +1,6 @@
 """MCP server models."""
 
-from typing import Optional
+from typing import Any, Optional
 
 from pydantic import BaseModel, Field
 
@@ -23,6 +23,9 @@ class HandoffResult(BaseModel):
         ),
     )
     output: Optional[str] = Field(None, description="The output from the target agent")
+    memory_briefing: Optional[dict[str, Any]] = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     terminal_id: Optional[str] = Field(None, description="The terminal ID used for the handoff")
     # Async-retrieval fields (issue #447). Present only when the transport timed
     # out before the result arrived — absent (None) on the normal synchronous path.

@@ -112,6 +112,164 @@ class TestListSessions:
 
 
 class TestStatus:
+    @pytest.mark.parametrize("ephemeral", [True, False, None])
+    @patch("cli_agent_orchestrator.cli.commands.session.api_http.get")
+    def test_status_specific_terminal_ephemeral_marker(self, mock_get, runner, ephemeral):
+        terminal = {
+            "id": "ephe1234",
+            "agent_profile": "reviewer",
+            "provider": "kiro_cli",
+            "status": "idle",
+        }
+        if ephemeral is not None:
+            terminal["ephemeral"] = ephemeral
+        mock_get.side_effect = [
+            MagicMock(status_code=200, json=lambda: terminal),
+            MagicMock(status_code=200, json=lambda: {"output": None}),
+        ]
+
+        result = runner.invoke(session, ["status", "cao-test", "--terminal", "ephe1234"])
+
+        assert result.exit_code == 0, result.output
+        assert ("Ephemeral: yes" in result.output) is (ephemeral is True)
+
+    @patch("cli_agent_orchestrator.cli.commands.session.api_http.get")
+    def test_status_ephemeral_and_kept_until_column_layout(self, mock_get, runner):
+        terminals = [
+            {"id": "cond1234"},
+            {"id": "ephe1234"},
+            {"id": "inst1234"},
+        ]
+        details = [
+            {
+                "id": "cond1234",
+                "agent_profile": "conductor",
+                "provider": "kiro_cli",
+                "status": "idle",
+            },
+            {
+                "id": "ephe1234",
+                "agent_profile": "reviewer",
+                "provider": "kiro_cli",
+                "status": "idle",
+                "ephemeral": True,
+            },
+            {
+                "id": "inst1234",
+                "agent_profile": "developer",
+                "provider": "kiro_cli",
+                "status": "idle",
+                "ephemeral": False,
+                "kept_until": "2026-12-10T12:30:00Z",
+            },
+        ]
+        mock_get.side_effect = [
+            MagicMock(status_code=200, json=lambda: terminals),
+            *(MagicMock(status_code=200, json=lambda detail=detail: detail) for detail in details),
+            MagicMock(status_code=200, json=lambda: {"output": None}),
+        ]
+
+        result = runner.invoke(session, ["status", "cao-test", "--workers"])
+
+        assert result.exit_code == 0, result.output
+        assert result.output.splitlines()[-4:] == [
+            f"{'ID':<12} {'AGENT':<20} {'PROVIDER':<15} {'MODEL':<20} {'HONORED':<8} {'STATUS':<15} {'EPHEMERAL':<9} {'KEPT UNTIL':<20}",
+            "-" * 126,
+            f"{'ephe1234':<12} {'reviewer':<20} {'kiro_cli':<15} {'unknown':<20} {'unknown':<8} {'idle':<15} {'yes':<9} {'-':<20}",
+            f"{'inst1234':<12} {'developer':<20} {'kiro_cli':<15} {'unknown':<20} {'unknown':<8} {'idle':<15} {'':<9} {'2026-12-10 12:30 UTC':<20}",
+        ]
+
+    @patch("cli_agent_orchestrator.cli.commands.session.api_http.get")
+    def test_status_ephemeral_workers(self, mock_get, runner):
+        terminals = [
+            {"id": "cond1234"},
+            {"id": "ephe1234"},
+            {"id": "inst1234"},
+            {"id": "old12345"},
+        ]
+        details = [
+            {
+                "id": "cond1234",
+                "agent_profile": "conductor",
+                "provider": "kiro_cli",
+                "status": "idle",
+            },
+            {
+                "id": "ephe1234",
+                "agent_profile": "reviewer",
+                "provider": "kiro_cli",
+                "status": "idle",
+                "ephemeral": True,
+            },
+            {
+                "id": "inst1234",
+                "agent_profile": "developer",
+                "provider": "kiro_cli",
+                "status": "idle",
+                "ephemeral": False,
+            },
+            {
+                "id": "old12345",
+                "agent_profile": "legacy",
+                "provider": "kiro_cli",
+                "status": "idle",
+            },
+        ]
+        mock_get.side_effect = [
+            MagicMock(status_code=200, json=lambda: terminals),
+            *(MagicMock(status_code=200, json=lambda detail=detail: detail) for detail in details),
+            MagicMock(status_code=200, json=lambda: {"output": None}),
+        ]
+        table = runner.invoke(session, ["status", "cao-test", "--workers"])
+        assert table.exit_code == 0, table.output
+        assert "EPHEMERAL" in table.output
+        assert "yes" in next(line for line in table.output.splitlines() if "ephe1234" in line)
+        assert "yes" not in next(line for line in table.output.splitlines() if "inst1234" in line)
+
+        mock_get.side_effect = [
+            MagicMock(status_code=200, json=lambda: terminals),
+            *(MagicMock(status_code=200, json=lambda detail=detail: detail) for detail in details),
+            MagicMock(status_code=200, json=lambda: {"output": None}),
+        ]
+        result = runner.invoke(session, ["status", "cao-test", "--workers", "--json"])
+        assert result.exit_code == 0, result.output
+        data = json.loads(result.output)
+        assert data["conductor"]["ephemeral"] is False
+        assert [worker["ephemeral"] for worker in data["workers"]] == [True, False, False]
+
+    @patch("cli_agent_orchestrator.cli.commands.session.api_http.get")
+    def test_status_workers_without_ephemeral_keeps_table(self, mock_get, runner):
+        terminal = {
+            "id": "cond1234",
+            "agent_profile": "conductor",
+            "provider": "kiro_cli",
+            "status": "idle",
+        }
+        worker = {
+            "id": "inst1234",
+            "agent_profile": "developer",
+            "provider": "kiro_cli",
+            "status": "idle",
+            "ephemeral": False,
+        }
+        mock_get.side_effect = [
+            MagicMock(status_code=200, json=lambda: [{"id": "cond1234"}, {"id": "inst1234"}]),
+            MagicMock(status_code=200, json=lambda: terminal),
+            MagicMock(status_code=200, json=lambda: worker),
+            MagicMock(status_code=200, json=lambda: {"output": None}),
+        ]
+        result = runner.invoke(session, ["status", "cao-test", "--workers"])
+        assert result.exit_code == 0, result.output
+        assert result.output == (
+            "Session:  cao-test\nTerminal: cond1234\nAgent:    conductor\n"
+            "Provider: kiro_cli\nModel:    unknown\nHonored:  unknown\nStatus:   idle\n"
+            "\nNo last response available\n\n"
+            f"{'ID':<12} {'AGENT':<20} {'PROVIDER':<15} {'MODEL':<20} {'HONORED':<8} {'STATUS':<15}\n"
+            + "-" * 95
+            + "\n"
+            + f"{'inst1234':<12} {'developer':<20} {'kiro_cli':<15} {'unknown':<20} {'unknown':<8} {'idle':<15}\n"
+        )
+
     @patch("cli_agent_orchestrator.cli.commands.session.api_http.get")
     def test_status_success(self, mock_get, runner):
         terminals_resp = MagicMock(status_code=200)

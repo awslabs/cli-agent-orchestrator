@@ -13,6 +13,7 @@ import requests
 from fastmcp import FastMCP
 from fastmcp.tools import Tool, ToolResult
 from pydantic import Field, WithJsonSchema
+from pydantic.fields import FieldInfo
 
 from cli_agent_orchestrator.constants import (
     API_BASE_URL,
@@ -286,6 +287,10 @@ _model_field_desc = (
 
 
 # Conditional tool registration based on environment variable
+def _memory_pack_arg(memory: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+    return None if isinstance(memory, FieldInfo) else memory
+
+
 if ENABLE_WORKING_DIRECTORY:
 
     @mcp.tool()
@@ -294,6 +299,10 @@ if ENABLE_WORKING_DIRECTORY:
             description='The agent profile to hand off to (e.g., "developer", "analyst")'
         ),
         message: str = Field(description="The message/task to send to the target agent"),
+        memory: Optional[Dict[str, Any]] = Field(
+            default=None,
+            description="Optional worker memory briefing (keys, query, access); requires memory.briefing.enabled",
+        ),
         timeout: int = Field(
             default=600,
             description="Maximum time to wait for the agent to complete the task (in seconds)",
@@ -388,6 +397,7 @@ if ENABLE_WORKING_DIRECTORY:
         Args:
             agent_profile: The agent profile for the new terminal
             message: The task/message to send
+            memory: Optional first-message briefing; requires memory.briefing.enabled.
             timeout: Maximum wait time in seconds
             working_directory: Optional directory path where agent should execute
             model: Optional model override (not honored by every provider)
@@ -410,6 +420,7 @@ if ENABLE_WORKING_DIRECTORY:
             use_worktree=use_worktree,
             target_host=target_host,
             description=description,
+            memory=_memory_pack_arg(memory),
         )
 
 else:
@@ -420,6 +431,10 @@ else:
             description='The agent profile to hand off to (e.g., "developer", "analyst")'
         ),
         message: str = Field(description="The message/task to send to the target agent"),
+        memory: Optional[Dict[str, Any]] = Field(
+            default=None,
+            description="Optional worker memory briefing (keys, query, access); requires memory.briefing.enabled",
+        ),
         timeout: int = Field(
             default=600,
             description="Maximum time to wait for the agent to complete the task (in seconds)",
@@ -498,6 +513,7 @@ else:
         Args:
             agent_profile: The agent profile for the new terminal
             message: The task/message to send
+            memory: Optional first-message briefing; requires memory.briefing.enabled.
             timeout: Maximum wait time in seconds
             model: Optional model override (not honored by every provider)
             use_worktree: If true, isolate this handoff in its own git worktree
@@ -519,6 +535,7 @@ else:
             use_worktree=use_worktree,
             target_host=target_host,
             description=description,
+            memory=_memory_pack_arg(memory),
         )
 
 
@@ -579,6 +596,10 @@ Args:
     description: Optional operator-facing description of the child responsibility (64 Unicode code points; truncated on creation)
     message: Task message (include callback instructions)"""
 
+    desc += """
+    memory: Optional first-message briefing with keys and/or query; requires
+        memory.briefing.enabled. Unavailable keys have indistinguishable reasons."""
+
     if enable_workdir:
         desc += """
     working_directory: Optional working directory where the agent should execute"""
@@ -619,6 +640,10 @@ if ENABLE_WORKING_DIRECTORY:
             description='The agent profile for the worker agent (e.g., "developer", "analyst")'
         ),
         message: str = Field(description=_assign_message_field_desc),
+        memory: Optional[Dict[str, Any]] = Field(
+            default=None,
+            description="Optional worker memory briefing (keys, query, access); requires memory.briefing.enabled",
+        ),
         working_directory: Optional[str] = Field(
             default=None, description="Optional working directory where the agent should execute"
         ),
@@ -662,6 +687,7 @@ if ENABLE_WORKING_DIRECTORY:
             use_worktree=use_worktree,
             target_host=target_host,
             description=description,
+            memory=_memory_pack_arg(memory),
             # A direct call passes the FieldInfo default; only an explicit False opts out.
             expect_callback=expect_callback is not False,
         )
@@ -674,6 +700,10 @@ else:
             description='The agent profile for the worker agent (e.g., "developer", "analyst")'
         ),
         message: str = Field(description=_assign_message_field_desc),
+        memory: Optional[Dict[str, Any]] = Field(
+            default=None,
+            description="Optional worker memory briefing (keys, query, access); requires memory.briefing.enabled",
+        ),
         engine: Optional[str] = Field(
             default=None,
             description="Explicit Kiro engine for the worker (v2 or v3; kas is an alias of v3)",
@@ -714,6 +744,7 @@ else:
             use_worktree=use_worktree,
             target_host=target_host,
             description=description,
+            memory=_memory_pack_arg(memory),
             # A direct call passes the FieldInfo default; only an explicit False opts out.
             expect_callback=expect_callback is not False,
         )

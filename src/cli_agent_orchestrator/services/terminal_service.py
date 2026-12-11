@@ -734,6 +734,22 @@ def inject_memory_context(
             return first_message
         _memory_injected_terminals.add(terminal_id)
 
+    from cli_agent_orchestrator.services.memory_briefing import take_briefing_block
+    from cli_agent_orchestrator.services.settings_service import is_memory_enabled
+
+    briefing = take_briefing_block(terminal_id)
+    if briefing and not is_memory_enabled():
+        briefing = ""
+    if briefing:
+        return _inject_start_memory(first_message, terminal_id, frozen_memory, briefing)
+
+    return _inject_start_memory(first_message, terminal_id, frozen_memory)
+
+
+def _inject_start_memory(
+    first_message: str, terminal_id: str, frozen_memory: str | None, briefing: str = ""
+) -> str:
+
     if frozen_memory is not None:
         # "" is a SUPPLIED block, not an absent one: it means the original run
         # resolved no memory, so prepend nothing — and, crucially, do NOT fall
@@ -743,7 +759,7 @@ def inject_memory_context(
         # an empty block would pick up memories written after it, which is the
         # drift FR-9 exists to prevent.
         if not frozen_memory:
-            return first_message
+            return briefing + "\n\n" + first_message if briefing else first_message
         # The operator's kill switch binds this path too. Skipping MemoryService
         # would otherwise skip its is_memory_enabled() check, and a workflow run
         # would paste memory into the context of someone who turned memory off.
@@ -760,9 +776,18 @@ def inject_memory_context(
         # so the only thing a guard could swallow is a programming error — and
         # swallowing it would silently downgrade a replay to live memory, which
         # is a wrong answer wearing a right answer's clothes.
-        return frozen_memory + "\n\n" + first_message
+        return (
+            frozen_memory + "\n\n" + briefing + "\n\n" + first_message
+            if briefing
+            else frozen_memory + "\n\n" + first_message
+        )
 
     try:
+        from cli_agent_orchestrator.services.settings_service import (
+            get_memory_injection_v2_settings,
+        )
+
+        v2 = get_memory_injection_v2_settings()["mode"] == "v2"
         if remote_memory_url():
             # The operator's local kill switch (#1071) is enforced inside
             # memory_context_for_terminal itself, which is the single choke
@@ -770,7 +795,11 @@ def inject_memory_context(
             # three provider memory plugins — so there is nothing to check here.
             context = memory_context_for_terminal(
                 terminal_id,
-                task_description=first_message[:200],
+                task_description=first_message[:1000] if v2 else first_message[:200],
+            )
+        elif v2:
+            context = MemoryService().get_memory_context_v2_for_terminal(
+                terminal_id, first_message[:1000]
             )
         else:
             context = MemoryService().get_curated_memory_context(
@@ -778,19 +807,23 @@ def inject_memory_context(
                 task_description=first_message[:200],
             )
         if context:
-            return context + "\n\n" + first_message
+            return (
+                context + "\n\n" + briefing + "\n\n" + first_message
+                if briefing
+                else context + "\n\n" + first_message
+            )
     except Exception as e:
         logger.warning(f"Failed to inject memory context for terminal {terminal_id}: {e}")
-    return first_message
+    return briefing + "\n\n" + first_message if briefing else first_message
 
 
 def _memory_start_prompt(skill_prompt: Optional[str], terminal_id: str) -> Optional[str]:
     """Add memory to an interactive provider's launch prompt exactly once.
 
-    A configured context manager needs the real first task, so those terminals
-    stay on ``inject_memory_context``.  Uncurated interactive launches have no
+    In v1 a configured context manager needs the real first task, so those
+    terminals stay on ``inject_memory_context``. Interactive launches have no
     CAO-delivered first message; their provider start prompt is the only
-    available injection seam.
+    available injection seam for v2.
     """
     from cli_agent_orchestrator.services.settings_service import is_memory_enabled
 
@@ -801,7 +834,15 @@ def _memory_start_prompt(skill_prompt: Optional[str], terminal_id: str) -> Optio
     try:
         terminal_context = service._get_terminal_context(terminal_id)
         session_name = (terminal_context or {}).get("session_name")
-        if session_name and service._find_context_manager_terminal(session_name):
+        from cli_agent_orchestrator.services.settings_service import (
+            get_memory_injection_v2_settings,
+        )
+
+        if (
+            session_name
+            and get_memory_injection_v2_settings()["mode"] != "v2"
+            and service._find_context_manager_terminal(session_name)
+        ):
             return skill_prompt
     except Exception as e:
         logger.warning(f"Failed to check memory manager for terminal {terminal_id}: {e}")
@@ -1500,6 +1541,7 @@ def _request_fingerprint(
     caller_ceiling: Optional[List[str]] = None,
     delegating_terminal_id: Optional[str] = None,
     inject_memory_at_start: bool = False,
+    memory_pack: Optional[dict[str, Any]] = None,
 ) -> str:
     """Fingerprint the create-terminal request an idempotency key stands for.
 
@@ -1709,6 +1751,8 @@ def _request_fingerprint(
         parts.extend(["delegating_terminal_id", delegating_terminal_id])
     if inject_memory_at_start:
         parts.extend(["inject_memory_at_start", "1"])
+    if memory_pack is not None:
+        parts.extend(["memory_pack", json.dumps(memory_pack, sort_keys=True)])
     return hashlib.sha256(
         "\x00".join(_fingerprint_component(part) for part in parts).encode("utf-8")
     ).hexdigest()
@@ -2058,6 +2102,7 @@ async def create_terminal(
     caller_ceiling: Optional[list[str]] = None,
     *,
     inject_memory_at_start: bool = False,
+    memory_pack: Optional[dict[str, Any]] = None,
 ) -> Terminal:
     """Create a new terminal with an initialized CLI agent.
 
@@ -2313,6 +2358,10 @@ async def create_terminal(
             server.max_terminals; unset = unlimited) is already reached
         TimeoutError: If provider initialization times out
     """
+    if memory_pack is not None:
+        from cli_agent_orchestrator.services.memory_briefing import check_memory_pack
+
+        memory_pack = check_memory_pack(memory_pack)
     state = _EphemeralLaunchState()
     try:
         return await _create_terminal_unguarded(
@@ -2344,6 +2393,7 @@ async def create_terminal(
             delegating_terminal_id=delegating_terminal_id,
             caller_ceiling=caller_ceiling,
             inject_memory_at_start=inject_memory_at_start,
+            memory_pack=memory_pack,
             ephemeral_state=state,
         )
     except BaseException as exc:
@@ -2389,6 +2439,7 @@ async def _create_terminal_unguarded(
     caller_ceiling: Optional[list[str]] = None,
     *,
     inject_memory_at_start: bool = False,
+    memory_pack: Optional[dict[str, Any]] = None,
     ephemeral_state: _EphemeralLaunchState,
 ) -> Terminal:
     """Create body; the caller compensates an unbound claim or a cancelled bind."""
@@ -2426,6 +2477,7 @@ async def _create_terminal_unguarded(
             caller_ceiling=caller_ceiling,
             delegating_terminal_id=delegating_terminal_id,
             inject_memory_at_start=inject_memory_at_start,
+            memory_pack=memory_pack,
         )
         # Issue #944: look up, store and delete under the fingerprint-scoped
         # key, never the bare one. A different request under the same key
@@ -3595,6 +3647,12 @@ async def _create_terminal_unguarded(
                 _memory_start_prompt, skill_prompt, terminal_id
             )
 
+        memory_briefing = None
+        if memory_pack is not None:
+            from cli_agent_orchestrator.services.memory_briefing import attach_briefing
+
+            memory_briefing = await attach_briefing(terminal_id, memory_pack)
+
         # The provider owns the helper's home now: its cleanup removes it.
         ephemeral_state.kiro_home = None
 
@@ -3696,6 +3754,7 @@ async def _create_terminal_unguarded(
             identity_verified=(
                 (not defer_init) if provider == ProviderType.KIRO_CLI.value else None
             ),
+            memory_briefing=memory_briefing,
             status=initial_status,
             last_active=datetime.now(timezone.utc),
             launch_notes=(
@@ -3705,6 +3764,7 @@ async def _create_terminal_unguarded(
 
         logger.info(
             f"Created terminal: {terminal_id} in session: {session_name} (new_session={new_session})"
+            f"{' ephemeral=true' if terminal.ephemeral else ''}"
         )
         dispatch_plugin_event(
             registry,
@@ -3761,9 +3821,24 @@ async def _create_terminal_unguarded(
             _close_launch_if_row_gone_best_effort(launch_record_id)
         if sync_init_waiter is not None:
             sync_init_waiter.settle()
+        if memory_pack is not None:
+            from cli_agent_orchestrator.services.memory_briefing import persist_briefing_record
+
+            try:
+                persist_briefing_record(terminal_id)
+            except Exception:
+                logger.warning(
+                    "Failed to persist worker briefing audit for terminal %s",
+                    terminal_id,
+                    exc_info=True,
+                )
         return terminal
 
     except Exception as e:
+        if terminal_id is not None:
+            from cli_agent_orchestrator.services.memory_briefing import discard_briefing_block
+
+            discard_briefing_block(terminal_id)
         # A delegation-ceiling refusal (#948, Steps 0c/0d) is raised before
         # anything is allocated: the launch was refused, not attempted.
         _bind_decision_launch(
@@ -3798,6 +3873,12 @@ async def _create_terminal_unguarded(
         finally:
             if sync_init_waiter is not None:
                 sync_init_waiter.settle(e)
+        raise
+    except BaseException:
+        if terminal_id is not None and memory_pack is not None:
+            from cli_agent_orchestrator.services.memory_briefing import discard_briefing_block
+
+            discard_briefing_block(terminal_id)
         raise
     finally:
         # Every exit, including cancellation, settles the waiter so no replay
@@ -4982,6 +5063,9 @@ async def _surface_deferred_init_failure(
     pane verified before it failed, and every other provider's failure, keep
     their runtime for the owner, as before.
     """
+    from cli_agent_orchestrator.services.memory_briefing import discard_briefing_block
+
+    discard_briefing_block(terminal_id)
 
     delete_worker = (
         bool(delete_on_failure)
@@ -6295,6 +6379,11 @@ def get_terminal(terminal_id: str) -> Dict:
             "provider": metadata["provider"],
             "session_name": metadata["tmux_session"],
             "agent_profile": metadata["agent_profile"],
+            **(
+                {"memory_briefing": metadata["memory_briefing"]}
+                if metadata.get("memory_briefing") is not None
+                else {}
+            ),
             "model": metadata.get("model"),
             "model_honored": metadata.get("model_honored"),
             "ephemeral": metadata.get("ephemeral", False),
@@ -7694,6 +7783,9 @@ def _teardown_terminal_locked(
     ``metadata`` is what ``capture_terminal_snapshot`` returned, for the caller to
     build ``post_kill_terminal`` from once it has released the lock.
     """
+    from cli_agent_orchestrator.services.memory_briefing import discard_briefing_block
+
+    discard_briefing_block(terminal_id)
     # Tell any caller waiting on this worker before teardown starts. Imported
     # here because delegation_callback_service imports this module.
     try:

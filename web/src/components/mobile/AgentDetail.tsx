@@ -70,6 +70,7 @@ export function AgentDetail({ terminalId, onBack }: AgentDetailProps) {
         <div className="min-w-0 flex-1 py-1.5">
           <div className="flex min-w-0 items-center gap-2">
             <h2 className="truncate text-lg font-semibold text-white">{name}</h2>
+            {terminal?.ephemeral === true && <span className="text-[10px] text-amber-300">ephemeral</span>}
             {terminal && <StatusBadge status={terminal.status} />}
           </div>
           {terminal && !compact && (

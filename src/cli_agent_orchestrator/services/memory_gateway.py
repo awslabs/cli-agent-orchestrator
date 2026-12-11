@@ -315,7 +315,12 @@ async def forget_memory(
 
 def memory_context_for_terminal(terminal_id: str, task_description: str = "") -> str:
     service = MemoryService()
+    from cli_agent_orchestrator.services.settings_service import get_memory_injection_v2_settings
+
+    v2 = get_memory_injection_v2_settings()["mode"] == "v2"
     if not remote_memory_url():
+        if v2:
+            return service.get_memory_context_v2_for_terminal(terminal_id, task_description[:1000])
         return service.get_curated_memory_context(
             terminal_id,
             task_description=task_description,
@@ -333,8 +338,8 @@ def memory_context_for_terminal(terminal_id: str, task_description: str = "") ->
     terminal_context = service._get_terminal_context(terminal_id)
     if not terminal_context:
         return ""
-    payload = _post(
-        "/internal/memory/context",
-        {"terminal_context": terminal_context, "budget_chars": 3000},
-    )
+    request = {"terminal_context": terminal_context, "budget_chars": 3000}
+    if v2:
+        request.update({"mode": "v2", "task_description": task_description[:1000]})
+    payload = _post("/internal/memory/context", request)
     return str(payload.get("context", ""))

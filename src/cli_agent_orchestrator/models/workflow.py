@@ -607,6 +607,8 @@ class ScriptValidationResult(ValidationResult):
 
     tier: Literal["script"] = "script"
     findings: List[LintFinding] = Field(default_factory=list)
+    #: A Python workflow has no YAML format, as its ``GET /workflows`` row says (null).
+    format_version: Optional[int] = None  # type: ignore[assignment]
 
 
 class StepResultEnvelope(BaseModel):
