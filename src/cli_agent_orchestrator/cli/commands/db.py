@@ -306,11 +306,13 @@ def _manage_backups(path: Path, keep: int | None, apply: bool) -> None:
     ):
         try:
             with closing(_read_only(path)) as connection:
-                if (
-                    apply
-                    and not connection.execute(
+                if apply and (
+                    not connection.execute(
                         "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",
                         (migrations.RECORD_TABLE,),
+                    ).fetchone()
+                    or not connection.execute(
+                        "SELECT 1 FROM cao_schema_migrations LIMIT 1"
                     ).fetchone()
                 ):
                     raise click.ClickException(

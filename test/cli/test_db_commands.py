@@ -508,6 +508,19 @@ def test_backups_apply_refuses_database_without_migration_records(db_path, layou
     assert newer.read_text() == "newer"
 
 
+def test_backups_apply_refuses_empty_migration_record_table(db_path):
+    with sqlite3.connect(db_path) as connection:
+        connection.execute(migrations.CREATE_RECORD)
+    first, middle, newest = [snapshot(db_path, index) for index in range(1, 4)]
+    first.parent.mkdir()
+    for candidate in (first, middle, newest):
+        candidate.write_text("snapshot")
+    result = invoke("backups", "--keep", "1", "--apply")
+    assert result.exit_code != 0
+    assert "migration records" in result.output.lower()
+    assert all(candidate.read_text() == "snapshot" for candidate in (first, middle, newest))
+
+
 def test_backups_apply_refuses_database_moved_during_lock_wait(db_path, monkeypatch):
     referenced, middle, newest = [snapshot(db_path, index) for index in range(1, 4)]
     referenced.parent.mkdir()
