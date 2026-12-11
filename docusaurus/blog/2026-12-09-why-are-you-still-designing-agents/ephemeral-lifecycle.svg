@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1000" height="520" viewBox="0 0 1000 520" role="img" aria-labelledby="title desc">
   <title id="title">One agent per job: the ephemeral agent lifecycle</title>
-  <desc id="desc">You set the limits once: tools, model tier and effort bounds, and which providers are allowed. The conductor reads each job and writes one agent for it, with a purpose, a brief, a subset of its own tools and a size. CAO checks the spec against your limits and launches the agent once. The agent does its one job and reports back to the conductor, which checks the answer. Then the conductor deletes it and the agent is removed. Unused agents expire and a sweep cleans up their files; only an audit record stays.</desc>
+  <desc id="desc">You set the limits once: tools, model tier and effort bounds, and which providers are allowed. The conductor reads each job and writes one agent for it, with a purpose, a brief, a subset of its own tools and a size. CAO checks the spec against your limits and launches the agent once. The agent does its one job and reports back to the conductor, which checks the answer. A handoff worker is removed on success; an assign worker stays until the conductor deletes its terminal. Unused agents expire and a sweep cleans up their files; only an audit record stays.</desc>
   <defs>
     <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto">
       <path d="M0 0L10 5L0 10Z" fill="#2563eb"/>
@@ -41,12 +41,12 @@
   <text class="box-title" x="640" y="210" text-anchor="middle">One agent, one job</text>
   <text class="box-copy" x="640" y="236" text-anchor="middle">launches once</text>
   <text class="box-copy" x="640" y="256" text-anchor="middle">can't create agents</text>
-  <text class="box-copy" x="640" y="276" text-anchor="middle">its last turn is its answer</text>
+  <text class="box-copy" x="640" y="276" text-anchor="middle">Claude: last turn = answer</text>
 
   <rect x="780" y="180" width="180" height="120" rx="14" fill="#f1f5f9" stroke="#64748b" stroke-width="2"/>
   <text class="box-title" x="870" y="210" text-anchor="middle">Gone</text>
-  <text class="box-copy" x="870" y="236" text-anchor="middle">conductor deletes it</text>
-  <text class="box-copy" x="870" y="256" text-anchor="middle">live files removed</text>
+  <text class="box-copy" x="870" y="236" text-anchor="middle">handoff: auto-removed</text>
+  <text class="box-copy" x="870" y="256" text-anchor="middle">assign: delete terminal</text>
   <text class="box-copy" x="870" y="276" text-anchor="middle">audit record stays</text>
 
   <line x1="400" y1="130" x2="400" y2="176" stroke="#64748b" stroke-width="2" marker-end="url(#arrow-grey)"/>
