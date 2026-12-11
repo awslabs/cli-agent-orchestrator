@@ -2994,10 +2994,9 @@ class MemoryService:
                 "scope_id": scope_id,
                 "memory_type": "",
                 "tags": "",
+                "_migration_receipts_empty": migration_receipts_empty,
             }
-            return self._parse_wiki_file(
-                resolved, file_content, entry, migration_receipts_empty=migration_receipts_empty
-            )
+            return self._parse_wiki_file(resolved, file_content, entry)
         except Exception as e:
             logger.debug(f"_load_related_memory failed key={sanitised}: {e}")
             return None
@@ -5446,27 +5445,13 @@ class MemoryService:
 
         return entries
 
-    def _parse_wiki_file(
-        self,
-        wiki_file: Path,
-        file_content: str,
-        entry: dict,
-        *,
-        migration_receipts_empty: bool = False,
-    ) -> Optional[Memory]:
+    def _parse_wiki_file(self, wiki_file: Path, file_content: str, entry: dict) -> Optional[Memory]:
         """Parse a wiki topic file into a Memory object."""
-        memory, _ = self._parse_wiki_file_with_split(
-            wiki_file, file_content, entry, migration_receipts_empty=migration_receipts_empty
-        )
+        memory, _ = self._parse_wiki_file_with_split(wiki_file, file_content, entry)
         return memory
 
     def _parse_wiki_file_with_split(
-        self,
-        wiki_file: Path,
-        file_content: str,
-        entry: dict,
-        *,
-        migration_receipts_empty: bool = False,
+        self, wiki_file: Path, file_content: str, entry: dict
     ) -> tuple[Optional[Memory], Optional[WikiContentSplit]]:
         """Parse a wiki topic and expose the content split used by recall."""
         from cli_agent_orchestrator.services.settings_service import is_memory_content_links_enabled
@@ -5481,7 +5466,9 @@ class MemoryService:
                 return self._strip_recall_see_also(section)
             return self._strip_existing_see_also(section)
 
-        if not migration_receipts_empty and self._native_identity_is_migration_dormant(
+        if not entry.get(
+            "_migration_receipts_empty", False
+        ) and self._native_identity_is_migration_dormant(
             entry["key"], entry.get("scope", "global"), entry.get("scope_id")
         ):
             return None, None
