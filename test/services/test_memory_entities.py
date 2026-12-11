@@ -720,6 +720,49 @@ def test_migration_receipt_forces_exact_read_check(tmp_path, isolated_memory_db,
     assert asyncio.run(service.entity_map())["entities"] == []
 
 
+def test_map_fallback_deadline_stops_worker_scan(tmp_path, isolated_memory_db, monkeypatch):
+    from cli_agent_orchestrator.services import memory_entities
+
+    _enable(monkeypatch)
+    service = MemoryService(base_dir=tmp_path, db_engine=isolated_memory_db)
+    asyncio.run(service.store("Plain note", scope="global", key="fixture"))
+    monkeypatch.setattr(settings_service, "is_memory_lifecycle_enabled", lambda: True)
+    with isolated_memory_db.begin() as connection:
+        memory_entities.ensure_tables(connection)
+        connection.execute(
+            text(
+                "INSERT INTO memory_mentions (scope, scope_id, key, entity_id, origin, status) "
+                "VALUES ('global', '', :key, 'pr:42', 'body', 'active')"
+            ),
+            [{"key": f"note-{index:04d}"} for index in range(100)],
+        )
+    clock = [0.0]
+    touched = []
+
+    async def slow_read(key, **kwargs):
+        touched.append(key)
+        clock[0] += 0.06
+        return None
+
+    monkeypatch.setattr(
+        memory_entities, "time", SimpleNamespace(monotonic=lambda: clock[0]), raising=False
+    )
+    monkeypatch.setattr(memory_entities, "_MAP_SCAN_TIMEOUT", 0.1, raising=False)
+    monkeypatch.setattr(service, "read_exact_key", slow_read)
+    result = asyncio.run(service.entity_map(entity_id="pr:42"))
+    assert result == {
+        "success": True,
+        "entity_id": "pr:42",
+        "mentions": [],
+        "mention_count": 0,
+        "truncated": False,
+        "partial": True,
+        "scanned_rows": 2,
+        "total_rows": 100,
+    }
+    assert touched == ["note-0000", "note-0001"]
+
+
 def test_vault_note_does_not_expose_hidden_native_replica_mentions(tmp_path, monkeypatch):
     from test.services.vault.test_vault_injection_renderer import _injectable_renderer
 

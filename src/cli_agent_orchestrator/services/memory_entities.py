@@ -5,11 +5,14 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
+import time
 from collections import defaultdict
 from typing import Any, Optional
 
 from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
+
+from cli_agent_orchestrator.constants import MCP_REQUEST_TIMEOUT
 
 KINDS = frozenset({"host", "repo", "tool", "pr", "issue", "person", "role", "episode"})
 _NAME = re.compile(r"[a-z0-9][a-z0-9._-]{0,63}(?:/[a-z0-9][a-z0-9._-]{0,63})?")
@@ -17,6 +20,7 @@ _QUALIFIER = re.compile(r"[a-z0-9][a-z0-9._-]{0,63}")
 _REFERENCE = re.compile(r"\b(PR|issue)\s+#([0-9]{1,18})\b", re.IGNORECASE)
 _HEADER_TAGS = re.compile(r"^<!-- id: .*? \| tags: (.*?) -->$", re.MULTILINE)
 _MAX_MENTIONS = 64
+_MAP_SCAN_TIMEOUT = MCP_REQUEST_TIMEOUT - 5
 logger = logging.getLogger(__name__)
 _warned_alias_configs: set[str] = set()
 _warned_invalid_rows: set[str] = set()
@@ -393,6 +397,7 @@ def _map_entities_sync(
         and (terminal_context or {}).get("agent_profile") != MEMORY_MANAGER_PROFILE
         and not is_memory_lifecycle_enabled()
     )
+    deadline = time.monotonic() + _MAP_SCAN_TIMEOUT
     with service._get_db_session() as db:
         ensure_tables(db)
         try:
@@ -422,7 +427,11 @@ def _map_entities_sync(
     }
     native_identities: dict[str, set[tuple[str, str, str]]] = {}
     ambiguous_keys: dict[str, set[str]] = {}
+    scanned_rows = 0
     for row in rows:
+        if not (fast_policy and receipts_empty) and time.monotonic() >= deadline:
+            break
+        scanned_rows += 1
         if not _valid_projection_id(row["entity_id"]):
             continue
         if scope is not None and row["scope"] != scope:
@@ -536,6 +545,17 @@ def _map_entities_sync(
             for row in visible
             if row["entity_id"] == entity_id
         ]
+        if scanned_rows < len(rows):
+            return {
+                "success": True,
+                "entity_id": entity_id,
+                "mentions": detail_mentions[:limit],
+                "mention_count": len(detail_mentions),
+                "truncated": len(detail_mentions) > limit,
+                "partial": True,
+                "scanned_rows": scanned_rows,
+                "total_rows": len(rows),
+            }
         return (
             {
                 "success": True,
@@ -569,7 +589,7 @@ def _map_entities_sync(
     for item in entities:
         counts[item["kind"]] += 1
     returned_entities = entities[:limit]
-    for item in returned_entities:
+    for item in returned_entities if scanned_rows == len(rows) else ():
         entity_kind, label = item["kind"], item["label"]
         page_key = f"entity-{entity_kind}-{label.replace('/', '-').replace('@', '-')}"
         if len(page_key) <= 60 and re.fullmatch(r"[a-z0-9-]+", page_key):
@@ -600,8 +620,11 @@ def _map_entities_sync(
             if page is not None and (page.scope, page.scope_id or "") == (hub_scope, hub_scope_id):
                 item["hub_key"] = page.key
                 break
-    return {
+    result = {
         "success": True,
         "counts_by_kind": dict(sorted(counts.items())),
         "entities": returned_entities,
     }
+    if scanned_rows < len(rows):
+        result.update(partial=True, scanned_rows=scanned_rows, total_rows=len(rows))
+    return result
