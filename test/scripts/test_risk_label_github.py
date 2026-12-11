@@ -4,6 +4,7 @@ import importlib.util
 import json
 import subprocess
 from pathlib import Path
+from urllib.parse import unquote
 
 import pytest
 
@@ -140,6 +141,106 @@ def test_budget_degrades_to_stripping(module, fake, tmp_path, monkeypatch):
         ("DELETE", f"repos/{REPO}/issues/12/labels/risk%3A%20low"),
         ("DELETE", f"repos/{REPO}/issues/13/labels/risk%3A%20high"),
     ]
+
+
+def test_shared_budget_classify_then_apply_never_leaves_stale_labels(module, tmp_path, monkeypatch):
+    class BudgetHub:
+        def __init__(self):
+            self.remaining = 1000
+            self.sequence = 0
+            self.pulls = {
+                number: {"head": self.next_head(), "high": False, "labels": {"risk: low"}}
+                for number in range(1, 251)
+            }
+            self.calls_at_zero = 0
+            self.deletes = 0
+
+        def next_head(self):
+            self.sequence += 1
+            return f"{self.sequence:040x}"
+
+        def pull(self, number):
+            item = self.pulls[number]
+            return {
+                "number": number,
+                "state": "open",
+                "head": {"sha": item["head"]},
+                "base": {"sha": "b" * 40, "ref": "main"},
+                "changed_files": 1,
+                "labels": [{"name": name} for name in sorted(item["labels"])],
+            }
+
+        def run(self, command, **kwargs):
+            if command[0] != "gh":
+                if command[1] == "-c":
+                    return subprocess.CompletedProcess(command, 0, "", "")
+                label = (
+                    "risk: high" if ".github/workflows/x.yml" in kwargs["input"] else "risk: low"
+                )
+                return subprocess.CompletedProcess(
+                    command, 0, json.dumps({"label": label, "rules": []}), ""
+                )
+            path = next(value for value in command if value.startswith(("repos/", "rate_limit")))
+            method = command[command.index("--method") + 1]
+            if self.remaining <= 0:
+                self.calls_at_zero += 1
+                return subprocess.CompletedProcess(command, 1, "", "rate limited")
+            if path == "rate_limit":
+                result = {"resources": {"core": {"remaining": self.remaining}}}
+            else:
+                self.remaining -= 1
+                rest = path.removeprefix(f"repos/{REPO}/")
+                if rest.startswith("pulls?state=open"):
+                    page = int(rest.rsplit("=", 1)[1])
+                    numbers = range((page - 1) * 100 + 1, min(page * 100, 250) + 1)
+                    result = [self.pull(number) for number in numbers]
+                elif rest.startswith("pulls/"):
+                    result = self.pull(int(rest.split("/")[1]))
+                elif rest.startswith("compare/"):
+                    head = rest.split("...")[1]
+                    item = next(item for item in self.pulls.values() if item["head"] == head)
+                    filename = ".github/workflows/x.yml" if item["high"] else "docs/x.md"
+                    result = {"files": [{"filename": filename, "additions": 1, "deletions": 0}]}
+                elif rest.startswith("labels?"):
+                    result = [{"name": name} for name in module.RISK_LABELS]
+                else:
+                    number = int(rest.split("/")[1])
+                    if method == "POST":
+                        self.pulls[number]["labels"].update(json.loads(kwargs["input"])["labels"])
+                    elif method == "DELETE":
+                        self.pulls[number]["labels"].discard(unquote(rest.split("/labels/")[1]))
+                        self.deletes += 1
+                    else:
+                        raise AssertionError(command)
+                    result = []
+            return subprocess.CompletedProcess(command, 0, json.dumps(result), "")
+
+    hub = BudgetHub()
+    monkeypatch.setattr(subprocess, "run", hub.run)
+    monkeypatch.setenv("GITHUB_OUTPUT", str(tmp_path / "out"))
+    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(tmp_path / "summary"))
+    for tick in range(4):
+        for number in range(tick * 5 + 1, tick * 5 + 6):
+            hub.pulls[number]["head"] = hub.next_head()
+            hub.pulls[number]["high"] = True
+        (tmp_path / "out").write_text("")
+        assert module.main(["classify", "--repo", REPO, "--pr", "", "--script", "fake.py"]) == 0
+        entries = json.loads((tmp_path / "out").read_text().split("=", 1)[1])
+        assert any(entry.get("reason") == "budget" for entry in entries)
+        required = 6 + sum(
+            4 if entry["state"] == "ok" else 2
+            for entry in entries
+            if entry.get("had_risk", True) or entry["state"] == "ok"
+        )
+        assert hub.remaining >= required
+        monkeypatch.setenv("LABELS", json.dumps(entries))
+        deletes_before = hub.deletes
+        assert module.main(["apply", "--repo", REPO]) == 1
+        assert hub.deletes > deletes_before
+        assert hub.calls_at_zero == 0
+        for item in hub.pulls.values():
+            labels = item["labels"] & set(module.RISK_LABELS)
+            assert not labels or labels == {"risk: high" if item["high"] else "risk: low"}
 
 
 def test_budget_below_reserve_stops_before_output(module, fake, tmp_path, monkeypatch):
