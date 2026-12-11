@@ -23,7 +23,10 @@ first.
 - **`GET /health`**: the server's version, active terminal backend and a few
   binary probes (`api/main.py:2350-2405`).
 - **`GET /journal`**: ordered, retained lifecycle metadata from `cao_events`;
-  unlike `/events/history`, it works without the MCP Apps surface.
+  unlike `/events/history`, it works without the MCP Apps surface. A failed
+  inbox delivery records each attempt (`final=false` for a retry); removing
+  a terminal row records `terminal.ended`. Disabling events also pauses
+  retention until recording is re-enabled.
 - Settings and env vars: [configuration.md](../configuration.md). API reference:
   [api.md](../api.md).
 

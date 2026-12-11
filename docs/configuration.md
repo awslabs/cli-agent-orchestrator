@@ -100,6 +100,11 @@ re-enable events to resume pruning previously recorded rows. See [event-store.md
     "audience": "",
     "issuer": ""
   },
+  "events": {
+    "enabled": true,
+    "retention_days": 30,
+    "retention_max_rows": 1000000
+  },
   "logging": {
     "level": "INFO"
   },
@@ -125,7 +130,7 @@ re-enable events to resume pruning previously recorded rows. See [event-store.md
 ```
 
 Every top-level key is optional — omit any section/key you don't want to override; `ConfigService` fills in built-in defaults.
-The `ephemeral`, `decisions`, `model_tiers` and `kiro` blocks are read outside `ConfigService`. See
+The `events`, `ephemeral`, `decisions`, `model_tiers` and `kiro` blocks are read outside `ConfigService`. See
 [Ephemeral agents (`ephemeral`)](#ephemeral-agents-ephemeral) below for every `ephemeral` key,
 [Launch decisions](decisions.md#settings) for `decisions` and `model_tiers`, and
 [Kiro v3 (`kiro`)](#kiro-v3-kiro) for `kiro`.
@@ -611,6 +616,16 @@ environment override. See [Launch decisions](decisions.md#settings) and
 [Matching helpers to models](decisions.md#matching-helpers-to-models).
 
 ### Not yet routed through ConfigService
+
+The event settings loader reads these overrides before the `events` block in
+`settings.json`; empty values are ignored, and invalid values log a warning
+and fall back to the file or built-in default.
+
+| Env var | Config path | Type |
+|---|---|---|
+| `CAO_EVENTS_ENABLED` | `events.enabled` | bool (`true`/`false`/`1`/`0`) |
+| `CAO_EVENTS_RETENTION_DAYS` | `events.retention_days` | positive int |
+| `CAO_EVENTS_RETENTION_MAX_ROWS` | `events.retention_max_rows` | positive int |
 
 A number of other `CAO_*` variables (runtime/process-identity vars like `CAO_TERMINAL_ID`, `CAO_SESSION_NAME`, `CAO_WORKFLOW_RUN_ID`; provider-tuning vars like `CAO_HERMES_*`, `CAO_AGENTS_DIR`, `CAO_API_HOST`/`CAO_API_PORT`, `CAO_PYTE_STATUS`, `CAO_EAGER_INBOX_DELIVERY`; and `CAO_AUTH_LOCAL_TOKEN`) are still read ad hoc via `os.getenv` at their call sites, mostly in `constants.py`, `mcp_server/server.py`, `security/auth.py`, and the `providers/*` modules. These were deliberately left out of this pass to keep the diff scoped to the two surfaces issue #357 named explicitly (`settings.json` + `config.json`); folding them into the registry is a natural follow-up but not required for config unification.
 

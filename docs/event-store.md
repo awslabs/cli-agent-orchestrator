@@ -18,7 +18,11 @@ root. An assignment's opened and closed events use the same edge id.
 redelivery can produce multiple delivered events for one inbox id. A failure
 records the attempt count, never the error text. A delivered event's `attempts`
 includes its successful attempt, while the inbox row counts failed attempts
-only. `orchestration_type="send_message"` labels every POST to the terminal inbox
+only. `message.failed` is emitted for each failed delivery attempt, with
+`final=false` when it will be retried and `final=true` when it will not; a
+`message.delivered` can follow a non-final failure. An orphaned pending message
+whose receiver is gone emits a final failure with `error_kind="orphaned_receiver"`.
+`orchestration_type="send_message"` labels every POST to the terminal inbox
 route, including worker-failure notices, not only user-initiated messages. The
 event store neither captures AG-UI `emit_ui` props nor copies any
 message/prompt/output body.
@@ -48,5 +52,4 @@ needed for stronger guarantees. Payloads are schema-checked and capped at
 cannot claim `audit.*`, which is reserved for a later audit implementation.
 Default-on event recording is outside AG-UI's byte-identical-when-disabled
 promise; that promise applies only to AG-UI. `append(..., conn=connection)`
-joins the caller's open SQLite transaction and raises on failure; #1650's task
-record (question 5 there) is its first user, and PR 1 exercises it only in tests.
+joins the caller's open SQLite transaction and raises on failure.
