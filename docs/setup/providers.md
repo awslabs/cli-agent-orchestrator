@@ -199,9 +199,6 @@ if [ "$PROVIDER" = kiro_cli ]; then
   [ ! -e "$TARGET" ] || { echo 'backup exists: stop and ask'; exit 1; }
   if [ -e "$SOURCE" ]; then cp -p "$SOURCE" "$TARGET"; else echo 'Kiro agent absent'; fi
 fi
-PRIOR_PROVIDER="$(sed -n '/^provider:/{s/^provider:[[:space:]]*//;p;q;}' "$CAO_HOME/agent-store/code_supervisor.md" 2>/dev/null || true)"
-[ ! -e "$BACKUP_DIR/prior-provider" ] || { echo 'backup exists: stop and ask'; exit 1; }
-printf '%s\n' "$PRIOR_PROVIDER" > "$BACKUP_DIR/prior-provider"
 )
 ```
 
@@ -288,8 +285,9 @@ Each of these stops something or removes files, so get the user's OK.
    `PROVIDER` from step 5. It checks **every** post-install hash before changing any
    file. If one differs, stop and ask; do not run `cao install` or overwrite it.
    `install_service.py` records the selected provider in the profile, so an earlier
-   provider id is restored by re-running `cao install --provider` before restoring
-   the unchanged backed-up files. The script never prints their contents.
+   provider id is restored by the hash-guarded agent-store backup. Do not
+   re-run `cao install`: it can overwrite the prior provider's agent file.
+   The script never prints file contents.
 
 ```bash
 python3 - "$CAO_HOME" "$BACKUP_DIR" "$PROVIDER" <<'PY'
@@ -297,7 +295,6 @@ import hashlib
 import pathlib
 import re
 import shutil
-import subprocess
 import sys
 
 home, backup, provider = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2]), sys.argv[3]
@@ -307,9 +304,6 @@ files = {
 }
 if provider == "kiro_cli":
     files["kiro-code_supervisor.json"] = pathlib.Path.home() / ".kiro/agents/code_supervisor.json"
-prior = (backup / "prior-provider").read_text().strip()
-if prior and not re.fullmatch(r"[a-z][a-z0-9_]*", prior):
-    raise SystemExit("invalid prior provider: stop and ask")
 for label, path in files.items():
     expected = (backup / (label + ".sha256")).read_text().strip()
     if not re.fullmatch(r"[0-9a-f]{64}", expected) or not path.is_file():
@@ -317,8 +311,6 @@ for label, path in files.items():
     actual = hashlib.sha256(path.read_bytes()).hexdigest()
     if actual != expected:
         raise SystemExit("later edits detected: leave files unchanged and ask the user")
-if prior:
-    subprocess.run(["cao", "install", "code_supervisor", "--provider", prior], check=True)
 for label, path in files.items():
     saved = backup / label
     if saved.exists():
@@ -327,7 +319,6 @@ for label, path in files.items():
         path.unlink()
     saved.unlink(missing_ok=True)
     (backup / (label + ".sha256")).unlink()
-(backup / "prior-provider").unlink()
 print("guarded undo complete; backup copies deleted")
 PY
 ```
@@ -347,7 +338,6 @@ for label in ("agent-store-code_supervisor.md", "agent-context-code_supervisor.m
               "kiro-code_supervisor.json"):
     (backup / label).unlink(missing_ok=True)
     (backup / (label + ".sha256")).unlink(missing_ok=True)
-(backup / "prior-provider").unlink(missing_ok=True)
 print("private backup copies deleted (contents not shown)")
 PY
 ```
