@@ -2337,8 +2337,9 @@ class MemoryService:
         (the bytes the scheduling store() wrote) when the compile finishes,
         otherwise a newer store() won the race and this result is dropped.
 
-        Returns a status string ("applied", "stale", "error", or
-        "fallback:<reason>") — background callers ignore it; the sweep reports it.
+        Returns a status string ("applied", "stale", "error", "refused:approved_rule",
+        "error:approval_settings", or "fallback:<reason>") — background callers ignore it;
+        the sweep reports it.
         """
         from cli_agent_orchestrator.services.settings_service import (
             get_approved_note_rulings,
@@ -2347,9 +2348,9 @@ class MemoryService:
         try:
             approved = key in get_approved_note_rulings()
         except ValueError:
-            return "stale"
+            return "error:approval_settings"
         if approved:
-            return "stale"
+            return "refused:approved_rule"
         from cli_agent_orchestrator.services import wiki_compiler
         from cli_agent_orchestrator.services.settings_service import (
             get_compile_timeout_s,
@@ -2528,9 +2529,9 @@ class MemoryService:
             try:
                 approved = key in get_approved_note_rulings()
             except ValueError:
-                return "stale"
+                return "error:approval_settings"
             if approved:
-                return "stale"
+                return "refused:approved_rule"
             # Drop the result if a concurrent store() changed the file.
             try:
                 current = wiki_path.read_text(encoding="utf-8")

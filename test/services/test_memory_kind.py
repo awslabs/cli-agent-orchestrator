@@ -44,6 +44,33 @@ def note(key, kind, **overrides):
     return SimpleNamespace(**fields)
 
 
+@pytest.mark.parametrize(
+    ("approval", "status"),
+    [(["listed-key"], "refused:approved_rule"), (None, "error:approval_settings")],
+)
+def test_compile_distinguishes_approval_refusal_from_stale(service, monkeypatch, approval, status):
+    def rulings():
+        if approval is None:
+            raise ValueError("unreadable settings")
+        return approval
+
+    monkeypatch.setattr(settings_service, "get_approved_note_rulings", rulings)
+    result = asyncio.run(
+        service._run_background_compile(
+            scope="global",
+            scope_id=None,
+            key="listed-key",
+            new_entry="",
+            pre_append_content="",
+            newest_entry_at=None,
+            fallback_updated_at=None,
+            expected_content="",
+            provider_hint=None,
+        )
+    )
+    assert result == status
+
+
 def _approved_rules(service, tmp_path, monkeypatch, approved):
     monkeypatch.setattr(
         settings_service,
@@ -322,7 +349,7 @@ def test_approved_key_refuses_background_compilation(service, monkeypatch):
             provider_hint=None,
         )
     )
-    assert result == "stale"
+    assert result == "refused:approved_rule"
     assert service.get_wiki_path("global", None, "deploy-review").read_text() == original
 
 
@@ -360,7 +387,7 @@ def test_background_compile_refuses_unknown_approval_settings(
             provider_hint=None,
         )
     )
-    assert result == "stale"
+    assert result == "error:approval_settings"
     assert topic.read_text() == original
 
 
@@ -405,7 +432,7 @@ def test_background_compile_rechecks_approval_after_lock(service, monkeypatch):
             provider_hint=None,
         )
     )
-    assert result == "stale"
+    assert result == "refused:approved_rule"
     assert approved == ["deploy-review"]
     assert topic.read_text() == original
 
