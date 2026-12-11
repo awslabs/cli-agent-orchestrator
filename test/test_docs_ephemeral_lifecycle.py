@@ -18,7 +18,7 @@ def test_ephemeral_lifecycle_distinguishes_worker_teardown() -> None:
     assert "assign" in description.text and "deletes its terminal" in description.text
 
     labels = [label.text for label in root.findall(f"{SVG}text")]
-    assert "handoff: auto-removed" in labels
+    assert "handoff: gone on success" in labels
     assert "assign: delete terminal" in labels
     assert "its last turn is its answer" not in labels
     assert "Claude: last turn = answer" in labels

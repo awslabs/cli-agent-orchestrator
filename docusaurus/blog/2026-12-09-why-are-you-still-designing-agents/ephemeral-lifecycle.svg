@@ -45,7 +45,7 @@
 
   <rect x="780" y="180" width="180" height="120" rx="14" fill="#f1f5f9" stroke="#64748b" stroke-width="2"/>
   <text class="box-title" x="870" y="210" text-anchor="middle">Gone</text>
-  <text class="box-copy" x="870" y="236" text-anchor="middle">handoff: auto-removed</text>
+  <text class="box-copy" x="870" y="236" text-anchor="middle">handoff: gone on success</text>
   <text class="box-copy" x="870" y="256" text-anchor="middle">assign: delete terminal</text>
   <text class="box-copy" x="870" y="276" text-anchor="middle">audit record stays</text>
 
