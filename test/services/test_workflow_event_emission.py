@@ -602,9 +602,9 @@ async def test_terminal_event_is_durable_before_the_terminal_state_is_visible(mo
     monkeypatch.setattr(ws, "run_agent_step", AsyncMock(return_value=_ok()))
 
     observed: List[dict] = []
-    real_update = workflow_journal.update_run_state
+    real_settle = workflow_journal.settle_run_state_if_running
 
-    def _observing_update(run_id: str, state: str, finished_at):
+    def _observing_settle(run_id: str, state: str, finished_at):
         # Fires while the terminal state transition is in progress. Capture what a
         # concurrent reader would see at exactly this moment.
         if state in ("completed", "failed", "cancelled"):
@@ -615,9 +615,9 @@ async def test_terminal_event_is_durable_before_the_terminal_state_is_visible(mo
                     "types": _types(run_id),
                 }
             )
-        return real_update(run_id, state, finished_at)
+        return real_settle(run_id, state, finished_at)
 
-    monkeypatch.setattr(workflow_journal, "update_run_state", _observing_update)
+    monkeypatch.setattr(workflow_journal, "settle_run_state_if_running", _observing_settle)
     await ws.start_run(_spec(step_ids=("s1",)), {}, "runOrder1")
 
     assert observed, "the terminal state write was never observed"
