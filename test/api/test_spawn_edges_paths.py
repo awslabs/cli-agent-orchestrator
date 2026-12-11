@@ -26,6 +26,7 @@ import pytest
 from cli_agent_orchestrator.clients import database
 from cli_agent_orchestrator.clients.database import SPAWN_PRIMITIVES
 from cli_agent_orchestrator.models.agent_profile import AgentProfile
+from cli_agent_orchestrator.providers.kiro_capabilities import KiroCapabilities
 from cli_agent_orchestrator.services import terminal_service
 
 REAL_CREATE = terminal_service.create_terminal
@@ -159,6 +160,17 @@ def replay(isolated_memory_db, monkeypatch):
             return_value=AgentProfile(name="developer", description="Developer"),
         ),
         patch(f"{ts}.require_kiro_agent_resolves", lambda *a, **k: None),
+        # No kiro-cli in CI: report a v2-capable one, as the other launch tests do.
+        patch(
+            f"{ts}.probe_kiro_capabilities",
+            MagicMock(
+                return_value=KiroCapabilities(
+                    version="2.32.0",
+                    flags=frozenset({"--agent-engine", "--agent", "--trust-all-tools"}),
+                    agent_engines=frozenset({"v2"}),
+                )
+            ),
+        ),
     ]
     for p in patches:
         p.start()
