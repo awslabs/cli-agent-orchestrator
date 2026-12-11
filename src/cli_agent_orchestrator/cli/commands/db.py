@@ -40,6 +40,7 @@ def _backups(path: Path) -> list[dict[str, Any]]:
                         "path": str(directory / entry.name),
                         "size": file_stat.st_size,
                         "mtime_ns": file_stat.st_mtime_ns,
+                        "_identity": (file_stat.st_dev, file_stat.st_ino),
                         "snapshot": match is not None,
                         "timestamp": match.group(1) if match else None,
                     }
@@ -151,7 +152,10 @@ def status(as_json: bool) -> None:
         "server_lock_alive": _pid_alive(holder.pid if holder else None),
         "migration_lock_holder": lock_text,
         "migration_lock_alive": _pid_alive(int(lock_pid.group(1)) if lock_pid else None),
-        "backups": backup_entries,
+        "backups": [
+            {key: value for key, value in entry.items() if key != "_identity"}
+            for entry in backup_entries
+        ],
         "error": backup_error,
     }
     if path.is_file():
@@ -324,6 +328,7 @@ def _manage_backups(path: Path, keep: int | None, apply: bool) -> None:
                             not stat.S_ISREG(current.st_mode)
                             or (current.st_dev, current.st_ino)
                             != (file_stat.st_dev, file_stat.st_ino)
+                            or (file_stat.st_dev, file_stat.st_ino) != entry["_identity"]
                             or file_stat.st_mtime_ns != entry["mtime_ns"]
                             or file_stat.st_size != entry["size"]
                         ):

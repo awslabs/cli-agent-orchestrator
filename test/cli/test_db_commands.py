@@ -505,6 +505,34 @@ def test_backups_apply_refuses_changed_snapshot(db_path, monkeypatch):
     assert newer.read_text() == "newer"
 
 
+def test_backups_apply_refuses_same_size_mtime_replacement(db_path, monkeypatch, tmp_path):
+    with sqlite3.connect(db_path) as connection:
+        connection.execute("CREATE TABLE terminals (id INTEGER)")
+    older, newer = snapshot(db_path, 1), snapshot(db_path, 2)
+    older.parent.mkdir()
+    older.write_text("older")
+    newer.write_text("newer")
+    status_data = json.loads(invoke("status", "--json").output)
+    assert all("_identity" not in entry for entry in status_data["backups"])
+    original = db_commands._backups
+
+    def replace_after_listing(path):
+        entries = original(path)
+        replacement = tmp_path / "replacement"
+        replacement.write_text("other")
+        original_mtime = older.stat().st_mtime_ns
+        os.utime(replacement, ns=(original_mtime, original_mtime))
+        os.replace(replacement, older)
+        return entries
+
+    monkeypatch.setattr(db_commands, "_backups", replace_after_listing)
+    result = invoke("backups", "--keep", "1", "--apply")
+    assert result.exit_code != 0
+    assert "Backup changed during inspection" in result.output
+    assert older.read_text() == "other"
+    assert newer.read_text() == "newer"
+
+
 def test_backups_apply_requires_keep(db_path):
     result = invoke("backups", "--apply")
     assert result.exit_code != 0
