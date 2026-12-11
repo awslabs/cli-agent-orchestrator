@@ -3566,15 +3566,26 @@ class MemoryService:
                 continue
             if selected_scope_id is not None and binding.scope_id != selected_scope_id:
                 continue
-            memory = self._load_related_vault_memory(
-                key,
-                scope=binding.scope,
-                scope_id=binding.scope_id,
-                require_injectable=injection_only,
-                terminal_id=terminal_id,
-                consumer="injected_context" if injection_only else "explicit_recall",
-                policy=policy,
-            )
+            if injection_only:
+                memory = self._load_related_vault_memory(
+                    key,
+                    scope=binding.scope,
+                    scope_id=binding.scope_id,
+                    require_injectable=True,
+                    terminal_id=terminal_id,
+                    consumer="injected_context",
+                    policy=policy,
+                )
+            else:
+                memory = self._load_related_vault_memory(
+                    key,
+                    scope=binding.scope,
+                    scope_id=binding.scope_id,
+                    require_injectable=False,
+                    terminal_id=terminal_id,
+                    consumer="explicit_recall",
+                    policy=policy,
+                )
             if (
                 memory is not None
                 and (scope is None or memory.scope == scope)
