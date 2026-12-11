@@ -63,6 +63,23 @@ def test_corrupt_schema_refuses_schedule_decisions_and_operator(
             operation()
 
 
+def test_unopenable_database_maps_connection_failure_to_retry(tmp_path, monkeypatch):
+    path = tmp_path / "unopenable.db"
+    path.write_bytes(b"SQLite format 3\0")
+    path.chmod(0)
+    monkeypatch.setattr(constants, "DATABASE_FILE", path)
+    try:
+        with pytest.raises(sqlite3.OperationalError) as failure:
+            sqlite3.connect(f"{path.resolve().as_uri()}?mode=rw", uri=True)
+        assert failure.value.sqlite_errorcode & 0xFF == sqlite3.SQLITE_CANTOPEN
+        result = CliRunner().invoke(schedule, ["list"])
+        assert result.exit_code != 0
+        assert "retry when SQLite is available (see docs/updating.md)" in result.output
+        assert "Traceback" not in result.output
+    finally:
+        path.chmod(0o600)
+
+
 @pytest.fixture
 def versioned_db(tmp_path, monkeypatch):
     path = tmp_path / "versioned.db"
