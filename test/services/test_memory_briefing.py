@@ -107,6 +107,29 @@ def test_query_ignores_short_words_and_matches_whole_tokens():
     assert [item.key for item in selected] == ["fix-database"]
 
 
+@pytest.mark.parametrize("query_scope_id", [None, "canonical-project"])
+def test_key_and_query_dedupe_same_alias_note(tmp_path, query_scope_id):
+    from cli_agent_orchestrator.services.memory_briefing import resolve_memory_pack
+
+    keyed = note("same", "specific hook", scope="project", scope_id="alias-project")
+    queried = note("same", "specific hook", scope="project", scope_id=query_scope_id)
+    if query_scope_id is None:
+        queried.file_path = tmp_path / "alias-project" / "wiki" / "project" / "same.md"
+    with (
+        patch("cli_agent_orchestrator.services.memory_service.MemoryService") as service,
+        patch(
+            "cli_agent_orchestrator.clients.database.list_aliases_for_project",
+            return_value=[{"kind": "cwd_hash", "alias": "alias-project"}],
+        ),
+    ):
+        service.return_value.resolve_scope_id.return_value = "canonical-project"
+        selected, dropped = resolve_memory_pack(
+            {"keys": ["same"], "query": "specific"}, {"cwd": str(tmp_path)}, [keyed, queried]
+        )
+    assert dropped == []
+    assert [item.key for item in selected] == ["same"]
+
+
 def test_key_and_query_hooks_are_first_message_only():
     from cli_agent_orchestrator.services.memory_briefing import render_memory_pack
 

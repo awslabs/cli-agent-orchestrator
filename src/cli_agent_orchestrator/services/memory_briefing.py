@@ -152,20 +152,26 @@ def resolve_memory_pack(
         else None
     )
     project_ids: set[str] = set()
+    project_scope_id: str | None = None
     if any(item.scope == "project" for item in available):
-        expected = service.resolve_scope_id("project", dict(context))
-        if expected is not None:
-            project_ids.add(expected)
+        project_scope_id = service.resolve_scope_id("project", dict(context))
+        if project_scope_id is not None:
+            project_ids.add(project_scope_id)
             try:
                 from cli_agent_orchestrator.clients.database import list_aliases_for_project
 
                 project_ids.update(
                     alias["alias"]
-                    for alias in list_aliases_for_project(expected)
+                    for alias in list_aliases_for_project(project_scope_id)
                     if alias.get("kind") == "cwd_hash"
                 )
             except (KeyError, TypeError):
-                project_ids = {expected}
+                project_ids = {project_scope_id}
+
+    def selection_id(item: Any) -> tuple[str, str | None, str]:
+        scope_id = project_scope_id if item.scope == "project" else _injection_scope_id(item)
+        return (item.scope, scope_id, item.key)
+
     selected: list[Any] = []
     dropped: list[dict[str, str]] = []
     for key in request["keys"]:
@@ -181,9 +187,7 @@ def resolve_memory_pack(
             dropped.append({"key": key, "reason": UNAVAILABLE})
         elif len(selected) >= 8:
             dropped.append({"key": key, "reason": "over_limit"})
-        elif (match.scope, match.scope_id, match.key) not in {
-            (item.scope, item.scope_id, item.key) for item in selected
-        }:
+        elif selection_id(match) not in {selection_id(item) for item in selected}:
             selected.append(match)
     if request["query"]:
         words = {
@@ -207,9 +211,7 @@ def resolve_memory_pack(
         for item in ranked:
             if not match_count(item):
                 break
-            if (item.scope, item.scope_id, item.key) not in {
-                (existing.scope, existing.scope_id, existing.key) for existing in selected
-            }:
+            if selection_id(item) not in {selection_id(existing) for existing in selected}:
                 selected.append(item)
             if len(selected) >= 8:
                 break
