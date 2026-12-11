@@ -3878,6 +3878,18 @@ def fail_orphaned_pending_messages(min_age_seconds: int) -> List[str]:
             failed_ids.append(str(message.id))
         if failed_ids:
             db.commit()
+            for message in orphaned:
+                _event(
+                    "message.failed",
+                    subject_type="message",
+                    subject_id=str(message.id),
+                    payload={
+                        "inbox_id": message.id,
+                        "attempts": int(message.delivery_attempts or 0),
+                        "error_kind": "orphaned_receiver",
+                        "final": True,
+                    },
+                )
         return failed_ids
 
 
@@ -4750,7 +4762,7 @@ def get_inbox_message(message_id: int) -> Optional[InboxMessage]:
         )
 
 
-def record_delivery_failure(message_id: int, error: str) -> int:
+def record_delivery_failure(message_id: int, error: str, *, final: bool = True) -> int:
     """Count one failed delivery attempt for ``message_id`` and keep ``error``.
 
     Args:
@@ -4777,6 +4789,7 @@ def record_delivery_failure(message_id: int, error: str) -> int:
                 "inbox_id": message_id,
                 "attempts": attempts,
                 "error_kind": "delivery_failure",
+                "final": final,
             },
         )
         return attempts

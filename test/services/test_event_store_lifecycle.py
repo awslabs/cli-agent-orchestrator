@@ -141,7 +141,7 @@ def test_assign_deliver_close_reads_back_in_order(lifecycle_db, monkeypatch):
 
 
 def test_dispatch_failure_never_records_delivery(lifecycle_db, monkeypatch):
-    from cli_agent_orchestrator.backends.base import TerminalNotFoundError
+    from cli_agent_orchestrator.backends.base import InputNotSentError
     from cli_agent_orchestrator.models.terminal import TerminalStatus
     from cli_agent_orchestrator.services import inbox_service
 
@@ -151,12 +151,14 @@ def test_dispatch_failure_never_records_delivery(lifecycle_db, monkeypatch):
     )
 
     def missing_pane(*_args, **_kwargs):
-        raise TerminalNotFoundError("missing pane")
+        raise InputNotSentError("missing pane")
 
     monkeypatch.setattr(inbox_service.terminal_service, "dispatch_input", missing_pane)
     database.create_inbox_message("caller", "worker", "task")
     assert inbox_service.InboxService().deliver_pending("worker") == -1
-    assert "message.delivered" not in [row["kind"] for row in event_store.read()["events"]]
+    events = event_store.read()["events"]
+    assert "message.delivered" not in [row["kind"] for row in events]
+    assert [row["payload"]["final"] for row in events if row["kind"] == "message.failed"] == [False]
 
 
 def test_close_with_message_emits_once(lifecycle_db):

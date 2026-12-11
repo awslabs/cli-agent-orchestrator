@@ -39,6 +39,7 @@ class MessageOutcome(EventPayload):
     inbox_id: int
     attempts: int
     error_kind: Optional[str] = None
+    final: Optional[bool] = None
 
 
 class AssignmentOpened(EventPayload):

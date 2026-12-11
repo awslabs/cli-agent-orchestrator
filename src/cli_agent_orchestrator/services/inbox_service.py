@@ -132,9 +132,11 @@ class DeliveryHandOff:
             return self._outcome
 
 
-def _record_failure(message_id: int, reason: str) -> int:
+def _record_failure(message_id: int, reason: str, *, may_retry: bool = False) -> int:
     """Count a failed attempt; a bookkeeping failure ends the retries rather than looping."""
     try:
+        if may_retry:
+            return record_delivery_failure(message_id, reason, final=False)
         return record_delivery_failure(message_id, reason)
     except Exception as exc:  # noqa: BLE001 - delivery status must still be set
         logger.warning(f"Could not record the failed attempt for message {message_id}: {exc}")
@@ -722,7 +724,14 @@ class InboxService:
             )
             if reported:
                 reported_ids.add(message.id)
-            attempts = _record_failure(message.id, reason)
+            attempts = _record_failure(
+                message.id,
+                reason,
+                may_retry=not_sent
+                and retryable
+                and not reported
+                and message.delivery_attempts + 1 < INBOX_MAX_DELIVERY_ATTEMPTS,
+            )
             if not_sent and retryable and not reported and attempts < INBOX_MAX_DELIVERY_ATTEMPTS:
                 update_message_status(message.id, MessageStatus.PENDING)
                 requeued = True
