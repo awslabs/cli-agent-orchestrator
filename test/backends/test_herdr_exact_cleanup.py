@@ -55,6 +55,7 @@ TARGET = {"pane_id": "w1:p1", "terminal_id": "tid-1", "tab_id": "w1:t1", "worksp
 class TestAbsence:
     def test_absent_when_a_fresh_snapshot_has_no_such_terminal_id(self, backend):
         other = {"pane_id": "w1:p2", "terminal_id": "tid-other"}
+        backend.remember_native_terminal_id("tid-1", "tid-1")
         with patch.object(backend, "_run_herdr", return_value=_snapshot(other)) as run:
             result = backend.cleanup_terminal_exact("tid-1", "sess-a", "win-1")
 
@@ -62,6 +63,7 @@ class TestAbsence:
         assert run.call_args_list == [call(["api", "snapshot"], check=False)]
 
     def test_absent_when_the_snapshot_has_no_panes_at_all(self, backend):
+        backend.remember_native_terminal_id("tid-1", "tid-1")
         with patch.object(backend, "_run_herdr", return_value=_snapshot()):
             result = backend.cleanup_terminal_exact("tid-1", "sess-a", "win-1")
 
@@ -75,6 +77,7 @@ class TestAbsence:
             "tab_id": "w1:t1",
             "workspace_id": "w1",
         }
+        backend.remember_native_terminal_id("tid-old", "tid-old")
         with patch.object(backend, "_run_herdr", return_value=_snapshot(replacement)) as run:
             result = backend.cleanup_terminal_exact("tid-old", "sess-a", "win-1")
 
@@ -145,6 +148,7 @@ class TestUnknown:
     def test_a_pane_without_a_terminal_id_is_not_an_error(self, backend):
         """Foreign panes are ordinary; their presence does not block absence."""
         panes = [{"pane_id": "w1:p1"}, {"pane_id": "w1:p2", "terminal_id": "tid-other"}]
+        backend.remember_native_terminal_id("tid-1", "tid-1")
         with patch.object(backend, "_run_herdr", return_value=_snapshot(*panes)):
             result = backend.cleanup_terminal_exact("tid-1", "sess-a", "win-1")
 
@@ -202,3 +206,148 @@ class TestClose:
 
         assert result.outcome is TerminalCleanupOutcome.UNKNOWN
         assert run.call_args_list == []
+
+
+CAO_ID = "abcd1234"
+HERDR_ID = "term_66175f330cb691"
+HERDR_PANE = {
+    "pane_id": "w1:p1",
+    "terminal_id": HERDR_ID,
+    "tab_id": "w1:t1",
+    "workspace_id": "w1",
+}
+
+
+def _create_result(pane_id="w1:p1", terminal_id=HERDR_ID, workspace_id="w1", tab_id="w1:t1"):
+    return _completed(
+        json.dumps(
+            {
+                "id": "cli:workspace:create",
+                "result": {
+                    "root_pane": {
+                        "pane_id": pane_id,
+                        "terminal_id": terminal_id,
+                        "workspace_id": workspace_id,
+                        "tab_id": tab_id,
+                    }
+                },
+            }
+        )
+    )
+
+
+class TestCaoIdentityOnHerdrIds:
+    """herdr fills snapshot terminal_id with its own id, not CAO's (#1565)."""
+
+    def test_a_live_pane_is_unknown_when_no_herdr_id_was_recorded(self, backend):
+        """Without a recorded herdr id, a live pane is not proof of absence."""
+        with patch.object(backend, "_run_herdr", return_value=_snapshot(HERDR_PANE)) as run:
+            result = backend.cleanup_terminal_exact(CAO_ID, "sess-a", "win-1", close=False)
+
+        assert result.outcome is TerminalCleanupOutcome.UNKNOWN
+        assert "no recorded herdr id" in result.detail
+        assert run.call_args_list == [call(["api", "snapshot"], check=False)]
+
+    def test_remembered_herdr_id_proves_a_live_cao_terminal(self, backend):
+        backend.remember_native_terminal_id(CAO_ID, HERDR_ID)
+        with patch.object(backend, "_run_herdr", return_value=_snapshot(HERDR_PANE)) as run:
+            result = backend.cleanup_terminal_exact(CAO_ID, "sess-a", "win-1", close=False)
+
+        assert result.outcome is TerminalCleanupOutcome.STILL_PRESENT
+        assert "w1:p1" in result.detail
+        assert run.call_args_list == [call(["api", "snapshot"], check=False)]
+
+    def test_workspace_create_records_the_herdr_id_for_later_proof(self, backend):
+        responses = [_create_result(), _completed(), _snapshot(HERDR_PANE)]
+        with patch.object(backend, "_run_herdr", side_effect=responses) as run:
+            backend._workspace_cache = {}
+            backend._pane_cache = {}
+            backend.create_session("sess-a", "win-1", CAO_ID, "/tmp")
+            result = backend.cleanup_terminal_exact(CAO_ID, "sess-a", "win-1", close=False)
+
+        assert result.outcome is TerminalCleanupOutcome.STILL_PRESENT
+        assert run.call_args_list[-1] == call(["api", "snapshot"], check=False)
+
+    def test_tab_create_records_the_herdr_id_for_later_proof(self, backend):
+        responses = [
+            _completed(
+                json.dumps({"result": {"workspaces": [{"label": "sess-a", "workspace_id": "w1"}]}})
+            ),
+            _create_result(),
+            _snapshot(HERDR_PANE),
+        ]
+        with patch.object(backend, "_run_herdr", side_effect=responses):
+            backend._workspace_cache = {}
+            backend._pane_cache = {}
+            backend.create_window("sess-a", "win-1", CAO_ID, "/tmp")
+            result = backend.cleanup_terminal_exact(CAO_ID, "sess-a", "win-1", close=False)
+
+        assert result.outcome is TerminalCleanupOutcome.STILL_PRESENT
+
+    def test_close_uses_the_pane_found_by_the_recorded_herdr_id(self, backend):
+        backend.remember_native_terminal_id(CAO_ID, HERDR_ID)
+        responses = [_snapshot(HERDR_PANE), _completed(), _snapshot()]
+        with patch.object(backend, "_run_herdr", side_effect=responses) as run:
+            result = backend.cleanup_terminal_exact(CAO_ID, "sess-a", "win-1")
+
+        assert result.outcome is TerminalCleanupOutcome.DELETED
+        assert run.call_args_list[1] == call(["pane", "close", "w1:p1"], check=False)
+
+    def test_a_shared_label_is_still_not_a_match(self, backend):
+        other = {
+            "pane_id": "w1:p2",
+            "terminal_id": "term_someone_else",
+            "tab_id": "w1:t1",
+            "workspace_id": "w1",
+        }
+        backend.remember_native_terminal_id(CAO_ID, HERDR_ID)
+        with patch.object(backend, "_run_herdr", return_value=_snapshot(other)) as run:
+            result = backend.cleanup_terminal_exact(CAO_ID, "sess-a", "win-1", close=False)
+
+        assert result.outcome is TerminalCleanupOutcome.ABSENT
+        assert run.call_args_list == [call(["api", "snapshot"], check=False)]
+
+    def test_get_pane_id_finds_the_cao_terminal_after_a_snapshot_refresh(self, backend):
+        backend.remember_native_terminal_id(CAO_ID, HERDR_ID)
+        backend._pane_cache = {}
+        backend._pane_id_map = {}
+        backend._pane_id_map_ts = 0.0
+        with patch.object(backend, "_run_herdr", return_value=_snapshot(HERDR_PANE)):
+            assert backend.get_pane_id(CAO_ID) == "w1:p1"
+
+    def test_remember_ignores_a_blank_cao_or_herdr_id(self, backend):
+        backend.remember_native_terminal_id(CAO_ID, "")
+        backend.remember_native_terminal_id("", HERDR_ID)
+        assert backend.native_terminal_id(CAO_ID) is None
+        assert backend.native_terminal_id("") is None
+
+    def test_remembering_a_new_herdr_id_drops_the_previous_pair(self, backend):
+        backend.remember_native_terminal_id(CAO_ID, HERDR_ID)
+        backend.remember_native_terminal_id(CAO_ID, "term_other")
+
+        assert backend.native_terminal_id(CAO_ID) == "term_other"
+        assert backend._native_id_maps()[1].get(HERDR_ID) is None
+        assert backend._native_id_maps()[1]["term_other"] == CAO_ID
+
+    def test_remembering_an_herdr_id_taken_by_another_cao_id_drops_the_other(self, backend):
+        backend.remember_native_terminal_id(CAO_ID, HERDR_ID)
+        backend.remember_native_terminal_id("other-cao", HERDR_ID)
+
+        assert backend.native_terminal_id(CAO_ID) is None
+        assert backend.native_terminal_id("other-cao") == HERDR_ID
+
+    def test_forget_drops_both_directions(self, backend):
+        backend.remember_native_terminal_id(CAO_ID, HERDR_ID)
+        backend.forget_native_terminal_id(CAO_ID)
+
+        assert backend.native_terminal_id(CAO_ID) is None
+        assert HERDR_ID not in backend._native_id_maps()[1]
+
+    def test_create_does_not_record_a_non_string_herdr_id(self, backend):
+        responses = [_create_result(terminal_id=42), _completed()]
+        with patch.object(backend, "_run_herdr", side_effect=responses):
+            backend._workspace_cache = {}
+            backend._pane_cache = {}
+            backend.create_session("sess-a", "win-1", CAO_ID, "/tmp")
+
+        assert backend.native_terminal_id(CAO_ID) is None

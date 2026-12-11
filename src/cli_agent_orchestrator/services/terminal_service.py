@@ -42,6 +42,12 @@ from cli_agent_orchestrator.backends.base import (
     TerminalNotFoundError,
 )
 from cli_agent_orchestrator.backends.registry import get_backend
+from cli_agent_orchestrator.services.backend_identity import (
+    bind_stored_native_terminal_id,
+    forget_bound_native_terminal_id,
+    herdr_lacks_recorded_id,
+    recorded_native_terminal_id,
+)
 
 # Compatibility/test seam: creation no longer bulk-deletes with this helper, but older
 # integrations/tests patch the imported symbol while exercising create_terminal. Keep the
@@ -3462,6 +3468,7 @@ async def _create_terminal_unguarded(
                         allowed_tools,
                         model=launch_model,
                         model_honored=model_honored,
+                        backend_native_id=recorded_native_terminal_id(terminal_id),
                         caller_id=caller_id,
                         engine=resolved_engine.value if resolved_engine is not None else None,
                         group=group,
@@ -4308,12 +4315,17 @@ def _resolve_existing_session_incarnation_locked(session_name: str) -> str:
 
     # A legacy failed sibling can still be present beside a healthy conductor.
     # Backfill it only after proving exact membership, never by its session label.
+    # A pre-upgrade herdr row with no recorded id cannot prove absence; skip it
+    # instead of failing the whole create (same rule as session_service).
     if active_rows:
         for row in legacy_failed_rows:
+            bind_stored_native_terminal_id(str(row["id"]))
             exact = get_backend().cleanup_terminal_exact(
                 str(row["id"]), session_name, row.get("tmux_window"), close=False
             )
             if exact.outcome == TerminalCleanupOutcome.UNKNOWN:
+                if herdr_lacks_recorded_id(str(row["id"])):
+                    continue
                 raise TerminalRecordCorruptError(
                     f"Could not verify legacy failed sibling in {session_name!r}"
                 )
@@ -4327,10 +4339,13 @@ def _resolve_existing_session_incarnation_locked(session_name: str) -> str:
         for row in rows:
             if row.get("deferred_init_runtime_reclaimed"):
                 continue
+            bind_stored_native_terminal_id(str(row["id"]))
             exact = get_backend().cleanup_terminal_exact(
                 str(row["id"]), session_name, row.get("tmux_window"), close=False
             )
             if exact.outcome == TerminalCleanupOutcome.UNKNOWN:
+                if herdr_lacks_recorded_id(str(row["id"])):
+                    continue
                 raise TerminalRecordCorruptError(
                     f"Could not verify session incarnation for {session_name!r}"
                 )
@@ -4823,6 +4838,7 @@ def reattach_surviving_terminals() -> int:
             if row.get("ephemeral") and not ephemeral_service.is_live_ephemeral_terminal(tid):
                 continue
 
+            bind_stored_native_terminal_id(tid)
             exact = backend.cleanup_terminal_exact(tid, sess, win, close=False)
             if getattr(exact, "outcome", None) != TerminalCleanupOutcome.STILL_PRESENT:
                 continue
@@ -7435,6 +7451,7 @@ def dismantle_terminal_runtime(
     ):
         tombstone = True
         try:
+            bind_stored_native_terminal_id(terminal_id)
             exact = get_backend().cleanup_terminal_exact(
                 terminal_id,
                 metadata.get("tmux_session"),
@@ -7450,7 +7467,13 @@ def dismantle_terminal_runtime(
                 e,
             )
         else:
-            if not exact.reclaimed:
+            # A pre-upgrade herdr row has no id a later retry could learn.
+            # UNKNOWN there is the old ABSENT: the delete proceeds. A recorded
+            # id that comes back UNKNOWN or STILL_PRESENT still defers.
+            if not exact.reclaimed and not (
+                exact.outcome == TerminalCleanupOutcome.UNKNOWN
+                and herdr_lacks_recorded_id(terminal_id)
+            ):
                 runtime_complete = False
                 logger.warning(
                     "Deferred-init terminal %s was not reclaimed exactly (%s: %s); "
@@ -7557,6 +7580,8 @@ def dismantle_terminal_runtime(
     # ``deferred_init_runtime_reclaimed`` marker when this is True, so anything
     # short of "exactly DELETED or ABSENT, and every other step succeeded" stays
     # retryable instead of being recorded as reclaimed.
+    if runtime_complete:
+        forget_bound_native_terminal_id(terminal_id)
     return runtime_complete
 
 
@@ -7594,6 +7619,8 @@ def delete_terminal_row(
     # orphan sidecar after DELETE has already returned.
     with _DEFERRED_INIT_SIDECAR_LOCK:
         deleted = db_delete_terminal(terminal_id, end_reason=end_reason)
+        if deleted:
+            forget_bound_native_terminal_id(terminal_id)
         # Sidecars are keyed by terminal id and are safe to remove even when the
         # DB row was already deleted by another lifecycle owner.
         _delete_deferred_failure_fallback(terminal_id)

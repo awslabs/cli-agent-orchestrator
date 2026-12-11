@@ -265,6 +265,21 @@ class TerminalBackend(ABC):
         """
         ...
 
+    def remember_native_terminal_id(self, terminal_id: str, native_id: str) -> None:
+        """Record a backend-native identity for ``terminal_id``.
+
+        The default is a no-op. Herdr uses this to remember herdr's own
+        terminal id (the snapshot ``terminal_id``, such as ``term_…``), which
+        is what a later exact probe must match.
+        """
+
+    def native_terminal_id(self, terminal_id: str) -> Optional[str]:
+        """Return the remembered backend-native id, if this backend has one."""
+        return None
+
+    def forget_native_terminal_id(self, terminal_id: str) -> None:
+        """Drop a remembered backend-native identity. The default is a no-op."""
+
     def cleanup_terminal_exact(
         self,
         terminal_id: str,

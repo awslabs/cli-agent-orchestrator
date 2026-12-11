@@ -133,6 +133,39 @@ class TestTombstoneUsesExactIdentity:
         assert complete is True
         assert backend.cleanup_calls == [("tid-1", "cao-x", "coder-3", False)]
 
+    def test_a_pre_upgrade_herdr_tombstone_with_no_recorded_id_is_deleted(
+        self, monkeypatch, runtime
+    ):
+        class HerdrBackend(FakeBackend):
+            def native_terminal_id(self, terminal_id):
+                return None
+
+        backend = HerdrBackend(outcome(TerminalCleanupOutcome.UNKNOWN, "no recorded herdr id"))
+        use_backend(monkeypatch, backend)
+        monkeypatch.setattr(
+            terminal_service, "bind_stored_native_terminal_id", lambda terminal_id: None
+        )
+
+        assert terminal_service.dismantle_terminal_runtime("tid-1", dict(TOMBSTONE)) is True
+        assert backend.kill_window_calls == []
+        assert backend.stop_pipe_pane_calls == []
+
+    def test_a_herdr_tombstone_with_a_recorded_id_stays_unproven_on_unknown(
+        self, monkeypatch, runtime
+    ):
+        class HerdrBackend(FakeBackend):
+            def native_terminal_id(self, terminal_id):
+                return "term_1"
+
+        backend = HerdrBackend(outcome(TerminalCleanupOutcome.UNKNOWN, "snapshot failed"))
+        use_backend(monkeypatch, backend)
+        monkeypatch.setattr(
+            terminal_service, "bind_stored_native_terminal_id", lambda terminal_id: None
+        )
+
+        assert terminal_service.dismantle_terminal_runtime("tid-1", dict(TOMBSTONE)) is False
+        assert backend.kill_window_calls == []
+
     def test_a_deferred_failure_tombstone_uses_exact_identity_too(self, monkeypatch, runtime):
         backend = FakeBackend(outcome(TerminalCleanupOutcome.UNKNOWN))
         use_backend(monkeypatch, backend)

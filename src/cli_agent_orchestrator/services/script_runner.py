@@ -63,6 +63,7 @@ from cli_agent_orchestrator.services import (
     terminal_service,
     workflow_journal,
 )
+from cli_agent_orchestrator.services.backend_identity import bind_stored_native_terminal_id
 from cli_agent_orchestrator.services.script_lint import lint_script
 from cli_agent_orchestrator.services.secret_gate import redact_json_leaves, redact_secrets
 from cli_agent_orchestrator.services.session_lock import session_lifecycle_lock
@@ -462,6 +463,47 @@ async def _await_exit_within_bound(process: asyncio.subprocess.Process, timeout:
 # ---------------------------------------------------------------------------
 # A5 — orphan reconciliation sweep (_reconcile_orphans, Q4=A, FR-1.5)
 # ---------------------------------------------------------------------------
+def _close_proven_herdr_terminal(terminal_id: str) -> bool:
+    """Close the pane the exact probe just proved, then drop the row.
+
+    The caller holds ``session_lifecycle_lock``. herdr does not revert a
+    renamed tab, and ``kill_window`` closes the first tab with that label, so
+    this path closes the pane id from the snapshot instead. Callers waiting on
+    the worker get the same ended notice as ``_delete_terminal_locked``.
+    """
+    try:
+        from cli_agent_orchestrator.services import delegation_callback_service
+
+        delegation_callback_service.handle_worker_ended(terminal_id, "was deleted", None)
+    except Exception as exc:  # noqa: BLE001 - deletion must proceed
+        logger.warning(
+            "orphan sweep: delegation notice failed for herdr terminal '%s': %s",
+            terminal_id,
+            exc,
+        )
+    snapshot = terminal_service.capture_terminal_snapshot(terminal_id)
+    if not snapshot:
+        return False
+    closed = get_backend().cleanup_terminal_exact(
+        terminal_id,
+        snapshot.get("tmux_session"),
+        snapshot.get("tmux_window"),
+        close=True,
+    )
+    if closed.outcome != TerminalCleanupOutcome.DELETED:
+        logger.info(
+            "orphan sweep: herdr terminal '%s' was proven live but not closed (%s)",
+            terminal_id,
+            closed.outcome.value,
+        )
+        return False
+    if not terminal_service.dismantle_terminal_runtime(terminal_id, snapshot, kill_window=False):
+        return False
+    return terminal_service.delete_terminal_row(
+        terminal_id, snapshot, registry=None, end_reason="stale_cleanup"
+    )
+
+
 def _close_journal_terminal(run_id: str, terminal_id: str) -> bool:
     """Close the terminal of a journal row only if its own backend object is live (blocking).
 
@@ -475,7 +517,8 @@ def _close_journal_terminal(run_id: str, terminal_id: str) -> bool:
     The probe and the teardown run under one ``session_lifecycle_lock``. A create
     takes the same lock, so no terminal can take over the names between them.
     Anything not proven fails closed: the sweep leaves that terminal alone. On herdr
-    the probe cannot yet prove a CAO terminal live (#1565), so this closes nothing.
+    the probe matches the herdr terminal id recorded at create (#1565), and the
+    close uses that pane rather than the reusable tab label.
     Returns whether this call closed the terminal.
     """
     metadata = get_terminal_metadata(terminal_id)
@@ -488,6 +531,7 @@ def _close_journal_terminal(run_id: str, terminal_id: str) -> bool:
             metadata = get_terminal_metadata(terminal_id)
             if not metadata:
                 return False
+            bind_stored_native_terminal_id(terminal_id)
             outcome = (
                 get_backend()
                 .cleanup_terminal_exact(
@@ -503,6 +547,8 @@ def _close_journal_terminal(run_id: str, terminal_id: str) -> bool:
         else:
             if outcome == TerminalCleanupOutcome.STILL_PRESENT:
                 # The lock is not reentrant, so use the teardown that takes none.
+                if type(get_backend()).__name__ == "HerdrBackend":
+                    return _close_proven_herdr_terminal(terminal_id)
                 return terminal_service._delete_terminal_locked(
                     terminal_id, end_reason="stale_cleanup"
                 )

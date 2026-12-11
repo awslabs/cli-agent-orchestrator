@@ -47,6 +47,10 @@ from cli_agent_orchestrator.plugins import (
     PostKillSessionEvent,
     PostKillTerminalEvent,
 )
+from cli_agent_orchestrator.services.backend_identity import (
+    bind_stored_native_terminal_id,
+    herdr_lacks_recorded_id,
+)
 from cli_agent_orchestrator.services.plugin_dispatch import dispatch_plugin_event
 from cli_agent_orchestrator.services.session_env import clear_session_env
 from cli_agent_orchestrator.services.session_lock import session_lifecycle_lock
@@ -380,10 +384,13 @@ def _select_current_incarnation_rows(
         for terminal in terminals:
             if terminal.get("deferred_init_runtime_reclaimed"):
                 continue
+            bind_stored_native_terminal_id(str(terminal["id"]))
             exact = get_backend().cleanup_terminal_exact(
                 str(terminal["id"]), session_name, terminal.get("tmux_window"), close=False
             )
             if exact.outcome == TerminalCleanupOutcome.UNKNOWN:
+                if herdr_lacks_recorded_id(str(terminal["id"])):
+                    continue
                 raise TerminalRecordCorruptError(
                     f"Could not verify session incarnation for {session_name!r}"
                 )
@@ -442,10 +449,13 @@ def _select_current_incarnation_rows(
             and not terminal.get("deferred_init_runtime_reclaimed")
             and session_name
         ):
+            bind_stored_native_terminal_id(terminal_id)
             exact = get_backend().cleanup_terminal_exact(
                 terminal_id, session_name, terminal.get("tmux_window"), close=False
             )
             if exact.outcome == TerminalCleanupOutcome.UNKNOWN:
+                if herdr_lacks_recorded_id(terminal_id):
+                    continue
                 raise TerminalRecordCorruptError(
                     f"Could not verify legacy failed sibling in {session_name!r}"
                 )
