@@ -123,7 +123,21 @@ def _unguarded_openings(source: str, filename: str) -> list[str]:
             migrator = name.split(".")[-1] if name.split(".")[-1].startswith("_migrate_") else None
             if is_sqlite or is_engine:
                 database_key = (self.function, name)
-                allowed_database_call = (
+                read_only_diagnostic = (
+                    filename == "cli/commands/db.py"
+                    and self.function == "_read_only"
+                    and name == "sqlite3.connect"
+                    and len(node.args) == 1
+                    and isinstance(node.args[0], ast.BinOp)
+                    and isinstance(node.args[0].op, ast.Add)
+                    and isinstance(node.args[0].right, ast.Constant)
+                    and node.args[0].right.value == "?mode=ro"
+                    and len(node.keywords) == 1
+                    and node.keywords[0].arg == "uri"
+                    and isinstance(node.keywords[0].value, ast.Constant)
+                    and node.keywords[0].value.value is True
+                )
+                allowed_database_call = read_only_diagnostic or (
                     filename == "clients/database.py"
                     and (
                         name == "sqlite3.connect"
@@ -190,6 +204,21 @@ def test_tripwire_catches_indirect_writer_forms(source):
 def test_database_exemption_does_not_hide_new_writer():
     source = "def unguarded():\n    import sqlite3\n    sqlite3.connect('db')\n"
     assert _unguarded_openings(source, "clients/database.py")
+
+
+def test_read_only_diagnostic_exemption_does_not_hide_writers():
+    source = (
+        "import sqlite3\n"
+        "def _read_only(path):\n"
+        "    sqlite3.connect(path.resolve().as_uri() + '?mode=ro', uri=True)\n"
+        "    sqlite3.connect(path)\n"
+    )
+    assert _unguarded_openings(source, "cli/commands/db.py") == ["cli/commands/db.py:4"]
+    assert _unguarded_openings(
+        "import sqlite3\ndef _read_only(path):\n"
+        "    sqlite3.connect(path.resolve().as_uri() + '?mode=rw', uri=True)\n",
+        "cli/commands/db.py",
+    )
 
 
 def test_unrelated_connect_is_not_flagged():
