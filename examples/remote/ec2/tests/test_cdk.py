@@ -17,7 +17,20 @@ from cao_box_stack import CaoBoxStack  # noqa: E402
 
 @pytest.fixture
 def template():
-    return assertions.Template.from_stack(CaoBoxStack(App(), "CaoBox")).to_json()
+    return assertions.Template.from_stack(CaoBoxStack(App(analytics_reporting=False), "CaoBox")).to_json()
+
+
+def test_no_bootstrap_roles_or_metadata(tmp_path):
+    app = App(outdir=str(tmp_path), analytics_reporting=False)
+    CaoBoxStack(app, "CaoBox")
+    assembly = app.synth()
+    artifact = assembly.get_stack_artifact("CaoBox")
+    manifest = json.loads((tmp_path / "manifest.json").read_text())
+    properties = manifest["artifacts"]["CaoBox"]["properties"]
+    assert "assumeRoleArn" not in properties
+    assert "cloudFormationExecutionRoleArn" not in properties
+    assert "cdk-hnb659fds" not in json.dumps(manifest)
+    assert "CDKMetadata" not in artifact.template["Resources"]
 
 
 def test_only_documented_resource_types_and_counts(template):
@@ -48,6 +61,63 @@ def test_no_ingress_and_strict_metadata(template):
         "HttpTokens": "required",
         "HttpPutResponseHopLimit": 1,
         "HttpEndpoint": "enabled",
+    }
+    assert "UserData" not in resources["BoxInstance"]["Properties"]
+    assert "KeyName" not in resources["BoxInstance"]["Properties"]
+    assert "NetworkInterfaces" not in resources["BoxInstance"]["Properties"]
+
+
+def test_ami_is_pinned_across_stack_updates(template):
+    assert template["Parameters"]["ImageId"]["Type"] == "AWS::EC2::Image::Id"
+    assert "Default" not in template["Parameters"]["ImageId"]
+    assert template["Resources"]["BoxInstance"]["Properties"]["ImageId"] == {
+        "Ref": "ImageId"
+    }
+
+
+def test_arn_parameters_reject_wildcards(template):
+    assert template["Parameters"]["InferenceProfileArns"]["AllowedPattern"] == (
+        r"^arn:aws[a-z-]*:bedrock:[a-z0-9-]+:\d+:inference-profile/[A-Za-z0-9.:-]+$"
+    )
+    assert template["Parameters"]["FoundationModelArns"]["AllowedPattern"] == (
+        r"^arn:aws[a-z-]*:bedrock:[a-z0-9-]*::foundation-model/[A-Za-z0-9.:-]+$"
+    )
+
+
+def test_instance_role_trust_is_ec2_only(template):
+    assert template["Resources"]["BoxRole"]["Properties"]["AssumeRolePolicyDocument"] == {
+        "Version": "2012-10-17",
+        "Statement": [
+            {
+                "Action": "sts:AssumeRole",
+                "Effect": "Allow",
+                "Principal": {"Service": "ec2.amazonaws.com"},
+            }
+        ],
+    }
+
+
+def test_backup_key_policy_and_rotation(template):
+    key = template["Resources"]["BackupKey"]["Properties"]
+    assert key["EnableKeyRotation"] is True
+    assert key["KeyPolicy"] == {
+        "Version": "2012-10-17",
+        "Statement": [
+            {
+                "Sid": "EnableAccountIamPolicies",
+                "Action": "kms:*",
+                "Effect": "Allow",
+                "Principal": {
+                    "AWS": {
+                        "Fn::Join": [
+                            "",
+                            ["arn:", {"Ref": "AWS::Partition"}, ":iam::", {"Ref": "AWS::AccountId"}, ":root"],
+                        ]
+                    }
+                },
+                "Resource": "*",
+            }
+        ],
     }
 
 
