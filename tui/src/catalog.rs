@@ -272,7 +272,6 @@ pub(crate) const DISPLAY_ORDER: [CommandId; COMMAND_COUNT] = [
     CommandId::MemoryImport,
     CommandId::MemoryLint,
     CommandId::MemoryList,
-    CommandId::MemoryStore,
     CommandId::MemoryPromote,
     CommandId::MemoryRelationshipsInspect,
     CommandId::MemoryRelationshipsList,
@@ -280,6 +279,7 @@ pub(crate) const DISPLAY_ORDER: [CommandId; COMMAND_COUNT] = [
     CommandId::MemoryRelationshipsReject,
     CommandId::MemoryRepair,
     CommandId::MemoryShow,
+    CommandId::MemoryStore,
     CommandId::MemoryVaultMigrate,
     CommandId::MemoryVaultRebuild,
     CommandId::MemoryVaultReconcile,
@@ -459,8 +459,6 @@ pub enum CommandId {
     MemoryLint,
     /// `cao memory list`
     MemoryList,
-    /// `cao memory store`
-    MemoryStore,
     /// `cao memory promote`
     MemoryPromote,
     /// `cao memory relationships inspect`
@@ -475,6 +473,8 @@ pub enum CommandId {
     MemoryRepair,
     /// `cao memory show`
     MemoryShow,
+    /// `cao memory store`
+    MemoryStore,
     /// `cao memory vault migrate`
     MemoryVaultMigrate,
     /// `cao memory vault rebuild`
@@ -2392,7 +2392,6 @@ mod tests {
                 CommandId::MemoryImport,
                 CommandId::MemoryLint,
                 CommandId::MemoryList,
-                CommandId::MemoryStore,
                 CommandId::MemoryPromote,
                 CommandId::MemoryRelationshipsInspect,
                 CommandId::MemoryRelationshipsList,
@@ -2400,6 +2399,7 @@ mod tests {
                 CommandId::MemoryRelationshipsReject,
                 CommandId::MemoryRepair,
                 CommandId::MemoryShow,
+                CommandId::MemoryStore,
                 CommandId::MemoryVaultMigrate,
                 CommandId::MemoryVaultRebuild,
                 CommandId::MemoryVaultReconcile,
