@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 import sqlite3
+import sys
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from pathlib import Path
@@ -299,6 +300,19 @@ def test_extremely_long_lock_pid_does_not_refuse_status(db_path):
     assert result.exit_code == 0, result.output
     data = json.loads(result.output)
     assert data["migration_lock_alive"] is None
+
+
+def test_lock_pid_respects_lower_python_integer_digit_limit(db_path):
+    lock = db_path.parent / constants.SCHEMA_MIGRATE_LOCK_NAME
+    lock.write_text(f"pid {'9' * 1000}, phase checking")
+    original_limit = sys.get_int_max_str_digits()
+    try:
+        sys.set_int_max_str_digits(640)
+        result = invoke("status", "--json")
+    finally:
+        sys.set_int_max_str_digits(original_limit)
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.output)["migration_lock_alive"] is None
 
 
 def test_status_opens_sqlite_read_only(db_path, monkeypatch):

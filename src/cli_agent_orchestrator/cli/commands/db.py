@@ -135,7 +135,7 @@ def status(as_json: bool) -> None:
         lock_text = lock.read_text(encoding="ascii", errors="replace").strip() or None
     except OSError:
         lock_text = None
-    lock_pid = re.match(r"pid (\d{1,4300}), phase ", lock_text or "")
+    lock_pid = re.match(r"pid ([0-9]{1,20}), phase ", lock_text or "")
     try:
         backup_entries = _backups(path)
         backup_error = None
