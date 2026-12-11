@@ -17,16 +17,19 @@ root. An assignment's opened and closed events use the same edge id.
 `message.delivered` records successful dispatch, not the earlier inbox claim;
 redelivery can produce multiple delivered events for one inbox id. A failure
 records the attempt count, never the error text. A delivered event's `attempts`
-includes its successful attempt, while the inbox row counts failed attempts only. The event store neither
-captures AG-UI `emit_ui` props nor copies any message/prompt/output body.
+includes its successful attempt, while the inbox row counts failed attempts
+only. `orchestration_type="send_message"` labels every POST to the terminal inbox
+route, including worker-failure notices, not only user-initiated messages. The
+event store neither captures AG-UI `emit_ui` props nor copies any
+message/prompt/output body.
 
 `GET /journal?after=0&limit=100&kind=terminal.*` returns ascending `events`,
 `next_after`, and `truncated`. `after` is exclusive and `truncated` is true when
 retention removed rows before the first retained sequence; `after=0` is never
-truncated. Filter by exact kind
-or namespace prefix, `subject_type`, `subject_id`, `correlation_id`, `since`,
-or `until` (ISO timestamps normalized to UTC, with invalid inputs rejected). Maximum page size is 500. Auth-enabled servers
-require read, write or admin scope; there is no HTTP write endpoint.
+truncated. Filter by exact kind or namespace prefix, `subject_type`,
+`subject_id`, `correlation_id`, `since`, or `until` (ISO timestamps normalized
+to UTC, with invalid inputs rejected). Maximum page size is 500. Auth-enabled
+servers require read, write or admin scope; there is no HTTP write endpoint.
 
 `events.enabled` defaults to true; `events.retention_days` defaults to 30 and
 `events.retention_max_rows` to 1000000. Environment overrides are
@@ -35,11 +38,14 @@ require read, write or admin scope; there is no HTTP write endpoint.
 and append one `store.pruned` event describing the removed sequence range.
 When the row cap prunes, that marker counts as an additional retained row.
 Writes have a separate SQLite busy timeout and follow the underlying state
-commit. A failed append does not undo the operation: it increments a pending
-gap count and the next successful append records `store.gap`. A process that
+commit. A failed append or a validation rejection does not undo the operation:
+it increments a pending gap count, even while recording is disabled, and the
+next successful append records `store.gap`. A process that
 stops before that append cannot persist its pending count; an outbox would be
 needed for stronger guarantees. Payloads are schema-checked and capped at
 4096 bytes; extensions require an in-process namespace registration and
 cannot claim `audit.*`, which is reserved for a later audit implementation.
-Default-on event recording is outside AG-UI's byte-identical-when-disabled promise; that promise applies only to AG-UI.
-`append(..., conn=connection)` joins the caller's open SQLite transaction and raises on failure; #1650's task record (question 5 there) is its first user, and PR 1 exercises it only in tests.
+Default-on event recording is outside AG-UI's byte-identical-when-disabled
+promise; that promise applies only to AG-UI. `append(..., conn=connection)`
+joins the caller's open SQLite transaction and raises on failure; #1650's task
+record (question 5 there) is its first user, and PR 1 exercises it only in tests.
