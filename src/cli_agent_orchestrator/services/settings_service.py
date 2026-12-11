@@ -1044,6 +1044,24 @@ def _valid_note_ruling_keys(value: Any) -> bool:
     )
 
 
+def get_approved_note_rulings() -> list[str]:
+    """Read write-protected keys without treating broken settings as an empty approval list."""
+    try:
+        settings = _load_or_raise()
+    except SettingsUnreadableError as exc:
+        raise ValueError("Cannot verify approval settings; refusing memory write") from exc
+    memory = settings.get("memory", {})
+    if not isinstance(memory, dict):
+        raise ValueError("Invalid memory approval settings; refusing memory write")
+    injection = memory.get("injection", {})
+    if not isinstance(injection, dict):
+        raise ValueError("Invalid memory approval settings; refusing memory write")
+    keys = injection.get("note_rulings", [])
+    if not _valid_note_ruling_keys(keys):
+        raise ValueError("Invalid memory approval settings; refusing memory write")
+    return keys
+
+
 def get_vault_config(*, canonicalize: bool = True):
     """Load the validated ``memory.vault`` object with a disable-only env gate.
 

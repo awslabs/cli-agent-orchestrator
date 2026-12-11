@@ -902,11 +902,9 @@ class MemoryService:
 
     @staticmethod
     def _require_writable_key(key: str, *, approved_rule: bool = False) -> bool:
-        from cli_agent_orchestrator.services.settings_service import (
-            get_memory_injection_v2_settings,
-        )
+        from cli_agent_orchestrator.services.settings_service import get_approved_note_rulings
 
-        approved = key in get_memory_injection_v2_settings()["note_rulings"]
+        approved = key in get_approved_note_rulings()
         if approved and not approved_rule:
             raise ValueError(
                 f"{key} is an approved standing rule; only the operator changes it, "

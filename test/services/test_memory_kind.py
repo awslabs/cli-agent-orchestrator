@@ -73,6 +73,7 @@ def _approved_rules(service, tmp_path, monkeypatch, approved):
 
 
 def _approve(monkeypatch, *keys):
+    monkeypatch.setattr(settings_service, "get_approved_note_rulings", lambda: list(keys))
     monkeypatch.setattr(
         settings_service,
         "get_memory_injection_v2_settings",
@@ -98,6 +99,17 @@ def test_approved_key_refuses_append_replace_and_normalized_alias(service, monke
     asyncio.run(service.store("Ordinary note", scope="global", key="unlisted"))
 
 
+@pytest.mark.parametrize("settings", ['{"memory": {"injection": {"note_rulings": "deploy-review"}}}', "{"])
+def test_writes_refused_when_approval_settings_are_unknown(service, monkeypatch, tmp_path, settings):
+    settings_file = tmp_path / "home" / "settings.json"
+    settings_file.parent.mkdir()
+    settings_file.write_text(settings)
+    monkeypatch.setattr(settings_service, "SETTINGS_FILE", settings_file)
+    with pytest.raises(ValueError, match="approval settings"):
+        asyncio.run(service.store("Agent rewrite", scope="global", key="deploy-review"))
+    assert not service.get_wiki_path("global", None, "deploy-review").exists()
+
+
 def test_store_rechecks_approved_key_after_acquiring_topic_lock(service, monkeypatch):
     from cli_agent_orchestrator.services import memory_service
 
@@ -110,6 +122,7 @@ def test_store_rechecks_approved_key_after_acquiring_topic_lock(service, monkeyp
         "get_memory_injection_v2_settings",
         lambda: {"note_rulings": approved},
     )
+    monkeypatch.setattr(settings_service, "get_approved_note_rulings", lambda: approved)
     original_flock = memory_service.fcntl.flock
 
     def approve_after_lock(lock_file, operation):
