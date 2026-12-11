@@ -841,6 +841,11 @@ def test_map_list_partial_counts_filtered_rows_and_skips_hubs(
     monkeypatch.setattr(memory_entities, "time", SimpleNamespace(monotonic=lambda: clock[0]))
     monkeypatch.setattr(memory_entities, "_MAP_SCAN_TIMEOUT", 0.1)
     monkeypatch.setattr(service, "read_exact_key", slow_read)
+
+    def unexpected_hub_probe(*args, **kwargs):
+        raise AssertionError("partial list must skip hub resolution")
+
+    monkeypatch.setattr(memory_entities, "re", SimpleNamespace(fullmatch=unexpected_hub_probe))
     result = asyncio.run(service.entity_map())
     assert result == {
         "success": True,
