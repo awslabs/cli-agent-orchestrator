@@ -247,8 +247,10 @@ uv run pytest test/ \
 uv run python scripts/validate_markdown_links.py
 ```
 
-The separate **E2E (mock_cli)** CI job runs the keyless suite using the private
-tmux socket command in [Keyless Orchestration E2E](#keyless-orchestration-e2e).
+The separate **E2E (mock_cli)** CI job runs the same pytest selection on a
+fresh runner with the default tmux socket and `--basetemp` for pytest's temp
+files. Unlike the local command in [Keyless Orchestration E2E](#keyless-orchestration-e2e),
+CI does not set a private `TMUX_TMPDIR` or stop a tmux server afterward.
 
 ### Test Markers
 
