@@ -37,7 +37,8 @@ Event history is enabled by default. Set `events.enabled` to `false` to disable
 new writes, or tune `events.retention_days` (default `30`) and
 `events.retention_max_rows` (default `1000000`). The respective environment
 overrides are `CAO_EVENTS_ENABLED`, `CAO_EVENTS_RETENTION_DAYS`, and
-`CAO_EVENTS_RETENTION_MAX_ROWS`. See [event-store.md](event-store.md).
+`CAO_EVENTS_RETENTION_MAX_ROWS`. Disabling events also stops retention sweeps;
+re-enable events to resume pruning previously recorded rows. See [event-store.md](event-store.md).
 
 ```json
 {

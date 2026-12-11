@@ -34,7 +34,8 @@ servers require read, write or admin scope; there is no HTTP write endpoint.
 `events.enabled` defaults to true; `events.retention_days` defaults to 30 and
 `events.retention_max_rows` to 1000000. Environment overrides are
 `CAO_EVENTS_ENABLED`, `CAO_EVENTS_RETENTION_DAYS`, and
-`CAO_EVENTS_RETENTION_MAX_ROWS`. The startup and daily sweeps delete old rows
+`CAO_EVENTS_RETENTION_MAX_ROWS`. Disabling recording also stops retention;
+re-enable it to resume pruning. The startup and daily sweeps delete old rows
 and append one `store.pruned` event describing the removed sequence range.
 When the row cap prunes, that marker counts as an additional retained row.
 Writes have a separate SQLite busy timeout and follow the underlying state
