@@ -8654,8 +8654,9 @@ async def get_workflow_run_endpoint(
     step enrichment reads the durable tables directly via ``get_run`` /
     ``get_steps`` — so a run is fully inspectable after a restart with
     ``run_registry`` cleared, and NO read path requires the registry to hold an
-    entry. A run is observably terminal only once its terminal state is durable:
-    while a terminal write is in flight, the journal's non-terminal state wins.
+    entry. For a live-terminal run with a journal row, terminal state is reported
+    only once that row is terminal: while a terminal write is in flight, the
+    journal's non-terminal state wins; a missing row keeps the live snapshot.
     A never-acked or corrupt-snapshot run degrades to 404 exactly as
     ``get_run_status`` does today (BR-7).
 
