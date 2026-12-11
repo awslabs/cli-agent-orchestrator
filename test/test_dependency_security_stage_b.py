@@ -18,20 +18,19 @@ spec.loader.exec_module(audit)
 TODAY = date(2026, 11, 18)
 
 
+def test_stage_b_does_not_validate_forbidden_root_trivy_ignore(tmp_path):
+    (tmp_path / ".trivyignore.yaml").write_text("not a valid ignore file\n")
+    audit.check_stage_b_ignores(tmp_path, TODAY)
+
+
 @pytest.mark.parametrize("days,valid", [(15, False), (14, True)])
-@pytest.mark.parametrize("format_name", ["deny", "trivy"])
-def test_stage_b_expiry(tmp_path, monkeypatch, days, valid, format_name):
+def test_stage_b_expiry(tmp_path, monkeypatch, days, valid):
     added = TODAY.isoformat()
     expiry = (TODAY + timedelta(days=days)).isoformat()
-    if format_name == "deny":
-        (tmp_path / "tui").mkdir()
-        (tmp_path / "tui" / "deny.toml").write_text(
-            f'[advisories]\nignore = [\n  # added: {added} expired_at: {expiry}\n  "RUSTSEC-2026-0001",\n]\n'
-        )
-    else:
-        (tmp_path / ".trivyignore.yaml").write_text(
-            f"vulnerabilities:\n  # added: {added}\n  - id: CVE-2026-0001\n    expired_at: {expiry}\n    statement: Not reachable\n"
-        )
+    (tmp_path / "tui").mkdir()
+    (tmp_path / "tui" / "deny.toml").write_text(
+        f'[advisories]\nignore = [\n  # added: {added} expired_at: {expiry}\n  "RUSTSEC-2026-0001",\n]\n'
+    )
     if valid:
         monkeypatch.setattr(
             audit,
@@ -44,17 +43,9 @@ def test_stage_b_expiry(tmp_path, monkeypatch, days, valid, format_name):
             audit.check_stage_b_ignores(tmp_path, TODAY)
 
 
-@pytest.mark.parametrize("format_name", ["deny", "trivy"])
-def test_stage_b_missing_added_is_rejected(tmp_path, format_name):
-    if format_name == "deny":
-        (tmp_path / "tui").mkdir()
-        (tmp_path / "tui" / "deny.toml").write_text(
-            '[advisories]\nignore = ["RUSTSEC-2026-0001"]\n'
-        )
-    else:
-        (tmp_path / ".trivyignore.yaml").write_text(
-            "vulnerabilities:\n  - id: CVE-2026-0001\n    expired_at: 2026-12-01\n"
-        )
+def test_stage_b_missing_added_is_rejected(tmp_path):
+    (tmp_path / "tui").mkdir()
+    (tmp_path / "tui" / "deny.toml").write_text('[advisories]\nignore = ["RUSTSEC-2026-0001"]\n')
     with pytest.raises(audit.IgnoreFileError, match="added"):
         audit.check_stage_b_ignores(tmp_path, TODAY)
 
@@ -176,35 +167,16 @@ def test_scan_uses_base_history_for_stage_b(tmp_path, monkeypatch):
     assert report["status"] == "error" and "first added" in report["error"]
 
 
-@pytest.mark.parametrize(
-    ("format_name", "id_text"),
-    [
-        ("deny", "RUSTSEC-2026-0001"),
-        ("trivy", "CVE-2026-0001"),
-        pytest.param("trivy", '"CVE\\x2D2026-0001"', id="T1-yaml-escape"),
-        pytest.param("trivy", '"CVE-2026-\\\n    0001"', id="T1b-continuation"),
-    ],
-)
-def test_stage_b_renewal_cannot_reset_git_date(tmp_path, format_name, id_text):
+def test_stage_b_renewal_cannot_reset_git_date(tmp_path):
     subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
-    if format_name == "deny":
-        (tmp_path / "tui").mkdir()
-        path = tmp_path / "tui" / "deny.toml"
+    (tmp_path / "tui").mkdir()
+    path = tmp_path / "tui" / "deny.toml"
 
-        def content(added, expiry):
-            return (
-                f"[advisories]\nignore = [\n  # added: {added} expired_at: {expiry}\n"
-                f'  "{id_text}",\n]\n'
-            )
-
-    else:
-        path = tmp_path / ".trivyignore.yaml"
-
-        def content(added, expiry):
-            return (
-                f"vulnerabilities:\n  # added: {added}\n  - id: {id_text}\n"
-                f"    expired_at: {expiry}\n    statement: Not reachable\n"
-            )
+    def content(added, expiry):
+        return (
+            f"[advisories]\nignore = [\n  # added: {added} expired_at: {expiry}\n"
+            '  "RUSTSEC-2026-0001",\n]\n'
+        )
 
     path.write_text(content("2026-10-01", "2026-10-14"))
     subprocess.run(["git", "add", path.relative_to(tmp_path).as_posix()], cwd=tmp_path, check=True)
@@ -228,11 +200,12 @@ def test_stage_b_renewal_cannot_reset_git_date(tmp_path, format_name, id_text):
         },
     )
     path.write_text(content("2026-11-17", "2026-11-24"))
-    expected = "literal unquoted" if id_text.startswith('"') else "first added"
+    expected = "first added"
     with pytest.raises(audit.IgnoreFileError, match=expected):
         audit.check_stage_b_ignores(tmp_path, TODAY)
     report = audit.scan(tmp_path, shipped={}, today=TODAY)
     assert report["status"] == "error" and expected in report["error"]
-    replacement = "RUSTSEC-2026-0002" if format_name == "deny" else "CVE-2026-0002"
-    path.write_text(content("2026-11-17", "2026-11-24").replace(id_text, replacement))
+    path.write_text(
+        content("2026-11-17", "2026-11-24").replace("RUSTSEC-2026-0001", "RUSTSEC-2026-0002")
+    )
     audit.check_stage_b_ignores(tmp_path, TODAY)

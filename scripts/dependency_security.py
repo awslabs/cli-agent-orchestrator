@@ -24,8 +24,8 @@ CLI
 * ``--ignore-file``  default ``<repo>/.github/dependency-security/trivyignore.yaml``; a missing
   file means no entries. Only this script reads it: Trivy runs with its ignore file disabled
   (``--ignorefile /dev/null``) and the file's name is not one Trivy auto-loads.
-  The gate also validates stage B suppressions in ``tui/deny.toml`` and the root
-  ``.trivyignore.yaml`` when present; annotations use comments for their added date.
+  The gate also validates stage B suppressions in ``tui/deny.toml``; annotations
+  use comments for their added date.
 * ``--shipped-set``  read this ``shipped-set.json`` instead of running the producers
   (tests and local proof). It is validated exactly like producer output.
 * ``--today``        override the date used for expiry (tests only).
@@ -1219,7 +1219,7 @@ def _check_stage_b_history(
 
 
 def check_stage_b_ignores(root: Path, today: date, base_rev: str | None = None) -> None:
-    """Validate stage B annotations without adding keys unsupported by cargo-deny/Trivy."""
+    """Validate stage B annotations without adding keys unsupported by cargo-deny."""
     deny_path = root / "tui" / "deny.toml"
     if deny_path.is_file():
         try:
@@ -1261,56 +1261,6 @@ def check_stage_b_ignores(root: Path, today: date, base_rev: str | None = None) 
             raise IgnoreFileError("tui/deny.toml: each ignore needs added and expired_at")
         if dated_entries:
             _check_stage_b_history(root, deny_path, base_rev, today, dated_entries)
-
-    trivy_path = root / ".trivyignore.yaml"
-    if trivy_path.is_file():
-        try:
-            import yaml
-
-            text = trivy_path.read_text(encoding="utf-8")
-            document = yaml.safe_load(text)
-        except (OSError, UnicodeError, yaml.YAMLError) as exc:
-            raise IgnoreFileError(f".trivyignore.yaml: unreadable: {exc}") from exc
-        if (
-            not isinstance(document, dict)
-            or set(document) != {"vulnerabilities"}
-            or not isinstance(document["vulnerabilities"], list)
-        ):
-            raise IgnoreFileError(".trivyignore.yaml: vulnerabilities must be a list")
-        annotations = []
-        marker = None
-        for line in text.splitlines():
-            stripped = line.strip()
-            if stripped.startswith("#"):
-                marker = re.fullmatch(r"# added: (\S+)", stripped)
-            elif stripped.startswith("- id:"):
-                raw_id = re.fullmatch(r"- id: ([A-Za-z0-9._:-]+)(?:\s+#.*)?", stripped)
-                annotations.append(
-                    (marker.group(1) if marker else None, raw_id.group(1) if raw_id else None)
-                )
-                marker = None
-            elif stripped:
-                marker = None
-        records = document["vulnerabilities"]
-        if len(records) != len(annotations):
-            raise IgnoreFileError(".trivyignore.yaml: each vulnerability needs an added comment")
-        dated_entries = []
-        for record, (added, raw_id) in zip(records, annotations):
-            if not isinstance(record, dict) or not added:
-                raise IgnoreFileError(".trivyignore.yaml: each vulnerability needs added")
-            if set(record) - {"id", "statement", "expired_at", "purl", "paths"}:
-                raise IgnoreFileError(".trivyignore.yaml: unsupported vulnerability fields")
-            identifier = record.get("id")
-            if not isinstance(identifier, str) or not identifier.strip():
-                raise IgnoreFileError(".trivyignore.yaml: missing id")
-            if raw_id != identifier:
-                raise IgnoreFileError(f"{identifier}: id must be a literal unquoted YAML token")
-            if not isinstance(record.get("statement"), str) or not record["statement"].strip():
-                raise IgnoreFileError(f"{identifier}: missing statement")
-            _, expires = _check_ignore_dates(added, record.get("expired_at"), today, identifier)
-            dated_entries.append((identifier, expires))
-        if dated_entries:
-            _check_stage_b_history(root, trivy_path, base_rev, today, dated_entries)
 
 
 def load_ignore_file(path: Path, today: date) -> list[dict]:
