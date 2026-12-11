@@ -75,6 +75,16 @@ describe('useVisualViewport', () => {
 })
 
 describe('AgentDetail', () => {
+  it.each([true, false, undefined])('shows a badge only for ephemeral=%s', async ephemeral => {
+    vi.spyOn(api, 'getTerminal').mockResolvedValue(terminal({ ephemeral }))
+    render(<AgentDetail terminalId="review01" onBack={() => {}} />)
+    await settle()
+    if (ephemeral === true) {
+      expect(screen.getByText('ephemeral')).toBeInTheDocument()
+    } else {
+      expect(screen.queryByText('ephemeral')).toBeNull()
+    }
+  })
   it('names the agent, its session and its status in words', async () => {
     vi.spyOn(api, 'getTerminal').mockResolvedValue(terminal())
     render(<AgentDetail terminalId="review01" onBack={() => {}} />)

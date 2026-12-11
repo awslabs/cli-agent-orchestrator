@@ -19,7 +19,7 @@ interface DiagnosticsExportButtonProps {
 /** Export a run's diagnostics bundle: `exporting` is true while the read is in flight. */
 export function useDiagnosticsExport(runId: string): { exporting: boolean; exportDiagnostics: () => Promise<void> } {
   const [exporting, setExporting] = useState(false)
-  const showSnackbar = useStore(s => s.showSnackbar)
+  const showNotice = useStore(s => s.showWorkflowNotice)
 
   const exportDiagnostics = async () => {
     setExporting(true)
@@ -39,10 +39,10 @@ export function useDiagnosticsExport(runId: string): { exporting: boolean; expor
         a.remove()
         URL.revokeObjectURL(url)
       }
-      showSnackbar({ type: 'success', message: 'Diagnostics exported' })
+      showNotice({ type: 'success', message: 'Diagnostics exported' })
     } catch (e) {
       const err = e as ApiError
-      showSnackbar({ type: 'error', message: err?.detail || err?.message || 'Export failed' })
+      showNotice({ type: 'error', message: err?.detail || err?.message || 'Export failed' })
     } finally {
       setExporting(false)
     }

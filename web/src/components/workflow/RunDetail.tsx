@@ -90,7 +90,7 @@ export function RunDetail({ run, allRuns }: RunDetailProps) {
   const resumeWorkflowRun = useStore(s => s.resumeWorkflowRun)
   const refreshSelectedRun = useStore(s => s.refreshSelectedRun)
   const selectWorkflowRun = useStore(s => s.selectWorkflowRun)
-  const showSnackbar = useStore(s => s.showSnackbar)
+  const showNotice = useStore(s => s.showWorkflowNotice)
   // Guards the cancel/resume buttons against double-submit while the request is
   // in flight (both actions re-fetch + re-select the run when they settle).
   const [acting, setActing] = useState(false)
@@ -107,7 +107,7 @@ export function RunDetail({ run, allRuns }: RunDetailProps) {
     try {
       await api.approveWorkflowPlan(resumePlanId)
     } catch (e: any) {
-      showSnackbar({ type: 'error', message: e?.detail || e?.message || 'Failed to approve plan' })
+      showNotice({ type: 'error', message: e?.detail || e?.message || 'Failed to approve plan' })
       return
     }
     await resume()
@@ -205,8 +205,8 @@ export function RunDetail({ run, allRuns }: RunDetailProps) {
     [run, stepIds, flowStates, running, events, specSteps, isTerminal],
   )
   const progress = useMemo(
-    () => stepProgress(rail.map(s => ({ state: s.state, attempts: s.inspection?.attempts }))),
-    [rail],
+    () => stepProgress(rail.map(s => ({ state: s.state, attempts: s.inspection?.attempts })), effectiveState),
+    [rail, effectiveState],
   )
   const labelled = useMemo(() => labelledEvents(events, run.started_at), [events, run.started_at])
 

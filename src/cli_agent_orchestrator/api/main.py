@@ -1010,6 +1010,18 @@ class WorkflowUpdateRequest(BaseModel):
     )
 
 
+class WorkflowUpgradeRequest(BaseModel):
+    """Request body for ``POST /workflows/{name}/upgrade``.
+
+    Only the hash: the server computes the upgraded text from the file itself, so this
+    route can confirm an upgrade but never write text of the caller's own.
+    """
+
+    expected_hash: str = Field(
+        description="The content_hash GET /workflows/{name}/upgrade returned for the file"
+    )
+
+
 class StepOutputRequest(BaseModel):
     """Request body for the structured-return endpoint (Bolt 2, N4, C5).
 
@@ -7711,6 +7723,7 @@ _background_drives: "set[asyncio.Task]" = set()
 # import time, which is not necessarily the loop the app runs on (notably under
 # TestClient, which creates a fresh loop per client).
 _drive_semaphore: "Optional[asyncio.Semaphore]" = None
+_QUEUED_CLAIM_WAIT_SECONDS = 30.0
 
 
 def _get_drive_semaphore() -> asyncio.Semaphore:
@@ -7810,6 +7823,10 @@ async def _run_in_background(
             settled = workflow_journal.settle_run_state_if_running(
                 run_id, RunState.FAILED.value, workflow_service._now()
             )
+            active_record = workflow_service.run_registry.get(run_id)
+            if settled and active_record is record and active_record is not None:
+                active_record.state = RunState.FAILED
+                active_record.finished_at = workflow_service._now()
             if not settled:
                 # BR-2b: the engine already settled this row. Logged explicitly —
                 # an unobservable no-op is indistinguishable from a broken guard
@@ -7828,14 +7845,71 @@ async def _run_in_background(
                 exc_info=True,
             )
 
+    queued_generation = record.generation if tier == "script" else None
     try:
         async with _get_drive_semaphore():
             if tier == "yaml":
                 await workflow_service.start_run_prepared(record)
             else:
+                script_record = cast(script_runner.ScriptRunRecord, record)
+                claim_deadline = asyncio.get_running_loop().time() + _QUEUED_CLAIM_WAIT_SECONDS
+                # No await may intervene from the claim loop's final check to the prepared drive's add.
+                while (
+                    run_id in workflow_service._active_drives
+                    and workflow_service.run_registry.get(run_id) is record
+                    and script_record.generation == queued_generation
+                    and script_record.state == RunState.RUNNING
+                    and not script_record.cancelled
+                ):
+                    if asyncio.get_running_loop().time() >= claim_deadline:
+                        logger.warning(
+                            "background workflow run '%s' resume claim wait timed out; "
+                            "releasing background capacity without settling the run",
+                            run_id,
+                        )
+                        return
+                    await asyncio.sleep(0.05)
+                try:
+                    row = workflow_journal.get_run(run_id)
+                except Exception:  # noqa: BLE001 — a transient read must not lose an admitted run
+                    logger.warning(
+                        "background workflow run '%s' journal recheck failed", run_id, exc_info=True
+                    )
+                    row = None
+                    journal_unavailable = True
+                else:
+                    journal_unavailable = False
+                # A queued cancel or resume can supersede this attempt before capacity frees (#745).
+                if record.cancelled:
+                    reason = "cancelled"
+                elif record.state != RunState.RUNNING:
+                    reason = "record no longer running"
+                elif record.generation != queued_generation:
+                    reason = "generation superseded"
+                elif workflow_service.run_registry.get(run_id) is not record:
+                    reason = "record superseded"
+                elif run_id in workflow_service._active_drives:
+                    reason = "resume already driving"
+                elif not journal_unavailable and (
+                    row is None or row.state != RunState.RUNNING.value
+                ):
+                    reason = "journal row no longer running"
+                elif (
+                    not journal_unavailable
+                    and row is not None
+                    and row.generation != queued_generation
+                ):
+                    reason = "journal generation superseded"
+                else:
+                    reason = None
+                if reason is not None:
+                    logger.info(
+                        "background workflow run '%s' skipped queued spawn: %s", run_id, reason
+                    )
+                    return
                 env = script_runner.build_env(run_id, "1", inputs)
                 await script_runner.run_script_workflow_prepared(
-                    record,
+                    cast(script_runner.ScriptRunRecord, record),
                     source=spec.source,
                     env=env,
                     working_directory=working_directory,
@@ -8109,6 +8183,7 @@ async def start_workflow_run_endpoint(
         ScriptSpec,
         StepParamError,
         TierCollisionError,
+        UpgradeRequired,
     )
     from cli_agent_orchestrator.services import (
         script_runner,
@@ -8126,6 +8201,10 @@ async def start_workflow_run_endpoint(
     except FileNotFoundError as e:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
     except TierCollisionError as e:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(e))
+    except UpgradeRequired as e:
+        # The file is valid in an older YAML format: it runs once it is upgraded.
+        # A ValueError subclass, so this arm precedes the bare one.
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(e))
     except ValueError as e:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
@@ -8257,6 +8336,7 @@ async def submit_workflow_run_endpoint(
         ScriptSpec,
         StepParamError,
         TierCollisionError,
+        UpgradeRequired,
     )
     from cli_agent_orchestrator.models.workflow_runtime import RunState, StepState
     from cli_agent_orchestrator.services import (
@@ -8305,6 +8385,10 @@ async def submit_workflow_run_endpoint(
     except FileNotFoundError as e:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
     except TierCollisionError as e:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(e))
+    except UpgradeRequired as e:
+        # The file is valid in an older YAML format: it runs once it is upgraded.
+        # A ValueError subclass, so this arm precedes the bare one.
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(e))
     except ValueError as e:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
@@ -8471,8 +8555,10 @@ async def submit_workflow_run_endpoint(
         # The reserved step-call guard, beside it for the same reason: the blocking
         # path refuses an ``assign`` / ``send_message`` step in ``start_run``, and this
         # path must refuse it before the insert below, so no row exists for it.
+        # Likewise a reserved step field (the loop fields).
         try:
             workflow_service._refuse_reserved_calls(spec)
+            workflow_service._refuse_reserved_step_fields(spec)
         except NotBuiltYetError as e:
             raise HTTPException(status_code=status.HTTP_501_NOT_IMPLEMENTED, detail=str(e))
         # Step params against the params each step's profile declares, beside the
@@ -10319,6 +10405,10 @@ async def resume_workflow_run_endpoint(
         # 422 by literal code: the ``status`` alias name differs across Starlette
         # versions in the CI matrix; the integer is stable and warning-free.
         raise HTTPException(status_code=422, detail=str(e))
+    except workflow_service.NotBuiltYetError as e:
+        # A snapshot that sets a reserved step field (a loop field) is refused as a new
+        # run would be, before anything is re-driven.
+        raise HTTPException(status_code=status.HTTP_501_NOT_IMPLEMENTED, detail=str(e))
     except ValueError as e:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
     except workflow_service.WorkflowEngineError as e:
@@ -10410,6 +10500,96 @@ async def _project_graph_with_timeout(
                 "provider": provider,
                 "metadata": {"graph_projection_timeout": True},
             },
+        )
+
+
+def _upgrade_conflict(error: Exception, kind: str) -> HTTPException:
+    """A 409 from the upgrade routes, as ``{message, kind}``.
+
+    Three refusals share 409, and only ``stale_hash`` (the file changed after its
+    preview) is fixed by reading the upgrade again. ``tier_collision`` (a ``.py``
+    file with the same stem) and ``write_conflict`` (the file is not directly in the
+    workflows folder) are not, so clients branch on ``kind`` instead of the message.
+    """
+    return HTTPException(
+        status_code=status.HTTP_409_CONFLICT, detail={"message": str(error), "kind": kind}
+    )
+
+
+# Declared after every ``/workflows/runs/...`` route: ``/workflows/{name}/upgrade`` would
+# otherwise capture ``GET /workflows/runs/upgrade``, the inspection of a run named "upgrade".
+@app.get("/workflows/{name}/upgrade")
+async def preview_workflow_upgrade(
+    name: str,
+    _scopes: List[str] = Depends(require_any_scope(SCOPE_READ, SCOPE_WRITE, SCOPE_ADMIN)),
+) -> Dict:
+    """Show a YAML workflow's upgrade to the current format, without writing it.
+
+    The body carries the file text and the upgraded text, both format numbers, the keys
+    the upgrade removes, whether the file has comments (the upgraded text cannot keep
+    them), and the ``content_hash`` that ``POST /workflows/{name}/upgrade`` requires.
+    """
+    from cli_agent_orchestrator.models.workflow import TierCollisionError
+    from cli_agent_orchestrator.services import workflow_spec_service
+
+    try:
+        return workflow_spec_service.upgrade_preview(name)
+    except KeyError:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail=f"unknown workflow '{name}'"
+        )
+    except FileNotFoundError as e:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
+    except TierCollisionError as e:
+        raise _upgrade_conflict(e, "tier_collision")
+    except ValueError as e:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
+
+
+@app.post("/workflows/{name}/upgrade")
+async def apply_workflow_upgrade(
+    name: str,
+    body: WorkflowUpgradeRequest,
+    _scopes: List[str] = Depends(require_any_scope(SCOPE_WRITE, SCOPE_ADMIN)),
+) -> Dict:
+    """Write a YAML workflow's upgrade to the current format, as the preview showed it.
+
+    The server recomputes the upgraded text from the file on disk. ``expected_hash``
+    must be the preview's ``content_hash``, so a file edited since the preview is
+    refused with 409 rather than upgraded unseen. The write goes through the same
+    service function as ``PUT /workflows/{name}``. ``StaleSpecError`` and
+    ``WorkflowWriteConflictError`` are ``ValueError`` subclasses, so their arms come first.
+    """
+    from cli_agent_orchestrator.models.workflow import StaleSpecError, TierCollisionError
+    from cli_agent_orchestrator.services import workflow_spec_service
+
+    try:
+        return _yaml_write_body(workflow_spec_service.apply_upgrade(name, body.expected_hash))
+    except (KeyError, workflow_spec_service.WorkflowNotFoundError):
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail=f"unknown workflow '{name}'"
+        )
+    except FileNotFoundError as e:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
+    except StaleSpecError as e:
+        raise _upgrade_conflict(e, "stale_hash")
+    except TierCollisionError as e:
+        raise _upgrade_conflict(e, "tier_collision")
+    except workflow_spec_service.WorkflowWriteConflictError as e:
+        raise _upgrade_conflict(e, "write_conflict")
+    except workflow_spec_service.SpecPathRefusedError:
+        logger.error("workflow upgrade refused unsafe spec path", exc_info=True)
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=_WORKFLOW_AUTHORING_PATH_REFUSED_DETAIL,
+        )
+    except ValueError as e:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
+    except OSError:
+        logger.error("workflow upgrade storage failed", exc_info=True)
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=_WORKFLOW_AUTHORING_STORAGE_DETAIL,
         )
 
 
@@ -11791,6 +11971,8 @@ class InternalMemoryForgetRequest(BaseModel):
 class InternalMemoryInjectionRequest(BaseModel):
     terminal_context: InternalMemoryContext
     budget_chars: int = Field(default=3000, ge=0, le=20000)
+    mode: str = Field(default="v1", pattern="^(v1|v2)$")
+    task_description: str = Field(default="", max_length=1000)
 
 
 @app.post("/internal/memory/store")
@@ -11985,10 +12167,12 @@ async def internal_memory_context(
 ) -> Dict[str, str]:
     """Build the startup memory block for a terminal owned by another node."""
     _require_memory_enabled()
-    context = _get_memory_service().get_memory_context(
-        body.terminal_context.model_dump(exclude_none=True),
-        budget_chars=body.budget_chars,
-    )
+    service = _get_memory_service()
+    terminal_context = body.terminal_context.model_dump(exclude_none=True)
+    if body.mode == "v2":
+        context = service.get_memory_context_v2(terminal_context, body.task_description)
+    else:
+        context = service.get_memory_context(terminal_context, budget_chars=body.budget_chars)
     return {"context": context}
 
 

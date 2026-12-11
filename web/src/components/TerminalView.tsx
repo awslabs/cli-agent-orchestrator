@@ -1,6 +1,7 @@
 import { useEffect, useRef } from 'react'
 import { X, Terminal as TermIcon } from 'lucide-react'
 import { createXtermSession } from './terminal/xtermSession'
+import { useModalPresence } from './useModalPresence'
 
 interface TerminalViewProps {
   terminalId: string
@@ -10,6 +11,7 @@ interface TerminalViewProps {
 }
 
 export function TerminalView({ terminalId, provider, agentProfile, onClose }: TerminalViewProps) {
+  useModalPresence()
   const containerRef = useRef<HTMLDivElement>(null)
 
   useEffect(() => {

@@ -1,6 +1,7 @@
 import { useState, useEffect, useRef } from 'react'
 import { api } from '../api'
 import { X, RefreshCw, Copy, Check, FileText, Loader2 } from 'lucide-react'
+import { useModalPresence } from './useModalPresence'
 
 function stripAnsi(text: string): string {
   return text.replace(/\x1b\[[0-9;]*[a-zA-Z]/g, '').replace(/\x1b\][^\x07]*\x07/g, '')
@@ -12,6 +13,7 @@ interface OutputViewerProps {
 }
 
 export function OutputViewer({ terminalId, onClose }: OutputViewerProps) {
+  useModalPresence()
   const [mode, setMode] = useState<'last' | 'full'>('last')
   const [output, setOutput] = useState('')
   const [loading, setLoading] = useState(true)

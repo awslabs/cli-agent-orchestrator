@@ -3,8 +3,12 @@
 This workflow reviews one pull request of this repository with CAO agents. One
 agent or a panel of five seats reviews the PR. By default, the workflow chooses
 from the previous review of the PR. A maintainer can also choose at dispatch.
-Each seat is a step of a CAO workflow, with its own agent and terminal.
-No seat is a sub-agent of another session. A maintainer starts the review by
+A review has two stages. Stage 1 decides if the PR should exist in its current
+form. Only a justified PR gets stage 2, the line review (see
+[Stage 1: justification](#stage-1-justification)).
+Each seat is a step of a CAO workflow, with its own agent and terminal, and a
+reviewer is a new step in each stage. No seat is a sub-agent of another
+session. A maintainer starts the review by
 hand and selects the agent CLI: `kiro_cli` (the default) or `copilot_cli`. Each
 run posts a new comment on the PR and adds a neutral check to the reviewed head
 commit. A run never edits or deletes the comment of an earlier run.
@@ -35,18 +39,20 @@ three jobs:
 The `reviewers` input selects the seats.
 
 - **`auto`** (the default) lets `prepare` choose. It chooses `panel` for the
-  first review of the PR, and when the previous review accepted more than 1 P1
-  finding, or more than 5 P1 and P2 findings. Otherwise it chooses `single`. The
+  first review of the PR, when the previous review stopped at stage 1, and when
+  the previous review accepted more than 1 P1 finding, or more than 5 P1 and P2
+  findings. Otherwise it chooses `single`. The
   previous review is the newest comment of the latest run that posted a review.
   If a re-run posts another comment with the same run ID, `prepare` uses the
   newer comment. If its marker has no valid severity counts, `prepare` chooses
   `panel`. The `prepare` log gives the choice and the reason. If `prepare`
   cannot read the comments of the PR, the run fails.
-- **`single`** runs one reviewer, `reviewer-a`. The script accepts
-  each finding of the reviewer at its proposed severity. No vote and no
+- **`single`** runs one reviewer, `reviewer-a`, in both stages. The script
+  accepts each finding of the reviewer at its proposed severity. No vote and no
   adjudication run, and the review says that no second agent checked the
   findings.
-- **`panel`** runs three phases. The seats of one phase run at the same time.
+- **`panel`** runs the line review in three phases, after stage 1. The seats of
+  one phase run at the same time.
   1. **Review.** Two reviewers, `reviewer-a` and `reviewer-b`, read the evidence
      and the head checkout.
   2. **Vote.** The script merges exact duplicates (the same path, line and
@@ -64,9 +70,10 @@ call timed out, its step did not end, or less than 300 seconds are left. The
 status of such a seat gives both tries:
 `<status> (second try; first try: <status>)`.
 
-Each reviewer reports the files that it reviewed, the status of each check in
-`REVIEW.md`, the overall risk with one to five reasons, and at most 8 candidate
-findings. Each finding gives its check, path, line, failure, impact, evidence,
+In the line review, each reviewer reports the files that it reviewed, the
+status of each line check in `REVIEW.md`, the overall risk with one to five
+reasons, and at most 8 candidate findings. Each finding gives its check, path,
+line, failure, impact, evidence,
 confidence and suggested fix. Before the vote, the script drops each finding
 whose path is not a file in the head commit, or whose line is not a line of
 that file. The script reads the commit with Git, not the files of the checkout,
@@ -75,13 +82,57 @@ commit. It does not follow a symbolic link, because GitHub shows the link
 itself at that path. An empty file has no lines. The review lists each dropped
 finding. If Git cannot read the head commit, the review is Blocked.
 
+### Stage 1: justification
+
+Each review starts with stage 1. The reviewers of the selected mode apply the
+stage 1 checks of `REVIEW.md`, J1 (First principles) and J2 (Design), to the
+whole PR. For each check, a reviewer reports `met` or `not_met`, with a reason
+and the evidence. It also reports the risk level of the PR. The script, not the
+agent, gives the verdict of each report: Justified if each check is `met`, and
+Not justified if not. Then the script applies this rule:
+
+| Mode | Stage 1 verdicts | Decision |
+| --- | --- | --- |
+| `single` | The verdict of `reviewer-a` | That verdict |
+| `panel` | Both reviewers give the same verdict | That verdict |
+| `panel` | The reviewers do not agree | The verdict of `vote-1`. It reads the two reports, without the names of the reviewers, and checks them against the source. If it returns no valid report, the decision is Not decided. |
+| `panel` | One reviewer returns no valid report | Not decided, because the panel needs two verdicts |
+
+If no reviewer returns a valid stage 1 report, the review is Blocked.
+
+When the decision is Justified, the same reviewers do the line review in new
+steps. Otherwise the review stops, and no line check runs. The result is Not
+justified, or Incomplete when the decision is Not decided. A stop is not a
+change request. The author can answer with evidence or change the approach,
+and a maintainer dispatches again. The step ID of a stage 1 seat is the seat
+name with `-justification`, for example `reviewer-a-justification`.
+
+These controls make sure that stage 1 runs on each review. They are code, not
+prompt text:
+
+- The driver blocks a policy that does not have J1, J2 and at least one line
+  check.
+- The driver runs stage 1 first, in its own CAO steps. It starts the line
+  review only when the decision is Justified.
+- Each stage 1 report must match a schema that has one `met` or `not_met`
+  result for each stage 1 check, and no verdict. The script gives each
+  verdict and the decision.
+- `review.json` keeps the decision, and the verdict, report status and stage 1
+  report of each seat. Before any GitHub call, `publish` gets the decision
+  again from the verdicts. It also checks that a stop has no finding and has
+  its decision as its only state, and that only a stop has the state Not
+  justified. If a check fails, the run posts no review comment, and its
+  neutral check says that the review did not finish.
+
 ### The review policy
 
 The `review` job gives the driver the absolute path of `REVIEW.md` from the
 dispatched ref, as the `policy` input. Each agent reads that file first and
 applies it. A `REVIEW.md` in the PR checkout is evidence only, also when the PR
-changes it. Each line of the form `### A1. Title` in the policy is one check. Each
-reviewer reports each check as `checked`, `not_checked` or `not_applicable`. The
+changes it. Each line of the form `### A1. Title` in the policy is one check. A
+check with a `J` ID, such as J1, is a stage 1 check. The other checks are line
+checks. In the line review, each reviewer reports each line check as `checked`,
+`not_checked` or `not_applicable`. The
 review names the policy file and the start of its SHA-256, so you can see which
 policy ran. [Check A10](../../REVIEW.md#a10-documentation-and-editorial-quality)
 records editorial coverage for changed documentation and blog posts. It
@@ -128,25 +179,31 @@ is the result.
 
 | State | When |
 | --- | --- |
+| `not_justified` | Stage 1 found the PR not justified. The review stopped before the line review, so this is the only state. |
 | `changes_required` | The review accepted a P1 or P2 finding. |
 | `owner_decision_required` | A P1 or P2 candidate needs a decision from the PR owner. |
-| `incomplete` | A reviewer did not account for every changed file, read no changed file in full, or marked no check `checked`. Or a check of `REVIEW.md` lacks coverage, the script dropped a finding with a bad location, or a voter or the adjudicator returned no valid report. Skipping a documentation source does not satisfy A10. |
+| `incomplete` | Stage 1 has no decision, so the review stopped before the line review. Or a reviewer did not account for every changed file, read no changed file in full, or marked no check `checked`. Or a check of `REVIEW.md` lacks coverage, the script dropped a finding with a bad location, or a voter or the adjudicator returned no valid report. Skipping a documentation source does not satisfy A10. |
 | `no_blocking_findings` | None of the above. Accepted P3 findings can still be listed. |
 
 If the run cannot make a review, `review.json` is Blocked: `publishable` is
 `false`, and `blocked_reason` gives the reason. For example, no reviewer returned
-a valid report. The `review` job then fails at its check step, and nothing is
-posted.
+a valid report in stage 1 or in the line review. The `review` job then fails at
+its check step, and nothing is posted.
 
 Each run posts its review as a new comment on the PR. The comment starts with a
 line that names the engine, the reviewers and the person who started the run,
 and says that the review is not an approval. Then it gives a link to the run,
-the result, the risk level with its reasons, and each finding with its check,
-location, impact, evidence and suggested fix. In panel mode, each candidate also
-shows its votes and its decision. Then come the dropped findings, the status of
-each check of `REVIEW.md`, the coverage of each reviewer, and the agents with
-their models. The checks section names the policy file and the start of its
-SHA-256. A hidden marker at the end holds only validated values, such as the run
+the result, the risk level with its reasons, and the stage 1 decision with the
+result of each seat for each stage 1 check. Then it gives each finding with its
+check, location, impact, evidence and suggested fix. In panel mode, each
+candidate also shows its votes and its decision. Then come the dropped
+findings, the status of each check of `REVIEW.md`, the coverage of each
+reviewer, and the agents with their models. When the review stopped at stage
+1, the comment gives only the result, the risk level, the stage 1 decision and
+the agents, and the risk level comes from the stage 1 reports. The checks
+section names the policy file and the start of its SHA-256. When the review
+stopped at stage 1, the stage 1 decision names them. A hidden marker at
+the end holds only validated values, such as the run
 ID and the result. A later run finds the earlier review comments by this marker
 and by their author. It never edits or deletes them. Each run reviews the PR at
 another time, often at another head, and GitHub sends no notification for an
@@ -177,7 +234,8 @@ After the check run, `publish` does three actions. It never approves a PR.
 1. **Change request.** If the review accepts a P1 or P2 finding, `publish`
    requests changes at the reviewed head, with a link to the review comment. It
    does not request changes again at a head where an earlier run did. That
-   change request keeps its link to the comment of the earlier run. A later
+   change request keeps its link to the comment of the earlier run. A review
+   that stopped at stage 1 requests no changes. A later
    run dismisses these change requests only when its review is complete, accepts
    no P1 or P2, and the head and base branch of the PR did not change during the
    review. Otherwise they stay until a maintainer dismisses them. Before each
@@ -361,7 +419,7 @@ one run.
 | `KIRO_MODEL_A` | `claude-opus-5.5` | Model A: `reviewer-a`, and in panel mode also `vote-1` and the adjudicator. The adjudicator is the one seat that decides alone, so it uses model A. |
 | `KIRO_MODEL_B` | `claude-opus-5.5` | Model B, panel mode only: `reviewer-b` and `vote-2`. The default is the same as model A. See the tests of other models below. |
 | `KIRO_MODEL_DEFAULTS` | `high` for `claude-opus-5.5` | Kiro user model defaults. Reviewers and the adjudicator use these settings. |
-| `KIRO_VOTER_MODEL_DEFAULTS` | `medium` for `claude-opus-5.5` | Kiro model defaults for the voters' workspace in panel mode. |
+| `KIRO_VOTER_MODEL_DEFAULTS` | `medium` for `claude-opus-5.5` | Kiro model defaults for the voters' workspace in panel mode. `vote-1` also uses them when it decides stage 1. |
 
 - The workflow keeps Kiro's V2 harness. It writes `chat.modelDefaults` to the
   Kiro user settings in the isolated home. In panel mode, it writes the voter
@@ -394,7 +452,7 @@ one run.
   input.
 - A `copilot_cli` run uses the Copilot CLI default model unless you set an input.
 - When the CAO run completes and the review is not Blocked, the job log shows
-  the model and the report status of each seat.
+  the model and the report status of each seat in each stage.
 
 ## Trust boundaries
 
@@ -505,14 +563,22 @@ profiles and the PR, and all three come from the dispatched ref.
 - `REVIEW.md` can have at most 40 checks.
 - The report of each seat must fit the CAO limit of a step result, 32 KiB. CAO
   drops a larger report, so the seat has no report.
-- Each seat can use 2,700 seconds. A second try of a seat gets only the time
-  that is left of these seconds. The review step of the job can use 150
-  minutes. In ten live `kiro_cli` single runs on one PR with about 35 files and
-  8,900 added lines, the seat used 19 to more than 30 minutes.
+- Each step of a seat can use 2,700 seconds. A second try of a seat gets only
+  the time that is left of these seconds. In panel mode, up to five phases run
+  one after another: the reviewers of stage 1, `vote-1` if they do not agree,
+  and the three phases of the line review. CAO stops the review script after 145
+  minutes, and the review step of the job can use 150 minutes. So a phase gets
+  only the time that is left before the CAO limit. When that is less than the
+  step timeout, the status of each seat of the phase gives that time. A phase
+  that gets less than 300 seconds does not run, and the review is then
+  Incomplete. In ten live
+  `kiro_cli` single runs on one PR with about 35 files and 8,900 added lines,
+  the seat used 19 to more than 30 minutes. These runs were before stage 1,
+  which adds one step for each reviewer.
 - The review must fit one GitHub comment. The full text is used first, then a
   compact text, then a cut text with a note. The cut is at the end of a line, so
   it cannot split a code span. The `pr-review-result` artifact keeps
-  `review.json` with every finding for 7 days.
+  `review.json` with every finding and each stage 1 report for 7 days.
 - `publish` reads at most 5,000 comments of the PR to find the earlier review
   comment. If the PR has more, `publish` posts no comment.
 - To act on the PR, `publish` reads at most 1,000 reviews of the PR and 1,000
@@ -535,9 +601,10 @@ The job log helps you find the cause of a failed or Blocked review.
 - `Run the review` gives the policy that the agents apply: the path of
   `REVIEW.md`, the commit of the dispatched ref and the SHA-256 of the file. A
   `REVIEW.md` in the PR is evidence only. When the CAO run completes and the
-  review is not Blocked, the step gives one line for each seat: its model and
-  the status of its report. For a Blocked review, the error line
-  `Blocked: the review is not publishable: …` gives the reason.
+  review is not Blocked, the step gives one line for each seat in each stage:
+  the stage, the seat, its model and the status of its report, for example
+  `stage 1, reviewer-a (model claude-opus-5.5): valid`. For a Blocked review,
+  the error line `Blocked: the review is not publishable: …` gives the reason.
 - `Print the CAO and agent logs` runs after the agents stop, also when the
   review failed or was cancelled. It shows:
   1. One line for each step of the CAO run: its state, attempts, error kind,
@@ -576,7 +643,7 @@ error, the last message and the end of the transcript (see [Logs](#logs)).
 | `A model name is not valid.` | A model name has more than 100 characters, or a character that is not a letter, a digit, `.`, `_`, `:`, `/` or `-`. |
 | `Kiro CLI did not list the models of the … account.` | `kiro-cli chat --list-models` failed or returned no model list. Check the key that the message names, and its subscription. The step log shows the Kiro CLI messages. |
 | `The … account does not offer the model …` | The account of the key that the message names cannot use this model. For example, an administrator did not approve the model, or the model is not available in the geography of the account. Select a model from the list in the message. Then change `KIRO_MODEL_A` or `KIRO_MODEL_B`, or set the input. |
-| `Blocked: … no reviewer returned a valid report: reviewer-a: no report: the step ended in state failed; the step call failed: HTTP 400` | CAO refused to start the agent. With `kiro_cli`, a key that Kiro does not accept starts the terminal UI with no model in its status row, and CAO refuses that terminal. Check the key, the subscription and the administrator settings. |
+| `Blocked: … no reviewer returned a valid stage 1 report: reviewer-a: no report: the step ended in state failed; the step call failed: HTTP 400` | CAO refused to start the agent. With `kiro_cli`, a key that Kiro does not accept starts the terminal UI with no model in its status row, and CAO refuses that terminal. Check the key, the subscription and the administrator settings. |
 | `… no report: the agent did not call workflow_return` | The seat ended with no report. With `copilot_cli`, the usual cause is that Copilot has no authentication. A governance rule that blocks the `cao-mcp-server` MCP server has the same result. A model can also cause it: in tests with `kiro_cli`, Kimi K3 sent malformed tool arguments, and Kiro stopped the seat (see [Models](#models)). Test another model with the `model_a` or `model_b` input. The transcript of the seat shows where it stopped. |
 | `… no report: the step ended in state failed (error); the step call failed: HTTP 502 (error)` | The agent terminal showed an error. With `copilot_cli`, the usual cause is that GitHub refused the Copilot request. If the organization policy is off, Copilot CLI refuses the job token with `Access denied by policy settings`. Turn on the policy, or set the `COPILOT_GITHUB_TOKEN` secret with the "Copilot Requests" permission. With `kiro_cli`, the terminal showed a Kiro error text: for example a rate limit, a usage limit, a model that is not available, an expired login, or a response stream that failed. The transcript shows the text. Wait, or use another key or model. CAO finds these texts anywhere in the terminal, so a file or an answer that quotes one also gives this state. |
 | `… (second try; first try: …)` | The seat returned no valid report, so it ran once more. The text before the parenthesis is the result of the second try. In the logs, the step ID of the second try ends in `-retry`. |
@@ -584,7 +651,8 @@ error, the last message and the end of the transcript (see [Logs](#logs)).
 | `Blocked: the checkout is not the head_sha of pr.json` | The checkout holds another commit, or the evidence folder is from another `prepare`. Check out the `head_sha` of `pr.json`, or use the evidence folder that matches the checkout. In the workflow, the checkout and `pr.json` come from the same `prepare`, so this message shows a defect. |
 | `Stale: the reviewed head is no longer a commit of the PR` | A force push removed the reviewed commit. Dispatch again. |
 | `Skipped: … is a draft` | Mark the PR ready for review, then dispatch again. |
-| `Blocked: the review is not publishable: "the policy has no check heading of the form '### A1. Title'"` | `REVIEW.md` on the dispatched ref has no check line. The `policy` errors also include a check ID that is not valid or is used twice, and more than 40 checks. Fix `REVIEW.md`, then dispatch again. |
+| `Blocked: the review is not publishable: "the policy has no check heading of the form '### A1. Title'"` | `REVIEW.md` on the dispatched ref has no check line. The `policy` errors also include a check ID that is not valid or is used twice, more than 40 checks, no stage 1 check J1 or J2, and no line check. Fix `REVIEW.md`, then dispatch again. |
+| Result `Not justified` | Stage 1 found J1 or J2 not met. The Justification section of the comment gives the reason and the evidence of each seat. Answer on the PR with evidence, or change the approach, then dispatch again. With `auto`, the next review uses the panel. |
 | Check run `Review did not finish (advisory)` | The `review` job failed or timed out. The check gives the job result, and the job log gives the reason. A review comment on the PR, if there is one, is from an earlier run. |
 | Check run `Review not published (advisory)` | The review finished, but `publish` did not post the comment, for example because the reviewed head is stale. The `publish` job log gives the reason. |
 | `- Change request failed: …`, `- CI runs failed: …` or `- Assignee failed: …` | The comment and the check run are posted, but an action on the PR failed. The line gives the reason. Do the action on the PR by hand, or dispatch again. |
@@ -667,15 +735,16 @@ keep `COPILOT_GITHUB_TOKEN` instead of `KIRO_API_KEY` in `review_env`. With
 plan approval on (the default), the first run is refused, and the error gives its
 `plan_id`. Approve it with `review_env cao workflow approve <plan_id>`, then run
 again with a new `--run-id`. The optional `step_timeout` input sets the time of
-each seat, from 300 to 2,700 seconds.
+each step of a seat, from 300 to 2,700 seconds.
 
 If a run stops before it ends, for example at a halted step, continue it with
 `review_env cao workflow resume pr-review-123`. CAO replays the seats that ended
 and does not run them again, and the run takes back its own `panel` directory in
 the evidence. A `panel` directory of another run blocks the review, so give each
 new run a new evidence directory. If a seat ran a second try before the stop,
-the resume can stop with a divergence (HTTP 409), because the second try gets a
-different time limit. Then start a new run with a new `--run-id` and a new
+or a phase got less than the step time because the run was near the CAO time
+limit, the resume can stop with a divergence (HTTP 409), because that step then
+gets a different time limit. Then start a new run with a new `--run-id` and a new
 evidence directory.
 
 `/abs/evidence/review.json` holds the result. Before you post it or share it,
