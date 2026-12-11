@@ -300,6 +300,8 @@ edge production.
 
 ### `memory_map` (opt-in)
 
+`memory_map` answers which visible notes mention an entity and which entities are mentioned most.
+
 1. Enable `memory.entities.enabled` with `cao config set memory.entities.enabled true`
    or by editing `settings.json`; `CAO_MEMORY_ENTITIES_ENABLED` overrides the file.
    For remote memory, enable it on both the worker and the memory owner.
@@ -353,9 +355,8 @@ entities) in list mode. Each entity has `entity_id`, `kind`, `label`,
 `mention_count` and optional `hub_key`. With `entity_id`, it returns `success`,
 `entity_id`, `mentions` (bounded content-free hooks with `scope`, `scope_id`,
 `key`, `hook`, `origin`, `status`), `mention_count`, and `truncated`.
-In `memory_map`, `hook` equals the note key; unlike `memory_related`, it is not
-a content-derived excerpt.
-Detail also returns `mention_count` for the full visible total and `truncated=true`
+In detail mode, `hook` equals the note key (not a content-derived excerpt like
+`memory_related`), `mention_count` is the full visible total, and `truncated=true`
 when the returned hooks are limited.
 The caller's ordinary note-read policy is applied before counting or returning
 anything: two scopes mentioning the same entity cannot reveal each other's notes.
