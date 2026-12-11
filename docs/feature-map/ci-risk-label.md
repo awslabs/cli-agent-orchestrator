@@ -9,8 +9,9 @@ check or a merge blocker. See [the CI guide](../../DEVELOPMENT.md#informational-
 
 ## How a user reaches it
 
-Run the script directly with a JSON array on stdin. No workflow applies the label yet;
-see [issue #1350](https://github.com/awslabs/cli-agent-orchestrator/issues/1350) for the planned integration.
+The scheduled workflow on `main` labels open pull requests about every 15 minutes.
+Maintainers may dispatch `Risk Label` manually, optionally specifying one open PR number.
+Run the script directly with a JSON array on stdin for a local classification.
 
 ## How to drive it
 
@@ -23,6 +24,13 @@ The output starts with `{"label": "risk: low", "rules": []}`, followed by
 
 ## What usually lies
 
+- Symptom: the risk label reflects an older revision. Cause: scheduled runs can lag
+  by at least 15 minutes and skip PRs whose heads change before application.
+  Fix: wait for the next run or manually dispatch `Risk Label` from `main`.
+- Symptom: a PR has no risk label. Cause: 3000 or more changed files, an empty
+  change, or an input the classifier rejects is refused rather than given a
+  possibly inaccurate low-risk label. Fix: inspect the run summary and split
+  the change or fix its inputs; create all three repository labels before enabling.
 - Symptom: `risk: high` looks like an approval. Cause: only CODEOWNERS ownership
   raises risk to high (`scripts/risk_label.py:149`, `scripts/risk_label.py:162`).
   Fix: check `.github/CODEOWNERS` and obtain the required review separately.

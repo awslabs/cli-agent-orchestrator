@@ -367,8 +367,15 @@ paths or changes of at least 800 non-lockfile lines or 40 non-lockfile files are
 `risk: medium`; the rest are `risk: low`. The thresholds are placeholders pending
 the sensitive-path policy and limits planned in [issue #1350](https://github.com/awslabs/cli-agent-orchestrator/issues/1350).
 The currently implemented sensitive-path list is `PATH_RULES` in `scripts/risk_label.py`;
-only `.github/CODEOWNERS` coverage raises risk to high. No workflow applies the label yet;
-running the script directly is informational, never a required check or merge blocker.
+only `.github/CODEOWNERS` coverage raises risk to high. `.github/workflows/risk-label.yml`
+runs every 15 minutes or on manual dispatch from `main`. Its read-only `classify` job
+fetches open pull requests and computes their labels using trusted scripts from `main`;
+the separate `apply` job replaces only the three `risk:` labels. Before enabling it,
+maintainers must create `risk: low`, `risk: medium`, and `risk: high` in repository settings.
+For 3000 or more changed files, an empty change, or rejected input, it removes any old
+risk label; API errors leave that PR unchanged and fail the run. A changed PR head is
+skipped until the next tick. Maintainer edits to risk labels are overwritten on the
+next tick. This is informational, never a required check or merge blocker.
 See [the CI risk-label feature map](docs/feature-map/ci-risk-label.md) for a local drive step.
 
 ### Comprehensive Workflow (`ci.yml`)
