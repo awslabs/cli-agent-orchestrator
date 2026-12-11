@@ -387,12 +387,7 @@ description participates in the request fingerprint: omitting it is not
 equivalent to supplying a nonempty description on a retry. Normalization applies
 to new inputs and edits; existing rows and stored fingerprints are not migrated.
 
-#### Delegation body fields
-
-Three JSON bodies carry delegation-decision fields for the decision points
-(see [Launch decisions](decisions.md#points-and-states)): `CreateTerminalBody`
-(`POST /sessions/{session_name}/terminals`), `CreateSessionBody` (`POST /sessions`),
-and `RunStepRequest` (`POST /terminals/run-step`).
+#### Worker memory briefing fields
 
 - `memory_pack: object | null` (default `null`) is accepted on all three bodies.
   Only local terminal creation and run-step support a pack; `POST /sessions`
@@ -403,7 +398,8 @@ and `RunStepRequest` (`POST /terminals/run-step`).
   control characters, `<`, `>`, `\`, or `/`; normalized to at most 60
   characters), `query` (string of at most 200 characters), and `access`
   (`"read_write"` only; default `"read_write"`). Keys and query default to
-  empty. Invalid packs return `400` with the validation detail:
+  empty. Non-object values (such as lists or strings) fail request-body parsing
+  with `422`; invalid objects return `400` with the validation detail:
   "memory accepts only keys, query and access",
   "memory.keys must be a list of at most 10 nonempty keys",
   "memory.keys must contain valid keys",
@@ -418,6 +414,13 @@ and `RunStepRequest` (`POST /terminals/run-step`).
   `briefed` key/scope pairs (at most eight), `dropped` key/reason pairs, and
   `digest` (a hash of note identities and versions, not note bodies).
   Without an explicit pack the response omits `memory_briefing`.
+
+#### Delegation body fields
+
+Three JSON bodies carry delegation-decision fields for the decision points
+(see [Launch decisions](decisions.md#points-and-states)): `CreateTerminalBody`
+(`POST /sessions/{session_name}/terminals`), `CreateSessionBody` (`POST /sessions`),
+and `RunStepRequest` (`POST /terminals/run-step`).
 
 - `delegation_message: string | null` (default `null`) is accepted by all three
   bodies. If supplied, an empty string returns `422`; otherwise it must be a

@@ -25,26 +25,45 @@ def test_briefing_guide_explains_pack_limits_without_follow_up():
     for term in ("`keys`", "`query`", "`access`", "slash", "256", "200", "ten"):
         assert term in section
     assert "follow-up" not in section
+    assert "newest" in section and "older" in section
+    assert "keys or tags" in section
+    assert "[v2 Selection limits](#selection-limits)" in section
 
 
 def test_briefing_api_fields_and_error_contract_are_documented():
-    fields = API_DOC.read_text(encoding="utf-8").split("#### Delegation body fields", 1)[1]
+    fields = (
+        API_DOC.read_text(encoding="utf-8")
+        .split("#### Worker memory briefing fields", 1)[1]
+        .split("#### Delegation body fields", 1)[0]
+    )
     for term in (
         "memory_pack",
         "memory_briefing",
         "memory.keys must be a list of at most 10 nonempty keys",
         "memory.query must be at most 200 characters",
         "memory_pack is only supported on local assign and handoff",
+        "`422`; invalid objects return `400`",
     ):
         assert term in fields
 
 
 def test_briefing_api_documents_only_reachable_errors_and_single_backslash():
-    fields = API_DOC.read_text().split("#### Delegation body fields", 1)[1]
+    fields = (
+        API_DOC.read_text()
+        .split("#### Worker memory briefing fields", 1)[1]
+        .split("#### Delegation body fields", 1)[0]
+    )
     assert "memory_pack cannot be combined with reuse_terminal_id" in fields
     assert "worker memory briefing is unavailable for remote placement" not in fields
     assert "`\\`" in fields
     assert "`\\\\`" not in fields
+
+
+def test_feature_map_marks_unrun_briefing_drive_as_illustrative_and_cites_traps():
+    entry = (REPO_ROOT / "docs" / "feature-map" / "memory-and-graph.md").read_text()
+    assert "Illustrative MCP call (not executed" in entry
+    for line in ("memory_briefing.py:104", "memory_briefing.py:123", "memory_briefing.py:182"):
+        assert line in entry
 
 
 def test_context_injection_discloses_process_local_restart_limit():

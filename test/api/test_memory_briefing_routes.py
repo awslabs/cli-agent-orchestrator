@@ -105,6 +105,16 @@ def test_bad_memory_pack_is_rejected_before_spawning(client, route):
     spawn.assert_not_called()
 
 
+@pytest.mark.parametrize("pack", [["safe"], "safe"])
+def test_non_object_memory_pack_fails_body_validation(client, pack):
+    response = client.post(
+        "/sessions/cao-test-session/terminals",
+        params={"agent_profile": "developer", "caller_id": "dcba8765"},
+        json={"memory_pack": pack},
+    )
+    assert response.status_code == 422
+
+
 def test_reuse_rejects_memory_pack_before_running_step(client):
     from cli_agent_orchestrator.api import main
     from cli_agent_orchestrator.models.terminal import AgentStepResult, TerminalStatus
