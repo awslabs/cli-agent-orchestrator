@@ -121,8 +121,11 @@ def test_status_does_not_create_database_directory(tmp_path, monkeypatch):
         assert not directory.exists()
 
 
-@parametrize("contents", [b"not a sqlite database", None])
-def test_status_reports_unreadable_or_malformed_database(db_path, contents):
+@parametrize(
+    ("contents", "classification"),
+    [(b"not a sqlite database", "foreign"), (None, "foreign")],
+)
+def test_status_reports_unreadable_or_malformed_database(db_path, contents, classification):
     if contents is None:
         with sqlite3.connect(db_path) as connection:
             connection.execute("CREATE TABLE cao_schema_migrations (version INTEGER)")
@@ -131,7 +134,7 @@ def test_status_reports_unreadable_or_malformed_database(db_path, contents):
     result = invoke("status", "--json")
     assert result.exit_code == 0, result.output
     data = json.loads(result.output)
-    assert data["classification"] in ("foreign", "unreadable")
+    assert data["classification"] == classification
     assert data["error"]
     assert "restore a known-good backup" in data["error"]
     assert data["pending"] == []
