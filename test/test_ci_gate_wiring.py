@@ -143,9 +143,19 @@ def test_ci_gate_needs_every_other_ci_job():
 
 def test_keyless_e2e_job_runs_on_every_pr_without_secrets():
     workflow = yaml.safe_load(CI_WORKFLOW.read_text())
-    job = _ci_jobs()["e2e-mock"]
+    jobs = _ci_jobs()
+    job = jobs["e2e-mock"]
     assert job["permissions"] == {"contents": "read"}
     assert job["timeout-minutes"] >= 30
+    assert job["timeout-minutes"] > sum(step.get("timeout-minutes", 0) for step in job["steps"])
+    setup_uv = next(step for step in job["steps"] if step.get("name") == "Install uv")
+    uv_pins = {
+        step["uses"]
+        for other_job in jobs.values()
+        for step in other_job.get("steps", [])
+        if step.get("uses", "").startswith("astral-sh/setup-uv@")
+    }
+    assert uv_pins == {setup_uv["uses"]}
     assert "if" not in job and "needs" not in job
     runs = [step.get("run", "") for step in job["steps"]]
     install_tmux = next(step for step in job["steps"] if step.get("name") == "Install tmux")
