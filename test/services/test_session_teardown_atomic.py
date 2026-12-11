@@ -399,6 +399,26 @@ def test_last_terminal_delete_ends_session_once(real_db, runtime, monkeypatch):
     ]
 
 
+def test_non_last_terminal_delete_does_not_end_session(real_db, runtime, monkeypatch):
+    backend = FakeTmuxBackend()
+    set_backend(backend)
+    _seed(backend, "cao-non-last", [("t1", "w1"), ("t2", "w2")], runtime)
+    monkeypatch.setattr(event_store, "DATABASE_FILE", real_db.url.database)
+    event_store.append("session.created", subject_type="session", subject_id="cao-non-last", payload={})
+    assert terminal_service.delete_terminal("t1", end_reason="stale_cleanup")
+    assert [row["kind"] for row in event_store.read()["events"]].count("session.ended") == 0
+
+
+def test_bulk_subset_delete_does_not_end_session(real_db, runtime, monkeypatch):
+    backend = FakeTmuxBackend()
+    set_backend(backend)
+    _seed(backend, "cao-subset", [("t1", "w1"), ("t2", "w2")], runtime)
+    monkeypatch.setattr(event_store, "DATABASE_FILE", real_db.url.database)
+    event_store.append("session.created", subject_type="session", subject_id="cao-subset", payload={})
+    assert database.delete_terminals_by_ids(["t1"], end_reason="flow_recycle") == 1
+    assert [row["kind"] for row in event_store.read()["events"]].count("session.ended") == 0
+
+
 def test_cleanup_row_delete_emits_terminal_end(real_db, runtime, monkeypatch):
     backend = FakeTmuxBackend()
     set_backend(backend)
@@ -616,6 +636,8 @@ def test_leftover_row_from_failed_row_delete_is_reconciled(real_db, runtime, mon
     backend = FakeTmuxBackend()
     set_backend(backend)
     _seed(backend, "cao-leak", [("t1", "w1"), ("t2", "w2")], runtime)
+    monkeypatch.setattr(event_store, "DATABASE_FILE", real_db.url.database)
+    event_store.append("session.created", subject_type="session", subject_id="cao-leak", payload={})
 
     real_delete_row = terminal_service.delete_terminal_row
 
@@ -633,6 +655,7 @@ def test_leftover_row_from_failed_row_delete_is_reconciled(real_db, runtime, mon
     # t1's row survived its failed delete; the reconciliation sweep guarantees
     # no registry row outlives the dead session.
     assert database.list_terminals_by_session("cao-leak") == []
+    assert [row["kind"] for row in event_store.read()["events"]].count("session.ended") == 1
 
 
 def test_already_dead_session_is_safe_noop(real_db, runtime):

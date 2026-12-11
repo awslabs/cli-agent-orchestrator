@@ -1,5 +1,9 @@
 """Journal read surface remains independent of the AG-UI ring."""
 
+import asyncio
+
+import pytest
+
 from cli_agent_orchestrator.services import event_store
 
 
@@ -20,6 +24,40 @@ def test_journal_rejects_invalid_cursor(client):
 
 def test_journal_rejects_invalid_time(client):
     assert client.get("/journal", params={"since": "not-a-timestamp"}).status_code == 422
+
+
+@pytest.mark.parametrize(
+    ("field", "timestamp"),
+    [
+        ("since", "0001-01-01T00:00:00+01:00"),
+        ("until", "9999-12-31T23:59:59-01:00"),
+    ],
+)
+def test_journal_rejects_out_of_range_time(client, field, timestamp):
+    assert client.get("/journal", params={field: timestamp}).status_code == 422
+
+
+@pytest.mark.asyncio
+async def test_daily_event_sweep_continues_after_failure(monkeypatch):
+    from cli_agent_orchestrator.api import main
+
+    attempts = 0
+
+    def failing_sweep(**kwargs):
+        nonlocal attempts
+        attempts += 1
+        if attempts == 2:
+            raise asyncio.CancelledError()
+        raise RuntimeError("failed sweep")
+
+    async def next_iteration(_seconds):
+        assert attempts == 1
+
+    monkeypatch.setattr(main.event_store, "sweep", failing_sweep)
+    monkeypatch.setattr(main.settings_service, "get_event_settings", lambda: {"retention_days": 30, "retention_max_rows": 100})
+    monkeypatch.setattr(main.asyncio, "sleep", next_iteration)
+    await main.sweep_events_daily()
+    assert attempts == 2
 
 
 def test_journal_requires_scope_when_auth_enabled(client, monkeypatch):
