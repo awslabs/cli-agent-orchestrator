@@ -373,6 +373,9 @@ fetches open pull requests and computes their labels using trusted scripts at th
 the separate `apply` job replaces only the three `risk:` labels. Before merging this
 workflow to `main`, maintainers must create `risk: low`, `risk: medium`, and `risk: high`
 in repository settings; runs fail until all three labels exist.
+Without a failure alert job, failed scheduled runs rely on GitHub's optional workflow-run
+notifications (normally to the last cron editor, or to whoever re-enabled the workflow);
+whether to add a separate alert is a maintainer question.
 For 300 or more files in the
 SHA-pinned compare response, an empty change, or rejected input, it removes any old
 risk label. Per-PR API errors also remove a matching head's risk label and fail the run;
