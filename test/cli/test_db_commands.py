@@ -409,8 +409,7 @@ def test_moved_home_preserves_started_and_backup_table_references(db_path):
 
 
 def test_handmade_file_does_not_take_snapshot_slot(db_path):
-    with sqlite3.connect(db_path):
-        pass
+    record(db_path)
     first, newest = snapshot(db_path, 1), snapshot(db_path, 2)
     first.parent.mkdir()
     first.write_text("first")
@@ -429,8 +428,7 @@ def test_handmade_file_does_not_take_snapshot_slot(db_path):
 
 
 def test_invalid_snapshot_timestamp_does_not_take_retention_slot(db_path):
-    with sqlite3.connect(db_path):
-        pass
+    record(db_path)
     valid = snapshot(db_path, 1)
     valid.parent.mkdir()
     valid.write_text("valid")
@@ -487,6 +485,27 @@ def test_backups_apply_fails_closed_for_corrupt_database(db_path):
     assert newer.read_text() == "newer"
 
 
+@parametrize("layout", ["zero-byte", "empty-sqlite", "legacy"])
+def test_backups_apply_refuses_database_without_migration_records(db_path, layout):
+    if layout == "zero-byte":
+        db_path.write_bytes(b"")
+    else:
+        with sqlite3.connect(db_path) as connection:
+            if layout == "legacy":
+                connection.execute("CREATE TABLE terminals (id INTEGER)")
+    older, newer = snapshot(db_path, 1), snapshot(db_path, 2)
+    older.parent.mkdir()
+    older.write_text("older")
+    newer.write_text("newer")
+    preview = invoke("backups", "--keep", "1")
+    assert preview.exit_code == 0, preview.output
+    result = invoke("backups", "--keep", "1", "--apply")
+    assert result.exit_code != 0
+    assert "migration records" in result.output.lower()
+    assert older.read_text() == "older"
+    assert newer.read_text() == "newer"
+
+
 def test_backups_apply_refuses_database_moved_during_lock_wait(db_path, monkeypatch):
     referenced, middle, newest = [snapshot(db_path, index) for index in range(1, 4)]
     referenced.parent.mkdir()
@@ -536,8 +555,7 @@ def test_backups_apply_refuses_database_moved_after_listing(db_path, monkeypatch
 
 
 def test_backups_apply_refuses_changed_snapshot(db_path, monkeypatch):
-    with sqlite3.connect(db_path) as connection:
-        connection.execute("CREATE TABLE terminals (id INTEGER)")
+    record(db_path)
     older, newer = snapshot(db_path, 1), snapshot(db_path, 2)
     older.parent.mkdir()
     older.write_text("older")
@@ -558,8 +576,7 @@ def test_backups_apply_refuses_changed_snapshot(db_path, monkeypatch):
 
 
 def test_backups_apply_refuses_same_size_mtime_replacement(db_path, monkeypatch, tmp_path):
-    with sqlite3.connect(db_path) as connection:
-        connection.execute("CREATE TABLE terminals (id INTEGER)")
+    record(db_path)
     older, newer = snapshot(db_path, 1), snapshot(db_path, 2)
     older.parent.mkdir()
     older.write_text("older")
@@ -587,8 +604,7 @@ def test_backups_apply_refuses_same_size_mtime_replacement(db_path, monkeypatch,
 
 @parametrize("change", ["mtime", "size"])
 def test_backups_apply_checks_each_snapshot_stat(db_path, monkeypatch, change):
-    with sqlite3.connect(db_path) as connection:
-        connection.execute("CREATE TABLE terminals (id INTEGER)")
+    record(db_path)
     older, newer = snapshot(db_path, 1), snapshot(db_path, 2)
     older.parent.mkdir()
     older.write_text("older")
@@ -613,8 +629,7 @@ def test_backups_apply_checks_each_snapshot_stat(db_path, monkeypatch, change):
 
 
 def test_backups_apply_opens_candidate_without_following_symlink(db_path, monkeypatch, tmp_path):
-    with sqlite3.connect(db_path) as connection:
-        connection.execute("CREATE TABLE terminals (id INTEGER)")
+    record(db_path)
     older, newer = snapshot(db_path, 1), snapshot(db_path, 2)
     older.parent.mkdir()
     older.write_text("older")

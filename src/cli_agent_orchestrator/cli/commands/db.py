@@ -306,6 +306,16 @@ def _manage_backups(path: Path, keep: int | None, apply: bool) -> None:
     ):
         try:
             with closing(_read_only(path)) as connection:
+                if (
+                    apply
+                    and not connection.execute(
+                        "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",
+                        (migrations.RECORD_TABLE,),
+                    ).fetchone()
+                ):
+                    raise click.ClickException(
+                        "Cannot apply backup retention without database migration records"
+                    )
                 protected = _protected(connection)
         except (OSError, sqlite3.DatabaseError) as error:
             raise click.ClickException(f"Cannot inspect backup references: {error}") from error
