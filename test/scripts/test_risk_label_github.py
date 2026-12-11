@@ -107,7 +107,7 @@ def test_bad_base_sha_refused_before_compare(module, fake):
     pull["base"]["sha"] = "not-a-sha"
     entry = module.classify_one(REPO, pull, Path("test.py"))
     assert entry["state"] == "error"
-    assert not any("/files" in str(cmd) for cmd, _ in fake[1])
+    assert not any("/compare/" in str(cmd) for cmd, _ in fake[1])
 
 
 def test_budget_degrades_to_stripping(module, fake, tmp_path, monkeypatch):
@@ -364,7 +364,7 @@ def test_unsupported_main_codeowners_is_run_wide_failure(
     assert not any(cmd[0] == "gh" for cmd, _ in fake[1])
 
 
-def test_closed_dispatch_fails_before_files(module, fake, tmp_path, monkeypatch, capsys):
+def test_closed_dispatch_fails_before_compare(module, fake, tmp_path, monkeypatch, capsys):
     fake[0][("GET", f"repos/{REPO}/pulls/12")] = pr(state="closed")
     monkeypatch.setenv("GITHUB_OUTPUT", str(tmp_path / "out"))
     monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(tmp_path / "summary"))
