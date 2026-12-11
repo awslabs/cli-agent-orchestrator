@@ -37,6 +37,17 @@ def note(key, content, **overrides):
     return SimpleNamespace(**fields)
 
 
+def test_approved_ruling_overflow_warns_for_unpinned_keys(caplog):
+    rulings = [
+        note(f"rule-{number}", f"Ruling {number}", scope="global", scope_id=None, kind="ruling")
+        for number in range(7)
+    ]
+    block = build_injection_v2(rulings, "", note_rulings=[ruling.key for ruling in rulings])
+    assert "Ruling 0" in block
+    assert "- Ruling 6" not in block
+    assert "rule-6" in caplog.text
+
+
 def test_task_ranked_hooks_and_provider_budget():
     memories = [note("unrelated", "Blue notebook"), note("relevant", "Deploy pipeline")]
     block = build_injection_v2(

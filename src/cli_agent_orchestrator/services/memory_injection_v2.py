@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import re
 import unicodedata
 from collections import Counter
@@ -26,6 +27,7 @@ _TOKEN = re.compile(r"[^\W_]+", re.UNICODE)
 _UNSAFE = re.compile(r"[<>\x00-\x1f\x7f]")
 _DELIMITER_NAME = re.compile(r"cao-memory", re.IGNORECASE)
 batch_dormancy_checked: ContextVar[bool] = ContextVar("v2_batch_dormancy_checked", default=False)
+logger = logging.getLogger(__name__)
 
 
 def parse_indexed_candidate(service: Any, path: Path, content: str, entry: dict[str, Any]) -> Any:
@@ -211,9 +213,8 @@ def build_injection_v2(
     )
     used_rulings: set[tuple[str, str, str | None]] = set()
     if approved_keys:
+        overflow_keys: set[str] = set()
         for memory in memories:
-            if len(rules) >= 6:
-                break
             if (
                 _eligible(memory)
                 and getattr(memory, "kind", None) == "ruling"
@@ -226,8 +227,15 @@ def build_injection_v2(
                 identity = (memory.key, memory.scope, _injection_scope_id(memory))
                 if identity in used_rulings:
                     continue
+                if len(rules) >= 6:
+                    overflow_keys.add(memory.key)
+                    continue
                 used_rulings.add(identity)
                 rules.append(_safe_line(memory.content, limit=300))
+        if overflow_keys:
+            logger.warning(
+                "Approved rulings exceed standing-rules slot: %s", ", ".join(sorted(overflow_keys))
+            )
     append_section("## Standing rules", [f"- {rule}" for rule in rules if rule], 6)
 
     ranked = rank_injection_candidates(memories, task)
