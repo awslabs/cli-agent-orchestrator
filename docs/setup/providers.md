@@ -161,8 +161,8 @@ For Claude Code, the server also reports this itself in `/health` (see its secti
 
 ## 5. Launch under CAO
 
-If you came from [install.md](install.md), go back to its step 8 now: it installs the profile
-and launches.
+If you came from [install.md](install.md), use the backup and hash blocks below in its
+step 8; that guide runs `cao install` between them and handles launch in step 9.
 
 On its own, `cao install --provider` writes `<CAO home>/agent-store/code_supervisor.md`
 and `<CAO home>/agent-context/code_supervisor.md`. It **replaces the recorded `provider:`**

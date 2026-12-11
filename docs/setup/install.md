@@ -321,11 +321,12 @@ option A, use the `command -v` result the user recorded before starting it in st
 `code_supervisor` is the built-in supervisor. With the user's OK, install it for the provider
 from step 5:
 
-If using Kiro, first record whether the agent file already exists, without printing it:
-`ls "$HOME/.kiro/agents/code_supervisor.json" >/dev/null 2>&1 && echo 'existed' || echo 'absent'`.
-With the user's OK, follow [the Kiro backup and post-install hash procedure](providers.md#5-launch-under-cao)
-before and after `cao install`, using a private folder the user chooses. Record absence
-too; keep the folder and hash for step 12. Never print the file's contents.
+For every provider, with the user's OK, use [step 5's backup and post-install hash
+procedure](providers.md#5-launch-under-cao): run its backup block before `cao install`
+below, then its hash block immediately afterward. Do not run its separate install or
+launch commands; step 9 handles launch here. Use a private folder the user chooses.
+Record which files were absent too; keep the folder and hashes for step 12. For Kiro,
+the procedure also covers its agent file. Never print file contents.
 
 ```bash
 PROVIDER='<claude_code | codex | kiro_cli>'
@@ -492,10 +493,11 @@ Each of these stops something or removes files, so get the user's OK for each.
    users, the user decides whether to delete these files or run `tmux kill-server`; never
    kill a shared tmux server on their behalf. If preserving the CAO home without undoing
    the profile, say clearly that the profile and its recorded provider remain installed.
-   If undoing a Kiro install, use [the hash-guarded undo](providers.md#7-undo) with the
-   user's OK: it also restores or removes the agent-store and agent-context profile
-   files, not just the Kiro agent file. If any post-install hash differs, leave all
-   those files alone and ask the user. Step 9's key-state record remains until undo.
+   For every provider, if undoing the profile install, use [the hash-guarded undo](providers.md#7-undo)
+   with the user's OK: it restores or removes the agent-store and agent-context profile
+   files, including the recorded provider, and the Kiro agent file if applicable. If any
+   post-install hash differs, leave all those files alone and ask the user. Step 9's
+   key-state record remains until undo.
 
    For a Claude Code launch, `~/.claude/settings.json` also stays. With the user's OK,
    use [the key-only undo](providers.md#claude-settings-undo). It checks that the key
