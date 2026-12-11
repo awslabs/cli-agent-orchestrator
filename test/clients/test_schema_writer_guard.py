@@ -1,5 +1,6 @@
 import asyncio
 import contextvars
+import fcntl
 import hashlib
 import os
 import sqlite3
@@ -354,9 +355,35 @@ def test_interrupted_nonrerunnable_is_refused(versioned_db, monkeypatch):
     before = hashlib.sha256(versioned_db.read_bytes()).digest()
     with pytest.raises(schema_migrations.MigrationInterruptedError, match="backup.db") as refusal:
         schema_migrations.require_writable_path(versioned_db)
-    assert "migration in progress, retry" in str(refusal.value).lower()
+    assert "Migration 2 was interrupted; restore backup.db" in str(refusal.value)
+    assert "retry" not in str(refusal.value).lower()
     assert "must be restarted" not in str(refusal.value)
     assert hashlib.sha256(versioned_db.read_bytes()).digest() == before
+
+
+def test_nonrerunnable_migration_held_lock_advises_retry_not_restore(versioned_db, monkeypatch):
+    second = schema_migrations.Migration(2, "unfinished", lambda connection: None, True, False)
+    monkeypatch.setattr(schema_migrations, "MIGRATIONS", (*schema_migrations.MIGRATIONS, second))
+    monkeypatch.setattr(schema_migrations, "HEAD", 2)
+    with sqlite3.connect(versioned_db) as connection:
+        connection.execute(
+            "INSERT INTO cao_schema_migrations VALUES "
+            "(2, 'unfinished', 'started', 'future', 'now', NULL, 'backup.db')"
+        )
+    lock_path = versioned_db.parent / constants.SCHEMA_MIGRATE_LOCK_NAME
+    descriptor = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600)
+    try:
+        os.write(descriptor, b"migration applying")
+        fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        with pytest.raises(schema_migrations.MigrationInterruptedError) as refusal:
+            schema_migrations.require_writable_path(versioned_db)
+        assert "migration 2 in progress" in str(refusal.value).lower()
+        assert "migration applying" in str(refusal.value)
+        assert "retry when it finishes" in str(refusal.value)
+        assert "restore" not in str(refusal.value).lower()
+    finally:
+        fcntl.flock(descriptor, fcntl.LOCK_UN)
+        os.close(descriptor)
 
 
 def test_history_gap_does_not_advise_restart(versioned_db, monkeypatch):
@@ -508,6 +535,7 @@ def test_cli_maps_interrupted_migration_to_click_exception(versioned_db, monkeyp
     before = hashlib.sha256(versioned_db.read_bytes()).digest()
     result = CliRunner().invoke(memory, ["list"])
     assert result.exit_code == 1
-    assert "migration in progress, retry" in result.output
+    assert "Migration 2 was interrupted; restore backup.db" in result.output
+    assert "retry" not in result.output.lower()
     assert "Traceback" not in result.output
     assert hashlib.sha256(versioned_db.read_bytes()).digest() == before
