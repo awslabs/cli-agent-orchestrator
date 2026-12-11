@@ -34,6 +34,7 @@ from typing import TYPE_CHECKING, Dict, List, Optional, Set, Tuple
 import frontmatter
 
 from cli_agent_orchestrator.models.memory import MemoryScope, MemoryType
+from cli_agent_orchestrator.services.memory_kind import read_kind, validate_kind
 from cli_agent_orchestrator.services.memory_archive.base import (
     ExportReport,
     ImportReport,
@@ -86,6 +87,7 @@ class _Topic:
     scope_id: Optional[str]  # set only for nested (session/agent) scopes
     nested: bool
     memory_type: str
+    kind: Optional[str]
     tags: List[str]
     description: str
     created_iso: str
@@ -326,6 +328,11 @@ class OkfArchiveBackend(MemoryArchiveBackend):
             memory_type = MemoryType(str(raw_type)).value
         except ValueError:
             memory_type = MemoryType.REFERENCE.value
+        try:
+            kind = validate_kind(meta.get("kind"))
+        except ValueError:
+            self._reject(report, rel, "invalid kind; expected fact, ruling, or state")
+            return
 
         tags = self._coerce_tags(meta.get("tags"))
         occurred_at = self._coerce_timestamp(meta.get("timestamp"), key)
@@ -391,6 +398,7 @@ class OkfArchiveBackend(MemoryArchiveBackend):
                     content=body,
                     scope=target_scope,
                     memory_type=memory_type,
+                    kind=kind,
                     key=key,
                     tags=tags,
                     terminal_context=terminal_context,
@@ -625,6 +633,7 @@ class OkfArchiveBackend(MemoryArchiveBackend):
                     scope_id=entry_scope_id if scope in _NESTED_SCOPES else None,
                     nested=scope in _NESTED_SCOPES and entry_scope_id is not None,
                     memory_type=memory.memory_type,
+                    kind=read_kind(file_content),
                     tags=[t for t in (memory.tags or "").split(",") if t],
                     description=self._derive_description(latest_text),
                     created_iso=memory.created_at.strftime(_ISO_FORMAT),
@@ -767,6 +776,8 @@ class OkfArchiveBackend(MemoryArchiveBackend):
         run-varying.
         """
         lines = ["---", f"type: {topic.memory_type}", f"title: {topic.key}"]
+        if topic.kind is not None:
+            lines.append(f"kind: {topic.kind}")
         if topic.description:
             # json.dumps yields a double-quoted, escape-safe YAML scalar.
             lines.append(f"description: {json.dumps(topic.description)}")

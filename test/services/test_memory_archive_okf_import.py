@@ -62,11 +62,30 @@ def test_import_rejects_approved_key_even_on_replace(svc, backend, bundle, monke
         "get_memory_injection_v2_settings",
         lambda: {"note_rulings": ["deploy-review"]},
     )
+    monkeypatch.setattr(settings_service, "get_approved_note_rulings", lambda: ["deploy-review"])
     for policy in ("skip", "merge", "replace"):
         for dry_run in (False, True):
             report = backend.import_bundle(bundle, "global", policy, dry_run)
             assert report.rejected == 1
     assert "Operator rule" in svc.get_wiki_path("global", None, "deploy-review").read_text()
+
+
+def test_state_kind_survives_okf_round_trip(tmp_path):
+    source = _make_svc(tmp_path, "source")
+    _run(source.store("Temporary deployment state", scope="global", key="deploy-state", kind="state"))
+    bundle = tmp_path / "bundle"
+    OkfArchiveBackend(source).export_bundle("global", None, bundle, False, False)
+    destination = _make_svc(tmp_path, "destination")
+    assert OkfArchiveBackend(destination).import_bundle(bundle, "global", "skip", False).imported == 1
+    assert _run(destination.recall(scope="global", scan_all=True))[0].kind == "state"
+    assert "Temporary deployment state" not in destination.get_memory_context({"cwd": str(tmp_path)})
+
+
+def test_import_rejects_unknown_kind(backend, bundle):
+    _write_topic(bundle, "unknown-kind", "Do not import", fm_extra="kind: unknown\n")
+    report = backend.import_bundle(bundle, "global", "skip", False)
+    assert report.rejected == 1
+    assert "invalid kind" in str(report.errors)
 
 
 def _stored_text(svc, key, scope="global", scope_id=None):
