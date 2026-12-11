@@ -140,6 +140,25 @@ def test_assign_deliver_close_reads_back_in_order(lifecycle_db, monkeypatch):
     assert events[2]["payload"]["attempts"] == 1
 
 
+def test_dispatch_failure_never_records_delivery(lifecycle_db, monkeypatch):
+    from cli_agent_orchestrator.backends.base import TerminalNotFoundError
+    from cli_agent_orchestrator.models.terminal import TerminalStatus
+    from cli_agent_orchestrator.services import inbox_service
+
+    monkeypatch.setattr(inbox_service, "INBOX_SUBMIT_CONFIRMATION", False)
+    monkeypatch.setattr(
+        inbox_service.status_monitor, "get_status", lambda _terminal: TerminalStatus.IDLE
+    )
+
+    def missing_pane(*_args, **_kwargs):
+        raise TerminalNotFoundError("missing pane")
+
+    monkeypatch.setattr(inbox_service.terminal_service, "dispatch_input", missing_pane)
+    database.create_inbox_message("caller", "worker", "task")
+    assert inbox_service.InboxService().deliver_pending("worker") == -1
+    assert "message.delivered" not in [row["kind"] for row in event_store.read()["events"]]
+
+
 def test_close_with_message_emits_once(lifecycle_db):
     edge = database.create_delegation_edge("caller", "worker", EdgeSource.ASSIGN)
     assert database.close_delegation_edge_with_message(
