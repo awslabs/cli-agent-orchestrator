@@ -131,7 +131,7 @@ Scope controls where a memory is stored and who can read it back.
 | `global` | `memory/global/wiki/global/` | none (`None`) | Cross-project facts: user preferences, coding standards |
 | `project` | `memory/{project_id}/wiki/project/` | `project_id` (cwd hash / override) | Project-specific: architecture decisions, conventions |
 | `session` | `memory/global/wiki/session/{session_name}/` | `session_name` | Ephemeral: notes for current session only |
-| `agent` | `memory/global/wiki/agent/{scope_id}/` | profile name, or opted-in `role-<family>` | Role-specific: patterns the agent role always applies |
+| `agent` | `memory/global/wiki/agent/{scope_id}/` | profile name, ephemeral `role.<family>` / `role.<purpose>` (when `memory.role_family.enabled`), or an opted-in profile's `role.<family>` | Role-specific: patterns the agent role always applies |
 | `federated` | `memory/federated/wiki/federated/` | none (`None`) | Machine-wide shared tier: facts shared across all projects on this host |
 
 `project` is the default scope. Project identity resolves via a precedence chain — a

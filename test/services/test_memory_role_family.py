@@ -3,6 +3,7 @@
 import asyncio
 import json
 import logging
+import shutil
 from test.services.test_ephemeral_service import CALLER, SPEC, create_store  # noqa: F401
 
 import pytest
@@ -10,7 +11,10 @@ import pytest
 from cli_agent_orchestrator.clients import database
 from cli_agent_orchestrator.models.agent_profile import ProfileMemory
 from cli_agent_orchestrator.services import config_service, ephemeral_service, settings_service
-from cli_agent_orchestrator.services.memory_role_family import role_family_scope_id
+from cli_agent_orchestrator.services.memory_role_family import (
+    is_family_scope_id,
+    role_family_scope_id,
+)
 from cli_agent_orchestrator.services.memory_service import MemoryService
 from cli_agent_orchestrator.services.profile_validator import validate_frontmatter
 from cli_agent_orchestrator.utils import agent_profiles
@@ -314,14 +318,25 @@ def test_family_scope_export_round_trips_into_helper_global_context(
         report = service.export_memories("okf", "agent", scope_id, bundle, False, False)
         assert report.exported == expected
         assert (bundle / "role.builder" / "family-note.md").exists()
+        import_bundle = tmp_path / f"import-{expected}"
+        import_bundle.mkdir()
+        shutil.copyfile(
+            bundle / "role.builder" / "family-note.md", import_bundle / "family-note.md"
+        )
         imported = service.import_memories(
-            "okf", bundle, "global", terminal_context=_context(other)
+            "okf", import_bundle, "global", terminal_context=_context(other)
         )
         assert imported.imported + imported.skipped_conflict >= 1
     assert "family-note" in [
         note.key
         for note in asyncio.run(service.recall(scope="global", terminal_context=_context(other)))
     ]
+
+
+def test_family_scope_id_accepts_only_canonical_names():
+    assert is_family_scope_id("role.builder")
+    for name in ("role.builder/escape", "role.builder.extra", "role.BUILDER", "role.ab"):
+        assert not is_family_scope_id(name)
 
 
 def test_disabled_family_is_inert_and_prompt_is_unchanged(create_store, monkeypatch):

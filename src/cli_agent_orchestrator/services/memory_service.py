@@ -1055,6 +1055,14 @@ class MemoryService:
                 "or 'session' set."
             )
         if scope == MemoryScope.AGENT.value and scope_id is None:
+            raw_profile = (terminal_context or {}).get("agent_profile")
+            if raw_profile:
+                from cli_agent_orchestrator.services.memory_role_family import role_family_scope_id
+
+                if role_family_scope_id(raw_profile) == "":
+                    raise ValueError(
+                        "Cannot store agent-scoped memory: the helper's spec could not be verified"
+                    )
             raise ValueError(
                 "Cannot store agent-scoped memory without an agent "
                 "profile. Pass terminal_context with 'agent_profile' set."
