@@ -1464,6 +1464,9 @@ def _closed_event(edge_id: int, state: EdgeState) -> None:
                     },
                 )
     except Exception:
+        from cli_agent_orchestrator.services.event_store import count_gap
+
+        count_gap()
         logger.warning("Could not describe closed assignment %s", edge_id, exc_info=True)
 
 

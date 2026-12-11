@@ -24,6 +24,13 @@ EVENT_FIELDS = frozenset(
 )
 
 
+def count_gap() -> None:
+    """Record a dropped lifecycle fact for the next successful append."""
+    with _gap_lock:
+        path = str(DATABASE_FILE)
+        _gaps[path] = _gaps.get(path, 0) + 1
+
+
 def _connect() -> sqlite3.Connection:
     conn = sqlite3.connect(str(DATABASE_FILE), timeout=BUSY_TIMEOUT_MS / 1000)
     conn.execute(f"PRAGMA busy_timeout={BUSY_TIMEOUT_MS}")
@@ -112,8 +119,7 @@ def append(
                 _gaps[path] = 0
         return sequence
     except (OSError, sqlite3.Error):
-        with _gap_lock:
-            _gaps[path] = _gaps.get(path, 0) + 1
+        count_gap()
         logger.warning("Event append failed; queued store.gap", exc_info=True)
         return None
 
@@ -123,9 +129,7 @@ def emit(kind: str, *, payload: dict, **fields: Any) -> Optional[int]:
     try:
         return append(kind, payload=payload, **fields)
     except Exception:
-        with _gap_lock:
-            path = str(DATABASE_FILE)
-            _gaps[path] = _gaps.get(path, 0) + 1
+        count_gap()
         logger.warning("Event metadata rejected: %s", kind, exc_info=True)
         return None
 
@@ -156,6 +160,7 @@ def maybe_emit_session_ended(session_name: str, *, existed: bool = False) -> Non
                     payload={"reason": "deleted"},
                 )
     except Exception:
+        count_gap()
         logger.warning("Could not record session end", exc_info=True)
 
 
