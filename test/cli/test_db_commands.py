@@ -201,6 +201,22 @@ def test_status_records_busy_after_classification_is_unreadable(db_path, monkeyp
     assert "retry when SQLite is available" in data["error"]
 
 
+def test_status_preserves_backup_listing_and_schema_errors(db_path, monkeypatch):
+    db_path.write_text("not sqlite")
+
+    def unreadable_backups(path):
+        raise PermissionError("backups directory inaccessible")
+
+    monkeypatch.setattr(db_commands, "_backups", unreadable_backups)
+    result = invoke("status", "--json")
+    assert result.exit_code == 0, result.output
+    data = json.loads(result.output)
+    assert data["classification"] == "foreign"
+    assert data["backups"] == []
+    assert "backups directory inaccessible" in data["error"]
+    assert "restore a known-good backup" in data["error"]
+
+
 def test_status_real_sqlite_write_lock_is_unreadable(db_path):
     with sqlite3.connect(db_path) as connection:
         connection.execute("CREATE TABLE terminals (id INTEGER)")

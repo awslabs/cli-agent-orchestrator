@@ -156,7 +156,7 @@ def status(as_json: bool) -> None:
             {key: value for key, value in entry.items() if key != "_identity"}
             for entry in backup_entries
         ],
-        "error": backup_error,
+        "error": None,
     }
     if path.is_file():
         try:
@@ -230,6 +230,12 @@ def status(as_json: bool) -> None:
             data["classification"] = "unreadable"
             data["error"] = str(error)
             data["pending"] = []
+    if backup_error:
+        data["error"] = (
+            f"{data['error']}; backup listing: {backup_error}"
+            if data["error"]
+            else f"Backup listing: {backup_error}"
+        )
     if as_json:
         click.echo(json.dumps(data, sort_keys=True))
     else:
