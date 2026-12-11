@@ -219,6 +219,7 @@ Immediately after install, before another write, record a hash for each file it 
 hash to a temporary file so a failed hash cannot leave an empty final hash file:
 
 ```bash
+HASHES_OK=0
 (
 set -e -o pipefail
 hash_file() {
@@ -244,7 +245,13 @@ done
 if [ "$PROVIDER" = kiro_cli ]; then
   hash_file "$HOME/.kiro/agents/code_supervisor.json" "$BACKUP_DIR/kiro-code_supervisor.json.sha256" || exit 1
 fi
-) && cao launch --agents code_supervisor --provider "$PROVIDER" --headless --session-name "first-$PROVIDER" </dev/null
+) && HASHES_OK=1
+```
+
+Only in this standalone provider flow, after the hash block succeeded, preview the policy:
+
+```bash
+test "$HASHES_OK" = 1 && cao launch --agents code_supervisor --provider "$PROVIDER" --headless --session-name "first-$PROVIDER" </dev/null
 ```
 
 For the three documented ids only (`claude_code`, `codex`, `kiro_cli`), the preview stops
