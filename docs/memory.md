@@ -154,8 +154,9 @@ absent when nothing was superseded.
 > Agents can write `kind=ruling` via `memory_store`, and the operator can write
 > it via `cao memory store`. `import` bulk-writes bundle topics through the same
 > store pipeline. A ruling becomes an approved standing rule only when its key
-> is listed in `memory.injection.note_rulings` in settings. Before listing a
-> key, inspect its current content with `cao memory show <key> --scope global`.
+> is listed in `memory.injection.note_rulings` in settings. Approval follows the
+> key, not a snapshot of its text: list the key first, then write or re-check its
+> contents with `cao memory store … --approved-rule` before relying on it.
 
 #### Storing into each scope
 
@@ -932,15 +933,18 @@ there to place their text after the settings rules in the same six-rule slot.
 The list is an explicit approval, not a provenance check: agents may store
 `kind=ruling` notes under unlisted keys, but only a listed `kind=ruling` note in
 **global scope** enters the standing-rules slot. Removing its key unpins it.
-Listing a key approves that note's **current text**: a global ruling written
-before listing (including one written by an agent) is pinned as is. Inspect it
-with `cao memory show <key> --scope global` before listing, or rewrite it with
-`--approved-rule` afterward. Paths that change a listed note's text are
+Listing a key immediately pins the note's **current text**: a global ruling written
+before listing (including one written by an agent) is pinned as is. Approval is
+key-based rather than bound to inspected text: list the key, then re-check or
+rewrite it with `cao memory store … --approved-rule` before relying on it.
+Paths that change a listed note's text are
 guarded in every scope: MCP, HTTP, remote stores, importers, restore,
 compilation and the local CLI without `--approved-rule` refuse such writes;
-forget is also refused. Vault migration with `--delete-source`, fixture
-quarantine and a `supersedes` relationship can still unpin a listed rule,
-but cannot change its text. The operator can change a listed global rule through the local
+forget is also refused. Vault migration with `--delete-source` fails for listed
+keys: the attempted forget is refused, the migration item is reported failed,
+and the native note stays. A global-scope vault binding instead causes v2 to
+skip pinned native rulings; fixture quarantine and a `supersedes` relationship
+can also unpin a listed rule without changing its text. The operator can change a listed global rule through the local
 `cao memory store … --approved-rule` command. The settings file and CLI flag are
 operator controls, not an OS security boundary: an agent with shell access could
 invoke the flag or edit settings and native topic files. A note written by a
@@ -1157,6 +1161,10 @@ Retention is keyed on **scope**, with one override for memory type:
 Memories with `memory_type` of `user` or `feedback` are operator-curated knowledge and never expire regardless of scope.
 
 Cleanup runs automatically in the background when `cao-server` starts.
+Listed keys in any scope, including project and session, are exempt from expiry:
+forget refuses them, and cleanup logs `Failed to expire memory` for each key.
+If approval settings are unreadable, forget refuses every key and expiry is
+deferred until the settings can be read again.
 
 ## Adding Memory Instructions to an Agent Profile
 
