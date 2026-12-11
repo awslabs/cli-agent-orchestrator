@@ -5,7 +5,7 @@ applies_to: cao --version; cao install --provider; cao launch --provider --headl
 user_steps: [2, 5, 10]
 consent_before: [2, 3, 4, 6, 7, 8, 9, 11, 12]
 touches: [system packages, uv tool environment, ~/.local/bin, shell rc files, CAO home, provider config, tmux]
-undo: yes
+undo: true
 ---
 
 # Install CAO and launch a first supervisor: a runbook an agent can follow
@@ -163,7 +163,9 @@ auth flags, and names starting `CAO_`, `KIRO_`, `MISE_` or `AWS_` (values under 
 bytes). Anything else, `ANTHROPIC_API_KEY` and `OPENAI_API_KEY` included, does not arrive
 unless the pane's own shell sets it in its rc files, or you pass it with
 `cao launch --env KEY=VALUE`. Names starting `CLAUDE` (other than those six flags), `CODEX_`
-or `__MISE_` are refused even with `--env`. The full rules are in
+or `__MISE_` are refused even with `--env`; loader, shell and interpreter startup
+variables, including `AWS_CONFIG_FILE` and `AWS_SHARED_CREDENTIALS_FILE`, are also
+refused. The full rules are in
 [Forwarding env vars to spawned agents](../tmux.md#forwarding-env-vars-to-spawned-agents).
 That's why [the provider guide](providers.md) logs in with each CLI's own login, which is
 stored in a file, rather than with an exported key. Step 10 checks what really reached the
@@ -281,7 +283,8 @@ done
 
 ## 7. Check the server runs this install, and can find the provider
 
-Follow [Find the server's Python](snippets.md#find-the-servers-python). Keep the `ps` line.
+Follow [Find the server's Python](snippets.md#find-the-servers-python). Keep the `ps` line
+if a server was running, and compare its interpreter with this install as the snippet says.
 
 **What you should see:** the import succeeds, the last line prints the same path twice,
 and that path is step 4's path. Then the `cao` you'll type, and the server it talks to, are

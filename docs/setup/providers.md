@@ -5,7 +5,7 @@ applies_to: GET /health "components"."claude"; cao install --provider; cao launc
 user_steps: [2, 3]
 consent_before: [1, 5, 7]
 touches: [provider CLI install, provider login files, CAO home, ~/.kiro/agents]
-undo: yes
+undo: true
 ---
 
 # Set up a provider for CAO: a runbook an agent can follow
@@ -92,7 +92,9 @@ in the pane, and anyone who can attach to that pane (the web UI included) can se
 Prefer the CLI's own login over an exported key. The login is stored in a file under your
 home folder, which the pane reads like any other process. An exported key doesn't reach the
 pane: only the allowlist in [install.md step 2](install.md#2-install-the-prerequisites)
-does, and names starting `CLAUDE` or `CODEX_` are refused even with `cao launch --env`.
+does, and names starting `CLAUDE` or `CODEX_` (except the six Claude auth flags)
+are refused even with `cao launch --env`. Shell and interpreter startup variables
+are refused too; see [the full rules](../tmux.md#forwarding-env-vars-to-spawned-agents).
 
 **What you may check yourself:** the provider section's status command. It reports whether a
 login exists, never the token.
@@ -179,9 +181,10 @@ session with `"provider"` set to yours and `"status": "idle"`.
 ## 6. Confirm CAO's MCP tools show up
 
 `code_supervisor` gets CAO's tools from `cao-mcp-server`, which CAO adds to the CLI's MCP
-configuration at launch. For Claude Code and Codex, CAO points it at the server's own
-install (`utils/mcp_resolution.py`, `resolve_cao_mcp_command`), so the `PATH` doesn't matter
-there. For Kiro, `cao install` writes the path it finds on the `PATH` into the agent file.
+configuration at launch. For Claude Code and Codex, CAO prefers the script next to
+the server's interpreter, then the server's `PATH` (`utils/mcp_resolution.py`,
+`resolve_cao_mcp_command`). For Kiro, `cao install` prefers the script on its `PATH`
+in the persisted agent file, then the script next to its interpreter.
 
 ```bash
 SESSION="cao-first-$PROVIDER"     # or cao-first, if you came from install.md
@@ -405,7 +408,7 @@ one: `✓ kiro_cli agent: ~/.kiro/agents/code_supervisor.json`. Check that `CAO_
 `KIRO_HOME` are unset (names only), then read the file's MCP entries:
 
 ```bash
-env | cut -d= -f1 | grep -x 'CAO_AGENTS_DIR\|KIRO_HOME' || echo "neither is set"
+awk 'BEGIN { for (key in ENVIRON) print key }' | grep -x 'CAO_AGENTS_DIR\|KIRO_HOME' || echo "neither is set"
 python3 - "$HOME/.kiro/agents/code_supervisor.json" <<'EOF'
 import json, os, sys
 spec = json.load(open(sys.argv[1]))
