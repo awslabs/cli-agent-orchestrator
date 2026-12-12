@@ -5,7 +5,7 @@ applies_to: cao workflow create, run, approve, result and setup list
 user_steps: [5]
 consent_before: [3, 5, 6]
 touches: [workflow spec, workflow approval, workflow run, local draft]
-undo: true
+undo: false
 ---
 
 # Set up a first workflow: a runbook an agent can follow
