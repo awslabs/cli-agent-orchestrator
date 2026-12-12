@@ -110,7 +110,9 @@ def test_sdk_spec_is_accepted_on_agent_spec_route(client, live_step, create_stor
     assert callable(helper), "cao_workflow.ephemeral must be exported"
     body = {
         **live_step,
-        "agent_spec": helper("log_triage", brief="Inspect the build log.", tools=["fs_read"]).as_spec(),
+        "agent_spec": helper(
+            "log_triage", brief="Inspect the build log.", tools=["fs_read"]
+        ).as_spec(),
     }
     create, send, delete, out, exit_cli, wait, status_p, get_wd = _terminal_stubs()
     with create as terminal_create, send, delete, out, exit_cli, wait, status_p, get_wd:
