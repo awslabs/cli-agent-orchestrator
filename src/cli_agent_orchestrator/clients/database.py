@@ -832,7 +832,13 @@ def insert_events(rows: Sequence[Dict[str, Any]]) -> None:
                 continue
             existing.add(row["id"])
             tid = row.get("terminal_id") or ""
-            trace_id, span_id = _edge_trace_at(edges.get(tid, []), row["timestamp"], tid in live)
+            stamped = row.get("launch_trace")
+            if stamped is not None:  # captured when the event happened (EventLog.append)
+                trace_id, span_id = stamped
+            else:  # an id this process never launched (e.g. reattached after a restart)
+                trace_id, span_id = _edge_trace_at(
+                    edges.get(tid, []), row["timestamp"], tid in live
+                )
             db.add(
                 EventModel(
                     id=row["id"],

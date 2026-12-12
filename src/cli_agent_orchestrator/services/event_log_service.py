@@ -88,7 +88,12 @@ class EventLog:
             self._buf.append(event)
             if persist:
                 # Queued under the lock so disk order matches ring order.
-                data_foundation.get_event_sink().submit(data_foundation.disk_projection(event))
+                row = data_foundation.disk_projection(event)
+                # The launch incarnation's trace ids as of NOW (see launch_trace_of).
+                trace = data_foundation.launch_trace_of(terminal_id)
+                if trace is not None:
+                    row = {**row, "launch_trace": trace}
+                data_foundation.get_event_sink().submit(row)
         return event
 
     def attach_store(self) -> int:

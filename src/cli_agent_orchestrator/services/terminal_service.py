@@ -162,7 +162,7 @@ from cli_agent_orchestrator.providers.kiro_v3_schema import (
 )
 from cli_agent_orchestrator.providers.kiro_workspace import check_kiro_helper_workspace
 from cli_agent_orchestrator.providers.manager import ProviderManager, provider_manager
-from cli_agent_orchestrator.services import ephemeral_service, worktree_service
+from cli_agent_orchestrator.services import data_foundation, ephemeral_service, worktree_service
 from cli_agent_orchestrator.services.elastic_worker_gateway import (
     elastic_worker_gateway_headers,
 )
@@ -1928,6 +1928,9 @@ def _allocate_terminal_id() -> str:
     for _ in range(_TERMINAL_ID_ALLOCATION_ATTEMPTS):
         candidate = generate_terminal_id()
         if not terminal_id_in_use(candidate):
+            # A new incarnation starts: until its launch record is written its
+            # events carry no trace, never a previous incarnation's.
+            data_foundation.note_launch_trace(candidate, None, None)
             return candidate
         logger.warning(
             "Terminal id %s is still referenced by a live or retained record; redrawing",
@@ -3953,6 +3956,15 @@ async def _create_terminal_unguarded(
         # offloaded with ``to_thread``: no await may separate scheduling the
         # deferred init from this write, or a fast init failure could finalize
         # before the record exists and leave it open for good.
+        spawn_edge = _resolve_spawn_parent(
+            caller_id=caller_id,
+            delegating_terminal_id=delegating_terminal_id,
+            env_vars=env_vars,
+            launched_from_terminal_id=launched_from_terminal_id,
+            spawn_primitive=spawn_primitive,
+            caller_ceiling=caller_ceiling,
+            lineage_run_id=lineage_run_id,
+        )
         launch_record_id = _record_launch_best_effort(
             terminal_id=terminal.id,
             session_name=session_name,
@@ -3964,15 +3976,15 @@ async def _create_terminal_unguarded(
             provider_session_id=resume_session_id or fresh_claude_session_id,
             record_ids=launch_plan.record_ids if launch_plan is not None else (),
             caller_id=caller_id,
-            spawn_edge=_resolve_spawn_parent(
-                caller_id=caller_id,
-                delegating_terminal_id=delegating_terminal_id,
-                env_vars=env_vars,
-                launched_from_terminal_id=launched_from_terminal_id,
-                spawn_primitive=spawn_primitive,
-                caller_ceiling=caller_ceiling,
-                lineage_run_id=lineage_run_id,
-            ),
+            spawn_edge=spawn_edge,
+        )
+        # Events of this incarnation carry its edge's trace, or none if the
+        # record (and so the edge) failed to write.
+        recorded = launch_record_id is not None
+        data_foundation.note_launch_trace(
+            terminal.id,
+            spawn_edge.trace_id if recorded else None,
+            spawn_edge.span_id if recorded else None,
         )
         # A teardown does not wait for a create: one that deleted the row
         # before the record existed (during init, or between the row commit

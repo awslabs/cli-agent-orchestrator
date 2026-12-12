@@ -101,6 +101,16 @@ def test_cao_fetch_history_with_an_empty_kinds_filter_returns_nothing() -> None:
         assert app_tools._cao_fetch_history_impl(limit=10, kinds=[]) == {"events": []}
 
 
+def test_cao_fetch_history_raises_on_an_http_error() -> None:
+    """A 404 (MCP Apps off on the server) or 400 surfaces; it is never an empty history."""
+
+    resp = MagicMock()
+    resp.raise_for_status.side_effect = app_tools.requests.HTTPError("404 Not Found")
+    with patch.object(app_tools.requests, "get", return_value=resp):
+        with pytest.raises(app_tools.requests.HTTPError):
+            app_tools._cao_fetch_history_impl(limit=10)
+
+
 @pytest.mark.parametrize("asked, sent", [(1000, 500), (500, 500), (7, 7), (0, 0), (-3, 0)])
 def test_cao_fetch_history_clamps_the_limit_to_the_route_bounds(asked: int, sent: int) -> None:
     """An oversized or negative limit keeps its old meaning instead of an HTTP 422."""

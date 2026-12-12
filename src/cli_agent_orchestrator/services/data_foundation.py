@@ -21,11 +21,12 @@ import asyncio
 import logging
 import threading
 import time
+from collections import OrderedDict
 from concurrent.futures import Future, ThreadPoolExecutor
 from concurrent.futures import TimeoutError as FutureTimeout
 from concurrent.futures import wait as wait_futures
 from datetime import datetime, timedelta, timezone
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from cli_agent_orchestrator.services.config_service import ConfigService
 
@@ -261,6 +262,34 @@ class EventSink:
 
 _sink: Optional[EventSink] = None
 _sink_lock = threading.Lock()
+
+#: The trace ids of each terminal id's CURRENT launch incarnation, as cao-server
+#: records them (``terminal_service``). ``EventLog.append`` stamps the disk row with
+#: them when the event happens, so a delayed writer never has to guess the
+#: incarnation from table state that may have changed since (a reused id, an
+#: unrecorded launch, a teardown). ``(None, None)``: the incarnation has no edge.
+#: shortcut: bounded LRU, so an evicted id falls back to the writer's time-based
+#: lookup; enough for any realistic number of live terminals.
+LAUNCH_TRACE_CAPACITY = 10_000
+_launch_traces: "OrderedDict[str, Tuple[Optional[str], Optional[str]]]" = OrderedDict()
+_launch_traces_lock = threading.Lock()
+
+
+def note_launch_trace(terminal_id: str, trace_id: Optional[str], span_id: Optional[str]) -> None:
+    """Record the trace ids a new incarnation of ``terminal_id`` stamps its events with."""
+    with _launch_traces_lock:
+        _launch_traces.pop(terminal_id, None)
+        _launch_traces[terminal_id] = (trace_id, span_id)
+        while len(_launch_traces) > LAUNCH_TRACE_CAPACITY:
+            _launch_traces.popitem(last=False)
+
+
+def launch_trace_of(terminal_id: Optional[str]) -> Optional[Tuple[Optional[str], Optional[str]]]:
+    """The current incarnation's trace ids, or None when this process never noted one."""
+    if not terminal_id:
+        return None
+    with _launch_traces_lock:
+        return _launch_traces.get(terminal_id)
 
 
 def get_event_sink() -> EventSink:

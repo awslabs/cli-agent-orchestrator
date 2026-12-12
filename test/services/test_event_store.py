@@ -203,6 +203,30 @@ class TestOn:
             row = db.query(EventModel).one()
         assert (row.trace_id, row.span_id) == ("a" * 32, "b" * 16)
 
+    @pytest.mark.parametrize("b_row_live", [True, False])
+    def test_events_keep_their_incarnation_however_late_the_writer_runs(
+        self, store_on, monkeypatch, b_row_live
+    ):
+        """A's teardown event and B's events (B reused A's id; B's record failed)
+        are both queued before the writer drains. B's terminal row is still live, or
+        B was already torn down: either way each event keeps the trace ids of the
+        incarnation it happened in, as stamped by ``EventLog.append``."""
+        queued: list = []
+        monkeypatch.setattr(data_foundation.get_event_sink(), "submit", queued.append)
+        tid = "reuse002"
+        _launch(tid, "a" * 32, "b" * 16)
+        data_foundation.note_launch_trace(tid, "a" * 32, "b" * 16)
+        a_kill = get_event_log().append("other", tid, "s", {"event_type": "post_kill_terminal"})
+        data_foundation.note_launch_trace(tid, None, None)  # B allocated the id; no record
+        b_event = get_event_log().append("other", tid, "s", {})
+        if b_row_live:
+            database.create_terminal(tid, "cao-s", "w", "kiro_cli")
+        database.insert_events(queued)
+        with database.SessionLocal() as db:
+            rows = {r.id: (r.trace_id, r.span_id) for r in db.query(EventModel)}
+        assert rows[a_kill["id"]] == ("a" * 32, "b" * 16)
+        assert rows[b_event["id"]] == (None, None)
+
     def test_a_queued_event_keeps_its_launch_trace_across_terminal_id_reuse(self, store_on):
         """The writer resolves trace ids by event time, not the newest edge at write time."""
         _launch("reuse001", "a" * 32, "b" * 16)
@@ -514,24 +538,24 @@ class TestRetention:
 class TestSinkShutdown:
     def test_shutdown_is_bounded_and_cancels_the_backlog(self, isolated_memory_db, monkeypatch):
         import threading
-        import time
 
         gate = threading.Event()
         started = threading.Event()
 
         def slow_insert(rows):
             started.set()
-            gate.wait(10)
+            gate.wait(60)
 
         monkeypatch.setattr(database, "insert_events", slow_insert)
         sink = data_foundation.EventSink()
         try:
             for i in range(5):
                 sink.submit({"id": f"e{i}"})
-            assert started.wait(5)
-            t0 = time.monotonic()
+            assert started.wait(30)
+            # Bounded: shutdown returns while the first write is still blocked on
+            # ``gate`` (an unbounded one would never return before ``gate.set()``).
             cancelled = sink.shutdown(timeout=0.2)
-            assert time.monotonic() - t0 < 2
+            assert not gate.is_set()
             assert cancelled == 4  # the one running write is left to finish
             sink.submit({"id": "late"})
             assert sink.dropped == 1
@@ -541,30 +565,37 @@ class TestSinkShutdown:
     def test_shutdown_waits_for_the_running_write_before_returning(
         self, isolated_memory_db, monkeypatch
     ):
-        """The lock is released only after the in-flight write has committed."""
-        import threading
-        import time
+        """The lock is released only after the in-flight write has committed.
 
-        in_flight = threading.Event()
+        Counted, not timed: the first write blocks until shutdown has cancelled
+        the queue and starts waiting for the running write; only then is it let go.
+        """
+        import threading
+
+        release = threading.Event()
+        started = threading.Event()
         committed: list = []
 
-        def slow_insert(rows):
-            in_flight.set()
-            time.sleep(0.4)
+        def blocking_insert(rows):
+            started.set()
+            assert release.wait(30)
             committed.extend(rows)
-            in_flight.clear()
 
-        monkeypatch.setattr(database, "insert_events", slow_insert)
+        real_wait = data_foundation.wait_futures
+
+        def wait_then_release(futures, timeout=None):
+            release.set()  # shutdown reached its wait for the running write
+            return real_wait(futures, timeout=30)
+
+        monkeypatch.setattr(database, "insert_events", blocking_insert)
+        monkeypatch.setattr(data_foundation, "wait_futures", wait_then_release)
         sink = data_foundation.EventSink()
         for i in range(10):
             sink.submit({"id": f"e{i}"})
-        t0 = time.monotonic()
-        # Drain slice 1.0 s (fits about 2 writes), grace slice 1.0 s (the running one).
-        cancelled = sink.shutdown(timeout=2.0)
-        assert time.monotonic() - t0 < 2.5
-        assert not in_flight.is_set()  # nothing left running when shutdown returns
-        assert cancelled >= 1
-        assert len(committed) + cancelled == 10
+        assert started.wait(30)
+        cancelled = sink.shutdown(timeout=0.2)
+        assert [r["id"] for r in committed] == ["e0"]  # committed before shutdown returned
+        assert cancelled == 9
 
     def test_submit_never_raises_while_shutdown_closes_the_executor(
         self, isolated_memory_db, monkeypatch

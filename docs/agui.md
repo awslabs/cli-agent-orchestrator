@@ -262,7 +262,7 @@ incarnation, or from the launch record's event id once that incarnation has
 finished on the run. Both are stable across reconnects. But if the session was
 relaunched after such a record was logged, a replay can attribute the old record
 to the new incarnation. (The buffer is in-process, so records from before an
-upgrade never reach a replay.)
+upgrade never reach a replay, unless the durable event store is on: see Replay.)
 
 **A killed invocation reads as success to a stock client.** AG-UI 1.0 defines
 only success and suspended outcomes for a subagent, and an absent outcome means
@@ -351,7 +351,11 @@ AG-UI `transport.resumable` capability.
    absent.
 3. **Neither**: no replay.
 
-The buffer is the in-process ring (`event_log_service`, 500 records).
+The buffer is the in-process ring (`event_log_service`, 500 records). With the
+durable event store on (`data_foundation.events.enabled`, off by default),
+cao-server refills that ring from the `events` table at startup, so records from
+before a restart do replay (up to 500, within 24 hours); see
+[Configuration: Data Foundation](configuration.md#data-foundation-data_foundation).
 
 ### Ordering and deduplication
 

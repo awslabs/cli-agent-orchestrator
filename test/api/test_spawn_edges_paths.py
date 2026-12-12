@@ -27,7 +27,7 @@ from cli_agent_orchestrator.clients import database
 from cli_agent_orchestrator.clients.database import SPAWN_PRIMITIVES
 from cli_agent_orchestrator.models.agent_profile import AgentProfile
 from cli_agent_orchestrator.providers.kiro_capabilities import KiroCapabilities
-from cli_agent_orchestrator.services import terminal_service
+from cli_agent_orchestrator.services import data_foundation, terminal_service
 
 REAL_CREATE = terminal_service.create_terminal
 SRC = Path(__file__).resolve().parents[2] / "src"
@@ -708,6 +708,19 @@ class TestResolution:
         assert _edge_of(child.id)["root_reason"] == "unknown"
 
     @pytest.mark.asyncio
+    async def test_caller_ceiling_beats_the_operator_primitive_for_the_root_reason(self, replay):
+        """A remote operator-shaped create has no local operator: remote_inbound."""
+        child = await replay(
+            {"new_session": True, "spawn_primitive": "operator_launch", "caller_ceiling": ["*"]}
+        )
+        edge = _edge_of(child.id)
+        assert (edge["primitive"], edge["parent_source"], edge["root_reason"]) == (
+            "operator_launch",
+            "root",
+            "remote_inbound",
+        )
+
+    @pytest.mark.asyncio
     async def test_unknown_primitive_fails_closed(self, replay):
         child = await replay({"new_session": True, "spawn_primitive": "teleport"})
         assert _edge_of(child.id)["primitive"] == "unknown"
@@ -768,6 +781,9 @@ class TestResolution:
         info = database.get_spawn_parent_info(sup)
         assert info.terminal_exists is True
         assert (info.launch_id, info.trace_id, info.span_id) == (None, None, None)
+        # create_terminal noted that this incarnation has no edge, so EventLog.append
+        # stamps its events with no trace whenever the writer runs.
+        assert data_foundation.launch_trace_of(sup) == (None, None)
         # An event of the new, unrecorded incarnation gets no trace of the old one.
         database.insert_events([_event_now("ev-new", sup)])
         with database.SessionLocal() as db:
@@ -789,6 +805,7 @@ class TestResolution:
         with patch.object(terminal_service, "generate_terminal_id", return_value=sup):
             await replay({"new_session": True, "spawn_primitive": "operator_launch"})
         current = database.list_spawn_edges(sup)[-1]
+        assert data_foundation.launch_trace_of(sup) == (current["trace_id"], current["span_id"])
         info = database.get_spawn_parent_info(sup)
         assert (info.launch_id, info.trace_id, info.span_id) == (
             current["launch_id"],
