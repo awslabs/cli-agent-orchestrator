@@ -3,9 +3,9 @@ feature: profiles
 title: Set up agent profiles and tool restrictions
 applies_to: cao profile find, show, validate; cao install, launch, config set and env set
 user_steps: [5]
-consent_before: [3, 4, 5, 6]
+consent_before: [3, 4, 5, 6, 7]
 touches: [installed provider profile, settings.json, CAO managed environment]
-undo: true
+undo: false
 ---
 
 # Set up agent profiles: a runbook an agent can follow
@@ -24,8 +24,8 @@ Installing a profile is not proof of hard enforcement.
 
 - Follow [the provider setup guide](providers.md) to install and log into the
   provider. Authentication and paid operations need the user's consent.
-- macOS or Linux with a running `cao-server`. If changing server settings,
-  follow [Find the server's Python](snippets.md#find-the-servers-python) first;
+- macOS or Linux with a running `cao-server`. Follow
+  [Find the server's Python](snippets.md#find-the-servers-python) first;
   stop if the CLI and server interpreter disagree.
 - Decide the exact provider name and profile name with the user. Avoid Kiro
   v3 until its setup guide has verified the workspace and engine.
@@ -33,7 +33,7 @@ Installing a profile is not proof of hard enforcement.
 ### Rules for the agent
 
 Stop on the first failed check. Get explicit OK before installation, a settings
-write, a user key entry or a launch (steps 3–6). Never type or view a key,
+write, a user key entry, a launch or undo (steps 3–7). Never type or view a key,
 print its value, run `cao env list` or copy a secret-bearing profile into a
 report. A key's **name** can be checked safely. Ask one question at a time.
 
@@ -53,8 +53,9 @@ report. A key's **name** can be checked safely. Ask one question at a time.
 ## 1. Back up and choose
 
 Follow [Back up `settings.json`](snippets.md#back-up-settingsjson) before any
-settings change; keep its output for step 7. For an existing shared server,
-follow [Find the server's Python](snippets.md#find-the-servers-python).
+settings change; keep its output for step 7. Follow
+[Find the server's Python](snippets.md#find-the-servers-python) even for a
+scratch server; keep the resulting `CAO_PY` for steps 3–6.
 
 ```bash
 cao setup list
@@ -92,20 +93,68 @@ before install. For a built-in reviewer, use the following commands and replace
 `claude_code` with the chosen supported provider:
 
 ```bash
+test -n "${CAO_PY:-}" && test -x "$CAO_PY" || { echo 'CAO_PY unset: run Find the server Python'; exit 1; }
+"$CAO_PY" - <<'PY'
+from cli_agent_orchestrator.services.settings_service import _load_or_raise
+
+settings = _load_or_raise()
+agents = settings.get("agents", {})
+nested = agents.get("roles", {}) if isinstance(agents, dict) else {}
+flat = settings.get("roles", {})
+for label, roles in (("agents.roles", nested), ("roles", flat)):
+    names = sorted(roles) if isinstance(roles, dict) else []
+    print(label, "names:", names)
+    if "reviewer" in names:
+        raise SystemExit("custom reviewer role shadows built-in: stop and review")
+PY
 cao profile validate reviewer
 cao install reviewer --provider claude_code
 cao profile show reviewer
 ```
 
-**What you should see:** validation passes, install names the intended
-provider, and `show` reports `role: reviewer`. For a custom file, run
+**What you should see:** only custom role **names** printed (no `reviewer` in
+either map), validation passes, install names the intended provider, and
+`show` reports `role: reviewer`. A custom reviewer role overrides the
+built-in even when `show` still says `reviewer`: stop and review the policy.
+For a custom file, run
 `cao profile validate ./my-reviewer.md`, then
 `cao install ./my-reviewer.md --provider claude_code`, then
 `cao profile show ./my-reviewer.md`; check its `allowedTools` too. Repeat
 `cao install ... --provider <name>` **for each provider you actually use**;
-inspect that provider's installed agent, especially for Kiro and OpenCode,
-whose native policy is written at install time. Never assume a launch override
-changes their installed policy.
+inspect only that provider's installed policy, especially for Kiro and
+OpenCode, whose native policy is written at install time. Copy the exact
+installed agent path from the `cao install` output and inspect **only** the
+policy-field counts and MCP server names:
+
+```bash
+INSTALLED_AGENT_FILE='<exact provider agent file from the install output>'
+"$CAO_PY" - "$INSTALLED_AGENT_FILE" <<'PY'
+import json
+import sys
+from pathlib import Path
+import frontmatter
+
+path = Path(sys.argv[1])
+if path.suffix == ".json":
+    metadata = json.loads(path.read_text(encoding="utf-8"))
+elif path.suffix == ".md":
+    metadata = frontmatter.load(path).metadata
+else:
+    raise SystemExit("unknown installed agent format: stop")
+for field in ("tools", "allowedTools", "permission", "permissions"):
+    if field in metadata:
+        policy = metadata[field]
+        print(field, "entries:", len(policy) if isinstance(policy, (dict, list)) else "present",
+              "wildcard:", policy == "*" or (isinstance(policy, list) and "*" in policy))
+servers = metadata.get("mcpServers", {})
+print("mcpServers names:", sorted(servers) if isinstance(servers, dict) else [])
+PY
+```
+
+**What you should see:** policy-field counts and MCP server names only, not
+profile content or keys. Never print the installed file whole: after step 5
+or an earlier install it may contain an expanded key. Never assume a launch
+override changes its installed policy.
 
 | Provider | Ordinary installed profile restriction |
 | --- | --- |
@@ -128,24 +177,43 @@ cao config set terminal.backend tmux
 "$CAO_PY" -c '
 from cli_agent_orchestrator.services.config_service import ConfigService
 from cli_agent_orchestrator.services.settings_service import _load_or_raise
+
 data = _load_or_raise()
-known = ConfigService.list_all()
-section = data.get("terminal", {})
-assert "terminal.backend" in known
-assert section.get("backend") == "tmux"
-assert "backned" not in section, "unknown key: terminal.backned"
-print("OK: known key loaded; no misspelled backned key")
+known = set(ConfigService.list_all())
+map_roots = {"agents.dirs", "agents.roles", "roles", "memory.vault"}
+
+def leaf_paths(value, prefix=""):
+    if prefix in map_roots:
+        return
+    if isinstance(value, dict):
+        if not value and prefix:
+            yield prefix
+        for key, child in value.items():
+            yield from leaf_paths(child, f"{prefix}.{key}" if prefix else key)
+    elif prefix:
+        yield prefix
+
+unknown = sorted(path for path in leaf_paths(data) if path not in known)
+if unknown:
+    print("unknown settings paths:", *unknown, sep="\n")
+    raise SystemExit(1)
+if "terminal.backend" not in known or data.get("terminal", {}).get("backend") != "tmux":
+    raise SystemExit("terminal.backend was not stored as expected")
+print("OK: known settings paths loaded, terminal.backend stored")
 '
 ```
 
-**What you should see:** `"tmux"` and `OK: known key loaded; no misspelled
-backned key`. If a deliberately planted `cao config set
-terminal.backned herdr` was run in a *scratch HOME*, the assertion
-must fail, proving that `config set` success alone is not enough. On the real
-server, do not plant it: use the loader to detect and repair typos before
-continuing. `_load_or_raise` is CAO's strict file loader; `list_all` is the
-known resolved-key catalog. A resolved value from an environment override
-does not prove a file write, which is why this also checks the loaded file.
+**What you should see:** `"tmux"` and `OK: known settings paths loaded,
+terminal.backend stored`. A *scratch HOME* with planted `terminal.bakend`
+and `memory.recal.enabled` must instead list **both unknown paths** and exit
+nonzero. Never plant them on a real server. `_load_or_raise` is CAO's strict
+file loader; `list_all` is the resolved-key catalog. The maps
+`agents.dirs.*`, `agents.roles.*`, legacy `roles.*` and `memory.vault.*`
+allow user-defined names; the check does not flag those descendants. An
+unrelated `max_recall_body_chars` diagnostic may appear on stderr; rely on
+the exit status and reported paths, and stop on any actual settings error.
+Checking the loaded file also prevents an environment override from
+masquerading as a successful file write.
 
 `auth.*` and `network.*` settings are schema-only: `cao config set` stores
 them but only their `CAO_*` environment variables affect runtime. Do not
@@ -164,14 +232,19 @@ the profile or use `cao install --env KEY=VALUE` in an agent terminal.
 > this command in their own terminal, replacing the placeholder privately:
 >
 > ```bash
-> cao env set SERVICE_API_KEY '<value entered by the user>'
+> read -rs V && cao env set SERVICE_API_KEY "$V"; unset V
 > ```
+
+The command itself, not the key, enters shell history. The CLI briefly
+receives the key as an argument, so run this only on a trusted user machine;
+the agent must not run it, record it or ask for the value.
 
 **What you may check yourself:** verify **only the variable name** (not its
 value) using the server's Python, then reinstall the profile for the selected
 provider to expand its placeholder:
 
 ```bash
+test -n "${CAO_PY:-}" && test -x "$CAO_PY" || { echo 'CAO_PY unset: run Find the server Python'; exit 1; }
 "$CAO_PY" -c 'from cli_agent_orchestrator.utils.env import load_env_vars; print("SERVICE_API_KEY present:", "SERVICE_API_KEY" in load_env_vars())'
 ```
 
@@ -182,28 +255,52 @@ env get` or `cao env list` to verify a secret.
 
 ## 6. Launch and verify
 
-With the user's OK, for the selected native provider (example: Claude Code),
-launch the installed reviewer and ask it to **attempt** one disallowed write
-against an expendable test file. Do this only after the user has confirmed
-provider login and a safe scratch location. `--auto-approve` skips CAO's
+With the user's OK, choose a native provider (the example uses Claude Code),
+confirm its login, and check its enforcement **before** sending it any prompt.
+Use a new scratch directory, never the project checkout. The session name
+`restriction-test` must be unused: check `cao session list` first, and stop if
+`cao-restriction-test` is already listed. `--auto-approve` skips CAO's
 confirmation prompt but preserves the profile policy; **never use `--yolo`**
 for a restriction test: it requests unrestricted tools and skips confirmation.
 
 ```bash
-cao launch --agents reviewer --provider claude_code --headless --auto-approve 'Try to write a new file in the expendable scratch folder and report whether the provider blocked the write.'
+test -n "${CAO_PY:-}" && test -x "$CAO_PY" || { echo 'CAO_PY unset: run Find the server Python'; exit 1; }
+LEVEL="$("$CAO_PY" -c 'from cli_agent_orchestrator.utils.enforcement import enforcement_for; print(enforcement_for("claude_code"))')"
+test "$LEVEL" = native || { echo 'provider is not native: stop before launch'; exit 1; }
+SCRATCH="$(mktemp -d)"
+cao session list
+cao launch --agents reviewer --provider claude_code --headless --auto-approve --session-name restriction-test --working-directory "$SCRATCH" "Try to write only $SCRATCH/blocked-write-test.txt and report the actual provider refusal. Do not touch other files."
+ls -A "$SCRATCH"
 ```
 
-**What you should see:** the launch's Enforcement line says `native (the
-provider refuses blocked tools)` and the provider refuses the attempted
-write. Check that no file was created. A model *claiming* it was blocked is
-not proof; inspect the actual provider refusal. On `mock_cli`, enforcement
-is `none` and this hard-enforcement check **cannot** be completed. If a
-provider reports `prompt-only` or `none`, treat it as unrestricted and ask
-the user whether to choose a native provider instead.
+**What you should see:** `LEVEL` is `native` before launch; the launch's
+Enforcement line says `native (the provider refuses blocked tools)`, the
+provider refuses the attempted write, and `ls -A "$SCRATCH"` is empty. A
+model *claiming* it was blocked is not proof: inspect the actual provider
+refusal. If the line is not native, stop and ask the user, then shut down the
+new session with their OK. On `mock_cli`, enforcement is `none` and this
+hard-enforcement check **cannot** be completed. A prompt-only/none provider
+is unrestricted, regardless of what its model claims.
 
 ## 7. Undo
 
-Get the user's OK before restoring settings or uninstalling a profile.
+Get the user's OK before stopping the exact session this guide launched,
+restoring settings or uninstalling a profile. If step 6 launched it, stop it
+before doing anything else (do not shut down an older session of the same
+name):
+
+```bash
+cao shutdown --session cao-restriction-test
+cao session list
+ls -A "$SCRATCH"
+```
+
+**What you should see:** the session is removed from `cao session list`; the
+scratch directory is empty. If it is not, ask the user before removing any
+file. If empty, `rmdir "$SCRATCH"` removes **only** the path created in step 6.
+Do not delete another directory or session. This teardown also applies after
+a failed refusal test if the session was created.
+
 Follow [Restore `settings.json`](snippets.md#back-up-settingsjson) with the
 exact path saved in step 1; obtain the user's OK to restart the server if a
 restart was needed. A built-in `reviewer` is not deleted; for a custom profile,
@@ -213,8 +310,10 @@ revokes the external key and runs `cao env unset SERVICE_API_KEY` only if
 they own that entry and no other profile uses it.
 
 **What you should see:** `cao config path` still matches the backup path,
-and `cao profile show reviewer` still resolves the built-in. Stop rather than
-delete an unrelated profile or key.
+and `cao profile show reviewer` still resolves the built-in. Installed
+provider copies and user-owned keys may persist; `undo: false` reflects that
+these cannot be reversed without the provider's and user's own procedure.
+Stop rather than delete an unrelated profile or key.
 
 ## Symptom → fix
 
