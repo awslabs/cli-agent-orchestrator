@@ -1,30 +1,78 @@
 # Examples
 
-- [ag-ui/](ag-ui/README.md) — AG-UI Examples
-- [agent-plugins/agent-plugins-bench/](agent-plugins/agent-plugins-bench/README.md) — Agent Plugins install benchmark
-- [agent-plugins/agent-plugins-dogfood/](agent-plugins/agent-plugins-dogfood/README.md) — Agent Plugins dog-food
-- [aidlc-portfolio/](aidlc-portfolio/README.md) — AI-DLC Portfolio Example
-- [assign/](assign/README.md) — Assign (Async) Pattern Example
-- [aws/](aws/README.md) — AWS Cloud-Ops Agent Examples
-- [cao-clusters/kubernetes/eks/](cao-clusters/kubernetes/eks/README.md) — CAO Elastic Workers
-- [codex-basic/](codex-basic/README.md) — Codex CLI Basic Usage Example
-- [cohesivity-backend/](cohesivity-backend/README.md) — Cohesivity backend worker example
-- [cross-provider/](cross-provider/README.md) — Cross-Provider Examples
-- [decision-model-host/](decision-model-host/README.md) — Self-hosted decision model: JevK5-4B, local or on AWS
-- [deed-page-publisher/](deed-page-publisher/README.md) — deed.page Publisher Example
-- [fleet/](fleet/README.md) — CAO Fleet — cross-node coordinator
-- [fxmacrodata-macro/](fxmacrodata-macro/README.md) — FXMacroData Macro Release Example
-- [headless-ci/](headless-ci/README.md) — Headless / CI Example
-- [kiro-crew-cao-shelf/](kiro-crew-cao-shelf/README.md) — CAO Shelf (Kiro Crew App)
-- [mcp-apps/](mcp-apps/README.md) — Example: the MCP Apps fleet UI
-- [obsidian-vault-demo/](obsidian-vault-demo/README.md) — Obsidian Vault Demo
-- [ops-mcp/](ops-mcp/README.md) — Ops MCP Example
-- [plugins/](plugins/README.md) — Plugins — Example Plugins
-- [remote/ec2/](remote/ec2/README.md) — CAO on one always-on EC2 box, reached from your laptop's herdr
-- [robotics/cross-zone-transport/](robotics/cross-zone-transport/README.md) — Transport across ownership zones
-- [robotics/hierarchical-factory/](robotics/hierarchical-factory/README.md) — A robot factory run by a team of agents
-- [serply-research/](serply-research/README.md) — Serply Scholar and News Research Example
-- [skills/](skills/README.md) — Skills Lifecycle Example
-- [tool-restrictions/](tool-restrictions/README.md) — Tool Restrictions Example
-- [workflow/](workflow/README.md) — Workflow Example
-- [workflows/pr-health/](workflows/pr-health/README.md) — Pull Request Health Workflow
+Runnable examples for CAO, in five groups. They go from small to large:
+start with **basics**, end with **showcases**.
+
+| Group | What is in it |
+|-------|---------------|
+| [`basics/`](basics/README.md) | One CAO idea per example: delegation, providers, tool limits, skills, workflows, schedules |
+| [`integrations/`](integrations/README.md) | CAO with an outside service, an MCP server or a plugin |
+| [`ui/`](ui/README.md) | Ways to watch and steer a running fleet |
+| [`deploy/`](deploy/README.md) | Run CAO on EC2, Kubernetes or across many machines |
+| [`showcases/`](showcases/README.md) | Large end-to-end demos that combine many features |
+
+## New to CAO?
+
+1. [`basics/assign/`](basics/assign/README.md): a supervisor hands work to
+   workers, in parallel and in order.
+2. [`basics/cross-provider/`](basics/cross-provider/README.md): the same team,
+   with workers on different providers.
+3. [`basics/tool-restrictions/`](basics/tool-restrictions/README.md): what each
+   role is allowed to run.
+4. [`basics/workflow/`](basics/workflow/README.md): turn a multi-step job into
+   a repeatable workflow.
+
+## Every example
+
+### [Basics](basics/README.md)
+
+- [`codex-basic/`](basics/codex-basic/README.md): agents on the Codex CLI
+- [`assign/`](basics/assign/README.md): `assign` and `handoff` together
+- [`cross-provider/`](basics/cross-provider/README.md): a supervisor and workers on different providers
+- [`model-mix/`](basics/model-mix/README.md): the same roles on different models
+- [`tool-restrictions/`](basics/tool-restrictions/README.md): tool access per role
+- [`skills/`](basics/skills/README.md): the skill lifecycle
+- [`headless-ci/`](basics/headless-ci/README.md): one agent in CI
+- [`workflow/`](basics/workflow/README.md): a Python `cao workflow`
+- [`scheduled-flow/`](basics/scheduled-flow/README.md): a prompt on a cron schedule
+
+### [Integrations](integrations/README.md)
+
+- [`aws/`](integrations/aws/README.md): AWS cloud-ops agents
+- [`ops-mcp/`](integrations/ops-mcp/README.md): drive CAO over the ops MCP server
+- [`cooper-email-inbox/`](integrations/cooper-email-inbox/README.md): an agent with its own inbox
+- [`cohesivity-backend/`](integrations/cohesivity-backend/README.md): a worker that provisions a backend
+- [`deed-page-publisher/`](integrations/deed-page-publisher/README.md): publish a web page
+- [`fxmacrodata-macro/`](integrations/fxmacrodata-macro/README.md): macro-economic release analysis
+- [`serply-research/`](integrations/serply-research/README.md): research with Scholar and News
+- [`obsidian-vault-demo/`](integrations/obsidian-vault-demo/README.md): an Obsidian vault as memory
+- [`plugins/`](integrations/plugins/README.md): server event plugins (Discord)
+- [`agent-plugins/`](integrations/agent-plugins/README.md): agent plugin install, bench and dog-food
+
+### [UI](ui/README.md)
+
+- [`ag-ui/`](ui/ag-ui/README.md): the AG-UI stream and its clients
+- [`mcp-apps/`](ui/mcp-apps/README.md): the MCP Apps fleet UI
+- [`herdr-app-cao-window/`](ui/herdr-app-cao-window/README.md): a CAO window for the Herdr app
+
+### [Deploy](deploy/README.md)
+
+- [`ec2/`](deploy/ec2/README.md): CAO on one always-on EC2 box
+- [`eks/`](deploy/eks/README.md): elastic workers on Kubernetes
+- [`fleet/`](deploy/fleet/README.md): one coordinator, many CAO nodes
+- [`decision-model-host/`](deploy/decision-model-host/README.md): a self-hosted decision model
+
+### [Showcases](showcases/README.md)
+
+- [`aidlc-portfolio/`](showcases/aidlc-portfolio/README.md): AI-DLC workflows as one portfolio
+- [`robotics/`](showcases/robotics/README.md): agent teams running simulated robots
+- [`pr-health/`](showcases/pr-health/README.md): a pull request health workflow
+- [`super-agent/`](showcases/super-agent/README.md): one conductor and a PR shepherd
+- [`kiro-crew-cao-shelf/`](showcases/kiro-crew-cao-shelf/README.md): every CAO session on one page
+
+## Adding an example
+
+Put it in the group that fits, as `examples/<group>/<name>/`. Give it a
+`README.md` with these parts: what it shows, what it needs, how to run it, and
+how to clean up. Add a row to the group's `README.md` and a line above.
+`test/examples/test_examples_index.py` fails if either is missing.

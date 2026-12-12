@@ -11,12 +11,10 @@ web/dist
 cao_mcp_apps/node_modules
 tui/target
 examples/*
-!examples/cao-clusters/
-examples/cao-clusters/*
-!examples/cao-clusters/kubernetes/
-examples/cao-clusters/kubernetes/*
-!examples/cao-clusters/kubernetes/eks/
-!examples/cao-clusters/kubernetes/eks/**
+!examples/deploy/
+examples/deploy/*
+!examples/deploy/eks/
+!examples/deploy/eks/**
 docs
 skills
 **/__pycache__

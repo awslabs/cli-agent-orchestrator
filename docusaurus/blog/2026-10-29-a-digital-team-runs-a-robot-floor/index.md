@@ -13,7 +13,7 @@ The agents run on CLI Agent Orchestrator (CAO), an open-source tool that runs a 
 
 This post is for developers who know CLI coding agents. You do not need a background in robotics.
 
-The second physical AI example of CAO, [hierarchical factory](https://github.com/awslabs/cli-agent-orchestrator/tree/main/examples/robotics/hierarchical-factory), runs a simulated line in MuJoCo with nine [Open Duck Mini](https://github.com/apirrone/Open_Duck_Mini) robots. Four agents in two layers run it: one supervisor agent and three team manager agents. The robots are not agents.
+The second physical AI example of CAO, [hierarchical factory](https://github.com/awslabs/cli-agent-orchestrator/tree/main/examples/showcases/robotics/hierarchical-factory), runs a simulated line in MuJoCo with nine [Open Duck Mini](https://github.com/apirrone/Open_Duck_Mini) robots. Four agents in two layers run it: one supervisor agent and three team manager agents. The robots are not agents.
 
 We ran the example ten times with live agents. These are the results:
 
@@ -23,12 +23,12 @@ We ran the example ten times with live agents. These are the results:
 
 You also see why the example has one agent for each robot team and not one for each robot, how CAO keeps each manager inside its own team, and how the example maps to a real site.
 
-![The factory floor, with the robots in their formations. In the blue west zone, the three robots of Team A stand in one queue between the raw store and the amber buffer west_middle. In the green middle zone, the two robots of Team B stand in a vertical column, as two parallel assembly lines. In the orange east zone, the four robots of Team C stand in a diamond between the amber buffer middle_east and the dock. Cards above the zones give each team, its formation, and its pace, and an arrow along the front shows how the parts go from raw to machined to assembled to shipped.](../../../examples/robotics/hierarchical-factory/images/floor-layout.png)
+![The factory floor, with the robots in their formations. In the blue west zone, the three robots of Team A stand in one queue between the raw store and the amber buffer west_middle. In the green middle zone, the two robots of Team B stand in a vertical column, as two parallel assembly lines. In the orange east zone, the four robots of Team C stand in a diamond between the amber buffer middle_east and the dock. Cards above the zones give each team, its formation, and its pace, and an arrow along the front shows how the parts go from raw to machined to assembled to shipped.](../../../examples/showcases/robotics/hierarchical-factory/images/floor-layout.png)
 
 <details>
 <summary>Play the animation of the demo (47 seconds, repeats)</summary>
 
-![Animation of the demo in MuJoCo. The robots of the three teams walk to their formations. Team A passes grey parts down its queue, and its robots turn red when the buffer in front of Team B is full. The supervisor slows Team A to the pace of Team B. Team B fetches pink parts and delivers purple units. Team C loads two units, spins, turns, runs to the dock, unloads, and runs back, until all 16 units are at the dock.](../../../examples/robotics/hierarchical-factory/images/hierarchical-factory.gif)
+![Animation of the demo in MuJoCo. The robots of the three teams walk to their formations. Team A passes grey parts down its queue, and its robots turn red when the buffer in front of Team B is full. The supervisor slows Team A to the pace of Team B. Team B fetches pink parts and delivers purple units. Team C loads two units, spins, turns, runs to the dock, unloads, and runs back, until all 16 units are at the dock.](../../../examples/showcases/robotics/hierarchical-factory/images/hierarchical-factory.gif)
 
 </details>
 
@@ -209,13 +209,13 @@ factory actor=east command=ship-1 operation=start_shipping status=finished reaso
 
 While the controller runs, it serves a read-only **live view** at `http://127.0.0.1:8767/`. The map draws the floor and each robot in the color of its team, with its state lamp. The panel shows the supervisor, each manager with the status of its team, and the action log. The page shows only simulation state, and no credential. The controller answers only requests that are addressed to your own computer, such as `127.0.0.1` or `localhost`. This blocks DNS rebinding, an attack in which a web page points its own domain name at your computer to read local pages such as the live view.
 
-![The live view at the moment Team A is blocked. On the left, a top-down map of the three zones: the three Open Duck Mini robots of Team A are red in their queue, the buffer west_middle is full with 2 parts, the two robots of Team B carry parts, and the four robots of Team C wait in their diamond. On the right, the organization: the supervisor shows that a team is blocked and that it balances the line, the Team A manager is red and blocked for 5 s because its output buffer is full, and the Team B and Team C managers run.](../../../examples/robotics/hierarchical-factory/images/live-view.png)
+![The live view at the moment Team A is blocked. On the left, a top-down map of the three zones: the three Open Duck Mini robots of Team A are red in their queue, the buffer west_middle is full with 2 parts, the two robots of Team B carry parts, and the four robots of Team C wait in their diamond. On the right, the organization: the supervisor shows that a team is blocked and that it balances the line, the Team A manager is red and blocked for 5 s because its output buffer is full, and the Team B and Team C managers run.](../../../examples/showcases/robotics/hierarchical-factory/images/live-view.png)
 
 The controller can also save pictures of the MuJoCo world, with `demo.py serve --record`:
 
 | Team A is blocked | Team C ships | Done |
 | --- | --- | --- |
-| ![The buffer west_middle is full, so the robots of Team A are red. Team B assembles.](../../../examples/robotics/hierarchical-factory/images/run-2-blocked.png) | ![Team A works at the new pace, and Team C has delivered units to the dock.](../../../examples/robotics/hierarchical-factory/images/run-3-shipping.png) | ![The 16 purple units are at the dock, and every robot waits.](../../../examples/robotics/hierarchical-factory/images/run-4-done.png) |
+| ![The buffer west_middle is full, so the robots of Team A are red. Team B assembles.](../../../examples/showcases/robotics/hierarchical-factory/images/run-2-blocked.png) | ![Team A works at the new pace, and Team C has delivered units to the dock.](../../../examples/showcases/robotics/hierarchical-factory/images/run-3-shipping.png) | ![The 16 purple units are at the dock, and every robot waits.](../../../examples/showcases/robotics/hierarchical-factory/images/run-4-done.png) |
 
 The final answer of the supervisor names each manager, the result of each team, the bottleneck, and the pace that it set. This excerpt comes from a run with Claude Code, with the lines wrapped:
 
@@ -317,7 +317,7 @@ Clone the repository, install the example, download the robot model, and prepare
 ```bash
 git clone https://github.com/awslabs/cli-agent-orchestrator.git
 cd cli-agent-orchestrator
-cd examples/robotics/hierarchical-factory
+cd examples/showcases/robotics/hierarchical-factory
 uv sync --locked
 uv run --locked python demo.py fetch-robot
 export RUN_DIR=/tmp/cao-factory-demo
@@ -325,7 +325,7 @@ REQUEST="Make, assemble, and ship 16 units. Start Team A at 2 s and Team B at 8 
 uv run --locked python demo.py prepare --run-dir "$RUN_DIR" --request "$REQUEST" --provider claude_code
 ```
 
-Then continue at [Step 3 of the README](https://github.com/awslabs/cli-agent-orchestrator/blob/main/examples/robotics/hierarchical-factory/README.md#step-3-start-the-mujoco-controller). The README uses three terminals: this one, one for the MuJoCo controller, and one for `cao-server`. It starts the controller, installs one run copy of a profile for each agent, launches the supervisor, and shows what to watch, with the live view. When you finish, follow its [Stop and clean up](https://github.com/awslabs/cli-agent-orchestrator/blob/main/examples/robotics/hierarchical-factory/README.md#stop-and-clean-up) steps. They stop the simulation and the CAO session, and they remove the profiles and the run directory.
+Then continue at [Step 3 of the README](https://github.com/awslabs/cli-agent-orchestrator/blob/main/examples/showcases/robotics/hierarchical-factory/README.md#step-3-start-the-mujoco-controller). The README uses three terminals: this one, one for the MuJoCo controller, and one for `cao-server`. It starts the controller, installs one run copy of a profile for each agent, launches the supervisor, and shows what to watch, with the live view. When you finish, follow its [Stop and clean up](https://github.com/awslabs/cli-agent-orchestrator/blob/main/examples/showcases/robotics/hierarchical-factory/README.md#stop-and-clean-up) steps. They stop the simulation and the CAO session, and they remove the profiles and the run directory.
 
 ## Conclusion
 
@@ -343,7 +343,7 @@ Try the example, and tell us what you build in [GitHub Discussions](https://gith
 
 For more information:
 
-- [The README of the hierarchical factory example](https://github.com/awslabs/cli-agent-orchestrator/blob/main/examples/robotics/hierarchical-factory/README.md)
+- [The README of the hierarchical factory example](https://github.com/awslabs/cli-agent-orchestrator/blob/main/examples/showcases/robotics/hierarchical-factory/README.md)
 - [Why physical AI needs multi-agent orchestration](https://awslabs.github.io/cli-agent-orchestrator/blog/2026/10/11/physical-ai-needs-orchestration), the first post of this series
 - [`assign`](/docs/patterns/assign), [`send_message`](/docs/patterns/send-message), and [agent profiles](/docs/features/profiles) in the CAO documentation
 - [Open Duck Mini](https://github.com/apirrone/Open_Duck_Mini) and [the MuJoCo documentation](https://mujoco.readthedocs.io/en/stable/overview.html)

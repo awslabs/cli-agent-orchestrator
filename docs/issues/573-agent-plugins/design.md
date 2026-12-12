@@ -58,7 +58,7 @@ CAO already ships an unrelated **event-plugin** system. It must be left untouche
 | Event dispatch | `src/cli_agent_orchestrator/services/plugin_dispatch.py` | **Untouched** |
 | Entry-point group | `cao.plugins` | **Untouched** |
 | Built-in event plugins | `src/cli_agent_orchestrator/plugins/builtin/` | **Untouched** |
-| Example event plugin | `examples/plugins/cao-discord/` | **Untouched** |
+| Example event plugin | `examples/integrations/plugins/cao-discord/` | **Untouched** |
 | Docs | `docs/plugins.md` | Disambiguation banner only |
 | Authoring skill | `skills/cao-plugin/` (+ mirror in `src/cli_agent_orchestrator/skills/cao-plugin/`) | See **M4** |
 
@@ -932,7 +932,7 @@ Committed rather than build-time-only, for two concrete reasons: `cao plugin add
 
 #573 proposes a top-level `plugin/` directory, or alternatively `plugins/cao/`. **This design uses `agent-plugin/` instead, and the divergence is intentional:**
 
-- **`plugins/` collides head-on with the untouched event-plugin system** (decision **D7**). `plugins/` is already the meaning-bearing name for `src/cli_agent_orchestrator/plugins/**` and `examples/plugins/**`; introducing a top-level `plugins/` that means *agent* plugins reintroduces at the repo root exactly the ambiguity the whole [Naming and Namespacing](#naming-and-namespacing) section works to remove.
+- **`plugins/` collides head-on with the untouched event-plugin system** (decision **D7**). `plugins/` is already the meaning-bearing name for `src/cli_agent_orchestrator/plugins/**` and `examples/integrations/plugins/**`; introducing a top-level `plugins/` that means *agent* plugins reintroduces at the repo root exactly the ambiguity the whole [Naming and Namespacing](#naming-and-namespacing) section works to remove.
 - **A parent directory is required anyway.** With two packages (above), `plugin/` as a single plugin root cannot hold both. Something must nest them.
 - **`agent-plugin/` matches the module-placement decision.** New code lives in `agent_plugins/`, deliberately *not* nested under `plugins/`; the package tree uses the same qualified word for the same reason.
 
@@ -1176,7 +1176,7 @@ Two things this table is meant to make unmissable:
 
 **Internal seams touched** — `constants.py` (new paths; `SERVER_HOST`/`SERVER_PORT`/`API_BASE_URL` are read, not modified); `utils/skills.py` (unchanged in the chosen design; the fallback design would extend `_skill_search_dirs()`); `utils/skill_injection.py` (called, not modified); `services/install_service.py` (unchanged in Increment 1; MCP mapping target in Increment 2); `ops_mcp_server/**` (**packaged, not modified** — the existing `cao-ops-mcp-server` console script and its `_request_json` error contract are used as-is); `cli/main.py` (one `add_command`); `api/main.py` (four endpoints); `web/src/App.tsx` (one tab, appended last); `scripts/sync_skills.py` (allowlist, if **M4** proceeds); `Makefile` (two new check targets); `.github/workflows/ci.yml` (two steps in the existing `Unit Tests` job).
 
-**Explicitly untouched** — `src/cli_agent_orchestrator/plugins/**`, `services/plugin_dispatch.py`, the `cao.plugins` entry-point group, `examples/plugins/**` (**D7**); and `src/cli_agent_orchestrator/mcp_server/**`, which is neither modified nor packaged — its terminal-identity requirement is documented, not worked around.
+**Explicitly untouched** — `src/cli_agent_orchestrator/plugins/**`, `services/plugin_dispatch.py`, the `cao.plugins` entry-point group, `examples/integrations/plugins/**` (**D7**); and `src/cli_agent_orchestrator/mcp_server/**`, which is neither modified nor packaged — its terminal-identity requirement is documented, not worked around.
 
 ---
 

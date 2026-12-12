@@ -61,7 +61,7 @@ sh install.sh --cao-ssh-host HOST      # ... or on HOST, which `ssh HOST` reache
 ~/.local/bin/herdr-cao                 # open the window (the launcher the installer wrote)
 ```
 
-The installer never changes your main window's app home. `sh uninstall.sh` removes what it made. Prerequisites, options, the other topologies, and troubleshooting are in the README of the [herdr-app-cao-window example](https://github.com/awslabs/cli-agent-orchestrator/tree/main/examples/herdr-app-cao-window).
+The installer never changes your main window's app home. `sh uninstall.sh` removes what it made. Prerequisites, options, the other topologies, and troubleshooting are in the README of the [herdr-app-cao-window example](https://github.com/awslabs/cli-agent-orchestrator/tree/main/examples/ui/herdr-app-cao-window).
 
 ## Role and Waiting Labels
 

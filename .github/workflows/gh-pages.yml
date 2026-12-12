@@ -24,8 +24,8 @@ on:
       - 'vendor/**'
       - 'scripts/test-braces-security.cjs'
       # The physical AI blog posts embed these images.
-      - 'examples/robotics/cross-zone-transport/images/**'
-      - 'examples/robotics/hierarchical-factory/images/**'
+      - 'examples/showcases/robotics/cross-zone-transport/images/**'
+      - 'examples/showcases/robotics/hierarchical-factory/images/**'
       - '.github/workflows/gh-pages.yml'
   pull_request:
     branches-ignore: [main]
@@ -34,8 +34,8 @@ on:
       - 'patches/**'
       - 'vendor/**'
       - 'scripts/test-braces-security.cjs'
-      - 'examples/robotics/cross-zone-transport/images/**'
-      - 'examples/robotics/hierarchical-factory/images/**'
+      - 'examples/showcases/robotics/cross-zone-transport/images/**'
+      - 'examples/showcases/robotics/hierarchical-factory/images/**'
       - '.github/workflows/gh-pages.yml'
   workflow_dispatch:
 

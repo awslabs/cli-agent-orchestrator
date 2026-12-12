@@ -179,7 +179,7 @@
  },
  "GET /fleet/status": {
   "body": {
-   "detail": "No fleet configured. Set CAO_ELASTIC_BROKER_URL and CAO_ELASTIC_BROKER_TOKEN to point at your fleet's worker broker (port-forward it first if you are outside the cluster). These commands do not create a fleet: deploy one with its own manifests first, e.g. examples/cao-clusters/kubernetes/eks/deploy.sh."
+   "detail": "No fleet configured. Set CAO_ELASTIC_BROKER_URL and CAO_ELASTIC_BROKER_TOKEN to point at your fleet's worker broker (port-forward it first if you are outside the cluster). These commands do not create a fleet: deploy one with its own manifests first, e.g. examples/deploy/eks/deploy.sh."
   },
   "status": 503
  },

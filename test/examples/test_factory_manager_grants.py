@@ -22,7 +22,7 @@ from cli_agent_orchestrator.security import mcp_tool_gate
 from cli_agent_orchestrator.utils.delegation import resolve_delegate_tools, tools_exceeding
 from cli_agent_orchestrator.utils.tool_mapping import resolve_allowed_tools
 
-EXAMPLE = Path(__file__).resolve().parents[2] / "examples/robotics/hierarchical-factory"
+EXAMPLE = Path(__file__).resolve().parents[2] / "examples/showcases/robotics/hierarchical-factory"
 MANAGERS = (
     "factory_line_manager.md",
     "factory_assembly_manager.md",

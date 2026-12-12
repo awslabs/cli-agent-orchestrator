@@ -17,7 +17,7 @@
 [![Python versions](https://img.shields.io/pypi/pyversions/cli-agent-orchestrator.svg)](https://pypi.org/project/cli-agent-orchestrator/)
 [![Ask DeepWiki](https://deepwiki.com/badge.svg)](https://deepwiki.com/awslabs/cli-agent-orchestrator)
 
-**CLI Agent Orchestrator (CAO)** 是一个开源的多 Agent 编排框架，面向 Claude Code、Kiro CLI、Codex CLI、Antigravity CLI、Hermes Agent、Kimi CLI、MiniMax Code、GitHub Copilot CLI、OpenCode、Oh My Pi 和 Cursor CLI 等 AI 编程 CLI。CAO 会把每个 Agent 运行在隔离的 tmux 会话中，并通过 Model Context Protocol (MCP) 以 supervisor-worker 模式协调它们。一个 supervisor Agent 可以并行、串行，或以 swarm 方式把任务分派给多个专长不同的 Agent。
+**CLI Agent Orchestrator (CAO)** 是一个开源的多 Agent 编排框架，面向 Claude Code、Kiro CLI、Codex CLI、Antigravity CLI、Hermes Agent、Kimi CLI、Qwen Code、MiniMax Code、GitHub Copilot CLI、OpenCode、Oh My Pi、Cursor CLI 和 Grok Build CLI 等 AI 编程 CLI。CAO 会把每个 Agent 运行在隔离的 tmux 会话中，并通过 Model Context Protocol (MCP) 以 supervisor-worker 模式协调它们。一个 supervisor Agent 可以并行、串行，或以 swarm 方式把任务分派给多个专长不同的 Agent。
 
 📚 **[文档站点](https://awslabs.github.io/cli-agent-orchestrator/)** —— 指南、参考文档，以及两门交互式课程（英文）。
 
@@ -147,6 +147,8 @@ CAO 驱动的是已有 CLI Agent 工具，它并不会替代这些工具。使�
 | **Oh My Pi** | [Provider docs](docs/omp-cli.md) · [Installation](https://github.com/can1357/oh-my-pi) | OMP authenticated model account |
 | **Cursor CLI** | [Provider docs](docs/cursor-cli.md) · [Installation](https://cursor.com/cli) | Cursor subscription / API key |
 | **Antigravity CLI** | [Provider docs](docs/antigravity-cli.md) · [Installation](https://antigravity.google) | Google account（与 Antigravity IDE 登录共用） |
+| **Qwen Code** | [Provider docs](docs/qwen-cli.md) · [Installation](https://qwenlm.github.io/qwen-code-docs/en/users/quickstart/) | Qwen Code 原生登录 |
+| **Grok Build CLI** | [Provider docs](docs/grok-cli.md) · [Installation](https://docs.x.ai/build) | `grok login` 或 xAI API key |
 
 ## 快速开始
 
@@ -193,7 +195,7 @@ cao launch --agents code_supervisor
 
 # 或指定 provider
 cao launch --agents code_supervisor --provider claude_code
-# 可选值：kiro_cli | claude_code | codex | antigravity_cli | hermes | kimi_cli | mcode | copilot_cli | opencode_cli | omp | cursor_cli
+# 可选值：kiro_cli | claude_code | codex | antigravity_cli | hermes | kimi_cli | qwen_cli | mcode | copilot_cli | opencode_cli | omp | cursor_cli | grok_cli
 
 # 不限制访问、跳过确认（危险）
 cao launch --agents code_supervisor --yolo
@@ -246,7 +248,7 @@ cao-server        # REST + SSE /events on :9889
 cao-mcp-server    # 为你的 host 注册 MCP App tools/resources
 ```
 
-这一部分新增了 `src/cli_agent_orchestrator/ext_apps/`（resources + topology widget）、`cao_mcp_apps/`（JIT-free React views）和 `src/cli_agent_orchestrator/plugins/builtin/mcp_apps.py`（plugin）。相关文档见 [docs/mcp-apps.md](docs/mcp-apps.md)，示例见 [examples/mcp-apps/](examples/mcp-apps/)，operator playbook 见 [skills/cao-mcp-apps](skills/cao-mcp-apps/SKILL.md)。如果配置了 IdP，可选且默认关闭的 OAuth 2.1 scopes（`cao:read` / `cao:write` / `cao:admin`）会保护 mutation 操作。
+这一部分新增了 `src/cli_agent_orchestrator/ext_apps/`（resources + topology widget）、`cao_mcp_apps/`（JIT-free React views）和 `src/cli_agent_orchestrator/plugins/builtin/mcp_apps.py`（plugin）。相关文档见 [docs/mcp-apps.md](docs/mcp-apps.md)，示例见 [examples/ui/mcp-apps/](examples/ui/mcp-apps/)，operator playbook 见 [skills/cao-mcp-apps](skills/cao-mcp-apps/SKILL.md)。如果配置了 IdP，可选且默认关闭的 OAuth 2.1 scopes（`cao:read` / `cao:write` / `cao:admin`）会保护 mutation 操作。
 
 单文件视图的源码位于 `cao_mcp_apps/`。开发流程（构建、测试、CI coverage/JIT/bundle-size gates）请参考 [cao_mcp_apps/README.md](cao_mcp_apps/README.md)。Node.js 只在重新构建它们时需要，运行 CAO 时不需要。
 
@@ -279,7 +281,7 @@ CAO Agent 通过本地 HTTP server（默认 `localhost:9889`）协调。CLI Agen
 - 分派出去的 Agent 完成后，通过 `send_message` 回传结果。如果省略 `receiver_id`，回复会路由到分派它的终端；如果 supervisor 正忙，消息会排队。
 - 适合**异步**执行或 fire-and-forget 操作。
 
-示例：supervisor 把并行数据分析任务分派给多个 analyst，同时用 handoff 生成报告模板，然后合并结果。详见 [examples/assign](examples/assign)。
+示例：supervisor 把并行数据分析任务分派给多个 analyst，同时用 handoff 生成报告模板，然后合并结果。详见 [examples/basics/assign](examples/basics/assign)。
 
 ![Parallel Data Analysis](./docs/assets/parallel-data-analysis.png)
 
@@ -305,7 +307,7 @@ provider: claude_code
 ---
 ```
 
-有效值包括：`kiro_cli`、`claude_code`、`codex`、`antigravity_cli`、`hermes`、`kimi_cli`、`mcode`、`copilot_cli`、`opencode_cli`、`omp`、`cursor_cli`。初始会话始终以 `cao launch --provider` 参数为准。详见 [`examples/cross-provider/`](examples/cross-provider/)。
+有效值包括：`kiro_cli`、`claude_code`、`codex`、`antigravity_cli`、`hermes`、`kimi_cli`、`mcode`、`copilot_cli`、`opencode_cli`、`omp`、`cursor_cli`。初始会话始终以 `cao launch --provider` 参数为准。详见 [`examples/basics/cross-provider/`](examples/basics/cross-provider/)。
 
 ### Tool Restrictions
 
@@ -421,7 +423,7 @@ Skills 会自动投递给 provider（Kiro CLI 使用原生 `skill://` resources�
 Plugins 是 observer-only 的 Python 扩展，会在 `cao-server` 内部响应 server-side events，包括生命周期变化和消息投递。它们是 CAO 的 **outbound** 扩展面：上面介绍的界面用于驱动 CAO，plugins 则把事件流向外部。常见用途包括把 Agent 间消息转发到 Discord / Slack / Telegram、审计日志和指标导出。
 
 - **安装、事件、故障排查**：[docs/plugins.md](docs/plugins.md)
-- **可直接运行的示例**：[examples/plugins/cao-discord/](examples/plugins/cao-discord/)
+- **可直接运行的示例**：[examples/integrations/plugins/cao-discord/](examples/integrations/plugins/cao-discord/)
 - **编写自己的 plugin**：[cao-event-plugin skill](skills/cao-event-plugin/SKILL.md)
 - **plugins 与 inbound surfaces 的关系**：[docs/control-planes.md](docs/control-planes.md)
 
@@ -434,6 +436,16 @@ Plugins 是 observer-only 的 Python 扩展，会在 `cao-server` 内部响应 s
 如果你确实需要把 server 暴露到网络中（开发场景下不推荐），Host header 校验也会拒绝这些请求，除非该 hostname 已加入 allowed list。
 
 漏洞报告和最佳实践请参考 [SECURITY.md](SECURITY.md)。
+
+## 示例
+
+[`examples/`](examples/README.md) 按由浅入深分为五组可运行示例：
+
+- [Basics](examples/basics/README.md)：每个示例讲一个概念，例如委派、跨 provider 团队、工具限制、skills、workflows 和定时任务。建议从 [`assign/`](examples/basics/assign/README.md) 开始。
+- [Integrations](examples/integrations/README.md)：CAO 与 AWS、MCP servers、外部服务和插件的集成。
+- [UI](examples/ui/README.md)：AG-UI 客户端、MCP Apps 和 Herdr 窗口。
+- [Deploy](examples/deploy/README.md)：EC2、Kubernetes（EKS）、多节点 fleet，以及自托管决策模型。
+- [Showcases](examples/showcases/README.md)：AI-DLC portfolio、机器人工厂、PR health 和 super agent。
 
 ## 贡献
 

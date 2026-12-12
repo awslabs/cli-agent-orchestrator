@@ -2,7 +2,7 @@
 
 Distilled from the two guides that work today:
 [Set up ephemeral agents and a decider](../ephemeral-agents-agent-setup.md) and
-[Set up a fresh CAO box on EC2](../../examples/remote/ec2/AGENT-SETUP.md). Copy the skeleton
+[Set up a fresh CAO box on EC2](../../examples/deploy/ec2/AGENT-SETUP.md). Copy the skeleton
 below for each new guide, and add it to the [index](README.md).
 
 ## What makes the two guides work

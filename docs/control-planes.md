@@ -85,7 +85,7 @@ this machine. `cao fleet shutdown` releases workers in a cluster, and the
 sessions inside them go with the workers.
 
 In CAO docs, "fleet" names three different things: the machines coordinated by
-`examples/fleet` (`fleet.json`, `cao-ops-mcp`), the Kubernetes worker cluster that
+`examples/deploy/fleet` (`fleet.json`, `cao-ops-mcp`), the Kubernetes worker cluster that
 `cao fleet` manages through a worker broker, and the sessions and terminals one
 `cao-server` can see (the AG-UI "fleet snapshot"). Only the second is meant in
 this section.
@@ -107,7 +107,7 @@ also answers the question a deleted pod cannot: why a worker is gone.
 The cluster side is a reference implementation rather than part of CAO: the
 commands speak four HTTP routes and know nothing about Kubernetes, so any
 scheduler that serves those routes can be driven by them. See
-[`examples/cao-clusters/kubernetes/eks/`](../examples/cao-clusters/kubernetes/eks/)
+[`examples/deploy/eks/`](../examples/deploy/eks/)
 for the broker, the manifests, and the contract itself.
 
 ## `cao-ops-mcp` server
@@ -174,7 +174,7 @@ are the source of truth when the server surface changes.
 
 For a runnable walkthrough of the full lifecycle — discover, launch, poll for
 readiness, follow up, read output, shut down — see
-[`examples/ops-mcp/`](../examples/ops-mcp/). It also documents the boundary
+[`examples/integrations/ops-mcp/`](../examples/integrations/ops-mcp/). It also documents the boundary
 between this external plane and in-session orchestration, and the readiness
 polling that `launch_session` requires because it returns before the provider is
 up.

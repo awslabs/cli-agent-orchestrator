@@ -1,6 +1,6 @@
 """End-to-end test for the headless CI runner example.
 
-Invokes ``examples/headless-ci/run.sh`` against the ``ci_developer`` profile
+Invokes ``examples/basics/headless-ci/run.sh`` against the ``ci_developer`` profile
 and asserts the script exits 0 (agent reached IDLE/COMPLETED) within the
 configured timeout.
 
@@ -8,7 +8,7 @@ Requires:
 - tmux
 - A working CLI provider on PATH and authenticated (defaults to kiro_cli)
 - ``ci_developer`` agent profile installed
-  (``cao install examples/headless-ci/ci_developer.md``)
+  (``cao install examples/basics/headless-ci/ci_developer.md``)
 
 The CAO server itself is started automatically by the session-scoped
 ``require_cao_server`` fixture in ``test/e2e/conftest.py`` — no manual
@@ -26,7 +26,7 @@ from pathlib import Path
 import pytest
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-RUN_SCRIPT = REPO_ROOT / "examples" / "headless-ci" / "run.sh"
+RUN_SCRIPT = REPO_ROOT / "examples" / "basics" / "headless-ci" / "run.sh"
 
 
 @pytest.mark.e2e

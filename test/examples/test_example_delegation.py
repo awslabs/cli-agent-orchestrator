@@ -29,15 +29,15 @@ from cli_agent_orchestrator.utils.tool_mapping import resolve_allowed_tools
 
 EXAMPLES_DIR = Path(__file__).resolve().parents[2] / "examples"
 NAMED_SETS = (
-    "tool-restrictions",
-    "cross-provider",
-    "assign",
-    "aws",
-    "fxmacrodata-macro",
-    "serply-research",
-    "cooper-email-inbox",
-    "aidlc-portfolio",
-    "robotics",
+    "basics/tool-restrictions",
+    "basics/cross-provider",
+    "basics/assign",
+    "integrations/aws",
+    "integrations/fxmacrodata-macro",
+    "integrations/serply-research",
+    "integrations/cooper-email-inbox",
+    "showcases/aidlc-portfolio",
+    "showcases/robotics",
 )
 
 
@@ -115,18 +115,26 @@ def test_the_review_pairs_are_covered():
     """The supervisor->developer pattern the docs teach, in the sets that teach it."""
     pairs = {(e, p.split("/")[-1], c.split("/")[-1]) for e, p, _, c, _ in _delegating_pairs()}
     assert (
-        "tool-restrictions",
+        "basics/tool-restrictions",
         "tool_restrictions_supervisor.md",
         "tool_restrictions_developer.md",
     ) in pairs
-    assert ("cross-provider", "cross_provider_supervisor.md", "data_analyst_codex.md") in pairs
-    assert ("assign", "analysis_supervisor.md", "data_analyst.md") in pairs
+    assert (
+        "basics/cross-provider",
+        "cross_provider_supervisor.md",
+        "data_analyst_codex.md",
+    ) in pairs
+    assert ("basics/assign", "analysis_supervisor.md", "data_analyst.md") in pairs
 
 
 def test_reviewer_profiles_cannot_launch_developers():
     """The hole the rule closes, stated against the shipped reviewer examples."""
-    reviewer = _SETS["tool-restrictions"]["tool-restrictions/tool_restrictions_reviewer.md"]
-    developer = _SETS["tool-restrictions"]["tool-restrictions/tool_restrictions_developer.md"]
+    reviewer = _SETS["basics/tool-restrictions"][
+        "basics/tool-restrictions/tool_restrictions_reviewer.md"
+    ]
+    developer = _SETS["basics/tool-restrictions"][
+        "basics/tool-restrictions/tool_restrictions_developer.md"
+    ]
     _, reviewer_ceiling = _resolve(reviewer)
     developer_allowed, _ = _resolve(developer)
     assert tools_exceeding(developer_allowed, reviewer_ceiling) == [

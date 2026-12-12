@@ -20,7 +20,7 @@ from cli_agent_orchestrator.services.flow_service import _parse_flow_file
 from cli_agent_orchestrator.services.script_lint import lint_script
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-EXAMPLE_DIR = REPO_ROOT / "examples" / "workflows" / "pr-health"
+EXAMPLE_DIR = REPO_ROOT / "examples" / "showcases" / "pr-health"
 
 
 def _load_module(name: str, path: Path) -> ModuleType:
