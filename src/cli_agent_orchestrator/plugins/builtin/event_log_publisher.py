@@ -32,6 +32,7 @@ from cli_agent_orchestrator.plugins.base import CaoPlugin
 from cli_agent_orchestrator.services.agui.attribution import subagent_run_id_for_session
 from cli_agent_orchestrator.services.agui_enablement import agui_surface_enabled
 from cli_agent_orchestrator.services.agui_stream import SESSION_SUBAGENT_RUN_ID_KEY
+from cli_agent_orchestrator.services.data_foundation import event_store_enabled
 from cli_agent_orchestrator.services.event_log_service import get_event_log
 from cli_agent_orchestrator.services.event_primitives import normalize_kind
 from cli_agent_orchestrator.services.sse_bus import get_bus
@@ -64,11 +65,16 @@ class EventLogPublisher(CaoPlugin):
         explicitly from event fields and deliberately exclude message bodies.
         """
 
-        # Default-off gate: when the AG-UI / MCP Apps surface is disabled the
-        # observer does nothing, so the ring buffer / SSE bus are never touched
-        # (see ``agui_surface_enabled``). This keeps the lifecycle hooks
-        # zero-cost and retains no fleet metadata unless an operator opts in.
-        if not agui_surface_enabled():
+        # Default-off gate: when neither the AG-UI / MCP Apps surface nor the
+        # durable event store (``data_foundation.events.enabled``, also off by
+        # default) is on, the observer does nothing, so the ring buffer, disk and
+        # SSE bus are never touched and no fleet metadata is kept. The store check
+        # adds only one stat per event: event_store_enabled() caches its answer and
+        # reads settings.json again only when the file or its env var changes. The
+        # AG-UI check is the same as before the store existed. The store alone
+        # records (ring + disk) but never publishes to the SSE bus.
+        surface_on = agui_surface_enabled()
+        if not surface_on and not event_store_enabled():
             return
 
         try:  # #1193: the session's AG-UI subagentRunId at log time (hashed; the raw id stays here)
@@ -83,7 +89,8 @@ class EventLogPublisher(CaoPlugin):
         event = get_event_log().append(kind, terminal_id, session_name, detail)
         # Best-effort live fan-out; drop-on-slow is handled inside the bus and
         # the durable record is always the ring buffer.
-        get_bus().publish(event)
+        if surface_on:
+            get_bus().publish(event)
 
     # ------------------------------------------------------------------
     # lifecycle hooks (observer-only)

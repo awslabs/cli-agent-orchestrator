@@ -506,3 +506,37 @@ def test_privacy_spy_launch_record_has_no_free_text_parameter():
 
     params = set(inspect.signature(db_mod.create_launch_record).parameters)
     assert not any(word in p for p in params for word in CONTENT_WORDS)
+
+
+def _edge(**overrides):
+    values = dict(
+        primitive="operator_launch",
+        parent_source="root",
+        parent_terminal_id=None,
+        parent_launch_id=None,
+        root_reason="operator",
+        run_id=None,
+        trace_id="a" * 32,
+        span_id="b" * 16,
+        parent_span_id=None,
+    )
+    values.update(overrides)
+    return db_mod.SpawnEdgeInput(**values)
+
+
+def test_a_failed_edge_insert_keeps_the_launch_record(fresh_db, caplog):
+    """PR #1654: the edge is in a savepoint, so a DB-level edge failure keeps the launch row."""
+    # trace_id is NOT NULL: the edge INSERT fails inside the savepoint at flush time.
+    record_id = _launch("t-edge-bad", spawn_edge=_edge(trace_id=None))
+    assert record_id is not None
+    launch = db_mod.get_launch_record("t-edge-bad")
+    assert launch is not None and launch["id"] == record_id
+    assert db_mod.list_spawn_edges("t-edge-bad") == []
+    assert "Spawn edge insert failed" in caplog.text
+    assert "Launch record create failed" not in caplog.text
+
+
+def test_a_good_edge_commits_with_its_launch_record(fresh_db):
+    record_id = _launch("t-edge-ok", spawn_edge=_edge())
+    edges = db_mod.list_spawn_edges("t-edge-ok")
+    assert [e["launch_id"] for e in edges] == [record_id]

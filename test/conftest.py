@@ -968,6 +968,10 @@ def _drain_launch_status_writes() -> None:
     writer = getattr(status_monitor, "_status_event_writer", None)
     if writer is not None:
         writer.submit(lambda: None).result(timeout=30)
+    # Data Foundation P0: the durable event store's writer is the same shape.
+    data_foundation = sys.modules.get("cli_agent_orchestrator.services.data_foundation")
+    if data_foundation is not None:
+        data_foundation.flush_event_sink(timeout=30)
 
 
 @pytest.fixture(autouse=True)

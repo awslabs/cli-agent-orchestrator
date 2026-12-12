@@ -6,7 +6,7 @@ CAO stores user configuration in a single file, `~/.aws/cli-agent-orchestrator/s
 CLI flag  >  CAO_* environment variable  >  settings.json  >  built-in default
 ```
 
-`ConfigService` (`services/config_service.py`) is the single reader/writer behind this precedence chain. `agents`, `skills`, `server`, `memory`, `terminal`, and `apps` are fully wired: setting any of their keys in `settings.json` (or the mapped `CAO_*` env var) has a real runtime effect. `network` and `auth` are schema-only for now — see the "env-var only" callouts in those sections below and in the env-var reference.
+`ConfigService` (`services/config_service.py`) is the single reader/writer behind this precedence chain. `agents`, `skills`, `server`, `memory`, `terminal`, `apps`, and `data_foundation` are fully wired: setting any of their keys in `settings.json` (or the mapped `CAO_*` env var) has a real runtime effect. `network` and `auth` are schema-only for now — see the "env-var only" callouts in those sections below and in the env-var reference.
 
 > `.env` file handling (`utils/env.py`, forwarded provider env vars) is a separate, out-of-scope surface — unaffected by this doc.
 
@@ -113,6 +113,10 @@ Every derived path resolves from this value, so one override moves everything �
   "model_tiers": {},
   "kiro": {
     "v3_allow_unverified_versions": false
+  },
+  "data_foundation": {
+    "events": {"enabled": false, "retention_days": 14},
+    "spawn_edges": {"retention_days": 90}
   }
 }
 ```
@@ -491,6 +495,18 @@ Default-off. See [../src/cli_agent_orchestrator/ext_apps/apps.py](../src/cli_age
 | `enabled` | `false` | Enables the MCP Apps surface (dashboard/agent/event-stream views + app tools + topology widget). |
 | `static_dir` | `null` | Override for the built `apps_static/` directory (packaged/dev-tree locations are tried automatically otherwise). |
 
+### Data Foundation (`data_foundation`)
+
+Lineage and the durable event store ([design](design/data-foundation-p0.md)).
+
+| Setting | Default | Description |
+|---------|---------|--------------|
+| `events.enabled` | `false` | Mirrors the in-memory event log to the `events` SQLite table, so the AG-UI replay ring survives a server restart. Only `cao-server` reads or writes the table. Rows are metadata only: an agent UI intent keeps its component name on disk but not its `props`. Off: nothing is written and the ring starts empty after a restart. |
+| `events.retention_days` | `14` | Days stored events are kept. `0` keeps them forever. Pruned at startup and then hourly, also after the store is turned off. |
+| `spawn_edges.retention_days` | `90` | Days, counted from when a launch started, that its lineage row is kept once the launch has ended. `0` keeps them forever. A live launch keeps its row whatever its age, so a launch that ran longer than the window loses its row at the first prune after it ends. Pruned at startup. |
+
+`spawn_edges` rows are written on every launch, whatever `events.enabled` says. They hold ids, the spawn primitive, the parent or root reason and trace ids, never message content.
+
 ### Network (`network`) — env-var only
 
 > **`network.*` keys in `settings.json` are schema-only and have no runtime effect yet.** `constants.py` builds `CORS_ORIGINS` / `ALLOWED_HOSTS` / `WS_ALLOWED_CLIENTS` as module-level lists at import time, and Starlette's CORS/TrustedHost middleware are instantiated once at server startup holding a reference to those exact list objects (`add_local_cors_origins` depends on this reference semantics). Only the `CAO_ALLOWED_HOSTS` / `CAO_CORS_ORIGINS` / `CAO_WS_ALLOWED_CLIENTS` / `CAO_WS_ALLOWED_ORIGINS` / `CAO_FORWARDED_ALLOW_IPS` env vars are read — directly in `constants.py`, not through `ConfigService`. Routing these through the unified config would require either a live-invalidation path for the middleware's list references or restructuring how the middleware is wired; both are out of scope for this PR.
@@ -560,6 +576,9 @@ Every `CAO_*` variable below maps 1:1 to a `settings.json` key and is resolved t
 | `CAO_TERMINAL_PANE_LAYOUT` | `terminal.pane_layout` | str |
 | `CAO_MCP_APPS_ENABLED` | `apps.enabled` | bool |
 | `CAO_MCP_APPS_STATIC_DIR` | `apps.static_dir` | str |
+| `CAO_EVENT_STORE_ENABLED` | `data_foundation.events.enabled` | bool (default off) |
+| `CAO_EVENT_STORE_RETENTION_DAYS` | `data_foundation.events.retention_days` | int (default 14, `0` = forever) |
+| `CAO_SPAWN_EDGES_RETENTION_DAYS` | `data_foundation.spawn_edges.retention_days` | int (default 90, `0` = forever) |
 | `CAO_LOG_LEVEL` | `logging.level` | str |
 | `CAO_MEMORY_ENABLED` | `memory.enabled` | bool |
 | `CAO_MEMORY_LIFECYCLE_ENABLED` | `memory.lifecycle.enabled` | bool |

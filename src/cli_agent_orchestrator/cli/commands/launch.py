@@ -36,6 +36,7 @@ from cli_agent_orchestrator.utils.init_allowance import (
 )
 from cli_agent_orchestrator.utils.orchestration import _extract_error_detail
 from cli_agent_orchestrator.utils.terminal import (
+    lineage_terminal_id_from_env,
     poll_until_done,
     sync_backend_from_server,
     wait_for_initial_delivery,
@@ -525,6 +526,11 @@ def launch(
             # seam for memory. Other create callers default to the first-message
             # route because the request field itself defaults to false.
             body["inject_memory_at_start"] = True
+        # Data Foundation P0, lineage only: a launch from inside a CAO terminal
+        # records that terminal as its parent (never a caller identity).
+        shell_terminal_id = lineage_terminal_id_from_env()
+        if shell_terminal_id:
+            body["launched_from_terminal_id"] = shell_terminal_id
         if body:
             post_kwargs["json"] = body
 

@@ -66,7 +66,8 @@ build or a missing frontend build degrades gracefully (logged, never fatal).
 
 - `render_dashboard` / `render_agent_view` — return a snapshot the host renders in
   the matching `ui://cao/*` view.
-- `cao_fetch_history` — replays normalized events from the ring buffer (app-only;
+- `cao_fetch_history` — replays normalized events from cao-server's ring buffer,
+  read over `GET /events/history` with the MCP server's credentials (app-only;
   used for iframe re-hydration after a re-mount).
 - `subscribe_events` — returns the live SSE endpoint descriptor. Its `base_url` is
   the server's address; a wildcard bind (`CAO_API_HOST=0.0.0.0`) is reported as
@@ -158,9 +159,14 @@ pull-model equivalent.
 - **Event endpoints are part of the default-off surface.** `/events` and
   `/events/history` (and the observer that feeds them) expose fleet metadata
   (terminal ids, session names, routing/launch/kill topology). They return
-  **404 unless `CAO_MCP_APPS_ENABLED` is set**, and the `event_log_publisher`
-  observer no-ops while disabled — so a CAO with the surface off retains no
-  fleet event history and exposes no event timeline.
+  **404 unless `CAO_MCP_APPS_ENABLED` is set**, so a CAO with the surface off
+  exposes no event timeline. The `event_log_publisher` observer no-ops while both
+  this surface and the durable event store are off, so by default no fleet event
+  history is retained. The store is a second, separate opt-in
+  (`data_foundation.events.enabled`, see
+  [Configuration: Data Foundation](configuration.md#data-foundation-data_foundation)):
+  with it on, the observer records events to the ring and the owner-only
+  `events` table even with this surface off, and still publishes nothing live.
 - **Default posture.** With `CAO_MCP_APPS_ENABLED=true` but no credential configured
   (no IdP and no `CAO_AUTH_LOCAL_TOKEN`), the surface (including `submit_command`
   mutations) inherits CAO's unauthenticated, localhost-only trust model — keep it on
@@ -221,8 +227,14 @@ recorded here because they shape how the MCP Apps surface should evolve.
 - **The whole surface is gated on `CAO_MCP_APPS_ENABLED`, end to end.** Beyond the
   tools/resources/widget, the `event_log_publisher` observer and the `/events`
   + `/events/history` HTTP endpoints are *also* gated, so "default-off" means
-  *zero retention and zero exposure* of fleet metadata, not just "no UI". Any new
-  surface (endpoint, event-plugin hook, background task) MUST honor this flag.
+  *zero exposure* of fleet metadata, not just "no UI", and zero retention unless the
+  operator also turns on the durable event store (`data_foundation.events.enabled`),
+  the one other setting that makes the observer record. Two gates, two jobs: any new
+  surface that **exposes** fleet metadata (endpoint, stream, tool) MUST honor
+  `CAO_MCP_APPS_ENABLED`; any new hook or task that **retains** it MUST be off unless
+  one of the two opt-ins is on. The store's retention prune
+  (`event_store_prune_daemon`) is the one task that runs whatever either says: it
+  only deletes expired rows.
 - **Auth, when enabled, verifies issuer and audience** (not just signature/expiry),
   with audience defaulting to the PRM resource id. New protected resources should
   reuse `security/auth.py` (`get_current_scopes` / `require_any_scope`) rather than
