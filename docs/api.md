@@ -577,9 +577,13 @@ The spec-route scope checks apply when authentication is enabled.
   output it returns is **not** gated by `workflow_journal_capture_output`; see the
   retention note in [Configuration](configuration.md#memory-memory). It is a
   superset of the older status-snapshot shape with the same field types, although
-  a live-terminal run can temporarily report the journal's non-terminal `state`
-  and `current_step_id` while its terminal write is in flight.
-  For a live-terminal run with a journal row, the status route reports a terminal state only when the journal row is terminal; until then it reports the journal's state and current step, a missing journal row keeps the live-snapshot behaviour, and terminal journal writes are retried up to three times.
+  a run whose in-memory state is terminal reports the journal's non-terminal `state`
+  and `current_step_id` until its terminal journal write lands. For such a run with a
+  journal row, the status route reports a terminal state only when the journal row is
+  terminal, and a missing journal row keeps the live-snapshot behaviour. The terminal
+  journal write is made up to three times (two retries); if every attempt fails, the
+  route keeps reporting the journal's non-terminal state until the row is repaired, and
+  waiters polling the run don't see it finish.
   - `steps[].terminal_id` is set as soon as the step's terminal exists, while the step
     runs. Before the run view it was set only after the step ended, and never for YAML
     runs.
