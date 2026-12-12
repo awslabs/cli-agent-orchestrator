@@ -1,0 +1,248 @@
+---
+feature: self-learning
+title: Set up self-learning
+applies_to: cao config set, cao profile validate, cao install, cao memory promote, report_outcome, list_outcomes
+user_steps: [3, 7]
+consent_before: [2, 3, 4, 5, 7, 8]
+touches: [settings.json, supervisor profile, installed agent profile, agent outcomes, agent memories]
+undo: true
+---
+
+# Set up self-learning: a runbook an agent can follow
+
+Use this when you ask your agent to record work outcomes and let a retrospector
+suggest improvements. Follow the steps in order; stop at the first failed check.
+This is an opt-in feature, not an automatic change to agent instructions.
+
+**Why a runbook.** Learning can fail quietly: an agent may skip a disabled
+outcome, a missing retrospector handoff leaves outcomes unreviewed, and
+promoting a lesson changes a shared profile. Each step checks the last action.
+For the feature's behavior and risk levels, see [Self-learning](../self-learning.md).
+
+## Before you start
+
+- You need a working server, a supervisor profile you own, and a provider you
+  have already installed. In a disposable rehearsal, use `mock_cli` instead.
+- `memory.enabled` defaults to true; `memory.learning_enabled` and
+  `memory.instruction_promotion_enabled` default to false. Promotion is a
+  separate, higher-risk user decision, not a prerequisite for a dry run.
+- A profile may include sensitive project context. Never put credentials,
+  transcripts, logs or source files into outcome notes or memories.
+- macOS or Linux only; on another OS stop and ask.
+
+### Rules for the agent
+
+1. Stop at the first failed check. Never treat a disabled result, a 503, or a
+   missing lesson as evidence that learning succeeded.
+2. Ask for explicit OK before steps 2, 3, 4, 5, 7 and 8. A user step is the
+   user's action: hand it over, then wait for confirmation.
+3. Never run promotion with `--apply` yourself. It edits a shared profile;
+   the user reviews the proposed additions and runs it, if desired.
+4. Do not print secrets, dump process variables, or inspect credential files.
+   Report names of required variables, never their values.
+5. Use the user's actual profile name and path. Never guess a writable path or
+   edit a built-in agent profile.
+
+## The steps at a glance
+
+1. Back up the settings and identify the profile.
+2. Probe commands, turn on outcome capture and check the server's setting.
+3. Ask the user to approve the supervisor SOP diff.
+4. Install and verify the retrospector.
+5. Record and list one outcome.
+6. Review a lesson and a promotion dry run.
+7. The user decides whether to apply a promotion.
+8. Undo, with the user's OK.
+
+## 1. Back up and identify the target
+
+Follow [Back up `settings.json`](snippets.md#back-up-settingsjson), recording
+whether it existed. Ask for the path of the **user-owned** supervisor profile;
+keep an unchanged copy of that file before editing. Check the profile and the
+settings location without reading secrets:
+
+```bash
+cao config path
+cao profile validate <user-owned-supervisor.md>
+```
+
+**What you should see:** a single settings path and a successful validation
+for the specific profile the user identified. If its path differs from what
+the user expects, stop and ask rather than editing a different profile.
+
+## 2. Probe the build and enable outcomes
+
+First [find the server's Python](snippets.md#find-the-servers-python), then
+probe the commands, rather than relying on a version number:
+
+```bash
+cao config set --help
+cao install --help
+cao memory promote --help
+cao profile show retrospector
+```
+
+**What you should see:** help for `config set` and `install`; the promotion
+help shows `--profile-path`, `--min-recalls` and `--apply`; the built-in
+retrospector profile is shown. Stop if any probe fails.
+
+With the user's OK, enable outcome capture in the server's settings:
+
+```bash
+cao config set memory.learning_enabled true
+curl -fsS "http://127.0.0.1:${CAO_API_PORT:-9889}/settings/memory"
+```
+
+**What you should see:** the server response has `learning_enabled: true`
+and `settings_readable: true`. The CLI's settings path may not be the
+server's if it was started with `CAO_HOME_DIR`; if they disagree, stop and
+ask for the server's settings path. Follow [restart and health](snippets.md#restart-the-server-and-wait-for-health)
+with the user's OK if the running server has not picked up the change. A 503
+means unreadable settings, not that the user opted out.
+
+## 3. The user approves the supervisor SOP
+
+> **User step.** Show the following *proposed* change to the user for their
+> own supervisor profile. Replace the example step numbers and task label to
+> fit their SOP. The user approves the actual diff before anyone edits it.
+
+```diff
++ After each meaningful work item, call the report_outcome MCP tool with a
++ short task_label, success, and 1–3 sentences of conclusions-only
++ friction_notes (or empty on success). If it returns disabled: true, skip
++ the learning step; never send logs, secrets, transcripts, or file contents.
++ After reporting, hand off to the retrospector with the session name and
++ ask it to read list_outcomes, identify one recurring lesson, and store it
++ under the affected worker's profile, not the retrospector's profile.
+```
+
+After the user's approval, apply **only** that approved change to their
+profile, then check:
+
+```bash
+cao profile validate <user-owned-supervisor.md>
+```
+
+**What you should see:** the user's approved diff in that same profile and
+successful validation. If the provider uses another copy of the profile,
+stop and verify which copy it loads before continuing.
+
+## 4. Install the retrospector
+
+With the user's OK, install the built-in profile for the provider the user
+already uses (substitute their provider name):
+
+```bash
+cao install retrospector --provider <installed-provider>
+cao profile show retrospector
+```
+
+**What you should see:** the installed profile resolves, and its MCP tools
+include `list_outcomes` and `store_lesson`. Follow [reconnect your MCP
+connection](snippets.md#reconnect-your-mcp-connection) if the provider does
+not yet list those tools. Installation is not evidence that it ran: the
+supervisor must actually hand off after a work item.
+
+## 5. Record an outcome and read it back
+
+With the user's OK, start a harmless supervised work item in the user's
+existing session. In the same terminal, ask the agent to call `report_outcome`
+with a short label and `success: true`, then call `list_outcomes` (no session
+filter). Do not use an HTTP write as a substitute for this in-pane check: the
+MCP call resolves the session from the pane's `CAO_TERMINAL_ID`.
+
+**What you should see:** the first tool returns `success: true` and an
+`outcome_id`; the second returns `success: true`, `count` at least 1, and an
+entry with the same label and success value. `disabled: true` means learning
+is off. A 503 indicates unreadable settings. If the server is unreachable,
+stop instead of treating the failed tool call as an opt-out.
+
+## 6. Review lessons and dry-run promotion
+
+Ask the retrospector to read the work item's outcome via `list_outcomes`,
+then propose and store one *generalizable*, conclusions-only lesson for the
+worker profile with `store_lesson`. Ask the worker to recall that lesson
+during normal work. Repeated recalls reinforce a lesson; the default
+threshold is three. Do not promote a synthetic or unreviewed lesson into a
+real profile. A stored lesson is advisory until explicitly recalled.
+
+Once a real lesson has enough recalls, preview its proposed changes to the
+user-owned, writable worker profile:
+
+```bash
+cao memory promote <worker-profile-name> --profile-path <user-owned-worker.md>
+```
+
+**What you should see:** `Promotion plan for` followed by an itemized
+`[add]` or `[update]` entry with a recall count, and `DRY RUN — nothing
+written. Pass --apply to promote.` The profile file must remain unchanged.
+If the command instead says `No promotable lessons`, stop and gather genuine
+reinforcement; never lower the threshold on a real profile merely to make
+the check pass. A **scratch-only** rehearsal may use `--min-recalls 1` for
+one throwaway lesson; it is not an operational recommendation.
+
+## 7. The user decides about promotion
+
+> **User step.** The user reads every proposed addition, rejects irrelevant
+> or sensitive lessons, and decides if instructions should change at all.
+> No automatic apply and no agent-initiated promotion.
+
+If the user explicitly chooses to apply, they first enable the separate
+promotion gate and confirm the server's memory settings. Then **the user**
+runs the same preview and the apply command in their own terminal, using
+the profile path they verified in step 1:
+
+```bash
+cao config set memory.instruction_promotion_enabled true
+curl -fsS "http://127.0.0.1:${CAO_API_PORT:-9889}/settings/memory"
+cao memory promote <worker-profile-name> --profile-path <user-owned-worker.md>
+cao memory promote <worker-profile-name> --profile-path <user-owned-worker.md> --apply
+cao profile validate <user-owned-worker.md>
+```
+
+**What the user should see:** `instruction_promotion_enabled: true` in the
+server's settings, the same itemized plan before apply, then a promotion
+summary and successful profile validation. If anything differs, stop. The
+last command changes persistent instructions; agent rehearsal **ends before
+this step**, and the user may choose never to perform it.
+
+## 8. Undo
+
+With the user's OK, restore the unchanged settings backup using [the shared
+restore procedure](snippets.md#back-up-settingsjson), and restore the
+user-owned supervisor profile copy from step 1. If the user performed step 7,
+they also restore the worker profile's pre-promotion copy or carefully revert
+only the reviewed `## Learned Patterns` entries. The user decides whether
+to remove their installed retrospector profile and retained outcomes/memories;
+do not delete historical records without their approval. Restart the server
+if the restored settings are not active.
+
+**What you should see:** `GET /settings/memory` again reports the original
+learning and promotion flags, both profiles validate, and the user's SOP no
+longer contains the two additions. Restoring flags does not erase outcomes.
+
+## Symptom → fix
+
+| Symptom | Likely cause | Fix |
+| --- | --- | --- |
+| `disabled: true` | Learning flag off | Recheck step 2's server settings with the user |
+| 503 on outcomes | Server cannot read settings | Fix permissions/path before step 5 |
+| No new outcome despite a running supervisor | SOP not followed or wrong pane | Check steps 3 and 5 |
+| No promotable lessons | No eligible recalled agent-scope feedback/project memory | Follow step 6, do not lower a production threshold |
+| Apply refuses promotion | Promotion flag off, or built-in profile path | User checks gate and writable profile in step 7 |
+
+## FAQ
+
+**Can the agent do the whole thing?** No. The user approves the SOP change
+and alone decides whether to apply a promotion.
+
+**What leaves this machine?** Outcome and lesson text travels to the CAO
+server and may be included in the provider's context when agents read it.
+Do not put secrets or project contents in either.
+
+## Report to the user
+
+Report the validated supervisor diff, the server's learning flag, the
+installed retrospector, the matching recorded and listed outcome, the dry-run
+itemized plan and the user's decision on applying it. Explain the undo in
+step 8 and keep any unchecked real-provider or browser behavior pending.
