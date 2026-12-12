@@ -11,10 +11,10 @@ import pytest
 from cli_agent_orchestrator.mcp_server.server import mcp
 
 
-def enabled_catalog(tmp_path):
+def enabled_catalog(tmp_path, *, enabled=True):
     home = tmp_path / "home"
-    home.mkdir()
-    (home / "settings.json").write_text(json.dumps({"tasks": {"enabled": True}}))
+    home.mkdir(parents=True)
+    (home / "settings.json").write_text(json.dumps({"tasks": {"enabled": enabled}}))
     code = (
         "import asyncio, json; "
         "from cli_agent_orchestrator.mcp_server.server import mcp; "
@@ -89,6 +89,19 @@ def test_existing_assign_supports_task_id_when_enabled(tmp_path):
     catalog = enabled_catalog(tmp_path)
     assert "assign" in catalog
     assert "task_id" in catalog["assign"]["properties"]
+
+
+def test_enabled_assign_retains_every_base_parameter_description(tmp_path):
+    base = enabled_catalog(tmp_path / "off", enabled=False)["assign"]
+    changed = enabled_catalog(tmp_path / "on")["assign"]
+    assert "task_id" in changed["properties"]
+    assert changed["properties"]["task_id"]["description"]
+    assert {name: schema for name, schema in changed["properties"].items() if name != "task_id"} == base["properties"]
+    assert changed.get("required") == base.get("required")
+    status = enabled_catalog(tmp_path / "status")["task_report_status"]
+    assert status["properties"]["worker_status"]["enum"] == [
+        "working", "blocked", "needs_input", "reported_done"
+    ]
 
 
 def test_enabled_mcp_status_cannot_request_done_directly(tmp_path):
