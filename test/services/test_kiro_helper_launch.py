@@ -165,7 +165,7 @@ def kiro(create_store, operator_home, tmp_path, monkeypatch):  # noqa: F811
     monkeypatch.setattr(
         private_home, "psutil", SimpleNamespace(**{**vars(psutil), "pids": _own_descendant_pids})
     )
-    session_env.clear_session_env("cao-session")
+    session_env.clear_session_env("cao-helper-session")
     probe = Mock(wraps=probe_kiro_capabilities)
     yield SimpleEnv(
         env=env,
@@ -184,13 +184,13 @@ def kiro(create_store, operator_home, tmp_path, monkeypatch):  # noqa: F811
     )
     kiro_launch_home.discard_launch_home(CHILD)
     session_env.clear_session_env("cao-fresh")
-    session_env.clear_session_env("cao-session")
+    session_env.clear_session_env("cao-helper-session")
     _unseal_tree(cao_home)
 
 
 async def launch(kiro, **kwargs):
     args = dict(
-        session_name="cao-session",
+        session_name="cao-helper-session",
         caller_id=CALLER,
         working_directory=str(kiro.repo),
         kiro_capability_probe=kiro.probe,
@@ -242,16 +242,18 @@ async def test_an_unreadable_process_elsewhere_on_the_host_does_not_keep_the_hom
 
 @pytest.fixture
 def prior_session_home():
-    session_env.set_session_env("cao-session", {"KIRO_HOME": "stale-home"})
+    session_env.set_session_env("cao-helper-session", {"KIRO_HOME": "stale-home"})
     yield
-    session_env.clear_session_env("cao-session")
+    session_env.clear_session_env("cao-helper-session")
 
 
 @pytest.mark.asyncio
-async def test_a_prior_session_home_does_not_change_helper_launch(prior_session_home, kiro):
+async def test_a_prior_session_home_does_not_change_helper_launch(kiro, prior_session_home):
+    assert session_env.get_session_env("cao-helper-session") == {"KIRO_HOME": "stale-home"}
     terminal = await launch(kiro)
     assert terminal.id == CHILD
-    assert "KIRO_HOME" not in session_env.get_session_env("cao-session")
+    assert kiro.seen["window_env"]["KIRO_HOME"] == str(home())
+    assert session_env.get_session_env("cao-helper-session") == {"KIRO_HOME": "stale-home"}
 
 
 def assert_refused_before_bind(kiro):
@@ -298,7 +300,8 @@ async def test_a_helper_launches_on_v3_from_its_sealed_home_before_the_window(ki
     assert terminal.id == CHILD and terminal.ephemeral is True
     assert kiro.seen["home_existed"] is True
     assert kiro.seen["window_env"]["KIRO_HOME"] == str(home())
-    assert "KIRO_HOME" not in session_env.get_session_env("cao-session")
+    forwarded_env = session_env.get_session_env("cao-helper-session")
+    assert "KIRO_HOME" not in forwarded_env, forwarded_env
     assert stat.S_IMODE(os.lstat(home() / "agents").st_mode) == 0o500
     assert stat.S_IMODE(os.lstat(home() / "powers").st_mode) == 0
     agent = json.loads((home() / "agents" / f"{kiro.name}.json").read_text())
@@ -677,7 +680,7 @@ async def test_a_deferred_kiro_refusal_keeps_its_rule(kiro, monkeypatch):
 
 
 def test_the_persisted_failure_carries_the_rule(kiro):
-    database.create_terminal(CHILD, "cao-session", "child", "kiro_cli")
+    database.create_terminal(CHILD, "cao-helper-session", "child", "kiro_cli")
     failure = terminal_service._persist_deferred_init_failure(
         CHILD,
         kind="provider_init_error",
@@ -835,7 +838,7 @@ def launched_argv(kiro):
 
     launch_object = kiro.factory.call_args.kwargs["kiro_launch"]
     provider = KiroCliProvider(
-        CHILD, "cao-session", "child", kiro.name, engine=KiroEngine.V3, launch=launch_object
+        CHILD, "cao-helper-session", "child", kiro.name, engine=KiroEngine.V3, launch=launch_object
     )
     return build_kiro_command(
         KiroEngine.V3,
