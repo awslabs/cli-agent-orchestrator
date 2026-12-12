@@ -137,8 +137,9 @@ cao install retrospector --provider <installed-provider>
 cao profile show retrospector
 ```
 
-**What you should see:** the installed profile resolves, and its MCP tools
-include `list_outcomes` and `store_lesson`. Follow [reconnect your MCP
+**What you should see:** installation reports the selected provider and the
+profile resolves with an `mcpServers: cao-mcp-server` entry. After launch,
+its MCP tool list must include `list_outcomes` and `store_lesson`. Follow [reconnect your MCP
 connection](snippets.md#reconnect-your-mcp-connection) if the provider does
 not yet list those tools. Installation is not evidence that it ran: the
 supervisor must actually hand off after a work item.
@@ -223,7 +224,8 @@ do not delete historical records without their approval. Restart the server
 if the restored settings are not active.
 
 **What you should see:** `GET /settings/memory` again reports the original
-learning and promotion flags, both profiles validate, and the user's SOP no
+learning flag; `cao config get memory.instruction_promotion_enabled` reports
+the original promotion flag from the verified settings location. Both profiles validate, and the user's SOP no
 longer contains the two additions. Restoring flags does not erase outcomes.
 
 ## Symptom → fix
