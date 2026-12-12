@@ -1,6 +1,7 @@
 """Script-owned claims are bounded and cannot bind without a live step."""
 
 import json
+import inspect
 from pathlib import Path
 from test.services.test_ephemeral_service import CALLER, SPEC, create_store  # noqa: F401
 from test.services.test_ephemeral_workflow_boundary import record_step
@@ -15,6 +16,7 @@ STEP = ("run-one", "step-one")
 
 
 def _create(service, spec=SPEC, caller_id=None):
+    assert "workflow_step" in inspect.signature(service.create_ephemeral_agent).parameters
     return service.create_ephemeral_agent(
         spec, caller_id, workflow_step=STEP, workflow_provider="claude_code"
     )
@@ -33,6 +35,22 @@ def test_script_create_claim_and_failed_launch_cleanup(create_store, monkeypatch
     service.end_claim(created["name"], created["claim_id"])
     assert database.get_ephemeral_agent(created["name"])["state"] == "gc"
     assert not Path(home / "ephemeral" / "live" / (created["name"] + ".md")).exists()
+
+
+def test_script_create_claim_bind_and_release(create_store, monkeypatch):
+    service, _, home, _, _ = create_store
+    record_step(monkeypatch)
+    created = _create(service)
+    child = "dead" + "beef"
+    database.create_terminal(child, "cao-session", "child", "claude_code")
+    service.bind_ephemeral_agent(
+        created["name"], child, None, "claude_code", created["claim_id"], None,
+        workflow_step=STEP,
+    )
+    assert database.get_ephemeral_agent(created["name"])["state"] == "launched"
+    service.release(child, "completed")
+    assert database.get_ephemeral_agent(created["name"])["state"] == "gc"
+    assert not (home / "ephemeral" / "live" / (created["name"] + ".md")).exists()
 
 
 def test_script_ceiling_rejects_unrequested_capability_before_row(create_store, monkeypatch):

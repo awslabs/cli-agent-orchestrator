@@ -7,6 +7,7 @@ from cli_agent_orchestrator.services import ephemeral_service
 
 
 def test_static_specs_validate_literal_and_report_computed_at_launch(create_store):
+    assert callable(getattr(ephemeral_service, "validate_static_specs", None))
     findings = ephemeral_service.validate_static_specs(
         "from cao_workflow import ephemeral\n"
         "ephemeral('log_triage', brief='Read logs', tools=['fs_read'])\n"

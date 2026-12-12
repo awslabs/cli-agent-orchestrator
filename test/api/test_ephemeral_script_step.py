@@ -15,6 +15,7 @@ from unittest.mock import AsyncMock, patch
 import pytest
 
 import cao_workflow
+from cli_agent_orchestrator.api import main as api_main
 from cli_agent_orchestrator.api.main import app, run_agent_step
 from cli_agent_orchestrator.clients import database
 from cli_agent_orchestrator.clients.database import (
@@ -38,10 +39,7 @@ def live_step(tmp_path, monkeypatch):
     _migrate_workflow_run_step()
     before = dict(workflow_service.run_registry)
     _register_run("ephemeral-run", spec_snapshot=_guarded_snapshot())
-    declared = cao_workflow.ephemeral(
-        "log_triage", brief="Inspect the build log.", tools=["fs_read"]
-    )
-    yield {**BODY, "agent_spec": declared.as_spec(), "env_vars": _env("ephemeral-run")}
+    yield {**BODY, "env_vars": _env("ephemeral-run")}
     workflow_service.run_registry.clear()
     workflow_service.run_registry.update(before)
 
@@ -132,11 +130,13 @@ def test_execute_persists_the_gate_fingerprint_and_skips_delegation(
         patch(
             "cli_agent_orchestrator.api.main._prepare_delegation", new_callable=AsyncMock
         ) as decide,
+        patch("cli_agent_orchestrator.api.main.prepare_launch", new_callable=AsyncMock) as ask,
         patch("cli_agent_orchestrator.api.main.run_agent_step", wraps=run_agent_step) as launch,
     ):
         response = client.post(TERMINALS_RUN_STEP_ROUTE, json=live_step)
     assert response.status_code == 200, response.text
     decide.assert_not_awaited()
+    ask.assert_not_awaited()
     m_create.assert_awaited_once()
     row = workflow_journal.get_step("ephemeral-run", "s1")
     assert row is not None
@@ -214,8 +214,9 @@ def test_installed_step_uses_delegation_site_so_spec_skip_is_not_vacuous(client,
     )
     with (
         patch(
-            "cli_agent_orchestrator.api.main._prepare_delegation", new_callable=AsyncMock
+            "cli_agent_orchestrator.api.main._prepare_delegation", wraps=api_main._prepare_delegation
         ) as decision,
+        patch("cli_agent_orchestrator.api.main.prepare_launch", new_callable=AsyncMock) as ask,
         patch(
             "cli_agent_orchestrator.api.main.run_agent_step",
             new_callable=AsyncMock,
@@ -225,6 +226,7 @@ def test_installed_step_uses_delegation_site_so_spec_skip_is_not_vacuous(client,
         response = client.post(TERMINALS_RUN_STEP_ROUTE, json=body)
     assert response.status_code == 200, response.text
     decision.assert_awaited_once()
+    ask.assert_awaited_once()
 
 
 @pytest.mark.parametrize("mode", ["shadow", "on"])
