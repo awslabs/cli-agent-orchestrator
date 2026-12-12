@@ -69,8 +69,8 @@ tool ceiling defaults to `fs_read` and `fs_list`. A per-step `model=` override
 is rejected: use `model_tier=` on `ephemeral()` instead. The script source is
 part of plan approval, and the operator's `ephemeral` settings block and
 `model_tiers` table join plan-v2's profile-set identity **when either block is
-present**. With both absent, existing approvals remain valid. Changes to either
-present block require a new approval for new runs; resume keeps its frozen plan.
+non-empty**. With both absent or empty, existing approvals remain valid. Changes
+to a non-empty block require a new approval for new runs; resume keeps its frozen plan.
 See [ephemeral agents](ephemeral-agents.md#from-a-workflow-script).
 
 ```bash
