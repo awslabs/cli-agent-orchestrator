@@ -60,7 +60,7 @@ Follow [Back up `settings.json`](snippets.md#back-up-settingsjson), recording
 whether it existed. Ask for the path of the **user-owned** supervisor profile;
 keep an unchanged copy of that file before editing. Replace the placeholder
 with the user-approved exact path, then record the printed backup path for
-step 8. Check the profile and settings location without reading secrets:
+steps 4 and 8. Check the profile and settings location without reading secrets:
 
 ```bash
 cao config path
@@ -140,9 +140,11 @@ stop and verify which copy it loads before continuing.
 
 With the user's OK, install the built-in profile for the provider the user
 already uses, and reinstall the approved supervisor profile so that provider
-loads the reviewed SOP (substitute the user's paths and provider):
+loads the reviewed SOP (substitute the user's paths and provider). In a fresh
+shell, set `PROFILE_BACKUP` to the exact backup path recorded in step 1:
 
 ```bash
+PROFILE_BACKUP='<recorded-backup-path-from-step-1>'
 cao install <user-owned-supervisor.md> --provider <installed-provider>
 cao install retrospector --provider <installed-provider>
 cao profile show <supervisor-profile-name>
