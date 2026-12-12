@@ -2,6 +2,7 @@
 
 import json
 
+import click
 import pytest
 from click.testing import CliRunner
 
@@ -22,7 +23,7 @@ def cli_home(tmp_path, monkeypatch):
 
 
 def test_existing_cli_exposes_task_subcommand():
-    assert "task" in cli.commands
+    assert "task" in cli.list_commands(click.Context(cli))
 
 
 def test_disabled_tasks_refuse_cli_operations(cli_home, monkeypatch):
