@@ -16,7 +16,11 @@ import click
 
 from cli_agent_orchestrator.constants import MEMORY_ARCHIVE_DEFAULT_FORMAT, MEMORY_BASE_DIR
 from cli_agent_orchestrator.models.memory import MemoryScope, MemoryType
-from cli_agent_orchestrator.services.memory_service import MemoryDisabledError, MemoryService
+from cli_agent_orchestrator.services.memory_service import (
+    MemoryDisabledError,
+    MemoryPartialWriteError,
+    MemoryService,
+)
 from cli_agent_orchestrator.services.settings_service import is_non_accessing_inspection_enabled
 
 logger = logging.getLogger(__name__)
@@ -108,6 +112,11 @@ def store_note(
                 _approved_rule=approved_rule,
             )
         )
+    except MemoryPartialWriteError as error:
+        raise click.ClickException(
+            f"Memory was written to {error.file_path}, but metadata is incomplete. "
+            f"Run `{error.repair_command}`."
+        ) from error
     except (ValueError, MemoryDisabledError) as error:
         raise click.ClickException(str(error)) from error
     click.echo(f"Stored {memory.scope}/{memory.key}")
@@ -663,7 +672,7 @@ def vault_migrate(scope, scope_id, do_apply, delete_source, confirm_delete_sourc
 
     Writes them into a managed vault folder. Dry-run unless --apply.
     """
-    from cli_agent_orchestrator.services.vault.migrate import migrate_scope
+    from cli_agent_orchestrator.services.vault.migrate import StateNoteMigrationError, migrate_scope
 
     if delete_source and not do_apply:
         raise click.ClickException("--delete-source requires --apply")
@@ -679,16 +688,19 @@ def vault_migrate(scope, scope_id, do_apply, delete_source, confirm_delete_sourc
         raise click.ClickException("--scope-id is not allowed with --scope global")
 
     configured_vault, binding = _vault_scope_binding(scope, scope_id)
-    report = migrate_scope(
-        service,
-        configured_vault,
-        binding,
-        scope=scope,
-        scope_id=scope_id,
-        apply=do_apply,
-        delete_source=delete_source,
-        confirm_delete_source=confirm_delete_source,
-    )
+    try:
+        report = migrate_scope(
+            service,
+            configured_vault,
+            binding,
+            scope=scope,
+            scope_id=scope_id,
+            apply=do_apply,
+            delete_source=delete_source,
+            confirm_delete_source=confirm_delete_source,
+        )
+    except StateNoteMigrationError as error:
+        raise click.ClickException(str(error)) from error
     _render_vault_payload(report, "table")
 
 

@@ -4090,9 +4090,12 @@ class MemoryService:
         )
         from cli_agent_orchestrator.services.memory_provider_import_policy import (
             CuratorImportSource,
+            CuratorStateSource,
         )
 
-        check = memory_eligibility.begin_check(request, extra_sources=(CuratorImportSource(self),))
+        check = memory_eligibility.begin_check(
+            request, extra_sources=(CuratorImportSource(self), CuratorStateSource(self))
+        )
         if superseded_failed:
             if check is None:
                 check = memory_eligibility.EligibilityCheck(request, [])

@@ -6,12 +6,13 @@ The citations below were checked against commit
 ## What exists
 
 Native notes are Markdown topics; SQLite mirrors lookup metadata and provenance. Each native topic may carry `kind=fact|ruling|state` on a separate line below its original header. Unset and vault notes have no kind. A state note remains recallable but never enters a startup block. Related notes have scoped graph edges.
+Native-to-vault migration refuses the entire scope before writing if any native note has `kind=state`; remove state notes from the migration scope and retry. Other kinds are reported as lossy on migration.
 
 ## How a user reaches it
 
 Use MCP `memory_store` and `memory_recall`, or the local `cao memory store` command. `memory.injection.mode=v2` enables task-ranked startup notes; `memory.injection.note_rulings=["release-check"]` lists approved ruling-note keys, after explicit settings rules. The list defaults to empty.
 
-Forgetting a key that does not exist returns `absent` without creating a project memory directory or topic lock file.
+Forgetting a key when its project memory directory does not exist returns `absent` without creating the directory or a topic lock file. If the directory already exists, the forget creates the topic lock file even for a missing key.
 
 ## How to drive it
 

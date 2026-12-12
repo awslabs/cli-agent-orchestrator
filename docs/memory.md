@@ -999,6 +999,11 @@ Native notes can optionally persist `kind=fact|ruling|state`; `kind=state` is ne
 injected (v1 or v2), but remains recallable. Omitted kind leaves a new note unset
 and keeps an existing note's kind on append. Older and vault notes remain unset;
 vault-mapped stores reject an explicit `kind` rather than silently dropping it.
+Native-to-vault migration refuses the whole scope before writing anything if
+any source note has `kind=state`; dry-run and apply exit non-zero, naming only
+the affected keys. Remove those notes from the migration scope before retrying.
+Migration of other kinds still reports `kind` under `lossy_fields` for each
+affected key because vault notes do not preserve kind.
 CAO does not infer kind from prose or tags. State pointers are text, never executed.
 
 To store or update an approved note locally: `cao memory store 'Deploy only after review' --scope global --key deploy-review --kind ruling --approved-rule`.

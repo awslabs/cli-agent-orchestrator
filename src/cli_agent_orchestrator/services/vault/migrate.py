@@ -30,6 +30,7 @@ from cli_agent_orchestrator.models.relationship import (
     VALID_STATUSES,
     VALID_TYPES,
 )
+from cli_agent_orchestrator.services.memory_kind import read_kind
 from cli_agent_orchestrator.services.memory_relationship_service import (
     EdgeIdentity,
     MemoryRelationshipService,
@@ -54,6 +55,16 @@ _LOSSY_FIELDS = (
 )
 _HISTORY_LOSS = "append_only_section_history"
 _LINKS_LOSS = "cao.links"
+
+
+class StateNoteMigrationError(ValueError):
+    def __init__(self, keys: list[str]) -> None:
+        self.keys = tuple(sorted(keys))
+        super().__init__(
+            "Vault migration refused: state notes cannot be migrated (keys: "
+            + ", ".join(self.keys)
+            + "). Remove these notes from the migration scope and retry."
+        )
 
 
 @dataclass
@@ -106,6 +117,22 @@ def migrate_scope(
     with lock:
         rows = _native_rows(memory_service, scope, scope_id)
         report = MigrationReport(planned=len(rows), dry_run=not apply)
+        snapshots: dict[str, _NativeSnapshot] = {}
+        state_keys: list[str] = []
+        for row in rows:
+            row_key = cast(str, row.key)
+            try:
+                native = _read_native_snapshot(memory_service, row)
+            except Exception as exc:
+                report.failed += 1
+                report.errors[row_key] = str(exc)
+                continue
+            snapshots[row_key] = native
+            if read_kind(native.text) == "state":
+                state_keys.append(row_key)
+        if state_keys:
+            raise StateNoteMigrationError(state_keys)
+
         relationships = relationship_service or MemoryRelationshipService()
         refresh_note: Callable[[str], None]
         if refresh is None:
@@ -121,12 +148,10 @@ def migrate_scope(
             row_key = cast(str, row.key)
             row_scope = cast(str, row.scope)
             row_scope_id = cast(Optional[str], row.scope_id)
-            try:
-                native = _read_native_snapshot(memory_service, row)
-            except Exception as exc:
-                report.failed += 1
-                report.errors[row_key] = str(exc)
+            snapshot = snapshots.get(row_key)
+            if snapshot is None:
                 continue
+            native = snapshot
 
             receipt_id = _receipt_id(vault.id, row_scope, row_scope_id, row_key)
             receipt = _receipt_for(memory_service, receipt_id)
@@ -160,6 +185,8 @@ def migrate_scope(
                 report.errors[row_key] = str(exc)
                 continue
             losses = _losses_for(row, history_loss, len(all_paired_links))
+            if read_kind(native.text) is not None:
+                losses["kind"] = 1
             if losses:
                 report.lossy_fields[row_key] = losses
             if not apply:
