@@ -178,6 +178,9 @@ jobs:
       - name: Validate Markdown links
         run: uv run python scripts/validate_markdown_links.py
 
+      - name: Check agent setup guides
+        run: make check-setup-guides
+
       # Agent Plugins 1.0.0 conformance guards. #573 requires the schemas
       # validate on every PR; both steps are the same `make` targets a
       # developer runs locally, so CI and pre-push execute identical code.
