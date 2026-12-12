@@ -19,7 +19,11 @@ def test_status_uses_terminal_identity_not_body(tmp_path, monkeypatch):
     monkeypatch.setattr(constants, "DATABASE_FILE", tmp_path / "tasks.db")
     task_service.migrate()
     monkeypatch.setattr(settings_service, "is_tasks_enabled", lambda: True)
-    monkeypatch.setattr(main, "get_terminal_metadata", lambda terminal_id: {"id": terminal_id})
+    monkeypatch.setattr(
+        main,
+        "get_terminal_metadata",
+        lambda terminal_id: {"id": terminal_id, "working_directory": str(tmp_path)},
+    )
     client = TestClient(main.app, base_url="http://localhost")
     task = client.post(
         "/tasks?caller_id=owner",

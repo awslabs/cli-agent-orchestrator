@@ -288,6 +288,9 @@ def test_real_assign_route_replays_and_reclaims_failed_keyed_create(
     delete = Mock()
     monkeypatch.setattr(main.terminal_service, "create_terminal", create)
     monkeypatch.setattr(main.terminal_service, "delete_terminal", delete)
+    monkeypatch.setattr(
+        main.terminal_service, "last_create_was_replay", lambda: scenario == "replay"
+    )
     monkeypatch.setattr(main, "get_plugin_registry", lambda request: None)
     monkeypatch.setattr(settings_service, "is_tasks_enabled", lambda: True)
     if scenario == "replay":

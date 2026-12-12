@@ -64,6 +64,24 @@ class TestLoad:
         result = _load()
         assert result == {}
 
+
+def test_tasks_enabled_reuses_unchanged_settings_but_sees_edits(settings_file, monkeypatch):
+    settings_file.write_text(json.dumps({"tasks": {"enabled": True}}))
+    load = settings_service._load
+    calls = []
+
+    def counted_load():
+        calls.append(None)
+        return load()
+
+    monkeypatch.setattr(settings_service, "_load", counted_load)
+    assert settings_service.is_tasks_enabled() is True
+    assert settings_service.is_tasks_enabled() is True
+    assert len(calls) == 1
+    settings_file.write_text(json.dumps({"tasks": {"enabled": False}}))
+    assert settings_service.is_tasks_enabled() is False
+    assert len(calls) == 2
+
     def test_load_returns_empty_dict_when_file_is_corrupt_json(self, settings_file):
         """_load returns {} when file contains invalid JSON."""
         settings_file.write_text("not valid json {{{")
