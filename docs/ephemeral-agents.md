@@ -83,23 +83,30 @@ triage = ephemeral("log_triage", brief="Read build logs; identify failures.", to
 result = step("claude_code", triage, "Summarize the failures.", recovery="idempotent")
 ```
 
-This path requires `ephemeral.enabled: true` and a **live script-tier step**; it is
-separate from an agent inside a step calling `create_ephemeral_agent`, which the
-operator setting `allow_runtime_in_workflows` still refuses by default. The
-server creates and claims the declared profile as one in-process operation only
+This path requires `ephemeral.enabled: true` and a **running script-tier run**.
+The declaration path is identified only by the step's workflow environment
+variables: an agent with a shell in a step terminal can use it, and
+`allow_runtime_in_workflows` does not bound that path. See point 3 of the
+[Honesty statement](#honesty-statement). The server creates and claims the
+declared profile as one in-process operation only
 when the step actually executes. A replay returns the stored result without
 checking current ephemeral policy or creating a name. The spec and normalized
 brief are part of the step fingerprint; changing the brief diverges on resume,
 while CRLF versus LF does not. The generated name is not part of that identity.
 
 The default `ephemeral.workflow_tool_ceiling` is `['fs_read', 'fs_list']`.
-Requested tools must fit within it and, when the run-step carries `caller_id`,
-within that terminal's effective allowlist. Step declarations do not implicitly
-grant `@cao-mcp-server`. An `auto` tier or effort uses the operator's fallback;
+Requested tools must fit within it, the run owner's recorded delegation ceiling
+when the run has an owner, and the effective allowlist of a supplied `caller_id`.
+An unresolvable run-owner ceiling refuses `creator_unresolved` before staging.
+Step declarations do not implicitly grant `@cao-mcp-server`. An `auto` tier or
+effort uses the operator's fallback;
 in shadow/on mode it is recorded as `out_of_scope` without consulting a decider.
-The helper `ephemeral_service.validate_static_specs(source)` inspects literal
-declarations without executing them, and marks computed arguments for runtime
-validation. Invalid policy returns a 400 `ephemeral_policy` detail before launch.
+`ephemeral_service.validate_static_specs(source)` is an internal helper for a
+follow-up, not wired into script lint or a user-facing preflight. It inspects
+literal declarations without executing them and marks computed arguments for
+runtime validation; the follow-up must also check default-provider tier mappings
+when the spec omits `provider`. Invalid policy at launch returns a 400
+`ephemeral_policy` detail before launching a terminal.
 
 ### Workflow-step refusal limits
 
@@ -710,10 +717,13 @@ Create has these refusals too:
 | --- | --- | --- |
 | 404 | `ephemeral_disabled` | the feature is off; checked first |
 | 422 | `invalid_spec` | the body has a bad field, a wrong type or an extra field (see above) |
-| 400 | `creator_unresolved` | the calling terminal can't be resolved (not registered, unreadable tools or unknown provider) |
+| 400 | `creator_unresolved` | the calling terminal or the script run owner's recorded ceiling can't be resolved |
 | 400 | `max_depth_exceeded` | an ephemeral agent tried to create one |
 | 400 | `runtime_ephemeral_disabled_in_workflows` | the creator is a recorded running workflow step and operator opt-in is off |
 | 400 | `agent_spec_requires_script_step`, `model_override_not_allowed` | a declared script spec has no live step, or carries a per-call model instead of a tier |
+| 400 | `provider_mismatch` | the declared provider differs from the script step's provider |
+| 400 | `policy_config_error:workflow_tool_ceiling` | the operator's workflow tool ceiling is invalid; all ephemeral creates refuse |
+| 403 | `DelegationCeilingError` (launch; message string) | the child's launch tools exceed the run owner's recorded ceiling; no child launches |
 | 400 | `brief_too_large` | the normalized brief exceeds `ephemeral.max_brief_bytes` |
 | 400 | `secret_detected` | the brief, description or purpose looks like it holds a credential |
 | 409 | `max_live_exceeded` | the session is at `ephemeral.max_live_per_session` |

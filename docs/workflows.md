@@ -1164,6 +1164,13 @@ device and inode, so the path cannot be pointed at a *moved-away* directory's re
 different mount, under an existing approval — but still nothing about the files inside it, and not a
 directory deleted and created again at the same path (see the inode-reuse item below).
 
+For script-tier steps, the operator's non-empty `ephemeral` or `model_tiers`
+settings block also contributes to the plan identity on a new run; empty blocks
+do not. A run already admitted retains its frozen manifest and approval, but
+unexecuted steps read the **current** ephemeral policy and tier table. Changing
+either block after admission can therefore affect later steps without changing
+the frozen plan; a new run with the changed block needs its own approval.
+
 Everything else is read when a step runs, so a new run of an approved plan can do something different
 from what was reviewed and still match the same `plan_id`:
 

@@ -21,16 +21,17 @@ For a live drive, start a **scratch** CAO server on port 19889 with its own
 `CAO_HOME_DIR`, set `ephemeral.enabled` to JSON `true` in that home's
 `settings.json`, and use an authenticated provider that can call CAO MCP tools:
 
-Declared `cao_workflow.ephemeral(...)` script steps use an in-process create
-and claim without a creator terminal. The script-step ceiling defaults to
-`fs_read` and `fs_list`, with an additional caller allowlist bound if present.
-
 ```bash
 export CAO_HOME_DIR="$(mktemp -d)" CAO_API_PORT=19889
 cao init
 # Set ephemeral.enabled to true in this scratch home's settings.json.
 cao-server --port 19889
 ```
+
+Declared `cao_workflow.ephemeral(...)` script steps use an in-process create
+and claim without a creator terminal. The script-step ceiling defaults to
+`fs_read` and `fs_list`, intersected with the run owner's delegation ceiling
+and an additional caller allowlist when present.
 
 In another terminal with the same scratch `CAO_HOME_DIR` and `CAO_API_PORT`,
 create a script workflow whose step calls the MCP tool (the operator must approve
