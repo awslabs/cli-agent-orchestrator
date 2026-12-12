@@ -23,6 +23,7 @@ def test_static_specs_validate_literal_and_report_computed_at_launch(create_stor
 
 
 def test_static_specs_reject_tool_excess_without_creating_files(create_store):
+    assert callable(getattr(ephemeral_service, "validate_static_specs", None))
     _, _, home, _, _ = create_store
     findings = ephemeral_service.validate_static_specs(
         "ephemeral('log_triage', brief='Read logs', tools=['execute_bash'])"
@@ -32,6 +33,7 @@ def test_static_specs_reject_tool_excess_without_creating_files(create_store):
 
 
 def test_static_specs_auto_reports_policy_fallback(create_store):
+    assert callable(getattr(ephemeral_service, "validate_static_specs", None))
     _, _, _, _, config = create_store
     config["ephemeral"]["default_tier"] = "small"
     config["model_tiers"] = {"claude_code": {"small": "claude-sonnet-4"}}
