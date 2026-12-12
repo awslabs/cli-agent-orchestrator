@@ -42,10 +42,9 @@ def list_guides():
         )
     )
     click.echo("FEATURE\tTITLE\tSTATUS")
+    skipped = {"README.md", "TEMPLATE.md"} | {f"{page}.md" for page in SHARED_PAGES}
     for guide in sorted(guides.iterdir(), key=lambda path: path.name):
-        if guide.name in ("README.md", "TEMPLATE.md", "snippets.md") or not guide.name.endswith(
-            ".md"
-        ):
+        if guide.name in skipped or not guide.name.endswith(".md"):
             continue
         metadata = _metadata(guide.read_text(encoding="utf-8"))
         if not metadata.get("feature") or not metadata.get("title"):

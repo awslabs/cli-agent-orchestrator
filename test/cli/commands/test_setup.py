@@ -54,6 +54,33 @@ def test_show_shared_snippets():
     assert result.output == (ROOT / "docs/setup/snippets.md").read_text()
 
 
+def test_show_rejects_lowercase_page_without_metadata(tmp_path, monkeypatch):
+    package = tmp_path / "package"
+    guides = package / "setup_guides"
+    guides.mkdir(parents=True)
+    (guides / "notes.md").write_text("This is not a setup feature.\n")
+    monkeypatch.setattr(setup_commands.resources, "files", lambda package_name: package)
+    result = CliRunner().invoke(cli, ["setup", "show", "notes"])
+    assert result.exit_code != 0
+    assert "Unknown setup feature: notes" in result.output
+    assert "This is not a setup feature" not in result.output
+
+
+def test_list_skips_new_shared_page(tmp_path, monkeypatch):
+    package = tmp_path / "package"
+    guides = package / "setup_guides"
+    guides.mkdir(parents=True)
+    (guides / "README.md").write_text("# Setup\n")
+    (guides / "notes.md").write_text("Shared page without guide metadata.\n")
+    (guides / "install.md").write_text("---\nfeature: install\ntitle: Install CAO\n---\n")
+    monkeypatch.setattr(setup_commands.resources, "files", lambda package_name: package)
+    monkeypatch.setattr(setup_commands, "SHARED_PAGES", frozenset({"snippets", "notes"}))
+    result = CliRunner().invoke(cli, ["setup", "list"])
+    assert result.exit_code == 0, result.output
+    assert "install\tInstall CAO" in result.output
+    assert "notes\t" not in result.output
+
+
 def test_list_and_show_prefer_packaged_guides(tmp_path, monkeypatch):
     package = tmp_path / "package"
     guides = package / "setup_guides"
