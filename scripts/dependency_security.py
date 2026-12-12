@@ -24,6 +24,8 @@ CLI
 * ``--ignore-file``  default ``<repo>/.github/dependency-security/trivyignore.yaml``; a missing
   file means no entries. Only this script reads it: Trivy runs with its ignore file disabled
   (``--ignorefile /dev/null``) and the file's name is not one Trivy auto-loads.
+  The gate also validates stage B suppressions in ``tui/deny.toml``; annotations
+  use comments for their added date.
 * ``--shipped-set``  read this ``shipped-set.json`` instead of running the producers
   (tests and local proof). It is validated exactly like producer output.
 * ``--today``        override the date used for expiry (tests only).
@@ -165,6 +167,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import tomllib
 from collections import deque
 from datetime import date, datetime, timezone
 from pathlib import Path
@@ -436,6 +439,7 @@ def scan(
     hashes = {}
     today = today or datetime.now(timezone.utc).date()
     try:
+        check_stage_b_ignores(root, today, base_rev)
         inputs = tracked_inputs(root)
         expected = {
             path.as_posix(): LOCKFILES[path.name] for path in inputs if path.name in LOCKFILES
@@ -1177,6 +1181,99 @@ def _as_date(value: object, field: str, position: str) -> date:
     raise IgnoreFileError(f"{position}: {field} must be an ISO date (YYYY-MM-DD)")
 
 
+def _check_ignore_dates(
+    added: object, expiry: object, today: date, position: str
+) -> tuple[date, date]:
+    added_date = _as_date(added, "added", position)
+    expiry_date = _as_date(expiry, "expired_at", position)
+    if added_date > today:
+        raise IgnoreFileError(
+            f"{position}: added {added_date.isoformat()} is in the future; an entry cannot be "
+            "back-dated to stretch the 14-day limit"
+        )
+    if expiry_date <= added_date:
+        raise IgnoreFileError(f"{position}: expired_at must be after added")
+    if (expiry_date - added_date).days > IGNORE_MAX_DAYS:
+        raise IgnoreFileError(
+            f"{position}: expired_at is {(expiry_date - added_date).days} days after added; "
+            f"the limit is {IGNORE_MAX_DAYS} (expired_at {expiry_date.isoformat()})"
+        )
+    if (expiry_date - today).days > IGNORE_MAX_DAYS:
+        raise IgnoreFileError(
+            f"{position}: expired_at is {(expiry_date - today).days} days from today; "
+            f"the limit is {IGNORE_MAX_DAYS} (expired_at {expiry_date.isoformat()})"
+        )
+    return added_date, expiry_date
+
+
+def _check_stage_b_history(
+    root: Path,
+    path: Path,
+    base_rev: str | None,
+    today: date,
+    entries: list[tuple[str, date]],
+) -> None:
+    git_dates = entry_added_dates(
+        root, path, base_rev, [entry_id for entry_id, _ in entries], today
+    )
+    for entry_id, expires in entries:
+        if entry_id not in git_dates:
+            raise IgnoreFileError(f"{entry_id}: missing history date")
+        added = min(git_dates[entry_id], today)
+        if expires > today and (expires - added).days > IGNORE_MAX_DAYS:
+            raise IgnoreFileError(
+                f"{entry_id}: expired_at is more than {IGNORE_MAX_DAYS} days after "
+                f"the entry was first added to the base ({added.isoformat()})"
+            )
+
+
+def check_stage_b_ignores(root: Path, today: date, base_rev: str | None = None) -> None:
+    """Validate stage B annotations without adding keys unsupported by cargo-deny."""
+    deny_path = root / "tui" / "deny.toml"
+    if deny_path.is_file():
+        try:
+            text = deny_path.read_text(encoding="utf-8")
+            configured = tomllib.loads(text).get("advisories", {}).get("ignore", [])
+        except (OSError, UnicodeError, ValueError) as exc:
+            raise IgnoreFileError(f"tui/deny.toml: unreadable: {exc}") from exc
+        if not isinstance(configured, list) or any(
+            not isinstance(item, str) for item in configured
+        ):
+            raise IgnoreFileError("tui/deny.toml: advisories.ignore must be a list of IDs")
+        section = re.search(r"(?ms)^\[advisories\]\s*\n(.*?)(?=^\[|\Z)", text)
+        ignore = re.search(r"(?ms)^ignore\s*=\s*\[(.*?)^\s*\]", section.group(1)) if section else None
+        if section and ignore is None:
+            ignore = re.search(r"(?m)^ignore[ \t]*=[ \t]*\[([^\n]*?)\]", section.group(1))
+        if configured and ignore is None:
+            raise IgnoreFileError("tui/deny.toml: missing dated ignore entries")
+        entries = []
+        dated_entries = []
+        if ignore:
+            marker = None
+            for line in ignore.group(1).splitlines():
+                stripped = line.strip()
+                if not stripped:
+                    continue
+                if stripped.startswith("#"):
+                    marker = re.fullmatch(r"# added: (\S+) expired_at: (\S+)", stripped)
+                    continue
+                match = re.fullmatch(r'"([^"]+)",?\s*(?:#.*)?', stripped)
+                if not match or not marker:
+                    raise IgnoreFileError("tui/deny.toml: each ignore needs added and expired_at")
+                entries.append(match.group(1))
+                _, expires = _check_ignore_dates(
+                    marker.group(1), marker.group(2), today, match.group(1)
+                )
+                if expires <= today:
+                    raise IgnoreFileError(f"{match.group(1)}: expired cargo-deny ignore entry")
+                dated_entries.append((match.group(1), expires))
+                marker = None
+        if entries != configured:
+            raise IgnoreFileError("tui/deny.toml: each ignore needs added and expired_at")
+        if dated_entries:
+            _check_stage_b_history(root, deny_path, base_rev, today, dated_entries)
+
+
 def load_ignore_file(path: Path, today: date) -> list[dict]:
     """Validate and return entries (each gains ``state``: ``valid`` or ``expired``).
 
@@ -1215,25 +1312,7 @@ def load_ignore_file(path: Path, today: date) -> list[dict]:
             raise IgnoreFileError(f"{position}: id and statement must be strings")
         if not isinstance(record["url"], str) or not record["url"].startswith("https://"):
             raise IgnoreFileError(f"{position}: url must be an https URL")
-        added = _as_date(record["added"], "added", position)
-        expires = _as_date(record["expired_at"], "expired_at", position)
-        if added > today:
-            raise IgnoreFileError(
-                f"{position}: added {added.isoformat()} is in the future; an entry cannot be "
-                "back-dated to stretch the 14-day limit"
-            )
-        if expires <= added:
-            raise IgnoreFileError(f"{position}: expired_at must be after added")
-        if (expires - added).days > IGNORE_MAX_DAYS:
-            raise IgnoreFileError(
-                f"{position}: expired_at is {(expires - added).days} days after added; "
-                f"the limit is {IGNORE_MAX_DAYS}"
-            )
-        if (expires - today).days > IGNORE_MAX_DAYS:
-            raise IgnoreFileError(
-                f"{position}: expired_at is {(expires - today).days} days from today; "
-                f"the limit is {IGNORE_MAX_DAYS}"
-            )
+        added, expires = _check_ignore_dates(record["added"], record["expired_at"], today, position)
         paths = record.get("paths")
         purl = record.get("purl")
         if paths is not None and (
