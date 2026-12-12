@@ -80,7 +80,7 @@ worker's own reply cannot close the server block.
 Elastic completion and remote memory owners cannot currently produce a bound
 cross-node receipt: they report `memory_receipt_unavailable`, never an empty
 `memory_written` success. Completion still delivers and releases the worker;
-the bound cross-node read is a follow-up. A local handoff whose receipt read
+the bound cross-node read remains out of scope. A local handoff whose receipt read
 fails returns `memory_receipt_error="memory_receipt_unavailable"` and preserves
 the result. The admin-scoped internal receipt endpoint is not called by
 `complete_assignment`, so an IdP write-only worker can still complete.
