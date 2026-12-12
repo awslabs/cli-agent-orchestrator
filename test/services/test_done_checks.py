@@ -12,7 +12,6 @@ from cli_agent_orchestrator.services.done_checks import (
     validate_check,
 )
 
-
 ARTIFACT = {"kind": "artifact_present@1", "path": "result.txt", "min_bytes": 2}
 
 
@@ -55,7 +54,12 @@ def test_reader_failure_is_unknown_and_never_satisfies_check(tmp_path, monkeypat
 
 def test_result_and_hash_are_deterministic_over_fixed_facts(tmp_path):
     first = {"all": [ARTIFACT, {"any": [ARTIFACT, ARTIFACT]}]}
-    reordered = {"all": [{"min_bytes": 2, "path": "result.txt", "kind": "artifact_present@1"}, {"any": [ARTIFACT, ARTIFACT]}]}
+    reordered = {
+        "all": [
+            {"min_bytes": 2, "path": "result.txt", "kind": "artifact_present@1"},
+            {"any": [ARTIFACT, ARTIFACT]},
+        ]
+    }
     facts = [{"exists": True, "size": 5}, [{"exists": False}, {"exists": True, "size": 5}]]
     expected_hash = hashlib.sha256(
         b'{"all":[{"kind":"artifact_present@1","min_bytes":2,"path":"result.txt"},{"any":[{"kind":"artifact_present@1","min_bytes":2,"path":"result.txt"},{"kind":"artifact_present@1","min_bytes":2,"path":"result.txt"}]}]}'

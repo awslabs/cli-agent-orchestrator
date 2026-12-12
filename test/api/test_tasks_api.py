@@ -25,9 +25,13 @@ def test_existing_settings_default_is_off(monkeypatch):
 def test_existing_terminal_end_calls_task_release_once(monkeypatch):
     calls = []
     deletions = iter([True, False])
-    monkeypatch.setattr(terminal_service, "db_delete_terminal", lambda *args, **kwargs: next(deletions))
+    monkeypatch.setattr(
+        terminal_service, "db_delete_terminal", lambda *args, **kwargs: next(deletions)
+    )
     monkeypatch.setattr(terminal_service, "_delete_deferred_failure_fallback", lambda *args: None)
-    monkeypatch.setattr(terminal_service, "_delete_deferred_init_complete_fallback", lambda *args: None)
+    monkeypatch.setattr(
+        terminal_service, "_delete_deferred_init_complete_fallback", lambda *args: None
+    )
     monkeypatch.setattr(terminal_service, "close_open_edges_for_terminal", lambda *args: [])
     monkeypatch.setattr(terminal_service, "_refresh_waiting_labels_of", lambda *args: None)
     monkeypatch.setattr(terminal_service.ephemeral_service, "release", lambda *args: None)

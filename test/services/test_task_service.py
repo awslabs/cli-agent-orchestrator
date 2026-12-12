@@ -7,7 +7,6 @@ import pytest
 from cli_agent_orchestrator import constants
 from cli_agent_orchestrator.services import task_service
 
-
 CHECK = {"kind": "artifact_present@1", "path": "result.txt"}
 OTHER_CHECK = {"kind": "artifact_present@1", "path": "different.txt"}
 ALL_STATES = ("draft", "waiting", "ready", "assigned", "held", "done", "cancelled")
@@ -90,9 +89,12 @@ def test_every_disallowed_transition_preserves_row_and_history(task_home, state,
         actions[action]()
     assert task_service.get(task_id) == before
     with sqlite3.connect(constants.DATABASE_FILE) as connection:
-        assert connection.execute(
-            "SELECT count(*) FROM task_events WHERE task_id=?", (task_id,)
-        ).fetchone()[0] == event_count
+        assert (
+            connection.execute(
+                "SELECT count(*) FROM task_events WHERE task_id=?", (task_id,)
+            ).fetchone()[0]
+            == event_count
+        )
 
 
 def test_indirect_dependency_cycle_does_not_mutate_graph(task_home):
@@ -143,7 +145,10 @@ def test_terminal_end_releases_assigned_task_once(task_home):
     assert task_service.terminal_ended("worker") == 0
     assert task_service.get(task_id) == ready
     with sqlite3.connect(constants.DATABASE_FILE) as connection:
-        assert connection.execute(
-            "SELECT count(*) FROM task_events WHERE task_id=? AND kind='task.released'",
-            (task_id,),
-        ).fetchone()[0] == 1
+        assert (
+            connection.execute(
+                "SELECT count(*) FROM task_events WHERE task_id=? AND kind='task.released'",
+                (task_id,),
+            ).fetchone()[0]
+            == 1
+        )
