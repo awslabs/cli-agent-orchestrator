@@ -83,6 +83,23 @@ def test_even_assigned_cannot_force_done_outside_the_evaluator(task_home):
     assert task_service.get(task_id)["state"] == "assigned"
 
 
+@pytest.mark.parametrize("action", ["approve", "check-change"])
+def test_depth_four_check_refused_at_both_entry_points(task_home, action):
+    task_id = draft(task_home)["id"]
+    if action == "check-change":
+        task_service.approve(task_id, actor="owner", check=CHECK)
+    before = task_service.get(task_id)
+    nested = CHECK
+    for _ in range(4):
+        nested = {"all": [nested]}
+    with pytest.raises(ValueError):
+        if action == "approve":
+            task_service.approve(task_id, actor="owner", check=nested)
+        else:
+            task_service.request_check_change(task_id, actor="owner", check=nested)
+    assert task_service.get(task_id) == before
+
+
 @pytest.mark.parametrize(
     "state,action",
     [

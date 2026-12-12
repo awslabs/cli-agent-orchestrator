@@ -1,8 +1,11 @@
 """Task HTTP routes cannot create done states or impersonate an assignee."""
 
 import json
+import sqlite3
 import sys
+from contextlib import closing
 from types import ModuleType
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 from click.testing import CliRunner
@@ -11,6 +14,14 @@ from fastapi.testclient import TestClient
 from cli_agent_orchestrator import constants
 from cli_agent_orchestrator.api import main
 from cli_agent_orchestrator.services import settings_service, terminal_service
+
+
+def _task_history(task_id):
+    with closing(sqlite3.connect(constants.DATABASE_FILE)) as connection:
+        return connection.execute(
+            "SELECT id, kind, actor, payload FROM task_events WHERE task_id=? ORDER BY rowid",
+            (task_id,),
+        ).fetchall()
 
 
 def test_existing_terminal_create_body_carries_task_id():
@@ -177,6 +188,92 @@ def test_http_status_rejects_non_assignee_without_mutation(tmp_path, monkeypatch
     )
     assert response.status_code == 403
     assert task_service.get(task["id"]) == before
+
+
+@pytest.mark.parametrize("route", ["approve", "dependencies", "check-change", "hold", "cancel"])
+def test_http_owner_routes_reject_other_live_terminal_without_history(tmp_path, monkeypatch, route):
+    from cli_agent_orchestrator.services import task_service
+
+    monkeypatch.setattr(constants, "DATABASE_FILE", tmp_path / "tasks.db")
+    task_service.migrate()
+    task = task_service.create("work", "result", actor="owner", working_directory=str(tmp_path))
+    check = {"kind": "artifact_present@1", "path": "out"}
+    if route in {"check-change", "hold", "cancel"}:
+        task_service.approve(task["id"], actor="owner", check=check)
+    before = task_service.get(task["id"])
+    history = _task_history(task["id"])
+    monkeypatch.setattr(settings_service, "is_tasks_enabled", lambda: True)
+    monkeypatch.setattr(main, "get_terminal_metadata", lambda terminal_id: {"id": terminal_id})
+    payload = ({"check": check} if route in {"approve", "check-change"} else
+               {"depends_on": []} if route == "dependencies" else {})
+    response = TestClient(main.app, base_url="http://localhost").post(
+        f"/tasks/{task['id']}/{route}?caller_id=other", json=payload
+    )
+    assert response.status_code == 403
+    assert task_service.get(task["id"]) == before
+    assert _task_history(task["id"]) == history
+
+
+def test_http_evaluate_rejects_third_terminal_without_history(tmp_path, monkeypatch):
+    from cli_agent_orchestrator.services import task_service
+
+    monkeypatch.setattr(constants, "DATABASE_FILE", tmp_path / "tasks.db")
+    task_service.migrate()
+    task = task_service.create("work", "result", actor="owner", working_directory=str(tmp_path))
+    task_service.approve(task["id"], actor="owner", check={"kind": "artifact_present@1", "path": "out"})
+    task_service.assign(task["id"], actor="owner", assignee="worker")
+    before = task_service.get(task["id"])
+    history = _task_history(task["id"])
+    monkeypatch.setattr(settings_service, "is_tasks_enabled", lambda: True)
+    monkeypatch.setattr(main, "get_terminal_metadata", lambda terminal_id: {"id": terminal_id})
+    response = TestClient(main.app, base_url="http://localhost").post(
+        f"/tasks/{task['id']}/evaluate?caller_id=other", json={}
+    )
+    assert response.status_code == 403
+    assert task_service.get(task["id"]) == before
+    assert _task_history(task["id"]) == history
+
+
+@pytest.mark.parametrize("scenario", ["replay", "failed-link", "non-owner"])
+def test_real_assign_route_replays_and_reclaims_failed_keyed_create(tmp_path, monkeypatch, scenario):
+    from cli_agent_orchestrator.models.terminal import Terminal
+    from cli_agent_orchestrator.services import task_service
+
+    monkeypatch.setattr(constants, "DATABASE_FILE", tmp_path / "tasks.db")
+    task_service.migrate()
+    task = task_service.create("work", "result", actor="abcd1234", working_directory=str(tmp_path))
+    task_service.approve(task["id"], actor="abcd1234", check={"kind": "artifact_present@1", "path": "out"})
+    worker = Terminal(id="feed1234", name="worker", provider="kiro_cli", session_name="s")
+    create = AsyncMock(return_value=worker)
+    delete = Mock()
+    monkeypatch.setattr(main.terminal_service, "create_terminal", create)
+    monkeypatch.setattr(main.terminal_service, "delete_terminal", delete)
+    monkeypatch.setattr(main, "get_plugin_registry", lambda request: None)
+    monkeypatch.setattr(settings_service, "is_tasks_enabled", lambda: True)
+    if scenario == "replay":
+        task_service.assign(task["id"], actor="abcd1234", assignee=worker.id)
+    elif scenario == "failed-link":
+        def cancel_after_create(**kwargs):
+            task_service.cancel(task["id"], actor="abcd1234")
+            return worker
+
+        create.side_effect = cancel_after_create
+    caller = "deadbeef" if scenario == "non-owner" else "abcd1234"
+    response = TestClient(main.app, base_url="http://localhost").post(
+        "/sessions/s/terminals",
+        params={"caller_id": caller, "agent_profile": "developer", "provider": "kiro_cli", "idempotency_key": "retry"},
+        json={"task_id": task["id"]},
+    )
+    if scenario == "replay":
+        assert response.status_code == 201, response.text
+        assert response.json()["id"] == worker.id
+        delete.assert_not_called()
+    elif scenario == "failed-link":
+        assert response.status_code == 409, response.text
+        delete.assert_called_once()
+    else:
+        assert response.status_code == 403, response.text
+        create.assert_not_called()
 
 
 def test_host_cli_acceptance_is_advisory_without_auth(tmp_path, monkeypatch):
