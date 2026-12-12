@@ -72,6 +72,17 @@ class MigrationInterruptedError(SchemaError):
     """An unfinished non-rerunnable migration needs manual recovery."""
 
 
+def schema_refusal_detail(error: SchemaError) -> str:
+    """Return fixed HTTP advice without exposing the database path or writer version."""
+    if isinstance(error, SchemaRetryableError):
+        return "Database schema could not be checked; retry when SQLite is available (see docs/updating.md)."
+    if isinstance(error, MigrationInterruptedError):
+        return "Database migration is incomplete; retry after it finishes or restore a known-good backup (see docs/updating.md)."
+    if isinstance(error, SchemaTooNewError):
+        return "Database schema is newer or unknown; restart this process with the installed CAO (upgrade CAO if necessary); see docs/updating.md."
+    return "Database schema is unrecognised; restore a known-good backup (see docs/updating.md)."
+
+
 class MigrationFailedError(SchemaError):
     """A migration failed before its version was stamped."""
 

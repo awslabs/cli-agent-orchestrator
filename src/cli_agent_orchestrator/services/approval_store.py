@@ -110,10 +110,12 @@ UNKNOWN = "unknown"
 
 class SchemaRefusedState(str):
     reason: str
+    error: SchemaError
 
     def __new__(cls, error: SchemaError):
         state = super().__new__(cls, UNKNOWN)
         state.reason = str(error)
+        state.error = error
         return state
 
 

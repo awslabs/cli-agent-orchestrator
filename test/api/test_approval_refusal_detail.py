@@ -80,7 +80,7 @@ def test_stale_schema_approval_refusal_keeps_restart_hint_in_503(client, spec, m
     monkeypatch.setattr(approval_gate, "is_workflow_approval_required", lambda: True)
 
     def stale_store(*_args, **_kwargs):
-        raise SchemaTooNewError("restart this process with the installed CAO")
+        raise SchemaTooNewError("/redaction-test/database.sqlite writer version 999")
 
     monkeypatch.setattr(approval_store, "_connect", stale_store)
     with pytest.raises(approval_gate.PlanApprovalUnavailableError) as refusal:
@@ -91,6 +91,23 @@ def test_stale_schema_approval_refusal_keeps_restart_hint_in_503(client, spec, m
     response = client.post("/workflows/runs", json={"name_or_path": "seq", "inputs": {}})
     assert response.status_code == 503
     assert "restart this process with the installed CAO" in response.json()["detail"]
+    assert "/redaction-test/database.sqlite" not in response.json()["detail"]
+    assert "writer version 999" not in response.json()["detail"]
+
+
+def test_approve_endpoint_redacts_schema_refusal(client, monkeypatch, caplog):
+    monkeypatch.setattr(approval_store, "get_approval", lambda *_args: None)
+
+    def stale_grant(*_args):
+        raise SchemaTooNewError("/redaction-test/database.sqlite writer version 999")
+
+    monkeypatch.setattr(approval_store, "grant", stale_grant)
+    response = client.post("/workflows/plans/approve", json={"plan_id": PLAN_ID})
+    assert response.status_code == 503
+    assert "restart this process with the installed CAO" in response.json()["detail"]
+    assert "/redaction-test/database.sqlite" not in response.json()["detail"]
+    assert "writer version 999" not in response.json()["detail"]
+    assert "/redaction-test/database.sqlite writer version 999" in caplog.text
 
 
 # ---------------------------------------------------------------------------

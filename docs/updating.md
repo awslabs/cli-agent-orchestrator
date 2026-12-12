@@ -69,12 +69,13 @@ connections, not every read-only command. `cao schedule` and the `cao decisions`
 503 with restart advice in `detail` for a schema refusal on `GET /sessions`,
 `GET /sessions/{name}`, `GET /sessions/{name}/terminals`,
 `GET /terminals/{id}`, `GET /terminals/{id}/working-directory`,
-`GET /terminals/{id}/output` and `GET /terminals/{id}/output/range`.
+`GET /terminals/{id}/output`, `GET /terminals/{id}/output/range` and
+`GET /terminals/{id}/siblings`.
 The shared runner-error handling also returns 503 on schema refusal for
 `POST /sessions`, `DELETE /sessions/{name}`, both terminal-creation routes under
 `/sessions/{name}/terminals`, terminal input, key, exit, run-step and deletion,
 inbox-message creation, and flow runs. Other broad-catch routes, including
-`GET /terminals/{id}/siblings` and `GET /terminals/{id}/inbox/messages`,
+`GET /terminals/{id}/inbox/messages`,
 still return 500 with the same restart advice in `detail`; they are not the
 session and terminal status/output paths polled by the CLI, MCP dashboard and
 web UI. A schema refusal never means the database write succeeded. Examples of affected

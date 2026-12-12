@@ -79,10 +79,8 @@ from cli_agent_orchestrator.clients.database import (
     upsert_handoff_result,
 )
 from cli_agent_orchestrator.clients.schema_migrations import (
-    MigrationInterruptedError,
     SchemaError,
-    SchemaRetryableError,
-    SchemaTooNewError,
+    schema_refusal_detail,
 )
 from cli_agent_orchestrator.constants import (
     ALLOWED_HOSTS,
@@ -2236,17 +2234,10 @@ app.add_middleware(
 @app.exception_handler(SchemaError)
 async def _schema_refused(request: Request, exc: SchemaError) -> JSONResponse:
     logger.error("schema refused %s %s: %s", request.method, request.url.path, exc)
-    if isinstance(exc, SchemaRetryableError):
-        detail = "Database schema could not be checked; retry when SQLite is available (see docs/updating.md)."
-    elif isinstance(exc, MigrationInterruptedError):
-        detail = "Database migration is incomplete; retry after it finishes or restore a known-good backup (see docs/updating.md)."
-    elif isinstance(exc, SchemaTooNewError):
-        detail = "Database schema is newer or unknown; restart this process with the installed CAO (upgrade CAO if necessary); see docs/updating.md."
-    else:
-        detail = (
-            "Database schema is unrecognised; restore a known-good backup (see docs/updating.md)."
-        )
-    return JSONResponse(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, content={"detail": detail})
+    return JSONResponse(
+        status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+        content={"detail": schema_refusal_detail(exc)},
+    )
 
 
 @app.exception_handler(ServerHostCodeRefused)
@@ -7463,9 +7454,7 @@ async def approve_workflow_plan_endpoint(
         recorded = await asyncio.to_thread(approval_store.get_approval, plan_id)
     except SchemaError as error:
         logger.error("workflow plan approval: grant for %s refused: %s", plan_id, error)
-        raise HTTPException(
-            status_code=503, detail=f"could not record approval: {error}"
-        ) from error
+        raise HTTPException(status_code=503, detail=schema_refusal_detail(error)) from error
     except Exception as e:  # noqa: BLE001 — surfaced, never swallowed into a false success
         logger.error("workflow plan approval: grant for %s failed: %s", plan_id, e)
         raise HTTPException(status_code=500, detail=f"could not record approval: {e}")

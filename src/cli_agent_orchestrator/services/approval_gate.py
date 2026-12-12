@@ -55,6 +55,7 @@ import json
 import logging
 from typing import Optional
 
+from cli_agent_orchestrator.clients.schema_migrations import schema_refusal_detail
 from cli_agent_orchestrator.services import approval_store
 from cli_agent_orchestrator.services.settings_service import is_workflow_approval_required
 from cli_agent_orchestrator.utils.git_baseline import normalize_unavailable_reason
@@ -216,7 +217,9 @@ def ensure_plan_approved(
     if state == approval_store.UNKNOWN:
         logger.error("workflow approval store unavailable for plan_id %s", plan_id)
         schema_detail = (
-            f" {state.reason}" if isinstance(state, approval_store.SchemaRefusedState) else ""
+            f" {schema_refusal_detail(state.error)}"
+            if isinstance(state, approval_store.SchemaRefusedState)
+            else ""
         )
         raise PlanApprovalUnavailableError(
             f"Could not read the approval store for plan '{plan_id}'. "

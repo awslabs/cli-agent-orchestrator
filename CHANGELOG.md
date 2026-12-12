@@ -12,6 +12,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the schema, guarded writers and ORM connections in older CAO processes refuse,
   including read-only memory commands and MCP recall; read-only `cao decisions status`
   still reports. Restart those processes with the installed CAO.
+  Older `cao-server` processes answer HTTP 503 with restart or retry advice on
+  polled session, terminal and workflow routes when the schema is refused.
 - **Database diagnostics and backups** (#775): add read-only `cao db status
   [--json]` and dry-run-by-default `cao db backups` with explicit,
   migration-locked `--keep N --apply` retention.

@@ -1704,8 +1704,8 @@ def _rebuild_record_from_journal(run_id: str) -> Optional[RunRecord]:
     # been swallowed independently: the high-water can lag a durable append (if
     # the high-water write was lost), and an append can lag the high-water (if the
     # append was lost) — max() of both recovers the true floor. Both reads are
-    # best-effort and already degrade to 0 on failure (matching the seeded reads
-    # above), so this never raises into the rebuild path.
+    # best-effort for SQLite and retryable schema faults (degrading to 0); other
+    # schema refusals raise SchemaError into the rebuild path.
     #
     # THIRD TERM (PR #526 review): both durable reads degrade to 0 on failure, so
     # a DOUBLE read fault re-seeded the counter to 0 and the next emission

@@ -16,9 +16,10 @@ Design constraints (functional-design business-logic-model §0/§1, B4-BR-1..5):
   ``_validate_key_part``) BEFORE they reach this layer; the journal does NOT
   re-validate ad-hoc (project Mandated rule, B4-BR-2).
 
-These helpers raise ``sqlite3.Error`` on a DB failure; the **caller** (the engine
-write-through, business-logic-model §1) wraps them best-effort per B4-BR-5 — a
-dropped write never raises into the engine drive loop. The read helpers
+These helpers raise ``sqlite3.Error`` or ``SchemaError`` on a DB failure; the
+**caller** (the engine write-through, business-logic-model §1) wraps them
+best-effort per B4-BR-5 — a dropped write never raises into the engine drive
+loop. The read helpers
 (``get_run``/``get_steps``) are used by the rebuild + resume read path.
 
 U3 (issue #312, script-tier journal extension, C3) additively extends this
@@ -1617,9 +1618,10 @@ _TERMINAL_RUN_STATES = frozenset({"completed", "failed", "cancelled"})
 def _is_terminal_run(run_id: str) -> bool:
     """Whether the run has durably ended — the gate for declaring a trailing gap.
 
-    A missing/unreadable run row answers ``False`` (declare nothing) rather than
-    raising into the read path: a gap is an assertion about lost data, so the
-    quiet answer is the safe default when the run's state cannot be established.
+    A missing row or SQLite/retryable schema fault answers ``False`` (declare
+    nothing): a gap is an assertion about lost data, so the quiet answer is the
+    safe default when the run's state cannot be established. Other schema
+    refusals raise ``SchemaError`` into the read path.
 
     Uses the MEMOIZED ``_connect_event`` rather than ``_connect`` (PR #526
     review): this runs on every ``read_events_with_gaps`` call, which the SSE
@@ -1778,8 +1780,8 @@ def persisted_high_water(run_id: str) -> int:
 
     One of the two rebuild re-seed terms consumed by U2: the counter is restored
     to ``max(persisted_high_water, max_event_seq)`` so a resume never reuses an
-    allocated slot (BR-3). Read failures degrade to ``0`` rather than raising into
-    the rebuild path.
+    allocated slot (BR-3). SQLite and retryable schema faults degrade to ``0``;
+    other schema refusals raise ``SchemaError`` into the rebuild path.
     """
     try:
         with closing_transaction(_connect_event()) as conn:
@@ -1799,7 +1801,8 @@ def max_event_seq(run_id: str) -> int:
     The co-floor of the rebuild re-seed ``max(persisted_high_water, max_event_seq)``
     (consumed by U2): the term that preserves an event whose high-water write was
     swallowed but whose append succeeded — that durable event is the floor, so its
-    seq is not clobbered (BR-3). Read failures degrade to ``0``.
+    seq is not clobbered (BR-3). SQLite and retryable schema faults degrade to
+    ``0``; other schema refusals raise ``SchemaError``.
     """
     try:
         with closing_transaction(_connect_event()) as conn:
