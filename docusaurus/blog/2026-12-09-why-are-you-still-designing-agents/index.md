@@ -50,7 +50,7 @@ Then it launches the agent with CAO's usual `assign` or `handoff`, the same call
 
 That's the shift for me. With an employee-style agent, I trust it because I wrote a careful prompt. With a process-style agent, I trust it because of what it **can't** do, and because it's only around for one job.
 
-CAO is honest about where those limits are enforced. On Claude Code (and Kiro) the tool list is **hard**: the CLI refuses tools outside it. On Codex it's **advisory**: Codex is told the list but not stopped. And none of this is an operating-system boundary. An ephemeral agent runs as the same user I do, so one with a shell or write access can call CAO's HTTP API or edit `settings.json`. These limits bind through CAO's own tools only. The docs have a plain [honesty statement](https://github.com/awslabs/cli-agent-orchestrator/blob/main/docs/ephemeral-agents.md#honesty-statement) listing what is and isn't promised. I'd rather know that than guess.
+CAO is honest about where those limits are enforced. On Claude Code (and Kiro) the tool list is **hard**: the CLI refuses tools outside it. On Codex it's **advisory**: Codex is told the list but not stopped. And none of this is an operating-system boundary. An ephemeral agent runs as the same user I do, so one with a shell or write access can call CAO's HTTP API or edit `settings.json`. CAO's create, launch and delegation rules hold only through its MCP tools; a shell can call the HTTP API directly. The docs have a plain [honesty statement](https://github.com/awslabs/cli-agent-orchestrator/blob/main/docs/ephemeral-agents.md#honesty-statement) listing what is and isn't promised. I'd rather know that than guess.
 
 ## Sized to the job
 
@@ -91,7 +91,7 @@ Every one of them was written by the conductor for one job. I designed none of t
 
 One pull request shows the pattern best. A change to CAO's Web UI went through **eight fresh agents**: one rebuilt the change on a fresh branch from main, an independent reviewer reviewed it, a fixer fixed what the review found, a re-reviewer checked the fix, a second fixer tidied the nits, two publishers pushed the branch and opened the pull request (each only after I tapped "yes" on my phone), and a third fixer picked up the next round. The reviewers ran on Claude Code with a large model and high effort. The fixers ran on Codex. No agent reviewed its own work, because no agent lived long enough to have "its own" work.
 
-![You set the limits once. The conductor writes one agent per job, launches it once, checks its answer, and the agent is then removed; only an audit record stays](./ephemeral-lifecycle.svg)
+![You set the limits once. The conductor writes one agent per job, launches it once, checks its answer, and then a handoff worker is removed on success, an assign worker when the conductor deletes its terminal; an audit record stays](./ephemeral-lifecycle.svg)
 
 The publishers deserve a note. The rule that nothing reaches GitHub without my yes belongs to my setup, not to CAO. Usually that's a tap on my phone; for routine fix pushes and merging main into my own pull requests, it's a standing OK I gave in advance (3 of the 13 publishers). On its own, any ephemeral agent with a shell, and every Codex one, could push with whatever GitHub credentials its user holds. So my agents only get a read-only GitHub login, and a separate account that can't act without my yes does the writing. Ephemeral agents just make the rule easy to keep: the publisher exists for one push, after one yes.
 
