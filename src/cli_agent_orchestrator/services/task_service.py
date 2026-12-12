@@ -15,6 +15,7 @@ from cli_agent_orchestrator.models.task import TaskInput, WorkerReport, WorkerSt
 from cli_agent_orchestrator.services import task_events
 from cli_agent_orchestrator.services.done_checks import (
     APPROVAL_POLICY,
+    accepted_facts,
     evaluate_facts,
     read_facts,
     validate_check,
@@ -100,6 +101,10 @@ def _update(conn, task: dict, actor: str, kind: str | None, payload: dict, **cha
 def _require_owner(task: dict, actor: str, channel: str = "api") -> None:
     if actor != task["owner"] and (APPROVAL_POLICY != "owner_or_cli" or channel != "cli"):
         raise PermissionError("only the owner or host CLI may change this task")
+
+
+def _provenance(channel: str) -> dict:
+    return {"channel": "cli", "trust": ACCEPTANCE_TRUST_WITHOUT_AUTH} if channel == "cli" else {}
 
 
 def _require_version(task: dict, version: int | None) -> None:
@@ -188,7 +193,12 @@ def approve(
             task,
             actor,
             "task.approved",
-            {"check_hash": check_hash, "state": state},
+            {
+                "check_hash": check_hash,
+                "state": state,
+                "approved_by": actor,
+                **_provenance(channel),
+            },
             state=state,
             done_check=check,
             check_hash=check_hash,
@@ -225,7 +235,7 @@ def request_check_change(task_id: str, *, actor: str, check: dict, channel: str 
     with _db(write=True) as conn:
         task = _get(conn, task_id)
         _require_owner(task, actor, channel)
-        if task["state"] == "draft":
+        if task["state"] in {"draft", "done", "cancelled"}:
             raise ValueError("no approved check to change")
         requested_hash = validate_check(check, task["working_directory"])
         return _update(
@@ -293,12 +303,26 @@ def report_status(
 
 
 def evaluate(task_id: str, *, actor: str) -> dict:
+    with _db() as conn:
+        original = _get(conn, task_id)
+    if original["state"] != "assigned" or (
+        actor != original["assignee"] and actor != original["owner"]
+    ):
+        raise PermissionError("only the owner or assigned worker may evaluate an assigned task")
+    try:
+        artifact_facts = read_facts(
+            original["done_check"], original["working_directory"], None, task_id
+        )
+    except Exception:
+        artifact_facts = None
     with _db(write=True) as conn:
         task = _get(conn, task_id)
+        if task["version"] != original["version"] or task["state"] != original["state"]:
+            raise ValueError("stale task version")
         if task["state"] != "assigned" or (actor != task["assignee"] and actor != task["owner"]):
             raise PermissionError("only the owner or assigned worker may evaluate an assigned task")
         try:
-            facts = read_facts(task["done_check"], task["working_directory"], conn, task_id)
+            facts = accepted_facts(task["done_check"], artifact_facts, conn, task_id)
             result = evaluate_facts(task["done_check"], facts)
         except Exception:
             facts, result = None, "unknown"
@@ -365,7 +389,14 @@ def _finish(task_id: str, *, actor: str, target: str, channel: str = "api") -> d
             or task["state"] == target
         ):
             raise ValueError("invalid task transition")
-        return _update(conn, task, actor, "task." + target, {"state": target}, state=target)
+        return _update(
+            conn,
+            task,
+            actor,
+            "task." + target,
+            {"state": target, **_provenance(channel)},
+            state=target,
+        )
 
 
 def hold(task_id: str, *, actor: str, channel: str = "api") -> dict:
@@ -385,17 +416,24 @@ def accept(task_id: str, *, actor: str, channel: str) -> dict:
             raise ValueError("task not open for acceptance")
         who = actor
         now = _now()
-        conn.execute(
+        inserted = conn.execute(
             "INSERT OR IGNORE INTO task_acceptances VALUES (?,?,?,?,?)",
             (task_id, who, channel, ACCEPTANCE_TRUST_WITHOUT_AUTH, now),
         )
-        task_events.record(
-            conn,
-            "task.accepted",
-            task_id,
-            actor,
-            {"channel": channel, "trust": ACCEPTANCE_TRUST_WITHOUT_AUTH},
-        )
+        if inserted.rowcount:
+            task_events.record(
+                conn,
+                "task.accepted",
+                task_id,
+                actor,
+                {"channel": channel, "trust": ACCEPTANCE_TRUST_WITHOUT_AUTH},
+            )
+        else:
+            row = conn.execute(
+                "SELECT created_at FROM task_acceptances WHERE task_id=? AND who=? AND channel=?",
+                (task_id, who, channel),
+            ).fetchone()
+            now = row[0]
         return {
             "who": who,
             "channel": channel,

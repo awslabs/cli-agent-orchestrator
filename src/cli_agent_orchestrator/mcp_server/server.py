@@ -32,6 +32,7 @@ from cli_agent_orchestrator.mcp_server import utils as mcp_utils
 from cli_agent_orchestrator.mcp_server.models import HandoffResult
 from cli_agent_orchestrator.mcp_server.utils import _auth_headers_for
 from cli_agent_orchestrator.models.memory import mcp_recall_wire_dict
+from cli_agent_orchestrator.models.task import WorkerStatus
 from cli_agent_orchestrator.models.terminal import TerminalStatus
 from cli_agent_orchestrator.models.workflow_runtime import ReturnAck, parse_decision
 from cli_agent_orchestrator.security.mcp_tool_gate import (
@@ -836,7 +837,7 @@ if is_tasks_enabled():
 
     @mcp.tool()
     async def task_report_status(
-        task_id: str, worker_status: str, evidence: Optional[List[str]] = None
+        task_id: str, worker_status: WorkerStatus, evidence: Optional[List[str]] = None
     ) -> Dict[str, Any]:
         """Assignee reports working, blocked, needs_input or reported_done; only the evaluator can mark done."""
         caller = _current_terminal_id()
@@ -858,17 +859,38 @@ if is_tasks_enabled():
 
         @mcp.tool(name="assign", description=_assign_description)
         async def assign_task(  # type: ignore[misc]
-            agent_profile: str,
-            message: str,
-            task_id: Optional[str] = None,
-            working_directory: Optional[str] = None,
-            engine: Optional[str] = None,
-            model: Optional[str] = None,
-            use_worktree: bool = False,
-            target_host: Optional[str] = None,
-            description: Optional[str] = None,
-            expect_callback: bool = True,
-            memory: Optional[Dict[str, Any]] = None,
+            agent_profile: str = Field(
+                description='The agent profile for the worker agent (e.g., "developer", "analyst")'
+            ),
+            message: str = Field(description=_assign_message_field_desc),
+            task_id: Optional[str] = Field(
+                default=None, description="Optional ready task to link to this worker."
+            ),
+            memory: Optional[Dict[str, Any]] = Field(
+                default=None,
+                description="Optional worker memory briefing (keys, query, access); requires memory.briefing.enabled",
+            ),
+            working_directory: Optional[str] = Field(
+                default=None,
+                description="Optional working directory where the agent should execute",
+            ),
+            engine: Optional[str] = Field(
+                default=None,
+                description="Explicit Kiro engine for the worker (v2 or v3; kas is an alias of v3)",
+            ),
+            model: Optional[str] = Field(default=None, description=_model_field_desc),
+            use_worktree: bool = Field(
+                default=False,
+                description="If true, provision an isolated git worktree for this worker instead of sharing the supervisor's working directory. At teardown (delete_terminal), the checkout's working-tree contents are always discarded, but the branch is only deleted if it has no unmerged commits -- commit AND merge/push results before deleting the worker if you need them kept. Requires the resolved working directory to be inside a git repository.",
+            ),
+            target_host: Optional[str] = Field(default=None, description=_target_host_field_desc),
+            description: Annotated[
+                Optional[str],
+                Field(
+                    description="Optional operator-facing description of the child responsibility (64 Unicode code points; truncated on creation)"
+                ),
+            ] = None,
+            expect_callback: bool = Field(default=True, description=_expect_callback_field_desc),
         ) -> Dict[str, Any]:
             denied = _tool_denied_reason("assign")
             if denied:
@@ -882,7 +904,7 @@ if is_tasks_enabled():
                 use_worktree=use_worktree,
                 target_host=target_host,
                 description=description,
-                expect_callback=expect_callback,
+                expect_callback=expect_callback is not False,
                 memory=_memory_pack_arg(memory),
                 task_id=task_id,
             )
@@ -891,16 +913,34 @@ if is_tasks_enabled():
 
         @mcp.tool(name="assign", description=_assign_description)
         async def assign_task(  # type: ignore[misc]
-            agent_profile: str,
-            message: str,
-            task_id: Optional[str] = None,
-            engine: Optional[str] = None,
-            model: Optional[str] = None,
-            use_worktree: bool = False,
-            target_host: Optional[str] = None,
-            description: Optional[str] = None,
-            expect_callback: bool = True,
-            memory: Optional[Dict[str, Any]] = None,
+            agent_profile: str = Field(
+                description='The agent profile for the worker agent (e.g., "developer", "analyst")'
+            ),
+            message: str = Field(description=_assign_message_field_desc),
+            task_id: Optional[str] = Field(
+                default=None, description="Optional ready task to link to this worker."
+            ),
+            memory: Optional[Dict[str, Any]] = Field(
+                default=None,
+                description="Optional worker memory briefing (keys, query, access); requires memory.briefing.enabled",
+            ),
+            engine: Optional[str] = Field(
+                default=None,
+                description="Explicit Kiro engine for the worker (v2 or v3; kas is an alias of v3)",
+            ),
+            model: Optional[str] = Field(default=None, description=_model_field_desc),
+            use_worktree: bool = Field(
+                default=False,
+                description="If true, provision an isolated git worktree for this worker instead of sharing the supervisor's working directory. At teardown (delete_terminal), the checkout's working-tree contents are always discarded, but the branch is only deleted if it has no unmerged commits -- commit AND merge/push results before deleting the worker if you need them kept. Requires the supervisor's current directory to be inside a git repository.",
+            ),
+            target_host: Optional[str] = Field(default=None, description=_target_host_field_desc),
+            description: Annotated[
+                Optional[str],
+                Field(
+                    description="Optional operator-facing description of the child responsibility (64 Unicode code points; truncated on creation)"
+                ),
+            ] = None,
+            expect_callback: bool = Field(default=True, description=_expect_callback_field_desc),
         ) -> Dict[str, Any]:
             denied = _tool_denied_reason("assign")
             if denied:
@@ -914,7 +954,7 @@ if is_tasks_enabled():
                 use_worktree=use_worktree,
                 target_host=target_host,
                 description=description,
-                expect_callback=expect_callback,
+                expect_callback=expect_callback is not False,
                 memory=_memory_pack_arg(memory),
                 task_id=task_id,
             )

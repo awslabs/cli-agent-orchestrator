@@ -1,7 +1,8 @@
-"""Host-only task actions. Acceptance is advisory until authentication exists."""
+"""Local task actions; same-user callers, including agents, can invoke this CLI."""
 
-import getpass
 import json
+import os
+import pwd
 
 import click
 
@@ -11,9 +12,20 @@ from cli_agent_orchestrator.services.settings_service import is_tasks_enabled
 
 @click.group()
 def task() -> None:
-    """Inspect tasks and perform host-CLI-only task actions."""
+    """Inspect tasks and perform advisory CLI actions (same-user agents can invoke them)."""
     if not is_tasks_enabled():
         raise click.ClickException("tasks.enabled must be true")
+    from cli_agent_orchestrator.clients.database import init_db
+
+    init_db()
+
+
+def _user_actor() -> str:
+    if "CAO_TERMINAL_ID" in os.environ:
+        raise click.ClickException(
+            "cao task write commands are for the user, not for agents inside CAO terminals"
+        )
+    return pwd.getpwuid(os.getuid()).pw_name
 
 
 def _render(action):
@@ -45,27 +57,25 @@ def approve(task_id: str, check: str) -> None:
         spec = json.loads(check)
     except json.JSONDecodeError as exc:
         raise click.ClickException("invalid check JSON") from exc
-    _render(
-        lambda: task_service.approve(task_id, actor=getpass.getuser(), check=spec, channel="cli")
-    )
+    _render(lambda: task_service.approve(task_id, actor=_user_actor(), check=spec, channel="cli"))
 
 
 @task.command()
 @click.argument("task_id")
 def accept(task_id: str) -> None:
-    """Record local advisory acceptance (not available via HTTP or MCP)."""
-    _render(lambda: task_service.accept(task_id, actor=getpass.getuser(), channel="cli"))
+    """Record advisory acceptance; same-user agents may invoke this CLI."""
+    _render(lambda: task_service.accept(task_id, actor=_user_actor(), channel="cli"))
 
 
 @task.command()
 @click.argument("task_id")
 def hold(task_id: str) -> None:
     """Hold a non-final task."""
-    _render(lambda: task_service.hold(task_id, actor=getpass.getuser(), channel="cli"))
+    _render(lambda: task_service.hold(task_id, actor=_user_actor(), channel="cli"))
 
 
 @task.command()
 @click.argument("task_id")
 def cancel(task_id: str) -> None:
     """Cancel a non-final task."""
-    _render(lambda: task_service.cancel(task_id, actor=getpass.getuser(), channel="cli"))
+    _render(lambda: task_service.cancel(task_id, actor=_user_actor(), channel="cli"))

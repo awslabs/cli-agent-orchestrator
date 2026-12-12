@@ -2,10 +2,13 @@
 
 import hashlib
 import json
+import os
+import stat
 from pathlib import Path
 
 MAX_DEPTH = 3
 MAX_LEAVES = 16
+MAX_ARTIFACT_BYTES = 64 * 1024 * 1024
 CORE_KINDS = frozenset({"artifact_present@1", "person_accepted@1"})
 PERSON_ACCEPTANCE_CHANNEL = "cli"
 APPROVAL_POLICY = "owner_or_cli"
@@ -85,6 +88,8 @@ def read_facts(spec: dict, working_directory: str | Path, conn, task_id: str):
             for child in next(iter(spec.values()))
         ]
     if spec["kind"] == "person_accepted@1":
+        if conn is None:
+            return None
         row = conn.execute(
             "SELECT who, channel, trust, created_at FROM task_acceptances WHERE task_id=? AND who=?",
             (task_id, spec["who"]),
@@ -96,17 +101,34 @@ def read_facts(spec: dict, working_directory: str | Path, conn, task_id: str):
         )
     try:
         path = _contained(spec["path"], Path(working_directory))
-        if not path.is_file():
+        if not path.exists():
             return {"exists": False}
         digest = hashlib.sha256()
         size = 0
-        with path.open("rb") as artifact:
+        descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(descriptor, "rb") as artifact:
+            details = os.fstat(artifact.fileno())
+            if not stat.S_ISREG(details.st_mode) or details.st_size > MAX_ARTIFACT_BYTES:
+                return None
             for chunk in iter(lambda: artifact.read(65536), b""):
                 size += len(chunk)
+                if size > MAX_ARTIFACT_BYTES:
+                    return None
                 digest.update(chunk)
         return {"exists": True, "size": size, "sha256": digest.hexdigest()}
     except (OSError, ValueError):
         return None
+
+
+def accepted_facts(spec: dict, facts, conn, task_id: str):
+    if "all" in spec or "any" in spec:
+        return [
+            accepted_facts(child, fact, conn, task_id)
+            for child, fact in zip(next(iter(spec.values())), facts)
+        ]
+    if spec["kind"] == "person_accepted@1":
+        return read_facts(spec, ".", conn, task_id)
+    return facts
 
 
 def evaluate_facts(spec: dict, facts) -> str:

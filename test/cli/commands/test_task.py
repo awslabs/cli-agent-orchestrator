@@ -21,11 +21,14 @@ def cli_home(tmp_path, monkeypatch):
     monkeypatch.setattr(constants, "DATABASE_FILE", tmp_path / "tasks.db")
     task_service.migrate()
     monkeypatch.setattr(task_cli, "is_tasks_enabled", lambda: True)
-    monkeypatch.setattr(task_cli.getpass, "getuser", lambda: "owner")
+    monkeypatch.setattr(task_cli.pwd, "getpwuid", lambda uid: SimpleNamespace(pw_name="owner"))
+    monkeypatch.delenv("CAO_TERMINAL_ID", raising=False)
     return tmp_path
 
 
-def test_existing_cli_exposes_task_subcommand():
+def test_existing_cli_exposes_task_subcommand(cli_home, monkeypatch):
+    monkeypatch.setenv("CAO_HOME_DIR", str(cli_home))
+    (cli_home / "settings.json").write_text('{"tasks":{"enabled":true}}')
     assert "task" in cli.list_commands(click.Context(cli))
 
 
@@ -143,16 +146,12 @@ def test_cli_uses_os_identity_and_marks_write_history_advisory(cli_home, monkeyp
         entries = connection.execute(
             "SELECT actor,kind,payload FROM task_events WHERE kind IN ('task.approved','task.held','task.cancelled') ORDER BY rowid"
         ).fetchall()
-    assert [kind for _, kind, _ in entries] == [
-        "task.approved", "task.held", "task.cancelled"
-    ]
+    assert [kind for _, kind, _ in entries] == ["task.approved", "task.held", "task.cancelled"]
     assert all(actor == "real-owner" for actor, _, _ in entries)
     assert all(json.loads(payload)["channel"] == "cli" for _, _, payload in entries)
     assert all(json.loads(payload)["trust"] == "advisory" for _, _, payload in entries)
 
 
 def test_task_not_in_root_help_with_setting_off(cli_home, monkeypatch):
-    from cli_agent_orchestrator.services import settings_service
-
-    monkeypatch.setattr(settings_service, "is_tasks_enabled", lambda: False)
+    monkeypatch.setenv("CAO_HOME_DIR", str(cli_home))
     assert "task" not in cli.list_commands(click.Context(cli))

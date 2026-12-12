@@ -1,7 +1,9 @@
 """Closed, deterministic, fail-closed completion checks."""
 
 import hashlib
+import os
 import sqlite3
+from pathlib import Path
 
 import pytest
 
@@ -63,14 +65,14 @@ def test_all_and_any_have_explicit_three_valued_truth_tables(left, right, all_re
 
 def test_reader_failure_is_unknown_and_never_satisfies_check(tmp_path, monkeypatch):
     (tmp_path / "result.txt").write_text("ready")
-    original_open = type(tmp_path).open
+    original_open = os.open
 
     def unreadable(path, *args, **kwargs):
-        if path.name == "result.txt":
+        if Path(path).name == "result.txt":
             raise OSError("unreadable artifact")
         return original_open(path, *args, **kwargs)
 
-    monkeypatch.setattr(type(tmp_path), "open", unreadable)
+    monkeypatch.setattr(os, "open", unreadable)
     with closing_transaction(sqlite3.connect(":memory:")) as connection:
         facts = read_facts(ARTIFACT, tmp_path, connection, "task-id")
     assert facts is None
