@@ -2,7 +2,10 @@
 
 from test.services.test_ephemeral_service import create_store  # noqa: F401
 
+import pytest
+
 from cli_agent_orchestrator.clients import database
+from cli_agent_orchestrator.constants import SCRIPT_LINT_MAX_SOURCE_CHARS
 from cli_agent_orchestrator.services import ephemeral_service
 
 
@@ -41,3 +44,15 @@ def test_static_specs_auto_reports_policy_fallback(create_store):
         "ephemeral('log_triage', brief='Read logs', model_tier='auto')"
     )
     assert findings[0]["auto"]["model_tier"] == "small"
+
+
+def test_static_specs_reject_oversized_source_before_parse(create_store, monkeypatch):
+    assert callable(getattr(ephemeral_service, "validate_static_specs", None))
+
+    def unexpected_parse(source):
+        pytest.fail("oversized source must not reach ast.parse")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(ephemeral_service.ast, "parse", unexpected_parse)
+        findings = ephemeral_service.validate_static_specs("x" * (SCRIPT_LINT_MAX_SOURCE_CHARS + 1))
+    assert findings == [{"line": 1, "status": "launch_validation", "rule": "source_too_large"}]
