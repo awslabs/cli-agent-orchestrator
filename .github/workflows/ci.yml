@@ -529,9 +529,6 @@ jobs:
       - name: Install dependencies
         run: uv sync --locked --all-extras --dev
 
-      - name: Check agent setup guides
-        run: make check-setup-guides
-
       - name: Check code formatting with black
         run: uv run black --check src/ test/ examples/showcases/robotics/cross-zone-transport/ examples/showcases/robotics/hierarchical-factory/ examples/basics/skills/ examples/ui/ag-ui/cao-dojo/tools/ .github/pr-review/
 
@@ -569,6 +566,9 @@ jobs:
         # difference between a gate and a decoration, and
         # test/scripts/test_mypy_ratchet.py asserts it stays absent.
         run: uv run python scripts/mypy_ratchet.py
+
+      - name: Check agent setup guides
+        run: make check-setup-guides
 
   ag-ui-demo:
     name: AG-UI demo (shift-left recording)
