@@ -186,7 +186,7 @@ from cli_agent_orchestrator.services.settings_service import _load_or_raise
 
 data = _load_or_raise()
 known = set(ConfigService.list_all())
-map_roots = {"agents.dirs", "agents.roles", "roles", "memory.vault", "memory.injection.budget_chars", "session_labels", "model_tiers", "decisions.deciders", "decisions.match.models"}
+map_roots = {"agents.dirs", "agents.roles", "agent_dirs", "roles", "memory.vault", "memory.injection.budget_chars", "session_labels", "model_tiers", "decisions.deciders", "decisions.match.models"}
 
 def leaf_paths(value, prefix=""):
     if prefix in map_roots:
@@ -218,7 +218,7 @@ known.update({
     "memory.workflow_journal_retention_days", "memory.workflow_journal_retention_count",
     "skills.projection_mode", "skills.extra_dirs", "agents.disabled_dirs",
     "agents.extra_dirs", "workflow.require_approval", "server.max_terminals",
-    "agent_dirs", "disabled_agent_dirs", "extra_agent_dirs", "extra_skill_dirs",
+    "disabled_agent_dirs", "extra_agent_dirs", "extra_skill_dirs",
 })
 known.update({
     "kiro.v3_allow_unverified_versions", "kiro.v3_admission",
@@ -262,7 +262,7 @@ real server. `_load_or_raise` is CAO's strict file loader; `list_all` is the
 resolved-key catalog, augmented with the supported keys of
 `settings_service.set_memory_setting` and its other `set_*` writers, plus
 documented operator-only keys. This is a curated check, not an exhaustive
-settings schema. Named maps such as `session_labels.*`, `agents.roles.*`,
+settings schema. Named maps such as `agent_dirs.*`, `session_labels.*`, `agents.roles.*`,
 `memory.vault.*`, `model_tiers.*`, `decisions.deciders.*` and
 `decisions.match.models.*` accept user-defined descendants. Report unknown
 paths to the user and stop; **never remove an unknown path on the user's behalf**. An
