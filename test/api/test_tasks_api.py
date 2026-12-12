@@ -63,7 +63,7 @@ def test_existing_terminal_end_calls_task_release_once(monkeypatch):
     assert calls == ["worker"]
 
 
-def test_terminal_release_failure_never_interrupts_teardown(monkeypatch):
+def test_terminal_release_failure_never_interrupts_teardown(monkeypatch, caplog):
     from cli_agent_orchestrator.clients import database
 
     def delete_row(terminal_id, **kwargs):
@@ -86,6 +86,8 @@ def test_terminal_release_failure_never_interrupts_teardown(monkeypatch):
 
     monkeypatch.setattr(task_service, "terminal_ended", fail_release)
     assert terminal_service.delete_terminal_row("worker", None, end_reason="deleted") is True
+    assert "Task release failed for terminal worker: RuntimeError" in caplog.text
+    assert "database unavailable" not in caplog.text
 
 
 def test_startup_sweep_releases_orphaned_assignee_once(tmp_path, monkeypatch):
