@@ -4074,6 +4074,16 @@ def delete_terminals_by_session(tmux_session: str, *, end_reason: str) -> int:
         _delete_kept_rows(db, ids)
         db.commit()
     if ids:
+        from cli_agent_orchestrator.services.event_store import emit, maybe_emit_session_ended
+
+        for terminal_id in ids:
+            emit(
+                "terminal.ended",
+                subject_type="terminal",
+                subject_id=terminal_id,
+                payload={"reason": end_reason},
+            )
+        maybe_emit_session_ended(tmux_session, existed=True)
         _finalize_launch_records_best_effort(ids, end_reason)
     return deleted
 

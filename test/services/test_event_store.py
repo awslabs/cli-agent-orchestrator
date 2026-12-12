@@ -52,6 +52,26 @@ def test_sweep_extreme_retention_still_enforces_row_limit(tmp_path, monkeypatch)
     assert event_store.sweep(retention_days=10**12, retention_max_rows=2) >= 1
 
 
+def test_retention_row_setting_fits_sqlite_integer(tmp_path, monkeypatch):
+    from cli_agent_orchestrator.services import event_store, settings_service
+
+    monkeypatch.setattr(event_store, "DATABASE_FILE", tmp_path / "overflow.sqlite")
+    monkeypatch.setattr(
+        settings_service, "_load", lambda: {"events": {"retention_max_rows": 2**64}}
+    )
+    monkeypatch.delenv("CAO_EVENTS_RETENTION_MAX_ROWS", raising=False)
+    settings = settings_service.get_event_settings()
+    assert settings["retention_max_rows"] == 2**63 - 1
+    event_store.append("session.created", payload={})
+    assert (
+        event_store.sweep(
+            retention_days=settings["retention_days"],
+            retention_max_rows=settings["retention_max_rows"],
+        )
+        == 0
+    )
+
+
 def test_event_settings_precedence_and_invalid_overrides(monkeypatch, caplog):
     from cli_agent_orchestrator.services import settings_service
 

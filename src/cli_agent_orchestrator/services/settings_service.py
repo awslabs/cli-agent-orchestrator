@@ -592,7 +592,9 @@ def get_event_settings() -> Dict[str, Any]:
                 try:
                     parsed = int(value)
                     if parsed > 0 and str(value) == str(parsed):
-                        result[key] = parsed
+                        result[key] = (
+                            min(parsed, 2**63 - 1) if key == "retention_max_rows" else parsed
+                        )
                         break
                 except (ValueError, TypeError):
                     pass

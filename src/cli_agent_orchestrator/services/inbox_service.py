@@ -140,6 +140,9 @@ def _record_failure(message_id: int, reason: str, *, may_retry: bool = False) ->
         return record_delivery_failure(message_id, reason)
     except Exception as exc:  # noqa: BLE001 - delivery status must still be set
         logger.warning(f"Could not record the failed attempt for message {message_id}: {exc}")
+        from cli_agent_orchestrator.services.event_store import count_gap
+
+        count_gap()
         return INBOX_MAX_DELIVERY_ATTEMPTS
 
 

@@ -59,10 +59,75 @@ def test_failed_attempts_distinguish_retry_and_final(lifecycle_db):
     database.record_delivery_failure(message.id, "private error", final=False)
     database.record_delivery_failure(message.id, "private error", final=True)
     failures = [
-        event for event in event_store.read()["events"] if event["kind"] == "message.failed"
+        event
+        for event in event_store.read()["events"]
+        if event["kind"] == "message.failed" and event["subject_id"] == str(message.id)
     ]
     assert [event["payload"]["final"] for event in failures] == [False, True]
     assert all("private error" not in str(event) for event in failures)
+
+
+def test_session_bulk_delete_emits_ended_events(lifecycle_db):
+    assert database.delete_terminals_by_session("cao-test", end_reason="session_teardown") == 2
+    assert database.delete_terminals_by_session("cao-test", end_reason="session_teardown") == 0
+    events = event_store.read()["events"]
+    ended = [event for event in events if event["kind"] == "terminal.ended"]
+    assert sorted((event["subject_id"], event["payload"]["reason"]) for event in ended) == [
+        ("caller", "session_teardown"),
+        ("worker", "session_teardown"),
+    ]
+    assert [event["kind"] for event in events].count("session.ended") == 1
+
+
+def test_delivery_failure_bookkeeping_error_counts_gap(lifecycle_db, monkeypatch):
+    from cli_agent_orchestrator.services import inbox_service
+
+    def fail_write(*_args, **_kwargs):
+        raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr(inbox_service, "record_delivery_failure", fail_write)
+    message = database.create_inbox_message("caller", "worker", "task")
+    assert (
+        inbox_service._record_failure(message.id, "failed")
+        == inbox_service.INBOX_MAX_DELIVERY_ATTEMPTS
+    )
+    event_store.emit("session.created", subject_type="session", subject_id="next", payload={})
+    assert [event["kind"] for event in event_store.read()["events"]][-2:] == [
+        "store.gap",
+        "session.created",
+    ]
+
+
+@pytest.mark.parametrize("reported", [False, True])
+def test_delivery_retry_and_final_flags(lifecycle_db, monkeypatch, reported):
+    from cli_agent_orchestrator.backends.base import InputNotSentError
+    from cli_agent_orchestrator.models.terminal import TerminalStatus
+    from cli_agent_orchestrator.services import inbox_service
+
+    monkeypatch.setattr(inbox_service, "INBOX_SUBMIT_CONFIRMATION", False)
+    monkeypatch.setattr(
+        inbox_service.status_monitor, "get_status", lambda _terminal: TerminalStatus.IDLE
+    )
+
+    def fail_dispatch(*_args, **_kwargs):
+        raise InputNotSentError("missing pane")
+
+    monkeypatch.setattr(inbox_service.terminal_service, "dispatch_input", fail_dispatch)
+    message = database.create_inbox_message("caller", "worker", "task")
+    service = inbox_service.InboxService()
+    if reported:
+        service.deliver_pending("worker", report_to_sender=message.id)
+        expected = [True]
+    else:
+        for _attempt in range(inbox_service.INBOX_MAX_DELIVERY_ATTEMPTS):
+            service.deliver_pending("worker")
+        expected = [False] * (inbox_service.INBOX_MAX_DELIVERY_ATTEMPTS - 1) + [True]
+    failures = [
+        event
+        for event in event_store.read()["events"]
+        if event["kind"] == "message.failed" and event["subject_id"] == str(message.id)
+    ]
+    assert [event["payload"]["final"] for event in failures] == expected
 
 
 def test_orphaned_pending_message_has_final_failure(lifecycle_db):
