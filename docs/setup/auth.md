@@ -114,8 +114,10 @@ local secret in IdP mode: it would not pass the IdP signature check.
 > with the user's OK. Never terminate a process merely because its name
 > matches `cao-server`.
 
-**What you may check yourself:** `/health` returns `200`, and the server's
-process start time is after the change. This **does not** prove auth is on;
+**What you may check yourself:** `/health` returns `200`. Use the PID from
+[Find the server's Python](snippets.md#find-the-servers-python) to run
+`ps -o lstart= -p "$PID"` and confirm its start time is after the change.
+This **does not** prove auth is on;
 step 5 does. If the server did not restart, stop rather than testing the old
 instance.
 
@@ -141,20 +143,33 @@ environment, not the server's access controls.
 
 For an actual in-pane check, start a *new* supervised session only with the
 user's OK (substitute a profile that already has `cao-mcp-server`, their
-installed provider and a fresh session name):
+installed provider and a fresh session name). Check `cao session list`
+first; if that session name exists, choose another before launching:
 
 ```bash
+cao session list
 cao launch --agents <installed-supervisor-profile> --provider <installed-provider> --headless --session-name <auth-smoke-session>
+cao session send cao-<auth-smoke-session> "Call the workflow_list tool from cao-mcp-server and reply with only its ok value and the number of runs."
 ```
 
-Then ask its `cao-mcp-server` to call the read-only `workflow_list` MCP tool.
 On a real-credential-free scratch rehearsal only, use `mock_cli` as the provider.
-Do not print terminal output or a process environment to verify a credential.
+Do not print a process environment or credential-bearing terminal output.
 
 **What you should see:** `workflow_list` returns `ok: true` and a `runs`
 array, even when empty. `ok: false` or 401 means that pane's MCP process
 does not have an authorized token: stop and correct its environment with the
 user. Successful CLI reads alone do not establish that in-pane MCP works.
+With the user's OK, stop **only the newly launched smoke session** and check
+that it is no longer listed:
+
+```bash
+cao shutdown --session cao-<auth-smoke-session>
+cao session list
+```
+
+`mock_cli` can rehearse delivery of the `session send` command, but cannot
+prove that a real provider-side MCP host forwards the token. Leave that
+verification pending until the real-provider run succeeds.
 
 ## 6. The user checks the Web UI
 
@@ -168,16 +183,14 @@ user. Successful CLI reads alone do not establish that in-pane MCP works.
 Web UI's underlying API route without showing the response or token:
 
 ```bash
-curl --config - -sS -o /dev/null -w '%{http_code}\n' "http://127.0.0.1:${CAO_API_PORT:-9889}/sessions" <<EOF
-header = "Authorization: Bearer ${CAO_AUTH_LOCAL_TOKEN}"
-EOF
+printf 'header = "Authorization: Bearer %s"\n' "$CAO_AUTH_LOCAL_TOKEN" | curl --config - -sS -o /dev/null -w '%{http_code}\n' "http://127.0.0.1:${CAO_API_PORT:-9889}/sessions"
 ```
 
 **What you should see:** `200`. This proves the API accepts the bearer but
 **not** that a browser saved it or that a WebSocket attached; leave those
 checks pending until the user confirms them. Standard `curl -H` arguments
 would expose the bearer in process listings; this form passes the header on
-stdin instead. URL fragments are also supported
+stdin from shell-builtin `printf`, without a temporary heredoc file. URL fragments are also supported
 by CAO but this guide avoids putting credentials into URLs entirely.
 
 ## 7. Review network allowlists
@@ -202,7 +215,15 @@ server variable needs step 4's approved restart and step 5's checks again.
 
 ## 8. Undo
 
-Only with the user's explicit OK, they remove the token from their service
+Only with the user's explicit OK, stop the step-5 smoke session if it is
+still running (and only if you launched it), then check that it is gone:
+
+```bash
+cao shutdown --session cao-<auth-smoke-session>
+cao session list
+```
+
+The user removes the token from their service
 manager, clients and browser tab; revoke/rotate it if it may have reached an
 untrusted pane. They reverse any allowlist extensions, then restart with the
 same guarded procedure in step 4. Restoring the settings backup from step 1
@@ -226,8 +247,8 @@ security downgrade: report it explicitly and do not undo without consent.
 **Can the agent do the whole thing?** No: only the user provisions credentials,
 restarts shared processes and enters a browser token.
 
-**What leaves this machine?** IdP mode sends a token to the selected IdP for
-JWKS verification; a remote browser/API client sends a bearer to this server.
+**What leaves this machine?** IdP mode fetches the IdP's public signing keys
+(JWKS); tokens are verified locally. A remote browser/API client sends a bearer to this server.
 Any process inside a pane can read its inherited local token.
 
 ## Report to the user
