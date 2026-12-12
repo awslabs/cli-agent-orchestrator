@@ -14,6 +14,7 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
+import cao_workflow
 from cli_agent_orchestrator.api.main import app, run_agent_step
 from cli_agent_orchestrator.clients import database
 from cli_agent_orchestrator.clients.database import (
@@ -37,7 +38,10 @@ def live_step(tmp_path, monkeypatch):
     _migrate_workflow_run_step()
     before = dict(workflow_service.run_registry)
     _register_run("ephemeral-run", spec_snapshot=_guarded_snapshot())
-    yield {**BODY, "env_vars": _env("ephemeral-run")}
+    declared = cao_workflow.ephemeral(
+        "log_triage", brief="Inspect the build log.", tools=["fs_read"]
+    )
+    yield {**BODY, "agent_spec": declared.as_spec(), "env_vars": _env("ephemeral-run")}
     workflow_service.run_registry.clear()
     workflow_service.run_registry.update(before)
 
@@ -85,6 +89,21 @@ def test_declared_spec_rejects_per_call_model(client):
     assert response.status_code == 400, response.text
     assert response.json()["detail"]["rule"] == "model_override_not_allowed"
     launch.assert_not_awaited()
+
+
+def test_policy_refusal_precedes_row_and_terminal(client, live_step, create_store):
+    _, factory, home, _, _ = create_store
+    body = {**live_step, "agent_spec": {**live_step["agent_spec"], "tools": ["execute_bash"]}}
+    with patch("cli_agent_orchestrator.api.main.run_agent_step", new_callable=AsyncMock) as launch:
+        response = client.post(TERMINALS_RUN_STEP_ROUTE, json=body)
+    assert response.status_code == 400, response.text
+    assert set(response.json()["detail"]) == {"kind", "rule", "message"}
+    assert response.json()["detail"]["kind"] == "ephemeral_policy"
+    assert response.json()["detail"]["rule"] == "tool_exceeds_creator"
+    launch.assert_not_awaited()
+    with factory() as db:
+        assert db.query(database.EphemeralAgentModel).count() == 0
+    assert not (home / "ephemeral" / "live").exists()
 
 
 def test_agent_key_is_canonical_over_newlines():

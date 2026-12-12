@@ -57,6 +57,27 @@ def test_ephemeral_model_override_fails_before_http(script_environment, monkeypa
     assert calls == []
 
 
+def test_ephemeral_policy_http_refusal_names_kind(script_environment, monkeypatch):
+    monkeypatch.setattr(
+        cao_workflow,
+        "_post",
+        lambda *args, **kwargs: _Response(
+            status=400,
+            body=json.dumps(
+                {
+                    "detail": {
+                        "kind": "ephemeral_policy",
+                        "rule": "tool_exceeds_creator",
+                        "message": "tool ceiling refused the request",
+                    }
+                }
+            ),
+        ),
+    )
+    with pytest.raises(ShimError, match=r"\(ephemeral_policy\)"):
+        cao_workflow.run_step("claude_code", _declared(), "Do it")
+
+
 def test_sdk_closed_sets_equal_server_closed_sets():
     helper = getattr(cao_workflow, "ephemeral", None)
     assert callable(helper)
