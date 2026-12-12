@@ -1,6 +1,7 @@
 """The request boundary and replay contract for declared ephemeral workflow steps."""
 
 import hashlib
+import json
 from test.api.test_run_step_replay_branch import (
     _env,
     _guarded_snapshot,
@@ -9,7 +10,7 @@ from test.api.test_run_step_replay_branch import (
 )
 from test.decisions.test_provider_route_engine import route  # noqa: F401
 from test.fixtures.app_state import app_state_items
-from test.services.test_ephemeral_service import create_store  # noqa: F401
+from test.services.test_ephemeral_service import CALLER, create_store  # noqa: F401
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -101,6 +102,26 @@ def test_policy_refusal_precedes_row_and_terminal(client, live_step, create_stor
     with factory() as db:
         assert db.query(database.EphemeralAgentModel).count() == 0
     assert not (home / "ephemeral" / "live").exists()
+
+
+def test_run_owner_ceiling_refuses_via_route_before_staging(client, live_step, create_store):
+    _, factory, home, _, config = create_store
+    workflow_service.run_registry["ephemeral-run"].caller_id = CALLER
+    config["ephemeral"]["workflow_tool_ceiling"] = ["fs_read", "execute_bash"]
+    with factory() as db:
+        db.get(database.TerminalModel, CALLER).delegate_tools = json.dumps(["fs_read"])
+        db.commit()
+    body = {**live_step, "agent_spec": {**SPEC, "tools": ["execute_bash"]}}
+    with patch("cli_agent_orchestrator.api.main.run_agent_step", new_callable=AsyncMock) as launch:
+        response = client.post(TERMINALS_RUN_STEP_ROUTE, json=body)
+    assert response.status_code == 400, response.text
+    assert response.json()["detail"]["kind"] == "ephemeral_policy"
+    assert response.json()["detail"]["rule"] == "tool_exceeds_creator"
+    launch.assert_not_awaited()
+    with factory() as db:
+        assert db.query(database.EphemeralAgentModel).count() == 0
+    assert not (home / "ephemeral" / "live").exists()
+    assert not (home / "ephemeral" / "audit").exists()
 
 
 def test_agent_key_is_canonical_over_newlines():

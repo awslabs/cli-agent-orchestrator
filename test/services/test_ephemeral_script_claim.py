@@ -102,6 +102,23 @@ def test_script_ceiling_intersects_run_owner_even_without_caller_id(create_store
     assert not (home / "ephemeral" / "audit").exists()
 
 
+def test_unreadable_run_owner_ceiling_refuses_before_staging(create_store, monkeypatch):
+    service, factory, home, _, _ = create_store
+    record = record_step(monkeypatch)
+    record.caller_id = CALLER
+
+    def unreadable(_terminal_id):
+        raise PermissionError("cannot read owner ceiling")
+
+    monkeypatch.setattr(database, "get_terminal_metadata", unreadable)
+    with pytest.raises(service.EphemeralPolicyError) as error:
+        _create(service)
+    assert error.value.rule == "creator_unresolved"
+    with factory() as db:
+        assert db.query(database.EphemeralAgentModel).count() == 0
+    assert not (home / "ephemeral" / "live").exists()
+
+
 def test_script_claim_is_claimed_before_first_commit(create_store, monkeypatch):
     service, factory, _, _, _ = create_store
     record_step(monkeypatch)
