@@ -11,6 +11,10 @@ Design constraints:
 - entries() returns list sorted by (started_at, id) for display tiebreak.
 - Duplicate TOOL_CALL_START (same tool_call_id): no-op.
 - Unknown closer (TOOL_CALL_END/RESULT for unknown id): no-op.
+- Fallback ids for id-less message frames come from an instance-scoped monotonic
+  counter, never from the current entry count: once the retention cap saturates
+  the pre-append length is pinned at the cap, so a positional fallback would hand
+  every later id-less message the same id.
 """
 
 from __future__ import annotations
@@ -70,6 +74,11 @@ class MultiAgentSessionTimeline(AguiConstruct):
         self._seen = BoundedSeen()
         # Bounded set of tool_call_ids we have opened (to detect duplicate starts).
         self._started_ids = BoundedSeen()
+        # Monotonic counter for fallback message ids. Never derived from
+        # len(self._entries): once the retention cap saturates, _enforce_cap
+        # evicts on every append and the pre-append length stays pinned at the
+        # cap, so a positional fallback would reuse the same id forever.
+        self._message_seq = 0
 
     def handle_frame(
         self, agui_type: str, data: Dict[str, Any], event_id: Optional[str] = None
@@ -153,10 +162,21 @@ class MultiAgentSessionTimeline(AguiConstruct):
             status=new_status,
         )
 
+    def _next_message_id(self) -> str:
+        """Return the next fallback message id, never reused in this timeline.
+
+        Starts at ``"msg-0"``, matching the ids the old positional scheme produced
+        before the retention cap saturates, then keeps counting monotonically so
+        two id-less message entries can never share an id.
+        """
+        entry_id = f"msg-{self._message_seq}"
+        self._message_seq += 1
+        return entry_id
+
     def _handle_message(self, data: Dict[str, Any], event_id: Optional[str]) -> None:
         """Append a message entry. Never stores delta content."""
         metadata = data.get("metadata", {})
-        entry_id = event_id or data.get("message_id", f"msg-{len(self._entries)}")
+        entry_id = event_id or data.get("message_id") or self._next_message_id()
 
         entry = TimelineEntry(
             id=entry_id,
