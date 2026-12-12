@@ -276,6 +276,29 @@ def test_real_assign_route_replays_and_reclaims_failed_keyed_create(tmp_path, mo
         create.assert_not_called()
 
 
+@pytest.mark.parametrize("invalid_root", ["filesystem-root", "home", "outside"])
+def test_http_task_create_rejects_unbounded_workdir(tmp_path, monkeypatch, invalid_root):
+    worker_root = tmp_path / "worker"
+    worker_root.mkdir()
+    if invalid_root == "filesystem-root":
+        directory = "/"
+    elif invalid_root == "home":
+        from pathlib import Path
+
+        directory = str(Path.home())
+    else:
+        directory = str(tmp_path)
+    monkeypatch.setattr(settings_service, "is_tasks_enabled", lambda: True)
+    monkeypatch.setattr(
+        main, "get_terminal_metadata", lambda terminal_id: {"id": terminal_id, "working_directory": str(worker_root)}
+    )
+    response = TestClient(main.app, base_url="http://localhost").post(
+        "/tasks?caller_id=abcd1234",
+        json={"title": "work", "expected_output": "result", "working_directory": directory},
+    )
+    assert response.status_code == 400, response.text
+
+
 def test_host_cli_acceptance_is_advisory_without_auth(tmp_path, monkeypatch):
     from cli_agent_orchestrator.cli.commands import task as task_cli
     from cli_agent_orchestrator.services import task_service
