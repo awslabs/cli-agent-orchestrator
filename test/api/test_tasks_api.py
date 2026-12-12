@@ -4,7 +4,7 @@ import json
 import sqlite3
 import sys
 from contextlib import closing
-from types import ModuleType
+from types import ModuleType, SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
 import pytest
@@ -35,11 +35,18 @@ def test_existing_settings_default_is_off(monkeypatch):
 
 
 def test_existing_terminal_end_calls_task_release_once(monkeypatch):
+    from cli_agent_orchestrator.clients import database
+
     calls = []
     deletions = iter([True, False])
-    monkeypatch.setattr(
-        terminal_service, "db_delete_terminal", lambda *args, **kwargs: next(deletions)
-    )
+
+    def delete_row(terminal_id, **kwargs):
+        deleted = next(deletions)
+        if deleted:
+            database._release_tasks_best_effort([terminal_id])
+        return deleted
+
+    monkeypatch.setattr(terminal_service, "db_delete_terminal", delete_row)
     monkeypatch.setattr(terminal_service, "_delete_deferred_failure_fallback", lambda *args: None)
     monkeypatch.setattr(
         terminal_service, "_delete_deferred_init_complete_fallback", lambda *args: None
@@ -57,9 +64,17 @@ def test_existing_terminal_end_calls_task_release_once(monkeypatch):
 
 
 def test_terminal_release_failure_never_interrupts_teardown(monkeypatch):
-    monkeypatch.setattr(terminal_service, "db_delete_terminal", lambda *args, **kwargs: True)
+    from cli_agent_orchestrator.clients import database
+
+    def delete_row(terminal_id, **kwargs):
+        database._release_tasks_best_effort([terminal_id])
+        return True
+
+    monkeypatch.setattr(terminal_service, "db_delete_terminal", delete_row)
     monkeypatch.setattr(terminal_service, "_delete_deferred_failure_fallback", lambda *args: None)
-    monkeypatch.setattr(terminal_service, "_delete_deferred_init_complete_fallback", lambda *args: None)
+    monkeypatch.setattr(
+        terminal_service, "_delete_deferred_init_complete_fallback", lambda *args: None
+    )
     monkeypatch.setattr(terminal_service, "close_open_edges_for_terminal", lambda *args: [])
     monkeypatch.setattr(terminal_service, "_refresh_waiting_labels_of", lambda *args: None)
     monkeypatch.setattr(terminal_service.ephemeral_service, "release", lambda *args: None)
@@ -84,7 +99,9 @@ def test_startup_sweep_releases_orphaned_assignee_once(tmp_path, monkeypatch):
     with closing_transaction(sqlite3.connect(constants.DATABASE_FILE)) as connection:
         connection.execute("CREATE TABLE terminals (id TEXT PRIMARY KEY)")
     task = task_service.create("work", "result", actor="owner", working_directory=str(tmp_path))
-    task_service.approve(task["id"], actor="owner", check={"kind": "artifact_present@1", "path": "out"})
+    task_service.approve(
+        task["id"], actor="owner", check={"kind": "artifact_present@1", "path": "out"}
+    )
     task_service.assign(task["id"], actor="owner", assignee="missing-worker")
     monkeypatch.setattr(settings_service, "is_tasks_enabled", lambda: True)
     main._sweep_tasks_at_startup()
@@ -204,8 +221,11 @@ def test_http_owner_routes_reject_other_live_terminal_without_history(tmp_path, 
     history = _task_history(task["id"])
     monkeypatch.setattr(settings_service, "is_tasks_enabled", lambda: True)
     monkeypatch.setattr(main, "get_terminal_metadata", lambda terminal_id: {"id": terminal_id})
-    payload = ({"check": check} if route in {"approve", "check-change"} else
-               {"depends_on": []} if route == "dependencies" else {})
+    payload = (
+        {"check": check}
+        if route in {"approve", "check-change"}
+        else {"depends_on": []} if route == "dependencies" else {}
+    )
     response = TestClient(main.app, base_url="http://localhost").post(
         f"/tasks/{task['id']}/{route}?caller_id=other", json=payload
     )
@@ -220,7 +240,9 @@ def test_http_evaluate_rejects_third_terminal_without_history(tmp_path, monkeypa
     monkeypatch.setattr(constants, "DATABASE_FILE", tmp_path / "tasks.db")
     task_service.migrate()
     task = task_service.create("work", "result", actor="owner", working_directory=str(tmp_path))
-    task_service.approve(task["id"], actor="owner", check={"kind": "artifact_present@1", "path": "out"})
+    task_service.approve(
+        task["id"], actor="owner", check={"kind": "artifact_present@1", "path": "out"}
+    )
     task_service.assign(task["id"], actor="owner", assignee="worker")
     before = task_service.get(task["id"])
     history = _task_history(task["id"])
@@ -235,14 +257,18 @@ def test_http_evaluate_rejects_third_terminal_without_history(tmp_path, monkeypa
 
 
 @pytest.mark.parametrize("scenario", ["replay", "failed-link", "non-owner"])
-def test_real_assign_route_replays_and_reclaims_failed_keyed_create(tmp_path, monkeypatch, scenario):
+def test_real_assign_route_replays_and_reclaims_failed_keyed_create(
+    tmp_path, monkeypatch, scenario
+):
     from cli_agent_orchestrator.models.terminal import Terminal
     from cli_agent_orchestrator.services import task_service
 
     monkeypatch.setattr(constants, "DATABASE_FILE", tmp_path / "tasks.db")
     task_service.migrate()
     task = task_service.create("work", "result", actor="abcd1234", working_directory=str(tmp_path))
-    task_service.approve(task["id"], actor="abcd1234", check={"kind": "artifact_present@1", "path": "out"})
+    task_service.approve(
+        task["id"], actor="abcd1234", check={"kind": "artifact_present@1", "path": "out"}
+    )
     worker = Terminal(id="feed1234", name="worker", provider="kiro_cli", session_name="s")
     create = AsyncMock(return_value=worker)
     delete = Mock()
@@ -253,6 +279,7 @@ def test_real_assign_route_replays_and_reclaims_failed_keyed_create(tmp_path, mo
     if scenario == "replay":
         task_service.assign(task["id"], actor="abcd1234", assignee=worker.id)
     elif scenario == "failed-link":
+
         def cancel_after_create(**kwargs):
             task_service.cancel(task["id"], actor="abcd1234")
             return worker
@@ -261,7 +288,12 @@ def test_real_assign_route_replays_and_reclaims_failed_keyed_create(tmp_path, mo
     caller = "deadbeef" if scenario == "non-owner" else "abcd1234"
     response = TestClient(main.app, base_url="http://localhost").post(
         "/sessions/s/terminals",
-        params={"caller_id": caller, "agent_profile": "developer", "provider": "kiro_cli", "idempotency_key": "retry"},
+        params={
+            "caller_id": caller,
+            "agent_profile": "developer",
+            "provider": "kiro_cli",
+            "idempotency_key": "retry",
+        },
         json={"task_id": task["id"]},
     )
     if scenario == "replay":
@@ -290,7 +322,9 @@ def test_http_task_create_rejects_unbounded_workdir(tmp_path, monkeypatch, inval
         directory = str(tmp_path)
     monkeypatch.setattr(settings_service, "is_tasks_enabled", lambda: True)
     monkeypatch.setattr(
-        main, "get_terminal_metadata", lambda terminal_id: {"id": terminal_id, "working_directory": str(worker_root)}
+        main,
+        "get_terminal_metadata",
+        lambda terminal_id: {"id": terminal_id, "working_directory": str(worker_root)},
     )
     response = TestClient(main.app, base_url="http://localhost").post(
         "/tasks?caller_id=abcd1234",
@@ -312,7 +346,7 @@ def test_host_cli_acceptance_is_advisory_without_auth(tmp_path, monkeypatch):
         check={"kind": "person_accepted@1", "who": "owner", "ask": "Accept?"},
     )
     monkeypatch.setattr(task_cli, "is_tasks_enabled", lambda: True)
-    monkeypatch.setattr(task_cli.getpass, "getuser", lambda: "owner")
+    monkeypatch.setattr(task_cli.pwd, "getpwuid", lambda uid: SimpleNamespace(pw_name="owner"))
     result = CliRunner().invoke(task_cli.task, ["accept", task["id"]])
     assert result.exit_code == 0, result.output
     accepted = json.loads(result.output)

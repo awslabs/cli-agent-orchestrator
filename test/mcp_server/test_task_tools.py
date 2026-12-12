@@ -1,10 +1,12 @@
 """Task tools stay off by default and expose no acceptance/done shortcut."""
 
 import asyncio
+import hashlib
 import json
 import os
 import subprocess
 import sys
+from pathlib import Path
 
 import pytest
 
@@ -66,14 +68,16 @@ def test_existing_assign_description_stays_unmodified_with_tasks_off():
     assert "task_id" not in tools["assign"].parameters.get("properties", {})
 
 
-def test_off_mode_config_bytes_are_independent_of_task_toggle(monkeypatch):
-    from cli_agent_orchestrator.services import settings_service
-    from cli_agent_orchestrator.services.config_service import ConfigService
-
-    monkeypatch.setattr(settings_service, "is_tasks_enabled", lambda: False, raising=False)
-    off_bytes = ConfigService.get_config().model_dump_json().encode()
-    monkeypatch.setattr(settings_service, "is_tasks_enabled", lambda: True, raising=False)
-    assert ConfigService.get_config().model_dump_json().encode() == off_bytes
+def test_off_mode_full_catalog_and_config_match_base_golden_hash(tmp_path):
+    home = tmp_path / "home"
+    home.mkdir()
+    data = off_description_and_config_bytes(home)
+    normalized = data.replace(str(home).encode(), b"<CAO_HOME>").replace(
+        str(Path.home()).encode(), b"<OS_HOME>"
+    )
+    assert hashlib.sha256(normalized).hexdigest() == (
+        "6a3a4d530042131db4958c49d9dee3c9d37261881a08fa6d3dd5c59dc36cd7a6"
+    )
 
 
 def test_enabled_catalog_exposes_safe_tools_but_no_acceptance_or_done(tmp_path):
@@ -96,11 +100,16 @@ def test_enabled_assign_retains_every_base_parameter_description(tmp_path):
     changed = enabled_catalog(tmp_path / "on")["assign"]
     assert "task_id" in changed["properties"]
     assert changed["properties"]["task_id"]["description"]
-    assert {name: schema for name, schema in changed["properties"].items() if name != "task_id"} == base["properties"]
+    assert {
+        name: schema for name, schema in changed["properties"].items() if name != "task_id"
+    } == base["properties"]
     assert changed.get("required") == base.get("required")
     status = enabled_catalog(tmp_path / "status")["task_report_status"]
     assert status["properties"]["worker_status"]["enum"] == [
-        "working", "blocked", "needs_input", "reported_done"
+        "working",
+        "blocked",
+        "needs_input",
+        "reported_done",
     ]
 
 

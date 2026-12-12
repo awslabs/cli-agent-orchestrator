@@ -61,9 +61,15 @@ def test_terminal_row_deletion_releases_linked_tasks_once(test_db, monkeypatch, 
     monkeypatch.setattr(db_mod, "SessionLocal", test_db)
     monkeypatch.setattr(settings_service, "is_tasks_enabled", lambda: True)
     calls = []
-    monkeypatch.setattr(task_service, "terminal_ended", lambda terminal_id: calls.append(terminal_id))
+    monkeypatch.setattr(
+        task_service, "terminal_ended", lambda terminal_id: calls.append(terminal_id)
+    )
     with test_db() as session:
-        session.add(TerminalModel(id="worker", tmux_session="session", tmux_window="window", provider="kiro_cli"))
+        session.add(
+            TerminalModel(
+                id="worker", tmux_session="session", tmux_window="window", provider="kiro_cli"
+            )
+        )
         session.commit()
     if deletion == "single":
         assert db_mod.delete_terminal("worker", end_reason="deleted")
