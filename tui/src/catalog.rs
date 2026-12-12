@@ -2067,7 +2067,7 @@ mod tests {
     ///
     /// Returns `(in_app, handoff, hidden)`. The counts are *derived*; every number they are
     /// compared against is a hard-coded literal in the test body. That direction matters — see
-    /// [`the_policy_distribution_is_twentyfour_eighteen_seventyseven`].
+    /// [`the_policy_distribution_is_twentyfour_eighteen_seventynine`].
     fn distribution() -> (usize, usize, usize) {
         let mut counts = (0, 0, 0);
         for id in DISPLAY_ORDER {
@@ -2152,7 +2152,7 @@ mod tests {
     /// **24/18/77 = 119**. The two `cao setup` leaves are hidden pending review,
     /// yielding **24/18/79 = 121**.
     #[test]
-    fn the_policy_distribution_is_twentyfour_eighteen_seventyseven() {
+    fn the_policy_distribution_is_twentyfour_eighteen_seventynine() {
         let (in_app, handoff, hidden) = distribution();
 
         assert_eq!(in_app, 24, "expected 24 IN-APP commands, found {in_app}");
@@ -2192,7 +2192,7 @@ mod tests {
     /// production. "The compiler has my back" is exactly where a contributor stops checking, so
     /// the uncovered case needs a test rather than a caveat in a doc comment.
     ///
-    /// Neither existing guard catches it. [`the_policy_distribution_is_twentyfour_eighteen_seventyseven`]
+    /// Neither existing guard catches it. [`the_policy_distribution_is_twentyfour_eighteen_seventynine`]
     /// counts what `DISPLAY_ORDER` *contains*, so a variant missing from it is simply never
     /// counted; and its `distinct.len() == 121` assertion detects a **duplicate**, which is the
     /// opposite direction. [`COMMAND_COUNT`] pins the array's *length*, never its membership.
