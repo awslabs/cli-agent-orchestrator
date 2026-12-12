@@ -16,15 +16,15 @@ from cli_agent_orchestrator.cli.main import cli
 from cli_agent_orchestrator.utils.markdown_links import _links, _validate_destination
 
 REQUIRED = {"feature", "title", "applies_to", "user_steps", "consent_before", "touches", "undo"}
-STEP = re.compile(r"^#{2,4}\s*\d+\s*[.)].*$", re.MULTILINE)
+STEP = re.compile(r"^#{1,4}\s*\d+\s*[.)].*$", re.MULTILINE)
 CANONICAL_STEP = re.compile(r"^## (\d+)\. ")
 COMMAND = re.compile(r"\bcao\s+([\w-]+)(?:\s+([\w-]+))?")
 OUTPUT_ONLY_INFO = frozenset({"text", "json", "yaml", "toml"})
 PRIVATE_FILE = re.compile(
-    r"(?<![a-z0-9])(?:credentials?|.*(?:key|token|secret).*|\.env(?:\..*)?|.*\.pem|id_[a-z0-9]+)(?![a-z0-9])",
+    r"(?<![a-z0-9])(?:credentials?|(?:keys?|tokens?|secrets?)(?=$|[._-])|\.netrc|\.env(?:\..*)?|.*\.pem|id_[a-z0-9]+)(?![a-z0-9])",
     re.I,
 )
-SUBSHELL_ENV = re.compile(r"\$\(\s*(?:env|printenv)\s*\)")
+SUBSTITUTION = re.compile(r"\$\(([^()]*)\)|`([^`]*)`")
 
 
 def _fences(tokens: list[Token]) -> list[Token]:
@@ -40,7 +40,7 @@ def _command_segments(line: str) -> list[list[str]]:
         return []
     segments: list[list[str]] = [[]]
     for word in words:
-        if word in (";", "&&", "||", "|"):
+        if word in (";", "&&", "||", "|", "&"):
             segments.append([])
         else:
             segments[-1].append(word)
@@ -51,19 +51,25 @@ def _unsafe_commands(block: str, path: Path) -> list[str]:
     errors = []
     for line in block.splitlines():
         command_line = re.sub(r"^\s*(?:\$\s+|>\s+)", "", line)
-        if SUBSHELL_ENV.search(command_line):
-            errors.append(f"{path}: bare environment dump in command block")
+        for substitution in SUBSTITUTION.finditer(command_line):
+            errors.extend(_unsafe_commands(substitution.group(1) or substitution.group(2), path))
         for segment in _command_segments(command_line):
             words = segment[:]
             while words and words[0] in ("sudo", "command"):
                 words.pop(0)
+                while words and words[0].startswith("-"):
+                    words.pop(0)
             if (
                 words
                 and words[0] in ("env", "printenv")
-                and (len(words) == 1 or words[1].startswith((">", "<")))
+                and (
+                    len(words) == 1
+                    or words[1].startswith((">", "<", "&"))
+                    or (len(words) > 2 and words[1].isdigit() and words[2].startswith((">", "<")))
+                )
             ):
                 errors.append(f"{path}: bare environment dump in command block")
-            if words and words[0] in ("cat", "head", "tail", "less"):
+            if words and words[0] in ("cat", "head", "tail", "less", "grep", "sed", "awk"):
                 for argument in words[1:]:
                     if PRIVATE_FILE.search(Path(argument).name):
                         errors.append(f"{path}: cat of key file in command block")
@@ -198,4 +204,4 @@ def main(root: Path | None = None) -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    raise SystemExit(main(Path(sys.argv[1]) if len(sys.argv) > 1 else None))

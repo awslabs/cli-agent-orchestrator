@@ -1,10 +1,10 @@
 """The agent setup guide checker rejects unsafe or stale instructions."""
 
+import subprocess
+import sys
 from pathlib import Path
 
 import click
-from markdown_it import MarkdownIt
-
 from scripts import check_setup_guides as checker
 from scripts.check_setup_guides import check_guide
 
@@ -29,22 +29,26 @@ def test_real_guides_pass() -> None:
 
 def test_real_guides_scan_every_fence(monkeypatch) -> None:
     root = Path(__file__).resolve().parents[1]
-    original = checker._fences
     counts = []
+    original = checker._unsafe_commands
+    depth = 0
 
-    def counted(tokens):
-        fences = original(tokens)
-        counts.append(len(fences))
-        return fences
+    def counted(block, path):
+        nonlocal depth
+        if depth == 0:
+            counts.append(path)
+        depth += 1
+        try:
+            return original(block, path)
+        finally:
+            depth -= 1
 
-    monkeypatch.setattr(checker, "_fences", counted)
-    for name in ("install", "providers"):
+    monkeypatch.setattr(checker, "_unsafe_commands", counted)
+    for name, expected in (("install", 19), ("providers", 25)):
         path = root / "docs/setup" / f"{name}.md"
-        expected = sum(
-            token.type == "fence" for token in MarkdownIt("commonmark").parse(path.read_text())
-        )
+        counts.clear()
         check_guide(path, root)
-        assert counts[-1] == expected
+        assert counts == [path] * expected
 
 
 def test_last_step_command_block_is_checked(tmp_path: Path) -> None:
@@ -67,7 +71,6 @@ def test_real_install_detects_removed_click_commands(monkeypatch) -> None:
         ("cli", "launch"),
         ("session", "send"),
         ("session", "status"),
-        ("config", "path"),
     ):
 
         def without_command(self, context, name):
@@ -82,6 +85,23 @@ def test_real_install_detects_removed_click_commands(monkeypatch) -> None:
                 "unknown cao command" in error
                 for error in check_guide(root / "docs/setup/install.md", root)
             ), (group, command)
+
+
+def test_real_providers_detects_removed_config_path(monkeypatch) -> None:
+    root = Path(__file__).resolve().parents[1]
+    original = click.Group.get_command
+
+    def without_command(self, context, name):
+        if self.name == "config" and name == "path":
+            return None
+        return original(self, context, name)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(click.Group, "get_command", without_command)
+        assert any(
+            "unknown cao command config path" in error
+            for error in check_guide(root / "docs/setup/providers.md", root)
+        )
 
 
 def test_planted_bad_guide(tmp_path: Path) -> None:
@@ -110,6 +130,10 @@ def test_planted_bad_guide(tmp_path: Path) -> None:
                 "$ env",
                 "x; env",
                 "echo $(env)",
+                "env 2>/dev/null",
+                "env &",
+                "sudo -E env",
+                "echo `env`",
             )
         ],
         ("cao install code_supervisor", "cao env list", "cao env list"),
@@ -122,6 +146,9 @@ def test_planted_bad_guide(tmp_path: Path) -> None:
                 "head secrets.json",
                 "tail id_ed25519",
                 "less id_rsa",
+                'echo "$(cat ~/.aws/credentials)"',
+                "grep . ~/.aws/credentials",
+                "cat ~/.netrc",
             )
         ],
         ("[More](other.md)", "[More](absent.md)", "unresolved relative link"),
@@ -130,6 +157,12 @@ def test_planted_bad_guide(tmp_path: Path) -> None:
         guide = tmp_path / "install.md"
         guide.write_text(original.replace(old, new))
         assert any(diagnostic in error for error in check_guide(guide, guide.parent)), diagnostic
+
+
+def test_public_keyboard_file_is_not_a_secret(tmp_path: Path) -> None:
+    guide = make_guide(tmp_path)
+    guide.write_text(guide.read_text().replace("cao install code_supervisor", "cat keyboard-layout.md"))
+    assert check_guide(guide, tmp_path) == []
 
 
 def test_user_step_can_omit_check(tmp_path: Path) -> None:
@@ -145,7 +178,12 @@ def test_user_step_can_omit_check(tmp_path: Path) -> None:
 def test_fence_variants_and_inline_commands(tmp_path: Path) -> None:
     original = make_guide(tmp_path).read_text()
     guide = tmp_path / "install.md"
-    for block in ("~~~bash\nenv\n~~~", "```zsh\nenv\n```", "- Item\n\n  ```bash\n  env\n  ```"):
+    for block in (
+        "~~~bash\nenv\n~~~",
+        "```zsh\nenv\n```",
+        "- Item\n\n  ```bash\n  env\n  ```",
+        "> ```bash\n> env\n> ```",
+    ):
         guide.write_text(original.replace("**Check:**", block + "\n\n**Check:**"))
         assert any("bare environment dump" in error for error in check_guide(guide, tmp_path))
     guide.write_text(original + "\nThen run `cao session frobnicate`.\n")
@@ -157,9 +195,11 @@ def test_fence_variants_and_inline_commands(tmp_path: Path) -> None:
 def test_invalid_last_step_and_fenced_check(tmp_path: Path) -> None:
     original = make_guide(tmp_path).read_text()
     guide = tmp_path / "install.md"
-    for heading in ("## 2) B", "### 2. B"):
+    for heading in ("## 2) B", "### 2. B", "# 2. B"):
         guide.write_text(original + "\n" + heading + "\nNo check.\n")
-        assert check_guide(guide, tmp_path)
+        errors = check_guide(guide, tmp_path)
+        assert any("step heading must use ## N." in error for error in errors)
+        assert any("has no check" in error for error in errors)
     guide.write_text(
         original.replace(
             "**Check:** the command succeeds.", "```text\n**Check:** the command succeeds.\n```"
@@ -175,3 +215,20 @@ def test_main_checks_selected_root(tmp_path: Path) -> None:
     setup.mkdir(parents=True)
     make_guide(setup).write_text("---\nfeature: install\n---\n## 1. A\nNo check.\n")
     assert checker.main(tmp_path) == 1
+
+
+def test_script_exit_status_checks_selected_root(tmp_path: Path) -> None:
+    root = Path(__file__).resolve().parents[1]
+    setup = tmp_path / "docs/setup"
+    setup.mkdir(parents=True)
+    make_guide(setup).write_text("---\nfeature: install\n---\n## 1. A\nNo check.\n")
+    script = root / "scripts/check_setup_guides.py"
+    for selected_root, expected in ((tmp_path, 1), (root, 0)):
+        result = subprocess.run(
+            [sys.executable, str(script), str(selected_root)],
+            cwd=root,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert result.returncode == expected, result.stderr
