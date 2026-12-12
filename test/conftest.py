@@ -979,6 +979,20 @@ def _drain_launch_status_writer():
 
 
 @pytest.fixture(autouse=True)
+def _isolate_waiting_label_publisher():
+    from cli_agent_orchestrator.services import delegation_callback_service as labels
+
+    def reset():
+        publisher = labels._publisher
+        publisher.flush(1)
+        publisher.stop()
+        labels._publisher = labels._WaitingLabelPublisher()
+
+    yield reset
+    reset()
+
+
+@pytest.fixture(autouse=True)
 def _reset_backend_registry():
     """Prevent leaked backend singletons from crossing test boundaries (fixes #522)."""
     from cli_agent_orchestrator.backends import registry
@@ -987,6 +1001,24 @@ def _reset_backend_registry():
     registry._backend = None
     yield
     registry._backend = original
+
+
+@pytest.fixture(autouse=True)
+def _restore_forwarded_session_env():
+    from cli_agent_orchestrator.services import session_env
+
+    with session_env._lock:
+        original = {
+            name: dict(values) for name, values in session_env._session_forwarded_env.items()
+        }
+
+    def restore():
+        with session_env._lock:
+            session_env._session_forwarded_env.clear()
+            session_env._session_forwarded_env.update(original)
+
+    yield restore
+    restore()
 
 
 @pytest.fixture(autouse=True)
