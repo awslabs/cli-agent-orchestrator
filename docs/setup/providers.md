@@ -40,7 +40,7 @@ This page only covers getting one set up.
 
 - **The login is the user's.** It opens a browser or asks for a code or a key, so the agent
   hands it over and waits (step 2).
-- **Prerequisites:** a CAO install that passes [install.md](install.md) step 4 and an
+- **Prerequisites:** `python3` on `PATH`, a CAO install that passes [install.md](install.md) step 4 and an
   account for the provider. A running server that answers `/health` as in
   [install step 6](install.md#6-start-cao-server-and-check-health) is needed only from
   step 4 onward. If the prerequisites for the step you are on are missing, stop and ask.
@@ -258,9 +258,10 @@ Only in this standalone provider flow, after the hash block succeeded, preview t
 test "$HASHES_OK" = 1 && cao launch --agents code_supervisor --provider "$PROVIDER" --headless --session-name "first-$PROVIDER" </dev/null
 ```
 
-For the three documented ids only (`claude_code`, `codex`, `kiro_cli`), the preview stops
-at `Proceed? [Y/n]: Error:` after printing the tool policy and creates nothing. With
-other ids such as `mock_cli`, the command creates a session; do not use it as a preview.
+For the three documented ids (`claude_code`, `codex`, `kiro_cli`), the preview stops
+at `Proceed? [Y/n]: Error:` after printing the tool policy and creates nothing.
+Providers without this confirmation gate, such as `mock_cli`, create a session at once;
+do not use the command as a preview.
 Show the user the policy. With their OK, run it again with `--auto-approve`, and
 read the status:
 

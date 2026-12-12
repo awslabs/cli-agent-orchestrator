@@ -22,6 +22,26 @@ def test_install_rule_names_only_install_steps() -> None:
     assert "installing anything (steps 2 and 3)" in guide
 
 
+def test_install_preflight_requires_python3_on_path() -> None:
+    guide = (SETUP / "install.md").read_text()
+    prerequisites = guide.split("- **Prerequisites:**", 1)[1].split("\n- **", 1)[0]
+    preflight = guide.split("## 1. Preflight", 1)[1].split("## 2.", 1)[0]
+    assert "`python3` on `PATH`" in prerequisites
+    assert "command -v python3" in preflight
+    assert "python3 missing: stop and ask" in preflight
+    assert "`python3` on `PATH`" in (SETUP / "providers.md").read_text()
+
+
+def test_install_preview_only_excludes_providers_without_a_gate() -> None:
+    install = (SETUP / "install.md").read_text()
+    providers = (SETUP / "providers.md").read_text()
+    phrase = "Providers without this confirmation gate, such as `mock_cli`"
+    assert phrase in " ".join(install.split())
+    assert phrase in " ".join(providers.split())
+    assert "Other ids, such as `mock_cli`" not in install
+    assert "other ids such as `mock_cli`" not in providers
+
+
 def test_install_profile_undo_covers_every_provider() -> None:
     guide = (SETUP / "install.md").read_text()
     install = guide.split("## 8. Install", 1)[1].split("## 9.", 1)[0]
@@ -108,13 +128,7 @@ def test_hash_block_only_previews_after_success(tmp_path: Path, scenario: str) -
         (home / "agent-store" / "code_supervisor.md").unlink()
     if scenario == "existing_hash":
         (backup / "agent-store-code_supervisor.md.sha256").write_text("existing\n")
-    shasum = binaries / "shasum"
-    shasum.write_text(
-        "#!/bin/sh\nexit 7\n"
-        if scenario == "failed_hash"
-        else "#!/bin/sh\nprintf '%064d  %s\\n' 0 \"$3\"\n"
-    )
-    shasum.chmod(0o755)
+    assert not (binaries / "shasum").exists()
     if scenario == "failed_hash":
         python3 = binaries / "python3"
         python3.write_text("#!/bin/sh\nexit 7\n")

@@ -45,7 +45,7 @@ one supervisor answering.
   the warning for your own `claude --dangerously-skip-permissions` runs. Step 9 backs up
   the key's prior state first; step 12 explains how to restore it. This guide also installs packages,
   changes `PATH`, writes CAO's home and a profile, and starts a server.
-- **Prerequisites:** macOS or Linux, a shell with `curl` and `lsof`, and an account for one
+- **Prerequisites:** macOS or Linux, a shell with `python3` on `PATH`, `curl` and `lsof`, and an account for one
   provider: Claude Code, Codex or Kiro CLI. If one is missing, stop and ask. On anything
   other than macOS or Linux, stop: CAO doesn't run there.
 - **The first launch talks to a model.** The smoke test in step 11 sends one short prompt,
@@ -95,6 +95,7 @@ Read-only. Run it in the shell you will start `cao-server` from:
 ```bash
 uname -s                                   # Darwin or Linux
 command -v uv && uv --version
+command -v python3 || { echo 'python3 missing: stop and ask'; exit 1; }
 uv python find '>=3.11' 2>/dev/null || python3 --version
 tmux -V
 command -v curl lsof
@@ -103,9 +104,10 @@ PORT="${CAO_API_PORT:-9889}"
 curl -sf --max-time 2 "http://127.0.0.1:${PORT}/health" || echo "nothing answers on port $PORT"
 ```
 
-**What you should see:** `Darwin` or `Linux`; paths for `curl` and `lsof`; and
+**What you should see:** `Darwin` or `Linux`; paths for `python3`, `curl` and `lsof`; and
 `nothing answers on port 9889`. Write down which of uv, Python 3.11+, tmux 3.3+ and `cao`
-are missing: step 2 installs only those.
+are missing: step 2 installs only those. If `python3` is missing, stop and ask;
+`uv python install 3.12` does not guarantee a bare `python3` on `PATH`.
 
 - A JSON line with `"service": "cli-agent-orchestrator"` means a CAO server already runs here.
   Stop and ask the user: they may want [Updating CAO](../updating.md), or a second server on
@@ -361,8 +363,8 @@ Error: cao-server refused the launch (400): Kiro engine 'v2' cannot start becaus
 Launch from the project folder the agents should work in. CAO asks for confirmation after it
 prints the tool policy, and an agent's shell can't answer that prompt. So first show the user
 the policy with a run that stops at the prompt and creates nothing for the three documented
-providers (`claude_code`, `codex`, `kiro_cli`). Other ids, such as `mock_cli`, do not have
-this confirmation gate: their launch immediately creates a session; never preview them:
+providers (`claude_code`, `codex`, `kiro_cli`). Providers without this confirmation gate,
+such as `mock_cli`, create a session at once; never preview them:
 
 ```bash
 cd '<project folder>'
