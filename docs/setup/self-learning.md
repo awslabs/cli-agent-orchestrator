@@ -90,13 +90,18 @@ With the user's OK, enable outcome capture in the server's settings:
 
 ```bash
 cao config set memory.learning_enabled true
-curl -fsS "http://127.0.0.1:${CAO_API_PORT:-9889}/settings/memory"
+curl --config - -fsS "http://127.0.0.1:${CAO_API_PORT:-9889}/settings/memory" <<EOF
+header = "Authorization: Bearer ${CAO_AUTH_LOCAL_TOKEN:-}"
+EOF
 ```
 
 **What you should see:** the server response has `learning_enabled: true`
 and `settings_readable: true`. The CLI's settings path may not be the
 server's if it was started with `CAO_HOME_DIR`; if they disagree, stop and
-ask for the server's settings path. Follow [restart and health](snippets.md#restart-the-server-and-wait-for-health)
+ask for the server's settings path. On an auth-enabled server, the user must
+have already provisioned the client's `CAO_AUTH_LOCAL_TOKEN`; the bearer is
+sent on stdin rather than exposed in a `curl -H` process argument. Follow
+[restart and health](snippets.md#restart-the-server-and-wait-for-health)
 with the user's OK if the running server has not picked up the change. A 503
 means unreadable settings, not that the user opted out.
 
@@ -195,7 +200,9 @@ the profile path they verified in step 1:
 
 ```bash
 cao config set memory.instruction_promotion_enabled true
-curl -fsS "http://127.0.0.1:${CAO_API_PORT:-9889}/settings/memory"
+curl --config - -fsS "http://127.0.0.1:${CAO_API_PORT:-9889}/settings/memory" <<EOF
+header = "Authorization: Bearer ${CAO_AUTH_LOCAL_TOKEN:-}"
+EOF
 cao config get memory.instruction_promotion_enabled
 cao memory promote <worker-profile-name> --profile-path <user-owned-worker.md>
 cao memory promote <worker-profile-name> --profile-path <user-owned-worker.md> --apply
@@ -225,7 +232,8 @@ outcome-deletion command; existing outcomes remain after this rollback, so
 this guide's `undo` flag is false. Restart the server if the restored settings
 are not active.
 
-**What you should see:** `GET /settings/memory` again reports the original
+**What you should see:** repeat step 2's authorized-capable
+`GET /settings/memory` to check the original
 learning flag; `cao config get memory.instruction_promotion_enabled` reports
 the original promotion flag from the verified settings location. Both profiles validate, and the user's SOP no
 longer contains the two additions. Restoring flags does not erase outcomes.
