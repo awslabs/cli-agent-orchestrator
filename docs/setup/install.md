@@ -230,14 +230,13 @@ Ask for the project folder the agents will use, check `test -d '<project folder>
 keep that exact path for the provider's first run and step 9. Never guess a folder.
 
 Then follow [Set up a provider for CAO](providers.md) for that provider up to and including
-its **first run** step. That covers installing the CLI, **the user's login**, a first run in a
-normal terminal, and checking that the CLI resolves in a fresh login shell. Come back here
-before its "launch under CAO" step.
+its **first run** step. That covers installing the CLI, **the user's login**, and a first
+run in a normal terminal. Come back here before its "launch under CAO" step.
 
 > **User step.** Hand the login and first-run commands in the provider guide to the user.
 > Wait until they confirm both are done.
 
-**What you should see:** the provider guide's first-run and `PATH` checks passed, and you
+**What you should see:** the provider guide's first-run check passed, and you
 know the folder that holds the CLI (for example `~/.local/bin`).
 
 ## 6. Start `cao-server` and check `/health`
@@ -482,7 +481,22 @@ Each of these stops something or removes files, so get the user's OK for each.
 
    **What you should see:** nothing, and then step 1's `nothing answers on port 9889`.
 
-3. **Uninstall CAO** (only if the user wants CAO gone):
+3. **Undo the installed profile** (if the user wants to undo it). For every provider,
+   with the user's OK, use [the hash-guarded undo](providers.md#7-undo). It restores or
+   removes the agent-store and agent-context profile files, including the recorded
+   provider, and the Kiro agent file if applicable. If any post-install hash differs,
+   leave all those files alone and ask the user. If preserving the CAO home without
+   undoing the profile, say clearly that the profile and its recorded provider remain
+   installed. Step 9's key-state record remains until undo.
+
+4. **Undo the Claude Code key** (if a Claude Code launch set it). The
+   `~/.claude/settings.json` file stays. With the user's OK, use
+   [the key-only undo](providers.md#claude-settings-undo). It checks that the key
+   still has CAO's value, then restores or deletes only that key, preserving later
+   edits to other settings. If the key changed, leave the file and ask the user. A
+   later CAO Claude launch sets the key again.
+
+5. **Uninstall CAO** (only if the user wants CAO gone):
 
    ```bash
    uv tool uninstall cli-agent-orchestrator
@@ -494,19 +508,7 @@ Each of these stops something or removes files, so get the user's OK for each.
    the shared tmux server CAO may have started (with `exit-empty off` and an increased
    `history-limit`). With the user's OK and after checking for other CAO sessions or tmux
    users, the user decides whether to delete these files or run `tmux kill-server`; never
-   kill a shared tmux server on their behalf. If preserving the CAO home without undoing
-   the profile, say clearly that the profile and its recorded provider remain installed.
-   For every provider, if undoing the profile install, use [the hash-guarded undo](providers.md#7-undo)
-   with the user's OK: it restores or removes the agent-store and agent-context profile
-   files, including the recorded provider, and the Kiro agent file if applicable. If any
-   post-install hash differs, leave all those files alone and ask the user. Step 9's
-   key-state record remains until undo.
-
-   For a Claude Code launch, `~/.claude/settings.json` also stays. With the user's OK,
-   use [the key-only undo](providers.md#claude-settings-undo). It checks that the key
-   still has CAO's value, then restores or deletes only that key, preserving later edits
-   to other settings. If the key changed, leave the file and ask the user. A later
-   CAO Claude launch sets the key again.
+   kill a shared tmux server on their behalf.
 
 These are **the user's** steps: removing uv, Python or tmux if step 2 installed them, undoing
 `uv tool update-shell`'s rc-file lines, and logging out of the provider.

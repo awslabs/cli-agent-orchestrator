@@ -80,7 +80,10 @@ def test_hash_recording_guards_preview_and_partial_files() -> None:
     hash_block = guide.split("Immediately after install", 1)[1].split(
         "For the three documented ids", 1
     )[0]
-    assert 'shasum -a 256 "$source" | cut -d\' \' -f1 > "$temporary"' in hash_block
+    assert (
+        '''python3 -c 'import hashlib, sys; from pathlib import Path; print(hashlib.sha256(Path(sys.argv[1]).read_bytes()).hexdigest())' "$source" > "$temporary"'''
+        in hash_block
+    )
     assert "temporary" in hash_block
     assert 'hash_file "$CAO_HOME/$NAME" "$BACKUP_DIR/$LABEL.sha256" || exit 1' in hash_block
     assert ") && HASHES_OK=1" in hash_block
@@ -112,6 +115,10 @@ def test_hash_block_only_previews_after_success(tmp_path: Path, scenario: str) -
         else "#!/bin/sh\nprintf '%064d  %s\\n' 0 \"$3\"\n"
     )
     shasum.chmod(0o755)
+    if scenario == "failed_hash":
+        python3 = binaries / "python3"
+        python3.write_text("#!/bin/sh\nexit 7\n")
+        python3.chmod(0o755)
     launch = binaries / "cao"
     launch.write_text("#!/bin/sh\nprintf 'LAUNCH_REACHED\\n'\n")
     launch.chmod(0o755)

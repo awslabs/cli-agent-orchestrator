@@ -40,9 +40,12 @@ This page only covers getting one set up.
 
 - **The login is the user's.** It opens a browser or asks for a code or a key, so the agent
   hands it over and waits (step 2).
-- **Prerequisites:** a CAO install that passes [install.md](install.md) step 4, a running
-  server that answers `/health` as in [install step 6](install.md#6-start-cao-server-and-check-health),
-  and an account for the provider. If any is missing, stop and ask.
+- **Prerequisites:** a CAO install that passes [install.md](install.md) step 4 and an
+  account for the provider. A running server that answers `/health` as in
+  [install step 6](install.md#6-start-cao-server-and-check-health) is needed only from
+  step 4 onward. If the prerequisites for the step you are on are missing, stop and ask.
+  If you came from install step 5, do steps 1 to 3 now, then return to install step 6
+  before doing step 4 here.
 - **macOS or Linux.** On anything else, stop and ask.
 
 ### Rules for the agent
@@ -228,7 +231,7 @@ hash_file() {
   [ -f "$source" ] || { echo 'post-install file missing: stop and ask'; return 1; }
   [ ! -e "$target" ] || { echo 'post-install hash exists: stop and ask'; return 1; }
   temporary="$(mktemp "${target}.tmp.XXXXXX")" || { echo 'cannot create temporary hash: stop and ask'; return 1; }
-  if ! shasum -a 256 "$source" | cut -d' ' -f1 > "$temporary"; then
+  if ! python3 -c 'import hashlib, sys; from pathlib import Path; print(hashlib.sha256(Path(sys.argv[1]).read_bytes()).hexdigest())' "$source" > "$temporary"; then
     rm -f "$temporary"
     echo 'hash command failed: stop and ask'
     return 1
