@@ -76,9 +76,11 @@ Ordinary `assign` returns at launch, before any worker writes exist. Its
 supervisor instead sees the receipt in a server-generated `[CAO memory receipt]`
 block on the **existing** reply or auto-forward message only when the worker
 was created by that supervisor. A peer's `expect_reply` edge gets no receipt.
-Repeated replies while that edge is open report only new writes. Subsequent
-tasks sent with `send_message` and writes after the first reply closes the
-edge do not receive a receipt.
+Repeated replies while that edge is open report only new writes; if a reply
+fails delivery, the next receipt reports `memory_receipt_unavailable` instead
+of claiming the writes were delivered. Subsequent tasks sent with
+`send_message` and writes after the first reply closes the edge do not
+receive a receipt.
 CAO neutralizes lookalike delimiters in all inbox messages and notices; a
 worker's own reply cannot close the server block.
 Elastic completion and remote memory owners cannot currently produce a bound
@@ -97,17 +99,17 @@ No second message or mid-task notice is sent, and disabling the setting leaves
 the original result shape intact. This switch never grants `memory_store` to a
 worker whose tool allowlist excludes it.
 
-If the memory itself is durably saved but the required receipt/metadata
-transaction fails, `memory_store` returns `success=false` with
-`error_kind="memory_receipt_partial_write"` and `partial_write` repair details;
-it does not falsely claim an empty successful receipt. A vault write whose
-receipt cannot be persisted returns the same outcome. Restore a superseded
-note with the existing `memory_restore` tool and its pinned `undo` hint.
+If a native note survives a failed metadata/receipt transaction,
+`memory_store` returns `success=false`,
+`error_kind="memory_receipt_partial_write"`, and `partial_write` repair
+details. If a vault note and its projection are saved but only receipt
+insertion fails, the same named outcome carries completed phases `vault` and
+`projection`, no repair command, and "the note is saved; do not retry".
+Neither case claims an empty successful receipt. Restore a superseded note
+with the existing `memory_restore` tool and its pinned `undo` hint.
 The `/internal/memory/store`, `/internal/memory/restore`, and `/lessons` routes
 retain source provenance but do not record a receipt event for an unverified
-client-supplied terminal ID. If a vault note and its projection are saved but
-only receipt insertion fails, the writer sees completed phases `vault` and
-`projection`, plus "the note is saved; do not retry" rather than a repair hint.
+client-supplied terminal ID.
 
 ## How It Works
 

@@ -70,7 +70,7 @@ def _patch_terminal_layer(
 
 
 class TestHappyPath:
-    def test_watermark_read_failure_preserves_step_and_teardown(self, isolated_memory_db):
+    def test_watermark_read_failure_preserves_step_and_teardown(self, isolated_memory_db, caplog):
         from cli_agent_orchestrator.services import memory_write_receipt, settings_service
 
         create, send, delete, get_output, exit_cli, get_wd, wait, status = _patch_terminal_layer()
@@ -91,6 +91,7 @@ class TestHappyPath:
         send_input.assert_called_once()
         delete_terminal.assert_called_once()
         assert persist.call_args.kwargs["memory_receipt_error"] == "memory_receipt_unavailable"
+        assert "memory receipt watermark unavailable for abc12345: oserror" in caplog.text.lower()
 
     def test_reuse_with_two_earlier_writes_reports_only_second_step(self, isolated_memory_db):
         from cli_agent_orchestrator.services import memory_write_receipt, settings_service

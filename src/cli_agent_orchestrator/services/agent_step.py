@@ -791,7 +791,12 @@ async def run_agent_step(
         try:
             with SessionLocal() as receipt_db:
                 receipt_after_id = latest_event_id(receipt_db, terminal_id)
-        except Exception:
+        except Exception as exc:
+            logger.warning(
+                "run_agent_step: memory receipt watermark unavailable for %s: %s",
+                terminal_id,
+                type(exc).__name__,
+            )
             watermark_unavailable = True
 
     # Send the prompt. send_input is synchronous tmux I/O (bracketed paste +

@@ -4178,8 +4178,13 @@ def create_inbox_message(
                         )
                         message = append_receipt_block(message, receipt)
                         edge.receipt_after_id = last_id
-                except Exception:
+                except Exception as exc:
                     db.rollback()
+                    logger.warning(
+                        "Memory receipt decoration unavailable for terminal %s: %s",
+                        sender_id,
+                        type(exc).__name__,
+                    )
                     message = append_unavailable(message)
         inbox_msg = InboxModel(
             sender_id=sender_id,
@@ -4560,8 +4565,13 @@ def create_delegation_edge(
 
                 try:
                     row.receipt_after_id = latest_event_id(db, worker_id)
-                except Exception:
+                except Exception as exc:
                     db.rollback()
+                    logger.warning(
+                        "Memory receipt watermark unavailable for terminal %s: %s",
+                        worker_id,
+                        type(exc).__name__,
+                    )
                     row = DelegationEdgeModel(
                         caller_id=caller_id,
                         worker_id=worker_id,
@@ -4770,8 +4780,13 @@ def clear_reply_in_flight(message_ids: List[int]) -> List[DelegationEdge]:
             .all()
         )
         edges = [_edge_from_row(r) for r in rows]
+        from cli_agent_orchestrator.services.settings_service import is_memory_receipt_enabled
+
+        receipts_enabled = is_memory_receipt_enabled() if rows else False
         for row in rows:
             row.reply_message_id = None
+            if receipts_enabled and row.source == EdgeSource.ASSIGN.value:
+                row.receipt_after_id = -1
         db.commit()
         return edges
 
@@ -4903,6 +4918,7 @@ def close_delegation_edge_with_message(
     with SessionLocal() as db:
         from cli_agent_orchestrator.services.settings_service import is_memory_receipt_enabled
 
+        last_id = None
         if is_memory_receipt_enabled():
             from cli_agent_orchestrator.services.memory_gateway import remote_memory_url
             from cli_agent_orchestrator.services.memory_write_receipt import (
@@ -4931,9 +4947,14 @@ def close_delegation_edge_with_message(
                             db, sender_id, edge.receipt_after_id
                         )
                         message = append_receipt_block(message, receipt)
-                        edge.receipt_after_id = last_id
-                except Exception:
+                except Exception as exc:
                     db.rollback()
+                    last_id = None
+                    logger.warning(
+                        "Memory receipt decoration unavailable for terminal %s: %s",
+                        sender_id,
+                        type(exc).__name__,
+                    )
                     message = append_unavailable(message)
         count = (
             db.query(DelegationEdgeModel)
@@ -4947,6 +4968,8 @@ def close_delegation_edge_with_message(
                 synchronize_session=False,
             )
         )
+        if count and edge is not None and last_id is not None:
+            edge.receipt_after_id = last_id
         if count and db.query(TerminalModel).filter(TerminalModel.id == receiver_id).first():
             db.add(
                 InboxModel(

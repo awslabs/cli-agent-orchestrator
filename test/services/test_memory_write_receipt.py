@@ -537,7 +537,7 @@ def test_closed_edge_never_decorates_and_neutralizes_forgery(receipt_enabled):
     assert "[CAO Memory Receipt ]" not in reply.message
 
 
-def test_receipt_read_failure_still_delivers_reply(receipt_enabled, monkeypatch):
+def test_receipt_read_failure_still_delivers_reply(receipt_enabled, monkeypatch, caplog):
     from cli_agent_orchestrator.clients import database
     from cli_agent_orchestrator.models.delegation import EdgeSource
     from cli_agent_orchestrator.services import memory_write_receipt
@@ -554,6 +554,10 @@ def test_receipt_read_failure_still_delivers_reply(receipt_enabled, monkeypatch)
     assert "done" in reply.message
     assert "memory_receipt_unavailable" in reply.message
     assert "memory_written: []" not in reply.message
+    assert (
+        "memory receipt decoration unavailable for terminal worker-one: oserror"
+        in caplog.text.lower()
+    )
 
 
 def test_unrelated_inbox_messages_remain_byte_identical(receipt_enabled, monkeypatch):
@@ -619,7 +623,133 @@ def test_repeated_open_edge_message_reports_only_new_writes(receipt_enabled):
     assert '"key":"first"' not in second
 
 
-def test_edge_watermark_read_failure_is_unavailable(receipt_enabled, monkeypatch):
+def test_failed_reply_then_auto_forward_reports_unavailable(receipt_enabled):
+    from cli_agent_orchestrator.clients import database
+    from cli_agent_orchestrator.models.delegation import EdgeSource, EdgeState
+    from cli_agent_orchestrator.services.memory_write_receipt import record_after_store
+
+    database.create_terminal("supervisor", "team", "supervisor", "codex")
+    database.create_terminal("worker-one", "team", "worker-one", "codex", caller_id="supervisor")
+    edge = database.create_delegation_edge("supervisor", "worker-one", EdgeSource.ASSIGN)
+    record_after_store("worker-one", "k1", "global", "created", None)
+    reply = database.create_inbox_message("worker-one", "supervisor", "undelivered")
+    assert '"key":"k1"' in reply.message
+    assert database.mark_reply_in_flight(edge.id, reply.id)
+    database.clear_reply_in_flight([reply.id])
+    assert database.close_delegation_edge_with_message(
+        edge.id, EdgeState.AUTO_FORWARDED, "worker-one", "supervisor", "forward"
+    )
+    (forwarded,) = [
+        message
+        for message in database.get_inbox_messages("supervisor")
+        if message.message.startswith("forward")
+    ]
+    assert "memory_receipt_unavailable" in forwarded.message
+    assert "memory_written: []" not in forwarded.message
+
+
+def test_unclaimed_close_does_not_consume_watermark(receipt_enabled):
+    from cli_agent_orchestrator.clients import database
+    from cli_agent_orchestrator.models.delegation import EdgeSource, EdgeState
+    from cli_agent_orchestrator.services.memory_write_receipt import record_after_store
+
+    database.create_terminal("supervisor", "team", "supervisor", "codex")
+    database.create_terminal("worker-one", "team", "worker-one", "codex", caller_id="supervisor")
+    edge = database.create_delegation_edge("supervisor", "worker-one", EdgeSource.ASSIGN)
+    record_after_store("worker-one", "k1", "global", "created", None)
+    reply = database.create_inbox_message("worker-one", "supervisor", "first")
+    assert database.mark_reply_in_flight(edge.id, reply.id)
+    record_after_store("worker-one", "k2", "global", "created", None)
+    assert not database.close_delegation_edge_with_message(
+        edge.id, EdgeState.AUTO_FORWARDED, "worker-one", "supervisor", "not queued"
+    )
+    with database.SessionLocal() as session:
+        row = session.get(database.DelegationEdgeModel, edge.id)
+        row.reply_message_id = None
+        session.commit()
+    retry = database.create_inbox_message("worker-one", "supervisor", "resend")
+    assert '"key":"k2"' in retry.message
+    assert '"key":"k1"' not in retry.message
+
+
+def test_sentinel_edge_close_reports_unavailable(receipt_enabled, monkeypatch):
+    from cli_agent_orchestrator.clients import database
+    from cli_agent_orchestrator.models.delegation import EdgeSource, EdgeState
+    from cli_agent_orchestrator.services import memory_write_receipt
+
+    database.create_terminal("supervisor", "team", "supervisor", "codex")
+    database.create_terminal("worker-one", "team", "worker-one", "codex", caller_id="supervisor")
+    with patch.object(memory_write_receipt, "latest_event_id", side_effect=OSError("locked")):
+        edge = database.create_delegation_edge("supervisor", "worker-one", EdgeSource.ASSIGN)
+    memory_write_receipt.record_after_store("worker-one", "secret", "global", "created", None)
+    assert database.close_delegation_edge_with_message(
+        edge.id, EdgeState.AUTO_FORWARDED, "worker-one", "supervisor", "forward"
+    )
+    (forwarded,) = database.get_inbox_messages("supervisor")
+    assert forwarded.message.endswith("memory_receipt_unavailable")
+    assert "memory_written: []" not in forwarded.message
+    assert "secret" not in forwarded.message
+
+
+def _restore_candidate(service):
+    asyncio.run(service.store("Before.", key="rk", scope="global"))
+    revised = asyncio.run(service.store("After.", key="rk", scope="global"))
+    return re.search(r"version='([^']+)'", revised.superseded[0].undo).group(1)
+
+
+def test_internal_restore_end_to_end_records_no_victim_event(
+    receipt_enabled, tmp_path, monkeypatch
+):
+    from cli_agent_orchestrator.api import main as api
+    from cli_agent_orchestrator.services.memory_write_receipt import read_receipt
+
+    service = MemoryService(base_dir=tmp_path / "wiki")
+    version = _restore_candidate(service)
+    monkeypatch.setattr(api, "_require_memory_enabled", lambda: None)
+    monkeypatch.setattr(api, "_get_memory_service", lambda: service)
+    request = api.InternalMemoryRestoreRequest(
+        key="rk",
+        scope="global",
+        version=version,
+        terminal_context=api.InternalMemoryContext(terminal_id="victim"),
+    )
+    response = asyncio.run(api.internal_memory_restore(request, _scopes=["write"]))
+    assert response["restored"] == "previous_version"
+    assert read_receipt("victim") == []
+
+
+def test_restore_conflict_retry_keeps_unverified(receipt_enabled, tmp_path, monkeypatch):
+    from cli_agent_orchestrator.api import main as api
+    from cli_agent_orchestrator.services.memory_service import MemoryRestoreConflict
+    from cli_agent_orchestrator.services.memory_write_receipt import read_receipt
+
+    service = MemoryService(base_dir=tmp_path / "wiki")
+    version = _restore_candidate(service)
+    actual_store = service.store
+    flags = []
+
+    async def fail_first_store(*args, **kwargs):
+        flags.append(kwargs.get("receipt_source_verified", True))
+        if len(flags) == 1:
+            raise MemoryRestoreConflict("synthetic conflict")
+        return await actual_store(*args, **kwargs)
+
+    monkeypatch.setattr(service, "store", fail_first_store)
+    monkeypatch.setattr(api, "_require_memory_enabled", lambda: None)
+    monkeypatch.setattr(api, "_get_memory_service", lambda: service)
+    request = api.InternalMemoryRestoreRequest(
+        key="rk",
+        scope="global",
+        version=version,
+        terminal_context=api.InternalMemoryContext(terminal_id="victim"),
+    )
+    response = asyncio.run(api.internal_memory_restore(request, _scopes=["write"]))
+    assert response["restored"] == "previous_version"
+    assert flags == [False, False]
+    assert read_receipt("victim") == []
+
+
+def test_edge_watermark_read_failure_is_unavailable(receipt_enabled, monkeypatch, caplog):
     from cli_agent_orchestrator.clients import database
     from cli_agent_orchestrator.models.delegation import EdgeSource
     from cli_agent_orchestrator.services import memory_write_receipt
@@ -632,6 +762,10 @@ def test_edge_watermark_read_failure_is_unavailable(receipt_enabled, monkeypatch
     database.create_delegation_edge("supervisor", "worker-one", EdgeSource.ASSIGN)
     reply = database.create_inbox_message("worker-one", "supervisor", "done")
     assert reply.message.endswith("memory_receipt_unavailable")
+    assert (
+        "memory receipt watermark unavailable for terminal worker-one: oserror"
+        in caplog.text.lower()
+    )
 
 
 def test_edge_does_not_read_watermark_when_disabled(monkeypatch):
