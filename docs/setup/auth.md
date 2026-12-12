@@ -134,7 +134,7 @@ cao workflow runs --json
 
 **What you should see:** `401`, then two successful authenticated CLI reads.
 `cao workflow runs --json` may return an empty list. An unauthorized CLI
-request without a credential says exactly: `The cao-server requires
+request without a credential begins: `The cao-server requires
 authentication (401) and CAO_AUTH_LOCAL_TOKEN is not set in this shell, so
 the cao CLI sent no credential.` Stop and let the user fix that client's
 environment, not the server's access controls.
