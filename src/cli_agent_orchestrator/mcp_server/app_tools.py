@@ -245,6 +245,11 @@ def _render_agent_view_impl(terminal_id: str) -> Dict[str, Any]:
     )
 
 
+#: ``/events/history``'s largest ``limit``: ``event_log_service.RING_CAPACITY``, which
+#: this module may not import (``test_mcp_server_never_imports_the_event_store``).
+_HISTORY_LIMIT_MAX = 500
+
+
 def _cao_fetch_history_impl(limit: int = 500, kinds: Optional[List[str]] = None) -> Dict[str, Any]:
     """Replay cao-server's event ring via ``GET /events/history``, newest-last.
 
@@ -253,7 +258,10 @@ def _cao_fetch_history_impl(limit: int = 500, kinds: Optional[List[str]] = None)
     ``events`` table (PR #1654 review).
     """
 
-    params: Dict[str, Any] = {"limit": limit}
+    # ``/events/history`` validates ``limit`` to ``[0, 500]`` (the ring's size);
+    # clamp first so an oversized or negative limit keeps its old meaning ("all
+    # there is" / nothing) instead of becoming an HTTP 422.
+    params: Dict[str, Any] = {"limit": max(0, min(int(limit), _HISTORY_LIMIT_MAX))}
     if kinds:
         params["kinds"] = ",".join(kinds)
     payload = _get_json("/events/history", **params)

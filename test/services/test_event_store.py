@@ -522,6 +522,62 @@ class TestSinkShutdown:
         finally:
             gate.set()
 
+    def test_shutdown_waits_for_the_running_write_before_returning(
+        self, isolated_memory_db, monkeypatch
+    ):
+        """The lock is released only after the in-flight write has committed."""
+        import threading
+        import time
+
+        in_flight = threading.Event()
+        committed: list = []
+
+        def slow_insert(rows):
+            in_flight.set()
+            time.sleep(0.4)
+            committed.extend(rows)
+            in_flight.clear()
+
+        monkeypatch.setattr(database, "insert_events", slow_insert)
+        sink = data_foundation.EventSink()
+        for i in range(10):
+            sink.submit({"id": f"e{i}"})
+        t0 = time.monotonic()
+        # Drain slice 1.0 s (fits about 2 writes), grace slice 1.0 s (the running one).
+        cancelled = sink.shutdown(timeout=2.0)
+        assert time.monotonic() - t0 < 2.5
+        assert not in_flight.is_set()  # nothing left running when shutdown returns
+        assert cancelled >= 1
+        assert len(committed) + cancelled == 10
+
+    def test_submit_never_raises_while_shutdown_closes_the_executor(
+        self, isolated_memory_db, monkeypatch
+    ):
+        import threading
+
+        monkeypatch.setattr(database, "insert_events", lambda rows: None)
+        for _ in range(20):
+            sink = data_foundation.EventSink()
+            errors: list = []
+            start = threading.Barrier(5)
+
+            def hammer() -> None:
+                start.wait()
+                try:
+                    for i in range(200):
+                        sink.submit({"id": str(i)})
+                except Exception as e:  # noqa: BLE001 — the assertion below reports it
+                    errors.append(e)
+
+            threads = [threading.Thread(target=hammer) for _ in range(4)]
+            for t in threads:
+                t.start()
+            start.wait()
+            sink.shutdown(timeout=0.5)
+            for t in threads:
+                t.join(5)
+            assert errors == []
+
     def test_shutdown_drains_a_short_queue(self, isolated_memory_db, monkeypatch):
         written: list = []
         monkeypatch.setattr(database, "insert_events", lambda rows: written.extend(rows))

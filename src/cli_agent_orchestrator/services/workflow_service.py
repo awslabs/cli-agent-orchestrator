@@ -2575,6 +2575,9 @@ async def replay_single_step(
                 },
                 delegating_terminal_id=caller_id,
                 spawn_primitive="workflow_step",
+                # Lineage joins the SOURCE run; the nonced key above is only the
+                # output slot and names no run.
+                lineage_run_id=run_id,
             )
         except StepExecutionError as e:
             # Recorded, not raised (the drive loop's posture). Deliberately NO retry

@@ -703,21 +703,31 @@ class SpawnParentInfo(NamedTuple):
 
 
 def get_spawn_parent_info(terminal_id: str) -> SpawnParentInfo:
-    """Read the parent's terminal row, newest launch and newest edge. May raise."""
+    """Read the parent's terminal row and its CURRENT launch and edge. May raise.
+
+    Current means the newest launch record that has not ended, and that launch's
+    own edge. A reused terminal id whose new launch failed to record has no open
+    record, so ``launch_id``/``trace_id``/``span_id`` stay ``None`` rather than
+    naming the previous incarnation (an ended record).
+    """
     with SessionLocal() as db:
         terminal_exists = (
             db.query(TerminalModel.id).filter(TerminalModel.id == terminal_id).first() is not None
         )
         launch_id = (
             db.query(func.max(LaunchRecordModel.id))
-            .filter(LaunchRecordModel.terminal_id == terminal_id)
+            .filter(
+                LaunchRecordModel.terminal_id == terminal_id,
+                LaunchRecordModel.ended_at.is_(None),
+            )
             .scalar()
         )
         edge = (
             db.query(SpawnEdgeModel.trace_id, SpawnEdgeModel.span_id)
-            .filter(SpawnEdgeModel.terminal_id == terminal_id)
-            .order_by(SpawnEdgeModel.id.desc())
+            .filter(SpawnEdgeModel.launch_id == launch_id)
             .first()
+            if launch_id is not None
+            else None
         )
     return SpawnParentInfo(
         terminal_exists=terminal_exists,

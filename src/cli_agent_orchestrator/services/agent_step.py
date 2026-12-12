@@ -462,6 +462,7 @@ async def run_agent_step(
     keep_on_success: Optional[Callable[[str], bool]] = None,
     memory_pack: Optional[dict[str, Any]] = None,
     spawn_primitive: str = "unknown",
+    lineage_run_id: Optional[str] = None,
 ) -> AgentStepResult:
     """Run one agent step and return its result (success only).
 
@@ -736,6 +737,7 @@ async def run_agent_step(
             caller_ceiling=caller_ceiling,
             memory_pack=memory_pack,
             spawn_primitive=spawn_primitive,
+            lineage_run_id=lineage_run_id,
         )
         terminal_id = terminal.id
         # #1099: a routed ephemeral launch runs another CLI than the request names; its

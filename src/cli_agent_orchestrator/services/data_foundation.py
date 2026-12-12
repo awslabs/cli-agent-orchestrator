@@ -23,6 +23,7 @@ import threading
 import time
 from concurrent.futures import Future, ThreadPoolExecutor
 from concurrent.futures import TimeoutError as FutureTimeout
+from concurrent.futures import wait as wait_futures
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional
 
@@ -172,6 +173,7 @@ class EventSink:
         self.dropped = 0
         self._last_drop_log = 0.0
         self._closed = False
+        self._futures: "set[Future[None]]" = set()
 
     def submit(self, event: Dict[str, Any]) -> None:
         """Queue ``event`` for disk. Call with the ring's lock held to keep disk order."""
@@ -193,8 +195,11 @@ class EventSink:
                 self._executor = ThreadPoolExecutor(
                     max_workers=1, thread_name_prefix="cao-event-store"
                 )
-            executor = self._executor
-        executor.submit(self._write, event)
+            # Submitted under the same lock as the closed check, so shutdown()
+            # cannot close the executor in between (submit itself is quick).
+            future = self._executor.submit(self._write, event)
+            self._futures.add(future)
+        future.add_done_callback(self._futures.discard)
 
     def _write(self, event: Dict[str, Any]) -> None:
         try:
@@ -208,27 +213,36 @@ class EventSink:
                 self._pending -= 1
 
     def shutdown(self, timeout: float = SINK_SHUTDOWN_TIMEOUT_S) -> int:
-        """Stop taking rows, drain the queue for up to ``timeout``, cancel the rest.
+        """Stop taking rows, drain, cancel the rest, and wait for the writer: all by ``timeout``.
 
-        Returns how many queued rows were cancelled. At most the one write already
-        running outlives this call, so the interpreter's join of the worker thread
-        at exit is bounded too.
+        The queue drains until ``timeout`` minus a grace slice; whatever is still
+        queued then is cancelled, and the grace slice waits for the one write that
+        is running to commit, so the caller (the lifespan, before it releases the
+        server lock) sees no write left in flight. A write still running past the
+        deadline is logged; one SQLite write is bounded by its busy timeout.
+        Returns how many queued rows were cancelled.
         """
+        deadline = time.monotonic() + timeout
+        grace = min(1.0, timeout / 2)
         with self._lock:
             self._closed = True
             executor = self._executor
         if executor is None:
             return 0
         try:
-            executor.submit(lambda: None).result(timeout=timeout)
+            executor.submit(lambda: None).result(timeout=max(0.0, timeout - grace))
         except FutureTimeout:
             pass
-        executor.shutdown(wait=False, cancel_futures=True)
         with self._lock:
-            # A cancelled _write never runs its finally, so _pending still counts it.
-            cancelled = self._pending - (1 if self._pending else 0)
+            # Snapshot first: a cancelled future's done-callback drops it from the set.
+            outstanding = list(self._futures)
+        executor.shutdown(wait=False, cancel_futures=True)
+        cancelled = sum(1 for f in outstanding if f.cancelled())
+        _, running = wait_futures(outstanding, timeout=max(0.0, deadline - time.monotonic()))
         if cancelled:
             logger.warning("Event store shutdown: %d queued row(s) not written to disk", cancelled)
+        if running:
+            logger.error("Event store shutdown: a disk write was still running at the deadline")
         return cancelled
 
     def flush(self, timeout: float = 30.0) -> None:

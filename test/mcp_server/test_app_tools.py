@@ -94,6 +94,27 @@ def test_cao_fetch_history_returns_normalized_events() -> None:
     ]
 
 
+@pytest.mark.parametrize("asked, sent", [(1000, 500), (500, 500), (7, 7), (0, 0), (-3, 0)])
+def test_cao_fetch_history_clamps_the_limit_to_the_route_bounds(asked: int, sent: int) -> None:
+    """An oversized or negative limit keeps its old meaning instead of an HTTP 422."""
+
+    seen: List[Any] = []
+
+    def _fake_get(url: str, params=None, headers=None, timeout=None):
+        seen.append(params["limit"])
+        resp = MagicMock()
+        resp.raise_for_status.return_value = None
+        resp.json.return_value = {"events": []}
+        return resp
+
+    with patch.object(app_tools.requests, "get", _fake_get):
+        app_tools._cao_fetch_history_impl(limit=asked)
+    assert seen == [sent]
+    from cli_agent_orchestrator.services.event_log_service import RING_CAPACITY
+
+    assert app_tools._HISTORY_LIMIT_MAX == RING_CAPACITY
+
+
 def test_cao_fetch_history_never_reads_the_local_ring_or_events_table(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

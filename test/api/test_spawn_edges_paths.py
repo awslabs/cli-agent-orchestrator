@@ -64,6 +64,7 @@ LINEAGE_KWARGS = (
     "caller_ceiling",
     "spawn_primitive",
     "launched_from_terminal_id",
+    "lineage_run_id",
     "allowed_tools",
 )
 
@@ -522,6 +523,43 @@ class TestPaths:
         assert database.get_terminal_metadata(edge["terminal_id"])["caller_id"] is None
 
     @pytest.mark.asyncio
+    async def test_6a_single_step_replay_joins_the_source_run_not_its_private_key(
+        self, replay, monkeypatch
+    ):
+        """``replay_single_step`` -> ``run_agent_step`` -> ``create_terminal``, real code."""
+        from cli_agent_orchestrator.services import agent_step
+
+        created: List[Any] = []
+
+        async def through_real_create(provider, agent_profile, **kwargs):
+            kwargs.update(provider=provider, agent_profile=agent_profile)
+            created.append(await replay(kwargs))
+            raise RuntimeError("stop after the create")
+
+        monkeypatch.setattr(terminal_service, "create_terminal", through_real_create)
+        source = await replay(
+            {
+                "new_session": True,
+                "env_vars": {"CAO_WORKFLOW_RUN_ID": "run-src", "CAO_WORKFLOW_STEP_ID": "s1"},
+                "spawn_primitive": "workflow_step",
+            }
+        )
+        private = "run-src-replay-0123456789abcdef"
+        with pytest.raises(RuntimeError, match="stop after the create"):
+            await agent_step.run_agent_step(
+                provider="kiro_cli",
+                agent="developer",
+                prompt="p",
+                env_vars={"CAO_WORKFLOW_RUN_ID": private, "CAO_WORKFLOW_STEP_ID": "s1"},
+                spawn_primitive="workflow_step",
+                lineage_run_id="run-src",
+            )
+        edge = _edge_of(created[0].id)
+        assert (edge["parent_source"], edge["run_id"]) == ("workflow_run", "run-src")
+        assert edge["trace_id"] == _edge_of(source.id)["trace_id"]
+        # replay_single_step passing run_id as lineage_run_id: test_workflow_step_replay.py.
+
+    @pytest.mark.asyncio
     async def test_6a_operator_started_run_hangs_under_the_run(self, replay):
         env = {"CAO_WORKFLOW_RUN_ID": "run-2", "CAO_WORKFLOW_STEP_ID": "s"}
         first = await replay(
@@ -703,6 +741,45 @@ class TestResolution:
         rows = database.list_spawn_edges(sup)
         assert len(rows) == 2
         assert len({r["launch_id"] for r in rows}) == 2
+
+    @pytest.mark.asyncio
+    async def test_a_reused_id_whose_launch_failed_to_record_lends_no_stale_lineage(self, replay):
+        """Reuse + edge-insert failure: the child gets no launch or trace of the OLD incarnation."""
+        sup = await _supervisor(replay)
+        old = _edge_of(sup)
+        terminal_service._finalize_launch_best_effort(sup, end_reason="deleted")
+        database.delete_terminal(sup, end_reason="deleted")
+        with (
+            patch.object(terminal_service, "generate_terminal_id", return_value=sup),
+            patch.object(database, "SpawnEdgeModel", side_effect=RuntimeError("edge down")),
+        ):
+            await replay(
+                {"new_session": True, "spawn_primitive": "operator_launch", "allowed_tools": ["*"]}
+            )
+        info = database.get_spawn_parent_info(sup)
+        assert info.terminal_exists is True
+        assert (info.launch_id, info.trace_id, info.span_id) == (None, None, None)
+        child = await replay({"new_session": True, "caller_id": sup, "spawn_primitive": "assign"})
+        edge = _edge_of(child.id)
+        assert edge["parent_terminal_id"] == sup
+        assert edge["parent_launch_id"] is None
+        assert edge["trace_id"] != old["trace_id"]
+        assert edge["parent_span_id"] is None
+
+    @pytest.mark.asyncio
+    async def test_a_live_reused_id_resolves_its_current_launch(self, replay):
+        sup = await _supervisor(replay)
+        terminal_service._finalize_launch_best_effort(sup, end_reason="deleted")
+        database.delete_terminal(sup, end_reason="deleted")
+        with patch.object(terminal_service, "generate_terminal_id", return_value=sup):
+            await replay({"new_session": True, "spawn_primitive": "operator_launch"})
+        current = database.list_spawn_edges(sup)[-1]
+        info = database.get_spawn_parent_info(sup)
+        assert (info.launch_id, info.trace_id, info.span_id) == (
+            current["launch_id"],
+            current["trace_id"],
+            current["span_id"],
+        )
 
 
 class TestTeamSample:

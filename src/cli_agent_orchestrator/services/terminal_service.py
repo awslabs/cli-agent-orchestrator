@@ -490,6 +490,7 @@ def _resolve_spawn_parent(
     launched_from_terminal_id: Optional[str],
     spawn_primitive: str,
     caller_ceiling: Optional[list[str]],
+    lineage_run_id: Optional[str] = None,
 ) -> SpawnEdgeInput:
     """Resolve one launch's lineage edge (Data Foundation P0). Never raises.
 
@@ -506,6 +507,7 @@ def _resolve_spawn_parent(
             launched_from_terminal_id=launched_from_terminal_id,
             spawn_primitive=spawn_primitive,
             caller_ceiling=caller_ceiling,
+            lineage_run_id=lineage_run_id,
         )
     except Exception:
         logger.warning("Spawn parent resolution failed; recording a root edge", exc_info=True)
@@ -530,6 +532,7 @@ def _resolve_spawn_parent_unguarded(
     launched_from_terminal_id: Optional[str],
     spawn_primitive: str,
     caller_ceiling: Optional[list[str]],
+    lineage_run_id: Optional[str] = None,
 ) -> SpawnEdgeInput:
     primitive = spawn_primitive
     if primitive not in SPAWN_PRIMITIVES:
@@ -540,7 +543,9 @@ def _resolve_spawn_parent_unguarded(
     # An inbound create on a worker node: its parent lives on another node.
     if caller_ceiling is not None and primitive in ("handoff", "assign"):
         primitive = f"remote_{primitive}"
-    run_id = (env_vars or {}).get("CAO_WORKFLOW_RUN_ID") or None
+    # ``lineage_run_id`` names the real run when ``CAO_WORKFLOW_RUN_ID`` is only a
+    # private execution key (a single-step replay's nonced output slot).
+    run_id = lineage_run_id or (env_vars or {}).get("CAO_WORKFLOW_RUN_ID") or None
 
     parent_terminal_id: Optional[str] = None
     parent_source = "root"
@@ -2233,6 +2238,7 @@ async def create_terminal(
     memory_pack: Optional[dict[str, Any]] = None,
     spawn_primitive: str = "unknown",
     launched_from_terminal_id: Optional[str] = None,
+    lineage_run_id: Optional[str] = None,
 ) -> Terminal:
     """Create a new terminal with an initialized CLI agent.
 
@@ -2289,6 +2295,9 @@ async def create_terminal(
             the parent only when no stronger key resolves one and it names a
             local terminal row; it never reaches ``caller_id``, never bounds a
             ceiling and never routes a callback.
+        lineage_run_id: Data Foundation P0, lineage only. The workflow run this
+            launch belongs to when ``CAO_WORKFLOW_RUN_ID`` in ``env_vars`` is a
+            private execution key instead (single-step replay).
         engine: Explicit Kiro engine. For Kiro, it must agree with the selected
             profile's engine when both are present; omitted resolves to v2.
         kiro_capability_probe: Optional test seam for the bounded wrapper probe.
@@ -2534,6 +2543,7 @@ async def create_terminal(
             memory_pack=memory_pack,
             spawn_primitive=spawn_primitive,
             launched_from_terminal_id=launched_from_terminal_id,
+            lineage_run_id=lineage_run_id,
             ephemeral_state=state,
         )
     except BaseException as exc:
@@ -2582,6 +2592,7 @@ async def _create_terminal_unguarded(
     memory_pack: Optional[dict[str, Any]] = None,
     spawn_primitive: str = "unknown",
     launched_from_terminal_id: Optional[str] = None,
+    lineage_run_id: Optional[str] = None,
     ephemeral_state: _EphemeralLaunchState,
 ) -> Terminal:
     """Create body; the caller compensates an unbound claim or a cancelled bind."""
@@ -3960,6 +3971,7 @@ async def _create_terminal_unguarded(
                 launched_from_terminal_id=launched_from_terminal_id,
                 spawn_primitive=spawn_primitive,
                 caller_ceiling=caller_ceiling,
+                lineage_run_id=lineage_run_id,
             ),
         )
         # A teardown does not wait for a create: one that deleted the row
