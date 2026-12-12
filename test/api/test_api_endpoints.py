@@ -1394,6 +1394,26 @@ class TestCreateTerminalInSession:
         assert len(errors) == 1
         assert errors[0].exc_info is not None
 
+    def test_create_operator_terminal_server_error_is_logged(self, client, caplog):
+        with patch("cli_agent_orchestrator.api.main.terminal_service") as mock_svc:
+            mock_svc.create_terminal.side_effect = RuntimeError("boom")
+
+            with caplog.at_level(logging.ERROR, logger="cli_agent_orchestrator.api.main"):
+                response = client.post(
+                    "/sessions/test-session/terminals:operator",
+                    params={"provider": "kiro_cli", "agent_profile": "developer"},
+                )
+
+        assert response.status_code == 500
+        assert "Failed to create terminal" in response.json()["detail"]
+        errors = [
+            record
+            for record in caplog.records
+            if record.name == "cli_agent_orchestrator.api.main" and record.levelno == logging.ERROR
+        ]
+        assert len(errors) == 1
+        assert errors[0].exc_info is not None
+
     def test_replay_of_a_failed_create_is_424_with_the_cause(self, client):
         """Review on PR #773: distinct from a plain 500, so the caller reports
         the original failure instead of retrying it."""

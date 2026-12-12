@@ -41,6 +41,6 @@ def test_an_earlier_request_cannot_write_into_a_later_phase(monkeypatch, request
     backend = RecordingBackend()
     registry.set_backend(backend)
     release.set()
-    backend.called.wait(1)
+    assert old_publisher.flush(5)
     old_publisher.stop()
     assert backend.calls == []
