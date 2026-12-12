@@ -42,6 +42,7 @@ The first two predate this folder. The EC2 guide now lives in `examples/deploy/e
 | [Set up a fresh CAO box on EC2](../../examples/deploy/ec2/AGENT-SETUP.md) | `remote-ec2` | One always-on CAO box in AWS, reached from your laptop over SSM. The optional Telegram relay has its own [manual guide](../../examples/deploy/ec2/telegram/README.md) | Available |
 | [Install CAO and launch a first supervisor](install.md) | `install` | Python, uv and tmux 3.3+; `uv tool install`; start `cao-server` and check `/health`; the `cao` on `PATH` belongs to that server; `code_supervisor` launched with an explicit `--provider`, attached and answering | Rehearsed |
 | [Set up a provider for CAO](providers.md) | `providers` | The shared provider steps (install, log in outside CAO, first run, server and pane `PATH`, CAO's MCP tools), with sections for Claude Code, Codex and Kiro CLI v2 | Rehearsed for Claude Code, Codex and Kiro v2; the other providers are planned |
+| [Set up self-learning](self-learning.md) | `self-learning` | Outcome reporting and retrospection, profile SOP approval, and an itemized, non-mutating promotion preview | Rehearsed with `mock_cli`; promotion apply remains a user decision |
 
 ## Planned guides
 
@@ -59,7 +60,6 @@ Listed in roadmap order. File names are the planned ones, so they aren't links y
 | Server add-ons and surviving `cao update` | `add-ons.md` | Event plugins and extras in the server's Python, recorded in uv's receipt; agent plugins; re-checking after `cao update` | Planned |
 | Obsidian vault | `obsidian-vault.md` | The vault root and mappings, the managed folder, `memory.vault`, scan and reconcile, undo | Planned |
 | OpenTelemetry | `otel.md` | The `otel` extra in the server's Python, the enable and exporter variables, a local collector, one span | Planned |
-| Self-learning | `self-learning.md` | The flags, the supervisor profile lines, the retrospector, outcomes, a promotion dry run | Planned |
 | herdr backends | `herdr.md` | The herdr TUI and herdr-app, pinned installs, the backend setting, health checks, switching back to tmux | Planned |
 | Rust TUI | `tui.md` | Whether the install has the `cao tui` binary, and building it with `cargo` if not | Planned |
 | Multi-machine setups | to be named | The fleet coordinator, EKS elastic workers, the self-hosted decision model and the super-agent kit, each with a cost OK and a teardown | Planned |
