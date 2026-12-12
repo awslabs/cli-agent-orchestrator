@@ -91,8 +91,8 @@ if needed. Never write directly into CAO's workflow store.
 ```python
 from cao_workflow import run_step, emit_output
 
-note = run_step("claude_code", "developer", "Return a one-line hello note; do not edit files.")
-review = run_step("claude_code", "reviewer", f"Critique this note in one line without editing files: {note.output}")
+note = run_step("claude_code", "developer", "Return a one-line hello note; do not edit files.", step_id="note")
+review = run_step("claude_code", "reviewer", f"Critique this note in one line without editing files: {note.output}", step_id="review")
 emit_output({"note": note.output, "review": review.output})
 ```
 
@@ -139,17 +139,19 @@ on. Approval is durable and cannot be revoked. Stop until the user confirms.
 
 ## 6. Run and inspect
 
-With the user's OK, run **unchanged** inputs and working directory, then read
-the result from its retained record. Do not put secrets in the note.
+With the user's OK, run **unchanged** inputs and working directory. The
+blocking mode captures the emitted run-level output; separately read the
+retained step outputs. Do not put secrets in the note.
 
 ```bash
-cao workflow run first-workflow --run-id first-workflow-1 --working-directory "$PWD" --json
+cao workflow run first-workflow --run-id first-workflow-1 --working-directory "$PWD" --wait --json
 cao workflow result first-workflow-1 --json
 ```
 
-**What you should see:** a completed run and a retained result with two
-completed steps (`note` and `review`), their `output`, and the final emitted
-output. Match the visible run and the retained result before calling it done.
+**What you should see:** a completed blocking run with its final emitted
+output, and a retained result with two completed steps (`note` and `review`)
+and their `output`. The retained result does **not** carry run-level output;
+compare the blocking run's emitted `note`/`review` to the retained step outputs.
 If the run fails, use `cao workflow status first-workflow-1 --json` and inspect
 the result; never grant a new plan automatically.
 
