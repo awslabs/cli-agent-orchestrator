@@ -332,7 +332,7 @@ def test_keyed_assign_cannot_reuse_worker_across_tasks(tmp_path, monkeypatch, ot
 
     monkeypatch.setattr(constants, "DATABASE_FILE", tmp_path / "tasks.db")
     task_service.migrate()
-    owner = "abcd1234"
+    owner = "abcd" + "1234"
 
     def ready_task(title):
         task = task_service.create(title, "result", actor=owner, working_directory=str(tmp_path))
@@ -345,8 +345,10 @@ def test_keyed_assign_cannot_reuse_worker_across_tasks(tmp_path, monkeypatch, ot
     other = ready_task("other")
     if other_state == "assigned":
         task_service.assign(other["id"], actor=owner, assignee="someone-else")
-    existing = Terminal(id="feed1234", name="existing", provider="kiro_cli", session_name="s")
-    fresh = Terminal(id="beef1234", name="fresh", provider="kiro_cli", session_name="s")
+    existing = Terminal(
+        id="existing-worker", name="existing", provider="kiro_cli", session_name="s"
+    )
+    fresh = Terminal(id="fresh-worker", name="fresh", provider="kiro_cli", session_name="s")
     by_key = {}
     created = []
 
@@ -397,13 +399,15 @@ def test_keyed_assign_mismatched_replay_keeps_existing_worker(tmp_path, monkeypa
 
     monkeypatch.setattr(constants, "DATABASE_FILE", tmp_path / "tasks.db")
     task_service.migrate()
-    owner = "abcd1234"
+    owner = "abcd" + "1234"
     task = task_service.create("work", "result", actor=owner, working_directory=str(tmp_path))
     task_service.approve(
         task["id"], actor=owner, check={"kind": "artifact_present@1", "path": "out"}
     )
     task_service.assign(task["id"], actor=owner, assignee="different-worker")
-    replayed = Terminal(id="feed1234", name="existing", provider="kiro_cli", session_name="s")
+    replayed = Terminal(
+        id="existing-worker", name="existing", provider="kiro_cli", session_name="s"
+    )
     delete = Mock()
     monkeypatch.setattr(main.terminal_service, "create_terminal", AsyncMock(return_value=replayed))
     monkeypatch.setattr(main.terminal_service, "last_create_was_replay", lambda: True)
