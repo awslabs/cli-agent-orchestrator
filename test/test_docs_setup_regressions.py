@@ -1,0 +1,161 @@
+"""Guards for instructions that can mislead a first CAO installation."""
+
+import os
+import re
+import subprocess
+from pathlib import Path
+
+import pytest
+
+SETUP = Path(__file__).resolve().parents[1] / "docs/setup"
+
+
+def test_codex_exported_key_can_reach_pane() -> None:
+    guide = (SETUP / "providers.md").read_text()
+    assert "exported `OPENAI_API_KEY` doesn't reach a CAO pane" not in guide
+    assert "Only the allowlist reaches a pane" not in guide
+    assert "tmux server's global environment" in guide
+
+
+def test_install_rule_names_only_install_steps() -> None:
+    guide = (SETUP / "install.md").read_text()
+    assert "installing anything (steps 2 and 3)" in guide
+
+
+def test_install_preflight_requires_python3_on_path() -> None:
+    guide = (SETUP / "install.md").read_text()
+    prerequisites = guide.split("- **Prerequisites:**", 1)[1].split("\n- **", 1)[0]
+    preflight = guide.split("## 1. Preflight", 1)[1].split("## 2.", 1)[0]
+    assert "`python3` on `PATH`" in prerequisites
+    assert "command -v python3" in preflight
+    assert "python3 missing: stop and ask" in preflight
+    assert "`python3` on `PATH`" in (SETUP / "providers.md").read_text()
+
+
+def test_install_preview_only_excludes_providers_without_a_gate() -> None:
+    install = (SETUP / "install.md").read_text()
+    providers = (SETUP / "providers.md").read_text()
+    phrase = "Providers without this confirmation gate, such as `mock_cli`"
+    assert phrase in " ".join(install.split())
+    assert phrase in " ".join(providers.split())
+    assert "Other ids, such as `mock_cli`" not in install
+    assert "other ids such as `mock_cli`" not in providers
+
+
+def test_install_profile_undo_covers_every_provider() -> None:
+    guide = (SETUP / "install.md").read_text()
+    install = guide.split("## 8. Install", 1)[1].split("## 9.", 1)[0]
+    undo = guide.split("## 12. Stop", 1)[1].split("## Symptom", 1)[0]
+    assert "For every provider" in install
+    assert "backup and post-install hash procedure" in " ".join(install.split())
+    assert "For every provider" in undo
+    assert "hash-guarded undo" in undo
+
+
+def test_option_a_records_server_path_not_executable_path() -> None:
+    guide = (SETUP / "install.md").read_text()
+    option_a = guide.split("**A. In a terminal", 1)[1].split("**B. In the background", 1)[0]
+    server_check = guide.split("## 7. Check", 1)[1].split("## 8.", 1)[0]
+    assert "printf '%s\\n' \"$PATH\"" in option_a
+    assert "use the `PATH` value the user recorded" in server_check
+    assert "use the `command -v` result" not in server_check
+
+
+def test_install_lead_ins_follow_prerequisites() -> None:
+    guide = (SETUP / "install.md").read_text()
+    install = guide.split("## 8. Install", 1)[1].split("## 9.", 1)[0]
+    preview = guide.split("## 9.", 1)[1].split("## 10.", 1)[0]
+    assert install.index("run its backup block") < install.index("from step 5:")
+    assert preview.index("Follow [the key-only capture procedure]") < preview.index(
+        "`--auto-approve` doesn't change the policy:"
+    )
+
+
+def test_backup_folder_is_new_and_private() -> None:
+    guide = (SETUP / "providers.md").read_text()
+    backup = guide.split("CAO_HOME=", 1)[1].split("Choose the provider id", 1)[0]
+    assert 'mkdir -m 700 "$BACKUP_DIR"' in backup
+    assert 'chmod 700 "$BACKUP_DIR"' not in backup
+
+
+def test_install_hash_block_does_not_launch_early() -> None:
+    guide = (SETUP / "providers.md").read_text()
+    hash_section = guide.split("Immediately after install", 1)[1]
+    block = hash_section.split("```bash\n", 1)[1].split("\n```", 1)[0]
+    assert "cao launch" not in block
+    assert "HASHES_OK=0" in block
+    assert "HASHES_OK=1" in block
+    assert 'test "$HASHES_OK" = 1 && cao launch' in hash_section
+
+
+def test_busy_terminal_resends_smoke_test() -> None:
+    guide = (SETUP / "install.md").read_text()
+    busy = guide.split("Terminal ... is currently processing.", 1)[1].split("\n-", 1)[0]
+    assert "idle or completed" in busy
+    assert "`cao session send`" in busy
+
+
+def test_hash_recording_guards_preview_and_partial_files() -> None:
+    guide = (SETUP / "providers.md").read_text()
+    hash_block = guide.split("Immediately after install", 1)[1].split(
+        "For the three documented ids", 1
+    )[0]
+    assert (
+        '''python3 -c 'import hashlib, sys; from pathlib import Path; print(hashlib.sha256(Path(sys.argv[1]).read_bytes()).hexdigest())' "$source" > "$temporary"'''
+        in hash_block
+    )
+    assert "temporary" in hash_block
+    assert 'hash_file "$CAO_HOME/$NAME" "$BACKUP_DIR/$LABEL.sha256" || exit 1' in hash_block
+    assert ") && HASHES_OK=1" in hash_block
+    assert 'test "$HASHES_OK" = 1 && cao launch' in hash_block
+
+
+@pytest.mark.parametrize("scenario", ["success", "failed_hash", "existing_hash", "missing_file"])
+def test_hash_block_only_previews_after_success(tmp_path: Path, scenario: str) -> None:
+    guide = (SETUP / "providers.md").read_text()
+    hash_section = guide.split("Immediately after install", 1)[1]
+    block = hash_section.split("```bash\n", 1)[1].split("\n```", 1)[0]
+    preview = hash_section.split("Only in this standalone provider flow", 1)[1]
+    preview = preview.split("```bash\n", 1)[1].split("\n```", 1)[0]
+    home = tmp_path / "home"
+    backup = tmp_path / "backup"
+    binaries = tmp_path / "bin"
+    for directory in (home / "agent-store", home / "agent-context", backup, binaries):
+        directory.mkdir(parents=True)
+    for directory in ("agent-store", "agent-context"):
+        (home / directory / "code_supervisor.md").write_text("profile\n")
+    if scenario == "missing_file":
+        (home / "agent-store" / "code_supervisor.md").unlink()
+    if scenario == "existing_hash":
+        (backup / "agent-store-code_supervisor.md.sha256").write_text("existing\n")
+    assert not (binaries / "shasum").exists()
+    if scenario == "failed_hash":
+        python3 = binaries / "python3"
+        python3.write_text("#!/bin/sh\nexit 7\n")
+        python3.chmod(0o755)
+    launch = binaries / "cao"
+    launch.write_text("#!/bin/sh\nprintf 'LAUNCH_REACHED\\n'\n")
+    launch.chmod(0o755)
+    environment = {
+        **os.environ,
+        "PATH": str(binaries) + os.pathsep + os.environ["PATH"],
+        "BACKUP_DIR": str(backup),
+        "CAO_HOME": str(home),
+        "PROVIDER": "codex",
+    }
+    result = subprocess.run(
+        ["bash", "-c", block + "\n" + preview], capture_output=True, text=True, env=environment
+    )
+    hash_file = backup / "agent-store-code_supervisor.md.sha256"
+    if scenario == "success":
+        assert result.returncode == 0
+        assert "LAUNCH_REACHED" in result.stdout
+        assert re.fullmatch(r"[0-9a-f]{64}\n", hash_file.read_text())
+    else:
+        assert result.returncode != 0
+        assert "LAUNCH_REACHED" not in result.stdout
+        assert "stop and ask" in result.stdout
+        if scenario == "existing_hash":
+            assert hash_file.read_text() == "existing\n"
+        else:
+            assert not hash_file.exists()
