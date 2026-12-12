@@ -28,7 +28,11 @@ def test_no_bootstrap_roles_or_metadata(tmp_path):
     subprocess.run(
         [sys.executable, str(SAMPLE / "cdk" / "app.py")],
         check=True,
-        env={**os.environ, "CDK_OUTDIR": str(tmp_path)},
+        env={
+            **os.environ,
+            "CDK_OUTDIR": str(tmp_path),
+            "CDK_CONTEXT_JSON": json.dumps({"aws:cdk:version-reporting": True}),
+        },
     )
     manifest = json.loads((tmp_path / "manifest.json").read_text())
     properties = manifest["artifacts"]["CaoBox"]["properties"]
@@ -61,6 +65,13 @@ def test_only_documented_resource_types_and_counts(template):
 def test_no_ingress_and_strict_metadata(template):
     resources = template["Resources"]
     assert "SecurityGroupIngress" not in resources["BoxSecurityGroup"]["Properties"]
+    assert resources["BoxSecurityGroup"]["Properties"]["SecurityGroupEgress"] == [
+        {
+            "CidrIp": "0.0.0.0/0",
+            "Description": "Allow all outbound traffic by default",
+            "IpProtocol": "-1",
+        }
+    ]
     assert not any(
         resource["Type"] == "AWS::EC2::SecurityGroupIngress" for resource in resources.values()
     )
