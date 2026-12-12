@@ -648,6 +648,46 @@ def test_failed_reply_then_auto_forward_reports_unavailable(receipt_enabled):
     assert "memory_written: []" not in forwarded.message
 
 
+def test_pending_reply_then_second_reply_then_first_fails_reports_unavailable(receipt_enabled):
+    from cli_agent_orchestrator.clients import database
+    from cli_agent_orchestrator.models.delegation import EdgeSource
+    from cli_agent_orchestrator.models.inbox import MessageStatus
+    from cli_agent_orchestrator.services.memory_write_receipt import record_after_store
+
+    database.create_terminal("supervisor", "team", "supervisor", "codex")
+    database.create_terminal("worker-one", "team", "worker-one", "codex", caller_id="supervisor")
+    edge = database.create_delegation_edge("supervisor", "worker-one", EdgeSource.ASSIGN)
+    record_after_store("worker-one", "k1", "global", "created", None)
+    first = database.create_inbox_message("worker-one", "supervisor", "first")
+    assert '"key":"k1"' in first.message
+    assert database.mark_reply_in_flight(edge.id, first.id)
+    record_after_store("worker-one", "k2", "global", "created", None)
+    second = database.create_inbox_message("worker-one", "supervisor", "second")
+    assert second.message.endswith("memory_receipt_unavailable")
+    assert "memory_written:" not in second.message
+    assert database.mark_reply_in_flight(edge.id, second.id)
+    assert database.clear_reply_in_flight([first.id]) == []
+    assert database.update_message_status(second.id, MessageStatus.DELIVERED)
+    assert database.close_edges_replied_by([second.id]) == 1
+
+
+def test_off_clear_reply_leaves_watermark(monkeypatch):
+    from cli_agent_orchestrator.clients import database
+    from cli_agent_orchestrator.models.delegation import EdgeSource
+
+    monkeypatch.setattr(settings_service, "is_memory_receipt_enabled", lambda: False)
+    edge = database.create_delegation_edge("supervisor", "worker-one", EdgeSource.ASSIGN)
+    with database.SessionLocal() as session:
+        row = session.get(database.DelegationEdgeModel, edge.id)
+        row.receipt_after_id = 23
+        session.commit()
+    assert database.mark_reply_in_flight(edge.id, 99)
+    assert len(database.clear_reply_in_flight([99])) == 1
+    with database.SessionLocal() as session:
+        row = session.get(database.DelegationEdgeModel, edge.id)
+        assert row.receipt_after_id == 23
+
+
 def test_unclaimed_close_does_not_consume_watermark(receipt_enabled):
     from cli_agent_orchestrator.clients import database
     from cli_agent_orchestrator.models.delegation import EdgeSource, EdgeState

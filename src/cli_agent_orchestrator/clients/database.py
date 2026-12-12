@@ -4170,7 +4170,10 @@ def create_inbox_message(
             worker = db.query(TerminalModel).filter(TerminalModel.id == sender_id).first()
             if edge is not None and worker is not None and worker.caller_id == receiver_id:
                 try:
-                    if remote_memory_url() or edge.receipt_after_id < 0:
+                    if edge.reply_message_id is not None:
+                        edge.receipt_after_id = -1
+                        message = append_unavailable(message)
+                    elif remote_memory_url() or edge.receipt_after_id < 0:
                         message = append_unavailable(message)
                     else:
                         receipt, last_id = receipt_with_watermark_in_session(

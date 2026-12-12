@@ -76,9 +76,10 @@ Ordinary `assign` returns at launch, before any worker writes exist. Its
 supervisor instead sees the receipt in a server-generated `[CAO memory receipt]`
 block on the **existing** reply or auto-forward message only when the worker
 was created by that supervisor. A peer's `expect_reply` edge gets no receipt.
-Repeated replies while that edge is open report only new writes; if a reply
-fails delivery, the next receipt reports `memory_receipt_unavailable` instead
-of claiming the writes were delivered. Subsequent tasks sent with
+Repeated replies while that edge is open report only new writes if no reply is
+still pending. A reply sent while an earlier reply is still undelivered, or
+after a reply fails delivery, reports `memory_receipt_unavailable`. Subsequent
+tasks sent with
 `send_message` and writes after the first reply closes the edge do not
 receive a receipt.
 CAO neutralizes lookalike delimiters in all inbox messages and notices; a
