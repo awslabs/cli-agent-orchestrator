@@ -11,6 +11,14 @@ from cli_agent_orchestrator.services import settings_service
 from cli_agent_orchestrator.services.memory_service import MemoryService
 
 
+@pytest.fixture(autouse=True)
+def reset_entity_warning_deduplication(monkeypatch):
+    from cli_agent_orchestrator.services import memory_entities
+
+    monkeypatch.setattr(memory_entities, "_warned_invalid_rows", set())
+    monkeypatch.setattr(memory_entities, "_warned_alias_configs", set())
+
+
 def _enable(monkeypatch, aliases=None):
     monkeypatch.setattr(
         settings_service,
@@ -139,6 +147,32 @@ def test_host_text_matches_alias_key_only():
     aliases = {"host:workstation": "host:machine"}
     assert extract_mentions("The workstation is offline.", aliases) == {"host:machine": "content"}
     assert extract_mentions("The machine and laptop are offline.", aliases) == {}
+
+
+def test_host_alias_matches_body_not_metadata():
+    from cli_agent_orchestrator.services.memory_entities import extract_mentions
+
+    aliases = {"host:workstation": "host:machine"}
+    header = (
+        "<!-- id: workstation | scope: global | type: reference | tags: tool:workstation -->\n"
+        "# workstation\n"
+        '<!-- memory-version: {"version":"workstation"} -->\n'
+    )
+    assert extract_mentions(header + "The tool needs maintenance.", aliases) == {
+        "tool:workstation": "tag"
+    }
+    assert extract_mentions(header + "The workstation needs maintenance.", aliases) == {
+        "tool:workstation": "tag",
+        "host:machine": "content",
+    }
+    assert extract_mentions(header + "See PR #42 for the repair.", aliases) == {
+        "tool:workstation": "tag",
+        "pr:42": "content",
+    }
+    assert extract_mentions(header + "# workstation\nRepair notes", aliases) == {
+        "tool:workstation": "tag",
+        "host:machine": "content",
+    }
 
 
 @pytest.mark.parametrize(

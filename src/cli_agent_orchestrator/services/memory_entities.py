@@ -124,6 +124,14 @@ def extract_mentions(topic: str, aliases: dict[str, str]) -> dict[str, str]:
         for line_number in range(start, end)
     }
     authored_text = "\n".join(line for index, line in enumerate(lines) if index not in excluded)
+    title_index = next((index for index, line in enumerate(lines) if line.startswith("# ")), None)
+    body_text = "\n".join(
+        line
+        for index, line in enumerate(lines)
+        if index not in excluded
+        and index != title_index
+        and not line.startswith(("<!-- id: ", "<!-- memory-version: "))
+    )
     for match in _REFERENCE.finditer(authored_text):
         if len(mentions) >= _MAX_MENTIONS:
             break
@@ -137,7 +145,7 @@ def extract_mentions(topic: str, aliases: dict[str, str]) -> dict[str, str]:
         if alias_kind != "host":
             continue
         pattern = rf"(?<![a-z0-9._-]){re.escape(alias_name)}(?![a-z0-9_-])(?!\.[a-z0-9])"
-        if re.search(pattern, authored_text, flags=re.IGNORECASE):
+        if re.search(pattern, body_text, flags=re.IGNORECASE):
             mentions.setdefault(_canonical(alias, aliases), "content")
     return dict(list(mentions.items())[:_MAX_MENTIONS])
 
