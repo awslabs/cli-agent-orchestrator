@@ -232,3 +232,9 @@ def test_script_exit_status_checks_selected_root(tmp_path: Path) -> None:
             check=False,
         )
         assert result.returncode == expected, result.stderr
+
+
+def test_make_recipe_does_not_ignore_guide_failures() -> None:
+    root = Path(__file__).resolve().parents[1]
+    makefile = (root / "Makefile").read_text(encoding="utf-8")
+    assert "\ncheck-setup-guides:\n\tuv run python scripts/check_setup_guides.py\n" in makefile
