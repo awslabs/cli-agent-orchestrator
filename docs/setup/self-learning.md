@@ -195,14 +195,19 @@ the profile path they verified in step 1:
 ```bash
 cao config set memory.instruction_promotion_enabled true
 curl -fsS "http://127.0.0.1:${CAO_API_PORT:-9889}/settings/memory"
+cao config get memory.instruction_promotion_enabled
 cao memory promote <worker-profile-name> --profile-path <user-owned-worker.md>
 cao memory promote <worker-profile-name> --profile-path <user-owned-worker.md> --apply
 cao profile validate <user-owned-worker.md>
 ```
 
-**What the user should see:** `instruction_promotion_enabled: true` in the
-server's settings, the same itemized plan before apply, then a promotion
-summary and successful profile validation. If anything differs, stop. The
+**What the user should see:** the server's response has `settings_readable:
+true` and `learning_enabled: true`; `cao config get` prints `true` for the
+promotion flag. `/settings/memory` does **not** expose the promotion flag:
+confirm the CLI settings path matches the server's configuration location
+before applying. The same itemized plan appears before apply, followed by a
+promotion summary and successful profile validation. If anything differs,
+stop. The
 last command changes persistent instructions; agent rehearsal **ends before
 this step**, and the user may choose never to perform it.
 
