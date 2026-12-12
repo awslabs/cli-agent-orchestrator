@@ -20,12 +20,19 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy.pool import StaticPool
 
 from cli_agent_orchestrator.clients import database
 from cli_agent_orchestrator.mcp_server import server
 from cli_agent_orchestrator.services import agent_step, inbox_service, terminal_service
 from cli_agent_orchestrator.services.terminal_service import get_output as _real_get_output
 from cli_agent_orchestrator.utils import orchestration
+
+pytestmark = pytest.mark.parametrize("_create_store", ["file"], indirect=True)
+
+
+def test_launch_http_uses_independent_connections(launch_http):
+    assert not isinstance(database.SessionLocal.kw["bind"].pool, StaticPool)
 
 
 class CallCounter:
@@ -92,9 +99,7 @@ def launch_http(release_runtime, monkeypatch):
     # Every terminal reads IDLE and none ever starts, so a delivery into one
     # (a worker-ended notice when a child is deleted) would otherwise wait out
     # the whole submit confirmation. The delivery also runs inline here, not
-    # on its own thread: the in-memory store shares one SQLite connection
-    # across threads, and a delivery thread that runs on beside the delete (or
-    # past the test) would interleave its transactions with the test's.
+    # on its own thread: avoid a pending delivery that could outlive this test.
     # Patched on the class: monkeypatch restores an instance attribute by setting
     # it to the bound method it read, which would leave the singleton shadowing
     # the class method (and any later class-level patch) for every later test.
@@ -290,7 +295,7 @@ async def test_remote_reserved_target_refuses_before_calls(launch_http, path):
     assert not launch_http[2]
 
 
-def test_installed_target_needs_no_claim(monkeypatch):
+def test_installed_target_needs_no_claim(monkeypatch, _create_store):
     post = Mock(side_effect=AssertionError("installed target must not claim"))
     monkeypatch.setattr(orchestration.requests, "post", post)
     assert orchestration._claim_ephemeral("developer", "override", "key") is None
