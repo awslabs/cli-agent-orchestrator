@@ -133,9 +133,9 @@ class ApprovalBridge:
 
     async def _on_waiting(self, terminal_id: str) -> None:
         """Handle terminal entering WAITING_USER_ANSWER."""
-        # Prefer the rendered screen: it is the text the status monitor read when
-        # it decided the terminal is waiting, so reason and status agree. The raw
-        # pipe-pane tail is only a fallback for a terminal with no screen.
+        # Prefer the rendered screen: it is what a person sees and, for Claude
+        # Code, the region the WAITING rule read. The raw pipe-pane tail is only
+        # a fallback for a terminal with no screen.
         raw_prompt = self._get_screen_text(terminal_id)
         if not raw_prompt:
             raw_prompt = self._get_raw_tail(terminal_id)

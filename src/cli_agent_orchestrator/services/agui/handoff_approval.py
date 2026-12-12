@@ -110,9 +110,11 @@ _ROW_MOVE_RE = re.compile(r"\x1b\[(?:\d*B|H)")
 def _plain_text(raw: str) -> str:
     """Reduce raw terminal output to the text a screen would show on each line.
 
-    ``ApprovalBridge`` passes the tail of the raw pipe-pane buffer, not a
-    rendered screen. Claude Code's Ink renderer draws the gap between words as
-    a cursor move, so the footer arrives as "Tab\\x1b[22Gto amend" where the
+    ``ApprovalBridge`` passes the rendered screen rows when a pyte screen
+    exists, and the tail of the raw pipe-pane buffer only as a fallback (no
+    screen, pyte status off, or a render failure). This cleaner exists for that
+    fallback. Claude Code's Ink renderer draws the gap between words as a
+    cursor move, so the raw footer arrives as "Tab\\x1b[22Gto amend" where the
     screen shows "Tab to amend".
 
     This is ``strip_terminal_escapes``, the cleaner ``claude_code.get_status``
@@ -126,15 +128,16 @@ def _plain_text(raw: str) -> str:
     ("Tab \\x1b[1Cto") still reads as a single gap.
     Other escapes (ESC 7, ESC ( B) lose only the ESC byte; the characters after it stay.
 
-    Limits (not a renderer): it misses a cursor move that skips unchanged
-    non-blank cells (see #1536), a cursor position to a column > 1
-    (``ESC[12;5H`` is removed with no gap, so "a\\x1b[12;5Hb" reads "ab", even
-    when it moves to another row), and a footer outside the last 1024 characters
-    that the bridge passes; classifying from the pyte screen would cover all three.
+    Limits of the raw fallback path (this is not a renderer): it misses a
+    cursor move that skips unchanged non-blank cells (see #1536), a cursor
+    position to a column > 1 (``ESC[12;5H`` is removed with no gap, so
+    "a\\x1b[12;5Hb" reads "ab", even when it moves to another row), and a
+    footer outside the last 1024 characters that the bridge passes.
     """
-    # Known limit (#1536): a skipped cell that Ink left unchanged and non-blank is
-    # not in the stream, so "Tab\x1b[22Gt\x1b[24G amend" reads "Tab t amend" and
-    # stays unknown_prompt, though the pyte screen reads "Tab to amend".
+    # Known limit of the raw fallback only (#1536): a skipped cell that Ink left
+    # unchanged and non-blank is not in the stream, so "Tab\x1b[22Gt\x1b[24G amend"
+    # reads "Tab t amend" and stays unknown_prompt. The pyte screen reads
+    # "Tab to amend", and the bridge uses it first when a screen exists.
     return _MULTI_SPACE_RE.sub(" ", strip_terminal_escapes(_ROW_MOVE_RE.sub("\n", raw)))
 
 
