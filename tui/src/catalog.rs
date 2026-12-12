@@ -546,7 +546,10 @@ pub enum CommandId {
     /// `cao session status`
     SessionStatus,
 
+    // cao setup *
+    /// cao setup list
     SetupList,
+    /// cao setup show
     SetupShow,
 
     // `cao skills *`

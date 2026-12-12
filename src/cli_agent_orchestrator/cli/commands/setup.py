@@ -6,6 +6,8 @@ from pathlib import Path
 
 import click
 
+SHARED_PAGES = frozenset({"snippets"})
+
 
 def _guides():
     shipped = resources.files("cli_agent_orchestrator").joinpath("setup_guides")
@@ -46,10 +48,11 @@ def list_guides():
         ):
             continue
         metadata = _metadata(guide.read_text(encoding="utf-8"))
-        if metadata:
-            click.echo(
-                f"{metadata['feature']}\t{metadata['title']}\t{status.get(metadata['feature'], 'Available')}"
-            )
+        if not metadata.get("feature") or not metadata.get("title"):
+            raise click.ClickException(f"Invalid setup guide metadata: {guide.name}")
+        click.echo(
+            f"{metadata['feature']}\t{metadata['title']}\t{status.get(metadata['feature'], 'Available')}"
+        )
 
 
 @setup.command("show")
@@ -59,9 +62,9 @@ def show_guide(feature: str):
     if not re.fullmatch(r"[a-z][a-z0-9-]*", feature):
         raise click.ClickException(f"Unknown setup feature: {feature}")
     guide = _guides().joinpath(f"{feature}.md")
-    if (
-        not guide.is_file()
-        or _metadata(guide.read_text(encoding="utf-8")).get("feature") != feature
+    if not guide.is_file() or (
+        feature not in SHARED_PAGES
+        and _metadata(guide.read_text(encoding="utf-8")).get("feature") != feature
     ):
         raise click.ClickException(f"Unknown setup feature: {feature}")
     click.echo(guide.read_text(encoding="utf-8"), nl=False)
