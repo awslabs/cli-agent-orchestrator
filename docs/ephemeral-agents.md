@@ -411,7 +411,7 @@ of the same family. Without a family, the purpose is the fallback. Two lines
 in the generated profile prompt explain this to the helper. While the setting
 is off, the declared family is retained in the spec but does not alter scope
 or prompt bytes. See [memory scopes](memory.md#memory-scopes) for installed
-profile opt-in, collision protection, and remote limitations.
+profile isolation, collision protection, and remote limitations.
 
 Providers are Claude Code by default, or Codex or Kiro when explicitly enabled by the
 operator. `provider: "auto"` lets a decider choose between equivalent providers at launch

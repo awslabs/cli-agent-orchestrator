@@ -131,7 +131,7 @@ Scope controls where a memory is stored and who can read it back.
 | `global` | `memory/global/wiki/global/` | none (`None`) | Cross-project facts: user preferences, coding standards |
 | `project` | `memory/{project_id}/wiki/project/` | `project_id` (cwd hash / override) | Project-specific: architecture decisions, conventions |
 | `session` | `memory/global/wiki/session/{session_name}/` | `session_name` | Ephemeral: notes for current session only |
-| `agent` | `memory/global/wiki/agent/{scope_id}/` | profile name, ephemeral `role.<family>` / `role.<purpose>` (when `memory.role_family.enabled`), or an opted-in profile's `role.<family>` | Role-specific: patterns the agent role always applies |
+| `agent` | `memory/global/wiki/agent/{scope_id}/` | installed profile name, or ephemeral `role.<family>` / `role.<purpose>` (when `memory.role_family.enabled`) | Role-specific: patterns the agent role always applies |
 | `federated` | `memory/federated/wiki/federated/` | none (`None`) | Machine-wide shared tier: facts shared across all projects on this host |
 
 `project` is the default scope. Project identity resolves via a precedence chain — a
@@ -142,29 +142,23 @@ and moves.
 **scope_id resolution.** `global` and `federated` need no id (`scope_id=None`). Every
 other scope requires a resolvable id, taken from the terminal's context — `project` from
 `realpath(cwd)`, `session` from `session_name`, `agent` from `agent_profile`
-(or `role.<family>` when `memory.role_family.enabled` for ephemeral helpers, or
-installed profiles that declare `memory.family`).
+(or `role.<family>` when `memory.role_family.enabled` for ephemeral helpers).
 If a non-`global`/non-`federated` store can't resolve an id, it raises `ValueError` rather
 than writing to the wrong place.
 
 Run `cao config set memory.role_family.enabled true` to opt in; it is **off by
 default**. Local ephemeral helpers then use `role.<memory_family>` for agent
 scope, or `role.<purpose>` when `memory_family` is omitted. Installed profiles
-may join by declaring `memory: {family: builder}` in frontmatter.
+always retain their own agent scope, even when a helper uses the same family name.
 
 - Family names follow the same 3–32-character lowercase/underscore grammar as
-  ephemeral purposes. Installed profiles without `memory.family` keep their own
-  scope; no installed-profile name can normalize to a `role.` family scope ID.
+  ephemeral purposes. No installed-profile name can normalize to a `role.` family scope ID.
 - A corrupt live ephemeral spec has no agent scope; a collected helper keeps its
   family on its registry row after its spec is removed. Family sharing stays within one
   CAO home: remote memory requests use the memory owner's local registry, not
   the remote helper's spec. Helper prompt guidance is omitted when a remote
   memory owner is configured.
-- Any helper creator can choose an opted-in installed profile's family, even
-  without the `store_lesson` capability. That helper's
-  `memory_store(scope="agent", memory_type="feedback")` writes to the same
-  family scope, bypassing the cross-agent `store_lesson` capability gate.
-- `cao memory promote <profile>` does not see family lessons for an opted-in
+- `cao memory promote <profile>` does not see ephemeral family lessons for an
   installed profile. Session-scope isolation is unchanged. Turning the setting
   off restores old scope IDs without deleting notes. A `memory_family` supplied
   while off stays in the spec but changes neither scope nor first-message prompt.

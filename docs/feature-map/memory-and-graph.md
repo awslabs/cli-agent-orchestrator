@@ -18,8 +18,8 @@ Opt-in worker briefing packs resolve keys and a query under the newly registered
 worker's identity and attach up to eight one-line reference hooks to its first
 message (`src/cli_agent_orchestrator/services/memory_briefing.py:239`).
 With `memory.role_family.enabled=true`, local ephemeral helpers sharing a
-family can recall each other's agent-scope lessons; installed profiles require
-an explicit `memory.family` frontmatter opt-in.
+family can recall each other's agent-scope lessons; installed profiles retain
+their own agent scopes.
 
 ## How a user reaches it
 

@@ -2,7 +2,6 @@
 
 import asyncio
 import json
-import logging
 import shutil
 import sqlite3
 from test.services.test_ephemeral_service import CALLER, SPEC, create_store  # noqa: F401
@@ -10,7 +9,6 @@ from test.services.test_ephemeral_service import CALLER, SPEC, create_store  # n
 import pytest
 
 from cli_agent_orchestrator.clients import database
-from cli_agent_orchestrator.models.agent_profile import ProfileMemory
 from cli_agent_orchestrator.services import config_service, ephemeral_service, settings_service
 from cli_agent_orchestrator.services.memory_role_family import (
     is_family_scope_id,
@@ -18,7 +16,6 @@ from cli_agent_orchestrator.services.memory_role_family import (
 )
 from cli_agent_orchestrator.services.memory_service import MemoryService
 from cli_agent_orchestrator.services.profile_validator import validate_frontmatter
-from cli_agent_orchestrator.utils import agent_profiles
 from cli_agent_orchestrator.utils.sqlite_connection import closing_transaction
 
 
@@ -117,10 +114,34 @@ def test_installed_profiles_and_collision_do_not_borrow_family(create_store, mon
     )
     service = MemoryService()
     assert service.resolve_scope_id("agent", _context("developer")) == "developer"
-    assert service.resolve_scope_id("agent", _context("opted")) == service.resolve_scope_id(
-        "agent", _context(helper)
-    )
+    assert service.resolve_scope_id("agent", _context("opted")) == "opted"
+    assert service.resolve_scope_id("agent", _context(helper)) == "role.builder"
     assert service.resolve_scope_id("agent", _context("role-builder")) == "role-builder"
+
+
+@pytest.mark.parametrize("family", [None, "developer"])
+def test_helper_cannot_write_installed_profile_scope(create_store, monkeypatch, family):
+    create_store[4]["memory"] = {"role_family": {"enabled": True}}
+    (create_store[3] / "developer.md").write_text(
+        "---\nname: developer\n---\nDeveloper", encoding="utf-8"
+    )
+    helper = _helper(create_store, monkeypatch, purpose="developer", family=family)
+    service = MemoryService()
+    assert service.resolve_scope_id("agent", _context(helper)) == "role.developer"
+    assert service.resolve_scope_id("agent", _context("developer")) == "developer"
+
+
+def test_declared_installed_family_is_ignored_and_schema_rejects_it(create_store):
+    create_store[4]["memory"] = {"role_family": {"enabled": True}}
+    (create_store[3] / "opted.md").write_text(
+        "---\nname: opted\nmemory:\n  family: builder\n---\nBuilder", encoding="utf-8"
+    )
+    assert role_family_scope_id("opted") is None
+    assert MemoryService().resolve_scope_id("agent", _context("opted")) == "opted"
+    assert any(
+        finding.severity == "error"
+        for finding in validate_frontmatter({"name": "opted", "memory": {"family": "builder"}})
+    )
 
 
 def test_family_note_cannot_leak_to_installed_profile_after_disabling(
@@ -187,55 +208,6 @@ def test_sanitized_installed_names_cannot_borrow_family(create_store, monkeypatc
     assert "family-note" not in service.get_memory_context_v2(_context(name), "family")
 
 
-def test_profile_read_fault_falls_back_without_breaking_project_recall(
-    create_store, monkeypatch, tmp_path, caplog
-):
-    create_store[4]["memory"] = {"role_family": {"enabled": True}}
-    monkeypatch.setattr(
-        agent_profiles,
-        "load_agent_profile",
-        lambda _: (_ for _ in ()).throw(RuntimeError("synthetic fault")),
-    )
-    service = MemoryService(base_dir=tmp_path / "notes")
-    assert service.resolve_scope_id("agent", _context("developer")) is None
-    context = {**_context("developer"), "cwd": str(tmp_path)}
-    asyncio.run(service.recall(scope="project", terminal_context=context))
-    assert "synthetic fault" in caplog.text
-
-
-def test_opted_in_profile_read_fault_refuses_agent_store_and_recall(
-    create_store, monkeypatch, tmp_path
-):
-    create_store[4]["memory"] = {"role_family": {"enabled": True}}
-    (create_store[3] / "opted.md").write_text(
-        "---\nname: opted\nmemory:\n  family: builder\n---\nBuilder", encoding="utf-8"
-    )
-    service = MemoryService(base_dir=tmp_path / "notes")
-    asyncio.run(
-        service.store(
-            content="Family note",
-            scope="agent",
-            key="family-note",
-            terminal_context=_context("opted"),
-        )
-    )
-    monkeypatch.setattr(
-        agent_profiles,
-        "load_agent_profile",
-        lambda _: (_ for _ in ()).throw(RuntimeError("synthetic fault")),
-    )
-    with pytest.raises(ValueError):
-        asyncio.run(
-            service.store(
-                content="Must not leak",
-                scope="agent",
-                key="leaked",
-                terminal_context=_context("opted"),
-            )
-        )
-    assert asyncio.run(service.recall(scope="agent", terminal_context=_context("opted"))) == []
-
-
 def test_remote_memory_owner_has_no_family_guidance(create_store, monkeypatch):
     create_store[4]["memory"] = {"role_family": {"enabled": True}}
     monkeypatch.setattr(
@@ -281,8 +253,6 @@ def test_unknown_profile_memory_key_is_rejected():
             {"name": "opted", "memory": {"family": "builder", "extra": 1}}
         )
     )
-    with pytest.raises(ValueError):
-        ProfileMemory.model_validate({"family": "builder", "extra": 1})
 
 
 def test_same_purpose_different_explicit_families_do_not_share(create_store, monkeypatch):
@@ -365,23 +335,6 @@ def test_old_helper_uses_spec_then_fails_closed_after_collection(
         )
 
 
-def test_installed_profile_fault_explains_identity(create_store, monkeypatch, tmp_path):
-    create_store[4]["memory"] = {"role_family": {"enabled": True}}
-
-    def fail_profile(_name):
-        raise RuntimeError("synthetic profile fault")
-
-    monkeypatch.setattr(agent_profiles, "load_agent_profile", fail_profile)
-    with pytest.raises(ValueError, match="agent's role-family identity could not be read"):
-        asyncio.run(
-            MemoryService(base_dir=tmp_path / "notes").store(
-                content="No unverified profile",
-                scope="agent",
-                terminal_context=_context("developer"),
-            )
-        )
-
-
 @pytest.mark.parametrize("create_store", ["file"], indirect=True)
 def test_registry_family_migration_preserves_old_rows(create_store, monkeypatch, tmp_path):
     from cli_agent_orchestrator import constants
@@ -417,15 +370,6 @@ def test_ephemeral_database_fault_fails_closed_without_breaking_project(
     context = {**_context(helper), "cwd": str(tmp_path)}
     asyncio.run(service.recall(scope="project", terminal_context=context))
     assert "synthetic database fault" in caplog.text
-
-
-def test_invalid_installed_name_is_logged_only_at_debug(create_store, caplog):
-    create_store[4]["memory"] = {"role_family": {"enabled": True}}
-    with caplog.at_level(logging.DEBUG):
-        assert role_family_scope_id("role..builder\nspoof") is None
-    assert not [record for record in caplog.records if record.levelno >= logging.WARNING]
-    assert "role..builder\\nspoof" in caplog.text
-    assert "role..builder\nspoof" not in caplog.text
 
 
 def test_family_scope_export_round_trips_into_helper_global_context(
@@ -534,11 +478,6 @@ def test_unknown_remote_ephemeral_keeps_profile_scope(create_store):
 
 
 def test_family_profile_validation_and_claim_prompt(create_store, monkeypatch):
-    assert validate_frontmatter({"name": "opted", "memory": {"family": "builder"}}) == []
-    assert any(
-        finding.severity == "error"
-        for finding in validate_frontmatter({"name": "opted", "memory": {"family": "BAD"}})
-    )
     create_store[4]["memory"] = {"role_family": {"enabled": True}}
     name = _helper(create_store, monkeypatch, family="builder")
     ephemeral_service.claim_ephemeral_agent(name, {}, "abcd1234")
