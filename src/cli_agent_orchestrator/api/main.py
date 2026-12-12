@@ -418,6 +418,7 @@ class CreateTerminalBody(_CreateMessageBody):
     delegation_message: Optional[str] = Field(default=None, min_length=1)
     delegation_kind: Optional[Literal["handoff"]] = None
     memory_pack: Optional[dict] = None
+    task_id: Optional[str] = None
 
     @model_validator(mode="after")
     def validate_delegation(self) -> "CreateTerminalBody":
@@ -5576,6 +5577,18 @@ async def create_terminal_in_session(
                 claim_id,
                 caller_id,
             )
+        if body and body.task_id:
+            from cli_agent_orchestrator.services import task_service
+            from cli_agent_orchestrator.services.settings_service import is_tasks_enabled
+
+            if not is_tasks_enabled():
+                raise HTTPException(status_code=404, detail="tasks disabled")
+            try:
+                current_task = task_service.get(body.task_id)
+                if current_task["owner"] != str(caller_id) or current_task["state"] != "ready":
+                    raise ValueError("task must be ready and owned by caller")
+            except (ValueError, KeyError) as exc:
+                raise HTTPException(status_code=409, detail=str(exc)) from exc
         result = await terminal_service.create_terminal(
             provider=resolved_provider,
             agent_profile=agent_profile,
@@ -5599,6 +5612,16 @@ async def create_terminal_in_session(
             create_working_directory=create_working_directory,
             **_launch_options(launch_plan),
         )
+        if body and body.task_id:
+            from cli_agent_orchestrator.services import task_service
+            from cli_agent_orchestrator.services.settings_service import is_tasks_enabled
+
+            if not is_tasks_enabled():
+                raise HTTPException(status_code=404, detail="tasks disabled")
+            try:
+                task_service.assign(body.task_id, actor=str(caller_id), assignee=str(result.id))
+            except (ValueError, KeyError, PermissionError) as exc:
+                raise HTTPException(status_code=409, detail=str(exc)) from exc
         # Written before the response so the caller cannot go idle before the
         # server knows it is waiting on this worker. An idempotent replay returns
         # the worker the first attempt created, whose edge already exists. Any
@@ -13326,6 +13349,116 @@ def main():
         proxy_headers=True,
         forwarded_allow_ips=forwarded_ips,
     )
+
+
+from cli_agent_orchestrator.models.task import ApprovalInput, TaskDependencies, TaskInput, WorkerReport
+
+
+def _tasks_enabled() -> None:
+    from cli_agent_orchestrator.services.settings_service import is_tasks_enabled
+
+    if not is_tasks_enabled():
+        raise HTTPException(status_code=404, detail="tasks disabled")
+
+
+def _task_caller(caller_id: Optional[str]) -> str:
+    if not caller_id or get_terminal_metadata(caller_id) is None:
+        raise HTTPException(status_code=403, detail="active caller terminal required")
+    return caller_id
+
+
+def _task_action(action: Callable[[], Any]) -> Any:
+    try:
+        return action()
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail="task not found") from exc
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
+@app.get("/tasks", dependencies=[Depends(_tasks_enabled)])
+def list_task_records(_scopes: List[str] = Depends(require_any_scope(SCOPE_READ, SCOPE_WRITE, SCOPE_ADMIN))) -> list[dict]:
+    from cli_agent_orchestrator.services import task_service
+
+    return task_service.list_tasks()
+
+
+@app.post("/tasks", dependencies=[Depends(_tasks_enabled)], status_code=201)
+def create_task_record(body: TaskInput, caller_id: Optional[str] = None,
+                       _scopes: List[str] = Depends(require_any_scope(SCOPE_WRITE, SCOPE_ADMIN))) -> dict:
+    from cli_agent_orchestrator.services import task_service
+
+    actor = _task_caller(caller_id)
+    return _task_action(lambda: task_service.create(**body.model_dump(), actor=actor))
+
+
+@app.get("/tasks/{task_id}", dependencies=[Depends(_tasks_enabled)])
+def get_task_record(task_id: str,
+                    _scopes: List[str] = Depends(require_any_scope(SCOPE_READ, SCOPE_WRITE, SCOPE_ADMIN))) -> dict:
+    from cli_agent_orchestrator.services import task_service
+
+    return _task_action(lambda: task_service.get(task_id))
+
+
+@app.post("/tasks/{task_id}/approve", dependencies=[Depends(_tasks_enabled)])
+def approve_task_record(task_id: str, body: ApprovalInput, caller_id: Optional[str] = None,
+                        _scopes: List[str] = Depends(require_any_scope(SCOPE_WRITE, SCOPE_ADMIN))) -> dict:
+    from cli_agent_orchestrator.services import task_service
+
+    actor = _task_caller(caller_id)
+    return _task_action(lambda: task_service.approve(task_id, actor=actor, check=body.check, version=body.version))
+
+
+@app.post("/tasks/{task_id}/dependencies", dependencies=[Depends(_tasks_enabled)])
+def change_task_dependencies(task_id: str, body: TaskDependencies, caller_id: Optional[str] = None,
+                             _scopes: List[str] = Depends(require_any_scope(SCOPE_WRITE, SCOPE_ADMIN))) -> dict:
+    from cli_agent_orchestrator.services import task_service
+
+    actor = _task_caller(caller_id)
+    return _task_action(lambda: task_service.change_dependencies(task_id, actor=actor, **body.model_dump()))
+
+
+@app.post("/tasks/{task_id}/status", dependencies=[Depends(_tasks_enabled)])
+def report_task_status(task_id: str, body: WorkerReport, caller_id: Optional[str] = None,
+                       _scopes: List[str] = Depends(require_any_scope(SCOPE_WRITE, SCOPE_ADMIN))) -> dict:
+    from cli_agent_orchestrator.services import task_service
+
+    actor = _task_caller(caller_id)
+    return _task_action(lambda: task_service.report_status(task_id, actor=actor, **body.model_dump()))
+
+
+@app.post("/tasks/{task_id}/evaluate", dependencies=[Depends(_tasks_enabled)])
+def evaluate_task_record(task_id: str, caller_id: Optional[str] = None,
+                         _scopes: List[str] = Depends(require_any_scope(SCOPE_WRITE, SCOPE_ADMIN))) -> dict:
+    from cli_agent_orchestrator.services import task_service
+
+    return _task_action(lambda: task_service.evaluate(task_id, actor=_task_caller(caller_id)))
+
+
+@app.post("/tasks/{task_id}/hold", dependencies=[Depends(_tasks_enabled)])
+def hold_task_record(task_id: str, caller_id: Optional[str] = None,
+                     _scopes: List[str] = Depends(require_any_scope(SCOPE_WRITE, SCOPE_ADMIN))) -> dict:
+    from cli_agent_orchestrator.services import task_service
+
+    return _task_action(lambda: task_service.hold(task_id, actor=_task_caller(caller_id)))
+
+
+@app.post("/tasks/{task_id}/cancel", dependencies=[Depends(_tasks_enabled)])
+def cancel_task_record(task_id: str, caller_id: Optional[str] = None,
+                       _scopes: List[str] = Depends(require_any_scope(SCOPE_WRITE, SCOPE_ADMIN))) -> dict:
+    from cli_agent_orchestrator.services import task_service
+
+    return _task_action(lambda: task_service.cancel(task_id, actor=_task_caller(caller_id)))
+
+
+@app.post("/tasks/{task_id}/check-change", dependencies=[Depends(_tasks_enabled)])
+def request_task_check_change(task_id: str, body: ApprovalInput, caller_id: Optional[str] = None,
+                              _scopes: List[str] = Depends(require_any_scope(SCOPE_WRITE, SCOPE_ADMIN))) -> dict:
+    from cli_agent_orchestrator.services import task_service
+
+    return _task_action(lambda: task_service.request_check_change(task_id, actor=_task_caller(caller_id), check=body.check))
 
 
 if __name__ == "__main__":

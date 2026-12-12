@@ -78,6 +78,7 @@ _COMMANDS: tuple[tuple[str, str, str, str, bool], ...] = (
     ),
     ("skills", _PKG + "skills", "skills", "Manage installed skills.", False),
     ("terminal", _PKG + "terminal", "terminal", "Manage CAO terminals.", False),
+    ("task", _PKG + "task", "task", "Inspect tasks and perform host-CLI-only task actions.", False),
     ("tui", _PKG + "tui", "tui", "Launch the terminal UI (bundled Rust binary).", False),
     ("update", _PKG + "update", "update", "Update CAO to the latest version.", False),
     ("worker", _PKG + "worker", "worker", "Inspect and talk to workers in a CAO cluster.", False),
