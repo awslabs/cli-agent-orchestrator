@@ -1,6 +1,8 @@
 """Task HTTP routes cannot create done states or impersonate an assignee."""
 
 import json
+import sys
+from types import ModuleType
 
 from click.testing import CliRunner
 from fastapi.testclient import TestClient
@@ -29,9 +31,9 @@ def test_existing_terminal_end_calls_task_release_once(monkeypatch):
     monkeypatch.setattr(terminal_service, "_refresh_waiting_labels_of", lambda *args: None)
     monkeypatch.setattr(terminal_service.ephemeral_service, "release", lambda *args: None)
     monkeypatch.setattr(settings_service, "_load", lambda: {"tasks": {"enabled": True}})
-    from cli_agent_orchestrator.services import task_service
-
-    monkeypatch.setattr(task_service, "terminal_ended", lambda terminal_id: calls.append(terminal_id))
+    fake_task_service = ModuleType("cli_agent_orchestrator.services.task_service")
+    fake_task_service.terminal_ended = lambda terminal_id: calls.append(terminal_id)
+    monkeypatch.setitem(sys.modules, fake_task_service.__name__, fake_task_service)
     assert terminal_service.delete_terminal_row("worker", None, end_reason="deleted")
     assert calls == ["worker"]
 

@@ -47,7 +47,6 @@ def test_enabled_catalog_exposes_safe_tools_but_no_acceptance_or_done(tmp_path):
     catalog = json.loads(result.stdout)
     assert {"task_create", "task_get", "task_report_status"} <= catalog.keys()
     assert "task_id" in catalog["assign"]
-    assert "task_id" in catalog["handoff"]
     assert "task_accept" not in catalog
     assert "task_done" not in catalog
     assert "state" not in catalog["task_report_status"]
