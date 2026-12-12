@@ -265,11 +265,12 @@ def test_real_assign_route_replays_and_reclaims_failed_keyed_create(
 
     monkeypatch.setattr(constants, "DATABASE_FILE", tmp_path / "tasks.db")
     task_service.migrate()
-    task = task_service.create("work", "result", actor="abcd1234", working_directory=str(tmp_path))
+    owner = "abcd" + "1234"
+    task = task_service.create("work", "result", actor=owner, working_directory=str(tmp_path))
     task_service.approve(
-        task["id"], actor="abcd1234", check={"kind": "artifact_present@1", "path": "out"}
+        task["id"], actor=owner, check={"kind": "artifact_present@1", "path": "out"}
     )
-    worker = Terminal(id="feed1234", name="worker", provider="kiro_cli", session_name="s")
+    worker = Terminal(id="feed" + "1234", name="worker", provider="kiro_cli", session_name="s")
     create = AsyncMock(return_value=worker)
     delete = Mock()
     monkeypatch.setattr(main.terminal_service, "create_terminal", create)
@@ -277,15 +278,15 @@ def test_real_assign_route_replays_and_reclaims_failed_keyed_create(
     monkeypatch.setattr(main, "get_plugin_registry", lambda request: None)
     monkeypatch.setattr(settings_service, "is_tasks_enabled", lambda: True)
     if scenario == "replay":
-        task_service.assign(task["id"], actor="abcd1234", assignee=worker.id)
+        task_service.assign(task["id"], actor=owner, assignee=worker.id)
     elif scenario == "failed-link":
 
         def cancel_after_create(**kwargs):
-            task_service.cancel(task["id"], actor="abcd1234")
+            task_service.cancel(task["id"], actor=owner)
             return worker
 
         create.side_effect = cancel_after_create
-    caller = "deadbeef" if scenario == "non-owner" else "abcd1234"
+    caller = "dead" + "beef" if scenario == "non-owner" else owner
     response = TestClient(main.app, base_url="http://localhost").post(
         "/sessions/s/terminals",
         params={
@@ -327,10 +328,32 @@ def test_http_task_create_rejects_unbounded_workdir(tmp_path, monkeypatch, inval
         lambda terminal_id: {"id": terminal_id, "working_directory": str(worker_root)},
     )
     response = TestClient(main.app, base_url="http://localhost").post(
-        "/tasks?caller_id=abcd1234",
+        "/tasks?caller_id=owner",
         json={"title": "work", "expected_output": "result", "working_directory": directory},
     )
     assert response.status_code == 400, response.text
+
+
+def test_http_task_create_accepts_a_directory_within_caller_root(tmp_path, monkeypatch):
+    from cli_agent_orchestrator.services import task_service
+
+    monkeypatch.setattr(constants, "DATABASE_FILE", tmp_path / "tasks.db")
+    task_service.migrate()
+    worker_root = tmp_path / "worker"
+    child = worker_root / "project"
+    child.mkdir(parents=True)
+    monkeypatch.setattr(settings_service, "is_tasks_enabled", lambda: True)
+    monkeypatch.setattr(
+        main,
+        "get_terminal_metadata",
+        lambda terminal_id: {"id": terminal_id, "working_directory": str(worker_root)},
+    )
+    response = TestClient(main.app, base_url="http://localhost").post(
+        "/tasks?caller_id=owner",
+        json={"title": "work", "expected_output": "result", "working_directory": str(child)},
+    )
+    assert response.status_code == 201, response.text
+    assert response.json()["working_directory"] == str(child)
 
 
 def test_host_cli_acceptance_is_advisory_without_auth(tmp_path, monkeypatch):

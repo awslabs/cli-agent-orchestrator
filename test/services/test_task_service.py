@@ -20,7 +20,7 @@ ALLOWED_ACTIONS = {
     "hold": {"draft", "waiting", "ready", "assigned"},
     "cancel": {"draft", "waiting", "ready", "assigned", "held"},
     "change_dependencies": {"draft"},
-    "request_check_change": set(ALL_STATES) - {"draft"},
+    "request_check_change": {"waiting", "ready", "assigned", "held"},
 }
 ISSUE_EDGES = {
     ("draft", "waiting"),
@@ -98,6 +98,48 @@ def test_depth_four_check_refused_at_both_entry_points(task_home, action):
         else:
             task_service.request_check_change(task_id, actor="owner", check=nested)
     assert task_service.get(task_id) == before
+
+
+def test_repeated_cli_acceptance_is_noop_for_history(task_home):
+    task_id = draft(task_home)["id"]
+    task_service.approve(
+        task_id,
+        actor="owner",
+        check={"kind": "person_accepted@1", "who": "owner", "ask": "Accept?"},
+    )
+    first = task_service.accept(task_id, actor="owner", channel="cli")
+    with closing_transaction(sqlite3.connect(constants.DATABASE_FILE)) as connection:
+        before = connection.execute(
+            "SELECT count(*) FROM task_events WHERE task_id=?", (task_id,)
+        ).fetchone()[0]
+    assert task_service.accept(task_id, actor="owner", channel="cli") == first
+    with closing_transaction(sqlite3.connect(constants.DATABASE_FILE)) as connection:
+        assert (
+            connection.execute(
+                "SELECT count(*) FROM task_events WHERE task_id=?", (task_id,)
+            ).fetchone()[0]
+            == before
+        )
+
+
+@pytest.mark.parametrize("final_state", ["done", "cancelled"])
+def test_check_change_cannot_modify_final_task(task_home, final_state):
+    task_id = task_in_state(task_home, final_state)
+    before = task_service.get(task_id)
+    with closing_transaction(sqlite3.connect(constants.DATABASE_FILE)) as connection:
+        count = connection.execute(
+            "SELECT count(*) FROM task_events WHERE task_id=?", (task_id,)
+        ).fetchone()[0]
+    with pytest.raises(ValueError):
+        task_service.request_check_change(task_id, actor="owner", check=OTHER_CHECK)
+    assert task_service.get(task_id) == before
+    with closing_transaction(sqlite3.connect(constants.DATABASE_FILE)) as connection:
+        assert (
+            connection.execute(
+                "SELECT count(*) FROM task_events WHERE task_id=?", (task_id,)
+            ).fetchone()[0]
+            == count
+        )
 
 
 @pytest.mark.parametrize(
@@ -211,7 +253,12 @@ def test_evaluation_refuses_version_changed_during_fact_read(task_home, monkeypa
     with pytest.raises(ValueError, match="stale task version"):
         task_service.evaluate(task_id, actor="worker")
     with closing_transaction(sqlite3.connect(constants.DATABASE_FILE)) as connection:
-        assert connection.execute("SELECT count(*) FROM task_events WHERE kind='task.check_evaluated'").fetchone()[0] == 0
+        assert (
+            connection.execute(
+                "SELECT count(*) FROM task_events WHERE kind='task.check_evaluated'"
+            ).fetchone()[0]
+            == 0
+        )
 
 
 def test_terminal_end_releases_assigned_task_once(task_home):

@@ -213,6 +213,10 @@ ALLOWED: Dict[str, str] = {
     "backends/herdr_backend.py::_build_env_args": EXPORTS_REAL_ID,
     "backends/herdr_app_backend.py::_env": EXPORTS_REAL_ID,
     # -- reads of the caller's own identity --------------------------------
+    "cli/commands/task.py::_user_actor": (
+        "reads only whether this CLI process belongs to a CAO terminal to refuse "
+        "advisory task writes from agents; it never forwards or exports the identity"
+    ),
     "cli/commands/workflow.py::_attach_terminal_caller": READS_OWN_IDENTITY,
     "mcp_server/server.py::_attach_workflow_caller": READS_OWN_IDENTITY,
     "mcp_server/server.py::_create_ephemeral_from_arguments": READS_OWN_IDENTITY,
@@ -245,6 +249,7 @@ ALLOWED_OCCURRENCES: Dict[str, int] = {
     "agent_plugins/mcp_delivery.py::_deliverable": 0,
     "backends/herdr_app_backend.py::_env": 1,
     "backends/herdr_backend.py::_build_env_args": 1,
+    "cli/commands/task.py::_user_actor": 1,
     "cli/commands/workflow.py::_attach_terminal_caller": 1,
     "clients/tmux.py::create_pane": 1,
     "clients/tmux.py::create_session": 1,

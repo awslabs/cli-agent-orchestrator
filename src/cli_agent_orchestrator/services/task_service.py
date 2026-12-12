@@ -100,7 +100,7 @@ def _update(conn, task: dict, actor: str, kind: str | None, payload: dict, **cha
 
 def _require_owner(task: dict, actor: str, channel: str = "api") -> None:
     if actor != task["owner"] and (APPROVAL_POLICY != "owner_or_cli" or channel != "cli"):
-        raise PermissionError("only the owner or host CLI may change this task")
+        raise PermissionError("only the owner or advisory CLI may change this task")
 
 
 def _provenance(channel: str) -> dict:
@@ -432,7 +432,7 @@ def cancel(task_id: str, *, actor: str, channel: str = "api") -> dict:
 
 def accept(task_id: str, *, actor: str, channel: str) -> dict:
     if channel != "cli":
-        raise PermissionError("person acceptance requires the host CLI")
+        raise PermissionError("person acceptance requires the CLI channel")
     with _db(write=True) as conn:
         task = _get(conn, task_id)
         if task["state"] not in {"ready", "assigned", "waiting"}:

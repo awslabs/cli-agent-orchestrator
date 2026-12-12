@@ -3914,10 +3914,10 @@ def _release_tasks_best_effort(terminal_ids: List[str]) -> None:
     except Exception as exc:
         logger.warning("Task release setting check failed: %s", type(exc).__name__)
         return
-    from cli_agent_orchestrator.services.task_service import terminal_ended
-
     for terminal_id in terminal_ids:
         try:
+            from cli_agent_orchestrator.services.task_service import terminal_ended
+
             terminal_ended(terminal_id)
         except Exception as exc:
             logger.warning(
