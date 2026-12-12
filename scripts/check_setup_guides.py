@@ -4,19 +4,93 @@
 from __future__ import annotations
 
 import re
+import shlex
 import sys
 from pathlib import Path
 
 import click
 from markdown_it import MarkdownIt
+from markdown_it.token import Token
 
 from cli_agent_orchestrator.cli.main import cli
 from cli_agent_orchestrator.utils.markdown_links import _links, _validate_destination
 
 REQUIRED = {"feature", "title", "applies_to", "user_steps", "consent_before", "touches", "undo"}
-STEP = re.compile(r"^## (\d+)\. ", re.MULTILINE)
+STEP = re.compile(r"^#{2,4}\s*\d+\s*[.)].*$", re.MULTILINE)
+CANONICAL_STEP = re.compile(r"^## (\d+)\. ")
 COMMAND = re.compile(r"\bcao\s+([\w-]+)(?:\s+([\w-]+))?")
-FENCE = re.compile(r"^```(?:bash|sh|shell|console)?\s*\n(.*?)^```", re.MULTILINE | re.DOTALL)
+OUTPUT_ONLY_INFO = frozenset({"text", "json", "yaml", "toml"})
+PRIVATE_FILE = re.compile(
+    r"(?<![a-z0-9])(?:credentials?|.*(?:key|token|secret).*|\.env(?:\..*)?|.*\.pem|id_[a-z0-9]+)(?![a-z0-9])",
+    re.I,
+)
+SUBSHELL_ENV = re.compile(r"\$\(\s*(?:env|printenv)\s*\)")
+
+
+def _fences(tokens: list[Token]) -> list[Token]:
+    return [token for token in tokens if token.type == "fence"]
+
+
+def _command_segments(line: str) -> list[list[str]]:
+    try:
+        lexer = shlex.shlex(line, posix=True, punctuation_chars=";&|<>")
+        lexer.whitespace_split = True
+        words = list(lexer)
+    except ValueError:
+        return []
+    segments: list[list[str]] = [[]]
+    for word in words:
+        if word in (";", "&&", "||", "|"):
+            segments.append([])
+        else:
+            segments[-1].append(word)
+    return segments
+
+
+def _unsafe_commands(block: str, path: Path) -> list[str]:
+    errors = []
+    for line in block.splitlines():
+        command_line = re.sub(r"^\s*(?:\$\s+|>\s+)", "", line)
+        if SUBSHELL_ENV.search(command_line):
+            errors.append(f"{path}: bare environment dump in command block")
+        for segment in _command_segments(command_line):
+            words = segment[:]
+            while words and words[0] in ("sudo", "command"):
+                words.pop(0)
+            if (
+                words
+                and words[0] in ("env", "printenv")
+                and (len(words) == 1 or words[1].startswith((">", "<")))
+            ):
+                errors.append(f"{path}: bare environment dump in command block")
+            if words and words[0] in ("cat", "head", "tail", "less"):
+                for argument in words[1:]:
+                    if PRIVATE_FILE.search(Path(argument).name):
+                        errors.append(f"{path}: cat of key file in command block")
+                        break
+        if re.search(r"\bcao\s+env\s+list\b", command_line):
+            errors.append(f"{path}: cao env list in command block")
+    return errors
+
+
+def _command_errors(block: str, path: Path, context: click.Context) -> list[str]:
+    errors = []
+    for command in COMMAND.finditer(block):
+        name, subname = command.groups()
+        if name.startswith("-") or name in ("--skill", "--version"):
+            continue
+        root_cmd = cli.get_command(context, name)
+        if root_cmd is None:
+            errors.append(f"{path}: unknown cao command {name}")
+        elif (
+            isinstance(root_cmd, click.Group)
+            and subname
+            and not subname.startswith("-")
+            and subname not in ("$",)
+            and root_cmd.get_command(click.Context(root_cmd, parent=context), subname) is None
+        ):
+            errors.append(f"{path}: unknown cao command {name} {subname}")
+    return errors
 
 
 def check_guide(path: Path, root: Path) -> list[str]:
@@ -42,8 +116,22 @@ def check_guide(path: Path, root: Path) -> list[str]:
     if fields.get("undo") not in ("true", "false"):
         errors.append(f"{path}: undo must be true or false")
 
-    steps = list(STEP.finditer(text))
-    numbers = [int(step.group(1)) for step in steps]
+    parser = MarkdownIt("commonmark")
+    tokens = parser.parse(text)
+    fences = _fences(tokens)
+    lines = text.splitlines(keepends=True)
+    for fence in fences:
+        if fence.map is not None:
+            lines[fence.map[0] : fence.map[1]] = ["\n"] * (fence.map[1] - fence.map[0])
+    prose = "".join(lines)
+    steps = list(STEP.finditer(prose))
+    numbers = []
+    for step in steps:
+        canonical = CANONICAL_STEP.match(step.group())
+        if canonical is None:
+            errors.append(f"{path}: step heading must use ## N. ")
+        else:
+            numbers.append(int(canonical.group(1)))
     if not steps or numbers != list(range(1, len(steps) + 1)):
         errors.append(f"{path}: numbered steps must begin at 1 and be consecutive")
     for key in ("user_steps", "consent_before"):
@@ -56,49 +144,34 @@ def check_guide(path: Path, root: Path) -> list[str]:
             errors.append(f"{path}: {key} must contain step numbers")
     marked_user_steps = []
     for index, step in enumerate(steps):
-        body = text[step.end() : steps[index + 1].start() if index + 1 < len(steps) else len(text)]
+        body = prose[
+            step.end() : steps[index + 1].start() if index + 1 < len(steps) else len(prose)
+        ]
         body = body.split("\n## ", 1)[0]
         if re.search(r">\s*\*\*User step\.\*\*", body):
-            marked_user_steps.append(int(step.group(1)))
+            if canonical := CANONICAL_STEP.match(step.group()):
+                marked_user_steps.append(int(canonical.group(1)))
         if (
             not re.search(r"\*\*(?:What you should see|Check):?\*\*", body)
             and not re.search(r"\*\*What you should see(?:,?[^*]*):\*\*", body)
             and not re.search(r">\s*\*\*User step\.", body)
         ):
-            errors.append(f"{path}: step {step.group(1)} has no check or user-step marker")
+            errors.append(f"{path}: step {step.group()} has no check or user-step marker")
     listed_user_steps = [int(number) for number in re.findall(r"\d+", fields.get("user_steps", ""))]
     if listed_user_steps != marked_user_steps:
         errors.append(f"{path}: user_steps must match the marked user steps {marked_user_steps}")
 
     ctx = click.Context(cli)
-    for fence in FENCE.finditer(text):
-        block = fence.group(1)
-        for line in block.splitlines():
-            if re.search(r"(?:^|[;&|]\s*|\$\(\s*)(?:env|printenv)\s*(?:\||;|$)", line):
-                errors.append(f"{path}: bare environment dump in command block")
-            if re.search(r"\bcao\s+env\s+list\b", line):
-                errors.append(f"{path}: cao env list in command block")
-            if re.search(
-                r"\bcat\s+[^\n;|]*\b(?:key|token|credential|secret|\.env|\.pem)\b", line, re.I
-            ):
-                errors.append(f"{path}: cat of key file in command block")
-        for command in COMMAND.finditer(block):
-            name, subname = command.groups()
-            if name.startswith("-") or name in ("--skill", "--version"):
-                continue
-            root_cmd = cli.get_command(ctx, name)
-            if root_cmd is None:
-                errors.append(f"{path}: unknown cao command {name}")
-            elif (
-                isinstance(root_cmd, click.Group)
-                and subname
-                and not subname.startswith("-")
-                and subname not in ("$",)
-            ):
-                if root_cmd.get_command(click.Context(root_cmd, parent=ctx), subname) is None:
-                    errors.append(f"{path}: unknown cao command {name} {subname}")
-
-    parser = MarkdownIt("commonmark")
+    for fence in fences:
+        if fence.info.strip().split(" ")[0].lower() in OUTPUT_ONLY_INFO:
+            continue
+        errors.extend(_unsafe_commands(fence.content, path))
+        errors.extend(_command_errors(fence.content, path, ctx))
+    for token in tokens:
+        if token.type == "inline" and token.children:
+            for child in token.children:
+                if child.type == "code_inline":
+                    errors.extend(_command_errors(child.content, path, ctx))
     for destination, line in _links(path, parser):
         link_error = _validate_destination(
             root.resolve(), path.resolve(), destination, line, {}, parser
@@ -110,8 +183,9 @@ def check_guide(path: Path, root: Path) -> list[str]:
     return errors
 
 
-def main() -> int:
-    root = Path(__file__).resolve().parents[1]
+def main(root: Path | None = None) -> int:
+    if root is None:
+        root = Path(__file__).resolve().parents[1]
     errors = [
         error
         for path in sorted((root / "docs/setup").glob("*.md"))
@@ -120,7 +194,7 @@ def main() -> int:
     ]
     if errors:
         print("\n".join(errors), file=sys.stderr)
-    return bool(errors)
+    return int(bool(errors))
 
 
 if __name__ == "__main__":
