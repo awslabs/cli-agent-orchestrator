@@ -64,7 +64,7 @@ def task_in_state(task_home, state):
     return task["id"]
 
 
-@pytest.mark.parametrize("from_state,to_state", product(ALL_STATES, repeat=2))
+@pytest.mark.parametrize("from_state,to_state", list(product(ALL_STATES, repeat=2)))
 def test_issue_state_pair_matrix_refuses_every_unlisted_edge(task_home, from_state, to_state):
     if (from_state, to_state) in ISSUE_EDGES:
         pytest.skip("allowed edge exercised through its public operation")

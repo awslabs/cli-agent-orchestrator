@@ -887,8 +887,10 @@ creates a draft with `title`, `expected_output`, `working_directory` and optiona
 `POST /tasks/{task_id}/approve` (`check`, optional `version`),
 `/dependencies` (`depends_on`, optional `version`), `/check-change` (`check`),
 `/hold`, `/cancel` and `/evaluate`. Assignee-only `/status` takes
-`worker_status`, optional `evidence` and `version`. `POST
-/sessions/{name}/terminals` takes an optional `task_id` in the JSON body;
+`worker_status`, optional `evidence` and `version`. The `/hold`, `/cancel` and
+`/evaluate` routes take no state override; requests carrying `state` (including
+`done`) are rejected with 422. `POST /sessions/{name}/terminals` takes an
+optional `task_id` in the JSON body;
 linking requires a ready task owned by its `caller_id`. Tools `task_create`,
 `task_get`, `task_report_status`, and optional `task_id` on `assign` appear only
 when enabled at MCP startup. There is intentionally no route or tool for

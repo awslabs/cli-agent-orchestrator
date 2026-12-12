@@ -16,6 +16,8 @@ on an assigned task changes it to `done`. `fail` and `unknown` do not. `done` an
 `cancelled` are final; an owner may hold or cancel any other state. A check
 change after approval records a request with its hash and never edits the
 frozen check. A dependency cycle, including indirect cycles, is refused.
+Requests to `/hold`, `/cancel`, or `/evaluate` with a `state` override are
+rejected rather than interpreted as a task transition.
 
 The closed core check kinds are `artifact_present@1` and `person_accepted@1`.
 Checks can combine leaves with `{"all": [...]}` or `{"any": [...]}`, to a

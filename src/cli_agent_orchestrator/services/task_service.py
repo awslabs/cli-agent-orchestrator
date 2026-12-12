@@ -354,6 +354,8 @@ def terminal_ended(terminal_id: str) -> int:
 
 
 def _finish(task_id: str, *, actor: str, target: str, channel: str = "api") -> dict:
+    if target not in {"held", "cancelled"}:
+        raise ValueError("invalid task transition")
     with _db(write=True) as conn:
         task = _get(conn, task_id)
         _require_owner(task, actor, channel)

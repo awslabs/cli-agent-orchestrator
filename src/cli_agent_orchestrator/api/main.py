@@ -13393,6 +13393,10 @@ def _task_action(action: Callable[[], _TaskResult]) -> _TaskResult:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
 
 
+class _NoTaskPayload(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
 @app.get("/tasks", dependencies=[Depends(_tasks_enabled)])
 def list_task_records(
     _scopes: List[str] = Depends(require_any_scope(SCOPE_READ, SCOPE_WRITE, SCOPE_ADMIN))
@@ -13472,6 +13476,7 @@ def report_task_status(
 @app.post("/tasks/{task_id}/evaluate", dependencies=[Depends(_tasks_enabled)])
 def evaluate_task_record(
     task_id: str,
+    body: Optional[_NoTaskPayload] = None,
     caller_id: Optional[str] = None,
     _scopes: List[str] = Depends(require_any_scope(SCOPE_WRITE, SCOPE_ADMIN)),
 ) -> dict:
@@ -13483,6 +13488,7 @@ def evaluate_task_record(
 @app.post("/tasks/{task_id}/hold", dependencies=[Depends(_tasks_enabled)])
 def hold_task_record(
     task_id: str,
+    body: Optional[_NoTaskPayload] = None,
     caller_id: Optional[str] = None,
     _scopes: List[str] = Depends(require_any_scope(SCOPE_WRITE, SCOPE_ADMIN)),
 ) -> dict:
@@ -13494,6 +13500,7 @@ def hold_task_record(
 @app.post("/tasks/{task_id}/cancel", dependencies=[Depends(_tasks_enabled)])
 def cancel_task_record(
     task_id: str,
+    body: Optional[_NoTaskPayload] = None,
     caller_id: Optional[str] = None,
     _scopes: List[str] = Depends(require_any_scope(SCOPE_WRITE, SCOPE_ADMIN)),
 ) -> dict:
