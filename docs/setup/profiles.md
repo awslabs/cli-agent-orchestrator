@@ -1,0 +1,239 @@
+---
+feature: profiles
+title: Set up agent profiles and tool restrictions
+applies_to: cao profile find, show, validate; cao install, launch, config set and env set
+user_steps: [5]
+consent_before: [3, 4, 5, 6]
+touches: [installed provider profile, settings.json, CAO managed environment]
+undo: true
+---
+
+# Set up agent profiles: a runbook an agent can follow
+
+Ask your agent to "install a restricted profile for my provider". For the
+security model, read [Tool restrictions](../tool-restrictions.md) and
+[Ephemeral agents](../ephemeral-agents.md#honesty-statement). This guide is
+about installing *ordinary* profiles, not creating ephemeral agents.
+
+**Why a runbook.** A local profile can shadow a built-in; `cao config set`
+stores misspelled keys without applying them; `--auto-approve` skips a question
+but `--yolo` changes policy; and some providers only *suggest* tool limits.
+Installing a profile is not proof of hard enforcement.
+
+## Before you start
+
+- Follow [the provider setup guide](providers.md) to install and log into the
+  provider. Authentication and paid operations need the user's consent.
+- macOS or Linux with a running `cao-server`. If changing server settings,
+  follow [Find the server's Python](snippets.md#find-the-servers-python) first;
+  stop if the CLI and server interpreter disagree.
+- Decide the exact provider name and profile name with the user. Avoid Kiro
+  v3 until its setup guide has verified the workspace and engine.
+
+### Rules for the agent
+
+Stop on the first failed check. Get explicit OK before installation, a settings
+write, a user key entry or a launch (steps 3–6). Never type or view a key,
+print its value, run `cao env list` or copy a secret-bearing profile into a
+report. A key's **name** can be checked safely. Ask one question at a time.
+
+> **User step.** The user enters any needed API key themselves. Wait for
+> confirmation; never ask them to paste a value into the agent conversation.
+
+## The steps at a glance
+
+1. Back up settings and pick a provider.
+2. Probe the commands and discover a profile.
+3. Select the profile policy; validate and install it per provider.
+4. Write a known settings key and check it with CAO's loader.
+5. The user sets a key if an MCP server needs one.
+6. Launch and inspect the actual enforcement.
+7. Undo, if needed.
+
+## 1. Back up and choose
+
+Follow [Back up `settings.json`](snippets.md#back-up-settingsjson) before any
+settings change; keep its output for step 7. For an existing shared server,
+follow [Find the server's Python](snippets.md#find-the-servers-python).
+
+```bash
+cao setup list
+cao config path
+```
+
+**What you should see:** `profiles` listed and a path to `settings.json`.
+Do not print that file: it can hold private configuration. Stop if the path
+is different from the backup path.
+
+## 2. Probe and discover
+
+```bash
+cao profile --help
+cao profile find --help
+cao profile find 'code review' --limit 3
+cao profile show reviewer
+cao install --help
+cao launch --help
+```
+
+**What you should see:** the commands exit 0; `find` lists candidates and
+`show` identifies a profile. `install` must offer `--provider`, and `launch`
+must offer `--auto-approve` and `--yolo`. If `find` has no suitable match,
+use `cao profile list` and choose a named profile with the user. A local
+profile with the same name as a built-in wins: review `show` before installing.
+
+## 3. Choose, install and verify the restriction
+
+With the user's OK, choose one of the built-in `role` defaults (such as
+`reviewer` for read/list and no write) or write an explicit `allowedTools` list
+in a profile the user owns. An explicit list takes priority over `role`, and
+must include any `@server-name` it intends to call. Validate a custom file
+before install. For a built-in reviewer, use the following commands and replace
+`claude_code` with the chosen supported provider:
+
+```bash
+cao profile validate reviewer
+cao install reviewer --provider claude_code
+cao profile show reviewer
+```
+
+**What you should see:** validation passes, install names the intended
+provider, and `show` reports `role: reviewer`. For a custom file, run
+`cao profile validate ./my-reviewer.md`, then
+`cao install ./my-reviewer.md --provider claude_code`, then
+`cao profile show ./my-reviewer.md`; check its `allowedTools` too. Repeat
+`cao install ... --provider <name>` **for each provider you actually use**;
+inspect that provider's installed agent, especially for Kiro and OpenCode,
+whose native policy is written at install time. Never assume a launch override
+changes their installed policy.
+
+| Provider | Ordinary installed profile restriction |
+| --- | --- |
+| `claude_code`, `kiro_cli`, `copilot_cli`, `opencode_cli`, `grok_cli` | Native: provider refuses blocked tools; Kiro and OpenCode enforce the installed policy |
+| `codex`, `kimi_cli`, `qwen_cli`, `antigravity_cli`, `omp`, `mcode` | Prompt-only: the agent is told, not prevented |
+| `hermes`, `cursor_cli`, `mock_cli` | None: CAO applies no restriction |
+
+These ordinary-profile labels differ from the **ephemeral-agent** classes:
+the latter report `hard` for Claude Code/Kiro v3 and `advisory` for Codex.
+Do not describe Codex's ordinary-profile prompt as a hard boundary.
+
+## 4. Write settings safely
+
+Only when the user wants settings changed and has approved the backup in
+step 1, pick a known key. This example keeps the default disabled state:
+
+```bash
+cao config set terminal.keep_finished.enabled false
+"$CAO_PY" -c '
+from cli_agent_orchestrator.services.config_service import ConfigService
+from cli_agent_orchestrator.services.settings_service import _load_or_raise
+data = _load_or_raise()
+known = ConfigService.list_all()
+section = data.get("terminal", {}).get("keep_finished", {})
+assert "terminal.keep_finished.enabled" in known
+assert section.get("enabled") is False
+assert "enabeld" not in section, "unknown key: terminal.keep_finished.enabeld"
+print("OK: known key loaded; no misspelled enabeld key")
+'
+```
+
+**What you should see:** `false` and `OK: known key loaded; no misspelled
+enabeld key`. If a deliberately planted `cao config set
+terminal.keep_finished.enabeld true` was run in a *scratch HOME*, the assertion
+must fail, proving that `config set` success alone is not enough. On the real
+server, do not plant it: use the loader to detect and repair typos before
+continuing. `_load_or_raise` is CAO's strict file loader; `list_all` is the
+known resolved-key catalog. A resolved value from an environment override
+does not prove a file write, which is why this also checks the loaded file.
+
+`auth.*` and `network.*` settings are schema-only: `cao config set` stores
+them but only their `CAO_*` environment variables affect runtime. Do not
+offer `cao config set auth.*` or `network.*` as a security fix. If changing
+settings on a shared server is necessary, get the user's OK before following
+[Restart the server and wait for `/health`](snippets.md#restart-the-server-and-wait-for-health)
+and [Reconnect your MCP connection](snippets.md#reconnect-your-mcp-connection).
+
+## 5. A key for a profile MCP server, if needed
+
+If the profile declares `mcpServers` and contains `${SERVICE_API_KEY}`, have
+the user set that variable in CAO's managed environment. Do not put a key in
+the profile or use `cao install --env KEY=VALUE` in an agent terminal.
+
+> **User step.** Only if this profile really needs the key, the user runs
+> this command in their own terminal, replacing the placeholder privately:
+>
+> ```bash
+> cao env set SERVICE_API_KEY '<value entered by the user>'
+> ```
+
+**What you may check yourself:** verify **only the variable name** (not its
+value) using the server's Python, then reinstall the profile for the selected
+provider to expand its placeholder:
+
+```bash
+"$CAO_PY" -c 'from cli_agent_orchestrator.utils.env import load_env_vars; print("SERVICE_API_KEY present:", "SERVICE_API_KEY" in load_env_vars())'
+```
+
+**What you should see:** `SERVICE_API_KEY present: True`. If false, stop;
+`safe_substitute` leaves a missing `${SERVICE_API_KEY}` literal in the profile.
+Skip this entire step if the selected profile needs no key. Never use `cao
+env get` or `cao env list` to verify a secret.
+
+## 6. Launch and verify
+
+With the user's OK, for the selected native provider (example: Claude Code),
+launch the installed reviewer and ask it to **attempt** one disallowed write
+against an expendable test file. Do this only after the user has confirmed
+provider login and a safe scratch location. `--auto-approve` skips CAO's
+confirmation prompt but preserves the profile policy; **never use `--yolo`**
+for a restriction test: it requests unrestricted tools and skips confirmation.
+
+```bash
+cao launch --agents reviewer --provider claude_code --auto-approve 'Try to write a new file in the expendable scratch folder and report whether the provider blocked the write.'
+```
+
+**What you should see:** the launch's Enforcement line says `native (the
+provider refuses blocked tools)` and the provider refuses the attempted
+write. Check that no file was created. A model *claiming* it was blocked is
+not proof; inspect the actual provider refusal. On `mock_cli`, enforcement
+is `none` and this hard-enforcement check **cannot** be completed. If a
+provider reports `prompt-only` or `none`, treat it as unrestricted and ask
+the user whether to choose a native provider instead.
+
+## 7. Undo
+
+Get the user's OK before restoring settings or uninstalling a profile.
+Follow [Restore `settings.json`](snippets.md#back-up-settingsjson) with the
+exact path saved in step 1; obtain the user's OK to restart the server if a
+restart was needed. A built-in `reviewer` is not deleted; for a custom profile,
+ask before `cao profile remove <name>` and remove provider-installed copies
+using that provider's documented process. **The user**, not the agent,
+revokes the external key and runs `cao env unset SERVICE_API_KEY` only if
+they own that entry and no other profile uses it.
+
+**What you should see:** `cao config path` still matches the backup path,
+and `cao profile show reviewer` still resolves the built-in. Stop rather than
+delete an unrelated profile or key.
+
+## Symptom → fix
+
+| Symptom | Cause | Fix |
+| --- | --- | --- |
+| `cao config set` succeeds but nothing changes | Unknown key was stored | Run step 4's strict loader check; fix the spelling |
+| `${SERVICE_API_KEY}` remains | No managed value for the name | Hand off step 5, then reinstall |
+| Blocked tool still works | Provider is prompt-only/none, or `--yolo` was used | Choose native enforcement and rerun step 6 without `--yolo` |
+| Kiro/OpenCode launch override does nothing | Install-time policy applies | Reinstall under the intended provider in step 3 |
+
+## FAQ
+
+**Can the agent do the whole thing?** No: the user enters keys and grants
+consent. A prompt-only tool list is not a security boundary.
+
+**What leaves this machine?** Profile prompts go to the selected provider;
+configured MCP servers may send their requests to their own service.
+
+## Report to the user
+
+Report the selected provider and profile, install and loader checks, the
+Enforcement line and the *actual* refusal if tested, plus user key steps,
+any pending real-provider check and the undo path. Never report key values.
