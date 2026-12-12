@@ -3,6 +3,7 @@
 import json
 import logging
 import os
+import time
 from functools import lru_cache
 from pathlib import Path
 from typing import Any, Callable, Dict, List, NamedTuple, Optional, Set, Tuple
@@ -27,6 +28,8 @@ def is_tasks_enabled() -> bool:
         signature = None
     except OSError:
         return False
+    if signature is not None and abs(time.time_ns() - stat.st_mtime_ns) <= 2_000_000_000:
+        return _tasks_enabled_at.__wrapped__(SETTINGS_FILE, signature, _load)
     return _tasks_enabled_at(SETTINGS_FILE, signature, _load)
 
 

@@ -5591,6 +5591,29 @@ async def create_terminal_in_session(
                 claim_id,
                 caller_id,
             )
+        create_kwargs = dict(
+            provider=resolved_provider,
+            agent_profile=agent_profile,
+            session_name=session_name,
+            new_session=False,
+            working_directory=working_directory,
+            allowed_tools=allowed_tools_list,
+            registry=get_plugin_registry(request),
+            caller_id=caller_id,
+            defer_init=defer_init,
+            initial_message=initial_message,
+            initial_message_orchestration_type=orch_type,
+            memory_pack=body.memory_pack if body else None,
+            description=body.description if body else None,
+            engine=engine,
+            model=model,
+            use_worktree=use_worktree,
+            idempotency_key=idempotency_key,
+            claim_id=claim_id,
+            create_working_directory=create_working_directory,
+            **_launch_options(launch_plan),
+        )
+        existing = None
         if body and body.task_id:
             from cli_agent_orchestrator.services import task_service
             from cli_agent_orchestrator.services.settings_service import is_tasks_enabled
@@ -5611,28 +5634,23 @@ async def create_terminal_in_session(
                 raise HTTPException(status_code=409, detail=str(exc)) from exc
             if idempotency_key:
                 idempotency_key = f"{idempotency_key}:task:{body.task_id}"
-        result = await terminal_service.create_terminal(
-            provider=resolved_provider,
-            agent_profile=agent_profile,
-            session_name=session_name,
-            new_session=False,
-            working_directory=working_directory,
-            allowed_tools=allowed_tools_list,
-            registry=get_plugin_registry(request),
-            caller_id=caller_id,
-            defer_init=defer_init,
-            initial_message=initial_message,
-            initial_message_orchestration_type=orch_type,
-            memory_pack=body.memory_pack if body else None,
-            description=body.description if body else None,
-            engine=engine,
-            model=model,
-            use_worktree=use_worktree,
-            idempotency_key=idempotency_key,
-            **lookup_kwargs,
-            claim_id=claim_id,
-            create_working_directory=create_working_directory,
-            **_launch_options(launch_plan),
+                create_kwargs["idempotency_key"] = idempotency_key
+                if current_task["state"] == "assigned":
+                    try:
+                        existing = await terminal_service.create_terminal(
+                            lookup_only=True,
+                            **create_kwargs,
+                        )
+                    except IdempotencyKeyNotFound as exc:
+                        raise HTTPException(
+                            status_code=409, detail="task already assigned"
+                        ) from exc
+                    if str(existing.id) != current_task["assignee"]:
+                        raise HTTPException(
+                            status_code=409, detail="task assigned to another worker"
+                        )
+        result = existing or await terminal_service.create_terminal(
+            **create_kwargs, **lookup_kwargs
         )
         if body and body.task_id:
             from cli_agent_orchestrator.services import task_service
@@ -5649,7 +5667,7 @@ async def create_terminal_in_session(
                 else:
                     task_service.assign(body.task_id, actor=str(caller_id), assignee=str(result.id))
             except (ValueError, KeyError, PermissionError) as exc:
-                if not terminal_service.last_create_was_replay():
+                if existing is None and not terminal_service.last_create_was_replay():
                     await asyncio.to_thread(
                         terminal_service.delete_terminal, result.id, end_reason="deleted"
                     )
