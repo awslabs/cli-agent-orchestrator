@@ -516,6 +516,19 @@ class TestRetention:
         edges.assert_called_once()
         events.assert_called_once()
 
+    def test_startup_cleanup_prunes_even_when_an_earlier_sweep_fails(self, isolated_memory_db):
+        """spawn_edges has no other pruner: a failed terminal/inbox sweep must not skip it."""
+        from cli_agent_orchestrator.services import cleanup_service
+
+        with (
+            patch.object(cleanup_service, "SessionLocal", side_effect=RuntimeError("db locked")),
+            patch.object(data_foundation, "prune_expired_spawn_edges", return_value=0) as edges,
+            patch.object(data_foundation, "prune_expired_events", return_value=0) as events,
+        ):
+            cleanup_service.cleanup_old_data()
+        edges.assert_called_once()
+        events.assert_called_once()
+
     def test_a_huge_retention_saturates_instead_of_raising(self, store_on, monkeypatch):
         _append(1)
         data_foundation.flush_event_sink()
