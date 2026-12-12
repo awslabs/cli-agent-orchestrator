@@ -141,7 +141,9 @@ def test_finished_script_run_cannot_create_declared_agent(create_store, monkeypa
 
 
 @pytest.mark.parametrize("workflow_step", [False, True], ids=["terminal", "script-step"])
-def test_unreadable_installed_store_refuses_without_staging(create_store, monkeypatch, workflow_step):
+def test_unreadable_installed_store_refuses_without_staging(
+    create_store, monkeypatch, workflow_step
+):
     service, factory, home, _, _ = create_store
     if workflow_step:
         record_step(monkeypatch)
