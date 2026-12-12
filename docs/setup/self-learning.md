@@ -147,13 +147,14 @@ cao install <user-owned-supervisor.md> --provider <installed-provider>
 cao install retrospector --provider <installed-provider>
 cao profile show <supervisor-profile-name>
 cao profile show retrospector
-grep -c 'report_outcome' '<user-owned-supervisor.md>'
+diff "$PROFILE_BACKUP" '<user-owned-supervisor.md>'
 ```
 
 **What you should see:** both installations report the selected provider;
-`grep -c` returns at least 1 for the approved SOP in the user-owned file
-(without printing its contents); `cao profile show` only displays prompt
-length, not SOP text. Confirm the provider loads the reinstalled profile.
+`diff` shows only the approved SOP change compared with the recorded backup
+and exits 1 for that expected difference; stop if it shows unrelated changes,
+no change (exit 0), or an error (exit greater than 1). `cao profile show` only
+displays prompt length, not SOP text. Confirm the provider loads the reinstalled profile.
 The retrospector
 resolves with an `mcpServers: cao-mcp-server` entry. After launch,
 its MCP tool list must include `list_outcomes` and `store_lesson`. Follow [reconnect your MCP
