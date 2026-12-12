@@ -36,6 +36,18 @@ def test_unknown_feature_is_safe():
         assert "Unknown setup feature" in result.output
 
 
+def test_show_rejects_parent_path_even_if_metadata_matches(tmp_path, monkeypatch):
+    package = tmp_path / "package"
+    guides = package / "setup_guides"
+    guides.mkdir(parents=True)
+    (package / "escaped.md").write_text("---\nfeature: ../escaped\n---\nPrivate content.\n")
+    monkeypatch.setattr(setup_commands.resources, "files", lambda package_name: package)
+    result = CliRunner().invoke(cli, ["setup", "show", "../escaped"])
+    assert result.exit_code != 0
+    assert "Unknown setup feature" in result.output
+    assert "Private content" not in result.output
+
+
 def test_show_shared_snippets():
     result = CliRunner().invoke(cli, ["setup", "show", "snippets"])
     assert result.exit_code == 0, result.output
