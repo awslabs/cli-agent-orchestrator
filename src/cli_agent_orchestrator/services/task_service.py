@@ -148,8 +148,8 @@ def create(
         correlation=correlation or {},
     )
     root = Path(data.working_directory).resolve(strict=True)
-    if not root.is_dir():
-        raise ValueError("working_directory must be a directory")
+    if not root.is_dir() or root in {Path(root.anchor), Path.home().resolve()}:
+        raise ValueError("working_directory must be a bounded directory")
     task_id = str(uuid.uuid4())
     with _db(write=True) as conn:
         _dependencies(conn, data.depends_on, task_id)
@@ -370,6 +370,29 @@ def terminal_ended(terminal_id: str) -> int:
                 terminal_id,
                 "task.released",
                 {"reason": "terminal_ended"},
+                state="ready",
+                assignee=None,
+                worker_status=None,
+            )
+        return len(rows)
+
+
+def release_orphans() -> int:
+    """Return assigned tasks without a live terminal row to ready at startup."""
+    with _db(write=True) as conn:
+        rows = conn.execute(
+            "SELECT tasks.id, tasks.assignee FROM tasks "
+            "LEFT JOIN terminals ON terminals.id=tasks.assignee "
+            "WHERE tasks.state='assigned' AND terminals.id IS NULL"
+        ).fetchall()
+        for row in rows:
+            task = _get(conn, row[0])
+            _update(
+                conn,
+                task,
+                row[1],
+                "task.released",
+                {"reason": "orphaned_terminal"},
                 state="ready",
                 assignee=None,
                 worker_status=None,

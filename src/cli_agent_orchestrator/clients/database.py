@@ -3902,6 +3902,29 @@ def _delete_kept_rows(db: Any, terminal_ids: List[str]) -> None:
         ).delete(synchronize_session=False)
 
 
+def _release_tasks_best_effort(terminal_ids: List[str]) -> None:
+    """Release linked tasks after the terminal deletion has committed."""
+    if not terminal_ids:
+        return
+    try:
+        from cli_agent_orchestrator.services.settings_service import is_tasks_enabled
+
+        if not is_tasks_enabled():
+            return
+    except Exception as exc:
+        logger.warning("Task release setting check failed: %s", type(exc).__name__)
+        return
+    from cli_agent_orchestrator.services.task_service import terminal_ended
+
+    for terminal_id in terminal_ids:
+        try:
+            terminal_ended(terminal_id)
+        except Exception as exc:
+            logger.warning(
+                "Task release failed for terminal %s: %s", terminal_id, type(exc).__name__
+            )
+
+
 def mark_terminal_kept(
     terminal_id: str,
     session_name: str,
@@ -4026,6 +4049,7 @@ def delete_terminal(terminal_id: str, *, end_reason: str) -> bool:
         db.commit()
     if deleted:
         _finalize_launch_records_best_effort([terminal_id], end_reason)
+        _release_tasks_best_effort([terminal_id])
     return deleted > 0
 
 
@@ -4052,6 +4076,7 @@ def delete_terminals_by_session(tmux_session: str, *, end_reason: str) -> int:
         db.commit()
     if ids:
         _finalize_launch_records_best_effort(ids, end_reason)
+        _release_tasks_best_effort(ids)
     return deleted
 
 
@@ -4100,6 +4125,7 @@ def delete_terminals_by_ids(terminal_ids: List[str], *, end_reason: str) -> int:
         db.commit()
     if deleted_ids:
         _finalize_launch_records_best_effort(deleted_ids, end_reason)
+        _release_tasks_best_effort(deleted_ids)
     return len(deleted_ids)
 
 
