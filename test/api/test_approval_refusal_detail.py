@@ -32,8 +32,9 @@ import pytest
 from fastapi.testclient import TestClient
 
 from cli_agent_orchestrator.api.main import app
+from cli_agent_orchestrator.clients.schema_migrations import SchemaTooNewError
 from cli_agent_orchestrator.models.workflow import ScriptSpec
-from cli_agent_orchestrator.services import approval_gate, script_runner
+from cli_agent_orchestrator.services import approval_gate, approval_store, script_runner
 
 PLAN_ID = "plan-v1:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 
@@ -73,6 +74,40 @@ def _no_identity() -> approval_gate.PlanIdentityUnavailableError:
     return approval_gate.PlanIdentityUnavailableError(
         "This script-tier run has no readable plan identifier in its frozen execution manifest."
     )
+
+
+def test_stale_schema_approval_refusal_keeps_restart_hint_in_503(client, spec, monkeypatch):
+    monkeypatch.setattr(approval_gate, "is_workflow_approval_required", lambda: True)
+
+    def stale_store(*_args, **_kwargs):
+        raise SchemaTooNewError("/redaction-test/database.sqlite writer version 999")
+
+    monkeypatch.setattr(approval_store, "_connect", stale_store)
+    with pytest.raises(approval_gate.PlanApprovalUnavailableError) as refusal:
+        approval_gate.ensure_plan_approved(
+            tier="script", manifest_json=f'{{"plan_id":"{PLAN_ID}"}}'
+        )
+    _refuse_with(monkeypatch, refusal.value)
+    response = client.post("/workflows/runs", json={"name_or_path": "seq", "inputs": {}})
+    assert response.status_code == 503
+    assert "restart this process with the installed CAO" in response.json()["detail"]
+    assert "/redaction-test/database.sqlite" not in response.json()["detail"]
+    assert "writer version 999" not in response.json()["detail"]
+
+
+def test_approve_endpoint_redacts_schema_refusal(client, monkeypatch, caplog):
+    monkeypatch.setattr(approval_store, "get_approval", lambda *_args: None)
+
+    def stale_grant(*_args):
+        raise SchemaTooNewError("/redaction-test/database.sqlite writer version 999")
+
+    monkeypatch.setattr(approval_store, "grant", stale_grant)
+    response = client.post("/workflows/plans/approve", json={"plan_id": PLAN_ID})
+    assert response.status_code == 503
+    assert "restart this process with the installed CAO" in response.json()["detail"]
+    assert "/redaction-test/database.sqlite" not in response.json()["detail"]
+    assert "writer version 999" not in response.json()["detail"]
+    assert "/redaction-test/database.sqlite writer version 999" in caplog.text
 
 
 # ---------------------------------------------------------------------------

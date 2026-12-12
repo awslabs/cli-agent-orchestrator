@@ -35,6 +35,62 @@ def _initialize(path):
     database.init_db()
 
 
+def _guarded_writer_after_upgrade(path, channel):
+    from cli_agent_orchestrator import constants
+    from cli_agent_orchestrator.clients import database, schema_migrations
+    from cli_agent_orchestrator.services import workflow_journal
+
+    constants.DATABASE_FILE = path
+    engine = create_engine(f"sqlite:///{path}")
+    database.guard_engine(engine)
+    with engine.connect() as connection:
+        connection.exec_driver_sql("SELECT 1")
+    with workflow_journal._connect() as connection:
+        connection.execute("SELECT 1")
+    channel.send("ready")
+    channel.recv()
+    outcomes = []
+    for operation in (engine.connect, workflow_journal._connect):
+        try:
+            connection = operation()
+            connection.close()
+            outcomes.append("allowed")
+        except schema_migrations.SchemaTooNewError:
+            outcomes.append("refused")
+    channel.send(outcomes)
+    engine.dispose()
+
+
+def test_existing_process_refuses_later_upgrade(tmp_path):
+    path = tmp_path / "upgrade.db"
+    with sqlite3.connect(path) as connection:
+        connection.execute(migrations.CREATE_RECORD)
+        connection.execute(
+            "INSERT INTO cao_schema_migrations VALUES "
+            "(1, 'baseline_2_5', 'applied', '3.0', 'now', 'now', NULL)"
+        )
+    local, remote = multiprocessing.get_context("spawn").Pipe()
+    process = multiprocessing.get_context("spawn").Process(
+        target=_guarded_writer_after_upgrade, args=(path, remote)
+    )
+    process.start()
+    try:
+        assert local.poll(30) and local.recv() == "ready"
+        with sqlite3.connect(path) as connection:
+            connection.execute(
+                "INSERT INTO cao_schema_migrations VALUES "
+                "(2, 'future', 'applied', 'future-writer', 'now', 'now', NULL)"
+            )
+        local.send("continue")
+        assert local.poll(30) and local.recv() == ["refused", "refused"]
+    finally:
+        process.join(timeout=30)
+        if process.is_alive():
+            process.terminate()
+            process.join(timeout=30)
+    assert process.exitcode == 0
+
+
 @pytest.fixture
 def isolated_database(monkeypatch):
     engines = []

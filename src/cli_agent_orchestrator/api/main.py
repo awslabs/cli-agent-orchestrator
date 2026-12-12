@@ -78,6 +78,10 @@ from cli_agent_orchestrator.clients.database import (
     init_db,
     upsert_handoff_result,
 )
+from cli_agent_orchestrator.clients.schema_migrations import (
+    SchemaError,
+    schema_refusal_detail,
+)
 from cli_agent_orchestrator.constants import (
     ALLOWED_HOSTS,
     API_BASE_URL,
@@ -2225,6 +2229,15 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+
+@app.exception_handler(SchemaError)
+async def _schema_refused(request: Request, exc: SchemaError) -> JSONResponse:
+    logger.error("schema refused %s %s: %s", request.method, request.url.path, exc)
+    return JSONResponse(
+        status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+        content={"detail": schema_refusal_detail(exc)},
+    )
 
 
 @app.exception_handler(ServerHostCodeRefused)
@@ -4706,6 +4719,8 @@ def _raise_for_wrapped_runner_error(exc: BaseException) -> None:
     seen = 0
     cause: Optional[BaseException] = exc
     while cause is not None and seen < 8:
+        if isinstance(cause, SchemaError):
+            raise cause
         if isinstance(cause, RunnerError):
             raise HTTPException(status_code=cause.status_code, detail=str(exc)) from exc
         cause, seen = cause.__cause__, seen + 1
@@ -5008,6 +5023,8 @@ async def list_sessions(
         # Off the event loop: under the remote backend this asks every connected
         # runner in turn, each call bounded only by the runner call timeout (#745).
         return await asyncio.to_thread(session_service.list_sessions)
+    except SchemaError:
+        raise
     except Exception as e:
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
@@ -7435,6 +7452,9 @@ async def approve_workflow_plan_endpoint(
     try:
         await asyncio.to_thread(approval_store.grant, plan_id, approved_by)
         recorded = await asyncio.to_thread(approval_store.get_approval, plan_id)
+    except SchemaError as error:
+        logger.error("workflow plan approval: grant for %s refused: %s", plan_id, error)
+        raise HTTPException(status_code=503, detail=schema_refusal_detail(error)) from error
     except Exception as e:  # noqa: BLE001 — surfaced, never swallowed into a false success
         logger.error("workflow plan approval: grant for %s failed: %s", plan_id, e)
         raise HTTPException(status_code=500, detail=f"could not record approval: {e}")

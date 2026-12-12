@@ -403,6 +403,17 @@ class MemoryService:
                 autocommit=False, autoflush=False, bind=db_engine
             )
 
+    def _require_writable_database(self) -> None:
+        if self._db_engine is not None:
+            path = self._db_engine.url.database
+            if path in (None, ":memory:"):
+                return
+        else:
+            path = None
+        from cli_agent_orchestrator.clients.schema_migrations import require_writable_path
+
+        require_writable_path(path)
+
     # -------------------------------------------------------------------------
     # SQLite metadata operations
     # -------------------------------------------------------------------------
@@ -850,6 +861,7 @@ class MemoryService:
         """
         if not _is_memory_enabled():
             raise MemoryDisabledError(MEMORY_DISABLED_MESSAGE)
+        self._require_writable_database()
 
         # Validate
         MemoryScope(scope)
@@ -4186,6 +4198,7 @@ class MemoryService:
         """
         if not _is_memory_enabled():
             raise MemoryDisabledError(MEMORY_DISABLED_MESSAGE)
+        self._require_writable_database()
 
         key = self._sanitize_key(key)
         if scope_id is None:
