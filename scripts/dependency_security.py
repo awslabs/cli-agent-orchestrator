@@ -1241,7 +1241,9 @@ def check_stage_b_ignores(root: Path, today: date, base_rev: str | None = None) 
         ):
             raise IgnoreFileError("tui/deny.toml: advisories.ignore must be a list of IDs")
         section = re.search(r"(?ms)^\[advisories\]\s*\n(.*?)(?=^\[|\Z)", text)
-        ignore = re.search(r"(?ms)^ignore\s*=\s*\[(.*?)\]", section.group(1)) if section else None
+        ignore = re.search(r"(?ms)^ignore\s*=\s*\[(.*?)^\s*\]", section.group(1)) if section else None
+        if section and ignore is None:
+            ignore = re.search(r"(?m)^ignore[ \t]*=[ \t]*\[([^\n]*?)\]", section.group(1))
         if configured and ignore is None:
             raise IgnoreFileError("tui/deny.toml: missing dated ignore entries")
         entries = []

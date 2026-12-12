@@ -60,19 +60,37 @@ def test_stage_b_missing_added_is_rejected(tmp_path):
         ),
         ('[advisories]\n  ignore = ["RUSTSEC-2026-0001"]\n', "missing dated ignore entries"),
         (
-            "[advisories]\nignore = [\n  # ]\n"
-            "  # added: 2026-11-18 expired_at: 2026-12-01\n"
-            '  "RUSTSEC-2026-0001",\n]\n',
+            '[advisories]\nignore = [\n  "RUSTSEC-2026-0001",\n]\n',
             "each ignore needs added and expired_at",
         ),
     ],
-    ids=["invalid-toml", "table-entry", "indented-key", "comment-bracket"],
+    ids=["invalid-toml", "table-entry", "indented-key", "missing-date"],
 )
 def test_stage_b_unreadable_or_undated_ignores_fail_closed(tmp_path, content, message):
     (tmp_path / "tui").mkdir()
     (tmp_path / "tui" / "deny.toml").write_text(content)
     with pytest.raises(audit.IgnoreFileError, match=message):
         audit.check_stage_b_ignores(tmp_path, TODAY)
+
+
+@pytest.mark.parametrize(
+    "reason",
+    ["# ]", "# see [RUSTSEC-2026-0001]"],
+    ids=["comment-bracket", "bracketed-reason"],
+)
+def test_stage_b_ignore_accepts_bracket_in_reason_comment(tmp_path, monkeypatch, reason):
+    (tmp_path / "tui").mkdir()
+    (tmp_path / "tui" / "deny.toml").write_text(
+        f"[advisories]\nignore = [\n  {reason}\n"
+        "  # added: 2026-11-18 expired_at: 2026-12-01\n"
+        '  "RUSTSEC-2026-0001",\n]\n'
+    )
+    monkeypatch.setattr(
+        audit,
+        "entry_added_dates",
+        lambda root, path, base, ids, today: {entry_id: today for entry_id in ids},
+    )
+    audit.check_stage_b_ignores(tmp_path, TODAY)
 
 
 @pytest.mark.parametrize(
@@ -109,7 +127,10 @@ def test_checked_in_stage_b_ignores_pass(monkeypatch):
     audit.check_stage_b_ignores(ROOT, datetime.now(timezone.utc).date())
 
 
-def test_stage_b_ignores_fail_in_a_shallow_checkout(tmp_path):
+def test_stage_b_ignores_fail_in_a_shallow_checkout(tmp_path, monkeypatch):
+    monkeypatch.setenv("GIT_CONFIG_COUNT", "1")
+    monkeypatch.setenv("GIT_CONFIG_KEY_0", "commit.gpgsign")
+    monkeypatch.setenv("GIT_CONFIG_VALUE_0", "true")
     source = tmp_path / "source"
     source.mkdir()
     subprocess.run(["git", "init", "-q"], cwd=source, check=True)
@@ -121,7 +142,18 @@ def test_stage_b_ignores_fail_in_a_shallow_checkout(tmp_path):
     )
     subprocess.run(["git", "add", "tui/deny.toml"], cwd=source, check=True)
     subprocess.run(
-        ["git", "-c", "user.name=Test", "-c", "user.email=local", "commit", "-qm", "ignore"],
+        [
+            "git",
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=local",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "-qm",
+            "ignore",
+        ],
         cwd=source,
         check=True,
     )
@@ -206,7 +238,10 @@ def test_scan_uses_base_history_for_stage_b(tmp_path, monkeypatch):
     assert report["status"] == "error" and "first added" in report["error"]
 
 
-def test_stage_b_renewal_cannot_reset_git_date(tmp_path):
+def test_stage_b_renewal_cannot_reset_git_date(tmp_path, monkeypatch):
+    monkeypatch.setenv("GIT_CONFIG_COUNT", "1")
+    monkeypatch.setenv("GIT_CONFIG_KEY_0", "commit.gpgsign")
+    monkeypatch.setenv("GIT_CONFIG_VALUE_0", "true")
     subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
     (tmp_path / "tui").mkdir()
     path = tmp_path / "tui" / "deny.toml"
@@ -226,6 +261,8 @@ def test_stage_b_renewal_cannot_reset_git_date(tmp_path):
             "user.name=Test",
             "-c",
             "user.email=local",
+            "-c",
+            "commit.gpgsign=false",
             "commit",
             "-qm",
             "old ignore",
