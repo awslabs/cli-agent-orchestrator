@@ -102,6 +102,7 @@ async def store_memory(
     key: Optional[str],
     tags: str,
     terminal_context: Optional[dict[str, Any]],
+    kind: Optional[str] = None,
 ):
     if not remote_memory_url():
         return await MemoryService().store(
@@ -111,6 +112,7 @@ async def store_memory(
             key=key,
             tags=tags,
             terminal_context=terminal_context,
+            kind=kind,
         )
     payload = await asyncio.to_thread(
         _post,
@@ -122,11 +124,14 @@ async def store_memory(
             "key": key,
             "tags": tags,
             "terminal_context": terminal_context,
+            "kind": kind,
         },
     )
     from cli_agent_orchestrator.models.memory import Memory, SupersededMemory
 
     memory = Memory.model_validate(payload["memory"])
+    if kind is not None and memory.kind != kind:
+        raise ValueError("remote memory owner does not support kind; note may have been stored")
     memory.action = payload.get("action")
     if isinstance(payload.get("superseded"), list):
         memory.superseded = [

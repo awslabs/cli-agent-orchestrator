@@ -39,6 +39,7 @@ from cli_agent_orchestrator.services.memory_archive.base import (
     ImportReport,
     MemoryArchiveBackend,
 )
+from cli_agent_orchestrator.services.memory_kind import read_kind, validate_kind
 from cli_agent_orchestrator.services.secret_gate import redact_secrets, scan_for_secrets
 from cli_agent_orchestrator.utils.path_validation import resolve_and_validate_path
 
@@ -86,6 +87,7 @@ class _Topic:
     scope_id: Optional[str]  # set only for nested (session/agent) scopes
     nested: bool
     memory_type: str
+    kind: Optional[str]
     tags: List[str]
     description: str
     created_iso: str
@@ -304,6 +306,11 @@ class OkfArchiveBackend(MemoryArchiveBackend):
         if sanitized != key:
             self._reject(report, rel, "filename stem fails key sanitizer round-trip")
             return
+        try:
+            self._svc._require_writable_key(key)
+        except ValueError as error:
+            self._reject(report, rel, str(error))
+            return
 
         try:
             post = frontmatter.loads(path.read_text(encoding="utf-8"))
@@ -328,6 +335,15 @@ class OkfArchiveBackend(MemoryArchiveBackend):
             memory_type = MemoryType(str(raw_type)).value
         except ValueError:
             memory_type = MemoryType.REFERENCE.value
+        raw_kind = meta.get("kind")
+        if raw_kind is not None and not isinstance(raw_kind, str):
+            self._reject(report, rel, "invalid kind; expected fact, ruling, or state")
+            return
+        try:
+            kind = validate_kind(raw_kind)
+        except ValueError:
+            self._reject(report, rel, "invalid kind; expected fact, ruling, or state")
+            return
 
         tags = self._coerce_tags(meta.get("tags"))
         from cli_agent_orchestrator.services.memory_provider_import_policy import (
@@ -440,6 +456,7 @@ class OkfArchiveBackend(MemoryArchiveBackend):
                     content=body,
                     scope=target_scope,
                     memory_type=memory_type,
+                    kind=kind,
                     key=key,
                     tags=tags,
                     terminal_context=terminal_context,
@@ -674,6 +691,7 @@ class OkfArchiveBackend(MemoryArchiveBackend):
                     scope_id=entry_scope_id if scope in _NESTED_SCOPES else None,
                     nested=scope in _NESTED_SCOPES and entry_scope_id is not None,
                     memory_type=memory.memory_type,
+                    kind=read_kind(file_content),
                     tags=[t for t in (memory.tags or "").split(",") if t],
                     description=self._derive_description(latest_text),
                     created_iso=memory.created_at.strftime(_ISO_FORMAT),
@@ -816,6 +834,8 @@ class OkfArchiveBackend(MemoryArchiveBackend):
         run-varying.
         """
         lines = ["---", f"type: {topic.memory_type}", f"title: {topic.key}"]
+        if topic.kind is not None:
+            lines.append(f"kind: {topic.kind}")
         if topic.description:
             # json.dumps yields a double-quoted, escape-safe YAML scalar.
             lines.append(f"description: {json.dumps(topic.description)}")

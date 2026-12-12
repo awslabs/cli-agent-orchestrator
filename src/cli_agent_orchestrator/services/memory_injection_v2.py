@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import re
 import unicodedata
 from collections import Counter
@@ -26,6 +27,7 @@ _TOKEN = re.compile(r"[^\W_]+", re.UNICODE)
 _UNSAFE = re.compile(r"[<>\x00-\x1f\x7f]")
 _DELIMITER_NAME = re.compile(r"cao-memory", re.IGNORECASE)
 batch_dormancy_checked: ContextVar[bool] = ContextVar("v2_batch_dormancy_checked", default=False)
+logger = logging.getLogger(__name__)
 
 
 def parse_indexed_candidate(service: Any, path: Path, content: str, entry: dict[str, Any]) -> Any:
@@ -86,6 +88,7 @@ def _eligible(memory: Any) -> bool:
     tags = {part.strip().lower() for part in str(getattr(memory, "tags", "")).split(",")}
     return (
         not imported_unused(memory)
+        and getattr(memory, "kind", None) != "state"
         and not getattr(memory, "lifecycle_status", None) == "superseded"
         and not tags.intersection({"kind=state", "kind:state", "kind = state", "state"})
     )
@@ -99,7 +102,7 @@ def _injection_scope_id(memory: Any) -> str | None:
     return cast(str | None, memory.scope_id)
 
 
-def _safe_line(value: str, *, limit: int = 125) -> str:
+def _safe_line(value: str, *, limit: int | None = 125) -> str:
     normalized = unicodedata.normalize("NFKC", value.splitlines()[0] if value else "")
     normalized = "".join(
         char
@@ -109,7 +112,11 @@ def _safe_line(value: str, *, limit: int = 125) -> str:
     normalized = _DELIMITER_NAME.sub("cao memory", normalized)
     cleaned = _UNSAFE.sub(" ", normalized)
     cleaned = " ".join(cleaned.split())
-    return cleaned[:limit].rstrip()
+    return cleaned[:limit].rstrip() if limit is not None else cleaned
+
+
+def ruling_fits(content: str) -> bool:
+    return content.splitlines() == [content] and len(_safe_line(content, limit=None)) <= 300
 
 
 def _rank(memories: Sequence[Any], task: str) -> list[Any]:
@@ -169,6 +176,7 @@ def build_injection_v2(
     provider: str = "default",
     budget_chars: int | None = None,
     pinned_rules: Sequence[str] = (),
+    note_rulings: Sequence[str] = (),
     lessons: Sequence[Any] = (),
     include_lessons: bool = True,
     neighbours: Mapping[str, Sequence[Any]] | None = None,
@@ -201,6 +209,42 @@ def build_injection_v2(
             lines.extend([heading, *selected])
 
     rules = [_safe_line(rule, limit=300) for rule in pinned_rules[:6] if isinstance(rule, str)]
+    approved_keys = (
+        set(note_rulings)
+        if isinstance(note_rulings, (list, tuple))
+        and all(isinstance(key, str) for key in note_rulings)
+        else set()
+    )
+    used_rulings: set[tuple[str, str, str | None]] = set()
+    if approved_keys:
+        overflow_keys: set[str] = set()
+        for memory in memories:
+            if (
+                _eligible(memory)
+                and getattr(memory, "kind", None) == "ruling"
+                and memory.scope == "global"
+                and memory.key in approved_keys
+                and getattr(memory, "source_kind", "native") == "native"
+                and "provider-import"
+                not in {tag.strip().lower() for tag in str(getattr(memory, "tags", "")).split(",")}
+            ):
+                identity = (memory.key, memory.scope, _injection_scope_id(memory))
+                if identity in used_rulings:
+                    continue
+                if not ruling_fits(memory.content):
+                    logger.warning(
+                        "Approved ruling does not fit and cannot be pinned: %s", memory.key
+                    )
+                    continue
+                if len(rules) >= 6:
+                    overflow_keys.add(memory.key)
+                    continue
+                used_rulings.add(identity)
+                rules.append(_safe_line(memory.content, limit=300))
+        if overflow_keys:
+            logger.warning(
+                "Approved rulings exceed standing-rules slot: %s", ", ".join(sorted(overflow_keys))
+            )
     append_section("## Standing rules", [f"- {rule}" for rule in rules if rule], 6)
 
     ranked = rank_injection_candidates(memories, task)
@@ -221,7 +265,7 @@ def build_injection_v2(
         if hook_count >= 8:
             break
         identity = (memory.key, memory.scope, _injection_scope_id(memory))
-        if identity in used:
+        if identity in used or identity in used_rulings:
             continue
         used.add(identity)
         hook = f"- [{memory.scope}] {_safe_line(memory.key, limit=60)}: {_safe_line(memory.content)}{attribution(memory)}"

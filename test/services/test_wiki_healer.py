@@ -25,7 +25,7 @@ import pytest
 from sqlalchemy import create_engine
 
 from cli_agent_orchestrator.clients.database import Base, MemoryMetadataModel
-from cli_agent_orchestrator.services import audit_log, wiki_healer
+from cli_agent_orchestrator.services import audit_log, settings_service, wiki_healer
 from cli_agent_orchestrator.services.memory_service import MemoryService
 from cli_agent_orchestrator.services.wiki_healer import (
     STALE_CLAIM_PRESTRIP_PARAGRAPH_MAX_BYTES,
@@ -218,6 +218,89 @@ class TestDryRun:
 
 
 class TestOrphanFix:
+    def test_dry_run_skips_approved_before_caps(self, svc, audit_base, monkeypatch):
+        listed = _make_orphan(svc, "listed-orphan")
+        ordinary = _make_orphan(svc, "ordinary-orphan")
+        monkeypatch.setattr(
+            settings_service, "get_approved_note_rulings", lambda: ["listed-orphan"]
+        )
+        monkeypatch.setitem(wiki_healer.ISSUE_CAPS, "orphan_page", 1)
+        issues = [
+            _make_issue(issue_type="orphan_page", key="listed-orphan"),
+            _make_issue(issue_type="orphan_page", key="ordinary-orphan"),
+        ]
+
+        plan = _run(heal(issues, scope="global", scope_id=None, apply=False, svc=svc))
+        assert [(action.key, action.status) for action in plan.actions] == [
+            ("listed-orphan", "skipped"),
+            ("ordinary-orphan", "planned"),
+        ]
+        assert plan.total_suppressed == 0
+        assert listed.exists() and ordinary.exists()
+
+        applied = _run(heal(issues, scope="global", scope_id=None, apply=True, svc=svc))
+        assert [(action.key, action.status) for action in applied.actions] == [
+            ("listed-orphan", "skipped"),
+            ("ordinary-orphan", "applied"),
+        ]
+
+    def test_dry_run_skips_when_approval_settings_unreadable(self, svc, audit_base, monkeypatch):
+        def unreadable():
+            raise ValueError("invalid settings")
+
+        monkeypatch.setattr(settings_service, "get_approved_note_rulings", unreadable)
+        report = _run(
+            heal(
+                [_make_issue(issue_type="orphan_page", key="listed-orphan")],
+                scope="global",
+                scope_id=None,
+                apply=False,
+                svc=svc,
+            )
+        )
+        assert report.actions[0].status == "skipped"
+        assert "approval settings unavailable" in report.actions[0].description
+
+    def test_unreadable_approval_settings_skip_heal(self, svc, audit_base, monkeypatch, tmp_path):
+        wiki_path = _make_orphan(svc, "listed-orphan")
+        settings_file = tmp_path / "home" / "settings.json"
+        settings_file.parent.mkdir()
+        settings_file.write_text("{")
+        monkeypatch.setattr(settings_service, "SETTINGS_FILE", settings_file)
+        report = _run(
+            heal(
+                [_make_issue(issue_type="orphan_page", key="listed-orphan")],
+                scope="global",
+                scope_id=None,
+                apply=True,
+                svc=svc,
+            )
+        )
+        assert wiki_path.exists()
+        assert report.actions[0].status == "skipped"
+
+    def test_approved_key_is_not_healed(self, svc, audit_base, monkeypatch):
+        wiki_path = _make_orphan(svc, "listed-orphan")
+        monkeypatch.setattr(
+            settings_service,
+            "get_memory_injection_v2_settings",
+            lambda: {"note_rulings": ["listed-orphan"]},
+        )
+        monkeypatch.setattr(
+            settings_service, "get_approved_note_rulings", lambda: ["listed-orphan"]
+        )
+        report = _run(
+            heal(
+                [_make_issue(issue_type="orphan_page", key="listed-orphan")],
+                scope="global",
+                scope_id=None,
+                apply=True,
+                svc=svc,
+            )
+        )
+        assert wiki_path.exists()
+        assert report.actions[0].status == "skipped"
+
     def test_orphan_applied_deletes_everything(self, svc, audit_base):
         wiki_path = _make_orphan(svc, "stale-orphan")
         assert wiki_path.exists()

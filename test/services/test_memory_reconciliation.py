@@ -18,6 +18,7 @@ from sqlalchemy import create_engine, event
 from sqlalchemy.orm import sessionmaker
 
 from cli_agent_orchestrator.clients.database import Base, MemoryMetadataModel
+from cli_agent_orchestrator.services import settings_service
 from cli_agent_orchestrator.services.memory_reconciliation import (
     DEFAULTED_METADATA_FIELDS,
     MemoryIdentity,
@@ -28,6 +29,68 @@ from cli_agent_orchestrator.services.memory_reconciliation import (
     RepairReport,
 )
 from cli_agent_orchestrator.services.memory_service import MemoryService
+
+
+def test_add_headings_skips_listed_key_with_clear_reason(tmp_path: Path, engine: Any, monkeypatch):
+    base = tmp_path / "memory"
+    topic = _write_topic(base, "global", None, "approved-rule")
+    original = topic.read_text(encoding="utf-8").split("## 2026-07-15T01:00:00Z", 1)[0]
+    topic.write_text(original + "Legacy body without timestamp\n", encoding="utf-8")
+    previous = topic.read_bytes()
+    monkeypatch.setattr(
+        settings_service,
+        "get_memory_injection_v2_settings",
+        lambda: {"note_rulings": ["approved-rule"]},
+    )
+    monkeypatch.setattr(settings_service, "get_approved_note_rulings", lambda: ["approved-rule"])
+    report = MemoryReconciliationService(base, engine).apply(add_headings=True)
+    record = next(
+        item for item in report.records if item.identity and item.identity.key == "approved-rule"
+    )
+    assert record.status == "skipped"
+    assert record.finding.kind == "approved_standing_rule"
+    assert "approved standing rule" in record.finding.message
+    assert topic.read_bytes() == previous
+
+
+def test_add_headings_refuses_unreadable_approval_settings(
+    tmp_path: Path, engine: Any, monkeypatch
+):
+    base = tmp_path / "memory"
+    topic = _write_topic(base, "global", None, "approved-rule")
+    topic.write_text(topic.read_text().split("## 2026-07-15T01:00:00Z", 1)[0] + "Legacy body\n")
+    before = topic.read_bytes()
+    settings_file = tmp_path / "home" / "settings.json"
+    settings_file.parent.mkdir()
+    settings_file.write_text("{")
+    monkeypatch.setattr(settings_service, "SETTINGS_FILE", settings_file)
+    report = MemoryReconciliationService(base, engine).apply(add_headings=True)
+    assert topic.read_bytes() == before
+    assert any(
+        record.status == "skipped" and record.identity and record.identity.key == "approved-rule"
+        for record in report.records
+    )
+
+
+def test_add_headings_preserves_state_kind(tmp_path: Path, engine: Any):
+    from cli_agent_orchestrator.services.memory_kind import read_kind
+
+    base = tmp_path / "memory"
+    topic = _write_topic(base, "global", None, "status-note")
+    lines = topic.read_text().split("## 2026-07-15T01:00:00Z", 1)[0].splitlines()
+    topic.write_text(
+        "\n".join([*lines[:2], "<!-- cao-kind: state -->", "", "current status"]) + "\n"
+    )
+    assert read_kind(topic.read_text()) == "state"
+    report = MemoryReconciliationService(base, engine).apply(add_headings=True)
+    assert any(
+        record.status == "repaired" and record.identity and record.identity.key == "status-note"
+        for record in report.records
+    )
+    assert read_kind(topic.read_text()) == "state"
+    assert "current status" not in MemoryService(
+        base_dir=base, db_engine=engine
+    ).get_memory_context({"cwd": str(tmp_path)})
 
 
 @pytest.fixture

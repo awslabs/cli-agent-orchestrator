@@ -6,8 +6,8 @@ CAO's memory system gives agents persistent, cross-session storage. Agents store
 ## Capabilities
 
 - **Five scopes** (`global`, `project`, `session`, `agent`, `federated`) and four type labels.
-- **Store / recall / related / forget** via MCP tools; **list / show / delete** via
-  the `cao memory` CLI.
+- **Store / recall / related / forget** via MCP tools; **store / list / show / delete**
+  via the `cao memory` CLI.
 - **Markdown wiki storage** with a SQLite metadata index.
 - **Search**: keyword (BM25), recency, or hybrid; results ranked by recency, a
   composite 3-factor score (BM25 + recency + usage), or usage.
@@ -85,8 +85,8 @@ keyword search runs over the wiki **content**, while recency, usage, and the com
 STORE
   agent (MCP) ─┐
                ├─▶ memory_store ─▶ MemoryService ─┬─▶ Markdown wiki file  (CONTENT)
-  (no CLI      │   (resolves scope_id)            │   memory/.../wiki/{scope}/{key}.md
-   store path) ┘                                  │
+  cao memory   │   (resolves scope_id)            │   memory/.../wiki/{scope}/{key}.md
+  store ───────┘                                  │
                                                   └─▶ SQLite: memory_metadata  (upsert)
                                                       (METADATA / INDEX — source of truth)
                                                       1 row/file: key, scope, scope_id,
@@ -105,7 +105,7 @@ RECALL
 
 SQLite is the index and source of truth for metadata queries; the wiki files hold the
 content. The CLI read/maintenance commands (`list`, `show`, `lint`, `compact`, `heal`)
-go through the same `MemoryService` — only **writing new memories** is MCP-exclusive.
+go through the same `MemoryService`; the local operator CLI can also write with `cao memory store`.
 
 ## Scope vs. Type — the one distinction that trips people up
 
@@ -175,7 +175,8 @@ memory_store(
   scope="project",          # optional, default: "project"
   memory_type="feedback",   # optional, default: "project"
   key="testing-framework",  # optional, auto-generated from content if omitted
-  tags="testing,pytest"     # optional
+  tags="testing,pytest",    # optional
+  kind="fact"               # optional: fact, ruling, state; defaults to unset
 )
 ```
 
@@ -184,11 +185,12 @@ each as `{key, scope, reason, undo}`. See
 [Automatic supersede and undo](#automatic-supersede-and-undo) below. The field is
 absent when nothing was superseded.
 
-> **Storing is MCP-only.** There is no `cao memory store` command — the CLI can
-> `list`/`show`/`delete`/`clear`/`lint`/`compact`/`heal`/`export`/`import`, but *writing* a
-> memory always goes through the `memory_store` MCP tool (`import` is the one
-> exception: it bulk-writes bundle topics, each routed through the same store
-> pipeline).
+> Agents can write `kind=ruling` via `memory_store`, and the operator can write
+> it via `cao memory store`. `import` bulk-writes bundle topics through the same
+> store pipeline. A ruling becomes an approved standing rule only when its key
+> is listed in `memory.injection.note_rulings` in settings. Approval follows the
+> key, not a snapshot of its text: list the key first, then write or re-check its
+> contents with `cao memory store … --approved-rule` before relying on it.
 
 #### Storing into each scope
 
@@ -367,14 +369,16 @@ so hints cannot be used for another note. Unchanged repeated writes do not inval
 an earlier hint. Repeating the request returns `already_restored` without another
 write and returns the same `reverse_undo` hint; a later different replacement
 makes an old hint return `stale_version`.
-Restore reinstates previous type and tags when their version metadata is present;
-otherwise it uses the current values and returns `metadata_restored: false`. A malformed
-topic header block with no version metadata is refused as `metadata_unavailable` rather
+Restore reinstates previous type, tags and kind when their version metadata is present;
+otherwise it uses the current values (including the current kind) and returns
+`metadata_restored: false`. Restoring a prior kind can change whether a note is
+eligible for first-message injection (for example, from `state` to unset or back).
+A malformed topic header block with no version metadata is refused as `metadata_unavailable` rather
 than guessing a type or tags; no undo hint is issued for such a topic. A valid header
 returns a `reverse_undo` hint for reversing the restoration; a malformed header does
 not, even when version metadata permits restoration. Partial writes during restore carry
 that hint as `partial_write.reverse_undo`; HTTP restore versions over 256 characters
-return 422. Per-version type and tags are recorded in bounded topic-file metadata
+return 422. Per-version type, tags and kind are recorded in bounded topic-file metadata
 comments while automatic supersede is on.
 An absent key returns `not_found`. The caller needs the same write access as
 `memory_store`; vault-mapped keys cannot be restored this way.
@@ -607,6 +611,12 @@ diagnostic. This switch does not gate opt-in `sort_by="relevance"`.
 ## CLI Commands
 
 ```bash
+# Store a note; approval is controlled by memory.injection.note_rulings
+cao memory store 'Ship after review' --scope global --key release-check --kind ruling
+cao memory store 'Deployment pending' --scope global --key deploy-state --kind state
+# Update an already listed key explicitly
+cao memory store 'Ship after review and checks' --scope global --key release-check --kind ruling --approved-rule
+
 # List memories (shows global + current project by default)
 cao memory list
 cao memory list --all              # all projects
@@ -952,15 +962,61 @@ visibility when auditing v2 results.
 Related notes follow active `relates_to` edges, falling back to legacy
 `related_keys`, even when lifecycle checks are disabled. Cross-key supersede
 exclusion requires `memory.lifecycle.enabled=true`.
-The v2 selector does not schedule follow-up actions or write project files. A rule is text the operator
-explicitly placed in `memory.injection.pinned_rules`; memory notes are never
-promoted into rules based on their type or source alone. A note written by a
-different provider is marked unconfirmed in the task index. Genuine provider imports
-(the `provider-import` tag plus the provenance marker) with `access_count=0` are held
-back from every slot; a legacy tag without the marker is ordinary.
-notes tagged `state`, `kind=state`, `kind:state`, or `kind = state` are excluded.
-There is no persisted `kind` field yet, so unlabelled state notes cannot
-reliably be identified.
+The v2 selector does not schedule follow-up actions or write project files. By default,
+only `memory.injection.pinned_rules` text is a standing rule.
+`memory.injection.note_rulings` defaults to `[]`: list native ruling-note keys
+there to place their text after the settings rules in the same six-rule slot.
+The list is an explicit approval, not a provenance check: agents may store
+`kind=ruling` notes under unlisted keys, but only a listed `kind=ruling` note in
+**global scope** enters the standing-rules slot. Removing its key unpins it.
+Listing a key immediately pins the note's **current text**: a global ruling written
+before listing (including one written by an agent) is pinned as is. Approval is
+key-based rather than bound to inspected text: list the key, then re-check or
+rewrite it with `cao memory store … --approved-rule` before relying on it.
+Paths that change a listed note's text are
+guarded in every scope: MCP, HTTP, remote stores, importers, restore,
+compilation and the local CLI without `--approved-rule` refuse such writes;
+forget is also refused. Vault migration with `--delete-source` fails for listed
+keys: the vault copy is already written and counted as migrated, but the attempted
+forget is refused and the item is also counted failed; both copies remain. A
+global-scope vault binding instead causes v2 to
+skip pinned native rulings; fixture quarantine and a `supersedes` relationship
+can also unpin a listed rule without changing its text. The operator can change a listed global rule through the local
+`cao memory store … --approved-rule` command. A listed ruling must fit on one
+line and at most 300 characters after normalization: `--approved-rule` refuses
+one that does not fit. A ruling written before its key was listed is skipped at
+pin time with a warning naming the key if it does not fit; its text is never
+silently truncated into a standing rule. The settings file and CLI flag are
+operator controls, not an OS security boundary: an agent with shell access could
+invoke the flag or edit settings and native topic files. A note written by a
+different provider is marked unconfirmed in the task index. Notes tagged
+`provider-import` and carrying the provenance marker do not enter ordinary slots
+until their access count is above zero; a legacy tag without the marker is ordinary.
+An imported ruling remains ineligible for the standing-rules slot even after an
+explicit recall; listing its key logs a warning instead of pinning it.
+Notes tagged `state`, `kind=state`, `kind:state`, or `kind = state` are excluded.
+Native notes can optionally persist `kind=fact|ruling|state`; `kind=state` is never
+injected (v1 or v2), but remains recallable. Omitted kind leaves a new note unset
+and keeps an existing note's kind on append. Older and vault notes remain unset;
+vault-mapped stores reject an explicit `kind` rather than silently dropping it.
+CAO does not infer kind from prose or tags. State pointers are text, never executed.
+
+To store or update an approved note locally: `cao memory store 'Deploy only after review' --scope global --key deploy-review --kind ruling --approved-rule`.
+The command accepts `--scope`, `--memory-type`, `--key`, `--tags`, `--kind` and
+`--approved-rule`; only the explicit flag permits writing listed keys.
+MCP `memory_store` and the remote owner store route accept `kind`, but cannot
+change listed keys. Upgrade both the worker and remote memory owner before using
+`kind`: an older owner ignores the field and stores the note without a kind,
+even when the worker requested `state`. The worker then reports that the owner
+does not support kind (the note may already have been stored); that unset note
+can enter first-message injection. An operator approves a ruling by listing its
+key under `memory.injection.note_rulings` in CAO settings, with
+`memory.injection.mode=v2`.
+The list accepts up to 256 unique native note keys (`a-z`, `0-9`, `-`; 1–60 characters);
+invalid entries invalidate the whole list. For injection, older boolean values
+fall back to `[]` (with a warning for `true`). For writes, an unreadable settings
+file or any invalid `note_rulings` value, including either boolean, blocks all
+memory writes until the operator corrects the settings.
 
 `memory.injection.pinned_rules` defaults to `[]` and accepts up to six single-line
 strings of at most 300 characters each. `memory.injection.lessons` defaults to
@@ -1151,6 +1207,10 @@ Retention is keyed on **scope**, with one override for memory type:
 Memories with `memory_type` of `user` or `feedback` are operator-curated knowledge and never expire regardless of scope.
 
 Cleanup runs automatically in the background when `cao-server` starts.
+Listed keys in any scope, including project and session, are exempt from expiry:
+forget refuses them, and cleanup logs `Failed to expire memory` for each key.
+If approval settings are unreadable, forget refuses every key and expiry is
+deferred until the settings can be read again.
 
 ## Adding Memory Instructions to an Agent Profile
 

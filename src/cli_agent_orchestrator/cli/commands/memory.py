@@ -69,6 +69,50 @@ def memory():
     """Manage CAO memories."""
 
 
+@memory.command(name="store")
+@click.argument("content")
+@click.option(
+    "--scope",
+    type=click.Choice(["global", "project", "federated"]),
+    default="project",
+)
+@click.option(
+    "--memory-type", type=click.Choice([kind.value for kind in MemoryType]), default="project"
+)
+@click.option("--key")
+@click.option("--tags", default="")
+@click.option("--kind", type=click.Choice(["fact", "ruling", "state"]))
+@click.option(
+    "--approved-rule", is_flag=True, help="Change a listed standing rule (operator only)."
+)
+def store_note(
+    content: str,
+    scope: str,
+    memory_type: str,
+    key: Optional[str],
+    tags: str,
+    kind: Optional[str],
+    approved_rule: bool,
+):
+    """Store a local note."""
+    try:
+        memory = _run_async(
+            _get_memory_service().store(
+                content=content,
+                scope=scope,
+                memory_type=memory_type,
+                key=key,
+                tags=tags,
+                kind=kind,
+                terminal_context=_cwd_context(),
+                _approved_rule=approved_rule,
+            )
+        )
+    except (ValueError, MemoryDisabledError) as error:
+        raise click.ClickException(str(error)) from error
+    click.echo(f"Stored {memory.scope}/{memory.key}")
+
+
 @dataclasses.dataclass(frozen=True)
 class _FixtureFinding:
     path: Path
@@ -824,6 +868,8 @@ def show(key, scope):
     click.echo(f"Key:     {match.key}")
     click.echo(f"Scope:   {match.scope}")
     click.echo(f"Type:    {match.memory_type}")
+    if match.kind is not None:
+        click.echo(f"Kind:    {match.kind}")
     click.echo(f"Tags:    {match.tags or '(none)'}")
     click.echo(f"Created: {match.created_at.strftime('%Y-%m-%d %H:%M:%S')}")
     click.echo(f"Updated: {match.updated_at.strftime('%Y-%m-%d %H:%M:%S')}")

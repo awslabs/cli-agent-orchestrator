@@ -25,6 +25,7 @@ from cli_agent_orchestrator.services.memory_format import (
     normalize_memory_tags,
     parse_index_entry,
 )
+from cli_agent_orchestrator.services.memory_kind import read_kind
 
 _KEY_RE = re.compile(r"^[a-z0-9-]{1,60}$")
 _SCOPE_ID_RE = re.compile(r"^[A-Za-z0-9._-]{1,128}$")
@@ -154,6 +155,10 @@ class MemoryReconciliationError(RuntimeError):
             f"{report.counts['failed']} unexpected failure(s). "
             "Run `cao memory repair --apply`."
         )
+
+
+class ApprovedHeadingRefusal(ValueError):
+    """A listed key cannot have its note text rewritten by repair."""
 
 
 class MigrationReceiptNotFoundError(ValueError):
@@ -1298,6 +1303,18 @@ class MemoryReconciliationService:
     @staticmethod
     def _add_heading_backup_first(topic: _Topic) -> None:
         """Add one canonical heading after durably preserving the original bytes."""
+        from cli_agent_orchestrator.services.settings_service import (
+            get_approved_note_rulings,
+        )
+
+        try:
+            approved = topic.identity.key in get_approved_note_rulings()
+        except ValueError as error:
+            raise ApprovedHeadingRefusal(str(error)) from error
+        if approved:
+            raise ApprovedHeadingRefusal(
+                f"{topic.identity.key} is an approved standing rule; only the operator changes it, with cao memory store … --approved-rule"
+            )
         path = topic.file_path
         original = path.read_text(encoding="utf-8")
         backup = path.with_suffix(f"{path.suffix}.bak")
@@ -1310,11 +1327,12 @@ class MemoryReconciliationService:
             os.replace(str(backup_tmp), str(backup))
 
         lines = original.splitlines()
+        preamble_end = 3 if read_kind(original) is not None else 2
         rendered = [
-            *lines[:2],
+            *lines[:preamble_end],
             "",
             f"## {topic.updated_text}",
-            *lines[2:],
+            *lines[preamble_end:],
         ]
         rewritten = "\n".join(rendered).rstrip() + "\n"
         topic_tmp = path.parent / f".{path.name}.heading.tmp"
@@ -1458,7 +1476,19 @@ class MemoryReconciliationService:
                             continue
                         added_heading = add_headings and parsed.used_fallback_dates
                         if added_heading:
-                            self._add_heading_backup_first(parsed)
+                            try:
+                                self._add_heading_backup_first(parsed)
+                            except ApprovedHeadingRefusal as error:
+                                results.append(
+                                    replace(
+                                        record,
+                                        status="skipped",
+                                        finding=RepairFinding(
+                                            kind="approved_standing_rule", message=str(error)
+                                        ),
+                                    )
+                                )
+                                continue
                             parsed = self._parse_candidate(candidate, identity_rows)
                             if isinstance(parsed, RepairRecord):
                                 results.append(parsed)
@@ -1584,6 +1614,15 @@ class MemoryReconciliationService:
                                     candidate,
                                     fresh_by_identity.get(identity, ()),
                                 )
+                            except ApprovedHeadingRefusal as error:
+                                results[index] = replace(
+                                    record,
+                                    status="skipped",
+                                    finding=RepairFinding(
+                                        kind="approved_standing_rule", message=str(error)
+                                    ),
+                                )
+                                continue
                             except Exception:
                                 continue
                             if isinstance(parsed, RepairRecord):

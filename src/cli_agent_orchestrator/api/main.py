@@ -11966,6 +11966,7 @@ class InternalMemoryStoreRequest(BaseModel):
     # broke working callers. See LenientMemoryKey.
     key: Optional[LenientMemoryKey] = None
     tags: str = ""
+    kind: Optional[Literal["fact", "ruling", "state"]] = None
     terminal_context: Optional[InternalMemoryContext] = None
 
 
@@ -12027,6 +12028,7 @@ async def internal_memory_store(
             memory_type=body.memory_type.value,
             key=body.key,
             tags=body.tags,
+            kind=body.kind,
             terminal_context=(
                 body.terminal_context.model_dump(exclude_none=True)
                 if body.terminal_context
@@ -12035,6 +12037,8 @@ async def internal_memory_store(
         )
     except MemoryPartialWriteError as error:
         return _memory_partial_write_response(error)
+    except ValueError as error:
+        raise HTTPException(status_code=400, detail=str(error)) from error
     result: Dict[str, Any] = {
         "memory": memory.model_dump(mode="json"),
         "action": memory.action,
@@ -12146,6 +12150,8 @@ async def internal_memory_restore(
         )
     except PermissionError as error:
         raise HTTPException(status_code=403, detail=str(error)) from error
+    except ValueError as error:
+        raise HTTPException(status_code=400, detail=str(error)) from error
     except MemoryPartialWriteError as error:
         return _memory_partial_write_response(error)
 
@@ -12157,13 +12163,18 @@ async def internal_memory_forget(
 ) -> Dict[str, Any]:
     """Forget memory using context resolved by a remote worker node."""
     _require_memory_enabled()
-    deleted = await _get_memory_service().forget(
-        key=body.key,
-        scope=body.scope.value,
-        terminal_context=(
-            body.terminal_context.model_dump(exclude_none=True) if body.terminal_context else None
-        ),
-    )
+    try:
+        deleted = await _get_memory_service().forget(
+            key=body.key,
+            scope=body.scope.value,
+            terminal_context=(
+                body.terminal_context.model_dump(exclude_none=True)
+                if body.terminal_context
+                else None
+            ),
+        )
+    except ValueError as error:
+        raise HTTPException(status_code=400, detail=str(error)) from error
     return {"deleted": deleted}
 
 
@@ -12637,6 +12648,8 @@ async def delete_memory_endpoint(
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND, detail="Memory system is disabled"
         )
+    except ValueError as error:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(error)) from error
     except Exception as e:
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,

@@ -6,7 +6,7 @@ import os
 import re
 import time
 from collections.abc import Mapping
-from typing import Annotated, Any, Dict, List, Optional, Tuple, Union
+from typing import Annotated, Any, Dict, List, Literal, Optional, Tuple, Union
 from urllib.parse import quote
 
 import requests
@@ -1972,6 +1972,12 @@ async def memory_store(
         default=None,
         description="Comma-separated tags for search (e.g. 'testing,pytest')",
     ),
+    kind: Annotated[
+        Optional[Literal["fact", "ruling", "state"]],
+        Field(
+            description="Note kind: fact, ruling, or state. State notes are recallable but never injected."
+        ),
+    ] = None,
 ) -> Dict[str, Any]:
     """Store a persistent memory. Content is saved to a wiki file and indexed.
 
@@ -1983,6 +1989,7 @@ async def memory_store(
     that should be available across agent sessions.
     """
     from cli_agent_orchestrator.services.memory_gateway import remote_memory_url, store_memory
+    from cli_agent_orchestrator.services.memory_kind import validate_kind
     from cli_agent_orchestrator.services.memory_service import MemoryService
     from cli_agent_orchestrator.services.settings_service import is_memory_enabled
 
@@ -1992,6 +1999,7 @@ async def memory_store(
         return {"success": False, "disabled": True, "error": MEMORY_DISABLED_MESSAGE}
 
     try:
+        validate_kind(kind)
         terminal_context = _get_terminal_context_from_env()
         if remote_memory_url():
             memory = await store_memory(
@@ -2000,6 +2008,7 @@ async def memory_store(
                 memory_type=memory_type,
                 key=key,
                 tags=tags or "",
+                kind=kind,
                 terminal_context=terminal_context,
             )
         else:
@@ -2009,6 +2018,7 @@ async def memory_store(
                 memory_type=memory_type,
                 key=key,
                 tags=tags or "",
+                kind=kind,
                 terminal_context=terminal_context,
             )
         result = {
@@ -2132,7 +2142,11 @@ async def memory_recall(
 
         if (terminal_context or {}).get("agent_profile") == MEMORY_MANAGER_PROFILE:
             injectable_scopes = {"session", "project", "global"}
-            memories = [memory for memory in memories if memory.scope in injectable_scopes]
+            memories = [
+                memory
+                for memory in memories
+                if memory.scope in injectable_scopes and getattr(memory, "kind", None) != "state"
+            ]
         # One serializer for both recall surfaces (this tool and
         # POST /internal/memory/recall); see models/memory.py.
         return {
