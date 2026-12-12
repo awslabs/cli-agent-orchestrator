@@ -12,7 +12,6 @@ from cli_agent_orchestrator.clients.database import Base, MemoryMetadataModel
 from cli_agent_orchestrator.services import memory_gateway, settings_service
 from cli_agent_orchestrator.services.memory_format import TOPIC_HEADER_RE
 from cli_agent_orchestrator.services.memory_injection_v2 import build_injection_v2
-from cli_agent_orchestrator.services.memory_kind import OPERATOR_CLI_PROVIDER
 from cli_agent_orchestrator.services.memory_service import MemoryService
 
 
@@ -265,6 +264,107 @@ def test_approved_key_cli_requires_flag(service, monkeypatch):
     assert denied.exit_code != 0 and "approved standing rule" in denied.output
     permitted = CliRunner().invoke(memory_command.memory, command + ["--approved-rule"])
     assert permitted.exit_code == 0, permitted.output
+
+
+@pytest.mark.parametrize("content", ["First line\nSecond line", "x" * 301])
+def test_approved_rule_cli_refuses_content_that_cannot_fit(service, monkeypatch, content):
+    from cli_agent_orchestrator.cli.commands import memory as memory_command
+
+    _approve(monkeypatch, "deploy-review")
+    monkeypatch.setattr(memory_command, "_get_memory_service", lambda: service)
+    result = CliRunner().invoke(
+        memory_command.memory,
+        [
+            "store",
+            content,
+            "--scope",
+            "global",
+            "--key",
+            "deploy-review",
+            "--kind",
+            "ruling",
+            "--approved-rule",
+        ],
+    )
+    assert result.exit_code != 0
+    assert "one line" in result.output and "300 characters" in result.output
+    assert not service.get_wiki_path("global", None, "deploy-review").exists()
+
+
+def test_approved_rule_cli_accepts_exactly_300_characters(service, monkeypatch):
+    from cli_agent_orchestrator.cli.commands import memory as memory_command
+
+    _approve(monkeypatch, "deploy-review")
+    monkeypatch.setattr(memory_command, "_get_memory_service", lambda: service)
+    result = CliRunner().invoke(
+        memory_command.memory,
+        [
+            "store",
+            "x" * 300,
+            "--scope",
+            "global",
+            "--key",
+            "deploy-review",
+            "--kind",
+            "ruling",
+            "--approved-rule",
+        ],
+    )
+    assert result.exit_code == 0, result.output
+
+
+def test_approved_rule_append_without_kind_checks_existing_ruling(service, monkeypatch):
+    _approve(monkeypatch)
+    asyncio.run(service.store("Original rule", scope="global", key="deploy-review", kind="ruling"))
+    _approve(monkeypatch, "deploy-review")
+    with pytest.raises(ValueError, match="one line, at most 300 characters"):
+        asyncio.run(
+            service.store(
+                "Invalid\ncontinuation",
+                scope="global",
+                key="deploy-review",
+                _approved_rule=True,
+            )
+        )
+    assert "continuation" not in service.get_wiki_path("global", None, "deploy-review").read_text()
+
+
+def test_ruling_listed_before_write_lock_must_still_fit(service, monkeypatch):
+    calls = iter([[], ["deploy-review"]])
+    monkeypatch.setattr(
+        settings_service,
+        "get_approved_note_rulings",
+        lambda: next(calls, ["deploy-review"]),
+    )
+    with pytest.raises(ValueError, match="one line, at most 300 characters"):
+        asyncio.run(
+            service.store(
+                "Incomplete\nrule",
+                scope="global",
+                key="deploy-review",
+                kind="ruling",
+                _approved_rule=True,
+            )
+        )
+    assert not service.get_wiki_path("global", None, "deploy-review").exists()
+
+
+@pytest.mark.parametrize("content", ["First line\nSecond line", "x" * 301])
+def test_preexisting_unfitting_ruling_is_skipped_with_warning(
+    service, tmp_path, monkeypatch, caplog, content
+):
+    _approve(monkeypatch)
+    asyncio.run(service.store(content, scope="global", key="old-rule", kind="ruling"))
+    with caplog.at_level("WARNING"):
+        rules = _approved_rules(service, tmp_path, monkeypatch, ["old-rule"])
+    assert "old-rule" not in rules
+    assert "old-rule" in caplog.text and "cannot be pinned" in caplog.text
+
+
+def test_preexisting_fitting_ruling_still_pins(service, tmp_path, monkeypatch):
+    _approve(monkeypatch)
+    asyncio.run(service.store("Ship after review", scope="global", key="old-rule", kind="ruling"))
+    assert "Ship after review" in _approved_rules(service, tmp_path, monkeypatch, ["old-rule"])
 
 
 def test_cli_show_reports_persisted_kind(service, monkeypatch):
@@ -594,20 +694,20 @@ def test_invalid_ruling_key_list_fails_closed(monkeypatch):
     assert settings_service.get_memory_injection_v2_settings()["note_rulings"] == []
 
 
-def test_spoofed_operator_provider_needs_list(service, tmp_path, monkeypatch):
+def test_provider_label_does_not_grant_approval(service, tmp_path, monkeypatch):
     result = asyncio.run(
         service.store(
             "Spoofed provider rule",
             scope="global",
             key="spoof",
             kind="ruling",
-            terminal_context={"provider": OPERATOR_CLI_PROVIDER},
+            terminal_context={"provider": "cao-operator-cli"},
         )
     )
     with service._get_db_session() as db:
         row = db.query(MemoryMetadataModel).filter_by(key="spoof").one()
-        assert row.source_provider != OPERATOR_CLI_PROVIDER
-    assert result.source_provider != OPERATOR_CLI_PROVIDER
+        assert row.source_provider == "cao-operator-cli"
+    assert result.source_provider == "cao-operator-cli"
     assert "Spoofed provider rule" not in _approved_rules(service, tmp_path, monkeypatch, [])
     assert "Spoofed provider rule" in _approved_rules(service, tmp_path, monkeypatch, ["spoof"])
 
@@ -830,9 +930,10 @@ def test_only_approved_ruling_is_pinned():
     off_rules = off.split("## Standing rules\n", 1)[-1].split("\n## For this task", 1)[0]
     on_rules = on.split("## Standing rules\n", 1)[1].split("\n## For this task", 1)[0]
     assert "Deploy only after review" not in off_rules
-    assert on_rules.startswith("- Operator setting\n- Deploy only after review")
+    assert on_rules.startswith("- Operator setting\n- deploy pipeline")
+    assert "Deploy only after review" not in on_rules
     assert "- deploy pipeline" in on_rules
-    assert len(on_rules.splitlines()) == 3
+    assert len(on_rules.splitlines()) == 2
     assert all(key not in on_rules for key in ("foreign", "imported", "superseded", "remote"))
     assert on.count("</cao-memory>") == 1
 

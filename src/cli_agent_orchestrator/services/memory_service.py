@@ -50,8 +50,8 @@ from cli_agent_orchestrator.services.memory_format import (
     parse_index_entry,
 )
 from cli_agent_orchestrator.services.memory_injection import render_memory_block
+from cli_agent_orchestrator.services.memory_injection_v2 import ruling_fits
 from cli_agent_orchestrator.services.memory_kind import (
-    OPERATOR_CLI_PROVIDER,
     read_kind,
     set_kind,
     validate_kind,
@@ -1138,6 +1138,10 @@ class MemoryService:
         )
         approved_key = self._require_writable_key(key, approved_rule=_approved_rule)
         validate_kind(kind)
+        if approved_key and kind == "ruling" and not ruling_fits(content):
+            raise ValueError(
+                "approved ruling must be one line, at most 300 characters after normalization"
+            )
         from cli_agent_orchestrator.services.memory_provider_import_policy import (
             PROVIDER_IMPORT_MARKER,
             has_provider_import_tag,
@@ -1213,10 +1217,14 @@ class MemoryService:
         replaced_version = False
         try:
             fcntl.flock(topic_lock_fd, fcntl.LOCK_EX)
-            self._require_writable_key(key, approved_rule=_approved_rule)
+            approved_key = self._require_writable_key(key, approved_rule=_approved_rule)
 
             # Check if topic file already exists (upsert)
             is_update = wiki_path.exists()
+            if not is_update and approved_key and kind == "ruling" and not ruling_fits(content):
+                raise ValueError(
+                    "approved ruling must be one line, at most 300 characters after normalization"
+                )
             if _allow_provider_import and is_update:
                 raise MemoryImportConflict("provider import topic already exists")
             imported_update = False
@@ -1234,6 +1242,10 @@ class MemoryService:
                 previous_kind = read_kind(existing_content)
                 if kind is None and _restore_expected_content is None:
                     kind = previous_kind
+                if approved_key and kind == "ruling" and not ruling_fits(content):
+                    raise ValueError(
+                        "approved ruling must be one line, at most 300 characters after normalization"
+                    )
                 if not _allow_provider_import:
                     imported_header = _topic_header_match(existing_content.split("\n## ", 1)[0])
                     from cli_agent_orchestrator.clients.database import MemoryMetadataModel
@@ -1497,8 +1509,6 @@ class MemoryService:
             if terminal_context:
                 source_provider_in_ctx = terminal_context.get("provider")
                 source_terminal_id_in_ctx = terminal_context.get("terminal_id")
-            if source_provider_in_ctx == OPERATOR_CLI_PROVIDER:
-                source_provider_in_ctx = None
             if imported_update:
                 source_provider_in_ctx = "claude_code"
             try:
@@ -1551,8 +1561,6 @@ class MemoryService:
         if terminal_context:
             source_provider = terminal_context.get("provider")
             source_terminal_id = terminal_context.get("terminal_id")
-        if source_provider == OPERATOR_CLI_PROVIDER:
-            source_provider = None
         if imported_update:
             source_provider = "claude_code"
 
@@ -6472,6 +6480,9 @@ class MemoryService:
                         logger.warning(
                             "Approved ruling is a provider import and cannot be pinned: %s", key
                         )
+                        continue
+                    if not ruling_fits(memory.content):
+                        logger.warning("Approved ruling does not fit and cannot be pinned: %s", key)
                         continue
                     collected.append(memory)
                 else:

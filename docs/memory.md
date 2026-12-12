@@ -369,14 +369,16 @@ so hints cannot be used for another note. Unchanged repeated writes do not inval
 an earlier hint. Repeating the request returns `already_restored` without another
 write and returns the same `reverse_undo` hint; a later different replacement
 makes an old hint return `stale_version`.
-Restore reinstates previous type and tags when their version metadata is present;
-otherwise it uses the current values and returns `metadata_restored: false`. A malformed
-topic header block with no version metadata is refused as `metadata_unavailable` rather
+Restore reinstates previous type, tags and kind when their version metadata is present;
+otherwise it uses the current values (including the current kind) and returns
+`metadata_restored: false`. Restoring a prior kind can change whether a note is
+eligible for first-message injection (for example, from `state` to unset or back).
+A malformed topic header block with no version metadata is refused as `metadata_unavailable` rather
 than guessing a type or tags; no undo hint is issued for such a topic. A valid header
 returns a `reverse_undo` hint for reversing the restoration; a malformed header does
 not, even when version metadata permits restoration. Partial writes during restore carry
 that hint as `partial_write.reverse_undo`; HTTP restore versions over 256 characters
-return 422. Per-version type and tags are recorded in bounded topic-file metadata
+return 422. Per-version type, tags and kind are recorded in bounded topic-file metadata
 comments while automatic supersede is on.
 An absent key returns `not_found`. The caller needs the same write access as
 `memory_store`; vault-mapped keys cannot be restored this way.
@@ -975,11 +977,16 @@ Paths that change a listed note's text are
 guarded in every scope: MCP, HTTP, remote stores, importers, restore,
 compilation and the local CLI without `--approved-rule` refuse such writes;
 forget is also refused. Vault migration with `--delete-source` fails for listed
-keys: the attempted forget is refused, the migration item is reported failed,
-and the native note stays. A global-scope vault binding instead causes v2 to
+keys: the vault copy is already written and counted as migrated, but the attempted
+forget is refused and the item is also counted failed; both copies remain. A
+global-scope vault binding instead causes v2 to
 skip pinned native rulings; fixture quarantine and a `supersedes` relationship
 can also unpin a listed rule without changing its text. The operator can change a listed global rule through the local
-`cao memory store … --approved-rule` command. The settings file and CLI flag are
+`cao memory store … --approved-rule` command. A listed ruling must fit on one
+line and at most 300 characters after normalization: `--approved-rule` refuses
+one that does not fit. A ruling written before its key was listed is skipped at
+pin time with a warning naming the key if it does not fit; its text is never
+silently truncated into a standing rule. The settings file and CLI flag are
 operator controls, not an OS security boundary: an agent with shell access could
 invoke the flag or edit settings and native topic files. A note written by a
 different provider is marked unconfirmed in the task index. Notes tagged
@@ -998,8 +1005,13 @@ To store or update an approved note locally: `cao memory store 'Deploy only afte
 The command accepts `--scope`, `--memory-type`, `--key`, `--tags`, `--kind` and
 `--approved-rule`; only the explicit flag permits writing listed keys.
 MCP `memory_store` and the remote owner store route accept `kind`, but cannot
-change listed keys. An operator approves a ruling by listing its key under
-`memory.injection.note_rulings` in CAO settings, with `memory.injection.mode=v2`.
+change listed keys. Upgrade both the worker and remote memory owner before using
+`kind`: an older owner ignores the field and stores the note without a kind,
+even when the worker requested `state`. The worker then reports that the owner
+does not support kind (the note may already have been stored); that unset note
+can enter first-message injection. An operator approves a ruling by listing its
+key under `memory.injection.note_rulings` in CAO settings, with
+`memory.injection.mode=v2`.
 The list accepts up to 256 unique native note keys (`a-z`, `0-9`, `-`; 1–60 characters);
 invalid entries invalidate the whole list. For injection, older boolean values
 fall back to `[]` (with a warning for `true`). For writes, an unreadable settings

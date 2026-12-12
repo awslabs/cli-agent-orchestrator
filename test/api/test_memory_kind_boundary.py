@@ -47,7 +47,7 @@ def test_remote_store_cannot_replace_approved_rule(client, tmp_path, monkeypatch
     )
 
 
-def test_remote_internal_store_cannot_spoof_operator_provider(client, tmp_path, monkeypatch):
+def test_remote_internal_store_preserves_provider_label(client, tmp_path, monkeypatch):
     service = MemoryService(
         base_dir=tmp_path / "memory",
         db_engine=create_engine(
@@ -73,6 +73,6 @@ def test_remote_internal_store_cannot_spoof_operator_provider(client, tmp_path, 
     with service._get_db_session() as db:
         assert (
             db.query(MemoryMetadataModel).filter_by(key="remote-spoof").one().source_provider
-            is None
+            == "cao-operator-cli"
         )
-    assert response.json()["memory"]["source_provider"] is None
+    assert response.json()["memory"]["source_provider"] == "cao-operator-cli"

@@ -48,6 +48,14 @@ def test_approved_ruling_overflow_warns_for_unpinned_keys(caplog):
     assert "rule-6" in caplog.text
 
 
+@pytest.mark.parametrize("content", ["First line\nSecond line", "x" * 301])
+def test_direct_pin_skips_unfitting_ruling_with_warning(caplog, content):
+    ruling = note("unsafe-rule", content, scope="global", scope_id=None, kind="ruling")
+    block = build_injection_v2([ruling], "", note_rulings=[ruling.key])
+    assert "## Standing rules" not in block
+    assert "unsafe-rule" in caplog.text and "cannot be pinned" in caplog.text
+
+
 def test_task_ranked_hooks_and_provider_budget():
     memories = [note("unrelated", "Blue notebook"), note("relevant", "Deploy pipeline")]
     block = build_injection_v2(

@@ -102,7 +102,7 @@ def _injection_scope_id(memory: Any) -> str | None:
     return cast(str | None, memory.scope_id)
 
 
-def _safe_line(value: str, *, limit: int = 125) -> str:
+def _safe_line(value: str, *, limit: int | None = 125) -> str:
     normalized = unicodedata.normalize("NFKC", value.splitlines()[0] if value else "")
     normalized = "".join(
         char
@@ -112,7 +112,11 @@ def _safe_line(value: str, *, limit: int = 125) -> str:
     normalized = _DELIMITER_NAME.sub("cao memory", normalized)
     cleaned = _UNSAFE.sub(" ", normalized)
     cleaned = " ".join(cleaned.split())
-    return cleaned[:limit].rstrip()
+    return cleaned[:limit].rstrip() if limit is not None else cleaned
+
+
+def ruling_fits(content: str) -> bool:
+    return content.splitlines() == [content] and len(_safe_line(content, limit=None)) <= 300
 
 
 def _rank(memories: Sequence[Any], task: str) -> list[Any]:
@@ -226,6 +230,11 @@ def build_injection_v2(
             ):
                 identity = (memory.key, memory.scope, _injection_scope_id(memory))
                 if identity in used_rulings:
+                    continue
+                if not ruling_fits(memory.content):
+                    logger.warning(
+                        "Approved ruling does not fit and cannot be pinned: %s", memory.key
+                    )
                     continue
                 if len(rules) >= 6:
                     overflow_keys.add(memory.key)
