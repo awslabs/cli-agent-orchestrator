@@ -120,26 +120,27 @@ Do not describe Codex's ordinary-profile prompt as a hard boundary.
 ## 4. Write settings safely
 
 Only when the user wants settings changed and has approved the backup in
-step 1, pick a known key. This example keeps the default disabled state:
+step 1, pick a known key. This example retains the default tmux backend;
+if the user's backend is different, do not run the example unchanged:
 
 ```bash
-cao config set terminal.keep_finished.enabled false
+cao config set terminal.backend tmux
 "$CAO_PY" -c '
 from cli_agent_orchestrator.services.config_service import ConfigService
 from cli_agent_orchestrator.services.settings_service import _load_or_raise
 data = _load_or_raise()
 known = ConfigService.list_all()
-section = data.get("terminal", {}).get("keep_finished", {})
-assert "terminal.keep_finished.enabled" in known
-assert section.get("enabled") is False
-assert "enabeld" not in section, "unknown key: terminal.keep_finished.enabeld"
-print("OK: known key loaded; no misspelled enabeld key")
+section = data.get("terminal", {})
+assert "terminal.backend" in known
+assert section.get("backend") == "tmux"
+assert "backned" not in section, "unknown key: terminal.backned"
+print("OK: known key loaded; no misspelled backned key")
 '
 ```
 
-**What you should see:** `false` and `OK: known key loaded; no misspelled
-enabeld key`. If a deliberately planted `cao config set
-terminal.keep_finished.enabeld true` was run in a *scratch HOME*, the assertion
+**What you should see:** `"tmux"` and `OK: known key loaded; no misspelled
+backned key`. If a deliberately planted `cao config set
+terminal.backned herdr` was run in a *scratch HOME*, the assertion
 must fail, proving that `config set` success alone is not enough. On the real
 server, do not plant it: use the loader to detect and repair typos before
 continuing. `_load_or_raise` is CAO's strict file loader; `list_all` is the
