@@ -11,6 +11,7 @@ from cli_agent_orchestrator.services.done_checks import (
     read_facts,
     validate_check,
 )
+from cli_agent_orchestrator.utils.sqlite_connection import closing_transaction
 
 ARTIFACT = {"kind": "artifact_present@1", "path": "result.txt", "min_bytes": 2}
 
@@ -70,9 +71,23 @@ def test_reader_failure_is_unknown_and_never_satisfies_check(tmp_path, monkeypat
         return original_open(path, *args, **kwargs)
 
     monkeypatch.setattr(type(tmp_path), "open", unreadable)
-    facts = read_facts(ARTIFACT, tmp_path, sqlite3.connect(":memory:"), "task-id")
+    with closing_transaction(sqlite3.connect(":memory:")) as connection:
+        facts = read_facts(ARTIFACT, tmp_path, connection, "task-id")
     assert facts is None
     assert evaluate_facts(ARTIFACT, facts) == "unknown"
+
+
+def test_oversized_artifact_is_unknown_without_hashing_file(tmp_path):
+    from cli_agent_orchestrator.services import done_checks
+
+    with (tmp_path / "result.txt").open("wb") as artifact:
+        artifact.seek(64 * 1024 * 1024)
+        artifact.write(b"x")
+    with closing_transaction(sqlite3.connect(":memory:")) as connection:
+        facts = read_facts(ARTIFACT, tmp_path, connection, "task-id")
+    assert facts is None
+    assert evaluate_facts(ARTIFACT, facts) == "unknown"
+    assert done_checks.MAX_ARTIFACT_BYTES == 64 * 1024 * 1024
 
 
 def test_result_and_hash_are_deterministic_over_fixed_facts(tmp_path):

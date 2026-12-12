@@ -164,6 +164,39 @@ def test_history_write_failure_rolls_back_row_and_version(task_home, monkeypatch
     assert task_service.get(task_id) == before
 
 
+def test_evaluation_reads_artifact_before_obtaining_write_lock(task_home, monkeypatch):
+    task_id = task_in_state(task_home, "assigned")
+    (task_home / "result.txt").write_text("complete")
+    original_read = task_service.read_facts
+
+    def read_while_writing(*args, **kwargs):
+        with closing_transaction(sqlite3.connect(constants.DATABASE_FILE, timeout=0.1)) as writer:
+            writer.execute("UPDATE tasks SET title=title WHERE id=?", (task_id,))
+        return original_read(*args, **kwargs)
+
+    monkeypatch.setattr(task_service, "read_facts", read_while_writing)
+    result = task_service.evaluate(task_id, actor="worker")
+    assert result["state"] == "done"
+    assert result["check_result"] == "pass"
+
+
+def test_evaluation_refuses_version_changed_during_fact_read(task_home, monkeypatch):
+    task_id = task_in_state(task_home, "assigned")
+    (task_home / "result.txt").write_text("complete")
+    original_read = task_service.read_facts
+
+    def change_version(*args, **kwargs):
+        with closing_transaction(sqlite3.connect(constants.DATABASE_FILE, timeout=0.1)) as writer:
+            writer.execute("UPDATE tasks SET version=version+1 WHERE id=?", (task_id,))
+        return original_read(*args, **kwargs)
+
+    monkeypatch.setattr(task_service, "read_facts", change_version)
+    with pytest.raises(ValueError, match="stale task version"):
+        task_service.evaluate(task_id, actor="worker")
+    with closing_transaction(sqlite3.connect(constants.DATABASE_FILE)) as connection:
+        assert connection.execute("SELECT count(*) FROM task_events WHERE kind='task.check_evaluated'").fetchone()[0] == 0
+
+
 def test_terminal_end_releases_assigned_task_once(task_home):
     task_id = draft(task_home)["id"]
     task_service.approve(task_id, actor="owner", check=CHECK)
