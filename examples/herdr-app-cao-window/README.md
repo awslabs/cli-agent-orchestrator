@@ -62,7 +62,7 @@ Each region of the window has one job:
 
 ### The rail
 
-A left sidebar narrower than 200 px draws its rail form, whatever made it narrow (Herdr's own sidebar does the same under 160 px; this window's lists need the 200 px they had): the fold button, which resizes it to 76 px on macOS and 44 px elsewhere, or a drag of its edge (the least width is 44 px). The fold button keeps the width it leaves. A second press of it, or the `»` at the bottom of the Agents block, gives that width back, or 268 px when none was kept.
+A left sidebar narrower than 200 px draws its rail form, whatever made it narrow (Herdr's own sidebar does the same under 160 px; this window's lists need the 200 px they had): the fold button, which resizes it to 76 px on macOS and 44 px elsewhere, or a drag of its edge (the least width is 44 px). The fold button keeps the width it leaves. A second press of it, or the `»` at the bottom of the Agents block, gives that width back, or 268 px when none was kept. Herdr's own footer under the lists (`Settings`, `Add machine`) stays full width until the sidebar is under 160 px, so a sidebar dragged to 160 to 199 px shows this window's rail above the full footer. Only a drag reaches that range: the fold goes to 76 or 44 px, where both are rail.
 
 ![The window with the left sidebar folded to the rail](docs/screenshots/25-rail-sidebar-dark.png)
 
