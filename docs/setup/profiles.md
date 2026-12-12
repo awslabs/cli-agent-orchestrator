@@ -190,7 +190,7 @@ confirmation prompt but preserves the profile policy; **never use `--yolo`**
 for a restriction test: it requests unrestricted tools and skips confirmation.
 
 ```bash
-cao launch --agents reviewer --provider claude_code --auto-approve 'Try to write a new file in the expendable scratch folder and report whether the provider blocked the write.'
+cao launch --agents reviewer --provider claude_code --headless --auto-approve 'Try to write a new file in the expendable scratch folder and report whether the provider blocked the write.'
 ```
 
 **What you should see:** the launch's Enforcement line says `native (the
