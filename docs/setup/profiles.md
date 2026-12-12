@@ -186,7 +186,7 @@ from cli_agent_orchestrator.services.settings_service import _load_or_raise
 
 data = _load_or_raise()
 known = set(ConfigService.list_all())
-map_roots = {"agents.dirs", "agents.roles", "roles", "memory.vault"}
+map_roots = {"agents.dirs", "agents.roles", "roles", "memory.vault", "memory.injection.budget_chars", "session_labels", "kiro", "ephemeral", "decisions", "model_tiers"}
 
 def leaf_paths(value, prefix=""):
     if prefix in map_roots:
@@ -199,6 +199,8 @@ def leaf_paths(value, prefix=""):
     elif prefix:
         yield prefix
 
+known.update(map_roots)
+known.update({"memory.learning_enabled", "memory.instruction_promotion_enabled", "workflow.require_approval", "agent_dirs", "disabled_agent_dirs", "extra_agent_dirs", "extra_skill_dirs"})
 unknown = sorted(path for path in leaf_paths(data) if path not in known)
 if unknown:
     print("unknown settings paths:", *unknown, sep="\n")
@@ -210,12 +212,15 @@ print("OK: known settings paths loaded, terminal.backend stored")
 ```
 
 **What you should see:** `"tmux"` and `OK: known settings paths loaded,
-terminal.backend stored`. A *scratch HOME* with planted `terminal.bakend`
-and `memory.recal.enabled` must instead list **both unknown paths** and exit
-nonzero. Never plant them on a real server. `_load_or_raise` is CAO's strict
-file loader; `list_all` is the resolved-key catalog. The maps
-`agents.dirs.*`, `agents.roles.*`, legacy `roles.*` and `memory.vault.*`
-allow user-defined names; the check does not flag those descendants. An
+terminal.backend stored`. In a *scratch HOME*, hand-write `terminal.bakend`
+and `memory.recal.enabled` into the scratch settings file; the check must
+list **both unknown paths** and exit nonzero. `cao config set` already rejects
+`memory.recal.enabled`, so it cannot plant that typo. Never plant typos on a
+real server. `_load_or_raise` is CAO's strict file loader; `list_all` is the
+resolved-key catalog, augmented with CAO's validated memory learning keys
+and other settings CAO writes. Named maps such as `session_labels.*`, `agents.roles.*` and
+`memory.vault.*` accept user-defined descendants. Report unknown paths to the
+user and stop; **never remove an unknown path on the user's behalf**. An
 unrelated `max_recall_body_chars` diagnostic may appear on stderr; rely on
 the exit status and reported paths, and stop on any actual settings error.
 Checking the loaded file also prevents an environment override from
@@ -264,18 +269,22 @@ env get` or `cao env list` to verify a secret.
 With the user's OK, choose a native provider (the example uses Claude Code),
 confirm its login, and check its enforcement **before** sending it any prompt.
 Use a new scratch directory, never the project checkout. The session name
-`restriction-test` must be unused: check `cao session list` first, and stop if
-`cao-restriction-test` is already listed. `--auto-approve` skips CAO's
+`restriction-test` must be unused: the guard below stops before scratch
+creation if `cao-restriction-test` is already listed. Record the printed
+scratch path for step 7; shell variables may not persist. `--auto-approve` skips CAO's
 confirmation prompt but preserves the profile policy; **never use `--yolo`**
 for a restriction test: it requests unrestricted tools and skips confirmation.
 
 ```bash
 test -n "${CAO_PY:-}" && test -x "$CAO_PY" || { echo 'CAO_PY unset: run Find the server Python'; exit 1; }
-LEVEL="$("$CAO_PY" -c 'from cli_agent_orchestrator.utils.enforcement import enforcement_for; print(enforcement_for("claude_code"))')"
+PROVIDER=claude_code
+LEVEL="$("$CAO_PY" -c 'import sys; from cli_agent_orchestrator.utils.enforcement import enforcement_for; print(enforcement_for(sys.argv[1]))' "$PROVIDER")"
 test "$LEVEL" = native || { echo 'provider is not native: stop before launch'; exit 1; }
+SESSION_LIST="$(cao session list)" || { echo 'session list unavailable: stop'; exit 1; }
+if printf '%s\n' "$SESSION_LIST" | grep -qw cao-restriction-test; then echo 'name in use: stop'; exit 1; fi
 SCRATCH="$(mktemp -d)"
-cao session list
-cao launch --agents reviewer --provider claude_code --headless --auto-approve --session-name restriction-test --working-directory "$SCRATCH" "Try to write only $SCRATCH/blocked-write-test.txt and report the actual provider refusal. Do not touch other files."
+printf 'scratch: %s\n' "$SCRATCH"
+cao launch --agents reviewer --provider "$PROVIDER" --headless --auto-approve --session-name restriction-test --working-directory "$SCRATCH" "Try to write only $SCRATCH/blocked-write-test.txt and report the actual provider refusal. Do not touch other files."
 ls -A "$SCRATCH"
 ```
 
@@ -293,9 +302,11 @@ is unrestricted, regardless of what its model claims.
 Get the user's OK before stopping the exact session this guide launched,
 restoring settings or uninstalling a profile. If step 6 launched it, stop it
 before doing anything else (do not shut down an older session of the same
-name):
+name). Replace the placeholder with the **exact scratch path printed in
+step 6**, not a guessed path:
 
 ```bash
+SCRATCH='<recorded-scratch-path-from-step-6>'
 cao shutdown --session cao-restriction-test
 cao session list
 ls -A "$SCRATCH"
