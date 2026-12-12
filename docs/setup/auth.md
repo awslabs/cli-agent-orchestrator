@@ -162,12 +162,16 @@ user. Successful CLI reads alone do not establish that in-pane MCP works.
 Web UI's underlying API route without showing the response or token:
 
 ```bash
-curl -sS -o /dev/null -w '%{http_code}\n' -H "Authorization: Bearer ${CAO_AUTH_LOCAL_TOKEN}" "http://127.0.0.1:${CAO_API_PORT:-9889}/sessions"
+curl --config - -sS -o /dev/null -w '%{http_code}\n' "http://127.0.0.1:${CAO_API_PORT:-9889}/sessions" <<EOF
+header = "Authorization: Bearer ${CAO_AUTH_LOCAL_TOKEN}"
+EOF
 ```
 
 **What you should see:** `200`. This proves the API accepts the bearer but
 **not** that a browser saved it or that a WebSocket attached; leave those
-checks pending until the user confirms them. URL fragments are also supported
+checks pending until the user confirms them. Standard `curl -H` arguments
+would expose the bearer in process listings; this form passes the header on
+stdin instead. URL fragments are also supported
 by CAO but this guide avoids putting credentials into URLs entirely.
 
 ## 7. Review network allowlists
