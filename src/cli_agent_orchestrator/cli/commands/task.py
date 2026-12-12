@@ -53,7 +53,7 @@ def approve(task_id: str, check: str) -> None:
 @task.command()
 @click.argument("task_id")
 def accept(task_id: str) -> None:
-    """Record this local account's advisory acceptance (never available via HTTP or MCP)."""
+    """Record local advisory acceptance (not available via HTTP or MCP)."""
     _render(lambda: task_service.accept(task_id, actor=getpass.getuser(), channel="cli"))
 
 

@@ -13373,6 +13373,18 @@ def _tasks_enabled() -> None:
         raise HTTPException(status_code=404, detail="tasks disabled")
 
 
+def _task_read_enabled(
+    _scopes: List[str] = Depends(require_any_scope(SCOPE_READ, SCOPE_WRITE, SCOPE_ADMIN)),
+) -> None:
+    _tasks_enabled()
+
+
+def _task_write_enabled(
+    _scopes: List[str] = Depends(require_any_scope(SCOPE_WRITE, SCOPE_ADMIN)),
+) -> None:
+    _tasks_enabled()
+
+
 def _task_caller(caller_id: Optional[str]) -> str:
     if not caller_id or get_terminal_metadata(caller_id) is None:
         raise HTTPException(status_code=403, detail="active caller terminal required")
@@ -13397,20 +13409,17 @@ class _NoTaskPayload(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
 
-@app.get("/tasks", dependencies=[Depends(_tasks_enabled)])
-def list_task_records(
-    _scopes: List[str] = Depends(require_any_scope(SCOPE_READ, SCOPE_WRITE, SCOPE_ADMIN))
-) -> list[dict]:
+@app.get("/tasks", dependencies=[Depends(_task_read_enabled)])
+def list_task_records() -> list[dict]:
     from cli_agent_orchestrator.services import task_service
 
     return task_service.list_tasks()
 
 
-@app.post("/tasks", dependencies=[Depends(_tasks_enabled)], status_code=201)
+@app.post("/tasks", dependencies=[Depends(_task_write_enabled)], status_code=201)
 def create_task_record(
     body: TaskInput,
     caller_id: Optional[str] = None,
-    _scopes: List[str] = Depends(require_any_scope(SCOPE_WRITE, SCOPE_ADMIN)),
 ) -> dict:
     from cli_agent_orchestrator.services import task_service
 
@@ -13418,22 +13427,20 @@ def create_task_record(
     return _task_action(lambda: task_service.create(**body.model_dump(), actor=actor))
 
 
-@app.get("/tasks/{task_id}", dependencies=[Depends(_tasks_enabled)])
+@app.get("/tasks/{task_id}", dependencies=[Depends(_task_read_enabled)])
 def get_task_record(
     task_id: str,
-    _scopes: List[str] = Depends(require_any_scope(SCOPE_READ, SCOPE_WRITE, SCOPE_ADMIN)),
 ) -> dict:
     from cli_agent_orchestrator.services import task_service
 
     return _task_action(lambda: task_service.get(task_id))
 
 
-@app.post("/tasks/{task_id}/approve", dependencies=[Depends(_tasks_enabled)])
+@app.post("/tasks/{task_id}/approve", dependencies=[Depends(_task_write_enabled)])
 def approve_task_record(
     task_id: str,
     body: ApprovalInput,
     caller_id: Optional[str] = None,
-    _scopes: List[str] = Depends(require_any_scope(SCOPE_WRITE, SCOPE_ADMIN)),
 ) -> dict:
     from cli_agent_orchestrator.services import task_service
 
@@ -13443,12 +13450,11 @@ def approve_task_record(
     )
 
 
-@app.post("/tasks/{task_id}/dependencies", dependencies=[Depends(_tasks_enabled)])
+@app.post("/tasks/{task_id}/dependencies", dependencies=[Depends(_task_write_enabled)])
 def change_task_dependencies(
     task_id: str,
     body: TaskDependencies,
     caller_id: Optional[str] = None,
-    _scopes: List[str] = Depends(require_any_scope(SCOPE_WRITE, SCOPE_ADMIN)),
 ) -> dict:
     from cli_agent_orchestrator.services import task_service
 
@@ -13458,12 +13464,11 @@ def change_task_dependencies(
     )
 
 
-@app.post("/tasks/{task_id}/status", dependencies=[Depends(_tasks_enabled)])
+@app.post("/tasks/{task_id}/status", dependencies=[Depends(_task_write_enabled)])
 def report_task_status(
     task_id: str,
     body: WorkerReport,
     caller_id: Optional[str] = None,
-    _scopes: List[str] = Depends(require_any_scope(SCOPE_WRITE, SCOPE_ADMIN)),
 ) -> dict:
     from cli_agent_orchestrator.services import task_service
 
@@ -13473,48 +13478,44 @@ def report_task_status(
     )
 
 
-@app.post("/tasks/{task_id}/evaluate", dependencies=[Depends(_tasks_enabled)])
+@app.post("/tasks/{task_id}/evaluate", dependencies=[Depends(_task_write_enabled)])
 def evaluate_task_record(
     task_id: str,
     body: Optional[_NoTaskPayload] = None,
     caller_id: Optional[str] = None,
-    _scopes: List[str] = Depends(require_any_scope(SCOPE_WRITE, SCOPE_ADMIN)),
 ) -> dict:
     from cli_agent_orchestrator.services import task_service
 
     return _task_action(lambda: task_service.evaluate(task_id, actor=_task_caller(caller_id)))
 
 
-@app.post("/tasks/{task_id}/hold", dependencies=[Depends(_tasks_enabled)])
+@app.post("/tasks/{task_id}/hold", dependencies=[Depends(_task_write_enabled)])
 def hold_task_record(
     task_id: str,
     body: Optional[_NoTaskPayload] = None,
     caller_id: Optional[str] = None,
-    _scopes: List[str] = Depends(require_any_scope(SCOPE_WRITE, SCOPE_ADMIN)),
 ) -> dict:
     from cli_agent_orchestrator.services import task_service
 
     return _task_action(lambda: task_service.hold(task_id, actor=_task_caller(caller_id)))
 
 
-@app.post("/tasks/{task_id}/cancel", dependencies=[Depends(_tasks_enabled)])
+@app.post("/tasks/{task_id}/cancel", dependencies=[Depends(_task_write_enabled)])
 def cancel_task_record(
     task_id: str,
     body: Optional[_NoTaskPayload] = None,
     caller_id: Optional[str] = None,
-    _scopes: List[str] = Depends(require_any_scope(SCOPE_WRITE, SCOPE_ADMIN)),
 ) -> dict:
     from cli_agent_orchestrator.services import task_service
 
     return _task_action(lambda: task_service.cancel(task_id, actor=_task_caller(caller_id)))
 
 
-@app.post("/tasks/{task_id}/check-change", dependencies=[Depends(_tasks_enabled)])
+@app.post("/tasks/{task_id}/check-change", dependencies=[Depends(_task_write_enabled)])
 def request_task_check_change(
     task_id: str,
     body: ApprovalInput,
     caller_id: Optional[str] = None,
-    _scopes: List[str] = Depends(require_any_scope(SCOPE_WRITE, SCOPE_ADMIN)),
 ) -> dict:
     from cli_agent_orchestrator.services import task_service
 

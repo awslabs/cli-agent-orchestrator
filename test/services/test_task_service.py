@@ -7,6 +7,7 @@ import pytest
 
 from cli_agent_orchestrator import constants
 from cli_agent_orchestrator.services import task_service
+from cli_agent_orchestrator.utils.sqlite_connection import closing_transaction
 
 CHECK = {"kind": "artifact_present@1", "path": "result.txt"}
 OTHER_CHECK = {"kind": "artifact_present@1", "path": "different.txt"}
@@ -94,7 +95,7 @@ def test_even_assigned_cannot_force_done_outside_the_evaluator(task_home):
 def test_every_disallowed_transition_preserves_row_and_history(task_home, state, action):
     task_id = task_in_state(task_home, state)
     before = task_service.get(task_id)
-    with sqlite3.connect(constants.DATABASE_FILE) as connection:
+    with closing_transaction(sqlite3.connect(constants.DATABASE_FILE)) as connection:
         event_count = connection.execute(
             "SELECT count(*) FROM task_events WHERE task_id=?", (task_id,)
         ).fetchone()[0]
@@ -117,7 +118,7 @@ def test_every_disallowed_transition_preserves_row_and_history(task_home, state,
     with pytest.raises((ValueError, PermissionError)):
         actions[action]()
     assert task_service.get(task_id) == before
-    with sqlite3.connect(constants.DATABASE_FILE) as connection:
+    with closing_transaction(sqlite3.connect(constants.DATABASE_FILE)) as connection:
         assert (
             connection.execute(
                 "SELECT count(*) FROM task_events WHERE task_id=?", (task_id,)
@@ -143,7 +144,7 @@ def test_approved_check_changes_only_by_request_event_and_never_mutates(task_hom
     requested = task_service.request_check_change(task_id, actor="owner", check=OTHER_CHECK)
     assert requested["done_check"] == approved["done_check"]
     assert requested["check_hash"] == approved["check_hash"]
-    with sqlite3.connect(constants.DATABASE_FILE) as connection:
+    with closing_transaction(sqlite3.connect(constants.DATABASE_FILE)) as connection:
         events = connection.execute(
             "SELECT kind FROM task_events WHERE task_id=? ORDER BY rowid", (task_id,)
         ).fetchall()
@@ -173,7 +174,7 @@ def test_terminal_end_releases_assigned_task_once(task_home):
     assert ready["assignee"] is None
     assert task_service.terminal_ended("worker") == 0
     assert task_service.get(task_id) == ready
-    with sqlite3.connect(constants.DATABASE_FILE) as connection:
+    with closing_transaction(sqlite3.connect(constants.DATABASE_FILE)) as connection:
         assert (
             connection.execute(
                 "SELECT count(*) FROM task_events WHERE task_id=? AND kind='task.released'",

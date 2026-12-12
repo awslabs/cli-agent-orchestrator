@@ -11,6 +11,7 @@ from cli_agent_orchestrator.services.done_checks import (
     evaluate_facts,
     validate_check,
 )
+from cli_agent_orchestrator.utils.sqlite_connection import closing_transaction
 
 
 @pytest.fixture
@@ -115,7 +116,7 @@ def test_acceptance_cli_only_and_no_body_in_events(task_db):
     with pytest.raises(PermissionError):
         task_service.accept(task["id"], actor="person", channel="mcp")
     assert task_service.accept(task["id"], actor="person", channel="cli")["trust"] == "advisory"
-    with sqlite3.connect(task_db) as conn:
+    with closing_transaction(sqlite3.connect(task_db)) as conn:
         history = str(conn.execute("SELECT payload FROM task_events").fetchall())
     assert "Accept?" not in history
 
@@ -141,7 +142,7 @@ def test_reader_exception_is_unknown_and_frozen_check_is_unchanged(task_db, monk
     result = task_service.report_status(task["id"], actor="worker", worker_status="reported_done")
     assert result["check_result"] == "unknown"
     assert result["state"] == "assigned"
-    with sqlite3.connect(task_db) as conn:
+    with closing_transaction(sqlite3.connect(task_db)) as conn:
         events = conn.execute(
             "SELECT kind FROM task_events WHERE task_id=?", (task["id"],)
         ).fetchall()
@@ -203,7 +204,7 @@ def test_worker_evidence_and_history_never_store_message_body(task_db):
     task_service.report_status(
         task["id"], actor="worker", worker_status="working", evidence=[secret_body]
     )
-    with sqlite3.connect(task_db) as conn:
+    with closing_transaction(sqlite3.connect(task_db)) as conn:
         row = str(conn.execute("SELECT evidence FROM tasks WHERE id=?", (task["id"],)).fetchone())
         history = str(
             conn.execute(
