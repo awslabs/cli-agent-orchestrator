@@ -192,21 +192,23 @@ project that ships code means adding a producer and a policy entry. Build locall
 (`npm run build` in `web/`, `npm run build:all` in `cao_mcp_apps/`, `npm run build` in
 `docusaurus/`), or pass `--shipped-set <file>`.
 
-A shipped finding with no fix can be accepted for at most 14 days in
+Stage B means the cargo-deny advisory ignores in `tui/deny.toml`
+(`[advisories].ignore`). Each ID needs its own line as a double-quoted string
+immediately after its `# added: YYYY-MM-DD expired_at: YYYY-MM-DD` comment;
+`{ id, reason }` table entries are rejected. The gate validates these dates
+against a 14-day window and the ID's first appearance in the base branch's
+history. An expired stage B entry fails the whole gate (exit 2, before the scan).
+
+Stage C means the Trivy gate's ignore file,
 [`.github/dependency-security/trivyignore.yaml`](.github/dependency-security/trivyignore.yaml).
-Stage B suppressions live in `tui/deny.toml` (`[advisories].ignore`), with the
-same 14-day window. Cargo-deny rejects unknown keys: put
-`# added: YYYY-MM-DD expired_at: YYYY-MM-DD` immediately before each advisory
-ID in its `ignore` array. `scripts/dependency_security.py` validates these stage B
-entries against the first appearance of each advisory ID in the base branch's
-history, as well as validating its own stage C file.
+A shipped finding with no fix can be accepted there for at most 14 days.
 Each stage C entry needs `id`, an https `url`, a reachability `statement`, `added`, `expired_at` and
 a scope: `paths` (lockfiles) or `purl` (`pkg:npm/<name>[@<version>]`); an entry scoped to
 nothing is rejected. The window is checked against the YAML `added` (not in the future) and
 against the date the entry first appeared in the base branch's history of the file; a
 shallow clone that cannot establish that date is an error. An entry that matches no current
 shipped finding is rejected, and an expired entry covers nothing, so the finding blocks
-again. Only the gate script reads this file: it lives outside the repository root because
+again. Only the gate script reads this Trivy ignore file: it lives outside the repository root because
 Trivy auto-loads a root `.trivyignore.yaml` into the `security` job, and the gate still runs
 Trivy with its own ignore file disabled. `Dependency Review` keeps its default scopes; a
 fixable toolchain HIGH/CRITICAL that a pull request adds or changes is blocked by the tier
