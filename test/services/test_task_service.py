@@ -152,3 +152,33 @@ def test_terminal_end_releases_assigned_task_once(task_home):
             ).fetchone()[0]
             == 1
         )
+
+
+@pytest.mark.parametrize("state", ["draft", "waiting", "ready", "assigned"])
+def test_hold_is_allowed_from_every_non_held_non_final_state(task_home, state):
+    task_id = task_in_state(task_home, state)
+    assert task_service.hold(task_id, actor="owner")["state"] == "held"
+    assert task_service.get(task_id)["state"] == "held"
+
+
+@pytest.mark.parametrize("state", ["draft", "waiting", "ready", "assigned", "held"])
+def test_cancel_is_allowed_from_every_non_final_state(task_home, state):
+    task_id = task_in_state(task_home, state)
+    assert task_service.cancel(task_id, actor="owner")["state"] == "cancelled"
+
+
+def test_waiting_releases_only_after_dependency_done_and_done_latches(task_home):
+    parent = draft(task_home)
+    child = draft(task_home, [parent["id"]])
+    assert task_service.approve(child["id"], actor="owner", check=CHECK)["state"] == "waiting"
+    assert task_service.approve(parent["id"], actor="owner", check=CHECK)["state"] == "ready"
+    task_service.assign(parent["id"], actor="owner", assignee="worker")
+    assert task_service.get(child["id"])["state"] == "waiting"
+    assert task_service.evaluate(parent["id"], actor="worker")["state"] == "assigned"
+    (task_home / "result.txt").write_text("complete")
+    completed = task_service.evaluate(parent["id"], actor="worker")
+    assert completed["state"] == "done"
+    assert completed["check_result"] == "pass"
+    assert task_service.get(child["id"])["state"] == "ready"
+    with pytest.raises((ValueError, PermissionError)):
+        task_service.assign(parent["id"], actor="owner", assignee="worker-2")
