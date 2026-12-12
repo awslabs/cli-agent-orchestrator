@@ -47,6 +47,16 @@ def test_each_present_operator_block_changes_plan_identity(monkeypatch):
     assert before != with_tiers
 
 
+def test_empty_operator_blocks_keep_absent_identity(monkeypatch):
+    config = {}
+    monkeypatch.setattr(settings_service, "_load_or_raise", lambda: config)
+    before = _id()
+    for blocks in ({"ephemeral": {}}, {"model_tiers": {}}, {"ephemeral": {}, "model_tiers": {}}):
+        config.clear()
+        config.update(blocks)
+        assert _id() == before
+
+
 def test_unrelated_settings_do_not_change_plan_identity(monkeypatch):
     config = {"ephemeral": {"workflow_tool_ceiling": ["fs_read"]}}
     monkeypatch.setattr(settings_service, "_load_or_raise", lambda: config)

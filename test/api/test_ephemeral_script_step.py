@@ -158,6 +158,24 @@ def test_execute_persists_the_gate_fingerprint_and_skips_delegation(
     ephemeral_service.end_claim(claim["name"], claim["claim_id"])
 
 
+def test_route_launch_failure_releases_claim_and_live_files(client, live_step, create_store):
+    _, factory, home, _, _ = create_store
+    with patch(
+        "cli_agent_orchestrator.api.main.run_agent_step",
+        new_callable=AsyncMock,
+        side_effect=RuntimeError("launch refused"),
+    ) as launch:
+        response = client.post(TERMINALS_RUN_STEP_ROUTE, json=live_step)
+    assert response.status_code == 500
+    launch.assert_awaited_once()
+    with factory() as db:
+        rows = db.query(database.EphemeralAgentModel).all()
+        assert len(rows) == 1
+        assert rows[0].state == "gc"
+        assert not (home / "ephemeral" / "live" / (rows[0].name + ".md")).exists()
+        assert not (home / "ephemeral" / "live" / (rows[0].name + ".spec.json")).exists()
+
+
 def test_replay_skips_policy_and_files_after_policy_tightens(
     client, live_step, create_store, monkeypatch
 ):

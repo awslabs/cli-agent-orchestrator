@@ -8,9 +8,11 @@ from test.services.test_ephemeral_workflow_boundary import record_step
 from unittest.mock import Mock
 
 import pytest
+from sqlalchemy import event
 
 from cli_agent_orchestrator.clients import database
 from cli_agent_orchestrator.services import script_runner, workflow_service
+from cli_agent_orchestrator.utils import agent_profiles
 
 STEP = ("run-one", "step-one")
 
@@ -81,6 +83,114 @@ def test_script_ceiling_intersects_recorded_caller_allowlist(create_store, monke
     created = _create(service, {**SPEC, "tools": ["fs_list"]}, caller_id=CALLER)
     assert database.get_ephemeral_agent(created["name"])["effective_tools"] == ["fs_list"]
     service.end_claim(created["name"], created["claim_id"])
+
+
+def test_script_ceiling_intersects_run_owner_even_without_caller_id(create_store, monkeypatch):
+    service, factory, home, _, config = create_store
+    record = record_step(monkeypatch)
+    record.caller_id = CALLER
+    config["ephemeral"]["workflow_tool_ceiling"] = ["fs_read", "execute_bash"]
+    with factory() as db:
+        db.get(database.TerminalModel, CALLER).delegate_tools = json.dumps(["fs_read"])
+        db.commit()
+    with pytest.raises(service.EphemeralPolicyError) as error:
+        _create(service, {**SPEC, "tools": ["execute_bash"]})
+    assert error.value.rule == "tool_exceeds_creator"
+    with factory() as db:
+        assert db.query(database.EphemeralAgentModel).count() == 0
+    assert not (home / "ephemeral" / "live").exists()
+    assert not (home / "ephemeral" / "audit").exists()
+
+
+def test_script_claim_is_claimed_before_first_commit(create_store, monkeypatch):
+    service, factory, _, _, _ = create_store
+    record_step(monkeypatch)
+    inserted_states = []
+
+    def observe_before_commit(session):
+        inserted_states.extend(
+            (row.state, row.claim_id, row.claim_expires_at)
+            for row in session.new
+            if isinstance(row, database.EphemeralAgentModel)
+        )
+
+    event.listen(factory.class_, "before_commit", observe_before_commit)
+    try:
+        created = _create(service)
+    finally:
+        event.remove(factory.class_, "before_commit", observe_before_commit)
+    assert len(inserted_states) == 1
+    assert inserted_states[0][0] == "claimed"
+    assert inserted_states[0][1] == created["claim_id"]
+    assert inserted_states[0][2] is not None
+    service.end_claim(created["name"], created["claim_id"])
+
+
+def test_finished_script_run_cannot_create_declared_agent(create_store, monkeypatch):
+    from cli_agent_orchestrator.models.workflow_runtime import RunState
+
+    service, factory, home, _, _ = create_store
+    record = record_step(monkeypatch)
+    record.state = RunState.COMPLETED
+    with pytest.raises(service.EphemeralPolicyError) as error:
+        _create(service)
+    assert error.value.rule == "agent_spec_requires_script_step"
+    with factory() as db:
+        assert db.query(database.EphemeralAgentModel).count() == 0
+    assert not (home / "ephemeral" / "live").exists()
+
+
+@pytest.mark.parametrize("workflow_step", [False, True], ids=["terminal", "script-step"])
+def test_unreadable_installed_store_refuses_without_staging(create_store, monkeypatch, workflow_step):
+    service, factory, home, _, _ = create_store
+    if workflow_step:
+        record_step(monkeypatch)
+
+    def unreadable(_name):
+        raise PermissionError("unreadable installed store")
+
+    monkeypatch.setattr(agent_profiles, "installed_profile_exists", unreadable)
+    with pytest.raises(service.EphemeralPolicyError) as error:
+        if workflow_step:
+            _create(service)
+        else:
+            service.create_ephemeral_agent(SPEC, CALLER)
+    assert error.value.rule == "unexpected_failure"
+    with factory() as db:
+        assert db.query(database.EphemeralAgentModel).count() == 0
+    assert not (home / "ephemeral" / "live").exists()
+
+
+@pytest.mark.parametrize("value", [["fs_reed"], "fs_read", ["*"], ["fs_*"], [None]])
+@pytest.mark.parametrize("workflow_step", [False, True], ids=["terminal", "script-step"])
+def test_invalid_workflow_ceiling_refuses_both_create_paths(
+    create_store, monkeypatch, workflow_step, value
+):
+    service, factory, home, _, config = create_store
+    config["ephemeral"]["workflow_tool_ceiling"] = value
+    if workflow_step:
+        record_step(monkeypatch)
+    with pytest.raises(service.EphemeralPolicyError) as error:
+        if workflow_step:
+            _create(service)
+        else:
+            service.create_ephemeral_agent(SPEC, CALLER)
+    assert error.value.rule == "policy_config_error:workflow_tool_ceiling"
+    with factory() as db:
+        assert db.query(database.EphemeralAgentModel).count() == 0
+    assert not (home / "ephemeral" / "live").exists()
+
+
+def test_script_provider_mismatch_refuses_before_row(create_store, monkeypatch):
+    service, factory, home, _, config = create_store
+    record_step(monkeypatch)
+    config["ephemeral"]["allowed_providers"] = ["claude_code", "codex"]
+    with pytest.raises(service.EphemeralPolicyError) as error:
+        _create(service, {**SPEC, "provider": "codex"})
+    assert error.value.rule == "provider_mismatch"
+    with factory() as db:
+        assert db.query(database.EphemeralAgentModel).count() == 0
+    assert not (home / "ephemeral" / "live").exists()
 
 
 def test_script_create_requires_live_run_before_row(create_store):
