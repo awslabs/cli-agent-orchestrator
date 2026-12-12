@@ -47,7 +47,7 @@ my-cao-plugin/
 └── README.md               # Optional; install + config instructions for users
 ```
 
-See `examples/plugins/cao-discord/` in this repo for a complete reference implementation.
+See `examples/integrations/plugins/cao-discord/` in this repo for a complete reference implementation.
 
 ### 2. Plugin class contract
 
@@ -167,7 +167,7 @@ class MyPlugin(CaoPlugin):
         ...
 ```
 
-Keep `teardown()` robust to partial `setup()` failures — guard any resource access with `hasattr` or an initialized flag. See `examples/plugins/cao-discord/cao_discord/plugin.py` for the pattern.
+Keep `teardown()` robust to partial `setup()` failures — guard any resource access with `hasattr` or an initialized flag. See `examples/integrations/plugins/cao-discord/cao_discord/plugin.py` for the pattern.
 
 ### Step 3: Pick events and write handlers
 
@@ -224,7 +224,7 @@ async def test_on_message_dispatches(monkeypatch):
     await plugin.teardown()
 ```
 
-For plugins that make HTTP calls, use `httpx.MockTransport` (see `examples/plugins/cao-discord/tests/test_plugin.py`) rather than real network calls. Assert side-effects (requests sent, logs emitted) — do not assert CAO-side dispatch wiring, which is covered by CAO's own registry tests.
+For plugins that make HTTP calls, use `httpx.MockTransport` (see `examples/integrations/plugins/cao-discord/tests/test_plugin.py`) rather than real network calls. Assert side-effects (requests sent, logs emitted) — do not assert CAO-side dispatch wiring, which is covered by CAO's own registry tests.
 
 ## Install & Verify
 
@@ -260,5 +260,5 @@ When your plugin is complete, verify:
 
 - `references/hook-events.md` — Full catalog of supported event types, their string identifiers, and event dataclass fields.
 - `references/plugin-template.md` — Annotated minimal plugin skeleton.
-- `examples/plugins/cao-discord/` — Complete reference plugin (webhook forwarder with `.env` config, HTTP client lifecycle, unit tests).
+- `examples/integrations/plugins/cao-discord/` — Complete reference plugin (webhook forwarder with `.env` config, HTTP client lifecycle, unit tests).
 - `docs/feat-plugin-hooks-design.md` — Full design document for the plugin system.

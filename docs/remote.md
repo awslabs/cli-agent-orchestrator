@@ -4,7 +4,7 @@ CAO on a laptop stops when the laptop sleeps or restarts. Long jobs can't finish
 
 Remote CAO moves CAO to one always-on Linux box in AWS. The agents run there, under systemd. Your laptop keeps only a window onto them.
 
-This page is the user guide. The reference setup is the sample in [`examples/remote/ec2/`](../examples/remote/ec2/README.md) (PR #1316). The guide links its files for the details.
+This page is the user guide. The reference setup is the sample in [`examples/deploy/ec2/`](../examples/deploy/ec2/README.md) (PR #1316). The guide links its files for the details.
 
 > **What exists today.** This guide uses **herdr mode**. The sample also has a tmux mode. The experimental [`cao remote add/list/remove/check` commands](remote-cli.md) register boxes and check prerequisites; `cao remote connect` does **not** exist yet. See [Coming next](#coming-next).
 
@@ -74,7 +74,7 @@ Use AWS SSO or another short-lived login. Don't put long-lived access keys on th
 
 ### 2. Create the AWS resources
 
-Nothing in the sample creates AWS resources for you. You run every command. The sample's [README](../examples/remote/ec2/README.md#quick-start) has them all; this is the short form.
+Nothing in the sample creates AWS resources for you. You run every command. The sample's [README](../examples/deploy/ec2/README.md#quick-start) has them all; this is the short form.
 
 **The box type and the image** (Ubuntu 24.04 arm64):
 
@@ -87,7 +87,7 @@ aws ssm get-parameter --profile <profile> --region <region> \
   --query Parameter.Value --output text
 ```
 
-**The instance role.** Fill in [`iam/instance-role-policy.json.example`](../examples/remote/ec2/iam/instance-role-policy.json.example) first, and read the [IAM notes](../examples/remote/ec2/iam/README.md). The ARN forms there say "check before use".
+**The instance role.** Fill in [`iam/instance-role-policy.json.example`](../examples/deploy/ec2/iam/instance-role-policy.json.example) first, and read the [IAM notes](../examples/deploy/ec2/iam/README.md). The ARN forms there say "check before use".
 
 ```bash
 aws iam create-role --profile <profile> --role-name <role> \
@@ -144,14 +144,14 @@ Skip this if you don't want S3 backups. The box still keeps 14 local copies.
 
 The backups hold message text, so treat the bucket like the box. Do this in order:
 
-1. **Make a KMS key.** With the default key policy, the role's `BackupKey` statement (see the [IAM notes](../examples/remote/ec2/iam/README.md)) is sufficient. If you write your own key policy, keep the statement that enables IAM policies.
+1. **Make a KMS key.** With the default key policy, the role's `BackupKey` statement (see the [IAM notes](../examples/deploy/ec2/iam/README.md)) is sufficient. If you write your own key policy, keep the statement that enables IAM policies.
 
    ```bash
    aws kms create-key --profile <profile> --region <region> --description "CAO box backups" \
      --query KeyMetadata.Arn --output text
    ```
 
-2. **Make the bucket.** It's private, versioned and encrypted with that key. Fill in [`iam/backup-bucket-policy.json.example`](../examples/remote/ec2/iam/backup-bucket-policy.json.example) first. The policy allows TLS only, and only uploads that use this key.
+2. **Make the bucket.** It's private, versioned and encrypted with that key. Fill in [`iam/backup-bucket-policy.json.example`](../examples/deploy/ec2/iam/backup-bucket-policy.json.example) first. The policy allows TLS only, and only uploads that use this key.
 
    ```bash
    aws s3api create-bucket --profile <profile> --bucket <backup-bucket> --region <region> \
@@ -211,7 +211,7 @@ install -d -m 0755 /opt/cao-box-src
 git clone https://github.com/awslabs/cli-agent-orchestrator.git /opt/cao-box-src/cli-agent-orchestrator
 ```
 
-Write the settings file, `/opt/cao-box-src/box-settings.env`, one `KEY=VALUE` per line. The sample README lists every setting and where to find each checksum ([step 6](../examples/remote/ec2/README.md#6-first-login-and-your-ssh-key)). These lines are the ones that matter here:
+Write the settings file, `/opt/cao-box-src/box-settings.env`, one `KEY=VALUE` per line. The sample README lists every setting and where to find each checksum ([step 6](../examples/deploy/ec2/README.md#6-first-login-and-your-ssh-key)). These lines are the ones that matter here:
 
 ```text
 BOX_USER=cao-herdr
@@ -242,9 +242,9 @@ UV_SHA256=<sha256>
 Then run it. Do the dry run first. `--format-new-volume` is for the first run only, and it formats only a blank disk that matches `DATA_VOLUME_ID`:
 
 ```bash
-bash /opt/cao-box-src/cli-agent-orchestrator/examples/remote/ec2/bootstrap.sh \
+bash /opt/cao-box-src/cli-agent-orchestrator/examples/deploy/ec2/bootstrap.sh \
   --settings /opt/cao-box-src/box-settings.env --dry-run --format-new-volume
-bash /opt/cao-box-src/cli-agent-orchestrator/examples/remote/ec2/bootstrap.sh \
+bash /opt/cao-box-src/cli-agent-orchestrator/examples/deploy/ec2/bootstrap.sh \
   --settings /opt/cao-box-src/box-settings.env --format-new-volume
 ```
 
@@ -261,7 +261,7 @@ Never copy a private key to the box.
 
 ### 4. Connect: SSH inside SSM
 
-Put this above any `Host *` block in `~/.ssh/config` on the laptop. It's [`ssh/config.snippet`](../examples/remote/ec2/ssh/config.snippet) with your profile, region and key filled in:
+Put this above any `Host *` block in `~/.ssh/config` on the laptop. It's [`ssh/config.snippet`](../examples/deploy/ec2/ssh/config.snippet) with your profile, region and key filled in:
 
 ```text
 Host cao-box
@@ -306,14 +306,14 @@ ssh cao-box 'for i in $(seq 1 30); do curl -fsS http://127.0.0.1:9889/health && 
 ```
 
 Then log in to the agent CLIs **on the box**, as `cao-herdr`. Don't copy login files from your laptop:
-- Claude Code on Bedrock uses the instance role. See [`config/claude-settings.box.json.example`](../examples/remote/ec2/config/claude-settings.box.json.example).
+- Claude Code on Bedrock uses the instance role. See [`config/claude-settings.box.json.example`](../examples/deploy/ec2/config/claude-settings.box.json.example).
 - Codex: `codex login --device-auth`.
 - GitHub: `gh auth login`, with no extra scopes.
 - kiro-cli on linux-arm64 isn't confirmed.
 
 Claude Code asks once per folder whether to trust it, and a CAO launch waits on that question. Open `claude` once in each folder you'll use. Never trust the whole home.
 
-The sample is set up for Sydney: the model ids start with `au.` in its role and settings. In another region, change them. See [Bedrock in Sydney](../examples/remote/ec2/README.md#bedrock-in-sydney).
+The sample is set up for Sydney: the model ids start with `au.` in its role and settings. In another region, change them. See [Bedrock in Sydney](../examples/deploy/ec2/README.md#bedrock-in-sydney).
 
 ### 6. Attach from the laptop
 
@@ -358,7 +358,7 @@ Now start an agent on the box with `cao launch`, from an SSH shell or a herdr pa
 - Try a restore once a month. It touches nothing live: `/usr/local/lib/cao-box/restore.sh --drill <backup>`.
 - Add EBS snapshots of the data volume for whole-box restores.
 - With the home as the data volume, `box.env` lives only in `/etc/cao-box/`. Copy it by hand before a whole-box restore.
-- More in the sample's [backups and restore](../examples/remote/ec2/README.md#backups-and-restore).
+- More in the sample's [backups and restore](../examples/deploy/ec2/README.md#backups-and-restore).
 
 **Cost.** Most of the bill is the instance. Stop it when it's idle. A stopped box still pays for its volumes and snapshots, so set a budget alarm first.
 
@@ -367,7 +367,7 @@ aws ec2 stop-instances --profile <profile> --region <region> --instance-ids <ins
 aws ec2 start-instances --profile <profile> --region <region> --instance-ids <instance-id>
 ```
 
-**Take it down.** Get an OK before you terminate the instance, and a separate OK before you delete any data (the data volume, the snapshots, the bucket, the KMS key). The data volume survives termination on purpose. The sample's [teardown section](../examples/remote/ec2/README.md#teardown-and-cost) has the commands. Then remove the `cao-box` and `cao-box-dash` entries from `~/.ssh/config`, run `ssh-keygen -R <instance-id>`, and run `herdr machine remove cao-box`.
+**Take it down.** Get an OK before you terminate the instance, and a separate OK before you delete any data (the data volume, the snapshots, the bucket, the KMS key). The data volume survives termination on purpose. The sample's [teardown section](../examples/deploy/ec2/README.md#teardown-and-cost) has the commands. Then remove the `cao-box` and `cao-box-dash` entries from `~/.ssh/config`, run `ssh-keygen -R <instance-id>`, and run `herdr machine remove cao-box`.
 
 ## Security in short
 
@@ -380,7 +380,7 @@ aws ec2 start-instances --profile <profile> --region <region> --instance-ids <in
 - **The box user has no `sudo` and isn't in the `docker` group.** Either one would make every agent root.
 - **Root never trusts the box user's home.** `bootstrap.sh` refuses a checkout or settings file in the home, and refuses symlinks there.
 
-The sample's [design notes](../examples/remote/ec2/README.md#design-notes) have the full list.
+The sample's [design notes](../examples/deploy/ec2/README.md#design-notes) have the full list.
 
 ## FAQ
 
@@ -428,6 +428,6 @@ Say what you'd like in #1385.
 
 ## Related
 
-- [`examples/remote/ec2/`](../examples/remote/ec2/README.md): the sample this guide builds on. [`AGENT-SETUP.md`](../examples/remote/ec2/AGENT-SETUP.md) is a version written for an agent to follow; it's listed with the other [setup guides](setup/README.md).
+- [`examples/deploy/ec2/`](../examples/deploy/ec2/README.md): the sample this guide builds on. [`AGENT-SETUP.md`](../examples/deploy/ec2/AGENT-SETUP.md) is a version written for an agent to follow; it's listed with the other [setup guides](setup/README.md).
 - [herdr in CAO](herdr.md) and [tmux](tmux.md).
 - #1316: the sample's PR. #1310: its issue. #1238: remote steering on Kubernetes.

@@ -28,11 +28,11 @@ repos:
         entry: uv run pytest test/examples/test_cao_dojo_trace_leaks.py -q --no-cov
         language: system
         pass_filenames: false
-        files: ^(examples/ag-ui/cao-dojo/(trace/|tools/(trace_|record_trace))|test/examples/(test_cao_dojo_trace_|cao_dojo_trace_support\.py))
+        files: ^(examples/ui/ag-ui/cao-dojo/(trace/|tools/(trace_|record_trace))|test/examples/(test_cao_dojo_trace_|cao_dojo_trace_support\.py))
       - id: cao-dojo-trace-replay
         name: CAO Dojo trace replay (offline tier 1)
         entry: uv run pytest test/examples/test_cao_dojo_trace_replay.py test/examples/test_cao_dojo_trace_recorder.py -q --no-cov
         language: system
         pass_filenames: false
         stages: [pre-push]
-        files: ^(examples/ag-ui/cao-dojo/|src/cli_agent_orchestrator/services/(agui/|agui_stream\.py|ui_state_service\.py)|test/examples/(test_cao_dojo_trace_|cao_dojo_trace_support\.py|fixtures/ag-ui-conformance/))
+        files: ^(examples/ui/ag-ui/cao-dojo/|src/cli_agent_orchestrator/services/(agui/|agui_stream\.py|ui_state_service\.py)|test/examples/(test_cao_dojo_trace_|cao_dojo_trace_support\.py|fixtures/ag-ui-conformance/))

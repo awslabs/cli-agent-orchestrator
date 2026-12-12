@@ -32,13 +32,13 @@ FILTERS = {
         "pyproject.toml",
     ),
     "transport": (
-        "examples/robotics/cross-zone-transport/**",
+        "examples/showcases/robotics/cross-zone-transport/**",
         "src/cli_agent_orchestrator/schemas/agent_profile.schema.json",
         "src/cli_agent_orchestrator/models/provider.py",
         "src/cli_agent_orchestrator/utils/enforcement.py",
     ),
     "factory": (
-        "examples/robotics/hierarchical-factory/**",
+        "examples/showcases/robotics/hierarchical-factory/**",
         "src/cli_agent_orchestrator/schemas/agent_profile.schema.json",
         "src/cli_agent_orchestrator/models/provider.py",
         "src/cli_agent_orchestrator/utils/enforcement.py",
@@ -48,8 +48,8 @@ FILTERS = {
         "patches/**",
         "vendor/**",
         "scripts/test-braces-security.cjs",
-        "examples/robotics/cross-zone-transport/images/**",
-        "examples/robotics/hierarchical-factory/images/**",
+        "examples/showcases/robotics/cross-zone-transport/images/**",
+        "examples/showcases/robotics/hierarchical-factory/images/**",
         ".github/workflows/gh-pages.yml",
     ),
 }

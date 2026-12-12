@@ -320,7 +320,7 @@ def test_template_example_without_a_scope_is_rejected(tmp_path):
 
 # ── #1400 round 3: the decision-model-host CDK app is shipped (owner ruling) ──
 
-CDK_LOCK = "examples/decision-model-host/aws/cdk/package-lock.json"
+CDK_LOCK = "examples/deploy/decision-model-host/aws/cdk/package-lock.json"
 
 
 @pytest.fixture
@@ -432,7 +432,7 @@ def test_cdk_dev_alias_is_not_recorded(cdk_repository):
 
 
 def test_other_examples_still_ship_nothing():
-    assert audit.ships_nothing("examples/ag-ui/ag-ui-operator-dashboard/package-lock.json")
+    assert audit.ships_nothing("examples/ui/ag-ui/ag-ui-operator-dashboard/package-lock.json")
     assert not audit.ships_nothing(CDK_LOCK)
 
 

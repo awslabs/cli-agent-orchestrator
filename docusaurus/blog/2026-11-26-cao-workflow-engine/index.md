@@ -87,7 +87,7 @@ emit_output({"findings": findings, "comment": posted.output})
 ```
 
 It is a sketch rather than a file in the repo. The closest shipped example is
-[`examples/workflow/`](https://github.com/awslabs/cli-agent-orchestrator/tree/e2f2978c26c1b50cee2db90b524e7656ef64f46f/examples/workflow),
+[`examples/basics/workflow/`](https://github.com/awslabs/cli-agent-orchestrator/tree/e2f2978c26c1b50cee2db90b524e7656ef64f46f/examples/workflow),
 which has the same plan-then-fan-out shape.
 
 ## The shape of a run

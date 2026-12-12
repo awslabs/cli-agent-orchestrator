@@ -364,14 +364,14 @@ def test_discovers_tracked_markdown_and_excludes_vendored_and_fixture_trees(
     )
     _write(tmp_path / "test" / "fixtures" / "README.md", "# Fixture\n")
     _write(tmp_path / "test" / "providers" / "fixtures" / "README.md", "# Fixture\n")
-    _write(tmp_path / "examples" / "codex-basic" / "codex_documenter.md", "# Template\n")
+    _write(tmp_path / "examples" / "basics" / "codex-basic" / "codex_documenter.md", "# Template\n")
     monkeypatch.setattr(
         "cli_agent_orchestrator.utils.markdown_links.subprocess.run",
         lambda *args, **kwargs: type(
             "Completed",
             (),
             {
-                "stdout": "README.md\nskills/vendor/README.md\nsrc/cli_agent_orchestrator/skills/README.md\ntest/fixtures/README.md\ntest/providers/fixtures/README.md\nexamples/codex-basic/codex_documenter.md\n"
+                "stdout": "README.md\nskills/vendor/README.md\nsrc/cli_agent_orchestrator/skills/README.md\ntest/fixtures/README.md\ntest/providers/fixtures/README.md\nexamples/basics/codex-basic/codex_documenter.md\n"
             },
         )(),
     )

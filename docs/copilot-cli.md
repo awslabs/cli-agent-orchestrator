@@ -33,7 +33,7 @@ copilot --help
 cao-server
 
 # Install CAO agent profile into Copilot's agents directory
-cao install examples/assign/data_analyst.md --provider copilot_cli
+cao install examples/basics/assign/data_analyst.md --provider copilot_cli
 
 # Launch Copilot-backed terminal
 cao launch --agents data_analyst --provider copilot_cli

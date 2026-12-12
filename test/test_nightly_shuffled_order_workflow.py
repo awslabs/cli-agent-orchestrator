@@ -28,6 +28,6 @@ def test_nightly_workflow_is_isolated_and_reproducible():
     pytest_line = next(i for i, line in enumerate(run_lines) if "uv run pytest" in line)
 
     assert seed_line < pytest_line
-    assert "examples/remote/ec2/tests/" in test_step["run"]
+    assert "examples/deploy/ec2/tests/" in test_step["run"]
     assert 'export HOME="$test_home"' not in test_step["run"]
     assert 'CAO_*) unset "$name"' in test_step["run"]

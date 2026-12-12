@@ -8,7 +8,7 @@ compatibility: Requires CAO_MCP_APPS_ENABLED=true, cao-server running, and an MC
 
 Operator + developer playbook for CAO's host-rendered fleet UI. Reference docs:
 [`docs/mcp-apps.md`](https://github.com/awslabs/cli-agent-orchestrator/blob/main/docs/mcp-apps.md);
-example: [`examples/mcp-apps/`](https://github.com/awslabs/cli-agent-orchestrator/tree/main/examples/mcp-apps).
+example: [`examples/ui/mcp-apps/`](https://github.com/awslabs/cli-agent-orchestrator/tree/main/examples/ui/mcp-apps).
 
 **Authoritative spec & sources of truth:**
 [MCP Apps Overview](https://modelcontextprotocol.io/extensions/apps/overview) ·

@@ -2,15 +2,15 @@
 
 Run one CAO node per machine and coordinate the whole fleet from a single place.
 This guide explains the architecture, the execution flows, and how to operate it.
-The runnable code lives in [`examples/fleet/`](../examples/fleet/); this document is
+The runnable code lives in [`examples/deploy/fleet/`](../examples/deploy/fleet/); this document is
 the "why and how." It is the reference for issue
 [#349](https://github.com/awslabs/cli-agent-orchestrator/issues/349).
 
-> **Part of the fleet example.** This guide documents [`examples/fleet/`](../examples/fleet/)
+> **Part of the fleet example.** This guide documents [`examples/deploy/fleet/`](../examples/deploy/fleet/)
 > — the coordinator foundation (merged in **#365**) and its web panel
-> (`examples/fleet/panel/`, **#366**). Read it alongside that directory's own
-> [`README.md`](../examples/fleet/README.md) and
-> [`panel/README.md`](../examples/fleet/panel/README.md).
+> (`examples/deploy/fleet/panel/`, **#366**). Read it alongside that directory's own
+> [`README.md`](../examples/deploy/fleet/README.md) and
+> [`panel/README.md`](../examples/deploy/fleet/panel/README.md).
 
 > **"Fleet" here means multiple _CAO nodes_ (machines).** CAO's
 > [MCP Apps](mcp-apps.md) also uses "fleet" for the set of agents on **one**
@@ -45,10 +45,10 @@ the coordinator, and no change to how a node runs its own agents.
 
 Two coordinator surfaces, one shared node registry, one shared per-node API:
 
-- **Web panel** (`examples/fleet/panel/`) — a FastAPI app that fans out to every
+- **Web panel** (`examples/deploy/fleet/panel/`) — a FastAPI app that fans out to every
   node's `cao-server` REST API and serves a browser SPA (a wall of live agent
   screens + a focused console).
-- **AI conductor** (`examples/fleet/bin/fleet-conductor`) — a Claude Code agent
+- **AI conductor** (`examples/deploy/fleet/bin/fleet-conductor`) — a Claude Code agent
   wired to one `cao-ops-mcp` server per node, so one AI can drive the fleet in
   natural language.
 
@@ -271,7 +271,7 @@ sequenceDiagram
   request then needs that shared secret (HTTP Basic password or `Bearer`). That guards
   the panel's own port; it does not add auth to the nodes it fans out to, which still
   rely on the private network. See
-  [`panel/README.md`](../examples/fleet/panel/README.md#security).
+  [`panel/README.md`](../examples/deploy/fleet/panel/README.md#security).
 - **`CAO_ALLOWED_HOSTS` is not authentication.** It is a `Host`-header allowlist
   enforced by `TrustedHostMiddleware` (a DNS-rebinding mitigation), not a
   network/port exposure control and not peer auth. For real authentication in front
@@ -283,14 +283,14 @@ sequenceDiagram
 
 ## Operate it
 
-Full setup is in [`examples/fleet/README.md`](../examples/fleet/README.md). In short:
+Full setup is in [`examples/deploy/fleet/README.md`](../examples/deploy/fleet/README.md). In short:
 
 ```bash
 # 1. On each machine — become a fleet node:
-bash examples/fleet/deploy/bootstrap.sh
+bash examples/deploy/fleet/deploy/bootstrap.sh
 
 # 2. On the coordinator — register nodes:
-cd examples/fleet && cp fleet.example.json fleet.json    # then edit
+cd examples/deploy/fleet && cp fleet.example.json fleet.json    # then edit
 
 # 3a. Drive with the AI conductor:
 python3 bin/render-mcp-config.py && bin/fleet-conductor
@@ -302,6 +302,6 @@ cd panel && uv sync && uv run fleet-panel            # http://127.0.0.1:9888
 Ad-hoc, from the shell:
 
 ```bash
-examples/fleet/bin/fleet list
-examples/fleet/bin/fleet exec node-b session list
+examples/deploy/fleet/bin/fleet list
+examples/deploy/fleet/bin/fleet exec node-b session list
 ```

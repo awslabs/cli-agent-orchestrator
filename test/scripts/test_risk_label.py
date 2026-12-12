@@ -57,7 +57,7 @@ def test_source_path_rules_exist():
         ("web/yarn.lock", "dependencies"),
         ("Cargo.toml", "dependencies"),
         ("Cargo.lock", "dependencies"),
-        ("examples/aidlc-portfolio/bun.lock", "dependencies"),
+        ("examples/showcases/aidlc-portfolio/bun.lock", "dependencies"),
         ("scripts/risk_label.py", "other_scripts"),
     ],
 )
@@ -87,7 +87,7 @@ def test_lockfile_does_not_count_toward_size():
 
 
 def test_bun_lockfile_is_dependency_and_exempt_from_size():
-    result = risk_label.classify([file("examples/aidlc-portfolio/bun.lock", 900)])
+    result = risk_label.classify([file("examples/showcases/aidlc-portfolio/bun.lock", 900)])
     assert result == {"label": "risk: medium", "rules": ["dependencies"]}
 
 

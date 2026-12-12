@@ -1238,7 +1238,7 @@ SCRIPT_LINT_NONDETERMINISM_MODULES = frozenset({"random", "secrets", "uuid", "ti
 #     ``if``/``else``, ``lambda``) stop at the parser's fixed stack depth with
 #     ``MemoryError`` long before the C stack is at risk.
 #   - Largest workflow script shipped in this repo is
-#     ``examples/workflows/pr-health/pr_health.py`` at ~58 KiB, so this leaves
+#     ``examples/showcases/pr-health/pr_health.py`` at ~58 KiB, so this leaves
 #     ~2.3x headroom for a legitimately large hand-written script.
 # Step 4 of ``test_ast_parse_depth_guard.py``'s child-process crash probe parses
 # a worst-case source at exactly this cap on every run, so a cap past the host's

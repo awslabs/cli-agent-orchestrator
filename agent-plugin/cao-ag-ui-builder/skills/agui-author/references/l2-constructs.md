@@ -31,7 +31,7 @@ hierarchy view with supervisor/worker relationships and rolling status.
 `agent_card` with your name, provider, and status makes you visible in the
 dashboard hierarchy.
 
-**Example:** `examples/ag-ui/ag-ui-supervisor-dashboard/`
+**Example:** `examples/ui/ag-ui/ag-ui-supervisor-dashboard/`
 
 ## MultiAgentSessionTimeline
 
@@ -45,7 +45,7 @@ dashboard hierarchy.
 **Agent interaction:** Every `handoff` or `assign` you perform generates timeline
 entries. The timeline shows delegation chains, parallel work, and message flow.
 
-**Example:** `examples/ag-ui/ag-ui-session-timeline/`
+**Example:** `examples/ui/ag-ui/ag-ui-session-timeline/`
 
 ## AgentHandoffWithApproval
 
@@ -70,7 +70,7 @@ entries. The timeline shows delegation chains, parallel work, and message flow.
 - Delivery failure → `DeliveryError` → REST 502 `{retryable: true}` / run-plane `RUN_ERROR`
 - Idempotent re-resume joins the existing delivery task
 
-**Example:** `examples/ag-ui/ag-ui-handoff-approval/`
+**Example:** `examples/ui/ag-ui/ag-ui-handoff-approval/`
 
 ## CrossProviderStateSync
 
@@ -82,7 +82,7 @@ providers yields a state deep-equal to `build_dashboard_snapshot`.
 **Agent interaction:** Transparent — ensures your `emit_ui` intents render
 identically regardless of which provider you run on.
 
-**Example:** `examples/ag-ui/ag-ui-cross-provider-sync/`
+**Example:** `examples/ui/ag-ui/ag-ui-cross-provider-sync/`
 
 ## Common Patterns for Agents
 

@@ -239,8 +239,8 @@ def test_all_new_jobs_hold_only_the_permissions_they_need():
         ("provider-claude", "test/providers/test_busy_pattern_settled_output_guard.py"),
         ("provider-codex", "test/providers/test_codex_*.py"),
         ("provider-kiro", "test/providers/test_kiro_cli_*.py"),
-        ("robotics-transport", "examples/robotics/cross-zone-transport"),
-        ("robotics-factory", "examples/robotics/hierarchical-factory"),
+        ("robotics-transport", "examples/showcases/robotics/cross-zone-transport"),
+        ("robotics-factory", "examples/showcases/robotics/hierarchical-factory"),
     ],
 )
 def test_moved_jobs_keep_the_filtered_test_targets(job_id: str, target: str):

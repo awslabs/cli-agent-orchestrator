@@ -1106,7 +1106,7 @@ class TestGetSessionMasksPendingDelivery:
     (gutosantos82's mutation check), so the whole invariant -- a terminal whose
     accepted initial message is undelivered must never read completable anywhere a
     client can see it -- rested on an unguarded call site. ``GET /sessions/{name}``
-    is one of the three outward surfaces, reached by ``examples/fleet/panel`` and
+    is one of the three outward surfaces, reached by ``examples/deploy/fleet/panel`` and
     by ``ops_mcp_server.get_session_info``.
     """
 
