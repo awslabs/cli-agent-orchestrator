@@ -161,7 +161,9 @@ def test_planted_bad_guide(tmp_path: Path) -> None:
 
 def test_public_keyboard_file_is_not_a_secret(tmp_path: Path) -> None:
     guide = make_guide(tmp_path)
-    guide.write_text(guide.read_text().replace("cao install code_supervisor", "cat keyboard-layout.md"))
+    guide.write_text(
+        guide.read_text().replace("cao install code_supervisor", "cat keyboard-layout.md")
+    )
     assert check_guide(guide, tmp_path) == []
 
 
