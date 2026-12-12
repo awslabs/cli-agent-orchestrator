@@ -561,6 +561,47 @@ _SERVER_ENV_VARS = {
     "state_buffer_max": "CAO_STATE_BUFFER_MAX",
 }
 
+EVENT_DEFAULTS = {"enabled": True, "retention_days": 30, "retention_max_rows": 1_000_000}
+EVENT_ENV_VARS = {
+    "enabled": "CAO_EVENTS_ENABLED",
+    "retention_days": "CAO_EVENTS_RETENTION_DAYS",
+    "retention_max_rows": "CAO_EVENTS_RETENTION_MAX_ROWS",
+}
+
+
+def get_event_settings() -> Dict[str, Any]:
+    """Resolve event settings: environment, then settings.json, then defaults."""
+    block = _load().get("events", {})
+    if not isinstance(block, dict):
+        block = {}
+    result = dict(EVENT_DEFAULTS)
+    for key, default in EVENT_DEFAULTS.items():
+        env_name = EVENT_ENV_VARS[key]
+        candidates = (os.environ.get(env_name), block.get(key), default)
+        for index, value in enumerate(candidates):
+            if value is None or value == "":
+                continue
+            if key == "enabled":
+                if isinstance(value, bool):
+                    result[key] = value
+                    break
+                if isinstance(value, str) and value.lower() in {"true", "false", "1", "0"}:
+                    result[key] = value.lower() in {"true", "1"}
+                    break
+            elif not isinstance(value, bool):
+                try:
+                    parsed = int(value)
+                    if parsed > 0 and str(value) == str(parsed):
+                        result[key] = (
+                            min(parsed, 2**63 - 1) if key == "retention_max_rows" else parsed
+                        )
+                        break
+                except (ValueError, TypeError):
+                    pass
+            if index == 0:
+                logger.warning("Invalid %s; using settings.json or default", env_name)
+    return result
+
 
 _server_settings_cache: Optional[Dict[str, Any]] = None
 _server_settings_mtime_ns: int = -1

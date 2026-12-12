@@ -38,6 +38,7 @@ from sqlalchemy.orm import sessionmaker
 from cli_agent_orchestrator.backends.registry import set_backend
 from cli_agent_orchestrator.clients import database
 from cli_agent_orchestrator.services import (
+    event_store,
     session_env,
     session_lock,
     session_service,
@@ -356,6 +357,138 @@ def test_success_leaves_no_orphan_in_either_store(real_db, runtime):
     assert runtime.is_fully_gone("t2")
 
 
+def test_session_end_waits_for_cleanup_and_is_emitted_once(real_db, runtime, monkeypatch):
+    backend = FakeTmuxBackend()
+    set_backend(backend)
+    _seed(backend, "cao-deferred-event", [("t1", "w1")], runtime)
+    monkeypatch.setattr(event_store, "DATABASE_FILE", real_db.url.database)
+    event_store.append(
+        "session.created", subject_type="session", subject_id="cao-deferred-event", payload={}
+    )
+    with monkeypatch.context() as patch:
+        patch.setattr(terminal_service, "dismantle_terminal_runtime", lambda *_args, **_kw: False)
+        result = session_service.delete_session("cao-deferred-event")
+    assert result["deleted"] == []
+    assert [row["kind"] for row in event_store.read()["events"]].count("session.ended") == 0
+    assert session_service.delete_session("cao-deferred-event")["deleted"] == ["cao-deferred-event"]
+    session_service.delete_session("cao-deferred-event")
+    assert [row["kind"] for row in event_store.read()["events"]].count("session.ended") == 1
+
+
+def test_nonexistent_session_does_not_end(real_db, runtime, monkeypatch):
+    set_backend(FakeTmuxBackend())
+    monkeypatch.setattr(event_store, "DATABASE_FILE", real_db.url.database)
+    session_service.delete_session("cao-never-existed")
+    assert [row["kind"] for row in event_store.read()["events"]].count("session.ended") == 0
+
+
+def test_last_terminal_delete_ends_session_once(real_db, runtime, monkeypatch):
+    backend = FakeTmuxBackend()
+    set_backend(backend)
+    _seed(backend, "cao-last-event", [("t1", "w1")], runtime)
+    monkeypatch.setattr(event_store, "DATABASE_FILE", real_db.url.database)
+    event_store.append(
+        "session.created", subject_type="session", subject_id="cao-last-event", payload={}
+    )
+    assert terminal_service.delete_terminal("t1", end_reason="stale_cleanup")
+    assert not terminal_service.delete_terminal("t1", end_reason="stale_cleanup")
+    assert [row["kind"] for row in event_store.read()["events"]].count("session.ended") == 1
+    ended = [row for row in event_store.read()["events"] if row["kind"] == "terminal.ended"]
+    assert [(row["subject_id"], row["payload"]["reason"]) for row in ended] == [
+        ("t1", "stale_cleanup")
+    ]
+
+
+def test_non_last_terminal_delete_does_not_end_session(real_db, runtime, monkeypatch):
+    backend = FakeTmuxBackend()
+    set_backend(backend)
+    _seed(backend, "cao-non-last", [("t1", "w1"), ("t2", "w2")], runtime)
+    monkeypatch.setattr(event_store, "DATABASE_FILE", real_db.url.database)
+    event_store.append(
+        "session.created", subject_type="session", subject_id="cao-non-last", payload={}
+    )
+    assert terminal_service.delete_terminal("t1", end_reason="stale_cleanup")
+    assert [row["kind"] for row in event_store.read()["events"]].count("session.ended") == 0
+
+
+def test_bulk_subset_delete_does_not_end_session(real_db, runtime, monkeypatch):
+    backend = FakeTmuxBackend()
+    set_backend(backend)
+    _seed(backend, "cao-subset", [("t1", "w1"), ("t2", "w2")], runtime)
+    monkeypatch.setattr(event_store, "DATABASE_FILE", real_db.url.database)
+    event_store.append(
+        "session.created", subject_type="session", subject_id="cao-subset", payload={}
+    )
+    assert database.delete_terminals_by_ids(["t1"], end_reason="flow_recycle") == 1
+    assert [row["kind"] for row in event_store.read()["events"]].count("session.ended") == 0
+
+
+def test_cleanup_row_delete_emits_terminal_end(real_db, runtime, monkeypatch):
+    backend = FakeTmuxBackend()
+    set_backend(backend)
+    _seed(backend, "cao-cleanup-event", [("t1", "w1")], runtime)
+    monkeypatch.setattr(event_store, "DATABASE_FILE", real_db.url.database)
+    metadata = database.get_terminal_metadata("t1")
+    assert terminal_service.delete_terminal_row(
+        "t1", metadata, registry=None, end_reason="stale_cleanup"
+    )
+    assert not terminal_service.delete_terminal_row(
+        "t1", metadata, registry=None, end_reason="stale_cleanup"
+    )
+    ended = [row for row in event_store.read()["events"] if row["kind"] == "terminal.ended"]
+    assert [(row["subject_id"], row["payload"]["reason"]) for row in ended] == [
+        ("t1", "stale_cleanup")
+    ]
+
+
+def test_flow_recycle_bulk_delete_ends_session_once(real_db, runtime, monkeypatch):
+    backend = FakeTmuxBackend()
+    set_backend(backend)
+    _seed(backend, "cao-flow-event", [("t1", "w1")], runtime)
+    monkeypatch.setattr(event_store, "DATABASE_FILE", real_db.url.database)
+    event_store.append(
+        "session.created", subject_type="session", subject_id="cao-flow-event", payload={}
+    )
+    assert database.delete_terminals_by_ids(["t1"], end_reason="flow_recycle") == 1
+    assert database.delete_terminals_by_ids(["t1"], end_reason="flow_recycle") == 0
+    assert [row["kind"] for row in event_store.read()["events"]].count("session.ended") == 1
+
+
+def test_new_session_event_precedes_first_terminal_event(real_db, runtime, monkeypatch):
+    import asyncio
+
+    set_backend(FakeTmuxBackend())
+    monkeypatch.setattr(event_store, "DATABASE_FILE", real_db.url.database)
+    terminal = asyncio.run(
+        terminal_service.create_terminal(
+            provider="claude_code",
+            agent_profile="developer",
+            session_name="cao-event-order",
+            new_session=True,
+        )
+    )
+    events = [
+        row
+        for row in event_store.read()["events"]
+        if row["kind"] in ("session.created", "terminal.created")
+    ]
+    assert [row["kind"] for row in events] == ["session.created", "terminal.created"]
+    assert events[0]["subject_id"] == terminal.session_name
+    assert events[1]["payload"]["caller_id"] is None
+    child = asyncio.run(
+        terminal_service.create_terminal(
+            provider="claude_code",
+            agent_profile="developer",
+            session_name="cao-event-order",
+            new_session=False,
+            caller_id=terminal.id,
+        )
+    )
+    child_event = event_store.read(kinds=["terminal.created"])["events"][-1]
+    assert child_event["subject_id"] == child.id
+    assert child_event["payload"]["caller_id"] == terminal.id
+
+
 def test_kill_session_lag_is_confirmed_before_returning_success(real_db, runtime):
     """kill_session returns before tmux reaps the session (a real race).
 
@@ -507,6 +640,8 @@ def test_leftover_row_from_failed_row_delete_is_reconciled(real_db, runtime, mon
     backend = FakeTmuxBackend()
     set_backend(backend)
     _seed(backend, "cao-leak", [("t1", "w1"), ("t2", "w2")], runtime)
+    monkeypatch.setattr(event_store, "DATABASE_FILE", real_db.url.database)
+    event_store.append("session.created", subject_type="session", subject_id="cao-leak", payload={})
 
     real_delete_row = terminal_service.delete_terminal_row
 
@@ -524,6 +659,7 @@ def test_leftover_row_from_failed_row_delete_is_reconciled(real_db, runtime, mon
     # t1's row survived its failed delete; the reconciliation sweep guarantees
     # no registry row outlives the dead session.
     assert database.list_terminals_by_session("cao-leak") == []
+    assert [row["kind"] for row in event_store.read()["events"]].count("session.ended") == 1
 
 
 def test_already_dead_session_is_safe_noop(real_db, runtime):

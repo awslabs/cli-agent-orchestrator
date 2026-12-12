@@ -3771,6 +3771,20 @@ async def _create_terminal_unguarded(
             f"Created terminal: {terminal_id} in session: {session_name} (new_session={new_session})"
             f"{' ephemeral=true' if terminal.ephemeral else ''}"
         )
+        from cli_agent_orchestrator.services.event_store import emit
+
+        if new_session:
+            emit("session.created", subject_type="session", subject_id=session_name, payload={})
+        emit(
+            "terminal.created",
+            subject_type="terminal",
+            subject_id=terminal_id,
+            payload={
+                "provider": provider,
+                "agent_profile": terminal.agent_profile,
+                "caller_id": caller_id,
+            },
+        )
         dispatch_plugin_event(
             registry,
             "post_create_terminal",
@@ -7763,6 +7777,9 @@ def delete_terminal(
             _emit_post_kill_terminal(registry, terminal_id, metadata)
         except Exception as exc:  # noqa: BLE001 - the delete already succeeded
             logger.warning("Failed to emit post_kill_terminal for %s: %s", terminal_id, exc)
+        from cli_agent_orchestrator.services.event_store import maybe_emit_session_ended
+
+        maybe_emit_session_ended(str(session_name), existed=True)
     return deleted
 
 
