@@ -91,7 +91,7 @@ def test_no_body_on_state_routes_can_force_done(tmp_path, monkeypatch, endpoint)
     ],
 )
 def test_every_task_write_route_refuses_explicit_done(tmp_path, monkeypatch, route):
-    monkeypatch.setattr(settings_service, "is_tasks_enabled", lambda: True)
+    monkeypatch.setattr(settings_service, "is_tasks_enabled", lambda: True, raising=False)
     client = TestClient(main.app, base_url="http://localhost")
     assert client.post(route, json={"state": "done"}).status_code == 422
 
