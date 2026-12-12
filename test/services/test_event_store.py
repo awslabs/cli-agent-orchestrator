@@ -237,6 +237,22 @@ class TestOn:
         assert secret not in stored
         assert json.loads(stored)["ui"] == {"component": "approval_card", "props_stored": False}
 
+    def test_a_refilled_ui_intent_replays_marked_as_stripped(self, store_on):
+        from cli_agent_orchestrator.services.agui_stream import to_agui_event
+
+        detail = {"event_type": "agent_ui", "ui": {"component": "approval_card", "props": {"t": 1}}}
+        event = get_event_log().append("other", "t1", "s", detail)
+        _, live = to_agui_event(event)
+        assert "props_stored" not in live["value"]
+        data_foundation.flush_event_sink()
+        reset_event_log()
+        get_event_log().attach_store()  # a restarted cao-server
+        refilled = [e for e in get_event_log().history() if e["id"] == event["id"]]
+        _, frame = to_agui_event(refilled[0])
+        assert frame["value"]["component"] == "approval_card"
+        assert frame["value"]["props"] == {}
+        assert frame["value"]["props_stored"] is False
+
     def _stored_detail(self, event_id: str) -> dict:
         data_foundation.flush_event_sink()
         with database.SessionLocal() as db:

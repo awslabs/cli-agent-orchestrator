@@ -371,6 +371,11 @@ def _from_generative_ui(event: Dict[str, Any], ui: Dict[str, Any]) -> Tuple[str,
             props = {}
 
     base.update(component=component, props=props)
+    # A row refilled from the durable event store kept no props
+    # (data_foundation.disk_projection): say so, so a client does not render the
+    # empty props as what the agent sent. Live intents never carry the key.
+    if ui.get("props_stored") is False:
+        base["props_stored"] = False
     return AGUI_CUSTOM, {
         "type": AGUI_CUSTOM,
         "name": CAO_GENERATIVE_UI_EVENT_NAME,

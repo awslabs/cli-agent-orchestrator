@@ -135,6 +135,8 @@ _resolve_spawn_parent(caller_id, delegating_terminal_id, env_vars,
         caller_ceiling set (cross-node inbound) -> 'remote_inbound'; else 'unknown'
 ```
 
+**Superseded** for the root-reason order in step 5: PR1 checks `caller_ceiling` first (12.1, root-reason row).
+
 - `run_id` is filled from `CAO_WORKFLOW_RUN_ID` in every case where it is present, not only step 3. So a workflow step with a delegating terminal records both its parent and its run.
 - `parent_launch_id`: the newest `launch_records.id` for `parent_terminal_id` (`ORDER BY id DESC LIMIT 1`), so a reused terminal id resolves to the launch that was alive.
 
@@ -142,13 +144,13 @@ _resolve_spawn_parent(caller_id, delegating_terminal_id, env_vars,
 
 - `launched_from_terminal_id` (optional) on the `POST /sessions` body and on `session_service.create_session`. It is forwarded to `create_terminal`.
 - `cao launch` and `ops_mcp_server` `_launch_session_impl` (`ops_mcp_server/server.py:295`) set it from `os.environ.get("CAO_TERMINAL_ID")`.
-- Out-of-CAO handoff/assign helpers that fall back to `POST /sessions` (`utils/orchestration.py:1362`) set it too.
+- **Superseded** (12.1, orchestration-fallback row: not set there). Out-of-CAO handoff/assign helpers that fall back to `POST /sessions` (`utils/orchestration.py:1362`) set it too.
 
 The field is lineage only. It is never a ceiling key, never written to `caller_id`, and never grants authority. It is ignored unless it names an existing local terminal row, so a forged value at worst mislabels a parent; it does not route a callback or widen tools. `test/test_launch_path_invariant.py:53` `CEILING_KEYS` must not include it.
 
 ### 4.3 Primitive
 
-`create_terminal` gains a keyword-only `spawn_primitive: str`. Each caller passes its primitive explicitly, because the same entry point serves several primitives (`/terminals/run-step` serves both handoff and script steps). Inference is not reliable there.
+**Superseded** in part (12.1, `spawn_primitive` row: in-process callers pass it explicitly, the HTTP create routes derive it from the request shape). `create_terminal` gains a keyword-only `spawn_primitive: str`. Each caller passes its primitive explicitly, because the same entry point serves several primitives (`/terminals/run-step` serves both handoff and script steps). Inference is not reliable there.
 
 `SPAWN_PRIMITIVES` (a tuple in `clients/database.py`, beside `LAUNCH_TARGET_KINDS`) holds: `operator_launch`, `operator_add`, `handoff`, `assign`, `workflow_step`, `scheduled_flow`, `sidecar`, `remote_handoff`, `remote_assign`, `unknown`. An unknown value fails closed to `unknown` with a warning, as `target_kind` does (`terminal_service.py:438-444`). The structural test (section 10, PR1) fails if any site leaves it unset.
 
@@ -204,7 +206,7 @@ So the durable write hooks in at exactly one place: **`EventLog.append`, `servic
 
 1. Build the row as today, with the uuid id and ISO timestamp (`:64-71`). The ids, the shape and the dotted sub-frame regex (`api/main.py:2611`) are untouched.
 2. Inside the existing lock: `_buf.append(event)`, then `self._sink.put_nowait(event)`, where `_sink` is a bounded `queue.Queue` (10k). Enqueuing under the lock keeps disk order identical to ring order.
-3. One daemon writer thread drains the queue in batches (up to 200 rows or 250 ms), with its own short-lived `sqlite3` connection per batch (WAL, as `services/workflow_journal.py:259-326` does), and runs `INSERT OR IGNORE`. A full queue drops the row from disk only, increments a dropped counter and logs once per minute. The ring and live SSE never wait on disk.
+3. **Superseded** (12.1, event-writer row: one FIFO writer thread, one row per write through `SessionLocal`). One daemon writer thread drains the queue in batches (up to 200 rows or 250 ms), with its own short-lived `sqlite3` connection per batch (WAL, as `services/workflow_journal.py:259-326` does), and runs `INSERT OR IGNORE`. A full queue drops the row from disk only, increments a dropped counter and logs once per minute. The ring and live SSE never wait on disk.
 
 This matters because `append` runs on the event loop: plugin hooks and routes are async. A synchronous insert there would block the loop. `InProcessUiEmitter` can call from another thread, so connections are never shared across threads.
 
@@ -324,7 +326,7 @@ Scope:
 - a read route `GET /terminals/{id}/lineage` (ancestors + children, JSON) so item 1 has something to call. **Superseded**: not in PR1 (12.1, lineage route row)
 
 Tests:
-1. **Structural invariant.** This extends `test/test_launch_path_invariant.py`, which already AST-enumerates every launch site (`LAUNCH_FUNCTIONS`, `:52`). Every in-process `create_terminal` / `run_agent_step` / `create_session` call must pass `spawn_primitive=` with a member of `SPAWN_PRIMITIVES`, or forward a parameter of that name. A new path fails until it declares one.
+1. **Superseded** for the location (12.1, structural-test row: `TestStructural` in `test/api/test_spawn_edges_paths.py`). **Structural invariant.** This extends `test/test_launch_path_invariant.py`, which already AST-enumerates every launch site (`LAUNCH_FUNCTIONS`, `:52`). Every in-process `create_terminal` / `run_agent_step` / `create_session` call must pass `spawn_primitive=` with a member of `SPAWN_PRIMITIVES`, or forward a parameter of that name. A new path fails until it declares one.
 2. **Behavioural, one per row of 4.4.** For each path, drive it with the existing fakes and assert exactly one `spawn_edges` row with the expected `primitive`, `parent_source`, `parent_terminal_id`/`root_reason` and `run_id`. Paths 5 and 9 assert zero rows.
 3. **Fallback order.** A table-driven unit test of `_resolve_spawn_parent` over all 5 steps, including: `caller_id` beats `delegating`; `launched_from_terminal_id` naming no local row falls to root; `caller_ceiling` gives `remote_inbound`; a resolver exception gives a root `unknown` and the launch still succeeds.
 4. **Atomicity.** If the edge insert fails, the launch record is rolled back too, `create_terminal` still returns a terminal, and the warning is logged. An idempotent replay writes no second row.
@@ -407,6 +409,7 @@ The follow-up needs:
 | Every row stored verbatim (metadata only by the writers' contract) | `data_foundation.disk_projection` stores an agent UI intent (`detail.ui`) as `{"component": ..., "props_stored": false}`, plus a refusal record's positive-integer `more_refused`; the live ring and stream keep the props | PR #1654 review: `/agui/v1/emit_ui` and `InProcessUiEmitter` carry agent-authored props (approval text, choice prompts) |
 | `events.trace_id/span_id` from the terminal's newest edge | The newest edge created at or before the event's timestamp | Copilot on PR #1654: a terminal id reused while a row waits in the writer queue would hand the older event the newer launch's trace |
 | (not in the design) | `EventSink.shutdown`, called in the lifespan after plugin teardown and before the server lock is released, stops new rows, drains for up to 5 s, cancels the rest and waits for the running write to commit; the closed sink stays in place, so an event appended after shutdown is dropped rather than opening a new writer after the lock is released (`attach_store` reopens it); a retention window past the calendar's start saturates instead of raising | Copilot on PR #1654 |
+| Structural invariant extends `test/test_launch_path_invariant.py` | `TestStructural` in `test/api/test_spawn_edges_paths.py` enumerates every in-process launch call under `src/`, requires `spawn_primitive=` on each, and pins the set of sites | Kept beside the path-by-path behavioural tests it guards; `test_launch_path_invariant.py` is unchanged |
 | The writer thread prunes hourly | `event_store_prune_daemon`, a cao-server lifespan task, prunes every hour whatever the setting; the writer never prunes | Copilot on PR #1654: a write-triggered prune never runs on an idle server or after the store is turned off |
 
 ### 12.2 Creation paths and their tests

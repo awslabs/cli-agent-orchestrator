@@ -131,3 +131,52 @@ async def test_lifespan_falls_back_to_configured_port_without_main(
         _patch_startup_side_effects(stack)
         async with lifespan(app):
             assert json.loads(lock_path.read_text())["port"] == 6543
+
+
+@pytest.mark.asyncio
+async def test_lifespan_attaches_the_event_store_and_stops_its_sink_under_the_lock(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """Data Foundation P0, through the real lifespan with the store on: the ring is
+    refilled at start, the prune task runs, and the sink is shut down while the
+    server lock is still held."""
+    from cli_agent_orchestrator.services import data_foundation
+    from cli_agent_orchestrator.services.event_log_service import get_event_log, reset_event_log
+
+    lock_path = tmp_path / "home" / "server.lock"
+    monkeypatch.setattr(server_lock, "SERVER_LOCK_FILE", lock_path)
+    monkeypatch.setenv("CAO_EVENT_STORE_ENABLED", "true")
+    stored = {"id": "pre-restart", "kind": "other", "terminal_id": None}
+    stored.update(session_name=None, timestamp="2026-12-12T00:00:00+00:00", detail={})
+    monkeypatch.setattr(data_foundation, "load_recent_events", lambda since, limit: [stored])
+    pruned: list = []
+
+    async def fake_prune() -> None:
+        pruned.append(True)
+
+    monkeypatch.setattr(data_foundation, "event_store_prune_daemon", fake_prune)
+    real_shutdown = data_foundation.shutdown_event_sink
+    lock_held_at_shutdown: list = []
+
+    def checked_shutdown(*args, **kwargs):
+        try:
+            acquire_server_lock(port=1, path=lock_path).release()
+            lock_held_at_shutdown.append(False)
+        except ServerLockHeldError:
+            lock_held_at_shutdown.append(True)
+        return real_shutdown(*args, **kwargs)
+
+    monkeypatch.setattr(data_foundation, "shutdown_event_sink", checked_shutdown)
+    reset_event_log()
+    try:
+        with ExitStack() as stack:
+            _patch_startup_side_effects(stack)
+            async with lifespan(app):
+                assert [e["id"] for e in get_event_log().history()] == ["pre-restart"]
+                assert not data_foundation.get_event_sink().closed
+        assert pruned == [True]
+        assert lock_held_at_shutdown == [True]
+        assert data_foundation.get_event_sink().closed
+    finally:
+        data_foundation.open_event_sink()
+        reset_event_log()
