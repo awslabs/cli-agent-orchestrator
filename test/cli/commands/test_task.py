@@ -1,6 +1,8 @@
 """Host CLI task operations are explicit, gated, and never force done."""
 
 import json
+import sqlite3
+from types import SimpleNamespace
 
 import click
 import pytest
@@ -8,6 +10,7 @@ from click.testing import CliRunner
 
 from cli_agent_orchestrator import constants
 from cli_agent_orchestrator.cli.main import cli
+from cli_agent_orchestrator.utils.sqlite_connection import closing_transaction
 
 
 @pytest.fixture
@@ -88,3 +91,68 @@ def test_cli_has_no_direct_done_command(cli_home):
     result = CliRunner().invoke(task_cli.task, ["done", "task-id"])
     assert result.exit_code != 0
     assert "No such command" in result.output
+
+
+@pytest.mark.parametrize("command", ["approve", "accept", "hold", "cancel"])
+def test_terminal_environment_refuses_cli_writes_without_history(cli_home, monkeypatch, command):
+    from cli_agent_orchestrator.cli.commands import task as task_cli
+    from cli_agent_orchestrator.services import task_service
+
+    task = task_service.create("work", "result", actor="owner", working_directory=str(cli_home))
+    if command != "approve":
+        task_service.approve(
+            task["id"], actor="owner", check={"kind": "artifact_present@1", "path": "out"}
+        )
+    before = task_service.get(task["id"])
+    with closing_transaction(sqlite3.connect(constants.DATABASE_FILE)) as connection:
+        count = connection.execute("SELECT count(*) FROM task_events").fetchone()[0]
+    monkeypatch.setenv("CAO_TERMINAL_ID", "worker")
+    args = [command, task["id"]]
+    if command == "approve":
+        args += ["--check", '{"kind":"artifact_present@1","path":"out"}']
+    result = CliRunner().invoke(task_cli.task, args)
+    assert result.exit_code != 0
+    assert "not for agents inside CAO terminals" in result.output
+    assert task_service.get(task["id"]) == before
+    with closing_transaction(sqlite3.connect(constants.DATABASE_FILE)) as connection:
+        assert connection.execute("SELECT count(*) FROM task_events").fetchone()[0] == count
+
+
+def test_cli_uses_os_identity_and_marks_write_history_advisory(cli_home, monkeypatch):
+    from cli_agent_orchestrator.cli.commands import task as task_cli
+    from cli_agent_orchestrator.services import task_service
+
+    monkeypatch.delenv("CAO_TERMINAL_ID", raising=False)
+    monkeypatch.setenv("LOGNAME", "spoofed")
+    monkeypatch.setenv("USER", "spoofed")
+    monkeypatch.setattr(task_cli.os, "getuid", lambda: 123)
+    monkeypatch.setattr(task_cli.pwd, "getpwuid", lambda uid: SimpleNamespace(pw_name="real-owner"))
+    task = task_service.create(
+        "work", "result", actor="real-owner", working_directory=str(cli_home)
+    )
+    runner = CliRunner()
+    for args in (
+        ["approve", task["id"], "--check", '{"kind":"artifact_present@1","path":"out"}'],
+        ["hold", task["id"]],
+        ["cancel", task["id"]],
+    ):
+        result = runner.invoke(task_cli.task, args)
+        assert result.exit_code == 0, result.output
+    assert task_service.get(task["id"])["approved_by"] == "real-owner"
+    with closing_transaction(sqlite3.connect(constants.DATABASE_FILE)) as connection:
+        entries = connection.execute(
+            "SELECT actor,kind,payload FROM task_events WHERE kind IN ('task.approved','task.held','task.cancelled') ORDER BY rowid"
+        ).fetchall()
+    assert [kind for _, kind, _ in entries] == [
+        "task.approved", "task.held", "task.cancelled"
+    ]
+    assert all(actor == "real-owner" for actor, _, _ in entries)
+    assert all(json.loads(payload)["channel"] == "cli" for _, _, payload in entries)
+    assert all(json.loads(payload)["trust"] == "advisory" for _, _, payload in entries)
+
+
+def test_task_not_in_root_help_with_setting_off(cli_home, monkeypatch):
+    from cli_agent_orchestrator.services import settings_service
+
+    monkeypatch.setattr(settings_service, "is_tasks_enabled", lambda: False)
+    assert "task" not in cli.list_commands(click.Context(cli))
