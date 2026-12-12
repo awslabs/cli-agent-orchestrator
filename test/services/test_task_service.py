@@ -10,6 +10,17 @@ from cli_agent_orchestrator.services import task_service
 
 CHECK = {"kind": "artifact_present@1", "path": "result.txt"}
 OTHER_CHECK = {"kind": "artifact_present@1", "path": "different.txt"}
+ALL_STATES = ("draft", "waiting", "ready", "assigned", "held", "done", "cancelled")
+ALLOWED_ACTIONS = {
+    "approve": {"draft"},
+    "assign": {"ready"},
+    "status": {"assigned"},
+    "evaluate": {"assigned"},
+    "hold": {"draft", "waiting", "ready", "assigned"},
+    "cancel": {"draft", "waiting", "ready", "assigned", "held"},
+    "change_dependencies": {"draft"},
+    "request_check_change": set(ALL_STATES) - {"draft"},
+}
 
 
 @pytest.fixture
@@ -43,19 +54,16 @@ def task_in_state(task_home, state):
     return task["id"]
 
 
-@pytest.mark.parametrize("state", ["draft", "waiting", "ready", "assigned", "held", "done", "cancelled"])
-@pytest.mark.parametrize("action", ["approve", "assign", "status", "evaluate", "hold", "cancel"])
+@pytest.mark.parametrize(
+    "state,action",
+    [
+        (state, action)
+        for action, allowed_states in ALLOWED_ACTIONS.items()
+        for state in ALL_STATES
+        if state not in allowed_states
+    ],
+)
 def test_every_disallowed_transition_preserves_row_and_history(task_home, state, action):
-    allowed = {
-        "approve": {"draft"},
-        "assign": {"ready"},
-        "status": {"assigned"},
-        "evaluate": {"assigned"},
-        "hold": {"draft", "waiting", "ready", "assigned"},
-        "cancel": {"draft", "waiting", "ready", "assigned", "held"},
-    }
-    if state in allowed[action]:
-        return
     task_id = task_in_state(task_home, state)
     before = task_service.get(task_id)
     with sqlite3.connect(constants.DATABASE_FILE) as connection:
@@ -71,6 +79,12 @@ def test_every_disallowed_transition_preserves_row_and_history(task_home, state,
         "evaluate": lambda: task_service.evaluate(task_id, actor="owner"),
         "hold": lambda: task_service.hold(task_id, actor="owner"),
         "cancel": lambda: task_service.cancel(task_id, actor="owner"),
+        "change_dependencies": lambda: task_service.change_dependencies(
+            task_id, actor="owner", depends_on=[]
+        ),
+        "request_check_change": lambda: task_service.request_check_change(
+            task_id, actor="owner", check=OTHER_CHECK
+        ),
     }
     with pytest.raises((ValueError, PermissionError)):
         actions[action]()

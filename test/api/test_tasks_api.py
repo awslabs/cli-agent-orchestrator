@@ -24,7 +24,8 @@ def test_existing_settings_default_is_off(monkeypatch):
 
 def test_existing_terminal_end_calls_task_release_once(monkeypatch):
     calls = []
-    monkeypatch.setattr(terminal_service, "db_delete_terminal", lambda *args, **kwargs: True)
+    deletions = iter([True, False])
+    monkeypatch.setattr(terminal_service, "db_delete_terminal", lambda *args, **kwargs: next(deletions))
     monkeypatch.setattr(terminal_service, "_delete_deferred_failure_fallback", lambda *args: None)
     monkeypatch.setattr(terminal_service, "_delete_deferred_init_complete_fallback", lambda *args: None)
     monkeypatch.setattr(terminal_service, "close_open_edges_for_terminal", lambda *args: [])
@@ -35,6 +36,7 @@ def test_existing_terminal_end_calls_task_release_once(monkeypatch):
     fake_task_service.terminal_ended = lambda terminal_id: calls.append(terminal_id)
     monkeypatch.setitem(sys.modules, fake_task_service.__name__, fake_task_service)
     assert terminal_service.delete_terminal_row("worker", None, end_reason="deleted")
+    assert not terminal_service.delete_terminal_row("worker", None, end_reason="deleted")
     assert calls == ["worker"]
 
 
