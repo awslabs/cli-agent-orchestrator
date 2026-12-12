@@ -71,7 +71,7 @@ def list_tasks() -> list[dict]:
         return [_get(conn, row[0]) for row in conn.execute("SELECT id FROM tasks ORDER BY created_at DESC")]
 
 
-def _update(conn, task: dict, actor: str, kind: str, payload: dict, **changes) -> dict:
+def _update(conn, task: dict, actor: str, kind: str | None, payload: dict, **changes) -> dict:
     version = task["version"] + 1
     changes.update(version=version, updated_at=_now())
     assignments = ", ".join(f"{field}=?" for field in changes)
@@ -82,7 +82,8 @@ def _update(conn, task: dict, actor: str, kind: str, payload: dict, **changes) -
     )
     if cursor.rowcount != 1:
         raise ValueError("stale task version")
-    task_events.record(conn, kind, task["id"], actor, payload)
+    if kind is not None:
+        task_events.record(conn, kind, task["id"], actor, payload)
     return _get(conn, task["id"])
 
 
@@ -210,7 +211,7 @@ def evaluate(task_id: str, *, actor: str) -> dict:
             facts, result = None, "unknown"
         event_id = task_events.record(conn, "task.check_evaluated", task_id, actor,
                                       {"result": result, "facts": facts, "check_hash": task["check_hash"]})
-        task = _update(conn, task, actor, "task.done" if result == "pass" else "task.status_reported",
+        task = _update(conn, task, actor, "task.done" if result == "pass" else None,
                        {"result": result}, check_result=result, check_event_id=event_id,
                        **({"state": "done"} if result == "pass" else {}))
         if result == "pass":

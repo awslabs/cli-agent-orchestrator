@@ -878,3 +878,17 @@ After the connection is accepted:
 Malformed JSON, missing input data, unsupported message types, and other
 forwarding errors do not currently have a documented stable application close
 code.
+# Task records (opt-in)
+
+With `tasks.enabled: true`, `GET /tasks` lists tasks; `POST /tasks?caller_id=ID`
+creates a draft with `title`, `expected_output`, `working_directory` and optional
+`depends_on`. `GET /tasks/{task_id}` reads one. Owner-only routes are
+`POST /tasks/{task_id}/approve` (`check`, optional `version`),
+`/dependencies` (`depends_on`, optional `version`), `/check-change` (`check`),
+`/hold`, `/cancel` and `/evaluate`. Assignee-only `/status` takes
+`worker_status`, optional `evidence` and `version`. `POST
+/sessions/{name}/terminals` takes an optional `task_id` in the JSON body;
+linking requires a ready task owned by its `caller_id`. Tools `task_create`,
+`task_get`, `task_report_status`, and optional `task_id` on `assign` appear only
+when enabled at MCP startup. There is intentionally no route or tool for
+acceptance or directly setting `done`; use `cao task accept` on the host.
