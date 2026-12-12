@@ -58,12 +58,18 @@ For the feature's behavior and risk levels, see [Self-learning](../self-learning
 
 Follow [Back up `settings.json`](snippets.md#back-up-settingsjson), recording
 whether it existed. Ask for the path of the **user-owned** supervisor profile;
-keep an unchanged copy of that file before editing. Check the profile and the
-settings location without reading secrets:
+keep an unchanged copy of that file before editing. Replace the placeholder
+with the user-approved exact path, then record the printed backup path for
+step 8. Check the profile and settings location without reading secrets:
 
 ```bash
 cao config path
 cao profile validate <user-owned-supervisor.md>
+PROFILE='<user-owned-supervisor.md>'
+PROFILE_BACKUP="$PROFILE.bak.$(date +%s)"
+test ! -e "$PROFILE_BACKUP" || { echo 'backup already exists: stop'; exit 1; }
+cp -p "$PROFILE" "$PROFILE_BACKUP"
+printf 'Profile backup: %s\n' "$PROFILE_BACKUP"
 ```
 
 **What you should see:** a single settings path and a successful validation
@@ -90,9 +96,7 @@ With the user's OK, enable outcome capture in the server's settings:
 
 ```bash
 cao config set memory.learning_enabled true
-curl --config - -fsS "http://127.0.0.1:${CAO_API_PORT:-9889}/settings/memory" <<EOF
-header = "Authorization: Bearer ${CAO_AUTH_LOCAL_TOKEN:-}"
-EOF
+printf 'header = "Authorization: Bearer %s"\n' "${CAO_AUTH_LOCAL_TOKEN:-}" | curl --config - -fsS "http://127.0.0.1:${CAO_API_PORT:-9889}/settings/memory"
 ```
 
 **What you should see:** the server response has `learning_enabled: true`
@@ -143,10 +147,14 @@ cao install <user-owned-supervisor.md> --provider <installed-provider>
 cao install retrospector --provider <installed-provider>
 cao profile show <supervisor-profile-name>
 cao profile show retrospector
+grep -c 'report_outcome' '<user-owned-supervisor.md>'
 ```
 
 **What you should see:** both installations report the selected provider;
-the installed supervisor resolves with the approved SOP, and the retrospector
+`grep -c` returns at least 1 for the approved SOP in the user-owned file
+(without printing its contents); `cao profile show` only displays prompt
+length, not SOP text. Confirm the provider loads the reinstalled profile.
+The retrospector
 resolves with an `mcpServers: cao-mcp-server` entry. After launch,
 its MCP tool list must include `list_outcomes` and `store_lesson`. Follow [reconnect your MCP
 connection](snippets.md#reconnect-your-mcp-connection) if the provider does
@@ -155,16 +163,17 @@ supervisor must actually hand off after a work item.
 
 ## 5. Record an outcome and read it back
 
-With the user's OK, start a harmless supervised work item in the user's
-existing session, or launch a new session using the installed profile:
+With the user's OK, launch a new session using the installed profile. Choose
+an unused session name (check `cao session list` before launch); never reuse
+an existing session for this teardown:
 
 ```bash
+cao session list
 cao launch --agents <supervisor-profile-name> --provider <installed-provider> --headless --session-name <learning-smoke-session>
+cao session send cao-<learning-smoke-session> "Call report_outcome with task_label 'learning-smoke' and success true, then list_outcomes; reply with only the outcome_id and count."
 ```
 
-In the supervisor terminal, ask the agent to call `report_outcome`
-with a short label and `success: true`, then call `list_outcomes` (no session
-filter). Do not use an HTTP write as a substitute for this in-pane check: the
+Do not use an HTTP write as a substitute for this in-pane check: the
 MCP call resolves the session from the pane's `CAO_TERMINAL_ID`.
 
 **What you should see:** the first tool returns `success: true` and an
@@ -172,6 +181,16 @@ MCP call resolves the session from the pane's `CAO_TERMINAL_ID`.
 entry with the same label and success value. `disabled: true` means learning
 is off. A 503 indicates unreadable settings. If the server is unreachable,
 stop instead of treating the failed tool call as an opt-out.
+With the user's OK, stop **only that newly launched session** and verify it
+has gone:
+
+```bash
+cao shutdown --session cao-<learning-smoke-session>
+cao session list
+```
+
+`mock_cli` rehearses the send and shutdown but does not prove a real provider
+called the MCP tools; keep the provider-side result pending until verified.
 
 ## 6. Review lessons and dry-run promotion
 
@@ -210,9 +229,7 @@ the profile path they verified in step 1:
 
 ```bash
 cao config set memory.instruction_promotion_enabled true
-curl --config - -fsS "http://127.0.0.1:${CAO_API_PORT:-9889}/settings/memory" <<EOF
-header = "Authorization: Bearer ${CAO_AUTH_LOCAL_TOKEN:-}"
-EOF
+printf 'header = "Authorization: Bearer %s"\n' "${CAO_AUTH_LOCAL_TOKEN:-}" | curl --config - -fsS "http://127.0.0.1:${CAO_API_PORT:-9889}/settings/memory"
 cao config get memory.instruction_promotion_enabled
 cao memory promote <worker-profile-name> --profile-path <user-owned-worker.md>
 cao memory promote <worker-profile-name> --profile-path <user-owned-worker.md> --apply
@@ -231,9 +248,18 @@ this step**, and the user may choose never to perform it.
 
 ## 8. Undo what can be reversed
 
-With the user's OK, restore the unchanged settings backup using [the shared
+With the user's OK, stop the step-5 smoke session if still running and only
+if you launched it; check `cao session list` to confirm shutdown:
+
+```bash
+cao shutdown --session cao-<learning-smoke-session>
+cao session list
+```
+
+Restore the unchanged settings backup using [the shared
 restore procedure](snippets.md#back-up-settingsjson), and restore the
-user-owned supervisor profile copy from step 1. If the user performed step 7,
+user-owned supervisor profile from the **exact recorded backup path** from
+step 1, not a guessed path. If the user performed step 7,
 they also restore the worker profile's pre-promotion copy or carefully revert
 only the reviewed `## Learned Patterns` entries. The user decides whether
 to remove their installed retrospector profile and retained outcomes/memories;
