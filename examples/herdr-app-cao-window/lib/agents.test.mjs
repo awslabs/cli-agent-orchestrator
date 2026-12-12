@@ -1440,7 +1440,7 @@ test("Rail sessions: the order and the count are the list's, and nothing gives n
   assert.deepEqual(A.railSessions(list, undefined, 76).map((r) => r.badge.color), ["ansi6", "ansi6"], "no stored colours: the default colour");
 });
 
-test("Rail agents: the tree in its order, each as the program's logo and a status shape, with the row's tooltip, and no pin, depth, label or age", () => {
+test("Rail agents: the tree in its order, each as the program's logo and a status shape, with the row's tooltip, and no pin, depth, note or age", () => {
   const prog = { icon: "icons/claude.svg", tint: false };
   const s = freeze(sess("cao-a", [
     T("c1", "cao-a", { state: "done", turn: 3, seen: 1, program: prog, createdMs: 1 }),
@@ -1455,11 +1455,37 @@ test("Rail agents: the tree in its order, each as the program's logo and a statu
   assert.deepEqual(view.rows.map((r) => r.shape), ["dot-hi", "spinner", "bang", "none"]);
   for (const [r, f] of view.rows.map((r, i) => [r, full[i]])) {
     assert.deepEqual([r.name, r.icon, r.shape, r.tip, r.term], [f.name, f.icon, f.shape, f.tip, f.term], `${r.id}: the full row's logo, mark and tooltip`);
-    assert.deepEqual(Object.keys(r).sort(), ["icon", "id", "name", "shape", "term", "tip"], `${r.id}: no pin, depth, label, note or age`);
+    assert.deepEqual(Object.keys(r).sort(), ["icon", "id", "label", "name", "shape", "term", "tip"], `${r.id}: the honesty label, and no pin, depth, note or age`);
+    assert.equal(r.label, null, `${r.id}: no label while the main agent is not a guess`);
   }
   assert.deepEqual(view.rows[0].icon, { path: "icons/claude.svg", tint: false });
   assert.deepEqual(view.rows[1].icon, { path: "icons/agent.svg", tint: true }, "a program with no icon gets Herdr's generic glyph");
   assert.deepEqual(A.railAgents(s, { now: 10 * MIN, replied: (t) => t.id === "c1" }), view, "pins change nothing: the rail takes none");
+});
+
+test("Rail honesty: a main agent that is only a guess keeps its 'best guess' label and says it in the rail's tooltip", () => {
+  // two workers and no talkable agent: classify picks the oldest as the main agent and marks the session bestGuess
+  const s = freeze(sess("cao-a", [worker("a", "cao-a", "gone", { state: "done", turn: 2, createdMs: 1 }), worker("b", "cao-a", "a", { state: "working", turn: 1, createdMs: 2 })]));
+  assert.equal(s.bestGuess, true, "fixture: classify guessed the main agent");
+  const full = A.agentRows(s, []).rows;
+  const rail = A.railAgents(s).rows;
+  assert.deepEqual(rail.map((r) => r.label), full.map((r) => r.label), "the label is the full row's");
+  assert.deepEqual(rail.map((r) => r.label), [HONESTY.bestGuess, null]);
+  assert.equal(rail[0].tip, `${full[0].tip}, best guess`, "the words are the end of the tooltip");
+  assert.equal(rail[1].tip, full[1].tip, "a row with no label has the full row's tooltip");
+  assert.ok(!full[0].tip.includes("best guess"), "the full row draws the label as text, not in its tooltip");
+});
+
+test("Rail honesty: a recorded draft author session says draft in the rail's tooltip, and another session does not", () => {
+  const drafted = freeze(sess("cao-draft", [T("c1", "cao-draft", { state: "done", turn: 2, seen: 2 })], {}, ["c1"]));
+  const plain = freeze(sess("cao-a", [T("c2", "cao-a", { state: "done", turn: 2, seen: 2 })]));
+  assert.equal(drafted.draft, true, "fixture: classify recorded the draft");
+  const [d, p] = A.railSessions([drafted, plain], {}, 76);
+  assert.deepEqual([d.draft, p.draft], [true, false]);
+  assert.equal(d.tip, `${A.sessionLine(drafted, {}).tip}, draft`);
+  assert.equal(d.tip, "cao-draft: done, draft");
+  assert.equal(p.tip, A.sessionLine(plain, {}).tip, "a session that is not a draft has the full row's tooltip");
+  assert.ok(!p.tip.includes("draft"));
 });
 
 test("Rail agents: the focused terminal's row is found with focusedRow, and no session, a gone session or a null gives no row", () => {

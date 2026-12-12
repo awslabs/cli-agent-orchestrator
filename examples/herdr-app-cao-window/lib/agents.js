@@ -304,14 +304,15 @@ export function railMarks(line, slots) {
   return slots >= 2 ? [extra, shape] : [line.extra ?? shape];
 }
 
-// The sessions as rail rows: {name, badge, marks, draft, tip}, in the order given. The badge and the tip are the full row's (sessionLine): the
-// letter on its colour and the name with the words of the state. `ctx` is sessionLine's {replied, colors}; `width` is the sidebar's.
+// The sessions as rail rows: {name, badge, marks, draft, tip}, in the order given. The badge is the full row's (sessionLine): the letter on its
+// colour. The tip is the full row's, the name with the words of the state, and for a recorded draft author session it ends in `, draft`,
+// because the rail has no room for the full row's "draft" tag. `ctx` is sessionLine's {replied, colors}; `width` is the sidebar's.
 // No filter chip, no header, no text and no "stuck?" hint: the status bar's counts are the filter's control, and the rail has no room for a word.
 export function railSessions(sessions, { replied = () => false, colors = null } = {}, width) {
   const slots = railMarkSlots(width);
   return (Array.isArray(sessions) ? sessions : []).map((session) => {
     const line = sessionLine(session, { replied, colors });
-    return { name: line.name, badge: line.badge, marks: railMarks(line, slots), draft: line.draft, tip: line.tip };
+    return { name: line.name, badge: line.badge, marks: railMarks(line, slots), draft: line.draft, tip: line.draft ? `${line.tip}, draft` : line.tip };
   });
 }
 
@@ -330,13 +331,15 @@ export function railNotices(texts) {
   return rows;
 }
 
-// The selected session's agents as rail rows, in the order of the tree (agentRows): {id, name, icon, shape, tip, term} each, the program's
-// logo and the status shape, nothing else. No block title, no pins and no indentation: the tree's depth is not drawn. The same
+// The selected session's agents as rail rows, in the order of the tree (agentRows): {id, name, icon, shape, label, tip, term} each, the
+// program's logo and the status shape. `label` is the full row's honesty label ("best guess" for a main agent that is only a guess, else null);
+// the rail cannot draw it, so a row that has one says it at the end of its tip. No block title, no pins and no indentation: the tree's depth
+// is not drawn. The same
 // inputs as agentRows (`ctx` is its {now, replied, local}), and no session lists no agent. The result has `rows` as agentRows' does, so
 // focusedRow works on it.
-// -> {rows: [{id, name, icon, shape, tip, term}]}
+// -> {rows: [{id, name, icon, shape, label, tip, term}]}
 export function railAgents(session, ctx = {}) {
-  return { rows: agentRows(session, [], ctx).rows.map((r) => ({ id: r.id, name: r.name, icon: r.icon, shape: r.shape, tip: r.tip, term: r.term })) };
+  return { rows: agentRows(session, [], ctx).rows.map((r) => ({ id: r.id, name: r.name, icon: r.icon, shape: r.shape, label: r.label, tip: r.label === null ? r.tip : `${r.tip}, ${r.label}`, term: r.term })) };
 }
 
 // ---------- selection and the Agents header ----------
