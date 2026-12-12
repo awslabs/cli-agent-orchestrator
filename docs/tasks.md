@@ -3,13 +3,18 @@
 Tasks are disabled by default. Set `tasks.enabled` to the JSON boolean `true` in
 `settings.json` and restart the MCP server to expose task tools. When disabled,
 the existing MCP descriptions and resolved configuration do not change; `/tasks`
-routes return 404.
+routes return 404. The CLI hides `cao task` while disabled. OpenAPI still
+describes the gated routes and optional `task_id` on terminal creation; providing
+that `task_id` while disabled returns 404. `init_db` creates the task tables even
+when the setting is off.
 
 Tasks start as `draft` and carry a short title, expected output, owner, working
 directory and dependencies. Approval freezes a validated check spec and SHA-256;
 the state becomes `waiting` until every dependency is done, otherwise `ready`.
 `assign` with `task_id` links a ready task to a worker and changes it to
-`assigned`. Ending the worker terminal returns it to `ready` once. A worker may
+`assigned`. Deleting the worker terminal row returns it to `ready` once; a provider
+crash that leaves the row in place keeps the task assigned until the row is deleted.
+A worker may
 report `working`, `blocked`, `needs_input`, or `reported_done`. The latter triggers
 an independent check; the worker's report is never proof. Only a passing check
 on an assigned task changes it to `done`. `fail` and `unknown` do not. `done` and
@@ -24,9 +29,13 @@ Checks can combine leaves with `{"all": [...]}` or `{"any": [...]}`, to a
 maximum depth of 3 and 16 leaves. `artifact_present@1` takes a relative `path`
 inside the working directory and optional `sha256` and `min_bytes`; symlink
 escapes are refused. `person_accepted@1` takes `who` and a short `ask`, and
-passes only after the host command `cao task accept TASK_ID` records that local
+passes only after the CLI command `cao task accept TASK_ID` records that local
 account. With auth off this is explicitly `advisory`, not a secure human
-identity assertion. Neither HTTP nor MCP accepts a task. `command_passes`,
+identity assertion. There is no HTTP route or MCP tool for acceptance, but any
+process of the same OS user, including an agent, can call the CLI and choose its
+own `who`. CLI write commands refuse `CAO_TERMINAL_ID` as an honest-mistake guard,
+not a security boundary: a process can unset it. #774 will bind actor identity.
+`command_passes`,
 Git and GitHub checks, scheduled rechecks, workflow-step checks, the Web UI and
 needs-you queue are deferred.
 
@@ -35,7 +44,10 @@ history until the shared event store from #1649 lands. A row update and its
 history entry commit in one transaction. `task_acceptances` records local
 account, channel and trust. No prompt body, worker reply or artifact content is
 stored in task history. The server resolves task actors from caller terminals
-using the same shared-bearer/same-user trust model as existing delegation.
+using the same shared-bearer/same-user trust model as existing delegation. HTTP
+`caller_id` is caller-supplied and checked only for a live terminal; before #774
+an adversarial local caller can claim another live terminal's ID. History also
+records `task.dependencies_changed`, `task.released` and `task.accepted`.
 Worker-offered evidence references are stored as SHA-256 and size metadata,
 not as raw worker text.
 

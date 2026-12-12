@@ -555,11 +555,18 @@ pub enum CommandId {
     /// `cao skills remove`
     SkillsRemove,
 
+    // `cao task *` (opt-in)
+    /// `cao task accept`
     TaskAccept,
+    /// `cao task approve`
     TaskApprove,
+    /// `cao task cancel`
     TaskCancel,
+    /// `cao task hold`
     TaskHold,
+    /// `cao task list`
     TaskList,
+    /// `cao task show`
     TaskShow,
 
     // `cao terminal *`

@@ -886,7 +886,8 @@ creates a draft with `title`, `expected_output`, `working_directory` and optiona
 `depends_on`. `GET /tasks/{task_id}` reads one. Owner-only routes are
 `POST /tasks/{task_id}/approve` (`check`, optional `version`),
 `/dependencies` (`depends_on`, optional `version`), `/check-change` (`check`),
-`/hold`, `/cancel` and `/evaluate`. Assignee-only `/status` takes
+`/hold` and `/cancel`. `/evaluate` allows either the owner or the assignee.
+Assignee-only `/status` takes
 `worker_status`, optional `evidence` and `version`. The `/hold`, `/cancel` and
 `/evaluate` routes take no state override; requests carrying `state` (including
 `done`) are rejected with 422. `POST /sessions/{name}/terminals` takes an
@@ -894,4 +895,9 @@ optional `task_id` in the JSON body;
 linking requires a ready task owned by its `caller_id`. Tools `task_create`,
 `task_get`, `task_report_status`, and optional `task_id` on `assign` appear only
 when enabled at MCP startup. There is intentionally no route or tool for
-acceptance or directly setting `done`; use `cao task accept` on the host.
+acceptance or directly setting `done`; use `cao task accept` from a local CLI.
+Task actors are taken from the HTTP `caller_id` query parameter and checked
+only for a live terminal, as with existing delegation. Until #774 binds the
+caller, an adversarial local caller may act as any live terminal. Task creation
+requires a workdir inside the creating terminal's workdir; `/` and the OS home
+directory are refused. A keyed assign retry returns the existing linked worker.
