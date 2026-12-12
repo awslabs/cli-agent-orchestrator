@@ -170,7 +170,7 @@ def test_the_distribution_test_name_matches_its_assertions():
         "seventyfive": 75,
         "seventysix": 76,
         "seventyseven": 77,
-            "seventynine": 79,
+        "seventynine": 79,
         "seventy": 70,
         "five": 5,
         "sixteen": 16,
