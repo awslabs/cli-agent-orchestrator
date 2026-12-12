@@ -78,7 +78,12 @@ from cli_agent_orchestrator.clients.database import (
     init_db,
     upsert_handoff_result,
 )
-from cli_agent_orchestrator.clients.schema_migrations import SchemaError
+from cli_agent_orchestrator.clients.schema_migrations import (
+    MigrationInterruptedError,
+    SchemaError,
+    SchemaRetryableError,
+    SchemaTooNewError,
+)
 from cli_agent_orchestrator.constants import (
     ALLOWED_HOSTS,
     API_BASE_URL,
@@ -2231,9 +2236,17 @@ app.add_middleware(
 @app.exception_handler(SchemaError)
 async def _schema_refused(request: Request, exc: SchemaError) -> JSONResponse:
     logger.error("schema refused %s %s: %s", request.method, request.url.path, exc)
-    return JSONResponse(
-        status_code=status.HTTP_503_SERVICE_UNAVAILABLE, content={"detail": str(exc)}
-    )
+    if isinstance(exc, SchemaRetryableError):
+        detail = "Database schema could not be checked; retry when SQLite is available (see docs/updating.md)."
+    elif isinstance(exc, MigrationInterruptedError):
+        detail = "Database migration is incomplete; retry after it finishes or restore a known-good backup (see docs/updating.md)."
+    elif isinstance(exc, SchemaTooNewError):
+        detail = "Database schema is newer or unknown; restart this process with the installed CAO (upgrade CAO if necessary); see docs/updating.md."
+    else:
+        detail = (
+            "Database schema is unrecognised; restore a known-good backup (see docs/updating.md)."
+        )
+    return JSONResponse(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, content={"detail": detail})
 
 
 @app.exception_handler(ServerHostCodeRefused)

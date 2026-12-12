@@ -37,6 +37,7 @@ if TYPE_CHECKING:  # avoid a runtime circular import (script_runner imports this
 
 from pydantic import ValidationError
 
+from cli_agent_orchestrator.clients.schema_migrations import SchemaError
 from cli_agent_orchestrator.constants import (
     WORKFLOW_DEFAULT_STEP_RETRIES,
     WORKFLOW_STEP_TIMEOUT,
@@ -1570,6 +1571,8 @@ def get_run_status(run_id: str) -> RunStatus:
         row = None
         try:
             row = workflow_journal.get_run(run_id)
+        except SchemaError:
+            raise
         except (
             Exception
         ) as e:  # noqa: BLE001 — journal read is best-effort on a status read (B4-RD-4)
@@ -1623,6 +1626,8 @@ def _rebuild_record_from_journal(run_id: str) -> Optional[RunRecord]:
     """
     try:
         row = workflow_journal.get_run(run_id)
+    except SchemaError:
+        raise
     except (
         Exception
     ) as e:  # noqa: BLE001 — journal read is best-effort; a missing/failed table degrades to "absent" (B4-RD-4), the caller raises KeyError -> 404

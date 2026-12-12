@@ -40,6 +40,7 @@ import sqlite3
 from dataclasses import dataclass
 from typing import Dict, List, Mapping, Optional, Sequence, Set, Tuple
 
+from cli_agent_orchestrator.clients.schema_migrations import SchemaRetryableError
 from cli_agent_orchestrator.services.workflow_errors import ReplayDivergenceError
 from cli_agent_orchestrator.utils.sqlite_connection import closing_transaction
 
@@ -1641,7 +1642,7 @@ def _is_terminal_run(run_id: str) -> bool:
                 "SELECT state FROM workflow_run WHERE run_id = ?",
                 (run_id,),
             ).fetchone()
-    except sqlite3.Error as e:
+    except (sqlite3.Error, SchemaRetryableError) as e:
         logger.debug(f"trailing-gap state read failed for run '{run_id}': {e}")
         return False
     return row is not None and str(row[0]) in _TERMINAL_RUN_STATES
@@ -1787,7 +1788,7 @@ def persisted_high_water(run_id: str) -> int:
                 (run_id,),
             ).fetchone()
         return int(row[0]) if row is not None else 0
-    except sqlite3.Error as e:
+    except (sqlite3.Error, SchemaRetryableError) as e:
         logger.debug(f"persisted_high_water read failed for run '{run_id}': {e}")
         return 0
 
@@ -1807,7 +1808,7 @@ def max_event_seq(run_id: str) -> int:
                 (run_id,),
             ).fetchone()
         return int(row[0]) if row is not None else 0
-    except sqlite3.Error as e:
+    except (sqlite3.Error, SchemaRetryableError) as e:
         logger.debug(f"max_event_seq read failed for run '{run_id}': {e}")
         return 0
 

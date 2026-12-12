@@ -175,6 +175,107 @@ def test_http_schema_refusal_reports_restart_advice(versioned_db):
     response = client.get("/workflows/runs/nope/plan")
     assert response.status_code == 503
     assert "restart this process" in response.json()["detail"]
+    assert str(versioned_db) not in response.json()["detail"]
+    assert "future-writer" not in response.json()["detail"]
+
+
+def test_cold_run_status_refuses_future_schema(versioned_db):
+    from fastapi.testclient import TestClient
+
+    from cli_agent_orchestrator.api.main import app
+
+    with sqlite3.connect(versioned_db) as connection:
+        connection.execute("CREATE TABLE workflow_run (run_id TEXT PRIMARY KEY)")
+        connection.execute("INSERT INTO workflow_run (run_id) VALUES ('cold-future')")
+    _stamp_future(versioned_db)
+    workflow_service.run_registry.pop("cold-future", None)
+    client = TestClient(app, base_url="http://localhost", raise_server_exceptions=False)
+    response = client.get("/workflows/runs/cold-future")
+    assert response.status_code == 503
+    assert "restart this process" in response.json()["detail"]
+
+
+def test_cold_run_status_rebuild_refuses_future_schema(monkeypatch):
+    calls = 0
+
+    def read_run(_run_id):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise sqlite3.OperationalError("transient failure")
+        raise schema_migrations.SchemaTooNewError("future schema")
+
+    monkeypatch.setattr(workflow_journal, "get_run", read_run)
+    workflow_service.run_registry.pop("cold-rebuild", None)
+    with pytest.raises(schema_migrations.SchemaTooNewError):
+        workflow_service.get_run_status("cold-rebuild")
+    assert calls == 2
+
+
+def test_cold_run_status_refuses_before_rebuild(monkeypatch):
+    def refuse(_run_id):
+        raise schema_migrations.SchemaTooNewError("future schema")
+
+    def absent(_run_id):
+        return None
+
+    monkeypatch.setattr(workflow_journal, "get_run", refuse)
+    monkeypatch.setattr(workflow_service, "_rebuild_record_from_journal", absent)
+    workflow_service.run_registry.pop("cold-first-read", None)
+    with pytest.raises(schema_migrations.SchemaTooNewError):
+        workflow_service.get_run_status("cold-first-read")
+
+
+@pytest.mark.parametrize(
+    "reader",
+    [
+        workflow_journal._is_terminal_run,
+        workflow_journal.persisted_high_water,
+        workflow_journal.max_event_seq,
+    ],
+)
+def test_best_effort_journal_read_degrades_retryable_but_refuses_too_new(monkeypatch, reader):
+    def fail_retryable():
+        raise schema_migrations.SchemaRetryableError("private.db: pid 42 phase migrate")
+
+    monkeypatch.setattr(workflow_journal, "_connect_event", fail_retryable)
+    assert reader("guard-test") in (0, False)
+
+    def fail_too_new():
+        raise schema_migrations.SchemaTooNewError("private.db: future-writer")
+
+    monkeypatch.setattr(workflow_journal, "_connect_event", fail_too_new)
+    with pytest.raises(schema_migrations.SchemaTooNewError):
+        reader("guard-test")
+
+
+@pytest.mark.parametrize(
+    "error,advice",
+    [
+        (schema_migrations.SchemaTooNewError, "restart this process"),
+        (schema_migrations.SchemaRetryableError, "retry"),
+    ],
+)
+def test_http_schema_refusal_hides_path_and_lock_holder(tmp_path, error, advice):
+    import asyncio
+
+    from fastapi import Request
+
+    from cli_agent_orchestrator.api.main import _schema_refused
+
+    request = Request(
+        {"type": "http", "method": "GET", "path": "/workflows/runs/guard-test", "headers": []}
+    )
+    database_path = tmp_path / "private.db"
+    response = asyncio.run(
+        _schema_refused(request, error(f"{database_path}: pid 42 phase migrate"))
+    )
+    detail = response.body.decode()
+    assert response.status_code == 503
+    assert advice in detail
+    assert str(database_path) not in detail
+    assert "pid 42" not in detail
+    assert "phase migrate" not in detail
 
 
 def test_memory_cli_maps_unreadable_database_to_click_error(tmp_path, monkeypatch):

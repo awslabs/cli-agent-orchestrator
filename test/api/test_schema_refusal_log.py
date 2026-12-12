@@ -18,8 +18,10 @@ def test_schema_handler_logs_refusal(versioned_db, monkeypatch, caplog):
         response = TestClient(main.app, base_url="http://localhost").get("/sessions")
     assert response.status_code == 503
     assert "restart this process" in response.json()["detail"]
+    assert str(versioned_db) not in response.json()["detail"]
     assert any(
         record.message.startswith("schema refused GET /sessions:")
-        and response.json()["detail"] in record.message
+        and str(versioned_db) in record.message
+        and "future-writer" in record.message
         for record in caplog.records
     )
