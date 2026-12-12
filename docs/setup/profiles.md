@@ -121,10 +121,13 @@ For a custom file, run
 `cao install ./my-reviewer.md --provider claude_code`, then
 `cao profile show ./my-reviewer.md`; check its `allowedTools` too. Repeat
 `cao install ... --provider <name>` **for each provider you actually use**;
-inspect only that provider's installed policy, especially for Kiro and
-OpenCode, whose native policy is written at install time. Copy the exact
-installed agent path from the `cao install` output and inspect **only** the
-policy-field counts and MCP server names:
+inspect only that provider's installed policy **if** the install output
+provides a provider-agent path, especially for Kiro and OpenCode, whose
+native policy is written at install time. A Claude Code install can print a
+context file **without** a provider-agent file; that context is not a policy
+file, so never print or substitute it here. When an agent file is reported,
+copy its exact path and inspect **only** the policy-field counts, wildcard
+presence and MCP server names:
 
 ```bash
 INSTALLED_AGENT_FILE='<exact provider agent file from the install output>'
@@ -151,10 +154,13 @@ print("mcpServers names:", sorted(servers) if isinstance(servers, dict) else [])
 PY
 ```
 
-**What you should see:** policy-field counts and MCP server names only, not
-profile content or keys. Never print the installed file whole: after step 5
-or an earlier install it may contain an expanded key. Never assume a launch
-override changes its installed policy.
+**What you should see:** for an install with a provider-agent file, policy
+field counts, wildcard presence and MCP server names only, not profile
+content or keys. For a Claude Code install with only a context file, skip
+this optional inspection and use the step 6 refusal to verify enforcement.
+Never print any installed file whole: after step 5 or an earlier install it
+may contain an expanded key. Never assume a launch override changes its
+installed policy.
 
 | Provider | Ordinary installed profile restriction |
 | --- | --- |
