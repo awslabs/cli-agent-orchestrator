@@ -105,6 +105,15 @@ def test_startup_sweep_releases_orphaned_assignee_once(tmp_path, monkeypatch):
         task["id"], actor="owner", check={"kind": "artifact_present@1", "path": "out"}
     )
     task_service.assign(task["id"], actor="owner", assignee="missing-worker")
+    live_task = task_service.create(
+        "live", "result", actor="owner", working_directory=str(tmp_path)
+    )
+    task_service.approve(
+        live_task["id"], actor="owner", check={"kind": "artifact_present@1", "path": "out"}
+    )
+    task_service.assign(live_task["id"], actor="owner", assignee="live-worker")
+    with closing_transaction(sqlite3.connect(constants.DATABASE_FILE)) as connection:
+        connection.execute("INSERT INTO terminals (id) VALUES (?)", ("live-worker",))
     monkeypatch.setattr(settings_service, "is_tasks_enabled", lambda: True)
     main._sweep_tasks_at_startup()
     ready = task_service.get(task["id"])
@@ -112,6 +121,8 @@ def test_startup_sweep_releases_orphaned_assignee_once(tmp_path, monkeypatch):
     assert ready["assignee"] is None
     main._sweep_tasks_at_startup()
     assert task_service.get(task["id"]) == ready
+    assert task_service.get(live_task["id"])["state"] == "assigned"
+    assert task_service.get(live_task["id"])["assignee"] == "live-worker"
 
 
 def test_done_and_person_acceptance_are_not_http_routes(tmp_path, monkeypatch):
@@ -309,6 +320,106 @@ def test_real_assign_route_replays_and_reclaims_failed_keyed_create(
     else:
         assert response.status_code == 403, response.text
         create.assert_not_called()
+
+
+@pytest.mark.parametrize("other_state", ["ready", "assigned"])
+def test_keyed_assign_cannot_reuse_worker_across_tasks(tmp_path, monkeypatch, other_state):
+    from cli_agent_orchestrator.models.terminal import Terminal
+    from cli_agent_orchestrator.services import task_service
+
+    monkeypatch.setattr(constants, "DATABASE_FILE", tmp_path / "tasks.db")
+    task_service.migrate()
+    owner = "abcd1234"
+
+    def ready_task(title):
+        task = task_service.create(title, "result", actor=owner, working_directory=str(tmp_path))
+        task_service.approve(
+            task["id"], actor=owner, check={"kind": "artifact_present@1", "path": "out"}
+        )
+        return task
+
+    first = ready_task("first")
+    other = ready_task("other")
+    if other_state == "assigned":
+        task_service.assign(other["id"], actor=owner, assignee="someone-else")
+    existing = Terminal(id="feed1234", name="existing", provider="kiro_cli", session_name="s")
+    fresh = Terminal(id="beef1234", name="fresh", provider="kiro_cli", session_name="s")
+    by_key = {}
+    created = []
+
+    async def create_terminal(**kwargs):
+        key = kwargs["idempotency_key"]
+        if key not in by_key:
+            by_key[key] = existing if not by_key else fresh
+            created.append(by_key[key].id)
+        return by_key[key]
+
+    delete = Mock()
+    monkeypatch.setattr(main.terminal_service, "create_terminal", create_terminal)
+    monkeypatch.setattr(main.terminal_service, "delete_terminal", delete)
+    monkeypatch.setattr(main, "get_plugin_registry", lambda request: None)
+    monkeypatch.setattr(settings_service, "is_tasks_enabled", lambda: True)
+    client = TestClient(main.app, base_url="http://localhost")
+
+    def assign(task_id):
+        return client.post(
+            "/sessions/s/terminals",
+            params={
+                "caller_id": owner,
+                "agent_profile": "developer",
+                "provider": "kiro_cli",
+                "idempotency_key": "same-key",
+            },
+            json={"task_id": task_id, "expect_callback": False},
+        )
+
+    first_response = assign(first["id"])
+    assert first_response.status_code == 201, first_response.text
+    second_response = assign(other["id"])
+    if other_state == "ready":
+        assert second_response.status_code == 201, second_response.text
+        assert task_service.get(other["id"])["assignee"] == fresh.id
+        assert created == [existing.id, fresh.id]
+        delete.assert_not_called()
+    else:
+        assert second_response.status_code == 409, second_response.text
+        assert task_service.get(other["id"])["assignee"] == "someone-else"
+        assert existing.id not in [call.args[0] for call in delete.call_args_list]
+    assert task_service.get(first["id"])["assignee"] == existing.id
+
+
+def test_keyed_assign_mismatched_replay_keeps_existing_worker(tmp_path, monkeypatch):
+    from cli_agent_orchestrator.models.terminal import Terminal
+    from cli_agent_orchestrator.services import task_service
+
+    monkeypatch.setattr(constants, "DATABASE_FILE", tmp_path / "tasks.db")
+    task_service.migrate()
+    owner = "abcd1234"
+    task = task_service.create("work", "result", actor=owner, working_directory=str(tmp_path))
+    task_service.approve(
+        task["id"], actor=owner, check={"kind": "artifact_present@1", "path": "out"}
+    )
+    task_service.assign(task["id"], actor=owner, assignee="different-worker")
+    replayed = Terminal(id="feed1234", name="existing", provider="kiro_cli", session_name="s")
+    delete = Mock()
+    monkeypatch.setattr(main.terminal_service, "create_terminal", AsyncMock(return_value=replayed))
+    monkeypatch.setattr(main.terminal_service, "last_create_was_replay", lambda: True)
+    monkeypatch.setattr(main.terminal_service, "delete_terminal", delete)
+    monkeypatch.setattr(main, "get_plugin_registry", lambda request: None)
+    monkeypatch.setattr(settings_service, "is_tasks_enabled", lambda: True)
+    response = TestClient(main.app, base_url="http://localhost").post(
+        "/sessions/s/terminals",
+        params={
+            "caller_id": owner,
+            "agent_profile": "developer",
+            "provider": "kiro_cli",
+            "idempotency_key": "retry",
+        },
+        json={"task_id": task["id"], "expect_callback": False},
+    )
+    assert response.status_code == 409, response.text
+    delete.assert_not_called()
+    assert task_service.get(task["id"])["assignee"] == "different-worker"
 
 
 @pytest.mark.parametrize("invalid_root", ["filesystem-root", "home", "outside"])
