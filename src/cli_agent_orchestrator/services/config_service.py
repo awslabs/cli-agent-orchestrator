@@ -109,6 +109,7 @@ class MemoryConfig(BaseModel):
     parser: MemoryParserConfig = Field(default_factory=MemoryParserConfig)
     relationships: RelationshipsConfig = Field(default_factory=RelationshipsConfig)
     supersede: SupersedeConfig = Field(default_factory=SupersedeConfig)
+    entities: dict[str, Any] = Field(default_factory=lambda: {"enabled": False, "aliases": {}})
     lifecycle: LifecycleConfig = Field(default_factory=LifecycleConfig)
     injection: InjectionConfig = Field(default_factory=InjectionConfig)
     ranking: RankingConfig = Field(default_factory=RankingConfig)
@@ -267,6 +268,7 @@ ENV_REGISTRY: Dict[str, Tuple[str, str, Any]] = {
     "CAO_MEMORY_NON_ACCESSING_INSPECTION": ("memory.non_accessing_inspection", "bool", True),
     "CAO_MEMORY_LIFECYCLE_ENABLED": ("memory.lifecycle.enabled", "bool", False),
     "CAO_MEMORY_SUPERSEDE_AUTO": ("memory.supersede.auto", "bool", False),
+    "CAO_MEMORY_ENTITIES_ENABLED": ("memory.entities.enabled", "bool", False),
     "CAO_MEMORY_RELATIONSHIPS_CONTENT_LINKS": (
         "memory.relationships.content_links",
         "bool",
@@ -534,6 +536,9 @@ def _get_owned_section(path: str, default: Any) -> Any:
             return settings_service.is_memory_content_links_enabled()
         if key == "supersede.auto":
             return settings_service.is_memory_auto_supersede_enabled()
+        if key == "entities.enabled":
+            entities = settings_service.get_memory_settings().get("entities", {})
+            return entities.get("enabled") is True if isinstance(entities, dict) else False
         if key == "ranking.default_sort":
             ranking = settings_service.get_memory_settings().get("ranking", {})
             return ranking.get("default_sort", default) if isinstance(ranking, dict) else default
@@ -585,6 +590,11 @@ def _get_value(path: str, default: Any = None, override: Optional[Any] = None) -
         from cli_agent_orchestrator.services import settings_service
 
         return settings_service.is_memory_auto_supersede_enabled()
+    if path == "memory.entities.enabled":
+        from cli_agent_orchestrator.services import settings_service
+
+        entities = settings_service.get_memory_settings().get("entities", {})
+        return entities.get("enabled") is True if isinstance(entities, dict) else False
     if path == "memory.vault" or path == "memory.vault.enabled":
         from cli_agent_orchestrator.services import settings_service
 
@@ -723,6 +733,7 @@ _ALL_PATHS = sorted(
         "memory.parser.lenient",
         "memory.relationships.content_links",
         "memory.supersede.auto",
+        "memory.entities.enabled",
         "memory.ranking.default_sort",
         "memory.vault",
         "terminal.keep_finished.enabled",
@@ -789,6 +800,8 @@ class ConfigService:
         """Assemble and validate the full typed config from resolved values."""
         from cli_agent_orchestrator.services import settings_service
 
+        entities = settings_service.get_memory_settings().get("entities", {})
+        entities = entities if isinstance(entities, dict) else {}
         return CAOConfig(
             agents=AgentsConfig(
                 dirs=_get_value("agents.dirs", default={}),
@@ -816,6 +829,7 @@ class ConfigService:
                     content_links=settings_service.is_memory_content_links_enabled()
                 ),
                 supersede=SupersedeConfig(auto=settings_service.is_memory_auto_supersede_enabled()),
+                entities={**entities, "enabled": entities.get("enabled") is True},
                 lifecycle=LifecycleConfig(enabled=settings_service.is_memory_lifecycle_enabled()),
                 injection=InjectionConfig(
                     **{

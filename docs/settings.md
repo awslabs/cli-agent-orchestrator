@@ -31,4 +31,9 @@ same-key replacements in append mode with version-pinned undo hints. Env overrid
 `CAO_MEMORY_SUPERSEDE_AUTO`. See
 [Automatic supersede and undo](memory.md#automatic-supersede-and-undo).
 
+`memory.entities.enabled` defaults to `false`; set it with
+`cao config set memory.entities.enabled true` (or `CAO_MEMORY_ENTITIES_ENABLED`).
+Edit the structured `memory.entities.aliases` mapping in `settings.json` and run
+`cao memory repair --apply` after changing it. See [memory_map](memory.md#memory_map-opt-in).
+
 `memory.non_accessing_inspection` defaults to `true`; see [Operator inspection](memory.md#non-accessing-operator-inspection). `CAO_MEMORY_NON_ACCESSING_INSPECTION` overrides the file value.

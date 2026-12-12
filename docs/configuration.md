@@ -241,6 +241,8 @@ Timeouts and buffer sizes used by the CAO runtime. All values have safe defaults
 | `ranking.default_sort` | `"recency"` | Default query recall ranking: `recency` preserves hybrid recall, while `bm25` opts into BM25-first results. No-query listings remain recency ordered. Nested under `memory.ranking`. |
 | `relationships.content_links` | `false` | Opt into parsing same-scope `[[wikilinks]]` and authored `## See Also` links into active `content_link` relationships during store and repair. Env override: `CAO_MEMORY_RELATIONSHIPS_CONTENT_LINKS`. Missing/cross-scope targets remain unlinked and lint-visible. Disabling affects future production only: `memory_related` still shows existing human, compiler, and content-link edges. |
 | `supersede.auto` | `false` | Opt into version-pinned same-key replacement reports in append mode; links never supersede. Env override: `CAO_MEMORY_SUPERSEDE_AUTO`. See [Automatic supersede and undo](memory.md#automatic-supersede-and-undo). |
+| `entities.enabled` | `false` | Opt into a native-note entity map and the `memory_map` MCP tool. Env override: `CAO_MEMORY_ENTITIES_ENABLED`. Restart the MCP server after changing this switch. See [Entity map](memory.md#memory_map-opt-in). |
+| `entities.aliases` | `{}` | Same-kind entity-ID aliases (for example, `{"host:workstation": "host:machine"}`); edit in `settings.json` and run `cao memory repair --apply` after changing aliases. |
 | `non_accessing_inspection` | `true` | CLI list/show and HTTP GET memory views skip access counters when on. MCP recall still counts; internal recall defaults to counting but accepts `record_access=false`. Env override: `CAO_MEMORY_NON_ACCESSING_INSPECTION`; read errors leave non-accessing inspection on. |
 | `explain_enabled` | `true` | On-demand `cao memory list --query Q --explain` diagnostic. Env override: `CAO_MEMORY_EXPLAIN_ENABLED` (env > file > default). Does not alter recall defaults or gate `sort_by="relevance"`. |
 | `flush_threshold` | `0.85` | Context-usage fraction that triggers a memory flush. |
@@ -564,6 +566,7 @@ Every `CAO_*` variable below maps 1:1 to a `settings.json` key and is resolved t
 | `CAO_MEMORY_ENABLED` | `memory.enabled` | bool |
 | `CAO_MEMORY_LIFECYCLE_ENABLED` | `memory.lifecycle.enabled` | bool |
 | `CAO_MEMORY_SUPERSEDE_AUTO` | `memory.supersede.auto` | bool |
+| `CAO_MEMORY_ENTITIES_ENABLED` | `memory.entities.enabled` | bool |
 | `CAO_MEMORY_RELATIONSHIPS_CONTENT_LINKS` | `memory.relationships.content_links` | bool |
 | `CAO_MEMORY_NON_ACCESSING_INSPECTION` | `memory.non_accessing_inspection` | bool |
 | `CAO_MEMORY_EXPLAIN_ENABLED` | `memory.explain_enabled` | bool |

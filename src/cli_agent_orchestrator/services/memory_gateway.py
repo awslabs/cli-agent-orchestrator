@@ -83,7 +83,9 @@ def _post(path: str, body: dict[str, Any]) -> dict[str, Any]:
                                 for item in partial["superseded"]
                             ]
                         raise partial_error
-        if path == "/internal/memory/related" and error.get("error_kind") in {
+        if path in {"/internal/memory/related", "/internal/memory/map"} and error.get(
+            "error_kind"
+        ) in {
             "not_found",
             "ambiguous_scope",
             "invalid_argument",
@@ -215,6 +217,35 @@ async def related_memory(
         if value is not None
     }
     return await asyncio.to_thread(_post, "/internal/memory/related", body)
+
+
+async def map_memory_entities(
+    *,
+    scope: Optional[str],
+    entity_id: Optional[str],
+    kind: Optional[str],
+    limit: int,
+    terminal_context: Optional[dict[str, Any]],
+) -> dict[str, Any]:
+    if not remote_memory_url():
+        return await MemoryService().entity_map(
+            scope=scope,
+            entity_id=entity_id,
+            kind=kind,
+            limit=limit,
+            terminal_context=terminal_context,
+        )
+    return await asyncio.to_thread(
+        _post,
+        "/internal/memory/map",
+        {
+            "scope": scope,
+            "entity_id": entity_id,
+            "kind": kind,
+            "limit": limit,
+            "terminal_context": terminal_context,
+        },
+    )
 
 
 async def restore_memory(

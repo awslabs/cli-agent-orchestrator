@@ -2202,6 +2202,51 @@ async def memory_related(
         return {"success": False, "error": str(e)}
 
 
+def _register_memory_map(function):
+    from cli_agent_orchestrator.services.memory_entities import configuration
+
+    try:
+        enabled, _ = configuration()
+    except ValueError:
+        enabled = False
+    return mcp.tool()(function) if enabled else function
+
+
+@_register_memory_map
+async def memory_map(
+    scope: Optional[str] = Field(default=None, description="Optional memory scope"),
+    entity_id: Optional[str] = Field(default=None, description="Optional entity identifier"),
+    kind: Optional[str] = Field(default=None, description="Optional entity kind"),
+    limit: int = Field(default=20, ge=1, le=100, description="Maximum returned entries"),
+) -> Dict[str, Any]:
+    """Show visible entity counts or bounded mentions; each mention's hook is its note key."""
+    from cli_agent_orchestrator.services.memory_entities import configuration
+    from cli_agent_orchestrator.services.memory_gateway import map_memory_entities
+    from cli_agent_orchestrator.services.settings_service import is_memory_enabled
+
+    if not is_memory_enabled():
+        return {"success": False, "disabled": True}
+    try:
+        enabled, _ = configuration()
+        if not enabled:
+            return {"success": False, "disabled": True}
+        return await map_memory_entities(
+            scope=scope,
+            entity_id=entity_id,
+            kind=kind,
+            limit=limit,
+            terminal_context=_get_terminal_context_from_env(),
+        )
+    except ValueError:
+        return {
+            "success": False,
+            "error_kind": "invalid_argument",
+            "error": "invalid memory map argument",
+        }
+    except Exception as exc:
+        return {"success": False, "error": str(exc)}
+
+
 def _register_memory_restore(function):
     from cli_agent_orchestrator.services.settings_service import is_memory_auto_supersede_enabled
 
