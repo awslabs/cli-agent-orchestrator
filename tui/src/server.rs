@@ -637,6 +637,8 @@ fn route(id: CommandId) -> Option<Route> {
         // them onto that route was a real error made twice during OQ-6 — route-name similarity
         // instead of behaviour, the same error class as the `--help` scraping this rewrite
         // removes.
+        CommandId::SetupList => None,
+        CommandId::SetupShow => None,
         CommandId::SkillsAdd => None,
         CommandId::SkillsList => None,
         CommandId::SkillsRemove => None,

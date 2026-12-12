@@ -11,6 +11,8 @@ A guide covers setup only. For what a feature is and how it behaves, it links th
 doc.
 
 - **Writing a guide?** Start from the [template](TEMPLATE.md), and add a row below.
+- **In the CLI?** Run `cao setup list`, then `cao setup show <feature>` to read a guide
+  shipped with your installed CAO build. These commands print only; they change nothing.
 - **Steps every guide shares** (back up settings, find the server's Python, check an add-on is
   in uv's receipt, restart and wait for health, reconnect MCP) are on one page:
   [Shared setup snippets](snippets.md).
