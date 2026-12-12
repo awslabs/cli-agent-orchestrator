@@ -1,5 +1,6 @@
 """Task HTTP routes cannot create done states or impersonate an assignee."""
 
+import inspect
 import json
 import sqlite3
 import sys
@@ -10,6 +11,7 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 from click.testing import CliRunner
 from fastapi.testclient import TestClient
+from starlette.routing import Mount
 
 from cli_agent_orchestrator import constants
 from cli_agent_orchestrator.api import main
@@ -26,6 +28,21 @@ def _task_history(task_id):
 
 def test_existing_terminal_create_body_carries_task_id():
     assert main.CreateTerminalBody(task_id="task-123").model_dump().get("task_id") == "task-123"
+
+
+def test_task_routes_precede_web_mount():
+    source = inspect.getsource(main)
+    assert source.index('@app.get("/tasks"') < source.index('app.mount("/", StaticFiles(')
+    web_mounts = [
+        index
+        for index, route in enumerate(main.app.routes)
+        if isinstance(route, Mount) and route.name == "web"
+    ]
+    assert (
+        not web_mounts
+        or max(index for index, route in enumerate(main.app.routes) if route.path == "/tasks")
+        < web_mounts[0]
+    )
 
 
 def test_existing_settings_default_is_off(monkeypatch):
@@ -286,7 +303,13 @@ def test_real_assign_route_replays_and_reclaims_failed_keyed_create(
     worker = Terminal(id="feed" + "1234", name="worker", provider="kiro_cli", session_name="s")
     create = AsyncMock(return_value=worker)
     delete = Mock()
-    monkeypatch.setattr(main.terminal_service, "create_terminal", create)
+
+    async def create_or_lookup(**kwargs):
+        if kwargs.get("lookup_only"):
+            return worker
+        return await create(**kwargs)
+
+    monkeypatch.setattr(main.terminal_service, "create_terminal", create_or_lookup)
     monkeypatch.setattr(main.terminal_service, "delete_terminal", delete)
     monkeypatch.setattr(
         main.terminal_service, "last_create_was_replay", lambda: scenario == "replay"
@@ -354,6 +377,12 @@ def test_keyed_assign_cannot_reuse_worker_across_tasks(tmp_path, monkeypatch, ot
 
     async def create_terminal(**kwargs):
         key = kwargs["idempotency_key"]
+        if kwargs.get("lookup_only"):
+            from cli_agent_orchestrator.services.terminal_service import IdempotencyKeyNotFound
+
+            if key not in by_key:
+                raise IdempotencyKeyNotFound(key)
+            return by_key[key]
         if key not in by_key:
             by_key[key] = existing if not by_key else fresh
             created.append(by_key[key].id)
@@ -389,6 +418,8 @@ def test_keyed_assign_cannot_reuse_worker_across_tasks(tmp_path, monkeypatch, ot
     else:
         assert second_response.status_code == 409, second_response.text
         assert task_service.get(other["id"])["assignee"] == "someone-else"
+        assert created == [existing.id]
+        assert delete.call_count == 0
         assert existing.id not in [call.args[0] for call in delete.call_args_list]
     assert task_service.get(first["id"])["assignee"] == existing.id
 
@@ -409,7 +440,8 @@ def test_keyed_assign_mismatched_replay_keeps_existing_worker(tmp_path, monkeypa
         id="existing-worker", name="existing", provider="kiro_cli", session_name="s"
     )
     delete = Mock()
-    monkeypatch.setattr(main.terminal_service, "create_terminal", AsyncMock(return_value=replayed))
+    lookup = AsyncMock(return_value=replayed)
+    monkeypatch.setattr(main.terminal_service, "create_terminal", lookup)
     monkeypatch.setattr(main.terminal_service, "last_create_was_replay", lambda: True)
     monkeypatch.setattr(main.terminal_service, "delete_terminal", delete)
     monkeypatch.setattr(main, "get_plugin_registry", lambda request: None)
@@ -425,6 +457,8 @@ def test_keyed_assign_mismatched_replay_keeps_existing_worker(tmp_path, monkeypa
         json={"task_id": task["id"], "expect_callback": False},
     )
     assert response.status_code == 409, response.text
+    lookup.assert_awaited_once()
+    assert lookup.await_args.kwargs["lookup_only"] is True
     delete.assert_not_called()
     assert task_service.get(task["id"])["assignee"] == "different-worker"
 

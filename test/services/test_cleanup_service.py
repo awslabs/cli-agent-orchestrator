@@ -21,7 +21,7 @@ from cli_agent_orchestrator.services.cleanup_service import (
 )
 
 
-def test_periodic_cleanup_retries_task_releases_only_when_enabled(monkeypatch, caplog):
+def test_startup_cleanup_retries_task_releases_only_when_enabled(monkeypatch, caplog):
     from cli_agent_orchestrator.services import cleanup_service, settings_service, task_service
 
     mock_session = MagicMock()
