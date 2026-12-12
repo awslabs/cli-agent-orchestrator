@@ -92,11 +92,16 @@ HC_SESSION=$CORE hc server stop \
 # The launcher is a convenience, so a file that is not the one install.sh wrote is left where it is, with a note, and the
 # uninstall goes on. install.sh's launcher carries this header line (bin/herdr-cao.in) as a whole line; a folder, a
 # symlink and a file without the line are never deleted. An edited launcher that still carries the line is removed.
+# A launcher written before the example moved to examples/ui/ carries the old path in that line, and is just as ours.
 LAUNCHER_MARK='# Written by examples/ui/herdr-app-cao-window/install.sh. Re-run the installer to change it.'
+LAUNCHER_MARK_BEFORE_MOVE='# Written by examples/herdr-app-cao-window/install.sh. Re-run the installer to change it.'
+carries_launcher_mark() {
+    grep -qxF -e "$LAUNCHER_MARK" -e "$LAUNCHER_MARK_BEFORE_MOVE" -- "$1" 2>/dev/null
+}
 if [ -L "$LAUNCHER" ]; then
     echo "uninstall: note: left $LAUNCHER in place: it is a symbolic link, not the launcher install.sh wrote" >&2
 elif [ -f "$LAUNCHER" ]; then
-    if grep -qxF -- "$LAUNCHER_MARK" "$LAUNCHER" 2>/dev/null; then
+    if carries_launcher_mark "$LAUNCHER"; then
         rm -f -- "$LAUNCHER"
     else
         echo "uninstall: note: left $LAUNCHER in place: it does not carry the header line install.sh writes, so it is not the launcher it wrote" >&2
@@ -112,7 +117,7 @@ fi
 for backup in "$BIN_DIR"/*; do
     case $backup in "$LAUNCHER".bak-*) ;; *) continue ;; esac
     [ -f "$backup" ] && [ ! -L "$backup" ] || continue
-    grep -qxF -- "$LAUNCHER_MARK" "$backup" 2>/dev/null || continue
+    carries_launcher_mark "$backup" || continue
     rm -f -- "$backup" && echo "uninstall: removed $backup"
 done
 # The app copy goes before the home does, so a failure leaves the manifest that names it and a rerun can finish. It is

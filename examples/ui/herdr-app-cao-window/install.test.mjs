@@ -2599,6 +2599,21 @@ test("uninstall removes the launcher the installer wrote even when the user adde
   assert.ok(!existsSync(w.launcher));
 });
 
+test("uninstall removes a launcher and its backup written before the example moved to examples/ui/", () => {
+  const before = MARKER.replace("examples/ui/herdr-app-cao-window/", "examples/herdr-app-cao-window/");
+  assert.notEqual(before, MARKER, "the marker names the example's path");
+  const w = world();
+  assert.equal(w.install(["--local"]).status, 0);
+  const text = readFileSync(w.launcher, "utf8").replace(MARKER, before);
+  writeFileSync(w.launcher, text);
+  const backup = `${w.launcher}.bak-1700000000`;
+  writeFileSync(backup, text);
+  const r = w.uninstall([]);
+  assert.equal(r.status, 0, r.text);
+  assert.ok(!existsSync(w.launcher), "the pre-move launcher was left behind");
+  assert.ok(!existsSync(backup), "the pre-move backup was left behind");
+});
+
 test("a symlink at the launcher path to a file that is not the launcher never costs that file, and the uninstall completes", () => {
   const target = join(mkTmp("cao-window-target-"), "notes.txt");
   writeFileSync(target, "precious");

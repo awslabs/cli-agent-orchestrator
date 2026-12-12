@@ -35,6 +35,7 @@ cao install examples/basics/model-mix/dev-sonnet.md
 cao install examples/basics/model-mix/dev-opus.md
 cao install examples/basics/model-mix/dev-kimi.md
 cao install examples/basics/model-mix/reviewer-opus.md
+cao install code_supervisor
 
 # 2. Start the server
 cao-server
@@ -42,7 +43,7 @@ cao-server
 # 3. Launch a supervisor and ask it to hand work to these workers by name,
 #    for example: "assign the refactor to dev-opus and the tests to dev-sonnet,
 #    then ask reviewer-opus to review both"
-cao launch --agents code_supervisor
+cao launch --agents code_supervisor --provider claude_code
 ```
 
 ## Clean up
