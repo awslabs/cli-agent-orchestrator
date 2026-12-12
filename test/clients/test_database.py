@@ -54,6 +54,29 @@ from cli_agent_orchestrator.models.inbox import MessageStatus
 from cli_agent_orchestrator.utils.sqlite_connection import closing_transaction
 
 
+@pytest.mark.parametrize("deletion", ["single", "bulk", "session"])
+def test_terminal_row_deletion_releases_linked_tasks_once(test_db, monkeypatch, deletion):
+    from cli_agent_orchestrator.services import settings_service, task_service
+
+    monkeypatch.setattr(db_mod, "SessionLocal", test_db)
+    monkeypatch.setattr(settings_service, "is_tasks_enabled", lambda: True)
+    calls = []
+    monkeypatch.setattr(task_service, "terminal_ended", lambda terminal_id: calls.append(terminal_id))
+    with test_db() as session:
+        session.add(TerminalModel(id="worker", tmux_session="session", tmux_window="window", provider="kiro_cli"))
+        session.commit()
+    if deletion == "single":
+        assert db_mod.delete_terminal("worker", end_reason="deleted")
+        assert not db_mod.delete_terminal("worker", end_reason="deleted")
+    elif deletion == "bulk":
+        assert db_mod.delete_terminals_by_ids(["worker"], end_reason="deleted") == 1
+        assert db_mod.delete_terminals_by_ids(["worker"], end_reason="deleted") == 0
+    else:
+        assert db_mod.delete_terminals_by_session("session", end_reason="deleted") == 1
+        assert db_mod.delete_terminals_by_session("session", end_reason="deleted") == 0
+    assert calls == ["worker"]
+
+
 def test_terminal_id_in_use_documents_nonexpiring_briefing_audit():
     doc = db_mod.terminal_id_in_use.__doc__
     assert "memory_briefing_records" in doc

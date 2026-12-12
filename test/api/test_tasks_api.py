@@ -45,6 +45,45 @@ def test_existing_terminal_end_calls_task_release_once(monkeypatch):
     assert calls == ["worker"]
 
 
+def test_terminal_release_failure_never_interrupts_teardown(monkeypatch):
+    monkeypatch.setattr(terminal_service, "db_delete_terminal", lambda *args, **kwargs: True)
+    monkeypatch.setattr(terminal_service, "_delete_deferred_failure_fallback", lambda *args: None)
+    monkeypatch.setattr(terminal_service, "_delete_deferred_init_complete_fallback", lambda *args: None)
+    monkeypatch.setattr(terminal_service, "close_open_edges_for_terminal", lambda *args: [])
+    monkeypatch.setattr(terminal_service, "_refresh_waiting_labels_of", lambda *args: None)
+    monkeypatch.setattr(terminal_service.ephemeral_service, "release", lambda *args: None)
+    monkeypatch.setattr(settings_service, "is_tasks_enabled", lambda: True)
+    from cli_agent_orchestrator.services import task_service
+
+    def fail_release(terminal_id):
+        raise RuntimeError("database unavailable")
+
+    monkeypatch.setattr(task_service, "terminal_ended", fail_release)
+    assert terminal_service.delete_terminal_row("worker", None, end_reason="deleted") is True
+
+
+def test_startup_sweep_releases_orphaned_assignee_once(tmp_path, monkeypatch):
+    import sqlite3
+
+    from cli_agent_orchestrator.services import task_service
+    from cli_agent_orchestrator.utils.sqlite_connection import closing_transaction
+
+    monkeypatch.setattr(constants, "DATABASE_FILE", tmp_path / "tasks.db")
+    task_service.migrate()
+    with closing_transaction(sqlite3.connect(constants.DATABASE_FILE)) as connection:
+        connection.execute("CREATE TABLE terminals (id TEXT PRIMARY KEY)")
+    task = task_service.create("work", "result", actor="owner", working_directory=str(tmp_path))
+    task_service.approve(task["id"], actor="owner", check={"kind": "artifact_present@1", "path": "out"})
+    task_service.assign(task["id"], actor="owner", assignee="missing-worker")
+    monkeypatch.setattr(settings_service, "is_tasks_enabled", lambda: True)
+    main._sweep_tasks_at_startup()
+    ready = task_service.get(task["id"])
+    assert ready["state"] == "ready"
+    assert ready["assignee"] is None
+    main._sweep_tasks_at_startup()
+    assert task_service.get(task["id"]) == ready
+
+
 def test_done_and_person_acceptance_are_not_http_routes(tmp_path, monkeypatch):
     monkeypatch.setattr(settings_service, "is_tasks_enabled", lambda: True)
     client = TestClient(main.app, base_url="http://localhost")
