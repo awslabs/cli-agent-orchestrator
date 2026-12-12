@@ -1,0 +1,196 @@
+---
+feature: workflows
+title: Set up a first workflow and approve its plan
+applies_to: cao workflow create, run, approve, result and setup list
+user_steps: [5]
+consent_before: [3, 5, 6]
+touches: [workflow spec, workflow approval, workflow run, local draft]
+undo: true
+---
+
+# Set up a first workflow: a runbook an agent can follow
+
+Ask your agent to "set up a two-step workflow for me" and follow along. For the
+workflow language and lifecycle, see [Workflows](../workflows.md).
+
+**Why a runbook.** The first run is *refused on purpose*; a changed profile, memory
+setting or working directory can change the plan; and a read-only reviewer asked to
+write can hang a whole step. A completed run retains its step output. By default the
+result endpoint is unauthenticated: do not put secrets in prompts or outputs, and ask
+the operator about server authentication before using sensitive data.
+
+## Before you start
+
+- Choose a provider that can run headlessly in your environment (for example
+  `claude_code`); do **not** choose Kiro until its workflow-step fix lands.
+- Follow [the provider setup guide](providers.md) first. Login and any provider
+  charges need the user's consent. For a no-login rehearsal only, use `mock_cli`
+  with the test fixture binary on `PATH`; its responses are synthetic.
+- Have a running server. If its origin or interpreter is uncertain, use
+  [Find the server's Python](snippets.md#find-the-servers-python) and stop if
+  the paths disagree. macOS and Linux only; otherwise stop and ask.
+
+### Rules for the agent
+
+Stop at the first failed check. Ask the user's OK before creating the spec,
+approving the plan or starting the approved run (steps 3, 5 and 6); approval
+itself is **only the user's action**. Never approve for them, retry an
+unapproved run in a loop, print credentials, or use `cao env list`. Keep the
+provider, profiles, settings and working directory unchanged between discovery
+and the approved run. Ask one question at a time.
+
+> **User step.** This marker hands the approval command to the user; wait for
+> them to confirm it completed.
+
+## The steps at a glance
+
+1. Pick the provider and working directory.
+2. Probe this CAO build.
+3. Create a two-step workflow from a local draft.
+4. Discover its plan identifier from the expected refusal.
+5. The user approves the reviewed plan.
+6. Run the same plan and inspect its retained result.
+7. Undo, if needed.
+
+## 1. Pick the provider and working directory
+
+Use a project directory the user chose, and keep using that **same** directory
+for both runs. Choose `claude_code` only if the provider is installed and the
+user has already logged in; substitute `mock_cli` for an offline rehearsal.
+
+```bash
+cao setup list
+cao profile show developer
+cao profile show reviewer
+```
+
+**What you should see:** `workflows` in the setup list and both profiles shown.
+The developer writes a note; the read-only reviewer **reads and returns** a
+critique, never writes a file. Stop if either profile is missing.
+
+## 2. Probe the build
+
+```bash
+cao workflow --help
+cao workflow create --help
+cao workflow run --help
+cao workflow approve --help
+cao workflow result --help
+```
+
+**What you should see:** all exit 0, and the help includes `--from-file`,
+`--run-id`, `--working-directory` and `--json` respectively. A version number
+alone does not establish these capabilities. Stop on any missing option.
+
+## 3. Create a draft
+
+With the user's OK, write `./first-workflow.py` in the chosen project directory.
+Select the already-prepared provider by replacing `claude_code` in *both* calls
+if needed. Never write directly into CAO's workflow store.
+
+```python
+from cao_workflow import run_step, emit_output
+
+note = run_step("claude_code", "developer", "Return a one-line hello note; do not edit files.")
+review = run_step("claude_code", "reviewer", f"Critique this note in one line without editing files: {note.output}")
+emit_output({"note": note.output, "review": review.output})
+```
+
+```bash
+cao workflow create first-workflow --from-file ./first-workflow.py
+```
+
+**What you should see:** a created workflow and its `content_hash`. If the
+name already exists, stop: `create` does not overwrite. Use a new name or
+review the existing spec with `cao workflow get first-workflow`; do not silently
+change a workflow the user might depend on.
+
+## 4. Discover the plan
+
+Use an unused run ID and the same absolute working directory in both runs.
+The command **must fail** the first time with a 403; do not mistake that for
+a provider login failure.
+
+```bash
+cao workflow run first-workflow --run-id first-workflow-1 --working-directory "$PWD" --json
+```
+
+**What you should see:** nonzero exit and JSON containing `"class":
+"approval_required"` and a nonempty `"plan_id"` beginning `plan-v`.
+The server's 403 body has `detail.kind=approval_required` and `detail.plan_id`;
+the CLI translates it to `class` and `plan_id`. Present the exact plan ID,
+draft, resolved profiles and intended work to the user. No run record is
+written for a refused start. If `class` is `plan_identity_unavailable`, there
+is **no** plan ID to approve: fix the reported freeze problem instead.
+
+## 5. The user approves
+
+> **User step.** After reviewing the draft, profiles, target directory and
+> provider, the user runs this at their own terminal (replace the placeholder
+> with the *exact* plan ID from step 4):
+>
+> ```bash
+> cao workflow approve 'plan-v:<exact-id-from-refusal>'
+> ```
+
+**What you should see:** `approved <plan_id>` (or `<plan_id> was already
+approved (no change)`). This needs the `cao:admin` scope when server auth is
+on. Approval is durable and cannot be revoked. Stop until the user confirms.
+
+## 6. Run and inspect
+
+With the user's OK, run **unchanged** inputs and working directory, then read
+the result from its retained record. Do not put secrets in the note.
+
+```bash
+cao workflow run first-workflow --run-id first-workflow-1 --working-directory "$PWD" --json
+cao workflow result first-workflow-1 --json
+```
+
+**What you should see:** a completed run and a retained result with two
+completed steps (`note` and `review`), their `output`, and the final emitted
+output. Match the visible run and the retained result before calling it done.
+If the run fails, use `cao workflow status first-workflow-1 --json` and inspect
+the result; never grant a new plan automatically.
+
+- `plan_inputs_changed` (HTTP 409) means the frozen plan inputs changed: inspect
+  the profile, settings and working folder; restore the agreed inputs or start
+  over with a new discovery and a **new** user approval.
+- `approval_required` (HTTP 403) after a change names a different plan. Stop
+  and repeat steps 4–5, rather than reusing the old approval.
+- If a read-only `reviewer` is told to write, change the prompt to ask for a
+  returned critique, not a file edit. A hung step is not proof of approval.
+
+## 7. Undo
+
+With the user's OK, remove the draft *only if it is the file from step 3*, and
+ask before deleting a workflow used by anybody else:
+
+```bash
+cao workflow delete first-workflow
+```
+
+**What you should see:** CAO asks for deletion confirmation. Approval and
+retained run records are **not** revoked by deleting the spec; there is no
+approval revocation command. Keep the run ID for audit and tell the user.
+
+## Symptom → fix
+
+| Symptom | Cause | Fix |
+| --- | --- | --- |
+| `approval_required`, 403 | First or changed plan | Give the user step 5, never approve on their behalf |
+| `plan_identity_unavailable`, 503 | No plan identity to approve | Fix the freeze failure; repeat step 4 |
+| `plan_inputs_changed`, 409 | Inputs changed since the freeze | Restore them or seek approval for the new plan |
+| A reviewer waits while asked to edit | Read-only profile lacks write | Use a read-and-return prompt in step 3 |
+
+## FAQ
+
+**Can the agent do the whole thing?** No: the approval is always the user's step.
+
+**What leaves this machine?** Prompts go to the chosen provider; run inputs and
+outputs are stored by CAO, and result reads are unauthenticated by default.
+
+## Report to the user
+
+Report the build probes, reviewed plan ID, user approval, run ID and result
+checks, plus any provider charges or unauthenticated-result warning.
