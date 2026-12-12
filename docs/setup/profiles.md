@@ -180,13 +180,13 @@ if the user's backend is different, do not run the example unchanged:
 
 ```bash
 cao config set terminal.backend tmux
-"$CAO_PY" -c '
+"$CAO_PY" - <<'EOF'
 from cli_agent_orchestrator.services.config_service import ConfigService
 from cli_agent_orchestrator.services.settings_service import _load_or_raise
 
 data = _load_or_raise()
 known = set(ConfigService.list_all())
-map_roots = {"agents.dirs", "agents.roles", "roles", "memory.vault", "memory.injection.budget_chars", "session_labels", "kiro", "ephemeral", "decisions", "model_tiers"}
+map_roots = {"agents.dirs", "agents.roles", "roles", "memory.vault", "memory.injection.budget_chars", "session_labels", "model_tiers", "decisions.deciders", "decisions.match.models"}
 
 def leaf_paths(value, prefix=""):
     if prefix in map_roots:
@@ -200,7 +200,48 @@ def leaf_paths(value, prefix=""):
         yield prefix
 
 known.update(map_roots)
-known.update({"memory.learning_enabled", "memory.instruction_promotion_enabled", "workflow.require_approval", "agent_dirs", "disabled_agent_dirs", "extra_agent_dirs", "extra_skill_dirs"})
+known.update({
+    "kiro", "ephemeral", "ephemeral.provider_route", "decisions",
+    "decisions.points", "decisions.shadow", "decisions.match",
+})
+# Review settings_service.set_* writers and set_memory_setting's supported keys when extending this set.
+known.update({
+    "memory.enabled", "memory.explain_enabled", "memory.lifecycle.enabled",
+    "memory.injection.clear_on_empty", "memory.injection.v1_fixes",
+    "memory.injection.write_project_files", "memory.injection.mode",
+    "memory.injection.pinned_rules", "memory.injection.lessons",
+    "memory.ranking.default_sort", "memory.non_accessing_inspection",
+    "memory.parser.lenient", "memory.relationships.content_links",
+    "memory.supersede.auto", "memory.flush_threshold", "memory.lint_enabled",
+    "memory.learning_enabled", "memory.instruction_promotion_enabled",
+    "memory.workflow_journal_capture_output", "memory.workflow_journal_output_cap_bytes",
+    "memory.workflow_journal_retention_days", "memory.workflow_journal_retention_count",
+    "skills.projection_mode", "skills.extra_dirs", "agents.disabled_dirs",
+    "agents.extra_dirs", "workflow.require_approval", "server.max_terminals",
+    "agent_dirs", "disabled_agent_dirs", "extra_agent_dirs", "extra_skill_dirs",
+})
+known.update({
+    "kiro.v3_allow_unverified_versions", "kiro.v3_admission",
+    "ephemeral.child_may_delegate", "ephemeral.provider_route.equivalent",
+    "decisions.on_timeout_ms", "decisions.confidence_threshold",
+    "decisions.retention_days", "decisions.shadow.max_concurrent",
+    "decisions.shadow.max_pending", "decisions.shadow.timeout_ms",
+    "decisions.match.version", "decisions.match.long_context_tokens",
+    "decisions.match.ignore_features",
+})
+known.update(f"ephemeral.{key}" for key in (
+    "enabled", "allow_runtime_in_workflows", "allowed_providers",
+    "max_brief_bytes", "pending_ttl_seconds", "claim_lease_seconds",
+    "max_depth", "min_tier", "max_tier", "default_tier",
+    "min_effort", "max_effort", "default_effort", "max_live_per_session",
+    "launch_grace_seconds", "sweep_interval_seconds", "retention_days",
+))
+known.update(
+    f"decisions.points.{point}.{field}"
+    for point in ("model.route", "effort.route", "provider.route", "task.features")
+    for field in ("state", "decider")
+)
+known.add("decisions.points.model.route.exclude_profiles")
 unknown = sorted(path for path in leaf_paths(data) if path not in known)
 if unknown:
     print("unknown settings paths:", *unknown, sep="\n")
@@ -208,19 +249,23 @@ if unknown:
 if "terminal.backend" not in known or data.get("terminal", {}).get("backend") != "tmux":
     raise SystemExit("terminal.backend was not stored as expected")
 print("OK: known settings paths loaded, terminal.backend stored")
-'
+EOF
 ```
 
 **What you should see:** `"tmux"` and `OK: known settings paths loaded,
-terminal.backend stored`. In a *scratch HOME*, hand-write `terminal.bakend`
-and `memory.recal.enabled` into the scratch settings file; the check must
-list **both unknown paths** and exit nonzero. `cao config set` already rejects
-`memory.recal.enabled`, so it cannot plant that typo. Never plant typos on a
+terminal.backend stored`. In a *scratch HOME*, hand-write `terminal.bakend`,
+`memory.recal.enabled`, `decisions.enabeld` and `kiro.v3.alow_unverified`
+into the scratch settings file; the check must list **all four unknown paths**
+and exit nonzero. `cao config set` already rejects `memory.recal.enabled`,
+so it cannot plant that typo. Never plant typos on a
 real server. `_load_or_raise` is CAO's strict file loader; `list_all` is the
-resolved-key catalog, augmented with CAO's validated memory learning keys
-and other settings CAO writes. Named maps such as `session_labels.*`, `agents.roles.*` and
-`memory.vault.*` accept user-defined descendants. Report unknown paths to the
-user and stop; **never remove an unknown path on the user's behalf**. An
+resolved-key catalog, augmented with the supported keys of
+`settings_service.set_memory_setting` and its other `set_*` writers, plus
+documented operator-only keys. This is a curated check, not an exhaustive
+settings schema. Named maps such as `session_labels.*`, `agents.roles.*`,
+`memory.vault.*`, `model_tiers.*`, `decisions.deciders.*` and
+`decisions.match.models.*` accept user-defined descendants. Report unknown
+paths to the user and stop; **never remove an unknown path on the user's behalf**. An
 unrelated `max_recall_body_chars` diagnostic may appear on stderr; rely on
 the exit status and reported paths, and stop on any actual settings error.
 Checking the loaded file also prevents an environment override from
