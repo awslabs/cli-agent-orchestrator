@@ -47,7 +47,12 @@ def test_existing_handoff_table_gains_nullable_receipt(tmp_path, monkeypatch):
     with closing_transaction(sqlite3.connect(path)) as conn:
         columns = {row[1] for row in conn.execute("PRAGMA table_info(handoff_results)")}
         assert "memory_written" in columns
+        assert "memory_receipt_error" in columns
         assert conn.execute("SELECT memory_written FROM handoff_results").fetchone() == (None,)
+        assert conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='index' "
+            "AND name='ix_memory_write_events_terminal_id'"
+        ).fetchone() == ("ix_memory_write_events_terminal_id",)
 
 
 class TestUpsertHandoffResult:

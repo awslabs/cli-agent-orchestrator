@@ -29,6 +29,9 @@ class HandoffResult(BaseModel):
     memory_written: Optional[list[dict[str, str]]] = Field(
         default=None, exclude_if=lambda value: value is None
     )
+    memory_receipt_error: Optional[str] = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     terminal_id: Optional[str] = Field(None, description="The terminal ID used for the handoff")
     # Async-retrieval fields (issue #447). Present only when the transport timed
     # out before the result arrived — absent (None) on the normal synchronous path.

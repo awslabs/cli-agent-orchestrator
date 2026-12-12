@@ -70,6 +70,95 @@ def _patch_terminal_layer(
 
 
 class TestHappyPath:
+    def test_receipt_is_per_step_and_persisted_before_teardown(self, isolated_memory_db):
+        from cli_agent_orchestrator.services import memory_write_receipt, settings_service
+
+        worker_id = "abc12345"
+        memory_write_receipt.record_after_store(worker_id, "previous", "global", "created", None)
+        create, send, delete, get_output, exit_cli, get_wd, wait, status = _patch_terminal_layer()
+
+        def write_during_step(*args, **kwargs):
+            memory_write_receipt.record_after_store(worker_id, "current", "global", "created", None)
+            return True
+
+        with (
+            create,
+            send as send_input,
+            delete as delete_terminal,
+            get_output,
+            exit_cli,
+            wait,
+            status,
+            patch.object(settings_service, "is_memory_receipt_enabled", return_value=True),
+            patch(f"{_MODULE}.upsert_handoff_result") as persist,
+        ):
+            send_input.side_effect = write_during_step
+            result = asyncio.run(run_agent_step("kiro_cli", "dev", "x", job_id="job-one"))
+
+        assert result.memory_written == [{"key": "current", "scope": "global", "op": "created"}]
+        assert persist.call_args.kwargs["memory_written"] == result.memory_written
+        delete_terminal.assert_called_once()
+
+    def test_receipt_read_failure_does_not_lose_handoff(self, isolated_memory_db):
+        from cli_agent_orchestrator.services import memory_write_receipt, settings_service
+
+        create, send, delete, get_output, exit_cli, get_wd, wait, status = _patch_terminal_layer()
+        with (
+            create,
+            send,
+            delete as delete_terminal,
+            get_output,
+            exit_cli,
+            wait,
+            status,
+            patch.object(settings_service, "is_memory_receipt_enabled", return_value=True),
+            patch.object(memory_write_receipt, "read_receipt", side_effect=OSError("locked")),
+            patch(f"{_MODULE}.upsert_handoff_result") as persist,
+        ):
+            result = asyncio.run(run_agent_step("kiro_cli", "dev", "x", job_id="job-one"))
+
+        assert result.memory_written is None
+        assert result.memory_receipt_error == "memory_receipt_unavailable"
+        assert persist.call_args.kwargs["memory_receipt_error"] == "memory_receipt_unavailable"
+        persist.assert_called_once()
+        delete_terminal.assert_called_once()
+
+    def test_reused_terminal_receipt_is_only_current_step(self, isolated_memory_db):
+        from cli_agent_orchestrator.services import memory_write_receipt, settings_service
+
+        create, send, delete, get_output, exit_cli, get_wd, wait, status = _patch_terminal_layer()
+        writes = iter(("first-step", "second-step"))
+
+        def write_during_step(*args, **kwargs):
+            memory_write_receipt.record_after_store(
+                "reuse99", next(writes), "global", "created", None
+            )
+            return True
+
+        with (
+            create,
+            send as send_input,
+            delete as delete_terminal,
+            get_output,
+            exit_cli,
+            wait,
+            status,
+            patch.object(settings_service, "is_memory_receipt_enabled", return_value=True),
+            patch(
+                f"{_MODULE}.terminal_service.get_terminal_metadata",
+                return_value={"id": "reuse99", "provider": "kiro_cli", "engine": "v2"},
+            ),
+        ):
+            send_input.side_effect = write_during_step
+            first = asyncio.run(run_agent_step("kiro_cli", "dev", "x", reuse_terminal_id="reuse99"))
+            second = asyncio.run(
+                run_agent_step("kiro_cli", "dev", "y", reuse_terminal_id="reuse99")
+            )
+
+        assert [item["key"] for item in first.memory_written] == ["first-step"]
+        assert [item["key"] for item in second.memory_written] == ["second-step"]
+        delete_terminal.assert_not_called()
+
     def test_an_empty_frozen_block_is_passed_to_suppress_live_memory(self):
         create, send, delete, get_output, exit_cli, get_wd, wait, status = _patch_terminal_layer()
         with (

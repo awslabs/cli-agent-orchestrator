@@ -2002,6 +2002,7 @@ async def _run_step_and_build_result(
         output=output,
         memory_briefing=data.get("memory_briefing"),
         memory_written=data.get("memory_written"),
+        memory_receipt_error=data.get("memory_receipt_error"),
         terminal_id=terminal_id,
     )
 
@@ -3147,18 +3148,10 @@ def _assign_impl(
 
 
 # Implementation function for send_message
-def _append_memory_receipt(message: str, receipt: list[dict[str, str]]) -> str:
-    from cli_agent_orchestrator.services.memory_write_receipt import append_receipt_block
-
-    return append_receipt_block(message, receipt)
-
-
 def _send_message_impl(
     receiver_id: Optional[str],
     message: str,
     expect_reply: bool = False,
-    *,
-    server_receipt: bool = False,
 ) -> Dict[str, Any]:
     """Implementation of send_message logic."""
     try:
@@ -3258,13 +3251,6 @@ def _send_message_impl(
             )
 
         callback_url, callback_terminal_id = _callback_route()
-        if callback_url and receiver == callback_terminal_id and not server_receipt:
-            from cli_agent_orchestrator.services.settings_service import is_memory_receipt_enabled
-
-            if is_memory_receipt_enabled() and own_terminal_id:
-                from cli_agent_orchestrator.services.memory_write_receipt import read_receipt
-
-                message = _append_memory_receipt(message, read_receipt(own_terminal_id))
         return _send_to_inbox(receiver, message, expect_reply=expect_reply)
     except requests.HTTPError as exc:
         # e.g. the receiver terminal (a recorded caller included) was deleted

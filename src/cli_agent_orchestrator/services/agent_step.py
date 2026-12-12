@@ -780,6 +780,16 @@ async def run_agent_step(
 
     assert terminal_id is not None  # for type-checkers: set in both branches
 
+    from cli_agent_orchestrator.services.settings_service import is_memory_receipt_enabled
+
+    receipt_after_id = 0
+    if is_memory_receipt_enabled():
+        from cli_agent_orchestrator.clients.database import SessionLocal
+        from cli_agent_orchestrator.services.memory_write_receipt import latest_event_id
+
+        with SessionLocal() as receipt_db:
+            receipt_after_id = latest_event_id(receipt_db, terminal_id)
+
     # Send the prompt. send_input is synchronous tmux I/O (bracketed paste +
     # key sends); run it off the event loop so a slow tmux call cannot freeze
     # the whole server for other requests (same hazard as issue #382, which was
@@ -911,12 +921,21 @@ async def run_agent_step(
     # must not be able to lose it. Off the loop (sqlite I/O); best-effort — a
     # write failure must not turn a successful step into a reported failure.
     memory_written = None
-    from cli_agent_orchestrator.services.settings_service import is_memory_receipt_enabled
-
+    memory_receipt_error = None
     if is_memory_receipt_enabled():
+        from cli_agent_orchestrator.services.memory_gateway import remote_memory_url
         from cli_agent_orchestrator.services.memory_write_receipt import read_receipt
 
-        memory_written = await asyncio.to_thread(read_receipt, terminal_id)
+        try:
+            if remote_memory_url():
+                memory_receipt_error = "memory_receipt_unavailable"
+            else:
+                memory_written = await asyncio.to_thread(
+                    read_receipt, terminal_id, receipt_after_id
+                )
+        except Exception:
+            logger.warning("run_agent_step: memory_receipt_unavailable for %s", terminal_id)
+            memory_receipt_error = "memory_receipt_unavailable"
     if job_id:
         try:
             await asyncio.to_thread(
@@ -926,6 +945,7 @@ async def run_agent_step(
                 terminal_id=terminal_id,
                 last_message=last_message,
                 memory_written=memory_written,
+                memory_receipt_error=memory_receipt_error,
             )
         except Exception:  # noqa: BLE001 — persistence is best-effort; step already succeeded
             # Prefix only, never the whole id -- job_id is the sole retrieval
@@ -965,6 +985,7 @@ async def run_agent_step(
         torn_down=torn_down,
         memory_briefing=memory_briefing,
         memory_written=memory_written,
+        memory_receipt_error=memory_receipt_error,
     )
 
 

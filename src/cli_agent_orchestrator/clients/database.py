@@ -441,6 +441,7 @@ class DelegationEdgeModel(Base):
     delivered_at = Column(UTCDateTime, nullable=True)
     closed_at = Column(UTCDateTime, nullable=True)
     reply_message_id = Column(Integer, nullable=True)  # reply stored, not yet delivered
+    receipt_after_id = Column(Integer, nullable=False, default=0, server_default="0")
 
 
 class DecisionRecordModel(Base):
@@ -1311,6 +1312,7 @@ class HandoffResultModel(Base):
     last_message = Column(Text, nullable=True)
     error_message = Column(Text, nullable=True)
     memory_written = Column(Text, nullable=True)
+    memory_receipt_error = Column(String, nullable=True)
     created_at = Column(DateTime(timezone=True), default=_utcnow)
     updated_at = Column(DateTime(timezone=True), default=_utcnow, onupdate=_utcnow)
 
@@ -1436,19 +1438,46 @@ def init_db() -> None:
     # Appended LAST (reply-delivery-failure). Three additive columns on inbox and
     # delegation_edges, no backfill, so registry order is immaterial here too.
     _migrate_delivery_failure_columns()
-    _migrate_handoff_memory_written()
+    # Appended LAST (#1329). Nullable handoff receipt and id-fenced delegation receipts.
+    _migrate_memory_receipts()
 
 
-def _migrate_handoff_memory_written() -> None:
-    """Add the optional frozen receipt to older durable handoff rows."""
+def _migrate_memory_receipts() -> None:
+    """Add the optional frozen receipt and delegation id fence to older rows."""
     import sqlite3
 
     from cli_agent_orchestrator.constants import DATABASE_FILE
 
-    with closing_transaction(sqlite3.connect(str(DATABASE_FILE))) as conn:
-        columns = {row[1] for row in conn.execute("PRAGMA table_info(handoff_results)")}
-        if "memory_written" not in columns:
-            conn.execute("ALTER TABLE handoff_results ADD COLUMN memory_written TEXT")
+    try:
+        with closing_transaction(sqlite3.connect(str(DATABASE_FILE))) as conn:
+            conn.execute(
+                "CREATE TABLE IF NOT EXISTS memory_write_events ("
+                "id INTEGER PRIMARY KEY AUTOINCREMENT, terminal_id TEXT NOT NULL, "
+                "key TEXT NOT NULL, scope TEXT NOT NULL, op TEXT NOT NULL, "
+                "undo TEXT, created_at DATETIME NOT NULL)"
+            )
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS ix_memory_write_events_terminal_id "
+                "ON memory_write_events (terminal_id)"
+            )
+            for table, column, definition in (
+                ("handoff_results", "memory_written", "TEXT"),
+                ("handoff_results", "memory_receipt_error", "TEXT"),
+                ("delegation_edges", "receipt_after_id", "INTEGER NOT NULL DEFAULT 0"),
+            ):
+                columns = {row[1] for row in conn.execute(f"PRAGMA table_info({table})")}
+                if columns and column not in columns:
+                    try:
+                        conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {definition}")
+                    except sqlite3.OperationalError as exc:
+                        if "duplicate column" not in str(exc).lower():
+                            raise
+    except sqlite3.OperationalError as exc:
+        logger.warning("Memory receipt migration deferred: %s", type(exc).__name__)
+
+
+def _migrate_handoff_memory_written() -> None:
+    _migrate_memory_receipts()
 
 
 def _restrict_db_file_permissions() -> None:
@@ -4119,22 +4148,36 @@ def create_inbox_message(
             raise ValueError(f"Terminal '{receiver_id}' not found")
         from cli_agent_orchestrator.services.settings_service import is_memory_receipt_enabled
 
-        if is_memory_receipt_enabled() and (
-            db.query(DelegationEdgeModel.id)
-            .filter(
-                DelegationEdgeModel.worker_id == sender_id,
-                DelegationEdgeModel.caller_id == receiver_id,
-                DelegationEdgeModel.state == EdgeState.OPEN.value,
-            )
-            .first()
-            and db.query(TerminalModel.id).filter(TerminalModel.id == sender_id).first()
-        ):
+        if is_memory_receipt_enabled():
+            from cli_agent_orchestrator.services.memory_gateway import remote_memory_url
             from cli_agent_orchestrator.services.memory_write_receipt import (
                 append_receipt_block,
+                append_unavailable,
+                neutralize_receipt_delimiters,
                 receipt_in_session,
             )
 
-            message = append_receipt_block(message, receipt_in_session(db, sender_id))
+            message = neutralize_receipt_delimiters(message)
+            edge = (
+                db.query(DelegationEdgeModel)
+                .filter(
+                    DelegationEdgeModel.worker_id == sender_id,
+                    DelegationEdgeModel.caller_id == receiver_id,
+                    DelegationEdgeModel.state == EdgeState.OPEN.value,
+                    DelegationEdgeModel.source == EdgeSource.ASSIGN.value,
+                )
+                .first()
+            )
+            worker = db.query(TerminalModel).filter(TerminalModel.id == sender_id).first()
+            if remote_memory_url() or worker is None:
+                message = append_unavailable(message)
+            elif edge is not None and worker.caller_id == receiver_id:
+                try:
+                    message = append_receipt_block(
+                        message, receipt_in_session(db, sender_id, edge.receipt_after_id)
+                    )
+                except Exception:
+                    message = append_unavailable(message)
         inbox_msg = InboxModel(
             sender_id=sender_id,
             receiver_id=receiver_id,
@@ -4313,6 +4356,7 @@ def upsert_handoff_result(
     last_message: Optional[str] = None,
     error_message: Optional[str] = None,
     memory_written: Optional[List[Dict[str, str]]] = None,
+    memory_receipt_error: Optional[str] = None,
 ) -> None:
     """Create or update the durable record for a handoff step (issue #447).
 
@@ -4346,6 +4390,7 @@ def upsert_handoff_result(
                 last_message=last_message,
                 error_message=error_message,
                 memory_written=_json.dumps(memory_written) if memory_written is not None else None,
+                memory_receipt_error=memory_receipt_error,
                 created_at=now,
                 updated_at=now,
             )
@@ -4360,6 +4405,8 @@ def upsert_handoff_result(
                 row.error_message = error_message
             if memory_written is not None:
                 row.memory_written = _json.dumps(memory_written)
+            if memory_receipt_error is not None:
+                row.memory_receipt_error = memory_receipt_error
             row.updated_at = now
         db.commit()
 
@@ -4381,6 +4428,8 @@ def get_handoff_result(job_id: str) -> Optional[dict]:
         }
         if row.memory_written is not None:
             result["memory_written"] = _json.loads(row.memory_written)
+        if row.memory_receipt_error is not None:
+            result["memory_receipt_error"] = row.memory_receipt_error
         return result
 
 
@@ -4393,6 +4442,17 @@ def delete_old_handoff_results(cutoff: datetime) -> int:
         deleted = (
             db.query(HandoffResultModel).filter(HandoffResultModel.created_at < cutoff).delete()
         )
+        db.query(MemoryWriteEventModel).filter(
+            MemoryWriteEventModel.created_at < cutoff,
+            ~exists().where(TerminalModel.id == MemoryWriteEventModel.terminal_id),
+            ~exists().where(
+                and_(
+                    DelegationEdgeModel.worker_id == MemoryWriteEventModel.terminal_id,
+                    DelegationEdgeModel.state == EdgeState.OPEN.value,
+                )
+            ),
+            ~exists().where(HandoffResultModel.terminal_id == MemoryWriteEventModel.terminal_id),
+        ).delete(synchronize_session=False)
         db.commit()
         return deleted
 
@@ -4476,6 +4536,8 @@ def create_delegation_edge(
 ) -> DelegationEdge:
     """Insert an OPEN, unarmed edge caller -> worker."""
     with SessionLocal() as db:
+        from cli_agent_orchestrator.services.memory_write_receipt import latest_event_id
+
         row = DelegationEdgeModel(
             caller_id=caller_id,
             worker_id=worker_id,
@@ -4489,6 +4551,8 @@ def create_delegation_edge(
         # reload after commit raised ObjectDeletedError in test runs and would
         # turn a stored edge into a failed create.
         db.flush()
+        if source == EdgeSource.ASSIGN:
+            row.receipt_after_id = latest_event_id(db, worker_id)
         edge = _edge_from_row(row)
         db.commit()
         return edge
@@ -4817,6 +4881,33 @@ def close_delegation_edge_with_message(
     ``is_system_notice`` marks the queued message as a notice CAO wrote.
     """
     with SessionLocal() as db:
+        from cli_agent_orchestrator.services.settings_service import is_memory_receipt_enabled
+
+        if is_memory_receipt_enabled():
+            from cli_agent_orchestrator.services.memory_write_receipt import (
+                append_receipt_block,
+                append_unavailable,
+                neutralize_receipt_delimiters,
+                receipt_in_session,
+            )
+
+            message = neutralize_receipt_delimiters(message)
+            edge = db.query(DelegationEdgeModel).filter(DelegationEdgeModel.id == edge_id).first()
+            worker = db.query(TerminalModel).filter(TerminalModel.id == sender_id).first()
+            if (
+                edge is not None
+                and edge.worker_id == sender_id
+                and edge.caller_id == receiver_id
+                and edge.source == EdgeSource.ASSIGN.value
+                and worker is not None
+                and worker.caller_id == receiver_id
+            ):
+                try:
+                    message = append_receipt_block(
+                        message, receipt_in_session(db, sender_id, edge.receipt_after_id)
+                    )
+                except Exception:
+                    message = append_unavailable(message)
         count = (
             db.query(DelegationEdgeModel)
             .filter(

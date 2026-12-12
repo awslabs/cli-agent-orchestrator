@@ -534,15 +534,6 @@ def evaluate_completion(terminal_id: str, registry: PluginRegistry | None = None
                 reply = build_auto_forward_message(terminal_id, profile, edge.reason, last)
             else:
                 reply = build_pickup_timeout_message(terminal_id, profile, waited, last)
-            from cli_agent_orchestrator.services.settings_service import is_memory_receipt_enabled
-
-            if is_memory_receipt_enabled():
-                from cli_agent_orchestrator.services.memory_write_receipt import (
-                    append_receipt_block,
-                    read_receipt,
-                )
-
-                reply = append_receipt_block(reply, read_receipt(terminal_id))
             return reply
 
         forwarded = [

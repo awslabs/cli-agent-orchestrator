@@ -1090,6 +1090,7 @@ class MemoryService:
         occurred_at: Optional[datetime] = None,
         *,
         auto_supersede: bool = True,
+        receipt_source_verified: bool = True,
         _restore_expected_content: Optional[str] = None,
         _allow_provider_import: bool = False,
     ) -> Memory:
@@ -1173,7 +1174,7 @@ class MemoryService:
                 )
 
                 source_id = (terminal_context or {}).get("terminal_id")
-                if source_id and is_memory_receipt_enabled():
+                if source_id and receipt_source_verified and is_memory_receipt_enabled():
                     from cli_agent_orchestrator.services.memory_write_receipt import (
                         record_after_store,
                     )
@@ -1505,7 +1506,7 @@ class MemoryService:
 
                 receipt_op = None
                 source_id = source_terminal_id_in_ctx
-                if source_id and is_memory_receipt_enabled():
+                if source_id and receipt_source_verified and is_memory_receipt_enabled():
                     receipt_op = (
                         "superseded" if superseded else "updated" if is_update else "created"
                     )

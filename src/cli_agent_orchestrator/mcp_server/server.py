@@ -339,9 +339,6 @@ if ENABLE_WORKING_DIRECTORY:
     ) -> HandoffResult:
         """Hand off a task to another agent via CAO terminal and wait for completion.
 
-        When memory.receipt.enabled is on, the result includes content-free
-        memory_written entries for successful stores by this worker.
-
         Optionally supply description: a short phrase for the operator identifying
         the child responsibility (64 Unicode code points, truncated on creation).
 
@@ -469,9 +466,6 @@ else:
     ) -> HandoffResult:
         """Hand off a task to another agent via CAO terminal and wait for completion.
 
-        When memory.receipt.enabled is on, the result includes content-free
-        memory_written entries for successful stores by this worker.
-
         Optionally supply description: a short phrase for the operator identifying
         the child responsibility (64 Unicode code points, truncated on creation).
 
@@ -572,10 +566,6 @@ Example message: "Analyze the logs. When done, send results back to terminal ee3
 - Directory must exist and be accessible"""
 
     desc += """
-When memory.receipt.enabled is on, the one existing supervisor-visible reply
-or auto-forward includes a server-generated, content-free memory_written block;
-the assignment response itself is sent before worker writes exist.
-
 
 ## Model
 
@@ -1026,11 +1016,7 @@ async def send_message(
 async def complete_assignment(
     message: str = Field(description="Final result to deliver to the assigning supervisor"),
 ) -> Dict[str, Any]:
-    """Deliver an elastic worker's final result, then release the worker itself.
-
-    With memory.receipt.enabled, return memory_written and append the content-free
-    server receipt to this one delivered result before releasing the worker.
-    """
+    """Deliver an elastic worker's final result, then release the worker itself."""
     worker_id = os.environ.get("CAO_ELASTIC_WORKER_ID", "").strip()
     broker_url = os.environ.get("CAO_ELASTIC_BROKER_URL", "").strip().rstrip("/")
     release_token = os.environ.get("CAO_ELASTIC_RELEASE_TOKEN", "").strip()
@@ -1040,34 +1026,10 @@ async def complete_assignment(
             "error": "complete_assignment is only available inside an elastic worker",
         }
 
-    receipt = None
     from cli_agent_orchestrator.services.settings_service import is_memory_receipt_enabled
 
-    if is_memory_receipt_enabled():
-        source_terminal_id = _current_terminal_id()
-        if not source_terminal_id:
-            return {"success": False, "error_kind": "memory_receipt_unavailable"}
-        try:
-            response = await asyncio.to_thread(
-                requests.post,
-                f"{API_BASE_URL}/internal/memory/write-receipt/{source_terminal_id}",
-                headers=mcp_utils._auth_headers() or None,
-                timeout=_mcp_timeout(),
-            )
-            response.raise_for_status()
-            receipt = response.json()["memory_written"]
-            if not isinstance(receipt, list):
-                raise ValueError("invalid memory receipt response")
-            from cli_agent_orchestrator.utils.orchestration import _append_memory_receipt
-
-            message = _append_memory_receipt(message, receipt)
-        except Exception:
-            return {"success": False, "error_kind": "memory_receipt_unavailable"}
-    delivered = (
-        _send_message_impl(None, message, server_receipt=True)
-        if receipt is not None
-        else _send_message_impl(None, message)
-    )
+    receipt_unavailable = is_memory_receipt_enabled()
+    delivered = _send_message_impl(None, message)
     if delivered.get("delivery") == "uncertain":
         # The result may already be with the supervisor: releasing would end the
         # worker on a result nobody saw, and a blind resend could deliver it twice.
@@ -1104,7 +1066,7 @@ async def complete_assignment(
         "delivered": delivered,
         "worker_id": worker_id,
         "release_scheduled": True,
-        **({"memory_written": receipt} if receipt is not None else {}),
+        **({"error_kind": "memory_receipt_unavailable"} if receipt_unavailable else {}),
     }
 
 
@@ -1293,8 +1255,7 @@ def get_handoff_result(
     Returns:
         Dict with ``success``, ``state`` ("running"|"completed"|"error"),
         ``terminal_id``, ``last_message`` (populated when completed), and
-        ``error_message`` (populated when errored), plus opt-in ``memory_written``
-        on completed results. ``success=False`` with a
+        ``error_message`` (populated when errored). ``success=False`` with a
         ``message`` when the job_id is unknown or the request failed.
     """
     # Direct (non-MCP) invocation gets pydantic's FieldInfo as the default rather
@@ -1324,6 +1285,11 @@ def get_handoff_result(
             "last_message": data.get("last_message"),
             "error_message": data.get("error_message"),
             **({"memory_written": data["memory_written"]} if "memory_written" in data else {}),
+            **(
+                {"memory_receipt_error": data["memory_receipt_error"]}
+                if "memory_receipt_error" in data
+                else {}
+            ),
         }
     except requests.HTTPError as e:
         if e.response is not None and e.response.status_code == 404:

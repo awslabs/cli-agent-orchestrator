@@ -903,6 +903,9 @@ class RunStepResponse(BaseModel):
     memory_written: Optional[list[dict[str, str]]] = Field(
         default=None, exclude_if=lambda value: value is None
     )
+    memory_receipt_error: Optional[str] = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     status: str
     torn_down: bool = Field(
         default=False,
@@ -7014,6 +7017,7 @@ async def run_step(
             torn_down=result.torn_down,
             memory_briefing=result.memory_briefing,
             memory_written=result.memory_written,
+            memory_receipt_error=result.memory_receipt_error,
             kept_until=keep_outcome.kept_until if keep_outcome.kept else None,
             keep_note=keep_outcome.note,
         )
@@ -12045,6 +12049,7 @@ async def internal_memory_store(
             memory_type=body.memory_type.value,
             key=body.key,
             tags=body.tags,
+            receipt_source_verified=False,
             terminal_context=(
                 body.terminal_context.model_dump(exclude_none=True)
                 if body.terminal_context
