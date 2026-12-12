@@ -94,6 +94,13 @@ def test_cao_fetch_history_returns_normalized_events() -> None:
     ]
 
 
+def test_cao_fetch_history_with_an_empty_kinds_filter_returns_nothing() -> None:
+    """``kinds=[]`` matched no event on the local ring; it must not become "no filter"."""
+
+    with patch.object(app_tools.requests, "get", side_effect=AssertionError("no request")):
+        assert app_tools._cao_fetch_history_impl(limit=10, kinds=[]) == {"events": []}
+
+
 @pytest.mark.parametrize("asked, sent", [(1000, 500), (500, 500), (7, 7), (0, 0), (-3, 0)])
 def test_cao_fetch_history_clamps_the_limit_to_the_route_bounds(asked: int, sent: int) -> None:
     """An oversized or negative limit keeps its old meaning instead of an HTTP 422."""

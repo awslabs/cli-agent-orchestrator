@@ -480,6 +480,32 @@ class TestCreateSession:
         assert response.status_code == 201
         assert mock_svc.create_session.call_args.kwargs["use_worktree"] is True
 
+    @pytest.mark.parametrize("length, status", [(64, 201), (65, 422)])
+    def test_create_session_caps_launched_from_terminal_id_at_64_chars(
+        self, client, length, status
+    ):
+        """Data Foundation P0: the lineage field is bounded, as docs/api.md says."""
+        mock_terminal = Terminal(
+            id="abcd1234",
+            name="test-window",
+            session_name="test-session",
+            provider="kiro_cli",
+            agent_profile="developer",
+        )
+        with patch("cli_agent_orchestrator.api.main.session_service") as mock_svc:
+            mock_svc.create_session = AsyncMock(return_value=mock_terminal)
+            response = client.post(
+                "/sessions",
+                params={"provider": "kiro_cli", "agent_profile": "developer"},
+                json={"launched_from_terminal_id": "t" * length},
+            )
+        assert response.status_code == status, response.text
+        if status == 201:
+            kwargs = mock_svc.create_session.call_args.kwargs
+            assert kwargs["launched_from_terminal_id"] == "t" * length
+        else:
+            mock_svc.create_session.assert_not_called()
+
     def test_create_session_worktree_error_maps_to_400(self, client):
         """A working_directory that isn't a git repo is a client-input
         problem, not a server crash -- mirrors POST

@@ -262,6 +262,10 @@ def _cao_fetch_history_impl(limit: int = 500, kinds: Optional[List[str]] = None)
     # clamp first so an oversized or negative limit keeps its old meaning ("all
     # there is" / nothing) instead of becoming an HTTP 422.
     params: Dict[str, Any] = {"limit": max(0, min(int(limit), _HISTORY_LIMIT_MAX))}
+    if kinds is not None and not kinds:
+        # An empty filter matched nothing on the local ring; the route reads an
+        # empty ``kinds`` as "no filter", so answer it here.
+        return {"events": []}
     if kinds:
         params["kinds"] = ",".join(kinds)
     payload = _get_json("/events/history", **params)

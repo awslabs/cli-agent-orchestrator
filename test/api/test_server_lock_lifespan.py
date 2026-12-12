@@ -13,6 +13,7 @@ import fcntl
 import json
 import os
 from contextlib import ExitStack
+from datetime import datetime, timezone
 from pathlib import Path
 from test.fixtures.app_state import app_state_items
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -147,7 +148,9 @@ async def test_lifespan_attaches_the_event_store_and_stops_its_sink_under_the_lo
     monkeypatch.setattr(server_lock, "SERVER_LOCK_FILE", lock_path)
     monkeypatch.setenv("CAO_EVENT_STORE_ENABLED", "true")
     stored = {"id": "pre-restart", "kind": "other", "terminal_id": None}
-    stored.update(session_name=None, timestamp="2026-12-12T00:00:00+00:00", detail={})
+    # Now, not a fixed date: the ring's 24-hour TTL would hide a stale row.
+    now = datetime.now(timezone.utc).isoformat()
+    stored.update(session_name=None, timestamp=now, detail={})
     monkeypatch.setattr(data_foundation, "load_recent_events", lambda since, limit: [stored])
     pruned: list = []
 

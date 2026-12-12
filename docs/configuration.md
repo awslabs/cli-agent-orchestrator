@@ -503,7 +503,7 @@ Lineage and the durable event store ([design](design/data-foundation-p0.md)).
 |---------|---------|--------------|
 | `events.enabled` | `false` | Mirrors the in-memory event log to the `events` SQLite table, so the AG-UI replay ring survives a server restart. Only `cao-server` reads or writes the table. Rows are metadata only: an agent UI intent keeps its component name on disk but not its `props`. Off: nothing is written and the ring starts empty after a restart. |
 | `events.retention_days` | `14` | Days stored events are kept. `0` keeps them forever. Pruned at startup and then hourly, also after the store is turned off. |
-| `spawn_edges.retention_days` | `90` | Days an ended launch's lineage row is kept. `0` keeps them forever. A live launch keeps its row. Pruned at startup. |
+| `spawn_edges.retention_days` | `90` | Days, counted from when a launch started, that its lineage row is kept once the launch has ended. `0` keeps them forever. A live launch keeps its row whatever its age, so a launch that ran longer than the window loses its row at the first prune after it ends. Pruned at startup. |
 
 `spawn_edges` rows are written on every launch, whatever `events.enabled` says. They hold ids, the spawn primitive, the parent or root reason and trace ids, never message content.
 

@@ -203,6 +203,13 @@ def _edge_of(terminal_id: str) -> Dict[str, Any]:
     return rows[0]
 
 
+def _event_now(event_id: str, terminal_id: str) -> Dict[str, Any]:
+    from datetime import datetime, timezone
+
+    stamp = datetime.now(timezone.utc).isoformat()
+    return {"id": event_id, "kind": "other", "terminal_id": terminal_id, "timestamp": stamp}
+
+
 async def _supervisor(replay) -> str:
     """A live supervisor terminal (row + launch record + root edge)."""
     # A wide supervisor, so a bounded child's ceiling check has nothing to refuse.
@@ -749,6 +756,8 @@ class TestResolution:
         old = _edge_of(sup)
         terminal_service._finalize_launch_best_effort(sup, end_reason="deleted")
         database.delete_terminal(sup, end_reason="deleted")
+        # The old launch's own teardown event lands after its row delete: it keeps its trace.
+        database.insert_events([_event_now("ev-old-kill", sup)])
         with (
             patch.object(terminal_service, "generate_terminal_id", return_value=sup),
             patch.object(database, "SpawnEdgeModel", side_effect=RuntimeError("edge down")),
@@ -759,6 +768,12 @@ class TestResolution:
         info = database.get_spawn_parent_info(sup)
         assert info.terminal_exists is True
         assert (info.launch_id, info.trace_id, info.span_id) == (None, None, None)
+        # An event of the new, unrecorded incarnation gets no trace of the old one.
+        database.insert_events([_event_now("ev-new", sup)])
+        with database.SessionLocal() as db:
+            traces = {r.id: (r.trace_id, r.span_id) for r in db.query(database.EventModel)}
+        assert traces["ev-old-kill"] == (old["trace_id"], old["span_id"])
+        assert traces["ev-new"] == (None, None)
         child = await replay({"new_session": True, "caller_id": sup, "spawn_primitive": "assign"})
         edge = _edge_of(child.id)
         assert edge["parent_terminal_id"] == sup

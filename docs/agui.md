@@ -424,6 +424,12 @@ data: {"type": "CUSTOM", "name": "cao.generative_ui",
 The `value` object is the same on the default stream, on the legacy framing and
 on the run plane.
 
+With the durable event store on (`data_foundation.events.enabled`), an intent
+replayed after a server restart (a `Last-Event-ID` from before it) was stored
+without its props: its `value` carries `"props": {}` and `"props_stored": false`.
+Treat such a frame as stripped history, not as an intent the agent sent with
+empty props. A live intent never carries `props_stored`.
+
 **Server-side validation** (`services/agui_stream.py`): the closed allow-list
 `GENERATIVE_UI_COMPONENTS = {approval_card, choice_prompt, diff_summary,
 progress, metric, agent_card}`; unknown components are refused (mapped to `RAW`
