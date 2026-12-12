@@ -304,7 +304,7 @@ For issues:
 
 To contribute Codex examples:
 1. Fork the repository
-2. Create new example in `examples/codex-*/`
+2. Create the new example in `examples/basics/<name>/`, with its own `README.md`
 3. Follow the established pattern
-4. Update documentation
+4. Add it to `examples/basics/README.md` and `examples/README.md`
 5. Submit a pull request
