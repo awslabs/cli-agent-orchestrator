@@ -1473,11 +1473,10 @@ def _migrate_memory_receipts() -> None:
                         if "duplicate column" not in str(exc).lower():
                             raise
     except sqlite3.OperationalError as exc:
-        logger.warning("Memory receipt migration deferred: %s", type(exc).__name__)
-
-
-def _migrate_handoff_memory_written() -> None:
-    _migrate_memory_receipts()
+        logger.error(
+            "Memory receipt migration failed (%s); delegation edge reads and receipt snapshots may fail",
+            type(exc).__name__,
+        )
 
 
 def _restrict_db_file_permissions() -> None:
@@ -4154,7 +4153,7 @@ def create_inbox_message(
                 append_receipt_block,
                 append_unavailable,
                 neutralize_receipt_delimiters,
-                receipt_in_session,
+                receipt_with_watermark_in_session,
             )
 
             message = neutralize_receipt_delimiters(message)
@@ -4169,14 +4168,18 @@ def create_inbox_message(
                 .first()
             )
             worker = db.query(TerminalModel).filter(TerminalModel.id == sender_id).first()
-            if remote_memory_url() or worker is None:
-                message = append_unavailable(message)
-            elif edge is not None and worker.caller_id == receiver_id:
+            if edge is not None and worker is not None and worker.caller_id == receiver_id:
                 try:
-                    message = append_receipt_block(
-                        message, receipt_in_session(db, sender_id, edge.receipt_after_id)
-                    )
+                    if remote_memory_url() or edge.receipt_after_id < 0:
+                        message = append_unavailable(message)
+                    else:
+                        receipt, last_id = receipt_with_watermark_in_session(
+                            db, sender_id, edge.receipt_after_id
+                        )
+                        message = append_receipt_block(message, receipt)
+                        edge.receipt_after_id = last_id
                 except Exception:
+                    db.rollback()
                     message = append_unavailable(message)
         inbox_msg = InboxModel(
             sender_id=sender_id,
@@ -4536,8 +4539,6 @@ def create_delegation_edge(
 ) -> DelegationEdge:
     """Insert an OPEN, unarmed edge caller -> worker."""
     with SessionLocal() as db:
-        from cli_agent_orchestrator.services.memory_write_receipt import latest_event_id
-
         row = DelegationEdgeModel(
             caller_id=caller_id,
             worker_id=worker_id,
@@ -4552,7 +4553,26 @@ def create_delegation_edge(
         # turn a stored edge into a failed create.
         db.flush()
         if source == EdgeSource.ASSIGN:
-            row.receipt_after_id = latest_event_id(db, worker_id)
+            from cli_agent_orchestrator.services.settings_service import is_memory_receipt_enabled
+
+            if is_memory_receipt_enabled():
+                from cli_agent_orchestrator.services.memory_write_receipt import latest_event_id
+
+                try:
+                    row.receipt_after_id = latest_event_id(db, worker_id)
+                except Exception:
+                    db.rollback()
+                    row = DelegationEdgeModel(
+                        caller_id=caller_id,
+                        worker_id=worker_id,
+                        source=source.value,
+                        state=EdgeState.OPEN.value,
+                        reason=reason.value,
+                        message_id=message_id,
+                    )
+                    db.add(row)
+                    db.flush()
+                    row.receipt_after_id = -1
         edge = _edge_from_row(row)
         db.commit()
         return edge
@@ -4884,11 +4904,12 @@ def close_delegation_edge_with_message(
         from cli_agent_orchestrator.services.settings_service import is_memory_receipt_enabled
 
         if is_memory_receipt_enabled():
+            from cli_agent_orchestrator.services.memory_gateway import remote_memory_url
             from cli_agent_orchestrator.services.memory_write_receipt import (
                 append_receipt_block,
                 append_unavailable,
                 neutralize_receipt_delimiters,
-                receipt_in_session,
+                receipt_with_watermark_in_session,
             )
 
             message = neutralize_receipt_delimiters(message)
@@ -4903,10 +4924,16 @@ def close_delegation_edge_with_message(
                 and worker.caller_id == receiver_id
             ):
                 try:
-                    message = append_receipt_block(
-                        message, receipt_in_session(db, sender_id, edge.receipt_after_id)
-                    )
+                    if remote_memory_url() or edge.receipt_after_id < 0:
+                        message = append_unavailable(message)
+                    else:
+                        receipt, last_id = receipt_with_watermark_in_session(
+                            db, sender_id, edge.receipt_after_id
+                        )
+                        message = append_receipt_block(message, receipt)
+                        edge.receipt_after_id = last_id
                 except Exception:
+                    db.rollback()
                     message = append_unavailable(message)
         count = (
             db.query(DelegationEdgeModel)

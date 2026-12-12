@@ -19,7 +19,7 @@ worker's identity and attach up to eight one-line reference hooks to its first
 message (`src/cli_agent_orchestrator/services/memory_briefing.py:239`).
 Opt-in `memory.receipt.enabled` persists content-free, per-worker write events;
 the local handoff result and the existing assign supervisor reply show
-delegation-fenced writes (`src/cli_agent_orchestrator/services/memory_write_receipt.py:43`).
+delegation-fenced writes (`src/cli_agent_orchestrator/services/memory_write_receipt.py:36`).
 Elastic and remote-owner results instead report `memory_receipt_unavailable`.
 
 ## How a user reaches it

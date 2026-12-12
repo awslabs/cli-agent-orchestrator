@@ -34,6 +34,13 @@ def read_receipt(terminal_id: str, after_id: int = 0) -> list[dict[str, str]]:
 
 
 def receipt_in_session(db, terminal_id: str, after_id: int = 0) -> list[dict[str, str]]:
+    receipt, _ = receipt_with_watermark_in_session(db, terminal_id, after_id)
+    return receipt
+
+
+def receipt_with_watermark_in_session(
+    db, terminal_id: str, after_id: int = 0
+) -> tuple[list[dict[str, str]], int]:
     rows = (
         db.query(database.MemoryWriteEventModel)
         .filter(database.MemoryWriteEventModel.terminal_id == terminal_id)
@@ -53,7 +60,7 @@ def receipt_in_session(db, terminal_id: str, after_id: int = 0) -> list[dict[str
     ]
     if len(rows) > RECEIPT_LIMIT:
         receipt.append({"truncated": "at least 1"})
-    return receipt
+    return receipt, rows[min(len(rows), RECEIPT_LIMIT) - 1].id if rows else after_id
 
 
 def latest_event_id(db, terminal_id: str) -> int:

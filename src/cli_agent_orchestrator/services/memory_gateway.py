@@ -17,7 +17,6 @@ from cli_agent_orchestrator.services.elastic_worker_gateway import (
 from cli_agent_orchestrator.services.memory_service import (
     ForgetResult,
     MemoryPartialWriteError,
-    MemoryReceiptPartialWriteError,
     MemoryService,
 )
 
@@ -55,22 +54,14 @@ def _post(path: str, body: dict[str, Any]) -> dict[str, Any]:
         except (TypeError, ValueError):
             raw_error = {}
         error: dict[str, Any] = raw_error if isinstance(raw_error, dict) else {}
-        if error.get("error_kind") in {
-            MemoryPartialWriteError.error_kind,
-            MemoryReceiptPartialWriteError.error_kind,
-        }:
+        if error.get("error_kind") == MemoryPartialWriteError.error_kind:
             partial = error.get("partial_write")
             if isinstance(partial, dict):
                 required = ("key", "scope", "file_path")
                 if all(isinstance(partial.get(field), str) for field in required):
                     scope_id = partial.get("scope_id")
                     if scope_id is None or isinstance(scope_id, str):
-                        error_type = (
-                            MemoryReceiptPartialWriteError
-                            if error.get("error_kind") == MemoryReceiptPartialWriteError.error_kind
-                            else MemoryPartialWriteError
-                        )
-                        partial_error = error_type(
+                        partial_error = MemoryPartialWriteError(
                             key=partial["key"],
                             scope=partial["scope"],
                             scope_id=scope_id,

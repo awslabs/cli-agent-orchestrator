@@ -70,6 +70,61 @@ def _patch_terminal_layer(
 
 
 class TestHappyPath:
+    def test_watermark_read_failure_preserves_step_and_teardown(self, isolated_memory_db):
+        from cli_agent_orchestrator.services import memory_write_receipt, settings_service
+
+        create, send, delete, get_output, exit_cli, get_wd, wait, status = _patch_terminal_layer()
+        with (
+            create,
+            send as send_input,
+            delete as delete_terminal,
+            get_output,
+            exit_cli,
+            wait,
+            status,
+            patch.object(settings_service, "is_memory_receipt_enabled", return_value=True),
+            patch.object(memory_write_receipt, "latest_event_id", side_effect=OSError("locked")),
+            patch(f"{_MODULE}.upsert_handoff_result") as persist,
+        ):
+            result = asyncio.run(run_agent_step("kiro_cli", "dev", "x", job_id="job-one"))
+        assert result.memory_receipt_error == "memory_receipt_unavailable"
+        send_input.assert_called_once()
+        delete_terminal.assert_called_once()
+        assert persist.call_args.kwargs["memory_receipt_error"] == "memory_receipt_unavailable"
+
+    def test_reuse_with_two_earlier_writes_reports_only_second_step(self, isolated_memory_db):
+        from cli_agent_orchestrator.services import memory_write_receipt, settings_service
+
+        create, send, delete, get_output, exit_cli, get_wd, wait, status = _patch_terminal_layer()
+        writes = iter((("earlier-one", "earlier-two"), ("current",)))
+
+        def write_during_step(*args, **kwargs):
+            for key in next(writes):
+                memory_write_receipt.record_after_store("reuse99", key, "global", "created", None)
+            return True
+
+        with (
+            create,
+            send as send_input,
+            delete,
+            get_output,
+            exit_cli,
+            wait,
+            status,
+            patch.object(settings_service, "is_memory_receipt_enabled", return_value=True),
+            patch(
+                f"{_MODULE}.terminal_service.get_terminal_metadata",
+                return_value={"id": "reuse99", "provider": "kiro_cli", "engine": "v2"},
+            ),
+        ):
+            send_input.side_effect = write_during_step
+            first = asyncio.run(run_agent_step("kiro_cli", "dev", "x", reuse_terminal_id="reuse99"))
+            second = asyncio.run(
+                run_agent_step("kiro_cli", "dev", "y", reuse_terminal_id="reuse99")
+            )
+        assert [item["key"] for item in first.memory_written] == ["earlier-one", "earlier-two"]
+        assert [item["key"] for item in second.memory_written] == ["current"]
+
     def test_receipt_is_per_step_and_persisted_before_teardown(self, isolated_memory_db):
         from cli_agent_orchestrator.services import memory_write_receipt, settings_service
 

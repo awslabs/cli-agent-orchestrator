@@ -531,10 +531,8 @@ def evaluate_completion(terminal_id: str, registry: PluginRegistry | None = None
 
         def text(edge: DelegationEdge) -> str:
             if waited is None:
-                reply = build_auto_forward_message(terminal_id, profile, edge.reason, last)
-            else:
-                reply = build_pickup_timeout_message(terminal_id, profile, waited, last)
-            return reply
+                return build_auto_forward_message(terminal_id, profile, edge.reason, last)
+            return build_pickup_timeout_message(terminal_id, profile, waited, last)
 
         forwarded = [
             edge

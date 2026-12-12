@@ -2043,8 +2043,9 @@ async def memory_store(
             "scope_id": e.scope_id,
             "file_path": e.file_path,
             "completed_phases": e.completed_phases,
-            "repair_command": e.repair_command,
         }
+        if e.repair_command:
+            partial_write["repair_command"] = e.repair_command
         if e.superseded:
             partial_write["superseded"] = [item.model_dump(mode="json") for item in e.superseded]
         return {
@@ -2261,8 +2262,9 @@ async def memory_restore(
             "scope_id": e.scope_id,
             "file_path": e.file_path,
             "completed_phases": e.completed_phases,
-            "repair_command": e.repair_command,
         }
+        if e.repair_command:
+            partial_write["repair_command"] = e.repair_command
         if e.reverse_undo is not None:
             partial_write["reverse_undo"] = e.reverse_undo
         return {

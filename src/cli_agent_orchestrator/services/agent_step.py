@@ -783,12 +783,16 @@ async def run_agent_step(
     from cli_agent_orchestrator.services.settings_service import is_memory_receipt_enabled
 
     receipt_after_id = 0
+    watermark_unavailable = False
     if is_memory_receipt_enabled():
         from cli_agent_orchestrator.clients.database import SessionLocal
         from cli_agent_orchestrator.services.memory_write_receipt import latest_event_id
 
-        with SessionLocal() as receipt_db:
-            receipt_after_id = latest_event_id(receipt_db, terminal_id)
+        try:
+            with SessionLocal() as receipt_db:
+                receipt_after_id = latest_event_id(receipt_db, terminal_id)
+        except Exception:
+            watermark_unavailable = True
 
     # Send the prompt. send_input is synchronous tmux I/O (bracketed paste +
     # key sends); run it off the event loop so a slow tmux call cannot freeze
@@ -927,7 +931,7 @@ async def run_agent_step(
         from cli_agent_orchestrator.services.memory_write_receipt import read_receipt
 
         try:
-            if remote_memory_url():
+            if remote_memory_url() or watermark_unavailable:
                 memory_receipt_error = "memory_receipt_unavailable"
             else:
                 memory_written = await asyncio.to_thread(

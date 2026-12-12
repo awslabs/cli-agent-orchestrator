@@ -299,9 +299,29 @@ class MemoryPartialWriteError(RuntimeError):
 
 
 class MemoryReceiptPartialWriteError(MemoryPartialWriteError):
-    """Wiki/index survived but the metadata and receipt transaction failed."""
+    """The note and projection survived, but the receipt insert failed."""
 
     error_kind = "memory_receipt_partial_write"
+
+    def __init__(
+        self,
+        *,
+        key: str,
+        scope: str,
+        scope_id: Optional[str],
+        file_path: str,
+        completed_phases: Optional[list[str]] = None,
+    ) -> None:
+        super().__init__(
+            key=key,
+            scope=scope,
+            scope_id=scope_id,
+            file_path=file_path,
+            completed_phases=completed_phases or ["vault", "projection"],
+        )
+        if completed_phases is None:
+            self.repair_command = ""
+            self.args = ("Receipt recording failed; the note is saved; do not retry.",)
 
 
 @dataclass(frozen=True)
@@ -1540,6 +1560,7 @@ class MemoryService:
                     scope=scope,
                     scope_id=scope_id,
                     file_path=str(wiki_path),
+                    **({"completed_phases": ["wiki", "index"]} if receipt_op else {}),
                 )
                 partial_error.superseded = superseded
                 raise partial_error from e
@@ -1713,6 +1734,7 @@ class MemoryService:
         terminal_context: Optional[dict] = None,
         version: Optional[str] = None,
         *,
+        receipt_source_verified: bool = True,
         _conflict_retries: int = 2,
     ) -> dict[str, Any]:
         """Undo an automatic supersede of a native note (#1335 change 5).
@@ -1868,6 +1890,7 @@ class MemoryService:
                 tags=metadata["tags"] if metadata else (header.group("tags") if header else ""),
                 terminal_context=terminal_context,
                 auto_supersede=False,
+                receipt_source_verified=receipt_source_verified,
                 _restore_expected_content=text,
             )
         except MemoryRestoreConflict:
@@ -1877,6 +1900,7 @@ class MemoryService:
                     scope=scope,
                     terminal_context=terminal_context,
                     version=version,
+                    receipt_source_verified=receipt_source_verified,
                     _conflict_retries=_conflict_retries - 1,
                 )
             return {

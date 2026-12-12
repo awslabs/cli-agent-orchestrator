@@ -11937,8 +11937,9 @@ def _memory_partial_write_response(error: Any, *, include_superseded: bool = Tru
         "scope_id": error.scope_id,
         "file_path": error.file_path,
         "completed_phases": error.completed_phases,
-        "repair_command": error.repair_command,
     }
+    if error.repair_command:
+        partial_write["repair_command"] = error.repair_command
     if include_superseded and error.superseded:
         partial_write["superseded"] = [item.model_dump(mode="json") for item in error.superseded]
     if error.reverse_undo is not None:
@@ -12017,20 +12018,6 @@ class InternalMemoryInjectionRequest(BaseModel):
     budget_chars: int = Field(default=3000, ge=0, le=20000)
     mode: str = Field(default="v1", pattern="^(v1|v2)$")
     task_description: str = Field(default="", max_length=1000)
-
-
-@app.post("/internal/memory/write-receipt/{terminal_id}")
-async def internal_memory_write_receipt(
-    terminal_id: TerminalId,
-    _scopes: List[str] = Depends(require_any_scope(SCOPE_ADMIN)),
-) -> Dict[str, Any]:
-    """Return a source-terminal-only receipt to a local, admin-scoped MCP client."""
-    from cli_agent_orchestrator.services.memory_write_receipt import read_receipt
-    from cli_agent_orchestrator.services.settings_service import is_memory_receipt_enabled
-
-    if not is_memory_receipt_enabled():
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Receipt disabled")
-    return {"memory_written": await asyncio.to_thread(read_receipt, terminal_id)}
 
 
 @app.post("/internal/memory/store")
@@ -12165,6 +12152,7 @@ async def internal_memory_restore(
                     if body.terminal_context
                     else None
                 ),
+                receipt_source_verified=False,
             ),
         )
     except PermissionError as error:
@@ -13008,6 +12996,7 @@ async def create_lesson_endpoint(
             key=body.key,
             tags=body.tags,
             terminal_context=lesson_context,
+            receipt_source_verified=False,
         )
     except MemoryPartialWriteError as error:
         return _memory_partial_write_response(error, include_superseded=False)

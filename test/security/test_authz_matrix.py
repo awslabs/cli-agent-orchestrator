@@ -60,7 +60,6 @@ WS_TERMINAL_NOT_FOUND = 4004  # after accept, from the stubbed lookup: every gat
 # deliberately narrower than its sibling workflow routes (see the comment on the
 # endpoint): an agent holding a write token must not be able to approve its own plan.
 ADMIN_ONLY = {
-    ("POST", "/internal/memory/write-receipt/{terminal_id}"),
     ("DELETE", "/sessions/{session_name}"),
     ("DELETE", "/terminals/{terminal_id}"),
     ("DELETE", "/flows/{name}"),

@@ -64,7 +64,8 @@ When a worker calls the existing `memory_store` tool, CAO persists a
 content-free event under that worker's terminal ID after the memory write. A
 delegation receipt includes only events with IDs newer than the delegation's
 opening fence; a reused terminal's handoff includes only its current step.
-At most 50 entries are shown, followed by a truncation marker if necessary.
+At most 50 entries are shown, followed by `{"truncated":"at least 1"}`
+if necessary; the marker does not include a total count.
 The successful `handoff` result and timed-out `get_handoff_result` retrieval
 carry `memory_written: [{"key": "...", "scope": "...", "op": "created"}]`;
 `op` may be `created`, `updated`, or `superseded`. A same-key supersede
@@ -75,15 +76,23 @@ Ordinary `assign` returns at launch, before any worker writes exist. Its
 supervisor instead sees the receipt in a server-generated `[CAO memory receipt]`
 block on the **existing** reply or auto-forward message only when the worker
 was created by that supervisor. A peer's `expect_reply` edge gets no receipt.
+Repeated replies while that edge is open report only new writes. Subsequent
+tasks sent with `send_message` and writes after the first reply closes the
+edge do not receive a receipt.
 CAO neutralizes lookalike delimiters in all inbox messages and notices; a
 worker's own reply cannot close the server block.
 Elastic completion and remote memory owners cannot currently produce a bound
 cross-node receipt: they report `memory_receipt_unavailable`, never an empty
-`memory_written` success. Completion still delivers and releases the worker;
+`memory_written` success. For remote-placed workers, `assign` and `assign_elastic`
+report `memory_receipt_error="memory_receipt_unavailable"` once at launch,
+not on unrelated inbox messages. A local remote-memory owner instead appends a
+bare `memory_receipt_unavailable` line to a receipt-eligible reply. Elastic
+`complete_assignment` returns `success: true` alongside
+`error_kind: "memory_receipt_unavailable"`; completion still delivers and releases the worker;
 the bound cross-node read remains out of scope. A local handoff whose receipt read
 fails returns `memory_receipt_error="memory_receipt_unavailable"` and preserves
-the result. The admin-scoped internal receipt endpoint is not called by
-`complete_assignment`, so an IdP write-only worker can still complete.
+the result. No admin-scoped receipt read is required by `complete_assignment`,
+so an IdP write-only worker can still complete.
 No second message or mid-task notice is sent, and disabling the setting leaves
 the original result shape intact. This switch never grants `memory_store` to a
 worker whose tool allowlist excludes it.
@@ -94,8 +103,11 @@ transaction fails, `memory_store` returns `success=false` with
 it does not falsely claim an empty successful receipt. A vault write whose
 receipt cannot be persisted returns the same outcome. Restore a superseded
 note with the existing `memory_restore` tool and its pinned `undo` hint.
-The remote `/internal/memory/store` route retains source provenance but does
-not record a receipt event for an unverified client-supplied terminal ID.
+The `/internal/memory/store`, `/internal/memory/restore`, and `/lessons` routes
+retain source provenance but do not record a receipt event for an unverified
+client-supplied terminal ID. If a vault note and its projection are saved but
+only receipt insertion fails, the writer sees completed phases `vault` and
+`projection`, plus "the note is saved; do not retry" rather than a repair hint.
 
 ## How It Works
 

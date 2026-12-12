@@ -2933,6 +2933,10 @@ def _assign_remote(
         "target_host": target_host,
         "message": _append_decision_note(message_text, notes),
     }
+    from cli_agent_orchestrator.services.settings_service import is_memory_receipt_enabled
+
+    if is_memory_receipt_enabled():
+        result["memory_receipt_error"] = "memory_receipt_unavailable"
     if session_name:
         result["session_name"] = session_name
         result["delete_url"] = delete_url
@@ -3149,9 +3153,7 @@ def _assign_impl(
 
 # Implementation function for send_message
 def _send_message_impl(
-    receiver_id: Optional[str],
-    message: str,
-    expect_reply: bool = False,
+    receiver_id: Optional[str], message: str, expect_reply: bool = False
 ) -> Dict[str, Any]:
     """Implementation of send_message logic."""
     try:
@@ -3250,7 +3252,6 @@ def _send_message_impl(
                 provider=lambda: _receiver_provider(receiver),
             )
 
-        callback_url, callback_terminal_id = _callback_route()
         return _send_to_inbox(receiver, message, expect_reply=expect_reply)
     except requests.HTTPError as exc:
         # e.g. the receiver terminal (a recorded caller included) was deleted

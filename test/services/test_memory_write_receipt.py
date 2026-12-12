@@ -113,6 +113,9 @@ def test_memory_store_surfaces_named_receipt_failure(receipt_enabled, monkeypatc
     assert result["success"] is False
     assert result["error_kind"] == "memory_receipt_partial_write"
     assert result["partial_write"]["key"] == "synthetic"
+    assert result["partial_write"]["completed_phases"] == ["vault", "projection"]
+    assert "repair_command" not in result["partial_write"]
+    assert "do not retry" in result["error"]
 
 
 def test_receipt_rolls_back_when_metadata_commit_fails(tmp_path, receipt_enabled, monkeypatch):
@@ -361,16 +364,6 @@ def test_handoff_result_builder_passes_receipt_and_failure_marker(receipt_enable
     assert unavailable.memory_written is None
 
 
-def test_internal_receipt_route_reads_only_requested_terminal(receipt_enabled):
-    from cli_agent_orchestrator.api.main import internal_memory_write_receipt
-    from cli_agent_orchestrator.services.memory_write_receipt import record_after_store
-
-    record_after_store("worker-one", "safe", "global", "created", None)
-    record_after_store("worker-two", "sibling", "global", "created", None)
-    result = asyncio.run(internal_memory_write_receipt("worker-one"))
-    assert result == {"memory_written": [{"key": "safe", "scope": "global", "op": "created"}]}
-
-
 def test_unbound_internal_store_cannot_spoof_receipt_source(receipt_enabled, monkeypatch, tmp_path):
     from cli_agent_orchestrator.api import main as api
     from cli_agent_orchestrator.services.memory_write_receipt import read_receipt
@@ -495,14 +488,14 @@ def test_two_database_remote_owner_never_claims_empty_success(receipt_enabled, m
     assert "memory_written: []" not in reply.message
 
 
-def test_elastic_lease_without_local_terminal_reports_unavailable(receipt_enabled):
+def test_elastic_lease_without_local_terminal_has_no_per_message_marker(receipt_enabled):
     from cli_agent_orchestrator.clients import database
     from cli_agent_orchestrator.services.memory_write_receipt import record_after_store
 
     database.create_terminal("supervisor", "team", "supervisor", "codex")
     record_after_store("lease-worker", "owner-event", "agent", "created", None)
     reply = database.create_inbox_message("pod-worker", "supervisor", "done")
-    assert "memory_receipt_unavailable" in reply.message
+    assert reply.message == "done"
     assert "owner-event" not in reply.message
     assert "memory_written: []" not in reply.message
 
@@ -553,12 +546,153 @@ def test_receipt_read_failure_still_delivers_reply(receipt_enabled, monkeypatch)
     database.create_terminal("worker-one", "team", "worker-one", "codex", caller_id="supervisor")
     database.create_delegation_edge("supervisor", "worker-one", EdgeSource.ASSIGN)
     monkeypatch.setattr(
-        memory_write_receipt, "receipt_in_session", Mock(side_effect=OSError("locked"))
+        memory_write_receipt,
+        "receipt_with_watermark_in_session",
+        Mock(side_effect=OSError("locked")),
     )
     reply = database.create_inbox_message("worker-one", "supervisor", "done")
     assert "done" in reply.message
     assert "memory_receipt_unavailable" in reply.message
     assert "memory_written: []" not in reply.message
+
+
+def test_unrelated_inbox_messages_remain_byte_identical(receipt_enabled, monkeypatch):
+    from cli_agent_orchestrator.clients import database
+    from cli_agent_orchestrator.models.delegation import EdgeSource
+
+    database.create_terminal("supervisor", "team", "supervisor", "codex")
+    database.create_terminal("worker-one", "team", "worker-one", "codex", caller_id="supervisor")
+    database.create_delegation_edge("supervisor", "worker-one", EdgeSource.ASSIGN)
+    for sender in ("ui", "cao-ops-mcp", "supervisor"):
+        assert (
+            database.create_inbox_message(sender, "worker-one", "next instruction").message
+            == "next instruction"
+        )
+    monkeypatch.setenv("CAO_MEMORY_API_URL", "http://remote-owner")
+    assert (
+        database.create_inbox_message("supervisor", "worker-one", "next instruction").message
+        == "next instruction"
+    )
+
+
+def test_remote_placed_without_local_edge_has_no_per_message_marker(receipt_enabled):
+    from cli_agent_orchestrator.clients import database
+
+    database.create_terminal("supervisor", "team", "supervisor", "codex")
+    assert database.create_inbox_message("remote-worker", "supervisor", "done").message == "done"
+
+
+def test_followup_send_message_edge_never_decorates(receipt_enabled):
+    from cli_agent_orchestrator.clients import database
+    from cli_agent_orchestrator.models.delegation import EdgeSource, EdgeState
+    from cli_agent_orchestrator.services.memory_write_receipt import record_after_store
+
+    database.create_terminal("supervisor", "team", "supervisor", "codex")
+    database.create_terminal("worker-one", "team", "worker-one", "codex", caller_id="supervisor")
+    edge = database.create_delegation_edge("supervisor", "worker-one", EdgeSource.SEND_MESSAGE)
+    record_after_store("worker-one", "private-key", "global", "created", None)
+    assert database.create_inbox_message("worker-one", "supervisor", "done").message == "done"
+    database.close_delegation_edge_with_message(
+        edge.id, EdgeState.AUTO_FORWARDED, "worker-one", "supervisor", "done"
+    )
+    assert all(
+        "private-key" not in message.message
+        for message in database.get_inbox_messages("supervisor")
+    )
+
+
+def test_repeated_open_edge_message_reports_only_new_writes(receipt_enabled):
+    from cli_agent_orchestrator.clients import database
+    from cli_agent_orchestrator.models.delegation import EdgeSource
+    from cli_agent_orchestrator.services.memory_write_receipt import record_after_store
+
+    database.create_terminal("supervisor", "team", "supervisor", "codex")
+    database.create_terminal("worker-one", "team", "worker-one", "codex", caller_id="supervisor")
+    database.create_delegation_edge("supervisor", "worker-one", EdgeSource.ASSIGN)
+    record_after_store("worker-one", "first", "global", "created", None)
+    assert (
+        "first" in database.create_inbox_message("worker-one", "supervisor", "first reply").message
+    )
+    record_after_store("worker-one", "second", "global", "created", None)
+    second = database.create_inbox_message("worker-one", "supervisor", "second reply").message
+    assert '"key":"second"' in second
+    assert '"key":"first"' not in second
+
+
+def test_edge_watermark_read_failure_is_unavailable(receipt_enabled, monkeypatch):
+    from cli_agent_orchestrator.clients import database
+    from cli_agent_orchestrator.models.delegation import EdgeSource
+    from cli_agent_orchestrator.services import memory_write_receipt
+
+    database.create_terminal("supervisor", "team", "supervisor", "codex")
+    database.create_terminal("worker-one", "team", "worker-one", "codex", caller_id="supervisor")
+    monkeypatch.setattr(
+        memory_write_receipt, "latest_event_id", Mock(side_effect=OSError("locked"))
+    )
+    database.create_delegation_edge("supervisor", "worker-one", EdgeSource.ASSIGN)
+    reply = database.create_inbox_message("worker-one", "supervisor", "done")
+    assert reply.message.endswith("memory_receipt_unavailable")
+
+
+def test_edge_does_not_read_watermark_when_disabled(monkeypatch):
+    from cli_agent_orchestrator.clients import database
+    from cli_agent_orchestrator.models.delegation import EdgeSource
+    from cli_agent_orchestrator.services import memory_write_receipt
+
+    monkeypatch.setattr(settings_service, "is_memory_receipt_enabled", lambda: False)
+    database.create_terminal("supervisor", "team", "supervisor", "codex")
+    database.create_terminal("worker-one", "team", "worker-one", "codex", caller_id="supervisor")
+    monkeypatch.setattr(
+        memory_write_receipt, "latest_event_id", Mock(side_effect=OSError("locked"))
+    )
+    database.create_delegation_edge("supervisor", "worker-one", EdgeSource.ASSIGN)
+
+
+def test_internal_restore_cannot_spoof_receipt_source(receipt_enabled, monkeypatch):
+    from unittest.mock import AsyncMock
+
+    from cli_agent_orchestrator.api import main as api
+
+    service = Mock()
+    service.restore = AsyncMock(return_value={"restored": True})
+    monkeypatch.setattr(api, "_get_memory_service", lambda: service)
+    request = api.InternalMemoryRestoreRequest(
+        key="synthetic",
+        scope="global",
+        terminal_context=api.InternalMemoryContext(terminal_id="victim"),
+    )
+    asyncio.run(api.internal_memory_restore(request, _scopes=["write"]))
+    assert service.restore.call_args.kwargs["receipt_source_verified"] is False
+
+
+def test_lesson_cannot_spoof_receipt_source(receipt_enabled, monkeypatch):
+    from unittest.mock import AsyncMock
+
+    from cli_agent_orchestrator.api import main as api
+
+    service = Mock(store=AsyncMock(return_value=Mock()))
+    monkeypatch.setattr(api, "_require_learning_enabled", lambda: None)
+    monkeypatch.setattr(
+        api, "get_terminal_metadata", lambda _: {"id": "victim", "agent_profile": "developer"}
+    )
+    monkeypatch.setattr(api, "_get_memory_service", lambda: service)
+    request = api.LessonCreateBody(
+        content="synthetic", target_agent_profile="developer", source_terminal_id="victim"
+    )
+    asyncio.run(api.create_lesson_endpoint(request, _scopes=["write"]))
+    assert service.store.call_args.kwargs["receipt_source_verified"] is False
+
+
+def test_receipt_only_partial_write_does_not_suggest_retry():
+    from cli_agent_orchestrator.services.memory_service import MemoryReceiptPartialWriteError
+
+    error = MemoryReceiptPartialWriteError(
+        key="safe", scope="global", scope_id=None, file_path="synthetic"
+    )
+    assert error.completed_phases == ["vault", "projection"]
+    assert "note is saved" in str(error)
+    assert "do not retry" in str(error)
+    assert "repair" not in str(error)
 
 
 def test_vault_receipt_and_partial_write(receipt_enabled, tmp_path, monkeypatch):
