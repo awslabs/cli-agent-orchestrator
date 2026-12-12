@@ -1,0 +1,135 @@
+"""Exhaustive state-machine refusals and transactional task history."""
+
+import sqlite3
+
+import pytest
+
+from cli_agent_orchestrator import constants
+from cli_agent_orchestrator.services import task_service
+
+
+CHECK = {"kind": "artifact_present@1", "path": "result.txt"}
+OTHER_CHECK = {"kind": "artifact_present@1", "path": "different.txt"}
+
+
+@pytest.fixture
+def task_home(tmp_path, monkeypatch):
+    monkeypatch.setattr(constants, "DATABASE_FILE", tmp_path / "tasks.db")
+    task_service.migrate()
+    return tmp_path
+
+
+def draft(task_home, depends_on=None):
+    return task_service.create(
+        "work", "result", actor="owner", working_directory=str(task_home), depends_on=depends_on
+    )
+
+
+def task_in_state(task_home, state):
+    parent = draft(task_home) if state == "waiting" else None
+    task = draft(task_home, depends_on=[parent["id"]] if parent else None)
+    if state != "draft":
+        task_service.approve(task["id"], actor="owner", check=CHECK)
+    if state in {"assigned", "done"}:
+        task_service.assign(task["id"], actor="owner", assignee="worker")
+    if state == "held":
+        task_service.hold(task["id"], actor="owner")
+    if state == "done":
+        (task_home / "result.txt").write_text("result")
+        task_service.evaluate(task["id"], actor="worker")
+    if state == "cancelled":
+        task_service.cancel(task["id"], actor="owner")
+    assert task_service.get(task["id"])["state"] == state
+    return task["id"]
+
+
+@pytest.mark.parametrize("state", ["draft", "waiting", "ready", "assigned", "held", "done", "cancelled"])
+@pytest.mark.parametrize("action", ["approve", "assign", "status", "evaluate", "hold", "cancel"])
+def test_every_disallowed_transition_preserves_row_and_history(task_home, state, action):
+    allowed = {
+        "approve": {"draft"},
+        "assign": {"ready"},
+        "status": {"assigned"},
+        "evaluate": {"assigned"},
+        "hold": {"draft", "waiting", "ready", "assigned"},
+        "cancel": {"draft", "waiting", "ready", "assigned", "held"},
+    }
+    if state in allowed[action]:
+        return
+    task_id = task_in_state(task_home, state)
+    before = task_service.get(task_id)
+    with sqlite3.connect(constants.DATABASE_FILE) as connection:
+        event_count = connection.execute(
+            "SELECT count(*) FROM task_events WHERE task_id=?", (task_id,)
+        ).fetchone()[0]
+    actions = {
+        "approve": lambda: task_service.approve(task_id, actor="owner", check=CHECK),
+        "assign": lambda: task_service.assign(task_id, actor="owner", assignee="worker"),
+        "status": lambda: task_service.report_status(
+            task_id, actor="worker", worker_status="reported_done"
+        ),
+        "evaluate": lambda: task_service.evaluate(task_id, actor="owner"),
+        "hold": lambda: task_service.hold(task_id, actor="owner"),
+        "cancel": lambda: task_service.cancel(task_id, actor="owner"),
+    }
+    with pytest.raises((ValueError, PermissionError)):
+        actions[action]()
+    assert task_service.get(task_id) == before
+    with sqlite3.connect(constants.DATABASE_FILE) as connection:
+        assert connection.execute(
+            "SELECT count(*) FROM task_events WHERE task_id=?", (task_id,)
+        ).fetchone()[0] == event_count
+
+
+def test_indirect_dependency_cycle_does_not_mutate_graph(task_home):
+    first = draft(task_home)
+    second = draft(task_home, [first["id"]])
+    third = draft(task_home, [second["id"]])
+    with pytest.raises(ValueError, match="cycle"):
+        task_service.change_dependencies(first["id"], actor="owner", depends_on=[third["id"]])
+    assert task_service.get(first["id"])["depends_on"] == []
+
+
+def test_approved_check_changes_only_by_request_event_and_never_mutates(task_home):
+    task_id = draft(task_home)["id"]
+    approved = task_service.approve(task_id, actor="owner", check=CHECK)
+    with pytest.raises(ValueError):
+        task_service.approve(task_id, actor="owner", check=OTHER_CHECK)
+    requested = task_service.request_check_change(task_id, actor="owner", check=OTHER_CHECK)
+    assert requested["done_check"] == approved["done_check"]
+    assert requested["check_hash"] == approved["check_hash"]
+    with sqlite3.connect(constants.DATABASE_FILE) as connection:
+        events = connection.execute(
+            "SELECT kind FROM task_events WHERE task_id=? ORDER BY rowid", (task_id,)
+        ).fetchall()
+    assert events[-1][0] == "task.check_change_requested"
+
+
+def test_history_write_failure_rolls_back_row_and_version(task_home, monkeypatch):
+    task_id = draft(task_home)["id"]
+    before = task_service.get(task_id)
+
+    def fail_history(*args, **kwargs):
+        raise sqlite3.OperationalError("history unavailable")
+
+    monkeypatch.setattr(task_service.task_events, "record", fail_history)
+    with pytest.raises(sqlite3.OperationalError, match="history unavailable"):
+        task_service.approve(task_id, actor="owner", check=CHECK)
+    assert task_service.get(task_id) == before
+
+
+def test_terminal_end_releases_assigned_task_once(task_home):
+    task_id = draft(task_home)["id"]
+    task_service.approve(task_id, actor="owner", check=CHECK)
+    task_service.assign(task_id, actor="owner", assignee="worker")
+    assert task_service.terminal_ended("worker") == 1
+    ready = task_service.get(task_id)
+    assert ready["state"] == "ready"
+    assert ready["assignee"] is None
+    assert task_service.terminal_ended("worker") == 0
+    assert task_service.get(task_id) == ready
+    with sqlite3.connect(constants.DATABASE_FILE) as connection:
+        assert connection.execute(
+            "SELECT count(*) FROM task_events WHERE task_id=? AND kind='task.released'",
+            (task_id,),
+        ).fetchone()[0] == 1
