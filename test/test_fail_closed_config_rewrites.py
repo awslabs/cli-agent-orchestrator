@@ -60,6 +60,13 @@ ALLOWLIST: Dict[str, str] = {
         "write when that read fails. _stored_spec returns None, not a default, and "
         "the spec file is write-once."
     ),
+    "cli_agent_orchestrator/services/ephemeral_service.py::create_ephemeral_agent": (
+        "installed_profile_exists() returns False if the installed profile store cannot "
+        "be read. This does not rewrite that store or any configuration: creation "
+        "writes only a fresh, exclusively created ephemeral profile and audit record. "
+        "Every settings read and ephemeral policy check is fail-closed, and a name "
+        "collision with an existing ephemeral profile is checked independently."
+    ),
     "cli_agent_orchestrator/api/main.py::_prepare_delegation": (
         "_recorded_tier() degrades an unreadable decision record to None by design "
         "(#1068), the same as an unwritten one: recheck_decided then reverse-maps the "

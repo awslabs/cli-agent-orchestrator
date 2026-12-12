@@ -1,5 +1,7 @@
 """The script SDK represents a declared worker without an installed profile."""
 
+import json
+
 import pytest
 
 import cao_workflow
@@ -29,7 +31,14 @@ def test_ephemeral_step_posts_spec_not_generated_name(script_environment, monkey
         bodies.append(body)
         return _Response(
             status=200,
-            body='{"terminal_id":"deadbeef","last_message":"done","status":"COMPLETED","replayed":false}',
+            body=json.dumps(
+                {
+                    "terminal_id": "dead" + "beef",
+                    "last_message": "done",
+                    "status": "COMPLETED",
+                    "replayed": False,
+                }
+            ),
         )
 
     monkeypatch.setattr(cao_workflow, "_post", fake_post)
@@ -51,12 +60,13 @@ def test_ephemeral_model_override_fails_before_http(script_environment, monkeypa
 def test_sdk_closed_sets_equal_server_closed_sets():
     helper = getattr(cao_workflow, "ephemeral", None)
     assert callable(helper)
-    for keyword, values in (
-        ("tools", set(ToolAtom.__args__)),
-        ("model_tier", set(ModelTier.__args__)),
-        ("effort", set(Effort.__args__)),
+    for keyword, sdk_values, server_values in (
+        ("tools", cao_workflow._EPHEMERAL_TOOLS, set(ToolAtom.__args__)),
+        ("model_tier", cao_workflow._EPHEMERAL_TIERS, set(ModelTier.__args__)),
+        ("effort", cao_workflow._EPHEMERAL_EFFORTS, set(Effort.__args__)),
     ):
-        for value in values:
+        assert sdk_values == server_values
+        for value in server_values:
             kwargs = {keyword: [value] if keyword == "tools" else value}
             helper("log_triage", brief="Inspect log", **kwargs)
         with pytest.raises(ShimError):

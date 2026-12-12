@@ -48,7 +48,8 @@ without line numbers; they are not attributed to that main commit.
 - **E2 (#1100)** shipped explicit/default model tier and effort without a decider.
   **E3 (#1091, #1103, #1622, #1630)** shipped lifecycle cleanup, band-list
   parity and the ephemeral marker. **E4 Part A (#1627)** shipped the default
-  refusal of runtime creation inside workflow steps; E4 Part B remains planned.
+  refusal of runtime creation inside workflow steps; E4 Part B is implemented
+  locally for review, with maintainer decisions still pending.
   **E5** model-tier auto (#1136) and effort auto (#1171) shipped; the remaining
   integration work is planned. The setting remains false by default; changing
   that default is a maintainer decision, not part of this plan.

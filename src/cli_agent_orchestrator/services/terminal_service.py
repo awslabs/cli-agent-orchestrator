@@ -3079,6 +3079,8 @@ async def _create_terminal_unguarded(
             sync_init_waiter = _SyncInitWaiter()
             _pending_sync_inits[terminal_id] = sync_init_waiter
         if source is agent_profiles.ProfileSource.EPHEMERAL:
+            from cli_agent_orchestrator.services.script_runner import script_step_of
+
             ephemeral_service.bind_ephemeral_agent(
                 agent_profile,
                 terminal_id,
@@ -3088,6 +3090,7 @@ async def _create_terminal_unguarded(
                 allowed_tools,
                 idempotency_key,
                 launched_provider=provider,
+                workflow_step=(script_step_of(env_vars) if env_vars is not None else None),
             )
             ephemeral_state.bound_terminal_id = terminal_id
 

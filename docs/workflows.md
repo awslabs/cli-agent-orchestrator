@@ -54,6 +54,25 @@ review = run_step("claude_code", "reviewer", f"Critique this note in one line: {
 emit_output({"note": note.output, "review": review.output})
 ```
 
+For a task-specific ephemeral worker, import `ephemeral` and pass its frozen
+declaration to `step` or `run_step` instead of an installed profile name:
+
+```python
+from cao_workflow import ephemeral, step
+
+worker = ephemeral("log_triage", brief="Read the logs; report failures.", tools=["fs_read"])
+report = step("claude_code", worker, "Check the build log.", recovery="idempotent")
+```
+
+This requires the operator to enable ephemeral agents; the workflow's declared
+tool ceiling defaults to `fs_read` and `fs_list`. A per-step `model=` override
+is rejected: use `model_tier=` on `ephemeral()` instead. The script source is
+part of plan approval, and the operator's `ephemeral` settings block and
+`model_tiers` table join plan-v2's profile-set identity **when either block is
+present**. With both absent, existing approvals remain valid. Changes to either
+present block require a new approval for new runs; resume keeps its frozen plan.
+See [ephemeral agents](ephemeral-agents.md#from-a-workflow-script).
+
 ```bash
 # create validates the draft, installs it under the name you give it, and prints the content_hash
 cao workflow create hello --from-file ./hello.py

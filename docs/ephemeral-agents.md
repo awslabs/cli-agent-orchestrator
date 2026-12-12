@@ -72,6 +72,35 @@ the create archive then records `runtime_unapproved: true` and the run and step 
 Any non-boolean value refuses creates, claims and launches with
 `policy_config_error:allow_runtime_in_workflows`.
 
+### From a workflow script
+
+A script may declare a short-lived worker before its step launches:
+
+```python
+from cao_workflow import ephemeral, step
+
+triage = ephemeral("log_triage", brief="Read build logs; identify failures.", tools=["fs_read"])
+result = step("claude_code", triage, "Summarize the failures.", recovery="idempotent")
+```
+
+This path requires `ephemeral.enabled: true` and a **live script-tier step**; it is
+separate from an agent inside a step calling `create_ephemeral_agent`, which the
+operator setting `allow_runtime_in_workflows` still refuses by default. The
+server creates and claims the declared profile as one in-process operation only
+when the step actually executes. A replay returns the stored result without
+checking current ephemeral policy or creating a name. The spec and normalized
+brief are part of the step fingerprint; changing the brief diverges on resume,
+while CRLF versus LF does not. The generated name is not part of that identity.
+
+The default `ephemeral.workflow_tool_ceiling` is `['fs_read', 'fs_list']`.
+Requested tools must fit within it and, when the run-step carries `caller_id`,
+within that terminal's effective allowlist. Step declarations do not implicitly
+grant `@cao-mcp-server`. An `auto` tier or effort uses the operator's fallback;
+in shadow/on mode it is recorded as `out_of_scope` without consulting a decider.
+The helper `ephemeral_service.validate_static_specs(source)` inspects literal
+declarations without executing them, and marks computed arguments for runtime
+validation. Invalid policy returns a 400 `ephemeral_policy` detail before launch.
+
 ### Workflow-step refusal limits
 
 This detector is advisory, not an authorization boundary: it checks live in-process
@@ -684,6 +713,7 @@ Create has these refusals too:
 | 400 | `creator_unresolved` | the calling terminal can't be resolved (not registered, unreadable tools or unknown provider) |
 | 400 | `max_depth_exceeded` | an ephemeral agent tried to create one |
 | 400 | `runtime_ephemeral_disabled_in_workflows` | the creator is a recorded running workflow step and operator opt-in is off |
+| 400 | `agent_spec_requires_script_step`, `model_override_not_allowed` | a declared script spec has no live step, or carries a per-call model instead of a tier |
 | 400 | `brief_too_large` | the normalized brief exceeds `ephemeral.max_brief_bytes` |
 | 400 | `secret_detected` | the brief, description or purpose looks like it holds a credential |
 | 409 | `max_live_exceeded` | the session is at `ephemeral.max_live_per_session` |

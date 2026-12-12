@@ -461,6 +461,7 @@ async def run_agent_step(
     caller_ceiling: Optional[list[str]] = None,
     keep_on_success: Optional[Callable[[str], bool]] = None,
     memory_pack: Optional[dict[str, Any]] = None,
+    fingerprint_agent: Optional[str] = None,
 ) -> AgentStepResult:
     """Run one agent step and return its result (success only).
 
@@ -614,11 +615,19 @@ async def run_agent_step(
     launched_provider = provider
 
     if created_here:
-        await asyncio.to_thread(
-            launch_guard.check,
-            (env_vars or {}).get("CAO_WORKFLOW_RUN_ID"),
-            agent,
-        )
+        if fingerprint_agent is None:
+            await asyncio.to_thread(
+                launch_guard.check,
+                (env_vars or {}).get("CAO_WORKFLOW_RUN_ID"),
+                agent,
+            )
+        else:
+            await asyncio.to_thread(
+                launch_guard.check,
+                (env_vars or {}).get("CAO_WORKFLOW_RUN_ID"),
+                agent,
+                declared_ephemeral=True,
+            )
         # Inherit working directory from supervisor when not explicitly set.
         # Without this, a handoff worker starts in the cao-server process CWD
         # instead of the supervisor's project directory. Best-effort: if
@@ -663,7 +672,7 @@ async def run_agent_step(
     call_fingerprint = compute(
         StepCallFields(
             provider=provider,
-            agent=agent,
+            agent=fingerprint_agent if fingerprint_agent is not None else agent,
             prompt=prompt,
             model=model,
             # ``StepCallFields.engine`` is the enum's ``value`` by contract — the CALLER

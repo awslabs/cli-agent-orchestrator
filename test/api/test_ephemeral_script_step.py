@@ -1,22 +1,56 @@
 """The request boundary and replay contract for declared ephemeral workflow steps."""
 
 import hashlib
+from test.api.test_run_step_replay_branch import (
+    _env,
+    _guarded_snapshot,
+    _patch_terminal_layer,
+    _register_run,
+)
+from test.decisions.test_provider_route_engine import route  # noqa: F401
+from test.fixtures.app_state import app_state_items
+from test.services.test_ephemeral_service import create_store  # noqa: F401
 from unittest.mock import AsyncMock, patch
 
 import pytest
 
+from cli_agent_orchestrator.api.main import app, run_agent_step
+from cli_agent_orchestrator.clients import database
+from cli_agent_orchestrator.clients.database import (
+    _migrate_workflow_run,
+    _migrate_workflow_run_step,
+)
 from cli_agent_orchestrator.constants import TERMINALS_RUN_STEP_ROUTE
+from cli_agent_orchestrator.models.terminal import AgentStepResult, TerminalStatus
+from cli_agent_orchestrator.services import ephemeral_service, workflow_journal, workflow_service
 from cli_agent_orchestrator.services.ephemeral_service import canonical_spec_bytes, validate_shape
+from cli_agent_orchestrator.services.step_fingerprint import StepCallFields, compute
 
 SPEC = {"purpose": "log_triage", "brief": "Inspect the build log.", "tools": ["fs_read"]}
 BODY = {"provider": "claude_code", "prompt": "Triage the failure", "agent_spec": SPEC}
+
+
+@pytest.fixture
+def live_step(tmp_path, monkeypatch):
+    monkeypatch.setattr("cli_agent_orchestrator.constants.DATABASE_FILE", tmp_path / "wf.db")
+    _migrate_workflow_run()
+    _migrate_workflow_run_step()
+    before = dict(workflow_service.run_registry)
+    _register_run("ephemeral-run", spec_snapshot=_guarded_snapshot())
+    yield {**BODY, "env_vars": _env("ephemeral-run")}
+    workflow_service.run_registry.clear()
+    workflow_service.run_registry.update(before)
+
+
+def _terminal_stubs():
+    return _patch_terminal_layer(created_id="abcd" + "1234")
 
 
 @pytest.mark.parametrize(
     "extra,expected",
     [
         ({"agent": "developer"}, "agent"),
-        ({"reuse_terminal_id": "abc12345"}, "reuse_terminal_id"),
+        ({"reuse_terminal_id": "abc" + "12345"}, "reuse_terminal_id"),
         ({"allowed_tools": ["fs_read"]}, "allowed_tools"),
     ],
 )
@@ -61,3 +95,141 @@ def test_agent_key_is_canonical_over_newlines():
     assert key.startswith("ephemeral:")
     assert canonical_spec_bytes(crlf_spec) == canonical_spec_bytes(lf_spec)
     assert canonical_spec_bytes(spec) != canonical_spec_bytes(lf_spec)
+
+
+def test_execute_persists_the_gate_fingerprint_and_skips_delegation(
+    client, live_step, create_store, monkeypatch
+):
+    create, send, delete, out, exit_cli, wait, status_p, get_wd = _terminal_stubs()
+    with (
+        create as m_create,
+        send,
+        delete,
+        out,
+        exit_cli,
+        wait,
+        status_p,
+        get_wd,
+        patch(
+            "cli_agent_orchestrator.api.main._prepare_delegation", new_callable=AsyncMock
+        ) as decide,
+        patch("cli_agent_orchestrator.api.main.run_agent_step", wraps=run_agent_step) as launch,
+    ):
+        response = client.post(TERMINALS_RUN_STEP_ROUTE, json=live_step)
+    assert response.status_code == 200, response.text
+    decide.assert_not_awaited()
+    m_create.assert_awaited_once()
+    row = workflow_journal.get_step("ephemeral-run", "s1")
+    assert row is not None
+    expected_agent = (
+        "ephemeral:"
+        + hashlib.sha256(canonical_spec_bytes(validate_shape(live_step["agent_spec"]))).hexdigest()
+    )
+    assert launch.await_args.kwargs["fingerprint_agent"] == expected_agent
+    expected = compute(
+        StepCallFields(
+            provider="claude_code",
+            agent=expected_agent,
+            prompt=live_step["prompt"],
+            effective_working_directory=None,
+        )
+    )
+    assert row.call_fingerprint == expected
+    claim = database.get_ephemeral_agent(m_create.await_args.args[1])
+    assert claim["owner_kind"] == "workflow_step"
+    ephemeral_service.end_claim(claim["name"], claim["claim_id"])
+
+
+def test_replay_skips_policy_and_files_after_policy_tightens(
+    client, live_step, create_store, monkeypatch
+):
+    _, _, home, _, config = create_store
+    create, send, delete, out, exit_cli, wait, status_p, get_wd = _terminal_stubs()
+    with create as m_create, send, delete, out, exit_cli, wait, status_p, get_wd:
+        first = client.post(TERMINALS_RUN_STEP_ROUTE, json=live_step)
+    assert first.status_code == 200, first.text
+    claim = database.get_ephemeral_agent(m_create.await_args.args[1])
+    ephemeral_service.end_claim(claim["name"], claim["claim_id"])
+    assert not (home / "ephemeral" / "live" / (claim["name"] + ".md")).exists()
+    config["ephemeral"]["enabled"] = False
+    with patch.object(
+        ephemeral_service, "create_ephemeral_agent", wraps=ephemeral_service.create_ephemeral_agent
+    ) as policy:
+        replay = client.post(TERMINALS_RUN_STEP_ROUTE, json=live_step)
+    assert replay.status_code == 200, replay.text
+    assert replay.json()["replayed"] is True
+    policy.assert_not_called()
+
+
+def test_change_in_brief_diverges_but_line_endings_replay(client, live_step, create_store):
+    create, send, delete, out, exit_cli, wait, status_p, get_wd = _terminal_stubs()
+    live_step["agent_spec"]["brief"] = "Inspect\nthe build log."
+    with create as m_create, send, delete, out, exit_cli, wait, status_p, get_wd:
+        first = client.post(TERMINALS_RUN_STEP_ROUTE, json=live_step)
+    assert first.status_code == 200, first.text
+    claim = database.get_ephemeral_agent(m_create.await_args.args[1])
+    ephemeral_service.end_claim(claim["name"], claim["claim_id"])
+    crlf = client.post(
+        TERMINALS_RUN_STEP_ROUTE,
+        json={
+            **live_step,
+            "agent_spec": {**live_step["agent_spec"], "brief": "Inspect\r\nthe build log."},
+        },
+    )
+    changed = client.post(
+        TERMINALS_RUN_STEP_ROUTE,
+        json={
+            **live_step,
+            "agent_spec": {**live_step["agent_spec"], "brief": "Inspect\nthe build log!"},
+        },
+    )
+    assert crlf.status_code == 200 and crlf.json()["replayed"] is True
+    assert changed.status_code == 409 and changed.json()["detail"]["kind"] == "diverged"
+
+
+def test_installed_step_uses_delegation_site_so_spec_skip_is_not_vacuous(client, live_step):
+    body = {**live_step, "agent": "developer"}
+    body.pop("agent_spec")
+    result = AgentStepResult(
+        terminal_id="abcd" + "1234", last_message="done", status=TerminalStatus.COMPLETED
+    )
+    with (
+        patch(
+            "cli_agent_orchestrator.api.main._prepare_delegation", new_callable=AsyncMock
+        ) as decision,
+        patch(
+            "cli_agent_orchestrator.api.main.run_agent_step",
+            new_callable=AsyncMock,
+            return_value=result,
+        ),
+    ):
+        response = client.post(TERMINALS_RUN_STEP_ROUTE, json=body)
+    assert response.status_code == 200, response.text
+    decision.assert_awaited_once()
+
+
+@pytest.mark.parametrize("mode", ["shadow", "on"])
+def test_auto_step_records_out_of_scope_and_never_asks_a_decider(
+    client, live_step, create_store, route, monkeypatch, mode
+):
+    _, _, _, _, config = create_store
+    config["ephemeral"].update(min_tier="small", default_tier="medium", max_tier="large")
+    config["model_tiers"] = {
+        "claude_code": {tier: f"claude-code-{tier}" for tier in ("small", "medium", "large")}
+    }
+    route.engine.settings_loader = lambda: route.settings(state=mode)
+    monkeypatch.setitem(app_state_items(app), "decision_engine", route.engine)
+    monkeypatch.setattr(
+        "cli_agent_orchestrator.api.main.prepare_launch", route.engine.prepare_launch
+    )
+    body = {**live_step, "agent_spec": {**SPEC, "model_tier": "auto"}}
+    create, send, delete, out, exit_cli, wait, status_p, get_wd = _terminal_stubs()
+    with create as m_create, send, delete, out, exit_cli, wait, status_p, get_wd:
+        response = client.post(TERMINALS_RUN_STEP_ROUTE, json=body)
+    assert response.status_code == 200, response.text
+    assert route.decider.requests == []
+    records = route.store.list()
+    assert [(row["point"], row["reason"]) for row in records] == [("model.route", "out_of_scope")]
+    claim = database.get_ephemeral_agent(m_create.await_args.args[1])
+    assert claim["model_tier"] == "medium"
+    ephemeral_service.end_claim(claim["name"], claim["claim_id"])

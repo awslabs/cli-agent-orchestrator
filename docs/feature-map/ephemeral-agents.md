@@ -21,6 +21,10 @@ For a live drive, start a **scratch** CAO server on port 19889 with its own
 `CAO_HOME_DIR`, set `ephemeral.enabled` to JSON `true` in that home's
 `settings.json`, and use an authenticated provider that can call CAO MCP tools:
 
+Declared `cao_workflow.ephemeral(...)` script steps use an in-process create
+and claim without a creator terminal. The script-step ceiling defaults to
+`fs_read` and `fs_list`, with an additional caller allowlist bound if present.
+
 ```bash
 export CAO_HOME_DIR="$(mktemp -d)" CAO_API_PORT=19889
 cao init
@@ -67,6 +71,7 @@ the isolated check with the repository's normal pytest tooling:
 
 ```bash
 uv run pytest --no-cov -q test/services/test_ephemeral_workflow_boundary.py test/mcp_server/test_create_ephemeral_agent.py
+uv run pytest --no-cov -q test/api/test_ephemeral_script_step.py test/services/test_ephemeral_script_claim.py
 ```
 
 The isolated check passed with a fresh test HOME and CAO_HOME_DIR:
