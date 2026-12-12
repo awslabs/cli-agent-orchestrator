@@ -37,6 +37,29 @@ def test_unknown_never_passes_even_inside_any(tmp_path, facts):
         assert evaluate_facts(check, [facts, facts]) == "unknown"
 
 
+@pytest.mark.parametrize(
+    "left,right,all_result,any_result",
+    [
+        ("pass", "pass", "pass", "pass"),
+        ("pass", "fail", "fail", "pass"),
+        ("pass", "unknown", "unknown", "pass"),
+        ("fail", "pass", "fail", "pass"),
+        ("fail", "fail", "fail", "fail"),
+        ("fail", "unknown", "fail", "unknown"),
+        ("unknown", "pass", "unknown", "pass"),
+        ("unknown", "fail", "fail", "unknown"),
+        ("unknown", "unknown", "unknown", "unknown"),
+    ],
+)
+def test_all_and_any_have_explicit_three_valued_truth_tables(left, right, all_result, any_result):
+    facts = {"pass": {"exists": True, "size": 3}, "fail": {"exists": False}, "unknown": None}
+    for operator, expected in (("all", all_result), ("any", any_result)):
+        assert (
+            evaluate_facts({operator: [ARTIFACT, ARTIFACT]}, [facts[left], facts[right]])
+            == expected
+        )
+
+
 def test_reader_failure_is_unknown_and_never_satisfies_check(tmp_path, monkeypatch):
     (tmp_path / "result.txt").write_text("ready")
     original_open = type(tmp_path).open
