@@ -1,6 +1,7 @@
 """Exhaustive state-machine refusals and transactional task history."""
 
 import sqlite3
+from itertools import product
 
 import pytest
 
@@ -19,6 +20,16 @@ ALLOWED_ACTIONS = {
     "cancel": {"draft", "waiting", "ready", "assigned", "held"},
     "change_dependencies": {"draft"},
     "request_check_change": set(ALL_STATES) - {"draft"},
+}
+ISSUE_EDGES = {
+    ("draft", "waiting"),
+    ("draft", "ready"),
+    ("waiting", "ready"),
+    ("ready", "assigned"),
+    ("assigned", "ready"),
+    ("assigned", "done"),
+    *((state, "held") for state in ("draft", "waiting", "ready", "assigned")),
+    *((state, "cancelled") for state in ("draft", "waiting", "ready", "assigned", "held")),
 }
 
 
@@ -51,6 +62,24 @@ def task_in_state(task_home, state):
         task_service.cancel(task["id"], actor="owner")
     assert task_service.get(task["id"])["state"] == state
     return task["id"]
+
+
+@pytest.mark.parametrize("from_state,to_state", product(ALL_STATES, repeat=2))
+def test_issue_state_pair_matrix_refuses_every_unlisted_edge(task_home, from_state, to_state):
+    if (from_state, to_state) in ISSUE_EDGES:
+        pytest.skip("allowed edge exercised through its public operation")
+    task_id = task_in_state(task_home, from_state)
+    original = task_service.get(task_id)
+    with pytest.raises((ValueError, PermissionError)):
+        task_service._finish(task_id, actor="owner", target=to_state)
+    assert task_service.get(task_id) == original
+
+
+def test_even_assigned_cannot_force_done_outside_the_evaluator(task_home):
+    task_id = task_in_state(task_home, "assigned")
+    with pytest.raises(ValueError):
+        task_service._finish(task_id, actor="owner", target="done")
+    assert task_service.get(task_id)["state"] == "assigned"
 
 
 @pytest.mark.parametrize(

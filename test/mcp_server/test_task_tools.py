@@ -6,6 +6,8 @@ import os
 import subprocess
 import sys
 
+import pytest
+
 from cli_agent_orchestrator.mcp_server.server import mcp
 
 
@@ -27,6 +29,33 @@ def enabled_catalog(tmp_path):
         check=True,
     )
     return json.loads(result.stdout)
+
+
+def off_description_and_config_bytes(home):
+    code = (
+        "import asyncio, json; "
+        "from cli_agent_orchestrator.mcp_server.server import mcp; "
+        "from cli_agent_orchestrator.services.config_service import ConfigService; "
+        "tools = asyncio.run(mcp.list_tools()); "
+        "print(json.dumps({'tools': [(tool.name, tool.description, tool.parameters) for tool in tools], "
+        "'config': ConfigService.get_config().model_dump_json()}, sort_keys=True, separators=(',', ':')))"
+    )
+    result = subprocess.run(
+        [sys.executable, "-c", code],
+        env={**os.environ, "CAO_HOME_DIR": str(home)},
+        capture_output=True,
+        check=True,
+    )
+    return result.stdout
+
+
+def test_full_off_catalog_and_config_are_byte_identical_with_explicit_false(tmp_path):
+    home = tmp_path / "home"
+    home.mkdir()
+    main_default_bytes = off_description_and_config_bytes(home)
+    (home / "settings.json").write_text(json.dumps({"tasks": {"enabled": False}}))
+    explicit_off_bytes = off_description_and_config_bytes(home)
+    assert explicit_off_bytes == main_default_bytes
 
 
 def test_existing_assign_description_stays_unmodified_with_tasks_off():
@@ -67,3 +96,15 @@ def test_enabled_mcp_status_cannot_request_done_directly(tmp_path):
     assert "state" not in properties
     assert "check" not in properties
     assert "who" not in properties
+
+
+@pytest.mark.parametrize(
+    "tool_name", ["task_create", "task_get", "task_report_status", "assign", "handoff"]
+)
+def test_every_task_capable_tool_by_name_has_no_done_argument(tmp_path, tool_name):
+    catalog = enabled_catalog(tmp_path)
+    assert tool_name in catalog
+    assert "state" not in catalog[tool_name]["properties"]
+    assert "done" not in catalog[tool_name]["properties"]
+    assert "task_accept" not in catalog
+    assert "task_done" not in catalog

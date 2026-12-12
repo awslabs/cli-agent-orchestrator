@@ -94,6 +94,14 @@ def test_result_and_hash_are_deterministic_over_fixed_facts(tmp_path):
         assert evaluate_facts(reordered, facts) == "pass"
 
 
+def test_same_facts_twice_give_identical_result_and_hash(tmp_path):
+    spec = {"all": [ARTIFACT, {"any": [ARTIFACT, ARTIFACT]}]}
+    facts = [{"exists": True, "size": 5}, [{"exists": False}, {"exists": True, "size": 5}]]
+    first = evaluate_facts(spec, facts), validate_check(spec, tmp_path)
+    second = evaluate_facts(spec, facts), validate_check(spec, tmp_path)
+    assert first == second == ("pass", canonical_hash(spec))
+
+
 def test_person_acceptance_facts_require_cli_channel():
     spec = {"kind": "person_accepted@1", "who": "owner", "ask": "Accept result?"}
     assert evaluate_facts(spec, {"who": "owner", "channel": "api"}) != "pass"

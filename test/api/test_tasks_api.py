@@ -73,9 +73,50 @@ def test_no_body_on_state_routes_can_force_done(tmp_path, monkeypatch, endpoint)
     monkeypatch.setattr(main, "get_terminal_metadata", lambda terminal_id: {"id": terminal_id})
     client = TestClient(main.app, base_url="http://localhost")
     result = client.post(f"/tasks/{task['id']}/{endpoint}?caller_id=owner", json={"state": "done"})
-    assert result.status_code == 200
-    assert result.json()["state"] != "done"
-    assert task_service.get(task["id"])["state"] != "done"
+    assert result.status_code == 422
+    assert task_service.get(task["id"])["state"] == "assigned"
+
+
+@pytest.mark.parametrize(
+    "route",
+    [
+        "/tasks",
+        "/tasks/id/approve",
+        "/tasks/id/dependencies",
+        "/tasks/id/status",
+        "/tasks/id/check-change",
+        "/tasks/id/evaluate",
+        "/tasks/id/hold",
+        "/tasks/id/cancel",
+    ],
+)
+def test_every_task_write_route_refuses_explicit_done(tmp_path, monkeypatch, route):
+    monkeypatch.setattr(settings_service, "is_tasks_enabled", lambda: True)
+    client = TestClient(main.app, base_url="http://localhost")
+    assert client.post(route, json={"state": "done"}).status_code == 422
+
+
+def test_plain_http_caller_cannot_accept_person_check(tmp_path, monkeypatch):
+    from cli_agent_orchestrator.services import task_service
+
+    monkeypatch.setattr(constants, "DATABASE_FILE", tmp_path / "tasks.db")
+    task_service.migrate()
+    task = task_service.create("work", "result", actor="owner", working_directory=str(tmp_path))
+    task_service.approve(
+        task["id"],
+        actor="owner",
+        check={"kind": "person_accepted@1", "who": "owner", "ask": "Accept?"},
+    )
+    monkeypatch.setattr(settings_service, "is_tasks_enabled", lambda: True)
+    client = TestClient(main.app, base_url="http://localhost")
+    assert (
+        client.post(
+            f"/tasks/{task['id']}/accept?caller_id=owner", json={"who": "owner"}
+        ).status_code
+        == 404
+    )
+    with pytest.raises(PermissionError):
+        task_service.accept(task["id"], actor="owner", channel="api")
 
 
 def test_http_status_rejects_non_assignee_without_mutation(tmp_path, monkeypatch):
