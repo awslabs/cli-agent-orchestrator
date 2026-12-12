@@ -1421,6 +1421,37 @@ def init_db() -> None:
     # Appended LAST (reply-delivery-failure). Three additive columns on inbox and
     # delegation_edges, no backfill, so registry order is immaterial here too.
     _migrate_delivery_failure_columns()
+    _migrate_tasks()
+
+
+def _migrate_tasks() -> None:
+    """Add task records and their transactionally coupled local history."""
+    from cli_agent_orchestrator.constants import DATABASE_FILE
+
+    with closing_transaction(__import__("sqlite3").connect(str(DATABASE_FILE))) as conn:
+        conn.executescript(
+            """
+            CREATE TABLE IF NOT EXISTS tasks (
+                id TEXT PRIMARY KEY, title TEXT NOT NULL, expected_output TEXT NOT NULL,
+                working_directory TEXT NOT NULL, owner TEXT NOT NULL, assignee TEXT,
+                state TEXT NOT NULL, worker_status TEXT, depends_on TEXT NOT NULL,
+                done_check TEXT, check_hash TEXT, approved_by TEXT, check_result TEXT,
+                check_event_id TEXT, evidence TEXT NOT NULL, correlation TEXT NOT NULL,
+                version INTEGER NOT NULL DEFAULT 1, tenant_id TEXT, owner_id TEXT,
+                created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS task_events (
+                id TEXT PRIMARY KEY, task_id TEXT NOT NULL, kind TEXT NOT NULL,
+                actor TEXT NOT NULL, created_at TEXT NOT NULL, payload TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_task_events_task ON task_events(task_id, created_at);
+            CREATE TABLE IF NOT EXISTS task_acceptances (
+                task_id TEXT NOT NULL, who TEXT NOT NULL, channel TEXT NOT NULL,
+                trust TEXT NOT NULL, created_at TEXT NOT NULL,
+                PRIMARY KEY (task_id, who)
+            );
+            """
+        )
 
 
 def _restrict_db_file_permissions() -> None:
