@@ -32,6 +32,8 @@ def role_family_scope_id(profile_name: str) -> Optional[str]:
             return ""
         if row is None:
             return None
+        if row["state"] == "gc" and row.get("memory_family"):
+            return f"role.{row['memory_family']}"
         spec = ephemeral_service._stored_spec(row)
         if spec is None:
             return ""

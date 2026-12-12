@@ -4,6 +4,7 @@ import asyncio
 import json
 import logging
 import shutil
+import sqlite3
 from test.services.test_ephemeral_service import CALLER, SPEC, create_store  # noqa: F401
 
 import pytest
@@ -18,6 +19,7 @@ from cli_agent_orchestrator.services.memory_role_family import (
 from cli_agent_orchestrator.services.memory_service import MemoryService
 from cli_agent_orchestrator.services.profile_validator import validate_frontmatter
 from cli_agent_orchestrator.utils import agent_profiles
+from cli_agent_orchestrator.utils.sqlite_connection import closing_transaction
 
 
 def _context(profile, session="first"):
@@ -307,12 +309,96 @@ def test_damaged_spec_store_explains_failed_verification(create_store, monkeypat
     helper = _helper(create_store, monkeypatch, family="builder")
     spec_path = create_store[2] / "ephemeral" / "live" / f"{helper}.spec.json"
     spec_path.write_text('{"invalid": true}', encoding="utf-8")
-    with pytest.raises(ValueError, match="helper's spec could not be verified"):
+    with pytest.raises(ValueError, match="agent's role-family identity could not be read"):
         asyncio.run(
             MemoryService(base_dir=tmp_path / "notes").store(
                 content="Synthetic note", scope="agent", terminal_context=_context(helper)
             )
         )
+
+
+def test_collected_helper_retains_family_for_lessons(create_store, monkeypatch, tmp_path):
+    create_store[4]["memory"] = {"role_family": {"enabled": True}}
+    helper = _helper(create_store, monkeypatch, family="builder")
+    row = database.get_ephemeral_agent(helper)
+    assert row["memory_family"] == "builder"
+    spec_path = create_store[2] / "ephemeral" / "live" / f"{helper}.spec.json"
+    with create_store[1]() as session:
+        session.query(database.EphemeralAgentModel).filter_by(name=helper).update({"state": "gc"})
+        session.commit()
+    ephemeral_service._finish_gc(database.get_ephemeral_agent(helper))
+    assert not spec_path.exists()
+    service = MemoryService(base_dir=tmp_path / "notes")
+    asyncio.run(
+        service.store(
+            content="Lesson for builder",
+            scope="agent",
+            key="builder-lesson",
+            terminal_context=_context(helper),
+        )
+    )
+    assert service.resolve_scope_id("agent", _context(helper)) == "role.builder"
+    assert [
+        note.key
+        for note in asyncio.run(service.recall(scope="agent", terminal_context=_context(helper)))
+    ] == ["builder-lesson"]
+
+
+def test_old_helper_uses_spec_then_fails_closed_after_collection(
+    create_store, monkeypatch, tmp_path
+):
+    create_store[4]["memory"] = {"role_family": {"enabled": True}}
+    helper = _helper(create_store, monkeypatch, family="builder")
+    with create_store[1]() as session:
+        session.query(database.EphemeralAgentModel).filter_by(name=helper).update(
+            {"memory_family": None}
+        )
+        session.commit()
+    assert role_family_scope_id(helper) == "role.builder"
+    (create_store[2] / "ephemeral" / "live" / f"{helper}.spec.json").unlink()
+    assert role_family_scope_id(helper) == ""
+    with pytest.raises(ValueError, match="agent's role-family identity could not be read"):
+        asyncio.run(
+            MemoryService(base_dir=tmp_path / "notes").store(
+                content="No unverified family", scope="agent", terminal_context=_context(helper)
+            )
+        )
+
+
+def test_installed_profile_fault_explains_identity(create_store, monkeypatch, tmp_path):
+    create_store[4]["memory"] = {"role_family": {"enabled": True}}
+
+    def fail_profile(_name):
+        raise RuntimeError("synthetic profile fault")
+
+    monkeypatch.setattr(agent_profiles, "load_agent_profile", fail_profile)
+    with pytest.raises(ValueError, match="agent's role-family identity could not be read"):
+        asyncio.run(
+            MemoryService(base_dir=tmp_path / "notes").store(
+                content="No unverified profile",
+                scope="agent",
+                terminal_context=_context("developer"),
+            )
+        )
+
+
+@pytest.mark.parametrize("create_store", ["file"], indirect=True)
+def test_registry_family_migration_preserves_old_rows(create_store, monkeypatch, tmp_path):
+    from cli_agent_orchestrator import constants
+
+    monkeypatch.setattr(constants, "DATABASE_FILE", tmp_path / "ephemeral.sqlite")
+    helper = _helper(create_store, monkeypatch, family="builder")
+    with closing_transaction(sqlite3.connect(tmp_path / "ephemeral.sqlite")) as connection:
+        columns = {row[1] for row in connection.execute("PRAGMA table_info(ephemeral_agents)")}
+        if "memory_family" in columns:
+            connection.execute("ALTER TABLE ephemeral_agents DROP COLUMN memory_family")
+    database._migrate_ephemeral_memory_family()
+    database._migrate_ephemeral_memory_family()
+    with closing_transaction(sqlite3.connect(tmp_path / "ephemeral.sqlite")) as connection:
+        assert connection.execute(
+            "SELECT memory_family FROM ephemeral_agents WHERE name = ?", (helper,)
+        ).fetchone() == (None,)
+    assert database.get_ephemeral_agent(helper)["name"] == helper
 
 
 def test_ephemeral_database_fault_fails_closed_without_breaking_project(

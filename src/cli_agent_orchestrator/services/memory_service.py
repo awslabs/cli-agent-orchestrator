@@ -1061,7 +1061,7 @@ class MemoryService:
 
                 if role_family_scope_id(raw_profile) == "":
                     raise ValueError(
-                        "Cannot store agent-scoped memory: the helper's spec could not be verified"
+                        "Cannot store agent-scoped memory: the agent's role-family identity could not be read"
                     )
             raise ValueError(
                 "Cannot store agent-scoped memory without an agent "

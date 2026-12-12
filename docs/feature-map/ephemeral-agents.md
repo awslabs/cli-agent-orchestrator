@@ -17,6 +17,8 @@ defaults to false.
 The optional `memory_family` on create shares agent-scope notes among helpers
 in the same local family only when `memory.role_family.enabled=true` (default
 false); otherwise it is stored but inert. See [memory scopes](../memory.md#memory-scopes).
+Collected helpers retain their resolved family in the registry so later lessons
+still reach that family; pre-existing rows without it need a verified live spec.
 
 ## How to drive it
 

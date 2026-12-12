@@ -142,7 +142,8 @@ and moves.
 **scope_id resolution.** `global` and `federated` need no id (`scope_id=None`). Every
 other scope requires a resolvable id, taken from the terminal's context — `project` from
 `realpath(cwd)`, `session` from `session_name`, `agent` from `agent_profile`
-(or `role.<family>` when `memory.role_family.enabled` and the local profile opts in).
+(or `role.<family>` when `memory.role_family.enabled` for ephemeral helpers, or
+installed profiles that declare `memory.family`).
 If a non-`global`/non-`federated` store can't resolve an id, it raises `ValueError` rather
 than writing to the wrong place.
 
@@ -154,7 +155,8 @@ may join by declaring `memory: {family: builder}` in frontmatter.
 - Family names follow the same 3–32-character lowercase/underscore grammar as
   ephemeral purposes. Installed profiles without `memory.family` keep their own
   scope; no installed-profile name can normalize to a `role.` family scope ID.
-- A corrupt ephemeral spec has no agent scope. Family sharing stays within one
+- A corrupt live ephemeral spec has no agent scope; a collected helper keeps its
+  family on its registry row after its spec is removed. Family sharing stays within one
   CAO home: remote memory requests use the memory owner's local registry, not
   the remote helper's spec. Helper prompt guidance is omitted when a remote
   memory owner is configured.

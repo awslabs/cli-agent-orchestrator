@@ -975,6 +975,7 @@ def create_ephemeral_agent(
                             spec_sha256=digest,
                             profile_sha256=profile_digest,
                             audit_path=str(audit_path),
+                            memory_family=spec.memory_family or spec.purpose,
                         )
                     )
                     db.commit()
