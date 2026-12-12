@@ -7686,6 +7686,12 @@ def delete_terminal_row(
         logger.warning("Could not close delegation edges of %s: %s", terminal_id, exc)
     if deleted:
         ephemeral_service.release(terminal_id, "terminal_gone")
+        from cli_agent_orchestrator.services.settings_service import is_tasks_enabled
+
+        if is_tasks_enabled():
+            from cli_agent_orchestrator.services.task_service import terminal_ended
+
+            terminal_ended(terminal_id)
     logger.info(f"Deleted terminal: {terminal_id}")
     if deleted and metadata and registry is not None:
         _emit_post_kill_terminal(registry, terminal_id, metadata)

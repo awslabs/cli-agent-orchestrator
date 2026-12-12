@@ -13,6 +13,14 @@ from cli_agent_orchestrator.utils.paths import normalized_path
 logger = logging.getLogger(__name__)
 
 SETTINGS_FILE = CAO_HOME_DIR / "settings.json"
+TASKS_SETTING = "tasks.enabled"
+TASKS_ENABLED_DEFAULT = False
+
+
+def is_tasks_enabled() -> bool:
+    """Only the exact boolean true enables tasks; failures are off."""
+    block = _load().get("tasks", {})
+    return isinstance(block, dict) and block.get("enabled") is True
 
 # Default agent directories per provider
 _DEFAULTS = {
