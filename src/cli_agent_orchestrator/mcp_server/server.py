@@ -1820,6 +1820,9 @@ async def create_ephemeral_agent(
     description: Annotated[
         Any, WithJsonSchema({"anyOf": [{"type": "string"}, {"type": "null"}]})
     ] = None,
+    memory_family: Annotated[
+        Any, WithJsonSchema({"anyOf": [{"type": "string"}, {"type": "null"}]})
+    ] = None,
 ) -> Dict[str, Any]:
     """Create and store a bounded agent profile for its creator to launch once.
 
@@ -1830,6 +1833,10 @@ async def create_ephemeral_agent(
     the operator's decider choose the CLI at launch, within the operator's declared
     provider sets; it falls back to your own provider. The feature defaults
     off; see docs/ephemeral-agents.md for the full honesty statement.
+    ``memory_family`` is an optional short role name (builder, fixer, reviewer,
+    publisher, researcher, probe, installer); any valid purpose-like name works.
+    When omitted, the family is ``purpose``. Family scoping requires the
+    operator setting ``memory.role_family.enabled`` (off by default).
     """
     return await _create_ephemeral_from_arguments(
         {
@@ -1840,6 +1847,7 @@ async def create_ephemeral_agent(
             "tools": tools,
             "model_tier": model_tier,
             "effort": effort,
+            "memory_family": memory_family,
         }
     )
 

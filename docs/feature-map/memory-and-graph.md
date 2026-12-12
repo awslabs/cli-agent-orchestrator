@@ -17,6 +17,9 @@ Vault-bound notes use the configured vault instead of native wiki files. See
 Opt-in worker briefing packs resolve keys and a query under the newly registered
 worker's identity and attach up to eight one-line reference hooks to its first
 message (`src/cli_agent_orchestrator/services/memory_briefing.py:239`).
+With `memory.role_family.enabled=true`, local ephemeral helpers sharing a
+family can recall each other's agent-scope lessons; installed profiles require
+an explicit `memory.family` frontmatter opt-in.
 
 ## How a user reaches it
 
@@ -27,6 +30,8 @@ and `--conflict skip` only.
 For local worker delegation, first enable `memory.briefing.enabled` (default
 `false`, and `memory.enabled` must remain on), then pass a `memory` pack to
 `assign` or `handoff`.
+The role-family setting defaults to false; enable it with
+`cao config set memory.role_family.enabled true` to opt in.
 
 ## How to drive it
 
@@ -42,6 +47,10 @@ cao memory import ./provider-notes --format claude_code_auto_memory --scope glob
 Illustrative MCP call (not executed as part of the captured stdout below):
 with the briefing opt-in enabled, from a local CAO agent terminal, invoke
 `assign(agent_profile="developer", message="Fix the bug", memory={"keys": ["example-key"], "query": "database fix"})`.
+For a local role-family check, create two ephemeral agents with different
+purposes and `memory_family="builder"`, store a synthetic `scope="agent"`
+lesson from the first, then recall it from the second. A different family
+must not see that lesson.
 
 Captured stdout in an initialized isolated home with a synthetic `tip.md`:
 
@@ -64,6 +73,11 @@ the assign/handoff result. A missing or inaccessible key reports the same
 `unavailable` reason; extra visible keys beyond eight report `over_limit`.
 
 ## What usually lies
+
+- **Symptom:** A helper's family note is not visible to another helper.
+  **Cause:** Role families are off by default or remote memory is configured.
+  **Fix:** Set `memory.role_family.enabled=true` on the local memory owner and
+  use the same family for both helpers; remote memory resolves its own registry.
 
 - **Symptom:** The worker receives no briefing hooks. **Cause:** Briefing is
   disabled, the pack was omitted, or no eligible worker-visible note matched.

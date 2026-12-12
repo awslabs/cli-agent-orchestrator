@@ -26,6 +26,41 @@ from cli_agent_orchestrator.utils.agent_profiles import parse_agent_profile_text
 
 _MODEL_LOGGER = "cli_agent_orchestrator.models.agent_profile"
 
+
+@pytest.mark.parametrize("memory", ["project", {"enabled": True}])
+def test_legacy_memory_block_loads_without_family(memory, caplog):
+    with caplog.at_level(logging.WARNING, logger=_MODEL_LOGGER):
+        profile = AgentProfile(name="orders-agent", description="Reads orders", memory=memory)
+    assert profile.memory is None
+    assert "memory block is ignored" in caplog.text
+
+
+def test_valid_memory_family_still_loads():
+    profile = AgentProfile(
+        name="orders-agent", description="Reads orders", memory={"family": "builder"}
+    )
+    assert profile.memory.family == "builder"
+
+
+@pytest.mark.parametrize("memory_text", ["project", "{enabled: true}"])
+def test_legacy_memory_frontmatter_loads_but_strict_validation_rejects(memory_text, caplog):
+    text = f"---\nname: orders-agent\ndescription: Reads orders\nmemory: {memory_text}\n---\nBody"
+    with caplog.at_level(logging.WARNING, logger=_MODEL_LOGGER):
+        profile = parse_agent_profile_text(text, "orders-agent")
+    assert profile.memory is None
+    assert "memory block is ignored" in caplog.text
+    assert any(
+        finding.severity == "error" and finding.path.startswith("memory")
+        for finding in validate_frontmatter(
+            {
+                "name": "orders-agent",
+                "description": "Reads orders",
+                "memory": memory_text if memory_text == "project" else {"enabled": True},
+            }
+        )
+    )
+
+
 # Every line break other than "\n" and "\r": the rest of what ``str.splitlines()`` splits on.
 OTHER_LINE_BREAKS = {
     "VT": "\v",

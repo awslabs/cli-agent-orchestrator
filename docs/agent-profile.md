@@ -31,6 +31,7 @@ portable and make profile listings useful.
 ### CAO behavior
 
 - `provider` (string): provider preference for this profile.
+- `memory.family` (string): opt into a local [role-family agent scope](memory.md#memory-scopes) when `memory.role_family.enabled=true`; the family must match the lowercase purpose grammar.
 - `role` (string): named tool-access role, such as `supervisor`, `developer`,
   `reviewer`, or `workflow_scout`.
 - `allowedTools` (array of strings): explicit CAO tool allowlist; when present,

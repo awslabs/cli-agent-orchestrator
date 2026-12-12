@@ -20,6 +20,9 @@ class EphemeralSpec(BaseModel):
 
     spec_version: Literal[1] = 1
     purpose: str = Field(pattern=r"^[a-z][a-z0-9_]{2,31}$")
+    memory_family: Optional[str] = Field(
+        default=None, pattern=r"^[a-z][a-z0-9_]{2,31}$", strict=True
+    )
     brief: str
     description: Optional[str] = Field(default=None, max_length=280)
     # #1099 (provisional): "auto" lets provider.route choose within the operator's
@@ -47,7 +50,7 @@ class EphemeralSpec(BaseModel):
             raise ValueError("version must be an integer")
         return cast(int, value)
 
-    @field_validator("purpose", "description")
+    @field_validator("purpose", "description", "memory_family")
     @classmethod
     def text_has_no_controls(cls, value: Optional[str]) -> Optional[str]:
         if value is not None and any(unicodedata.category(c) == "Cc" for c in value):

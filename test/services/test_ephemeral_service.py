@@ -497,6 +497,16 @@ def test_description_secret_and_single_redacted_warning(create_store, caplog):
     assert len([r for r in caplog.records if "ephemeral refusal" in r.message]) == 1
 
 
+def test_memory_family_is_scanned_for_secrets(create_store, monkeypatch):
+    service = create_store[0]
+    monkeypatch.setattr(
+        service, "scan_for_secrets", lambda content: "secret" if content == "builder" else None
+    )
+    with pytest.raises(service.EphemeralPolicyError) as error:
+        create(create_store, {**SPEC, "memory_family": "builder"})
+    assert error.value.rule == "secret_detected"
+
+
 @pytest.mark.parametrize("suffix", [".json", ".spec.json", ".md"])
 def test_exclusive_collision_preserves_existing_file(create_store, monkeypatch, suffix):
     service, factory, home, _, _ = create_store

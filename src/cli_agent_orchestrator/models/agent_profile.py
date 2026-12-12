@@ -325,11 +325,18 @@ class ProfileParamDecl(BaseModel):
         return data
 
 
+class ProfileMemory(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    family: str = Field(pattern=r"^[a-z][a-z0-9_]{2,31}$", strict=True)
+
+
 class AgentProfile(BaseModel):
     """Agent profile configuration with Q CLI agent fields."""
 
     name: str
     description: str
+    memory: Optional[ProfileMemory] = None
     provider: Optional[str] = None  # Provider override (e.g. "claude_code", "kiro_cli")
     system_prompt: Optional[str] = None  # The markdown content
     role: Optional[str] = None  # "supervisor", "developer", "reviewer", "workflow_scout"
@@ -369,6 +376,21 @@ class AgentProfile(BaseModel):
     # and by the step check at validate and run start. Never passed to provider JSON.
     # Step values are journaled in plaintext, so a param never holds a secret.
     params: Optional[Dict[str, ProfileParamDecl]] = None
+
+    @field_validator("memory", mode="before")
+    @classmethod
+    def _check_memory(cls, value: Any, info: ValidationInfo) -> Any:
+        if value is None:
+            return None
+        try:
+            return ProfileMemory.model_validate(value)
+        except ValueError:
+            logger.warning(
+                "agent profile %r: its memory block is ignored because it is not a valid "
+                "role family. Run 'cao profile validate' for details.",
+                info.data.get("name"),
+            )
+            return None
 
     @field_validator("params", mode="before")
     @classmethod
