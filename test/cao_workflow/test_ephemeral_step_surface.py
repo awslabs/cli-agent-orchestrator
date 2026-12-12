@@ -8,6 +8,7 @@ import cao_workflow
 from cao_workflow._transport import _Response
 from cao_workflow.exceptions import ShimError
 from cli_agent_orchestrator.models.ephemeral import Effort, ModelTier, ToolAtom
+from cli_agent_orchestrator.services.ephemeral_service import validate_shape
 
 
 @pytest.fixture
@@ -21,6 +22,26 @@ def _declared():
     helper = getattr(cao_workflow, "ephemeral", None)
     assert callable(helper), "cao_workflow.ephemeral must be exported"
     return helper("log_triage", brief="Inspect log", tools=["fs_read"], model_tier="small")
+
+
+@pytest.mark.parametrize(
+    "options",
+    [
+        {},
+        {"tools": ["fs_read"]},
+        {"model_tier": "small"},
+        {"effort": "low"},
+        {"description": "Investigate logs"},
+        {"provider": "claude_code"},
+    ],
+)
+def test_sdk_spec_is_accepted_by_server_validation(options):
+    helper = getattr(cao_workflow, "ephemeral", None)
+    assert callable(helper), "cao_workflow.ephemeral must be exported"
+    spec = helper("log_triage", brief="Inspect log", **options).as_spec()
+    validated = validate_shape(spec)
+    for field in ("tools", "model_tier", "effort", "description", "provider"):
+        assert getattr(validated, field) == options.get(field)
 
 
 @pytest.mark.parametrize("surface", ["step", "run_step"])

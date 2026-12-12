@@ -15,6 +15,7 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
+import cao_workflow
 from cli_agent_orchestrator.api import main as api_main
 from cli_agent_orchestrator.api.main import app, run_agent_step
 from cli_agent_orchestrator.clients import database
@@ -102,6 +103,22 @@ def test_policy_refusal_precedes_row_and_terminal(client, live_step, create_stor
     with factory() as db:
         assert db.query(database.EphemeralAgentModel).count() == 0
     assert not (home / "ephemeral" / "live").exists()
+
+
+def test_sdk_spec_is_accepted_on_agent_spec_route(client, live_step, create_store):
+    helper = getattr(cao_workflow, "ephemeral", None)
+    assert callable(helper), "cao_workflow.ephemeral must be exported"
+    body = {
+        **live_step,
+        "agent_spec": helper("log_triage", brief="Inspect the build log.", tools=["fs_read"]).as_spec(),
+    }
+    create, send, delete, out, exit_cli, wait, status_p, get_wd = _terminal_stubs()
+    with create as terminal_create, send, delete, out, exit_cli, wait, status_p, get_wd:
+        response = client.post(TERMINALS_RUN_STEP_ROUTE, json=body)
+    assert response.status_code == 200, response.text
+    claim = database.get_ephemeral_agent(terminal_create.await_args.args[1])
+    assert claim["owner_kind"] == "workflow_step"
+    ephemeral_service.end_claim(claim["name"], claim["claim_id"])
 
 
 def test_run_owner_ceiling_refuses_via_route_before_staging(client, live_step, create_store):
