@@ -1,7 +1,7 @@
 """Script-owned claims are bounded and cannot bind without a live step."""
 
-import json
 import inspect
+import json
 from pathlib import Path
 from test.services.test_ephemeral_service import CALLER, SPEC, create_store  # noqa: F401
 from test.services.test_ephemeral_workflow_boundary import record_step
@@ -44,7 +44,12 @@ def test_script_create_claim_bind_and_release(create_store, monkeypatch):
     child = "dead" + "beef"
     database.create_terminal(child, "cao-session", "child", "claude_code")
     service.bind_ephemeral_agent(
-        created["name"], child, None, "claude_code", created["claim_id"], None,
+        created["name"],
+        child,
+        None,
+        "claude_code",
+        created["claim_id"],
+        None,
         workflow_step=STEP,
     )
     assert database.get_ephemeral_agent(created["name"])["state"] == "launched"

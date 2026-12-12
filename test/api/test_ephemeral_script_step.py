@@ -14,7 +14,6 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
-import cao_workflow
 from cli_agent_orchestrator.api import main as api_main
 from cli_agent_orchestrator.api.main import app, run_agent_step
 from cli_agent_orchestrator.clients import database
@@ -214,7 +213,8 @@ def test_installed_step_uses_delegation_site_so_spec_skip_is_not_vacuous(client,
     )
     with (
         patch(
-            "cli_agent_orchestrator.api.main._prepare_delegation", wraps=api_main._prepare_delegation
+            "cli_agent_orchestrator.api.main._prepare_delegation",
+            wraps=api_main._prepare_delegation,
         ) as decision,
         patch("cli_agent_orchestrator.api.main.prepare_launch", new_callable=AsyncMock) as ask,
         patch(
