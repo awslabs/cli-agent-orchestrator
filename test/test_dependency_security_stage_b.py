@@ -50,6 +50,45 @@ def test_stage_b_missing_added_is_rejected(tmp_path):
         audit.check_stage_b_ignores(tmp_path, TODAY)
 
 
+@pytest.mark.parametrize(
+    ("content", "message"),
+    [
+        ('[advisories]\nignore = ["RUSTSEC-2026-0001"\n', "unreadable"),
+        (
+            '[advisories]\nignore = [{ id = "RUSTSEC-2026-0001", reason = "test" }]\n',
+            "must be a list of IDs",
+        ),
+        ('[advisories]\n  ignore = ["RUSTSEC-2026-0001"]\n', "missing dated ignore entries"),
+        (
+            "[advisories]\nignore = [\n  # ]\n"
+            "  # added: 2026-11-18 expired_at: 2026-12-01\n"
+            '  "RUSTSEC-2026-0001",\n]\n',
+            "each ignore needs added and expired_at",
+        ),
+    ],
+    ids=["invalid-toml", "table-entry", "indented-key", "comment-bracket"],
+)
+def test_stage_b_unreadable_or_undated_ignores_fail_closed(tmp_path, content, message):
+    (tmp_path / "tui").mkdir()
+    (tmp_path / "tui" / "deny.toml").write_text(content)
+    with pytest.raises(audit.IgnoreFileError, match=message):
+        audit.check_stage_b_ignores(tmp_path, TODAY)
+
+
+@pytest.mark.parametrize(
+    ("added", "expiry", "message"),
+    [
+        ("2026-11-19", "2026-11-20", "added 2026-11-19 is in the future"),
+        ("2026-11-01", "2026-11-16", "expired_at is 15 days after added"),
+        ("2026-11-18", "2026-12-03", "expired_at is 15 days after added"),
+    ],
+)
+def test_shared_ignore_date_errors_show_offending_values(added, expiry, message):
+    with pytest.raises(audit.IgnoreFileError, match=message) as error:
+        audit._check_ignore_dates(added, expiry, TODAY, "RUSTSEC-2026-0001")
+    assert (added if "future" in message else expiry) in str(error.value)
+
+
 @pytest.mark.parametrize("days_ago", [0, 1])
 def test_expired_cargo_deny_entry_fails_closed(tmp_path, days_ago):
     (tmp_path / "tui").mkdir()
@@ -70,7 +109,7 @@ def test_checked_in_stage_b_ignores_pass(monkeypatch):
     audit.check_stage_b_ignores(ROOT, datetime.now(timezone.utc).date())
 
 
-def test_checked_in_stage_b_ignores_pass_in_a_shallow_checkout(tmp_path, monkeypatch):
+def test_stage_b_ignores_fail_in_a_shallow_checkout(tmp_path):
     source = tmp_path / "source"
     source.mkdir()
     subprocess.run(["git", "init", "-q"], cwd=source, check=True)
@@ -100,8 +139,8 @@ def test_checked_in_stage_b_ignores_pass_in_a_shallow_checkout(tmp_path, monkeyp
         ).stdout.strip()
         == "true"
     )
-    monkeypatch.setitem(globals(), "ROOT", shallow)
-    test_checked_in_stage_b_ignores_pass(monkeypatch)
+    with pytest.raises(audit.IgnoreFileError, match="this checkout is shallow"):
+        audit.check_stage_b_ignores(shallow, today)
 
 
 def test_stage_b_errors_fail_the_gate_before_scanning(tmp_path):

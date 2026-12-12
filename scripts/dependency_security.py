@@ -1187,13 +1187,22 @@ def _check_ignore_dates(
     added_date = _as_date(added, "added", position)
     expiry_date = _as_date(expiry, "expired_at", position)
     if added_date > today:
-        raise IgnoreFileError(f"{position}: added is in the future")
+        raise IgnoreFileError(
+            f"{position}: added {added_date.isoformat()} is in the future; an entry cannot be "
+            "back-dated to stretch the 14-day limit"
+        )
     if expiry_date <= added_date:
         raise IgnoreFileError(f"{position}: expired_at must be after added")
     if (expiry_date - added_date).days > IGNORE_MAX_DAYS:
-        raise IgnoreFileError(f"{position}: expired_at exceeds the {IGNORE_MAX_DAYS}-day limit")
+        raise IgnoreFileError(
+            f"{position}: expired_at is {(expiry_date - added_date).days} days after added; "
+            f"the limit is {IGNORE_MAX_DAYS} (expired_at {expiry_date.isoformat()})"
+        )
     if (expiry_date - today).days > IGNORE_MAX_DAYS:
-        raise IgnoreFileError(f"{position}: expired_at exceeds {IGNORE_MAX_DAYS} days from today")
+        raise IgnoreFileError(
+            f"{position}: expired_at is {(expiry_date - today).days} days from today; "
+            f"the limit is {IGNORE_MAX_DAYS} (expired_at {expiry_date.isoformat()})"
+        )
     return added_date, expiry_date
 
 
