@@ -5,6 +5,7 @@ import sys
 from pathlib import Path
 
 import click
+
 from scripts import check_setup_guides as checker
 from scripts.check_setup_guides import check_guide
 
