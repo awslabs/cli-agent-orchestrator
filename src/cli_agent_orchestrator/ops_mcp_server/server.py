@@ -1,6 +1,5 @@
 """CAO operations MCP server implementation."""
 
-import os
 from typing import Annotated, Any, Dict, List, Optional
 
 import requests  # type: ignore[import-untyped]
@@ -24,7 +23,10 @@ from cli_agent_orchestrator.utils.forwarded_env import (
     validate_forwarded_env,
 )
 from cli_agent_orchestrator.utils.init_allowance import synchronous_create_timeout
-from cli_agent_orchestrator.utils.terminal import generate_session_name
+from cli_agent_orchestrator.utils.terminal import (
+    generate_session_name,
+    lineage_terminal_id_from_env,
+)
 
 JsonDict = Dict[str, Any]
 
@@ -348,7 +350,7 @@ async def _launch_session_impl(
     if not session_name:
         body = {**(body or {}), "description": None}
     # Data Foundation P0, lineage only (normally unset: ops MCP runs outside CAO).
-    shell_terminal_id = os.environ.get("CAO_TERMINAL_ID")
+    shell_terminal_id = lineage_terminal_id_from_env()
     if shell_terminal_id:
         body = {**(body or {}), "launched_from_terminal_id": shell_terminal_id}
 

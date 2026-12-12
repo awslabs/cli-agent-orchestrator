@@ -216,8 +216,8 @@ ALLOWED: Dict[str, str] = {
     "cli/commands/workflow.py::_attach_terminal_caller": READS_OWN_IDENTITY,
     # Data Foundation P0: sent as lineage-only ``launched_from_terminal_id``,
     # never as a caller identity or an MCP server entry.
-    "cli/commands/launch.py::launch": READS_OWN_IDENTITY,
-    "ops_mcp_server/server.py::_launch_session_impl": READS_OWN_IDENTITY,
+    # (``cao launch`` and ops ``launch_session`` read it through this helper.)
+    "utils/terminal.py::lineage_terminal_id_from_env": READS_OWN_IDENTITY,
     "mcp_server/server.py::_attach_workflow_caller": READS_OWN_IDENTITY,
     "mcp_server/server.py::_create_ephemeral_from_arguments": READS_OWN_IDENTITY,
     "mcp_server/server.py::_own_terminal_id_or_error": READS_OWN_IDENTITY,
@@ -250,8 +250,7 @@ ALLOWED_OCCURRENCES: Dict[str, int] = {
     "backends/herdr_app_backend.py::_env": 1,
     "backends/herdr_backend.py::_build_env_args": 1,
     "cli/commands/workflow.py::_attach_terminal_caller": 1,
-    "cli/commands/launch.py::launch": 1,
-    "ops_mcp_server/server.py::_launch_session_impl": 1,
+    "utils/terminal.py::lineage_terminal_id_from_env": 1,
     "clients/tmux.py::create_pane": 1,
     "clients/tmux.py::create_session": 1,
     "clients/tmux.py::create_window": 1,

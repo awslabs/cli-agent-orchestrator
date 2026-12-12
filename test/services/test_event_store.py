@@ -373,6 +373,20 @@ class TestOn:
         assert ui.get("more_refused") == kept
         assert ui["component"] == "x.1234abcd"
 
+    def test_agent_supplied_ids_are_bounded_on_disk(self, store_on):
+        """``/agui/v1/emit_ui`` takes terminal_id/session_name unbounded; disk does not."""
+        long = "x" * 10_000
+        detail = {"ui": {"component": long, "props": {"a": 1}}}
+        event = get_event_log().append("other", long, long, detail)
+        assert get_event_log().history()[-1]["terminal_id"] == long  # live ring unchanged
+        data_foundation.flush_event_sink()
+        with database.SessionLocal() as db:
+            row = db.query(EventModel).filter(EventModel.id == event["id"]).one()
+            stored = (row.terminal_id, row.session_name, json.loads(row.detail_json))
+        assert stored[0] == "x" * data_foundation.MAX_STORED_TERMINAL_ID
+        assert stored[1] == "x" * data_foundation.MAX_STORED_LABEL
+        assert stored[2]["ui"]["component"] == "x" * data_foundation.MAX_STORED_LABEL
+
     def test_a_refusal_record_round_trips_its_fold_count(self, store_on):
         from cli_agent_orchestrator.services.agui.refusal import refusal_detail
 
@@ -593,6 +607,26 @@ class TestRetention:
         monkeypatch.setenv("CAO_EVENT_STORE_RETENTION_DAYS", "10000000")
         monkeypatch.setenv("CAO_SPAWN_EDGES_RETENTION_DAYS", "10000000")
         cleanup_service.cleanup_old_data()  # raised OverflowError before
+
+
+class TestSinkWriteFailures:
+    def test_a_db_fault_logs_once_per_minute_with_a_count(
+        self, isolated_memory_db, monkeypatch, caplog
+    ):
+        def broken(rows):
+            raise RuntimeError("database is locked")
+
+        monkeypatch.setattr(database, "insert_events", broken)
+        sink = data_foundation.EventSink()
+        try:
+            for i in range(5):
+                sink.submit({"id": f"e{i}"})
+            sink.flush()
+        finally:
+            sink.shutdown(timeout=5)
+        assert sink.write_failures == 5
+        warnings = [r for r in caplog.records if "Event store write failed" in r.getMessage()]
+        assert len(warnings) == 1
 
 
 class TestSinkShutdown:

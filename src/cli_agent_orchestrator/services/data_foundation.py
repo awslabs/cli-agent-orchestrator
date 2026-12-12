@@ -154,25 +154,46 @@ def prune_expired_spawn_edges() -> int:
         return 0
 
 
+#: Disk bounds for the id strings an agent can supply (``/agui/v1/emit_ui`` takes
+#: them unbounded). A real terminal id is 8 hex chars; session and component
+#: names are short labels. shortcut: truncation, not refusal, so the live ring
+#: and stream are unchanged; bound the route's fields if they need refusing.
+MAX_STORED_TERMINAL_ID = 64
+MAX_STORED_LABEL = 256
+
+
+def _bounded(value: Any, limit: int) -> Any:
+    return value[:limit] if isinstance(value, str) else value
+
+
 def disk_projection(event: Dict[str, Any]) -> Dict[str, Any]:
     """The copy of an ``EventLog`` row that may be stored: metadata only.
 
     An agent UI intent (``/agui/v1/emit_ui``, ``InProcessUiEmitter``) carries
     agent-authored ``ui.props`` (approval text, choice prompts). The live ring and
     stream keep them; disk keeps only the component name, so a row refilled after
-    a restart replays the intent without its props.
+    a restart replays the intent without its props. The agent-suppliable
+    ``terminal_id``, ``session_name`` and component name are length-bounded.
     """
+    row = {
+        **event,
+        "terminal_id": _bounded(event.get("terminal_id"), MAX_STORED_TERMINAL_ID),
+        "session_name": _bounded(event.get("session_name"), MAX_STORED_LABEL),
+    }
     detail = event.get("detail")
     if not isinstance(detail, dict) or not isinstance(detail.get("ui"), dict):
-        return event
+        return row
     src = detail["ui"]
-    ui: Dict[str, Any] = {"component": src.get("component"), "props_stored": False}
+    ui: Dict[str, Any] = {
+        "component": _bounded(src.get("component"), MAX_STORED_LABEL),
+        "props_stored": False,
+    }
     # A refusal record's fold count (services/agui/refusal.py) is metadata: keep a
     # positive integer only, as the AG-UI adapter does (agui_stream.py, more_refused).
     more = src.get("more_refused")
     if isinstance(more, int) and not isinstance(more, bool) and more > 0:
         ui["more_refused"] = more
-    return {**event, "detail": {**detail, "ui": ui}}
+    return {**row, "detail": {**detail, "ui": ui}}
 
 
 async def event_store_prune_daemon() -> None:
@@ -206,6 +227,8 @@ class EventSink:
         self._pending = 0
         self.dropped = 0
         self._last_drop_log = 0.0
+        self.write_failures = 0
+        self._last_failure_log = float("-inf")
         self._closed = False
         self._futures: "set[Future[None]]" = set()
 
@@ -246,7 +269,22 @@ class EventSink:
 
             database.insert_events([event])
         except Exception as e:
-            logger.warning(f"Event store write failed for {event.get('id')}: {e}")
+            # Rate-limited like the backlog-full warning: a DB fault (locked past
+            # the busy timeout, disk full) would otherwise log once per event.
+            with self._lock:
+                self.write_failures += 1
+                now = time.monotonic()
+                log_now = now - self._last_failure_log >= 60.0
+                if log_now:
+                    self._last_failure_log = now
+                failures = self.write_failures
+            if log_now:
+                logger.warning(
+                    "Event store write failed (%d failure(s) so far), latest for %s: %s",
+                    failures,
+                    event.get("id"),
+                    e,
+                )
         finally:
             with self._lock:
                 self._pending -= 1
