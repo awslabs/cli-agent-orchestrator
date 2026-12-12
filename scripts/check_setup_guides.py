@@ -21,7 +21,7 @@ CANONICAL_STEP = re.compile(r"^## (\d+)\. ")
 COMMAND = re.compile(r"\bcao\s+([\w-]+)(?:\s+([\w-]+))?")
 OUTPUT_ONLY_INFO = frozenset({"text", "json", "yaml", "toml"})
 PRIVATE_FILE = re.compile(
-    r"(?<![a-z0-9])(?:credentials?|(?:keys?|tokens?|secrets?)(?=$|[._-])|\.netrc|\.env(?:\..*)?|.*\.pem|id_[a-z0-9]+)(?![a-z0-9])",
+    r"(?<![a-z0-9])(?:credentials?|(?:keys?|tokens?|secrets?|api[_-]?key)(?=$|[._-])|\.netrc|\.env(?:\..*)?|.*\.pem|id_[a-z0-9]+)(?![a-z0-9])",
     re.I,
 )
 SUBSTITUTION = re.compile(r"\$\(([^()]*)\)|`([^`]*)`")
@@ -56,9 +56,11 @@ def _unsafe_commands(block: str, path: Path) -> list[str]:
         for segment in _command_segments(command_line):
             words = segment[:]
             while words and words[0] in ("sudo", "command"):
-                words.pop(0)
+                launcher = words.pop(0)
                 while words and words[0].startswith("-"):
-                    words.pop(0)
+                    option = words.pop(0)
+                    if launcher == "sudo" and option in ("-u", "-g", "-h", "-p", "-C") and words:
+                        words.pop(0)
             if (
                 words
                 and words[0] in ("env", "printenv")

@@ -5,6 +5,7 @@ import sys
 from pathlib import Path
 
 import click
+from markdown_it import MarkdownIt
 
 from scripts import check_setup_guides as checker
 from scripts.check_setup_guides import check_guide
@@ -45,8 +46,14 @@ def test_real_guides_scan_every_fence(monkeypatch) -> None:
             depth -= 1
 
     monkeypatch.setattr(checker, "_unsafe_commands", counted)
-    for name, expected in (("install", 19), ("providers", 25)):
+    for name in ("install", "providers"):
         path = root / "docs/setup" / f"{name}.md"
+        expected = sum(
+            token.type == "fence"
+            and token.info.strip().split(" ")[0].lower() not in checker.OUTPUT_ONLY_INFO
+            for token in MarkdownIt("commonmark").parse(path.read_text())
+        )
+        assert expected > 0
         counts.clear()
         check_guide(path, root)
         assert counts == [path] * expected
@@ -134,6 +141,11 @@ def test_planted_bad_guide(tmp_path: Path) -> None:
                 "env 2>/dev/null",
                 "env &",
                 "sudo -E env",
+                "sudo -u root env",
+                "sudo -g group env",
+                "sudo -h host env",
+                "sudo -p prompt env",
+                "sudo -C 2 env",
                 "echo `env`",
             )
         ],
@@ -144,6 +156,7 @@ def test_planted_bad_guide(tmp_path: Path) -> None:
             for command in (
                 "cat ~/.aws/credentials",
                 "cat ~/.claude/api_key.txt",
+                "cat ~/.config/gcloud/apikey.txt",
                 "head secrets.json",
                 "tail id_ed25519",
                 "less id_rsa",
