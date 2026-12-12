@@ -42,6 +42,7 @@ The first two predate this folder. The EC2 guide now lives in `examples/deploy/e
 | [Set up a fresh CAO box on EC2](../../examples/deploy/ec2/AGENT-SETUP.md) | `remote-ec2` | One always-on CAO box in AWS, reached from your laptop over SSM. The optional Telegram relay has its own [manual guide](../../examples/deploy/ec2/telegram/README.md) | Available |
 | [Install CAO and launch a first supervisor](install.md) | `install` | Python, uv and tmux 3.3+; `uv tool install`; start `cao-server` and check `/health`; the `cao` on `PATH` belongs to that server; `code_supervisor` launched with an explicit `--provider`, attached and answering | Rehearsed |
 | [Set up a provider for CAO](providers.md) | `providers` | The shared provider steps (install, log in outside CAO, first run, server and pane `PATH`, CAO's MCP tools), with sections for Claude Code, Codex and Kiro CLI v2 | Rehearsed for Claude Code, Codex and Kiro v2; the other providers are planned |
+| [Set up a first workflow and approve its plan](workflows.md) | `workflows` | Create a two-step draft, discover its plan, hand approval to the user, run and inspect the retained result | Rehearsed with mock_cli; real provider pending |
 
 ## Planned guides
 
@@ -52,7 +53,6 @@ Listed in roadmap order. File names are the planned ones, so they aren't links y
 | Providers, second and third waves | sections in `providers.md` | Hermes, Kimi and OpenCode next; then Copilot, Cursor, Antigravity, Qwen, MiniMax, OMP and Grok | Planned |
 | Headless CI and GitHub Actions | `headless-ci.md` | Runner prerequisites, credentials as CI secrets (or the `mock_cli` provider), wait for `/health`, poll with `--json`, clean up, exit codes | Planned |
 | Kiro CLI v3 engine | `kiro-v3.md` | The supported `kiro-cli` versions, workspace `.kiro/` checks, `cao install --engine v3`, and each refusal with its fix | Planned |
-| Workflows: first run and plan approval | `workflows.md` | A headless provider, create from a draft, the discovery run, your approval, the real run, the result | Planned |
 | Agent profiles, tool restrictions and settings | `profiles.md` | Install and verify a profile per provider, `role` or `allowedTools`, which providers enforce, writing settings safely | Planned |
 | MCP Apps, AG-UI and outside MCP hosts | `mcp-apps.md` | Turning the surfaces on, host config for `cao-mcp-server` and `cao-ops-mcp-server`, the AG-UI flag, CORS and the `agui` extra | Planned |
 | Control-plane auth and network | `auth.md` | Local-token and IdP modes, the web UI token, widening the allowed hosts and origins only as needed | Planned |
