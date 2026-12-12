@@ -32,7 +32,9 @@ from cli_agent_orchestrator.utils.tool_mapping import (
     resolve_allowed_tools,
 )
 
-PROFILE_PATH = Path(__file__).resolve().parents[2] / "examples/integrations/cooper-email-inbox/mail_agent.md"
+PROFILE_PATH = (
+    Path(__file__).resolve().parents[2] / "examples/integrations/cooper-email-inbox/mail_agent.md"
+)
 BOUND = {"CAO_TERMINAL_ID": "a1b2c3d4"}
 DENIED_TO_THE_MAIL_AGENT = (
     "memory_store",

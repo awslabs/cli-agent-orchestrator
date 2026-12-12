@@ -31,7 +31,9 @@ import pytest
 
 from .cao_dojo_trace_support import PUBLISHED_TRACE
 
-NODE_DIR = Path(__file__).resolve().parents[2] / "examples" / "ui" / "ag-ui" / "ag-ui-stock-client-live"
+NODE_DIR = (
+    Path(__file__).resolve().parents[2] / "examples" / "ui" / "ag-ui" / "ag-ui-stock-client-live"
+)
 KNOWN_GAPS_MJS = NODE_DIR / "known-gaps.mjs"
 VERIFY_TRACE = NODE_DIR / "verify-trace.mjs"
 NODE = shutil.which("node")
