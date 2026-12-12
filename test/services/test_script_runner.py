@@ -1232,7 +1232,11 @@ async def test_resume_refuses_cancel_while_final_journal_write_pending(
     cancel = asyncio.create_task(cancel_script_run(record))
     try:
         assert await asyncio.to_thread(entered.wait, 5)
-        assert record.state == RunState.CANCELLED
+        # Journal-first (issue #1514): while the cancel's journal write is in flight the
+        # live record must still read RUNNING. Publishing CANCELLED first would let the
+        # status route advertise a terminal state that /result (journal-authoritative)
+        # cannot answer yet. Resume still refuses: it keys on ``cancelled``, not state.
+        assert record.state == RunState.RUNNING
         assert workflow_journal.get_run(run_id).state == "running"
         with pytest.raises(ResumeNotAllowedError, match="cancelled or superseded"):
             await asyncio.wait_for(resume_script_run(run_id), 5)
