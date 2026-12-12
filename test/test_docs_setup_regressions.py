@@ -52,6 +52,29 @@ def test_install_profile_undo_covers_every_provider() -> None:
     assert "hash-guarded undo" in undo
 
 
+def test_install_claude_undo_describes_when_settings_file_is_removed() -> None:
+    install = (SETUP / "install.md").read_text()
+    providers = (SETUP / "providers.md").read_text()
+    undo = install.split("4. **Undo the Claude Code key**", 1)[1].split("5. **", 1)[0]
+    key_undo = providers.split("## Claude settings undo", 1)[1]
+    assert 'if not state["file_existed"] and not data:' in key_undo
+    assert "settings.unlink()" in key_undo
+    assert "did not exist before CAO" in undo
+    assert "empty after removing the key" in undo
+
+
+def test_kiro_directory_override_check_precedes_backup() -> None:
+    guide = (SETUP / "providers.md").read_text()
+    backup = guide.split("## 5. Launch under CAO", 1)[1].split("Immediately after install", 1)[0]
+    before_backup = backup.split('CAO_HOME="$(dirname "$(cao config path)")"', 1)[0]
+    assert "CAO_AGENTS_DIR" in before_backup
+    assert "KIRO_HOME" in before_backup
+    assert "ENVIRON" in before_backup
+    assert 'if [ -n "$SET_KIRO_DIR_NAMES" ]; then' in before_backup
+    assert "stop and ask" in before_backup.split("ENVIRON", 1)[1]
+    assert "exit 1" in before_backup.split("ENVIRON", 1)[1]
+
+
 def test_option_a_records_server_path_not_executable_path() -> None:
     guide = (SETUP / "install.md").read_text()
     option_a = guide.split("**A. In a terminal", 1)[1].split("**B. In the background", 1)[0]
@@ -82,6 +105,7 @@ def test_install_hash_block_does_not_launch_early() -> None:
     guide = (SETUP / "providers.md").read_text()
     hash_section = guide.split("Immediately after install", 1)[1]
     block = hash_section.split("```bash\n", 1)[1].split("\n```", 1)[0]
+    assert "shasum" not in block
     assert "cao launch" not in block
     assert "HASHES_OK=0" in block
     assert "HASHES_OK=1" in block
@@ -128,7 +152,6 @@ def test_hash_block_only_previews_after_success(tmp_path: Path, scenario: str) -
         (home / "agent-store" / "code_supervisor.md").unlink()
     if scenario == "existing_hash":
         (backup / "agent-store-code_supervisor.md.sha256").write_text("existing\n")
-    assert not (binaries / "shasum").exists()
     if scenario == "failed_hash":
         python3 = binaries / "python3"
         python3.write_text("#!/bin/sh\nexit 7\n")

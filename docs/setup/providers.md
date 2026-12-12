@@ -179,6 +179,21 @@ whether `~/.kiro/agents/code_supervisor.json` existed and back it up if it did. 
 Code, capture only the key's prior state with [the settings procedure](#claude-settings-undo)
 before launch; do not copy the whole settings file.
 
+If using Kiro, **before the backup block**, check whether `CAO_AGENTS_DIR` or `KIRO_HOME`
+is set. The backup, hash and undo below use `~/.kiro/agents`; if either name appears,
+stop and ask the user rather than using those paths. This prints names, never values:
+
+```bash
+(
+SET_KIRO_DIR_NAMES="$(awk 'BEGIN { for (key in ENVIRON) if (key == "CAO_AGENTS_DIR" || key == "KIRO_HOME") print key }')"
+if [ -n "$SET_KIRO_DIR_NAMES" ]; then
+  printf '%s\n' "$SET_KIRO_DIR_NAMES"
+  echo 'Kiro directory override set: stop and ask'
+  exit 1
+fi
+)
+```
+
 ```bash
 CAO_HOME="$(dirname "$(cao config path)")"
 BACKUP_DIR='<new private backup folder chosen by user>'

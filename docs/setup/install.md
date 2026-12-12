@@ -492,10 +492,11 @@ Each of these stops something or removes files, so get the user's OK for each.
    installed. Step 9's key-state record remains until undo.
 
 4. **Undo the Claude Code key** (if a Claude Code launch set it). The
-   `~/.claude/settings.json` file stays. With the user's OK, use
-   [the key-only undo](providers.md#claude-settings-undo). It checks that the key
-   still has CAO's value, then restores or deletes only that key, preserving later
-   edits to other settings. If the key changed, leave the file and ask the user. A
+   `~/.claude/settings.json` file stays unless it did not exist before CAO and is
+   empty after removing the key; in that case the undo removes the file. With the
+   user's OK, use [the key-only undo](providers.md#claude-settings-undo). It checks
+   that the key still has CAO's value, then restores or deletes only that key,
+   preserving later edits to other settings. If the key changed, leave the file and ask the user. A
    later CAO Claude launch sets the key again.
 
 5. **Uninstall CAO** (only if the user wants CAO gone):
