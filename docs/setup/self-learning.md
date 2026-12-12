@@ -135,15 +135,19 @@ stop and verify which copy it loads before continuing.
 ## 4. Install the retrospector
 
 With the user's OK, install the built-in profile for the provider the user
-already uses (substitute their provider name):
+already uses, and reinstall the approved supervisor profile so that provider
+loads the reviewed SOP (substitute the user's paths and provider):
 
 ```bash
+cao install <user-owned-supervisor.md> --provider <installed-provider>
 cao install retrospector --provider <installed-provider>
+cao profile show <supervisor-profile-name>
 cao profile show retrospector
 ```
 
-**What you should see:** installation reports the selected provider and the
-profile resolves with an `mcpServers: cao-mcp-server` entry. After launch,
+**What you should see:** both installations report the selected provider;
+the installed supervisor resolves with the approved SOP, and the retrospector
+resolves with an `mcpServers: cao-mcp-server` entry. After launch,
 its MCP tool list must include `list_outcomes` and `store_lesson`. Follow [reconnect your MCP
 connection](snippets.md#reconnect-your-mcp-connection) if the provider does
 not yet list those tools. Installation is not evidence that it ran: the
@@ -152,7 +156,13 @@ supervisor must actually hand off after a work item.
 ## 5. Record an outcome and read it back
 
 With the user's OK, start a harmless supervised work item in the user's
-existing session. In the same terminal, ask the agent to call `report_outcome`
+existing session, or launch a new session using the installed profile:
+
+```bash
+cao launch --agents <supervisor-profile-name> --provider <installed-provider> --headless --session-name <learning-smoke-session>
+```
+
+In the supervisor terminal, ask the agent to call `report_outcome`
 with a short label and `success: true`, then call `list_outcomes` (no session
 filter). Do not use an HTTP write as a substitute for this in-pane check: the
 MCP call resolves the session from the pane's `CAO_TERMINAL_ID`.
