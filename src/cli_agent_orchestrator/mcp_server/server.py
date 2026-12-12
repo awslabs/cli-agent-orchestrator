@@ -632,43 +632,54 @@ _assign_message_field_desc = (
     else "The task message to send. Include callback instructions for the worker to send results back."
 )
 
+_assign_profile_field_desc = 'The agent profile for the worker agent (e.g., "developer", "analyst")'
+_assign_memory_field_desc = (
+    "Optional worker memory briefing (keys, query, access); requires memory.briefing.enabled"
+)
+_assign_working_directory_field_desc = "Optional working directory where the agent should execute"
+_assign_engine_field_desc = "Explicit Kiro engine for the worker (v2 or v3; kas is an alias of v3)"
+_assign_operator_description_field_desc = (
+    "Optional operator-facing description of the child responsibility "
+    "(64 Unicode code points; truncated on creation)"
+)
+_assign_worktree_field_desc = (
+    "If true, provision an isolated git worktree for this worker instead of sharing "
+    "the supervisor's working directory. At teardown (delete_terminal), the checkout's "
+    "working-tree contents are always discarded, but the branch is only deleted if it "
+    "has no unmerged commits -- commit AND merge/push results before deleting the "
+    "worker if you need them kept. Requires the {directory} to be "
+    "inside a git repository."
+)
+_assign_worktree_resolved_desc = _assign_worktree_field_desc.format(
+    directory="resolved working directory"
+)
+_assign_worktree_supervisor_desc = _assign_worktree_field_desc.format(
+    directory="supervisor's current directory"
+)
+
 if not is_tasks_enabled() and ENABLE_WORKING_DIRECTORY:
 
     @mcp.tool(description=_assign_description)
     async def assign(
-        agent_profile: str = Field(
-            description='The agent profile for the worker agent (e.g., "developer", "analyst")'
-        ),
+        agent_profile: str = Field(description=_assign_profile_field_desc),
         message: str = Field(description=_assign_message_field_desc),
         memory: Optional[Dict[str, Any]] = Field(
             default=None,
-            description="Optional worker memory briefing (keys, query, access); requires memory.briefing.enabled",
+            description=_assign_memory_field_desc,
         ),
         working_directory: Optional[str] = Field(
-            default=None, description="Optional working directory where the agent should execute"
+            default=None, description=_assign_working_directory_field_desc
         ),
         engine: Optional[str] = Field(
             default=None,
-            description="Explicit Kiro engine for the worker (v2 or v3; kas is an alias of v3)",
+            description=_assign_engine_field_desc,
         ),
         model: Optional[str] = Field(default=None, description=_model_field_desc),
-        use_worktree: bool = Field(
-            default=False,
-            description=(
-                "If true, provision an isolated git worktree for this worker instead of "
-                "sharing the supervisor's working directory. At teardown (delete_terminal), "
-                "the checkout's working-tree contents are always discarded, but the branch "
-                "is only deleted if it has no unmerged commits -- commit AND merge/push "
-                "results before deleting the worker if you need them kept. Requires the "
-                "resolved working directory to be inside a git repository."
-            ),
-        ),
+        use_worktree: bool = Field(default=False, description=_assign_worktree_resolved_desc),
         target_host: Optional[str] = Field(default=None, description=_target_host_field_desc),
         description: Annotated[
             Optional[str],
-            Field(
-                description="Optional operator-facing description of the child responsibility (64 Unicode code points; truncated on creation)"
-            ),
+            Field(description=_assign_operator_description_field_desc),
         ] = None,
         expect_callback: bool = Field(
             default=True,
@@ -696,36 +707,22 @@ elif not is_tasks_enabled():
 
     @mcp.tool(description=_assign_description)
     async def assign(  # type: ignore[misc]
-        agent_profile: str = Field(
-            description='The agent profile for the worker agent (e.g., "developer", "analyst")'
-        ),
+        agent_profile: str = Field(description=_assign_profile_field_desc),
         message: str = Field(description=_assign_message_field_desc),
         memory: Optional[Dict[str, Any]] = Field(
             default=None,
-            description="Optional worker memory briefing (keys, query, access); requires memory.briefing.enabled",
+            description=_assign_memory_field_desc,
         ),
         engine: Optional[str] = Field(
             default=None,
-            description="Explicit Kiro engine for the worker (v2 or v3; kas is an alias of v3)",
+            description=_assign_engine_field_desc,
         ),
         model: Optional[str] = Field(default=None, description=_model_field_desc),
-        use_worktree: bool = Field(
-            default=False,
-            description=(
-                "If true, provision an isolated git worktree for this worker instead of "
-                "sharing the supervisor's working directory. At teardown (delete_terminal), "
-                "the checkout's working-tree contents are always discarded, but the branch "
-                "is only deleted if it has no unmerged commits -- commit AND merge/push "
-                "results before deleting the worker if you need them kept. Requires the "
-                "supervisor's current directory to be inside a git repository."
-            ),
-        ),
+        use_worktree: bool = Field(default=False, description=_assign_worktree_supervisor_desc),
         target_host: Optional[str] = Field(default=None, description=_target_host_field_desc),
         description: Annotated[
             Optional[str],
-            Field(
-                description="Optional operator-facing description of the child responsibility (64 Unicode code points; truncated on creation)"
-            ),
+            Field(description=_assign_operator_description_field_desc),
         ] = None,
         expect_callback: bool = Field(
             default=True,
@@ -859,36 +856,29 @@ if is_tasks_enabled():
 
         @mcp.tool(name="assign", description=_assign_description)
         async def assign_task(  # type: ignore[misc]
-            agent_profile: str = Field(
-                description='The agent profile for the worker agent (e.g., "developer", "analyst")'
-            ),
+            agent_profile: str = Field(description=_assign_profile_field_desc),
             message: str = Field(description=_assign_message_field_desc),
             task_id: Optional[str] = Field(
                 default=None, description="Optional ready task to link to this worker."
             ),
             memory: Optional[Dict[str, Any]] = Field(
                 default=None,
-                description="Optional worker memory briefing (keys, query, access); requires memory.briefing.enabled",
+                description=_assign_memory_field_desc,
             ),
             working_directory: Optional[str] = Field(
                 default=None,
-                description="Optional working directory where the agent should execute",
+                description=_assign_working_directory_field_desc,
             ),
             engine: Optional[str] = Field(
                 default=None,
-                description="Explicit Kiro engine for the worker (v2 or v3; kas is an alias of v3)",
+                description=_assign_engine_field_desc,
             ),
             model: Optional[str] = Field(default=None, description=_model_field_desc),
-            use_worktree: bool = Field(
-                default=False,
-                description="If true, provision an isolated git worktree for this worker instead of sharing the supervisor's working directory. At teardown (delete_terminal), the checkout's working-tree contents are always discarded, but the branch is only deleted if it has no unmerged commits -- commit AND merge/push results before deleting the worker if you need them kept. Requires the resolved working directory to be inside a git repository.",
-            ),
+            use_worktree: bool = Field(default=False, description=_assign_worktree_resolved_desc),
             target_host: Optional[str] = Field(default=None, description=_target_host_field_desc),
             description: Annotated[
                 Optional[str],
-                Field(
-                    description="Optional operator-facing description of the child responsibility (64 Unicode code points; truncated on creation)"
-                ),
+                Field(description=_assign_operator_description_field_desc),
             ] = None,
             expect_callback: bool = Field(default=True, description=_expect_callback_field_desc),
         ) -> Dict[str, Any]:
@@ -913,32 +903,25 @@ if is_tasks_enabled():
 
         @mcp.tool(name="assign", description=_assign_description)
         async def assign_task(  # type: ignore[misc]
-            agent_profile: str = Field(
-                description='The agent profile for the worker agent (e.g., "developer", "analyst")'
-            ),
+            agent_profile: str = Field(description=_assign_profile_field_desc),
             message: str = Field(description=_assign_message_field_desc),
             task_id: Optional[str] = Field(
                 default=None, description="Optional ready task to link to this worker."
             ),
             memory: Optional[Dict[str, Any]] = Field(
                 default=None,
-                description="Optional worker memory briefing (keys, query, access); requires memory.briefing.enabled",
+                description=_assign_memory_field_desc,
             ),
             engine: Optional[str] = Field(
                 default=None,
-                description="Explicit Kiro engine for the worker (v2 or v3; kas is an alias of v3)",
+                description=_assign_engine_field_desc,
             ),
             model: Optional[str] = Field(default=None, description=_model_field_desc),
-            use_worktree: bool = Field(
-                default=False,
-                description="If true, provision an isolated git worktree for this worker instead of sharing the supervisor's working directory. At teardown (delete_terminal), the checkout's working-tree contents are always discarded, but the branch is only deleted if it has no unmerged commits -- commit AND merge/push results before deleting the worker if you need them kept. Requires the supervisor's current directory to be inside a git repository.",
-            ),
+            use_worktree: bool = Field(default=False, description=_assign_worktree_supervisor_desc),
             target_host: Optional[str] = Field(default=None, description=_target_host_field_desc),
             description: Annotated[
                 Optional[str],
-                Field(
-                    description="Optional operator-facing description of the child responsibility (64 Unicode code points; truncated on creation)"
-                ),
+                Field(description=_assign_operator_description_field_desc),
             ] = None,
             expect_callback: bool = Field(default=True, description=_expect_callback_field_desc),
         ) -> Dict[str, Any]:

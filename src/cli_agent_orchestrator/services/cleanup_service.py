@@ -212,6 +212,16 @@ def cleanup_old_data():
 
     except Exception as e:
         logger.error(f"Error during cleanup: {e}")
+    finally:
+        try:
+            from cli_agent_orchestrator.services.settings_service import is_tasks_enabled
+
+            if is_tasks_enabled():
+                from cli_agent_orchestrator.services.task_service import release_orphans
+
+                release_orphans()
+        except Exception as exc:
+            logger.warning("Task orphan sweep failed: %s", type(exc).__name__)
 
 
 # =============================================================================

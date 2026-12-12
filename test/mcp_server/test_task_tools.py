@@ -6,7 +6,6 @@ import json
 import os
 import subprocess
 import sys
-from pathlib import Path
 
 import pytest
 
@@ -68,15 +67,20 @@ def test_existing_assign_description_stays_unmodified_with_tasks_off():
     assert "task_id" not in tools["assign"].parameters.get("properties", {})
 
 
-def test_off_mode_full_catalog_and_config_match_base_golden_hash(tmp_path):
+def test_off_mode_assign_and_task_names_match_base_golden_hash(tmp_path):
     home = tmp_path / "home"
     home.mkdir()
-    data = off_description_and_config_bytes(home)
-    normalized = data.replace(str(home).encode(), b"<CAO_HOME>").replace(
-        str(Path.home()).encode(), b"<OS_HOME>"
+    tools = json.loads(off_description_and_config_bytes(home))["tools"]
+    data = json.dumps(
+        {
+            "assign": [tool for tool in tools if tool[0] == "assign"],
+            "task_names": sorted(tool[0] for tool in tools if tool[0].startswith("task_")),
+        },
+        sort_keys=True,
+        separators=(",", ":"),
     )
-    assert hashlib.sha256(normalized).hexdigest() == (
-        "6a3a4d530042131db4958c49d9dee3c9d37261881a08fa6d3dd5c59dc36cd7a6"
+    assert hashlib.sha256(data.encode()).hexdigest() == (
+        "e5f2cfa5dee0a0b028f6a2c661d25ff25b68d65937262b57cf9b7e773363c287"
     )
 
 

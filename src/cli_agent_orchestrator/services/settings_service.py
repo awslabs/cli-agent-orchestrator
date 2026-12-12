@@ -3,6 +3,7 @@
 import json
 import logging
 import os
+from functools import lru_cache
 from pathlib import Path
 from typing import Any, Callable, Dict, List, NamedTuple, Optional, Set, Tuple
 
@@ -19,8 +20,20 @@ TASKS_ENABLED_DEFAULT = False
 
 def is_tasks_enabled() -> bool:
     """Only the exact boolean true enables tasks; failures are off."""
+    try:
+        stat = SETTINGS_FILE.stat()
+        signature = (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)
+    except FileNotFoundError:
+        signature = None
+    except OSError:
+        return False
+    return _tasks_enabled_at(SETTINGS_FILE, signature, _load)
+
+
+@lru_cache(maxsize=16)
+def _tasks_enabled_at(path: Path, signature: Optional[Tuple[int, ...]], loader: Callable) -> bool:
     section, key = TASKS_SETTING.split(".", 1)
-    block = _load().get(section, {})
+    block = loader().get(section, {})
     return isinstance(block, dict) and block.get(key, TASKS_ENABLED_DEFAULT) is True
 
 

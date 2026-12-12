@@ -32,8 +32,10 @@ escapes are refused. `person_accepted@1` takes `who` and a short `ask`, and
 passes only after the CLI command `cao task accept TASK_ID` records that local
 account. With auth off this is explicitly `advisory`, not a secure human
 identity assertion. There is no HTTP route or MCP tool for acceptance, but any
-process of the same OS user, including an agent, can call the CLI and choose its
-own `who`. CLI write commands refuse `CAO_TERMINAL_ID` as an honest-mistake guard,
+process of the same OS user, including an agent, can call the CLI; `who` comes
+from the OS account. CLI `approve`, `hold` and `cancel` bypass the owner rule for
+any same-user process with `CAO_TERMINAL_ID` unset, and history marks them
+`advisory`. CLI write commands refuse `CAO_TERMINAL_ID` as an honest-mistake guard,
 not a security boundary: a process can unset it. #774 will bind actor identity.
 `command_passes`,
 Git and GitHub checks, scheduled rechecks, workflow-step checks, the Web UI and

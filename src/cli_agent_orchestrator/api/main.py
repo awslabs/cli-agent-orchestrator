@@ -5609,6 +5609,8 @@ async def create_terminal_in_session(
                 raise HTTPException(status_code=403, detail=str(exc)) from exc
             except (ValueError, KeyError) as exc:
                 raise HTTPException(status_code=409, detail=str(exc)) from exc
+            if idempotency_key:
+                idempotency_key = f"{idempotency_key}:task:{body.task_id}"
         result = await terminal_service.create_terminal(
             provider=resolved_provider,
             agent_profile=agent_profile,
@@ -5647,9 +5649,7 @@ async def create_terminal_in_session(
                 else:
                     task_service.assign(body.task_id, actor=str(caller_id), assignee=str(result.id))
             except (ValueError, KeyError, PermissionError) as exc:
-                if current_task["state"] != "assigned" or current_task["assignee"] != str(
-                    result.id
-                ):
+                if not terminal_service.last_create_was_replay():
                     await asyncio.to_thread(
                         terminal_service.delete_terminal, result.id, end_reason="deleted"
                     )
@@ -13266,18 +13266,6 @@ async def fleet_worker_endpoint(
         )
 
 
-# Static file serving for built web UI.
-# Anchored to the package via importlib.resources so it works for both
-# editable installs (uv sync) and wheel installs (uv tool install, pip install).
-from importlib.resources import files as _pkg_files
-
-WEB_DIST = Path(str(_pkg_files("cli_agent_orchestrator") / "web_ui"))
-if (WEB_DIST / "index.html").exists():
-    from starlette.staticfiles import StaticFiles
-
-    app.mount("/", StaticFiles(directory=str(WEB_DIST), html=True), name="web")
-
-
 from cli_agent_orchestrator.models.task import (
     ApprovalInput,
     TaskDependencies,
@@ -13455,6 +13443,18 @@ def request_task_check_change(
             task_id, actor=_task_caller(caller_id), check=body.check
         )
     )
+
+
+# Static file serving for built web UI.
+# Anchored to the package via importlib.resources so it works for both
+# editable installs (uv sync) and wheel installs (uv tool install, pip install).
+from importlib.resources import files as _pkg_files
+
+WEB_DIST = Path(str(_pkg_files("cli_agent_orchestrator") / "web_ui"))
+if (WEB_DIST / "index.html").exists():
+    from starlette.staticfiles import StaticFiles
+
+    app.mount("/", StaticFiles(directory=str(WEB_DIST), html=True), name="web")
 
 
 def main():
