@@ -888,8 +888,8 @@ def create_ephemeral_agent(
             creator_tools = config["workflow_tool_ceiling"]
             run_owner = step_delegating_terminal_id(marker)
             if run_owner is not None:
-                owner = database.get_terminal_metadata(run_owner)
                 try:
+                    owner = database.get_terminal_metadata(run_owner)
                     owner_tools = ceiling_from_row(owner) if owner is not None else None
                 except Exception:
                     owner_tools = None
