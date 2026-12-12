@@ -6831,11 +6831,17 @@ async def run_step(
     launch_plan: LaunchPlan | None = None
     try:
         if body.agent_spec is not None:
+            from cli_agent_orchestrator.models.workflow_runtime import RunState
+
             if body.model is not None:
                 raise EphemeralPolicyError(
                     "model_override_not_allowed", "set model_tier in the spec"
                 )
-            if script_runner.script_step_of(body.env_vars) is None:
+            declared_step = script_runner.script_step_of(body.env_vars)
+            if (
+                declared_step is None
+                or script_runner.run_registry[declared_step[0]].state != RunState.RUNNING
+            ):
                 raise EphemeralPolicyError("agent_spec_requires_script_step")
         # The branch sits AFTER the generation fence and BEFORE ``run_agent_step``,
         # and both directions are load-bearing (BR-1). After the fence: a

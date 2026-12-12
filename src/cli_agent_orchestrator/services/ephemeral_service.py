@@ -846,7 +846,7 @@ def create_ephemeral_agent(
     workflow_step: Optional[tuple[str, str]] = None,
     workflow_provider: Optional[str] = None,
 ) -> dict[str, Any]:
-    """Validate before persistence; archive/spec/profile precede the pending row."""
+    """Validate before persistence; archive/spec/profile precede the owner row."""
     name = None
     held = ExitStack()
     try:
@@ -861,23 +861,43 @@ def create_ephemeral_agent(
                 "policy_config_error:max_live_per_session",
                 "ephemeral.max_live_per_session must be a non-negative integer (0: no cap)",
             )
+        from cli_agent_orchestrator.models.workflow_runtime import RunState
         from cli_agent_orchestrator.services.script_runner import (
             script_step_of,
+            step_delegating_terminal_id,
             workflow_step_of_terminal,
         )
+        from cli_agent_orchestrator.utils.delegation import ceiling_from_row
 
         if workflow_step is not None:
             marker = {
                 "CAO_WORKFLOW_RUN_ID": workflow_step[0],
                 "CAO_WORKFLOW_STEP_ID": workflow_step[1],
             }
-            if script_step_of(marker) != workflow_step:
+            from cli_agent_orchestrator.services.script_runner import run_registry
+
+            if (
+                script_step_of(marker) != workflow_step
+                or run_registry[workflow_step[0]].state != RunState.RUNNING
+            ):
                 raise EphemeralPolicyError("agent_spec_requires_script_step")
             session = "workflow-" + workflow_step[0]
             if not _safe_segment(session):
                 raise EphemeralPolicyError("agent_spec_requires_script_step")
             owner_id = "/".join(workflow_step)
             creator_tools = config["workflow_tool_ceiling"]
+            run_owner = step_delegating_terminal_id(marker)
+            if run_owner is not None:
+                owner = database.get_terminal_metadata(run_owner)
+                try:
+                    owner_tools = ceiling_from_row(owner) if owner is not None else None
+                except Exception:
+                    owner_tools = None
+                if owner_tools is None:
+                    raise EphemeralPolicyError("creator_unresolved")
+                creator_tools = [
+                    tool for tool in creator_tools if not tools_exceeding([tool], owner_tools)
+                ]
             if caller_id is not None:
                 creator = database.get_terminal_metadata(caller_id)
                 caller_tools = (
@@ -1088,6 +1108,12 @@ def create_ephemeral_agent(
                     (EPHEMERAL_DIR / "live" / (name + ".md"), profile),
                 ):
                     _write_exclusive(path, payload, owned)
+                token = secrets.token_hex(16) if workflow_step is not None else None
+                deadline = (
+                    created + timedelta(seconds=config["claim_lease_seconds"])
+                    if workflow_step is not None
+                    else None
+                )
                 with database.SessionLocal() as db:
                     db.add(
                         database.EphemeralAgentModel(
@@ -1095,7 +1121,9 @@ def create_ephemeral_agent(
                             owner_kind="workflow_step" if workflow_step is not None else "terminal",
                             owner_id=owner_id,
                             session_name=session,
-                            state="pending",
+                            state="claimed" if workflow_step is not None else "pending",
+                            claim_id=token,
+                            claim_expires_at=deadline,
                             provider=provider,
                             effective_tools=json.dumps(tools),
                             model_tier=tier,
@@ -1109,16 +1137,6 @@ def create_ephemeral_agent(
                     )
                     db.commit()
                 if workflow_step is not None:
-                    token = secrets.token_hex(16)
-                    deadline = created + timedelta(seconds=config["claim_lease_seconds"])
-                    with _transaction() as db:
-                        if not _change(
-                            db,
-                            name,
-                            "pending",
-                            dict(state="claimed", claim_id=token, claim_expires_at=deadline),
-                        ):
-                            raise EphemeralPolicyError("claim_expired", status_code=409)
                     result["claim_id"] = token
             except FileExistsError:
                 _cleanup(owned)

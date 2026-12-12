@@ -72,7 +72,7 @@ from cli_agent_orchestrator.utils.git_baseline import (
 def _plan_profile_set_digest(profiles: Mapping[str, ProfileEntry]) -> str:
     profile_digest = profile_set_digest(profiles)
     settings = settings_service._load_or_raise()
-    blocks = {key: settings[key] for key in ("ephemeral", "model_tiers") if key in settings}
+    blocks = {key: settings[key] for key in ("ephemeral", "model_tiers") if settings.get(key)}
     if not blocks:
         return profile_digest
     encoded = json.dumps(blocks, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode(
