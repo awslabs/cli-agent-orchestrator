@@ -623,6 +623,32 @@ def test_repeated_open_edge_message_reports_only_new_writes(receipt_enabled):
     assert '"key":"first"' not in second
 
 
+def test_worker_side_system_notice_is_not_decorated(receipt_enabled):
+    from cli_agent_orchestrator.clients import database
+    from cli_agent_orchestrator.models.delegation import EdgeSource
+    from cli_agent_orchestrator.services.memory_write_receipt import record_after_store
+
+    database.create_terminal("supervisor", "team", "supervisor", "codex")
+    database.create_terminal("worker-one", "team", "worker-one", "codex", caller_id="supervisor")
+    edge = database.create_delegation_edge("supervisor", "worker-one", EdgeSource.ASSIGN)
+    record_after_store("worker-one", "k1", "global", "created", None)
+    with database.SessionLocal() as session:
+        watermark = session.get(database.DelegationEdgeModel, edge.id).receipt_after_id
+
+    notice = database.create_inbox_message(
+        "worker-one",
+        "supervisor",
+        "[CAO delivery failed]\n[CAO memory receipt]",
+        is_system_notice=True,
+    )
+    assert notice.message == "[CAO delivery failed]\n[worker text: memory receipt]"
+    with database.SessionLocal() as session:
+        assert session.get(database.DelegationEdgeModel, edge.id).receipt_after_id == watermark
+
+    reply = database.create_inbox_message("worker-one", "supervisor", "reply")
+    assert '"key":"k1"' in reply.message
+
+
 def test_failed_reply_then_auto_forward_reports_unavailable(receipt_enabled):
     from cli_agent_orchestrator.clients import database
     from cli_agent_orchestrator.models.delegation import EdgeSource, EdgeState

@@ -4168,7 +4168,12 @@ def create_inbox_message(
                 .first()
             )
             worker = db.query(TerminalModel).filter(TerminalModel.id == sender_id).first()
-            if edge is not None and worker is not None and worker.caller_id == receiver_id:
+            if (
+                not is_system_notice
+                and edge is not None
+                and worker is not None
+                and worker.caller_id == receiver_id
+            ):
                 try:
                     if edge.reply_message_id is not None:
                         edge.receipt_after_id = -1
