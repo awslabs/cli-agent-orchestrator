@@ -5599,7 +5599,6 @@ async def create_terminal_in_session(
             working_directory=working_directory,
             allowed_tools=allowed_tools_list,
             registry=get_plugin_registry(request),
-            caller_id=caller_id,
             defer_init=defer_init,
             initial_message=initial_message,
             initial_message_orchestration_type=orch_type,
@@ -5638,6 +5637,7 @@ async def create_terminal_in_session(
                 if current_task["state"] == "assigned":
                     try:
                         existing = await terminal_service.create_terminal(
+                            caller_id=caller_id,
                             lookup_only=True,
                             **create_kwargs,
                         )
@@ -5650,7 +5650,7 @@ async def create_terminal_in_session(
                             status_code=409, detail="task assigned to another worker"
                         )
         result = existing or await terminal_service.create_terminal(
-            **create_kwargs, **lookup_kwargs
+            caller_id=caller_id, **create_kwargs, **lookup_kwargs
         )
         if body and body.task_id:
             from cli_agent_orchestrator.services import task_service
