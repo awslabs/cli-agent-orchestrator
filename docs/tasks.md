@@ -50,6 +50,8 @@ using the same shared-bearer/same-user trust model as existing delegation. HTTP
 `caller_id` is caller-supplied and checked only for a live terminal; before #774
 an adversarial local caller can claim another live terminal's ID. History also
 records `task.dependencies_changed`, `task.released` and `task.accepted`.
+An orphaned assignment left by a failed release is retried by periodic cleanup;
+assignments with a live terminal remain assigned.
 Worker-offered evidence references are stored as SHA-256 and size metadata,
 not as raw worker text.
 
