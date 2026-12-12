@@ -2417,6 +2417,39 @@ def test_post_commit_failure_rollback_kills_the_session_it_created(real_db, runt
     assert database.list_terminals_by_session("cao-lonely") == []
 
 
+def test_failed_create_rollback_keeps_the_row_when_the_reader_does_not_stop(
+    real_db, runtime, monkeypatch, caplog
+):
+    """``stop_reader`` returning False means the reader thread is still alive or
+    the FIFO file is still on disk; fifo_manager keeps it tracked for a retry.
+    The row is the retry handle (a later delete calls stop_reader again), so it
+    is kept, as the cancelled-create rollback and ``dismantle_terminal_runtime``
+    keep it, and the deferral is logged. The backend and the status buffer are
+    still undone."""
+    backend = FakeTmuxBackend()
+    set_backend(backend)
+    name = "cao-failed-reader-stuck"
+    _fail_in_provider_init(monkeypatch)
+    captured = {}
+
+    def _stuck_reader(terminal_id):
+        captured["terminal_id"] = terminal_id
+        return False
+
+    monkeypatch.setattr(terminal_service.fifo_manager, "stop_reader", _stuck_reader)
+
+    with caplog.at_level("WARNING"):
+        with pytest.raises(RuntimeError, match="provider init boom"):
+            _create_in_thread_kw(session_name=name, new_session=True)
+
+    tid = captured["terminal_id"]
+    assert database.get_terminal_metadata(tid) is not None
+    assert "FIFO reader" in caplog.text and tid in caplog.text
+    assert backend.session_exists(name) is False
+    assert tid not in runtime.status_buffers
+    assert session_lock._session_locks == {}
+
+
 def test_post_commit_failure_rollback_leaves_a_newer_incarnation_alone(
     real_db, runtime, monkeypatch
 ):
