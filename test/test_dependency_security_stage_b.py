@@ -50,6 +50,24 @@ def test_stage_b_missing_added_is_rejected(tmp_path):
         audit.check_stage_b_ignores(tmp_path, TODAY)
 
 
+def test_stage_b_empty_ignore_before_multiline_db_urls_passes(tmp_path):
+    (tmp_path / "tui").mkdir()
+    (tmp_path / "tui" / "deny.toml").write_text(
+        '[advisories]\nignore = []\ndb-urls = [\n  "https://example.org/advisory-db",\n]\n'
+    )
+    audit.check_stage_b_ignores(tmp_path, TODAY)
+
+
+def test_stage_b_undated_single_line_ignore_before_multiline_db_urls_fails(tmp_path):
+    (tmp_path / "tui").mkdir()
+    (tmp_path / "tui" / "deny.toml").write_text(
+        '[advisories]\nignore = ["RUSTSEC-2026-0001"]\ndb-urls = [\n'
+        '  "https://example.org/advisory-db",\n]\n'
+    )
+    with pytest.raises(audit.IgnoreFileError, match="each ignore needs added and expired_at"):
+        audit.check_stage_b_ignores(tmp_path, TODAY)
+
+
 @pytest.mark.parametrize(
     ("content", "message"),
     [

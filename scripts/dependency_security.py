@@ -1240,6 +1240,8 @@ def check_stage_b_ignores(root: Path, today: date, base_rev: str | None = None) 
             not isinstance(item, str) for item in configured
         ):
             raise IgnoreFileError("tui/deny.toml: advisories.ignore must be a list of IDs")
+        if not configured:
+            return
         section = re.search(r"(?ms)^\[advisories\]\s*\n(.*?)(?=^\[|\Z)", text)
         ignore = re.search(r"(?ms)^ignore\s*=\s*\[(.*?)^\s*\]", section.group(1)) if section else None
         if section and ignore is None:
