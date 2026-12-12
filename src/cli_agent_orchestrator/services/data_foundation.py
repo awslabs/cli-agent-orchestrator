@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 import threading
 import time
 from collections import OrderedDict
@@ -49,13 +50,45 @@ PRUNE_INTERVAL_S = 3600.0
 SINK_SHUTDOWN_TIMEOUT_S = 5.0
 
 
-def event_store_enabled() -> bool:
-    """Whether ``EventLog`` rows are also written to the ``events`` table."""
+_EVENTS_ENV_VAR = "CAO_EVENT_STORE_ENABLED"
+
+# (settings path, file signature, env value) -> answer. Read on every event, so
+# settings.json is parsed again only when the file or the env var changes.
+_enabled_cache: Optional[Tuple[Tuple[Any, ...], bool]] = None
+
+
+def _settings_signature() -> Tuple[Any, ...]:
+    path = ConfigService.path()
     try:
-        return ConfigService.get(EVENTS_ENABLED_KEY, default=False) is True
+        st = path.stat()
+        file_sig: Optional[Tuple[int, int, int]] = (st.st_ino, st.st_size, st.st_mtime_ns)
+    except OSError:
+        file_sig = None
+    return (str(path), file_sig, os.environ.get(_EVENTS_ENV_VAR))
+
+
+def event_store_enabled() -> bool:
+    """Whether ``EventLog`` rows are also written to the ``events`` table.
+
+    Cached: settings.json is read again only when its inode, size or mtime, or
+    the ``CAO_EVENT_STORE_ENABLED`` env var, changes. A check costs one ``stat``.
+    """
+    global _enabled_cache
+    try:
+        key = _settings_signature()
+    except Exception:
+        key = None
+    cached = _enabled_cache
+    if key is not None and cached is not None and cached[0] == key:
+        return cached[1]
+    try:
+        value = ConfigService.get(EVENTS_ENABLED_KEY, default=False) is True
     except Exception:
         logger.warning("Could not read %s; the event store stays off", EVENTS_ENABLED_KEY)
         return False
+    if key is not None:
+        _enabled_cache = (key, value)
+    return value
 
 
 def _retention_days(key: str, default: int) -> int:

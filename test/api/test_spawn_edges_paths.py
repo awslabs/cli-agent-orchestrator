@@ -741,15 +741,14 @@ class TestResolution:
         assert (edge["parent_source"], edge["root_reason"]) == ("root", "unknown")
 
     @pytest.mark.asyncio
-    async def test_edge_insert_failure_rolls_back_the_launch_record_not_the_launch(
-        self, replay, caplog
-    ):
+    async def test_edge_insert_failure_keeps_the_launch_record_and_the_launch(self, replay, caplog):
         with patch.object(database, "SpawnEdgeModel", side_effect=RuntimeError("edge down")):
             child = await replay({"new_session": True, "spawn_primitive": "operator_launch"})
         assert child.id
-        assert database.get_launch_record(child.id) is None
+        assert database.get_launch_record(child.id) is not None
         assert database.list_spawn_edges(child.id) == []
-        assert "Launch record create failed" in caplog.text
+        assert "Spawn edge insert failed" in caplog.text
+        assert "Launch record create failed" not in caplog.text
 
     @pytest.mark.asyncio
     async def test_one_edge_per_launch_even_when_an_id_is_reused(self, replay):
@@ -764,7 +763,11 @@ class TestResolution:
 
     @pytest.mark.asyncio
     async def test_a_reused_id_whose_launch_failed_to_record_lends_no_stale_lineage(self, replay):
-        """Reuse + edge-insert failure: the child gets no launch or trace of the OLD incarnation."""
+        """Reuse + edge-insert failure: the child gets no launch or trace of the OLD incarnation.
+
+        The new launch record still commits (savepoint), so the parent's current
+        launch is the NEW record, which has no edge and so no trace.
+        """
         sup = await _supervisor(replay)
         old = _edge_of(sup)
         terminal_service._finalize_launch_best_effort(sup, end_reason="deleted")
@@ -780,7 +783,10 @@ class TestResolution:
             )
         info = database.get_spawn_parent_info(sup)
         assert info.terminal_exists is True
-        assert (info.launch_id, info.trace_id, info.span_id) == (None, None, None)
+        new_launch = database.get_launch_record(sup)
+        assert new_launch is not None
+        assert info.launch_id == new_launch["id"] != old["launch_id"]
+        assert (info.trace_id, info.span_id) == (None, None)
         # create_terminal noted that this incarnation has no edge, so EventLog.append
         # stamps its events with no trace whenever the writer runs.
         assert data_foundation.launch_trace_of(sup) == (None, None)
@@ -793,7 +799,7 @@ class TestResolution:
         child = await replay({"new_session": True, "caller_id": sup, "spawn_primitive": "assign"})
         edge = _edge_of(child.id)
         assert edge["parent_terminal_id"] == sup
-        assert edge["parent_launch_id"] is None
+        assert edge["parent_launch_id"] == new_launch["id"]
         assert edge["trace_id"] != old["trace_id"]
         assert edge["parent_span_id"] is None
 

@@ -738,6 +738,15 @@ def get_spawn_parent_info(terminal_id: str) -> SpawnParentInfo:
     )
 
 
+def spawn_edge_exists(launch_id: int) -> bool:
+    """Whether launch ``launch_id`` has its ``spawn_edges`` row. May raise."""
+    with SessionLocal() as db:
+        return (
+            db.query(SpawnEdgeModel.id).filter(SpawnEdgeModel.launch_id == launch_id).first()
+            is not None
+        )
+
+
 def get_run_trace_id(run_id: str) -> Optional[str]:
     """The ``trace_id`` of the first edge recorded for workflow run ``run_id``. May raise."""
     with SessionLocal() as db:
@@ -943,8 +952,10 @@ def create_launch_record(
     (issue #1082 acceptance criteria).
 
     With ``spawn_edge`` (Data Foundation P0) its ``spawn_edges`` row is written
-    in the SAME transaction, keyed on the new record's id: the launch and its
-    edge exist together or not at all.
+    in a SAVEPOINT inside the same transaction, keyed on the new record's id.
+    A failed edge insert rolls back only the savepoint and is logged: the
+    launch record still commits, as it did before spawn_edges existed. An
+    edge never exists without its launch record.
     """
     try:
         with SessionLocal() as db:
@@ -965,15 +976,22 @@ def create_launch_record(
             db.flush()
             record_id = cast(int, record.id)
             if spawn_edge is not None:
-                db.add(
-                    SpawnEdgeModel(
-                        launch_id=record_id,
-                        terminal_id=terminal_id,
-                        session_name=session_name,
-                        created_at=record.created_at,
-                        **spawn_edge._asdict(),
+                try:
+                    with db.begin_nested():
+                        db.add(
+                            SpawnEdgeModel(
+                                launch_id=record_id,
+                                terminal_id=terminal_id,
+                                session_name=session_name,
+                                created_at=record.created_at,
+                                **spawn_edge._asdict(),
+                            )
+                        )
+                except Exception as edge_error:
+                    logger.warning(
+                        f"Spawn edge insert failed for {terminal_id} "
+                        f"(launch record {record_id} kept): {edge_error}"
                     )
-                )
             db.commit()
         return record_id
     except Exception as e:

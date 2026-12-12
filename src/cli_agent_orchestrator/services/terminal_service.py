@@ -83,6 +83,9 @@ from cli_agent_orchestrator.clients.database import (
     list_terminals_by_session,
     mark_assign_edges_delivered,
     mark_terminal_identity_verified,
+)
+from cli_agent_orchestrator.clients.database import spawn_edge_exists as db_spawn_edge_exists
+from cli_agent_orchestrator.clients.database import (
     terminal_id_in_use,
     update_last_active,
     update_terminal_deferred_init_external_owner,
@@ -429,6 +432,15 @@ def _classify_launch_target_kind(
 # to stamp and its own reason is no longer known, so CAO closes the record as
 # its own cleanup of state nobody owns any more.
 _UNSTAMPED_TEARDOWN_END_REASON = "stale_cleanup"
+
+
+def _edge_written_best_effort(launch_record_id: int) -> bool:
+    """Whether launch ``launch_record_id`` has its spawn edge. Never raises (False on error)."""
+    try:
+        return db_spawn_edge_exists(launch_record_id)
+    except Exception:
+        logger.warning("Could not read the spawn edge of launch %s", launch_record_id)
+        return False
 
 
 def _record_launch_best_effort(**values: Any) -> Optional[int]:
@@ -3979,12 +3991,13 @@ async def _create_terminal_unguarded(
             spawn_edge=spawn_edge,
         )
         # Events of this incarnation carry its edge's trace, or none if the
-        # record (and so the edge) failed to write.
-        recorded = launch_record_id is not None
+        # record or the edge failed to write. The edge is in a savepoint, so a
+        # recorded launch can still have no edge: ask the DB which one committed.
+        edge_written = launch_record_id is not None and _edge_written_best_effort(launch_record_id)
         data_foundation.note_launch_trace(
             terminal.id,
-            spawn_edge.trace_id if recorded else None,
-            spawn_edge.span_id if recorded else None,
+            spawn_edge.trace_id if edge_written else None,
+            spawn_edge.span_id if edge_written else None,
         )
         # A teardown does not wait for a create: one that deleted the row
         # before the record existed (during init, or between the row commit

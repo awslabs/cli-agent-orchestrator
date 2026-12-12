@@ -111,6 +111,53 @@ class TestSetting:
         ConfigService.set("data_foundation.events.enabled", False)
         assert data_foundation.event_store_enabled() is False
 
+    def test_the_setting_is_read_once_while_the_file_is_unchanged(self, monkeypatch):
+        """PR #1654: many events cause at most one settings read; a changed file is seen."""
+        monkeypatch.delenv("CAO_EVENT_STORE_ENABLED", raising=False)
+        ConfigService.set("data_foundation.events.enabled", True)
+        monkeypatch.setattr(data_foundation, "_enabled_cache", None)
+        real_get = ConfigService.get
+        reads: list = []
+
+        def counting_get(path, *args, **kwargs):
+            if path == data_foundation.EVENTS_ENABLED_KEY:
+                reads.append(path)
+            return real_get(path, *args, **kwargs)
+
+        monkeypatch.setattr(ConfigService, "get", staticmethod(counting_get))
+        assert all(data_foundation.event_store_enabled() for _ in range(200))
+        assert len(reads) == 1
+        ConfigService.set("data_foundation.events.enabled", False)
+        assert data_foundation.event_store_enabled() is False
+        assert len(reads) == 2
+        monkeypatch.setenv("CAO_EVENT_STORE_ENABLED", "true")
+        assert data_foundation.event_store_enabled() is True
+        assert len(reads) == 3
+
+    def test_publisher_events_with_the_store_off_read_the_setting_once(self, monkeypatch):
+        """With both surfaces off, N publisher events read the store setting at most once."""
+        from cli_agent_orchestrator.plugins.builtin import event_log_publisher
+
+        monkeypatch.delenv("CAO_EVENT_STORE_ENABLED", raising=False)
+        monkeypatch.setattr(data_foundation, "_enabled_cache", None)
+        monkeypatch.setattr(event_log_publisher, "agui_surface_enabled", lambda: False)
+        real_get = ConfigService.get
+        reads: list = []
+
+        def counting_get(path, *args, **kwargs):
+            if path == data_foundation.EVENTS_ENABLED_KEY:
+                reads.append(path)
+            return real_get(path, *args, **kwargs)
+
+        monkeypatch.setattr(ConfigService, "get", staticmethod(counting_get))
+        log = get_event_log()
+        before = len(log)
+        publisher = event_log_publisher.EventLogPublisher()
+        for i in range(50):
+            publisher._emit("post_kill_terminal", f"t-{i}", "s", {"event_type": "x"})
+        assert len(reads) == 1
+        assert len(log) == before
+
     def test_invalid_retention_reads_as_default(self, monkeypatch):
         monkeypatch.setenv("CAO_EVENT_STORE_RETENTION_DAYS", "-5")
         assert data_foundation.event_store_retention_days() == 14

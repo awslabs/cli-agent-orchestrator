@@ -68,8 +68,10 @@ class EventLogPublisher(CaoPlugin):
         # Default-off gate: when neither the AG-UI / MCP Apps surface nor the
         # durable event store (``data_foundation.events.enabled``, also off by
         # default) is on, the observer does nothing, so the ring buffer, disk and
-        # SSE bus are never touched. This keeps the lifecycle hooks zero-cost and
-        # retains no fleet metadata unless an operator opts in. The store alone
+        # SSE bus are never touched and no fleet metadata is kept. The store check
+        # adds only one stat per event: event_store_enabled() caches its answer and
+        # reads settings.json again only when the file or its env var changes. The
+        # AG-UI check is the same as before the store existed. The store alone
         # records (ring + disk) but never publishes to the SSE bus.
         surface_on = agui_surface_enabled()
         if not surface_on and not event_store_enabled():
