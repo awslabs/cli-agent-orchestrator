@@ -62,6 +62,7 @@ from __future__ import annotations
 import asyncio
 import json
 import sqlite3
+import threading
 import time
 from test.api.conftest import TestClientWithHost
 from typing import Callable, Optional
@@ -91,6 +92,44 @@ _YAML_SPEC = WorkflowSpec(
     version=2,
     name="wf-int",
     steps=[WorkflowStep(id="s1", provider="claude_code", agent="dev", prompt="go", next=None)],
+)
+
+# A one-step spec whose single attempt fails: with the default ``on_failure`` (halt) the
+# run must settle FAILED, and must not publish that on the record before the journal row.
+_YAML_HALT_SPEC = WorkflowSpec(
+    version=2,
+    name="wf-int-halt",
+    steps=[
+        WorkflowStep(
+            id="s1", provider="claude_code", agent="dev", prompt="go", next=None, retries=0
+        )
+    ],
+)
+
+# Two steps, so a cancel can land at a step BOUNDARY (between s1 and s2), not mid-step.
+_YAML_TWO_STEP_SPEC = WorkflowSpec(
+    version=2,
+    name="wf-int-two",
+    steps=[
+        WorkflowStep(id="s1", provider="claude_code", agent="dev", prompt="go", next="s2"),
+        WorkflowStep(id="s2", provider="claude_code", agent="dev", prompt="go", next=None),
+    ],
+)
+
+# Reads a step that never ran: ``_build_step_prompt`` raises ``WorkflowEngineError``
+# outside ``_run_step``'s guard, so ``_drive`` takes its engine-error arm.
+_YAML_ENGINE_ERROR_SPEC = WorkflowSpec(
+    version=2,
+    name="wf-int-engine-error",
+    steps=[
+        WorkflowStep(
+            id="s1",
+            provider="claude_code",
+            agent="dev",
+            prompt="use {{steps.ghost.output.x}}",
+            next=None,
+        )
+    ],
 )
 
 # A LONG-RUNNING script whose step sleeps well beyond harness/interrupt latency, so the
@@ -202,6 +241,16 @@ def _instant_yaml_leaf() -> Callable:
     return _leaf
 
 
+def _failing_yaml_leaf() -> Callable:
+    """A stubbed ``run_agent_step`` that fails the step on every attempt (kind ``error``)."""
+    from cli_agent_orchestrator.services.agent_step import StepExecutionError
+
+    async def _leaf(*args, **kwargs):
+        raise StepExecutionError("boom", kind="error", terminal_id="t-int")
+
+    return _leaf
+
+
 def _long_yaml_leaf() -> Callable:
     """A stubbed ``run_agent_step`` that stays in-flight until cancel_event fires.
 
@@ -309,6 +358,276 @@ def test_composed_flow_script_tier(portal_client, monkeypatch, tmp_path):
     assert result.status_code == 200
     assert result.json()["state"] == "completed"
     assert result.json()["run_id"] == "int-scr"
+
+
+# ===========================================================================
+# #1514 (IP-2, the two-store split): the STATUS route must not advertise a
+# terminal state the RESULT route cannot answer yet. Status reads the live
+# record; the result reads the journal row, which is authoritative (FR-6.2).
+# Pausing the journal write inside ``_finalize`` widens that publication window
+# from microseconds to the length of this test, so the ordering is asserted
+# deterministically instead of hoping a loaded runner races into it.
+# ===========================================================================
+def test_status_does_not_report_terminal_before_the_result_can(
+    portal_client, monkeypatch, tmp_path
+):
+    from cli_agent_orchestrator.services import script_runner
+
+    _write_script_spec(monkeypatch, tmp_path, _SCRIPT_FAST, "scr-publish")
+
+    write_started, release_write = threading.Event(), threading.Event()
+    real_journal = script_runner._journal_run_state
+
+    def _paused_journal(record, *rest):
+        write_started.set()
+        assert release_write.wait(30), "the test never released the paused journal write"
+        real_journal(record, *rest)
+
+    monkeypatch.setattr(script_runner, "_journal_run_state", _paused_journal)
+
+    _submit(portal_client, "scr-publish", "int-publish")
+    assert write_started.wait(30), "the script run never reached _finalize"
+    try:
+        # The terminal state is not durable yet, so NEITHER route may claim it is.
+        # Pre-#1514 the status route already said "completed" here while the result
+        # route still said "running" with no step outputs.
+        status = portal_client.get("/workflows/runs/int-publish").json()
+        result = portal_client.get("/workflows/runs/int-publish/result").json()
+        assert (status["state"], result["state"]) == ("running", "running")
+    finally:
+        release_write.set()
+
+    # Once the row lands, both routes agree and the run is terminally finished.
+    assert _poll_journal_terminal("int-publish", portal_client) == "completed"
+    status = portal_client.get("/workflows/runs/int-publish").json()
+    result = portal_client.get("/workflows/runs/int-publish/result").json()
+    assert (status["state"], result["state"]) == ("completed", "completed")
+
+
+# ===========================================================================
+# #1514 P1-1 (review): a cancel that lands while ``_finalize`` is writing the
+# journal must be refused, not accepted. Settling the record last means the record
+# still reads RUNNING for that write, so without the ``finished_at`` guard the cancel
+# passes both guards, its unconditional journal write overwrites the terminal row,
+# and -- because a script run is resumable -- a resume re-runs the script.
+# ===========================================================================
+def test_cancel_during_the_finalize_write_is_refused(portal_client, monkeypatch, tmp_path):
+    from cli_agent_orchestrator.services import script_runner
+
+    _write_script_spec(monkeypatch, tmp_path, _SCRIPT_FAST, "scr-cancel-race")
+
+    write_started, release_write = threading.Event(), threading.Event()
+    real_journal = script_runner._journal_run_state
+
+    def _paused_journal(record, *rest):
+        write_started.set()
+        assert release_write.wait(30), "the test never released the paused journal write"
+        real_journal(record, *rest)
+
+    monkeypatch.setattr(script_runner, "_journal_run_state", _paused_journal)
+
+    _submit(portal_client, "scr-cancel-race", "int-cancel-race")
+    assert write_started.wait(30), "the script run never reached _finalize"
+    try:
+        refused = portal_client.post("/workflows/runs/int-cancel-race/cancel")
+        assert refused.status_code == 409, refused.text
+        assert "finishing" in refused.json()["detail"]
+    finally:
+        release_write.set()
+
+    assert _poll_journal_terminal("int-cancel-race", portal_client) == "completed"
+    status = portal_client.get("/workflows/runs/int-cancel-race").json()
+    result = portal_client.get("/workflows/runs/int-cancel-race/result").json()
+    assert (status["state"], result["state"]) == ("completed", "completed")
+    # The run is NOT resumable, so a refused cancel cannot become a second execution.
+    resume = portal_client.post("/workflows/runs/int-cancel-race/resume", json={})
+    assert resume.status_code == 409, resume.text
+
+
+# ===========================================================================
+# #1514 P2-1: the YAML arm had the same two-store split and a wider window (three
+# journal awaits between the record settle and the row turning terminal). Same
+# assertion, other tier: no route advertises terminal until both can answer it.
+# ===========================================================================
+def test_yaml_status_does_not_report_terminal_before_the_result_can(portal_client, monkeypatch):
+    from cli_agent_orchestrator.services import workflow_service
+
+    _point_spec(monkeypatch, _YAML_SPEC)
+    monkeypatch.setattr(workflow_service, "run_agent_step", _instant_yaml_leaf())
+
+    write_started, release_write = threading.Event(), threading.Event()
+    real_journal = workflow_service._journal_run_state
+
+    def _paused_journal(record, *rest):
+        write_started.set()
+        assert release_write.wait(30), "the test never released the paused journal write"
+        real_journal(record, *rest)
+
+    monkeypatch.setattr(workflow_service, "_journal_run_state", _paused_journal)
+
+    _submit(portal_client, "wf-int", "int-yaml-publish")
+    assert write_started.wait(30), "the YAML run never reached its terminal journal write"
+    try:
+        status = portal_client.get("/workflows/runs/int-yaml-publish").json()
+        result = portal_client.get("/workflows/runs/int-yaml-publish/result").json()
+        assert (status["state"], result["state"]) == ("running", "running")
+    finally:
+        release_write.set()
+
+    assert _poll_journal_terminal("int-yaml-publish", portal_client) == "completed"
+    status = portal_client.get("/workflows/runs/int-yaml-publish").json()
+    result = portal_client.get("/workflows/runs/int-yaml-publish/result").json()
+    assert (status["state"], result["state"]) == ("completed", "completed")
+
+
+# ===========================================================================
+# #1514 (review F1): the YAML tier turned the record terminal EARLIER than the
+# finalize -- a halt in ``_settle_step_failed`` and a cancel seen at a step
+# boundary both set ``record.state`` before ``_drive`` reached its journal write.
+# For a failed or mid-run-cancelled run the status route therefore said
+# failed/cancelled while /result still assembled the running row. The engine now
+# keeps both in a local flag and settles the record only after the row lands.
+# ===========================================================================
+def test_yaml_halt_does_not_report_terminal_before_the_result_can(portal_client, monkeypatch):
+    _point_spec(monkeypatch, _YAML_HALT_SPEC)
+    monkeypatch.setattr(workflow_service, "run_agent_step", _failing_yaml_leaf())
+
+    write_started, release_write = threading.Event(), threading.Event()
+    real_journal = workflow_service._journal_run_state
+
+    def _paused_journal(record, *rest):
+        write_started.set()
+        assert release_write.wait(30), "the test never released the paused journal write"
+        real_journal(record, *rest)
+
+    monkeypatch.setattr(workflow_service, "_journal_run_state", _paused_journal)
+
+    _submit(portal_client, "wf-int-halt", "int-yaml-halt")
+    assert write_started.wait(30), "the halted YAML run never reached its terminal write"
+    try:
+        # Pre-fix the halt had already set record.state = FAILED here.
+        status = portal_client.get("/workflows/runs/int-yaml-halt").json()
+        result = portal_client.get("/workflows/runs/int-yaml-halt/result").json()
+        assert (status["state"], result["state"]) == ("running", "running")
+    finally:
+        release_write.set()
+
+    assert _poll_journal_terminal("int-yaml-halt", portal_client) == "failed"
+    status = portal_client.get("/workflows/runs/int-yaml-halt").json()
+    result = portal_client.get("/workflows/runs/int-yaml-halt/result").json()
+    assert (status["state"], result["state"]) == ("failed", "failed")
+
+
+def test_yaml_boundary_cancel_does_not_report_terminal_before_the_result_can(
+    portal_client, monkeypatch
+):
+    _point_spec(monkeypatch, _YAML_TWO_STEP_SPEC)
+    monkeypatch.setattr(workflow_service, "run_agent_step", _instant_yaml_leaf())
+
+    real_run_step = workflow_service._run_step
+
+    async def _run_step_then_cancel(record, step):
+        halted = await real_run_step(record, step)
+        if step.id == "s1":
+            # A cancel that lands between two steps: the drive's own boundary check
+            # observes it, exactly as a POST /cancel in that interval would.
+            record.cancelled = True
+        return halted
+
+    monkeypatch.setattr(workflow_service, "_run_step", _run_step_then_cancel)
+
+    write_started, release_write = threading.Event(), threading.Event()
+    real_journal = workflow_service._journal_run_state
+
+    def _paused_journal(record, *rest):
+        write_started.set()
+        assert release_write.wait(30), "the test never released the paused journal write"
+        real_journal(record, *rest)
+
+    monkeypatch.setattr(workflow_service, "_journal_run_state", _paused_journal)
+
+    _submit(portal_client, "wf-int-two", "int-yaml-boundary")
+    assert write_started.wait(30), "the cancelled YAML run never reached its terminal write"
+    try:
+        # Pre-fix the boundary cancel had already set record.state = CANCELLED here.
+        status = portal_client.get("/workflows/runs/int-yaml-boundary").json()
+        result = portal_client.get("/workflows/runs/int-yaml-boundary/result").json()
+        assert (status["state"], result["state"]) == ("running", "running")
+    finally:
+        release_write.set()
+
+    assert _poll_journal_terminal("int-yaml-boundary", portal_client) == "cancelled"
+    status = portal_client.get("/workflows/runs/int-yaml-boundary").json()
+    result = portal_client.get("/workflows/runs/int-yaml-boundary/result").json()
+    assert (status["state"], result["state"]) == ("cancelled", "cancelled")
+    # The cancel skipped s2, never ran it.
+    states = {s["id"]: s["state"] for s in result["steps"]}
+    assert states == {"s1": "completed", "s2": "skipped"}, states
+
+
+def test_yaml_engine_error_does_not_report_terminal_before_the_result_can(
+    portal_client, monkeypatch
+):
+    _point_spec(monkeypatch, _YAML_ENGINE_ERROR_SPEC)
+    # run_agent_step is never reached: _build_step_prompt raises before the attempt.
+    monkeypatch.setattr(workflow_service, "run_agent_step", _instant_yaml_leaf())
+
+    write_started, release_write = threading.Event(), threading.Event()
+    real_journal = workflow_service._journal_run_state
+
+    def _paused_journal(record, *rest):
+        write_started.set()
+        assert release_write.wait(30), "the test never released the paused journal write"
+        real_journal(record, *rest)
+
+    monkeypatch.setattr(workflow_service, "_journal_run_state", _paused_journal)
+
+    _submit(portal_client, "wf-int-engine-error", "int-yaml-engine-error")
+    assert write_started.wait(30), "the engine-error arm never reached its journal write"
+    try:
+        # Pre-fix the engine-error arm had already set record.state = FAILED here.
+        status = portal_client.get("/workflows/runs/int-yaml-engine-error").json()
+        result = portal_client.get("/workflows/runs/int-yaml-engine-error/result").json()
+        assert (status["state"], result["state"]) == ("running", "running")
+    finally:
+        release_write.set()
+
+    assert _poll_journal_terminal("int-yaml-engine-error", portal_client) == "failed"
+    status = portal_client.get("/workflows/runs/int-yaml-engine-error").json()
+    result = portal_client.get("/workflows/runs/int-yaml-engine-error/result").json()
+    assert (status["state"], result["state"]) == ("failed", "failed")
+
+
+# ===========================================================================
+# #1514 (review F3): the YAML arm's 'finishing' guard needs its own test -- the only
+# one before this posted to a SCRIPT run, so deleting ``record.finished_at is not
+# None`` from ``cancel_run`` left CI green while a YAML cancel could still answer 200
+# for a run that can no longer take effect.
+# ===========================================================================
+def test_yaml_cancel_during_the_journal_write_is_refused(portal_client, monkeypatch):
+    _point_spec(monkeypatch, _YAML_SPEC)
+    monkeypatch.setattr(workflow_service, "run_agent_step", _instant_yaml_leaf())
+
+    write_started, release_write = threading.Event(), threading.Event()
+    real_journal = workflow_service._journal_run_state
+
+    def _paused_journal(record, *rest):
+        write_started.set()
+        assert release_write.wait(30), "the test never released the paused journal write"
+        real_journal(record, *rest)
+
+    monkeypatch.setattr(workflow_service, "_journal_run_state", _paused_journal)
+
+    _submit(portal_client, "wf-int", "int-yaml-cancel-race")
+    assert write_started.wait(30), "the YAML run never reached its terminal journal write"
+    try:
+        refused = portal_client.post("/workflows/runs/int-yaml-cancel-race/cancel")
+        assert refused.status_code == 409, refused.text
+        assert "finishing" in refused.json()["detail"]
+    finally:
+        release_write.set()
+
+    assert _poll_journal_terminal("int-yaml-cancel-race", portal_client) == "completed"
 
 
 # ===========================================================================

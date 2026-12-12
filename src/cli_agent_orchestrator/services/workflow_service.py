@@ -263,7 +263,14 @@ def _now() -> str:
 # N6 — durable run journal write-through (best-effort, B4-BR-5)
 # ---------------------------------------------------------------------------
 # Every engine transition mutates the in-memory ``RunRecord`` FIRST (preserving
-# the FR-5.5 live-read floor), THEN writes the journal here. A write failure is
+# the FR-5.5 live-read floor), THEN writes the journal here. ONE exception: the
+# terminal run state (COMPLETED/FAILED/CANCELLED) is journaled FIRST and only
+# then published on the live record (see ``_drive``). ``GET
+# /workflows/runs/{id}`` answers from the record while ``GET
+# /workflows/runs/{id}/result`` answers from the journal row, so settling the
+# record first let status report a terminal run whose /result still read
+# ``running`` (issue #1514). Never restore record-first ordering for a terminal
+# state. A write failure is
 # logged and SWALLOWED — it must NEVER raise into the engine drive loop (only
 # durability/resumability is degraded for that run, B4-BR-5 / B4-RD-1). The
 # terminal run-state write is logged at WARNING because it gates resumability;
@@ -442,10 +449,17 @@ def _journal_current_step(record: RunRecord) -> None:
         logger.debug("journal: update_run_current_step '%s' failed: %s", record.run_id, e)
 
 
-def _journal_run_state(record: RunRecord) -> None:
-    """Best-effort UPDATE of the terminal run state (logged at WARNING — gates resume)."""
+def _journal_run_state(record: RunRecord, state: RunState) -> None:
+    """Best-effort UPDATE of the terminal run state (logged at WARNING — gates resume).
+
+    ``state`` is passed explicitly rather than read off ``record`` so this write can
+    land BEFORE the live record is settled: ``GET /workflows/runs/{id}`` answers from
+    the record and ``/result`` from the journal row, so a record settled first makes
+    the status route advertise a terminal state the result route cannot answer yet
+    (issue #1514).
+    """
     try:
-        workflow_journal.update_run_state(record.run_id, record.state.value, record.finished_at)
+        workflow_journal.update_run_state(record.run_id, state.value, record.finished_at)
     except (
         Exception
     ) as e:  # noqa: BLE001 — journal write is best-effort; in-memory floor still serves live reads
@@ -484,7 +498,10 @@ async def _ajournal(fn: Any, *args: Any, **kwargs: Any) -> None:
 # BEFORE either write, so a swallowed append leaves a permanent, declared gap in
 # the sequence — never a renumber (BR-1). Every caller mutates the in-memory
 # ``RunRecord`` FIRST, then emits (in-memory first, BR-1), so the live-read floor
-# never regresses.
+# never regresses. The terminal ``run.*`` event and state in ``_drive`` are the
+# exception (issue #1514): the event, then the journaled state, land BEFORE the
+# record is settled, because a record settled first made the status route read
+# terminal while ``/result`` still read the running journal row.
 
 
 def _next_event_seq(record: RunRecord) -> int:
@@ -1002,7 +1019,7 @@ async def _collect_structured_output(
     return StepState.COMPLETED_UNVALIDATED
 
 
-async def _run_step(record: RunRecord, step: WorkflowStep) -> None:
+async def _run_step(record: RunRecord, step: WorkflowStep) -> bool:
     """Run one step through the two nested recovery loops (§2/§2a).
 
     OUTER loop = bounded run-failure retry (B3-BR-4): a ``StepExecutionError``
@@ -1012,7 +1029,10 @@ async def _run_step(record: RunRecord, step: WorkflowStep) -> None:
     reprompt crash is caught by the same ``except`` and consumes an attempt.
 
     On attempt exhaustion the step is ``FAILED``; ``on_failure`` (default ``halt``)
-    decides whether the run halts (``record.state = FAILED``) or continues.
+    decides whether the run halts or continues. Returns True when the run must halt.
+    The run's terminal state is NOT published here: ``_drive`` keeps the halt in a
+    local flag and settles ``record.state`` only after the journal row turns
+    terminal (issue #1514).
     """
     n_retries = step.retries if step.retries is not None else WORKFLOW_DEFAULT_STEP_RETRIES
     record.current_step_id = step.id
@@ -1039,7 +1059,7 @@ async def _run_step(record: RunRecord, step: WorkflowStep) -> None:
     # OUTER: run-failure retry loop. attempts range 1..n_retries+1.
     for attempt in range(1, n_retries + 2):
         if record.cancelled:  # boundary check (B3-BR-7)
-            return
+            return False
         st.attempts = attempt
         st.error = None
         # U2 emission: this attempt is starting (attempt number in fields).
@@ -1124,7 +1144,7 @@ async def _run_step(record: RunRecord, step: WorkflowStep) -> None:
                 record.run_id,
                 step.id,
             )
-            return
+            return False
         except DelegationCeilingError as exc:
             # The step's worker would hold tools the run's caller may not delegate
             # (utils/delegation.py). Raised by create_terminal BEFORE any terminal
@@ -1227,16 +1247,22 @@ async def _run_step(record: RunRecord, step: WorkflowStep) -> None:
             provider=step.provider,
             agent_profile=step.agent,
         )
-        return
+        return False
 
-    # Attempts exhausted: every attempt raised StepExecutionError.
-    await _settle_step_failed(record, step, last_error_kind)
+    # Attempts exhausted: every attempt raised StepExecutionError. A halt is
+    # reported to the caller, never published on the record here.
+    return await _settle_step_failed(record, step, last_error_kind)
 
 
 async def _settle_step_failed(
     record: RunRecord, step: WorkflowStep, error_kind: Optional[str]
-) -> None:
+) -> bool:
     """Settle ``step`` FAILED: its row, its empty answer, ``step.failed``, then ``on_failure``.
+
+    Returns True when ``on_failure`` is ``halt``, so the run must halt. The run's
+    terminal state is published by ``_drive`` AFTER the journal row turns terminal
+    (issue #1514), never here: a record settled first made the status route read
+    FAILED while ``/result`` still read the running row.
 
     Reached when every attempt failed (``_run_step``), and when a step's ``when``
     cannot be decided because the answer it reads does not exist (``_drive``, error
@@ -1263,9 +1289,11 @@ async def _settle_step_failed(
         agent_profile=step.agent,
     )
     if (step.on_failure or "halt") == "halt":
-        # Engine halts; start_run skips the remaining steps (§1). on_failure ==
-        # "continue" leaves the run RUNNING and sequencing continues.
-        record.state = RunState.FAILED
+        # Engine halts; _drive skips the remaining steps (§1) and settles the run
+        # FAILED after journaling. on_failure == "continue" leaves the run RUNNING
+        # and sequencing continues.
+        return True
+    return False
 
 
 ConditionDecision = Literal["run", "skip", "fail"]
@@ -1465,7 +1493,7 @@ def _choose_next(record: RunRecord, step: WorkflowStep) -> Tuple[bool, Optional[
 
 
 async def _fail_decision(record: RunRecord, step: WorkflowStep, reason: str) -> None:
-    """Fail a step whose ``next`` cannot be decided, and halt the run.
+    """Fail a step whose ``next`` cannot be decided. The caller halts the run.
 
     The step ran, so its answer row is kept for the run view, unlike a step that failed
     every attempt. A step with a case list cannot use ``on_failure: continue``
@@ -1487,7 +1515,6 @@ async def _fail_decision(record: RunRecord, step: WorkflowStep, reason: str) -> 
         provider=step.provider,
         agent_profile=step.agent,
     )
-    record.state = RunState.FAILED
 
 
 async def _skip_remaining(record: RunRecord, order: List[WorkflowStep], from_index: int) -> None:
@@ -1578,6 +1605,12 @@ async def _drive(record: RunRecord, order: List[WorkflowStep]) -> WorkflowRunRes
     # ``next`` points down the list (``validate_grammar``), so one pass in list order sees
     # every step after all the steps that can lead to it.
     on_path: Set[str] = {order[0].id} if order else set()
+    # The terminal run state stays LOCAL until ``_journal_run_state`` has written it
+    # (issue #1514): neither a halt nor a boundary cancel may publish
+    # ``record.state`` while ``/result`` still answers from a running journal row.
+    # The finalize block below turns these flags into the state it journals.
+    halted = False
+    cancelled_at_boundary = False
 
     def _follow(target: Optional[str]) -> None:
         if target is not None:
@@ -1587,7 +1620,7 @@ async def _drive(record: RunRecord, order: List[WorkflowStep]) -> WorkflowRunRes
         for index, step in enumerate(order):
             if record.cancelled:  # B3-BR-7 — cancel observed at a step boundary
                 await _skip_remaining(record, order, from_index=index)
-                record.state = RunState.CANCELLED
+                cancelled_at_boundary = True
                 break
             st = record.step_states[step.id]
             if step.id not in on_path:
@@ -1601,6 +1634,7 @@ async def _drive(record: RunRecord, order: List[WorkflowStep]) -> WorkflowRunRes
                 ok, target, reason = _choose_next(record, step)
                 if not ok:
                     await _fail_decision(record, step, reason)
+                    halted = True
                     await _skip_remaining(record, order, from_index=index + 1)
                     break
                 _follow(target)
@@ -1618,8 +1652,8 @@ async def _drive(record: RunRecord, order: List[WorkflowStep]) -> WorkflowRunRes
                 if decision == "fail":
                     st.error = reason
                     st.error_kind = "condition"
-                    await _settle_step_failed(record, step, "condition")
-                    if record.state == RunState.FAILED:  # its on_failure is halt
+                    if await _settle_step_failed(record, step, "condition"):  # halt
+                        halted = True
                         await _skip_remaining(record, order, from_index=index + 1)
                         break
                     _follow(_plain_next(step))
@@ -1632,12 +1666,13 @@ async def _drive(record: RunRecord, order: List[WorkflowStep]) -> WorkflowRunRes
                 ok, target, reason = _choose_next(record, step)
                 if not ok:
                     await _fail_decision(record, step, reason)
+                    halted = True
                     await _skip_remaining(record, order, from_index=index + 1)
                     break
                 _follow(target)
                 continue
-            await _run_step(record, step)
-            if record.state == RunState.FAILED:  # halt (B3-BR-4 on_failure=halt)
+            halted = await _run_step(record, step)
+            if halted:  # halt (B3-BR-4 on_failure=halt)
                 await _skip_remaining(record, order, from_index=index + 1)
                 break
             if record.cancelled:
@@ -1652,6 +1687,7 @@ async def _drive(record: RunRecord, order: List[WorkflowStep]) -> WorkflowRunRes
             ok, target, reason = _choose_next(record, step)
             if not ok:
                 await _fail_decision(record, step, reason)
+                halted = True
                 await _skip_remaining(record, order, from_index=index + 1)
                 break
             _follow(target)
@@ -1666,18 +1702,21 @@ async def _drive(record: RunRecord, order: List[WorkflowStep]) -> WorkflowRunRes
                 StepState.COMPLETED_UNVALIDATED,
             ):
                 cur.state = StepState.FAILED
-        record.state = RunState.FAILED
         record.current_step_id = None
         record.finished_at = _now()
         # Persist the terminal FAILED state (best-effort) before re-raising (§1).
         await _ajournal(_journal_current_step, record)
-        # U2 emission (BR-1, after the in-memory FAILED settle): an engine-internal
-        # invariant violation faulted the run (error_kind "error", not a step
-        # timeout). Emitted before the raise so the forensic timeline records it.
-        # Event BEFORE state, for the same trailing-gap reason as the finalize path
-        # below — see the ORDER IS LOAD-BEARING comment there.
-        await _journal_event(record, "run.failed", state=record.state.value, error_kind="error")
-        await _ajournal(_journal_run_state, record)
+        # U2 emission (BR-1): an engine-internal invariant violation faulted the run
+        # (error_kind "error", not a step timeout). Emitted before the raise so the
+        # forensic timeline records it. Event BEFORE state, for the same trailing-gap
+        # reason as the finalize path below — see the ORDER IS LOAD-BEARING comment
+        # there.
+        await _journal_event(record, "run.failed", state=RunState.FAILED.value, error_kind="error")
+        # The journal row turns terminal BEFORE the live record does (issue #1514):
+        # the status route reads the record and /result reads the journal, so settling
+        # the record first lets status say FAILED while /result still says running.
+        await _ajournal(_journal_run_state, record, RunState.FAILED)
+        record.state = RunState.FAILED
         logger.error("drive: run '%s' failed with an engine error", record.run_id)
         raise
 
@@ -1686,15 +1725,23 @@ async def _drive(record: RunRecord, order: List[WorkflowStep]) -> WorkflowRunRes
     # ``record.cancelled`` — converge to CANCELLED here so the run never settles
     # COMPLETED after being cancelled. Any still-PENDING steps (none, for a
     # last-step cancel) are marked SKIPPED for consistency with the boundary path.
-    if record.cancelled and record.state not in (RunState.FAILED, RunState.CANCELLED):
-        await _skip_remaining(record, order, from_index=0)
-        record.state = RunState.CANCELLED
-    if record.state not in (RunState.FAILED, RunState.CANCELLED):
-        record.state = RunState.COMPLETED
+    # The terminal state is decided from the LOCAL flags, never from ``record.state``:
+    # a halt and a boundary cancel keep the record RUNNING until the journal row has
+    # turned terminal below (issue #1514), so the status route cannot report a
+    # terminal run while ``/result`` still reads the running row. A halt outranks a
+    # cancel, as it did when the halt was published on the record immediately.
+    if halted:
+        terminal_state = RunState.FAILED
+    elif record.cancelled:
+        if not cancelled_at_boundary:
+            await _skip_remaining(record, order, from_index=0)
+        terminal_state = RunState.CANCELLED
+    else:
+        terminal_state = RunState.COMPLETED
     record.current_step_id = None
     record.finished_at = _now()
     await _ajournal(_journal_current_step, record)
-    # U2 emission (BR-1, after the in-memory terminal settle): the run reached its
+    # U2 emission (BR-1, BEFORE the run row turns terminal): the run reached its
     # terminal state. Branch on the final state — run.completed for a clean finish,
     # run.cancelled for a cooperative cancel, run.failed for a halted (on_failure=
     # halt) run (its error_kind is already carried on the step.failed event).
@@ -1710,17 +1757,27 @@ async def _drive(record: RunRecord, order: List[WorkflowStep]) -> WorkflowRunRes
     # web store latches that marker for the session. Appending the event first
     # closes the window: by the time the run is observably terminal, its last
     # event has already landed.
-    if record.state == RunState.CANCELLED:
-        await _journal_event(record, "run.cancelled", state=record.state.value)
-    elif record.state == RunState.FAILED:
-        await _journal_event(record, "run.failed", state=record.state.value, error_kind="error")
+    if terminal_state == RunState.CANCELLED:
+        await _journal_event(record, "run.cancelled", state=terminal_state.value)
+    elif terminal_state == RunState.FAILED:
+        await _journal_event(record, "run.failed", state=terminal_state.value, error_kind="error")
     else:
-        await _journal_event(record, "run.completed", state=record.state.value)
+        await _journal_event(record, "run.completed", state=terminal_state.value)
     # Journal the terminal run state last (§1, B4-BR-5). Still best-effort: a lost
     # state write leaves the run non-terminal in the journal, which the F-1 guard
     # in _follow_run_events handles — it re-reads state each poll and closes on the
     # transition, so a follower is not pinned forever.
-    await _ajournal(_journal_run_state, record)
+    #
+    # THE LIVE RECORD IS SETTLED AFTER THIS WRITE, not before (issue #1514):
+    # ``GET /workflows/runs/{id}`` answers from the record and ``/result`` from the
+    # journal row, so a record settled first made the status route report a terminal
+    # state for the whole span of the three journal awaits above, while ``cao
+    # workflow wait`` / MCP ``workflow_wait`` -> ``workflow_result`` still read
+    # ``running`` with no step outputs. ``finished_at`` is already set, and
+    # ``cancel_run`` refuses a run whose settlement has begun, so the overlapping
+    # request is answered 409 rather than racing the terminal row.
+    await _ajournal(_journal_run_state, record, terminal_state)
+    record.state = terminal_state
 
     # Aggregate the result.
     return _build_result(record, order)
@@ -1887,14 +1944,25 @@ def cancel_run(run_id: str) -> None:
     terminal; the drive loop then settles the run CANCELLED.
 
     Idempotent (setting an already-set Event is a no-op), never raises into the
-    engine/worker path. Raises ``KeyError`` (-> 404) for an unknown run and
-    ``ValueError`` (-> 409) for a run already in a terminal state.
+    engine/worker path. Raises ``KeyError`` (-> 404) for an unknown run, and
+    ``ValueError`` (-> 409) for a run already in a terminal state — and for a run
+    whose settlement has begun but whose terminal state is not published yet: the
+    error text then reads ``finishing``, since the drive journals the terminal row
+    before it settles the record (issue #1514).
     """
     record = run_registry.get(run_id)
     if record is None:
         raise KeyError(f"unknown run_id '{run_id}'")
-    if record.state in (RunState.COMPLETED, RunState.FAILED, RunState.CANCELLED):
-        raise ValueError(f"run '{run_id}' is already {record.state.value}; cannot cancel")
+    # ``finished_at`` is set by the drive before it journals the terminal state, so a
+    # run whose settlement has begun is terminal for cancel even while ``state`` still
+    # reads RUNNING (issue #1514 P1-1): accepting it would flag a run that is already
+    # finishing and answer 200 for a cancel that cannot happen.
+    terminal = record.state in (RunState.COMPLETED, RunState.FAILED, RunState.CANCELLED)
+    if record.finished_at is not None or terminal:
+        raise ValueError(
+            f"run '{run_id}' is already {record.state.value if terminal else 'finishing'};"
+            " cannot cancel"
+        )
     record.cancelled = True
     # Interrupt any in-flight step wait immediately (#409b). Guard the attribute
     # for records rebuilt from an older journal shape that predates the field.
