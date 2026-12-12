@@ -5,7 +5,7 @@ applies_to: cao config set, cao profile validate, cao install, cao memory promot
 user_steps: [3, 7]
 consent_before: [2, 3, 4, 5, 7, 8]
 touches: [settings.json, supervisor profile, installed agent profile, agent outcomes, agent memories]
-undo: true
+undo: false
 ---
 
 # Set up self-learning: a runbook an agent can follow
@@ -212,7 +212,7 @@ stop. The
 last command changes persistent instructions; agent rehearsal **ends before
 this step**, and the user may choose never to perform it.
 
-## 8. Undo
+## 8. Undo what can be reversed
 
 With the user's OK, restore the unchanged settings backup using [the shared
 restore procedure](snippets.md#back-up-settingsjson), and restore the
@@ -220,8 +220,10 @@ user-owned supervisor profile copy from step 1. If the user performed step 7,
 they also restore the worker profile's pre-promotion copy or carefully revert
 only the reviewed `## Learned Patterns` entries. The user decides whether
 to remove their installed retrospector profile and retained outcomes/memories;
-do not delete historical records without their approval. Restart the server
-if the restored settings are not active.
+do not delete historical records without their approval. CAO has no supported
+outcome-deletion command; existing outcomes remain after this rollback, so
+this guide's `undo` flag is false. Restart the server if the restored settings
+are not active.
 
 **What you should see:** `GET /settings/memory` again reports the original
 learning flag; `cao config get memory.instruction_promotion_enabled` reports
