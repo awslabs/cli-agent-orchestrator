@@ -229,6 +229,12 @@ See [Skills](skills.md) for discovery, installation, and catalog behavior.
   if you need a different order.
 - `/terminals/{terminal_id}*` inspects terminals, sends input or keys, reads
   output and working-directory state, exits providers, and deletes terminals.
+- `POST /terminals/{terminal_id}/reattach` (tmux) re-attaches a live terminal's
+  output pipeline (FIFO reader, `pipe-pane`, status primed from the visible pane)
+  without restarting the server, for a window whose pipe is gone, e.g. one an
+  operator recreated by hand. A window with no `@cao_terminal_id` stamp is
+  refused (409) unless `?adopt=true`, which stamps this terminal's id on it.
+  The server runs the same re-attach for every surviving stamped window at startup.
 - Terminal responses carry `identity_verified`, whether a `kiro_cli` terminal's
   identity check has passed: `false` until it has (CAO refuses input to it
   meanwhile, whatever `status` says), `true` after, `null` for other providers

@@ -4842,6 +4842,151 @@ def attach_output_pipeline(
         raise
 
 
+class TerminalReattachError(Exception):
+    """An on-demand re-attach (#663) was refused; the message says why."""
+
+
+def _reattach_skip_reason(terminal_id: str, row: Dict[str, Any]) -> Optional[str]:
+    """Why a terminal row must not get its output pipeline re-attached, or None.
+
+    Shared by the startup pass and the on-demand re-attach so both apply the
+    same policy (#1438): deferred-init failures and their recovery, kept
+    children (#1225) and ephemeral residue (#1079) stay as they are.
+    """
+    if (
+        row.get("deferred_init_external_owner")
+        or row.get("deferred_init_runtime_reclaimed")
+        or get_deferred_init_failure(terminal_id, row.get("deferred_init_failure")) is not None
+    ):
+        return "it has a deferred-init failure or is owned by deferred-init recovery"
+    if row.get("kept_until") is not None:
+        return "it is a kept child retained for inspection"
+    if row.get("ephemeral") and not ephemeral_service.is_live_ephemeral_terminal(terminal_id):
+        return "it is ephemeral residue"
+    return None
+
+
+def _prime_status_from_pane(terminal_id: str, session_name: str, window_name: str) -> bool:
+    """Replay the live viewport into the output pipeline once (#663).
+
+    A re-attached pipe only carries output produced after it starts, and an
+    agent that is already idle produces none: its status would stay UNKNOWN
+    and its inbox (delivered only on IDLE/COMPLETED) would never drain. This
+    publishes the pane's current screen the same way the #388 watchdog replays
+    a re-armed pipe, so the StatusMonitor detects from what the pane shows.
+    Lines are joined with CRLF for the same pyte reason given there. A read
+    failure or an empty viewport publishes nothing.
+
+    Returns True when a snapshot was published.
+    """
+    try:
+        viewport = get_backend().get_history(session_name, window_name, visible_only=True)
+    except Exception as exc:  # noqa: BLE001 — priming is best-effort
+        logger.debug("Could not read viewport to prime %s: %s", terminal_id, exc)
+        return False
+    if not isinstance(viewport, str) or not viewport.strip():
+        return False
+
+    from cli_agent_orchestrator.services.event_bus import bus
+
+    bus.publish(f"terminal.{terminal_id}.output", {"data": viewport.replace("\n", "\r\n")})
+    return True
+
+
+def reattach_terminal(terminal_id: str, *, adopt: bool = False) -> Dict[str, Any]:
+    """Re-attach one live terminal's output pipeline on demand (#663).
+
+    The startup pass (``reattach_surviving_terminals``) only runs when the
+    server starts. An operator who recreated a terminal's tmux window while the
+    server keeps running (or whose window predates the identity stamp) needs
+    the same thing for one terminal: a fresh FIFO reader enrolled in the
+    liveness watchdog, ``pipe-pane`` stopped and restarted, and the status
+    primed from the live viewport so pending inbox messages can be delivered.
+
+    Identity is proven with ``cleanup_terminal_exact(close=False)``. A window
+    that sits at the row's session/window but carries no terminal id (an
+    operator-recreated window) is refused unless ``adopt=True``, which stamps
+    this terminal's id on it first; the backend refuses to adopt a window that
+    carries another id, or when another object already carries this one.
+
+    Raises:
+        ValueError: No terminal row has this id.
+        TerminalReattachError: The backend has no pipe-pane, the row is not
+            eligible, or the window cannot be proven to be this terminal's.
+    """
+    backend = get_backend()
+    if backend.supports_event_inbox():
+        raise TerminalReattachError(
+            "this backend delivers output through its own events; there is no pipe to re-attach"
+        )
+
+    row = next((r for r in list_all_terminals() if r.get("id") == terminal_id), None)
+    if row is None:
+        raise ValueError(f"Terminal '{terminal_id}' not found")
+    session_name = str(row.get("tmux_session") or "")
+    window_name = str(row.get("tmux_window") or "")
+    if not session_name or not window_name:
+        raise TerminalReattachError(f"terminal {terminal_id} has no tmux session/window recorded")
+    reason = _reattach_skip_reason(terminal_id, row)
+    if reason is not None:
+        raise TerminalReattachError(f"refusing to re-attach {terminal_id}: {reason}")
+
+    adopted = False
+    with session_lifecycle_lock(session_name):
+        exact = backend.cleanup_terminal_exact(terminal_id, session_name, window_name, close=False)
+        if exact.outcome == TerminalCleanupOutcome.ABSENT:
+            raise TerminalReattachError(
+                f"terminal {terminal_id} has no live window: {exact.detail}"
+            )
+        if exact.outcome != TerminalCleanupOutcome.STILL_PRESENT:
+            if not adopt:
+                raise TerminalReattachError(
+                    f"cannot prove window {session_name}:{window_name} belongs to "
+                    f"{terminal_id} ({exact.detail}); pass adopt=true to stamp it"
+                )
+            try:
+                backend.adopt_terminal_window(terminal_id, session_name, window_name)
+            except (ValueError, NotImplementedError) as exc:
+                raise TerminalReattachError(f"cannot adopt window for {terminal_id}: {exc}")
+            exact = backend.cleanup_terminal_exact(
+                terminal_id, session_name, window_name, close=False
+            )
+            if exact.outcome != TerminalCleanupOutcome.STILL_PRESENT:
+                raise TerminalReattachError(
+                    f"adopted window for {terminal_id} still fails the identity check: "
+                    f"{exact.detail}"
+                )
+            adopted = True
+
+        # Replace whatever this process holds for the terminal: a reader left
+        # from the window the operator replaced would make the attach below a
+        # no-op, and its status buffer describes a screen that no longer exists.
+        if fifo_manager.stop_reader(terminal_id) is False:
+            raise TerminalReattachError(
+                f"the previous FIFO reader for {terminal_id} did not stop; retry"
+            )
+        status_monitor.reset_buffer(terminal_id)
+        attach_output_pipeline(terminal_id, session_name, window_name, replace_existing=True)
+
+    status_monitor.seed_from_viewport(terminal_id, session_name, window_name)
+    primed = _prime_status_from_pane(terminal_id, session_name, window_name)
+    logger.info(
+        "Re-attached output pipeline for terminal %s (%s:%s, adopted=%s, primed=%s)",
+        terminal_id,
+        session_name,
+        window_name,
+        adopted,
+        primed,
+    )
+    return {
+        "terminal_id": terminal_id,
+        "session_name": session_name,
+        "window_name": window_name,
+        "adopted": adopted,
+        "primed": primed,
+    }
+
+
 def reattach_surviving_terminals() -> int:
     """Re-attach FIFO readers and pipe-pane for terminals that outlived a server restart (#1438).
 
@@ -4853,7 +4998,9 @@ def reattach_surviving_terminals() -> int:
 
     For each re-attached terminal, seeds ``WAITING_USER_ANSWER`` from the live
     viewport when a blocking dialog is already open (it produces no new output
-    until answered), leaving all other statuses ``UNKNOWN`` for the stream.
+    until answered), then replays the viewport once through the output
+    pipeline (#663) so an agent that sits idle still reaches IDLE/COMPLETED and
+    its pending inbox messages are delivered.
     """
     try:
         backend = get_backend()
@@ -4880,15 +5027,7 @@ def reattach_surviving_terminals() -> int:
         sess = str(session_name)
         win = str(window_name)
         try:
-            if (
-                row.get("deferred_init_external_owner")
-                or row.get("deferred_init_runtime_reclaimed")
-                or get_deferred_init_failure(tid, row.get("deferred_init_failure")) is not None
-            ):
-                continue
-            if row.get("kept_until") is not None:
-                continue
-            if row.get("ephemeral") and not ephemeral_service.is_live_ephemeral_terminal(tid):
+            if _reattach_skip_reason(tid, row) is not None:
                 continue
 
             exact = backend.cleanup_terminal_exact(tid, sess, win, close=False)
@@ -4898,6 +5037,7 @@ def reattach_surviving_terminals() -> int:
             attach_output_pipeline(tid, sess, win, replace_existing=True)
             reattached += 1
             status_monitor.seed_from_viewport(tid, sess, win)
+            _prime_status_from_pane(tid, sess, win)
         except Exception as exc:  # noqa: BLE001 — one terminal must not stop the rest
             logger.warning(
                 "Failed to re-attach surviving terminal %s (%s:%s): %s",
