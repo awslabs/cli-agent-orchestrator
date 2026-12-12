@@ -3014,7 +3014,11 @@ def _assign_impl(
         except ValueError as exc:
             return {"success": False, "terminal_id": None, "message": str(exc)}
     if task_id is not None and target_host is not None:
-        return {"success": False, "terminal_id": None, "message": "task_id is only supported for local assignments"}
+        return {
+            "success": False,
+            "terminal_id": None,
+            "message": "task_id is only supported for local assignments",
+        }
     refusal = _remote_ephemeral_refusal(agent_profile, target_host)
     if refusal:
         return {"success": False, "terminal_id": None, "message": refusal}
@@ -3089,6 +3093,8 @@ def _assign_impl(
         # background task on the server. The call typically returns
         # in under 2 seconds regardless of how long init takes.
         claim_kwargs: Dict[str, Any] = {"claim": claim} if claim is not None else {}
+        if task_id is not None:
+            claim_kwargs["task_id"] = task_id
         terminal_id, _ = _create_terminal(
             agent_profile,
             working_directory,
@@ -3103,7 +3109,6 @@ def _assign_impl(
             delegation_message=canonical_message,
             response_sink=_decision_response_sink(notes),
             expect_callback=expect_callback,
-            **({"task_id": task_id} if task_id is not None else {}),
             **claim_kwargs,
         )
 

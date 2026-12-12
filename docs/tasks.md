@@ -34,6 +34,8 @@ history entry commit in one transaction. `task_acceptances` records local
 account, channel and trust. No prompt body, worker reply or artifact content is
 stored in task history. The server resolves task actors from caller terminals
 using the same shared-bearer/same-user trust model as existing delegation.
+Worker-offered evidence references are stored as SHA-256 and size metadata,
+not as raw worker text.
 
 Commands: `cao task list`, `cao task show TASK_ID`, `cao task approve TASK_ID
 --check '{"kind":"artifact_present@1","path":"out"}'`, `cao task accept

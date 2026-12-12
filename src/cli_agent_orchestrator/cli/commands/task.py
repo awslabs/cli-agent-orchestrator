@@ -45,7 +45,9 @@ def approve(task_id: str, check: str) -> None:
         spec = json.loads(check)
     except json.JSONDecodeError as exc:
         raise click.ClickException("invalid check JSON") from exc
-    _render(lambda: task_service.approve(task_id, actor=getpass.getuser(), check=spec, channel="cli"))
+    _render(
+        lambda: task_service.approve(task_id, actor=getpass.getuser(), check=spec, channel="cli")
+    )
 
 
 @task.command()

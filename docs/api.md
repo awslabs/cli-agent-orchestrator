@@ -878,6 +878,7 @@ After the connection is accepted:
 Malformed JSON, missing input data, unsupported message types, and other
 forwarding errors do not currently have a documented stable application close
 code.
+
 # Task records (opt-in)
 
 With `tasks.enabled: true`, `GET /tasks` lists tasks; `POST /tasks?caller_id=ID`

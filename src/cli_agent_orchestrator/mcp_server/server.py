@@ -57,6 +57,7 @@ from cli_agent_orchestrator.services.prompt_answer_service import (
     dispatch_prompt_answer,
     validate_answer,
 )
+from cli_agent_orchestrator.services.settings_service import is_tasks_enabled
 from cli_agent_orchestrator.utils.caller_tools import caller_terminal_context
 from cli_agent_orchestrator.utils.ephemeral_capabilities import ephemeral_providers
 from cli_agent_orchestrator.utils.orchestration import (
@@ -630,7 +631,7 @@ _assign_message_field_desc = (
     else "The task message to send. Include callback instructions for the worker to send results back."
 )
 
-if ENABLE_WORKING_DIRECTORY:
+if not is_tasks_enabled() and ENABLE_WORKING_DIRECTORY:
 
     @mcp.tool(description=_assign_description)
     async def assign(
@@ -690,7 +691,7 @@ if ENABLE_WORKING_DIRECTORY:
             expect_callback=expect_callback is not False,
         )
 
-else:
+elif not is_tasks_enabled():
 
     @mcp.tool(description=_assign_description)
     async def assign(  # type: ignore[misc]
@@ -790,23 +791,31 @@ def _release_elastic_worker(broker_url: str, broker_token: str, worker_id: str) 
         return False
 
 
-from cli_agent_orchestrator.services.settings_service import is_tasks_enabled
-
 if is_tasks_enabled():
 
     @mcp.tool()
-    async def task_create(title: str, expected_output: str, working_directory: str,
-                          depends_on: Optional[List[str]] = None) -> Dict[str, Any]:
+    async def task_create(
+        title: str,
+        expected_output: str,
+        working_directory: str,
+        depends_on: Optional[List[str]] = None,
+    ) -> Dict[str, Any]:
         """Create a draft task owned by the calling terminal; no check is approved here."""
         caller = _current_terminal_id()
         if not caller:
             return {"ok": False, "error": "caller terminal required"}
         try:
             response = requests.post(
-                f"{API_BASE_URL}/tasks", params={"caller_id": caller},
-                json={"title": title, "expected_output": expected_output,
-                      "working_directory": working_directory, "depends_on": depends_on or []},
-                headers=mcp_utils._auth_headers() or None, timeout=_mcp_timeout(),
+                f"{API_BASE_URL}/tasks",
+                params={"caller_id": caller},
+                json={
+                    "title": title,
+                    "expected_output": expected_output,
+                    "working_directory": working_directory,
+                    "depends_on": depends_on or [],
+                },
+                headers=mcp_utils._auth_headers() or None,
+                timeout=_mcp_timeout(),
             )
             return {"ok": response.ok, "task": response.json() if response.ok else None}
         except requests.RequestException:
@@ -817,7 +826,8 @@ if is_tasks_enabled():
         """Read one task's state and frozen check, without changing it."""
         try:
             response = requests.get(
-                f"{API_BASE_URL}/tasks/{task_id}", headers=mcp_utils._auth_headers() or None,
+                f"{API_BASE_URL}/tasks/{task_id}",
+                headers=mcp_utils._auth_headers() or None,
                 timeout=_mcp_timeout(),
             )
             return {"ok": response.ok, "task": response.json() if response.ok else None}
@@ -825,17 +835,20 @@ if is_tasks_enabled():
             return {"ok": False, "error": "task read unavailable"}
 
     @mcp.tool()
-    async def task_report_status(task_id: str, worker_status: str,
-                                 evidence: Optional[List[str]] = None) -> Dict[str, Any]:
+    async def task_report_status(
+        task_id: str, worker_status: str, evidence: Optional[List[str]] = None
+    ) -> Dict[str, Any]:
         """Assignee reports working, blocked, needs_input or reported_done; only the evaluator can mark done."""
         caller = _current_terminal_id()
         if not caller:
             return {"ok": False, "error": "caller terminal required"}
         try:
             response = requests.post(
-                f"{API_BASE_URL}/tasks/{task_id}/status", params={"caller_id": caller},
+                f"{API_BASE_URL}/tasks/{task_id}/status",
+                params={"caller_id": caller},
                 json={"worker_status": worker_status, "evidence": evidence or []},
-                headers=mcp_utils._auth_headers() or None, timeout=_mcp_timeout(),
+                headers=mcp_utils._auth_headers() or None,
+                timeout=_mcp_timeout(),
             )
             return {"ok": response.ok, "task": response.json() if response.ok else None}
         except requests.RequestException:
@@ -844,38 +857,67 @@ if is_tasks_enabled():
     if ENABLE_WORKING_DIRECTORY:
 
         @mcp.tool(name="assign", description=_assign_description)
-        async def assign_task(
-            agent_profile: str, message: str, task_id: Optional[str] = None,
-            working_directory: Optional[str] = None, engine: Optional[str] = None,
-            model: Optional[str] = None, use_worktree: bool = False,
-            target_host: Optional[str] = None, description: Optional[str] = None,
-            expect_callback: bool = True, memory: Optional[Dict[str, Any]] = None,
-        ) -> Dict[str, Any]:
-            denied = _tool_denied_reason("assign")
-            if denied:
-                return {"success": False, "error": denied}
-            return _assign_impl(agent_profile, message, working_directory, engine=engine,
-                                model=model, use_worktree=use_worktree, target_host=target_host,
-                                description=description, expect_callback=expect_callback,
-                                memory=_memory_pack_arg(memory), task_id=task_id)
-
-    else:
-
-        @mcp.tool(name="assign", description=_assign_description)
-        async def assign_task(
-            agent_profile: str, message: str, task_id: Optional[str] = None,
-            engine: Optional[str] = None, model: Optional[str] = None,
-            use_worktree: bool = False, target_host: Optional[str] = None,
-            description: Optional[str] = None, expect_callback: bool = True,
+        async def assign_task(  # type: ignore[misc]
+            agent_profile: str,
+            message: str,
+            task_id: Optional[str] = None,
+            working_directory: Optional[str] = None,
+            engine: Optional[str] = None,
+            model: Optional[str] = None,
+            use_worktree: bool = False,
+            target_host: Optional[str] = None,
+            description: Optional[str] = None,
+            expect_callback: bool = True,
             memory: Optional[Dict[str, Any]] = None,
         ) -> Dict[str, Any]:
             denied = _tool_denied_reason("assign")
             if denied:
                 return {"success": False, "error": denied}
-            return _assign_impl(agent_profile, message, None, engine=engine, model=model,
-                                use_worktree=use_worktree, target_host=target_host,
-                                description=description, expect_callback=expect_callback,
-                                memory=_memory_pack_arg(memory), task_id=task_id)
+            return _assign_impl(
+                agent_profile,
+                message,
+                working_directory,
+                engine=engine,
+                model=model,
+                use_worktree=use_worktree,
+                target_host=target_host,
+                description=description,
+                expect_callback=expect_callback,
+                memory=_memory_pack_arg(memory),
+                task_id=task_id,
+            )
+
+    else:
+
+        @mcp.tool(name="assign", description=_assign_description)
+        async def assign_task(  # type: ignore[misc]
+            agent_profile: str,
+            message: str,
+            task_id: Optional[str] = None,
+            engine: Optional[str] = None,
+            model: Optional[str] = None,
+            use_worktree: bool = False,
+            target_host: Optional[str] = None,
+            description: Optional[str] = None,
+            expect_callback: bool = True,
+            memory: Optional[Dict[str, Any]] = None,
+        ) -> Dict[str, Any]:
+            denied = _tool_denied_reason("assign")
+            if denied:
+                return {"success": False, "error": denied}
+            return _assign_impl(
+                agent_profile,
+                message,
+                None,
+                engine=engine,
+                model=model,
+                use_worktree=use_worktree,
+                target_host=target_host,
+                description=description,
+                expect_callback=expect_callback,
+                memory=_memory_pack_arg(memory),
+                task_id=task_id,
+            )
 
 
 @mcp.tool()

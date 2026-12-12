@@ -12,7 +12,9 @@ APPROVAL_POLICY = "owner_or_cli"
 
 
 def canonical_hash(spec: dict) -> str:
-    return hashlib.sha256(json.dumps(spec, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+    return hashlib.sha256(
+        json.dumps(spec, sort_keys=True, separators=(",", ":")).encode()
+    ).hexdigest()
 
 
 def _contained(path: str, working_directory: Path) -> Path:
@@ -60,11 +62,14 @@ def validate_check(spec: dict, working_directory: str | Path) -> str:
                 or any(char not in "0123456789abcdef" for char in node["sha256"])
             ):
                 raise ValueError("invalid sha256")
-            if "min_bytes" in node and (type(node["min_bytes"]) is not int or node["min_bytes"] < 0):
+            if "min_bytes" in node and (
+                type(node["min_bytes"]) is not int or node["min_bytes"] < 0
+            ):
                 raise ValueError("invalid min_bytes")
         else:
             if set(node) != {"kind", "who", "ask"} or not all(
-                isinstance(node[field], str) and 0 < len(node[field]) <= 200 for field in ("who", "ask")
+                isinstance(node[field], str) and 0 < len(node[field]) <= 200
+                for field in ("who", "ask")
             ):
                 raise ValueError("person acceptance requires who and short ask")
 
@@ -75,13 +80,20 @@ def validate_check(spec: dict, working_directory: str | Path) -> str:
 def read_facts(spec: dict, working_directory: str | Path, conn, task_id: str):
     """Read only evidence metadata; an unreadable source produces unknown."""
     if "all" in spec or "any" in spec:
-        return [read_facts(child, working_directory, conn, task_id) for child in next(iter(spec.values()))]
+        return [
+            read_facts(child, working_directory, conn, task_id)
+            for child in next(iter(spec.values()))
+        ]
     if spec["kind"] == "person_accepted@1":
         row = conn.execute(
             "SELECT who, channel, trust, created_at FROM task_acceptances WHERE task_id=? AND who=?",
             (task_id, spec["who"]),
         ).fetchone()
-        return dict(zip(("who", "channel", "trust", "accepted_at"), row)) if row else {"accepted": False}
+        return (
+            dict(zip(("who", "channel", "trust", "accepted_at"), row))
+            if row
+            else {"accepted": False}
+        )
     try:
         path = _contained(spec["path"], Path(working_directory))
         if not path.is_file():
@@ -110,7 +122,11 @@ def evaluate_facts(spec: dict, facts) -> str:
     if facts is None or not isinstance(facts, dict):
         return "unknown"
     if spec["kind"] == "person_accepted@1":
-        return "pass" if facts.get("who") == spec["who"] and facts.get("channel") == PERSON_ACCEPTANCE_CHANNEL else "fail"
+        return (
+            "pass"
+            if facts.get("who") == spec["who"] and facts.get("channel") == PERSON_ACCEPTANCE_CHANNEL
+            else "fail"
+        )
     if not facts.get("exists"):
         return "fail"
     if "min_bytes" in spec and facts.get("size", -1) < spec["min_bytes"]:

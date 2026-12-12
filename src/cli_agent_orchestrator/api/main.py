@@ -33,6 +33,7 @@ from typing import (
     Sequence,
     Tuple,
     TypedDict,
+    TypeVar,
     cast,
 )
 
@@ -5619,8 +5620,14 @@ async def create_terminal_in_session(
             if not is_tasks_enabled():
                 raise HTTPException(status_code=404, detail="tasks disabled")
             try:
-                task_service.assign(body.task_id, actor=str(caller_id), assignee=str(result.id))
+                linked_task = task_service.get(body.task_id)
+                if linked_task["state"] != "assigned" or linked_task["assignee"] != str(result.id):
+                    task_service.assign(body.task_id, actor=str(caller_id), assignee=str(result.id))
             except (ValueError, KeyError, PermissionError) as exc:
+                if idempotency_key is None:
+                    await asyncio.to_thread(
+                        terminal_service.delete_terminal, result.id, end_reason="deleted"
+                    )
                 raise HTTPException(status_code=409, detail=str(exc)) from exc
         # Written before the response so the caller cannot go idle before the
         # server knows it is waiting on this worker. An idempotent replay returns
@@ -13351,7 +13358,12 @@ def main():
     )
 
 
-from cli_agent_orchestrator.models.task import ApprovalInput, TaskDependencies, TaskInput, WorkerReport
+from cli_agent_orchestrator.models.task import (
+    ApprovalInput,
+    TaskDependencies,
+    TaskInput,
+    WorkerReport,
+)
 
 
 def _tasks_enabled() -> None:
@@ -13367,7 +13379,10 @@ def _task_caller(caller_id: Optional[str]) -> str:
     return caller_id
 
 
-def _task_action(action: Callable[[], Any]) -> Any:
+_TaskResult = TypeVar("_TaskResult")
+
+
+def _task_action(action: Callable[[], _TaskResult]) -> _TaskResult:
     try:
         return action()
     except KeyError as exc:
@@ -13379,15 +13394,20 @@ def _task_action(action: Callable[[], Any]) -> Any:
 
 
 @app.get("/tasks", dependencies=[Depends(_tasks_enabled)])
-def list_task_records(_scopes: List[str] = Depends(require_any_scope(SCOPE_READ, SCOPE_WRITE, SCOPE_ADMIN))) -> list[dict]:
+def list_task_records(
+    _scopes: List[str] = Depends(require_any_scope(SCOPE_READ, SCOPE_WRITE, SCOPE_ADMIN))
+) -> list[dict]:
     from cli_agent_orchestrator.services import task_service
 
     return task_service.list_tasks()
 
 
 @app.post("/tasks", dependencies=[Depends(_tasks_enabled)], status_code=201)
-def create_task_record(body: TaskInput, caller_id: Optional[str] = None,
-                       _scopes: List[str] = Depends(require_any_scope(SCOPE_WRITE, SCOPE_ADMIN))) -> dict:
+def create_task_record(
+    body: TaskInput,
+    caller_id: Optional[str] = None,
+    _scopes: List[str] = Depends(require_any_scope(SCOPE_WRITE, SCOPE_ADMIN)),
+) -> dict:
     from cli_agent_orchestrator.services import task_service
 
     actor = _task_caller(caller_id)
@@ -13395,70 +13415,107 @@ def create_task_record(body: TaskInput, caller_id: Optional[str] = None,
 
 
 @app.get("/tasks/{task_id}", dependencies=[Depends(_tasks_enabled)])
-def get_task_record(task_id: str,
-                    _scopes: List[str] = Depends(require_any_scope(SCOPE_READ, SCOPE_WRITE, SCOPE_ADMIN))) -> dict:
+def get_task_record(
+    task_id: str,
+    _scopes: List[str] = Depends(require_any_scope(SCOPE_READ, SCOPE_WRITE, SCOPE_ADMIN)),
+) -> dict:
     from cli_agent_orchestrator.services import task_service
 
     return _task_action(lambda: task_service.get(task_id))
 
 
 @app.post("/tasks/{task_id}/approve", dependencies=[Depends(_tasks_enabled)])
-def approve_task_record(task_id: str, body: ApprovalInput, caller_id: Optional[str] = None,
-                        _scopes: List[str] = Depends(require_any_scope(SCOPE_WRITE, SCOPE_ADMIN))) -> dict:
+def approve_task_record(
+    task_id: str,
+    body: ApprovalInput,
+    caller_id: Optional[str] = None,
+    _scopes: List[str] = Depends(require_any_scope(SCOPE_WRITE, SCOPE_ADMIN)),
+) -> dict:
     from cli_agent_orchestrator.services import task_service
 
     actor = _task_caller(caller_id)
-    return _task_action(lambda: task_service.approve(task_id, actor=actor, check=body.check, version=body.version))
+    return _task_action(
+        lambda: task_service.approve(task_id, actor=actor, check=body.check, version=body.version)
+    )
 
 
 @app.post("/tasks/{task_id}/dependencies", dependencies=[Depends(_tasks_enabled)])
-def change_task_dependencies(task_id: str, body: TaskDependencies, caller_id: Optional[str] = None,
-                             _scopes: List[str] = Depends(require_any_scope(SCOPE_WRITE, SCOPE_ADMIN))) -> dict:
+def change_task_dependencies(
+    task_id: str,
+    body: TaskDependencies,
+    caller_id: Optional[str] = None,
+    _scopes: List[str] = Depends(require_any_scope(SCOPE_WRITE, SCOPE_ADMIN)),
+) -> dict:
     from cli_agent_orchestrator.services import task_service
 
     actor = _task_caller(caller_id)
-    return _task_action(lambda: task_service.change_dependencies(task_id, actor=actor, **body.model_dump()))
+    return _task_action(
+        lambda: task_service.change_dependencies(task_id, actor=actor, **body.model_dump())
+    )
 
 
 @app.post("/tasks/{task_id}/status", dependencies=[Depends(_tasks_enabled)])
-def report_task_status(task_id: str, body: WorkerReport, caller_id: Optional[str] = None,
-                       _scopes: List[str] = Depends(require_any_scope(SCOPE_WRITE, SCOPE_ADMIN))) -> dict:
+def report_task_status(
+    task_id: str,
+    body: WorkerReport,
+    caller_id: Optional[str] = None,
+    _scopes: List[str] = Depends(require_any_scope(SCOPE_WRITE, SCOPE_ADMIN)),
+) -> dict:
     from cli_agent_orchestrator.services import task_service
 
     actor = _task_caller(caller_id)
-    return _task_action(lambda: task_service.report_status(task_id, actor=actor, **body.model_dump()))
+    return _task_action(
+        lambda: task_service.report_status(task_id, actor=actor, **body.model_dump())
+    )
 
 
 @app.post("/tasks/{task_id}/evaluate", dependencies=[Depends(_tasks_enabled)])
-def evaluate_task_record(task_id: str, caller_id: Optional[str] = None,
-                         _scopes: List[str] = Depends(require_any_scope(SCOPE_WRITE, SCOPE_ADMIN))) -> dict:
+def evaluate_task_record(
+    task_id: str,
+    caller_id: Optional[str] = None,
+    _scopes: List[str] = Depends(require_any_scope(SCOPE_WRITE, SCOPE_ADMIN)),
+) -> dict:
     from cli_agent_orchestrator.services import task_service
 
     return _task_action(lambda: task_service.evaluate(task_id, actor=_task_caller(caller_id)))
 
 
 @app.post("/tasks/{task_id}/hold", dependencies=[Depends(_tasks_enabled)])
-def hold_task_record(task_id: str, caller_id: Optional[str] = None,
-                     _scopes: List[str] = Depends(require_any_scope(SCOPE_WRITE, SCOPE_ADMIN))) -> dict:
+def hold_task_record(
+    task_id: str,
+    caller_id: Optional[str] = None,
+    _scopes: List[str] = Depends(require_any_scope(SCOPE_WRITE, SCOPE_ADMIN)),
+) -> dict:
     from cli_agent_orchestrator.services import task_service
 
     return _task_action(lambda: task_service.hold(task_id, actor=_task_caller(caller_id)))
 
 
 @app.post("/tasks/{task_id}/cancel", dependencies=[Depends(_tasks_enabled)])
-def cancel_task_record(task_id: str, caller_id: Optional[str] = None,
-                       _scopes: List[str] = Depends(require_any_scope(SCOPE_WRITE, SCOPE_ADMIN))) -> dict:
+def cancel_task_record(
+    task_id: str,
+    caller_id: Optional[str] = None,
+    _scopes: List[str] = Depends(require_any_scope(SCOPE_WRITE, SCOPE_ADMIN)),
+) -> dict:
     from cli_agent_orchestrator.services import task_service
 
     return _task_action(lambda: task_service.cancel(task_id, actor=_task_caller(caller_id)))
 
 
 @app.post("/tasks/{task_id}/check-change", dependencies=[Depends(_tasks_enabled)])
-def request_task_check_change(task_id: str, body: ApprovalInput, caller_id: Optional[str] = None,
-                              _scopes: List[str] = Depends(require_any_scope(SCOPE_WRITE, SCOPE_ADMIN))) -> dict:
+def request_task_check_change(
+    task_id: str,
+    body: ApprovalInput,
+    caller_id: Optional[str] = None,
+    _scopes: List[str] = Depends(require_any_scope(SCOPE_WRITE, SCOPE_ADMIN)),
+) -> dict:
     from cli_agent_orchestrator.services import task_service
 
-    return _task_action(lambda: task_service.request_check_change(task_id, actor=_task_caller(caller_id), check=body.check))
+    return _task_action(
+        lambda: task_service.request_check_change(
+            task_id, actor=_task_caller(caller_id), check=body.check
+        )
+    )
 
 
 if __name__ == "__main__":

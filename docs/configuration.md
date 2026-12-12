@@ -646,6 +646,7 @@ See [api.md](api.md) for the full API reference.
 ## Migrating from the old two-file setup
 
 Previously, `terminal_backend` / `herdr_session` lived in a separate `~/.aws/cli-agent-orchestrator/config.json`, read inline by `backends/factory.py`. On first read after upgrading, if `config.json` exists and `settings.json` has no `terminal` section yet, `ConfigService` copies `terminal_backend` → `terminal.backend` and `herdr_session` → `terminal.herdr_session` into `settings.json` and logs the move once. `config.json` is left on disk untouched but is no longer read afterward — it is deprecated.
+
 # Optional task records
 
 `settings.json` can contain `{"tasks": {"enabled": true}}` to turn on

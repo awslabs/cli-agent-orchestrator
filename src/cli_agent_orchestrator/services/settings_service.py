@@ -19,8 +19,10 @@ TASKS_ENABLED_DEFAULT = False
 
 def is_tasks_enabled() -> bool:
     """Only the exact boolean true enables tasks; failures are off."""
-    block = _load().get("tasks", {})
-    return isinstance(block, dict) and block.get("enabled") is True
+    section, key = TASKS_SETTING.split(".", 1)
+    block = _load().get(section, {})
+    return isinstance(block, dict) and block.get(key, TASKS_ENABLED_DEFAULT) is True
+
 
 # Default agent directories per provider
 _DEFAULTS = {

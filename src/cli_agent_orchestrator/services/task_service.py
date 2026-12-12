@@ -1,18 +1,20 @@
 """Task state machine. The row and its task-local history commit atomically."""
 
+import hashlib
 import json
 import sqlite3
 import uuid
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import cast
 
 from cli_agent_orchestrator import constants
 from cli_agent_orchestrator.clients.database import _migrate_tasks
-from cli_agent_orchestrator.models.task import TaskInput, WorkerReport
+from cli_agent_orchestrator.models.task import TaskInput, WorkerReport, WorkerStatus
 from cli_agent_orchestrator.services import task_events
 from cli_agent_orchestrator.services.done_checks import (
-    canonical_hash,
+    APPROVAL_POLICY,
     evaluate_facts,
     read_facts,
     validate_check,
@@ -23,6 +25,8 @@ TERMINAL_STATES = frozenset({"done", "cancelled"})
 NON_FINAL_STATES = frozenset({"draft", "waiting", "ready", "assigned", "held"})
 WORKER_STATUSES = frozenset({"working", "blocked", "needs_input", "reported_done"})
 ACCEPTANCE_TRUST_WITHOUT_AUTH = "advisory"
+# Match the sqlite3.connect default busy timeout so task writes tolerate ordinary contention.
+DB_BUSY_TIMEOUT_SECONDS = 5.0
 
 
 def migrate() -> None:
@@ -31,7 +35,7 @@ def migrate() -> None:
 
 @contextmanager
 def _db(write: bool = False):
-    conn = sqlite3.connect(str(constants.DATABASE_FILE), timeout=5)
+    conn = sqlite3.connect(str(constants.DATABASE_FILE), timeout=DB_BUSY_TIMEOUT_SECONDS)
     conn.row_factory = sqlite3.Row
     try:
         if write:
@@ -68,14 +72,20 @@ def get(task_id: str) -> dict:
 
 def list_tasks() -> list[dict]:
     with _db() as conn:
-        return [_get(conn, row[0]) for row in conn.execute("SELECT id FROM tasks ORDER BY created_at DESC")]
+        return [
+            _get(conn, row[0])
+            for row in conn.execute("SELECT id FROM tasks ORDER BY created_at DESC")
+        ]
 
 
 def _update(conn, task: dict, actor: str, kind: str | None, payload: dict, **changes) -> dict:
     version = task["version"] + 1
     changes.update(version=version, updated_at=_now())
     assignments = ", ".join(f"{field}=?" for field in changes)
-    values = [json.dumps(value, sort_keys=True) if field in JSON_FIELDS and value is not None else value for field, value in changes.items()]
+    values = [
+        json.dumps(value, sort_keys=True) if field in JSON_FIELDS and value is not None else value
+        for field, value in changes.items()
+    ]
     cursor = conn.execute(
         f"UPDATE tasks SET {assignments} WHERE id=? AND version=?",
         (*values, task["id"], task["version"]),
@@ -88,7 +98,7 @@ def _update(conn, task: dict, actor: str, kind: str | None, payload: dict, **cha
 
 
 def _require_owner(task: dict, actor: str, channel: str = "api") -> None:
-    if actor != task["owner"] and channel != "cli":
+    if actor != task["owner"] and (APPROVAL_POLICY != "owner_or_cli" or channel != "cli"):
         raise PermissionError("only the owner or host CLI may change this task")
 
 
@@ -100,6 +110,7 @@ def _require_version(task: dict, version: int | None) -> None:
 def _dependencies(conn, depends_on: list[str], task_id: str) -> bool:
     if len(set(depends_on)) != len(depends_on):
         raise ValueError("duplicate dependency")
+
     def reaches(current: str, visited: set[str]) -> bool:
         if current == task_id:
             return True
@@ -115,10 +126,22 @@ def _dependencies(conn, depends_on: list[str], task_id: str) -> bool:
     return all(_get(conn, dependency)["state"] == "done" for dependency in depends_on)
 
 
-def create(title: str, expected_output: str, *, actor: str, working_directory: str,
-           depends_on: list[str] | None = None, correlation: dict[str, str] | None = None) -> dict:
-    data = TaskInput(title=title, expected_output=expected_output, working_directory=working_directory,
-                     depends_on=depends_on or [], correlation=correlation or {})
+def create(
+    title: str,
+    expected_output: str,
+    *,
+    actor: str,
+    working_directory: str,
+    depends_on: list[str] | None = None,
+    correlation: dict[str, str] | None = None,
+) -> dict:
+    data = TaskInput(
+        title=title,
+        expected_output=expected_output,
+        working_directory=working_directory,
+        depends_on=depends_on or [],
+        correlation=correlation or {},
+    )
     root = Path(data.working_directory).resolve(strict=True)
     if not root.is_dir():
         raise ValueError("working_directory must be a directory")
@@ -129,14 +152,29 @@ def create(title: str, expected_output: str, *, actor: str, working_directory: s
         conn.execute(
             "INSERT INTO tasks (id,title,expected_output,working_directory,owner,state,depends_on,evidence,correlation,created_at,updated_at) "
             "VALUES (?,?,?,?,?,?,?,?,?,?,?)",
-            (task_id, data.title, data.expected_output, str(root), actor, "draft", json.dumps(data.depends_on), "[]",
-             json.dumps(data.correlation), now, now),
+            (
+                task_id,
+                data.title,
+                data.expected_output,
+                str(root),
+                actor,
+                "draft",
+                json.dumps(data.depends_on),
+                "[]",
+                json.dumps(data.correlation),
+                now,
+                now,
+            ),
         )
-        task_events.record(conn, "task.created", task_id, actor, {"dependencies": len(data.depends_on)})
+        task_events.record(
+            conn, "task.created", task_id, actor, {"dependencies": len(data.depends_on)}
+        )
         return _get(conn, task_id)
 
 
-def approve(task_id: str, *, actor: str, check: dict, version: int | None = None, channel: str = "api") -> dict:
+def approve(
+    task_id: str, *, actor: str, check: dict, version: int | None = None, channel: str = "api"
+) -> dict:
     with _db(write=True) as conn:
         task = _get(conn, task_id)
         _require_owner(task, actor, channel)
@@ -145,11 +183,27 @@ def approve(task_id: str, *, actor: str, check: dict, version: int | None = None
             raise ValueError("only a draft may be approved")
         check_hash = validate_check(check, task["working_directory"])
         state = "ready" if _dependencies(conn, task["depends_on"], task_id) else "waiting"
-        return _update(conn, task, actor, "task.approved", {"check_hash": check_hash, "state": state},
-                       state=state, done_check=check, check_hash=check_hash, approved_by=actor)
+        return _update(
+            conn,
+            task,
+            actor,
+            "task.approved",
+            {"check_hash": check_hash, "state": state},
+            state=state,
+            done_check=check,
+            check_hash=check_hash,
+            approved_by=actor,
+        )
 
 
-def change_dependencies(task_id: str, *, actor: str, depends_on: list[str], version: int | None = None, channel: str = "api") -> dict:
+def change_dependencies(
+    task_id: str,
+    *,
+    actor: str,
+    depends_on: list[str],
+    version: int | None = None,
+    channel: str = "api",
+) -> dict:
     with _db(write=True) as conn:
         task = _get(conn, task_id)
         _require_owner(task, actor, channel)
@@ -157,7 +211,14 @@ def change_dependencies(task_id: str, *, actor: str, depends_on: list[str], vers
         if task["state"] != "draft":
             raise ValueError("dependencies are frozen at approval")
         _dependencies(conn, depends_on, task_id)
-        return _update(conn, task, actor, "task.dependencies_changed", {"count": len(depends_on)}, depends_on=depends_on)
+        return _update(
+            conn,
+            task,
+            actor,
+            "task.dependencies_changed",
+            {"count": len(depends_on)},
+            depends_on=depends_on,
+        )
 
 
 def request_check_change(task_id: str, *, actor: str, check: dict, channel: str = "api") -> dict:
@@ -167,7 +228,9 @@ def request_check_change(task_id: str, *, actor: str, check: dict, channel: str 
         if task["state"] == "draft":
             raise ValueError("no approved check to change")
         requested_hash = validate_check(check, task["working_directory"])
-        return _update(conn, task, actor, "task.check_change_requested", {"requested_hash": requested_hash})
+        return _update(
+            conn, task, actor, "task.check_change_requested", {"requested_hash": requested_hash}
+        )
 
 
 def assign(task_id: str, *, actor: str, assignee: str) -> dict:
@@ -176,12 +239,26 @@ def assign(task_id: str, *, actor: str, assignee: str) -> dict:
         _require_owner(task, actor)
         if task["state"] != "ready" or not assignee:
             raise ValueError("only ready tasks may be assigned")
-        return _update(conn, task, actor, "task.assigned", {"assignee": assignee},
-                       state="assigned", assignee=assignee, worker_status=None)
+        return _update(
+            conn,
+            task,
+            actor,
+            "task.assigned",
+            {"assignee": assignee},
+            state="assigned",
+            assignee=assignee,
+            worker_status=None,
+        )
 
 
-def report_status(task_id: str, *, actor: str, worker_status: str, evidence: list[str] | None = None,
-                  version: int | None = None) -> dict:
+def report_status(
+    task_id: str,
+    *,
+    actor: str,
+    worker_status: str,
+    evidence: list[str] | None = None,
+    version: int | None = None,
+) -> dict:
     if worker_status not in WORKER_STATUSES:
         raise ValueError("invalid worker status")
     with _db(write=True) as conn:
@@ -189,11 +266,27 @@ def report_status(task_id: str, *, actor: str, worker_status: str, evidence: lis
         _require_version(task, version)
         if task["state"] != "assigned" or task["assignee"] != actor:
             raise PermissionError("only the assigned worker may report status")
-        refs = WorkerReport(worker_status=worker_status, evidence=evidence or []).evidence
+        refs = WorkerReport(
+            worker_status=cast(WorkerStatus, worker_status), evidence=evidence or []
+        ).evidence
         if any(len(reference) > 200 for reference in refs):
             raise ValueError("evidence references must be short")
-        task = _update(conn, task, actor, "task.status_reported", {"status": worker_status, "evidence_count": len(refs)},
-                       worker_status=worker_status, evidence=refs)
+        evidence_metadata = [
+            {
+                "sha256": hashlib.sha256(reference.encode()).hexdigest(),
+                "bytes": len(reference.encode()),
+            }
+            for reference in refs
+        ]
+        task = _update(
+            conn,
+            task,
+            actor,
+            "task.status_reported",
+            {"status": worker_status, "evidence_count": len(refs)},
+            worker_status=worker_status,
+            evidence=evidence_metadata,
+        )
     if worker_status == "reported_done":
         return evaluate(task_id, actor=actor)
     return task
@@ -209,11 +302,23 @@ def evaluate(task_id: str, *, actor: str) -> dict:
             result = evaluate_facts(task["done_check"], facts)
         except Exception:
             facts, result = None, "unknown"
-        event_id = task_events.record(conn, "task.check_evaluated", task_id, actor,
-                                      {"result": result, "facts": facts, "check_hash": task["check_hash"]})
-        task = _update(conn, task, actor, "task.done" if result == "pass" else None,
-                       {"result": result}, check_result=result, check_event_id=event_id,
-                       **({"state": "done"} if result == "pass" else {}))
+        event_id = task_events.record(
+            conn,
+            "task.check_evaluated",
+            task_id,
+            actor,
+            {"result": result, "facts": facts, "check_hash": task["check_hash"]},
+        )
+        task = _update(
+            conn,
+            task,
+            actor,
+            "task.done" if result == "pass" else None,
+            {"result": result},
+            check_result=result,
+            check_event_id=event_id,
+            **({"state": "done"} if result == "pass" else {}),
+        )
         if result == "pass":
             _release_dependents(conn, task_id, actor)
         return task
@@ -222,17 +327,29 @@ def evaluate(task_id: str, *, actor: str) -> dict:
 def _release_dependents(conn, task_id: str, actor: str) -> None:
     for row in conn.execute("SELECT id FROM tasks WHERE state='waiting'").fetchall():
         dependent = _get(conn, row[0])
-        if task_id in dependent["depends_on"] and _dependencies(conn, dependent["depends_on"], dependent["id"]):
+        if task_id in dependent["depends_on"] and _dependencies(
+            conn, dependent["depends_on"], dependent["id"]
+        ):
             _update(conn, dependent, actor, "task.released", {"state": "ready"}, state="ready")
 
 
 def terminal_ended(terminal_id: str) -> int:
     with _db(write=True) as conn:
-        rows = conn.execute("SELECT id FROM tasks WHERE state='assigned' AND assignee=?", (terminal_id,)).fetchall()
+        rows = conn.execute(
+            "SELECT id FROM tasks WHERE state='assigned' AND assignee=?", (terminal_id,)
+        ).fetchall()
         for row in rows:
             task = _get(conn, row[0])
-            _update(conn, task, terminal_id, "task.released", {"reason": "terminal_ended"},
-                    state="ready", assignee=None, worker_status=None)
+            _update(
+                conn,
+                task,
+                terminal_id,
+                "task.released",
+                {"reason": "terminal_ended"},
+                state="ready",
+                assignee=None,
+                worker_status=None,
+            )
         return len(rows)
 
 
@@ -240,7 +357,11 @@ def _finish(task_id: str, *, actor: str, target: str, channel: str = "api") -> d
     with _db(write=True) as conn:
         task = _get(conn, task_id)
         _require_owner(task, actor, channel)
-        if task["state"] not in NON_FINAL_STATES or task["state"] == target:
+        if (
+            task["state"] in TERMINAL_STATES
+            or task["state"] not in NON_FINAL_STATES
+            or task["state"] == target
+        ):
             raise ValueError("invalid task transition")
         return _update(conn, task, actor, "task." + target, {"state": target}, state=target)
 
@@ -262,7 +383,20 @@ def accept(task_id: str, *, actor: str, channel: str) -> dict:
             raise ValueError("task not open for acceptance")
         who = actor
         now = _now()
-        conn.execute("INSERT OR IGNORE INTO task_acceptances VALUES (?,?,?,?,?)",
-                     (task_id, who, channel, ACCEPTANCE_TRUST_WITHOUT_AUTH, now))
-        task_events.record(conn, "task.accepted", task_id, actor, {"channel": channel, "trust": ACCEPTANCE_TRUST_WITHOUT_AUTH})
-        return {"who": who, "channel": channel, "trust": ACCEPTANCE_TRUST_WITHOUT_AUTH, "accepted_at": now}
+        conn.execute(
+            "INSERT OR IGNORE INTO task_acceptances VALUES (?,?,?,?,?)",
+            (task_id, who, channel, ACCEPTANCE_TRUST_WITHOUT_AUTH, now),
+        )
+        task_events.record(
+            conn,
+            "task.accepted",
+            task_id,
+            actor,
+            {"channel": channel, "trust": ACCEPTANCE_TRUST_WITHOUT_AUTH},
+        )
+        return {
+            "who": who,
+            "channel": channel,
+            "trust": ACCEPTANCE_TRUST_WITHOUT_AUTH,
+            "accepted_at": now,
+        }

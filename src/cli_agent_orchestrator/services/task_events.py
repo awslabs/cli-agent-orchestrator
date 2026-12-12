@@ -29,6 +29,13 @@ def record(conn, kind: str, task_id: str, actor: str, payload: dict) -> str:
     event_id = str(uuid.uuid4())
     conn.execute(
         "INSERT INTO task_events (id, task_id, kind, actor, created_at, payload) VALUES (?, ?, ?, ?, ?, ?)",
-        (event_id, task_id, kind, actor, datetime.now(timezone.utc).isoformat(), json.dumps(payload, sort_keys=True)),
+        (
+            event_id,
+            task_id,
+            kind,
+            actor,
+            datetime.now(timezone.utc).isoformat(),
+            json.dumps(payload, sort_keys=True),
+        ),
     )
     return event_id

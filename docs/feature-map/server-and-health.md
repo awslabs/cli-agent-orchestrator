@@ -24,6 +24,8 @@ first.
   binary probes (`api/main.py:2350-2405`).
 - Settings and env vars: [configuration.md](../configuration.md). API reference:
   [api.md](../api.md).
+- Opt-in task records add `/tasks`, task-local history, and gated MCP tools;
+  [tasks.md](../tasks.md) describes their lifecycle and completion checks.
 
 ## How a user reaches it
 

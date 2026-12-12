@@ -1,6 +1,6 @@
 //! The static run-policy table: what the TUI offers, and how (issue #321).
 //!
-//! One row per leaf command of the CAO Click tree — **118 of them** — each classified `InApp`,
+//! One row per leaf command of the CAO Click tree — **124 of them** — each classified `InApp`,
 //! `Handoff`, or `Hidden`. Three infallible lookups read that table and nothing else.
 //!
 //! # No I/O, and that is the security property (SR-1)
@@ -117,7 +117,7 @@ use std::vec::Vec;
 /// because a reader comparing the design's 60 against this 61 would otherwise suspect drift.
 /// (#321)
 // Local launch-decision controls add fifteen hidden commands.
-const COMMAND_COUNT: usize = 118;
+const COMMAND_COUNT: usize = 124;
 
 /// What the TUI does with a command.
 ///
@@ -311,6 +311,12 @@ pub(crate) const DISPLAY_ORDER: [CommandId; COMMAND_COUNT] = [
     CommandId::SkillsAdd,
     CommandId::SkillsList,
     CommandId::SkillsRemove,
+    CommandId::TaskAccept,
+    CommandId::TaskApprove,
+    CommandId::TaskCancel,
+    CommandId::TaskHold,
+    CommandId::TaskList,
+    CommandId::TaskShow,
     CommandId::TerminalRestore,
     CommandId::WorkerAttach,
     CommandId::WorkerList,
@@ -338,7 +344,7 @@ pub(crate) const DISPLAY_ORDER: [CommandId; COMMAND_COUNT] = [
     CommandId::WorkflowValidate,
 ];
 
-/// One variant per leaf command — **all 118**, the same figure [`COMMAND_COUNT`] pins.
+/// One variant per leaf command — **all 124**, the same figure [`COMMAND_COUNT`] pins.
 ///
 /// Why an enum rather than a `String` key is the subject of this module's own docs: it is what
 /// makes an unclassified command a **compile error** instead of a runtime `None` (FR-4.2).
@@ -548,6 +554,13 @@ pub enum CommandId {
     SkillsList,
     /// `cao skills remove`
     SkillsRemove,
+
+    TaskAccept,
+    TaskApprove,
+    TaskCancel,
+    TaskHold,
+    TaskList,
+    TaskShow,
 
     // `cao terminal *`
     /// `cao terminal restore`
@@ -1738,6 +1751,63 @@ fn entry(id: CommandId) -> Command {
             handoff_reason: None,
         },
 
+        CommandId::TaskAccept => Command {
+            id: CommandId::TaskAccept,
+            parent: Some("task"),
+            leaf_name: "accept",
+            summary: "Record local advisory acceptance.",
+            policy: Policy::Hidden,
+            params: &[Param { name: "task_id", required: true, kind: ParamKind::Text }],
+            handoff_reason: None,
+        },
+        CommandId::TaskApprove => Command {
+            id: CommandId::TaskApprove,
+            parent: Some("task"),
+            leaf_name: "approve",
+            summary: "Approve a task check on the host.",
+            policy: Policy::Hidden,
+            params: &[
+                Param { name: "task_id", required: true, kind: ParamKind::Text },
+                Param { name: "--check", required: true, kind: ParamKind::Text },
+            ],
+            handoff_reason: None,
+        },
+        CommandId::TaskCancel => Command {
+            id: CommandId::TaskCancel,
+            parent: Some("task"),
+            leaf_name: "cancel",
+            summary: "Cancel a task on the host.",
+            policy: Policy::Hidden,
+            params: &[Param { name: "task_id", required: true, kind: ParamKind::Text }],
+            handoff_reason: None,
+        },
+        CommandId::TaskHold => Command {
+            id: CommandId::TaskHold,
+            parent: Some("task"),
+            leaf_name: "hold",
+            summary: "Hold a task on the host.",
+            policy: Policy::Hidden,
+            params: &[Param { name: "task_id", required: true, kind: ParamKind::Text }],
+            handoff_reason: None,
+        },
+        CommandId::TaskList => Command {
+            id: CommandId::TaskList,
+            parent: Some("task"),
+            leaf_name: "list",
+            summary: "List local tasks.",
+            policy: Policy::Hidden,
+            params: &[],
+            handoff_reason: None,
+        },
+        CommandId::TaskShow => Command {
+            id: CommandId::TaskShow,
+            parent: Some("task"),
+            leaf_name: "show",
+            summary: "Show one local task.",
+            policy: Policy::Hidden,
+            params: &[Param { name: "task_id", required: true, kind: ParamKind::Text }],
+            handoff_reason: None,
+        },
         CommandId::WorkflowApprove => Command {
             id: CommandId::WorkflowApprove,
             parent: Some("workflow"),
@@ -2044,7 +2114,7 @@ mod tests {
         counts
     }
 
-    /// Test 1 — **the policy distribution is 24 IN-APP / 18 HANDOFF / 76 HIDE, totalling 118.**
+    /// Test 1 — **the policy distribution is 24 IN-APP / 18 HANDOFF / 82 HIDE, totalling 124.**
     ///
     /// Every number here is a **hard-coded literal**, and that is the entire design of the test.
     /// Deriving any of them from the table — `assert_eq!(in_app, TABLE.iter().filter(..).count())`
@@ -2112,18 +2182,18 @@ mod tests {
     /// with no HTTP route. Experimental `cao remote` adds four local/SSH commands, all HIDE
     /// pending a reviewed TUI interaction, yielding **24/18/75 = 117**. `cao workflow upgrade`
     /// then added one more HIDE (a review-then-write file rewrite with no TUI pane yet), giving
-    /// **24/18/76 = 118**.
+    /// **24/18/82 = 124**.
     #[test]
     fn the_policy_distribution_is_twentyfour_eighteen_seventysix() {
         let (in_app, handoff, hidden) = distribution();
 
         assert_eq!(in_app, 24, "expected 24 IN-APP commands, found {in_app}");
         assert_eq!(handoff, 18, "expected 18 HANDOFF commands, found {handoff}");
-        assert_eq!(hidden, 76, "expected 76 HIDE commands, found {hidden}");
+        assert_eq!(hidden, 82, "expected 82 HIDE commands, found {hidden}");
         assert_eq!(
             in_app + handoff + hidden,
-            118,
-            "the three policy counts must account for all 118 leaf commands of the Click tree"
+            124,
+            "the three policy counts must account for all 124 leaf commands of the Click tree"
         );
 
         // The three counts summing to 118 does not prove 118 *distinct* commands were counted: a
@@ -2133,8 +2203,8 @@ mod tests {
         let distinct: BTreeSet<CommandId> = DISPLAY_ORDER.iter().copied().collect();
         assert_eq!(
             distinct.len(),
-            118,
-            "DISPLAY_ORDER must list 118 DISTINCT commands; a duplicate would let one command go \
+            124,
+            "DISPLAY_ORDER must list 124 DISTINCT commands; a duplicate would let one command go \
              uncounted while the totals still summed correctly"
         );
     }
@@ -2303,6 +2373,12 @@ mod tests {
                     CommandId::WorkerSend => CommandId::WorkerSend,
                     CommandId::WorkerSessions => CommandId::WorkerSessions,
                     CommandId::WorkerStatus => CommandId::WorkerStatus,
+                    CommandId::TaskAccept => CommandId::TaskAccept,
+                    CommandId::TaskApprove => CommandId::TaskApprove,
+                    CommandId::TaskCancel => CommandId::TaskCancel,
+                    CommandId::TaskHold => CommandId::TaskHold,
+                    CommandId::TaskList => CommandId::TaskList,
+                    CommandId::TaskShow => CommandId::TaskShow,
                     CommandId::WorkflowApprove => CommandId::WorkflowApprove,
                     CommandId::WorkflowCancel => CommandId::WorkflowCancel,
                     CommandId::WorkflowCreate => CommandId::WorkflowCreate,
@@ -2418,6 +2494,12 @@ mod tests {
                 CommandId::SkillsAdd,
                 CommandId::SkillsList,
                 CommandId::SkillsRemove,
+                CommandId::TaskAccept,
+                CommandId::TaskApprove,
+                CommandId::TaskCancel,
+                CommandId::TaskHold,
+                CommandId::TaskList,
+                CommandId::TaskShow,
                 CommandId::TerminalRestore,
                 CommandId::WorkerAttach,
                 CommandId::WorkerList,

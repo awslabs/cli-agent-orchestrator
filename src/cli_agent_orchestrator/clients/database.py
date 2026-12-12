@@ -1429,8 +1429,7 @@ def _migrate_tasks() -> None:
     from cli_agent_orchestrator.constants import DATABASE_FILE
 
     with closing_transaction(__import__("sqlite3").connect(str(DATABASE_FILE))) as conn:
-        conn.executescript(
-            """
+        conn.executescript("""
             CREATE TABLE IF NOT EXISTS tasks (
                 id TEXT PRIMARY KEY, title TEXT NOT NULL, expected_output TEXT NOT NULL,
                 working_directory TEXT NOT NULL, owner TEXT NOT NULL, assignee TEXT,
@@ -1450,8 +1449,7 @@ def _migrate_tasks() -> None:
                 trust TEXT NOT NULL, created_at TEXT NOT NULL,
                 PRIMARY KEY (task_id, who)
             );
-            """
-        )
+            """)
 
 
 def _restrict_db_file_permissions() -> None:
