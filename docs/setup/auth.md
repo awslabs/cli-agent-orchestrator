@@ -148,7 +148,7 @@ cao launch --agents <installed-supervisor-profile> --provider <installed-provide
 ```
 
 Then ask its `cao-mcp-server` to call the read-only `workflow_list` MCP tool.
-On a credential-free scratch rehearsal only, use `mock_cli` as the provider.
+On a real-credential-free scratch rehearsal only, use `mock_cli` as the provider.
 Do not print terminal output or a process environment to verify a credential.
 
 **What you should see:** `workflow_list` returns `ok: true` and a `runs`
