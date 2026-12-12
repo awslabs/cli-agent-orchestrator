@@ -7,8 +7,8 @@
 // the lists' own headers carry the counts).
 // A press opens, switches or closes the right sidebar through the pure reducer rsideStep, and the tick keeps the
 // sidebar's record and the block's real state in step (rsideLayoutStep). This is the one mod that sends
-// layout.show and layout.hide for the right sidebar, and the bar is never resized. While the left sidebar is hidden (the brand row's
-// fold button, or Cmd-B), the bar starts after the macOS traffic lights, as Herdr's own tabs do, with the button that shows it again.
+// layout.show and layout.hide for the right sidebar, and the bar is never resized. While the left sidebar is hidden (with Cmd-B; the brand row's
+// fold button only makes a rail), the bar starts after the macOS traffic lights, as Herdr's own tabs do, with the button that shows it again.
 //
 // This mod also polls the two lists, whether or not the sidebar is open, so what the lists show is never blind: GET /flows
 // every 30 s, GET /workflows with its runs every 60 s (5 s while a run is running), and again right after a

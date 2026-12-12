@@ -392,22 +392,72 @@ export function layoutNode(node, id) {
   return null;
 }
 
-// Herdr's mods draw their rail when the sidebar's width is under 160 px (workspace-chrome/main.js:15).
-export const SIDEBAR_RAIL_PX = 160;
+// This window draws its rail form when the sidebar's width is under 200 px, whatever made it that narrow: the fold button or a drag of the
+// sidebar's edge. Herdr's own mods draw theirs under 160 px (workspace-chrome/main.js:15, `narrow`); this window's lists are not
+// drawn there. 200 px is the old minimum of the sidebar, the narrowest width the full lists were built and checked at, so they keep exactly
+// the room they had before the minimum came down: the sidebar's own minimum is 44 px now, and nothing between 44 and 200 px draws the
+// full lists. The width is the layout's `size.px` of the `sidebar` column; a sidebar sized in another way is not a rail.
+export const SIDEBAR_RAIL_PX = 200;
 
-// What the fold button does. Herdr's button resizes the sidebar to a 76 px rail, and every sidebar mod then draws its rail form; this
-// window's lists have no rail form, so its sidebar's minimum is 200 px, and the 76 px left the sidebar 200 px wide with Herdr's rail
-// chrome on it (an empty top-left row with no button to unfold on macOS, the footer as two icons) over the full lists. So the button
-// hides the sidebar, as Herdr's layout.toggle:sidebar (Cmd-B) does, and the top bar's button shows it again. A sidebar an earlier fold
-// left under 160 px is given back the width it had (`saved`, else 268), as Herdr's unfold does.
-// -> {command, args}
-export function sidebarFold(root, saved) {
+// The width the sidebar returns to when no earlier width was kept (the layout's own 268 px).
+export const SIDEBAR_DEFAULT_PX = 268;
+
+// The sidebar's width in px, or null when the layout gives none.
+export function sidebarWidth(root) {
   const px = layoutNode(root, "sidebar")?.size?.px;
-  if (typeof px === "number" && px < SIDEBAR_RAIL_PX) return { command: "layout.resize", args: { id: "sidebar", px: Number.isFinite(saved) && saved >= SIDEBAR_RAIL_PX ? saved : 268 } };
-  return { command: "layout.hide", args: { id: "sidebar" } };
+  return typeof px === "number" && Number.isFinite(px) ? px : null;
 }
 
-// Whether the left sidebar is hidden (Cmd-B, or the fold button).
+// Whether the left sidebar is drawn as the rail (workspace-chrome/main.js:15).
+export const sidebarIsRail = (root) => (sidebarWidth(root) ?? Infinity) < SIDEBAR_RAIL_PX;
+
+// What the fold button asks for. Herdr's own fold resizes the sidebar to a rail, 76 px on macOS (wide enough for the traffic lights) and
+// 44 px elsewhere, and keeps the width it had to give back (workspace-chrome/main.js:18-24, mods/agents/main.js:16-25); this window's
+// button and its `\u00bb` do the same. A sidebar wider than the rail is resized to the rail and `remember` is the width to keep under the shared
+// key `sidebar.width`; a rail is resized to `saved` when that is a width of a full sidebar (200 px or more), else to 268 px. The layout's
+// minimum for the sidebar is 44 px (make-window.jq), so the 76 px is not clamped. `folded` is what Herdr's own fold writes to the older
+// `sidebar.collapsed` flag. Cmd-B (Herdr's layout.toggle:sidebar) is a separate command and still hides the whole column.
+// -> {command, args, remember, folded}
+export const sidebarRailPx = (platform) => (platform === "macos" ? 76 : 44);
+export function sidebarFold(root, saved, platform) {
+  const px = sidebarWidth(root);
+  if (px !== null && px < SIDEBAR_RAIL_PX) {
+    const back = Number.isFinite(saved) && saved >= SIDEBAR_RAIL_PX ? saved : SIDEBAR_DEFAULT_PX;
+    return { command: "layout.resize", args: { id: "sidebar", px: back }, remember: null, folded: false };
+  }
+  return { command: "layout.resize", args: { id: "sidebar", px: sidebarRailPx(platform) }, remember: px, folded: true };
+}
+
+// What the brand row draws in the rail form. Herdr's own rail row has no logo, no text and no search; on macOS the traffic lights fill it and
+// there is no fold button (the Agents block's `\u00bb` unfolds), elsewhere only the fold button is left (workspace-chrome/main.js:34-53).
+// This window keeps Herdr's rule and adds its mark where there is room for it too. `left` is the padding before the first part: 76 px on
+// macOS outside fullscreen (the traffic lights are 64 px wide at x 12), else 6 px. On macOS the row never has a fold button, and the
+// mark (20 px) needs `left` + 20 + 6 px of room, so at the 76 px rail it has none and the row stays empty, as Herdr's does. Elsewhere the
+// fold button (26 px) comes first: it is drawn whenever it fits, so the 44 px rail has it, and the mark joins it (after a 4 px gap)
+// only when both fit, from 62 px. The mark never takes the button's place. `win` is Herdr's window(), `px` the sidebar's width.
+// -> {left, mark, fold}
+const SH_RAIL_PAD = 6;
+const SH_FOLD_BUTTON_PX = 26;
+export function brandRail(win, px) {
+  const mac = win?.platform === "macos";
+  const lights = mac && win?.fullscreen !== true;
+  const left = lights ? 76 : SH_RAIL_PAD;
+  const room = Number.isFinite(px) ? px : 0;
+  const fold = !mac && left + SH_FOLD_BUTTON_PX + SH_RAIL_PAD <= room;
+  const both = fold && left + BRAND_MARK_SIZE + 4 + SH_FOLD_BUTTON_PX + SH_RAIL_PAD <= room;
+  return { left, mark: mac ? left + BRAND_MARK_SIZE + SH_RAIL_PAD <= room : both, fold };
+}
+
+// The keyboard's items of a block that come before its rows: the block's header, which can be folded with Enter, Left and Right. The
+// rail draws no header, so it has none: a cursor must not reach what cannot be seen, and a fold from the keyboard would shrink the
+// block with nothing in the rail to undo it. `rail` is sidebarIsRail's answer. -> a list of navStep items
+export const navHeadItems = (rail, section) => (rail === true ? [] : [{ kind: "header", section }]);
+
+// The action a key gives, as navStep returns it, with the fold of a block dropped in the rail for the same reason as navHeadItems
+// (navStep gives none there, as no header item exists; this keeps the rule in one place if an item list is ever built another way).
+export const railKeyAction = (action, rail) => (rail === true && action?.type === "fold" ? null : action ?? null);
+
+// Whether the left sidebar is hidden (Cmd-B; the fold button makes a rail, it does not hide).
 export const sidebarHidden = (root) => layoutNode(root, "sidebar")?.hidden === true;
 
 // The top bar's left padding. On macOS with Herdr's own title bar off, the window buttons (the traffic lights, at the layout's

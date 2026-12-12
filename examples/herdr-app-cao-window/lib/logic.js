@@ -3,7 +3,7 @@
 //
 // Top-level names are unique across lib/*.js, because bundle mode puts every shared module and the mod's own code in one
 // scope. Helpers below carry names no other module or mod is likely to reuse. Source stays ASCII: the
-// middle dot and the recap mark are written as escapes.
+// middle dot is written as an escape.
 import { HONESTY } from "./honesty.js";
 
 // curl run with `-w "\n%{http_code}"` prints the body, a newline, then the code. A missing or
@@ -268,13 +268,16 @@ export function quietHint(session, obs, quietMinutes, now) {
 
 // ---------- status shapes ----------
 
-// The mark of a display state: Herdr's own marks, drawn by shapeMark in lib/ui.js the way the shipped Agents
-// list draws them. Herdr has four: a spinner for working, a ring for idle, a dot for done, and a "!" square for blocked.
-// The states only this window knows borrow the mark of the Herdr status they refine: replied is a finished turn (the done dot, in a
-// highlight token of its own, `dot-hi`, because no word tells it apart any more), error counts as blocked in Herdr's own list (mods/agents/main.js:60), a quiet worker is
+// The mark of a display state, drawn by shapeMark in lib/ui.js the way the shipped Agents list draws Herdr's own marks (a spinner for
+// working, a "!" square for blocked). Herdr also draws a ring for idle and a dot for done; this window does not. A turn that ended and
+// that you have seen is the common state of a session, and a ring or a dot on every such row buries the one mark that matters, so
+// idle and done draw nothing here (shape "none", an empty slot that keeps the names in line; the words stay in the tooltip). That leaves
+// the replied mark, the done dot in a highlight token of its own (`dot-hi`), as the only visible mark of a finished turn: it appears when
+// the turn ended with a reply you have not seen and clears once you have (herdr.seen reaches the turn). The other states borrow the
+// mark of the Herdr status they refine: error counts as blocked in Herdr's own list (mods/agents/main.js:60), a quiet worker is
 // still working as far as Herdr knows (the "stuck?" hint says otherwise), and a state nobody knows draws nothing, as in Herdr.
 // An agent that waits on its workers is idle to Herdr but busy to the user: Herdr's working spinner, in the muted colour.
-const STATUS_SHAPES = { working: "spinner", idle: "ring", done: "dot", replied: "dot-hi", blocked: "bang", quiet: "spinner", starting: "none", error: "bang", waiting: "spinner-dim" };
+const STATUS_SHAPES = { working: "spinner", idle: "none", done: "none", replied: "dot-hi", blocked: "bang", quiet: "spinner", starting: "none", error: "bang", waiting: "spinner-dim" };
 export const statusShape = (state) => (Object.hasOwn(STATUS_SHAPES, state) ? STATUS_SHAPES[state] : STATUS_SHAPES.starting);
 
 // One of the nine display states from a terminal record plus what the caller knows about it. An agent whose turn ended while it
@@ -391,26 +394,15 @@ export function navStep(state, key) {
 
 // ---------- screen-tail readers ----------
 
-const RECAP_LINE = /\u203b\s*recap:(.*)$/s;
-
-// The agent's recap line (a recap mark, then `recap:`) (the last non-empty one on the screen), labelled as its own words.
-// Text without such a line, or with an empty one, gives null: nothing is inferred.
-export function parseRecap(text) {
-  if (typeof text !== "string") return null;
-  let found = null;
-  for (const line of text.split("\n")) {
-    const m = RECAP_LINE.exec(line);
-    const recap = m ? m[1].trim() : "";
-    if (recap !== "") found = recap;
-  }
-  return found ? { text: found, label: HONESTY.recap } : null;
-}
+// Whether the operator configured a context regex. The window reads an agent's screen only when this is true: that read feeds the
+// context percentage and nothing else.
+export const contextRegexSet = (regex) => typeof regex === "string" && regex !== "";
 
 // A context percentage from the screen tail, only when the operator configured a regex (its first
 // capture group is the number, or the whole match without a group). Off by default; a bad regex or a
 // number outside 0-100 reads as off.
 export function contextPercent(text, regex) {
-  if (typeof regex !== "string" || regex === "" || typeof text !== "string") return null;
+  if (!contextRegexSet(regex) || typeof text !== "string") return null;
   let re;
   try { re = new RegExp(regex); } catch { return null; }
   const m = re.exec(text);

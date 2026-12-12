@@ -6,19 +6,13 @@
 // project's own, two drawings in this folder. It does nothing but draw the row and run the two buttons.
 import { View, div, image, svg } from "gpui-kit";
 import { h_flex } from "gpui-base";
-import { theme, run, window, shared, setShared, layout } from "herdr";
-import { BRAND_TEXT, BRAND_MARK_SIZE, BRAND_MARK_RADIUS, brandMark, sidebarFold } from "./shell.js";
+import { theme, run, window, layout } from "herdr";
+import { BRAND_TEXT, BRAND_MARK_SIZE, BRAND_MARK_RADIUS, brandMark, brandRail, sidebarIsRail, sidebarWidth } from "./shell.js";
+import { foldSidebar } from "./ui.js";
 
-// workspace-chrome/main.js:18-24 is Herdr's fold: to a 76 px rail, or back to the width it had. This window's sidebar has no rail (its
-// lists have no rail form, so its minimum is 200 px, which clamped the 76 px and left Herdr's rail chrome over full lists), so the button
-// hides the sidebar, as Cmd-B does, and the top bar's button shows it again; a sidebar an earlier fold left at the rail width gets its
-// width back (sidebarFold, lib/shell.js).
-function brandToggle() {
-  const step = sidebarFold(layout(), shared("sidebar.width"));
-  if (step.command === "layout.resize") setShared("sidebar.collapsed", false);   // the flag that mods older than the width rule still read
-  run(step.command, step.args);
-}
-
+// workspace-chrome/main.js:18-24 is Herdr's fold: to a 76 px rail (44 px off macOS), or back to the width it had. The button here does the
+// same through foldSidebar (lib/ui.js), which the Agents block's `\u00bb` shares. Cmd-B still hides the whole column, and the top bar's button
+// shows it again.
 export default class CaoBrand extends View {
   // workspace-chrome/main.js:27-31, a 26 px button that does not start a window drag.
   button(id, icon, action) {
@@ -29,15 +23,23 @@ export default class CaoBrand extends View {
 
   // workspace-chrome/main.js:48-53, the row: padding, room for the macOS traffic lights, the mark and the text, the search
   // button and the fold button. The text takes the weight of the person's font_weight setting like the rows of the window; Herdr's own
-  // wordmark (:50) says font_semibold. Herdr's row also has a rail form (no mark, no text, no search, and on macOS no fold button); this
-  // sidebar is never narrower than 200 px, so the row is always drawn whole.
+  // wordmark (:50) says font_semibold.
   // The mark is a full-colour `image()` (`svg()` tints one colour), the light or the dark drawing by the theme's brightness (brandMark).
   render() {
     const t = theme();
+    const mark = () => image(brandMark(t)).size(BRAND_MARK_SIZE).rounded(BRAND_MARK_RADIUS);
+    if (sidebarIsRail(layout())) {
+      // workspace-chrome/main.js:34,49,52-53, the rail form (narrower than 200 px here, 160 px in Herdr): no text and no search, and on macOS no fold button, the
+      // traffic lights fill the row (the Agents block's `\u00bb` unfolds). Off macOS the fold button comes first, and the mark joins it where both fit (brandRail).
+      const rail = brandRail(window(), sidebarWidth(layout()));
+      return h_flex().size_full().bg(t.chrome).pl(rail.left).pr(6).gap(4).items_center().text_size(13.5)
+        .when(rail.mark, el => el.child(mark()))
+        .when(rail.fold, el => el.child(this.button("sidebar-toggle", svg("mods/workspace-chrome/sidebar.svg").size(15), foldSidebar)));
+    }
     return h_flex().size_full().bg(t.chrome).pl(14).pr(10).gap(4).items_center().text_size(13.5)
       .when(window()?.platform === "macos" && !window()?.fullscreen, el => el.pl(76))
-      .child(h_flex().flex_1().gap(8).items_center().child(image(brandMark(t)).size(BRAND_MARK_SIZE).rounded(BRAND_MARK_RADIUS)).child(div().text_color(t.foreground).child(BRAND_TEXT)))
+      .child(h_flex().flex_1().gap(8).items_center().child(mark()).child(div().text_color(t.foreground).child(BRAND_TEXT)))
       .child(this.button("search", svg("mods/workspace-chrome/search.svg").size(15), () => run("mod.open", { name: "picker" })))
-      .child(this.button("sidebar-toggle", svg("mods/workspace-chrome/sidebar.svg").size(15), brandToggle));
+      .child(this.button("sidebar-toggle", svg("mods/workspace-chrome/sidebar.svg").size(15), foldSidebar));
   }
 }
