@@ -1,7 +1,7 @@
 # Data Foundation P0 (item 0): durable lineage, event store, per-agent tokens
 
 Status: PR1 (lineage + durable event store) implemented on `feat/data-foundation`; PR2 and PR3 are design only.
-Branch: `feat/data-foundation` (from `origin/main` 9dea5495). Section 12 lists where PR1 differs from this design and why.
+Branch: `feat/data-foundation`. Sections 2-11 were written against `origin/main` 9dea5495: their `file:line` citations are to that commit and are not refreshed to later heads (use the symbol names). Section 12 lists where PR1 differs from this design and why; a passage of sections 4-10 that PR1 does not ship is marked **Superseded** with a pointer to its 12.1 row.
 Source of the ask: *CAO Product Direction: Multi-Layer Teams*, section 7, item 0, and section 8 ("These three pull requests start the work").
 
 Paths are relative to `src/cli_agent_orchestrator/` unless they start with `test/`, `examples/` or `docs/`.
@@ -157,8 +157,10 @@ The field is lineage only. It is never a ceiling key, never written to `caller_i
 All terminal rows are inserted by `db.create_terminal` (`clients/database.py:2865`, model insert `:2933`), called only from `terminal_service.py:3491`. So every path below goes through `create_terminal`, and through the one `create_launch_record` call at `:3803`.
 
 Legend for the "Verified" column:
-- **R**: I read the call line in this review.
-- **T**: traced from entry to call with file:line in this review's code audit pass, call line not re-read by me.
+- **R**: the call line itself was read at 9dea5495.
+- **T**: traced from the entry point to the call through the cited file:line chain at 9dea5495; the call line was not re-read.
+
+Section 12.2 names the test that drives each path on the PR1 head.
 
 | # | Path | Entry | Reaches `create_terminal` at | Parent resolved by | Row (`primitive`, parent) | Verified |
 |---|---|---|---|---|---|---|
@@ -208,12 +210,12 @@ This matters because `append` runs on the event loop: plugin hooks and routes ar
 
 ### 5.2 Replay keeps working unchanged
 
-- **At startup**, when `get_event_log()` first builds the singleton (`event_log_service.py:223-231`), it refills `_buf` from `SELECT ... FROM events WHERE created_at >= now-24h ORDER BY seq DESC LIMIT 500`, reversed. After a restart, a client's Last-Event-ID (a uuid) is found by `after_id` exactly as before. A cursor older than the refill gets "everything", which is today's documented not-found behaviour (`:150-178`).
+- **Superseded** (12.1, ring refill row: only the cao-server lifespan refills, through `EventLog.attach_store()`). **At startup**, when `get_event_log()` first builds the singleton (`event_log_service.py:223-231`), it refills `_buf` from `SELECT ... FROM events WHERE created_at >= now-24h ORDER BY seq DESC LIMIT 500`, reversed. After a restart, a client's Last-Event-ID (a uuid) is found by `after_id` exactly as before. A cursor older than the refill gets "everything", which is today's documented not-found behaviour (`:150-178`).
 - **No reader changes in P0.** History older than the ring (beyond 500 rows / 24h) is a read API for item 2 (`GET /events/history?before_seq=`), not part of this PR.
 - **Gate (owner's ruling, 2026-12-11).** `EventLogPublisher._emit` used to return early unless `agui_surface_enabled()`. The durable store has its **own** setting, separate from `agui_surface_enabled`, and it is **off by default**:
   - `data_foundation.events.enabled`, default `false`; env var `CAO_EVENT_STORE_ENABLED`; `cao config set data_foundation.events.enabled true`. It is read through `ConfigService` like every other CAO setting (CLI override > `CAO_*` env > `settings.json` > default).
   - **Off** (the default): behaviour and what is kept on disk are unchanged from today. `EventLog.append` writes nothing to disk, the ring starts empty after a restart, and the publisher still no-ops unless AG-UI is on. The `events` table is created by the migration but stays empty.
-  - **On**: `EventLog.append` mirrors every row to `events` (all four writers, not only the publisher), the publisher records lifecycle events even with AG-UI off, and the first `get_event_log()` of a process refills the ring from disk.
+  - **On**: `EventLog.append` mirrors every row to `events` (all four writers, not only the publisher), the publisher records lifecycle events even with AG-UI off, and the first `get_event_log()` of a process refills the ring from disk. **Superseded** for the refill: see 12.1, ring refill row.
   - `get_bus().publish` stays gated on `agui_surface_enabled()` alone: the store never turns on a live surface.
 
   The privacy default holds: no fleet metadata is retained unless an operator opts in. The rows are metadata-only and owner-only (`0o600`, `_restrict_db_file_permissions`).
@@ -222,7 +224,7 @@ This matters because `append` runs on the event loop: plugin hooks and routes ar
   2. "Every agent has a parent link" must hold by default. A gated write leaves holes that can never be filled later: `delegating_terminal_id` and the shell parent are not stored anywhere else.
   3. The cost is one row per launch in the transaction that already writes the launch record; events are many rows per launch on a hot path, which is why they are the part that is opt-in.
   Their retention is still configurable (section 9).
-- **Known risk (unconfirmed):** the MCP App tools may run in the MCP server's own process, with an empty `EventLog` singleton (`plugins/builtin/mcp_apps.py:44-75`). If so, its ticker history is empty today. The durable table would let it read history from SQLite. P0 does not change that reader; the risk is noted for item 1.
+- **Superseded** (12.1, ring refill row: the MCP server reads `GET /events/history` over HTTP and never touches SQLite). **Known risk (unconfirmed):** the MCP App tools may run in the MCP server's own process, with an empty `EventLog` singleton (`plugins/builtin/mcp_apps.py:44-75`). If so, its ticker history is empty today. The durable table would let it read history from SQLite. P0 does not change that reader; the risk is noted for item 1.
 
 ## 6. Restart behaviour
 
@@ -300,7 +302,7 @@ The settings live in a new top-level `data_foundation` block of the unified conf
 
 Sweeps:
 - **Startup.** The three deletes go in `cleanup_old_data` (`services/cleanup_service.py:83`, run at startup `api/main.py:1966`), as `DELETE ... WHERE created_at < cutoff`, each in its own try so one failure does not skip the rest. This matches the decision-record purge there (`cleanup_service.py:170-180`).
-- **Hourly.** The `events` writer thread also prunes expired rows hourly, since `cleanup_old_data` runs only at startup and events grow continuously.
+- **Superseded** (12.1, hourly prune row: a lifespan task prunes; the writer never does). **Hourly.** The `events` writer thread also prunes expired rows hourly, since `cleanup_old_data` runs only at startup and events grow continuously.
 - **Live terminals.** An edge whose launch is still open (`launch_records.ended_at IS NULL`) is never swept, whatever its age. A long-lived supervisor keeps its link.
 
 `launch_records` stays never-deleted (`clients/database.py:533-543`). A swept edge leaves the launch row intact, and `parent_launch_id` may then point to a launch with no edge. Readers treat that as "parent known, edge expired".
@@ -319,7 +321,7 @@ Scope:
 - `spawn_primitive` and `launched_from_terminal_id` plumbing on every path in 4.4
 - `EventLog` persistence, ring refill and the gate split
 - retention keys and sweeps
-- a read route `GET /terminals/{id}/lineage` (ancestors + children, JSON) so item 1 has something to call
+- a read route `GET /terminals/{id}/lineage` (ancestors + children, JSON) so item 1 has something to call. **Superseded**: not in PR1 (12.1, lineage route row)
 
 Tests:
 1. **Structural invariant.** This extends `test/test_launch_path_invariant.py`, which already AST-enumerates every launch site (`LAUNCH_FUNCTIONS`, `:52`). Every in-process `create_terminal` / `run_agent_step` / `create_session` call must pass `spawn_primitive=` with a member of `SPAWN_PRIMITIVES`, or forward a parameter of that name. A new path fails until it declares one.
@@ -404,7 +406,7 @@ The follow-up needs:
 | The first `get_event_log()` of a process refills the ring, and every `append` with the store on persists | Only the cao-server lifespan calls `EventLog.attach_store()`, which refills the ring and turns on persistence for that process. Any other process keeps a plain in-memory ring and never reads or writes `events`; the MCP server's `cao_fetch_history` reads `GET /events/history` over HTTP and no MCP module imports `event_log_service` or `data_foundation` (`test_mcp_server_never_imports_the_event_store`). The refill read goes through `services/data_foundation.py`; `event_log_service` never imports `clients.database` | PR #1654 review: a refill inside `get_event_log()` let the MCP process read SQLite directly, against the HTTP-only boundary (`test_http_only_boundary.py`), and serve a frozen snapshot |
 | Every row stored verbatim (metadata only by the writers' contract) | `data_foundation.disk_projection` stores an agent UI intent (`detail.ui`) as `{"component": ..., "props_stored": false}`, plus a refusal record's positive-integer `more_refused`; the live ring and stream keep the props | PR #1654 review: `/agui/v1/emit_ui` and `InProcessUiEmitter` carry agent-authored props (approval text, choice prompts) |
 | `events.trace_id/span_id` from the terminal's newest edge | The newest edge created at or before the event's timestamp | Copilot on PR #1654: a terminal id reused while a row waits in the writer queue would hand the older event the newer launch's trace |
-| (not in the design) | `EventSink.shutdown`, called in the lifespan after plugin teardown and before the server lock is released, stops new rows, drains for up to 5 s and cancels the rest; a retention window past the calendar's start saturates instead of raising | Copilot on PR #1654 |
+| (not in the design) | `EventSink.shutdown`, called in the lifespan after plugin teardown and before the server lock is released, stops new rows, drains for up to 5 s, cancels the rest and waits for the running write to commit; the closed sink stays in place, so an event appended after shutdown is dropped rather than opening a new writer after the lock is released (`attach_store` reopens it); a retention window past the calendar's start saturates instead of raising | Copilot on PR #1654 |
 | The writer thread prunes hourly | `event_store_prune_daemon`, a cao-server lifespan task, prunes every hour whatever the setting; the writer never prunes | Copilot on PR #1654: a write-triggered prune never runs on an idle server or after the store is turned off |
 
 ### 12.2 Creation paths and their tests

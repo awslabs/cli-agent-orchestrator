@@ -99,6 +99,7 @@ class EventLog:
         """
         from cli_agent_orchestrator.services import data_foundation
 
+        data_foundation.open_event_sink()
         self._store_attached = True
         return self.refill_from_store() if data_foundation.event_store_enabled() else 0
 

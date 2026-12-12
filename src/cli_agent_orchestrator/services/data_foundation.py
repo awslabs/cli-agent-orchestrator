@@ -175,6 +175,11 @@ class EventSink:
         self._closed = False
         self._futures: "set[Future[None]]" = set()
 
+    @property
+    def closed(self) -> bool:
+        """True once ``shutdown`` has started: later rows are dropped."""
+        return self._closed
+
     def submit(self, event: Dict[str, Any]) -> None:
         """Queue ``event`` for disk. Call with the ring's lock held to keep disk order."""
         with self._lock:
@@ -259,7 +264,7 @@ _sink_lock = threading.Lock()
 
 
 def get_event_sink() -> EventSink:
-    """The process-wide sink (lazily created)."""
+    """The process-wide sink (lazily created). After shutdown it stays closed."""
     global _sink
     with _sink_lock:
         if _sink is None:
@@ -267,17 +272,26 @@ def get_event_sink() -> EventSink:
         return _sink
 
 
-def shutdown_event_sink(timeout: float = SINK_SHUTDOWN_TIMEOUT_S) -> int:
-    """Bounded stop of the sink, if one exists (cao-server shutdown). Never raises.
+def open_event_sink() -> None:
+    """Replace a closed sink with a fresh one (cao-server startup, ``attach_store``)."""
+    global _sink
+    with _sink_lock:
+        if _sink is not None and _sink.closed:
+            _sink = EventSink()
 
-    The singleton is dropped, so a server restarted in the same process (tests)
-    gets a fresh sink.
+
+def shutdown_event_sink(timeout: float = SINK_SHUTDOWN_TIMEOUT_S) -> int:
+    """Bounded stop of the sink (cao-server shutdown). Never raises.
+
+    The closed sink stays the singleton, so an event appended after shutdown is
+    dropped instead of opening a new writer after the server lock is released.
+    A server restarted in the same process (tests) reopens it in ``attach_store``.
     """
     global _sink
     with _sink_lock:
-        sink, _sink = _sink, None
-    if sink is None:
-        return 0
+        if _sink is None:
+            _sink = EventSink()
+        sink = _sink
     try:
         return sink.shutdown(timeout)
     except Exception:

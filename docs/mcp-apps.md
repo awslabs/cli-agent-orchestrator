@@ -160,8 +160,13 @@ pull-model equivalent.
   `/events/history` (and the observer that feeds them) expose fleet metadata
   (terminal ids, session names, routing/launch/kill topology). They return
   **404 unless `CAO_MCP_APPS_ENABLED` is set**, and the `event_log_publisher`
-  observer no-ops while disabled — so a CAO with the surface off retains no
-  fleet event history and exposes no event timeline.
+  observer no-ops while disabled — so a CAO with the surface off exposes no event
+  timeline and, unless the durable event store is on, retains no fleet event
+  history. The store is a second, separate opt-in
+  (`data_foundation.events.enabled`, see
+  [Configuration: Data Foundation](configuration.md#data-foundation-data_foundation)):
+  with it on, the observer records events to the ring and the owner-only
+  `events` table even with this surface off, and still publishes nothing live.
 - **Default posture.** With `CAO_MCP_APPS_ENABLED=true` but no credential configured
   (no IdP and no `CAO_AUTH_LOCAL_TOKEN`), the surface (including `submit_command`
   mutations) inherits CAO's unauthenticated, localhost-only trust model — keep it on
@@ -222,8 +227,10 @@ recorded here because they shape how the MCP Apps surface should evolve.
 - **The whole surface is gated on `CAO_MCP_APPS_ENABLED`, end to end.** Beyond the
   tools/resources/widget, the `event_log_publisher` observer and the `/events`
   + `/events/history` HTTP endpoints are *also* gated, so "default-off" means
-  *zero retention and zero exposure* of fleet metadata, not just "no UI". Any new
-  surface (endpoint, event-plugin hook, background task) MUST honor this flag.
+  *zero exposure* of fleet metadata, not just "no UI", and zero retention unless the
+  operator also turns on the durable event store (`data_foundation.events.enabled`),
+  the one other setting that makes the observer record. Any new surface (endpoint,
+  event-plugin hook, background task) MUST honor this flag.
 - **Auth, when enabled, verifies issuer and audience** (not just signature/expiry),
   with audience defaulting to the PRM resource id. New protected resources should
   reuse `security/auth.py` (`get_current_scopes` / `require_any_scope`) rather than

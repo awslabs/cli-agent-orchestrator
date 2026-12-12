@@ -587,10 +587,24 @@ class TestSinkShutdown:
         assert sink.shutdown(timeout=5) == 0
         assert [r["id"] for r in written] == ["e0", "e1", "e2"]
 
-    def test_module_shutdown_drops_the_singleton(self, isolated_memory_db):
+    def test_module_shutdown_keeps_a_closed_sink_until_reopened(self, isolated_memory_db):
         first = data_foundation.get_event_sink()
         assert data_foundation.shutdown_event_sink() == 0
-        assert data_foundation.get_event_sink() is not first
+        assert data_foundation.get_event_sink() is first and first.closed
+        data_foundation.open_event_sink()
+        reopened = data_foundation.get_event_sink()
+        assert reopened is not first and not reopened.closed
+
+    def test_append_after_shutdown_opens_no_writer(self, store_on, monkeypatch):
+        """An event appended after the lifespan stops the sink never reaches disk."""
+        written: list = []
+        monkeypatch.setattr(database, "insert_events", lambda rows: written.extend(rows))
+        data_foundation.shutdown_event_sink()
+        get_event_log().append("other", None, None, {})
+        sink = data_foundation.get_event_sink()
+        assert sink.closed and sink.dropped == 1
+        assert written == []
+        data_foundation.open_event_sink()  # leave a usable sink for later tests
 
     def test_lifespan_starts_the_prune_task_and_stops_the_sink_before_the_lock(self):
         import inspect
