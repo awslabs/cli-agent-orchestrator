@@ -4918,6 +4918,7 @@ def close_delegation_edge_with_message(
     with SessionLocal() as db:
         from cli_agent_orchestrator.services.settings_service import is_memory_receipt_enabled
 
+        edge = None
         last_id = None
         if is_memory_receipt_enabled():
             from cli_agent_orchestrator.services.memory_gateway import remote_memory_url
