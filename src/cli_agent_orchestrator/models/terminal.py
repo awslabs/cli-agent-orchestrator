@@ -82,11 +82,33 @@ class TerminalInputBlockedError(Exception):
     _schedule_deferred_init, which catches this exception specifically to leave the terminal
     running instead of tearing it down the way any other exception from initialize() (or from the
     send_input it triggers on the deferred-init path) would.
+
+    ``repeat_of_logged_hold`` is about logging only. The native-status pane check
+    (#896) sets it on a refusal that continues a hold it already logged, because
+    delivery is retried for as long as the dialog stays open; a catcher that logs
+    each refusal logs that one at DEBUG. Callers must not branch on it otherwise.
+
+    ``dialog_unreported_by_status`` is True on a WAITING_USER_ANSWER refusal
+    that came from that pane check: a dialog is on screen, and the terminal's
+    reported status is not ``waiting_user_answer``. It is about the remedy a
+    catcher names, nothing else. ``answer_user_prompt`` acts only on a terminal
+    whose reported status is ``waiting_user_answer``, so it refuses this
+    terminal, and a message that tells the caller to use it sends them to a
+    tool that cannot help. The dialog has to be answered in the terminal.
     """
 
-    def __init__(self, message: str, reason: Optional[TerminalInputBlockedReason] = None) -> None:
+    def __init__(
+        self,
+        message: str,
+        reason: Optional[TerminalInputBlockedReason] = None,
+        *,
+        repeat_of_logged_hold: bool = False,
+        dialog_unreported_by_status: bool = False,
+    ) -> None:
         super().__init__(message)
         self.reason = reason
+        self.repeat_of_logged_hold = repeat_of_logged_hold
+        self.dialog_unreported_by_status = dialog_unreported_by_status
 
 
 class ProviderExitedInputBlockedError(TerminalInputBlockedError):
