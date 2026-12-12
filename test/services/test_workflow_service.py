@@ -12,6 +12,8 @@ no-secret-leak), and the reserved seams raising ``NotBuiltYetError``.
 from __future__ import annotations
 
 import json
+import sqlite3
+import threading
 from typing import List
 from unittest.mock import AsyncMock, MagicMock
 
@@ -28,10 +30,67 @@ from cli_agent_orchestrator.models.workflow import (
     WorkflowStep,
 )
 from cli_agent_orchestrator.models.workflow_runtime import StepOutputRecord
+from cli_agent_orchestrator.services import workflow_journal
 from cli_agent_orchestrator.services import workflow_service as ws
 from cli_agent_orchestrator.services.agent_step import StepExecutionError
 
 _SCHEMA = {"type": "object", "properties": {"answer": {"type": "string"}}, "required": ["answer"]}
+
+
+def _flaky_terminal_write(monkeypatch):
+    attempts = []
+    original_update = workflow_journal.update_run_state
+
+    def flaky(writer):
+        def write(run_id, state, finished_at, *args):
+            attempts.append(threading.get_ident())
+            if len(attempts) <= 2:
+                raise sqlite3.OperationalError("transient journal failure")
+            return writer(run_id, state, finished_at, *args)
+
+        return write
+
+    monkeypatch.setattr(workflow_journal, "update_run_state", flaky(original_update))
+    return attempts
+
+
+@pytest.mark.asyncio
+async def test_yaml_completion_retries_terminal_write(monkeypatch):
+    from cli_agent_orchestrator.api.main import get_workflow_run_endpoint
+
+    monkeypatch.setattr(ws, "run_agent_step", AsyncMock(return_value=_ok()))
+    loop_thread = threading.get_ident()
+    attempts = _flaky_terminal_write(monkeypatch)
+
+    result = await ws.start_run(_spec(), {}, "retry-yaml-complete")
+
+    assert result.state == RunState.COMPLETED
+    assert len(attempts) == 3
+    assert all(thread != loop_thread for thread in attempts)
+    assert workflow_journal.get_run("retry-yaml-complete").state == "completed"
+    assert ws.get_run_status("retry-yaml-complete").state == RunState.COMPLETED
+    assert (await get_workflow_run_endpoint("retry-yaml-complete", [])).state == "completed"
+
+
+@pytest.mark.asyncio
+async def test_yaml_engine_error_retries_terminal_write(monkeypatch):
+    from cli_agent_orchestrator.api.main import get_workflow_run_endpoint
+
+    monkeypatch.setattr(ws, "run_agent_step", AsyncMock(return_value=_ok()))
+    step = WorkflowStep(
+        id="s1", provider="claude_code", agent="dev", prompt="{{steps.ghost.output.x}}", next=None
+    )
+    loop_thread = threading.get_ident()
+    attempts = _flaky_terminal_write(monkeypatch)
+
+    with pytest.raises(ws.WorkflowEngineError):
+        await ws.start_run(_spec(steps=[step]), {}, "retry-yaml-error")
+
+    assert len(attempts) == 3
+    assert all(thread != loop_thread for thread in attempts)
+    assert workflow_journal.get_run("retry-yaml-error").state == "failed"
+    assert ws.get_run_status("retry-yaml-error").state == RunState.FAILED
+    assert (await get_workflow_run_endpoint("retry-yaml-error", [])).state == "failed"
 
 
 @pytest.fixture(autouse=True)

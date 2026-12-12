@@ -2505,6 +2505,252 @@ def test_shared_policy_accepts_normal_temp_subdirectory(client, request, tmp_pat
     assert env["prepared" if is_submit else "spy"]["working_directory"] == os.path.realpath(root)
 
 
+def _register_completed_run_for_status(monkeypatch, tmp_path, row_state, row_step):
+    from cli_agent_orchestrator.clients.database import (
+        _migrate_workflow_run,
+        _migrate_workflow_run_step,
+    )
+    from cli_agent_orchestrator.services import workflow_journal
+
+    monkeypatch.setattr("cli_agent_orchestrator.constants.DATABASE_FILE", tmp_path / "status.db")
+    _migrate_workflow_run()
+    _migrate_workflow_run_step()
+    if row_state is not None:
+        workflow_journal.insert_run(
+            run_id="status-terminal",
+            workflow_name="wf",
+            spec_snapshot="{}",
+            inputs_json="{}",
+            state=row_state,
+            started_at="2026-07-27T00:00:00Z",
+        )
+        workflow_journal.update_run_current_step("status-terminal", row_step)
+    record = workflow_service.RunRecord(
+        run_id="status-terminal",
+        workflow_name="wf",
+        spec=_SPEC,
+        inputs={},
+        state=RunState.COMPLETED,
+        step_states={},
+        started_at="2026-07-27T00:00:00Z",
+    )
+    record.current_step_id = None
+    record.finished_at = "2026-07-27T00:00:09Z"
+    workflow_service.run_registry.clear()
+    workflow_service.run_registry[record.run_id] = record
+
+
+@pytest.mark.asyncio
+async def test_status_uses_journal_step_while_terminal_write_is_pending(monkeypatch, tmp_path):
+    import httpx
+
+    from cli_agent_orchestrator.api import main as api_main
+
+    _register_completed_run_for_status(monkeypatch, tmp_path, "running", "a")
+    try:
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=api_main.app), base_url="http://localhost"
+        ) as client:
+            response = await client.get("/workflows/runs/status-terminal")
+        assert response.status_code == 200
+        body = response.json()
+        assert (body["state"], body["current_step_id"], body["finished_at"]) == (
+            "running",
+            "a",
+            None,
+        )
+    finally:
+        workflow_service.run_registry.clear()
+
+
+@pytest.mark.asyncio
+async def test_status_keeps_live_terminal_state_when_journal_row_is_missing(monkeypatch, tmp_path):
+    import httpx
+
+    from cli_agent_orchestrator.api import main as api_main
+
+    _register_completed_run_for_status(monkeypatch, tmp_path, None, None)
+    try:
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=api_main.app), base_url="http://localhost"
+        ) as client:
+            response = await client.get("/workflows/runs/status-terminal")
+        assert response.status_code == 200, response.text
+        assert response.json()["state"] == "completed"
+    finally:
+        workflow_service.run_registry.clear()
+
+
+@pytest.mark.parametrize("terminal_state", [RunState.COMPLETED, RunState.CANCELLED])
+@pytest.mark.asyncio
+async def test_status_and_result_agree_while_the_terminal_write_is_in_flight(
+    monkeypatch, tmp_path, terminal_state
+):
+    import httpx
+
+    from cli_agent_orchestrator.api import main as api_main
+    from cli_agent_orchestrator.clients.database import (
+        _migrate_workflow_index,
+        _migrate_workflow_run,
+        _migrate_workflow_run_step,
+    )
+    from cli_agent_orchestrator.services import (
+        approval_store,
+        launch_guard,
+        script_runner,
+        workflow_journal,
+        workflow_spec_service,
+    )
+
+    database = tmp_path / "terminal.db"
+    monkeypatch.setattr("cli_agent_orchestrator.constants.DATABASE_FILE", database)
+    monkeypatch.setattr(approval_store, "DATABASE_FILE", database)
+    _migrate_workflow_run()
+    _migrate_workflow_run_step()
+    _migrate_workflow_index()
+    monkeypatch.setattr(launch_guard.agent_profiles, "list_agent_profiles", lambda: [])
+    monkeypatch.setattr(launch_guard.settings_service, "is_memory_enabled", lambda: False)
+    specs = tmp_path / "specs"
+    specs.mkdir()
+    monkeypatch.setattr(workflow_spec_service, "WORKFLOW_SPEC_DIR", specs)
+    monkeypatch.setattr(script_runner, "WORKFLOW_SCRIPT_SCRATCH_DIR", tmp_path / "scratch")
+    spec = workflow_spec_service.create_workflow("terminal", "print('done')\n")
+    gate = threading.Event()
+    entered = threading.Event()
+    update_run_state = workflow_journal.update_run_state
+
+    def slow_update(run_id, state, *args, **kwargs):
+        if state == terminal_state.value:
+            entered.set()
+            gate.wait(10)
+        return update_run_state(run_id, state, *args, **kwargs)
+
+    monkeypatch.setattr(workflow_journal, "update_run_state", slow_update)
+
+    async def drive(record, path, env, *, working_directory=None):
+        if terminal_state == RunState.CANCELLED:
+            await script_runner.cancel_script_run(record)
+            return None
+        return await script_runner._finalize(record, state=terminal_state, kind=None)
+
+    async def reconcile(run_id):
+        return None
+
+    monkeypatch.setattr(script_runner, "_reconcile_orphans", reconcile)
+    monkeypatch.setattr(script_runner, "_drive_process", drive)
+    workflow_service.run_registry.clear()
+    workflow_service._active_drives.clear()
+    body = {
+        "name_or_path": spec.name,
+        "inputs": {},
+        "run_id": "terminal-1",
+        "working_directory": str(tmp_path),
+    }
+    try:
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=api_main.app), base_url="http://localhost"
+        ) as client:
+            response = await client.post("/workflows/runs:submit", json=body)
+            if response.status_code == 403:
+                approval_store.grant(response.json()["detail"]["plan_id"], "test-operator")
+                response = await client.post("/workflows/runs:submit", json=body)
+            assert response.status_code == 202, response.text
+            await asyncio.wait_for(asyncio.to_thread(entered.wait, 5), 6)
+            assert entered.is_set()
+            status_state = (await client.get("/workflows/runs/terminal-1")).json()["state"]
+            result_state = (await client.get("/workflows/runs/terminal-1/result")).json()["state"]
+            assert (status_state, result_state) == ("running", "running")
+            gate.set()
+            tasks = [
+                task
+                for task in api_main._background_drives
+                if task.get_name() == "workflow-drive-terminal-1"
+            ]
+            assert len(tasks) == 1
+            await asyncio.wait_for(tasks[0], 5)
+            status_state = (await client.get("/workflows/runs/terminal-1")).json()["state"]
+            result_state = (await client.get("/workflows/runs/terminal-1/result")).json()["state"]
+            assert (status_state, result_state) == (terminal_state.value, terminal_state.value)
+    finally:
+        gate.set()
+        for task in list(api_main._background_drives):
+            if task.get_name() == "workflow-drive-terminal-1":
+                await asyncio.wait_for(task, 5)
+        workflow_service.run_registry.clear()
+        workflow_service._active_drives.clear()
+
+
+@pytest.mark.asyncio
+async def test_yaml_status_and_result_agree_while_the_terminal_write_is_in_flight(
+    monkeypatch, tmp_path
+):
+    import httpx
+
+    from cli_agent_orchestrator.api import main as api_main
+    from cli_agent_orchestrator.clients.database import (
+        _migrate_workflow_run,
+        _migrate_workflow_run_step,
+    )
+    from cli_agent_orchestrator.services import workflow_journal
+
+    database = tmp_path / "yaml.db"
+    monkeypatch.setattr("cli_agent_orchestrator.constants.DATABASE_FILE", database)
+    _migrate_workflow_run()
+    _migrate_workflow_run_step()
+    workflow_journal.insert_run(
+        run_id="yaml-terminal",
+        workflow_name="wf",
+        spec_snapshot="{}",
+        inputs_json="{}",
+        state="running",
+        started_at="2026-07-27T00:00:00Z",
+    )
+    record = workflow_service.RunRecord(
+        run_id="yaml-terminal",
+        workflow_name="wf",
+        spec=_SPEC,
+        inputs={},
+        state=RunState.RUNNING,
+        step_states={},
+        started_at="2026-07-27T00:00:00Z",
+    )
+    workflow_service.run_registry[record.run_id] = record
+    entered = threading.Event()
+    gate = threading.Event()
+    update_run_state = workflow_journal.update_run_state
+
+    def slow_update(run_id, state, *args, **kwargs):
+        if state == "completed":
+            entered.set()
+            gate.wait(10)
+        return update_run_state(run_id, state, *args, **kwargs)
+
+    monkeypatch.setattr(workflow_journal, "update_run_state", slow_update)
+    task = asyncio.create_task(workflow_service._drive(record, []))
+    try:
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=api_main.app), base_url="http://localhost"
+        ) as client:
+            await asyncio.wait_for(asyncio.to_thread(entered.wait, 5), 6)
+            assert entered.is_set()
+            status_state = (await client.get("/workflows/runs/yaml-terminal")).json()["state"]
+            result_state = (await client.get("/workflows/runs/yaml-terminal/result")).json()[
+                "state"
+            ]
+            assert (status_state, result_state) == ("running", "running")
+            gate.set()
+            await asyncio.wait_for(task, 5)
+            status_state = (await client.get("/workflows/runs/yaml-terminal")).json()["state"]
+            result_state = (await client.get("/workflows/runs/yaml-terminal/result")).json()[
+                "state"
+            ]
+            assert (status_state, result_state) == ("completed", "completed")
+    finally:
+        gate.set()
+        await asyncio.wait_for(task, 5)
+        workflow_service.run_registry.clear()
+
+
 @pytest.mark.asyncio
 async def test_submit_queued_run_executes_admitted_bytes(monkeypatch, tmp_path):
     """A spec update while submit waits for a permit cannot change admitted bytes."""

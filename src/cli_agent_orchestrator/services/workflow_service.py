@@ -443,17 +443,10 @@ def _journal_current_step(record: RunRecord) -> None:
 
 
 def _journal_run_state(record: RunRecord) -> None:
-    """Best-effort UPDATE of the terminal run state (logged at WARNING — gates resume)."""
-    try:
-        workflow_journal.update_run_state(record.run_id, record.state.value, record.finished_at)
-    except (
-        Exception
-    ) as e:  # noqa: BLE001 — journal write is best-effort; in-memory floor still serves live reads
-        logger.warning(
-            "journal: terminal state write for '%s' failed (resumability degraded): %s",
-            record.run_id,
-            e,
-        )
+    """Best-effort terminal state write; called off the loop by _ajournal."""
+    from cli_agent_orchestrator.services.terminal_run_write import write_terminal_run_state
+
+    write_terminal_run_state(record.run_id, record.state.value, record.finished_at, logger)
 
 
 async def _ajournal(fn: Any, *args: Any, **kwargs: Any) -> None:
@@ -1716,10 +1709,9 @@ async def _drive(record: RunRecord, order: List[WorkflowStep]) -> WorkflowRunRes
         await _journal_event(record, "run.failed", state=record.state.value, error_kind="error")
     else:
         await _journal_event(record, "run.completed", state=record.state.value)
-    # Journal the terminal run state last (§1, B4-BR-5). Still best-effort: a lost
-    # state write leaves the run non-terminal in the journal, which the F-1 guard
-    # in _follow_run_events handles — it re-reads state each poll and closes on the
-    # transition, so a follower is not pinned forever.
+    # Journal the terminal run state last (§1, B4-BR-5). Transient write failures
+    # are retried, but a persistent failure leaves the journal non-terminal and
+    # _follow_run_events waiting; a reconciler is a follow-up.
     await _ajournal(_journal_run_state, record)
 
     # Aggregate the result.

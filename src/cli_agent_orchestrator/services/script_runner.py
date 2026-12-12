@@ -1195,22 +1195,11 @@ def _delete_temp_file(path: Optional[str]) -> None:
 # ---------------------------------------------------------------------------
 def _journal_run_state(record: ScriptRunRecord, error: Optional[str], kind: Optional[str]) -> None:
     """Best-effort terminal-state write-through (INV-4/INV-5). Never raises."""
-    try:
-        workflow_journal.update_run_state(
-            record.run_id,
-            record.state.value,
-            record.finished_at,
-            error,
-            kind,
-        )
-    except (
-        Exception
-    ) as e:  # noqa: BLE001 — journal write is best-effort; result still returned (INV-4)
-        logger.warning(
-            "journal: script run '%s' terminal state write failed (resumability degraded): %s",
-            record.run_id,
-            e,
-        )
+    from cli_agent_orchestrator.services.terminal_run_write import write_terminal_run_state
+
+    write_terminal_run_state(
+        record.run_id, record.state.value, record.finished_at, logger, error, kind
+    )
 
 
 def _build_steps(record: ScriptRunRecord) -> List[StepResult]:
@@ -2096,20 +2085,14 @@ async def cancel_script_run(record: ScriptRunRecord) -> None:
         # 4. THEN journal CANCELLED (retained -> resumable for scripts, BR-18).
         record.state = RunState.CANCELLED
         record.finished_at = _now()
-        try:
-            await asyncio.to_thread(
-                workflow_journal.update_run_state,
-                record.run_id,
-                RunState.CANCELLED.value,
-                record.finished_at,
-            )
-        except (
-            Exception
-        ) as e:  # noqa: BLE001 — journal write is best-effort; cancel never raises (INV-4)
-            logger.warning(
-                "cancel: journal CANCELLED write for run '%s' failed (resumability degraded): %s",
-                record.run_id,
-                e,
-            )
+        from cli_agent_orchestrator.services.terminal_run_write import write_terminal_run_state
+
+        await asyncio.to_thread(
+            write_terminal_run_state,
+            record.run_id,
+            RunState.CANCELLED.value,
+            record.finished_at,
+            logger,
+        )
     finally:
         _cancels_in_progress.discard(record.run_id)
