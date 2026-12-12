@@ -114,12 +114,11 @@ local secret in IdP mode: it would not pass the IdP signature check.
 > with the user's OK. Never terminate a process merely because its name
 > matches `cao-server`.
 
-**What you may check yourself:** `/health` returns `200`. Use the PID from
-[Find the server's Python](snippets.md#find-the-servers-python) to run
-`ps -o lstart= -p "$PID"` and confirm its start time is after the change.
-This **does not** prove auth is on;
-step 5 does. If the server did not restart, stop rather than testing the old
-instance.
+**What you may check yourself:** `/health` returns `200`. After the restart,
+re-run [Find the server's Python](snippets.md#find-the-servers-python) and use
+its new `PID` to run `ps -o lstart= -p "$PID"`. Confirm its start time is
+after the change. This **does not** prove auth is on; step 5 does. If the
+server did not restart, stop rather than testing the old instance.
 
 ## 5. Prove the three non-browser paths
 
