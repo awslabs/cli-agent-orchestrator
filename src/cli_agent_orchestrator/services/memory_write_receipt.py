@@ -8,7 +8,7 @@ from cli_agent_orchestrator.clients import database
 
 OPEN = "[CAO memory receipt]"
 CLOSE = "[/CAO memory receipt]"
-_DELIMITER = re.compile(r"\[\s*(/?)\s*CAO\s+memory\s+receipt\s*\]", re.IGNORECASE)
+_DELIMITER = re.compile(r"\[\s*(?:(/)\s*)?CAO\s+memory\s+receipt\s*\]", re.IGNORECASE)
 RECEIPT_LIMIT = 50
 
 

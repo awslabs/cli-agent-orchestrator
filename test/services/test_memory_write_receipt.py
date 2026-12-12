@@ -3,6 +3,7 @@
 import asyncio
 import json
 import re
+import time
 from pathlib import Path
 from unittest.mock import Mock, patch
 
@@ -25,6 +26,50 @@ def _store(service, text, worker, key="synthetic"):
     return asyncio.run(
         service.store(text, key=key, scope="global", terminal_context={"terminal_id": worker})
     )
+
+
+@pytest.mark.parametrize("whitespace", ["\t", " "])
+@pytest.mark.parametrize("suffix", ["", "x"])
+@pytest.mark.parametrize("caller", ["neutralize", "unavailable", "block"])
+def test_receipt_delimiter_scans_long_whitespace_quickly(whitespace, suffix, caller):
+    from cli_agent_orchestrator.services.memory_write_receipt import (
+        append_receipt_block,
+        append_unavailable,
+        neutralize_receipt_delimiters,
+    )
+
+    text = "[" + whitespace * 50_000 + suffix
+    start = time.perf_counter()
+    if caller == "neutralize":
+        result = neutralize_receipt_delimiters(text)
+    elif caller == "unavailable":
+        result = append_unavailable(text)
+    else:
+        result = append_receipt_block(text, [])
+    assert result.startswith(text)
+    assert time.perf_counter() - start < 2.0
+
+
+@pytest.mark.parametrize(
+    ("text", "slash"),
+    [
+        ("[CAO memory receipt]", ""),
+        ("[ / CAO  memory receipt ]", "/"),
+        ("[cAo MeMoRy ReCeIpT]", ""),
+        ("[\t/\nCAO\tmemory\nreceipt\t]", "/"),
+        ("[\nCAO\n memory\treceipt\n]", ""),
+    ],
+)
+def test_receipt_delimiter_forms_preserve_slash_capture(text, slash):
+    from cli_agent_orchestrator.services.memory_write_receipt import (
+        _DELIMITER,
+        neutralize_receipt_delimiters,
+    )
+
+    match = _DELIMITER.fullmatch(text)
+    assert match is not None
+    assert (match.group(1) or "") == slash
+    assert neutralize_receipt_delimiters(text) == ("[worker text: " + slash + "memory receipt]")
 
 
 def test_receipt_is_exact_worker_history_and_contains_no_content(tmp_path, receipt_enabled):
