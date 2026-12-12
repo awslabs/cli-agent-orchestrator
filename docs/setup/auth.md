@@ -139,11 +139,17 @@ authentication (401) and CAO_AUTH_LOCAL_TOKEN is not set in this shell`.
 Stop and let the user fix that client's
 environment, not the server's access controls.
 
-For an actual in-pane check, start a supervised session only with the user's
-OK, then ask its `cao-mcp-server` to call the read-only `workflow_list` MCP
-tool. On a credential-free scratch rehearsal only, use `mock_cli` as the
-provider. Do not print terminal output or a process environment to verify a
-credential.
+For an actual in-pane check, start a *new* supervised session only with the
+user's OK (substitute a profile that already has `cao-mcp-server`, their
+installed provider and a fresh session name):
+
+```bash
+cao launch --agents <installed-supervisor-profile> --provider <installed-provider> --headless --session-name <auth-smoke-session>
+```
+
+Then ask its `cao-mcp-server` to call the read-only `workflow_list` MCP tool.
+On a credential-free scratch rehearsal only, use `mock_cli` as the provider.
+Do not print terminal output or a process environment to verify a credential.
 
 **What you should see:** `workflow_list` returns `ok: true` and a `runs`
 array, even when empty. `ok: false` or 401 means that pane's MCP process
