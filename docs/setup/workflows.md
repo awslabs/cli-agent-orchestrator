@@ -141,7 +141,8 @@ is **no** plan ID to approve: fix the reported freeze problem instead.
 
 **What you should see:** `approved <plan_id>` (or `<plan_id> was already
 approved (no change)`). IDs look like `plan-v2:…`. The ID after `approved`
-must be byte-identical to step 4's `plan_id`; if not, stop. This needs the
+(or before `was already approved`) must be byte-identical to step 4's
+`plan_id`; if not, stop. This needs the
 `cao:admin` scope when server auth is
 on. Approval is durable and cannot be revoked. Stop until the user confirms.
 
