@@ -4,6 +4,7 @@ import json
 import sys
 from types import ModuleType
 
+import pytest
 from click.testing import CliRunner
 from fastapi.testclient import TestClient
 
@@ -52,7 +53,29 @@ def test_done_and_person_acceptance_are_not_http_routes(tmp_path, monkeypatch):
             assert method(f"/tasks/absent/{endpoint}", json={"state": "done"}).status_code == 404
     assert client.post("/tasks/absent/approve", json={"state": "done"}).status_code == 422
     assert client.post("/tasks/absent/status", json={"state": "done"}).status_code == 422
+    assert client.post("/tasks/absent/dependencies", json={"state": "done"}).status_code == 422
+    assert client.post("/tasks/absent/check-change", json={"state": "done"}).status_code == 422
     assert client.post("/tasks", json={"state": "done"}).status_code == 422
+
+
+@pytest.mark.parametrize("endpoint", ["hold", "cancel", "evaluate"])
+def test_no_body_on_state_routes_can_force_done(tmp_path, monkeypatch, endpoint):
+    from cli_agent_orchestrator.services import task_service
+
+    monkeypatch.setattr(constants, "DATABASE_FILE", tmp_path / "tasks.db")
+    task_service.migrate()
+    task = task_service.create("work", "result", actor="owner", working_directory=str(tmp_path))
+    task_service.approve(
+        task["id"], actor="owner", check={"kind": "artifact_present@1", "path": "absent.txt"}
+    )
+    task_service.assign(task["id"], actor="owner", assignee="worker")
+    monkeypatch.setattr(settings_service, "is_tasks_enabled", lambda: True)
+    monkeypatch.setattr(main, "get_terminal_metadata", lambda terminal_id: {"id": terminal_id})
+    client = TestClient(main.app, base_url="http://localhost")
+    result = client.post(f"/tasks/{task['id']}/{endpoint}?caller_id=owner", json={"state": "done"})
+    assert result.status_code == 200
+    assert result.json()["state"] != "done"
+    assert task_service.get(task["id"])["state"] != "done"
 
 
 def test_http_status_rejects_non_assignee_without_mutation(tmp_path, monkeypatch):

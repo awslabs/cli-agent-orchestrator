@@ -49,7 +49,8 @@ def test_enabled_catalog_exposes_safe_tools_but_no_acceptance_or_done(tmp_path):
     assert "task_id" in catalog["assign"]
     assert "task_accept" not in catalog
     assert "task_done" not in catalog
-    assert "state" not in catalog["task_report_status"]
+    for name in ("task_create", "task_report_status", "assign"):
+        assert "state" not in catalog[name]
 
 
 def test_enabled_mcp_status_cannot_request_done_directly(tmp_path):
