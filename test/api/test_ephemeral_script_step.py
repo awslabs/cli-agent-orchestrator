@@ -25,9 +25,11 @@ from cli_agent_orchestrator.clients.database import (
 )
 from cli_agent_orchestrator.constants import TERMINALS_RUN_STEP_ROUTE
 from cli_agent_orchestrator.models.terminal import AgentStepResult, TerminalStatus
+from cli_agent_orchestrator.models.workflow_runtime import StepState
 from cli_agent_orchestrator.services import ephemeral_service, workflow_journal, workflow_service
 from cli_agent_orchestrator.services.ephemeral_service import canonical_spec_bytes, validate_shape
 from cli_agent_orchestrator.services.step_fingerprint import StepCallFields, compute
+from cli_agent_orchestrator.services.workflow_service import StepRunState
 
 SPEC = {"purpose": "log_triage", "brief": "Inspect the build log.", "tools": ["fs_read"]}
 BODY = {"provider": "claude_code", "prompt": "Triage the failure", "agent_spec": SPEC}
@@ -99,6 +101,30 @@ def test_policy_refusal_precedes_row_and_terminal(client, live_step, create_stor
     assert set(response.json()["detail"]) == {"kind", "rule", "message"}
     assert response.json()["detail"]["kind"] == "ephemeral_policy"
     assert response.json()["detail"]["rule"] == "tool_exceeds_creator"
+    launch.assert_not_awaited()
+    with factory() as db:
+        assert db.query(database.EphemeralAgentModel).count() == 0
+    assert not (home / "ephemeral" / "live").exists()
+
+
+@pytest.mark.parametrize("source", ["caller", "step_terminal", "run_owner"])
+def test_route_refuses_ephemeral_ancestor(client, live_step, create_store, monkeypatch, source):
+    _, factory, home, _, _ = create_store
+    record = workflow_service.run_registry["ephemeral-run"]
+    if source == "run_owner":
+        record.caller_id = CALLER
+    if source == "step_terminal":
+        record.step_states["s1"] = StepRunState(
+            step_id="s1", state=StepState.RUNNING, terminal_id=CALLER
+        )
+    monkeypatch.setattr(
+        database, "is_ephemeral_terminal", lambda terminal_id: terminal_id == CALLER
+    )
+    body = {**live_step, **({"caller_id": CALLER} if source == "caller" else {})}
+    with patch("cli_agent_orchestrator.api.main.run_agent_step", new_callable=AsyncMock) as launch:
+        response = client.post(TERMINALS_RUN_STEP_ROUTE, json=body)
+    assert response.status_code == 400, response.text
+    assert response.json()["detail"]["rule"] == "max_depth_exceeded"
     launch.assert_not_awaited()
     with factory() as db:
         assert db.query(database.EphemeralAgentModel).count() == 0

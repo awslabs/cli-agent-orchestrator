@@ -70,6 +70,12 @@ See [AG-UI](agui.md) for enablement, event shapes, and privacy boundaries.
 - `POST /terminals/run-step` accepts `claim_id` for a newly created terminal; combining it with
   `reuse_terminal_id` gives 422. Policy refusals use `{kind: "ephemeral_policy", rule, message}`.
   `assign` and `handoff` launch creator-owned ephemeral names from the creator terminal.
+- For a live script step, `POST /terminals/run-step` accepts `agent_spec` instead of `agent`
+  (exactly one is required). `agent_spec` cannot be combined with `claim_id`,
+  `reuse_terminal_id`, or `allowed_tools` (422); outside a live script step it
+  refuses with `agent_spec_requires_script_step` (400). An ephemeral `caller_id`,
+  recorded step terminal, or run owner refuses a declared child with
+  `max_depth_exceeded` (400), before creating a profile or terminal.
 - `GET /agents/profiles` and `GET /agents/profiles/{name}` list and inspect
   installed profiles. A profile's `params` declarations appear in the detail
   body: each one always carries `type` and `required`, and carries `default`,

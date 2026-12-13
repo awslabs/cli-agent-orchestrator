@@ -4,7 +4,7 @@
 This package runs in the SCRIPT subprocess, never in the CAO API server
 process, and imports NOTHING from ``cli_agent_orchestrator.*`` (BR-2, the
 HTTP-only boundary). Its entire public surface is ``step``, ``run_step``,
-``emit_output``, ``get_inputs``, ``StepHandle``, and the ``ShimError``
+``ephemeral``, ``EphemeralAgent``, ``emit_output``, ``get_inputs``, ``StepHandle``, and the ``ShimError``
 hierarchy.
 
 ``step`` and ``run_step`` do the same thing and differ in ONE respect:

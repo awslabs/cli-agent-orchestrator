@@ -2,6 +2,7 @@
 
 import inspect
 import json
+from datetime import datetime, timezone
 from pathlib import Path
 from test.services.test_ephemeral_service import CALLER, SPEC, create_store  # noqa: F401
 from test.services.test_ephemeral_workflow_boundary import record_step
@@ -100,6 +101,23 @@ def test_script_ceiling_intersects_run_owner_even_without_caller_id(create_store
         assert db.query(database.EphemeralAgentModel).count() == 0
     assert not (home / "ephemeral" / "live").exists()
     assert not (home / "ephemeral" / "audit").exists()
+
+
+@pytest.mark.parametrize("source", ["caller", "step_terminal", "run_owner"])
+def test_script_create_refuses_ephemeral_ancestor(create_store, monkeypatch, source):
+    service, factory, home, _, _ = create_store
+    record = record_step(monkeypatch, terminal_id=CALLER if source == "step_terminal" else None)
+    if source == "run_owner":
+        record.caller_id = CALLER
+    monkeypatch.setattr(
+        database, "is_ephemeral_terminal", lambda terminal_id: terminal_id == CALLER
+    )
+    with pytest.raises(service.EphemeralPolicyError) as error:
+        _create(service, caller_id=CALLER if source == "caller" else None)
+    assert error.value.rule == "max_depth_exceeded"
+    with factory() as db:
+        assert db.query(database.EphemeralAgentModel).count() == 0
+    assert not (home / "ephemeral" / "live").exists()
 
 
 def test_unreadable_run_owner_ceiling_refuses_before_staging(create_store, monkeypatch):
@@ -242,7 +260,7 @@ def test_script_claim_bind_requires_live_run_even_with_valid_token(create_store,
     assert database.get_ephemeral_agent(created["name"])["state"] == "claimed"
 
 
-def test_script_pending_row_is_not_collected_as_owner_gone(create_store, monkeypatch):
+def test_script_pending_row_remains_pending_until_claim_lapses(create_store, monkeypatch):
     service, _, _, _, _ = create_store
     record_step(monkeypatch)
     created = _create(service)
@@ -254,6 +272,19 @@ def test_script_pending_row_is_not_collected_as_owner_gone(create_store, monkeyp
         db.commit()
     service.sweep(startup=True)
     assert database.get_ephemeral_agent(created["name"])["state"] == "pending"
+
+
+def test_script_lapsed_claim_is_collected(create_store, monkeypatch):
+    service, _, home, _, _ = create_store
+    record_step(monkeypatch)
+    created = _create(service)
+    with database.SessionLocal() as db:
+        row = db.get(database.EphemeralAgentModel, created["name"])
+        row.claim_expires_at = datetime(2000, 1, 1, tzinfo=timezone.utc)
+        db.commit()
+    service.sweep(startup=True)
+    assert database.get_ephemeral_agent(created["name"])["state"] == "gc"
+    assert not (home / "ephemeral" / "live" / (created["name"] + ".md")).exists()
 
 
 def test_script_claimed_row_survives_owner_gone_until_lease(create_store, monkeypatch):

@@ -64,8 +64,9 @@ worker = ephemeral("log_triage", brief="Read the logs; report failures.", tools=
 report = step("claude_code", worker, "Check the build log.", recovery="idempotent")
 ```
 
-This requires the operator to enable ephemeral agents; the workflow's declared
-tool ceiling defaults to `fs_read` and `fs_list`. A per-step `model=` override
+This requires the operator to enable ephemeral agents; the operator's
+`ephemeral.workflow_tool_ceiling`, which defaults to `fs_read` and `fs_list`,
+bounds the child. A per-step `model=` override
 is rejected: use `model_tier=` on `ephemeral()` instead. The script source is
 part of plan approval, and the operator's `ephemeral` settings block and
 `model_tiers` table join plan-v2's profile-set identity **when either block is

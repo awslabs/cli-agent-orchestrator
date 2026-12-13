@@ -12,8 +12,8 @@ children and caller IDs trusted by the HTTP API (see [workflow-step refusal
 limits](#workflow-step-refusal-limits)); enforcement differs by provider and the
 child runs as the same OS user (see the [Honesty statement](#honesty-statement));
 cleanup defaults still await maintainer confirmation (see [lifecycle cleanup
-settings](#lifecycle-cleanup-settings)); and workflow steps cannot yet declare
-an ephemeral helper (#1080; see the [E4 design record](issues/801-ephemeral-agents/design.md)).
+settings](#lifecycle-cleanup-settings)). Script steps can declare bounded
+ephemeral helpers (#1080; see the [E4 design record](issues/801-ephemeral-agents/design.md)).
 Read those limits before you turn it on.
 
 Ephemeral terminals are marked in `cao session status <session> --workers` (and its
@@ -36,6 +36,7 @@ The operator-only `ephemeral` block in `settings.json` has these defaults:
   "ephemeral": {
     "enabled": false,
     "allow_runtime_in_workflows": false,
+    "workflow_tool_ceiling": ["fs_read", "fs_list"],
     "allowed_providers": ["claude_code"],
     "max_brief_bytes": 8192,
     "pending_ttl_seconds": 900,
@@ -443,7 +444,8 @@ operator. `provider: "auto"` lets a decider choose between equivalent providers 
 (see [Provider `auto`](#provider-auto)).
 Tools are restricted to `fs_read`, `fs_list`, `fs_write`, `execute_bash`, and `web_fetch`,
 within the creator's effective allowlist. `@cao-mcp-server` is required in the creator's
-list (or `*`) and appended to every child. With tools omitted, creation requests `fs_read`
+list (or `*`) and appended to every creator-owned child. Script-declared children
+do not receive `@cao-mcp-server`. With tools omitted, creation requests `fs_read`
 and `fs_list`. Briefs are normalized to LF, with control characters removed except LF
 and TAB, then checked for byte size and secrets before anything is written.
 
@@ -753,7 +755,7 @@ marked ephemeral and the existing delegation denial stays effective.
 
 ## Honesty statement
 
-> An ephemeral child's CAO-recorded allowlist is a subset of its creator's effective allowlist at creation time. Its generated profile declares only the CAO MCP server, no hooks or native agents, and `skills: []` so no skill catalog is inherited; named skills remain callable through `load_skill`; installed agent plugins' MCP servers are not added at launch; and CAO will not launch it with a wider list. An ephemeral child cannot create ephemerals. It cannot delegate or start or cancel workflows through CAO's MCP tools unless the operator sets `child_may_delegate`. That is all this guarantees. It does not guarantee:
+> A creator-owned ephemeral child's CAO-recorded allowlist is a subset of its creator's effective allowlist at creation time. A script-declared child's allowlist is bounded by the operator's workflow ceiling, the run owner's recorded ceiling and any supplied caller allowlist. The generated profile declares only the CAO MCP server, no hooks or native agents, and `skills: []` so no skill catalog is inherited; named skills remain callable through `load_skill` when the child has `@cao-mcp-server`; installed agent plugins' MCP servers are not added at launch; and CAO will not launch it with a wider list. Script-declared children do not receive `@cao-mcp-server`. An ephemeral child cannot create ephemerals. It cannot delegate or start or cancel workflows through CAO's MCP tools unless the operator sets `child_may_delegate`. That is all this guarantees. It does not guarantee:
 > 1. **Enforcement on every provider.** On Claude Code the native-tool ceiling is Hard. A Claude Code child also lacks Claude Code's own subagents (`Agent`/`Task`), `Monitor`, native skills (`Skill`), `AskUserQuestion` and plan mode, whatever its grant, as well as the [Claude Code built-ins CAO always removes](tool-restrictions.md#claude-code-built-ins-cao-always-removes). With `execute_bash`, though, its shell can still start any program, `claude` included, and run commands in the background. The operator's user-level Claude Code configuration still loads (`~/.claude/CLAUDE.md`, rules, and the hooks in its settings), as do the working directory's `CLAUDE.md` files and its `.claude/` settings, rules and hooks. On Codex, an operator opt-in, `tools` is advisory: the child runs `--yolo` with a shell, and the MCP servers in the user's `~/.codex/config.toml` load. On Kiro, an operator opt-in, the child runs on the v3 engine from a per-launch agent file in a CAO-owned `KIRO_HOME`: Kiro exposes only the tools that file selects and does not exclude, and the file denies every capability outside the grant. Before each task, CAO checks that the header names the agent, and that `/tools` and `/mcp list` show only what the file grants and `cao-mcp-server`; it refuses the launch when it cannot read them. The child runs its tools without approval prompts (`--trust-all-tools`). A Kiro child has no OS sandbox: with `fs_read` it reads any file you can; with `execute_bash` it has an unbounded shell and subagents; with `fs_write` it can write anywhere you can. CAO makes its agent file read-only and records whether it changed. Workspace steering and `AGENTS.md` in the working directory load. CAO does not certify Kiro Crew's own state under `~/.kiro/crew/`. By default, Kiro helpers run only on the kiro-cli versions in [Supported kiro-cli versions](kiro-cli.md#supported-kiro-cli-versions); a version still pending operator verification runs only when the operator opts in with `kiro.v3_allow_unverified_versions`.
 > With `kiro.v3_admission: "observed"`, a helper can run on an unlisted kiro-cli
 > version with a borrowed schema; CAO then relies on `/tools` and `/mcp list` and
@@ -764,5 +766,9 @@ marked ephemeral and the existing delegation denial stays effective.
 > 3. **A privilege boundary.** A child with `execute_bash` or `fs_write` runs as the same OS user. It can call the local HTTP API directly with a `caller_id` it supplies itself, edit `settings.json`, or read `ephemeral/live/`.
 > 4. **Per-tool MCP enforcement for installed profiles** (#671). Installed profiles ARE now bounded by their creator's recorded delegation ceiling through the same comparison (see [tool-restrictions.md](tool-restrictions.md#cross-provider-inheritance)); the remaining gap is the server-level `@cao-mcp-server` grant above.
 
-These guarantees apply to creator-owned launches through `assign`, `handoff`, and the
-HTTP API. Ephemeral creation by an ephemeral caller always refuses.
+These guarantees also apply to script-declared children, owned by the live workflow
+step rather than by a creator terminal; their tools are bounded by the operator's
+`ephemeral.workflow_tool_ceiling`, the run owner's ceiling and any supplied caller
+allowlist. Creator-owned launches use `assign`, `handoff`, and the HTTP API.
+Ephemeral creation by an ephemeral caller always refuses, including a recorded
+ephemeral step terminal or run owner on the declared path.

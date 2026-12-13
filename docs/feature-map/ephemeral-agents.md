@@ -75,10 +75,12 @@ uv run pytest --no-cov -q test/services/test_ephemeral_workflow_boundary.py test
 uv run pytest --no-cov -q test/api/test_ephemeral_script_step.py test/services/test_ephemeral_script_claim.py
 ```
 
-The isolated check passed with a fresh test HOME and CAO_HOME_DIR:
+Results for the worktree based on `8e00c5f4ffccc64e26b8264724beaea25f82b528`,
+including this fix, with scratch pytest homes (`--no-cov`, `-p no:cacheprovider`):
 
 ```text
-89 passed, 7 warnings in 8.01s
+test/services/test_ephemeral_workflow_boundary.py test/mcp_server/test_create_ephemeral_agent.py: 89 passed, 7 warnings
+test/api/test_ephemeral_script_step.py test/services/test_ephemeral_script_claim.py: 50 passed, 2 warnings
 ```
 
 ## What usually lies
@@ -93,7 +95,7 @@ The isolated check passed with a fresh test HOME and CAO_HOME_DIR:
   (`src/cli_agent_orchestrator/services/script_runner.py:615`). **Fix:** treat this
   check as advisory, not as an authorization boundary, and keep the feature off
   unless the operator accepts the documented limitations
-  (`src/cli_agent_orchestrator/services/ephemeral_service.py:775`;
+  (`src/cli_agent_orchestrator/services/ephemeral_service.py`, `runtime_ephemeral_disabled_in_workflows`;
   [operator settings](../ephemeral-agents.md#operator-settings)).
 - **Symptom:** a timed-out YAML step worker can create during a later retry.
   **Cause:** completion timeout leaves that worker alive; the next attempt replaces

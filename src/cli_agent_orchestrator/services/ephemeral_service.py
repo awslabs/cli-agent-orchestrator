@@ -887,6 +887,18 @@ def create_ephemeral_agent(
             owner_id = "/".join(workflow_step)
             creator_tools = config["workflow_tool_ceiling"]
             run_owner = step_delegating_terminal_id(marker)
+            step_state = run_registry[workflow_step[0]].step_states.get(workflow_step[1])
+            step_terminal = step_state.terminal_id if step_state is not None else None
+            if step_terminal is not None and database.is_ephemeral_terminal(step_terminal):
+                raise EphemeralPolicyError(
+                    "max_depth_exceeded",
+                    "ephemeral agents cannot create ephemeral agents (ephemeral.max_depth=1)",
+                )
+            if run_owner is not None and database.is_ephemeral_terminal(run_owner):
+                raise EphemeralPolicyError(
+                    "max_depth_exceeded",
+                    "ephemeral agents cannot create ephemeral agents (ephemeral.max_depth=1)",
+                )
             if run_owner is not None:
                 try:
                     owner = database.get_terminal_metadata(run_owner)
@@ -928,11 +940,7 @@ def create_ephemeral_agent(
             assert caller_id is not None
             owner_id = caller_id
             runtime_workflow_step = workflow_step_of_terminal(caller_id)
-        if (
-            workflow_step is None
-            and caller_id is not None
-            and database.is_ephemeral_terminal(caller_id)
-        ):
+        if caller_id is not None and database.is_ephemeral_terminal(caller_id):
             raise EphemeralPolicyError(
                 "max_depth_exceeded",
                 "ephemeral agents cannot create ephemeral agents (ephemeral.max_depth=1)",
@@ -1240,7 +1248,13 @@ def _lapse(db: Any, row: dict[str, Any], now: Any) -> dict[str, Any]:
                 db,
                 row["name"],
                 "claimed",
-                dict(state="pending", claim_id=None, claim_expires_at=None, idempotency_key=None),
+                (
+                    dict(state="gc", gc_reason="claim_expired")
+                    if row["owner_kind"] == "workflow_step"
+                    else dict(
+                        state="pending", claim_id=None, claim_expires_at=None, idempotency_key=None
+                    )
+                ),
                 row["claim_id"],
             )
         db.expire_all()
