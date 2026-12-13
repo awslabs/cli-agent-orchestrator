@@ -773,5 +773,13 @@ These guarantees also apply to script-declared children, owned by the live workf
 step rather than by a creator terminal; their tools are bounded by the operator's
 `ephemeral.workflow_tool_ceiling`, the run owner's ceiling and any supplied caller
 allowlist. Creator-owned launches use `assign`, `handoff`, and the HTTP API.
-Ephemeral creation by an ephemeral caller always refuses, including a recorded
-ephemeral step terminal or run owner on the declared path.
+Creation by a known ephemeral `caller_id` or run owner refuses. On the declared
+path, the depth check sees only the request's `caller_id`, the run owner, and the
+named step's recorded terminal; it exempts that step's own child so a running
+step can be re-executed. A new step id has no recorded terminal to check. A
+declared child with a shell can use its run, generation, and step environment
+variables to POST `run-step` with `agent_spec` and no `caller_id`, using a new
+step id or its own exempt step id, and create another ephemeral. The default
+`workflow_tool_ceiling` (`fs_read`, `fs_list`) gives that child no shell. **Do not
+widen this ceiling to `execute_bash` for declared helpers unless you accept
+that they can create further ephemeral children despite `max_depth=1`.**

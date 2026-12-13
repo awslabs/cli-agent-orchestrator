@@ -74,8 +74,16 @@ See [AG-UI](agui.md) for enablement, event shapes, and privacy boundaries.
   (exactly one is required). `agent_spec` cannot be combined with `claim_id`,
   `reuse_terminal_id`, or `allowed_tools` (422); outside a live script step it
   refuses with `agent_spec_requires_script_step` (400). An ephemeral `caller_id`,
-  recorded step terminal, or run owner refuses a declared child with
-  `max_depth_exceeded` (400), before creating a profile or terminal.
+  run owner, or another ephemeral step terminal recorded for the named step
+  refuses a declared child with `max_depth_exceeded` (400); the same step's
+  own child is exempt so it can be re-executed. The check cannot identify an
+  unrecorded step terminal or an omitted `caller_id`: a declared child with
+  `execute_bash` can use its run/generation/step environment variables to POST
+  `run-step` with `agent_spec` and no `caller_id`, using a new step id or its
+  own exempt step id, to create another ephemeral. The default
+  `ephemeral.workflow_tool_ceiling` (`fs_read`, `fs_list`) does not grant a
+  shell. Do not grant `execute_bash` to declared helpers unless further
+  ephemeral creation despite `max_depth=1` is acceptable.
 - `GET /agents/profiles` and `GET /agents/profiles/{name}` list and inspect
   installed profiles. A profile's `params` declarations appear in the detail
   body: each one always carries `type` and `required`, and carries `default`,

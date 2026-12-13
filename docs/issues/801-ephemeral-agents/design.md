@@ -776,10 +776,9 @@ h = step("claude_code", triage, "Triage build 1234", recovery="idempotent")
   confirmation: workflow-launch detection). "No decider" never means "no policy": the step's launch still runs every
   policy check (section 8).
   - The SDK accepts `auto`, so the same spec works in both scenarios.
-  - Before E5, the server rejects `auto` with `auto_requires_decision_platform`, as it does for sessions.
-  - From E5, `auto` resolves to the fallback, (b) then (c), with reason `out_of_scope`. In shadow or on, #810 records
-    it with decider null and reason `out_of_scope`; in off, nothing is recorded and only the audit copy notes it (the
-    shadow/on record rule).
+  - On a script step, `auto` resolves to the configured fallback without asking a decider; it is not rejected
+    with `auto_requires_decision_platform` on this path. In shadow or on, #810 records it with decider null and
+    reason `out_of_scope`; in off, nothing is recorded and only the audit copy notes it (the shadow/on record rule).
   - A re-executed step gets the same values unless the `ephemeral` block or the tier table changed.
   - In launched values, `auto` in a step is the same as omitting the field. It differs only in the record, and in
     staying eligible if a later version lets steps ask a decider.
@@ -1147,7 +1146,7 @@ rather than passing vacuously before integration.
     pinned script-run seams and reuse existing helpers rather than assuming the historical S1 schedule (ADR-7);
   - the run-step order (ADR-7): shape, the replay gate, then on EXECUTE only the policy check followed by create and
     claim in one call, binding by `claim_id`, then `run_agent_step`;
-  - on the `agent_spec` branch, #810's run-step handler site, once on main, is skipped explicitly (E4 *Requires*), so it
+  - on the `agent_spec` branch, #810's run-step handler site is skipped explicitly (E4 *Part B integration*), so it
     never sees a step whose name does not exist yet. From E5, E's call at EXECUTE is the step's only decision (C8);
   - fingerprint `ephemeral:<spec_sha256>`, computed once in the handler and passed to `run_agent_step` as
     `fingerprint_agent`, so the gate and the stored record agree;
@@ -1431,24 +1430,24 @@ Kiro is Hard for the v3 engine on allow-listed kiro-cli versions, pending the op
 
 ### Scenario 2: Workflow
 
-**Coverage:** Planned E4; auto/decider criteria require E5.
+**Coverage:** Shipped in E4 Part B (#1672).
 
 - **AC-2.1 Happy path.** *Given* an approved script with
   `step("claude_code", ephemeral("summarize", brief=..., tools=["fs_read"]), prompt, recovery="idempotent")`. *When*
   the run executes. *Then* a terminal launches from the generated profile, the step returns output, the terminal and
   live file are removed, and the audit copy links `run_id/step_id` with `owner_kind=workflow_step`.
 
-**Coverage:** Planned E4; auto/decider criteria require E5.
+**Coverage:** Shipped in E4 Part B (#1672).
 
 - **AC-2.2 Deterministic replay.** *Given* that step completed. *When* the run resumes. *Then*
   `StepHandle.replayed=True`, no new profile is written, and there is no divergence.
 
-**Coverage:** Planned E4; auto/decider criteria require E5.
+**Coverage:** Shipped in E4 Part B (#1672).
 
 - **AC-2.3 A spec edit diverges.** *Given* the brief literal changed between generations. *When* the run resumes. *Then*
   the replay gate reports divergence, exactly as for a prompt change.
 
-**Coverage:** Planned E4; auto/decider criteria require E5.
+**Coverage:** Shipped in E4 Part B (#1672).
 
 - **AC-2.4 Policy rejection.** *Given* `workflow_tool_ceiling=["fs_read","fs_list"]`. *When* a spec asks for
   `execute_bash`. *Then* run-step returns 400 `ephemeral_policy` with rule `tool_exceeds_creator`, naming
@@ -1462,12 +1461,12 @@ Kiro is Hard for the v3 engine on allow-listed kiro-cli versions, pending the op
   `run-step returned HTTP 400 (ephemeral_policy): ephemeral policy: <rule> <detail>` (`src/cao_workflow/exceptions.py`).
   The criteria below write this as 400 `ephemeral_policy: <rule> <detail>`.
 
-**Coverage:** Planned E4; auto/decider criteria require E5.
+**Coverage:** Shipped in E4 Part B (#1672).
 
 - **AC-2.5 SDK closed set.** *When* a script calls `ephemeral(..., model_tier="huge")`. *Then* `ShimError` is raised
   before any HTTP call.
 
-**Coverage:** Planned E4; auto/decider criteria require E5.
+**Coverage:** Shipped in E4 Part B (#1672); live crash and server-kill e2e checks remain local.
 
 - **AC-2.6 Cleanup after a crash.**
   - *Given* the script is killed mid-step. *When* the BR-31 sweep tears down the step terminal. *Then* the release hook
@@ -1476,7 +1475,7 @@ Kiro is Hard for the v3 engine on allow-listed kiro-cli versions, pending the op
   - *CI:* E4's unit test drives the BR-31 sweep with a fake `ScriptRunRecord` and asserts that release is called; E3's
     calls `sweep(startup=True)`. Killing a real script or server is an e2e test, run locally.
 
-**Coverage:** Planned E4; auto/decider criteria require E5.
+**Coverage:** Shipped in E4 Part B (#1672); provider model capability comes from E2.
 
 - **AC-2.7 Provider does not honor the model.**
   - *Given* no `model_tiers.codex.large`. *When* a Codex step's static spec says `model_tier=large`. *Then* run-step
@@ -1487,13 +1486,13 @@ Kiro is Hard for the v3 engine on allow-listed kiro-cli versions, pending the op
     - the terminal model_honored capability is tested from E2; real v1 providers honor mapped models;
     - the fingerprint equals that of a run where the provider honored it.
 
-**Coverage:** Planned E4; auto/decider criteria require E5.
+**Coverage:** Shipped in E4 Part A (#1627).
 
 - **AC-2.8 Creation from inside a step.** *Given* `allow_runtime_in_workflows=false`. *When* an agent in a step
   terminal (matched by `workflow_step_of_terminal`) calls `create_ephemeral_agent`. *Then*
   `runtime_ephemeral_disabled_in_workflows`.
 
-**Coverage:** Planned E4; auto/decider criteria require E5.
+**Coverage:** Script-step fallback shipped in E4 Part B (#1672); the E5 scenario below remains pending.
 
 - **AC-2.9 `auto` in a step** (E5).
   - *Given* E5 is merged, `model.route` and `effort.route` are on, `default_effort=low`, and no `default_tier`. *When*
@@ -1506,13 +1505,13 @@ Kiro is Hard for the v3 engine on allow-listed kiro-cli versions, pending the op
   - The earlier pre-E5 rejection is historical: the SDK accepts `auto`, and
     script-declared steps resolve the configured fallback and record `out_of_scope` in shadow/on.
 
-**Coverage:** Planned E4; auto/decider criteria require E5.
+**Coverage:** Shipped in E4 Part B (#1672).
 
 - **AC-2.10: an explicit tier above policy in a script.** *Given* `max_tier=medium`. *When* a static spec says
   `model_tier="large"`. *Then* run-step returns 400 `ephemeral_policy: tier_exceeds_policy max_tier=medium`, and
   `validate_static_specs` reports it before the run.
 
-**Coverage:** Planned E4; auto/decider criteria require E5.
+**Coverage:** Shipped in E4 Part B (#1672).
 
 - **AC-2.11: per-call model with `ephemeral()`.**
   - *When* a script calls `step("claude_code", ephemeral(...), prompt, recovery="idempotent", model="x")`. *Then*
@@ -1520,7 +1519,7 @@ Kiro is Hard for the v3 engine on allow-listed kiro-cli versions, pending the op
   - *When* a raw run-step carries both `agent_spec` and `model`. *Then* it returns 400
     `ephemeral_policy: model_override_not_allowed`.
 
-**Coverage:** Planned E4; auto/decider criteria require E5.
+**Coverage:** Planned E5; runtime delegation with a decider is not part of E4 Part B.
 
 - **AC-2.12: delegation inside a step (Q13, E5).** *Given* `model.route` on, `allow_runtime_in_workflows=true`, and a
   step agent whose terminal is matched by `workflow_step_of_terminal`. *When* it creates an `auto` ephemeral and assigns

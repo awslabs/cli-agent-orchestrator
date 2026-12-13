@@ -1154,11 +1154,12 @@ rather than what survived the redaction rules of the day.
 
 ### What an approval does not cover
 
-An approval binds four things: the script source, its resolved inputs, the state of the run's
-working directory when the run is admitted, and the installed agent profile set (every profile's
+An approval binds the script source, its resolved inputs, the state of the run's
+working directory when the run is admitted, the installed agent profile set (every profile's
 source text plus the files `cao install` wrote for it, including the shared OpenCode `opencode.json`,
 which is bound whole because OpenCode reads the whole file, so an edit to your own key in it also moves
-every `plan_id`). For a Git repository the directory state is
+every `plan_id`), and the operator's non-empty `ephemeral` and `model_tiers` settings blocks
+for script-tier steps. For a Git repository the directory state is
 the commit and the worktree changes, not the path, so two checkouts in the same state share one
 approval. For a directory outside any Git repository it is the directory's canonical path plus its
 device and inode, so the path cannot be pointed at a *moved-away* directory's replacement, or at a
