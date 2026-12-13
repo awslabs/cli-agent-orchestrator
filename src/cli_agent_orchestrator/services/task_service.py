@@ -56,14 +56,18 @@ def _now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
-def _get(conn, task_id: str) -> dict:
-    row = conn.execute("SELECT * FROM tasks WHERE id=?", (task_id,)).fetchone()
-    if row is None:
-        raise KeyError("task not found")
+def _row_to_task(row: sqlite3.Row) -> dict:
     result = dict(row)
     for field in JSON_FIELDS:
         result[field] = json.loads(result[field]) if result[field] is not None else None
     return result
+
+
+def _get(conn, task_id: str) -> dict:
+    row = conn.execute("SELECT * FROM tasks WHERE id=?", (task_id,)).fetchone()
+    if row is None:
+        raise KeyError("task not found")
+    return _row_to_task(row)
 
 
 def get(task_id: str) -> dict:
@@ -74,8 +78,8 @@ def get(task_id: str) -> dict:
 def list_tasks() -> list[dict]:
     with _db() as conn:
         return [
-            _get(conn, row[0])
-            for row in conn.execute("SELECT id FROM tasks ORDER BY created_at DESC")
+            _row_to_task(row)
+            for row in conn.execute("SELECT * FROM tasks ORDER BY created_at DESC")
         ]
 
 
@@ -122,7 +126,10 @@ def _dependencies(conn, depends_on: list[str], task_id: str) -> bool:
         if current in visited:
             return False
         visited.add(current)
-        parent = _get(conn, current)
+        try:
+            parent = _get(conn, current)
+        except KeyError as exc:
+            raise ValueError("unknown dependency") from exc
         return any(reaches(item, visited) for item in parent["depends_on"])
 
     for dependency in depends_on:

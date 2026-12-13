@@ -123,7 +123,7 @@ Every derived path resolves from this value, so one override moves everything â€
 Every top-level key is optional â€” omit any section/key you don't want to override; `ConfigService` fills in built-in defaults.
 The `ephemeral`, `decisions`, `model_tiers`, `kiro` and `tasks` blocks are read outside `ConfigService`. See
 [Ephemeral agents (`ephemeral`)](#ephemeral-agents-ephemeral) below for every `ephemeral` key,
-[Launch decisions](decisions.md#settings) for `decisions` and `model_tiers`, and
+[Launch decisions](decisions.md#settings) for `decisions` and `model_tiers`,
 [Kiro v3 (`kiro`)](#kiro-v3-kiro) for `kiro`, and
 [Tasks (`tasks`)](#tasks-tasks) for `tasks`.
 

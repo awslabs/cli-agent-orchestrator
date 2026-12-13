@@ -33,6 +33,26 @@ def test_task_docs_name_held_exit_and_acceptance_evaluation():
     assert "reported_done" in tasks
 
 
+def test_task_docs_walkthrough_and_unbounded_retention_policy():
+    tasks = (ROOT / "docs/tasks.md").read_text()
+    walkthrough = tasks.split("## Walkthrough", 1)[1].split("\n## ", 1)[0]
+    assert all(f"{step}." in walkthrough for step in range(1, 8))
+    for phrase in (
+        "task_create",
+        "/tasks",
+        "/approve",
+        "caller_id",
+        "task_id",
+        "reported_done",
+        "/evaluate",
+        "cao task accept",
+        "done",
+    ):
+        assert phrase in walkthrough
+    assert "unbounded" in tasks
+    assert "no retention or pruning" in tasks
+
+
 def test_cli_help_documents_settings_read():
     cli = (ROOT / "src/cli_agent_orchestrator/cli/main.py").read_text()
     assert "settings.json" in cli.split('"""', 2)[1]

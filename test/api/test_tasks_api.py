@@ -410,6 +410,35 @@ def test_real_assign_route_replays_and_reclaims_failed_keyed_create(
         create.assert_not_called()
 
 
+def test_plain_assign_edge_failure_keeps_worker(tmp_path, monkeypatch):
+    from cli_agent_orchestrator.models.terminal import Terminal
+
+    worker = Terminal(id="feed1234", name="worker", provider="kiro_cli", session_name="s")
+    created = AsyncMock(return_value=worker)
+    deleted = Mock()
+    monkeypatch.setattr(main.terminal_service, "create_terminal", created)
+    monkeypatch.setattr(main.terminal_service, "delete_terminal", deleted)
+    monkeypatch.setattr(main.terminal_service, "last_create_was_replay", lambda: False)
+    monkeypatch.setattr(main, "get_plugin_registry", lambda request: None)
+    monkeypatch.setattr(main, "find_any_edge", lambda *args: None)
+    monkeypatch.setattr(
+        main, "create_delegation_edge", Mock(side_effect=RuntimeError("edge failed"))
+    )
+    response = TestClient(main.app, base_url="http://localhost").post(
+        "/sessions/s/terminals",
+        params={
+            "caller_id": "abcd1234",
+            "agent_profile": "developer",
+            "provider": "kiro_cli",
+            "expect_callback": "true",
+        },
+        json={},
+    )
+    assert response.status_code == 500, response.text
+    created.assert_awaited_once()
+    deleted.assert_not_called()
+
+
 def test_assigned_task_lookup_only_with_unknown_key_returns_404(tmp_path, monkeypatch):
     from cli_agent_orchestrator.services import task_service
     from cli_agent_orchestrator.services.terminal_service import IdempotencyKeyNotFound
@@ -581,6 +610,62 @@ def test_http_task_create_rejects_unbounded_workdir(tmp_path, monkeypatch, inval
         json={"title": "work", "expected_output": "result", "working_directory": directory},
     )
     assert response.status_code == 400, response.text
+
+
+@pytest.mark.parametrize("root", ["/", "home"])
+def test_http_task_create_refuses_unbounded_caller_root(tmp_path, monkeypatch, root):
+    from pathlib import Path
+
+    from cli_agent_orchestrator.services import task_service
+
+    monkeypatch.setattr(constants, "DATABASE_FILE", tmp_path / "tasks.db")
+    task_service.migrate()
+    directory = str(Path.home()) if root == "home" else root
+    monkeypatch.setattr(settings_service, "is_tasks_enabled", lambda: True)
+    monkeypatch.setattr(
+        main,
+        "get_terminal_metadata",
+        lambda terminal_id: {"id": terminal_id, "working_directory": directory},
+    )
+    response = TestClient(main.app, base_url="http://localhost").post(
+        "/tasks?caller_id=owner",
+        json={"title": "work", "expected_output": "result", "working_directory": directory},
+    )
+    assert response.status_code == 400, response.text
+    assert response.json() == {
+        "detail": "task working_directory must be inside the caller terminal's directory"
+    }
+
+
+def test_http_task_create_unknown_dependency_is_conflict(tmp_path, monkeypatch):
+    from cli_agent_orchestrator.services import task_service
+
+    monkeypatch.setattr(constants, "DATABASE_FILE", tmp_path / "tasks.db")
+    task_service.migrate()
+    monkeypatch.setattr(settings_service, "is_tasks_enabled", lambda: True)
+    monkeypatch.setattr(
+        main,
+        "get_terminal_metadata",
+        lambda terminal_id: {"id": terminal_id, "working_directory": str(tmp_path)},
+    )
+    response = TestClient(main.app, base_url="http://localhost").post(
+        "/tasks?caller_id=owner",
+        json={
+            "title": "work",
+            "expected_output": "result",
+            "working_directory": str(tmp_path),
+            "depends_on": ["missing"],
+        },
+    )
+    assert response.status_code == 409, response.text
+    assert response.json() == {"detail": "unknown dependency"}
+    draft = task_service.create("other", "result", actor="owner", working_directory=str(tmp_path))
+    response = TestClient(main.app, base_url="http://localhost").post(
+        f"/tasks/{draft['id']}/dependencies?caller_id=owner",
+        json={"depends_on": ["missing"]},
+    )
+    assert response.status_code == 409, response.text
+    assert response.json() == {"detail": "unknown dependency"}
 
 
 @pytest.mark.parametrize(

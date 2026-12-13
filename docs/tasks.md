@@ -1,5 +1,15 @@
 # Task records
 
+## Walkthrough
+
+1. Create a draft using the supervisor's `task_create` MCP tool or `POST /tasks?caller_id=OWNER_TERMINAL_ID`, with a title, expected output, and directory within the caller terminal's directory.
+2. As the owner, approve the frozen completion check with `POST /tasks/TASK_ID/approve?caller_id=OWNER_TERMINAL_ID` and a JSON `check`; a supervisor agent uses this HTTP route with its live terminal ID because there is no approval MCP tool. A separate same-user host process can instead use `cao task approve TASK_ID --check '{"kind":"artifact_present@1","path":"out"}'`.
+3. Once ready (and dependencies done), call `assign` with `task_id=TASK_ID` to link a worker; this requires the owner's `caller_id`.
+4. The worker reports `working`, `blocked`, `needs_input` or `reported_done` through `task_report_status` or `POST /tasks/TASK_ID/status?caller_id=WORKER_TERMINAL_ID`.
+5. The owner or assignee may explicitly run `POST /tasks/TASK_ID/evaluate?caller_id=OWNER_TERMINAL_ID`; `reported_done` also evaluates automatically. The worker's report alone never proves completion.
+6. If the check is `person_accepted@1`, a same-user process may use `cao task accept TASK_ID` before evaluation; acceptance alone does not evaluate or mark done.
+7. Check `task_get` or `GET /tasks/TASK_ID` for `done`, reached only when evaluation passes on an assigned task.
+
 Tasks are disabled by default. Set `tasks.enabled` to the JSON boolean `true` in
 `settings.json` and restart the MCP server to expose task tools. When disabled,
 the existing MCP descriptions and resolved configuration do not change; `/tasks`
@@ -61,6 +71,8 @@ an adversarial local caller can claim another live terminal's ID. History also
 records `task.dependencies_changed`, `task.released` and `task.accepted`.
 An orphaned assignment left by a failed release is retried at the next server start;
 assignments with a live terminal remain assigned.
+There is no retention or pruning of task records yet; `GET /tasks` and
+`cao task list` return an unbounded list without pagination.
 Worker-offered evidence references are stored as SHA-256 and size metadata,
 not as raw worker text.
 

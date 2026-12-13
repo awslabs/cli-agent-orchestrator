@@ -5694,7 +5694,9 @@ async def create_terminal_in_session(
             return result
         except Exception:
             if (
-                existing is None
+                body
+                and body.task_id
+                and existing is None
                 and not lookup_only
                 and not terminal_service.last_create_was_replay()
             ):
@@ -13372,6 +13374,8 @@ def create_task_record(
         if not terminal_root:
             raise ValueError("caller terminal has no working directory")
         root = os.path.realpath(terminal_root)
+        if root in {os.path.sep, os.path.realpath(os.path.expanduser("~"))}:
+            raise ValueError("unbounded caller directory")
         candidate = os.path.realpath(body.working_directory)
         if candidate == root:
             checked = root

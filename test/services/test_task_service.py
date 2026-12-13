@@ -49,6 +49,34 @@ def draft(task_home, depends_on=None):
     )
 
 
+def test_list_tasks_reads_once_and_preserves_serialised_rows(task_home, monkeypatch):
+    first = draft(task_home)
+    second = draft(task_home, [first["id"]])
+    expected = [task_service.get(second["id"]), task_service.get(first["id"])]
+    original_db = task_service._db
+    statements = []
+
+    from contextlib import contextmanager
+
+    @contextmanager
+    def tracing_db(*args, **kwargs):
+        with original_db(*args, **kwargs) as connection:
+            connection.set_trace_callback(statements.append)
+            yield connection
+
+    monkeypatch.setattr(task_service, "_db", tracing_db)
+    assert task_service.list_tasks() == expected
+    assert len([statement for statement in statements if statement.startswith("SELECT")]) == 1
+
+
+def test_unknown_dependency_is_distinct_from_missing_task(task_home):
+    with pytest.raises(ValueError, match="^unknown dependency$"):
+        draft(task_home, ["missing"])
+    existing = draft(task_home)
+    with pytest.raises(ValueError, match="^unknown dependency$"):
+        task_service.change_dependencies(existing["id"], actor="owner", depends_on=["missing"])
+
+
 def task_in_state(task_home, state):
     parent = draft(task_home) if state == "waiting" else None
     task = draft(task_home, depends_on=[parent["id"]] if parent else None)
