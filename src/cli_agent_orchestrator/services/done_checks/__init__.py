@@ -25,9 +25,13 @@ def _contained(path: str, working_directory: Path) -> Path:
         raise ValueError("artifact path must be relative")
     root = os.path.realpath(working_directory)
     candidate = os.path.realpath(os.path.join(root, path))
-    if not (candidate == root or candidate.startswith(root + os.sep)):
+    if candidate == root:
+        checked = root
+    elif candidate.startswith(root + os.sep):
+        checked = candidate
+    else:
         raise ValueError("artifact path escapes working directory")
-    return Path(candidate)
+    return Path(checked)
 
 
 def validate_check(spec: dict, working_directory: str | Path) -> str:

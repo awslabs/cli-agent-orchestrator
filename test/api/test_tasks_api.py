@@ -607,6 +607,33 @@ def test_http_task_create_accepts_a_directory_within_caller_root(tmp_path, monke
     assert task_service.get(response.json()["id"])["working_directory"] == str(child)
 
 
+def test_http_task_create_accepts_caller_root_and_stores_normalised_path(tmp_path, monkeypatch):
+    from cli_agent_orchestrator.services import task_service
+
+    monkeypatch.setattr(constants, "DATABASE_FILE", tmp_path / "tasks.db")
+    task_service.migrate()
+    worker_root = tmp_path / "worker"
+    worker_root.mkdir()
+    monkeypatch.setattr(settings_service, "is_tasks_enabled", lambda: True)
+    monkeypatch.setattr(
+        main,
+        "get_terminal_metadata",
+        lambda terminal_id: {"id": terminal_id, "working_directory": str(worker_root)},
+    )
+
+    response = TestClient(main.app, base_url="http://localhost").post(
+        "/tasks?caller_id=owner",
+        json={
+            "title": "work",
+            "expected_output": "result",
+            "working_directory": str(worker_root) + "/.",
+        },
+    )
+    assert response.status_code == 201, response.text
+    assert response.json()["working_directory"] == str(worker_root)
+    assert task_service.get(response.json()["id"])["working_directory"] == str(worker_root)
+
+
 def test_host_cli_acceptance_is_advisory_without_auth(tmp_path, monkeypatch):
     from cli_agent_orchestrator.cli.commands import task as task_cli
     from cli_agent_orchestrator.services import task_service

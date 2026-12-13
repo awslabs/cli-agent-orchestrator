@@ -13359,9 +13359,13 @@ def create_task_record(
             raise ValueError("caller terminal has no working directory")
         root = os.path.realpath(terminal_root)
         candidate = os.path.realpath(body.working_directory)
-        if not (candidate == root or candidate.startswith(root + os.sep)):
+        if candidate == root:
+            checked = root
+        elif candidate.startswith(root + os.sep):
+            checked = candidate
+        else:
             raise ValueError("task directory outside caller directory")
-        if not os.path.isdir(candidate):
+        if not os.path.isdir(checked):
             raise ValueError("task directory does not exist")
     except (ValueError, OSError) as exc:
         raise HTTPException(
@@ -13370,7 +13374,7 @@ def create_task_record(
         ) from exc
     return _task_action(
         lambda: task_service.create(
-            **{**body.model_dump(), "working_directory": candidate}, actor=actor
+            **{**body.model_dump(), "working_directory": checked}, actor=actor
         )
     )
 
