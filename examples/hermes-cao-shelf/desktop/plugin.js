@@ -1,0 +1,478 @@
+// CAO Shelf page for the Hermes desktop.
+// Loaded uncompiled from ~/.hermes/desktop-plugins/cao-shelf/plugin.js, so this
+// file is plain JavaScript (jsx() calls, no JSX syntax). It polls the plugin
+// API, which polls cao-server.
+
+import { Badge, Button, Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, EmptyState, Input, ROUTES_AREA, SIDEBAR_NAV_AREA, StatusDot, Textarea } from '@hermes/plugin-sdk'
+import { useEffect, useState } from 'react'
+import { jsx, jsxs } from 'react/jsx-runtime'
+
+const TIERS = [
+  ['needs_you', 'Needs you'],
+  ['live', 'Live'],
+  ['parked', 'Parked'],
+  ['stale', 'Stale']
+]
+
+const TONE = {
+  processing: 'good',
+  waiting_user_answer: 'warn',
+  error: 'bad',
+  completed: 'muted',
+  idle: 'muted',
+  unknown: 'muted'
+}
+
+let pluginCtx = null
+
+function rest(path, options) {
+  return pluginCtx.rest(path, options)
+}
+
+function messageOf(err) {
+  if (err && err.error && err.error.message) return err.error.message
+  if (err && err.message) return String(err.message)
+  return String(err)
+}
+
+function keyOf() {
+  const bytes = new Uint8Array(16)
+  crypto.getRandomValues(bytes)
+  return Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('')
+}
+
+function ShelfPage() {
+  const [shelf, setShelf] = useState(null)
+  const [loadError, setLoadError] = useState('')
+  const [showStale, setShowStale] = useState(false)
+  const [notice, setNotice] = useState('')
+  const [startOpen, setStartOpen] = useState(false)
+
+  useEffect(() => {
+    let gone = false
+    const load = () => {
+      rest('/shelf')
+        .then(data => {
+          if (gone) return
+          setShelf(data)
+          setLoadError('')
+        })
+        .catch(err => {
+          if (!gone) setLoadError(messageOf(err))
+        })
+    }
+    load()
+    const stop = pluginCtx.setInterval(load, 5000)
+    return () => {
+      gone = true
+      stop()
+    }
+  }, [])
+
+  const sessions = (shelf && shelf.sessions) || []
+  const visible = sessions.filter(s => showStale || s.tier !== 'stale')
+  const cao = (shelf && shelf.cao) || {}
+
+  return jsxs('div', {
+    className: 'flex h-full flex-col gap-3 overflow-auto p-4 text-sm text-(--ui-text-primary)',
+    children: [
+      jsxs('div', {
+        className: 'flex items-center justify-between gap-2',
+        children: [
+          jsxs('div', {
+            children: [
+              jsx('div', { className: 'text-base font-medium', children: 'CAO Shelf' }),
+              jsx('div', {
+                className: 'text-(--ui-text-tertiary)',
+                children: cao.reachable
+                  ? `${cao.base_url} · ${cao.version || 'CAO'}`
+                  : `CAO unreachable${cao.error ? `: ${cao.error.message}` : ''}`
+              })
+            ]
+          }),
+          jsxs('div', {
+            className: 'flex items-center gap-2',
+            children: [
+              jsx(Button, {
+                variant: 'outline',
+                size: 'sm',
+                onClick: () => setShowStale(v => !v),
+                children: showStale ? 'Hide stale' : 'Show stale'
+              }),
+              jsx(Button, { size: 'sm', onClick: () => setStartOpen(true), children: 'Start session' })
+            ]
+          })
+        ]
+      }),
+      shelf && shelf.stale_snapshot
+        ? jsx('div', {
+            className: 'text-(--ui-text-secondary)',
+            children: 'Showing the last read. CAO is not answering.'
+          })
+        : null,
+      loadError ? jsx('div', { className: 'text-destructive', children: loadError }) : null,
+      notice ? jsx('div', { className: 'text-(--ui-text-secondary)', children: notice }) : null,
+      shelf && shelf.counts
+        ? jsx('div', {
+            className: 'text-(--ui-text-tertiary)',
+            children: TIERS.map(([id, label]) => `${label} ${(shelf.counts.by_tier && shelf.counts.by_tier[id]) || 0}`).join(' · ')
+          })
+        : null,
+      !shelf
+        ? jsx(EmptyState, { title: 'Reading CAO…' })
+        : visible.length === 0
+          ? jsx(EmptyState, {
+              title: 'No sessions',
+              description: 'Start one here, or launch one with cao. Stale sessions are hidden.'
+            })
+          : TIERS.filter(([id]) => showStale || id !== 'stale').map(([id, label]) => {
+              const rows = visible.filter(s => s.tier === id)
+              if (!rows.length) return null
+              return jsxs('section', {
+                className: 'flex flex-col gap-2',
+                children: [
+                  jsx('div', { className: 'text-xs font-medium text-(--ui-text-tertiary)', children: label }),
+                  ...rows.map(session =>
+                    jsx(SessionCard, { session, onNotice: setNotice }, session.name)
+                  )
+                ]
+              }, id)
+            }),
+      startOpen
+        ? jsx(StartDialog, { onClose: () => setStartOpen(false), onNotice: setNotice })
+        : null
+    ]
+  })
+}
+
+function SessionCard({ session, onNotice }) {
+  const [text, setText] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [plan, setPlan] = useState(null)
+  const conductor = session.conductor
+  const waiting = [conductor, ...(session.helpers || [])].filter(
+    t => t && t.status === 'waiting_user_answer'
+  )
+
+  const ask = () => {
+    if (!conductor || !text.trim()) return
+    setBusy(true)
+    rest(`/sessions/${encodeURIComponent(session.name)}/ask`, {
+      method: 'POST',
+      body: { message: text.trim(), conductor_id: conductor.id }
+    })
+      .then(res => {
+        if (res && res.error) throw res
+        onNotice(`${session.name}: ${res.delivery || 'sent'}`)
+        setText('')
+      })
+      .catch(err => onNotice(messageOf(err)))
+      .finally(() => setBusy(false))
+  }
+
+  const stop = () => {
+    setBusy(true)
+    rest('/stop/plan', { method: 'POST', body: { scope: 'named', sessions: [session.name] } })
+      .then(res => {
+        if (res && res.error) throw res
+        setPlan(res)
+      })
+      .catch(err => onNotice(messageOf(err)))
+      .finally(() => setBusy(false))
+  }
+
+  return jsxs('div', {
+    className: 'flex flex-col gap-2 rounded-[4px] p-3 shadow-[inset_0_0_0_1px_var(--ui-stroke-secondary)]',
+    children: [
+      jsxs('div', {
+        className: 'flex items-center justify-between gap-2',
+        children: [
+          jsxs('div', {
+            className: 'flex items-center gap-2',
+            children: [
+              jsx(StatusDot, { tone: TONE[conductor && conductor.status] || 'muted' }),
+              jsx('span', { className: 'font-medium', children: session.name }),
+              session.conductor_missing ? jsx(Badge, { variant: 'destructive', children: 'no conductor' }) : null,
+              conductor
+                ? jsx('span', {
+                    className: 'text-(--ui-text-tertiary)',
+                    children: `${conductor.profile || ''} · ${conductor.status}`
+                  })
+                : null
+            ]
+          }),
+          jsx(Button, { variant: 'destructiveOutline', size: 'xs', disabled: busy, onClick: stop, children: 'Stop…' })
+        ]
+      }),
+      (session.helpers || []).length
+        ? jsx('div', {
+            className: 'flex flex-wrap gap-1',
+            children: session.helpers.slice(0, 5).map(h =>
+              jsxs(Badge, {
+                variant: h.orphan ? 'destructive' : h.status === 'waiting_user_answer' ? 'warn' : 'muted',
+                children: [
+                  h.orphan ? 'orphan ' : '',
+                  h.label || h.id,
+                  ' ',
+                  h.status
+                ]
+              }, h.id)
+            )
+          })
+        : null,
+      conductor && !session.conductor_missing
+        ? jsxs('div', {
+            className: 'flex gap-2',
+            children: [
+              jsx(Input, {
+                value: text,
+                placeholder: 'Ask the conductor',
+                onChange: e => setText(e.target.value)
+              }),
+              jsx(Button, { size: 'sm', disabled: busy || !text.trim(), onClick: ask, children: 'Ask' })
+            ]
+          })
+        : null,
+      ...waiting.map(t => jsx(AnswerBox, { terminal: t, onNotice }, t.id)),
+      plan ? jsx(StopDialog, { session, plan, onClose: () => setPlan(null), onNotice }) : null
+    ]
+  })
+}
+
+function AnswerBox({ terminal, onNotice }) {
+  const [prompt, setPrompt] = useState(null)
+  const [answer, setAnswer] = useState('')
+  const [busy, setBusy] = useState(false)
+
+  useEffect(() => {
+    let gone = false
+    rest(`/terminals/${terminal.id}/prompt`)
+      .then(data => {
+        if (!gone) setPrompt(data && data.error ? null : data)
+      })
+      .catch(() => {})
+    return () => {
+      gone = true
+    }
+  }, [terminal.id])
+
+  const send = value => {
+    const text = (value || answer).trim()
+    if (!text) return
+    setBusy(true)
+    rest(`/terminals/${terminal.id}/answer`, {
+      method: 'POST',
+      body: { answer: text, expect_status: 'waiting_user_answer' }
+    })
+      .then(res => {
+        if (res && res.error) throw res
+        onNotice(`${terminal.label || terminal.id}: answered`)
+        setAnswer('')
+      })
+      .catch(err => onNotice(messageOf(err)))
+      .finally(() => setBusy(false))
+  }
+
+  const tail = (prompt && prompt.tail) || []
+  const suggested = (prompt && prompt.suggested) || []
+  return jsxs('div', {
+    className: 'flex flex-col gap-1',
+    children: [
+      jsx('div', {
+        className: 'text-(--ui-text-secondary)',
+        children: tail.length ? tail[tail.length - 1] : `${terminal.label || terminal.id} is waiting`
+      }),
+      suggested.length
+        ? jsx('div', {
+            className: 'flex gap-1',
+            children: suggested.map(s =>
+              jsx(Button, { key: s, variant: 'chip', size: 'xs', disabled: busy, onClick: () => send(s), children: s }, s)
+            )
+          })
+        : null,
+      jsxs('div', {
+        className: 'flex gap-2',
+        children: [
+          jsx(Input, { value: answer, placeholder: 'Answer', onChange: e => setAnswer(e.target.value) }),
+          jsx(Button, { size: 'sm', disabled: busy || !answer.trim(), onClick: () => send(), children: 'Answer' })
+        ]
+      })
+    ]
+  })
+}
+
+function StopDialog({ session, plan, onClose, onNotice }) {
+  const row = (plan.sessions || []).find(s => s.name === session.name)
+  const [busy, setBusy] = useState(false)
+  const confirm = () => {
+    if (!row) return
+    setBusy(true)
+    rest('/stop/execute', {
+      method: 'POST',
+      body: {
+        plan_id: plan.plan_id,
+        sessions: [
+          {
+            name: row.name,
+            last_active: row.last_active,
+            acknowledge_working: Boolean(row.working)
+          }
+        ]
+      }
+    })
+      .then(res => {
+        if (res && res.error) throw res
+        const one = (res.results || [])[0]
+        onNotice(`${session.name}: ${(one && one.outcome) || 'done'}`)
+        onClose()
+      })
+      .catch(err => onNotice(messageOf(err)))
+      .finally(() => setBusy(false))
+  }
+  const terminals = (row && row.terminals) || []
+  return jsx(Dialog, {
+    open: true,
+    onOpenChange: open => {
+      if (!open && !busy) onClose()
+    },
+    children: jsxs(DialogContent, {
+      children: [
+        jsxs(DialogHeader, {
+          children: [
+            jsx(DialogTitle, { children: `Stop ${session.name}?` }),
+            jsx(DialogDescription, {
+              children: row && row.working
+                ? 'This session is working or waiting for an answer. Stopping ends it in CAO.'
+                : 'Stopping ends this session and its terminals in CAO.'
+            })
+          ]
+        }),
+        jsx('div', {
+          className: 'text-(--ui-text-secondary)',
+          children: terminals.map(t => `${t.role} ${t.label || t.id} (${t.status})`).join(', ') || 'No terminals listed.'
+        }),
+        jsxs(DialogFooter, {
+          children: [
+            jsx(Button, { variant: 'outline', disabled: busy, onClick: onClose, children: 'Cancel' }),
+            jsx(Button, { variant: 'destructive', disabled: busy || !row, onClick: confirm, children: 'Stop session' })
+          ]
+        })
+      ]
+    })
+  })
+}
+
+function StartDialog({ onClose, onNotice }) {
+  const [profiles, setProfiles] = useState([])
+  const [profile, setProfile] = useState('')
+  const [directory, setDirectory] = useState('')
+  const [name, setName] = useState('')
+  const [message, setMessage] = useState('')
+  const [idem, setIdem] = useState(keyOf)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+
+  useEffect(() => {
+    rest('/profiles')
+      .then(data => {
+        const rows = (data && data.profiles) || []
+        setProfiles(rows)
+        if (rows[0]) setProfile(rows[0].name)
+      })
+      .catch(err => setError(messageOf(err)))
+  }, [])
+
+  const start = () => {
+    setBusy(true)
+    setError('')
+    const body = {
+      idempotency_key: idem,
+      agent_profile: profile,
+      working_directory: directory.trim()
+    }
+    if (name.trim()) body.name = name.trim()
+    if (message.trim()) body.message = message.trim()
+    rest('/sessions', { method: 'POST', body })
+      .then(res => {
+        if (res && res.error) throw res
+        onNotice(`Started ${res.name || res.session_name || 'session'}`)
+        onClose()
+      })
+      .catch(err => setError(messageOf(err)))
+      .finally(() => setBusy(false))
+  }
+
+  return jsx(Dialog, {
+    open: true,
+    onOpenChange: open => {
+      if (!open && !busy) onClose()
+    },
+    children: jsxs(DialogContent, {
+      children: [
+        jsxs(DialogHeader, {
+          children: [
+            jsx(DialogTitle, { children: 'Start session' }),
+            jsx(DialogDescription, { children: 'Launches one CAO session. Nothing is sent until you press Start.' })
+          ]
+        }),
+        jsx('label', {
+          className: 'flex flex-col gap-1',
+          children: [
+            'Profile',
+            jsx('select', {
+              className: 'bg-transparent p-1 text-(--ui-text-primary)',
+              value: profile,
+              onChange: e => setProfile(e.target.value),
+              children: profiles.map(p => jsx('option', { value: p.name, children: p.name }, p.name))
+            })
+          ]
+        }),
+        jsx(Input, {
+          value: directory,
+          placeholder: 'Working directory',
+          onChange: e => setDirectory(e.target.value)
+        }),
+        jsx(Input, {
+          value: name,
+          placeholder: 'Name (optional)',
+          onChange: e => setName(e.target.value)
+        }),
+        jsx(Textarea, {
+          value: message,
+          placeholder: 'First message (optional)',
+          onChange: e => setMessage(e.target.value)
+        }),
+        error ? jsx('div', { className: 'text-destructive', children: error }) : null,
+        jsxs(DialogFooter, {
+          children: [
+            jsx(Button, { variant: 'outline', disabled: busy, onClick: onClose, children: 'Cancel' }),
+            jsx(Button, {
+              disabled: busy || !profile || !directory.trim(),
+              onClick: start,
+              children: 'Start'
+            })
+          ]
+        })
+      ]
+    })
+  })
+}
+
+export default {
+  id: 'cao-shelf',
+  name: 'CAO Shelf',
+  register(ctx) {
+    pluginCtx = ctx
+    ctx.register({
+      id: 'page',
+      area: ROUTES_AREA,
+      data: { path: '/cao-shelf' },
+      render: () => jsx(ShelfPage, {})
+    })
+    ctx.register({
+      id: 'nav',
+      area: SIDEBAR_NAV_AREA,
+      data: { path: '/cao-shelf', label: 'CAO Shelf', codicon: 'layers' }
+    })
+  }
+}
