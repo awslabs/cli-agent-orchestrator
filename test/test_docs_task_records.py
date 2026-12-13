@@ -29,6 +29,7 @@ def test_task_docs_name_held_exit_and_acceptance_evaluation():
     assert "held task can only be cancelled" in text
     assert "acceptance does not evaluate" in text
     assert "POST /tasks/{task_id}/evaluate" in tasks
+    assert "POST /tasks/TASK_ID/evaluate?caller_id=OWNER_TERMINAL_ID" in tasks
     assert "reported_done" in tasks
 
 

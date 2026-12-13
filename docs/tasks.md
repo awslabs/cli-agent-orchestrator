@@ -36,9 +36,10 @@ escapes are refused. `person_accepted@1` takes `who` and a short `ask`, and
 passes only after the CLI command `cao task accept TASK_ID` records that local
 account. Acceptance does not evaluate the task: the assigned worker must report
 `reported_done` or the owner or assignee must call
-`POST /tasks/{task_id}/evaluate?caller_id=ID` (for example, after
-`cao task accept TASK_ID`) to run the frozen check. With auth off this is
-explicitly `advisory`, not a secure human
+`POST /tasks/{task_id}/evaluate?caller_id=ID` to run the frozen check. For
+example, after `cao task accept TASK_ID`, the owner can send
+`POST /tasks/TASK_ID/evaluate?caller_id=OWNER_TERMINAL_ID` to recheck it.
+With auth off this is explicitly `advisory`, not a secure human
 identity assertion. There is no HTTP route or MCP tool for acceptance, but any
 process of the same OS user, including an agent, can call the CLI; `who` comes
 from the OS account. CLI `approve`, `hold` and `cancel` bypass the owner rule for

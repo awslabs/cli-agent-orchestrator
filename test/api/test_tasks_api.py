@@ -1,5 +1,6 @@
 """Task HTTP routes cannot create done states or impersonate an assignee."""
 
+import asyncio
 import inspect
 import json
 import re
@@ -292,7 +293,16 @@ def test_http_evaluate_rejects_third_terminal_without_history(tmp_path, monkeypa
 
 
 @pytest.mark.parametrize(
-    "scenario", ["replay", "failed-link", "runtime-link", "disabled-before-create", "non-owner"]
+    "scenario",
+    [
+        "replay",
+        "failed-link",
+        "runtime-link",
+        "sqlite-link",
+        "offloaded-db",
+        "disabled-before-create",
+        "non-owner",
+    ],
 )
 def test_real_assign_route_replays_and_reclaims_failed_keyed_create(
     tmp_path, monkeypatch, scenario
@@ -340,6 +350,26 @@ def test_real_assign_route_replays_and_reclaims_failed_keyed_create(
             raise RuntimeError("link unavailable")
 
         monkeypatch.setattr(task_service, "assign", fail_link)
+    elif scenario == "sqlite-link":
+        monkeypatch.setattr(
+            task_service, "assign", Mock(side_effect=sqlite3.OperationalError("database busy"))
+        )
+    elif scenario == "offloaded-db":
+        original_get = task_service.get
+        original_assign = task_service.assign
+
+        def require_worker_thread(operation):
+            def guarded(*args, **kwargs):
+                try:
+                    asyncio.get_running_loop()
+                except RuntimeError:
+                    return operation(*args, **kwargs)
+                raise AssertionError("synchronous task DB work ran on the event loop")
+
+            return guarded
+
+        monkeypatch.setattr(task_service, "get", require_worker_thread(original_get))
+        monkeypatch.setattr(task_service, "assign", require_worker_thread(original_assign))
     elif scenario == "disabled-before-create":
         enabled_checks = iter([True, False])
         monkeypatch.setattr(settings_service, "is_tasks_enabled", lambda: next(enabled_checks))
@@ -363,13 +393,17 @@ def test_real_assign_route_replays_and_reclaims_failed_keyed_create(
     elif scenario == "failed-link":
         assert response.status_code == 409, response.text
         delete.assert_called_once()
-    elif scenario == "runtime-link":
+    elif scenario in {"runtime-link", "sqlite-link"}:
         assert response.status_code == 500, response.text
         create.assert_awaited_once()
         delete.assert_called_once()
     elif scenario == "disabled-before-create":
         assert response.status_code == 404, response.text
         create.assert_not_awaited()
+        delete.assert_not_called()
+    elif scenario == "offloaded-db":
+        assert response.status_code == 201, response.text
+        create.assert_awaited_once()
         delete.assert_not_called()
     else:
         assert response.status_code == 403, response.text

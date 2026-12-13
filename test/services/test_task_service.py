@@ -4,8 +4,10 @@ import sqlite3
 from itertools import product
 
 import pytest
+from pydantic import ValidationError
 
 from cli_agent_orchestrator import constants
+from cli_agent_orchestrator.models.task import TaskInput, WorkerReport
 from cli_agent_orchestrator.services import task_service
 from cli_agent_orchestrator.utils.sqlite_connection import closing_transaction
 
@@ -63,6 +65,66 @@ def task_in_state(task_home, state):
         task_service.cancel(task["id"], actor="owner")
     assert task_service.get(task["id"])["state"] == state
     return task["id"]
+
+
+@pytest.mark.parametrize(
+    "correlation",
+    [{"other": "run"}, {"run_id": "has space"}, {"session": "x" * 129}],
+)
+def test_task_input_refuses_invalid_correlation(task_home, correlation):
+    with pytest.raises(ValidationError, match="correlation accepts only short"):
+        TaskInput(
+            title="work",
+            expected_output="result",
+            working_directory=str(task_home),
+            correlation=correlation,
+        )
+
+
+def test_worker_report_refuses_more_than_sixteen_evidence_references():
+    with pytest.raises(ValidationError):
+        WorkerReport(worker_status="working", evidence=["ref"] * 17)
+
+
+def test_worker_report_refuses_a_long_evidence_reference_without_changing_task(task_home):
+    task_id = task_in_state(task_home, "assigned")
+    before = task_service.get(task_id)
+    with closing_transaction(sqlite3.connect(constants.DATABASE_FILE)) as connection:
+        event_count = connection.execute(
+            "SELECT count(*) FROM task_events WHERE task_id=?", (task_id,)
+        ).fetchone()[0]
+    with pytest.raises(ValueError, match="evidence references must be short"):
+        task_service.report_status(
+            task_id, actor="worker", worker_status="working", evidence=["r" * 201]
+        )
+    assert task_service.get(task_id) == before
+    with closing_transaction(sqlite3.connect(constants.DATABASE_FILE)) as connection:
+        assert (
+            connection.execute(
+                "SELECT count(*) FROM task_events WHERE task_id=?", (task_id,)
+            ).fetchone()[0]
+            == event_count
+        )
+
+
+@pytest.mark.parametrize("state", ["draft", "held", "done", "cancelled"])
+def test_accept_refuses_closed_states_without_changing_row_or_history(task_home, state):
+    task_id = task_in_state(task_home, state)
+    before = task_service.get(task_id)
+    with closing_transaction(sqlite3.connect(constants.DATABASE_FILE)) as connection:
+        event_count = connection.execute(
+            "SELECT count(*) FROM task_events WHERE task_id=?", (task_id,)
+        ).fetchone()[0]
+    with pytest.raises(ValueError, match="task not open for acceptance"):
+        task_service.accept(task_id, actor="owner", channel="cli")
+    assert task_service.get(task_id) == before
+    with closing_transaction(sqlite3.connect(constants.DATABASE_FILE)) as connection:
+        assert (
+            connection.execute(
+                "SELECT count(*) FROM task_events WHERE task_id=?", (task_id,)
+            ).fetchone()[0]
+            == event_count
+        )
 
 
 @pytest.mark.parametrize("from_state,to_state", list(product(ALL_STATES, repeat=2)))

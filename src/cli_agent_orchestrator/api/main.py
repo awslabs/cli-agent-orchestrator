@@ -5620,7 +5620,7 @@ async def create_terminal_in_session(
             if not is_tasks_enabled():
                 raise HTTPException(status_code=404, detail="tasks disabled")
             try:
-                current_task = task_service.get(body.task_id)
+                current_task = await asyncio.to_thread(task_service.get, body.task_id)
                 if current_task["owner"] != str(caller_id):
                     raise PermissionError("only the task owner may assign a worker")
                 if current_task["state"] != "ready" and not (
@@ -5659,7 +5659,7 @@ async def create_terminal_in_session(
         try:
             if body and body.task_id:
                 try:
-                    linked_task = task_service.get(body.task_id)
+                    linked_task = await asyncio.to_thread(task_service.get, body.task_id)
                     if linked_task["state"] == "assigned" and linked_task["assignee"] == str(
                         result.id
                     ):
@@ -5667,8 +5667,11 @@ async def create_terminal_in_session(
                     elif current_task["state"] == "assigned":
                         raise ValueError("idempotency key does not match the assigned worker")
                     else:
-                        task_service.assign(
-                            body.task_id, actor=str(caller_id), assignee=str(result.id)
+                        await asyncio.to_thread(
+                            task_service.assign,
+                            body.task_id,
+                            actor=str(caller_id),
+                            assignee=str(result.id),
                         )
                 except (ValueError, KeyError, PermissionError) as exc:
                     raise HTTPException(status_code=409, detail=str(exc)) from exc
