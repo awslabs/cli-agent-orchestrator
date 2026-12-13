@@ -940,6 +940,7 @@ class TestHandoffSlowCreateSurfacesTerminalId:
         thread.start()
 
         monkeypatch.setattr(orchestration, "API_BASE_URL", f"http://127.0.0.1:{port}")
+        monkeypatch.setenv("NO_PROXY", "127.0.0.1")
         monkeypatch.setattr(orchestration, "synchronous_create_timeout", lambda *_a, **_k: 3.0)
         # Unset, so handoff takes the new-session POST /sessions branch, the only
         # one the stand-in server implements.
@@ -1038,6 +1039,7 @@ class TestHandoffCreateTimeoutRecovery:
         monkeypatch.setattr(
             orchestration, "API_BASE_URL", f"http://127.0.0.1:{server.server_address[1]}"
         )
+        monkeypatch.setenv("NO_PROXY", "127.0.0.1")
         # The first attempt always times out (init takes 1.2s > 1.0s). The replay
         # starts at ~1.0s and is held only until init settles at ~1.2s, so it
         # uses ~0.2s of its own 1.0s budget: ample headroom on a loaded runner.

@@ -9,9 +9,11 @@ Verifies:
 
 import asyncio
 from unittest.mock import MagicMock, patch
+from urllib.parse import urlsplit
 
 import requests
 
+from cli_agent_orchestrator.constants import API_BASE_URL
 from cli_agent_orchestrator.mcp_server.server import get_handoff_result
 from cli_agent_orchestrator.utils.orchestration import HandoffContext, _handoff_impl
 
@@ -229,6 +231,7 @@ class TestGetHandoffResultAuthAndPlacement:
         pending-handoff message tells the agent to call this tool with
         ``target_host``, so a scoped run-step must not be followed by an
         unscoped result fetch."""
+        remote_base = f"http://worker-7:{urlsplit(API_BASE_URL).port}"
         with (
             patch("cli_agent_orchestrator.mcp_server.server.requests.get") as mock_get,
             patch(
@@ -237,21 +240,22 @@ class TestGetHandoffResultAuthAndPlacement:
             ),
         ):
             self._ok_get(mock_get)
-            result = get_handoff_result(self.JOB, target_host="worker-7")
+            result = get_handoff_result(self.JOB, target_host=remote_base)
 
         assert result["success"] is True
-        assert mock_get.call_args[0][0] == f"http://worker-7:9889/handoff-results/{self.JOB}"
+        assert mock_get.call_args[0][0] == f"{remote_base}/handoff-results/{self.JOB}"
         assert mock_get.call_args.kwargs["headers"] is None
 
     def test_remote_retrieval_targets_the_node_that_ran_the_step(self):
         """handoff(target_host=...) persists the row in THAT node's database, so
         querying the supervisor's own base URL is a false not-found."""
+        remote_base = f"http://worker-7:{urlsplit(API_BASE_URL).port}"
         with patch("cli_agent_orchestrator.mcp_server.server.requests.get") as mock_get:
             self._ok_get(mock_get)
-            result = get_handoff_result(self.JOB, target_host="worker-7")
+            result = get_handoff_result(self.JOB, target_host=remote_base)
 
         assert result["success"] is True
-        assert mock_get.call_args[0][0] == f"http://worker-7:9889/handoff-results/{self.JOB}"
+        assert mock_get.call_args[0][0] == f"{remote_base}/handoff-results/{self.JOB}"
         # A black-holed remote node must fail on CONNECT, not burn the read budget.
         assert isinstance(mock_get.call_args.kwargs["timeout"], tuple)
 
