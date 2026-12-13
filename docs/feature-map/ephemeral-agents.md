@@ -87,9 +87,11 @@ The isolated check passed with a fresh test HOME and CAO_HOME_DIR:
 ## What usually lies
 
 - **Symptom:** The helper prompt omits family-sharing guidance. **Cause:**
-  `CAO_MEMORY_API_URL` points at a remote memory owner, so this server cannot
-  promise local family sharing. **Fix:** Check the memory owner's registry and
-  setting rather than assuming the local helper spec controls remote scope.
+  Memory or role families are disabled, or `CAO_MEMORY_API_URL` points at a
+  remote memory owner, so this server cannot promise local family sharing.
+  **Fix:** Enable memory and role families for local guidance; with remote
+  memory, check the memory owner's registry and setting instead of assuming
+  the local helper spec controls remote scope.
 
 - **Symptom:** a delegated child can create despite the default. **Cause:** only its
   own terminal ID is checked against the live run registry, not inherited environment

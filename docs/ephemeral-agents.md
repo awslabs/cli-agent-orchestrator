@@ -408,7 +408,8 @@ such as `builder`, `fixer`, `reviewer`, `publisher`, `researcher`, `probe`, and
 `installer` are useful, but the list is open. With `memory.role_family.enabled`
 (off by default), local helpers share agent-scope lessons with later helpers
 of the same family. Without a family, the purpose is the fallback. Two lines
-in the generated profile prompt explain this to the helper. While the setting
+in the generated profile prompt explain this to the helper only when memory is
+enabled and no remote memory owner is configured. While the setting
 is off, the declared family is retained in the spec but does not alter scope
 or prompt bytes. See [memory scopes](memory.md#memory-scopes) for installed
 profile isolation, collision protection, and remote limitations.
@@ -522,8 +523,9 @@ blocking handoff does not forward an early-path idempotency key.
 
 Claude Code enforces the recorded native-tool list through `--disallowedTools`. Its prompt
 contains the creator preamble, the honesty fence, and the brief. With
-`memory.role_family.enabled`, two memory-family lines appear between the fence and the
-brief marker. Its generated MCP config
+`memory.role_family.enabled`, memory enabled, and no remote memory owner configured,
+two memory-family lines appear between the fence and the brief marker. Its generated
+MCP config
 contains only the CAO server. On top of what the list cuts, and of
 [the Claude Code built-ins CAO always removes](tool-restrictions.md#claude-code-built-ins-cao-always-removes),
 a Claude Code helper's `--disallowedTools` always names `Agent`, `Task`, `Monitor`, `Skill`,

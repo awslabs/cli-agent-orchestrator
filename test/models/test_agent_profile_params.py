@@ -29,6 +29,7 @@ _MODEL_LOGGER = "cli_agent_orchestrator.models.agent_profile"
 
 @pytest.mark.parametrize("memory_text", ["project", "{enabled: true}", "{family: builder}"])
 def test_unknown_memory_frontmatter_is_ignored_but_strict_validation_rejects(memory_text):
+    # Pins existing profile parsing and strict validation; this PR does not change them.
     text = f"---\nname: orders-agent\ndescription: Reads orders\nmemory: {memory_text}\n---\nBody"
     profile = parse_agent_profile_text(text, "orders-agent")
     assert "memory" not in profile.model_fields_set

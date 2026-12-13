@@ -132,6 +132,7 @@ def test_helper_cannot_write_installed_profile_scope(create_store, monkeypatch, 
 
 
 def test_declared_installed_family_is_ignored_and_schema_rejects_it(create_store):
+    # Pins existing installed-profile parsing and validation alongside new helper-only scope.
     create_store[4]["memory"] = {"role_family": {"enabled": True}}
     (create_store[3] / "opted.md").write_text(
         "---\nname: opted\nmemory:\n  family: builder\n---\nBuilder", encoding="utf-8"
@@ -247,6 +248,7 @@ def test_config_get_and_list_role_family(create_store):
 
 
 def test_unknown_profile_memory_key_is_rejected():
+    # Pins existing strict profile validation; this PR does not change it.
     assert any(
         finding.severity == "error"
         for finding in validate_frontmatter(
@@ -312,6 +314,23 @@ def test_collected_helper_retains_family_for_lessons(create_store, monkeypatch, 
         note.key
         for note in asyncio.run(service.recall(scope="agent", terminal_context=_context(helper)))
     ] == ["builder-lesson"]
+
+
+def test_collected_helper_retains_purpose_fallback(create_store, monkeypatch, tmp_path):
+    create_store[4]["memory"] = {"role_family": {"enabled": True}}
+    helper = _helper(create_store, monkeypatch, purpose="fix_docs")
+    row = database.get_ephemeral_agent(helper)
+    assert row["memory_family"] == "fix_docs"
+    spec_path = create_store[2] / "ephemeral" / "live" / f"{helper}.spec.json"
+    with create_store[1]() as session:
+        session.query(database.EphemeralAgentModel).filter_by(name=helper).update({"state": "gc"})
+        session.commit()
+    ephemeral_service._finish_gc(database.get_ephemeral_agent(helper))
+    assert not spec_path.exists()
+    assert (
+        MemoryService(base_dir=tmp_path / "notes").resolve_scope_id("agent", _context(helper))
+        == "role.fix_docs"
+    )
 
 
 def test_old_helper_uses_spec_then_fails_closed_after_collection(
@@ -458,6 +477,14 @@ def test_family_prompt_occurs_once_and_is_outside_brief(create_store, monkeypatc
     assert rendered.index("Your memory family is builder.") < rendered.index(
         "My memory family is reviewer"
     )
+
+
+def test_purpose_fallback_appears_in_prompt(create_store, monkeypatch):
+    create_store[4]["memory"] = {"role_family": {"enabled": True}}
+    helper = _helper(create_store, monkeypatch, purpose="fix_docs")
+    rendered = (create_store[2] / "ephemeral" / "live" / f"{helper}.md").read_text(encoding="utf-8")
+    assert "Your memory family is fix_docs." in rendered
+    assert 'Lessons you store with scope="agent" reach the next fix_docs helper.' in rendered
 
 
 def test_setting_round_trip_and_non_bool_rejected(tmp_path, monkeypatch):

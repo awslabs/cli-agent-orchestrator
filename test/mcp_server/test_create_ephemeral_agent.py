@@ -191,8 +191,10 @@ async def test_mcp_forwarding_and_server_toggle(create_store, monkeypatch):
         "tools",
         "model_tier",
         "effort",
-        "memory_family",
     }
+    assert "memory_family" not in post.call_args.kwargs["json"]
+    await server.create_ephemeral_agent("log_triage", "Inspect logs.", memory_family="builder")
+    assert post.call_args.kwargs["json"]["memory_family"] == "builder"
     post.return_value = Mock(
         status_code=404,
         json=lambda: {

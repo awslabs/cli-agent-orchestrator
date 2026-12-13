@@ -151,6 +151,9 @@ default**. Local ephemeral helpers then use `role.<memory_family>` for agent
 scope, or `role.<purpose>` when `memory_family` is omitted. Installed profiles
 always retain their own agent scope, even when a helper uses the same family name.
 
+- Family notes are only as private as any agent that may create helpers on this
+  CAO home: a creator can choose any family, read its agent-scope lessons, and
+  store lessons that may be injected into later helpers in that family.
 - Family names follow the same 3–32-character lowercase/underscore grammar as
   ephemeral purposes. No installed-profile name can normalize to a `role.` family scope ID.
 - A corrupt live ephemeral spec has no agent scope; a collected helper keeps its

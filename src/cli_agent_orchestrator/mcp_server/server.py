@@ -1847,7 +1847,7 @@ async def create_ephemeral_agent(
             "tools": tools,
             "model_tier": model_tier,
             "effort": effort,
-            "memory_family": memory_family,
+            **({"memory_family": memory_family} if memory_family is not None else {}),
         }
     )
 
