@@ -50,7 +50,7 @@ Keep the same `ImageId` for updates and inspect `npx aws-cdk@2.1150.0 diff` befo
    ```
 
    The laptop's credentials need `s3:GetObject` on the old bucket and `kms:Decrypt` on its retained key. Keep this local copy private.
-2. Record the old `InstanceId` and `DataVolumeId` and, if backups were enabled, the old `BackupKeyArn`; stop the instance, and destroy the old stack using the steps below. Keep the retained volume, bucket and key until recovery is complete. Do not redeploy with the old `BackupBucketName`: the retained bucket already has that name.
+2. Record the old `InstanceId` and `DataVolumeId` and, if backups were enabled, the old `BackupKeyArn`; stop the instance, and destroy the old stack using [Remove the stack](#remove-the-stack). Keep the retained volume, bucket and key until recovery is complete. Do not redeploy with the old `BackupBucketName`: the retained bucket already has that name.
 3. Deploy a fresh `CaoBox` stack using the new AMI and `--parameters EnableBackups=true --parameters BackupBucketName=<new-globally-unique-bucket-name>` (or `--parameters EnableBackups=false` if backups are not needed). The new role can access only its **new** bucket and key, not the retained ones. For an S3 restore, enable backups with a new bucket and copy the saved database into it from the laptop, using the new stack's `BackupKeyArn` output:
 
    ```bash
@@ -71,7 +71,9 @@ Pinning the ID prevents a moving SSM pointer from triggering replacement on an u
 
 Changing `SubnetId` to a subnet in another Availability Zone also replaces `DataVolume`, whose zone follows the instance. The old volume is retained; the stack attaches a new, empty volume and returns a new `DataVolumeId`. Locate and recover any needed data from the retained volume before re-bootstrapping with the new ID. Review `bootstrap.sh`'s `--format-new-volume` guard: formatting is only for a new, empty volume, never the retained one.
 
-The stack creates a narrow EC2 role and instance profile, no-ingress security group, IMDSv2-only instance, encrypted gp3 root volume, and encrypted data volume attached at `/dev/sdf`. The separate data volume remains after termination. If enabled, backups use a private, versioned, KMS-encrypted bucket with policies denying plaintext transport, uploads without SSE-KMS, or uploads with a different key. No other services or IAM permissions are provisioned.
+Changing `EnableBackups` to `false` retains the old bucket and KMS key and removes their bucket policy. Changing `BackupBucketName` on a live stack retains the old bucket and removes its old policy, but the existing KMS key stays in the stack for the new bucket. Without that policy, the retained bucket loses its TLS-only and SSE-KMS/key-only upload deny rules; do not rely on those rules for old backups. Record the old bucket name and `BackupKeyArn` before updating. To keep the retained bucket, restore equivalent TLS and SSE-KMS/key-only deny rules manually before using it; otherwise, after recovering every needed backup, empty all versions and delete markers and run the bucket cleanup command in [Remove the stack](#remove-the-stack). Schedule deletion of the old key only if backups have been disabled or the stack removed and no other bucket or backups need it; **do not delete the key after a bucket-name change while the new bucket still uses it.** Do not reuse the old bucket name when re-enabling backups: the retained bucket still owns it and a new stack resource cannot create it. Actual update behavior and cleanup must be verified in your AWS account.
+
+## Remove the stack
 
 Before removing the stack, save any data you need, then stop the instance and wait for it to stop (use the deployed `InstanceId` output). CloudFormation deletes `DataAttachment` before the instance; stopping the box first avoids detaching a mounted filesystem while it runs, as the [manual teardown](../README.md#teardown-and-cost) terminates the box before deleting its data volume.
 
@@ -86,9 +88,9 @@ Then, from this directory run:
 npx aws-cdk@2.1150.0 destroy CaoBox --profile <profile> --region <region>
 ```
 
-**Retained after destroy or replacement:** the data volume, and, if backups are enabled, the bucket and KMS key. They can incur charges and must be deleted separately when no longer needed. The instance, root volume, security group, role, and profile are not retained. Do not delete retained resources until you have recovered any needed data.
+**Retained after stack destroy or resource replacement:** the data volume, and, if backups were enabled, the bucket and KMS key when removed from the stack. On a bucket-name change alone, the old bucket is retained but the key remains in use by the new bucket. Retained resources can incur charges and must be deleted separately when no longer needed. The instance, root volume, security group, role, and profile are not retained. Do not delete retained resources until you have recovered any needed data.
 
-Once you have verified recovery and no longer need the old backups, permanently empty **all versions and delete markers** in the old versioned bucket (for example, in the S3 console), then remove that empty bucket and schedule deletion of its **old** key using the old `BackupKeyArn` you recorded:
+Once you have verified recovery and no longer need the old backups, permanently empty **all versions and delete markers** in the old versioned bucket (for example, in the S3 console), then remove that empty bucket. Schedule deletion of its **old** key using the old `BackupKeyArn` you recorded only if no remaining bucket or backups use it; when only `BackupBucketName` changed, the current bucket still uses this key, so skip the KMS command:
 
 ```bash
 aws s3api delete-bucket --bucket <old-backup-bucket> --profile <profile> --region <region>

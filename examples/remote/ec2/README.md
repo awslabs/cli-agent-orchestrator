@@ -12,9 +12,9 @@ spirit as the super-agent sample (#1300).
 
 Want an agent to do the setup for you? Point it at [`AGENT-SETUP.md`](AGENT-SETUP.md); it starts from a laptop with nothing installed.
 
-> **Nothing here creates AWS resources by itself.** Every command that creates
-> or deletes something in your account is written out in this README for you
-> to run. `bootstrap.sh` runs on the box and only sets up the box.
+> The manual commands that create or delete AWS resources are written out in
+> this README for you to run. The optional CDK app creates those resources only
+> when you deploy it. `bootstrap.sh` runs on the box and only sets up the box.
 
 Alternatively, use the optional [CDK Python app](cdk/README.md) to create the AWS resources yourself; the commands below remain the primary setup.
 

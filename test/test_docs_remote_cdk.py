@@ -31,8 +31,48 @@ def test_cdk_setup_lists_prerequisites_and_deploy_steps_in_order():
     prerequisites = readme.index("## Prerequisites")
     deploy = readme.index("## Deploy")
     updates = readme.index("## Updates and AMI changes")
-    assert prerequisites < deploy < updates
+    removal = readme.index("## Remove the stack")
+    assert prerequisites < deploy < updates < removal
+    assert "[Remove the stack](#remove-the-stack)" in readme[updates:removal]
+    assert "aws ec2 stop-instances" in readme[removal:]
+    assert "npx aws-cdk@2.1150.0 destroy" in readme[removal:]
+    assert "**Retained after stack destroy or resource replacement:**" in readme[removal:]
 
     setup = readme[deploy:updates]
     for step in range(1, 6):
         assert f"{step}. " in setup
+
+
+def test_manual_instructions_distinguish_optional_deploy():
+    readme = (SAMPLE / "README.md").read_text()
+    guide = (ROOT / "docs/remote.md").read_text()
+
+    for text in (readme, guide):
+        assert "manual commands" in text
+        assert "only\n> when you deploy" in text or "only when you deploy" in text
+        assert "Nothing here creates AWS resources by itself" not in text
+        assert "Nothing in the sample creates AWS resources for you" not in text
+
+
+def test_backup_update_describes_retention_policy_loss_and_cleanup():
+    readme = (SAMPLE / "cdk/README.md").read_text()
+    updates = readme.split("## Updates and AMI changes", 1)[1].split("## Remove the stack", 1)[0]
+
+    assert "EnableBackups=false" in updates
+    assert "BackupBucketName" in updates
+    assert "retains the old bucket and KMS key" in updates
+    assert "existing KMS key stays in the stack for the new bucket" in updates
+    assert "do not delete the key after a bucket-name change" in updates
+    assert "bucket policy" in updates
+    assert "TLS" in updates
+    assert "[Remove the stack](#remove-the-stack)" in updates
+    assert "delete-bucket" in readme
+    assert "schedule-key-deletion" in readme
+    assert "old bucket name" in updates
+
+
+def test_optional_cdk_app_has_added_fragment():
+    fragment = (ROOT / "changelog.d/1673.Added.md").read_text()
+    assert fragment.startswith("- ")
+    assert len(fragment.splitlines()) == 1
+    assert "remote" in fragment.lower() and "CDK" in fragment

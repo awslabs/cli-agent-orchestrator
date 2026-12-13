@@ -74,7 +74,7 @@ Use AWS SSO or another short-lived login. Don't put long-lived access keys on th
 
 ### 2. Create the AWS resources
 
-Nothing in the sample creates AWS resources for you. You run every command. The sample's [README](../examples/remote/ec2/README.md#quick-start) has them all; this is the short form.
+The manual commands that create or delete AWS resources are written out in the sample's [README](../examples/remote/ec2/README.md#quick-start); this is the short form. The optional CDK app creates those resources only when you deploy it.
 
 Alternatively, use the optional [CDK Python app](../examples/remote/ec2/cdk/README.md) to create these resources yourself; the commands below remain the primary setup.
 
