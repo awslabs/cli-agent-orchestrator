@@ -1237,8 +1237,9 @@ whether an operator's agent-plugin or skill change should invalidate every appro
   admitted. Changes made after that, including while a submitted run waits for background-drive capacity, are not
   detected.
 - **Agents a step delegates to** with assign or handoff. They run with their current profiles,
-  including creator-owned ephemeral agents through that separate claim/launch path. Fresh agent steps
-  in an approved script run still refuse reserved ephemeral profiles until their definitions are bound.
+  including creator-owned ephemeral agents through that separate claim/launch path. A step naming
+  a reserved ephemeral name with `agent=` is refused; a script step declaring `agent_spec` is
+  checked through its run-owned claim instead.
 
 With API authentication off, which is the default, any process running as you can change these inputs,
 and can also run `cao workflow approve`. The gate makes sure that a changed script, changed inputs,

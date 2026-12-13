@@ -1,6 +1,7 @@
 """The request boundary and replay contract for declared ephemeral workflow steps."""
 
 import hashlib
+import itertools
 import json
 from test.api.test_run_step_replay_branch import (
     _env,
@@ -26,7 +27,12 @@ from cli_agent_orchestrator.clients.database import (
 from cli_agent_orchestrator.constants import TERMINALS_RUN_STEP_ROUTE
 from cli_agent_orchestrator.models.terminal import AgentStepResult, TerminalStatus
 from cli_agent_orchestrator.models.workflow_runtime import StepState
-from cli_agent_orchestrator.services import ephemeral_service, workflow_journal, workflow_service
+from cli_agent_orchestrator.services import (
+    ephemeral_service,
+    step_replay,
+    workflow_journal,
+    workflow_service,
+)
 from cli_agent_orchestrator.services.ephemeral_service import canonical_spec_bytes, validate_shape
 from cli_agent_orchestrator.services.step_fingerprint import StepCallFields, compute
 from cli_agent_orchestrator.services.workflow_service import StepRunState
@@ -57,6 +63,7 @@ def _terminal_stubs():
         ({"agent": "developer"}, "agent"),
         ({"reuse_terminal_id": "abc" + "12345"}, "reuse_terminal_id"),
         ({"allowed_tools": ["fs_read"]}, "allowed_tools"),
+        ({"claim_id": "0123456789abcdef0123456789abcdef"}, "claim_id"),
     ],
 )
 def test_agent_spec_exclusive_request_shape(client, extra, expected):
@@ -132,6 +139,7 @@ def test_route_refuses_ephemeral_ancestor(client, live_step, create_store, monke
 
 
 def test_sdk_spec_is_accepted_on_agent_spec_route(client, live_step, create_store):
+    _, _, home, _, _ = create_store
     helper = getattr(cao_workflow, "ephemeral", None)
     assert callable(helper), "cao_workflow.ephemeral must be exported"
     body = {
@@ -146,6 +154,10 @@ def test_sdk_spec_is_accepted_on_agent_spec_route(client, live_step, create_stor
     assert response.status_code == 200, response.text
     claim = database.get_ephemeral_agent(terminal_create.await_args.args[1])
     assert claim["owner_kind"] == "workflow_step"
+    prompt = (home / "ephemeral" / "live" / (claim["name"] + ".md")).read_text()
+    assert "created by workflow step ephemeral-run/s1" in prompt
+    assert "Return the result as your final response." in prompt
+    assert "Report results using send_message" not in prompt
     ephemeral_service.end_claim(claim["name"], claim["claim_id"])
 
 
@@ -261,6 +273,81 @@ def test_replay_skips_policy_and_files_after_policy_tightens(
     assert replay.status_code == 200, replay.text
     assert replay.json()["replayed"] is True
     policy.assert_not_called()
+
+
+def test_running_declared_step_reexecutes_without_treating_its_child_as_creator(
+    client, live_step, create_store, monkeypatch
+):
+    serial = itertools.count(1)
+    monkeypatch.setattr(
+        ephemeral_service.secrets, "token_hex", lambda size: f"{next(serial):0{size * 2}x}"
+    )
+    body = {**live_step, "recovery": "idempotent"}
+    create, send, delete, out, exit_cli, wait, status_p, get_wd = _terminal_stubs()
+    with create as terminal_create, send, delete, out, exit_cli, wait, status_p, get_wd:
+        first = client.post(TERMINALS_RUN_STEP_ROUTE, json=body)
+    assert first.status_code == 200, first.text
+    terminal_id = first.json()["terminal_id"]
+    first_claim = database.get_ephemeral_agent(terminal_create.await_args.args[1])
+    assert first_claim["owner_kind"] == "workflow_step"
+    assert first_claim["owner_id"] == "ephemeral-run/s1"
+    _, factory, _, _, _ = create_store
+    with factory() as db:
+        db.query(database.EphemeralAgentModel).filter_by(name=first_claim["name"]).update(
+            {"launched_terminal_id": terminal_id}
+        )
+        db.commit()
+    assert database.is_ephemeral_terminal(terminal_id)
+    record = workflow_service.run_registry["ephemeral-run"].step_states["s1"]
+    assert record.terminal_id == terminal_id
+    workflow_journal.begin_step(
+        "ephemeral-run", "s1", "2026-08-17T00:00:00Z", record.call_fingerprint, terminal_id
+    )
+    assert workflow_journal.get_step("ephemeral-run", "s1").state == "running"
+
+    with (
+        patch.object(step_replay, "decide", wraps=step_replay.decide) as replay_gate,
+        patch(
+            "cli_agent_orchestrator.api.main.run_agent_step",
+            new_callable=AsyncMock,
+            return_value=AgentStepResult(
+                terminal_id="deadbeef", last_message="retry done", status=TerminalStatus.COMPLETED
+            ),
+        ) as launch,
+    ):
+        second = client.post(TERMINALS_RUN_STEP_ROUTE, json=body)
+    assert replay_gate.call_count == 1
+    assert replay_gate.call_args.args[:2] == ("ephemeral-run", "s1")
+    assert second.status_code == 200, second.text
+    launch.assert_awaited_once()
+    with pytest.raises(ephemeral_service.EphemeralPolicyError) as refusal:
+        ephemeral_service.create_ephemeral_agent(
+            SPEC,
+            terminal_id,
+            workflow_step=("ephemeral-run", "s1"),
+            workflow_provider="claude_code",
+        )
+    assert refusal.value.rule == "max_depth_exceeded"
+
+
+def test_recorded_ephemeral_helper_from_another_owner_cannot_create_declared_step(
+    client, live_step, create_store
+):
+    _, factory, _, _, _ = create_store
+    helper = ephemeral_service.create_ephemeral_agent(SPEC, CALLER)
+    with factory() as db:
+        db.query(database.EphemeralAgentModel).filter_by(name=helper["name"]).update(
+            {"launched_terminal_id": "decafbad"}
+        )
+        db.commit()
+    workflow_service.run_registry["ephemeral-run"].step_states["s1"] = StepRunState(
+        step_id="s1", state=StepState.RUNNING, terminal_id="decafbad"
+    )
+    with patch("cli_agent_orchestrator.api.main.run_agent_step", new_callable=AsyncMock) as launch:
+        response = client.post(TERMINALS_RUN_STEP_ROUTE, json=live_step)
+    assert response.status_code == 400, response.text
+    assert response.json()["detail"]["rule"] == "max_depth_exceeded"
+    launch.assert_not_awaited()
 
 
 def test_change_in_brief_diverges_but_line_endings_replay(client, live_step, create_store):

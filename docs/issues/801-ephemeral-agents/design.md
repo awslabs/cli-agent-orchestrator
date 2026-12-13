@@ -804,9 +804,9 @@ h = step("claude_code", triage, "Triage build 1234", recovery="idempotent")
   and checks each for provider, tier, tools against the ceiling, brief size and secrets. Computed arguments are reported
   as "validated at launch", and each `auto` field with its resolved fallback, marked `out_of_scope`. It never calls a
   decider.
-- **Caller identity and the ceiling:** a script step's ceiling is `workflow_tool_ceiling`. BR-31 records carry no
-  caller, so it is intersected with `caller_id`'s effective allowlist only when the request itself carries a
-  `caller_id` [A6].
+- **Caller identity and the ceiling:** a script step's ceiling is `workflow_tool_ceiling`, intersected with
+  the run owner's recorded delegation ceiling when present. BR-31 records carry no caller, so the request's
+  `caller_id` effective allowlist is additionally intersected only when supplied [A6].
 
 **(b) An agent inside a step calls `create_ephemeral_agent`:**
 - This is scenario 1 running inside a step terminal, so the ceiling is that terminal's allowlist.
@@ -1152,10 +1152,14 @@ rather than passing vacuously before integration.
   - fingerprint `ephemeral:<spec_sha256>`, computed once in the handler and passed to `run_agent_step` as
     `fingerprint_agent`, so the gate and the stored record agree;
   - `workflow_tool_ceiling`, and `agent_spec_requires_script_step`;
+  - on re-execution of a running step, its recorded ephemeral terminal is not a requester
+    when its registry row is owned by that same workflow run and step; an ephemeral
+    request `caller_id`, run owner, or another step's helper remains depth-refused;
   - shipped in E4 Part A (#1627): refuse creation from inside a step (matched by `workflow_step_of_terminal`) unless `allow_runtime_in_workflows`;
   - `validate_static_specs(source)` for #637;
   - the SDK fast-fails on `model` with an `EphemeralAgent`, and run-step rejects it server-side;
-  - the SDK accepts `auto`, but the workflow EXECUTE path rejects it until the remaining E5 workflow support ships;
+  - the SDK accepts `auto`; the workflow EXECUTE path resolves it to the configured fallback and records
+    shadow/on decisions as `out_of_scope`, without consulting a decider;
   - policy refusals on run-step are HTTP 400 with the dict detail `{"kind": "ephemeral_policy", "rule", "message"}` (see
     section 4).
 - *Files:* `src/cao_workflow/__init__.py`, `src/cao_workflow/models.py`, `api/main.py`, `services/agent_step.py`
@@ -1201,14 +1205,15 @@ rather than passing vacuously before integration.
   be checked against main before further implementation. Do not hard-code an assumed
   rejection set or infer current integration from a historical S1 schedule.
 - *Scope:* the already-shipped create-and-assign/handoff paths support model-tier and
-  effort auto; the remaining workflow EXECUTE path must accept literal auto,
-  claim before a decision, apply bounded fallback or a usable capped answer, and
-  finalize before load and bind. Never ask about an omitted/explicit field or
-  let a decider grant tools/providers.
+  effort auto. The shipped workflow EXECUTE path accepts literal auto, resolves
+  the bounded fallback before load and bind, and records `out_of_scope` in
+  shadow/on without asking a decider. Future integration must not let a decider
+  grant tools/providers or ask about omitted/explicit fields.
 - Reuse pure policy validation already adopted in proposed E2. Map engine
   refusals to E's stable public rules (A5-2), including policy_changed_since_create
   only for tightening, and policy_config_error:<key> for a broken block. Unknown
-  reasons refuse and return the claim to pending, never silently launch or GC.
+  reasons refuse without silently launching. Returning a claim to pending is
+  specific to creator-owned rows; a lapsed script-declared claim is collected.
 - A stored NULL under a newly added ceiling remains E's refusal even when engine
   field_states omit that field (A5-3). Provider bounds are the resolved nonempty
   list, never None. Block validation precedes decisions and stored-value checks.
@@ -1216,7 +1221,7 @@ rather than passing vacuously before integration.
   is authoritative. Record IDs enter the audit; terminal model fields already
   ship. Off writes no record; shadow does not delay or mutate a running child.
 - Own workflow step/raw owner launches ask no decider, apply policy and use
-  fallback; proposed shadow/on records use out_of_scope with decider=null.
+  fallback; shipped shadow/on records use out_of_scope with decider=null.
   Delegations inside step terminals remain ordinary eligibility, with advisory
   in_workflow. Reconcile proposed facts with #863 types before adding the adapter.
 - Raise the claim lease to at least on-mode timeout plus 30 seconds (proposed A15).
@@ -1446,7 +1451,7 @@ Kiro is Hard for the v3 engine on allow-listed kiro-cli versions, pending the op
 **Coverage:** Planned E4; auto/decider criteria require E5.
 
 - **AC-2.4 Policy rejection.** *Given* `workflow_tool_ceiling=["fs_read","fs_list"]`. *When* a spec asks for
-  `execute_bash`. *Then* run-step returns 400 `ephemeral_policy` with rule `tool_exceeds_ceiling`, naming
+  `execute_bash`. *Then* run-step returns 400 `ephemeral_policy` with rule `tool_exceeds_creator`, naming
   `execute_bash`, with no terminal, registry row or file. For literal arguments, `validate_static_specs` reports the
   same problem before the run.
 
@@ -1498,8 +1503,8 @@ Kiro is Hard for the v3 engine on allow-listed kiro-cli versions, pending the op
     - the reason is `out_of_scope`;
     - the record has decider null; with both points off, there is no record;
     - on re-execution, the fingerprint equals the earlier generation's.
-  - *Given* E5 is not merged. *Then* the SDK accepts `auto`, and run-step returns 400
-    `ephemeral_policy: auto_requires_decision_platform`.
+  - The earlier pre-E5 rejection is historical: the SDK accepts `auto`, and
+    script-declared steps resolve the configured fallback and record `out_of_scope` in shadow/on.
 
 **Coverage:** Planned E4; auto/decider criteria require E5.
 
@@ -1616,11 +1621,11 @@ map the tier to a model ID at create and claim. Add finalize(values) without
 adding a second launch record or any decider call. Keep E's refusal vocabulary.
 Audit records rendered values; terminal model/model_honored already record launch.
 
-**Proposed E4 integration.** Script-authored specs use exactly one agent/agent_spec,
+**Shipped E4 integration.** Script-authored specs use exactly one agent/agent_spec,
 a canonical spec fingerprint rather than the random name, and EXECUTE-only policy
 checks. Replays allocate nothing and do not revalidate tightened policy. Own-step
 launches do not consult a decider; runtime creation is refused by default.
-Run-step shape checks, static preflight and SDK helper are not shipped; the
+Run-step shape checks, static preflight and SDK helper are shipped; the
 `workflow_step_of_terminal` runtime-creation detector shipped in E4 Part A (#1627).
 
 **Proposed E5 integration (awaiting M7 and Q11–Q13).** Claim first, decide only
@@ -1702,8 +1707,8 @@ pending E2 amendments take precedence over superseded details.
    decide only after winning one. Placement still awaits M7.
 3. **Per-call model:** E1 already rejects it. The operator tier table is the
    proposed E2 route to an exact ID; the E4 SDK helper must fast-fail too.
-4. **SDK auto:** proposed for E4; server rejection remains until E5. A deterministic
-   fallback permits the same declared spec in session/workflow scenarios.
+4. **SDK auto:** shipped in E4; script-declared steps resolve a deterministic
+   fallback without a decider and record `out_of_scope` in shadow/on.
 5. **Execution in the server:** MCP subprocesses share the child's environment;
    decider credentials must stay out. The original claim-call placement is one
    proposal, not an endorsed decision. #801's M7 keeps both placements open.

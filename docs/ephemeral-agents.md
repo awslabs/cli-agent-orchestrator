@@ -468,15 +468,18 @@ change (#1074).
 Names have the form `<band>-<purpose>-<four-hex-digits>`. Reserved names refuse remote
 `assign`/`handoff` with `target_host` and `assign_elastic` before placement.
 
-Each successful create leaves a **pending registry row**, two live files under
+Each creator-owned create leaves a **pending registry row**; a script-declared step
+instead creates a **claimed registry row**. Both write two live files under
 `$CAO_HOME_DIR/ephemeral/live/` (`<name>.md` and `<name>.spec.json`), and an archive at
 `ephemeral/audit/<session_name>/<name>.json`. Files are 0600 in 0700 directories. The
 archive, canonical spec, and deterministic profile are written and fsynced in that order,
-then the pending row is inserted. The spec file holds exactly the bytes hashed by
+then the row is inserted. The spec file holds exactly the bytes hashed by
 `spec_sha256`; `profile_sha256` hashes the Markdown bytes.
 
 Pending names expire when a claim or bind touches them, or when a sweep reaches them.
-A lapsed, unbound claim returns to pending, or is collected if the name has expired.
+A lapsed, unbound creator-owned claim returns to pending, or is collected if the name has expired.
+A lapsed script-declared claim is collected with reason `claim_expired` (or
+`ephemeral_expired` if its name's TTL has expired), never returned to pending.
 Collection removes the two live files and keeps the registry row and archive.
 
 cao-server sweeps once at startup, before it serves any request, and then every
@@ -485,7 +488,7 @@ off does not strand files. Each pass applies these rules:
 
 - A pending name past its TTL is collected as `ephemeral_expired`. A pending name whose
   creator's terminal row is gone is collected as `owner_gone`.
-- A claim inside its lease is never touched. A lapsed claim follows the rule above.
+- A claim inside its lease is never touched. A lapsed claim follows the owner-specific rule above.
 - A launched name whose terminal row exists is never touched, whatever its TTL, even if a
   live file is missing.
 - A launched name with no terminal row is collected as `terminal_gone`. A crash between

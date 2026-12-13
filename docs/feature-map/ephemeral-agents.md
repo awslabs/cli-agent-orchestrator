@@ -7,6 +7,11 @@ The server creates bounded, creator-owned ephemeral profiles. Their lifecycle is
 of creation and later events. Launch uses `assign` or `handoff`. By default a
 creator recorded as a running YAML or script workflow step is refused; see
 [Ephemeral agents](../ephemeral-agents.md) for the lifecycle and operator settings.
+Declared `cao_workflow.ephemeral(...)` script steps instead create and claim
+in-process without a creator terminal. Their ceiling defaults to `fs_read` and
+`fs_list`, intersected with the run owner's delegation ceiling and any request
+`caller_id` allowlist. Re-executing the same running step does not mistake its
+own recorded child for a requester.
 
 ## How a user reaches it
 
@@ -27,11 +32,6 @@ cao init
 # Set ephemeral.enabled to true in this scratch home's settings.json.
 cao-server --port 19889
 ```
-
-Declared `cao_workflow.ephemeral(...)` script steps use an in-process create
-and claim without a creator terminal. The script-step ceiling defaults to
-`fs_read` and `fs_list`, intersected with the run owner's delegation ceiling
-and an additional caller allowlist when present.
 
 In another terminal with the same scratch `CAO_HOME_DIR` and `CAO_API_PORT`,
 create a script workflow whose step calls the MCP tool (the operator must approve
@@ -75,8 +75,8 @@ uv run pytest --no-cov -q test/services/test_ephemeral_workflow_boundary.py test
 uv run pytest --no-cov -q test/api/test_ephemeral_script_step.py test/services/test_ephemeral_script_claim.py
 ```
 
-Results for the worktree based on `8e00c5f4ffccc64e26b8264724beaea25f82b528`,
-including this fix, with scratch pytest homes (`--no-cov`, `-p no:cacheprovider`):
+Recorded results for commit `7165c3ced6bcaa926704251db57f86e12e27bd66`
+with scratch pytest homes (`--no-cov`, `-p no:cacheprovider`):
 
 ```text
 test/services/test_ephemeral_workflow_boundary.py test/mcp_server/test_create_ephemeral_agent.py: 89 passed, 7 warnings

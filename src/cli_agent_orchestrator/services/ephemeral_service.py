@@ -890,10 +890,22 @@ def create_ephemeral_agent(
             step_state = run_registry[workflow_step[0]].step_states.get(workflow_step[1])
             step_terminal = step_state.terminal_id if step_state is not None else None
             if step_terminal is not None and database.is_ephemeral_terminal(step_terminal):
-                raise EphemeralPolicyError(
-                    "max_depth_exceeded",
-                    "ephemeral agents cannot create ephemeral agents (ephemeral.max_depth=1)",
-                )
+                with database.SessionLocal() as db:
+                    own_child = (
+                        db.query(database.EphemeralAgentModel)
+                        .filter_by(
+                            launched_terminal_id=step_terminal,
+                            owner_kind="workflow_step",
+                            owner_id=owner_id,
+                        )
+                        .first()
+                        is not None
+                    )
+                if not own_child:
+                    raise EphemeralPolicyError(
+                        "max_depth_exceeded",
+                        "ephemeral agents cannot create ephemeral agents (ephemeral.max_depth=1)",
+                    )
             if run_owner is not None and database.is_ephemeral_terminal(run_owner):
                 raise EphemeralPolicyError(
                     "max_depth_exceeded",
