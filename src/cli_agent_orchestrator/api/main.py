@@ -5642,6 +5642,8 @@ async def create_terminal_in_session(
                             **create_kwargs,
                         )
                     except IdempotencyKeyNotFound as exc:
+                        if lookup_only:
+                            raise
                         raise HTTPException(
                             status_code=409, detail="task already assigned"
                         ) from exc

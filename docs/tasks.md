@@ -14,6 +14,8 @@ the state becomes `waiting` until every dependency is done, otherwise `ready`.
 `assign` with `task_id` links a ready task to a worker and changes it to
 `assigned`. Deleting the worker terminal row returns it to `ready` once; a provider
 crash that leaves the row in place keeps the task assigned until the row is deleted.
+For an assigned task, `lookup_only=true` with an unknown idempotency key returns
+404 without creating another worker.
 A worker may
 report `working`, `blocked`, `needs_input`, or `reported_done`. The latter triggers
 an independent check; the worker's report is never proof. Only a passing check

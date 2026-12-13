@@ -2,6 +2,7 @@
 
 import inspect
 import json
+import re
 import sqlite3
 import sys
 from contextlib import closing
@@ -32,7 +33,11 @@ def test_existing_terminal_create_body_carries_task_id():
 
 def test_task_routes_precede_web_mount():
     source = inspect.getsource(main)
-    assert source.index('@app.get("/tasks"') < source.index('app.mount("/", StaticFiles(')
+    last_task_route = max(
+        match.start()
+        for match in re.finditer(r'@app\.(?:get|post|put|patch|delete)\("/tasks', source)
+    )
+    assert last_task_route < source.index('app.mount("/", StaticFiles(')
     web_mounts = [
         index
         for index, route in enumerate(main.app.routes)
@@ -303,9 +308,11 @@ def test_real_assign_route_replays_and_reclaims_failed_keyed_create(
     worker = Terminal(id="feed" + "1234", name="worker", provider="kiro_cli", session_name="s")
     create = AsyncMock(return_value=worker)
     delete = Mock()
+    lookups = []
 
     async def create_or_lookup(**kwargs):
         if kwargs.get("lookup_only"):
+            lookups.append(kwargs)
             return worker
         return await create(**kwargs)
 
@@ -339,6 +346,8 @@ def test_real_assign_route_replays_and_reclaims_failed_keyed_create(
     if scenario == "replay":
         assert response.status_code == 201, response.text
         assert response.json()["id"] == worker.id
+        assert create.await_count == 0
+        assert lookups[0]["caller_id"] == owner
         delete.assert_not_called()
     elif scenario == "failed-link":
         assert response.status_code == 409, response.text
@@ -346,6 +355,39 @@ def test_real_assign_route_replays_and_reclaims_failed_keyed_create(
     else:
         assert response.status_code == 403, response.text
         create.assert_not_called()
+
+
+def test_assigned_task_lookup_only_with_unknown_key_returns_404(tmp_path, monkeypatch):
+    from cli_agent_orchestrator.services import task_service
+    from cli_agent_orchestrator.services.terminal_service import IdempotencyKeyNotFound
+
+    monkeypatch.setattr(constants, "DATABASE_FILE", tmp_path / "tasks.db")
+    task_service.migrate()
+    owner = "abcd" + "1234"
+    task = task_service.create("work", "result", actor=owner, working_directory=str(tmp_path))
+    task_service.approve(
+        task["id"], actor=owner, check={"kind": "artifact_present@1", "path": "out"}
+    )
+    task_service.assign(task["id"], actor=owner, assignee="other-worker")
+    lookup = AsyncMock(side_effect=IdempotencyKeyNotFound("never-used"))
+    monkeypatch.setattr(main.terminal_service, "create_terminal", lookup)
+    monkeypatch.setattr(settings_service, "is_tasks_enabled", lambda: True)
+    monkeypatch.setattr(main, "get_plugin_registry", lambda request: None)
+
+    response = TestClient(main.app, base_url="http://localhost").post(
+        "/sessions/s/terminals",
+        params={
+            "caller_id": owner,
+            "agent_profile": "developer",
+            "provider": "kiro_cli",
+            "idempotency_key": "never-used",
+            "lookup_only": "true",
+        },
+        json={"task_id": task["id"]},
+    )
+    assert response.status_code == 404, response.text
+    lookup.assert_awaited_once()
+    assert lookup.await_args.kwargs["lookup_only"] is True
 
 
 @pytest.mark.parametrize("other_state", ["ready", "assigned"])
