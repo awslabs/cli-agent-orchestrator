@@ -11,7 +11,10 @@ OPEN = "[CAO memory receipt]"
 CLOSE = "[/CAO memory receipt]"
 _DELIMITER = re.compile(r"\[\s*(?:(/)\s*)?CAO\s+memory\s+receipt\s*\]", re.IGNORECASE)
 RECEIPT_LIMIT = 50
-_CONFUSABLES = str.maketrans("СсАаОоМмЕеРрТтІі", "CcAaOoMmEePpTtIi")
+_CONFUSABLES = str.maketrans(
+    "СсАаОоМмЕеРрТтІіΑαΟοΜμΕεΡρΤτΙιΝνΥυ",
+    "CcAaOoMmEePpTtIiAaOoMmEePpTtIiNnYy",
+)
 
 
 class MemoryReceiptUnavailable(Exception):

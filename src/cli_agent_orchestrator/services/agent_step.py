@@ -782,9 +782,10 @@ async def run_agent_step(
 
     from cli_agent_orchestrator.services.settings_service import is_memory_receipt_enabled
 
+    receipt_enabled = is_memory_receipt_enabled()
     receipt_after_id = 0
     watermark_unavailable = False
-    if is_memory_receipt_enabled():
+    if receipt_enabled:
         from cli_agent_orchestrator.clients.database import SessionLocal
         from cli_agent_orchestrator.services.memory_write_receipt import latest_event_id
 
@@ -934,7 +935,7 @@ async def run_agent_step(
     # write failure must not turn a successful step into a reported failure.
     memory_written = None
     memory_receipt_error = None
-    if is_memory_receipt_enabled():
+    if receipt_enabled:
         from cli_agent_orchestrator.services.memory_gateway import remote_memory_url
         from cli_agent_orchestrator.services.memory_write_receipt import read_receipt
 

@@ -89,25 +89,25 @@ Result paths when tracking is enabled:
 - **Remote and elastic:** A bound cross-node receipt would need to prove that
   events on another node belong to this exact worker step; CAO does not do
   that yet. Remote-placed `assign` and `assign_elastic` report
-  `memory_receipt_error="memory_receipt_unavailable"` once at launch. A local
-  worker whose memory is stored by a remote owner (a **local remote-memory
-  owner**) instead gets an unavailable block on a receipt-eligible reply.
-  Elastic `complete_assignment` returns `success: true` with
-  `error_kind: "memory_receipt_unavailable"` and still delivers and releases
-  the worker. It needs no admin-scoped receipt read, so a write-only worker
-  can complete.
+  `memory_receipt_error="memory_receipt_unavailable"` once at launch. If a local
+  worker's memory owner is remote, the supervisor's copy of the worker's reply
+  carries an unavailable block. Elastic `complete_assignment` returns
+  `success: true` with `error_kind: "memory_receipt_unavailable"` and still
+  delivers and releases the worker.
 - **Failures:** A reply sent while an earlier reply remains undelivered, or
   after a delivery failure, carries an unavailable block. A local handoff with
   a failed receipt read preserves its result and returns
   `memory_receipt_error="memory_receipt_unavailable"`. A failed receipt insert
-  after a durable note write records an unavailable marker when the database
-  permits it; later receipt reads then report unavailable instead of an empty
-  success. If the database rejects the marker too, `memory_store` still reports
-  the partial write, but a later receipt cannot prove the failure occurred.
+  or index update after a durable note write records an unavailable marker when
+  the database permits it; later receipt reads then report unavailable instead
+  of an empty success. If the database rejects the marker too, `memory_store`
+  still reports the partial write, but a later receipt cannot prove the failure
+  occurred.
 
 CAO neutralizes lookalike delimiters, including Unicode formatting characters
-and common Cyrillic lookalikes, in inbox messages and notices. The unavailable
-marker is enclosed in the same server block; a worker cannot close that block.
+and selected Cyrillic and Greek lookalikes, in inbox messages and notices. Other
+Unicode lookalikes are not covered. The unavailable marker is enclosed in the
+same server block; a worker cannot close that block.
 No second message or mid-task notice is sent, and disabling the setting leaves
 the original result shape intact. This switch never grants `memory_store` to a
 worker whose tool allowlist excludes it.

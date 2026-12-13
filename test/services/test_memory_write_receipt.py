@@ -3,7 +3,6 @@
 import asyncio
 import json
 import re
-import time
 from pathlib import Path
 from unittest.mock import Mock, patch
 
@@ -32,22 +31,30 @@ def _store(service, text, worker, key="synthetic"):
 @pytest.mark.parametrize("suffix", ["", "x"])
 @pytest.mark.parametrize("caller", ["neutralize", "unavailable", "block"])
 def test_receipt_delimiter_scans_long_whitespace_quickly(whitespace, suffix, caller):
+    from cli_agent_orchestrator.services import memory_write_receipt
     from cli_agent_orchestrator.services.memory_write_receipt import (
         append_receipt_block,
         append_unavailable,
         neutralize_receipt_delimiters,
     )
 
-    text = "[" + whitespace * 50_000 + suffix
-    start = time.perf_counter()
-    if caller == "neutralize":
-        result = neutralize_receipt_delimiters(text)
-    elif caller == "unavailable":
-        result = append_unavailable(text)
-    else:
-        result = append_receipt_block(text, [])
-    assert result.startswith(text)
-    assert time.perf_counter() - start < 2.0
+    operations = []
+    for length in (50_000, 100_000):
+        text = "[" + whitespace * length + suffix
+        with patch.object(
+            memory_write_receipt.unicodedata,
+            "normalize",
+            wraps=memory_write_receipt.unicodedata.normalize,
+        ) as normalize:
+            if caller == "neutralize":
+                result = neutralize_receipt_delimiters(text)
+            elif caller == "unavailable":
+                result = append_unavailable(text)
+            else:
+                result = append_receipt_block(text, [])
+        assert result.startswith(text)
+        operations.append(normalize.call_count)
+    assert operations == [50_001 + len(suffix), 100_001 + len(suffix)]
 
 
 @pytest.mark.parametrize(
@@ -79,6 +86,8 @@ def test_receipt_delimiter_forms_preserve_slash_capture(text, slash):
         "[CAO memоry receipt]",
         "[CAO memory\u200b receipt]",
         "[CAO\u2060 memory receipt]",
+        "[CΑO memory receipt]",
+        "[CΑΟ ΜΕΜΟRΥ RΕCΕΙΡΤ]",
     ],
 )
 def test_unicode_delimiter_lookalikes_are_neutralized(text):
@@ -95,12 +104,20 @@ def test_unavailable_marker_is_server_fenced():
 
 
 def test_unicode_delimiter_long_input_remains_linear():
+    from cli_agent_orchestrator.services import memory_write_receipt
     from cli_agent_orchestrator.services.memory_write_receipt import neutralize_receipt_delimiters
 
-    text = "［" + "\u200b " * 50_000 + "x"
-    start = time.perf_counter()
-    assert neutralize_receipt_delimiters(text) == text
-    assert time.perf_counter() - start < 2.0
+    operations = []
+    for length in (50_000, 100_000):
+        text = "［" + "\u200b " * length + "x"
+        with patch.object(
+            memory_write_receipt.unicodedata,
+            "normalize",
+            wraps=memory_write_receipt.unicodedata.normalize,
+        ) as normalize:
+            assert neutralize_receipt_delimiters(text) == text
+        operations.append(normalize.call_count)
+    assert operations == [50_002, 100_002]
 
 
 def test_receipt_is_exact_worker_history_and_contains_no_content(tmp_path, receipt_enabled):
@@ -156,6 +173,35 @@ def test_failed_metadata_after_durable_write_marks_receipt_unavailable(
 
     with pytest.raises(MemoryReceiptUnavailable):
         read_receipt("worker-one")
+
+
+@pytest.mark.parametrize("delegation", ["handoff", "assign"])
+def test_failed_index_after_durable_write_marks_delegation_unavailable(
+    tmp_path, receipt_enabled, monkeypatch, delegation
+):
+    from cli_agent_orchestrator.clients import database
+    from cli_agent_orchestrator.models.delegation import EdgeSource
+    from cli_agent_orchestrator.services.memory_service import MemoryPartialWriteError
+    from cli_agent_orchestrator.services.memory_write_receipt import (
+        MemoryReceiptUnavailable,
+        read_receipt,
+    )
+
+    database.create_terminal("supervisor", "team", "supervisor", "codex")
+    database.create_terminal("worker-one", "team", "worker-one", "codex", caller_id="supervisor")
+    if delegation == "assign":
+        database.create_delegation_edge("supervisor", "worker-one", EdgeSource.ASSIGN)
+    service = MemoryService(base_dir=tmp_path / "wiki")
+    monkeypatch.setattr(service, "_update_index", Mock(side_effect=OSError("index failed")))
+    with pytest.raises(MemoryPartialWriteError) as error:
+        _store(service, "durable", "worker-one")
+    assert Path(error.value.file_path).is_file()
+    if delegation == "assign":
+        reply = database.create_inbox_message("worker-one", "supervisor", "done")
+        assert "memory_receipt_unavailable" in reply.message
+    else:
+        with pytest.raises(MemoryReceiptUnavailable):
+            read_receipt("worker-one")
 
 
 def test_receipt_transaction_failure_reports_partial_write(tmp_path, receipt_enabled, monkeypatch):

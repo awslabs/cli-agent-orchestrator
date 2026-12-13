@@ -22,8 +22,9 @@ Opt-in `memory.receipt.enabled` persists content-free, per-worker write events;
 the local handoff result and the existing assign supervisor reply show
 delegation-fenced writes (`src/cli_agent_orchestrator/services/memory_write_receipt.py:36`).
 Elastic and remote-owner results instead report `memory_receipt_unavailable`.
-If a receipt insert fails after a durable note write, a persisted failure marker
-causes later local receipt reads to report unavailable rather than no writes.
+If an index update or receipt insert fails after a durable note write, a failure
+marker, when it can be persisted, causes later local receipt reads to report
+unavailable rather than no writes.
 
 ## How a user reaches it
 

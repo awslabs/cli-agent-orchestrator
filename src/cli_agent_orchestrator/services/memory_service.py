@@ -1510,6 +1510,22 @@ class MemoryService:
                     scope, scope_id, key, memory_type, tags, content, timestamp, action
                 )
             except OSError as error:
+                from cli_agent_orchestrator.services.settings_service import (
+                    is_memory_receipt_enabled,
+                )
+
+                source_id = (terminal_context or {}).get("terminal_id")
+                if source_id and receipt_source_verified and is_memory_receipt_enabled():
+                    from cli_agent_orchestrator.services.memory_write_receipt import (
+                        mark_receipt_unavailable,
+                    )
+
+                    try:
+                        mark_receipt_unavailable(source_id, session_factory=self._get_db_session)
+                    except Exception:
+                        logger.warning(
+                            "Could not persist memory receipt failure marker", exc_info=True
+                        )
                 partial_error = MemoryPartialWriteError(
                     key=key,
                     scope=scope,

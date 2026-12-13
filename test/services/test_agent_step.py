@@ -70,6 +70,33 @@ def _patch_terminal_layer(
 
 
 class TestHappyPath:
+    def test_receipt_flag_is_sampled_once_before_reused_step(self, isolated_memory_db):
+        from cli_agent_orchestrator.services import memory_write_receipt, settings_service
+
+        memory_write_receipt.record_after_store("reuse99", "previous", "global", "created", None)
+        create, send, delete, get_output, exit_cli, get_wd, wait, status = _patch_terminal_layer()
+        with (
+            create,
+            send,
+            delete,
+            get_output,
+            exit_cli,
+            wait,
+            status,
+            patch.object(
+                settings_service, "is_memory_receipt_enabled", side_effect=[False, True]
+            ) as flag,
+            patch(
+                f"{_MODULE}.terminal_service.get_terminal_metadata",
+                return_value={"id": "reuse99", "provider": "kiro_cli", "engine": "v2"},
+            ),
+        ):
+            result = asyncio.run(
+                run_agent_step("kiro_cli", "dev", "x", reuse_terminal_id="reuse99")
+            )
+        assert flag.call_count == 1
+        assert result.memory_written is None
+
     def test_watermark_read_failure_preserves_step_and_teardown(self, isolated_memory_db, caplog):
         from cli_agent_orchestrator.services import memory_write_receipt, settings_service
 
