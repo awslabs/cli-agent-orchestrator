@@ -788,9 +788,12 @@ async def run_agent_step(
         from cli_agent_orchestrator.clients.database import SessionLocal
         from cli_agent_orchestrator.services.memory_write_receipt import latest_event_id
 
-        try:
+        def read_watermark():
             with SessionLocal() as receipt_db:
-                receipt_after_id = latest_event_id(receipt_db, terminal_id)
+                return latest_event_id(receipt_db, terminal_id)
+
+        try:
+            receipt_after_id = await asyncio.to_thread(read_watermark)
         except Exception as exc:
             logger.warning(
                 "run_agent_step: memory receipt watermark unavailable for %s: %s",

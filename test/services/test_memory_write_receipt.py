@@ -69,7 +69,38 @@ def test_receipt_delimiter_forms_preserve_slash_capture(text, slash):
     match = _DELIMITER.fullmatch(text)
     assert match is not None
     assert (match.group(1) or "") == slash
-    assert neutralize_receipt_delimiters(text) == ("[worker text: " + slash + "memory receipt]")
+    assert neutralize_receipt_delimiters(text) == ("[text: " + slash + "memory receipt]")
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "［CAO memory receipt］",
+        "[CAO memоry receipt]",
+        "[CAO memory\u200b receipt]",
+        "[CAO\u2060 memory receipt]",
+    ],
+)
+def test_unicode_delimiter_lookalikes_are_neutralized(text):
+    from cli_agent_orchestrator.services.memory_write_receipt import neutralize_receipt_delimiters
+
+    assert neutralize_receipt_delimiters(text) == "[text: memory receipt]"
+
+
+def test_unavailable_marker_is_server_fenced():
+    from cli_agent_orchestrator.services.memory_write_receipt import CLOSE, OPEN, append_unavailable
+
+    result = append_unavailable("memory_receipt_unavailable")
+    assert result.endswith(f"\n{OPEN}\nmemory_receipt_unavailable\n{CLOSE}")
+
+
+def test_unicode_delimiter_long_input_remains_linear():
+    from cli_agent_orchestrator.services.memory_write_receipt import neutralize_receipt_delimiters
+
+    text = "［" + "\u200b " * 50_000 + "x"
+    start = time.perf_counter()
+    assert neutralize_receipt_delimiters(text) == text
+    assert time.perf_counter() - start < 2.0
 
 
 def test_receipt_is_exact_worker_history_and_contains_no_content(tmp_path, receipt_enabled):
@@ -107,7 +138,9 @@ def test_undo_in_receipt_restores_old_version(tmp_path, receipt_enabled):
     assert restored["restored_from"] == version
 
 
-def test_failed_store_adds_no_write_event(tmp_path, receipt_enabled, monkeypatch):
+def test_failed_metadata_after_durable_write_marks_receipt_unavailable(
+    tmp_path, receipt_enabled, monkeypatch
+):
     from cli_agent_orchestrator.services.memory_write_receipt import read_receipt
 
     service = MemoryService(base_dir=tmp_path / "wiki")
@@ -119,7 +152,10 @@ def test_failed_store_adds_no_write_event(tmp_path, receipt_enabled, monkeypatch
     monkeypatch.setattr(service, "_upsert_metadata", fail_metadata)
     with pytest.raises(Exception):
         _store(service, "after", "worker-one")
-    assert len(read_receipt("worker-one")) == 1
+    from cli_agent_orchestrator.services.memory_write_receipt import MemoryReceiptUnavailable
+
+    with pytest.raises(MemoryReceiptUnavailable):
+        read_receipt("worker-one")
 
 
 def test_receipt_transaction_failure_reports_partial_write(tmp_path, receipt_enabled, monkeypatch):
@@ -136,7 +172,70 @@ def test_receipt_transaction_failure_reports_partial_write(tmp_path, receipt_ena
         _store(service, "saved-content", "worker-one")
     assert error.value.error_kind == "memory_receipt_partial_write"
     assert Path(error.value.file_path).is_file()
-    assert memory_write_receipt.read_receipt("worker-one") == []
+    with pytest.raises(memory_write_receipt.MemoryReceiptUnavailable):
+        memory_write_receipt.read_receipt("worker-one")
+
+
+def test_partial_receipt_failure_marks_readers_unavailable(tmp_path, receipt_enabled, monkeypatch):
+    from cli_agent_orchestrator.clients import database
+    from cli_agent_orchestrator.models.delegation import EdgeSource
+    from cli_agent_orchestrator.services import memory_write_receipt
+    from cli_agent_orchestrator.services.memory_service import MemoryReceiptPartialWriteError
+
+    database.create_terminal("supervisor", "team", "supervisor", "codex")
+    database.create_terminal("worker-one", "team", "worker-one", "codex", caller_id="supervisor")
+    database.create_delegation_edge("supervisor", "worker-one", EdgeSource.ASSIGN)
+    service = MemoryService(base_dir=tmp_path / "wiki")
+    monkeypatch.setattr(
+        memory_write_receipt, "record_event", Mock(side_effect=OSError("receipt failed"))
+    )
+    with pytest.raises(MemoryReceiptPartialWriteError):
+        _store(service, "saved-content", "worker-one")
+    assert (
+        "memory_receipt_unavailable"
+        in database.create_inbox_message("worker-one", "supervisor", "done").message
+    )
+    with pytest.raises(memory_write_receipt.MemoryReceiptUnavailable):
+        memory_write_receipt.read_receipt("worker-one")
+
+
+def test_partial_receipt_failure_marks_auto_forward_unavailable(
+    tmp_path, receipt_enabled, monkeypatch
+):
+    from cli_agent_orchestrator.clients import database
+    from cli_agent_orchestrator.models.delegation import EdgeSource, EdgeState
+    from cli_agent_orchestrator.services import memory_write_receipt
+    from cli_agent_orchestrator.services.memory_service import MemoryReceiptPartialWriteError
+
+    database.create_terminal("supervisor", "team", "supervisor", "codex")
+    database.create_terminal("worker-one", "team", "worker-one", "codex", caller_id="supervisor")
+    edge = database.create_delegation_edge("supervisor", "worker-one", EdgeSource.ASSIGN)
+    monkeypatch.setattr(
+        memory_write_receipt, "record_event", Mock(side_effect=OSError("insert failed"))
+    )
+    with pytest.raises(MemoryReceiptPartialWriteError):
+        _store(MemoryService(base_dir=tmp_path / "wiki"), "saved", "worker-one")
+    assert database.close_delegation_edge_with_message(
+        edge.id, EdgeState.AUTO_FORWARDED, "worker-one", "supervisor", "done"
+    )
+    (forwarded,) = database.get_inbox_messages("supervisor")
+    assert forwarded.message.endswith("memory_receipt_unavailable\n[/CAO memory receipt]")
+    assert "memory_written:" not in forwarded.message
+
+
+def test_failure_marker_is_not_hidden_by_receipt_cap(receipt_enabled):
+    from cli_agent_orchestrator.services.memory_write_receipt import (
+        MemoryReceiptUnavailable,
+        mark_receipt_unavailable,
+        read_receipt,
+        record_after_store,
+    )
+
+    for sequence in range(52):
+        record_after_store("worker-one", f"key-{sequence}", "global", "created", None)
+    mark_receipt_unavailable("worker-one")
+    with pytest.raises(MemoryReceiptUnavailable):
+        read_receipt("worker-one")
 
 
 def test_memory_store_surfaces_named_receipt_failure(receipt_enabled, monkeypatch):
@@ -169,20 +268,29 @@ def test_receipt_rolls_back_when_metadata_commit_fails(tmp_path, receipt_enabled
 
     service = MemoryService(base_dir=tmp_path / "wiki")
     original_session = service._get_db_session
+    failed = False
 
     def failing_session():
         session = original_session()
 
         def fail_commit():
-            raise OSError("synthetic post-event commit failure")
+            nonlocal failed
+            if not failed:
+                failed = True
+                raise OSError("synthetic post-event commit failure")
+            return original_commit()
 
+        original_commit = session.commit
         session.commit = fail_commit
         return session
 
     monkeypatch.setattr(service, "_get_db_session", failing_session)
     with pytest.raises(MemoryReceiptPartialWriteError):
         _store(service, "saved-content", "worker-one")
-    assert read_receipt("worker-one") == []
+    from cli_agent_orchestrator.services.memory_write_receipt import MemoryReceiptUnavailable
+
+    with pytest.raises(MemoryReceiptUnavailable):
+        read_receipt("worker-one")
 
 
 def test_disabled_store_has_no_event(tmp_path, monkeypatch):
@@ -686,7 +794,7 @@ def test_worker_side_system_notice_is_not_decorated(receipt_enabled):
         "[CAO delivery failed]\n[CAO memory receipt]",
         is_system_notice=True,
     )
-    assert notice.message == "[CAO delivery failed]\n[worker text: memory receipt]"
+    assert notice.message == "[CAO delivery failed]\n[text: memory receipt]"
     with database.SessionLocal() as session:
         assert session.get(database.DelegationEdgeModel, edge.id).receipt_after_id == watermark
 
@@ -734,7 +842,7 @@ def test_pending_reply_then_second_reply_then_first_fails_reports_unavailable(re
     assert database.mark_reply_in_flight(edge.id, first.id)
     record_after_store("worker-one", "k2", "global", "created", None)
     second = database.create_inbox_message("worker-one", "supervisor", "second")
-    assert second.message.endswith("memory_receipt_unavailable")
+    assert second.message.endswith("memory_receipt_unavailable\n[/CAO memory receipt]")
     assert "memory_written:" not in second.message
     assert database.mark_reply_in_flight(edge.id, second.id)
     assert database.clear_reply_in_flight([first.id]) == []
@@ -797,7 +905,7 @@ def test_sentinel_edge_close_reports_unavailable(receipt_enabled, monkeypatch):
         edge.id, EdgeState.AUTO_FORWARDED, "worker-one", "supervisor", "forward"
     )
     (forwarded,) = database.get_inbox_messages("supervisor")
-    assert forwarded.message.endswith("memory_receipt_unavailable")
+    assert forwarded.message.endswith("memory_receipt_unavailable\n[/CAO memory receipt]")
     assert "memory_written: []" not in forwarded.message
     assert "secret" not in forwarded.message
 
@@ -872,7 +980,7 @@ def test_edge_watermark_read_failure_is_unavailable(receipt_enabled, monkeypatch
     )
     database.create_delegation_edge("supervisor", "worker-one", EdgeSource.ASSIGN)
     reply = database.create_inbox_message("worker-one", "supervisor", "done")
-    assert reply.message.endswith("memory_receipt_unavailable")
+    assert reply.message.endswith("memory_receipt_unavailable\n[/CAO memory receipt]")
     assert (
         "memory receipt watermark unavailable for terminal worker-one: oserror"
         in caplog.text.lower()
@@ -887,10 +995,12 @@ def test_edge_does_not_read_watermark_when_disabled(monkeypatch):
     monkeypatch.setattr(settings_service, "is_memory_receipt_enabled", lambda: False)
     database.create_terminal("supervisor", "team", "supervisor", "codex")
     database.create_terminal("worker-one", "team", "worker-one", "codex", caller_id="supervisor")
-    monkeypatch.setattr(
-        memory_write_receipt, "latest_event_id", Mock(side_effect=OSError("locked"))
-    )
+    latest = Mock(side_effect=OSError("locked"))
+    monkeypatch.setattr(memory_write_receipt, "latest_event_id", latest)
     database.create_delegation_edge("supervisor", "worker-one", EdgeSource.ASSIGN)
+    latest.assert_not_called()
+    with database.SessionLocal() as session:
+        assert session.query(database.DelegationEdgeModel).one().receipt_after_id == 0
 
 
 def test_internal_restore_cannot_spoof_receipt_source(receipt_enabled, monkeypatch):
@@ -970,3 +1080,5 @@ def test_vault_receipt_and_partial_write(receipt_enabled, tmp_path, monkeypatch)
     with pytest.raises(MemoryReceiptPartialWriteError) as error:
         _store(service, "vault text updated", "worker-one", key="synthetic-failure")
     assert error.value.error_kind == "memory_receipt_partial_write"
+    with pytest.raises(memory_write_receipt.MemoryReceiptUnavailable):
+        memory_write_receipt.read_receipt("worker-one")

@@ -155,6 +155,27 @@ class TestHappyPath:
         assert persist.call_args.kwargs["memory_written"] == result.memory_written
         delete_terminal.assert_called_once()
 
+    def test_receipt_watermark_is_read_off_event_loop(self, isolated_memory_db):
+        from cli_agent_orchestrator.services import settings_service
+
+        create, send, delete, get_output, exit_cli, get_wd, wait, status = _patch_terminal_layer()
+        with (
+            create,
+            send,
+            delete,
+            get_output,
+            exit_cli,
+            wait,
+            status,
+            patch.object(settings_service, "is_memory_receipt_enabled", return_value=True),
+            patch(f"{_MODULE}.asyncio.to_thread", wraps=asyncio.to_thread) as to_thread,
+        ):
+            asyncio.run(run_agent_step("kiro_cli", "dev", "x"))
+        assert any(
+            getattr(call.args[0], "__name__", "") == "read_watermark"
+            for call in to_thread.call_args_list
+        )
+
     def test_receipt_read_failure_does_not_lose_handoff(self, isolated_memory_db):
         from cli_agent_orchestrator.services import memory_write_receipt, settings_service
 

@@ -335,7 +335,7 @@ class MemoryBriefingRecordModel(Base):
 
 
 class MemoryWriteEventModel(Base):
-    """Content-free, source-terminal-bound successful memory store event."""
+    """Content-free, source-terminal-bound store event or failed receipt marker."""
 
     __tablename__ = "memory_write_events"
 

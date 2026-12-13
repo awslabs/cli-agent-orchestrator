@@ -414,6 +414,15 @@ to new inputs and edits; existing rows and stored fingerprints are not migrated.
   `briefed` key/scope pairs (at most eight), `dropped` key/reason pairs, and
   `digest` (a hash of note identities and versions, not note bodies).
   Without an explicit pack the response omits `memory_briefing`.
+- `RunStepResponse` from `POST /terminals/run-step` optionally includes
+  `memory_written`, an array of content-free worker write events, when receipt
+  tracking is enabled and the local receipt read succeeds. An empty array
+  means no writes in this step. On a remote memory owner, a failed watermark
+  read, or a failed receipt read, it instead includes
+  `memory_receipt_error: "memory_receipt_unavailable"`; with tracking off,
+  both fields are omitted. Events carry `key`, `scope`, and `op`, plus `undo`
+  for a superseded note when available; the array is capped at 50 entries
+  with a `truncated` marker if more exist.
 
 #### Delegation body fields
 
@@ -466,6 +475,9 @@ and `RunStepRequest` (`POST /terminals/run-step`).
   means the `job_id` is unknown — never sent, or already purged by the
   retention sweep (`RETENTION_DAYS`, same window as terminals and inbox
   messages).
+  A completed local handoff may carry the same optional `memory_written` or
+  `memory_receipt_error` fields as `RunStepResponse`, including after a timed-out
+  request; an unavailable receipt does not erase the persisted result.
 - Use it when a `handoff` returned `pending=true` with a `job_id`: the MCP
   transport closed before the result arrived, but the step's outcome was
   written server-side before the worker terminal was torn down. Agents call

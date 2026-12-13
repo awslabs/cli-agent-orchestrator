@@ -41,6 +41,15 @@ def test_existing_handoff_table_gains_nullable_receipt(tmp_path, monkeypatch):
     with closing_transaction(sqlite3.connect(path)) as conn:
         conn.execute("CREATE TABLE handoff_results (job_id TEXT PRIMARY KEY, state TEXT)")
         conn.execute("INSERT INTO handoff_results VALUES ('old-job', 'completed')")
+        conn.execute(
+            "CREATE TABLE delegation_edges (id INTEGER PRIMARY KEY, caller_id TEXT, "
+            "worker_id TEXT, source TEXT, state TEXT, reason TEXT, message_id INTEGER, "
+            "created_at DATETIME, delivered_at DATETIME, closed_at DATETIME, reply_message_id INTEGER)"
+        )
+        conn.execute(
+            "INSERT INTO delegation_edges (id, caller_id, worker_id, source, state, reason, created_at) "
+            "VALUES (42, 'supervisor', 'worker-one', 'assign', 'open', 'no_callback', '2025-01-01 00:00:00')"
+        )
     monkeypatch.setattr(constants, "DATABASE_FILE", path)
     db_mod._migrate_memory_receipts()
     db_mod._migrate_memory_receipts()
@@ -48,11 +57,46 @@ def test_existing_handoff_table_gains_nullable_receipt(tmp_path, monkeypatch):
         columns = {row[1] for row in conn.execute("PRAGMA table_info(handoff_results)")}
         assert "memory_written" in columns
         assert "memory_receipt_error" in columns
+        assert "receipt_after_id" in {
+            row[1] for row in conn.execute("PRAGMA table_info(delegation_edges)")
+        }
+        assert conn.execute(
+            "SELECT receipt_after_id FROM delegation_edges WHERE id=42"
+        ).fetchone() == (0,)
         assert conn.execute("SELECT memory_written FROM handoff_results").fetchone() == (None,)
         assert conn.execute(
             "SELECT name FROM sqlite_master WHERE type='index' "
             "AND name='ix_memory_write_events_terminal_id'"
         ).fetchone() == ("ix_memory_write_events_terminal_id",)
+    engine = create_engine(f"sqlite:///{path}")
+    monkeypatch.setattr(db_mod, "SessionLocal", sessionmaker(bind=engine))
+    assert db_mod.list_open_edges_into("worker-one")[0].id == 42
+    with db_mod.SessionLocal() as session:
+        assert session.get(db_mod.DelegationEdgeModel, 42).receipt_after_id == 0
+
+
+@pytest.mark.parametrize("keep", ["terminal", "edge", "handoff"])
+def test_receipt_retention_keeps_live_references(keep):
+    from cli_agent_orchestrator.models.delegation import EdgeSource
+    from cli_agent_orchestrator.services.memory_write_receipt import (
+        read_receipt,
+        record_after_store,
+    )
+
+    if keep == "terminal":
+        db_mod.create_terminal("worker-one", "team", "worker-one", "codex")
+    elif keep == "edge":
+        db_mod.create_delegation_edge("supervisor", "worker-one", EdgeSource.ASSIGN)
+    else:
+        upsert_handoff_result("job", "completed", terminal_id="worker-one")
+    record_after_store("worker-one", "saved", "global", "created", None)
+    with db_mod.SessionLocal() as session:
+        session.query(db_mod.MemoryWriteEventModel).one().created_at = _utcnow() - timedelta(
+            days=31
+        )
+        session.commit()
+    delete_old_handoff_results(_utcnow() - timedelta(days=30))
+    assert read_receipt("worker-one")[0]["key"] == "saved"
 
 
 class TestUpsertHandoffResult:

@@ -3,6 +3,7 @@
 Existing code citations in this partial entry were checked against commit
 `2e802c681d3124c5d9fb3dec0cd30698b8f6f669`; the worker-briefing
 citations below were checked against `4fb35264c764eef712da5b54dce938b3e033fdc3`.
+Worker write receipt citations were checked against `79dcd118b6820f877526ff2322634dfeb9084735`.
 Relationship editing and vault operations are not covered by this drive step.
 
 ## What exists
@@ -21,6 +22,8 @@ Opt-in `memory.receipt.enabled` persists content-free, per-worker write events;
 the local handoff result and the existing assign supervisor reply show
 delegation-fenced writes (`src/cli_agent_orchestrator/services/memory_write_receipt.py:36`).
 Elastic and remote-owner results instead report `memory_receipt_unavailable`.
+If a receipt insert fails after a durable note write, a persisted failure marker
+causes later local receipt reads to report unavailable rather than no writes.
 
 ## How a user reaches it
 

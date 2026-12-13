@@ -62,8 +62,10 @@ memory owners do not support a pack.
 Run `cao config set memory.receipt.enabled true` to opt in (default: `false`).
 When a worker calls the existing `memory_store` tool, CAO persists a
 content-free event under that worker's terminal ID after the memory write. A
-delegation receipt includes only events with IDs newer than the delegation's
-opening fence; a reused terminal's handoff includes only its current step.
+delegation receipt includes only events newer than its opening fence: the
+latest event ID recorded when CAO starts tracking that delegation. An edge is
+the pending caller-to-worker request that awaits a reply; a reused terminal's
+handoff includes only its current step.
 At most 50 entries are shown, followed by `{"truncated":"at least 1"}`
 if necessary; the marker does not include a total count.
 The successful `handoff` result and timed-out `get_handoff_result` retrieval
@@ -72,30 +74,40 @@ carry `memory_written: [{"key": "...", "scope": "...", "op": "created"}]`;
 includes the exact version-pinned `undo` hint when available. The receipt
 never includes the note body, tags, file path, or scope ID.
 
-Ordinary `assign` returns at launch, before any worker writes exist. Its
-supervisor instead sees the receipt in a server-generated `[CAO memory receipt]`
-block on the **existing** reply or auto-forward message only when the worker
-was created by that supervisor. A peer's `expect_reply` edge gets no receipt.
-Repeated replies while that edge is open report only new writes if no reply is
-still pending. A reply sent while an earlier reply is still undelivered, or
-after a reply fails delivery, reports `memory_receipt_unavailable`. Subsequent
-tasks sent with
-`send_message` and writes after the first reply closes the edge do not
-receive a receipt.
-CAO neutralizes lookalike delimiters in all inbox messages and notices; a
-worker's own reply cannot close the server block.
-Elastic completion and remote memory owners cannot currently produce a bound
-cross-node receipt: they report `memory_receipt_unavailable`, never an empty
-`memory_written` success. For remote-placed workers, `assign` and `assign_elastic`
-report `memory_receipt_error="memory_receipt_unavailable"` once at launch,
-not on unrelated inbox messages. A local remote-memory owner instead appends a
-bare `memory_receipt_unavailable` line to a receipt-eligible reply. Elastic
-`complete_assignment` returns `success: true` alongside
-`error_kind: "memory_receipt_unavailable"`; completion still delivers and releases the worker;
-the bound cross-node read remains out of scope. A local handoff whose receipt read
-fails returns `memory_receipt_error="memory_receipt_unavailable"` and preserves
-the result. No admin-scoped receipt read is required by `complete_assignment`,
-so an IdP write-only worker can still complete.
+Result paths when tracking is enabled:
+
+- **Handoff:** A local completed step returns `memory_written` with writes since
+  this step's opening fence. A timed-out request's persisted result includes
+  the same snapshot through `get_handoff_result`.
+- **Assign reply:** The supervisor who created the worker sees a server-generated
+  `[CAO memory receipt]` block on the existing reply. If that worker sends
+  another reply while the assign edge remains open and no prior reply is
+  pending, the next block covers only subsequent writes. A peer's
+  `expect_reply` edge gets no receipt.
+- **Auto-forward:** If the worker ends without replying, the existing
+  supervisor notice carries the same block. No extra notification is sent.
+- **Remote and elastic:** A bound cross-node receipt would need to prove that
+  events on another node belong to this exact worker step; CAO does not do
+  that yet. Remote-placed `assign` and `assign_elastic` report
+  `memory_receipt_error="memory_receipt_unavailable"` once at launch. A local
+  worker whose memory is stored by a remote owner (a **local remote-memory
+  owner**) instead gets an unavailable block on a receipt-eligible reply.
+  Elastic `complete_assignment` returns `success: true` with
+  `error_kind: "memory_receipt_unavailable"` and still delivers and releases
+  the worker. It needs no admin-scoped receipt read, so a write-only worker
+  can complete.
+- **Failures:** A reply sent while an earlier reply remains undelivered, or
+  after a delivery failure, carries an unavailable block. A local handoff with
+  a failed receipt read preserves its result and returns
+  `memory_receipt_error="memory_receipt_unavailable"`. A failed receipt insert
+  after a durable note write records an unavailable marker when the database
+  permits it; later receipt reads then report unavailable instead of an empty
+  success. If the database rejects the marker too, `memory_store` still reports
+  the partial write, but a later receipt cannot prove the failure occurred.
+
+CAO neutralizes lookalike delimiters, including Unicode formatting characters
+and common Cyrillic lookalikes, in inbox messages and notices. The unavailable
+marker is enclosed in the same server block; a worker cannot close that block.
 No second message or mid-task notice is sent, and disabling the setting leaves
 the original result shape intact. This switch never grants `memory_store` to a
 worker whose tool allowlist excludes it.

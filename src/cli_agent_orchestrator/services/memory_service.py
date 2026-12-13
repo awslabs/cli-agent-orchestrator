@@ -1209,6 +1209,18 @@ class MemoryService:
                             session_factory=self._get_db_session,
                         )
                     except Exception as exc:
+                        from cli_agent_orchestrator.services.memory_write_receipt import (
+                            mark_receipt_unavailable,
+                        )
+
+                        try:
+                            mark_receipt_unavailable(
+                                source_id, session_factory=self._get_db_session
+                            )
+                        except Exception:
+                            logger.warning(
+                                "Could not persist memory receipt failure marker", exc_info=True
+                            )
                         raise MemoryReceiptPartialWriteError(
                             key=stored.key,
                             scope=stored.scope,
@@ -1563,6 +1575,17 @@ class MemoryService:
                     **({"completed_phases": ["wiki", "index"]} if receipt_op else {}),
                 )
                 partial_error.superseded = superseded
+                if receipt_op and source_id:
+                    from cli_agent_orchestrator.services.memory_write_receipt import (
+                        mark_receipt_unavailable,
+                    )
+
+                    try:
+                        mark_receipt_unavailable(source_id, session_factory=self._get_db_session)
+                    except Exception:
+                        logger.warning(
+                            "Could not persist memory receipt failure marker", exc_info=True
+                        )
                 raise partial_error from e
             try:
                 self._sync_content_link_edges(key, scope, scope_id, new_content)
