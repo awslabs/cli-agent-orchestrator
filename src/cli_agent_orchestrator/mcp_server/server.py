@@ -83,6 +83,7 @@ logger = logging.getLogger(__name__)
 
 # Environment variable to enable/disable working_directory parameter
 ENABLE_WORKING_DIRECTORY = os.getenv("CAO_ENABLE_WORKING_DIRECTORY", "false").lower() == "true"
+TASKS_ENABLED = is_tasks_enabled()
 
 # Create MCP server
 mcp = FastMCP(
@@ -657,7 +658,7 @@ _assign_worktree_supervisor_desc = _assign_worktree_field_desc.format(
     directory="supervisor's current directory"
 )
 
-if not is_tasks_enabled() and ENABLE_WORKING_DIRECTORY:
+if not TASKS_ENABLED and ENABLE_WORKING_DIRECTORY:
 
     @mcp.tool(description=_assign_description)
     async def assign(
@@ -703,7 +704,7 @@ if not is_tasks_enabled() and ENABLE_WORKING_DIRECTORY:
             expect_callback=expect_callback is not False,
         )
 
-elif not is_tasks_enabled():
+elif not TASKS_ENABLED:
 
     @mcp.tool(description=_assign_description)
     async def assign(  # type: ignore[misc]
@@ -789,7 +790,17 @@ def _release_elastic_worker(broker_url: str, broker_token: str, worker_id: str) 
         return False
 
 
-if is_tasks_enabled():
+if TASKS_ENABLED:
+
+    def _task_response(response: requests.Response) -> Dict[str, Any]:
+        if response.ok:
+            return {"ok": True, "task": response.json()}
+        return {
+            "ok": False,
+            "task": None,
+            "error": _extract_error_detail(response, f"status {response.status_code}"),
+            "status_code": response.status_code,
+        }
 
     @mcp.tool()
     async def task_create(
@@ -815,7 +826,7 @@ if is_tasks_enabled():
                 headers=mcp_utils._auth_headers() or None,
                 timeout=_mcp_timeout(),
             )
-            return {"ok": response.ok, "task": response.json() if response.ok else None}
+            return _task_response(response)
         except requests.RequestException:
             return {"ok": False, "error": "task create unavailable"}
 
@@ -828,7 +839,7 @@ if is_tasks_enabled():
                 headers=mcp_utils._auth_headers() or None,
                 timeout=_mcp_timeout(),
             )
-            return {"ok": response.ok, "task": response.json() if response.ok else None}
+            return _task_response(response)
         except requests.RequestException:
             return {"ok": False, "error": "task read unavailable"}
 
@@ -848,7 +859,7 @@ if is_tasks_enabled():
                 headers=mcp_utils._auth_headers() or None,
                 timeout=_mcp_timeout(),
             )
-            return {"ok": response.ok, "task": response.json() if response.ok else None}
+            return _task_response(response)
         except requests.RequestException:
             return {"ok": False, "error": "status report unavailable"}
 

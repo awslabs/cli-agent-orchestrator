@@ -18,11 +18,11 @@ SHA-256; the state becomes `waiting` until every dependency is done, otherwise `
 crash that leaves the row in place keeps the task assigned until the row is deleted.
 For an assigned task, `lookup_only=true` with an unknown idempotency key returns
 404 without creating another worker.
-A worker may
-report `working`, `blocked`, `needs_input`, or `reported_done`. The latter triggers
+A worker may report `working`, `blocked`, `needs_input`, or `reported_done`. The latter triggers
 an independent check; the worker's report is never proof. Only a passing check
 on an assigned task changes it to `done`. `fail` and `unknown` do not. `done` and
-`cancelled` are final; an owner may hold or cancel any other state. A check
+`cancelled` are final; an owner may hold or cancel any other state. A held task
+can only be cancelled; it cannot be resumed. A check
 change after approval records a request with its hash and never edits the
 frozen check. A dependency cycle, including indirect cycles, is refused.
 Requests to `/hold`, `/cancel`, or `/evaluate` with a `state` override are
@@ -34,7 +34,11 @@ maximum depth of 3 and 16 leaves. `artifact_present@1` takes a relative `path`
 inside the working directory and optional `sha256` and `min_bytes`; symlink
 escapes are refused. `person_accepted@1` takes `who` and a short `ask`, and
 passes only after the CLI command `cao task accept TASK_ID` records that local
-account. With auth off this is explicitly `advisory`, not a secure human
+account. Acceptance does not evaluate the task: the assigned worker must report
+`reported_done` or the owner or assignee must call
+`POST /tasks/{task_id}/evaluate?caller_id=ID` (for example, after
+`cao task accept TASK_ID`) to run the frozen check. With auth off this is
+explicitly `advisory`, not a secure human
 identity assertion. There is no HTTP route or MCP tool for acceptance, but any
 process of the same OS user, including an agent, can call the CLI; `who` comes
 from the OS account. CLI `approve`, `hold` and `cancel` bypass the owner rule for

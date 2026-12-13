@@ -5651,46 +5651,57 @@ async def create_terminal_in_session(
                         raise HTTPException(
                             status_code=409, detail="task assigned to another worker"
                         )
+        if body and body.task_id and not is_tasks_enabled():
+            raise HTTPException(status_code=404, detail="tasks disabled")
         result = existing or await terminal_service.create_terminal(
             caller_id=caller_id, **create_kwargs, **lookup_kwargs
         )
-        if body and body.task_id:
-            from cli_agent_orchestrator.services import task_service
-            from cli_agent_orchestrator.services.settings_service import is_tasks_enabled
-
-            if not is_tasks_enabled():
-                raise HTTPException(status_code=404, detail="tasks disabled")
-            try:
-                linked_task = task_service.get(body.task_id)
-                if linked_task["state"] == "assigned" and linked_task["assignee"] == str(result.id):
-                    pass
-                elif current_task["state"] == "assigned":
-                    raise ValueError("idempotency key does not match the assigned worker")
-                else:
-                    task_service.assign(body.task_id, actor=str(caller_id), assignee=str(result.id))
-            except (ValueError, KeyError, PermissionError) as exc:
-                if existing is None and not terminal_service.last_create_was_replay():
+        try:
+            if body and body.task_id:
+                try:
+                    linked_task = task_service.get(body.task_id)
+                    if linked_task["state"] == "assigned" and linked_task["assignee"] == str(
+                        result.id
+                    ):
+                        pass
+                    elif current_task["state"] == "assigned":
+                        raise ValueError("idempotency key does not match the assigned worker")
+                    else:
+                        task_service.assign(
+                            body.task_id, actor=str(caller_id), assignee=str(result.id)
+                        )
+                except (ValueError, KeyError, PermissionError) as exc:
+                    raise HTTPException(status_code=409, detail=str(exc)) from exc
+            # Written before the response so the caller cannot go idle before the
+            # server knows it is waiting on this worker. An idempotent replay returns
+            # the worker the first attempt created, whose edge already exists. Any
+            # edge counts, closed ones too: a replay after the first edge closed
+            # would otherwise write an edge that is never armed (the task was
+            # delivered once already) and would stay OPEN for good.
+            if expect_callback:
+                existing_edge = await asyncio.to_thread(find_any_edge, caller_id, result.id)
+                if existing_edge is None:
+                    await asyncio.to_thread(
+                        create_delegation_edge, caller_id, result.id, EdgeSource.ASSIGN
+                    )
+                    await asyncio.to_thread(
+                        delegation_callback_service.refresh_waiting_labels, [caller_id]
+                    )
+            _set_launch_note(response, launch_plan)
+            return result
+        except Exception:
+            if (
+                existing is None
+                and not lookup_only
+                and not terminal_service.last_create_was_replay()
+            ):
+                try:
                     await asyncio.to_thread(
                         terminal_service.delete_terminal, result.id, end_reason="deleted"
                     )
-                raise HTTPException(status_code=409, detail=str(exc)) from exc
-        # Written before the response so the caller cannot go idle before the
-        # server knows it is waiting on this worker. An idempotent replay returns
-        # the worker the first attempt created, whose edge already exists. Any
-        # edge counts, closed ones too: a replay after the first edge closed
-        # would otherwise write an edge that is never armed (the task was
-        # delivered once already) and would stay OPEN for good.
-        if expect_callback:
-            existing_edge = await asyncio.to_thread(find_any_edge, caller_id, result.id)
-            if existing_edge is None:
-                await asyncio.to_thread(
-                    create_delegation_edge, caller_id, result.id, EdgeSource.ASSIGN
-                )
-                await asyncio.to_thread(
-                    delegation_callback_service.refresh_waiting_labels, [caller_id]
-                )
-        _set_launch_note(response, launch_plan)
-        return result
+                except Exception:
+                    logger.warning("Could not delete terminal after launch failure")
+            raise
     except HTTPException:
         # Deliberate 4xx (e.g. the initial_message/defer_init guard, invalid
         # orchestration_type) — propagate as-is instead of masking as a 500.

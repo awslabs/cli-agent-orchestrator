@@ -93,6 +93,63 @@ def test_enabled_catalog_exposes_safe_tools_but_no_acceptance_or_done(tmp_path):
         assert "state" not in catalog[name]["properties"]
 
 
+def test_task_tool_registration_reads_setting_once(tmp_path):
+    home = tmp_path / "home"
+    home.mkdir()
+    (home / "settings.json").write_text(json.dumps({"tasks": {"enabled": True}}))
+    code = (
+        "from cli_agent_orchestrator.services import settings_service; "
+        "checks = []; "
+        "settings_service.is_tasks_enabled = lambda: (checks.append(True), True)[1]; "
+        "from cli_agent_orchestrator.mcp_server import server; "
+        "print(len(checks))"
+    )
+    result = subprocess.run(
+        [sys.executable, "-c", code],
+        env={**os.environ, "CAO_HOME_DIR": str(home)},
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert result.stdout.strip() == "1"
+
+
+@pytest.mark.parametrize(
+    ("tool_name", "arguments"),
+    [
+        ("task_create", "'work', 'result', '/tmp'"),
+        ("task_get", "'task-id'"),
+        ("task_report_status", "'task-id', 'working'"),
+    ],
+)
+def test_task_tools_report_http_error_detail_and_status(tmp_path, tool_name, arguments):
+    home = tmp_path / "home"
+    home.mkdir()
+    (home / "settings.json").write_text(json.dumps({"tasks": {"enabled": True}}))
+    code = (
+        "import asyncio, json; from types import SimpleNamespace; "
+        "from cli_agent_orchestrator.mcp_server import server; "
+        "response = SimpleNamespace(ok=False, status_code=409, json=lambda: {'detail': 'not ready'}); "
+        "server.requests.post = lambda *args, **kwargs: response; "
+        "server.requests.get = lambda *args, **kwargs: response; "
+        "server._current_terminal_id = lambda: 'owner'; "
+        f"print(json.dumps(asyncio.run(getattr(server, '{tool_name}')({arguments}))))"
+    )
+    result = subprocess.run(
+        [sys.executable, "-c", code],
+        env={**os.environ, "CAO_HOME_DIR": str(home)},
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert json.loads(result.stdout) == {
+        "ok": False,
+        "task": None,
+        "error": "not ready",
+        "status_code": 409,
+    }
+
+
 def test_existing_assign_supports_task_id_when_enabled(tmp_path):
     catalog = enabled_catalog(tmp_path)
     assert "assign" in catalog

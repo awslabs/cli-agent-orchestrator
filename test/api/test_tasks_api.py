@@ -291,7 +291,9 @@ def test_http_evaluate_rejects_third_terminal_without_history(tmp_path, monkeypa
     assert _task_history(task["id"]) == history
 
 
-@pytest.mark.parametrize("scenario", ["replay", "failed-link", "non-owner"])
+@pytest.mark.parametrize(
+    "scenario", ["replay", "failed-link", "runtime-link", "disabled-before-create", "non-owner"]
+)
 def test_real_assign_route_replays_and_reclaims_failed_keyed_create(
     tmp_path, monkeypatch, scenario
 ):
@@ -332,6 +334,15 @@ def test_real_assign_route_replays_and_reclaims_failed_keyed_create(
             return worker
 
         create.side_effect = cancel_after_create
+    elif scenario == "runtime-link":
+
+        def fail_link(*args, **kwargs):
+            raise RuntimeError("link unavailable")
+
+        monkeypatch.setattr(task_service, "assign", fail_link)
+    elif scenario == "disabled-before-create":
+        enabled_checks = iter([True, False])
+        monkeypatch.setattr(settings_service, "is_tasks_enabled", lambda: next(enabled_checks))
     caller = "dead" + "beef" if scenario == "non-owner" else owner
     response = TestClient(main.app, base_url="http://localhost").post(
         "/sessions/s/terminals",
@@ -352,6 +363,14 @@ def test_real_assign_route_replays_and_reclaims_failed_keyed_create(
     elif scenario == "failed-link":
         assert response.status_code == 409, response.text
         delete.assert_called_once()
+    elif scenario == "runtime-link":
+        assert response.status_code == 500, response.text
+        create.assert_awaited_once()
+        delete.assert_called_once()
+    elif scenario == "disabled-before-create":
+        assert response.status_code == 404, response.text
+        create.assert_not_awaited()
+        delete.assert_not_called()
     else:
         assert response.status_code == 403, response.text
         create.assert_not_called()

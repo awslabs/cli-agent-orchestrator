@@ -1,8 +1,8 @@
 """Main CLI entry point for CLI Agent Orchestrator.
 
-Commands load lazily: ``cao --help`` reads only the static ``_COMMANDS`` table,
-so it imports no application code and touches no files. A command's module is
-imported the first time that command is resolved.
+Commands load lazily: ``cao --help`` reads the static ``_COMMANDS`` table and
+``settings.json`` to decide whether to show ``task``, but imports no command
+modules. A command's module is imported the first time it is resolved.
 """
 
 import importlib

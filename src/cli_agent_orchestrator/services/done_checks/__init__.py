@@ -52,7 +52,7 @@ def validate_check(spec: dict, working_directory: str | Path) -> str:
                 visit(child, depth + 1)
             return
         kind = node.get("kind")
-        if kind not in CORE_KINDS:
+        if not isinstance(kind, str) or kind not in CORE_KINDS:
             raise ValueError("unsupported check kind")
         leaf_count += 1
         if leaf_count > MAX_LEAVES:

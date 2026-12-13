@@ -76,6 +76,56 @@ def test_issue_state_pair_matrix_refuses_every_unlisted_edge(task_home, from_sta
     assert task_service.get(task_id) == original
 
 
+@pytest.mark.parametrize("from_state", ALL_STATES)
+@pytest.mark.parametrize(
+    ("action", "allowed_state", "result_state"),
+    [
+        ("approve", "draft", "ready"),
+        ("assign", "ready", "assigned"),
+        ("terminal_ended", "assigned", "ready"),
+        ("release_orphans", "assigned", "ready"),
+        ("evaluate", "assigned", "done"),
+    ],
+)
+def test_public_operations_preserve_disallowed_states_and_history(
+    task_home, from_state, action, allowed_state, result_state
+):
+    task_id = task_in_state(task_home, from_state)
+    before = task_service.get(task_id)
+    with closing_transaction(sqlite3.connect(constants.DATABASE_FILE)) as connection:
+        event_count = connection.execute(
+            "SELECT count(*) FROM task_events WHERE task_id=?", (task_id,)
+        ).fetchone()[0]
+    if action == "evaluate" and from_state == "assigned":
+        (task_home / "result.txt").write_text("ready")
+    if action == "release_orphans":
+        with closing_transaction(sqlite3.connect(constants.DATABASE_FILE)) as connection:
+            connection.execute("CREATE TABLE terminals (id TEXT PRIMARY KEY)")
+    actions = {
+        "approve": lambda: task_service.approve(task_id, actor="owner", check=CHECK),
+        "assign": lambda: task_service.assign(task_id, actor="owner", assignee="worker"),
+        "terminal_ended": lambda: task_service.terminal_ended("worker"),
+        "release_orphans": task_service.release_orphans,
+        "evaluate": lambda: task_service.evaluate(task_id, actor="owner"),
+    }
+    if from_state == allowed_state:
+        actions[action]()
+        assert task_service.get(task_id)["state"] == result_state
+        return
+    try:
+        actions[action]()
+    except (ValueError, PermissionError):
+        pass
+    assert task_service.get(task_id) == before
+    with closing_transaction(sqlite3.connect(constants.DATABASE_FILE)) as connection:
+        assert (
+            connection.execute(
+                "SELECT count(*) FROM task_events WHERE task_id=?", (task_id,)
+            ).fetchone()[0]
+            == event_count
+        )
+
+
 def test_even_assigned_cannot_force_done_outside_the_evaluator(task_home):
     task_id = task_in_state(task_home, "assigned")
     with pytest.raises(ValueError):

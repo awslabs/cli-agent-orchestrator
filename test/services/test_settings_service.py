@@ -65,6 +65,19 @@ class TestLoad:
         result = _load()
         assert result == {}
 
+    def test_load_returns_empty_dict_when_file_is_corrupt_json(self, settings_file):
+        """_load returns {} when file contains invalid JSON."""
+        settings_file.write_text("not valid json {{{")
+        result = _load()
+        assert result == {}
+
+    def test_load_returns_data_when_file_is_valid(self, settings_file):
+        """_load returns parsed dict from a valid settings file."""
+        data = {"agent_dirs": {"kiro_cli": "/custom/path"}, "extra_agent_dirs": ["/extra"]}
+        settings_file.write_text(json.dumps(data))
+        result = _load()
+        assert result == data
+
 
 def test_tasks_enabled_reuses_unchanged_settings_but_sees_edits(settings_file, monkeypatch):
     monkeypatch.setattr(settings_service, "time", SimpleNamespace(time_ns=lambda: 10**20))
@@ -111,19 +124,6 @@ def test_tasks_enabled_reads_same_size_edit_on_coarse_timestamp(settings_file, m
     settings_file.write_text('{"tasks":{"enabled":false}}')
     os.utime(settings_file, ns=(clock_ns, clock_ns))
     assert settings_service.is_tasks_enabled() is False
-
-    def test_load_returns_empty_dict_when_file_is_corrupt_json(self, settings_file):
-        """_load returns {} when file contains invalid JSON."""
-        settings_file.write_text("not valid json {{{")
-        result = _load()
-        assert result == {}
-
-    def test_load_returns_data_when_file_is_valid(self, settings_file):
-        """_load returns parsed dict from a valid settings file."""
-        data = {"agent_dirs": {"kiro_cli": "/custom/path"}, "extra_agent_dirs": ["/extra"]}
-        settings_file.write_text(json.dumps(data))
-        result = _load()
-        assert result == data
 
 
 class TestWorkflowApprovalPosture:

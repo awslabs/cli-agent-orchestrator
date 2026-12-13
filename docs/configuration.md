@@ -96,6 +96,9 @@ Every derived path resolves from this value, so one override moves everything �
   "logging": {
     "level": "INFO"
   },
+  "tasks": {
+    "enabled": false
+  },
   "ephemeral": {
     "enabled": false,
     "allow_runtime_in_workflows": false,
@@ -118,10 +121,11 @@ Every derived path resolves from this value, so one override moves everything �
 ```
 
 Every top-level key is optional — omit any section/key you don't want to override; `ConfigService` fills in built-in defaults.
-The `ephemeral`, `decisions`, `model_tiers` and `kiro` blocks are read outside `ConfigService`. See
+The `ephemeral`, `decisions`, `model_tiers`, `kiro` and `tasks` blocks are read outside `ConfigService`. See
 [Ephemeral agents (`ephemeral`)](#ephemeral-agents-ephemeral) below for every `ephemeral` key,
 [Launch decisions](decisions.md#settings) for `decisions` and `model_tiers`, and
-[Kiro v3 (`kiro`)](#kiro-v3-kiro) for `kiro`.
+[Kiro v3 (`kiro`)](#kiro-v3-kiro) for `kiro`, and
+[Tasks (`tasks`)](#tasks-tasks) for `tasks`.
 
 ## `cao config` CLI
 
@@ -544,6 +548,14 @@ Default-off auth core; see [security/auth.py](../src/cli_agent_orchestrator/secu
 |---------|---------|--------------|
 | `level` | `"INFO"` | Log level for the CAO server log file. |
 
+### Tasks (`tasks`)
+
+`settings.json` can contain `{"tasks": {"enabled": true}}` to turn on
+task routes and MCP tools. The default is false; a missing, malformed, or
+unreadable setting fails closed. Restart the MCP server after changing it.
+The default resolved config output is unchanged; this option is read from
+the settings file directly. See [task records](tasks.md).
+
 ## Environment variable reference
 
 ### Wired through ConfigService
@@ -646,11 +658,3 @@ See [api.md](api.md) for the full API reference.
 ## Migrating from the old two-file setup
 
 Previously, `terminal_backend` / `herdr_session` lived in a separate `~/.aws/cli-agent-orchestrator/config.json`, read inline by `backends/factory.py`. On first read after upgrading, if `config.json` exists and `settings.json` has no `terminal` section yet, `ConfigService` copies `terminal_backend` → `terminal.backend` and `herdr_session` → `terminal.herdr_session` into `settings.json` and logs the move once. `config.json` is left on disk untouched but is no longer read afterward — it is deprecated.
-
-# Optional task records
-
-`settings.json` can contain `{"tasks": {"enabled": true}}` to turn on
-task routes and MCP tools. The default is false; a missing, malformed, or
-unreadable setting fails closed. Restart the MCP server after changing it.
-The default resolved config output is unchanged; this option is read from
-the settings file directly. See [task records](tasks.md).

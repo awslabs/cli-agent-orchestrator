@@ -18,6 +18,12 @@ from cli_agent_orchestrator.utils.sqlite_connection import closing_transaction
 ARTIFACT = {"kind": "artifact_present@1", "path": "result.txt", "min_bytes": 2}
 
 
+@pytest.mark.parametrize("kind", [[], {}])
+def test_unhashable_check_kind_is_rejected_as_invalid(tmp_path, kind):
+    with pytest.raises(ValueError, match="unsupported check kind"):
+        validate_check({"kind": kind}, tmp_path)
+
+
 @pytest.mark.parametrize("path", ["../escape.txt", "nested/../../escape.txt"])
 def test_artifact_rejects_parent_traversal(tmp_path, path):
     with pytest.raises(ValueError, match="escapes"):

@@ -46,6 +46,7 @@ _HISTORICAL = {
     "24/18/49 = 91",
     "24/18/53 = 95",
     "24/18/75 = 117",
+    "24/18/76 = 118",
     "33/5/22",
     "33 IN-APP / 5 HANDOFF / 23 HIDE = 61",
     "22/16/23",
@@ -56,6 +57,12 @@ _HISTORICAL = {
 def _source() -> str:
     assert CATALOG.is_file(), f"expected the catalog at {CATALOG}"
     return CATALOG.read_text()
+
+
+def test_task_catalog_history_accounts_for_new_hidden_leaves():
+    source = _source()
+    assert "24/18/76 = 118" in source
+    assert "six" in source[source.index("24/18/76 = 118") : source.index("24/18/82 = 124")].lower()
 
 
 def _declared_count(source: str) -> int:
