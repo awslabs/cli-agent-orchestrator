@@ -1,57 +1,150 @@
 # CAO Shelf for Hermes
 
-The Hermes version of [kiro-crew-cao-shelf](../kiro-crew-cao-shelf). It does not
-keep a second copy of the backend: `dashboard/plugin_api.py` imports
-`cao_shelf` from that example (`examples/kiro-crew-cao-shelf/backend`). What
-changes is the host:
+CAO Shelf shows your CAO sessions in the Hermes desktop app.
+
+This example uses the same backend as the [Kiro Crew CAO Shelf](../kiro-crew-cao-shelf). It does not keep a second copy of that backend. The file `dashboard/plugin_api.py` imports the package `cao_shelf` from `examples/kiro-crew-cao-shelf/backend`.
+
+Only the host is different:
 
 | Kiro Crew app | Hermes |
 |---|---|
-| `backend/server.py` plus the signed proxy | `dashboard/plugin_api.py`, mounted at `/api/plugins/cao-shelf/` inside the Hermes gateway. It imports the sibling `cao_shelf` package. |
-| `ui/` React bundle | `desktop/plugin.js`, a native desktop page (no build step) |
-| Remote-control chat and relay agent | Not in this version. The page asks, answers, starts and stops. It does not open a chat that reads CAO output. |
+| `backend/server.py` and the signed proxy | `dashboard/plugin_api.py`. Hermes mounts it at `/api/plugins/cao-shelf/`. |
+| The `ui/` React bundle | `desktop/plugin.js`. Hermes loads this file. You do not build it. |
+| The remote-control chat | Not in this version. |
 
-CAO must be on the same machine as the Hermes gateway, at `http://127.0.0.1:9889`
-by default (auth off, which is CAO's default). The page polls every 5 seconds.
-While nothing is asking, the backend stops polling CAO after 30 seconds.
+This version can ask a conductor, answer a waiting terminal, start a session, and stop a session. It does not open a chat. It does not read CAO output into a chat.
 
-## Install
+## What you need
 
-From a checkout of this repository (the plugin imports the sibling example, so
-copying this folder out on its own will not load):
+1. Install CAO and Hermes on the same computer.
+2. Start `cao-server` on `http://127.0.0.1:9889`. Leave CAO authentication off. Off is the CAO default.
+3. Keep this repository checkout. Do not copy only this folder. The plugin loads the Kiro Crew backend from the sibling folder.
+4. Use macOS or Linux. CAO needs tmux or herdr.
+
+The page sends a request to the plugin every 5 seconds. If no page asks for the shelf for 30 seconds, the plugin stops its requests to CAO.
+
+## Install the plugin
+
+Do these steps from the root of this repository.
+
+1. Link the plugin folder:
 
 ```bash
 ln -sfn "$PWD/examples/hermes-cao-shelf" ~/.hermes/plugins/cao-shelf
+```
+
+2. Make the desktop plugin folder:
+
+```bash
 mkdir -p ~/.hermes/desktop-plugins/cao-shelf
+```
+
+3. Link the page file. The file name must stay `plugin.js`. The folder name must stay `cao-shelf`.
+
+```bash
 ln -sfn "$PWD/examples/hermes-cao-shelf/desktop/plugin.js" ~/.hermes/desktop-plugins/cao-shelf/plugin.js
+```
+
+4. Enable the Python half of the plugin:
+
+```bash
 hermes plugins enable cao-shelf
 ```
 
-Then in the desktop app, run **Reload desktop plugins** and open **CAO Shelf**
-in the sidebar. The Python routes mount on the first request; the messaging
-gateway does not need a restart for that.
+5. Open the Hermes desktop app.
+6. Run **Reload desktop plugins**. You can open the command palette with ⌘K and then choose that command.
+7. Open **CAO Shelf** in the sidebar.
 
-`plugins.enabled` must list `cao-shelf`. Enabling the desktop half alone does
-not import the Python.
+Hermes loads the Python routes at the first request. You do not restart the messaging gateway for this plugin.
 
-## Tests
+The desktop switch and the Python switch are different. The command in step 4 adds `cao-shelf` to `plugins.enabled`. If you enable only the desktop half, Hermes does not import the Python.
 
-Engine tests (tiering, the CAO client, ask/answer/stop) stay with the Kiro Crew
-example and run against its copy of the package:
+## Read the page
 
-```bash
-cd examples/kiro-crew-cao-shelf
-python -m pytest tests/test_cao_shelf_tiering.py tests/test_cao_shelf_cao_client.py \
-  tests/test_cao_shelf_poller.py tests/test_cao_shelf_answer.py tests/test_cao_shelf_stop.py \
-  tests/test_cao_shelf_history.py tests/test_cao_shelf_ledger.py tests/test_cao_shelf_guards.py \
-  tests/test_cao_shelf_contract.py -q
-```
+1. Read the line under the title. If CAO answers, the line shows the CAO address and the CAO version. If CAO does not answer, the line says that CAO is unreachable.
+2. Read the count line. It gives the number of sessions in each tier: Needs you, Live, Parked, and Stale.
+3. Read the cards. Each card is one session. The first row is the conductor. The chips under it are the helpers.
+4. Click **Show stale** if you want to see Stale sessions. Stale sessions stay hidden until you click that button.
 
-The Hermes routes:
+A card with the badge **no conductor** has no conductor. **Ask** is not on that card.
+
+## Ask the conductor
+
+1. Find the session card.
+2. Type the message in **Ask the conductor**.
+3. Click **Ask**.
+
+The page shows one of these results: delivered, queued, failed, or not confirmed. If the conductor changed after the page was drawn, nothing is sent. The page tells you to reload.
+
+## Answer a waiting terminal
+
+Do this only when a terminal status is `waiting_user_answer`.
+
+1. Read the last line of the prompt on the card.
+2. Click a short suggested answer, or type an answer.
+3. Click **Answer**.
+
+The plugin reads the terminal again before it sends the answer. If the terminal is no longer waiting, nothing is sent.
+
+## Start a session
+
+1. Click **Start session**.
+2. Select a profile.
+3. Type the full path of the working directory.
+4. Type a session name if you want one. If you leave the name empty, CAO chooses the name.
+5. Type a first message if you want one.
+6. Click **Start**.
+
+Nothing is sent before you click **Start**. If the start fails, click **Start** again in the same dialog. The same request is not a second session.
+
+## Stop a session
+
+A stop removes the session in CAO. You cannot undo it.
+
+1. On the session card, click **Stop…**.
+2. Read the dialog. It names the session and each terminal that will stop.
+3. If the text says that the session is working, read that warning.
+4. Click **Cancel** to send nothing. Or click **Stop session** to stop that session.
+
+The plugin reads the session again before the stop. If the session changed, the plugin does not stop it. The page shows the reason.
+
+## Run the tests
+
+`cao-server` can be stopped. The shelf test then checks that the response says CAO is unreachable and that the session list is empty.
+
+1. From the repository root, run the Hermes route tests:
 
 ```bash
 python -m pytest examples/hermes-cao-shelf/tests -q
 ```
 
-`cao-server` does not have to be running. The shelf route then reports CAO
-unreachable and an empty session list.
+2. From the repository root, run the backend tests. These tests use the Kiro Crew copy of the package:
+
+```bash
+python -m pytest \
+  examples/kiro-crew-cao-shelf/tests/test_cao_shelf_tiering.py \
+  examples/kiro-crew-cao-shelf/tests/test_cao_shelf_cao_client.py \
+  examples/kiro-crew-cao-shelf/tests/test_cao_shelf_poller.py \
+  examples/kiro-crew-cao-shelf/tests/test_cao_shelf_answer.py \
+  examples/kiro-crew-cao-shelf/tests/test_cao_shelf_stop.py \
+  examples/kiro-crew-cao-shelf/tests/test_cao_shelf_history.py \
+  examples/kiro-crew-cao-shelf/tests/test_cao_shelf_ledger.py \
+  examples/kiro-crew-cao-shelf/tests/test_cao_shelf_guards.py \
+  examples/kiro-crew-cao-shelf/tests/test_cao_shelf_contract.py \
+  -q
+```
+
+## Remove the plugin
+
+1. Disable the plugin:
+
+```bash
+hermes plugins disable cao-shelf
+```
+
+2. Remove the two links. Do not remove the files in this repository.
+
+```bash
+rm ~/.hermes/plugins/cao-shelf
+rm ~/.hermes/desktop-plugins/cao-shelf/plugin.js
+```
