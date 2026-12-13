@@ -26,6 +26,7 @@ first.
   [api.md](../api.md).
 - Opt-in task records add `/tasks`, task-local history, and gated MCP tools;
   [tasks.md](../tasks.md) describes their lifecycle and completion checks.
+  Task creation accepts only existing directories inside the caller terminal's directory.
 
 ## How a user reaches it
 

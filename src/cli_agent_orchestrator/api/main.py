@@ -13355,15 +13355,24 @@ def create_task_record(
     terminal = get_terminal_metadata(actor)
     terminal_root = terminal.get("working_directory") if terminal else None
     try:
-        if not terminal_root or not Path(body.working_directory).resolve(
-            strict=True
-        ).is_relative_to(Path(terminal_root).resolve(strict=True)):
-            raise ValueError(
-                "task working_directory must be inside the caller terminal's directory"
-            )
+        if not terminal_root:
+            raise ValueError("caller terminal has no working directory")
+        root = os.path.realpath(terminal_root)
+        candidate = os.path.realpath(body.working_directory)
+        if not (candidate == root or candidate.startswith(root + os.sep)):
+            raise ValueError("task directory outside caller directory")
+        if not os.path.isdir(candidate):
+            raise ValueError("task directory does not exist")
     except (ValueError, OSError) as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-    return _task_action(lambda: task_service.create(**body.model_dump(), actor=actor))
+        raise HTTPException(
+            status_code=400,
+            detail="task working_directory must be inside the caller terminal's directory",
+        ) from exc
+    return _task_action(
+        lambda: task_service.create(
+            **{**body.model_dump(), "working_directory": candidate}, actor=actor
+        )
+    )
 
 
 @app.get("/tasks/{task_id}", dependencies=[Depends(_task_read_enabled)])

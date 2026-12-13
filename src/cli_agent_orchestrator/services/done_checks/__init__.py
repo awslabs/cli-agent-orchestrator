@@ -23,11 +23,11 @@ def canonical_hash(spec: dict) -> str:
 def _contained(path: str, working_directory: Path) -> Path:
     if not path or Path(path).is_absolute():
         raise ValueError("artifact path must be relative")
-    root = working_directory.resolve(strict=True)
-    resolved = (root / path).resolve()
-    if not resolved.is_relative_to(root):
+    root = os.path.realpath(working_directory)
+    candidate = os.path.realpath(os.path.join(root, path))
+    if not (candidate == root or candidate.startswith(root + os.sep)):
         raise ValueError("artifact path escapes working directory")
-    return resolved
+    return Path(candidate)
 
 
 def validate_check(spec: dict, working_directory: str | Path) -> str:

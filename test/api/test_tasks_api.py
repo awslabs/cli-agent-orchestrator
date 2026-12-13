@@ -530,6 +530,49 @@ def test_http_task_create_rejects_unbounded_workdir(tmp_path, monkeypatch, inval
     assert response.status_code == 400, response.text
 
 
+@pytest.mark.parametrize(
+    "directory_kind",
+    ["outside-existing", "outside-missing", "parent-segment", "outside-symlink", "inside-missing"],
+)
+def test_http_task_create_refuses_unchecked_directories_consistently(
+    tmp_path, monkeypatch, directory_kind
+):
+    from cli_agent_orchestrator.services import task_service
+
+    monkeypatch.setattr(constants, "DATABASE_FILE", tmp_path / "tasks.db")
+    task_service.migrate()
+    worker_root = tmp_path / "worker"
+    worker_root.mkdir()
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    if directory_kind == "outside-existing":
+        directory = outside
+    elif directory_kind == "outside-missing":
+        directory = tmp_path / "absent"
+    elif directory_kind == "parent-segment":
+        directory = worker_root / ".." / "outside"
+    elif directory_kind == "outside-symlink":
+        directory = worker_root / "link"
+        directory.symlink_to(outside, target_is_directory=True)
+    else:
+        directory = worker_root / "absent"
+    monkeypatch.setattr(settings_service, "is_tasks_enabled", lambda: True)
+    monkeypatch.setattr(
+        main,
+        "get_terminal_metadata",
+        lambda terminal_id: {"id": terminal_id, "working_directory": str(worker_root)},
+    )
+
+    response = TestClient(main.app, base_url="http://localhost").post(
+        "/tasks?caller_id=owner",
+        json={"title": "work", "expected_output": "result", "working_directory": str(directory)},
+    )
+    assert response.status_code == 400, response.text
+    assert response.json() == {
+        "detail": "task working_directory must be inside the caller terminal's directory"
+    }
+
+
 def test_http_task_create_accepts_a_directory_within_caller_root(tmp_path, monkeypatch):
     from cli_agent_orchestrator.services import task_service
 
@@ -538,6 +581,13 @@ def test_http_task_create_accepts_a_directory_within_caller_root(tmp_path, monke
     worker_root = tmp_path / "worker"
     child = worker_root / "project"
     child.mkdir(parents=True)
+    create = task_service.create
+
+    def checked_create(*args, **kwargs):
+        assert kwargs["working_directory"] == str(child)
+        return create(*args, **kwargs)
+
+    monkeypatch.setattr(task_service, "create", checked_create)
     monkeypatch.setattr(settings_service, "is_tasks_enabled", lambda: True)
     monkeypatch.setattr(
         main,
@@ -546,10 +596,15 @@ def test_http_task_create_accepts_a_directory_within_caller_root(tmp_path, monke
     )
     response = TestClient(main.app, base_url="http://localhost").post(
         "/tasks?caller_id=owner",
-        json={"title": "work", "expected_output": "result", "working_directory": str(child)},
+        json={
+            "title": "work",
+            "expected_output": "result",
+            "working_directory": str(child / ".." / "project"),
+        },
     )
     assert response.status_code == 201, response.text
     assert response.json()["working_directory"] == str(child)
+    assert task_service.get(response.json()["id"])["working_directory"] == str(child)
 
 
 def test_host_cli_acceptance_is_advisory_without_auth(tmp_path, monkeypatch):

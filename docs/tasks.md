@@ -9,8 +9,10 @@ that `task_id` while disabled returns 404. `init_db` creates the task tables eve
 when the setting is off.
 
 Tasks start as `draft` and carry a short title, expected output, owner, working
-directory and dependencies. Approval freezes a validated check spec and SHA-256;
-the state becomes `waiting` until every dependency is done, otherwise `ready`.
+directory and dependencies. HTTP creation requires an existing directory within
+the caller terminal's directory; it stores the normalised directory and uses the
+same 400 response for invalid paths. Approval freezes a validated check spec and
+SHA-256; the state becomes `waiting` until every dependency is done, otherwise `ready`.
 `assign` with `task_id` links a ready task to a worker and changes it to
 `assigned`. Deleting the worker terminal row returns it to `ready` once; a provider
 crash that leaves the row in place keeps the task assigned until the row is deleted.
