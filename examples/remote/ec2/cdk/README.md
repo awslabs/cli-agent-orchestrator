@@ -4,7 +4,7 @@ The [manual commands](../README.md#quick-start) remain the primary setup. This o
 
 Read the [IAM check-before-use notes](../iam/README.md) before deploying. Verify your Bedrock inference-profile and foundation-model ARNs (including model IDs and the `bedrock:InferenceProfileArn` condition) against current AWS documentation. Supply only the profiles and models needed; avoid wildcards. The role uses precisely the documented SSM, Bedrock and optional backup actions, not the broader SSM managed policy.
 
-From this directory, create a virtual environment, install the pinned dependencies, and use your own AWS profile and region. First obtain and record the Ubuntu arm64 AMI ID for that region using the [manual image lookup](../../../../docs/remote.md#2-create-the-aws-resources). Pass that literal ID as `ImageId`; a later deploy reuses it rather than following Canonical's moving `current` pointer.
+Install Node.js 22 (including `npm`/`npx`) and ensure `node` is on `PATH` before creating the virtual environment: the pinned CDK CLI uses `npx`, and Python CDK synthesis uses the Node.js-based jsii runtime. From this directory, create a virtual environment, install the pinned dependencies, and use your own AWS profile and region. First obtain and record the Ubuntu arm64 AMI ID for that region using the [manual image lookup](../../../../docs/remote.md#2-create-the-aws-resources). Pass that literal ID as `ImageId`; a later deploy reuses it rather than following Canonical's moving `current` pointer.
 
 ```bash
 python3 -m venv .venv
@@ -21,7 +21,13 @@ npx aws-cdk@2.1150.0 deploy CaoBox --profile <profile> --region <region> \
 
 CDK asks for confirmation before creating IAM resources. For backups, set `EnableBackups=true` and pass `--parameters BackupBucketName=<globally-unique-bucket-name>`; the stack requires a name when backups are enabled. You can also override `InstanceType` (allowed: `m8g.4xlarge`, `m7g.4xlarge`, `c8g.4xlarge`, `r8g.4xlarge`), `RootVolumeGiB`, and `DataVolumeGiB`. Defaults are `m8g.4xlarge` and 50/200 GiB of encrypted gp3 storage. `ImageId`, the two ARN lists and VPC/subnet IDs are required; backups default to disabled. CDK synthesis does not resolve the AMI or contact AWS.
 
-Keep the same `ImageId` for updates and inspect `npx aws-cdk@2.1150.0 diff` before deploying. Changing the AMI or other replacement-only instance properties replaces the instance, destroys its root volume, changes its SSM instance ID and may fail to reattach the still-in-use data volume. Do not deploy a replacing update while the data volume is attached; arrange a deliberate stop/detach and recovery or a fresh stack instead. Pinning the ID prevents a moving SSM pointer from triggering this on an unrelated update.
+Keep the same `ImageId` for updates and inspect `npx aws-cdk@2.1150.0 diff` before deploying. Changing the AMI or other replacement-only instance properties replaces the instance, destroys its root volume, changes its SSM instance ID and may fail to reattach the still-in-use data volume. **In-place instance replacement is unsupported.** Do not manually detach the volume to force an update: that leaves CloudFormation's `DataAttachment` out of sync. To change the AMI instead:
+
+1. Back up the database and any other files you need, verify the backup, and preserve a copy of `/etc/cao-box/box.env` before destroying the root volume. See [Backups and restore](../README.md#backups-and-restore); a database-only backup does not preserve all files on the volume.
+2. Record the old `InstanceId` and `DataVolumeId`, stop the instance, and destroy the old stack using the steps below. Keep the retained volume, bucket and key until recovery is complete.
+3. Deploy a fresh `CaoBox` stack using the new AMI and bootstrap its **new, empty** data volume using the new outputs in [step 3](../../../../docs/remote.md#3-set-up-the-box). Restore your verified backups using the [restore procedure](../README.md#backups-and-restore); recover other files from your separate backup. Do not format the old retained volume. Review and delete retained resources separately only after validating recovery.
+
+Pinning the ID prevents a moving SSM pointer from triggering replacement on an unrelated update.
 
 Changing `SubnetId` to a subnet in another Availability Zone also replaces `DataVolume`, whose zone follows the instance. The old volume is retained; the stack attaches a new, empty volume and returns a new `DataVolumeId`. Locate and recover any needed data from the retained volume before re-bootstrapping with the new ID. Review `bootstrap.sh`'s `--format-new-volume` guard: formatting is only for a new, empty volume, never the retained one.
 
@@ -29,7 +35,14 @@ The stack creates a narrow EC2 role and instance profile, no-ingress security gr
 
 After deployment, use `InstanceId` for SSM and `DataVolumeId` as `DATA_VOLUME_ID` for `bootstrap.sh` in [step 3](../../../../docs/remote.md#3-set-up-the-box). `SecurityGroupId` and `RoleName` identify those resources; when enabled, `BackupBucketArn` and `BackupKeyArn` configure backups. Wait for SSM to show `Online` before bootstrapping.
 
-To remove the stack, from this directory run:
+Before removing the stack, save any data you need, then stop the instance and wait for it to stop (use the deployed `InstanceId` output). CloudFormation deletes `DataAttachment` before the instance; stopping the box first avoids detaching a mounted filesystem while it runs, as the [manual teardown](../README.md#teardown-and-cost) terminates the box before deleting its data volume.
+
+```bash
+aws ec2 stop-instances --profile <profile> --region <region> --instance-ids <instance-id>
+aws ec2 wait instance-stopped --profile <profile> --region <region> --instance-ids <instance-id>
+```
+
+Then, from this directory run:
 
 ```bash
 npx aws-cdk@2.1150.0 destroy CaoBox --profile <profile> --region <region>

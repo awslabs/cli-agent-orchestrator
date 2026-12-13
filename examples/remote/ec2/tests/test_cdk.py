@@ -92,12 +92,51 @@ def test_ami_is_pinned_across_stack_updates(template):
 
 
 def test_arn_parameters_reject_wildcards(template):
+    account_id = "123456" * 2
     assert template["Parameters"]["InferenceProfileArns"]["AllowedPattern"] == (
         r"^arn:aws[a-z-]*:bedrock:[a-z0-9-]+:\d+:inference-profile/[A-Za-z0-9.:-]+$"
     )
     assert template["Parameters"]["FoundationModelArns"]["AllowedPattern"] == (
         r"^arn:aws[a-z-]*:bedrock:[a-z0-9-]*::foundation-model/[A-Za-z0-9.:-]+$"
     )
+    for parameter, valid_arn, wildcard_arn in (
+        (
+            "InferenceProfileArns",
+            f"arn:aws:bedrock:ap-southeast-2:{account_id}:inference-profile/au.anthropic.claude-3",
+            f"arn:aws:bedrock:ap-southeast-2:{account_id}:inference-profile/*",
+        ),
+        (
+            "FoundationModelArns",
+            "arn:aws:bedrock:ap-southeast-2::foundation-model/anthropic.claude-3",
+            "arn:aws:bedrock:ap-southeast-2::foundation-model/*",
+        ),
+    ):
+        pattern = template["Parameters"][parameter]["AllowedPattern"]
+        assert re.fullmatch(pattern, valid_arn)
+        assert re.fullmatch(pattern, wildcard_arn) is None
+
+
+def test_parameter_rules_and_volume_sizes(template):
+    assert template["Rules"]["RequireBackupBucket"] == {
+        "RuleCondition": {"Fn::Equals": [{"Ref": "EnableBackups"}, "true"]},
+        "Assertions": [
+            {
+                "Assert": {"Fn::Not": [{"Fn::Equals": [{"Ref": "BackupBucketName"}, ""]}]},
+                "AssertDescription": "Supply BackupBucketName when backups are enabled.",
+            }
+        ],
+    }
+    assert template["Parameters"]["InstanceType"]["AllowedValues"] == [
+        "m8g.4xlarge",
+        "m7g.4xlarge",
+        "c8g.4xlarge",
+        "r8g.4xlarge",
+    ]
+    resources = template["Resources"]
+    assert resources["DataVolume"]["Properties"]["Size"] == {"Ref": "DataVolumeGiB"}
+    assert "AvailabilityZone" not in resources["BoxInstance"]["Properties"]
+    root = resources["BoxInstance"]["Properties"]["BlockDeviceMappings"]
+    assert root[0]["Ebs"]["VolumeSize"] == {"Ref": "RootVolumeGiB"}
 
 
 def test_instance_role_trust_is_ec2_only(template):

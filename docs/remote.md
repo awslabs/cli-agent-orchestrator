@@ -15,7 +15,7 @@ This page is the user guide. The reference setup is the sample in [`examples/rem
 - Nothing is open to the internet. There is no inbound port, and cao-server listens on `127.0.0.1` only.
 - Your laptop's cloud credentials never go to the box. The box uses its own narrow instance role.
 
-It costs money while it runs, and you set up AWS resources by hand. If you only need CAO now and then, the laptop is simpler.
+It costs money while it runs, and you set up AWS resources yourself, either by hand or with the optional [CDK Python app](../examples/remote/ec2/cdk/README.md). If you only need CAO now and then, the laptop is simpler.
 
 ## How it fits together
 
@@ -424,7 +424,8 @@ Run `ssh cao-box true`. The box may be stopped, your AWS login may have expired 
 `cao remote add`, `list`, `check` and `remove` exist now; see the [Remote CLI reference](remote-cli.md). The items below are still **proposals** in issue [#1385](https://github.com/awslabs/cli-agent-orchestrator/issues/1385). They don't exist yet, and this guide doesn't depend on them:
 
 - `cao remote connect`: the AWS login, the SSH key, the pinned host key and the SSH config, done for you with your OK.
-- An optional CloudFormation template for step 2.
+
+The optional [CDK Python app](../examples/remote/ec2/cdk/README.md) now covers step 2; it is not one of the proposals above.
 
 Say what you'd like in #1385.
 

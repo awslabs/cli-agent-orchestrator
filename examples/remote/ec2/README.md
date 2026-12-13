@@ -777,6 +777,7 @@ Then remove the `cao-box` entries from the laptop's `~/.ssh/config`, run
 | [`systemd/`](systemd/) | `herdr-cao.service`, `cao-server.service`, `cao-backup.service` and `.timer`, and the optional relay unit. |
 | [`config/`](config/) | Box versions of the herdr, CAO and Claude Code settings (Sydney model ids). |
 | [`iam/`](iam/README.md) | A narrow instance-role policy and a backup-bucket policy, with what to check before use. |
+| [`cdk/`](cdk/README.md) | Optional CDK Python app to create the step 2 AWS resources. |
 | [`ssh/config.snippet`](ssh/config.snippet) | The laptop's SSH entries, plus the `herdr machine add` command. |
 | [`telegram/README.md`](telegram/README.md) | The second bot, step by step. |
 
@@ -787,11 +788,24 @@ See also [herdr in CAO](../../../docs/herdr.md).
 The tests need no network, no AWS, no root and no real servers. They don't
 depend on the host either: each one runs with umask 022, and with a PATH that
 holds only basic tools and the test's own stubs, so a host `aws` or `gh`
-changes nothing. CI runs them with the rest of the unit tests.
+changes nothing. CI runs the sample tests but skips `test_cdk.py`: its CDK Python
+libraries are not in the CI environment.
 
 ```bash
 uv run pytest examples/remote/ec2/tests -q --no-cov
 ```
+
+To run the CDK tests locally, install Node.js 22 and the pinned CDK Python
+dependencies in an isolated environment, then run the test file:
+
+```bash
+python3 -m venv examples/remote/ec2/cdk/.venv
+examples/remote/ec2/cdk/.venv/bin/python -m pip install -r examples/remote/ec2/cdk/requirements.txt -c examples/remote/ec2/cdk/constraints.txt pytest
+examples/remote/ec2/cdk/.venv/bin/python -m pytest examples/remote/ec2/tests/test_cdk.py -q
+```
+
+Without `aws_cdk`, `test_cdk.py` skips; its jsii runtime also needs Node.js
+on `PATH` when the tests run.
 
 They cover:
 - `bash -n` and `shellcheck` (skipped if it isn't installed);
