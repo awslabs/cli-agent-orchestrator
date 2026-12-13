@@ -800,9 +800,13 @@ dependencies in an isolated environment, then run the test file:
 
 ```bash
 python3 -m venv examples/remote/ec2/cdk/.venv
-examples/remote/ec2/cdk/.venv/bin/python -m pip install -r examples/remote/ec2/cdk/requirements.txt -c examples/remote/ec2/cdk/constraints.txt pytest
-examples/remote/ec2/cdk/.venv/bin/python -m pytest examples/remote/ec2/tests/test_cdk.py -q
+examples/remote/ec2/cdk/.venv/bin/python -m pip install -r examples/remote/ec2/cdk/requirements.txt -c examples/remote/ec2/cdk/constraints.txt pytest==8.4.2
+examples/remote/ec2/cdk/.venv/bin/python -m pytest examples/remote/ec2/tests/test_cdk.py -o addopts='' -q
 ```
+
+If your Python lacks `ensurepip`, use `uv venv --seed examples/remote/ec2/cdk/.venv`
+in place of the `python3 -m venv` line. The test command overrides the repo's
+coverage addopts, which require plugins not installed in this isolated venv.
 
 Without `aws_cdk`, `test_cdk.py` skips; its jsii runtime also needs Node.js
 on `PATH` when the tests run.
