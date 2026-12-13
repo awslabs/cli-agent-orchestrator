@@ -14,10 +14,12 @@ that need to exercise the Auth0 paths.
 """
 
 import fcntl
+import ipaddress
 import logging
 import os
 import pathlib
 import random
+import socket
 import time
 import uuid
 from typing import Any, Dict
@@ -35,6 +37,47 @@ elif os.environ.get("CI"):
     settings.load_profile("ci")
 
 TEST_SHUFFLE_SEED_ENV_VAR = "CAO_TEST_SHUFFLE_SEED"
+os.environ.setdefault("CAO_API_PORT", "1")
+
+
+def _is_default_cao_connection(address: Any) -> bool:
+    if not isinstance(address, tuple) or len(address) < 2:
+        return False
+    host, port = address[:2]
+    if port != 9889 or not isinstance(host, str):
+        return False
+    if host.lower().rstrip(".") == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _block_default_cao_port():
+    original_connect = socket.socket.connect
+    original_connect_ex = socket.socket.connect_ex
+
+    def guarded_connect(sock, address):
+        if _is_default_cao_connection(address):
+            raise AssertionError(
+                "Test isolation: do not connect to CAO's default loopback port 9889"
+            )
+        return original_connect(sock, address)
+
+    def guarded_connect_ex(sock, address):
+        if _is_default_cao_connection(address):
+            raise AssertionError(
+                "Test isolation: do not connect to CAO's default loopback port 9889"
+            )
+        return original_connect_ex(sock, address)
+
+    with (
+        patch.object(socket.socket, "connect", guarded_connect),
+        patch.object(socket.socket, "connect_ex", guarded_connect_ex),
+    ):
+        yield
 
 
 def _test_shuffle_seed(environ: Dict[str, str]) -> int | None:
@@ -1095,7 +1138,7 @@ def _hermetic_cao_env(monkeypatch, tmp_path):
     # exact forwarded CAO_HOME_DIR must still set/patch it itself (see
     # test/utils/test_mcp_resolution.py's TestServerEnv for the pattern).
     monkeypatch.delenv("CAO_API_HOST", raising=False)
-    monkeypatch.delenv("CAO_API_PORT", raising=False)
+    monkeypatch.setenv("CAO_API_PORT", "1")
 
 
 @pytest.fixture(scope="session")

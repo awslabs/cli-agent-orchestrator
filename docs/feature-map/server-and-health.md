@@ -106,6 +106,8 @@ ERROR:    Application startup failed. Exiting.
 ```
 
 Tests: `test/api/`, `test/utils/test_server_lock.py`, `test/api/test_server_lock_lifespan.py`.
+The test suite rejects loopback connections to port 9889 at the socket boundary;
+`test/test_default_port_isolation.py` drives this guard without contacting a live server.
 
 ## What usually lies
 
