@@ -120,7 +120,7 @@ Tool calls are stored here per request (count and names), not as a fourth table.
 `create_terminal` (`services/terminal_service.py:2075`) already writes the one launch row through `_record_launch_best_effort` (`terminal_service.py:423`, call at `:3803-3814`), which calls `create_launch_record` (`clients/database.py:601`). Idempotent replays return earlier, before any allocation (`terminal_service.py:2438-2485`). So "one launch record per real launch" already holds, and the edge rides on it:
 
 - `create_launch_record` gains one keyword, `spawn_edge: SpawnEdgeInput | None`. Inside the same `SessionLocal()` transaction, after `db.flush()` yields `record.id`, it inserts the `spawn_edges` row with `launch_id = record.id`, then commits both rows. **Superseded** (see 12.1, edge-savepoint row): the edge insert runs in a savepoint. A failed edge insert rolls back only the edge and logs a warning. The launch record still commits. No second write point and no second transaction are needed.
-- `_record_launch_best_effort` passes `spawn_edge=_resolve_spawn_parent(...)`. The resolver is a pure function plus one read of the parent's newest `launch_records` row. It never raises: on any error it returns a root edge with `root_reason='unknown'` and logs a warning. That keeps the issue #1082 rule that recording never fails a launch (`clients/database.py:615-617`).
+- **Superseded** (12.1, `parent_launch_id` and resolver-placement rows). `_record_launch_best_effort` passes `spawn_edge=_resolve_spawn_parent(...)`. The resolver is a pure function plus one read of the parent's newest `launch_records` row. It never raises: on any error it returns a root edge with `root_reason='unknown'` and logs a warning. That keeps the issue #1082 rule that recording never fails a launch (`clients/database.py:615-617`).
 - The `delegating_terminal_id` that is dropped today (docstring `terminal_service.py:2142-2146`, used only for the ceiling at `:2830` and the fingerprint at `:1750`) is passed through to the resolver. It still never reaches `terminals.caller_id`.
 
 ### 4.2 Parent resolution (fallback order, decision 5)
@@ -299,15 +299,15 @@ The settings live in a new top-level `data_foundation` block of the unified conf
 
 | Key | Default | Table |
 |---|---|---|
-| `data_foundation.events.enabled` (env `CAO_EVENT_STORE_ENABLED`) | `false` | gates persist (section 5.2) |
-| `data_foundation.events.retention_days` (env `CAO_EVENT_STORE_RETENTION_DAYS`) | `14` (matches `RETENTION_DAYS`, `constants.py:445`) | `events` |
+| **Superseded, moved to #1658** (12.0): `data_foundation.events.enabled` (env `CAO_EVENT_STORE_ENABLED`). Not shipped; use #1658's `events.enabled` (default `true`) | `false` | gates persist (section 5.2) |
+| **Superseded, moved to #1658** (12.0): `data_foundation.events.retention_days` (env `CAO_EVENT_STORE_RETENTION_DAYS`). Not shipped; use #1658's `events.retention_days` | `14` (matches `RETENTION_DAYS`, `constants.py:445`) | `events` |
 | `data_foundation.spawn_edges.retention_days` (env `CAO_SPAWN_EDGES_RETENTION_DAYS`) | `90` | `spawn_edges` |
-| `data_foundation.usage.retention_days` | `90` | `agent_usage` |
-| `data_foundation.usage.poll_seconds` | `30` | reader cadence |
-| `data_foundation.usage.prices` | `{}` | cost |
+| `data_foundation.usage.retention_days` (PR2, not in PR1) | `90` | `agent_usage` |
+| `data_foundation.usage.poll_seconds` (PR2, not in PR1) | `30` | reader cadence |
+| `data_foundation.usage.prices` (PR2, not in PR1) | `{}` | cost |
 
 Sweeps:
-- **Startup.** The three deletes go in `cleanup_old_data` (`services/cleanup_service.py:83`, run at startup `api/main.py:1966`), as `DELETE ... WHERE created_at < cutoff`, each in its own try so one failure does not skip the rest. This matches the decision-record purge there (`cleanup_service.py:170-180`).
+- **Startup.** **Superseded** in part: PR1 has one delete, for `spawn_edges` (12.0). The three deletes go in `cleanup_old_data` (`services/cleanup_service.py:83`, run at startup `api/main.py:1966`), as `DELETE ... WHERE created_at < cutoff`, each in its own try so one failure does not skip the rest. This matches the decision-record purge there (`cleanup_service.py:170-180`).
 - **Superseded** (12.1b, hourly prune row: a lifespan task prunes; the writer never does). **Hourly.** The `events` writer thread also prunes expired rows hourly, since `cleanup_old_data` runs only at startup and events grow continuously.
 - **Live terminals.** An edge whose launch is still open (`launch_records.ended_at IS NULL`) is never swept, whatever its age. A long-lived supervisor keeps its link.
 
@@ -418,6 +418,7 @@ The follow-up needs:
 | Workflow-run steps without a caller: new trace each | Steps of one run share the run's first edge `trace_id` | One run reads as one trace |
 | `GET /terminals/{id}/lineage` read route | Not in PR1 | Not needed by the acceptance bar; item 1 can add it on top of `database.list_spawn_edges` |
 | `parent_launch_id` = the parent's newest `launch_records.id` (sections 3.1, 4.2) | The parent's newest launch that has not ended (`get_spawn_parent_info`); NULL when all its launches have ended | A reused id whose new launch failed to record would otherwise name the previous incarnation's launch and trace (Copilot on PR #1654) |
+| `_record_launch_best_effort` resolves the parent with one read of the parent's newest launch row (section 4.1) | `_create_terminal_unguarded` resolves the edge once, before it emits `terminal.created`, and passes it to `_record_launch_best_effort`. The resolver reads the parent's newest open launch and that launch's edge, and for a `workflow_run` parent the run's first edge | The same parent goes to the `terminal.created` event and the `spawn_edges` row |
 | The edge and the launch record commit together or not at all (section 4.1) | `create_launch_record` writes the edge in a savepoint (`db.begin_nested()`). A failed edge insert rolls back only the edge and logs a warning; the launch record still commits | A launch record is data CAO kept before this PR. A lineage failure must not lose it (PR #1654 review) |
 | Structural invariant extends `test/test_launch_path_invariant.py` | `TestStructural` in `test/api/test_spawn_edges_paths.py` enumerates every in-process launch call under `src/`, requires `spawn_primitive=` on each, and pins the set of sites | Kept beside the path-by-path behavioural tests it guards; `test_launch_path_invariant.py` is unchanged |
 
