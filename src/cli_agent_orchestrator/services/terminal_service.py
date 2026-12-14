@@ -437,6 +437,7 @@ def _terminal_parent_payload(edge: SpawnEdgeInput) -> Dict[str, Any]:
         "version": 1,
         "terminal_id": edge.parent_terminal_id,
         "launch_id": edge.parent_launch_id,
+        "run_id": edge.run_id,
         "primitive": edge.primitive,
         "source": edge.parent_source,
     }

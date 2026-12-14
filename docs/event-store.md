@@ -23,11 +23,15 @@ Core version-one kinds: `session.created`, `session.ended`, `terminal.created`,
 The `terminal.created` payload always includes `caller_id`, including null for a
 root. It can also include `parent`, the launch's resolved lineage parent (the same
 values as its `spawn_edges` row): `version` (this object's schema version, now `1`),
-`terminal_id` and `launch_id` (null for a root), `primitive`, and `source` (the
-`parent_source` step that decided it, such as `caller`, `shell_env`, `workflow_run`
-or `root`). `parent` is optional and additive, so `kind_version` stays 1. It names a
-parent even when `caller_id` is null, for example for `cao launch` from a CAO
-terminal or a workflow step. An assignment's opened and closed events use the same edge id.
+`terminal_id`, `launch_id`, `run_id`, `primitive`, and `source` (the `parent_source`
+step that decided it: `caller`, `delegating`, `workflow_run`, `shell_env` or `root`).
+`terminal_id` is null for a root and for a `workflow_run` parent; then `run_id`
+names the parent run. `launch_id` is null when `terminal_id` is null, or when the
+parent terminal has no open launch. `run_id` is null when the launch is not part
+of a workflow run. `parent` is optional and additive, so `kind_version` stays 1.
+It names a parent even when `caller_id` is null, for example for `cao launch`
+from a CAO terminal (`shell_env`) or an operator-started workflow step
+(`workflow_run`). An assignment's opened and closed events use the same edge id.
 `message.delivered` records successful dispatch, not the earlier inbox claim;
 redelivery can produce multiple delivered events for one inbox id. A failure
 records the attempt count, never the error text. A delivered event's `attempts`

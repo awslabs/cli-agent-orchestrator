@@ -868,24 +868,33 @@ class TestTerminalCreatedParent:
             "version": 1,
             "terminal_id": sup,
             "launch_id": edge["parent_launch_id"],
+            "run_id": None,
             "primitive": "operator_launch",
             "source": "shell_env",
         }
         assert edge["parent_launch_id"] is not None
 
     @pytest.mark.asyncio
-    async def test_workflow_step_with_no_caller_names_its_run(self, replay, monkeypatch):
-        monkeypatch.setenv("CAO_WORKFLOW_RUN_ID", "run-parent-1")
-        child = await replay({"new_session": True, "spawn_primitive": "workflow_step"})
+    async def test_workflow_step_with_no_caller_names_its_run(self, replay):
+        """An operator-started run's step: no caller, no delegating terminal -> workflow_run."""
+        child = await replay(
+            {
+                "new_session": True,
+                "spawn_primitive": "workflow_step",
+                "env_vars": {"CAO_WORKFLOW_RUN_ID": "run-parent-1"},
+            }
+        )
         payload = _created_parent(child.id)
         assert payload["caller_id"] is None
         edge = _edge_of(child.id)
+        assert (edge["parent_source"], edge["run_id"]) == ("workflow_run", "run-parent-1")
         assert payload["parent"] == {
             "version": 1,
-            "terminal_id": edge["parent_terminal_id"],
-            "launch_id": edge["parent_launch_id"],
+            "terminal_id": None,
+            "launch_id": None,
+            "run_id": "run-parent-1",
             "primitive": "workflow_step",
-            "source": edge["parent_source"],
+            "source": "workflow_run",
         }
 
     @pytest.mark.asyncio
@@ -907,6 +916,7 @@ class TestTerminalCreatedParent:
                 "version": 1,
                 "terminal_id": None,
                 "launch_id": None,
+                "run_id": None,
                 "primitive": "operator_launch",
                 "source": "root",
             },

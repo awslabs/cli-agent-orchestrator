@@ -22,13 +22,16 @@ class TerminalParent(EventPayload):
 
     An optional, additive part of ``terminal.created`` version one. ``version``
     is this object's own schema version, so it can change without a new kind.
-    ``terminal_id``/``launch_id`` are null for a root; ``source`` is the
-    ``spawn_edges.parent_source`` step that decided it.
+    ``source`` is the ``spawn_edges.parent_source`` step that decided it.
+    ``terminal_id`` is null for a root and for a ``workflow_run`` parent (then
+    ``run_id`` names the run). ``launch_id`` is also null when the parent
+    terminal has no open launch. ``run_id`` is the launch's workflow run, if any.
     """
 
     version: Literal[1]
     terminal_id: Optional[str]
     launch_id: Optional[int]
+    run_id: Optional[str]
     primitive: str
     source: str
 
