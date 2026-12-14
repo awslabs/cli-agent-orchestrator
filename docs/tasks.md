@@ -1,22 +1,23 @@
 # Task records
 
+Task records track assigned work and require a completion check before marking it done.
+
 ## Walkthrough
 
+0. Tasks are disabled by default. Set `tasks.enabled` to the JSON boolean `true` in
+   `settings.json` and restart the agents' MCP servers to expose task tools. When
+   disabled, the existing MCP descriptions and resolved configuration do not change;
+   `/tasks` routes return 404. The CLI hides `cao task` while disabled. OpenAPI still
+   describes the gated routes and optional `task_id` on terminal creation; providing
+   that `task_id` while disabled returns 404. `init_db` creates the task tables even
+   when the setting is off.
 1. Create a draft using the supervisor's `task_create` MCP tool or `POST /tasks?caller_id=OWNER_TERMINAL_ID`, with a title, expected output, and directory within the caller terminal's directory.
-2. As the owner, approve the frozen completion check with `POST /tasks/TASK_ID/approve?caller_id=OWNER_TERMINAL_ID` and a JSON `check`; a supervisor agent uses this HTTP route with its live terminal ID because there is no approval MCP tool. A separate same-user host process can instead use `cao task approve TASK_ID --check '{"kind":"artifact_present@1","path":"out"}'`.
+2. As the owner, approve the frozen completion check with `POST /tasks/TASK_ID/approve?caller_id=OWNER_TERMINAL_ID` and a JSON `check`; a supervisor agent uses this HTTP route with its live terminal ID because there is no approval MCP tool. A separate same-user host process can instead use `cao task approve TASK_ID --check '{"kind":"artifact_present@1","path":"result.txt"}'`.
 3. Once ready (and dependencies done), call `assign` with `task_id=TASK_ID` to link a worker; this requires the owner's `caller_id`.
 4. The worker reports `working`, `blocked`, `needs_input` or `reported_done` through `task_report_status` or `POST /tasks/TASK_ID/status?caller_id=WORKER_TERMINAL_ID`.
 5. The owner or assignee may explicitly run `POST /tasks/TASK_ID/evaluate?caller_id=OWNER_TERMINAL_ID`; `reported_done` also evaluates automatically. The worker's report alone never proves completion.
 6. If the check is `person_accepted@1`, a same-user process may use `cao task accept TASK_ID` before evaluation; acceptance alone does not evaluate or mark done.
 7. Check `task_get` or `GET /tasks/TASK_ID` for `done`, reached only when evaluation passes on an assigned task.
-
-Tasks are disabled by default. Set `tasks.enabled` to the JSON boolean `true` in
-`settings.json` and restart the MCP server to expose task tools. When disabled,
-the existing MCP descriptions and resolved configuration do not change; `/tasks`
-routes return 404. The CLI hides `cao task` while disabled. OpenAPI still
-describes the gated routes and optional `task_id` on terminal creation; providing
-that `task_id` while disabled returns 404. `init_db` creates the task tables even
-when the setting is off.
 
 Tasks start as `draft` and carry a short title, expected output, owner, working
 directory and dependencies. HTTP creation requires an existing directory within
@@ -42,7 +43,10 @@ The closed core check kinds are `artifact_present@1` and `person_accepted@1`.
 Checks can combine leaves with `{"all": [...]}` or `{"any": [...]}`, to a
 maximum depth of 3 and 16 leaves. `artifact_present@1` takes a relative `path`
 inside the working directory and optional `sha256` and `min_bytes`; symlink
-escapes are refused. `person_accepted@1` takes `who` and a short `ask`, and
+escapes are refused. It needs a regular file of at most 64 MiB
+(`MAX_ARTIFACT_BYTES`); a directory, non-regular file, unreadable file or larger
+file evaluates to `unknown`, while a missing file evaluates to `fail`.
+`person_accepted@1` takes `who` and a short `ask`, and
 passes only after the CLI command `cao task accept TASK_ID` records that local
 account. Acceptance does not evaluate the task: the assigned worker must report
 `reported_done` or the owner or assignee must call
@@ -61,7 +65,8 @@ Git and GitHub checks, scheduled rechecks, workflow-step checks, the Web UI and
 needs-you queue are deferred.
 
 The task row is current truth. `task_events` is the task's own metadata-only
-history until the shared event store from #1649 lands. A row update and its
+history, separate from the durable event store's `cao_events` table (merged in
+#1658); task events are not forwarded to `cao_events`. A row update and its
 history entry commit in one transaction. `task_acceptances` records local
 account, channel and trust. No prompt body, worker reply or artifact content is
 stored in task history. The server resolves task actors from caller terminals
@@ -77,6 +82,6 @@ Worker-offered evidence references are stored as SHA-256 and size metadata,
 not as raw worker text.
 
 Commands: `cao task list`, `cao task show TASK_ID`, `cao task approve TASK_ID
---check '{"kind":"artifact_present@1","path":"out"}'`, `cao task accept
+--check '{"kind":"artifact_present@1","path":"result.txt"}'`, `cao task accept
 TASK_ID`, `cao task hold TASK_ID`, and `cao task cancel TASK_ID`. The CLI talks
 to the local task store; do not expose it to untrusted OS users.

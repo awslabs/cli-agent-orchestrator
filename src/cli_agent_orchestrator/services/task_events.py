@@ -1,4 +1,4 @@
-"""Task-local transactional history; forwards to the shared event store later."""
+"""Task-local transactional history, not forwarded to the durable cao_events store."""
 
 import json
 import uuid

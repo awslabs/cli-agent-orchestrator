@@ -262,6 +262,28 @@ def test_repeated_cli_acceptance_is_noop_for_history(task_home):
         )
 
 
+@pytest.mark.parametrize("combined", [False, True])
+def test_person_acceptance_evaluates_only_after_cli_accept(task_home, combined):
+    check = {"kind": "person_accepted@1", "who": "owner", "ask": "Accept?"}
+    if combined:
+        check = {"all": [check, CHECK]}
+        (task_home / "result.txt").write_text("ready")
+    task_id = draft(task_home)["id"]
+    task_service.approve(task_id, actor="owner", check=check)
+    task_service.assign(task_id, actor="owner", assignee="worker")
+
+    before = task_service.evaluate(task_id, actor="owner")
+    assert before["state"] == "assigned"
+    assert before["check_result"] == "fail"
+
+    acceptance = task_service.accept(task_id, actor="owner", channel="cli")
+    assert acceptance["channel"] == "cli"
+    assert acceptance["trust"] == "advisory"
+    after = task_service.evaluate(task_id, actor="owner")
+    assert after["state"] == "done"
+    assert after["check_result"] == "pass"
+
+
 @pytest.mark.parametrize("final_state", ["done", "cancelled"])
 def test_check_change_cannot_modify_final_task(task_home, final_state):
     task_id = task_in_state(task_home, final_state)
