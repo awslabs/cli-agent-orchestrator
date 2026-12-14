@@ -1,6 +1,6 @@
 # CAO Shelf front-end: developer notes (workstream B)
 
-Run everything from `examples/showcases/kiro-crew-cao-shelf/ui/`. Node 22.12 or later.
+Run everything from `examples/ui/apps/cao-shelf/kiro-crew/ui/`. Node 22.12 or later.
 
 | Task | Command |
 |---|---|

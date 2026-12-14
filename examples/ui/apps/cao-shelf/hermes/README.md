@@ -2,7 +2,7 @@
 
 CAO Shelf shows your CAO sessions in the Hermes desktop app.
 
-This example uses the same backend as the [Kiro Crew CAO Shelf](../../../../showcases/kiro-crew-cao-shelf/README.md). It does not keep a second copy of that backend. The file `dashboard/plugin_api.py` imports the package `cao_shelf` from `examples/showcases/kiro-crew-cao-shelf/backend`.
+This example uses the same backend as the [Kiro Crew CAO Shelf](../kiro-crew/README.md). It does not keep a second copy of that backend. The file `dashboard/plugin_api.py` imports the package `cao_shelf` from `examples/ui/apps/cao-shelf/kiro-crew/backend`.
 
 Only the host is different:
 
@@ -141,19 +141,19 @@ The tests do not use your `cao-server`. You can leave it running. The tests poin
 python -m pytest examples/ui/apps/cao-shelf/hermes/tests -q
 ```
 
-2. From the repository root, run the backend tests. These tests cover the shared `cao_shelf` package in `examples/showcases/kiro-crew-cao-shelf/backend`, the same package the Hermes routes import:
+2. From the repository root, run the backend tests. These tests cover the shared `cao_shelf` package in `examples/ui/apps/cao-shelf/kiro-crew/backend`, the same package the Hermes routes import:
 
 ```bash
 python -m pytest \
-  examples/showcases/kiro-crew-cao-shelf/tests/test_cao_shelf_tiering.py \
-  examples/showcases/kiro-crew-cao-shelf/tests/test_cao_shelf_cao_client.py \
-  examples/showcases/kiro-crew-cao-shelf/tests/test_cao_shelf_poller.py \
-  examples/showcases/kiro-crew-cao-shelf/tests/test_cao_shelf_answer.py \
-  examples/showcases/kiro-crew-cao-shelf/tests/test_cao_shelf_stop.py \
-  examples/showcases/kiro-crew-cao-shelf/tests/test_cao_shelf_history.py \
-  examples/showcases/kiro-crew-cao-shelf/tests/test_cao_shelf_ledger.py \
-  examples/showcases/kiro-crew-cao-shelf/tests/test_cao_shelf_guards.py \
-  examples/showcases/kiro-crew-cao-shelf/tests/test_cao_shelf_contract.py \
+  examples/ui/apps/cao-shelf/kiro-crew/tests/test_cao_shelf_tiering.py \
+  examples/ui/apps/cao-shelf/kiro-crew/tests/test_cao_shelf_cao_client.py \
+  examples/ui/apps/cao-shelf/kiro-crew/tests/test_cao_shelf_poller.py \
+  examples/ui/apps/cao-shelf/kiro-crew/tests/test_cao_shelf_answer.py \
+  examples/ui/apps/cao-shelf/kiro-crew/tests/test_cao_shelf_stop.py \
+  examples/ui/apps/cao-shelf/kiro-crew/tests/test_cao_shelf_history.py \
+  examples/ui/apps/cao-shelf/kiro-crew/tests/test_cao_shelf_ledger.py \
+  examples/ui/apps/cao-shelf/kiro-crew/tests/test_cao_shelf_guards.py \
+  examples/ui/apps/cao-shelf/kiro-crew/tests/test_cao_shelf_contract.py \
   -q
 ```
 

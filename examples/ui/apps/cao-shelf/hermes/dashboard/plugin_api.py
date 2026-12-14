@@ -1,7 +1,7 @@
 """Hermes API for the CAO Shelf, mounted at ``/api/plugins/cao-shelf/``.
 
 The session projection, CAO client and steering checks are the ``cao_shelf``
-package shared with the Kiro Crew app (``examples/showcases/kiro-crew-cao-shelf``). This
+package shared with the Kiro Crew app (``examples/ui/apps/cao-shelf/kiro-crew``). This
 module only replaces that app's own HTTP server. Remote control (a chat that
 forwards to a conductor) is not part of this host.
 
@@ -33,9 +33,8 @@ from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 from starlette.concurrency import run_in_threadpool
 
-# The shared cao_shelf package lives with the Kiro Crew app, in the showcases group.
-# parents[5] is the folder that holds the example groups.
-_BACKEND = Path(__file__).resolve().parents[5] / "showcases" / "kiro-crew-cao-shelf" / "backend"
+# The shared cao_shelf package lives with the Kiro Crew app, the sibling host folder.
+_BACKEND = Path(__file__).resolve().parents[2] / "kiro-crew" / "backend"
 if not (_BACKEND / "cao_shelf" / "__init__.py").is_file():
     raise ImportError(f"CAO Shelf backend not found at {_BACKEND}")
 if str(_BACKEND) not in sys.path:

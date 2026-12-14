@@ -14,7 +14,7 @@ It is a small, stdlib-only Python backend that polls CAO on loopback, plus a pre
 CAO stays the source of truth: the App keeps no orchestration state of its own.
 
 For the short task guide to CAO and Kiro Crew (install, configure, remote control, update), see
-[Kiro Crew](../../../docs/kiro-crew.md) in CAO's docs. This README is the full reference.
+[Kiro Crew](../../../../../docs/kiro-crew.md) in CAO's docs. This README is the full reference.
 
 > **Status.** The backend, the page, the installer and the end-to-end rig are built and were run
 > together against an isolated Kiro Crew 0.12.2 and a scratch CAO (see
@@ -123,7 +123,7 @@ Run these from a clone of this repository, in the shell where you use `kirocrew`
    `--cao-url URL` when CAO is not at `http://127.0.0.1:9889`:
 
    ```bash
-   examples/showcases/kiro-crew-cao-shelf/install.sh --trust-app
+   examples/ui/apps/cao-shelf/kiro-crew/install.sh --trust-app
    ```
 
    On a first install the script ends with exit code 7 and Kiro Crew's link to the App. That is
@@ -173,7 +173,7 @@ The relay agent only forwards messages and copies replies, so a small model is e
 run it on Haiku:
 
 ```bash
-examples/showcases/kiro-crew-cao-shelf/install.sh --trust-app --relay-model claude-haiku-4.5
+examples/ui/apps/cao-shelf/kiro-crew/install.sh --trust-app --relay-model claude-haiku-4.5
 ```
 
 The script writes the id into the installed copy's agent file; this folder's agent keeps `auto`. It
@@ -201,7 +201,7 @@ command again (app data is kept, and you enable CAO Shelf in the dashboard again
 The equivalent manual steps, which were run in the spike with the same Kiro Crew commands:
 
 ```bash
-kirocrew app install examples/showcases/kiro-crew-cao-shelf
+kirocrew app install examples/ui/apps/cao-shelf/kiro-crew
 kirocrew app enable cao-shelf
 ```
 
@@ -209,7 +209,7 @@ To rehearse without touching your own Kiro Crew, use the isolated rig (`make ins
 see [e2e/rig/README.md](e2e/rig/README.md)).
 
 To pick up changes after you edit the folder, `kirocrew app update cao-shelf --source
-examples/showcases/kiro-crew-cao-shelf` re-copies it.
+examples/ui/apps/cao-shelf/kiro-crew` re-copies it.
 
 ## The trust step, in plain words
 
@@ -876,9 +876,9 @@ It prints nothing when every relative link and heading fragment resolves.
 
 ## See also
 
-- [Kiro Crew](../../../docs/kiro-crew.md): the task guide in CAO's docs that points here
-- [Control planes](../../../docs/control-planes.md): choosing between the Web UI, CLI and MCP surfaces
-- [MCP Apps](../../../docs/mcp-apps.md): the in-chat `ui://cao/dashboard` this App complements
-- [HTTP API](../../../docs/api.md): the REST surface the backend calls
-- [Web UI](../../../docs/web-ui.md): CAO's own browser dashboard
-- [`../ops-mcp/`](../../integrations/ops-mcp/README.md): driving the same session lifecycle from an external MCP client
+- [Kiro Crew](../../../../../docs/kiro-crew.md): the task guide in CAO's docs that points here
+- [Control planes](../../../../../docs/control-planes.md): choosing between the Web UI, CLI and MCP surfaces
+- [MCP Apps](../../../../../docs/mcp-apps.md): the in-chat `ui://cao/dashboard` this App complements
+- [HTTP API](../../../../../docs/api.md): the REST surface the backend calls
+- [Web UI](../../../../../docs/web-ui.md): CAO's own browser dashboard
+- [`../ops-mcp/`](../../../../integrations/ops-mcp/README.md): driving the same session lifecycle from an external MCP client
