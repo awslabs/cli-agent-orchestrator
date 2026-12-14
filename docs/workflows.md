@@ -1152,10 +1152,17 @@ from what was reviewed and still match the same `plan_id`:
   next agent launch in that run (`plan_inputs_changed`); the next NEW run gets a new `plan_id` and is
   refused until re-approved. What a profile edit cannot change is a run that already launched its
   steps.
-- **Memory content.** CAO memory is resolved at a run's first agent terminal and is not part of the
-  `plan_id`. Memory added or edited after approval, including through the `memory_store` tool, reaches
-  the next run's steps under the original `plan_id`. Only the memory-enabled setting is checked, and
-  only within a run. Tracked in #828.
+- **Memory content.** An approval binds the plan, not memory content, and that is by design.
+  **Anything that can write to the run's session, project or global memory can change what an
+  approved plan's agents are told, up to the moment that run resolves its memory, which today is the
+  run's first agent terminal.** That includes an agent calling the `memory_store` tool. When memory
+  injection v2 includes lessons, agent-scope lessons are read too. Memory content is not part of the
+  `plan_id`, so a later run of an approved plan sees memory as it stood when that run resolved it.
+  Within one run, every later terminal and every resume gets the recorded copy (see
+  [Memory is frozen too](#memory-is-frozen-too-and-the-copy-the-agent-sees-is-redacted)). Only the
+  memory-enabled setting is checked, and only within a run. Moving resolution to a run's admission
+  is tracked in #828. An opt-in memory pin that would tie an approval to memory content is
+  #1679.
 - **Files in a non-Git working directory.** The `plan_id` records which directory it is — its path and
   its device and inode — not what is inside it. Files added, changed or removed there after approval
   are used by the next run under the original `plan_id`. A directory *moved or renamed away* and
