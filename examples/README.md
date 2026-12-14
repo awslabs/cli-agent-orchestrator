@@ -15,6 +15,7 @@
 - [fleet/](fleet/README.md) — CAO Fleet — cross-node coordinator
 - [fxmacrodata-macro/](fxmacrodata-macro/README.md) — FXMacroData Macro Release Example
 - [headless-ci/](headless-ci/README.md) — Headless / CI Example
+- [hermes-cao-shelf/](hermes-cao-shelf/README.md) — CAO Shelf (Hermes)
 - [kiro-crew-cao-shelf/](kiro-crew-cao-shelf/README.md) — CAO Shelf (Kiro Crew App)
 - [mcp-apps/](mcp-apps/README.md) — Example: the MCP Apps fleet UI
 - [obsidian-vault-demo/](obsidian-vault-demo/README.md) — Obsidian Vault Demo

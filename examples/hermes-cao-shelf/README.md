@@ -54,12 +54,17 @@ hermes plugins enable cao-shelf
 ```
 
 5. Open the Hermes desktop app.
-6. Run **Reload desktop plugins**. You can open the command palette with ⌘K and then choose that command.
+6. Run **Reload desktop plugins**. Open the command palette with ⌘K on macOS or Ctrl+K on Linux, then choose that command.
 7. Open **CAO Shelf** in the sidebar.
 
 Hermes loads the Python routes at the first request. You do not restart the messaging gateway for this plugin.
 
-The desktop switch and the Python switch are different. The command in step 4 adds `cao-shelf` to `plugins.enabled`. If you enable only the desktop half, Hermes does not import the Python.
+The plugin has two halves, and each has its own switch:
+
+- The page (`plugin.js`). Hermes turns it on when it finds the file in step 6. Its switch is in **Settings → Capabilities → Plugins**.
+- The routes (`dashboard/plugin_api.py`). The command in step 4 turns them on. It adds `cao-shelf` to `plugins.enabled`.
+
+If only the page is on, Hermes does not import the Python, and the page cannot read CAO.
 
 ## Read the page
 
@@ -95,9 +100,12 @@ If the conductor changed after the page was drawn, nothing is sent. The page tel
 
 Do this only when a terminal status is `waiting_user_answer`.
 
-1. Read the last line of the prompt on the card.
-2. Click a short suggested answer, or type an answer.
-3. Click **Answer**.
+1. Read the question on the card. It is the last line of the terminal that is not empty. Click **Last N lines** to see the lines before it.
+2. Answer in one of two ways:
+   - Click a suggested answer, such as **Approve** or **Deny**. The page sends it at once. There is no second click.
+   - Type an answer, then click **Answer**.
+
+The page reads the question again every 10 seconds and each time the terminal changes. If the question changes after you typed an answer, the page clears your answer and tells you. Read the new question before you answer.
 
 The plugin reads the terminal again before it sends the answer. If the terminal is no longer waiting, nothing is sent.
 
@@ -121,7 +129,7 @@ A stop removes the session in CAO. You cannot undo it.
 3. If the text says that the session is working, read that warning. Then select **I understand this throws away work in progress**. **Stop session** stays off until you select it.
 4. Click **Cancel** to send nothing. Or click **Stop session** to stop that session.
 
-The plugin reads the session again before the stop. If the session changed, the plugin does not stop it. The page shows the reason.
+The plugin reads the session again before the stop. If the session changed, the plugin does not stop it. The page shows the result and the reason, for example `skipped, it changed since the list was made`.
 
 ## Run the tests
 

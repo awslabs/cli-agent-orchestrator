@@ -10,7 +10,7 @@ every ``/api/`` path, plugin routes included, unless the request carries the
 dashboard session token in a header (or, behind the OAuth gate, a session
 cookie that the gate refuses on writes from another page). This router adds the
 body checks the Kiro server made: the body must be JSON, sent as
-``application/json``, at most 64 KiB.
+``application/json``, at most 64 KiB (refused before it is buffered).
 
 Every CAO call is blocking (``urllib``). The routes run it in the thread pool,
 so a slow CAO holds one worker thread, not the Hermes event loop.
@@ -105,9 +105,15 @@ def _fail(err: ShelfError) -> JSONResponse:
     return JSONResponse(status_code=err.http_status, content=err.envelope())
 
 
-def _internal(fn: Callable[..., Any], exc: Exception) -> JSONResponse:
-    log.error("unhandled %s in %s", type(exc).__name__, fn.__name__)
+def _internal(where: str, exc: Exception) -> JSONResponse:
+    log.error("unhandled %s in %s", type(exc).__name__, where)
     return _fail(ShelfError("internal", "internal error"))
+
+
+def _route_path(request: Request) -> str:
+    """The route template (``/sessions/{name}/ask``), as the Kiro server logged it."""
+    route = request.scope.get("route")
+    return getattr(route, "path", "") or request.url.path
 
 
 def _guard(fn: Callable[..., Dict[str, Any]]) -> Callable[..., Any]:
@@ -123,7 +129,7 @@ def _guard(fn: Callable[..., Dict[str, Any]]) -> Callable[..., Any]:
         except ShelfError as err:
             return _fail(err)
         except Exception as exc:  # the envelope, not a bare 500
-            return _internal(fn, exc)
+            return _internal(fn.__name__, exc)
 
     setattr(wrapped, "__signature__", inspect.signature(fn))
     return wrapped
@@ -138,11 +144,35 @@ def _since(request: Request) -> Optional[int]:
     return int(raw)
 
 
+def _too_large() -> ShelfError:
+    return ShelfError("invalid_request", "the request body is too large", http_status=413)
+
+
+async def _read_capped(request: Request) -> bytes:
+    """The body, refused once it passes ``MAX_BODY_BYTES`` and never buffered past that.
+
+    A ``Content-Length`` above the limit is refused before any read; a body without one
+    (chunked) is read chunk by chunk and refused as soon as it passes the limit.
+    """
+    length = request.headers.get("content-length")
+    if length is not None:
+        if re.fullmatch(r"[0-9]{1,10}", length) is None:
+            raise ShelfError("invalid_request", "the Content-Length is not a number")
+        if int(length) > MAX_BODY_BYTES:
+            raise _too_large()
+    chunks = []
+    size = 0
+    async for chunk in request.stream():
+        size += len(chunk)
+        if size > MAX_BODY_BYTES:
+            raise _too_large()
+        chunks.append(chunk)
+    return b"".join(chunks)
+
+
 async def _body(request: Request) -> Dict[str, Any]:
     """The JSON object a write route was sent; an empty body is ``{}``, as in the Kiro server."""
-    raw = await request.body()
-    if len(raw) > MAX_BODY_BYTES:
-        raise ShelfError("invalid_request", "the request body is too large", http_status=413)
+    raw = await _read_capped(request)
     if not raw:
         return {}
     media = request.headers.get("content-type", "").split(";", 1)[0].strip().lower()
@@ -167,7 +197,7 @@ async def _write(request: Request, fn: Callable[[Dict[str, Any]], Any]) -> Any:
     except ShelfError as err:
         return _fail(err)
     except Exception as exc:
-        return _internal(fn, exc)
+        return _internal(_route_path(request), exc)
 
 
 @router.get("/shelf")

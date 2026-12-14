@@ -140,7 +140,10 @@ jobs:
           fi
           # CI intentionally includes integration-marked tests except for the Kiro
           # provider test, which requires an authenticated external CLI.
+          # examples/hermes-cao-shelf/tests also exercises the shared cao_shelf backend
+          # (examples/kiro-crew-cao-shelf/backend) through the Hermes routes.
           uv run pytest test/ examples/workflow/tests/ examples/skills/tests/ examples/remote/ec2/tests/ \
+            examples/hermes-cao-shelf/tests/ \
             --ignore=test/providers/test_kiro_cli_integration.py \
             --ignore=test/e2e \
             -m "not e2e" \

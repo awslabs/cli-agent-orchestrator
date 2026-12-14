@@ -119,6 +119,63 @@ def test_a_body_over_64_kib_is_refused(client):
     assert response.json()["error"]["code"] == "invalid_request"
 
 
+def test_a_content_length_over_64_kib_is_refused_before_the_body_is_read(client):
+    # The header alone decides: the small body that follows is never read.
+    response = client.post(
+        "/api/plugins/cao-shelf/stop/plan",
+        content=b"{}",
+        headers={"content-type": "application/json", "content-length": str(64 * 1024 + 1)},
+    )
+    assert response.status_code == 413
+    assert response.json()["error"]["code"] == "invalid_request"
+
+
+def test_a_chunked_body_over_64_kib_is_refused(client):
+    sent = []
+
+    def chunks():
+        for _ in range(20):
+            sent.append(8 * 1024)
+            yield b" " * (8 * 1024)
+
+    response = client.post(
+        "/api/plugins/cao-shelf/stop/plan",
+        content=chunks(),
+        headers={"content-type": "application/json"},
+    )
+    assert response.status_code == 413
+    assert response.json()["error"]["code"] == "invalid_request"
+
+
+def test_a_chunked_body_is_not_buffered_past_the_limit():
+    # TestClient buffers a streamed body before the app sees it, so drive the ASGI receive
+    # channel directly and count what the reader pulled.
+    from starlette.requests import Request as StarletteRequest
+
+    pulled = []
+
+    async def receive():
+        pulled.append(1)
+        return {"type": "http.request", "body": b" " * (8 * 1024), "more_body": len(pulled) < 100}
+
+    scope = {"type": "http", "method": "POST", "path": "/", "headers": [], "query_string": b""}
+    with pytest.raises(plugin_api.ShelfError) as caught:
+        asyncio.run(plugin_api._read_capped(StarletteRequest(scope, receive)))
+    assert caught.value.http_status == 413
+    assert len(pulled) == 9  # 8 chunks fill 64 KiB, the 9th passes it, nothing more is read
+
+
+def test_a_shelf_never_read_keeps_last_good_at_null(client):
+    # The poller marks even an empty shelf stale after a second failure; the page tells
+    # "never read" from "last read" by last_good_at, so it must stay null while CAO is down.
+    plugin_api.runtime()[2].wake()
+    for _ in range(3):
+        body = client.get("/api/plugins/cao-shelf/shelf").json()
+        assert body["cao"]["reachable"] is False
+        assert body["last_good_at"] is None
+        assert body["sessions"] == []
+
+
 class _FakeActions:
     """Records where each write ran, in place of the CAO-calling ``Actions``."""
 
@@ -158,18 +215,18 @@ def fake_actions(client, monkeypatch):
 
 
 @pytest.mark.parametrize(
-    "path",
+    ("path", "expected"),
     [
-        "/sessions/payments-fix/ask",
-        "/terminals/t1/answer",
-        "/sessions",
-        "/stop/plan",
-        "/stop/execute",
+        ("/sessions/payments-fix/ask", 200),
+        ("/terminals/t1/answer", 200),
+        ("/sessions", 201),  # the Kiro contract: a start is 201, every other write 200
+        ("/stop/plan", 200),
+        ("/stop/execute", 200),
     ],
 )
-def test_write_routes_call_cao_off_the_event_loop(client, fake_actions, path):
+def test_write_routes_call_cao_off_the_event_loop(client, fake_actions, path, expected):
     response = client.post(f"/api/plugins/cao-shelf{path}", json={"k": "v"})
-    assert response.status_code in (200, 201)
+    assert response.status_code == expected
     [(_name, body, on_loop)] = fake_actions.calls
     assert body == {"k": "v"}
     assert on_loop is False
@@ -181,12 +238,15 @@ def test_an_empty_body_is_an_empty_object(client, fake_actions):
     assert fake_actions.calls[0][1] == {}
 
 
-def test_an_unexpected_error_keeps_the_envelope(client, monkeypatch):
+def test_an_unexpected_error_keeps_the_envelope_and_logs_the_route(client, monkeypatch, caplog):
     class Broken(_FakeActions):
         def ask(self, session, body):
             raise KeyError("boom")
 
     monkeypatch.setattr(plugin_api, "runtime", lambda: (None, None, None, Broken()))
-    response = client.post("/api/plugins/cao-shelf/sessions/payments-fix/ask", json={})
+    with caplog.at_level("ERROR", logger=plugin_api.log.name):
+        response = client.post("/api/plugins/cao-shelf/sessions/payments-fix/ask", json={})
     assert response.status_code == 500
     assert response.json()["error"]["code"] == "internal"
+    assert "unhandled KeyError in /sessions/{name}/ask" in caplog.text
+    assert "<lambda>" not in caplog.text

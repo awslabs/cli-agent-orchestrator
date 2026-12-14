@@ -4,7 +4,7 @@
 // API, which polls cao-server.
 
 import { Badge, Button, Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, EmptyState, Input, ROUTES_AREA, SIDEBAR_NAV_AREA, StatusDot, Textarea } from '@hermes/plugin-sdk'
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { jsx, jsxs } from 'react/jsx-runtime'
 
 const TIERS = [
@@ -31,7 +31,20 @@ const DELIVERY = {
   unknown: 'not confirmed'
 }
 
+// How the page names each stop outcome (cao_shelf actions._stop_one), as the Kiro page does.
+const OUTCOME = {
+  stopped: 'stopped',
+  skipped_changed: 'skipped, it changed since the list was made',
+  skipped_working: 'skipped, it is working or waiting',
+  skipped_not_in_plan: 'skipped, it was not in the list',
+  not_found: 'already gone',
+  failed: 'failed'
+}
+
 const HELPER_CHIPS = 5
+
+// The backend caches a prompt tail for 10 s (actions.PROMPT_CACHE_SECONDS); read it again after that.
+const PROMPT_REFRESH_MS = 10000
 
 let pluginCtx = null
 
@@ -82,8 +95,11 @@ function ShelfPage() {
   const sessions = (shelf && shelf.sessions) || []
   const visible = sessions.filter(s => showStale || s.tier !== 'stale')
   const cao = (shelf && shelf.cao) || {}
-  // CAO down with no earlier read: the empty list is not "no sessions" (tiering.empty_shelf).
-  const noSnapshot = Boolean(shelf) && !cao.reachable && !shelf.stale_snapshot
+  // CAO down and never read: the empty list is not "no sessions". The poller marks even an empty
+  // first-failure shelf stale on the next failure, so last_good_at (null until a read succeeds)
+  // decides, not stale_snapshot.
+  const everRead = Boolean(shelf && shelf.last_good_at)
+  const noSnapshot = Boolean(shelf) && !cao.reachable && !everRead
   // Actions stay off while CAO or this plugin's API is not answering; the line above says why.
   const disabledReason = loadError
     ? 'The CAO Shelf API is not answering.'
@@ -128,7 +144,7 @@ function ShelfPage() {
           })
         ]
       }),
-      shelf && shelf.stale_snapshot
+      shelf && shelf.stale_snapshot && everRead
         ? jsx('div', {
             className: 'text-(--ui-text-secondary)',
             children: 'Showing the last read. CAO is not answering, so actions are off.'
@@ -292,64 +308,141 @@ function SessionCard({ session, disabledReason, onNotice }) {
 
 function AnswerBox({ terminal, disabledReason, onNotice }) {
   const [prompt, setPrompt] = useState(null)
+  const [readError, setReadError] = useState('')
+  const [changed, setChanged] = useState(false)
   const [answer, setAnswer] = useState('')
   const [busy, setBusy] = useState(false)
+  const shown = useRef('')
+  const typed = useRef('')
+  typed.current = answer
 
+  // The question lives in the terminal tail, not in the shelf, so it is read again when the
+  // terminal moves (its last_active) and every PROMPT_REFRESH_MS while it waits: the same terminal
+  // can reach its next question between two shelf polls with the same id and status.
   useEffect(() => {
     let gone = false
-    rest(`/terminals/${terminal.id}/prompt`)
-      .then(data => {
-        if (!gone) setPrompt(data && data.error ? null : data)
-      })
-      .catch(() => {})
+    const read = () => {
+      rest(`/terminals/${encodeURIComponent(terminal.id)}/prompt`)
+        .then(data => {
+          if (gone) return
+          if (data && data.error) throw data
+          const text = ((data && data.tail) || []).join('\n')
+          if (shown.current && text !== shown.current && typed.current.trim()) {
+            // The typed answer was for the question that has just gone: drop it.
+            setAnswer('')
+            setChanged(true)
+          }
+          shown.current = text
+          setPrompt(data)
+          setReadError('')
+        })
+        .catch(err => {
+          if (gone) return
+          shown.current = ''
+          setPrompt(null)
+          setReadError(messageOf(err))
+        })
+    }
+    read()
+    const stop = pluginCtx.setInterval(read, PROMPT_REFRESH_MS)
     return () => {
       gone = true
+      stop()
     }
-  }, [terminal.id])
+  }, [terminal.id, terminal.last_active])
 
-  const send = value => {
-    const text = (value || answer).trim()
-    if (!text) return
+  const send = text => {
+    const value = (text || '').trim()
+    if (!value || busy || disabledReason) return
     setBusy(true)
-    rest(`/terminals/${terminal.id}/answer`, {
+    rest(`/terminals/${encodeURIComponent(terminal.id)}/answer`, {
       method: 'POST',
-      body: { answer: text, expect_status: 'waiting_user_answer' }
+      body: { answer: value, expect_status: 'waiting_user_answer' }
     })
       .then(res => {
         if (res && res.error) throw res
         onNotice(`${terminal.label || terminal.id}: answered`)
         setAnswer('')
+        setChanged(false)
       })
-      .catch(err => onNotice(messageOf(err)))
+      .catch(err =>
+        onNotice(
+          err && err.error && err.error.code === 'not_waiting'
+            ? `${terminal.label || terminal.id} is no longer waiting. Nothing was sent.`
+            : messageOf(err)
+        )
+      )
       .finally(() => setBusy(false))
   }
 
   const tail = (prompt && prompt.tail) || []
-  const suggested = (prompt && prompt.suggested) || []
+  const question = [...tail].reverse().find(line => line.trim() !== '')
+  // {label, send} pairs from cao_shelf.prompts.suggest; anything else is not offered.
+  const suggested = ((prompt && prompt.suggested) || []).filter(
+    s => s && typeof s.label === 'string' && typeof s.send === 'string'
+  )
+  const off = busy || Boolean(disabledReason)
   return jsxs('div', {
     className: 'flex flex-col gap-1',
     children: [
       jsx('div', {
         className: 'text-(--ui-text-secondary)',
-        children: tail.length ? tail[tail.length - 1] : `${terminal.label || terminal.id} is waiting`
+        children: question
+          ? `${terminal.label || terminal.id} asks: ${question.length > 140 ? `${question.slice(0, 140)}…` : question}`
+          : `${terminal.label || terminal.id} is waiting`
       }),
-      suggested.length
+      tail.length
+        ? jsxs('details', {
+            children: [
+              jsx('summary', { className: 'cursor-pointer text-(--ui-text-tertiary)', children: `Last ${tail.length} lines` }),
+              jsx('pre', {
+                className: 'max-h-48 overflow-auto whitespace-pre-wrap text-xs text-(--ui-text-secondary)',
+                children: tail.join('\n')
+              })
+            ]
+          })
+        : null,
+      readError ? jsx('div', { className: 'text-destructive', children: `The question could not be read: ${readError}` }) : null,
+      changed
         ? jsx('div', {
-            className: 'flex gap-1',
-            children: suggested.map(s =>
-              jsx(Button, { key: s, variant: 'chip', size: 'xs', disabled: busy || Boolean(disabledReason), onClick: () => send(s), children: s }, s)
-            )
+            className: 'text-(--ui-text-secondary)',
+            children: 'The question changed. Your typed answer was cleared. Read the new question first.'
+          })
+        : null,
+      suggested.length
+        ? jsxs('div', {
+            className: 'flex items-center gap-1',
+            children: [
+              jsx('span', { className: 'text-(--ui-text-tertiary)', children: 'Sends at once:' }),
+              ...suggested.map(s =>
+                jsx(Button, {
+                  variant: 'chip',
+                  size: 'xs',
+                  disabled: off,
+                  title: disabledReason || `Sends "${s.send}" now`,
+                  onClick: () => send(s.send),
+                  children: s.label
+                }, `${s.label}:${s.send}`)
+              )
+            ]
           })
         : null,
       jsxs('div', {
         className: 'flex gap-2',
         children: [
-          jsx(Input, { value: answer, placeholder: 'Answer', onChange: e => setAnswer(e.target.value) }),
+          jsx(Input, {
+            value: answer,
+            placeholder: 'Answer',
+            onChange: e => {
+              setAnswer(e.target.value)
+              setChanged(false)
+            }
+          }),
           jsx(Button, {
             size: 'sm',
-            disabled: busy || !answer.trim() || Boolean(disabledReason),
+            disabled: off || !answer.trim() || !prompt,
             title: disabledReason || undefined,
-            onClick: () => send(),
+            onClick: () => send(answer),
             children: 'Answer'
           })
         ]
@@ -382,7 +475,8 @@ function StopDialog({ session, plan, onClose, onNotice }) {
       .then(res => {
         if (res && res.error) throw res
         const one = (res.results || [])[0]
-        onNotice(`${session.name}: ${(one && one.outcome) || 'done'}`)
+        const said = one ? OUTCOME[one.outcome] || one.outcome : 'not confirmed'
+        onNotice(`${session.name}: ${said}${one && one.message ? ` (${one.message})` : ''}`)
         onClose()
       })
       .catch(err => onNotice(messageOf(err)))
