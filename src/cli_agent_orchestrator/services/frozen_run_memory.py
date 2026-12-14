@@ -174,7 +174,8 @@ def frozen_memory_for(
 
             if not is_memory_enabled() or row.memory_digest == digest(""):
                 return ""
-            if run_id not in _admission_blocks:
+            resolved = _admission_blocks.get(run_id)
+            if resolved is None:
                 try:
                     latest = workflow_journal.get_run(run_id)
                 except Exception:  # noqa: BLE001
@@ -184,7 +185,6 @@ def frozen_memory_for(
                     if latest_envelope is not None and latest_envelope.memory.source:
                         return latest_envelope.memory.content
                 return ""
-            resolved = _admission_blocks[run_id]
             if digest(resolved) != row.memory_digest:
                 return ""
             source = MEMORY_SOURCE_ADMISSION

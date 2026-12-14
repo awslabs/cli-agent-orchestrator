@@ -1122,6 +1122,8 @@ sees.** After a restart or a resume before the first terminal, CAO re-resolves n
 and refuses to create a terminal when the digest differs. An empty admission block (including one from a
 resolution error) remains empty without re-resolution or a persisted memory record, rather than using live
 memory at a later step.
+With approval enforcement off, if memory is switched off at the first terminal and back on before a later
+terminal, the first sees no memory while the later terminal receives and records the held admission block.
 Memory content is not part of plan identity; the memory-enabled setting is recorded at the
 approval check while approval enforcement is on, and changing it stops further agent launches for
 that run while enforcement remains on.

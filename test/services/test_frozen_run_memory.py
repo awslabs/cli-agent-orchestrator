@@ -269,6 +269,47 @@ def test_concurrent_first_terminals_receive_same_recorded_copy(journalled_run, m
         assert loser.result(timeout=15) == content
 
 
+def test_disappearing_admission_block_reloads_competing_first_fill(journalled_run, monkeypatch):
+    from cli_agent_orchestrator.services import settings_service
+
+    content = "<cao-memory>admitted</cao-memory>"
+    with workflow_journal._connect() as connection:
+        connection.execute(
+            "UPDATE workflow_run SET memory_digest = ? WHERE run_id = ?",
+            (frozen_run_memory.digest(content), journalled_run),
+        )
+    original_manifest = workflow_journal.get_run(journalled_run).manifest_json
+    filled = execution_manifest.with_memory(
+        execution_manifest.parse(original_manifest),
+        content=content,
+        source=frozen_run_memory.MEMORY_SOURCE_ADMISSION,
+    )
+
+    class CompetingFirstFill(dict):
+        def finish_first_fill(self):
+            if super().__contains__(journalled_run):
+                assert workflow_journal.compare_and_set_run_manifest(
+                    journalled_run, original_manifest, execution_manifest.serialise(filled)
+                )
+                self.pop(journalled_run)
+
+        def __contains__(self, key):
+            present = super().__contains__(key)
+            self.finish_first_fill()
+            return present
+
+        def get(self, key, default=None):
+            self.finish_first_fill()
+            return super().get(key, default)
+
+    monkeypatch.setattr(
+        frozen_run_memory, "_admission_blocks", CompetingFirstFill({journalled_run: content})
+    )
+    monkeypatch.setattr(settings_service, "is_memory_enabled", lambda: True)
+
+    assert frozen_run_memory.frozen_memory_for(journalled_run, "second") == filled.memory.content
+
+
 def test_pre_create_guard_sees_concurrent_first_fill(journalled_run, monkeypatch):
     from concurrent.futures import ThreadPoolExecutor
     from threading import Event
