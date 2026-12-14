@@ -163,11 +163,10 @@ class MultiAgentSessionTimeline(AguiConstruct):
         )
 
     def _next_message_id(self) -> str:
-        """Return the next fallback message id, never reused in this timeline.
+        """Generate sequential fallback IDs starting at ``"msg-0"``.
 
-        Starts at ``"msg-0"``, matching the ids the old positional scheme produced
-        before the retention cap saturates, then keeps counting monotonically so
-        two id-less message entries can never share an id.
+        The counter guarantees uniqueness among generated IDs. An ID supplied
+        by an event or message can still have the same value.
         """
         entry_id = f"msg-{self._message_seq}"
         self._message_seq += 1

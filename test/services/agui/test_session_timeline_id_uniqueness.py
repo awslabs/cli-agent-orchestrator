@@ -9,6 +9,8 @@ the per-entry key ``projection()`` exposes and the documented sort tiebreak, so 
 duplicate id is a data-integrity defect for any id-keyed consumer.
 """
 
+import pytest
+
 from cli_agent_orchestrator.services.agui.session_timeline import (
     MultiAgentSessionTimeline,
 )
@@ -37,7 +39,7 @@ def test_idless_messages_get_distinct_ids_once_cap_saturates():
 
 
 def test_idless_fallback_ids_never_repeat_within_a_timeline():
-    timeline = MultiAgentSessionTimeline(emitter=None, retention_cap=100)
+    timeline = MultiAgentSessionTimeline(emitter=None, retention_cap=3)
     ids = []
     for index in range(10):
         timeline.handle_frame(AGUI_TEXT_MESSAGE_CONTENT, _content_frame(f"t{index}"), None)
@@ -45,12 +47,17 @@ def test_idless_fallback_ids_never_repeat_within_a_timeline():
     assert len(set(ids)) == len(ids)
 
 
+@pytest.mark.parametrize("message_id", [None, ""])
+def test_falsey_message_id_uses_a_fallback(message_id):
+    timeline = MultiAgentSessionTimeline(emitter=None, retention_cap=2)
+    timeline.handle_frame(AGUI_TEXT_MESSAGE_CONTENT, {"message_id": message_id}, None)
+    assert [entry.id for entry in timeline.entries()] == ["msg-0"]
+
+
 def test_id_bearing_frames_keep_exactly_the_id_they_supplied():
     timeline = MultiAgentSessionTimeline(emitter=None, retention_cap=100)
     timeline.handle_frame(AGUI_TEXT_MESSAGE_CONTENT, {"timestamp": "t0"}, "event-1")
-    timeline.handle_frame(
-        AGUI_TEXT_MESSAGE_CONTENT, {"message_id": "m-2", "timestamp": "t1"}, None
-    )
+    timeline.handle_frame(AGUI_TEXT_MESSAGE_CONTENT, {"message_id": "m-2", "timestamp": "t1"}, None)
     timeline.handle_frame(AGUI_TEXT_MESSAGE_CONTENT, _content_frame("t2"), None)
     assert [entry.id for entry in timeline.entries()] == ["event-1", "m-2", "msg-0"]
 
