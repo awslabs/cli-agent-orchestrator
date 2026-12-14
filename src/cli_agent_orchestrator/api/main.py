@@ -389,6 +389,21 @@ class TerminalOutputRange(BaseModel):
     data: str
 
 
+def _spawn_primitive_for_create(body: Optional["_CreateMessageBody"], default: str) -> str:
+    """The ``spawn_edges`` primitive of a create request (Data Foundation P0).
+
+    Read from the delegation shape the request already carries, never from a
+    new client field: ``delegation_kind`` marks a handoff, an ASSIGN first
+    message an assign. Anything else is ``default`` for that route.
+    """
+    if body is not None:
+        if getattr(body, "delegation_kind", None) == "handoff":
+            return "handoff"
+        if body.initial_message_orchestration_type == "assign":
+            return "assign"
+    return default
+
+
 def _check_create_delegation(
     kind: Optional[str], message: Optional[str], initial: Optional[str], initial_type: Optional[str]
 ) -> None:
@@ -576,6 +591,10 @@ class CreateSessionBody(_CreateMessageBody):
     delegation_message: Optional[str] = Field(default=None, min_length=1)
     delegation_kind: Optional[Literal["handoff"]] = None
     memory_pack: Optional[dict] = None
+    # Data Foundation P0, lineage only: the CAO_TERMINAL_ID of the shell that asked
+    # for this launch. Never a caller identity, never a ceiling key, and ignored
+    # unless it names a local terminal row (terminal_service._resolve_spawn_parent).
+    launched_from_terminal_id: Optional[str] = Field(default=None, max_length=64)
 
     @model_validator(mode="after")
     def validate_delegation(self) -> "CreateSessionBody":
@@ -1833,6 +1852,22 @@ async def _prime_host_sampler_if_enabled() -> None:
         await asyncio.to_thread(prime_host_sampler)
 
 
+async def sweep_events_daily() -> None:
+    from cli_agent_orchestrator.services import event_store
+
+    while True:
+        try:
+            event_settings = settings_service.get_event_settings()
+            await asyncio.to_thread(
+                event_store.sweep,
+                retention_days=event_settings["retention_days"],
+                retention_max_rows=event_settings["retention_max_rows"],
+            )
+        except Exception:
+            logger.warning("Event retention sweep failed", exc_info=True)
+        await asyncio.sleep(86400)
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     """Application lifespan events."""
@@ -1977,6 +2012,7 @@ async def lifespan(app: FastAPI):
     # matching cleanup_old_data above: sweep_runs never raises (read failures
     # degrade to a 0-run no-op) and bounds are read from settings.
     asyncio.create_task(asyncio.to_thread(_sweep_workflow_runs_at_startup))
+    event_sweep_task = asyncio.create_task(sweep_events_daily())
 
     # Start flow daemon as background task
     daemon_task = asyncio.create_task(flow_daemon())
@@ -2109,6 +2145,8 @@ async def lifespan(app: FastAPI):
             pass
     # Cancel daemon on shutdown
     daemon_task.cancel()
+    event_sweep_task.cancel()
+    await asyncio.gather(event_sweep_task, return_exceptions=True)
 
     try:
         await asyncio.gather(
@@ -2532,6 +2570,36 @@ async def events_stream(
             yield f"data: {json.dumps(event)}\n\n"
 
     return StreamingResponse(event_generator(), media_type="text/event-stream")
+
+
+@app.get("/journal")
+def journal(
+    after: int = Query(default=0, ge=0, le=2**63 - 1),
+    limit: int = Query(default=100, ge=1, le=500),
+    kind: Optional[str] = None,
+    subject_type: Optional[str] = None,
+    subject_id: Optional[str] = None,
+    correlation_id: Optional[str] = None,
+    since: Optional[str] = None,
+    until: Optional[str] = None,
+    _scopes: List[str] = Depends(require_any_scope(SCOPE_READ, SCOPE_WRITE, SCOPE_ADMIN)),
+) -> Dict[str, Any]:
+    """Read the durable metadata-only event timeline in ascending sequence order."""
+    from cli_agent_orchestrator.services.event_store import read
+
+    try:
+        return read(
+            after=after,
+            limit=limit,
+            kinds=[kind] if kind else None,
+            subject_type=subject_type,
+            subject_id=subject_id,
+            correlation_id=correlation_id,
+            since=since,
+            until=until,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
 @app.get("/events/history")
@@ -5094,6 +5162,8 @@ async def create_session(
             **description_options,
             **_launch_options(launch_plan),
             caller_ceiling=body.caller_ceiling if body else None,
+            spawn_primitive=_spawn_primitive_for_create(body, "operator_launch"),
+            launched_from_terminal_id=body.launched_from_terminal_id if body else None,
             **optional_kwargs,
         )
 
@@ -5168,6 +5238,7 @@ async def create_session(
                         # primary cannot gain an unbounded supervisor-role sidecar
                         # that launches what the primary may not.
                         delegating_terminal_id=result.id,
+                        spawn_primitive="sidecar",
                     )
                 except Exception as e:
                     logger.warning(f"Failed to spawn memory_manager sidecar: {e}")
@@ -5604,6 +5675,7 @@ async def create_terminal_in_session(
             claim_id=claim_id,
             create_working_directory=create_working_directory,
             **_launch_options(launch_plan),
+            spawn_primitive=_spawn_primitive_for_create(body, "unknown"),
         )
         # Written before the response so the caller cannot go idle before the
         # server knows it is waiting on this worker. An idempotent replay returns
@@ -5671,6 +5743,7 @@ async def create_terminal_in_session(
         # not a server crash.
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
     except Exception as e:
+        logger.exception("Unexpected error creating terminal in session")
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail=f"Failed to create terminal: {str(e)}",
@@ -5783,6 +5856,7 @@ async def create_terminal_in_session_as_operator(
             use_worktree=use_worktree,
             idempotency_key=idempotency_key,
             create_working_directory=create_working_directory,
+            spawn_primitive="operator_add",
         )
     except HTTPException:
         raise
@@ -5814,6 +5888,7 @@ async def create_terminal_in_session_as_operator(
     except WorktreeError as e:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
     except Exception as e:
+        logger.exception("Unexpected error creating operator terminal")
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail=f"Failed to create terminal: {str(e)}",
@@ -6985,6 +7060,8 @@ async def run_step(
             # id names (never from anything the script subprocess asserts). None for
             # handoff/YAML/operator callers, whose own paths carry the bound.
             delegating_terminal_id=step_delegating_terminal_id(body.env_vars),
+            # A remote handoff becomes ``remote_handoff`` in create_terminal (caller_ceiling).
+            spawn_primitive="workflow_step" if owner == WORKFLOW_STEP else "handoff",
         )
         # Success -> transition the script step RUNNING->COMPLETED (no-op for
         # non-script callers). Before building the response so a settle failure
@@ -10928,6 +11005,7 @@ async def create_inbox_message_endpoint(
             sender_id,
             receiver_id,
             message,
+            orchestration_type="send_message",
         )
     except ValueError as e:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))

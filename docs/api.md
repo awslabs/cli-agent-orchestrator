@@ -46,7 +46,9 @@ unaffected.
 
 ### Events and AG-UI
 
-- `/events` and `/events/history` expose server events.
+- `/events` and `/events/history` expose the live MCP Apps event ring; `GET /journal`
+  reads the independent durable timeline with an exclusive `after` sequence cursor,
+  `next_after` and `truncated`. See [event-store.md](event-store.md).
 - `GET`/`POST /agui/v1/stream` serve the sessions and terminals this server can
   see as an AG-UI 1.0 run, and `/agui/v1/emit_ui` takes generative UI input. `POST /agui/v1/run` is the run
   plane for approval interrupts, and `GET /agui/v1/capabilities` returns its
@@ -265,6 +267,12 @@ See [Skills](skills.md) for discovery, installation, and catalog behavior.
   tracked in [#965](https://github.com/awslabs/cli-agent-orchestrator/issues/965)); see
   [Tool Restrictions](tool-restrictions.md#cross-provider-inheritance) for what
   that does and does not guarantee.
+- `POST /sessions` accepts an optional `launched_from_terminal_id` in the JSON body
+  (at most 64 characters; a longer value is refused with 422): the
+  `CAO_TERMINAL_ID` of the shell that asked for the launch, which `cao launch` and
+  the ops MCP `launch_session` send. It is lineage only, recorded as the new
+  launch's parent in `spawn_edges`; it is never a caller identity or a ceiling key,
+  and it is ignored unless it names a local terminal.
 - `POST /sessions`, `POST /sessions/{session_name}/terminals` and
   `POST /sessions/{session_name}/terminals:operator` accept an optional `engine` query
   parameter, and `POST /terminals/run-step` an optional `engine` body field: the Kiro
