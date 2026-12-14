@@ -10,6 +10,7 @@ The stop audit line carries a session name, a terminal count and an outcome.
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import logging
@@ -19,7 +20,7 @@ import time
 import urllib.parse
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from typing import Any, Callable, Dict, FrozenSet, List, Mapping, Optional, Set, Tuple
+from typing import Any, Callable, Dict, FrozenSet, Iterator, List, Mapping, Optional, Set, Tuple
 
 from . import prompts, tiering
 from .cao import CaoClient, cao_session_name, check_cao_name, check_terminal_id
@@ -55,9 +56,8 @@ def _gen(term: Mapping[str, Any], key: str) -> Optional[int]:
 
 def _generations(term: Mapping[str, Any]) -> Tuple[Optional[int], Optional[int]]:
     """CAO's ``status_generation`` (the output generation the status was earned at) and
-    ``output_generation`` (the current one). CAO does not re-stamp ``status_generation`` when a
-    waiting terminal reaches another waiting prompt, so the output generation is needed too.
-    Each is None for event-inbox backends and CAO servers that do not report it."""
+    ``output_generation`` (the current one). Both key the tail cache; only the first is part of
+    the prompt token. Each is None for event-inbox backends and CAO servers without it."""
     return _gen(term, "status_generation"), _gen(term, "output_generation")
 
 
@@ -67,22 +67,29 @@ def _output_digest(output: str) -> str:
     return hashlib.sha256(output.encode("utf-8", "surrogatepass")).hexdigest()[:32]
 
 
-def _prompt_token(gens: Tuple[Optional[int], Optional[int]], digest: str) -> str:
-    status_gen, output_gen = ("-" if g is None else str(g) for g in gens)
-    return f"{status_gen}.{output_gen}:{digest}"
+def _prompt_token(status_generation: Optional[int], digest: str) -> str:
+    """``<status_generation or ->:<digest>``.
+
+    The whole-output digest tells two prompts apart even when CAO keeps ``status_generation``
+    from one waiting prompt to the next. ``output_generation`` is left out on purpose: CAO bumps
+    it on every output chunk, a repaint of the same frame included, so a provider that repaints
+    while it waits could never be answered.
+    """
+    return f"{'-' if status_generation is None else status_generation}:{digest}"
 
 
 def _readable(tail: List[str]) -> bool:
     return any(line.strip() for line in tail)
 
 
-# A write that CAO certainly did not type: no connection, or CAO refused it (4xx). Anything else
-# (a timeout, a 5xx, an unreadable answer) may have typed it, so the prompt counts as answered.
-_NOT_SENT_CODES = frozenset({"cao_unreachable", "cao_auth_required", "not_found"})
+# A write that CAO certainly did not type: the connection was refused before anything was sent, or
+# CAO answered 4xx. Anything else (a timeout, a reset or disconnect after the request went out, a
+# 5xx, an unreadable answer) may have typed it, so the prompt counts as answered.
+_REFUSED_4XX_CODES = frozenset({"cao_auth_required", "not_found"})
 
 
 def _certainly_not_sent(err: ShelfError) -> bool:
-    if err.code in _NOT_SENT_CODES:
+    if err.not_sent or err.code in _REFUSED_4XX_CODES:
         return True
     status = (err.detail or {}).get("cao_status") if isinstance(err.detail, dict) else None
     return err.code == "cao_error" and isinstance(status, int) and 400 <= status < 500
@@ -185,8 +192,8 @@ ASK = {
     "conductor_id": Field("str", required=True, pattern=TERMINAL_ID_PATTERN),
 }
 # What the page read with the prompt:
-# "<status_generation or ->.<output_generation or ->:<sha256 of the whole output, 32 hex>".
-PROMPT_TOKEN_PATTERN = r"(?:[0-9]{1,20}|-)\.(?:[0-9]{1,20}|-):[0-9a-f]{32}"
+# "<status_generation or ->:<sha256 of the whole output, 32 hex>".
+PROMPT_TOKEN_PATTERN = r"(?:[0-9]{1,20}|-):[0-9a-f]{32}"
 ANSWER = {
     "answer": Field("str", required=True, min_len=1, max_len=2000),
     "expect_status": Field("enum", required=True, choices=("waiting_user_answer",)),
@@ -263,8 +270,9 @@ class Actions:
         ] = {}
         # terminal id -> (answered at, token): a token answered less than ANSWERED_SECONDS ago
         self._answered: Dict[str, Tuple[float, str]] = {}
-        # one answer at a time per terminal: check, read, type and record happen under it
-        self._answer_locks: Dict[str, threading.Lock] = {}
+        # one answer at a time per terminal: terminal id -> (lock, number of callers using it).
+        # An entry goes only when no caller uses it, so two callers always share one lock.
+        self._answer_locks: Dict[str, Tuple[threading.Lock, int]] = {}
         self._profiles: Optional[Tuple[float, List[Dict[str, Any]]]] = None
 
     def _writer(self) -> CaoWriter:
@@ -367,7 +375,7 @@ class Actions:
             "provider": provider,
             "tail": tail,
             "suggested": suggested,
-            "prompt_token": _prompt_token(gens, digest) if answerable else None,
+            "prompt_token": _prompt_token(gens[0], digest) if answerable else None,
         }
 
     def _tail(
@@ -396,16 +404,24 @@ class Actions:
         output = writer.get_output(tid, "full")
         return prompts.clean_tail(output), _output_digest(output)
 
-    def _answer_lock(self, tid: str) -> threading.Lock:
+    @contextlib.contextmanager
+    def _answer_lock(self, tid: str) -> Iterator[None]:
+        """Hold the terminal's answer lock. Like CAO's ``_hold_prompt_answer_lock``: the entry is
+        counted under ``self._lock`` before the caller waits on it, and removed only when the
+        last caller leaves, so it is never swapped for a new lock while someone waits on it."""
         with self._lock:
-            lock = self._answer_locks.get(tid)
-            if lock is None:
-                if len(self._answer_locks) >= MAX_ANSWERED:
-                    # drop the locks nobody holds; a held one stays, so its terminal stays serial
-                    for key in [k for k, v in self._answer_locks.items() if not v.locked()]:
-                        del self._answer_locks[key]
-                lock = self._answer_locks[tid] = threading.Lock()
-            return lock
+            lock, users = self._answer_locks.get(tid, (threading.Lock(), 0))
+            self._answer_locks[tid] = (lock, users + 1)
+        try:
+            with lock:
+                yield
+        finally:
+            with self._lock:
+                _, users = self._answer_locks[tid]
+                if users == 1:
+                    del self._answer_locks[tid]
+                else:
+                    self._answer_locks[tid] = (lock, users - 1)
 
     def _recently_answered(self, tid: str, token: str, now: float) -> bool:
         with self._lock:
@@ -444,7 +460,7 @@ class Actions:
                     "not_waiting", "that terminal is no longer waiting", detail={"status": status}
                 )
             tail, digest = self._fresh_tail(writer, tid)
-            token = _prompt_token(_generations(term), digest)
+            token = _prompt_token(_generations(term)[0], digest)
             now = self._clock()
             if req["prompt_token"] != token or not _readable(tail):
                 with self._lock:

@@ -232,7 +232,7 @@ describe('L3 quick answers come from the backend, per provider', () => {
   it('an approval-looking last line of another provider is a text box, not Approve/Deny', async () => {
     mockBackend({
       'GET /shelf': busy(),
-      'GET /terminals/b94da5c6/prompt': { terminal_id: 'b94da5c6', prompt_token: '7.7:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', status: 'waiting_user_answer', provider: 'claude_code', tail: ['APPROVAL_REQUIRED: push to origin?'], suggested: [] },
+      'GET /terminals/b94da5c6/prompt': { terminal_id: 'b94da5c6', prompt_token: '7:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', status: 'waiting_user_answer', provider: 'claude_code', tail: ['APPROVAL_REQUIRED: push to origin?'], suggested: [] },
     })
     render(<App />)
     expect(await screen.findByLabelText(/Answer for tester/)).toBeInTheDocument()

@@ -331,8 +331,8 @@ function AnswerBox({ terminal, disabledReason, onNotice }) {
           if (gone) return
           if (data && data.error) throw data
           const text = ((data && data.tail) || []).join('\n')
-          // prompt_token names the prompt (CAO's status_generation and the tail), so the same text
-          // asked again also counts as a new question.
+          // prompt_token names the prompt (CAO's status_generation and a hash of the whole
+          // output), so the same text asked again also counts as a new question.
           const seen = (data && data.prompt_token) || text
           if (shown.current && seen !== shown.current && typed.current.trim()) {
             // The typed answer was for the question that has just gone: drop it.

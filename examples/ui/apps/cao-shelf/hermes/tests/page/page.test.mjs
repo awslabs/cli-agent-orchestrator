@@ -248,13 +248,13 @@ function waitingShelf(lastActive = 't1') {
   return shelf(UP, [session('ap', { helpers: [waiter] })])
 }
 
-// Like cao_shelf: "<status_generation>.<output_generation>:<sha256 of the output>"; a test sets
-// state.gen to model a prompt CAO earned again at a later generation, and state.token = null for
-// a prompt with no readable text.
+// Like cao_shelf: "<status_generation>:<sha256 of the whole output>"; a test sets state.gen to
+// model a prompt CAO earned again at a later generation, and state.token = null for a prompt with
+// no readable text.
 const tokenOf = state =>
   state.token !== undefined
     ? state.token
-    : `${state.gen ?? 1}.${state.gen ?? 1}:${createHash('sha256').update(JSON.stringify(state.tail)).digest('hex').slice(0, 32)}`
+    : `${state.gen ?? 1}:${createHash('sha256').update(JSON.stringify(state.tail)).digest('hex').slice(0, 32)}`
 
 function promptRoute(state) {
   return () => {

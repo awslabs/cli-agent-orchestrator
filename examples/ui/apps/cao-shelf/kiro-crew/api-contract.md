@@ -147,20 +147,22 @@ test suites in one change.
   bidi controls (U+202A to U+202E, U+2066 to U+2069), zero-width and other format characters (Unicode
   category Cf) and C1 controls (U+0080 to U+009F) removed, like inbox row text.
 * `GET /api/terminals/{id}/prompt` also returns `prompt_token` while the terminal is waiting and
-  its tail has a readable line (`null` otherwise): `<status_generation>.<output_generation>:<hash>`.
-  Both generations are CAO's (`-` when CAO reports none). `<hash>` is the first 32 hex characters of
-  the SHA-256 of the whole output CAO returned, not of the 20-line `tail`. CAO keeps
-  `status_generation` when a waiting terminal reaches another waiting prompt, so the output
-  generation is part of the token. The cached tail is used only while both generations are
-  unchanged.
+  its tail has a readable line (`null` otherwise): `<status_generation>:<hash>`.
+  `status_generation` is CAO's (`-` when CAO reports none). `<hash>` is the first 32 hex characters
+  of the SHA-256 of the whole output CAO returned, not of the 20-line `tail`. CAO keeps
+  `status_generation` when a waiting terminal reaches another waiting prompt, so the hash is what
+  tells those prompts apart. `output_generation` is not in the token, because CAO bumps it on a
+  repaint of the same frame too. The cached tail is used only while both `status_generation` and
+  `output_generation` are unchanged.
 * `POST /api/terminals/{id}/answer` requires that `prompt_token`. One answer per terminal runs at a
   time. It re-reads the terminal and answers `409 not_waiting` (`detail.status`) if it is no longer
   `waiting_user_answer`. It then reads the whole output again, uncached, and answers
   `409 prompt_changed` when the token it computes differs from the one sent, or the tail has no
   readable line. It answers `409 already_answered` when that token was answered in the last 30 s.
   In all three cases nothing is sent. A send that fails in a way CAO may have typed (a timeout, a
-  5xx, an unreadable reply) still counts as answered; a refused connection or a 4xx from CAO does
-  not. Only the time between the read and CAO's `/input` is not covered. It sends **only** to
+  reset or a disconnect after the request went out, a 5xx, an unreadable reply) still counts as
+  answered; a refused connection or a 4xx from CAO does not. A provider whose screen changes while
+  it waits (a running timer) gets `prompt_changed` on every answer. Only the time between the read and CAO's `/input` is not covered. It sends **only** to
   `/terminals/{id}/input` and never through the inbox route.
 
 ### Stop and clean-up semantics (the safety contract)

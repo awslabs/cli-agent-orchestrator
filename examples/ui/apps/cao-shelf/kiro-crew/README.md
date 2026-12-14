@@ -295,19 +295,22 @@ the outcome, and no text.
 
 **The answer reaches the prompt you read.** An answer can approve something, so it goes only to the
 prompt the card showed, and only once. The prompt read carries a token: CAO's `status_generation`
-and `output_generation`, plus a hash of the whole output CAO returned (not only the lines shown).
+plus a hash of the whole output CAO returned (not only the lines shown).
 The answer sends it back. Just before typing, the backend reads the terminal and its whole output
 again, without the 10 s cache, under a lock per terminal, so two answers to one terminal never run
 at the same time.
 
 * When the terminal now asks something else, asks the same text after new output, or has no
   readable text, it sends nothing and answers `prompt_changed`. The card shows the new prompt.
+  A repaint of the same screen does not count as a change.
 * When that prompt was answered in the last 30 seconds (a double click, a second tab, or a send
   that CAO may have typed before it failed), it sends nothing and answers `already_answered`.
   After 30 seconds the same prompt can be answered again, in case the agent ignored the answer.
 * When the prompt has no readable text, the card offers no answer box, only "Read again".
 * Only the time between that read and CAO's `/input` call is not covered.
-* A CAO that reports neither generation (for example an event-inbox backend such as herdr) is
+* A provider that keeps changing its screen while it waits (for example a running timer) gets
+  `prompt_changed` on every answer. Answer such a prompt in the terminal.
+* A CAO that reports no `status_generation` (for example an event-inbox backend such as herdr) is
   checked on the output alone. The same output asked again after 30 seconds can then be answered
   again.
 

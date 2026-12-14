@@ -216,7 +216,7 @@ export interface PromptResponse {
     label: string
     send: string
   }>
-  /** What this read saw: CAO's status_generation and output_generation (each - when CAO reports none) and a hash of the whole output. Send it back with the answer. null when the terminal is not waiting, or its prompt has no readable text. */
+  /** What this read saw: CAO's status_generation (- when CAO reports none) and a hash of the whole output. Send it back with the answer. null when the terminal is not waiting, or its prompt has no readable text. */
   prompt_token: string | null
 }
 

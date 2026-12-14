@@ -110,8 +110,8 @@
             "string",
             "null"
           ],
-          "pattern": "^(?:[0-9]{1,20}|-)\\.(?:[0-9]{1,20}|-):[0-9a-f]{32}$",
-          "description": "What this read saw: CAO's status_generation and output_generation (each - when CAO reports none) and a hash of the whole output. Send it back with the answer. null when the terminal is not waiting, or its prompt has no readable text."
+          "pattern": "^(?:[0-9]{1,20}|-):[0-9a-f]{32}$",
+          "description": "What this read saw: CAO's status_generation (- when CAO reports none) and a hash of the whole output. Send it back with the answer. null when the terminal is not waiting, or its prompt has no readable text."
         }
       }
     },
@@ -134,7 +134,7 @@
         },
         "prompt_token": {
           "type": "string",
-          "pattern": "^(?:[0-9]{1,20}|-)\\.(?:[0-9]{1,20}|-):[0-9a-f]{32}$",
+          "pattern": "^(?:[0-9]{1,20}|-):[0-9a-f]{32}$",
           "description": "The prompt_token of the prompt the user answered. A different current prompt gives 409 prompt_changed, and a prompt answered in the last 30 s gives 409 already_answered; in both cases nothing is sent."
         }
       }

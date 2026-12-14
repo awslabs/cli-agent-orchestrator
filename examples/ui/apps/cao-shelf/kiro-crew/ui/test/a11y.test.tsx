@@ -7,7 +7,7 @@ import { busy, mockBackend, quiet } from './helpers'
 import { resetStub } from './sdk-stub'
 
 beforeEach(() => resetStub())
-const prompt = { terminal_id: 'b94da5c6', prompt_token: '7.7:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', status: 'waiting_user_answer', provider: 'mock_cli', tail: ['push to origin? [y/n]'], suggested: [{ label: 'Approve push', send: 'y' }, { label: 'Deny', send: 'n' }] }
+const prompt = { terminal_id: 'b94da5c6', prompt_token: '7:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', status: 'waiting_user_answer', provider: 'mock_cli', tail: ['push to origin? [y/n]'], suggested: [{ label: 'Approve push', send: 'y' }, { label: 'Deny', send: 'n' }] }
 const plan = { plan_id: 'p', expires_at: '2026-11-15T12:05:00Z', sessions: [{ name: 'infra-audit', tier: 'stale', last_active: '2026-11-01T00:00:00.000000Z', working: false, terminals: [{ id: 'aaaa0001', label: 'conductor', role: 'conductor', status: 'idle' }] }] }
 
 // color-contrast needs real layout and computed CSS; it is covered by the Chromium screenshots instead.

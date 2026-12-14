@@ -35,7 +35,7 @@ const btn = (scope: HTMLElement, name: string | RegExp) => within(scope).getByRo
 
 const prompt = (suggested: Array<{ label: string; send: string }> = [{ label: 'Approve push', send: 'y' }, { label: 'Deny', send: 'n' }]) => ({
   terminal_id: 'b94da5c6',
-  prompt_token: '7.7:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+  prompt_token: '7:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
   status: 'waiting_user_answer',
   provider: 'mock_cli',
   tail: ['APPROVAL_REQUIRED: push to origin? [y/n]'],

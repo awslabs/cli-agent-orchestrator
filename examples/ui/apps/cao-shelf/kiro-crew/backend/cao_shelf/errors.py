@@ -57,6 +57,9 @@ class ShelfError(Exception):
         self.message = message[:300]
         self.detail = detail
         self.http_status = http_status if http_status is not None else HTTP_STATUS[code]
+        # True only when the request certainly never reached CAO (the connection was refused).
+        # Not part of the envelope.
+        self.not_sent = False
 
     @property
     def retryable(self) -> bool:

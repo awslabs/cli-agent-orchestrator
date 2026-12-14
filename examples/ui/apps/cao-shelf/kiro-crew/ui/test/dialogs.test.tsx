@@ -7,7 +7,7 @@ import { resetStub } from './sdk-stub'
 
 const prompt = (suggested: Array<{ label: string; send: string }> = [{ label: 'Approve push', send: 'y' }, { label: 'Deny', send: 'n' }]) => ({
   terminal_id: 'b94da5c6',
-  prompt_token: '7.7:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+  prompt_token: '7:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
   status: 'waiting_user_answer',
   provider: 'mock_cli',
   tail: ['APPROVAL_REQUIRED: push to origin? [y/n]'],
@@ -142,7 +142,7 @@ describe('answer (AC6)', () => {
   it('prompt_changed shows the new question and asks for a new answer (Copilot P1 on #1676)', async () => {
     const user = userEvent.setup()
     let reads = 0
-    const second = { ...prompt([]), prompt_token: `8.8:${'b'.repeat(32)}`, tail: ['APPROVAL_REQUIRED: force-push to main? [y/n]'] }
+    const second = { ...prompt([]), prompt_token: `8:${'b'.repeat(32)}`, tail: ['APPROVAL_REQUIRED: force-push to main? [y/n]'] }
     const b = mockBackend({
       ...ready(),
       'GET /terminals/b94da5c6/prompt': () => ({ body: reads++ === 0 ? prompt() : second }),
@@ -162,7 +162,7 @@ describe('answer (AC6)', () => {
     const b = busy()
     let polls = 0
     const askOf = (d: any) => d.sessions.flatMap((s: any) => s.asks).find((a: any) => a.terminal_id === 'b94da5c6')
-    const second = { ...prompt([]), prompt_token: `9.9:${'c'.repeat(32)}`, tail: ['APPROVAL_REQUIRED: force-push to main? [y/n]'] }
+    const second = { ...prompt([]), prompt_token: `9:${'c'.repeat(32)}`, tail: ['APPROVAL_REQUIRED: force-push to main? [y/n]'] }
     let reads = 0
     mockBackend({
       ...ready(),

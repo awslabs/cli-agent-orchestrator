@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import http.client
 import json
 import logging
 import re
+import urllib.error
 from pathlib import Path
 from typing import Any, Dict, List
 
@@ -42,7 +44,7 @@ def err(fn: Any, *a: Any) -> ShelfError:
 
 
 ANSWER = {"answer": "y", "expect_status": "waiting_user_answer"}
-SOME_TOKEN = "-.-:" + "0" * 32  # well-formed; matches no prompt
+SOME_TOKEN = "-:" + "0" * 32  # well-formed; matches no prompt
 
 
 def answer_body(rig: ActionsRig, tid: str = WAITING, text: str = "y") -> Dict[str, Any]:
@@ -201,11 +203,10 @@ _T = {"prompt_token": SOME_TOKEN}
         {"answer": "y", "expect_status": "waiting_user_answer", "prompt_token": None},
         {"answer": "y", "expect_status": "waiting_user_answer", "prompt_token": ""},
         {"answer": "y", "expect_status": "waiting_user_answer", "prompt_token": "5"},
-        {"answer": "y", "expect_status": "waiting_user_answer", "prompt_token": "x.-:" + "0" * 32},
-        {"answer": "y", "expect_status": "waiting_user_answer", "prompt_token": "5.6:" + "A" * 32},
-        {"answer": "y", "expect_status": "waiting_user_answer", "prompt_token": "5.6:" + "0" * 33},
-        # the shape before output_generation was part of the token
-        {"answer": "y", "expect_status": "waiting_user_answer", "prompt_token": "5:" + "0" * 32},
+        {"answer": "y", "expect_status": "waiting_user_answer", "prompt_token": "x:" + "0" * 32},
+        {"answer": "y", "expect_status": "waiting_user_answer", "prompt_token": "5:" + "A" * 32},
+        {"answer": "y", "expect_status": "waiting_user_answer", "prompt_token": "5:" + "0" * 33},
+        {"answer": "y", "expect_status": "waiting_user_answer", "prompt_token": "5.6:" + "0" * 32},
     ],
 )
 def test_answer_validation_sends_nothing(rig: ActionsRig, body: Dict[str, Any]) -> None:
@@ -263,10 +264,10 @@ def test_prompt_returns_a_token_only_while_waiting(rig: ActionsRig) -> None:
     rig.cao.terminals[WAITING]["output_generation"] = 44
     got = rig.actions.prompt(WAITING)
     validate("actions.schema.json", got, "PromptResponse")
-    assert re.fullmatch(r"41\.44:[0-9a-f]{32}", got["prompt_token"])
+    assert re.fullmatch(r"41:[0-9a-f]{32}", got["prompt_token"])
     del rig.cao.terminals[WAITING]["status_generation"]
     del rig.cao.terminals[WAITING]["output_generation"]
-    assert re.fullmatch(r"-\.-:[0-9a-f]{32}", rig.actions.prompt(WAITING)["prompt_token"])
+    assert re.fullmatch(r"-:[0-9a-f]{32}", rig.actions.prompt(WAITING)["prompt_token"])
     rig.cao.set_status(WAITING, "error")
     assert rig.actions.prompt(WAITING)["prompt_token"] is None
     assert rig.actions.prompt("1b964846")["prompt_token"] is None  # processing
@@ -295,11 +296,22 @@ def test_the_same_question_asked_again_is_a_new_prompt(rig: ActionsRig) -> None:
 
 def test_the_same_text_after_new_output_is_a_new_prompt(rig: ActionsRig) -> None:
     """Copilot P1 on #1688: CAO keeps status_generation on a waiting-to-waiting change
-    (status_monitor: ``if detected == last: return False``); output_generation still moves."""
+    (status_monitor: ``if detected == last: return False``). The whole-output digest moves."""
     rig.cao.terminals[WAITING].update(status_generation=7, output_generation=20)
+    rig.cao.outputs[WAITING] = "ran: push to a branch\nAPPROVAL_REQUIRED: go?\n"
     first = answer_body(rig)
     rig.cao.terminals[WAITING]["output_generation"] = 23
+    rig.cao.outputs[WAITING] = "ran: push to a branch\ny\nran: force-push\nAPPROVAL_REQUIRED: go?\n"
     changed(rig, first)
+
+
+def test_a_repaint_of_the_same_screen_is_the_same_prompt(rig: ActionsRig) -> None:
+    """pr-review F4 on #1688: CAO bumps output_generation on a repaint of the same frame; an
+    answer to the prompt on screen still goes through."""
+    rig.cao.terminals[WAITING].update(status_generation=7, output_generation=20)
+    body = answer_body(rig)
+    rig.cao.terminals[WAITING]["output_generation"] = 21  # same bytes, drawn again
+    assert rig.actions.answer(WAITING, body)["delivered"] is True
 
 
 def test_a_change_outside_the_shown_lines_is_a_new_prompt(rig: ActionsRig) -> None:
@@ -336,7 +348,7 @@ def test_a_prompt_with_no_readable_text_cannot_be_answered(rig: ActionsRig) -> N
     got = rig.actions.prompt(WAITING)
     assert got["status"] == "waiting_user_answer" and got["prompt_token"] is None
     # even the exact token of that blank screen is refused
-    token = _prompt_token((None, None), _output_digest(blank))
+    token = _prompt_token(None, _output_digest(blank))
     changed(rig, dict(ANSWER, prompt_token=token))
 
 
@@ -436,28 +448,50 @@ def test_a_send_cao_may_have_typed_counts_as_answered(
 
 def test_a_send_with_no_connection_can_be_retried(rig: ActionsRig) -> None:
     """The reads worked, then CAO refused the connection for /input: nothing was typed."""
-    from cao_shelf.errors import ShelfError
-
     body = answer_body(rig)
-    real = rig.actions._writer
-    sent = {"n": 0}
+    real = rig.opener.open
+    refused = {"n": 0}
 
-    def writer() -> Any:
-        w = real()
-        post = w.post_input
+    def open_(req: Any, timeout: float = 0) -> Any:
+        if req.get_method() == "POST" and req.full_url.split("?")[0].endswith("/input"):
+            if refused["n"] == 0:
+                refused["n"] += 1
+                raise urllib.error.URLError(ConnectionRefusedError(111, "refused"))
+        return real(req, timeout=timeout)
 
-        def post_input(tid: str, message: str) -> None:
-            sent["n"] += 1
-            if sent["n"] == 1:
-                raise ShelfError("cao_unreachable", "CAO is not reachable")
-            post(tid, message)
-
-        w.post_input = post_input  # type: ignore[method-assign]
-        return w
-
-    rig.actions._writer = writer  # type: ignore[method-assign]
+    rig.opener.open = open_  # type: ignore[method-assign]
     assert err(rig.actions.answer, WAITING, body).code == "cao_unreachable"
     assert rig.actions.answer(WAITING, answer_body(rig))["delivered"] is True
+    assert rig.cao.count("POST", f"/terminals/{WAITING}/input") == 1
+
+
+@pytest.mark.parametrize(
+    "after_send",
+    [
+        ConnectionResetError(104, "reset"),
+        http.client.RemoteDisconnected("closed"),
+        urllib.error.URLError(BrokenPipeError(32, "broken pipe")),
+    ],
+)
+def test_a_connection_lost_after_the_send_counts_as_answered(
+    rig: ActionsRig, after_send: Exception
+) -> None:
+    """Copilot P1 and pr-review F2 on #1688: CaoClient maps these to cao_unreachable, but CAO
+    may have read the request first, so the prompt counts as answered."""
+    body = answer_body(rig)
+    real = rig.opener.open
+
+    def open_(req: Any, timeout: float = 0) -> Any:
+        if req.get_method() == "POST" and req.full_url.split("?")[0].endswith("/input"):
+            real(req, timeout=timeout)  # CAO types it, then the connection goes
+            raise after_send
+        return real(req, timeout=timeout)
+
+    rig.opener.open = open_  # type: ignore[method-assign]
+    assert err(rig.actions.answer, WAITING, body).code == "cao_unreachable"
+    rig.cao.set_status(WAITING, "waiting_user_answer")
+    rig.opener.open = real  # type: ignore[method-assign]
+    already(rig, answer_body(rig))
     assert rig.cao.count("POST", f"/terminals/{WAITING}/input") == 1
 
 
@@ -485,19 +519,46 @@ def test_an_unexpected_error_while_typing_counts_as_answered(rig: ActionsRig) ->
     already(rig, answer_body(rig))
 
 
-def test_the_per_terminal_locks_are_bounded_and_a_held_one_is_kept(rig: ActionsRig) -> None:
-    from cao_shelf.actions import MAX_ANSWERED
+def test_the_per_terminal_lock_is_shared_while_used_and_dropped_after(rig: ActionsRig) -> None:
+    """Copilot P1 and pr-review F3 on #1688: an entry is never swapped for a new lock while a
+    caller waits on it, and it goes when the last caller leaves."""
+    import threading
 
     acts = rig.actions
-    held = acts._answer_lock("held0000")
-    assert held.acquire(blocking=False)
-    try:
-        for i in range(MAX_ANSWERED + 5):
-            acts._answer_lock(f"{i:08x}")
-        assert len(acts._answer_locks) <= MAX_ANSWERED
-        assert acts._answer_locks.get("held0000") is held  # still serialises its terminal
-    finally:
-        held.release()
+    inside = threading.Event()
+    leave = threading.Event()
+    order: List[str] = []
+
+    def first() -> None:
+        with acts._answer_lock("aaaaaaaa"):
+            order.append("first in")
+            inside.set()
+            assert leave.wait(5)
+            order.append("first out")
+
+    def second() -> None:
+        with acts._answer_lock("aaaaaaaa"):
+            order.append("second in")
+
+    t1 = threading.Thread(target=first)
+    t1.start()
+    assert inside.wait(5)
+    t2 = threading.Thread(target=second)
+    t2.start()
+    for _ in range(200):  # until the second caller is counted on the same entry
+        with acts._lock:
+            if acts._answer_locks["aaaaaaaa"][1] == 2:
+                break
+        threading.Event().wait(0.005)
+    assert acts._answer_locks["aaaaaaaa"][1] == 2
+    for i in range(300):  # many other terminals come and go meanwhile
+        with acts._answer_lock(f"{i:08x}"):
+            pass
+    leave.set()
+    t1.join(5)
+    t2.join(5)
+    assert order == ["first in", "first out", "second in"]
+    assert acts._answer_locks == {}
 
 
 def test_the_answered_record_drops_old_entries_first_and_never_all(rig: ActionsRig) -> None:
