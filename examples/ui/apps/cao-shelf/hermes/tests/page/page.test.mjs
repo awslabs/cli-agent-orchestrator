@@ -1,7 +1,7 @@
 // Page tests for desktop/plugin.js: the page is rendered in jsdom with React (the version of the
 // Hermes desktop app) against a scripted plugin API, and each test drives it as a user would.
 //
-//   cd examples/showcases/hermes-cao-shelf/tests/page && npm ci && npm test
+//   cd examples/ui/apps/cao-shelf/hermes/tests/page && npm ci && npm test
 import assert from 'node:assert/strict'
 import { register } from 'node:module'
 import { afterEach, beforeEach, test } from 'node:test'

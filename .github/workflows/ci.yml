@@ -141,10 +141,10 @@ jobs:
           fi
           # CI intentionally includes integration-marked tests except for the Kiro
           # provider test, which requires an authenticated external CLI.
-          # examples/showcases/hermes-cao-shelf/tests also exercises the shared cao_shelf
+          # examples/ui/apps/cao-shelf/hermes/tests also exercises the shared cao_shelf
           # backend (examples/showcases/kiro-crew-cao-shelf/backend) through the Hermes routes.
           uv run pytest test/ examples/basics/workflow/tests/ examples/basics/skills/tests/ examples/deploy/ec2/tests/ \
-            examples/showcases/hermes-cao-shelf/tests/ \
+            examples/ui/apps/cao-shelf/hermes/tests/ \
             --ignore=test/providers/test_kiro_cli_integration.py \
             --ignore=test/e2e \
             -m "not e2e" \
@@ -353,12 +353,12 @@ jobs:
 
       - name: Install dependencies
         run: npm ci --ignore-scripts --no-audit --no-fund
-        working-directory: examples/showcases/hermes-cao-shelf/tests/page
+        working-directory: examples/ui/apps/cao-shelf/hermes/tests/page
 
       # Renders desktop/plugin.js in jsdom against a scripted plugin API.
       - name: Test the page
         run: npm test
-        working-directory: examples/showcases/hermes-cao-shelf/tests/page
+        working-directory: examples/ui/apps/cao-shelf/hermes/tests/page
 
   cao-mcp-apps:
     name: CAO MCP Apps

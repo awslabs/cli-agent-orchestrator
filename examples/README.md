@@ -54,6 +54,7 @@ start with **basics**, end with **showcases**.
 - [`ag-ui/`](ui/ag-ui/README.md): the AG-UI stream and its clients
 - [`mcp-apps/`](ui/mcp-apps/README.md): the MCP Apps fleet UI
 - [`herdr-app-cao-window/`](ui/herdr-app-cao-window/README.md): a CAO window for the Herdr app
+- [`apps/`](ui/apps/README.md): CAO inside another desktop app, starting with the [CAO Shelf for Hermes](ui/apps/cao-shelf/hermes/README.md)
 
 ### [Deploy](deploy/README.md)
 
@@ -69,7 +70,6 @@ start with **basics**, end with **showcases**.
 - [`pr-health/`](showcases/pr-health/README.md): a pull request health workflow
 - [`super-agent/`](showcases/super-agent/README.md): one conductor and a PR shepherd
 - [`kiro-crew-cao-shelf/`](showcases/kiro-crew-cao-shelf/README.md): every CAO session on one page
-- [`hermes-cao-shelf/`](showcases/hermes-cao-shelf/README.md): the same shelf as a Hermes desktop plugin
 
 ## Adding an example
 

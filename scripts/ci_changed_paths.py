@@ -53,8 +53,8 @@ FILTERS = {
         ".github/workflows/gh-pages.yml",
     ),
     "hermes_shelf": (
-        "examples/showcases/hermes-cao-shelf/desktop/**",
-        "examples/showcases/hermes-cao-shelf/tests/page/**",
+        "examples/ui/apps/cao-shelf/hermes/desktop/**",
+        "examples/ui/apps/cao-shelf/hermes/tests/page/**",
     ),
 }
 
