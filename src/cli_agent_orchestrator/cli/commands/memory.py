@@ -100,7 +100,7 @@ def memory_which() -> None:
 
 @memory.group(name="project")
 def memory_project() -> None:
-    """Inspect and split proven project joins."""
+    """Inspect and manage proven project joins."""
 
 
 @memory_project.command(name="list")
@@ -148,6 +148,23 @@ def memory_project_split(join_id: str) -> None:
     if not split_project_join(join_id):
         raise click.ClickException("Unknown or already split join")
     click.echo(f"Split: {join_id}")
+
+
+@memory_project.command(name="link")
+@click.argument("join_id")
+def memory_project_link(join_id: str) -> None:
+    """Reactivate one previously split project join by receipt ID."""
+    from cli_agent_orchestrator.clients.database import link_project_join, list_all_project_joins
+    from cli_agent_orchestrator.services.memory_service import _project_identity_enabled
+
+    if not _project_identity_enabled():
+        raise click.ClickException("Enable memory.project_identity.enabled before linking a join")
+    join = next((row for row in list_all_project_joins() if row["id"] == join_id), None)
+    if join is None:
+        raise click.ClickException("Unknown join receipt")
+    if not join["undone"] or not link_project_join(join_id):
+        raise click.ClickException("Join is already active")
+    click.echo(f"Linked: {join_id}")
 
 
 @dataclasses.dataclass(frozen=True)

@@ -484,6 +484,7 @@ fn route(id: CommandId) -> Option<Route> {
         CommandId::MemoryLint => None,
         CommandId::MemoryPromote => None,
         CommandId::MemoryProjectList => None,
+        CommandId::MemoryProjectLink => None,
         CommandId::MemoryProjectSplit => None,
         CommandId::MemoryRepair => None,
         CommandId::MemoryWhich => None,

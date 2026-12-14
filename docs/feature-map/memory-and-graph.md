@@ -27,7 +27,8 @@ and `--conflict skip` only.
 With `memory.project_identity.enabled=true`, `cao memory which` shows the canonical
 remote project and its proven identities. `cao memory project list` shows
 reversible join receipts; `cao memory project split JOIN_ID` restores the
-previous visibility boundary without moving notes. The setting defaults to off.
+previous visibility boundary without moving notes, and `cao memory project link
+JOIN_ID` reactivates that receipt. The setting defaults to off.
 For local worker delegation, first enable `memory.briefing.enabled` (default
 `false`, and `memory.enabled` must remain on), then pass a `memory` pack to
 `assign` or `handoff`.

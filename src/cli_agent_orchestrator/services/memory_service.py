@@ -12,6 +12,7 @@ import time
 import uuid
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from functools import lru_cache
 from itertools import islice
 from pathlib import Path
 from typing import (
@@ -471,19 +472,9 @@ def _project_identity_enabled() -> bool:
 _SSH_CONFIG_LOOKUP_TIMEOUT_SECONDS = 2
 
 
-def _canonical_remote_id(url: str) -> str:
-    """Resolve SSH HostName without connecting, using the git lookup's two-second budget."""
-    stripped = url.strip()
-    is_ssh_uri = stripped.lower().startswith(("ssh://", "git+ssh://"))
-    if is_ssh_uri:
-        parsed = urlsplit(stripped)
-        host = parsed.hostname
-    elif ":" in stripped and "://" not in stripped:
-        host = stripped.split("@")[-1].split(":", 1)[0]
-    else:
-        host = None
-    if not host or not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._-]*", host):
-        return _normalize_git_remote(url)
+@lru_cache(maxsize=None)
+def _ssh_hostname(host: str) -> str:
+    """Cache the configured SSH hostname per host for the life of the process."""
     try:
         result = subprocess.run(
             ["ssh", "-G", host],
@@ -506,8 +497,23 @@ def _canonical_remote_id(url: str) -> str:
         )
     except (OSError, subprocess.TimeoutExpired):
         actual = host
-    if not re.fullmatch(r"[a-zA-Z0-9._-]+", actual):
-        actual = host
+    return actual if re.fullmatch(r"[a-zA-Z0-9._-]+", actual) else host
+
+
+def _canonical_remote_id(url: str) -> str:
+    """Resolve SSH HostName without connecting, using the git lookup's two-second budget."""
+    stripped = url.strip()
+    is_ssh_uri = stripped.lower().startswith(("ssh://", "git+ssh://"))
+    if is_ssh_uri:
+        parsed = urlsplit(stripped)
+        host = parsed.hostname
+    elif ":" in stripped and "://" not in stripped:
+        host = stripped.split("@")[-1].split(":", 1)[0]
+    else:
+        host = None
+    if not host or not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._-]*", host):
+        return _normalize_git_remote(url)
+    actual = _ssh_hostname(host)
     if actual.lower() == host.lower():
         return _normalize_git_remote(url)
     if is_ssh_uri:
@@ -518,6 +524,16 @@ def _canonical_remote_id(url: str) -> str:
         username, separator, host_path = stripped.rpartition("@")
         rewritten = f"{username}{separator}{actual}{host_path[len(host):]}"
     return _normalize_git_remote(rewritten)
+
+
+def _project_bookkeeping_safe(operation: Callable[..., Any], *args: Any) -> Any:
+    try:
+        return operation(*args)
+    except Exception as exc:
+        logger.debug(
+            "project identity bookkeeping failed (non-fatal): %s: %s", operation.__name__, exc
+        )
+        return None
 
 
 def _resolve_project_id_v2(
@@ -546,26 +562,33 @@ def _resolve_project_id_v2(
     if raw_name.lower().endswith(".git"):
         raw_name = raw_name[:-4]
     display_name = re.sub(r"[^a-zA-Z0-9._-]", "-", raw_name)[:128] or project_id
-    record_project_display_name(project_id, display_name)
+    _project_bookkeeping_safe(record_project_display_name, project_id, display_name)
     path_owner = (
-        get_or_record_project_path(os.path.realpath(str(cwd)), project_id) if cwd else project_id
+        _project_bookkeeping_safe(
+            get_or_record_project_path, os.path.realpath(str(cwd)), project_id
+        )
+        or project_id
+        if cwd
+        else project_id
     )
     if remote:
         old_spelling = _normalize_git_remote(remote)
         scheme = remote.strip().split("://", 1)[0].lower() if "://" in remote else "ssh"
-        record_project_spelling(project_id, f"{scheme}:{old_spelling}")
+        _project_bookkeeping_safe(record_project_spelling, project_id, f"{scheme}:{old_spelling}")
         if old_spelling != project_id:
-            record_project_join(project_id, old_spelling, "remote_spelling")
+            _project_bookkeeping_safe(
+                record_project_join, project_id, old_spelling, "remote_spelling"
+            )
     if cwd_hash and cwd_hash != project_id:
         previous = (
-            get_project_join_target(cwd_hash)
-            or get_project_id_by_alias(cwd_hash)
+            _project_bookkeeping_safe(get_project_join_target, cwd_hash)
+            or _project_bookkeeping_safe(get_project_id_by_alias, cwd_hash)
             or (path_owner if path_owner != project_id else None)
         )
         if previous and previous != project_id:
-            record_project_join(project_id, previous, "known_path")
+            _project_bookkeeping_safe(record_project_join, project_id, previous, "known_path")
         elif not previous:
-            record_project_join(project_id, cwd_hash, "folder_hash")
+            _project_bookkeeping_safe(record_project_join, project_id, cwd_hash, "folder_hash")
     return project_id
 
 
@@ -5465,14 +5488,15 @@ class MemoryService:
                         from cli_agent_orchestrator.clients.database import list_project_joins
 
                         for join in list_project_joins(project_scope_id):
-                            for identity in (join["source_id"],):
-                                alias_dir = Path(
-                                    safe_join_under_base(
-                                        str(self.base_dir), identity, description="project identity"
-                                    )
+                            alias_dir = Path(
+                                safe_join_under_base(
+                                    str(self.base_dir),
+                                    join["source_id"],
+                                    description="project identity",
                                 )
-                                if alias_dir.exists() and alias_dir not in dirs:
-                                    dirs.append(alias_dir)
+                            )
+                            if alias_dir.exists() and alias_dir not in dirs:
+                                dirs.append(alias_dir)
                             for alias in list_aliases_for_project(join["source_id"]):
                                 alias_dir = Path(
                                     safe_join_under_base(
@@ -5483,7 +5507,7 @@ class MemoryService:
                                 )
                                 if alias_dir.exists() and alias_dir not in dirs:
                                     dirs.append(alias_dir)
-                    except (ValueError, KeyError, TypeError) as e:
+                    except Exception as e:
                         logger.debug(f"project identity search skipped: {e}")
         # Without context and scan_all=False, only global is safe (agent/MCP context).
 

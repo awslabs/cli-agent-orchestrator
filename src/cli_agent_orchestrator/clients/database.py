@@ -1237,6 +1237,17 @@ class ProjectJoinModel(Base):
     undone_at = Column(DateTime(timezone=True), nullable=True)
 
 
+class ProjectJoinEventModel(Base):
+    """Append-only record of explicit changes to a project join receipt."""
+
+    __tablename__ = "project_identity_join_events"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    join_id = Column(String, nullable=False, index=True)
+    action = Column(String, nullable=False)
+    created_at = Column(DateTime(timezone=True), default=_utcnow)
+
+
 class ProjectPathModel(Base):
     """The original owning project of a known checkout path."""
 
@@ -4430,6 +4441,7 @@ def record_project_join(project_id: str, source_id: str, kind: str) -> Optional[
             )
         join_id = str(uuid.uuid4())
         db.add(ProjectJoinModel(id=join_id, source_id=source_id, project_id=project_id, kind=kind))
+        db.add(ProjectJoinEventModel(join_id=join_id, action="join"))
         return join_id
 
 
@@ -4541,6 +4553,18 @@ def split_project_join(join_id: str) -> bool:
         if row.undone_at is not None:
             return False
         row.undone_at = _utcnow()
+        db.add(ProjectJoinEventModel(join_id=join_id, action="split"))
+        return True
+
+
+def link_project_join(join_id: str) -> bool:
+    """Reactivate only a previously undone receipt; append an audit event."""
+    with SessionLocal.begin() as db:
+        row = db.get(ProjectJoinModel, join_id)
+        if row is None or row.undone_at is None:
+            return False
+        row.undone_at = None
+        db.add(ProjectJoinEventModel(join_id=join_id, action="link"))
         return True
 
 

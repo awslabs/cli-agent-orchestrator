@@ -146,6 +146,10 @@ and repository share one project. Different owners, including forks, remain
 different projects. Without a remote, the local folder hash remains the ID
 until that folder acquires one. The display name is the final readable part
 of the project ID; it does not change ownership.
+When enabled, CAO runs `ssh -G <host>` to read SSH configuration (cached once per
+host per process). It does not connect to the host, but SSH evaluates your
+`Match exec` configuration while reading it. With the setting off, CAO does not
+run `ssh -G`.
 
 Each project can have multiple identities: historical remote spellings, folder
 hashes, and known paths. Proven joins (the same remote in two spellings, a
@@ -157,7 +161,9 @@ Unproven similarities, such as a shared root commit, do not cause a join.
 `cao memory project list` shows projects and join receipt IDs. To undo a join,
 use `cao memory project split JOIN_ID`. Splitting marks the receipt undone,
 restores the prior search boundary, and prevents the resolver from immediately
-rejoining that identity. The note files and older alias rows remain unchanged.
+rejoining that identity. `cao memory project link JOIN_ID` explicitly restores
+one split receipt; it cannot create a free-form join. The note files and older
+alias rows remain unchanged.
 
 **scope_id resolution.** `global` and `federated` need no id (`scope_id=None`). Every
 other scope requires a resolvable id, taken from the terminal's context — `project` from
