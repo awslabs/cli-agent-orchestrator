@@ -56,6 +56,8 @@ def check_before_create(run_id: Optional[str]) -> None:
     row = workflow_journal.get_run(run_id)
     if row is None or row.memory_digest is None:
         return
+    if row.manifest_json is None:
+        return
     envelope = execution_manifest.parse(row.manifest_json)
     if envelope is None:
         raise MemoryChangedError(
@@ -63,6 +65,13 @@ def check_before_create(run_id: Optional[str]) -> None:
         )
     if envelope.memory.source or run_id in _admission_blocks:
         return
+    if row.memory_digest == digest(""):
+        return
+    latest = workflow_journal.get_run(run_id)
+    if latest is not None and latest.manifest_json != row.manifest_json:
+        latest_envelope = execution_manifest.parse(latest.manifest_json)
+        if latest_envelope is not None and latest_envelope.memory.source:
+            return
     from cli_agent_orchestrator.services.settings_service import is_memory_enabled
 
     if not is_memory_enabled():
@@ -78,7 +87,7 @@ def check_before_create(run_id: Optional[str]) -> None:
         ) from exc
     if digest(content) != row.memory_digest:
         raise MemoryChangedError(
-            "Run admission memory changed after restart; no terminal was created."
+            "Run admission memory changed since admission; no terminal was created."
         )
     hold_admission(run_id, content)
 
@@ -160,36 +169,49 @@ def frozen_memory_for(
             # hash is always populated even before the lazy fill, so neither can identify a fill.
             return envelope.memory.content
 
-        from cli_agent_orchestrator.services.settings_service import is_memory_enabled
-
         if row.memory_digest is not None:
+            from cli_agent_orchestrator.services.settings_service import is_memory_enabled
+
+            if not is_memory_enabled() or row.memory_digest == digest(""):
+                return ""
             if run_id not in _admission_blocks:
+                try:
+                    latest = workflow_journal.get_run(run_id)
+                except Exception:  # noqa: BLE001
+                    return ""
+                if latest is not None and latest.manifest_json is not None:
+                    latest_envelope = execution_manifest.parse(latest.manifest_json)
+                    if latest_envelope is not None and latest_envelope.memory.source:
+                        return latest_envelope.memory.content
                 return ""
             resolved = _admission_blocks[run_id]
             if digest(resolved) != row.memory_digest:
                 return ""
             source = MEMORY_SOURCE_ADMISSION
-        elif not is_memory_enabled():
-            # The operator's local kill switch binds this path too (terminal_service.py:455).
-            # Withhold the owner's block without ever calling it — an unused block is sensitive
-            # text kept for no reason — and fall through to the normal persist path below, which
-            # is what the local curator does (`memory_service.py:4842`).
-            resolved = ""
-            source = MEMORY_SOURCE_CURATED
         else:
-            try:
-                resolved = _resolve_live(terminal_id, task_description)
-            except (
-                Exception
-            ) as e:  # noqa: BLE001 — TOTAL: a resolution fault must not fail the step
-                logger.warning(
-                    "frozen memory: could not resolve memory for run '%s'; the run proceeds with NO "
-                    "memory: %s",
-                    run_id,
-                    e,
-                )
-                return ""
-            source = MEMORY_SOURCE_CURATED
+            from cli_agent_orchestrator.services.settings_service import is_memory_enabled
+
+            if not is_memory_enabled():
+                # The operator's local kill switch binds this path too (terminal_service.py:455).
+                # Withhold the owner's block without ever calling it — an unused block is sensitive
+                # text kept for no reason — and fall through to the normal persist path below, which
+                # is what the local curator does (`memory_service.py:4842`).
+                resolved = ""
+                source = MEMORY_SOURCE_CURATED
+            else:
+                try:
+                    resolved = _resolve_live(terminal_id, task_description)
+                except (
+                    Exception
+                ) as e:  # noqa: BLE001 — TOTAL: a resolution fault must not fail the step
+                    logger.warning(
+                        "frozen memory: could not resolve memory for run '%s'; the run proceeds with NO "
+                        "memory: %s",
+                        run_id,
+                        e,
+                    )
+                    return ""
+                source = MEMORY_SOURCE_CURATED
 
         filled = execution_manifest.with_memory(envelope, content=resolved, source=source)
 

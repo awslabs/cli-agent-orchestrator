@@ -107,6 +107,49 @@ class TestCreateTerminalHerdrRegistration:
     """create_terminal -> herdr inbox registration wiring."""
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("tier,expected", [("script", True), ("yaml", False)])
+    async def test_post_create_marks_only_script_runs_frozen(self, create_mocks, tier, expected):
+        with patch(
+            "cli_agent_orchestrator.services.workflow_journal.get_run",
+            return_value=SimpleNamespace(tier=tier),
+        ):
+            await create_terminal(
+                provider="kiro_cli",
+                agent_profile="developer",
+                session_name=SESSION_NAME,
+                env_vars={"CAO_WORKFLOW_RUN_ID": "recorded-run"},
+            )
+        events = [
+            call.args[2]
+            for call in create_mocks.dispatch_plugin_event.call_args_list
+            if call.args[1] == "post_create_terminal"
+        ]
+        assert len(events) == 1
+        assert events[0].frozen_memory_only is expected
+
+    @pytest.mark.asyncio
+    async def test_missing_row_still_marks_registered_script_run_frozen(
+        self, create_mocks, monkeypatch
+    ):
+        from cli_agent_orchestrator.services.workflow_service import run_registry
+
+        monkeypatch.setitem(run_registry, "missing-row", SimpleNamespace(tier="script"))
+        with patch("cli_agent_orchestrator.services.workflow_journal.get_run", return_value=None):
+            await create_terminal(
+                provider="kiro_cli",
+                agent_profile="developer",
+                session_name=SESSION_NAME,
+                env_vars={"CAO_WORKFLOW_RUN_ID": "missing-row"},
+            )
+        events = [
+            call.args[2]
+            for call in create_mocks.dispatch_plugin_event.call_args_list
+            if call.args[1] == "post_create_terminal"
+        ]
+        assert len(events) == 1
+        assert events[0].frozen_memory_only is True
+
+    @pytest.mark.asyncio
     async def test_create_terminal_registers_with_herdr_inbox(self, create_mocks):
         """When a herdr inbox service exists, the new terminal is registered with it."""
         # Arrange

@@ -75,6 +75,7 @@ class PostCreateTerminalEvent(CaoEvent):
     terminal_id: str = ""
     agent_name: str | None = None  # Agent profile name, if one was supplied
     provider: str = ""             # e.g. "claude_code", "kiro_cli", "codex", "antigravity_cli"
+    frozen_memory_only: bool = False  # Script run: skip provider project-file memory writes
 ```
 
 Use cases: per-agent observability, provider-specific setup, external inventory of running agents.

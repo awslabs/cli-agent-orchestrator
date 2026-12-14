@@ -3964,7 +3964,14 @@ async def _create_terminal_unguarded(
         if workflow_run_id:
             try:
                 run_row = await asyncio.to_thread(workflow_journal.get_run, workflow_run_id)
-                frozen_memory_only = run_row is not None and run_row.tier == "script"
+                if run_row is None:
+                    from cli_agent_orchestrator.services.workflow_service import run_registry
+
+                    frozen_memory_only = (
+                        getattr(run_registry.get(workflow_run_id), "tier", None) == "script"
+                    )
+                else:
+                    frozen_memory_only = run_row.tier == "script"
             except Exception:  # noqa: BLE001
                 frozen_memory_only = True
         dispatch_plugin_event(

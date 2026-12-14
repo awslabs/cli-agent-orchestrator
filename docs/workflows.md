@@ -1118,9 +1118,10 @@ project memory and global memory (no session scope or curator). The run row stor
 resolved content. At the first terminal CAO records the bounded, redacted block in the manifest, then gives
 that recorded copy to the first terminal, every later terminal, and every resume. A run with no terminal
 stores only the digest, not a memory block. **Editing CAO memory after admission does not change what the run
-sees.** If CAO restarts before the first terminal, it re-resolves and refuses to create a terminal when the
-digest differs. A resolution error at admission yields an empty block and its digest, rather than live memory
-at a later step.
+sees.** After a restart or a resume before the first terminal, CAO re-resolves non-empty admission memory
+and refuses to create a terminal when the digest differs. An empty admission block (including one from a
+resolution error) remains empty without re-resolution or a persisted memory record, rather than using live
+memory at a later step.
 Memory content is not part of plan identity; the memory-enabled setting is recorded at the
 approval check while approval enforcement is on, and changing it stops further agent launches for
 that run while enforcement remains on.
@@ -1135,9 +1136,10 @@ One consequence is worth stating plainly, because it differs from a non-workflow
 The recorded hash covers the full resolved content, taken **before** redaction, so it identifies what was resolved
 rather than what survived the redaction rules of the day.
 
-This run-level resolution trades away three behaviors: the first step no longer gets curator steering by its
-prompt; a script that puts steps in a named session does not get that session's memories; and a step whose
-`working_directory` belongs to a different project gets the run root's project memories instead. Script-run
+This run-level resolution trades away four behaviors: the first step no longer gets curator steering by its
+prompt; a script that puts steps in a named session does not get that session's memories; a step whose
+`working_directory` belongs to a different project gets the run root's project memories instead; and script
+runs receive the v1 memory block regardless of `memory.injection.mode`, including when it is set to v2. Script-run
 terminals never write memory into provider project files, even when the legacy
 `memory.injection.write_project_files` setting is on. An existing project file written earlier by another
 terminal in the same directory can still be read by the provider at startup; it is **not covered by the
