@@ -7,6 +7,12 @@ The citations below were checked against commit
 
 Native notes are Markdown topics; SQLite mirrors lookup metadata and provenance. Each native topic may carry `kind=fact|ruling|state` on a separate line below its original header. Unset and vault notes have no kind. A state note remains recallable but never enters a startup block. Related notes have scoped graph edges.
 Native-to-vault migration refuses the entire scope before writing if any native note has `kind=state`; remove state notes from the migration scope and retry. Other kinds are reported as lossy on migration.
+With entity indexing enabled, host aliases mention a canonical host when the
+alias name appears in note body text, not just its header tags or title;
+`memory_map` exposes the caller-visible entity mentions.
+Script workflows resolve root-project and global memory at admission; their run row stores a digest,
+and the first agent terminal persists the bounded, redacted manifest block before injection
+(`src/cli_agent_orchestrator/services/frozen_run_memory.py`).
 
 ## How a user reaches it
 
@@ -30,6 +36,12 @@ Tags:    (none)
 The first line is the store command's output; the remaining lines are the show command's output. Store `--kind state` under another key and verify `show` still returns it but the next first-message block does not. Set `memory.injection.mode=v2` and list `release-check` under `memory.injection.note_rulings`, start a fresh terminal, and verify the global ruling appears under Standing rules; the state note must not appear. An update now needs `cao memory store … --approved-rule`; a listed ruling must fit on one line and at most 300 normalized characters, or the store refuses it. Older unfitting rulings are skipped with a warning rather than partially pinned. An agent with shell access can invoke the flag, so it is not an OS boundary. Remove the key to unpin it.
 
 ## What usually lies
+
+- **Symptom:** A script-run terminal reads memory that its manifest does not contain. **Cause:**
+  A provider can read a project file left by another terminal when the legacy
+  `memory.injection.write_project_files` setting is on. **Fix:** Keep that setting off when relying
+  on workflow approvals; script terminals skip writing the file but cannot remove shared content
+  (`src/cli_agent_orchestrator/services/terminal_service.py`).
 
 - **Symptom:** A `memory_type=user` note appears to be human-authored. **Cause:** Type is a classification, not provenance. **Fix:** Inspect source metadata (`docs/memory.md`).
 - **Symptom:** An unlisted agent-authored ruling does not pin. **Cause:** Approval is the key list, not the note's source. **Fix:** List the reviewed key in settings (`src/cli_agent_orchestrator/services/memory_injection_v2.py:209`).

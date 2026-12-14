@@ -3,6 +3,7 @@
 import asyncio
 import hashlib
 import logging
+import os
 import re
 import time
 import uuid
@@ -104,6 +105,20 @@ def generate_session_name_for_key(idempotency_key: str) -> str:
     """
     digest = hashlib.sha256(idempotency_key.encode("utf-8")).hexdigest()[:8]
     return validate_tmux_name(f"{SESSION_PREFIX}{digest}", "session_name")
+
+
+_LINEAGE_TERMINAL_ID_RE = re.compile(r"^[a-f0-9]{8}$")
+
+
+def lineage_terminal_id_from_env() -> Optional[str]:
+    """``CAO_TERMINAL_ID`` for the lineage-only ``launched_from_terminal_id``, if well formed.
+
+    Only a value with the terminal-id shape (8 hex chars, ``generate_terminal_id``)
+    is sent: the field is a lineage hint, so a stale or nonstandard value in the
+    shell is dropped rather than failing the launch on the server's bound.
+    """
+    value = os.environ.get("CAO_TERMINAL_ID")
+    return value if value and _LINEAGE_TERMINAL_ID_RE.fullmatch(value) else None
 
 
 def generate_terminal_id() -> str:

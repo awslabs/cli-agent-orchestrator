@@ -32,6 +32,7 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
+import hashlib
 import json
 import logging
 import os
@@ -472,6 +473,36 @@ async def test_blocking_run_persists_launch_guard(monkeypatch, tmp_path):
     snapshot = json.loads(workflow_journal.get_run("run-guard-persisted").spec_snapshot)
     assert snapshot["launch_guard"]["memory_enabled"] is True
     assert set(snapshot["launch_guard"]["profiles"]) == {"developer"}
+
+
+@pytest.mark.asyncio
+async def test_run_without_a_terminal_stores_only_admission_digest(monkeypatch, tmp_path):
+    from cli_agent_orchestrator.services import execution_manifest, memory_gateway
+
+    content = "<cao-memory>admitted</cao-memory>"
+    monkeypatch.setattr(memory_gateway, "memory_context_for_run", lambda root: content)
+    _install_fake_spawn(monkeypatch, _FakeProcess(exit_rc=0))
+    await run_script_workflow(_FakeScriptSpec(), {}, "no-terminal", working_directory=str(tmp_path))
+    row = workflow_journal.get_run("no-terminal")
+    assert row.memory_digest == hashlib.sha256(content.encode()).hexdigest()
+    manifest = execution_manifest.parse(row.manifest_json)
+    assert manifest.memory.source == ""
+    assert manifest.memory.content == ""
+
+
+@pytest.mark.asyncio
+async def test_resolve_error_at_admission_freezes_empty_block(monkeypatch, tmp_path):
+    from cli_agent_orchestrator.services import memory_gateway
+
+    def unavailable(root):
+        raise RuntimeError("memory owner unavailable")
+
+    monkeypatch.setattr(memory_gateway, "memory_context_for_run", unavailable)
+    _install_fake_spawn(monkeypatch, _FakeProcess(exit_rc=0))
+    await run_script_workflow(
+        _FakeScriptSpec(), {}, "memory-error", working_directory=str(tmp_path)
+    )
+    assert workflow_journal.get_run("memory-error").memory_digest == hashlib.sha256(b"").hexdigest()
 
 
 @pytest.mark.asyncio

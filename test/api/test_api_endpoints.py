@@ -6,6 +6,7 @@ flow_daemon, lifespan, and the main() entry point.
 """
 
 import asyncio
+import logging
 import os
 from unittest.mock import ANY, AsyncMock, MagicMock, Mock, call, patch
 
@@ -448,6 +449,9 @@ class TestCreateSession:
             # This request does not, so it gets the must-exist behavior.
             create_working_directory=False,
             caller_ceiling=None,
+            # Data Foundation P0: lineage only.
+            spawn_primitive="operator_launch",
+            launched_from_terminal_id=None,
         )
 
     def test_create_session_forwards_use_worktree_true(self, client):
@@ -475,6 +479,32 @@ class TestCreateSession:
 
         assert response.status_code == 201
         assert mock_svc.create_session.call_args.kwargs["use_worktree"] is True
+
+    @pytest.mark.parametrize("length, status", [(64, 201), (65, 422)])
+    def test_create_session_caps_launched_from_terminal_id_at_64_chars(
+        self, client, length, status
+    ):
+        """Data Foundation P0: the lineage field is bounded, as docs/api.md says."""
+        mock_terminal = Terminal(
+            id="abcd1234",
+            name="test-window",
+            session_name="test-session",
+            provider="kiro_cli",
+            agent_profile="developer",
+        )
+        with patch("cli_agent_orchestrator.api.main.session_service") as mock_svc:
+            mock_svc.create_session = AsyncMock(return_value=mock_terminal)
+            response = client.post(
+                "/sessions",
+                params={"provider": "kiro_cli", "agent_profile": "developer"},
+                json={"launched_from_terminal_id": "t" * length},
+            )
+        assert response.status_code == status, response.text
+        if status == 201:
+            kwargs = mock_svc.create_session.call_args.kwargs
+            assert kwargs["launched_from_terminal_id"] == "t" * length
+        else:
+            mock_svc.create_session.assert_not_called()
 
     def test_create_session_worktree_error_maps_to_400(self, client):
         """A working_directory that isn't a git repo is a client-input
@@ -1368,22 +1398,50 @@ class TestCreateTerminalInSession:
         assert response.status_code == 404
         assert "not found" in response.json()["detail"]
 
-    def test_create_terminal_server_error(self, client):
+    def test_create_terminal_server_error(self, client, caplog):
         """POST /sessions/{name}/terminals returns 500 on error."""
         with patch("cli_agent_orchestrator.api.main.terminal_service") as mock_svc:
-            mock_svc.create_terminal.side_effect = Exception("TMux error")
+            mock_svc.create_terminal.side_effect = RuntimeError("boom")
 
-            response = client.post(
-                "/sessions/test-session/terminals",
-                params={
-                    "caller_id": "dcba8765",
-                    "provider": "kiro_cli",
-                    "agent_profile": "developer",
-                },
-            )
+            with caplog.at_level(logging.ERROR, logger="cli_agent_orchestrator.api.main"):
+                response = client.post(
+                    "/sessions/test-session/terminals",
+                    params={
+                        "caller_id": "dcba8765",
+                        "provider": "kiro_cli",
+                        "agent_profile": "developer",
+                    },
+                )
 
         assert response.status_code == 500
         assert "Failed to create terminal" in response.json()["detail"]
+        errors = [
+            record
+            for record in caplog.records
+            if record.name == "cli_agent_orchestrator.api.main" and record.levelno == logging.ERROR
+        ]
+        assert len(errors) == 1
+        assert errors[0].exc_info is not None
+
+    def test_create_operator_terminal_server_error_is_logged(self, client, caplog):
+        with patch("cli_agent_orchestrator.api.main.terminal_service") as mock_svc:
+            mock_svc.create_terminal.side_effect = RuntimeError("boom")
+
+            with caplog.at_level(logging.ERROR, logger="cli_agent_orchestrator.api.main"):
+                response = client.post(
+                    "/sessions/test-session/terminals:operator",
+                    params={"provider": "kiro_cli", "agent_profile": "developer"},
+                )
+
+        assert response.status_code == 500
+        assert "Failed to create terminal" in response.json()["detail"]
+        errors = [
+            record
+            for record in caplog.records
+            if record.name == "cli_agent_orchestrator.api.main" and record.levelno == logging.ERROR
+        ]
+        assert len(errors) == 1
+        assert errors[0].exc_info is not None
 
     def test_replay_of_a_failed_create_is_424_with_the_cause(self, client):
         """Review on PR #773: distinct from a plain 500, so the caller reports

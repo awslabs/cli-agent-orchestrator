@@ -431,6 +431,7 @@ def test_assign_create_success_survives_briefing_lookup_failure():
             "cli_agent_orchestrator.utils.orchestration._get_briefing_record",
             side_effect=TimeoutError("briefing read timed out"),
         ),
+        patch("cli_agent_orchestrator.utils.orchestration._get_cleanup_nudge", return_value=""),
     ):
         result = _assign_impl("developer", "task", memory={"keys": ["safe"]})
     assert result["success"] is True
