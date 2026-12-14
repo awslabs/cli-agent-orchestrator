@@ -70,6 +70,7 @@ class PostCreateTerminalEvent(CaoEvent):
     terminal_id: str = ""
     agent_name: str | None = None
     provider: str = ""
+    frozen_memory_only: bool = False
 
 
 @dataclass

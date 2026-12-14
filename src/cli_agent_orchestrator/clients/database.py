@@ -2751,6 +2751,8 @@ def _migrate_workflow_run() -> None:
             if "manifest_json" not in columns:
                 conn.execute("ALTER TABLE workflow_run ADD COLUMN manifest_json TEXT DEFAULT NULL")
                 logger.info("Migration: added manifest_json column to workflow_run")
+            if "memory_digest" not in columns:
+                conn.execute("ALTER TABLE workflow_run ADD COLUMN memory_digest TEXT DEFAULT NULL")
             if "error" not in columns:
                 conn.execute("ALTER TABLE workflow_run ADD COLUMN error TEXT DEFAULT NULL")
                 logger.info("Migration: added error column to workflow_run")

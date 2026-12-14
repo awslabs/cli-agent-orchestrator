@@ -5992,6 +5992,7 @@ class MemoryService:
         candidate_limit: Optional[int] = None,
         candidate_query: Optional[str] = None,
         include_agent_scope: bool = True,
+        include_session_scope: bool = True,
     ) -> str:
         """Build an injection block from explicit caller context.
 
@@ -6009,11 +6010,10 @@ class MemoryService:
         if candidate_limit is None:
             candidate_limit = MEMORY_MAX_PER_SCOPE
 
-        scopes_in_order = [
-            MemoryScope.SESSION.value,
-            MemoryScope.PROJECT.value,
-            MemoryScope.GLOBAL.value,
-        ]
+        scopes_in_order = []
+        if include_session_scope:
+            scopes_in_order.append(MemoryScope.SESSION.value)
+        scopes_in_order.extend((MemoryScope.PROJECT.value, MemoryScope.GLOBAL.value))
         if collector is not None and include_agent_scope:
             scopes_in_order.append(MemoryScope.AGENT.value)
 

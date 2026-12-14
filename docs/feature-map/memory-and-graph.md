@@ -23,6 +23,9 @@ message (`src/cli_agent_orchestrator/services/memory_briefing.py:239`).
 With `memory.role_family.enabled=true`, local ephemeral helpers sharing a
 family can recall each other's agent-scope lessons; installed profiles retain
 their own agent scopes.
+Script workflows resolve root-project and global memory at admission; their run row stores a digest,
+and the first agent terminal persists the bounded, redacted manifest block before injection
+(`src/cli_agent_orchestrator/services/frozen_run_memory.py`).
 
 ## How a user reaches it
 
@@ -81,6 +84,12 @@ the assign/handoff result. A missing or inaccessible key reports the same
   **Cause:** Role families are off by default or remote memory is configured.
   **Fix:** Set `memory.role_family.enabled=true` on the local memory owner and
   use the same family for both helpers; remote memory resolves its own registry.
+
+- **Symptom:** A script-run terminal reads memory that its manifest does not contain. **Cause:**
+  A provider can read a project file left by another terminal when the legacy
+  `memory.injection.write_project_files` setting is on. **Fix:** Keep that setting off when relying
+  on workflow approvals; script terminals skip writing the file but cannot remove shared content
+  (`src/cli_agent_orchestrator/services/terminal_service.py`).
 
 - **Symptom:** The worker receives no briefing hooks. **Cause:** Briefing is
   disabled, the pack was omitted, or no eligible worker-visible note matched.
