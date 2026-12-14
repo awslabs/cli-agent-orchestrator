@@ -289,6 +289,10 @@ class StatusMonitor:
         # sticky pre-dispatch COMPLETED keeps its old stamp no matter how many
         # unrelated frames bump ``_output_generation`` afterwards.
         self._status_generation: Dict[str, int] = {}
+        # terminal_id -> (replay ceiling, pinned generation), set by replay_viewport
+        # while an input is pending across a viewport replay; see
+        # _earned_generation_locked.
+        self._replay_pin: Dict[str, Tuple[int, int]] = {}
         # Per-terminal marker: the current IDLE was reached from COMPLETED (the
         # completion box was evicted or scrolled while the latch was armed). The
         # return trip IDLE -> COMPLETED is then the same finished turn's box being
@@ -406,10 +410,40 @@ class StatusMonitor:
             if self._status_generation.get(terminal_id, 0) > boundary:
                 self._status_generation[terminal_id] = boundary
             self._dispatch_generation[terminal_id] = self._capture_generation.get(terminal_id, 0)
-            self._dispatch_output_generation[terminal_id] = self._output_generation.get(
-                terminal_id, 0
-            )
+            ceiling = self._output_generation.get(terminal_id, 0)
+            self._dispatch_output_generation[terminal_id] = ceiling
             self._allow_processing_revert[terminal_id] = True
+            # Detection of the replay may still be pending (debounced while the
+            # terminal was bursting, or at quiescence): pin what it stamps too.
+            self._replay_pin[terminal_id] = (ceiling, boundary)
+
+    def _earned_generation_locked(self, terminal_id: str) -> int:
+        """Output generation a status stamped now is earned at. Caller holds ``self._lock``.
+
+        Normally the current output generation. While a viewport replay is
+        still the newest output and the input pending across it has shown
+        nothing since (see ``replay_viewport``), a status detected from it,
+        including by a later debounced or quiescence detection, is stamped with
+        the boundary that input's send sampled, so ``status_observation`` does
+        not offer the replayed screen as that input's result. New output or a
+        new input ends the pin.
+        """
+        pinned_to = self._replay_pinned_to_locked(terminal_id)
+        if pinned_to is not None:
+            return pinned_to
+        self._replay_pin.pop(terminal_id, None)
+        return self._output_generation.get(terminal_id, 0)
+
+    def _replay_pinned_to_locked(self, terminal_id: str) -> Optional[int]:
+        """The pinned generation while the replay pin holds, else None. Caller holds the lock."""
+        pin = self._replay_pin.get(terminal_id)
+        if pin is None:
+            return None
+        ceiling, pinned_to = pin
+        generation = self._output_generation.get(terminal_id, 0)
+        if generation <= ceiling and self._dispatch_output_generation.get(terminal_id) == ceiling:
+            return pinned_to
+        return None
 
     def _process_chunk(self, terminal_id: str, chunk: str) -> int:
         """Append chunk to the rolling buffer and (re)detect status.
@@ -545,7 +579,7 @@ class StatusMonitor:
                 # re-detection -- a full-screen repaint composites the previous
                 # turn's completion box and re-parses as the same COMPLETED, and
                 # that is exactly the stale reading a stamp must not refresh.
-                self._status_generation[terminal_id] = self._output_generation.get(terminal_id, 0)
+                self._status_generation[terminal_id] = self._earned_generation_locked(terminal_id)
         if changed:
             # Publish outside the lock — subscribers must never be able to
             # re-enter StatusMonitor while the latch state is mid-update.
@@ -643,10 +677,16 @@ class StatusMonitor:
         else:
             self._idle_from_completed.pop(terminal_id, None)
             if not returning_to_completed:
-                self._status_generation[terminal_id] = self._output_generation.get(terminal_id, 0)
+                self._status_generation[terminal_id] = self._earned_generation_locked(terminal_id)
         if detected == TerminalStatus.PROCESSING:
             self._allow_processing_revert[terminal_id] = False
-        elif detected in _STICKY_READY_STATUSES and last not in _STICKY_READY_STATUSES:
+        elif (
+            detected in _STICKY_READY_STATUSES
+            and last not in _STICKY_READY_STATUSES
+            # A ready status read from a viewport replay is not the pending
+            # input's answer: keep its PROCESSING arm (see replay_viewport).
+            and self._replay_pinned_to_locked(terminal_id) is None
+        ):
             self._allow_processing_revert[terminal_id] = False
 
         return True
@@ -1453,6 +1493,7 @@ class StatusMonitor:
             self._capture_generation.pop(terminal_id, None)
             self._output_generation.pop(terminal_id, None)
             self._status_generation.pop(terminal_id, None)
+            self._replay_pin.pop(terminal_id, None)
             self._idle_from_completed.pop(terminal_id, None)
             handle = self._quiesce_handle.pop(terminal_id, None)
             capture_handle = self._stale_capture_handle.pop(terminal_id, None)
@@ -1501,6 +1542,7 @@ class StatusMonitor:
                 self._capture_generation.pop(terminal_id, None)
                 self._output_generation.pop(terminal_id, None)
                 self._status_generation.pop(terminal_id, None)
+                self._replay_pin.pop(terminal_id, None)
             self._idle_from_completed.pop(terminal_id, None)
             handle = self._quiesce_handle.pop(terminal_id, None)
             capture_handle = self._stale_capture_handle.pop(terminal_id, None)

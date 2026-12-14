@@ -1573,3 +1573,57 @@ class TestReplayViewport:
         monitor._handle_output("term-1", {"data": "previous answer\r\nDONE"})
 
         assert monitor.started_on_last_input("term-1") is True
+
+
+class TestReplayViewportDeferredDetection:
+    """The replay's detection can be deferred to the quiescence timer (with a loop)."""
+
+    def test_status_detected_at_quiescence_stays_below_the_send_boundary(self):
+        """A live chunk leaves the terminal bursting, so the replay is detected later.
+
+        That later stamp must not land past the generation the pending send
+        sampled, or send --wait / inbox pickup would take the old answer.
+        """
+        import asyncio
+
+        from cli_agent_orchestrator.constants import PYTE_QUIESCENCE_DELAY_S
+
+        monitor = StatusMonitor()
+        loop = asyncio.new_event_loop()
+        monitor._loop = loop
+        backend = MagicMock()
+        backend.supports_event_inbox.return_value = False
+        try:
+            with (
+                patch("cli_agent_orchestrator.services.status_monitor.provider_manager") as fake_pm,
+                patch(
+                    "cli_agent_orchestrator.services.status_monitor.get_server_settings",
+                    return_value={"state_buffer_max": 8192},
+                ),
+                patch("cli_agent_orchestrator.backends.registry.get_backend", return_value=backend),
+            ):
+                fake_pm.get_provider.return_value = _detecting_provider()
+                monitor.notify_input_sent("term-1")
+                sent_at_generation = monitor._dispatch_output_generation["term-1"]
+                # Live output that detects as nothing yet: the terminal is now bursting.
+                monitor._process_chunk("term-1", "\r\nloading")
+                assert monitor._bursting.get("term-1") is True
+
+                monitor.replay_viewport("term-1", "\r\nprevious answer\r\nDONE")
+                assert monitor.get_status("term-1") != TerminalStatus.COMPLETED  # deferred
+
+                loop.run_until_complete(asyncio.sleep(PYTE_QUIESCENCE_DELAY_S + 0.5))
+
+                observation = monitor.status_observation("term-1")
+                assert observation.status == TerminalStatus.COMPLETED
+                assert observation.output_generation <= sent_at_generation
+                assert monitor.started_on_last_input("term-1") is False
+
+                # The input's own output ends the pin and is stamped normally.
+                monitor._loop = None
+                monitor._process_chunk("term-1", "\r\nworking on it\r\n")
+                observation = monitor.status_observation("term-1")
+                assert observation.status == TerminalStatus.PROCESSING
+                assert observation.output_generation > sent_at_generation
+        finally:
+            loop.close()
