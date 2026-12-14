@@ -333,13 +333,16 @@ function AnswerBox({ terminal, disabledReason, onNotice }) {
           const text = ((data && data.tail) || []).join('\n')
           // prompt_token names the prompt (CAO's status_generation and a hash of the whole
           // output), so the same text asked again also counts as a new question.
-          const seen = (data && data.prompt_token) || text
-          if (shown.current && seen !== shown.current && typed.current.trim()) {
+          // Only a read with a token names a question. A read without one (the terminal is
+          // working, or shows no readable text) must not reset what the user last saw, or a
+          // draft typed for that question would survive into the next one.
+          const seen = data && typeof data.prompt_token === 'string' ? data.prompt_token : ''
+          if (seen && shown.current && seen !== shown.current && typed.current.trim()) {
             // The typed answer was for the question that has just gone: drop it.
             setAnswer('')
             setChanged(true)
           }
-          shown.current = seen
+          if (seen) shown.current = seen
           setPrompt(data)
           setReadError('')
         })

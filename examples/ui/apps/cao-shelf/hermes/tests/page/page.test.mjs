@@ -326,6 +326,25 @@ test('a read error between two questions does not let the old typed answer throu
   assert.ok(text().includes('The question changed.'))
 })
 
+test('a read with no token between two questions does not let the old typed answer through', async () => {
+  // pr-review F1 on #1688: a draft for A, then a read while the terminal works, then B.
+  const state = { tail: ['Running tool: rm -rf build', 'Allow? [y/n]'] }
+  await mount({ 'GET /shelf': () => waitingShelf(), 'GET /terminals/w1/prompt': promptRoute(state) })
+  await type(input('Answer'), 'y')
+
+  state.tail = []
+  state.token = null // no question on screen for one read
+  await tick(10000)
+  await type(input('Answer'), 'y') // typed while no question is shown
+
+  delete state.token
+  state.tail = ['Running tool: git push --force', 'Allow? [y/n]']
+  await tick(10000)
+  assert.ok(text().includes('git push --force'))
+  assert.equal(input('Answer').value, '', 'the answer typed for A is gone before B can be answered')
+  assert.ok(text().includes('The question changed.'))
+})
+
 test('the same question read again after an error keeps the typed answer', async () => {
   const state = { tail: ['Allow? [y/n]'] }
   await mount({ 'GET /shelf': () => waitingShelf(), 'GET /terminals/w1/prompt': promptRoute(state) })

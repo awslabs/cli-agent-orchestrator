@@ -524,7 +524,26 @@ def test_the_per_terminal_lock_is_shared_while_used_and_dropped_after(rig: Actio
     caller waits on it, and it goes when the last caller leaves."""
     import threading
 
+    class SeenLock:
+        """A lock that says when a caller starts waiting on it, so the test waits on that
+        signal instead of polling a count against the clock."""
+
+        def __init__(self) -> None:
+            self._lock = threading.Lock()
+            self.waiting = threading.Event()
+
+        def __enter__(self) -> "SeenLock":
+            if not self._lock.acquire(blocking=False):
+                self.waiting.set()
+                self._lock.acquire()
+            return self
+
+        def __exit__(self, *exc: Any) -> None:
+            self._lock.release()
+
     acts = rig.actions
+    shared = SeenLock()
+    acts._answer_locks["aaaaaaaa"] = (shared, 0)  # type: ignore[assignment]
     inside = threading.Event()
     leave = threading.Event()
     order: List[str] = []
@@ -545,12 +564,9 @@ def test_the_per_terminal_lock_is_shared_while_used_and_dropped_after(rig: Actio
     assert inside.wait(5)
     t2 = threading.Thread(target=second)
     t2.start()
-    for _ in range(200):  # until the second caller is counted on the same entry
-        with acts._lock:
-            if acts._answer_locks["aaaaaaaa"][1] == 2:
-                break
-        threading.Event().wait(0.005)
-    assert acts._answer_locks["aaaaaaaa"][1] == 2
+    assert shared.waiting.wait(5)  # the second caller waits on the same lock, not a new one
+    with acts._lock:
+        assert acts._answer_locks["aaaaaaaa"] == (shared, 2)
     for i in range(300):  # many other terminals come and go meanwhile
         with acts._answer_lock(f"{i:08x}"):
             pass
@@ -567,13 +583,13 @@ def test_the_answered_record_drops_old_entries_first_and_never_all(rig: ActionsR
 
     acts = rig.actions
     t0 = rig.now
-    acts._record_answer("old00000", "-.-:" + "1" * 32, t0 - ANSWERED_SECONDS - 1)
+    acts._record_answer("old00000", "-:" + "1" * 32, t0 - ANSWERED_SECONDS - 1)
     for i in range(MAX_ANSWERED - 1):
-        acts._record_answer(f"{i:08x}", "-.-:" + "2" * 32, t0 + i * 0.001)
-    acts._record_answer("live0000", "-.-:" + "3" * 32, t0 + 1)
+        acts._record_answer(f"{i:08x}", "-:" + "2" * 32, t0 + i * 0.001)
+    acts._record_answer("live0000", "-:" + "3" * 32, t0 + 1)
     assert "old00000" not in acts._answered  # expired: dropped first
     assert len(acts._answered) == MAX_ANSWERED
-    acts._record_answer("next0000", "-.-:" + "4" * 32, t0 + 2)
+    acts._record_answer("next0000", "-:" + "4" * 32, t0 + 2)
     assert len(acts._answered) == MAX_ANSWERED  # one dropped, the oldest live one
     assert "00000000" not in acts._answered and "live0000" in acts._answered
 
