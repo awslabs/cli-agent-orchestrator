@@ -140,7 +140,7 @@ jobs:
           fi
           # CI intentionally includes integration-marked tests except for the Kiro
           # provider test, which requires an authenticated external CLI.
-          uv run pytest test/ examples/workflow/tests/ examples/skills/tests/ examples/remote/ec2/tests/ \
+          uv run pytest test/ examples/basics/workflow/tests/ examples/basics/skills/tests/ examples/deploy/ec2/tests/ \
             --ignore=test/providers/test_kiro_cli_integration.py \
             --ignore=test/e2e \
             -m "not e2e" \
@@ -322,11 +322,11 @@ jobs:
 
       - name: Install dependencies
         run: bun install --frozen-lockfile
-        working-directory: examples/aidlc-portfolio
+        working-directory: examples/showcases/aidlc-portfolio
 
       - name: Type check and test
         run: bun run check
-        working-directory: examples/aidlc-portfolio
+        working-directory: examples/showcases/aidlc-portfolio
 
   cao-mcp-apps:
     name: CAO MCP Apps
@@ -498,10 +498,10 @@ jobs:
         run: uv sync --locked --all-extras --dev
 
       - name: Check code formatting with black
-        run: uv run black --check src/ test/ examples/robotics/cross-zone-transport/ examples/robotics/hierarchical-factory/ examples/skills/ examples/ag-ui/cao-dojo/tools/ .github/pr-review/
+        run: uv run black --check src/ test/ examples/showcases/robotics/cross-zone-transport/ examples/showcases/robotics/hierarchical-factory/ examples/basics/skills/ examples/ui/ag-ui/cao-dojo/tools/ .github/pr-review/
 
       - name: Check import sorting with isort
-        run: uv run isort --check-only src/ test/ examples/robotics/cross-zone-transport/ examples/robotics/hierarchical-factory/ examples/skills/ examples/ag-ui/cao-dojo/tools/ .github/pr-review/
+        run: uv run isort --check-only src/ test/ examples/showcases/robotics/cross-zone-transport/ examples/showcases/robotics/hierarchical-factory/ examples/basics/skills/ examples/ui/ag-ui/cao-dojo/tools/ .github/pr-review/
 
       # The dead-code gate (#1005). BLOCKING, like the mypy ratchet step below:
       # the selected rules (F401 unused import, F841 unused local, F821/F822
@@ -571,12 +571,12 @@ jobs:
         timeout-minutes: 10
         # ffmpeg (GIF export) is the ffmpeg-static npm binary, so no apt install.
         run: npm ci
-        working-directory: examples/ag-ui/ag-ui-eventsource-viewer/tools
+        working-directory: examples/ui/ag-ui/ag-ui-eventsource-viewer/tools
 
       - name: Install Playwright browser (chromium)
         timeout-minutes: 10
         run: npm run playwright:install
-        working-directory: examples/ag-ui/ag-ui-eventsource-viewer/tools
+        working-directory: examples/ui/ag-ui/ag-ui-eventsource-viewer/tools
 
       - name: Remove the committed GIF (the upload must see only this run's GIF)
         run: rm -f docs/media/ag-ui-eventsource-viewer-demo.gif
@@ -587,7 +587,7 @@ jobs:
         # the off-list component is refused (non-zero exit on drift — shift-left),
         # and exports docs/media/ag-ui-eventsource-viewer-demo.gif.
         run: npm run record
-        working-directory: examples/ag-ui/ag-ui-eventsource-viewer/tools
+        working-directory: examples/ui/ag-ui/ag-ui-eventsource-viewer/tools
 
       - name: Upload demo GIF artifact
         # The recorder's exit code (CI=true) is the gate. The committed GIF is removed above,
@@ -636,12 +636,12 @@ jobs:
         # ffmpeg is provided by the ffmpeg-static npm package (gif-capable), so
         # no apt install is needed here.
         run: npm ci
-        working-directory: examples/ag-ui/ag-ui-construct-demos/tools
+        working-directory: examples/ui/ag-ui/ag-ui-construct-demos/tools
 
       - name: Install Playwright browser (chromium)
         timeout-minutes: 10
         run: npm run playwright:install
-        working-directory: examples/ag-ui/ag-ui-construct-demos/tools
+        working-directory: examples/ui/ag-ui/ag-ui-construct-demos/tools
 
       - name: Record per-feature demos (asserts each construct; gates on drift)
         # For each of the four L2 constructs, runs its asserting example in
@@ -649,7 +649,7 @@ jobs:
         # A non-zero example exit (a construct regressed) fails this job —
         # this is the shift-left gate.
         run: npm run record
-        working-directory: examples/ag-ui/ag-ui-construct-demos/tools
+        working-directory: examples/ui/ag-ui/ag-ui-construct-demos/tools
 
       - name: Upload construct demo GIFs artifact
         if: always()
@@ -700,12 +700,12 @@ jobs:
         # ffmpeg is provided by the ffmpeg-static npm package (gif-capable), so
         # no apt install is needed here.
         run: npm ci
-        working-directory: examples/agent-plugins/agent-plugins-dogfood/tools
+        working-directory: examples/integrations/agent-plugins/agent-plugins-dogfood/tools
 
       - name: Install Playwright browser (chromium)
         timeout-minutes: 10
         run: npm run playwright:install
-        working-directory: examples/agent-plugins/agent-plugins-dogfood/tools
+        working-directory: examples/integrations/agent-plugins/agent-plugins-dogfood/tools
 
       - name: Record dog-food demo (asserts the plugin pipeline; gates on drift)
         # Runs run.sh OFFLINE (no provider binary, network, or secrets) — CAO
@@ -717,7 +717,7 @@ jobs:
         # gate. The live OpenCode observational step (CAO_DOGFOOD_LIVE=1, needs
         # the opencode binary) is deliberately NOT set here.
         run: npm run record
-        working-directory: examples/agent-plugins/agent-plugins-dogfood/tools
+        working-directory: examples/integrations/agent-plugins/agent-plugins-dogfood/tools
 
       - name: Upload dog-food demo GIF artifact
         if: always()
@@ -769,7 +769,7 @@ jobs:
         # Before run.sh, so run.sh finds node_modules and skips its unlocked
         # `npm install`: the demo and the trace lane below run on the locked 1.0.3.
         run: npm ci --no-audit --no-fund
-        working-directory: examples/ag-ui/ag-ui-stock-client-live
+        working-directory: examples/ui/ag-ui/ag-ui-stock-client-live
 
       - name: Run stock-client live demo (asserts >=1 post-connect frame)
         # Boots a CAO_AGUI_ENABLED cao-server with a keyless mock_cli fleet,
@@ -779,7 +779,7 @@ jobs:
         # same SDK's verifyEvents (verify-ambient.mjs): the streams the
         # conformance tests capture, plus one live HttpAgent run.
         # Non-zero exit fails the job; the script cleans up the server on exit.
-        run: ./examples/ag-ui/ag-ui-stock-client-live/run.sh
+        run: ./examples/ui/ag-ui/ag-ui-stock-client-live/run.sh
 
       - name: CAO Dojo approve/reject/none e2e, keyless, and tier-2 drift check (#1116)
         # Records the three captures against an isolated cao-server with mock_cli
@@ -788,7 +788,7 @@ jobs:
         # recording's shape with the committed shape file. Exit 1 prints DRIFT and
         # the keyless command that regenerates the shape.
         run: >-
-          uv run python examples/ag-ui/cao-dojo/tools/record_trace.py --mock --check
+          uv run python examples/ui/ag-ui/cao-dojo/tools/record_trace.py --mock --check
           --emit "$RUNNER_TEMP/cao-dojo-mock-trace.ndjson"
 
       - name: CAO Dojo node lane's known-gap rule (a union across traces, like the Python lane)
@@ -802,13 +802,13 @@ jobs:
 
       - name: CAO Dojo trace through upstream enforceEvents and verifyEvents (tier 1, node)
         run: |
-          published=examples/ag-ui/cao-dojo/trace/cao-dojo-trace.ndjson
+          published=examples/ui/ag-ui/cao-dojo/trace/cao-dojo-trace.ndjson
           [ -f "$published" ] || published=
-          node examples/ag-ui/ag-ui-stock-client-live/verify-trace.mjs \
+          node examples/ui/ag-ui/ag-ui-stock-client-live/verify-trace.mjs \
             "$RUNNER_TEMP/cao-dojo-mock-trace.ndjson" $published
 
       - name: CAO Dojo published-trace debt (warns here; blocks on the release path)
-        run: uv run python examples/ag-ui/cao-dojo/tools/record_trace.py --check-debt --warn
+        run: uv run python examples/ui/ag-ui/cao-dojo/tools/record_trace.py --check-debt --warn
 
   ag-ui-operator-dashboard:
     name: AG-UI operator dashboard
@@ -821,7 +821,7 @@ jobs:
     timeout-minutes: 15
     defaults:
       run:
-        working-directory: examples/ag-ui/ag-ui-operator-dashboard
+        working-directory: examples/ui/ag-ui/ag-ui-operator-dashboard
     steps:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -876,7 +876,7 @@ jobs:
         with:
           node-version: "22"
           cache: npm
-          cache-dependency-path: examples/ag-ui/ag-ui-operator-dashboard/package-lock.json
+          cache-dependency-path: examples/ui/ag-ui/ag-ui-operator-dashboard/package-lock.json
 
       - name: Install app dependencies (exact pins, install scripts off)
         timeout-minutes: 10
@@ -902,7 +902,7 @@ jobs:
       # marker "APPROVAL_REQUIRED: <text>" into a pane without Enter, standing in
       # for a CLI that prints a permission prompt and waits. COVERED FOR REAL: the
       # approval bridge, classification, the run plane, resume and key delivery.
-      # See examples/ag-ui/ag-ui-operator-dashboard/e2e/README.md.
+      # See examples/ui/ag-ui/ag-ui-operator-dashboard/e2e/README.md.
       # Chromium for the timeline screenshot (e2e/timeline.spec.ts). npm ci runs with
       # install scripts off, so the browser is an explicit step, as in the AG-UI
       # eventsource viewer's recorder job.
@@ -921,8 +921,8 @@ jobs:
         with:
           name: ag-ui-operator-dashboard-e2e-evidence
           path: |
-            examples/ag-ui/ag-ui-operator-dashboard/e2e/artifacts/
-            examples/ag-ui/ag-ui-operator-dashboard/e2e/test-results/
+            examples/ui/ag-ui/ag-ui-operator-dashboard/e2e/artifacts/
+            examples/ui/ag-ui/ag-ui-operator-dashboard/e2e/test-results/
           if-no-files-found: warn
         continue-on-error: true
   # =======================================================================================
@@ -1623,9 +1623,9 @@ jobs:
       - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           enable-cache: true
-          cache-dependency-glob: "examples/robotics/cross-zone-transport/uv.lock"
+          cache-dependency-glob: "examples/showcases/robotics/cross-zone-transport/uv.lock"
       - name: Run measured simulation and MCP boundary tests
-        working-directory: examples/robotics/cross-zone-transport
+        working-directory: examples/showcases/robotics/cross-zone-transport
         run: uv run --locked --python "${{ matrix.python-version }}" pytest
 
   robotics-factory:
@@ -1644,9 +1644,9 @@ jobs:
       - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           enable-cache: true
-          cache-dependency-glob: "examples/robotics/hierarchical-factory/uv.lock"
+          cache-dependency-glob: "examples/showcases/robotics/hierarchical-factory/uv.lock"
       - name: Run the factory simulation, MCP boundary, and setup tests
-        working-directory: examples/robotics/hierarchical-factory
+        working-directory: examples/showcases/robotics/hierarchical-factory
         run: uv run --locked --python "${{ matrix.python-version }}" pytest
 
   docs-build:

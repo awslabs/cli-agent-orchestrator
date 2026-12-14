@@ -2481,7 +2481,7 @@ def test_editorial_check_from_trusted_policy_reaches_the_review_result(
             id="not-applicable-cannot-hide-an-unchecked-blog-post",
         ),
         pytest.param(
-            [{"path": "examples/assign/README.md", "binary": True}],
+            [{"path": "examples/basics/assign/README.md", "binary": True}],
             [("checked", (1,)), ("not_checked", (1, 2))],
             "2",
             False,

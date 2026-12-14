@@ -136,6 +136,6 @@ Tell me an interesting fact about world history. Keep it to one paragraph.
 ```
 
 ```bash
-cao schedule add examples/flow/morning-trivia.md
+cao schedule add examples/basics/scheduled-flow/morning-trivia.md
 cao schedule list
 ```

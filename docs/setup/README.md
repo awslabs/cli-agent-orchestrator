@@ -33,7 +33,7 @@ These two predate this folder and keep their paths, so existing links still work
 | Guide | Feature | What it sets up | Status |
 | --- | --- | --- | --- |
 | [Set up ephemeral agents and a decider](../ephemeral-agents-agent-setup.md) | `ephemeral-agents` | Single-use helper agents, and a decider that picks their model size | Available |
-| [Set up a fresh CAO box on EC2](../../examples/remote/ec2/AGENT-SETUP.md) | `remote-ec2` | One always-on CAO box in AWS, reached from your laptop over SSM. The optional Telegram relay has its own [manual guide](../../examples/remote/ec2/telegram/README.md) | Available |
+| [Set up a fresh CAO box on EC2](../../examples/deploy/ec2/AGENT-SETUP.md) | `remote-ec2` | One always-on CAO box in AWS, reached from your laptop over SSM. The optional Telegram relay has its own [manual guide](../../examples/deploy/ec2/telegram/README.md) | Available |
 
 ## Planned guides
 
