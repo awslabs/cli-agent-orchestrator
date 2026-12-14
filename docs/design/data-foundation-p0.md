@@ -299,8 +299,8 @@ The settings live in a new top-level `data_foundation` block of the unified conf
 
 | Key | Default | Table |
 |---|---|---|
-| **Superseded, moved to #1658** (12.0): `data_foundation.events.enabled` (env `CAO_EVENT_STORE_ENABLED`). Not shipped; use #1658's `events.enabled` (default `true`) | `false` | gates persist (section 5.2) |
-| **Superseded, moved to #1658** (12.0): `data_foundation.events.retention_days` (env `CAO_EVENT_STORE_RETENTION_DAYS`). Not shipped; use #1658's `events.retention_days` | `14` (matches `RETENTION_DAYS`, `constants.py:445`) | `events` |
+| **Superseded, moved to #1658** (12.0): `data_foundation.events.enabled` (env `CAO_EVENT_STORE_ENABLED`). Not shipped; use #1658's `events.enabled` | n/a (superseded) | n/a |
+| **Superseded, moved to #1658** (12.0): `data_foundation.events.retention_days` (env `CAO_EVENT_STORE_RETENTION_DAYS`). Not shipped; use #1658's `events.retention_days` | n/a (superseded) | n/a |
 | `data_foundation.spawn_edges.retention_days` (env `CAO_SPAWN_EDGES_RETENTION_DAYS`) | `90` | `spawn_edges` |
 | `data_foundation.usage.retention_days` (PR2, not in PR1) | `90` | `agent_usage` |
 | `data_foundation.usage.poll_seconds` (PR2, not in PR1) | `30` | reader cadence |
@@ -451,7 +451,7 @@ Every path below is driven from its real entry point; the launch kwargs it produ
 | 4a | assign | `test_4a_assign_hangs_under_the_supervisor` | `assign`, `caller` |
 | 4b | remote assign inbound | `test_4b_remote_assign_inbound_is_a_remote_root` | `remote_assign`, root `remote_inbound` |
 | 5 | send_message | `test_5_send_message_creates_no_terminal` + structural site set | no row |
-| 6a | YAML step (run / reprompt / replay) | `test_6a_yaml_step_with_a_caller_hangs_under_it_and_its_run`, `test_6a_operator_started_run_hangs_under_the_run`; the three `workflow_service` call sites are pinned by `TestStructural` (literal `workflow_step`) rather than driven through a whole run | `workflow_step`, `delegating` or `workflow_run`; `run_id` set |
+| 6a | YAML step (run / reprompt / replay) | `test_6a_yaml_step_with_a_caller_hangs_under_it_and_its_run`, `test_6a_operator_started_run_hangs_under_the_run`; the three `workflow_service` call sites are pinned by `TestStructural.test_fixed_primitive_sites_pass_their_literal` (each must pass the literal `workflow_step`) rather than driven through a whole run | `workflow_step`, `delegating` or `workflow_run`; `run_id` set |
 | 6b | script step (run-step) | `test_6b_script_step_is_a_workflow_step` | `workflow_step`, `delegating`, `run_id` set |
 | 7 | scheduled flow | `test_7_scheduled_flow_is_a_flow_root` | `scheduled_flow`, root `scheduled_flow` |
 | 8 | ops MCP `launch_session` | `test_8_ops_mcp_launch_sends_the_shell_id_when_it_has_one` (+ route as path 1) | `operator_launch` |

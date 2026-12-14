@@ -117,6 +117,32 @@ class TestStructural:
                 if isinstance(value, ast.Constant):
                     assert value.value in SPAWN_PRIMITIVES, f"{site}:{call.lineno}"
 
+    @pytest.mark.parametrize(
+        "site, primitive",
+        [
+            ("cli_agent_orchestrator/services/workflow_service.py::_run_step", "workflow_step"),
+            (
+                "cli_agent_orchestrator/services/workflow_service.py::_collect_structured_output",
+                "workflow_step",
+            ),
+            (
+                "cli_agent_orchestrator/services/workflow_service.py::replay_single_step",
+                "workflow_step",
+            ),
+            ("cli_agent_orchestrator/services/flow_service.py::execute_flow", "scheduled_flow"),
+            ("cli_agent_orchestrator/api/main.py::_spawn_sidecar", "sidecar"),
+        ],
+    )
+    def test_fixed_primitive_sites_pass_their_literal(self, site, primitive):
+        """Sites with one fixed primitive pass exactly that literal (path 6a, 7, 1b)."""
+        calls = _launch_sites()[site]
+        assert calls
+        for call in calls:
+            kw = {k.arg: k.value for k in call.keywords if k.arg}
+            value = kw["spawn_primitive"]
+            assert isinstance(value, ast.Constant), f"{site}:{call.lineno}"
+            assert value.value == primitive, f"{site}:{call.lineno}"
+
     def test_launched_from_is_never_a_ceiling_key(self):
         from test.test_launch_path_invariant import CEILING_KEYS
 
