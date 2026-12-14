@@ -19,6 +19,7 @@ from sqlalchemy import create_engine
 from cli_agent_orchestrator.clients.database import Base
 from cli_agent_orchestrator.services.memory_eval_scoring import score_recall
 from cli_agent_orchestrator.services.memory_service import MemoryService
+from cli_agent_orchestrator.utils.sqlite_connection import closing_transaction
 
 _RUN = re.compile(r"dream-\d{8}T\d{6}Z-[a-f0-9]{8}\Z")
 _LINK = re.compile(r"\[\[([^\]|#]+)([^\]]*)\]\]")
@@ -86,7 +87,7 @@ def _service(snapshot: Snapshot) -> MemoryService:
 
 
 def _rows(database: Path, scope: str, scope_id: str | None) -> list[sqlite3.Row]:
-    with sqlite3.connect(database) as connection:
+    with closing_transaction(sqlite3.connect(database)) as connection:
         connection.row_factory = sqlite3.Row
         return connection.execute(
             "SELECT * FROM memory_metadata WHERE scope=? AND scope_id IS ? "
@@ -117,7 +118,9 @@ def _scope_fingerprint(
     source: MemoryService, scope: str, scope_id: str | None, database: Path
 ) -> str:
     digest = hashlib.sha256()
-    with sqlite3.connect(f"{database.resolve().as_uri()}?mode=ro", uri=True) as reader:
+    with closing_transaction(
+        sqlite3.connect(f"{database.resolve().as_uri()}?mode=ro", uri=True)
+    ) as reader:
         for table in ("memory_metadata", "memory_relationships"):
             rows = reader.execute(
                 f"SELECT * FROM {table} WHERE scope=? AND scope_id IS ? ORDER BY rowid",
@@ -168,7 +171,9 @@ def snapshot_scope(
         base_dir=candidate / "memory", db_engine=create_engine(f"sqlite:///{database}")
     )
     records: list[dict] = []
-    with sqlite3.connect(f"{source_database.resolve().as_uri()}?mode=ro", uri=True) as reader:
+    with closing_transaction(
+        sqlite3.connect(f"{source_database.resolve().as_uri()}?mode=ro", uri=True)
+    ) as reader:
         reader.row_factory = sqlite3.Row
         for table in ("memory_metadata", "memory_relationships"):
             if table == "memory_metadata":
@@ -193,7 +198,7 @@ def snapshot_scope(
                     for row in fetched
                     if row["source_key"] in keys and row["target_key"] in keys
                 ]
-            with sqlite3.connect(database) as writer:
+            with closing_transaction(sqlite3.connect(database)) as writer:
                 for record in fetched:
                     if table == "memory_metadata":
                         path = _source_path(
@@ -223,7 +228,7 @@ def snapshot_scope(
     target_service._db_engine.dispose()
     original = run / "original"
     shutil.copytree(candidate, original)
-    with sqlite3.connect(original / "db.sqlite") as connection:
+    with closing_transaction(sqlite3.connect(original / "db.sqlite")) as connection:
         connection.execute(
             "UPDATE memory_metadata SET file_path=replace(file_path, ?, ?)",
             (str(candidate / "memory"), str(original / "memory")),
@@ -235,7 +240,7 @@ def snapshot_scope(
             key=lambda item: hashlib.sha256(item["key"].encode()).digest(),
         )[:3]
     )
-    with sqlite3.connect(database) as connection:
+    with closing_transaction(sqlite3.connect(database)) as connection:
         graph: dict[str, set[str]] = defaultdict(set)
         for source_key, target_key in connection.execute(
             "SELECT source_key,target_key FROM memory_relationships WHERE status='active'"

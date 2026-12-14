@@ -2043,7 +2043,7 @@ mod tests {
     ///
     /// Returns `(in_app, handoff, hidden)`. The counts are *derived*; every number they are
     /// compared against is a hard-coded literal in the test body. That direction matters — see
-    /// [`the_policy_distribution_is_twentyfour_eighteen_seventysix`].
+    /// [`the_policy_distribution_is_twentyfour_eighteen_seventyseven`].
     fn distribution() -> (usize, usize, usize) {
         let mut counts = (0, 0, 0);
         for id in DISPLAY_ORDER {
@@ -2065,7 +2065,7 @@ mod tests {
     /// would look like if it had it.
     ///
     /// **Four assertions rather than one summed check**, also deliberately: a single
-    /// `in_app + handoff + hidden == 118` stays green when a command moves from IN-APP to HIDE,
+    /// `in_app + handoff + hidden == 119` stays green when a command moves from IN-APP to HIDE,
     /// because the total is conserved. Reclassification is exactly the change most likely to
     /// happen by accident, so each policy is pinned separately and the failure names *which* one
     /// moved.
@@ -2124,9 +2124,9 @@ mod tests {
     /// with no HTTP route. Experimental `cao remote` adds four local/SSH commands, all HIDE
     /// pending a reviewed TUI interaction, yielding **24/18/75 = 117**. `cao workflow upgrade`
     /// then added one more HIDE (a review-then-write file rewrite with no TUI pane yet), giving
-    /// **24/18/76 = 118**.
+    /// **24/18/77 = 119**.
     #[test]
-    fn the_policy_distribution_is_twentyfour_eighteen_seventysix() {
+    fn the_policy_distribution_is_twentyfour_eighteen_seventyseven() {
         let (in_app, handoff, hidden) = distribution();
 
         assert_eq!(in_app, 24, "expected 24 IN-APP commands, found {in_app}");
@@ -2138,7 +2138,7 @@ mod tests {
             "the three policy counts must account for all 119 leaf commands of the Click tree"
         );
 
-        // The three counts summing to 118 does not prove 118 *distinct* commands were counted: a
+        // The three counts summing to 119 does not prove 119 *distinct* commands were counted: a
         // duplicated entry in DISPLAY_ORDER would inflate one policy while a real command went
         // uncounted, and the arithmetic above would still close. DISPLAY_ORDER is generated, so
         // this is a live hazard rather than a theoretical one.
@@ -2166,9 +2166,9 @@ mod tests {
     /// production. "The compiler has my back" is exactly where a contributor stops checking, so
     /// the uncovered case needs a test rather than a caveat in a doc comment.
     ///
-    /// Neither existing guard catches it. [`the_policy_distribution_is_twentyfour_eighteen_seventysix`]
+    /// Neither existing guard catches it. [`the_policy_distribution_is_twentyfour_eighteen_seventyseven`]
     /// counts what `DISPLAY_ORDER` *contains*, so a variant missing from it is simply never
-    /// counted; and its `distinct.len() == 118` assertion detects a **duplicate**, which is the
+    /// counted; and its `distinct.len() == 119` assertion detects a **duplicate**, which is the
     /// opposite direction. [`COMMAND_COUNT`] pins the array's *length*, never its membership.
     ///
     /// # Why an exhaustive match and NOT a discriminant trick

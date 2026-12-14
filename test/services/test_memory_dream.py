@@ -13,6 +13,7 @@ from sqlalchemy import create_engine
 
 from cli_agent_orchestrator.clients.database import Base
 from cli_agent_orchestrator.services.memory_service import MemoryService
+from cli_agent_orchestrator.utils.sqlite_connection import closing_transaction
 
 
 @pytest.fixture
@@ -43,12 +44,12 @@ def test_dry_run_does_not_change_source_bytes_or_rows(source, tmp_path):
     _write(service, "dated-01", "Old episode")
     _write(service, "dated-02", "Next episode")
     before = _hash_tree(service.base_dir)
-    with sqlite3.connect(database) as connection:
+    with closing_transaction(sqlite3.connect(database)) as connection:
         rows = connection.execute("select * from memory_metadata").fetchall()
         edges = connection.execute("select * from memory_relationships").fetchall()
     run_dry_run(service, "global", None, tmp_path / "scratch", database)
     assert _hash_tree(service.base_dir) == before
-    with sqlite3.connect(database) as connection:
+    with closing_transaction(sqlite3.connect(database)) as connection:
         assert connection.execute("select * from memory_metadata").fetchall() == rows
         assert connection.execute("select * from memory_relationships").fetchall() == edges
 
@@ -90,7 +91,7 @@ def test_snapshot_excludes_other_scopes_and_rejects_live_staging(source, tmp_pat
     )
     snapshot = snapshot_scope(service, "global", None, tmp_path / "scratch", database)
     assert "private-project-note" not in str(_hash_tree(snapshot.candidate_dir))
-    with sqlite3.connect(snapshot.database) as connection:
+    with closing_transaction(sqlite3.connect(snapshot.database)) as connection:
         assert connection.execute("SELECT count(*) FROM memory_metadata").fetchone()[0] == 1
     with pytest.raises(ValueError, match="outside"):
         snapshot_scope(service, "global", None, service.base_dir / ".dream", database)
@@ -125,7 +126,7 @@ def test_snapshot_skips_orphaned_rows_and_escaping_file_paths(source, tmp_path, 
     service.get_wiki_path("global", None, "escape-note").unlink()
     outside = tmp_path / "outside.md"
     outside.write_text("DO NOT READ", encoding="utf-8")
-    with sqlite3.connect(database) as connection:
+    with closing_transaction(sqlite3.connect(database)) as connection:
         connection.execute(
             "UPDATE memory_metadata SET file_path=? WHERE key='escape-note'", (str(outside),)
         )
@@ -138,7 +139,7 @@ def test_snapshot_skips_orphaned_rows_and_escaping_file_paths(source, tmp_path, 
 
     monkeypatch.setattr(Path, "read_text", guarded_read)
     snapshot = snapshot_scope(service, "global", None, tmp_path / "scratch", database)
-    with sqlite3.connect(snapshot.database) as connection:
+    with closing_transaction(sqlite3.connect(snapshot.database)) as connection:
         assert connection.execute("SELECT count(*) FROM memory_metadata").fetchone()[0] == 0
 
 
@@ -194,7 +195,7 @@ def test_each_change_undo_restores_staging_bytes_and_rows(source, tmp_path):
     assert sum(change.kind == "host_applies_to" for change in changes) == 2
     for change in changes:
         before = _hash_tree(snapshot.candidate_dir)
-        with sqlite3.connect(snapshot.database) as connection:
+        with closing_transaction(sqlite3.connect(snapshot.database)) as connection:
             rows = connection.execute("select * from memory_metadata").fetchall()
             edges = connection.execute("select * from memory_relationships").fetchall()
         undo = apply_to_staging(snapshot, change)
@@ -205,7 +206,7 @@ def test_each_change_undo_restores_staging_bytes_and_rows(source, tmp_path):
             assert "[[../Dated 01]]" in content
         if change.kind in {"episode_group", "duplicate_merge"}:
             edge_type = "part_of" if change.kind == "episode_group" else "derived_from"
-            with sqlite3.connect(snapshot.database) as connection:
+            with closing_transaction(sqlite3.connect(snapshot.database)) as connection:
                 assert connection.execute(
                     "select count(*) from memory_relationships where type=? and origin='dream'",
                     (edge_type,),
@@ -218,7 +219,7 @@ def test_each_change_undo_restores_staging_bytes_and_rows(source, tmp_path):
                 )
         undo_staging(snapshot, undo)
         assert _hash_tree(snapshot.candidate_dir) == before
-        with sqlite3.connect(snapshot.database) as connection:
+        with closing_transaction(sqlite3.connect(snapshot.database)) as connection:
             assert connection.execute("select * from memory_metadata").fetchall() == rows
             assert connection.execute("select * from memory_relationships").fetchall() == edges
 
