@@ -12,9 +12,9 @@ the step output store, as a worker's ``workflow_return`` would:
   or ``failed`` under ``on_failure: continue``) fails the step with error kind
   ``condition`` and no attempt. Its own ``on_failure`` then halts or continues the run;
 - the ``step.skipped`` event names the reason only, never the answer;
-- resume makes the same decisions: a kept answer decides again, and a kept
-  ``completed_unvalidated`` answer still fails the step, although resume rebuilds every
-  kept answer as validated (``_record_from_json``);
+- resume makes the same decisions: a kept answer decides again. When a step failed on a
+  comparison because the kept answer it reads cannot be used, the step that gave that
+  answer runs again, and so does every kept step built on it;
 - ``cao workflow step`` (``replay_single_step``) runs a conditional step regardless;
 - a loop field is refused at start and on resume (it validates but does not run).
 """
@@ -463,23 +463,81 @@ async def test_resume_decides_again_against_the_kept_answer(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_resume_still_fails_on_a_kept_unvalidated_answer(monkeypatch):
-    """Resume rebuilds every kept answer as validated. The engine reads the named
-    step's state, so the decision does not change after a resume."""
+async def test_resume_runs_again_a_kept_answer_a_condition_cannot_use(monkeypatch):
+    """A kept answer that was never validated fails every ``when`` that reads it, the
+    same way on every resume. So resume runs the answering step again, and the run
+    can finish once the answer is valid."""
     monkeypatch.setattr(
         ws, "run_agent_step", _Agent({"check": {"verdict": "maybe"}}, invalid=("check",))
     )
     assert (await ws.start_run(_branch_spec(), {}, "run-kept")).state == RunState.FAILED
+    assert _states("run-kept")["check"] == "completed_unvalidated"
+
+    ws.run_registry.clear()
+    second = _Agent({"check": {"verdict": "pass"}})
+    monkeypatch.setattr(ws, "run_agent_step", second)
+    resumed = await ws.resume_from_last_completed("run-kept")
+
+    assert resumed.state == RunState.COMPLETED
+    assert second.calls == ["check", "report"], "the answering step runs again, first"
+    assert _states("run-kept") == {
+        "check": "completed",
+        "report": "completed",
+        "escalate": "skipped",
+    }
+
+
+@pytest.mark.asyncio
+async def test_resume_keeps_a_valid_answer_the_failed_step_reads(monkeypatch):
+    """Only an answer a condition cannot use runs again. A valid one stays kept.
+
+    This pins what resume already did before it could run a kept answer again."""
+    monkeypatch.setattr(
+        ws, "run_agent_step", _Agent({"check": {"verdict": "pass"}}, crash=("report",))
+    )
+    assert (await ws.start_run(_branch_spec(), {}, "run-keep")).state == RunState.FAILED
 
     ws.run_registry.clear()
     second = _Agent()
     monkeypatch.setattr(ws, "run_agent_step", second)
-    resumed = await ws.resume_from_last_completed("run-kept")
+    resumed = await ws.resume_from_last_completed("run-keep")
 
-    assert resumed.state == RunState.FAILED
-    assert second.calls == []
-    assert _states("run-kept")["report"] == "failed"
-    assert workflow_journal.get_step("run-kept", "report").error_kind == "condition"
+    assert resumed.state == RunState.COMPLETED
+    assert second.calls == ["report"], "check's valid answer is reused, not asked again"
+
+
+@pytest.mark.asyncio
+async def test_resume_runs_again_a_kept_answer_another_steps_decision_reads(monkeypatch):
+    """The same holds for a ``next`` case that reads an earlier step's answer."""
+    spec = WorkflowSpec(
+        version=2,
+        name="nightly-check",
+        steps=[
+            _step("check", output_schema=_VERDICT, next="gate"),
+            _step(
+                "gate",
+                next=[
+                    {"when": "steps.check.output.verdict == 'pass'", "to": "report"},
+                    {"else": "escalate"},
+                ],
+            ),
+            _step("report", next=None),
+            _step("escalate", next=None),
+        ],
+    )
+    monkeypatch.setattr(
+        ws, "run_agent_step", _Agent({"check": {"verdict": "maybe"}}, invalid=("check",))
+    )
+    assert (await ws.start_run(spec, {}, "run-gate")).state == RunState.FAILED
+    assert _states("run-gate")["gate"] == "failed"
+
+    ws.run_registry.clear()
+    second = _Agent({"check": {"verdict": "pass"}})
+    monkeypatch.setattr(ws, "run_agent_step", second)
+    resumed = await ws.resume_from_last_completed("run-gate")
+
+    assert resumed.state == RunState.COMPLETED
+    assert second.calls == ["check", "gate", "report"]
 
 
 @pytest.mark.asyncio
@@ -547,3 +605,130 @@ async def test_resume_refuses_a_snapshot_with_a_loop_field(monkeypatch):
 
     assert agent.calls == []
     assert workflow_journal.get_run("run-old-loop").state == RunState.FAILED.value
+
+
+_ROUTE = {
+    "type": "object",
+    "properties": {"route": {"type": "string", "enum": ["x", "y"]}},
+    "required": ["route"],
+}
+
+
+@pytest.mark.asyncio
+async def test_resume_does_not_rerun_an_answer_only_a_step_off_the_path_reads(monkeypatch):
+    """``x`` reads ``b``'s bad answer, but the decision sent the run to ``y``, so ``x``
+    never ran. Resume re-runs only ``y``: running ``b`` again would repeat its side
+    effects for nothing. This pins what resume already did; it guards the rerun rule
+    from widening to steps the run never reached."""
+    spec = WorkflowSpec(
+        version=2,
+        name="nightly-check",
+        steps=[
+            _step("b", output_schema=_VERDICT, next="a"),
+            _step(
+                "a",
+                output_schema=_ROUTE,
+                next=[{"when": "steps.a.output.route == 'x'", "to": "x"}, {"else": "y"}],
+            ),
+            _step("x", when="steps.b.output.verdict == 'pass'", next=None),
+            _step("y", next=None),
+        ],
+    )
+    answers = {"b": {"verdict": "maybe"}, "a": {"route": "y"}}
+    monkeypatch.setattr(ws, "run_agent_step", _Agent(answers, invalid=("b",), crash=("y",)))
+    assert (await ws.start_run(spec, {}, "run-off")).state == RunState.FAILED
+    assert _states("run-off")["x"] == "skipped"
+
+    ws.run_registry.clear()
+    second = _Agent({"a": {"route": "y"}})
+    monkeypatch.setattr(ws, "run_agent_step", second)
+    resumed = await ws.resume_from_last_completed("run-off")
+
+    assert resumed.state == RunState.COMPLETED
+    assert second.calls == ["y"]
+
+
+@pytest.mark.asyncio
+async def test_a_rerun_that_returns_nothing_never_reads_the_previous_answer(monkeypatch):
+    """The step output store is keyed by step. Resume clears it for every step it runs
+    again, so a rerun that returns nothing cannot report the old answer as its own."""
+    monkeypatch.setattr(
+        ws, "run_agent_step", _Agent({"check": {"verdict": "maybe"}}, invalid=("check",))
+    )
+    assert (await ws.start_run(_branch_spec(), {}, "run-empty")).state == RunState.FAILED
+
+    ws.run_registry.clear()
+    second = _Agent()  # answers nothing
+    monkeypatch.setattr(ws, "run_agent_step", second)
+    await ws.resume_from_last_completed("run-empty")
+
+    assert second.calls[0] == "check"
+    output_json = workflow_journal.get_step("run-empty", "check").output_json
+    assert "maybe" not in (output_json or ""), "the previous attempt's answer came back"
+
+
+@pytest.mark.asyncio
+async def test_resume_runs_again_a_kept_step_built_on_the_discarded_answer(monkeypatch):
+    """``summarize`` used ``check``'s bad answer in its prompt. When ``check`` runs
+    again, ``summarize`` runs again too, so the run never mixes the old answer with the
+    new one. ``note`` reads nothing of ``check`` and stays kept."""
+    spec = WorkflowSpec(
+        version=2,
+        name="nightly-check",
+        steps=_chain(
+            _step("check", output_schema=_VERDICT),
+            _step("note"),
+            _step("summarize", prompt="do summarize {{steps.check.output.verdict}}"),
+            _step("report", when="steps.check.output.verdict == 'pass'"),
+        ),
+    )
+    monkeypatch.setattr(
+        ws, "run_agent_step", _Agent({"check": {"verdict": "maybe"}}, invalid=("check",))
+    )
+    assert (await ws.start_run(spec, {}, "run-built")).state == RunState.FAILED
+    assert _states("run-built")["summarize"] == "completed"
+
+    ws.run_registry.clear()
+    second = _Agent({"check": {"verdict": "pass"}})
+    monkeypatch.setattr(ws, "run_agent_step", second)
+    resumed = await ws.resume_from_last_completed("run-built")
+
+    assert resumed.state == RunState.COMPLETED
+    assert second.calls == ["check", "summarize", "report"]
+    assert "pass" in second.prompts["summarize"]
+
+
+@pytest.mark.asyncio
+async def test_resume_runs_again_only_the_answer_the_first_failing_case_read(monkeypatch):
+    """``gate`` stopped at its first case, on ``a``'s bad answer. Its second case reads
+    ``b``'s bad answer too, but never stopped the decision, so ``b`` stays kept."""
+    spec = WorkflowSpec(
+        version=2,
+        name="nightly-check",
+        steps=[
+            _step("a", output_schema=_VERDICT, next="b"),
+            _step("b", output_schema=_VERDICT, next="gate"),
+            _step(
+                "gate",
+                next=[
+                    {"when": "steps.a.output.verdict == 'pass'", "to": "x"},
+                    {"when": "steps.b.output.verdict == 'pass'", "to": "y"},
+                    {"else": "z"},
+                ],
+            ),
+            _step("x", next=None),
+            _step("y", next=None),
+            _step("z", next=None),
+        ],
+    )
+    bad = {"a": {"verdict": "maybe"}, "b": {"verdict": "maybe"}}
+    monkeypatch.setattr(ws, "run_agent_step", _Agent(bad, invalid=("a", "b")))
+    assert (await ws.start_run(spec, {}, "run-cases")).state == RunState.FAILED
+
+    ws.run_registry.clear()
+    second = _Agent({"a": {"verdict": "pass"}})
+    monkeypatch.setattr(ws, "run_agent_step", second)
+    resumed = await ws.resume_from_last_completed("run-cases")
+
+    assert resumed.state == RunState.COMPLETED
+    assert second.calls == ["a", "gate", "x"]

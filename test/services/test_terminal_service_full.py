@@ -2641,6 +2641,65 @@ class TestKeyedRequestsDoNotRevealKeyUse:
             p.stop()
 
     @pytest.mark.asyncio
+    async def test_keyed_create_distinguishes_memory_packs(self, real_create):
+        first_pack = {"keys": ["first"], "query": "", "access": "read_write"}
+        second_pack = {"keys": ["second"], "query": "", "access": "read_write"}
+        with (
+            patch(
+                "cli_agent_orchestrator.services.settings_service.is_memory_enabled",
+                return_value=True,
+            ),
+            patch(
+                "cli_agent_orchestrator.services.settings_service.is_memory_briefing_enabled",
+                return_value=True,
+            ),
+            patch(
+                "cli_agent_orchestrator.services.memory_gateway.remote_memory_url",
+                return_value=None,
+            ),
+            patch(
+                "cli_agent_orchestrator.services.memory_briefing.attach_briefing",
+                new_callable=AsyncMock,
+                return_value={"briefed": [], "dropped": [], "digest": "a" * 64},
+            ),
+        ):
+            first = await create_terminal(
+                "kiro_cli",
+                "developer",
+                new_session=True,
+                idempotency_key="job-brief",
+                memory_pack=first_pack,
+            )
+            second = await create_terminal(
+                "kiro_cli",
+                "developer",
+                new_session=True,
+                idempotency_key="job-brief",
+                memory_pack=second_pack,
+            )
+            assert first.id != second.id
+            assert real_create["providers"].create_provider.call_count == 2
+            assert (
+                await create_terminal(
+                    "kiro_cli",
+                    "developer",
+                    new_session=True,
+                    idempotency_key="job-brief",
+                    memory_pack=first_pack,
+                )
+            ).id == first.id
+            assert (
+                await create_terminal(
+                    "kiro_cli",
+                    "developer",
+                    new_session=True,
+                    idempotency_key="job-brief",
+                    memory_pack=second_pack,
+                )
+            ).id == second.id
+            assert real_create["providers"].create_provider.call_count == 2
+
+    @pytest.mark.asyncio
     async def test_keyed_create_for_a_key_held_by_another_request_creates_fresh(self, real_create):
         first = await create_terminal(
             "kiro_cli", "developer", new_session=True, idempotency_key="job-1"

@@ -460,6 +460,9 @@ async def run_agent_step(
     delegating_terminal_id: Optional[str] = None,
     caller_ceiling: Optional[list[str]] = None,
     keep_on_success: Optional[Callable[[str], bool]] = None,
+    memory_pack: Optional[dict[str, Any]] = None,
+    spawn_primitive: str = "unknown",
+    lineage_run_id: Optional[str] = None,
 ) -> AgentStepResult:
     """Run one agent step and return its result (success only).
 
@@ -732,6 +735,9 @@ async def run_agent_step(
             **launch_options,
             delegating_terminal_id=delegating_terminal_id,
             caller_ceiling=caller_ceiling,
+            memory_pack=memory_pack,
+            spawn_primitive=spawn_primitive,
+            lineage_run_id=lineage_run_id,
         )
         terminal_id = terminal.id
         # #1099: a routed ephemeral launch runs another CLI than the request names; its
@@ -925,6 +931,12 @@ async def run_agent_step(
                 job_id[:8],
             )
 
+    memory_briefing = None
+    if memory_pack is not None:
+        from cli_agent_orchestrator.clients.database import get_terminal_metadata
+
+        metadata = await asyncio.to_thread(get_terminal_metadata, terminal_id)
+        memory_briefing = metadata.get("memory_briefing") if metadata else None
     torn_down = False
     if teardown and created_here:
         kept = False
@@ -947,6 +959,7 @@ async def run_agent_step(
         last_message=last_message,
         status=TerminalStatus.COMPLETED,
         torn_down=torn_down,
+        memory_briefing=memory_briefing,
     )
 
 

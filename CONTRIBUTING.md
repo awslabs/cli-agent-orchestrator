@@ -147,7 +147,7 @@ A gitleaks secret scan runs on every PR and weekly over full history (see
 to catch secrets before they enter a commit. The same file installs two CAO
 Dojo trace hooks: the trace leak rule at commit time and the offline trace
 replay at push time (see
-[`examples/ag-ui/cao-dojo`](examples/ag-ui/cao-dojo/README.md#recorded-trace-and-drift-checks)).
+[`examples/ui/ag-ui/cao-dojo`](examples/ui/ag-ui/cao-dojo/README.md#recorded-trace-and-drift-checks)).
 If a secret ever lands, follow the
 [Leak Response & Git-History Scrub Runbook](docs/security.md)
 — **rotate/revoke first**, rewrite history only if warranted by the runbook's

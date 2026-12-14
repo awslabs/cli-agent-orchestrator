@@ -229,6 +229,8 @@ async def test_replay_resolves_prompt_from_journaled_predecessor(monkeypatch):
     assert _DERIVED_KEY_RE.match(derived), derived
     # The internal key is NOT leaked to the caller: it names nothing they can act on.
     assert "replay_run_id" not in payload
+    # Lineage (spawn_edges) joins the SOURCE run, not the private output key.
+    assert kwargs["lineage_run_id"] == _RUN_ID
 
 
 @pytest.mark.asyncio
