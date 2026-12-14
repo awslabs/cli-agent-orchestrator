@@ -332,6 +332,96 @@ producer, including human, compiler, and `content_link`; the
 `memory.relationships.content_links` setting controls only future authored-link
 edge production.
 
+### `memory_map` (opt-in)
+
+`memory_map` answers which visible notes mention an entity and which entities are mentioned most.
+
+1. Enable `memory.entities.enabled` with `cao config set memory.entities.enabled true`
+   or by editing `settings.json`; `CAO_MEMORY_ENTITIES_ENABLED` overrides the file.
+   For remote memory, enable it on both the worker and the memory owner.
+2. Restart the worker's MCP server so it registers `memory_map`; for remote memory,
+   restart the memory owner's server after changing its settings.
+3. Run `cao memory repair --apply` on the memory owner to index existing native topics.
+
+The default is `false`: no entity projection table is created, mentions are not
+extracted, and `memory_map` is not registered in the MCP tool list.
+`memory.enabled=false` also disables entity reads and writes.
+
+Entity IDs have the form `<kind>:<name>[@<qualifier>]`; supported kinds are
+`host`, `repo`, `tool`, `pr`, `issue`, `person`, `role`, and `episode`. Typed tags
+such as `repo:sample/widgets`, plus explicit `PR #42` and `issue #7` references,
+produce mentions (up to 64 distinct mentions per note). Numeric PR and issue IDs
+are canonicalized (`pr:042` becomes `pr:42`). Untyped tags such as `planning` and ambiguous `#42`
+are ignored. IDs are bounded and reject path traversal and control characters.
+Only native Markdown notes contribute mentions: vault-backed notes are not
+indexed, and a native replica hidden by a vault mapping is neither indexed nor
+counted, even when the vault note has the same key.
+After adding or removing a vault mapping, run `cao memory repair --apply`:
+until then a native note newly exposed by removing its scope's vault mapping
+is readable but not counted, while stale mention rows remain indexed but are
+never shown by `memory_map`.
+Entity pages, if authored, are ordinary notes named `entity-<kind>-<name>`;
+CAO does not create them. A hub is shown only if that page key is already a
+valid normalized memory key (lowercase letters, digits and hyphens, at most 60
+characters); names with dots, underscores or overlong keys cannot have a hub.
+Names containing `/` or `@` fold those characters to `-` for hub lookup, so
+different IDs can point to the same hub key.
+
+Set `memory.entities.aliases` to a mapping of same-kind entity IDs to canonical
+IDs, for example `{"host:workstation": "host:machine"}`. The default is `{}`.
+Alias IDs must use canonical form (for example, `pr:42`, not `pr:042`).
+Edit this structured mapping directly in `settings.json`; the config CLI only
+sets the boolean `memory.entities.enabled` switch.
+In note body text, a stand-alone host alias key name such as `workstation` adds
+a mention of its canonical ID (`host:machine`); canonical and unaliased host
+names in text are not matched. Other alias kinds match through typed header tags
+(and PR/issue aliases through explicit `PR #`/`issue #` references), not bare
+names in text. Invalid
+alias configurations disable entity indexing with a warning; startup and forget
+continue normally after a configuration typo.
+Run `cao memory repair --apply` after fixing an invalid alias configuration or
+changing aliases; removing a mapping and rebuilding reverses the merge without
+changing Markdown. Repair also removes
+stale mention projections in `memory_mentions`. This is the only entity
+projection: kind and label are parsed from each validated mention ID. Notes
+that repair skips keep their previous mentions; they are not re-derived.
+Forgetting a native note removes its mentions.
+
+`memory_map(scope?, entity_id?, kind?, limit=20)` returns `success`,
+`counts_by_kind` (visible entity counts by kind), and `entities` (the top visible
+entities) in list mode. Each entity has `entity_id`, `kind`, `label`,
+`mention_count` and optional `hub_key`. With `entity_id`, it returns `success`,
+`entity_id`, `mentions` (bounded content-free hooks with `scope`, `scope_id`,
+`key`, `hook`, `origin`, `status`).
+In detail mode, `hook` equals the note key (not a content-derived excerpt like
+`memory_related`), `mention_count` is the full visible total (only scanned rows
+when `partial=true`), and `truncated=true` when the returned hooks are limited.
+The caller's ordinary note-read policy is applied before counting or returning
+anything: two scopes mentioning the same entity cannot reveal each other's notes.
+A hidden entity and an absent entity both return `not_found`.
+For ordinary native notes, the native fast path is linear in the selected index
+entries plus candidate mentions: each note's safe file path and parseability are
+checked before aggregation. Any migration receipt, an enabled vault config,
+enabled lifecycle checks or the curator role triggers the exact-key fallback,
+which applies the full per-note read policy instead. Even one migration receipt
+keeps the store on this slower path. The exact-key fallback runs off the event
+loop and stops at a 25-second deadline, returning `partial=true` with
+`scanned_rows` and `total_rows` if the row scan or list-mode hub lookup is cut
+short. The deadline starts before the worker enters its thread pool, including
+any queue wait, and is checked between mention rows and before each exact read.
+These fields count mention rows, not distinct notes; partial counts and mentions
+cover only scanned
+rows. Partial row scans skip hub reads; if the deadline expires during hub
+reads, earlier entities may have a resolved `hub_key`, but later ones may not.
+The remote client timeout is 30 seconds. A single slow read cannot be interrupted
+and may still exceed it. An empty partial detail result does not prove the
+entity is absent.
+Repair dry-run does not report entity projection drift; only repair apply
+rebuilds mentions. A hub page is resolved only in scopes containing a visible
+mention, so a global page is not used for an entity mentioned only in a project.
+Background wiki compilation does not refresh mentions until the next store or
+repair apply.
+
 ### `memory_forget`
 
 Remove a memory by key.

@@ -45,7 +45,7 @@
 # to run. You can also do it in the dashboard: Settings, Security, Third-party apps.
 #
 # Installing into your real Kiro Crew (documented here, not run by anything in this repository):
-#   examples/showcases/kiro-crew-cao-shelf/install.sh --trust-app
+#   examples/ui/apps/cao-shelf/kiro-crew/install.sh --trust-app
 # The line "Target:" printed at the start names the HOME and the gateway port the commands act on.
 # To rehearse safely first, use the isolated rig: e2e/rig/harness.sh up (see e2e/rig/README.md).
 #
