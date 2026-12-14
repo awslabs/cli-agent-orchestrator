@@ -3,7 +3,7 @@
 
 // errors.schema.json
 export interface ApiError {
-  code: "cao_unreachable" | "cao_timeout" | "cao_auth_required" | "cao_incompatible" | "cao_error" | "not_found" | "not_waiting" | "prompt_changed" | "conflict_changed" | "plan_expired" | "invalid_request" | "forbidden_host" | "too_many" | "internal" | "no_conductor" | "relay_exists" | "relay_cao_mismatch" | "risk_not_acknowledged" | "gateway_unavailable" | "gateway_refused"
+  code: "cao_unreachable" | "cao_timeout" | "cao_auth_required" | "cao_incompatible" | "cao_error" | "not_found" | "not_waiting" | "prompt_changed" | "already_answered" | "conflict_changed" | "plan_expired" | "invalid_request" | "forbidden_host" | "too_many" | "internal" | "no_conductor" | "relay_exists" | "relay_cao_mismatch" | "risk_not_acknowledged" | "gateway_unavailable" | "gateway_refused"
   /** Never contains terminal output or message bodies. */
   message: string
   retryable: boolean
@@ -216,14 +216,14 @@ export interface PromptResponse {
     label: string
     send: string
   }>
-  /** What this read saw: CAO's status_generation (or - when CAO reports none) and a hash of the tail. Send it back with the answer; null when the terminal is not waiting. */
+  /** What this read saw: CAO's status_generation and output_generation (each - when CAO reports none) and a hash of the whole output. Send it back with the answer. null when the terminal is not waiting, or its prompt has no readable text. */
   prompt_token: string | null
 }
 
 export interface AnswerRequest {
   answer: string
   expect_status: "waiting_user_answer"
-  /** The prompt_token of the prompt the user answered. A different current prompt gives 409 prompt_changed and nothing is sent. */
+  /** The prompt_token of the prompt the user answered. A different current prompt gives 409 prompt_changed, and a prompt answered in the last 30 s gives 409 already_answered; in both cases nothing is sent. */
   prompt_token: string
 }
 

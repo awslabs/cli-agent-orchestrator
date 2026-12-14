@@ -294,15 +294,22 @@ The backend log records one audit line per stop attempt with the session name, a
 the outcome, and no text.
 
 **The answer reaches the prompt you read.** An answer can approve something, so it goes only to the
-prompt the card showed. The prompt read carries a token: CAO's `status_generation` for the waiting
-status, plus a hash of the lines shown. The answer sends it back. Just before typing, the backend
-reads the terminal and its last lines again, without the 10 s cache. When the terminal now asks
-something else, asks the same text again at a later generation, or that prompt was already
-answered, it sends nothing and answers `prompt_changed`, and the card shows the new prompt.
+prompt the card showed, and only once. The prompt read carries a token: CAO's `status_generation`
+and `output_generation`, plus a hash of the whole output CAO returned (not only the lines shown).
+The answer sends it back. Just before typing, the backend reads the terminal and its whole output
+again, without the 10 s cache, under a lock per terminal, so two answers to one terminal never run
+at the same time.
 
+* When the terminal now asks something else, asks the same text after new output, or has no
+  readable text, it sends nothing and answers `prompt_changed`. The card shows the new prompt.
+* When that prompt was answered in the last 30 seconds (a double click, a second tab, or a send
+  that CAO may have typed before it failed), it sends nothing and answers `already_answered`.
+  After 30 seconds the same prompt can be answered again, in case the agent ignored the answer.
+* When the prompt has no readable text, the card offers no answer box, only "Read again".
 * Only the time between that read and CAO's `/input` call is not covered.
-* A CAO that reports no `status_generation` (for example an event-inbox backend such as herdr) is
-  checked on the text alone. The same question asked twice can then be answered twice.
+* A CAO that reports neither generation (for example an event-inbox backend such as herdr) is
+  checked on the output alone. The same output asked again after 30 seconds can then be answered
+  again.
 
 ## Remote control
 
@@ -597,7 +604,7 @@ backend through Kiro Crew's proxy, and the backend calls CAO's REST API over loo
 
 * The backend **reads** `GET /sessions`, `GET /sessions/{name}`, `GET /terminals/{id}` (once per
   terminal, the first of each session too, for `caller_id`, then cached), conductors' inbox rows (for History), terminal output
-  (only when you open a prompt), `GET /agents/profiles` and `GET /health`.
+  (when you open a prompt, and once more, uncached, just before an answer is typed), `GET /agents/profiles` and `GET /health`.
 * It **writes** only when you act: an inbox message (Ask, followed by one read of that inbox to
   report its delivery status), `POST /terminals/{id}/input` (Answer),
   `POST /sessions` (Start) and `DELETE /sessions/cao-<name>` (Stop).
@@ -689,7 +696,8 @@ backend" message come from Kiro Crew, not from this App.
 | A banner or inline error with a CAO reason | `cao_error` | CAO answered some other 4xx or 5xx (the status is in the error detail). |
 | "Cannot reach CAO" right after changing the address | `forbidden_host` | `cao_url` must be `http://` and loopback. |
 | "<name> is no longer waiting" | `not_waiting` | The terminal left `waiting_user_answer` between your click and the send. Nothing was sent. |
-| "<name> asks something new" | `prompt_changed` | The terminal is waiting on another prompt than the one you answered, or that prompt was already answered. Nothing was sent. Read the new prompt and answer again. |
+| "<name> asks something new" | `prompt_changed` | The terminal is waiting on another prompt than the one you answered, or its prompt has no readable text. Nothing was sent. Read the new prompt and answer again. |
+| "<name> was answered moments ago" | `already_answered` | That prompt was answered in the last 30 seconds. Nothing was sent. If the agent ignored the answer, answer again after 30 seconds. |
 | "This session changed, reload" | `conflict_changed` | The conductor or terminals changed since the page rendered. Nothing was sent. Reload. |
 | Stop list refused as expired | `plan_expired` | The list is older than 5 minutes or was already used. Open the dialog again. |
 | Session or terminal "not found" | `not_found` | It was removed in CAO meanwhile. Wait one refresh. |

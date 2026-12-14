@@ -421,12 +421,25 @@ function AnswerBox({ ask }) {
   const [error, setError] = useState(null);
   const [gone, setGone] = useState(false);
   const [reads, setReads] = useState(0);
+  const [changed, setChanged] = useState(false);
   const timer = useRef(null);
+  const seenToken = useRef(null);
+  const typed = useRef("");
+  typed.current = text;
   useEffect(() => {
     let dead = false;
     setLoadError(null);
     setPrompt(null);
-    api.prompt(ask.terminal_id).then((p) => !dead && setPrompt(p)).catch((e) => {
+    api.prompt(ask.terminal_id).then((p) => {
+      if (dead) return;
+      const next = p.prompt_token ?? null;
+      if (next && seenToken.current && next !== seenToken.current && typed.current.trim()) {
+        setText("");
+        setChanged(true);
+      }
+      if (next) seenToken.current = next;
+      setPrompt(p);
+    }).catch((e) => {
       if (dead) return;
       setPrompt(null);
       setLoadError(toShelfError(e).message || "The prompt could not be read.");
@@ -457,6 +470,11 @@ function AnswerBox({ ask }) {
       const se = toShelfError(e);
       if (se.code === "not_waiting") {
         setGone(true);
+        refresh();
+      } else if (se.code === "already_answered") {
+        setText("");
+        setError(`${ask.label} was answered moments ago. Nothing was sent.`);
+        setReads((n) => n + 1);
         refresh();
       } else if (se.code === "prompt_changed") {
         setText("");
@@ -496,6 +514,13 @@ function AnswerBox({ ask }) {
         " ",
         /* @__PURE__ */ jsx(Button, { quiet: true, onClick: () => setReads((n) => n + 1), children: "Read again" })
       ] }) : null,
+      prompt && !token && !loadError ? /* @__PURE__ */ jsxs("p", { className: "cs-note", children: [
+        ask.label,
+        " is waiting, but its prompt has no readable text yet. An answer is sent only to a prompt you can see.",
+        " ",
+        /* @__PURE__ */ jsx(Button, { quiet: true, onClick: () => setReads((n) => n + 1), children: "Read again" })
+      ] }) : null,
+      changed ? /* @__PURE__ */ jsx("p", { className: "cs-note", children: "The question changed. Your typed answer was cleared. Read the new question first." }) : null,
       !token ? null : prompt && prompt.suggested.length > 0 ? /* @__PURE__ */ jsx("div", { className: "cs-row", children: prompt.suggested.map((s, i) => (
         // every suggested answer is secondary: the page cannot tell a safe answer from a risky one
         /* @__PURE__ */ jsx(Button, { disabled: !!disabledReason, busy, title: disabledReason ?? void 0, onClick: () => send(s.send), children: s.label }, `${s.send}-${i}`)
@@ -512,7 +537,10 @@ function AnswerBox({ ask }) {
               "Answer for ",
               ask.label
             ] }),
-            /* @__PURE__ */ jsx(Input, { id: `${id}-a`, className: "cs-input", value: text, onChange: (e) => setText(e.target.value), maxLength: 2e3, placeholder: "Type an answer...", disabled: !!disabledReason }),
+            /* @__PURE__ */ jsx(Input, { id: `${id}-a`, className: "cs-input", value: text, onChange: (e) => {
+              setText(e.target.value);
+              setChanged(false);
+            }, maxLength: 2e3, placeholder: "Type an answer...", disabled: !!disabledReason }),
             /* @__PURE__ */ jsx(Button, { type: "submit", primary: true, disabled: !!disabledReason || !text.trim(), busy, title: disabledReason ?? void 0, children: sent ? "Sent" : "Send answer" })
           ]
         }

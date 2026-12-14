@@ -23,7 +23,12 @@ export function AnswerBox({ ask }: { ask: Ask }) {
   const [gone, setGone] = useState(false)
   // bumped to read the prompt again: after prompt_changed, or from "Read again"
   const [reads, setReads] = useState(0)
+  const [changed, setChanged] = useState(false)
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null)
+  // the token of the prompt the user last saw, and what they have typed, as seen by the read
+  const seenToken = useRef<string | null>(null)
+  const typed = useRef('')
+  typed.current = text
 
   useEffect(() => {
     let dead = false
@@ -31,7 +36,19 @@ export function AnswerBox({ ask }: { ask: Ask }) {
     setPrompt(null) // nothing from an earlier read stays answerable while this one runs
     api
       .prompt(ask.terminal_id)
-      .then((p) => !dead && setPrompt(p))
+      .then((p) => {
+        if (dead) return
+        const next = p.prompt_token ?? null
+        // A draft was typed for the prompt the user saw. When the terminal now shows another
+        // prompt (ask.since moved, or the read came back with a new token), drop the draft so it
+        // cannot go out with the new prompt's token.
+        if (next && seenToken.current && next !== seenToken.current && typed.current.trim()) {
+          setText('')
+          setChanged(true)
+        }
+        if (next) seenToken.current = next
+        setPrompt(p)
+      })
       .catch((e) => {
         if (dead) return
         setPrompt(null) // an answer goes only with the token of a prompt the user could read
@@ -66,6 +83,11 @@ export function AnswerBox({ ask }: { ask: Ask }) {
       const se = toShelfError(e)
       if (se.code === 'not_waiting') {
         setGone(true)
+        refresh()
+      } else if (se.code === 'already_answered') {
+        setText('')
+        setError(`${ask.label} was answered moments ago. Nothing was sent.`)
+        setReads((n) => n + 1)
         refresh()
       } else if (se.code === 'prompt_changed') {
         // the terminal asks something else now: show that question, and make the user answer it
@@ -114,6 +136,15 @@ export function AnswerBox({ ask }: { ask: Ask }) {
               </Button>
             </p>
           ) : null}
+          {prompt && !token && !loadError ? (
+            <p className="cs-note">
+              {ask.label} is waiting, but its prompt has no readable text yet. An answer is sent only to a prompt you can see.{' '}
+              <Button quiet onClick={() => setReads((n) => n + 1)}>
+                Read again
+              </Button>
+            </p>
+          ) : null}
+          {changed ? <p className="cs-note">The question changed. Your typed answer was cleared. Read the new question first.</p> : null}
           {!token ? null : prompt && prompt.suggested.length > 0 ? (
             <div className="cs-row">
               {prompt.suggested.map((s, i) => (
@@ -134,7 +165,10 @@ export function AnswerBox({ ask }: { ask: Ask }) {
               <label className="cs-sr" htmlFor={`${id}-a`}>
                 Answer for {ask.label}
               </label>
-              <Input id={`${id}-a`} className="cs-input" value={text} onChange={(e) => setText(e.target.value)} maxLength={2000} placeholder="Type an answer..." disabled={!!disabledReason} />
+              <Input id={`${id}-a`} className="cs-input" value={text} onChange={(e) => {
+                  setText(e.target.value)
+                  setChanged(false)
+                }} maxLength={2000} placeholder="Type an answer..." disabled={!!disabledReason} />
               <Button type="submit" primary disabled={!!disabledReason || !text.trim()} busy={busy} title={disabledReason ?? undefined}>
                 {sent ? 'Sent' : 'Send answer'}
               </Button>

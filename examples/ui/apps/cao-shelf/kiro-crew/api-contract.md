@@ -33,7 +33,7 @@ test suites in one change.
 | `GET /api/history` | Aggregate for "All history": every closed helper, newest first, with session name. | `history.schema.json#/$defs/AllHistory` | inbox reads for sessions whose cache is older than 15 s, oldest cache first, never more than 4 per call and none after 8 s of CAO time; a read that fails is skipped (and a transport failure ends the reads); `complete=false` while some session is unread or was not refreshed |
 | `GET /api/terminals/{id}/prompt` | What a waiting terminal is asking: last lines of output plus suggested answers. This is the only place the question text exists; the shelf has no `question` field. | `actions.schema.json#/$defs/PromptResponse` | `GET /terminals/{id}` then `GET /terminals/{id}/output?mode=full` (tail kept in memory 10 s, never logged) |
 | `POST /api/sessions/{name}/ask` | Send a message to the conductor. `409 conflict_changed` when the conductor id changed, or when the session has no conductor (`conductor_missing`). The answer's `delivery` is what CAO did with it: `delivered`, `pending` (queued until the conductor is idle), `failed`, or `unknown` when the row could not be read back. | `AskResponse` | `GET /sessions/cao-<name>` (re-check conductor id; the first terminal's `caller_id` is read when not cached), `POST /terminals/{c}/inbox/messages?sender_id=cao-shelf&message=...`, then `GET /terminals/{c}/inbox/messages?limit=20&order=desc` to read the row's status |
-| `POST /api/terminals/{id}/answer` | Answer a waiting helper. | `AnswerResponse` | `GET /terminals/{id}` (must be `waiting_user_answer` now), `POST /terminals/{id}/input?message=...` |
+| `POST /api/terminals/{id}/answer` | Answer a waiting helper. | `AnswerResponse` | `GET /terminals/{id}` (must be `waiting_user_answer` now), `GET /terminals/{id}/output?mode=full` (uncached, to check `prompt_token`), `POST /terminals/{id}/input?message=...` |
 | `GET /api/profiles` | Profiles for the Start dialog. | `actions.schema.json#/$defs/Profiles` (`provider` is null when CAO states none) | `GET /agents/profiles` (cached 60 s) |
 | `POST /api/sessions` | Start a session. The body must carry `idempotency_key` (16 to 64 of `[A-Za-z0-9_-]`), chosen by the page once per Start dialog and sent again on every retry. The backend passes it to CAO and answers a repeat of the same request (same key and fields) within 10 minutes with the first launch result without calling CAO again; a body without a key is `400`. | `StartResponse` (HTTP 201) | `POST /sessions?agent_profile=..&provider=..&session_name=..&working_directory=..` with `initial_message` in the JSON body |
 | `POST /api/stop/plan` | Build the list a stop dialog shows. Writes nothing to CAO. | `StopPlan` | `GET /sessions/cao-<name>` per listed session |
@@ -146,18 +146,21 @@ test suites in one change.
   user types an answer; shapes of real providers are added only from recordings. `tail` lines have
   bidi controls (U+202A to U+202E, U+2066 to U+2069), zero-width and other format characters (Unicode
   category Cf) and C1 controls (U+0080 to U+009F) removed, like inbox row text.
-* `GET /api/terminals/{id}/prompt` also returns `prompt_token` while the terminal is waiting
-  (`null` otherwise): `<status_generation>:<hash>`, where `status_generation` is CAO's (the output
-  generation the waiting status was earned at; `-` when CAO reports none) and `<hash>` is the first
-  32 hex characters of the SHA-256 of the `tail` as JSON. The cached tail is used only while
-  `status_generation` is unchanged.
-* `POST /api/terminals/{id}/answer` requires that `prompt_token`. It re-reads the terminal and
-  answers `409 not_waiting` (`detail.status`) if it is no longer `waiting_user_answer`. It then
-  reads the tail again, uncached, and answers `409 prompt_changed` when the token it computes differs
-  from the one sent (another question, or the same text asked again at a later generation), or when
-  that token was already answered. In both cases nothing is sent. Only the time between this read
-  and CAO's `/input` is not covered. A CAO that reports no `status_generation` is checked on the tail
-  text alone, and the same text asked twice can then be answered twice. It sends **only** to
+* `GET /api/terminals/{id}/prompt` also returns `prompt_token` while the terminal is waiting and
+  its tail has a readable line (`null` otherwise): `<status_generation>.<output_generation>:<hash>`.
+  Both generations are CAO's (`-` when CAO reports none). `<hash>` is the first 32 hex characters of
+  the SHA-256 of the whole output CAO returned, not of the 20-line `tail`. CAO keeps
+  `status_generation` when a waiting terminal reaches another waiting prompt, so the output
+  generation is part of the token. The cached tail is used only while both generations are
+  unchanged.
+* `POST /api/terminals/{id}/answer` requires that `prompt_token`. One answer per terminal runs at a
+  time. It re-reads the terminal and answers `409 not_waiting` (`detail.status`) if it is no longer
+  `waiting_user_answer`. It then reads the whole output again, uncached, and answers
+  `409 prompt_changed` when the token it computes differs from the one sent, or the tail has no
+  readable line. It answers `409 already_answered` when that token was answered in the last 30 s.
+  In all three cases nothing is sent. A send that fails in a way CAO may have typed (a timeout, a
+  5xx, an unreadable reply) still counts as answered; a refused connection or a 4xx from CAO does
+  not. Only the time between the read and CAO's `/input` is not covered. It sends **only** to
   `/terminals/{id}/input` and never through the inbox route.
 
 ### Stop and clean-up semantics (the safety contract)
@@ -191,7 +194,8 @@ test suites in one change.
 | Body too large | 413 | `invalid_request` |
 | Session or terminal not found at CAO | 404 | `not_found` |
 | Terminal not waiting any more | 409 | `not_waiting` |
-| Terminal waits on another prompt than the one answered, or it was answered already | 409 | `prompt_changed` |
+| Terminal waits on another prompt than the one answered, or its prompt has no readable text | 409 | `prompt_changed` |
+| That prompt was answered in the last 30 s | 409 | `already_answered` |
 | Conductor changed, session changed since the plan | 409 | `conflict_changed` |
 | Plan unknown or older than 5 minutes | 409 | `plan_expired` |
 | `cao_url` not loopback http | 400 | `forbidden_host` |
@@ -217,7 +221,7 @@ test suites in one change.
 | `GET /sessions/{n}` | `hot` sessions every tick; `parked` every 15 s; `stale` every 60 s; a session is re-read immediately when `GET /sessions` shows it new | 1 per due session |
 | `GET /terminals/{id}` for `caller_id` | once per new terminal id (the first terminal of a session too, so a conductor that was deleted is noticed), then cached for the process lifetime; at most 100 per tick | 0 in steady state |
 | Inbox for history | background: when the conductor's `last_active` changed, at most once per 5 min per session, at most 4 sessions per tick. On request (drawer, "All history"): when the cache is older than 15 s, at most 4 sessions per "All history" call | 0 to 4 per tick or call |
-| Terminal output | only for the prompt endpoint | 1 per click |
+| Terminal output | for the prompt endpoint, and for each answer | 1 per prompt read (cached 10 s), 1 per answer (uncached) |
 | Relay watch | while any relay is `active`, **also with no page open**: each relayed session's `GET /sessions/cao-<name>` (and the first terminal's `caller_id` when not cached) at most once a minute; Kiro Crew: each relay chat's rows once a minute, or every poll tick while a page is open | 1 per active relay per minute |
 
 A session is `hot` when its tier is `needs_you` or `live`, or it is `parked` and `warm`.

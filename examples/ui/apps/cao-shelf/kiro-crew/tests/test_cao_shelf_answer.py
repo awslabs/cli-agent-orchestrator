@@ -42,7 +42,7 @@ def err(fn: Any, *a: Any) -> ShelfError:
 
 
 ANSWER = {"answer": "y", "expect_status": "waiting_user_answer"}
-SOME_TOKEN = "-:" + "0" * 32  # well-formed; matches no prompt
+SOME_TOKEN = "-.-:" + "0" * 32  # well-formed; matches no prompt
 
 
 def answer_body(rig: ActionsRig, tid: str = WAITING, text: str = "y") -> Dict[str, Any]:
@@ -201,9 +201,11 @@ _T = {"prompt_token": SOME_TOKEN}
         {"answer": "y", "expect_status": "waiting_user_answer", "prompt_token": None},
         {"answer": "y", "expect_status": "waiting_user_answer", "prompt_token": ""},
         {"answer": "y", "expect_status": "waiting_user_answer", "prompt_token": "5"},
-        {"answer": "y", "expect_status": "waiting_user_answer", "prompt_token": "x:" + "0" * 32},
-        {"answer": "y", "expect_status": "waiting_user_answer", "prompt_token": "5:" + "A" * 32},
-        {"answer": "y", "expect_status": "waiting_user_answer", "prompt_token": "5:" + "0" * 33},
+        {"answer": "y", "expect_status": "waiting_user_answer", "prompt_token": "x.-:" + "0" * 32},
+        {"answer": "y", "expect_status": "waiting_user_answer", "prompt_token": "5.6:" + "A" * 32},
+        {"answer": "y", "expect_status": "waiting_user_answer", "prompt_token": "5.6:" + "0" * 33},
+        # the shape before output_generation was part of the token
+        {"answer": "y", "expect_status": "waiting_user_answer", "prompt_token": "5:" + "0" * 32},
     ],
 )
 def test_answer_validation_sends_nothing(rig: ActionsRig, body: Dict[str, Any]) -> None:
@@ -248,13 +250,23 @@ def changed(rig: ActionsRig, body: Dict[str, Any]) -> None:
     assert rig.cao.count("POST", f"/terminals/{WAITING}/input") == before  # nothing typed
 
 
+def already(rig: ActionsRig, body: Dict[str, Any]) -> None:
+    before = rig.cao.count("POST", f"/terminals/{WAITING}/input")
+    e = err(rig.actions.answer, WAITING, body)
+    assert (e.code, e.http_status, e.retryable) == ("already_answered", 409, False)
+    validate("errors.schema.json", e.envelope())
+    assert rig.cao.count("POST", f"/terminals/{WAITING}/input") == before  # nothing typed
+
+
 def test_prompt_returns_a_token_only_while_waiting(rig: ActionsRig) -> None:
     rig.cao.terminals[WAITING]["status_generation"] = 41
+    rig.cao.terminals[WAITING]["output_generation"] = 44
     got = rig.actions.prompt(WAITING)
     validate("actions.schema.json", got, "PromptResponse")
-    assert re.fullmatch(r"41:[0-9a-f]{32}", got["prompt_token"])
+    assert re.fullmatch(r"41\.44:[0-9a-f]{32}", got["prompt_token"])
     del rig.cao.terminals[WAITING]["status_generation"]
-    assert re.fullmatch(r"-:[0-9a-f]{32}", rig.actions.prompt(WAITING)["prompt_token"])
+    del rig.cao.terminals[WAITING]["output_generation"]
+    assert re.fullmatch(r"-\.-:[0-9a-f]{32}", rig.actions.prompt(WAITING)["prompt_token"])
     rig.cao.set_status(WAITING, "error")
     assert rig.actions.prompt(WAITING)["prompt_token"] is None
     assert rig.actions.prompt("1b964846")["prompt_token"] is None  # processing
@@ -281,6 +293,32 @@ def test_the_same_question_asked_again_is_a_new_prompt(rig: ActionsRig) -> None:
     changed(rig, first)
 
 
+def test_the_same_text_after_new_output_is_a_new_prompt(rig: ActionsRig) -> None:
+    """Copilot P1 on #1688: CAO keeps status_generation on a waiting-to-waiting change
+    (status_monitor: ``if detected == last: return False``); output_generation still moves."""
+    rig.cao.terminals[WAITING].update(status_generation=7, output_generation=20)
+    first = answer_body(rig)
+    rig.cao.terminals[WAITING]["output_generation"] = 23
+    changed(rig, first)
+
+
+def test_a_change_outside_the_shown_lines_is_a_new_prompt(rig: ActionsRig) -> None:
+    """Copilot P1 on #1688: the token hashes the whole output, not the 20 x 400 display tail."""
+    target = "x" * 400
+    rig.cao.outputs[WAITING] = f"APPROVAL_REQUIRED: delete {target}-staging?\n"
+    first = answer_body(rig)
+    shown = rig.actions.prompt(WAITING)["tail"]
+    rig.cao.outputs[WAITING] = f"APPROVAL_REQUIRED: delete {target}-production?\n"
+    rig.now += 11  # past the 10 s cache, so the next read is fresh
+    assert rig.actions.prompt(WAITING)["tail"] == shown  # the page shows the same text...
+    changed(rig, first)  # ...and the old answer still does not go through
+    early = "".join(f"line {i}\n" for i in range(40))
+    rig.cao.outputs[WAITING] = f"deploy to staging\n{early}APPROVAL_REQUIRED: go?\n"
+    second = answer_body(rig)
+    rig.cao.outputs[WAITING] = f"deploy to production\n{early}APPROVAL_REQUIRED: go?\n"
+    changed(rig, second)  # the difference is above the last 20 lines
+
+
 def test_the_check_reads_the_tail_again_and_not_the_cache(rig: ActionsRig) -> None:
     rig.cao.outputs[WAITING] = "APPROVAL_REQUIRED: one?\n"
     body = answer_body(rig)
@@ -289,22 +327,194 @@ def test_the_check_reads_the_tail_again_and_not_the_cache(rig: ActionsRig) -> No
     changed(rig, body)
 
 
+def test_a_prompt_with_no_readable_text_cannot_be_answered(rig: ActionsRig) -> None:
+    """Copilot P2 on #1688: the page would offer a box with no question in it."""
+    from cao_shelf.actions import _output_digest, _prompt_token
+
+    blank = "\n   \n\t\n"
+    rig.cao.outputs[WAITING] = blank
+    got = rig.actions.prompt(WAITING)
+    assert got["status"] == "waiting_user_answer" and got["prompt_token"] is None
+    # even the exact token of that blank screen is refused
+    token = _prompt_token((None, None), _output_digest(blank))
+    changed(rig, dict(ANSWER, prompt_token=token))
+
+
 def test_a_prompt_is_answered_once(rig: ActionsRig) -> None:
     rig.cao.terminals[WAITING]["status_generation"] = 12
     body = answer_body(rig)
     rig.actions.answer(WAITING, body)
     rig.cao.set_status(WAITING, "waiting_user_answer")  # CAO has not seen the answer land yet
-    changed(rig, body)  # a double click, or a second tab, does not type it twice
+    already(rig, body)  # a double click, or a second tab, does not type it twice
     assert rig.cao.count("POST", f"/terminals/{WAITING}/input") == 1
 
 
-def test_without_a_generation_an_identical_question_can_be_answered_again(rig: ActionsRig) -> None:
-    """A CAO that reports no status_generation cannot tell a repeat from the same prompt, so
-    the shelf does not block the repeat; the tail text alone is still checked."""
-    rig.actions.answer(WAITING, answer_body(rig))
-    rig.cao.set_status(WAITING, "waiting_user_answer")
+def test_an_unchanged_prompt_can_be_answered_again_after_the_window(rig: ActionsRig) -> None:
+    """pr-review F4 on #1688: an ignored answer must not block that prompt for good."""
+    from cao_shelf.actions import ANSWERED_SECONDS
+
+    body = answer_body(rig)
+    rig.actions.answer(WAITING, body)
+    rig.cao.set_status(WAITING, "waiting_user_answer")  # the provider ignored it, same screen
+    rig.now += ANSWERED_SECONDS - 1
+    already(rig, answer_body(rig))
+    rig.now += 2
     rig.actions.answer(WAITING, answer_body(rig))
     assert rig.cao.count("POST", f"/terminals/{WAITING}/input") == 2
+
+
+def test_two_answers_at_once_type_once(rig: ActionsRig) -> None:
+    """pr-review F3 and Copilot P1 on #1688: the check, the send and the record are one step."""
+    import threading
+
+    body = answer_body(rig)
+    real = rig.cao._route
+    entered = threading.Event()
+    release = threading.Event()
+
+    def slow(method: str, path: str, query: Dict[str, str], raw: Any) -> Any:
+        if method == "POST" and path.endswith("/input"):
+            entered.set()
+            assert release.wait(5)
+            got = real(method, path, query, raw)
+            rig.cao.set_status(WAITING, "waiting_user_answer")  # CAO has not seen it land yet
+            return got
+        return real(method, path, query, raw)
+
+    rig.cao._route = slow  # type: ignore[method-assign]
+    results: List[Any] = []
+
+    def go() -> None:
+        try:
+            results.append(rig.actions.answer(WAITING, dict(body)))
+        except Exception as exc:  # noqa: BLE001 - the test collects what each thread got
+            results.append(exc)
+
+    first = threading.Thread(target=go)
+    second = threading.Thread(target=go)
+    first.start()
+    assert entered.wait(5)
+    second.start()  # it waits for the terminal's lock while the first one types
+    release.set()
+    first.join(5)
+    second.join(5)
+    codes = sorted(getattr(r, "code", "delivered") for r in results)
+    assert codes == ["already_answered", "delivered"]
+    assert rig.cao.count("POST", f"/terminals/{WAITING}/input") == 1
+
+
+@pytest.mark.parametrize(
+    ("status", "detail", "counts_as_answered"),
+    [
+        (504, None, True),  # CAO may have typed it before the gateway gave up
+        (500, None, True),
+        (409, {"detail": "blocked"}, False),  # CAO refused it: nothing was typed
+        (422, None, False),
+    ],
+)
+def test_a_send_cao_may_have_typed_counts_as_answered(
+    rig: ActionsRig, status: int, detail: Any, counts_as_answered: bool
+) -> None:
+    """Copilot on #1688: retrying after an ambiguous failure must not type the answer twice."""
+    body = answer_body(rig)
+    real = rig.cao._route
+    calls = {"n": 0}
+
+    def failing_once(method: str, path: str, query: Dict[str, str], raw: Any) -> Any:
+        if method == "POST" and path.endswith("/input") and calls["n"] == 0:
+            calls["n"] += 1
+            return status, detail or {"detail": "x"}
+        return real(method, path, query, raw)
+
+    rig.cao._route = failing_once  # type: ignore[method-assign]
+    assert err(rig.actions.answer, WAITING, body).code == "cao_error"
+    if counts_as_answered:
+        already(rig, answer_body(rig))
+    else:
+        assert rig.actions.answer(WAITING, answer_body(rig))["delivered"] is True
+
+
+def test_a_send_with_no_connection_can_be_retried(rig: ActionsRig) -> None:
+    """The reads worked, then CAO refused the connection for /input: nothing was typed."""
+    from cao_shelf.errors import ShelfError
+
+    body = answer_body(rig)
+    real = rig.actions._writer
+    sent = {"n": 0}
+
+    def writer() -> Any:
+        w = real()
+        post = w.post_input
+
+        def post_input(tid: str, message: str) -> None:
+            sent["n"] += 1
+            if sent["n"] == 1:
+                raise ShelfError("cao_unreachable", "CAO is not reachable")
+            post(tid, message)
+
+        w.post_input = post_input  # type: ignore[method-assign]
+        return w
+
+    rig.actions._writer = writer  # type: ignore[method-assign]
+    assert err(rig.actions.answer, WAITING, body).code == "cao_unreachable"
+    assert rig.actions.answer(WAITING, answer_body(rig))["delivered"] is True
+    assert rig.cao.count("POST", f"/terminals/{WAITING}/input") == 1
+
+
+def test_an_unexpected_error_while_typing_counts_as_answered(rig: ActionsRig) -> None:
+    """Not a ShelfError: the shelf cannot tell whether CAO typed it, so it does not retry."""
+    body = answer_body(rig)
+    real = rig.actions._writer
+
+    class Boom(Exception):
+        pass
+
+    def writer() -> Any:
+        w = real()
+
+        def post_input(tid: str, message: str) -> None:
+            raise Boom()
+
+        w.post_input = post_input  # type: ignore[method-assign]
+        return w
+
+    rig.actions._writer = writer  # type: ignore[method-assign]
+    with pytest.raises(Boom):
+        rig.actions.answer(WAITING, body)
+    rig.actions._writer = real  # type: ignore[method-assign]
+    already(rig, answer_body(rig))
+
+
+def test_the_per_terminal_locks_are_bounded_and_a_held_one_is_kept(rig: ActionsRig) -> None:
+    from cao_shelf.actions import MAX_ANSWERED
+
+    acts = rig.actions
+    held = acts._answer_lock("held0000")
+    assert held.acquire(blocking=False)
+    try:
+        for i in range(MAX_ANSWERED + 5):
+            acts._answer_lock(f"{i:08x}")
+        assert len(acts._answer_locks) <= MAX_ANSWERED
+        assert acts._answer_locks.get("held0000") is held  # still serialises its terminal
+    finally:
+        held.release()
+
+
+def test_the_answered_record_drops_old_entries_first_and_never_all(rig: ActionsRig) -> None:
+    """Copilot P2 on #1688: reaching the cap must not clear every live entry."""
+    from cao_shelf.actions import ANSWERED_SECONDS, MAX_ANSWERED
+
+    acts = rig.actions
+    t0 = rig.now
+    acts._record_answer("old00000", "-.-:" + "1" * 32, t0 - ANSWERED_SECONDS - 1)
+    for i in range(MAX_ANSWERED - 1):
+        acts._record_answer(f"{i:08x}", "-.-:" + "2" * 32, t0 + i * 0.001)
+    acts._record_answer("live0000", "-.-:" + "3" * 32, t0 + 1)
+    assert "old00000" not in acts._answered  # expired: dropped first
+    assert len(acts._answered) == MAX_ANSWERED
+    acts._record_answer("next0000", "-.-:" + "4" * 32, t0 + 2)
+    assert len(acts._answered) == MAX_ANSWERED  # one dropped, the oldest live one
+    assert "00000000" not in acts._answered and "live0000" in acts._answered
 
 
 def test_the_prompt_cache_ends_at_a_new_generation(rig: ActionsRig) -> None:
@@ -315,6 +525,9 @@ def test_the_prompt_cache_ends_at_a_new_generation(rig: ActionsRig) -> None:
     rig.cao.terminals[WAITING]["status_generation"] = 4
     rig.actions.prompt(WAITING)
     assert rig.cao.count("GET", f"/terminals/{WAITING}/output") == 2
+    rig.cao.terminals[WAITING]["output_generation"] = 9  # new output, same status
+    rig.actions.prompt(WAITING)
+    assert rig.cao.count("GET", f"/terminals/{WAITING}/output") == 3
 
 
 # -------------------------------------------------------------------------------------- ask

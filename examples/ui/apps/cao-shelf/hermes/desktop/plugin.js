@@ -312,6 +312,8 @@ function AnswerBox({ terminal, disabledReason, onNotice }) {
   const [changed, setChanged] = useState(false)
   const [answer, setAnswer] = useState('')
   const [busy, setBusy] = useState(false)
+  // bumped to read the prompt again at once: after prompt_changed, and after an answer
+  const [reads, setReads] = useState(0)
   const shown = useRef('')
   const typed = useRef('')
   typed.current = answer
@@ -321,18 +323,23 @@ function AnswerBox({ terminal, disabledReason, onNotice }) {
   // can reach its next question between two shelf polls with the same id and status.
   useEffect(() => {
     let gone = false
+    // The terminal moved, or was just answered: what it showed before is not answerable now.
+    setPrompt(null)
     const read = () => {
       rest(`/terminals/${encodeURIComponent(terminal.id)}/prompt`)
         .then(data => {
           if (gone) return
           if (data && data.error) throw data
           const text = ((data && data.tail) || []).join('\n')
-          if (shown.current && text !== shown.current && typed.current.trim()) {
+          // prompt_token names the prompt (CAO's status_generation and the tail), so the same text
+          // asked again also counts as a new question.
+          const seen = (data && data.prompt_token) || text
+          if (shown.current && seen !== shown.current && typed.current.trim()) {
             // The typed answer was for the question that has just gone: drop it.
             setAnswer('')
             setChanged(true)
           }
-          shown.current = text
+          shown.current = seen
           setPrompt(data)
           setReadError('')
         })
@@ -350,29 +357,43 @@ function AnswerBox({ terminal, disabledReason, onNotice }) {
       gone = true
       stop()
     }
-  }, [terminal.id, terminal.last_active])
+  }, [terminal.id, terminal.last_active, reads])
+
+  // The backend sends an answer only to the prompt this token names (cao_shelf Actions.answer).
+  const token = (prompt && typeof prompt.prompt_token === 'string' && prompt.prompt_token) || ''
 
   const send = text => {
     const value = (text || '').trim()
-    if (!value || busy || disabledReason) return
+    if (!value || busy || disabledReason || !token) return
     setBusy(true)
     rest(`/terminals/${encodeURIComponent(terminal.id)}/answer`, {
       method: 'POST',
-      body: { answer: value, expect_status: 'waiting_user_answer' }
+      body: { answer: value, expect_status: 'waiting_user_answer', prompt_token: token }
     })
       .then(res => {
         if (res && res.error) throw res
         onNotice(`${terminal.label || terminal.id}: answered`)
         setAnswer('')
         setChanged(false)
+        setReads(n => n + 1)
       })
-      .catch(err =>
-        onNotice(
-          err && err.error && err.error.code === 'not_waiting'
-            ? `${terminal.label || terminal.id} is no longer waiting. Nothing was sent.`
-            : messageOf(err)
-        )
-      )
+      .catch(err => {
+        const code = err && err.error && err.error.code
+        if (code === 'prompt_changed') {
+          // The terminal asks something else now. Show that, and make the user answer it.
+          setAnswer('')
+          setChanged(true)
+          setReads(n => n + 1)
+          onNotice(`${terminal.label || terminal.id} asks something new. Nothing was sent.`)
+        } else if (code === 'already_answered') {
+          setAnswer('')
+          setReads(n => n + 1)
+          onNotice(`${terminal.label || terminal.id} was answered moments ago. Nothing was sent.`)
+        } else
+          onNotice(
+            code === 'not_waiting' ? `${terminal.label || terminal.id} is no longer waiting. Nothing was sent.` : messageOf(err)
+          )
+      })
       .finally(() => setBusy(false))
   }
 
@@ -382,7 +403,7 @@ function AnswerBox({ terminal, disabledReason, onNotice }) {
   const suggested = ((prompt && prompt.suggested) || []).filter(
     s => s && typeof s.label === 'string' && typeof s.send === 'string'
   )
-  const off = busy || Boolean(disabledReason)
+  const off = busy || Boolean(disabledReason) || !token
   return jsxs('div', {
     className: 'flex flex-col gap-1',
     children: [
@@ -404,6 +425,12 @@ function AnswerBox({ terminal, disabledReason, onNotice }) {
           })
         : null,
       readError ? jsx('div', { className: 'text-destructive', children: `The question could not be read: ${readError}` }) : null,
+      prompt && !token && !readError
+        ? jsx('div', {
+            className: 'text-(--ui-text-secondary)',
+            children: 'The question has no readable text yet, so it cannot be answered here. It is read again shortly.'
+          })
+        : null,
       changed
         ? jsx('div', {
             className: 'text-(--ui-text-secondary)',
@@ -441,7 +468,7 @@ function AnswerBox({ terminal, disabledReason, onNotice }) {
           }),
           jsx(Button, {
             size: 'sm',
-            disabled: off || !answer.trim() || !prompt,
+            disabled: off || !answer.trim(),
             title: disabledReason || undefined,
             onClick: () => send(answer),
             children: 'Answer'

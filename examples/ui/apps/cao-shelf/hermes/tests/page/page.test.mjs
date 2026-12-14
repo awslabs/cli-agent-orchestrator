@@ -6,6 +6,7 @@ import assert from 'node:assert/strict'
 import { register } from 'node:module'
 import { afterEach, beforeEach, test } from 'node:test'
 import { JSDOM } from 'jsdom'
+import { createHash } from 'node:crypto'
 
 register('./hooks.mjs', import.meta.url)
 
@@ -247,10 +248,24 @@ function waitingShelf(lastActive = 't1') {
   return shelf(UP, [session('ap', { helpers: [waiter] })])
 }
 
+// Like cao_shelf: "<status_generation>.<output_generation>:<sha256 of the output>"; a test sets
+// state.gen to model a prompt CAO earned again at a later generation, and state.token = null for
+// a prompt with no readable text.
+const tokenOf = state =>
+  state.token !== undefined
+    ? state.token
+    : `${state.gen ?? 1}.${state.gen ?? 1}:${createHash('sha256').update(JSON.stringify(state.tail)).digest('hex').slice(0, 32)}`
+
 function promptRoute(state) {
   return () => {
     if (state.fail) throw new Error('CAO timed out')
-    return { terminal_id: 'w1', status: 'waiting_user_answer', tail: state.tail, suggested: state.suggested || [] }
+    return {
+      terminal_id: 'w1',
+      status: 'waiting_user_answer',
+      tail: state.tail,
+      suggested: state.suggested || [],
+      prompt_token: tokenOf(state)
+    }
   }
 }
 
@@ -266,7 +281,11 @@ test('suggested answers ({label, send}) render by label, are marked as sending a
   assert.ok(button('Approve') && button('Deny'))
   assert.ok(text().includes('Last 2 lines') && text().includes('Running tool: rm -rf build'))
   await click(button('Approve'))
-  assert.deepEqual(sent('/terminals/w1/answer')[0].body, { answer: 'y', expect_status: 'waiting_user_answer' })
+  assert.deepEqual(sent('/terminals/w1/answer')[0].body, {
+    answer: 'y',
+    expect_status: 'waiting_user_answer',
+    prompt_token: tokenOf(state)
+  })
   assert.ok(text().includes('helper-a: answered'))
 })
 
@@ -343,4 +362,78 @@ test('answering a terminal that is no longer waiting says nothing was sent', asy
   await type(input('Answer'), 'y')
   await click(button('Answer'))
   assert.ok(text().includes('helper-a is no longer waiting. Nothing was sent.'))
+})
+
+// ------------------------------------------- the answer reaches the prompt read (Copilot P1 on #1676)
+test('prompt_changed: nothing was sent, the new question is read at once, the typed answer is gone', async () => {
+  const state = { tail: ['Running tool: rm -rf build', 'Allow? [y/n]'] }
+  await mount({
+    'GET /shelf': () => waitingShelf(),
+    'GET /terminals/w1/prompt': promptRoute(state),
+    'POST /terminals/w1/answer': () => {
+      state.tail = ['Running tool: git push --force', 'Allow? [y/n]'] // B arrived before the click
+      return { error: { code: 'prompt_changed', message: 'the prompt changed since it was read' } }
+    }
+  })
+  const reads = () => calls.filter(c => c.path === '/terminals/w1/prompt').length
+  await type(input('Answer'), 'y')
+  const before = reads()
+  await click(button('Answer'))
+  await tick(0)
+  assert.ok(text().includes('helper-a asks something new. Nothing was sent.'))
+  assert.ok(reads() > before, 'read again at once, not at the next refresh')
+  assert.ok(text().includes('git push --force'))
+  assert.equal(input('Answer').value, '')
+  assert.ok(text().includes('The question changed.'))
+})
+
+test('the same text asked again (a new prompt_token) also clears a typed answer', async () => {
+  const state = { tail: ['Allow? [y/n]'], gen: 4 }
+  await mount({ 'GET /shelf': () => waitingShelf(), 'GET /terminals/w1/prompt': promptRoute(state) })
+  await type(input('Answer'), 'y')
+  state.gen = 6
+  await tick(10000)
+  assert.equal(input('Answer').value, '')
+  assert.ok(text().includes('The question changed.'))
+})
+
+test('after an answer, the old question is not offered again until it is read again', async () => {
+  const state = { tail: ['Allow? [y/n]'], suggested: [{ label: 'Approve', send: 'y' }] }
+  let hold
+  await mount({
+    'GET /shelf': () => waitingShelf(),
+    'GET /terminals/w1/prompt': () => (hold ? new Promise(() => {}) : promptRoute(state)()),
+    'POST /terminals/w1/answer': () => ({ delivered: true })
+  })
+  hold = true // the read after the answer does not come back
+  await click(button('Approve'))
+  await tick(0)
+  assert.equal(button('Approve'), undefined, 'the answered prompt is gone')
+  assert.equal(sent('/terminals/w1/answer').length, 1)
+})
+
+test('without a prompt_token there is no way to answer, and the page says why', async () => {
+  const state = { tail: ['Allow? [y/n]'], suggested: [{ label: 'Approve', send: 'y' }], token: null }
+  await mount({ 'GET /shelf': () => waitingShelf(), 'GET /terminals/w1/prompt': promptRoute(state) })
+  await type(input('Answer'), 'y')
+  assert.equal(button('Answer').disabled, true)
+  assert.equal(button('Approve').disabled, true)
+  assert.ok(text().includes('The question has no readable text yet'))
+})
+
+test('already_answered: nothing was sent, the prompt is read again, the typed answer is gone', async () => {
+  const state = { tail: ['Allow? [y/n]'] }
+  await mount({
+    'GET /shelf': () => waitingShelf(),
+    'GET /terminals/w1/prompt': promptRoute(state),
+    'POST /terminals/w1/answer': () => ({ error: { code: 'already_answered', message: 'answered' } })
+  })
+  const reads = () => calls.filter(c => c.path === '/terminals/w1/prompt').length
+  await type(input('Answer'), 'y')
+  const before = reads()
+  await click(button('Answer'))
+  await tick(0)
+  assert.ok(text().includes('helper-a was answered moments ago. Nothing was sent.'))
+  assert.ok(reads() > before)
+  assert.equal(input('Answer').value, '')
 })
