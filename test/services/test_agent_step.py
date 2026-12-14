@@ -97,6 +97,61 @@ class TestHappyPath:
             )
         mocked_create.assert_not_awaited()
 
+    def test_memory_mismatch_never_writes_spawn_edge(self, isolated_memory_db):
+        from cli_agent_orchestrator.clients import database
+        from cli_agent_orchestrator.clients.database import SpawnEdgeInput
+        from cli_agent_orchestrator.services.frozen_run_memory import MemoryChangedError
+
+        async def create_with_spawn_edge(*args, **kwargs):
+            assert kwargs["spawn_primitive"] == "workflow_step"
+            assert kwargs["lineage_run_id"] == "script"
+            database.create_launch_record(
+                terminal_id="unexpected-edge",
+                session_name="session",
+                provider="kiro_cli",
+                target_name="dev",
+                target_kind="installed",
+                launched_model=None,
+                model_honored=None,
+                spawn_edge=SpawnEdgeInput(
+                    "workflow_step",
+                    "root",
+                    None,
+                    None,
+                    "workflow",
+                    "script",
+                    "a" * 32,
+                    "b" * 16,
+                    None,
+                ),
+            )
+            return _fake_terminal("unexpected-edge")
+
+        with (
+            patch(
+                f"{_MODULE}.terminal_service.create_terminal",
+                new=AsyncMock(side_effect=create_with_spawn_edge),
+            ) as create,
+            patch(f"{_MODULE}.launch_guard.check"),
+            patch(
+                f"{_MODULE}.frozen_run_memory.check_before_create",
+                side_effect=MemoryChangedError("Run admission memory changed after restart"),
+            ),
+            pytest.raises(StepExecutionError, match="memory changed"),
+        ):
+            asyncio.run(
+                run_agent_step(
+                    "kiro_cli",
+                    "dev",
+                    "task",
+                    env_vars={"CAO_WORKFLOW_RUN_ID": "script"},
+                    spawn_primitive="workflow_step",
+                    lineage_run_id="script",
+                )
+            )
+        assert database.list_spawn_edges() == []
+        create.assert_not_awaited()
+
     def test_an_empty_frozen_block_is_passed_to_suppress_live_memory(self):
         create, send, delete, get_output, exit_cli, get_wd, wait, status = _patch_terminal_layer()
         with (
