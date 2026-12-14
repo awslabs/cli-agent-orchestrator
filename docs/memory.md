@@ -164,10 +164,13 @@ Unproven similarities, such as a shared root commit, do not cause a join.
 `cao memory which` prints the current project and its identities;
 `cao memory project list` shows projects and join receipt IDs. To undo a join,
 use `cao memory project split JOIN_ID`. Splitting marks the receipt undone,
-restores the prior search boundary, and prevents the resolver from automatically
-rejoining that identity. Only `cao memory project link JOIN_ID` restores
-one split receipt; it cannot create a free-form join. The note files and older
-alias rows remain unchanged.
+removes the joined identity from contextual recall, and prevents the resolver
+from automatically rejoining it. After a `remote_spelling` split, even the
+original checkout resolves to the canonical project ID, so notes under the old
+spelling are hidden from contextual recall. Use `cao memory list --all` to find
+those notes, or `cao memory project link JOIN_ID` to restore recall from that
+receipt. Linking cannot create a free-form join. The note files and older alias
+rows remain unchanged.
 
 **Known limits.** A dotted SSH alias (for example `Host gh.work` pointing to
 `github.com`) is not resolved and gets its own project. After a folder's second

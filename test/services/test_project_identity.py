@@ -995,3 +995,53 @@ def test_v2_cli_link_reactivates_only_undone_receipt(
     linked = runner.invoke(memory, ["project", "link", join["id"]])
     assert linked.exit_code == 0, linked.output
     assert source_dir in svc._get_search_dirs("project", context)
+
+
+def test_v2_bad_join_and_alias_do_not_hide_remaining_search_dirs(
+    tmp_path: Path,
+    isolated_db: Path,
+    clear_overrides: None,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    from cli_agent_orchestrator.clients import database
+
+    repo = tmp_path / "checkout"
+    _init_repo(repo, "https://example.com/acme/widgets.git")
+    svc = _make_svc(tmp_path / "memory", isolated_db)
+    source_dir = svc.base_dir / "good-source"
+    alias_dir = svc.base_dir / "good-alias"
+    other_kind_dir = svc.base_dir / "other-kind"
+    for directory in (source_dir, alias_dir, other_kind_dir):
+        directory.mkdir(parents=True)
+
+    monkeypatch.setattr(
+        "cli_agent_orchestrator.services.settings_service.get_memory_settings",
+        lambda: {"project_identity": {"enabled": True}},
+    )
+    monkeypatch.setattr(
+        database,
+        "list_project_joins",
+        lambda target: [{"source_id": "../invalid-source"}, {"source_id": "good-source"}],
+    )
+    monkeypatch.setattr(
+        database,
+        "list_aliases_for_project",
+        lambda target: (
+            [
+                {"alias": "../invalid-alias", "kind": "cwd_hash"},
+                {"alias": "good-alias", "kind": "cwd_hash"},
+                {"alias": "other-kind", "kind": "git_remote"},
+            ]
+            if target == "good-source"
+            else []
+        ),
+    )
+
+    with caplog.at_level("DEBUG", logger="cli_agent_orchestrator.services.memory_service"):
+        dirs = svc._get_search_dirs("project", {"cwd": str(repo)})
+    assert source_dir in dirs
+    assert alias_dir in dirs
+    assert other_kind_dir not in dirs
+    assert "invalid-source" not in caplog.text
+    assert "invalid-alias" not in caplog.text

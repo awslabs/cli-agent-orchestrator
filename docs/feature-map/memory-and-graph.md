@@ -26,9 +26,11 @@ Use the MCP tools `memory_store` and `memory_recall` for notes, and the
 and `--conflict skip` only.
 With `memory.project_identity.enabled=true`, `cao memory which` shows the canonical
 remote project and its proven identities. `cao memory project list` shows
-reversible join receipts; `cao memory project split JOIN_ID` restores the
-previous visibility boundary without moving notes, and `cao memory project link
-JOIN_ID` reactivates that receipt. The setting defaults to off.
+reversible join receipts; `cao memory project split JOIN_ID` removes the joined
+identity from contextual recall without moving notes. A `remote_spelling` split
+hides old-identity notes even from the original checkout; `cao memory list --all`
+finds them, and `cao memory project link JOIN_ID` restores contextual recall by
+reactivating the receipt. The setting defaults to off.
 Set it with `cao config set memory.project_identity.enabled true`.
 SSH remotes with dotted hosts use the host as written, regardless of `HostName`;
 dotless aliases resolve through SSH config when lookup succeeds. A dotted SSH

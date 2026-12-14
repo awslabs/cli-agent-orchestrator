@@ -5492,23 +5492,34 @@ class MemoryService:
                         from cli_agent_orchestrator.clients.database import list_project_joins
 
                         for join in list_project_joins(project_scope_id):
-                            alias_dir = Path(
-                                safe_join_under_base(
-                                    str(self.base_dir),
-                                    join["source_id"],
-                                    description="project identity",
-                                )
-                            )
-                            if alias_dir.exists() and alias_dir not in dirs:
-                                dirs.append(alias_dir)
-                            for alias in list_aliases_for_project(join["source_id"]):
-                                alias_dir = Path(
+                            try:
+                                source_id = join["source_id"]
+                                source_dir = Path(
                                     safe_join_under_base(
                                         str(self.base_dir),
-                                        alias["alias"],
+                                        source_id,
                                         description="project identity",
                                     )
                                 )
+                            except (ValueError, KeyError, TypeError):
+                                logger.debug("invalid joined project identity skipped")
+                                continue
+                            if source_dir.exists() and source_dir not in dirs:
+                                dirs.append(source_dir)
+                            for alias in list_aliases_for_project(source_id):
+                                if alias.get("kind") != "cwd_hash":
+                                    continue
+                                try:
+                                    alias_dir = Path(
+                                        safe_join_under_base(
+                                            str(self.base_dir),
+                                            alias["alias"],
+                                            description="project identity",
+                                        )
+                                    )
+                                except (ValueError, KeyError, TypeError):
+                                    logger.debug("invalid joined project alias skipped")
+                                    continue
                                 if alias_dir.exists() and alias_dir not in dirs:
                                     dirs.append(alias_dir)
                     except Exception as e:
