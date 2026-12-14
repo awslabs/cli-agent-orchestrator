@@ -1,0 +1,281 @@
+"""Hermes API for the CAO Shelf, mounted at ``/api/plugins/cao-shelf/``.
+
+The session projection, CAO client and steering checks are the ``cao_shelf``
+package shared with the Kiro Crew app (``examples/showcases/kiro-crew-cao-shelf``). This
+module only replaces that app's own HTTP server. Remote control (a chat that
+forwards to a conductor) is not part of this host.
+
+Authentication is the Hermes server's: its ``auth_middleware`` answers 401 to
+every ``/api/`` path, plugin routes included, unless the request carries the
+dashboard session token in a header (or, behind the OAuth gate, a session
+cookie that the gate refuses on writes from another page). This router adds the
+body checks the Kiro server made: the body must be JSON, sent as
+``application/json``, at most 64 KiB (refused before it is buffered).
+
+Every CAO call is blocking (``urllib``). The routes run it in the thread pool,
+so a slow CAO holds one worker thread, not the Hermes event loop.
+"""
+
+from __future__ import annotations
+
+import functools
+import inspect
+import json
+import logging
+import os
+import re
+import sys
+import threading
+from pathlib import Path
+from typing import Any, Callable, Dict, Optional
+
+from fastapi import APIRouter, Request
+from fastapi.responses import JSONResponse
+from starlette.concurrency import run_in_threadpool
+
+# The shared cao_shelf package lives with the Kiro Crew app, in the showcases group.
+# parents[5] is the folder that holds the example groups.
+_BACKEND = Path(__file__).resolve().parents[5] / "showcases" / "kiro-crew-cao-shelf" / "backend"
+if not (_BACKEND / "cao_shelf" / "__init__.py").is_file():
+    raise ImportError(f"CAO Shelf backend not found at {_BACKEND}")
+if str(_BACKEND) not in sys.path:
+    sys.path.insert(0, str(_BACKEND))
+
+from cao_shelf.actions import Actions, CaoWriter  # noqa: E402
+from cao_shelf.cao import CaoClient  # noqa: E402
+from cao_shelf.config import ConfigStore  # noqa: E402
+from cao_shelf.errors import ShelfError  # noqa: E402
+from cao_shelf.ledger import Ledger  # noqa: E402
+from cao_shelf.poller import Poller  # noqa: E402
+
+router = APIRouter()
+log = logging.getLogger(__name__)
+
+MAX_BODY_BYTES = 64 * 1024
+
+_lock = threading.Lock()
+# One runtime per data directory. Hermes runs another profile's user plugins in that profile's own
+# plugin host (hermes_cli/web_server_plugin_profiles.py), so one process normally sees one
+# directory. Keying by it keeps a profile's config, history and CAO address its own even if a
+# request ever reaches this process scoped to another HERMES_HOME.
+_built: Dict[Path, tuple] = {}
+
+
+def _data_dir() -> Path:
+    override = os.environ.get("CAO_SHELF_DATA_DIR")
+    if override and "KIROCREW_SPAWNED" not in os.environ:
+        return Path(override)
+    from hermes_constants import get_hermes_home
+
+    return get_hermes_home() / "plugin-data" / "cao-shelf"
+
+
+def _build(data: Path) -> tuple:
+    data.mkdir(mode=0o700, parents=True, exist_ok=True)
+    config = ConfigStore(data / "config.json")
+    ledger = Ledger(data / "ledger.json", enabled=bool(config.get()["persist_history"]))
+    poller = Poller(
+        lambda url, obs: CaoClient(url, observer=obs),
+        config.get,
+        ledger,
+    )
+    actions = Actions(
+        poller,
+        config.get,
+        lambda url, obs: CaoWriter(url, observer=obs),
+    )
+    poller.start()
+    return config, ledger, poller, actions
+
+
+def runtime() -> tuple:
+    """``(config, ledger, poller, actions)`` for the data directory of this request's profile."""
+    key = _data_dir().resolve()
+    with _lock:
+        built = _built.get(key)
+        if built is None:
+            built = _built[key] = _build(key)
+        return built
+
+
+def reset_runtime_for_tests() -> None:
+    """Stop every cached poller and drop the runtimes."""
+    with _lock:
+        for built in _built.values():
+            built[2].stop()
+        _built.clear()
+
+
+def _fail(err: ShelfError) -> JSONResponse:
+    return JSONResponse(status_code=err.http_status, content=err.envelope())
+
+
+def _internal(where: str, exc: Exception) -> JSONResponse:
+    log.error("unhandled %s in %s", type(exc).__name__, where)
+    return _fail(ShelfError("internal", "internal error"))
+
+
+def _route_path(request: Request) -> str:
+    """The route template (``/sessions/{name}/ask``), as the Kiro server logged it."""
+    route = request.scope.get("route")
+    return getattr(route, "path", "") or request.url.path
+
+
+def _guard(fn: Callable[..., Dict[str, Any]]) -> Callable[..., Any]:
+    """Map errors onto the envelope without hiding the route's signature from FastAPI.
+
+    The route stays sync, so FastAPI runs it in the thread pool.
+    """
+
+    @functools.wraps(fn)
+    def wrapped(*args: Any, **kwargs: Any) -> Any:
+        try:
+            return fn(*args, **kwargs)
+        except ShelfError as err:
+            return _fail(err)
+        except Exception as exc:  # the envelope, not a bare 500
+            return _internal(fn.__name__, exc)
+
+    setattr(wrapped, "__signature__", inspect.signature(fn))
+    return wrapped
+
+
+def _since(request: Request) -> Optional[int]:
+    raw = request.query_params.get("since")
+    if raw is None or raw == "":
+        return None
+    if re.fullmatch(r"[0-9]{1,12}", raw) is None:
+        raise ShelfError("invalid_request", "since must be a revision number")
+    return int(raw)
+
+
+def _too_large() -> ShelfError:
+    return ShelfError("invalid_request", "the request body is too large", http_status=413)
+
+
+async def _read_capped(request: Request) -> bytes:
+    """The body, refused once it passes ``MAX_BODY_BYTES`` and never buffered past that.
+
+    A ``Content-Length`` above the limit is refused before any read; a body without one
+    (chunked) is read chunk by chunk and refused as soon as it passes the limit.
+    """
+    length = request.headers.get("content-length")
+    if length is not None:
+        if re.fullmatch(r"[0-9]{1,10}", length) is None:
+            raise ShelfError("invalid_request", "the Content-Length is not a number")
+        if int(length) > MAX_BODY_BYTES:
+            raise _too_large()
+    chunks = []
+    size = 0
+    async for chunk in request.stream():
+        size += len(chunk)
+        if size > MAX_BODY_BYTES:
+            raise _too_large()
+        chunks.append(chunk)
+    return b"".join(chunks)
+
+
+async def _body(request: Request) -> Dict[str, Any]:
+    """The JSON object a write route was sent; an empty body is ``{}``, as in the Kiro server."""
+    raw = await _read_capped(request)
+    if not raw:
+        return {}
+    media = request.headers.get("content-type", "").split(";", 1)[0].strip().lower()
+    if media != "application/json":
+        raise ShelfError(
+            "invalid_request", "the body must be sent as application/json", http_status=415
+        )
+    try:
+        body = json.loads(raw.decode("utf-8"))
+    except (ValueError, UnicodeDecodeError):
+        raise ShelfError("invalid_request", "the body is not valid JSON") from None
+    if not isinstance(body, dict):
+        raise ShelfError("invalid_request", "the body must be a JSON object")
+    return body
+
+
+async def _write(request: Request, fn: Callable[[Dict[str, Any]], Any]) -> Any:
+    """Read the body on the event loop, then run the blocking CAO call in the thread pool."""
+    try:
+        body = await _body(request)
+        return await run_in_threadpool(fn, body)
+    except ShelfError as err:
+        return _fail(err)
+    except Exception as exc:
+        return _internal(_route_path(request), exc)
+
+
+@router.get("/shelf")
+@_guard
+def shelf(request: Request) -> Dict[str, Any]:
+    return runtime()[2].shelf(_since(request))
+
+
+@router.get("/status")
+@_guard
+def status() -> Dict[str, Any]:
+    from cao_shelf import __version__
+
+    return {"version": __version__, "host": "hermes", **runtime()[2].status()}
+
+
+@router.get("/config")
+@_guard
+def config_get() -> Dict[str, Any]:
+    return runtime()[0].get()
+
+
+def _config_update(body: Dict[str, Any]) -> Dict[str, Any]:
+    config, ledger, poller, _actions = runtime()
+    out = config.update(body)
+    ledger.set_enabled(bool(out["persist_history"]))
+    poller.wake()
+    return out
+
+
+@router.put("/config")
+async def config_put(request: Request) -> Any:
+    return await _write(request, _config_update)
+
+
+@router.get("/profiles")
+@_guard
+def profiles() -> Dict[str, Any]:
+    return runtime()[3].profiles()
+
+
+@router.get("/sessions/{name}/history")
+@_guard
+def history(name: str) -> Dict[str, Any]:
+    return runtime()[2].history(name)
+
+
+@router.get("/terminals/{terminal_id}/prompt")
+@_guard
+def prompt(terminal_id: str) -> Dict[str, Any]:
+    return runtime()[3].prompt(terminal_id)
+
+
+@router.post("/sessions/{name}/ask")
+async def ask(name: str, request: Request) -> Any:
+    return await _write(request, lambda body: runtime()[3].ask(name, body))
+
+
+@router.post("/terminals/{terminal_id}/answer")
+async def answer(terminal_id: str, request: Request) -> Any:
+    return await _write(request, lambda body: runtime()[3].answer(terminal_id, body))
+
+
+@router.post("/sessions", status_code=201)
+async def start(request: Request) -> Any:
+    return await _write(request, lambda body: runtime()[3].start(body))
+
+
+@router.post("/stop/plan")
+async def stop_plan(request: Request) -> Any:
+    return await _write(request, lambda body: runtime()[3].stop_plan(body))
+
+
+@router.post("/stop/execute")
+async def stop_execute(request: Request) -> Any:
+    return await _write(request, lambda body: runtime()[3].stop_execute(body))
