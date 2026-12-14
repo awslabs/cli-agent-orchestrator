@@ -96,6 +96,8 @@ async def create_session(
     create_working_directory: bool = False,
     launch_plan: "LaunchPlan | None" = None,
     inject_memory_at_start: bool = False,
+    spawn_primitive: str = "operator_launch",
+    launched_from_terminal_id: str | None = None,
 ) -> Terminal:
     """Create a new session by creating its initial terminal.
 
@@ -133,6 +135,9 @@ async def create_session(
     ``create_working_directory`` (#724): forwarded as-is to ``create_terminal``,
     which validates the directory against the path policy and creates it only
     once every check that can refuse the request has passed.
+
+    ``spawn_primitive`` / ``launched_from_terminal_id`` (Data Foundation P0):
+    forwarded to ``create_terminal`` for the launch's ``spawn_edges`` row only.
     """
     if initial_message == "":
         raise ValueError("initial_message must not be empty")
@@ -151,6 +156,8 @@ async def create_session(
     # byte-identical for every existing caller (review on PR #773).
     lookup_kwargs: Dict[str, Any] = {"lookup_only": True} if lookup_only else {}
     launch_options: dict[str, Any] = {"launch_plan": launch_plan} if launch_plan is not None else {}
+    if launched_from_terminal_id is not None:
+        launch_options["launched_from_terminal_id"] = launched_from_terminal_id
     terminal = await create_terminal(
         provider=resolved_provider,
         agent_profile=agent_profile,
@@ -176,6 +183,7 @@ async def create_session(
         create_working_directory=create_working_directory,
         **launch_options,
         caller_ceiling=caller_ceiling,
+        spawn_primitive=spawn_primitive,
     )
     if lookup_only or last_create_was_replay():
         # A lookup, or a replay of an earlier keyed request, returned a terminal

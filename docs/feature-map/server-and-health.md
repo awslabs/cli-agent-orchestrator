@@ -22,6 +22,13 @@ first.
   terminal count (`cli/commands/info.py:33-78`).
 - **`GET /health`**: the server's version, active terminal backend and a few
   binary probes (`api/main.py:2350-2405`).
+- **Lineage** (Data Foundation P0, [design](../design/data-foundation-p0.md)): every
+  launch writes one `spawn_edges` row (parent or explicit root, primitive, trace ids)
+  next to its `launch_records` row. The `terminal.created` event in `cao_events` carries
+  the same parent as an optional `parent` object. Drive: launch a team, then
+  `sqlite3 <home>/db/cli-agent-orchestrator.db "select primitive, parent_source,
+  parent_terminal_id from spawn_edges order by id"`, or
+  `curl -s 'localhost:9889/journal?kind=terminal.created'`.
 - **`GET /journal`**: ordered, retained lifecycle metadata from `cao_events`;
   unlike `/events/history`, it works without the MCP Apps surface. A failed
   inbox delivery records each attempt (`final=false` for a retry); removing
