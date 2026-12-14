@@ -173,10 +173,12 @@ receipt. Linking cannot create a free-form join. The note files and older alias
 rows remain unchanged.
 
 **Known limits.** A dotted SSH alias (for example `Host gh.work` pointing to
-`github.com`) is not resolved and gets its own project. When this setting
-changes a vault-mapped project's ID, native notes under the old ID stay
-reachable through the join, but the vault mapped to the old ID no longer binds
-until its mapping is updated to the new ID. After a folder's second
+`github.com`) is not resolved and gets its own project. A dotless SSH alias
+whose `HostName` differs from the HTTPS remote's host (for example `Host gh`
+with `HostName ssh.github.com` for GitHub SSH over port 443) also gets its own
+project. When this setting changes a vault-mapped project's ID, native notes
+under the old ID stay reachable through the join, but the vault mapped to the
+old ID no longer binds until its mapping is updated to the new ID. After a folder's second
 remote change, only its first change is joined; notes from the middle remote
 are hidden from the later project. Turning this setting off stops searching
 joined identities, so notes written while enabled may no longer be recalled

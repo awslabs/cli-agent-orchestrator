@@ -34,9 +34,11 @@ reactivating the receipt. The setting defaults to off.
 Set it with `cao config set memory.project_identity.enabled true`.
 SSH remotes with dotted hosts use the host as written, regardless of `HostName`;
 dotless aliases resolve through SSH config when lookup succeeds. A dotted SSH
-alias such as `gh.work` is not resolved and gets its own project. A second remote
-change in one folder does not join the middle remote; turning the setting off
-also stops searching joined identities.
+alias such as `gh.work` is not resolved and gets its own project. A dotless SSH
+alias whose `HostName` differs from the HTTPS remote's host (for example
+`Host gh` with `HostName ssh.github.com` for GitHub SSH over port 443) also gets
+its own project. A second remote change in one folder does not join the middle
+remote; turning the setting off also stops searching joined identities.
 If `which` or `project list` reports missing identity tables, run `cao init` or
 restart `cao-server` before retrying.
 For local worker delegation, first enable `memory.briefing.enabled` (default
