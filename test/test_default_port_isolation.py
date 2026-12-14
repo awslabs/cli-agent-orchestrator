@@ -11,6 +11,16 @@ import pytest
 
 
 @pytest.mark.parametrize(
+    "address",
+    [("10.0.0.5", 9889), ("127.0.0.1", 9890), ("ip6-localhost", 9889), "/tmp/cao-test.sock"],
+)
+def test_unrelated_socket_addresses_are_allowed(address):
+    from test.conftest import _is_default_cao_connection
+
+    assert _is_default_cao_connection(address) is False
+
+
+@pytest.mark.parametrize(
     "host", ["127.0.0.1", "::1", "::ffff:127.0.0.1", "localhost", "0.0.0.0", "::", b"127.0.0.1"]
 )
 @pytest.mark.parametrize("method", ["connect", "connect_ex"])
@@ -110,10 +120,19 @@ def test_swallowed_default_port_hit_fails_the_test(tmp_path, fixture_source):
     assert "('127.0.0.1', 9889)" in result.stdout
 
 
+def _probe_child_env():
+    return {
+        name: value
+        for name, value in os.environ.items()
+        if not name.startswith(("PYTEST_", "COV_CORE_", "TMUX"))
+        and name not in ("_CAO_TEST_HOME_ISOLATION", "CAO_MUST_RUN", "CAO_TEST_SHUFFLE_SEED")
+    }
+
+
 def _run_isolation_probe(tmp_path, sources):
     for filename, source in sources.items():
         (tmp_path / filename).write_text(source)
-    environment = os.environ.copy()
+    environment = _probe_child_env()
     root = str(Path(__file__).resolve().parents[1])
     environment["PYTHONPATH"] = os.pathsep.join(filter(None, (root, environment.get("PYTHONPATH"))))
     return subprocess.run(
@@ -135,6 +154,34 @@ def _run_isolation_probe(tmp_path, sources):
         env=environment,
         cwd=root,
     )
+
+
+def test_probe_child_env_drops_outer_assurance_settings(monkeypatch):
+    for name in (
+        "CAO_TEST_SHUFFLE_SEED",
+        "CAO_MUST_RUN",
+        "PYTEST_ADDOPTS",
+        "PYTEST_CURRENT_TEST",
+        "COV_CORE_SOURCE",
+        "_CAO_TEST_HOME_ISOLATION",
+    ):
+        monkeypatch.setenv(name, "outer-only")
+
+    child = _probe_child_env()
+
+    assert not any(
+        name in child
+        for name in (
+            "CAO_TEST_SHUFFLE_SEED",
+            "CAO_MUST_RUN",
+            "PYTEST_ADDOPTS",
+            "PYTEST_CURRENT_TEST",
+            "COV_CORE_SOURCE",
+            "_CAO_TEST_HOME_ISOLATION",
+        )
+    )
+    assert child["CAO_API_PORT"] == "1"
+    assert child["HOME"] == os.environ["HOME"]
 
 
 def test_module_fixture_teardown_hit_fails_at_session_end(tmp_path):
@@ -183,8 +230,21 @@ def test_fixture_teardown_hit_diagnostic_names_earlier_fixture(tmp_path):
     assert "may come from an earlier fixture's teardown" in result.stdout
 
 
-def test_hermetic_fixture_documents_forwarded_port():
-    from test.conftest import _hermetic_cao_env
+@pytest.fixture(scope="module")
+def _dirty_port_before_hermetic_fixture():
+    original_port = os.environ.get("CAO_API_PORT")
+    os.environ["CAO_API_PORT"] = "9889"
+    try:
+        yield
+    finally:
+        if original_port is None:
+            os.environ.pop("CAO_API_PORT", None)
+        else:
+            os.environ["CAO_API_PORT"] = original_port
 
-    assert "CAO_API_PORT" in _hermetic_cao_env.__doc__
-    assert "cao_server_env()" in _hermetic_cao_env.__doc__
+
+def test_hermetic_fixture_forwards_pinned_port(_dirty_port_before_hermetic_fixture):
+    from cli_agent_orchestrator.utils.mcp_resolution import cao_server_env
+
+    assert os.environ["CAO_API_PORT"] == "1"
+    assert cao_server_env()["CAO_API_PORT"] == "1"
