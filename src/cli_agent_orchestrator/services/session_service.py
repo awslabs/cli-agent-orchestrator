@@ -961,6 +961,10 @@ def delete_session(session_name: str, registry: PluginRegistry | None = None) ->
             "post_kill_session",
             PostKillSessionEvent(session_id=session_name, session_name=session_name),
         )
+        if cleanup_complete:
+            from cli_agent_orchestrator.services.event_store import maybe_emit_session_ended
+
+            maybe_emit_session_ended(session_name, existed=bool(terminals) or session_still_alive)
         return result
 
     except Exception as e:
