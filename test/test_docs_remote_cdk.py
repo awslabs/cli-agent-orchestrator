@@ -3,7 +3,7 @@
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-SAMPLE = ROOT / "examples/remote/ec2"
+SAMPLE = ROOT / "examples/deploy/ec2"
 
 
 def test_local_cdk_tests_do_not_inherit_root_pytest_addopts():
@@ -12,7 +12,7 @@ def test_local_cdk_tests_do_not_inherit_root_pytest_addopts():
     local_steps = local_steps.split("Without `aws_cdk`", 1)[0]
 
     assert "pytest==8.4.2" in local_steps
-    assert "-m pytest examples/remote/ec2/tests/test_cdk.py -o addopts='' -q" in local_steps
+    assert "-m pytest examples/deploy/ec2/tests/test_cdk.py -o addopts='' -q" in local_steps
 
 
 def test_ami_change_restores_from_retained_bucket_without_new_role_access():

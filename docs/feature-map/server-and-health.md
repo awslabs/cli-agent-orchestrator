@@ -22,6 +22,18 @@ first.
   terminal count (`cli/commands/info.py:33-78`).
 - **`GET /health`**: the server's version, active terminal backend and a few
   binary probes (`api/main.py:2350-2405`).
+- **Lineage** (Data Foundation P0, [design](../design/data-foundation-p0.md)): every
+  launch writes one `spawn_edges` row (parent or explicit root, primitive, trace ids)
+  next to its `launch_records` row. The `terminal.created` event in `cao_events` carries
+  the same parent as an optional `parent` object. Drive: launch a team, then
+  `sqlite3 <home>/db/cli-agent-orchestrator.db "select primitive, parent_source,
+  parent_terminal_id from spawn_edges order by id"`, or
+  `curl -s 'localhost:9889/journal?kind=terminal.created'`.
+- **`GET /journal`**: ordered, retained lifecycle metadata from `cao_events`;
+  unlike `/events/history`, it works without the MCP Apps surface. A failed
+  inbox delivery records each attempt (`final=false` for a retry); removing
+  a terminal row records `terminal.ended`. Disabling events also pauses
+  retention until recording is re-enabled.
 - Settings and env vars: [configuration.md](../configuration.md). API reference:
   [api.md](../api.md).
 
@@ -31,6 +43,7 @@ first.
   `--agents-dir`, `--decision <point>=off|shadow|on`).
 - `cao init`, `cao info`, `cao --version`.
 - `curl http://localhost:${CAO_API_PORT:-9889}/health`.
+- `curl "http://localhost:${CAO_API_PORT:-9889}/journal?limit=1"`.
 - The web UI's server card reads `version` from `/health`.
 
 ## How to drive it
@@ -100,6 +113,9 @@ ERROR:    Application startup failed. Exiting.
 ```
 
 Tests: `test/api/`, `test/utils/test_server_lock.py`, `test/api/test_server_lock_lifespan.py`.
+The test suite points `CAO_API_PORT` at 1 and rejects loopback connections to
+port 9889 at the socket boundary;
+`test/test_default_port_isolation.py` drives this guard without contacting a live server.
 
 ## What usually lies
 

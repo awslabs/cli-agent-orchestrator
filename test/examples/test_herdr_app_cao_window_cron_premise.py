@@ -3,7 +3,7 @@
 The window warns when the day-of-week field of a flow's schedule holds a digit, because the server's
 scheduler (APScheduler, ``CronTrigger.from_crontab``) counts days from Monday as ``0``, unlike standard
 cron: ``1-5`` is Tuesday to Saturday, and ``mon-fri`` is what the user means by weekdays
-(``examples/herdr-app-cao-window/lib/flows.js`` ``numericWeekdayWarning``; spec ``cao-window-flows``,
+(``examples/ui/herdr-app-cao-window/lib/flows.js`` ``numericWeekdayWarning``; spec ``cao-window-flows``,
 "Numeric day of week"). ``lib/flows.test.mjs`` checks what the window says; this file checks that what
 it says is still true of the installed APScheduler (3.11.3 when this was written), so an upgrade that
 changes the numbering fails here instead of leaving the warning wrong.
