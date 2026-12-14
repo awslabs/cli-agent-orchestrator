@@ -37,20 +37,30 @@ elif os.environ.get("CI"):
     settings.load_profile("ci")
 
 TEST_SHUFFLE_SEED_ENV_VAR = "CAO_TEST_SHUFFLE_SEED"
-os.environ.setdefault("CAO_API_PORT", "1")
+os.environ["CAO_API_PORT"] = "1"
+os.environ.pop("CAO_API_HOST", None)
+_default_cao_port_hits: list[tuple[Any, ...]] = []
 
 
 def _is_default_cao_connection(address: Any) -> bool:
     if not isinstance(address, tuple) or len(address) < 2:
         return False
     host, port = address[:2]
-    if port != 9889 or not isinstance(host, str):
+    if port != 9889 or not isinstance(host, (str, bytes)):
         return False
+    if isinstance(host, bytes):
+        try:
+            host = host.decode("ascii")
+        except UnicodeDecodeError:
+            return False
     if host.lower().rstrip(".") == "localhost":
         return True
     try:
-        return ipaddress.ip_address(host).is_loopback
+        address = ipaddress.ip_address(host)
+        return address.is_loopback or address.is_unspecified
     except ValueError:
+        # Unresolved aliases (ip6-localhost, localhost.localdomain, machine hostname,
+        # LAN IP) are not checked here; do not resolve hostnames in the guard.
         return False
 
 
@@ -61,6 +71,7 @@ def _block_default_cao_port():
 
     def guarded_connect(sock, address):
         if _is_default_cao_connection(address):
+            _default_cao_port_hits.append(address)
             raise AssertionError(
                 "Test isolation: do not connect to CAO's default loopback port 9889"
             )
@@ -68,6 +79,7 @@ def _block_default_cao_port():
 
     def guarded_connect_ex(sock, address):
         if _is_default_cao_connection(address):
+            _default_cao_port_hits.append(address)
             raise AssertionError(
                 "Test isolation: do not connect to CAO's default loopback port 9889"
             )
@@ -78,6 +90,23 @@ def _block_default_cao_port():
         patch.object(socket.socket, "connect_ex", guarded_connect_ex),
     ):
         yield
+
+
+@pytest.fixture(autouse=True)
+def _fail_swallowed_default_cao_port_hit(request):
+    del _default_cao_port_hits[:]
+    yield
+    if _default_cao_port_hits:
+        pytest.fail(
+            f"Test isolation: {request.node.nodeid} attempted default loopback port 9889 "
+            f"at {_default_cao_port_hits!r}"
+        )
+
+
+@pytest.fixture
+def expect_default_cao_port_hit():
+    yield
+    _default_cao_port_hits.clear()
 
 
 def _test_shuffle_seed(environ: Dict[str, str]) -> int | None:
