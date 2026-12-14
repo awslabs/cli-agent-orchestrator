@@ -37,6 +37,10 @@
   Backends without `status_generation` direct phone users to the live terminal.
   Messages when not waiting use guarded `/input`; a 409 refreshes the view.
 
+- The AG-UI session timeline assigns sequential `msg-N` IDs to messages with no
+  event or message ID. Evicting old entries cannot cause reuse of a generated
+  ID. IDs supplied by upstream events can overlap with generated IDs.
+
 ## How a user reaches it
 
 - Tap the phone bottom bar or open `#/inbox`, `#/more` or `#/new`. Cancel or a

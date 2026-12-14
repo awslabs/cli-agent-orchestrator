@@ -43,16 +43,16 @@ SIGTERM and SIGINT shut it down cleanly (exit code 0). `--port` is the only argu
 
 `make check-backend` runs these (from the example folder). `uv run`
 supplies pytest, jsonschema, ruff, black, isort and mypy. Inside the example folder the same tests
-run as `uv run --project ../.. python -m pytest tests -q`.
+run as `uv run --project ../../../../.. python -m pytest tests -q`.
 
 ```
-uv run python -m pytest examples/showcases/kiro-crew-cao-shelf/tests -q
-uv run python -m pytest examples/showcases/kiro-crew-cao-shelf/tests/test_cao_shelf_contract.py -q -k "shelf or config or health or signature or error"
-uv run python -m pytest examples/showcases/kiro-crew-cao-shelf/tests/test_cao_shelf_stop.py -q
-uv run ruff check examples/showcases/kiro-crew-cao-shelf/backend examples/showcases/kiro-crew-cao-shelf/tests
-uv run black --check examples/showcases/kiro-crew-cao-shelf/backend examples/showcases/kiro-crew-cao-shelf/tests
-uv run isort --check-only examples/showcases/kiro-crew-cao-shelf/backend examples/showcases/kiro-crew-cao-shelf/tests
-(cd examples/showcases/kiro-crew-cao-shelf && uv run mypy --strict backend)
+uv run python -m pytest examples/ui/apps/cao-shelf/kiro-crew/tests -q
+uv run python -m pytest examples/ui/apps/cao-shelf/kiro-crew/tests/test_cao_shelf_contract.py -q -k "shelf or config or health or signature or error"
+uv run python -m pytest examples/ui/apps/cao-shelf/kiro-crew/tests/test_cao_shelf_stop.py -q
+uv run ruff check examples/ui/apps/cao-shelf/kiro-crew/backend examples/ui/apps/cao-shelf/kiro-crew/tests
+uv run black --check examples/ui/apps/cao-shelf/kiro-crew/backend examples/ui/apps/cao-shelf/kiro-crew/tests
+uv run isort --check-only examples/ui/apps/cao-shelf/kiro-crew/backend examples/ui/apps/cao-shelf/kiro-crew/tests
+(cd examples/ui/apps/cao-shelf/kiro-crew && uv run mypy --strict backend)
 ```
 
 Test servers use only the loopback ports 9991 to 9995 and pick the first free one. Tests that

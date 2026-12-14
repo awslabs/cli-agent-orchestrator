@@ -83,6 +83,7 @@ READ_TIER_MUTATING = READ_TIER_MUTATING_ROUTES | {
     ("POST", "/agui/v1/stream"),
     ("POST", "/internal/memory/recall"),
     ("POST", "/internal/memory/related"),
+    ("POST", "/internal/memory/map"),
     ("POST", "/internal/memory/context"),
 }
 
