@@ -279,12 +279,12 @@ uv run pytest test/e2e/test_allowed_tools.py -v -k "NewCli" -o "addopts="
 uv run pytest test/e2e/test_supervisor_orchestration.py -v -k "NewCli" -o "addopts="
 ```
 
-**All 11 tests must pass.** A provider that fails even one test has a gap that will surface in production — either as a supervisor doing workers' jobs, messages never delivering, tool restrictions not enforced, or handoffs silently timing out. The manual `examples/assign/` flow (supervisor → 3x data analyst + 1x report generator) is a good smoke test, but it does not replace the automated suite:
+**All 11 tests must pass.** A provider that fails even one test has a gap that will surface in production — either as a supervisor doing workers' jobs, messages never delivering, tool restrictions not enforced, or handoffs silently timing out. The manual `examples/basics/assign/` flow (supervisor → 3x data analyst + 1x report generator) is a good smoke test, but it does not replace the automated suite:
 
 ```bash
-cao install examples/assign/data_analyst.md
-cao install examples/assign/report_generator.md
-cao install examples/assign/analysis_supervisor.md
+cao install examples/basics/assign/data_analyst.md
+cao install examples/basics/assign/report_generator.md
+cao install examples/basics/assign/analysis_supervisor.md
 cao launch --agents analysis_supervisor --provider new_cli --auto-approve
 ```
 Use `--provider` to target your new provider (otherwise it defaults to `kiro_cli`). Use `--auto-approve` to skip the confirmation prompt while keeping tool restrictions enforced, or `--yolo` for unrestricted access during initial debugging.

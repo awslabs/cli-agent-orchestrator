@@ -390,6 +390,21 @@ class TerminalOutputRange(BaseModel):
     data: str
 
 
+def _spawn_primitive_for_create(body: Optional["_CreateMessageBody"], default: str) -> str:
+    """The ``spawn_edges`` primitive of a create request (Data Foundation P0).
+
+    Read from the delegation shape the request already carries, never from a
+    new client field: ``delegation_kind`` marks a handoff, an ASSIGN first
+    message an assign. Anything else is ``default`` for that route.
+    """
+    if body is not None:
+        if getattr(body, "delegation_kind", None) == "handoff":
+            return "handoff"
+        if body.initial_message_orchestration_type == "assign":
+            return "assign"
+    return default
+
+
 def _check_create_delegation(
     kind: Optional[str], message: Optional[str], initial: Optional[str], initial_type: Optional[str]
 ) -> None:
@@ -578,6 +593,10 @@ class CreateSessionBody(_CreateMessageBody):
     delegation_message: Optional[str] = Field(default=None, min_length=1)
     delegation_kind: Optional[Literal["handoff"]] = None
     memory_pack: Optional[dict] = None
+    # Data Foundation P0, lineage only: the CAO_TERMINAL_ID of the shell that asked
+    # for this launch. Never a caller identity, never a ceiling key, and ignored
+    # unless it names a local terminal row (terminal_service._resolve_spawn_parent).
+    launched_from_terminal_id: Optional[str] = Field(default=None, max_length=64)
 
     @model_validator(mode="after")
     def validate_delegation(self) -> "CreateSessionBody":
@@ -5152,6 +5171,8 @@ async def create_session(
             **description_options,
             **_launch_options(launch_plan),
             caller_ceiling=body.caller_ceiling if body else None,
+            spawn_primitive=_spawn_primitive_for_create(body, "operator_launch"),
+            launched_from_terminal_id=body.launched_from_terminal_id if body else None,
             **optional_kwargs,
         )
 
@@ -5226,6 +5247,7 @@ async def create_session(
                         # primary cannot gain an unbounded supervisor-role sidecar
                         # that launches what the primary may not.
                         delegating_terminal_id=result.id,
+                        spawn_primitive="sidecar",
                     )
                 except Exception as e:
                     logger.warning(f"Failed to spawn memory_manager sidecar: {e}")
@@ -5660,6 +5682,7 @@ async def create_terminal_in_session(
             claim_id=claim_id,
             create_working_directory=create_working_directory,
             **_launch_options(launch_plan),
+            spawn_primitive=_spawn_primitive_for_create(body, "unknown"),
         )
         existing = None
         if body and body.task_id:
@@ -5918,6 +5941,7 @@ async def create_terminal_in_session_as_operator(
             use_worktree=use_worktree,
             idempotency_key=idempotency_key,
             create_working_directory=create_working_directory,
+            spawn_primitive="operator_add",
         )
     except HTTPException:
         raise
@@ -7121,6 +7145,8 @@ async def run_step(
             # id names (never from anything the script subprocess asserts). None for
             # handoff/YAML/operator callers, whose own paths carry the bound.
             delegating_terminal_id=step_delegating_terminal_id(body.env_vars),
+            # A remote handoff becomes ``remote_handoff`` in create_terminal (caller_ceiling).
+            spawn_primitive="workflow_step" if owner == WORKFLOW_STEP else "handoff",
         )
         # Success -> transition the script step RUNNING->COMPLETED (no-op for
         # non-script callers). Before building the response so a settle failure

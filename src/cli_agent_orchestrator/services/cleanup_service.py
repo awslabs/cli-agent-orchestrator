@@ -223,6 +223,13 @@ def cleanup_old_data():
         except Exception as exc:
             logger.warning("Task orphan sweep failed: %s", type(exc).__name__)
 
+    # Data Foundation P0: outside the shared try, so a failed sweep above cannot
+    # skip it (spawn_edges has no other pruner). It never raises.
+    from cli_agent_orchestrator.services import data_foundation
+
+    deleted_edges = data_foundation.prune_expired_spawn_edges()
+    logger.info(f"Deleted {deleted_edges} old spawn edges")
+
 
 # =============================================================================
 # Memory Cleanup — tiered retention
