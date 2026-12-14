@@ -1212,6 +1212,7 @@ class TestCreateInboxMessageEndpoint:
                 "sender1",
                 "abcd1234",
                 "hello",
+                orchestration_type="send_message",
             )
 
         assert len(delivery_calls) == 1
