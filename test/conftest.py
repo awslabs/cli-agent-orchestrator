@@ -57,7 +57,14 @@ def _is_default_cao_connection(address: Any) -> bool:
         return True
     try:
         address = ipaddress.ip_address(host)
-        return address.is_loopback or address.is_unspecified
+        mapped_address = getattr(address, "ipv4_mapped", None)
+        return (
+            address.is_loopback
+            or address.is_unspecified
+            or bool(
+                mapped_address and (mapped_address.is_loopback or mapped_address.is_unspecified)
+            )
+        )
     except ValueError:
         # Unresolved aliases (ip6-localhost, localhost.localdomain, machine hostname,
         # LAN IP) are not checked here; do not resolve hostnames in the guard.
@@ -107,7 +114,8 @@ def _fail_swallowed_default_cao_port_hit(request):
     if hits:
         pytest.fail(
             f"Test isolation: {request.node.nodeid} attempted default loopback port 9889 "
-            f"during test or fixture setup/teardown at {hits!r}"
+            f"during test or fixture setup/teardown at {hits!r}; "
+            "the hit may come from an earlier fixture's teardown"
         )
 
 
@@ -1131,8 +1139,9 @@ def _hermetic_cao_env(monkeypatch, tmp_path):
 
     Settings reads use a fresh per-test file while ``CAO_HOME_DIR`` stays
     unchanged, so tests see documented defaults without invalidating assertions
-    about the default home layout. Runtime env vars are removed before each test;
-    tests can still set them explicitly after fixture setup. In particular,
+    about the default home layout. Runtime identity env vars are removed before
+    each test; CAO_API_HOST is removed and CAO_API_PORT is pinned to 1, which
+    cao_server_env() forwards. Tests can still set env vars after fixture setup. In particular,
     stripping ``CAO_TERMINAL_ID`` is load-bearing for vault-recall exclusion
     tests as well as sender-id defaults.
     """
@@ -1160,10 +1169,10 @@ def _hermetic_cao_env(monkeypatch, tmp_path):
     monkeypatch.delenv("CAO_WORKFLOW_STEP_ID", raising=False)
     # cli/commands/info.py uses this for session detection
     monkeypatch.delenv("CAO_SESSION_NAME", raising=False)
-    # utils/mcp_resolution.cao_server_env() reads these directly; an inherited
-    # value (e.g. a developer's pane on a non-default port) would otherwise
-    # leak into any test asserting an exact bundled-server `env`. Tests can
-    # still set them explicitly after fixture setup.
+    # utils/mcp_resolution.cao_server_env() forwards the port pinned to 1;
+    # removing an inherited host (e.g. from a developer's pane) prevents it
+    # from leaking into exact bundled-server `env` assertions. Tests can still
+    # set these explicitly after fixture setup.
     #
     # CAO_HOME_DIR is deliberately NOT stripped here: constants.CAO_HOME_DIR is
     # resolved once at interpreter import, before this fixture ever runs, so
