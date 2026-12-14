@@ -1398,7 +1398,7 @@ class StatusMonitor:
         self._cancel_quiesce_handle(handle)
         self._cancel_quiesce_handle(capture_handle)
 
-    def reset_buffer(self, terminal_id: str) -> None:
+    def reset_buffer(self, terminal_id: str, *, keep_turn_tracking: bool = False) -> None:
         """Clear the rolling buffer + last-known status WITHOUT forgetting the
         terminal.
 
@@ -1406,18 +1406,27 @@ class StatusMonitor:
         ``terminal_id`` (e.g. Kiro's TUI -> ``--legacy-ui`` fallback). Without
         this, the retry re-derives status from a buffer still full of stale bytes
         from the failed first attempt and can spuriously time out.
+
+        ``keep_turn_tracking=True`` is for an on-demand re-attach of a terminal
+        whose agent keeps running (#663): only what describes the old screen is
+        dropped. The output, status and capture generations stay monotonic and
+        the markers of an in-flight input survive, so a waiter that sampled a
+        boundary before the re-attach (inbox submit confirmation,
+        ``started_on_last_input``, ``cao session send --wait``) keeps comparing
+        against the same counters instead of seeing them rewind to 0.
         """
         with self._lock:
             self._buffers[terminal_id] = ""
             self._last_status.pop(terminal_id, None)
-            self._processing_generation.pop(terminal_id, None)
-            self._waiting_generation.pop(terminal_id, None)
-            self._allow_processing_revert.pop(terminal_id, None)
             self._midburst_probe_at.pop(terminal_id, None)
-            self._dispatch_generation.pop(terminal_id, None)
-            self._dispatch_output_generation.pop(terminal_id, None)
-            self._input_sent_at.pop(terminal_id, None)
-            self._native_activity_at.pop(terminal_id, None)
+            if not keep_turn_tracking:
+                self._processing_generation.pop(terminal_id, None)
+                self._waiting_generation.pop(terminal_id, None)
+                self._allow_processing_revert.pop(terminal_id, None)
+                self._dispatch_generation.pop(terminal_id, None)
+                self._dispatch_output_generation.pop(terminal_id, None)
+                self._input_sent_at.pop(terminal_id, None)
+                self._native_activity_at.pop(terminal_id, None)
             # Drop the rendered screen too so the relaunched CLI mode is
             # detected against a fresh viewport, not the failed attempt's.
             self._screens.pop(terminal_id, None)
@@ -1427,9 +1436,10 @@ class StatusMonitor:
             self._buffer_changed_at.pop(terminal_id, None)
             self._pending_stale_capture.pop(terminal_id, None)
             self._confirmed_stale_capture_commit.pop(terminal_id, None)
-            self._capture_generation.pop(terminal_id, None)
-            self._output_generation.pop(terminal_id, None)
-            self._status_generation.pop(terminal_id, None)
+            if not keep_turn_tracking:
+                self._capture_generation.pop(terminal_id, None)
+                self._output_generation.pop(terminal_id, None)
+                self._status_generation.pop(terminal_id, None)
             self._idle_from_completed.pop(terminal_id, None)
             handle = self._quiesce_handle.pop(terminal_id, None)
             capture_handle = self._stale_capture_handle.pop(terminal_id, None)

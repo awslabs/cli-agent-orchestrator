@@ -1021,8 +1021,22 @@ class TestPrimeStatusFromPane:
         assert ts._prime_status_from_pane("term-1", "cao-s", "win-1") is False
         publish.assert_not_called()
 
-    def test_replayed_idle_prompt_moves_unknown_survivor_to_idle(self):
-        """The replay reaches the real detector: an idle survivor stops being UNKNOWN."""
+    def test_replayed_idle_prompt_moves_unknown_survivor_to_idle(self, monkeypatch):
+        """The prime's own publish reaches the real detector: an idle survivor leaves UNKNOWN.
+
+        Runs ``_prime_status_from_pane`` against a fake viewport and hands each
+        payload it publishes to a real StatusMonitor exactly as
+        ``StatusMonitor.run`` does (topic -> terminal id, ``data["data"]``).
+        """
+        from cli_agent_orchestrator.utils.event import terminal_id_from_topic
+
+        backend = MagicMock()
+        backend.get_history.return_value = "agent ready\n❯ "
+        monkeypatch.setattr(ts, "get_backend", lambda: backend)
+        published: list[tuple[str, dict]] = []
+        monkeypatch.setattr(
+            bus, "publish", lambda topic, payload: published.append((topic, payload))
+        )
         monitor = StatusMonitor()
         provider = MagicMock()
         provider.supports_screen_detection = False
@@ -1038,7 +1052,11 @@ class TestPrimeStatusFromPane:
         ):
             fake_pm.get_provider.return_value = provider
             assert monitor.get_status("term-1") == TerminalStatus.UNKNOWN
-            monitor._process_chunk("term-1", "agent ready\r\n❯ ")
+            assert ts._prime_status_from_pane("term-1", "cao-s", "win-1") is True
+            assert len(published) == 1
+            topic, payload = published[0]
+            assert topic == "terminal.term-1.output"
+            monitor._process_chunk(terminal_id_from_topic(topic), payload["data"])
             assert monitor.get_status("term-1") == TerminalStatus.IDLE
 
 
@@ -1076,7 +1094,10 @@ class TestOnDemandReattach:
         monkeypatch.setattr(ts, "fifo_manager", fake_fifo)
         self.fifo = fake_fifo
         fake_sm = MagicMock()
-        fake_sm.reset_buffer.side_effect = lambda tid: events.append(("reset_buffer", tid))
+        fake_sm.reset_buffer.side_effect = lambda tid, **kw: events.append(
+            ("reset_buffer", tid, kw)
+        )
+        fake_sm.started_on_last_input.return_value = True
         fake_sm.seed_from_viewport.side_effect = lambda *a: events.append(("seed",) + a)
         monkeypatch.setattr(ts, "status_monitor", fake_sm)
         monkeypatch.setattr(
@@ -1108,7 +1129,7 @@ class TestOnDemandReattach:
         }
         assert self.events == [
             ("stop_reader", "term-1"),
-            ("reset_buffer", "term-1"),
+            ("reset_buffer", "term-1", {"keep_turn_tracking": True}),
             ("attach", "term-1", "cao-s", "win-1", True),
             ("seed", "term-1", "cao-s", "win-1"),
             ("prime", "term-1", "cao-s", "win-1"),
@@ -1225,6 +1246,55 @@ class TestOnDemandReattach:
             ts.reattach_terminal("term-kept")
         backend.cleanup_terminal_exact.assert_not_called()
 
+    def test_window_not_addressable_by_name_is_refused_before_teardown(self, monkeypatch):
+        """F7: the id sits on a window under another name; nothing is torn down."""
+        backend = _identity_backend(TerminalCleanupOutcome.STILL_PRESENT)
+        backend.get_history.side_effect = ValueError("Window 'win-1' not found in session 'cao-s'")
+        monkeypatch.setattr(ts, "get_backend", lambda: backend)
+
+        with pytest.raises(ts.TerminalReattachError, match="cannot be addressed by name"):
+            ts.reattach_terminal("term-1")
+        assert self.events == []
+
+    def test_unreadable_listing_during_adopt_is_a_reattach_error(self, monkeypatch):
+        """F3: a TmuxLookupError (a RuntimeError) from adopt is a 409 refusal, not a 500."""
+        from cli_agent_orchestrator.clients.tmux import TmuxLookupError
+
+        backend = _identity_backend(TerminalCleanupOutcome.UNKNOWN)
+        backend.adopt_terminal_window.side_effect = TmuxLookupError("list-windows unreadable")
+        monkeypatch.setattr(ts, "get_backend", lambda: backend)
+
+        with pytest.raises(ts.TerminalReattachError, match="list-windows unreadable"):
+            ts.reattach_terminal("term-1", adopt=True)
+        assert self.events == []
+
+    def test_window_gone_during_attach_is_a_reattach_error(self, monkeypatch):
+        """F3: a window that vanishes mid-attach is a conflict, not an unknown terminal."""
+        backend = _identity_backend(TerminalCleanupOutcome.STILL_PRESENT)
+        monkeypatch.setattr(ts, "get_backend", lambda: backend)
+
+        def vanish(*args, **kwargs):
+            raise ValueError("Window 'win-1' not found in session 'cao-s'")
+
+        monkeypatch.setattr(ts, "attach_output_pipeline", vanish)
+
+        with pytest.raises(ts.TerminalReattachError, match="re-attach of term-1 failed"):
+            ts.reattach_terminal("term-1")
+        assert not any(e[0] in ("seed", "prime") for e in self.events)
+
+    def test_in_flight_turn_is_not_primed_from_the_old_screen(self, monkeypatch):
+        """F6: an input with no work shown yet is not primed from the current viewport."""
+        backend = _identity_backend(TerminalCleanupOutcome.STILL_PRESENT)
+        monkeypatch.setattr(ts, "get_backend", lambda: backend)
+        self_sm = ts.status_monitor
+        self_sm.started_on_last_input.return_value = False
+
+        result = ts.reattach_terminal("term-1")
+
+        assert result["primed"] is False
+        assert ("attach", "term-1", "cao-s", "win-1", True) in self.events
+        assert not any(e[0] == "prime" for e in self.events)
+
     def test_reader_that_does_not_stop_blocks_the_attach(self, monkeypatch):
         backend = _identity_backend(TerminalCleanupOutcome.STILL_PRESENT)
         monkeypatch.setattr(ts, "get_backend", lambda: backend)
@@ -1340,6 +1410,55 @@ class TestRealTmuxAdoptAndReattach:
             )
             with pytest.raises(ValueError, match="a pane of 'panewin' already carries"):
                 client.adopt_terminal_window("term-other", sess, "panewin")
+            # spawn_mode=pane: the name is a pane mark, not a window name.
+            subprocess.run(tmux + ["split-window", "-d", "-t", f"{sess}:other"], check=True)
+            subprocess.run(
+                tmux + ["set-option", "-p", "-t", f"{sess}:other.1", "@cao_terminal", "pane-term"],
+                check=True,
+            )
+            with pytest.raises(ValueError, match="pane-spawned terminal"):
+                client.adopt_terminal_window("term-pane-new", sess, "pane-term")
         finally:
             fresh_fifo.stop_reader(tid)
             subprocess.run(tmux + ["kill-server"], capture_output=True)
+
+
+class TestResetBufferKeepsTurnTracking:
+    """F5: an on-demand re-attach must not rewind the counters waiters compare against."""
+
+    def _monitor(self):
+        monitor = StatusMonitor()
+        provider = MagicMock()
+        provider.supports_screen_detection = False
+        provider.get_status.return_value = TerminalStatus.UNKNOWN
+        return monitor, provider
+
+    def test_keep_turn_tracking_preserves_generations_and_dispatch_markers(self):
+        monitor, provider = self._monitor()
+        backend = MagicMock()
+        backend.supports_event_inbox.return_value = False
+        with (
+            patch("cli_agent_orchestrator.services.status_monitor.provider_manager") as fake_pm,
+            patch(
+                "cli_agent_orchestrator.services.status_monitor.get_server_settings",
+                return_value={"state_buffer_max": 8192},
+            ),
+            patch("cli_agent_orchestrator.backends.registry.get_backend", return_value=backend),
+        ):
+            fake_pm.get_provider.return_value = provider
+            for _ in range(3):
+                monitor._process_chunk("term-1", "output\r\n")
+            monitor.notify_input_sent("term-1")
+            before = monitor._output_generation["term-1"]
+            assert monitor.started_on_last_input("term-1") is False
+
+            monitor.reset_buffer("term-1", keep_turn_tracking=True)
+
+            assert monitor._buffers["term-1"] == ""
+            assert monitor._output_generation["term-1"] == before
+            # The in-flight input is still tracked: no work shown yet.
+            assert monitor.started_on_last_input("term-1") is False
+
+            monitor.reset_buffer("term-1")
+            assert "term-1" not in monitor._output_generation
+            assert monitor.started_on_last_input("term-1") is True

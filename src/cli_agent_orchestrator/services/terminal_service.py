@@ -4946,7 +4946,10 @@ def reattach_terminal(terminal_id: str, *, adopt: bool = False) -> Dict[str, Any
                 )
             try:
                 backend.adopt_terminal_window(terminal_id, session_name, window_name)
-            except (ValueError, NotImplementedError) as exc:
+            except (ValueError, RuntimeError) as exc:
+                # RuntimeError covers NotImplementedError (a backend without
+                # adoption) and TmuxLookupError (a listing that could not be
+                # read): both are refusals, not an unknown terminal or a 500.
                 raise TerminalReattachError(f"cannot adopt window for {terminal_id}: {exc}")
             exact = backend.cleanup_terminal_exact(
                 terminal_id, session_name, window_name, close=False
@@ -4958,6 +4961,23 @@ def reattach_terminal(terminal_id: str, *, adopt: bool = False) -> Dict[str, Any
                 )
             adopted = True
 
+        # The identity scan accepts the id on a window of any name, but the
+        # attach below addresses the pane by the row's window name. Prove that
+        # name still resolves BEFORE tearing anything down, so a renamed window
+        # is refused with the terminal's reader and status left intact.
+        try:
+            backend.get_history(session_name, window_name, visible_only=True)
+        except (ValueError, RuntimeError) as exc:
+            raise TerminalReattachError(
+                f"window {session_name}:{window_name} of {terminal_id} cannot be "
+                f"addressed by name: {exc}"
+            )
+
+        # A turn that was dispatched but has shown no work yet must not be
+        # primed from the current screen: it may still show the previous
+        # turn's answer, which would read as this turn's completion.
+        turn_pending = not status_monitor.started_on_last_input(terminal_id)
+
         # Replace whatever this process holds for the terminal: a reader left
         # from the window the operator replaced would make the attach below a
         # no-op, and its status buffer describes a screen that no longer exists.
@@ -4965,11 +4985,23 @@ def reattach_terminal(terminal_id: str, *, adopt: bool = False) -> Dict[str, Any
             raise TerminalReattachError(
                 f"the previous FIFO reader for {terminal_id} did not stop; retry"
             )
-        status_monitor.reset_buffer(terminal_id)
-        attach_output_pipeline(terminal_id, session_name, window_name, replace_existing=True)
+        status_monitor.reset_buffer(terminal_id, keep_turn_tracking=True)
+        try:
+            attach_output_pipeline(terminal_id, session_name, window_name, replace_existing=True)
+        except (ValueError, RuntimeError) as exc:
+            # The window vanished (or tmux could not be read) between the
+            # checks above and the attach: a conflict, not an unknown terminal.
+            raise TerminalReattachError(f"re-attach of {terminal_id} failed: {exc}")
 
     status_monitor.seed_from_viewport(terminal_id, session_name, window_name)
-    primed = _prime_status_from_pane(terminal_id, session_name, window_name)
+    primed = False
+    if turn_pending:
+        logger.info(
+            "Not priming %s from its viewport: its last input has shown no work yet",
+            terminal_id,
+        )
+    else:
+        primed = _prime_status_from_pane(terminal_id, session_name, window_name)
     logger.info(
         "Re-attached output pipeline for terminal %s (%s:%s, adopted=%s, primed=%s)",
         terminal_id,

@@ -234,6 +234,9 @@ See [Skills](skills.md) for discovery, installation, and catalog behavior.
   without restarting the server, for a window whose pipe is gone, e.g. one an
   operator recreated by hand. A window with no `@cao_terminal_id` stamp is
   refused (409) unless `?adopt=true`, which stamps this terminal's id on it.
+  Adoption works for window-spawned terminals only; a `spawn_mode=pane`
+  terminal is refused (409). A refused re-attach leaves the terminal's reader
+  and status as they were. 404 means no terminal has that id.
   The server runs the same re-attach for every surviving stamped window at startup.
 - Terminal responses carry `identity_verified`, whether a `kiro_cli` terminal's
   identity check has passed: `false` until it has (CAO refuses input to it

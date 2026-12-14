@@ -2674,11 +2674,14 @@ class TmuxClient:
         (an explicit operator request); this only refuses what is provably
         wrong.
 
+        Only window-spawned terminals can be adopted: a ``spawn_mode=pane``
+        terminal's name is a pane mark, and that case is refused.
+
         Raises:
             ValueError: The session is gone, the name resolves to no window or
-                to several, the window or one of its panes already carries a
-                different terminal id, or some object already carries
-                ``terminal_id``.
+                to several, the name is a pane-spawned terminal's mark, the
+                window or one of its panes already carries a different terminal
+                id, or some object already carries ``terminal_id``.
             TmuxLookupError: A listing could not be read.
         """
         if not terminal_id:
@@ -2694,6 +2697,13 @@ class TmuxClient:
             f"list-windows for adopting '{window_name}'",
             lambda: [w for w in session.windows if w.name == window_name],
         )
+        if not windows and self._find_marked_pane(session, session_name, window_name):
+            # spawn_mode=pane: the row's name is a pane mark, not a window
+            # name, and adopting a pane is not supported.
+            raise ValueError(
+                f"'{window_name}' in '{session_name}' is a pane-spawned terminal; "
+                "adopt supports window-spawned terminals only"
+            )
         if len(windows) != 1:
             raise ValueError(
                 f"expected exactly one window named '{window_name}' in '{session_name}', "
