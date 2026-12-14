@@ -8,11 +8,11 @@ from typing import Any, Optional
 from cli_agent_orchestrator.services import memory_service
 
 AUDIENCES = {
-    "global": "every agent in every project",
-    "project": "agents in this project",
-    "session": "agents in this session",
-    "agent": "agents with this role",
-    "federated": "agents in every project on this machine",
+    "global": "agents across projects via recall; eligible for startup injection",
+    "project": "agents in this project via recall; eligible for startup injection",
+    "session": "agents in this session via recall; eligible for startup injection",
+    "agent": "agents with this profile via recall; not ordinarily auto-injected",
+    "federated": "agents across projects on this machine via recall; not auto-injected",
 }
 
 _ISSUE_REFERENCE = re.compile(r"\b(?:PR|issue|pull request)\s*#?\d+\b", re.IGNORECASE)
@@ -59,11 +59,12 @@ def store_scope_feedback(
     audience = AUDIENCES.get(scope)
     if audience is None:
         return {}
-    feedback = {"reach": f"{scope}: shown to {audience}"}
+    feedback = {"reach": f"{scope}: available to {audience}"}
     if scope == "global" and _looks_project_specific(content, terminal_context):
         feedback["hint"] = (
-            "This looks specific to the current project. Store the same note there instead: "
+            "This looks specific to the current project. Move it: "
             f"memory_store(content=original_content, scope='project', key={key!r}, "
-            f"memory_type={memory_type!r}, tags={tags!r})"
+            f"memory_type={memory_type!r}, tags={tags!r}); "
+            f"after success, memory_forget(key={key!r}, scope='global')"
         )
     return feedback

@@ -27,7 +27,7 @@ Every memory has a **scope** (where it applies) and a **type** (what kind of fac
 |-------|-----------|---------|
 | `project` (default) | Agents in this project | Conventions, architecture, build rules for one repository |
 | `global` | Every agent in every project | Things true for you in every project: preferences, standing rules, machine facts |
-| `federated` | Agents in every project on this machine | Reusable, repo-independent lessons worth sharing across all your work (rejects credentials) |
+| `federated` | Agents across projects on this machine via recall (not auto-injected) | Reusable, repo-independent lessons worth sharing across all your work (rejects credentials) |
 | `session` | Agents in this session | Short-lived task context |
 | `agent` | Agents with this role | Role-specific working notes |
 
@@ -62,10 +62,12 @@ authored-link edge production.
 A `memory_store` result may report same-key replacement in append mode when enabled.
 Use its version-pinned `memory_restore(key=..., scope=..., version=...)` hint.
 With `memory.store_scope_feedback.enabled` on, a successful result also reports
-`reach` (the scope and its audience). A global write that looks specific to the
-current repository additionally reports a `hint` with a one-line project-store
-call. Copy the original content into that call; after confirming the new note,
-forget the old global copy. The hint is advisory and never blocks the write.
+`reach` (the scope and who can recall it; startup injection selects eligible
+notes, not every stored note). A global write that looks specific to the current
+repository additionally reports a `hint` with a two-call move on one line:
+`memory_store` in `project`, then `memory_forget` in `global` only if the store
+succeeds. Use the original content and the resolved key in the hint. It is
+advisory and never blocks the write.
 
 ## Store — save anything worth remembering, immediately
 
@@ -94,7 +96,8 @@ Same `key` + `scope` upserts (updates in place) rather than duplicating.
 
 When a lesson is durable **and not specific to this repo** — a reusable library gotcha, a
 debugging trick, a tooling preference that holds everywhere — store it with
-`scope="federated"` so it follows you into every project on this machine, not just this one.
+`scope="federated"` so agents can recall it across projects on this machine;
+federated memories are not auto-injected.
 
 ```
 memory_store(

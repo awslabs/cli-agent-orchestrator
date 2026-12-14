@@ -193,23 +193,26 @@ source of "where did my memory go?" questions.
 
 Scope controls where a memory is stored and who can read it back.
 
-Choose a scope by **who should see the note**. `global` means the fact is true for
+Choose a scope by **who can recall the note**. `global` means the fact is true for
 you in every project (such as a preference, standing rule or machine fact).
 Facts about one repository — including its issues, PRs and paths — belong in
 `project`, the default. Use `session` for this session and `agent` for this
-role; `federated` is a machine-wide tier for reusable, non-secret lessons.
+agent profile; `federated` is a machine-wide tier for reusable, non-secret
+lessons available by recall across projects, but not auto-injected. The scope
+controls eligibility, not a promise to inject every stored note.
 Do not promote a repository fact to global just because its project id is
 uncertain.
 
 When `memory.store_scope_feedback.enabled` is `true` (default `false`), the
 successful MCP `memory_store` reply includes a `reach` line such as
-`global: shown to every agent in every project`. If a global note looks tied
-to the caller's repository, the reply also includes a non-blocking `hint`
-with a one-line `memory_store(content=original_content, scope='project', ...)`
-call. Substitute the original note for `original_content`, confirm the new
-note, and only then remove the global copy. The heuristic looks for the
-repository name, checkout path or a PR/issue reference; ambiguous references
-can cause false positives. With the setting off, the reply is unchanged.
+`global: available to agents across projects via recall; eligible for startup injection`.
+If a global note looks tied to the caller's repository, the reply includes a
+non-blocking `hint` with a two-call move on one line: store the original content
+in `project` using the resolved key, then call `memory_forget` for that key in
+`global` **only after the project store succeeds**. The hint uses the actual key
+from the reply, including generated keys. The heuristic looks for the repository
+name, checkout path or a PR/issue reference; ambiguous references can cause
+false positives. With the setting off, the reply is unchanged.
 
 | Scope | Storage location | scope_id | Use when |
 |---|---|---|---|

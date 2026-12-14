@@ -1,12 +1,18 @@
 """Store feedback must be optional and must not change the existing response."""
 
+import ast
 import asyncio
 from types import SimpleNamespace
 
 import pytest
 
 from cli_agent_orchestrator.mcp_server import server
-from cli_agent_orchestrator.services import memory_service, settings_service
+from cli_agent_orchestrator.services import (
+    audit_log,
+    memory_gateway,
+    memory_service,
+    settings_service,
+)
 
 
 @pytest.fixture
@@ -48,16 +54,16 @@ def store(content, *, scope="global", key="note", memory_type="project", tags=No
 @pytest.mark.parametrize(
     ("scope", "audience"),
     [
-        ("global", "every agent in every project"),
-        ("project", "agents in this project"),
-        ("session", "agents in this session"),
-        ("agent", "agents with this role"),
-        ("federated", "agents in every project on this machine"),
+        ("global", "agents across projects via recall; eligible for startup injection"),
+        ("project", "agents in this project via recall; eligible for startup injection"),
+        ("session", "agents in this session via recall; eligible for startup injection"),
+        ("agent", "agents with this profile via recall; not ordinarily auto-injected"),
+        ("federated", "agents across projects on this machine via recall; not auto-injected"),
     ],
 )
 def test_reach_for_every_scope(stored, scope, audience):
     result = store("Always use clear names.", scope=scope)
-    assert result["reach"] == f"{scope}: shown to {audience}"
+    assert result["reach"] == f"{scope}: available to {audience}"
     assert "hint" not in result
 
 
@@ -71,12 +77,64 @@ def test_reach_for_every_scope(stored, scope, audience):
 )
 def test_global_project_specific_note_suggests_one_line_move(stored, content):
     result = store(content.format(**stored), key="build-rules", tags="build,testing")
-    assert result["reach"] == "global: shown to every agent in every project"
+    assert result["reach"] == (
+        "global: available to agents across projects via recall; eligible for startup injection"
+    )
     assert "scope='project'" in result["hint"]
     assert "key='build-rules'" in result["hint"]
     assert "memory_type='project'" in result["hint"]
     assert "tags='build,testing'" in result["hint"]
     assert "content=original_content" in result["hint"]
+    assert "; after success, memory_forget(key='build-rules', scope='global')" in result["hint"]
+
+
+def test_following_hint_moves_note_to_project_without_leaving_global_copy(
+    tmp_path, isolated_memory_db, monkeypatch
+):
+    caller = {"cwd": str(tmp_path / "widgets-api"), "session_name": "work"}
+    monkeypatch.setattr(server, "_get_terminal_context_from_env", lambda: caller)
+    monkeypatch.setattr(memory_service, "MEMORY_BASE_DIR", tmp_path / "memory")
+    monkeypatch.setattr(audit_log, "MEMORY_BASE_DIR", tmp_path / "audit")
+    monkeypatch.setattr(memory_gateway, "remote_memory_url", lambda: None)
+    monkeypatch.setattr(settings_service, "is_memory_enabled", lambda: True)
+    monkeypatch.setattr(settings_service, "is_memory_store_scope_feedback_enabled", lambda: True)
+    monkeypatch.setattr(memory_service, "_git_remote_identity", lambda cwd: None)
+
+    original_content = "widgets-api requires a release smoke test."
+    global_result = store(original_content, key=None)
+    assert global_result["success"] is True
+    hint = global_result["hint"]
+    project_call, forget_call = hint.split("Move it: ", 1)[1].split("; after success, ")
+
+    def follow(call):
+        expression = ast.parse(call, mode="eval").body
+        arguments = {
+            keyword.arg: (
+                original_content
+                if isinstance(keyword.value, ast.Name) and keyword.value.id == "original_content"
+                else ast.literal_eval(keyword.value)
+            )
+            for keyword in expression.keywords
+        }
+        return asyncio.run(getattr(server, expression.func.id)(**arguments))
+
+    project_result = follow(project_call)
+    assert project_result["success"] is True
+    forgotten_result = follow(forget_call)
+    assert forgotten_result["success"] is True
+    assert forgotten_result["deleted"] is True
+
+    global_memories = asyncio.run(
+        server.memory_recall(query=None, scope="global", memory_type=None, limit=10, sort_by=None)
+    )
+    project_memories = asyncio.run(
+        server.memory_recall(query=None, scope="project", memory_type=None, limit=10, sort_by=None)
+    )
+    assert global_memories["success"] is True, global_memories
+    assert project_memories["success"] is True, project_memories
+    assert not global_memories["memories"]
+    assert len(project_memories["memories"]) == 1
+    assert project_memories["memories"][0]["key"] == global_result["key"]
 
 
 @pytest.mark.parametrize(
@@ -101,7 +159,9 @@ def test_disabled_feedback_preserves_exact_result(stored, monkeypatch):
 def test_no_context_cannot_guess_a_project(monkeypatch, stored):
     monkeypatch.setattr(server, "_get_terminal_context_from_env", lambda: None)
     result = store("widgets-api PR #142 is ready.")
-    assert result["reach"] == "global: shown to every agent in every project"
+    assert result["reach"] == (
+        "global: available to agents across projects via recall; eligible for startup injection"
+    )
     assert "hint" not in result
 
 

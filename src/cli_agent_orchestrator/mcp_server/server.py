@@ -1979,7 +1979,7 @@ async def memory_store(
         default="project",
         description=(
             'Memory scope: "global", "project", "session", "agent", or '
-            '"federated" (machine-wide shared tier; rejects credentials)'
+            '"federated" (cross-project recall, not auto-injected; rejects credentials)'
         ),
     ),
     memory_type: str = Field(
@@ -2004,10 +2004,12 @@ async def memory_store(
     Use this to persist facts, decisions, user preferences, and project conventions
     that should be available across agent sessions.
 
-    Choose scope by who should see the note: global is for facts true for you in
-    every project (preferences, standing rules, machine facts); project (the
-    default) is for anything about one repository. Session is for this session,
-    agent for this role, and federated for reusable machine-wide lessons.
+    Choose scope by who can recall the note: global is for facts true across
+    projects (preferences, standing rules, machine facts); project (the default)
+    is for one repository. Session is for this session, agent for this agent
+    profile, and federated for non-secret lessons recallable across projects on
+    this machine (not auto-injected). Startup injection selects eligible notes
+    from session, project and global; it does not show every stored note.
     """
     from cli_agent_orchestrator.services.memory_gateway import remote_memory_url, store_memory
     from cli_agent_orchestrator.services.memory_service import MemoryService
