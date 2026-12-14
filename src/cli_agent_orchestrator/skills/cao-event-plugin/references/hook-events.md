@@ -101,7 +101,7 @@ Use cases: per-agent cleanup, alerting on abnormal terminal exit (when combined 
 | `post_send_message` | `PostSendMessageEvent` | `sender`, `receiver`, `message`, `orchestration_type` |
 | `post_create_session` | `PostCreateSessionEvent` | `session_name` |
 | `post_kill_session` | `PostKillSessionEvent` | `session_name` |
-| `post_create_terminal` | `PostCreateTerminalEvent` | `terminal_id`, `agent_name`, `provider` |
+| `post_create_terminal` | `PostCreateTerminalEvent` | `terminal_id`, `agent_name`, `provider`, `frozen_memory_only` |
 | `post_kill_terminal` | `PostKillTerminalEvent` | `terminal_id`, `agent_name` |
 
 ## Not yet supported

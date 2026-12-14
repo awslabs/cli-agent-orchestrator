@@ -351,6 +351,30 @@ class TestForgetNonexistentKey:
         assert result.action == "absent"
 
 
+class TestGetContextSessionScope:
+    def test_excludes_session_only_when_requested(self, tmp_path: Path):
+        svc = MemoryService(base_dir=tmp_path)
+        ctx = _make_terminal_context(cwd=str(tmp_path / "project"))
+        for scope, key, content in (
+            ("session", "session-admission", "Session admission detail"),
+            ("global", "global-admission", "Global admission detail"),
+        ):
+            _run(
+                svc.store(
+                    content=content,
+                    scope=scope,
+                    memory_type="reference",
+                    key=key,
+                    terminal_context=ctx,
+                )
+            )
+
+        admission_context = svc.get_memory_context(ctx, include_session_scope=False)
+        assert "Session admission detail" not in admission_context
+        assert "Global admission detail" in admission_context
+        assert "Session admission detail" in svc.get_memory_context(ctx)
+
+
 class TestGetContextRespectsBudget:
     """U8.1: 20 memories → block under budget limit (SC-10)."""
 
