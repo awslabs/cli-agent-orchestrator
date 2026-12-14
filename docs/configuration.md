@@ -6,7 +6,7 @@ CAO stores user configuration in a single file, `~/.aws/cli-agent-orchestrator/s
 CLI flag  >  CAO_* environment variable  >  settings.json  >  built-in default
 ```
 
-`ConfigService` (`services/config_service.py`) is the single reader/writer behind this precedence chain. `agents`, `skills`, `server`, `memory`, `terminal`, and `apps` are fully wired: setting any of their keys in `settings.json` (or the mapped `CAO_*` env var) has a real runtime effect. `network` and `auth` are schema-only for now — see the "env-var only" callouts in those sections below and in the env-var reference.
+`ConfigService` (`services/config_service.py`) is the single reader/writer behind this precedence chain. `agents`, `skills`, `server`, `memory`, `terminal`, `apps`, and `data_foundation` are fully wired: setting any of their keys in `settings.json` (or the mapped `CAO_*` env var) has a real runtime effect. `network` and `auth` are schema-only for now — see the "env-var only" callouts in those sections below and in the env-var reference.
 
 > `.env` file handling (`utils/env.py`, forwarded provider env vars) is a separate, out-of-scope surface — unaffected by this doc.
 
@@ -125,6 +125,9 @@ re-enable events to resume pruning previously recorded rows. See [event-store.md
   "model_tiers": {},
   "kiro": {
     "v3_allow_unverified_versions": false
+  },
+  "data_foundation": {
+    "spawn_edges": {"retention_days": 90}
   }
 }
 ```
@@ -253,6 +256,8 @@ Timeouts and buffer sizes used by the CAO runtime. All values have safe defaults
 | `ranking.default_sort` | `"recency"` | Default query recall ranking: `recency` preserves hybrid recall, while `bm25` opts into BM25-first results. No-query listings remain recency ordered. Nested under `memory.ranking`. |
 | `relationships.content_links` | `false` | Opt into parsing same-scope `[[wikilinks]]` and authored `## See Also` links into active `content_link` relationships during store and repair. Env override: `CAO_MEMORY_RELATIONSHIPS_CONTENT_LINKS`. Missing/cross-scope targets remain unlinked and lint-visible. Disabling affects future production only: `memory_related` still shows existing human, compiler, and content-link edges. |
 | `supersede.auto` | `false` | Opt into version-pinned same-key replacement reports in append mode; links never supersede. Env override: `CAO_MEMORY_SUPERSEDE_AUTO`. See [Automatic supersede and undo](memory.md#automatic-supersede-and-undo). |
+| `entities.enabled` | `false` | Opt into a native-note entity map and the `memory_map` MCP tool. Env override: `CAO_MEMORY_ENTITIES_ENABLED`. Restart the MCP server after changing this switch. See [Entity map](memory.md#memory_map-opt-in). |
+| `entities.aliases` | `{}` | Same-kind entity-ID aliases (for example, `{"host:workstation": "host:machine"}`); edit in `settings.json` and run `cao memory repair --apply` after changing aliases. |
 | `non_accessing_inspection` | `true` | CLI list/show and HTTP GET memory views skip access counters when on. MCP recall still counts; internal recall defaults to counting but accepts `record_access=false`. Env override: `CAO_MEMORY_NON_ACCESSING_INSPECTION`; read errors leave non-accessing inspection on. |
 | `explain_enabled` | `true` | On-demand `cao memory list --query Q --explain` diagnostic. Env override: `CAO_MEMORY_EXPLAIN_ENABLED` (env > file > default). Does not alter recall defaults or gate `sort_by="relevance"`. |
 | `flush_threshold` | `0.85` | Context-usage fraction that triggers a memory flush. |
@@ -503,6 +508,16 @@ Default-off. See [../src/cli_agent_orchestrator/ext_apps/apps.py](../src/cli_age
 | `enabled` | `false` | Enables the MCP Apps surface (dashboard/agent/event-stream views + app tools + topology widget). |
 | `static_dir` | `null` | Override for the built `apps_static/` directory (packaged/dev-tree locations are tried automatically otherwise). |
 
+### Data Foundation (`data_foundation`)
+
+Lineage ([design](design/data-foundation-p0.md)). Lifecycle events are the `events` block above ([event-store.md](event-store.md)).
+
+| Setting | Default | Description |
+|---------|---------|--------------|
+| `spawn_edges.retention_days` | `90` | Days, counted from when a launch started, that its lineage row is kept once the launch has ended. `0` keeps them forever. A live launch keeps its row whatever its age, so a launch that ran longer than the window loses its row at the first prune after it ends. Pruned at startup. |
+
+`spawn_edges` rows are written on every launch. No setting turns them off. They hold ids, the spawn primitive, the parent or root reason and trace ids, never message content.
+
 ### Network (`network`) — env-var only
 
 > **`network.*` keys in `settings.json` are schema-only and have no runtime effect yet.** `constants.py` builds `CORS_ORIGINS` / `ALLOWED_HOSTS` / `WS_ALLOWED_CLIENTS` as module-level lists at import time, and Starlette's CORS/TrustedHost middleware are instantiated once at server startup holding a reference to those exact list objects (`add_local_cors_origins` depends on this reference semantics). Only the `CAO_ALLOWED_HOSTS` / `CAO_CORS_ORIGINS` / `CAO_WS_ALLOWED_CLIENTS` / `CAO_WS_ALLOWED_ORIGINS` / `CAO_FORWARDED_ALLOW_IPS` env vars are read — directly in `constants.py`, not through `ConfigService`. Routing these through the unified config would require either a live-invalidation path for the middleware's list references or restructuring how the middleware is wired; both are out of scope for this PR.
@@ -572,10 +587,12 @@ Every `CAO_*` variable below maps 1:1 to a `settings.json` key and is resolved t
 | `CAO_TERMINAL_PANE_LAYOUT` | `terminal.pane_layout` | str |
 | `CAO_MCP_APPS_ENABLED` | `apps.enabled` | bool |
 | `CAO_MCP_APPS_STATIC_DIR` | `apps.static_dir` | str |
+| `CAO_SPAWN_EDGES_RETENTION_DAYS` | `data_foundation.spawn_edges.retention_days` | int (default 90, `0` = forever) |
 | `CAO_LOG_LEVEL` | `logging.level` | str |
 | `CAO_MEMORY_ENABLED` | `memory.enabled` | bool |
 | `CAO_MEMORY_LIFECYCLE_ENABLED` | `memory.lifecycle.enabled` | bool |
 | `CAO_MEMORY_SUPERSEDE_AUTO` | `memory.supersede.auto` | bool |
+| `CAO_MEMORY_ENTITIES_ENABLED` | `memory.entities.enabled` | bool |
 | `CAO_MEMORY_RELATIONSHIPS_CONTENT_LINKS` | `memory.relationships.content_links` | bool |
 | `CAO_MEMORY_NON_ACCESSING_INSPECTION` | `memory.non_accessing_inspection` | bool |
 | `CAO_MEMORY_EXPLAIN_ENABLED` | `memory.explain_enabled` | bool |

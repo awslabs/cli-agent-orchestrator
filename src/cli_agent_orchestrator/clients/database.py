@@ -598,6 +598,164 @@ class LaunchStatusEventModel(Base):
     )
 
 
+#: Data Foundation P0: how a launch came to exist, one per ``spawn_edges`` row.
+#: ``remote_*`` are inbound creates on a worker node (cross-node parents are a
+#: follow-up). ``unknown`` is the fail-closed value for anything else.
+SPAWN_PRIMITIVES = (
+    "operator_launch",
+    "operator_add",
+    "handoff",
+    "assign",
+    "workflow_step",
+    "scheduled_flow",
+    "sidecar",
+    "remote_handoff",
+    "remote_assign",
+    "unknown",
+)
+
+
+class SpawnEdgeModel(Base):
+    """Data Foundation P0: one lineage edge per launch, keyed on ``launch_records.id``.
+
+    Content-free like ``launch_records``: ids, labels and trace ids only. UNIQUE
+    ``launch_id`` makes "one launch, one edge" a database fact. ``parent_*`` are
+    NULL for a root, and ``root_reason`` then says why. Never touched by
+    teardown; only the retention sweep deletes rows.
+    """
+
+    __tablename__ = "spawn_edges"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    launch_id = Column(Integer, nullable=False)
+    parent_launch_id = Column(Integer, nullable=True)
+    terminal_id = Column(String, nullable=False)
+    parent_terminal_id = Column(String, nullable=True)
+    primitive = Column(String, nullable=False)
+    run_id = Column(String, nullable=True)
+    parent_source = Column(String, nullable=False)
+    root_reason = Column(String, nullable=True)
+    session_name = Column(String, nullable=False)
+    trace_id = Column(String, nullable=False)
+    span_id = Column(String, nullable=False)
+    parent_span_id = Column(String, nullable=True)
+    created_at = Column(UTCDateTime, nullable=False, default=_utcnow)
+    __table_args__ = (
+        Index("ux_spawn_edges_launch_id", "launch_id", unique=True),
+        Index("ix_spawn_edges_terminal_id", "terminal_id"),
+        Index("ix_spawn_edges_parent_terminal_id", "parent_terminal_id"),
+        Index("ix_spawn_edges_run_id", "run_id"),
+        Index("ix_spawn_edges_created_at", "created_at"),
+        {"sqlite_autoincrement": True},
+    )
+
+
+class SpawnEdgeInput(NamedTuple):
+    """The resolved lineage for one launch; ``create_launch_record`` adds the ids."""
+
+    primitive: str
+    parent_source: str
+    parent_terminal_id: Optional[str]
+    parent_launch_id: Optional[int]
+    root_reason: Optional[str]
+    run_id: Optional[str]
+    trace_id: str
+    span_id: str
+    parent_span_id: Optional[str]
+
+
+class SpawnParentInfo(NamedTuple):
+    """What lineage needs to know about a candidate parent terminal."""
+
+    terminal_exists: bool
+    launch_id: Optional[int]
+    trace_id: Optional[str]
+    span_id: Optional[str]
+
+
+def get_spawn_parent_info(terminal_id: str) -> SpawnParentInfo:
+    """Read the parent's terminal row and its CURRENT launch and edge. May raise.
+
+    Current means the newest launch record that has not ended, and that launch's
+    own edge. A reused terminal id whose new launch failed to record has no open
+    record, so ``launch_id``/``trace_id``/``span_id`` stay ``None`` rather than
+    naming the previous incarnation (an ended record).
+    """
+    with SessionLocal() as db:
+        terminal_exists = (
+            db.query(TerminalModel.id).filter(TerminalModel.id == terminal_id).first() is not None
+        )
+        launch_id = (
+            db.query(func.max(LaunchRecordModel.id))
+            .filter(
+                LaunchRecordModel.terminal_id == terminal_id,
+                LaunchRecordModel.ended_at.is_(None),
+            )
+            .scalar()
+        )
+        edge = (
+            db.query(SpawnEdgeModel.trace_id, SpawnEdgeModel.span_id)
+            .filter(SpawnEdgeModel.launch_id == launch_id)
+            .first()
+            if launch_id is not None
+            else None
+        )
+    return SpawnParentInfo(
+        terminal_exists=terminal_exists,
+        launch_id=launch_id,
+        trace_id=edge[0] if edge else None,
+        span_id=edge[1] if edge else None,
+    )
+
+
+def get_run_trace_id(run_id: str) -> Optional[str]:
+    """The ``trace_id`` of the first edge recorded for workflow run ``run_id``. May raise."""
+    with SessionLocal() as db:
+        row = (
+            db.query(SpawnEdgeModel.trace_id)
+            .filter(SpawnEdgeModel.run_id == run_id)
+            .order_by(SpawnEdgeModel.id.asc())
+            .first()
+        )
+    return row[0] if row else None
+
+
+def list_spawn_edges(terminal_id: Optional[str] = None) -> List[Dict[str, Any]]:
+    """All edges (or one terminal's), oldest first, as plain dicts."""
+    with SessionLocal() as db:
+        query = db.query(SpawnEdgeModel)
+        if terminal_id is not None:
+            query = query.filter(SpawnEdgeModel.terminal_id == terminal_id)
+        rows = query.order_by(SpawnEdgeModel.id.asc()).all()
+        return [
+            {column.name: getattr(row, column.name) for column in SpawnEdgeModel.__table__.columns}
+            for row in rows
+        ]
+
+
+def prune_spawn_edges(cutoff: datetime) -> int:
+    """Delete edges created before ``cutoff`` whose launch has ended. May raise.
+
+    An edge whose launch is still open (``launch_records.ended_at IS NULL``) is
+    kept whatever its age, so a long-lived supervisor keeps its link. An edge
+    whose launch row is missing counts as ended.
+    """
+    with SessionLocal() as db:
+        open_launch_ids = db.query(LaunchRecordModel.id).filter(
+            LaunchRecordModel.ended_at.is_(None)
+        )
+        deleted = (
+            db.query(SpawnEdgeModel)
+            .filter(
+                SpawnEdgeModel.created_at < cutoff,
+                SpawnEdgeModel.launch_id.notin_(open_launch_ids),
+            )
+            .delete(synchronize_session=False)
+        )
+        db.commit()
+        return int(deleted or 0)
+
+
 def create_launch_record(
     terminal_id: str,
     session_name: str,
@@ -609,12 +767,19 @@ def create_launch_record(
     provider_session_id: Optional[str] = None,
     record_ids: tuple[int, ...] = (),
     caller_id: Optional[str] = None,
+    spawn_edge: Optional[SpawnEdgeInput] = None,
 ) -> Optional[int]:
     """Write the one content-free launch row for a freshly created terminal.
 
     Returns the new row's id, or None if the write failed. Best-effort: never
     raises. A failure here must never fail or alter the launch it describes
     (issue #1082 acceptance criteria).
+
+    With ``spawn_edge`` (Data Foundation P0) its ``spawn_edges`` row is written
+    in a SAVEPOINT inside the same transaction, keyed on the new record's id.
+    A failed edge insert rolls back only the savepoint and is logged: the
+    launch record still commits, as it did before spawn_edges existed. An
+    edge never exists without its launch record.
     """
     try:
         with SessionLocal() as db:
@@ -634,6 +799,23 @@ def create_launch_record(
             db.add(record)
             db.flush()
             record_id = cast(int, record.id)
+            if spawn_edge is not None:
+                try:
+                    with db.begin_nested():
+                        db.add(
+                            SpawnEdgeModel(
+                                launch_id=record_id,
+                                terminal_id=terminal_id,
+                                session_name=session_name,
+                                created_at=record.created_at,
+                                **spawn_edge._asdict(),
+                            )
+                        )
+                except Exception as edge_error:
+                    logger.warning(
+                        f"Spawn edge insert failed for {terminal_id} "
+                        f"(launch record {record_id} kept): {edge_error}"
+                    )
             db.commit()
         return record_id
     except Exception as e:
@@ -1421,7 +1603,16 @@ def init_db() -> None:
     # Appended LAST (reply-delivery-failure). Three additive columns on inbox and
     # delegation_edges, no backfill, so registry order is immaterial here too.
     _migrate_delivery_failure_columns()
+    from cli_agent_orchestrator.services.memory_entities import configuration, ensure_tables
+
+    enabled, _ = configuration()
+    if enabled:
+        with engine.begin() as connection:
+            ensure_tables(connection)
     _migrate_event_store()
+    # Appended LAST (Data Foundation P0, PR1). One new table with no shared
+    # columns, so registry order is immaterial here too.
+    _migrate_add_spawn_edges()
 
 
 def _migrate_event_store() -> None:
@@ -1479,6 +1670,51 @@ def _closed_event(edge_id: int, state: EdgeState) -> None:
 
         count_gap()
         logger.warning("Could not describe closed assignment %s", edge_id, exc_info=True)
+
+
+def _migrate_add_spawn_edges() -> None:
+    """Create ``spawn_edges`` and its indexes on existing databases (Data Foundation P0).
+
+    Fresh databases get it from ``create_all``. Idempotent and never raises, in
+    the shape of ``_migrate_add_handoff_results``.
+    """
+    import sqlite3
+
+    from cli_agent_orchestrator.constants import DATABASE_FILE
+
+    try:
+        with closing_transaction(sqlite3.connect(str(DATABASE_FILE))) as conn:
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS spawn_edges (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    launch_id INTEGER NOT NULL,
+                    parent_launch_id INTEGER,
+                    terminal_id VARCHAR NOT NULL,
+                    parent_terminal_id VARCHAR,
+                    primitive VARCHAR NOT NULL,
+                    run_id VARCHAR,
+                    parent_source VARCHAR NOT NULL,
+                    root_reason VARCHAR,
+                    session_name VARCHAR NOT NULL,
+                    trace_id VARCHAR NOT NULL,
+                    span_id VARCHAR NOT NULL,
+                    parent_span_id VARCHAR,
+                    created_at DATETIME NOT NULL
+                )
+                """)
+            conn.execute(
+                "CREATE UNIQUE INDEX IF NOT EXISTS ux_spawn_edges_launch_id ON spawn_edges (launch_id)"
+            )
+            for name, column in (
+                ("ix_spawn_edges_terminal_id", "terminal_id"),
+                ("ix_spawn_edges_parent_terminal_id", "parent_terminal_id"),
+                ("ix_spawn_edges_run_id", "run_id"),
+                ("ix_spawn_edges_created_at", "created_at"),
+            ):
+                conn.execute(f"CREATE INDEX IF NOT EXISTS {name} ON spawn_edges ({column})")
+            conn.commit()
+    except Exception as e:
+        logger.warning(f"Migration check for spawn_edges failed: {e}")
 
 
 def _restrict_db_file_permissions() -> None:

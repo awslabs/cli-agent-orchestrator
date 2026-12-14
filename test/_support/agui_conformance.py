@@ -15,7 +15,7 @@ Two checks, used by the ambient-stream tests and self-tested against the upstrea
   fixture's ``errorContains`` matches. Chunk events are out of its scope.
 
 The authoritative check is the pinned ``@ag-ui/client@1.0.3`` ``verifyEvents``,
-run over every capture by ``examples/ag-ui/ag-ui-stock-client-live/verify-ambient.mjs``.
+run over every capture by ``examples/ui/ag-ui/ag-ui-stock-client-live/verify-ambient.mjs``.
 """
 
 from __future__ import annotations

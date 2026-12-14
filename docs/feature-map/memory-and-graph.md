@@ -14,6 +14,9 @@ The native OKF archive backend exports and imports bundles
 imports direct Claude Code auto-memory notes without writing back to the provider.
 Vault-bound notes use the configured vault instead of native wiki files. See
 [the memory guide](../memory.md) for scopes, eligibility and relationship details.
+With entity indexing enabled, host aliases mention a canonical host when the
+alias name appears in note body text, not just its header tags or title;
+`memory_map` exposes the caller-visible entity mentions.
 Opt-in worker briefing packs resolve keys and a query under the newly registered
 worker's identity and attach up to eight one-line reference hooks to its first
 message (`src/cli_agent_orchestrator/services/memory_briefing.py:239`).

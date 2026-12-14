@@ -6,7 +6,7 @@ import subprocess
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-RUN_SCRIPT = REPO_ROOT / "examples" / "ag-ui" / "ag-ui-stock-client-live" / "run.sh"
+RUN_SCRIPT = REPO_ROOT / "examples" / "ui" / "ag-ui" / "ag-ui-stock-client-live" / "run.sh"
 
 
 def _write_executable(path: Path, source: str) -> None:
@@ -17,7 +17,7 @@ def _write_executable(path: Path, source: str) -> None:
 def test_server_startup_allows_more_than_twenty_seconds(tmp_path: Path) -> None:
     """A slow but healthy server must outlive the old 40-poll startup budget."""
     scratch_root = tmp_path / "repo"
-    scratch_example = scratch_root / "examples" / "ag-ui" / "ag-ui-stock-client-live"
+    scratch_example = scratch_root / "examples" / "ui" / "ag-ui" / "ag-ui-stock-client-live"
     scratch_example.mkdir(parents=True)
     scratch_script = scratch_example / "run.sh"
     shutil.copy2(RUN_SCRIPT, scratch_script)

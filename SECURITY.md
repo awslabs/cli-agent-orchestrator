@@ -147,7 +147,7 @@ from the `dependencies` / `devDependencies` labels in `package.json`:
 | `docusaurus/package-lock.json` | the same record from both webpack passes (the **client** bundle and the **server** pass that renders every page's HTML), plus every locked package matching the build-time HTML writers in the policy file (remark, rehype, MDX, Prism and friends) |
 | `tui/Cargo.lock` | `cargo tree --locked -e normal --target all` (the release build, `cargo build --release --locked`, uses default features and the package has none) |
 | `examples/**` | nothing: examples ship nothing (one list, `NO_SHIP_PREFIXES`), except the named exceptions in `SHIPPED_EXAMPLES` |
-| `examples/decision-model-host/aws/cdk/package-lock.json` | the lockfile's non-dev packages: a deployable CDK app, whose runtime dependencies run in the deployed stack |
+| `examples/deploy/decision-model-host/aws/cdk/package-lock.json` | the lockfile's non-dev packages: a deployable CDK app, whose runtime dependencies run in the deployed stack |
 | `.github/pr-review/copilot/package-lock.json` | the lockfile's non-dev packages: CAO does not ship this Copilot CLI, but the [PR Review workflow](.github/workflows/pr-review.yml) runs it with a credential on untrusted PR text (`PR_REVIEW_TOOL_LOCKFILE`) |
 
 Membership is by package **name**, at any version: a lockfile can hold several versions of
@@ -192,15 +192,23 @@ project that ships code means adding a producer and a policy entry. Build locall
 (`npm run build` in `web/`, `npm run build:all` in `cao_mcp_apps/`, `npm run build` in
 `docusaurus/`), or pass `--shipped-set <file>`.
 
-A shipped finding with no fix can be accepted for at most 14 days in
+The cargo-deny advisory ignores (stage B) in `tui/deny.toml`
+(`[advisories].ignore`). Each ID needs its own line as a double-quoted string
+immediately after its `# added: YYYY-MM-DD expired_at: YYYY-MM-DD` comment;
+`{ id, reason }` table entries are rejected. The gate validates these dates
+against a 14-day window and the ID's first appearance in the base branch's
+history. An expired cargo-deny ignore entry fails the whole gate (exit 2, before the scan).
+
+The Trivy gate's ignore file (stage C) is
 [`.github/dependency-security/trivyignore.yaml`](.github/dependency-security/trivyignore.yaml).
-Each entry needs `id`, an https `url`, a reachability `statement`, `added`, `expired_at` and
+A shipped finding with no fix can be accepted there for at most 14 days.
+Each Trivy gate ignore entry needs `id`, an https `url`, a reachability `statement`, `added`, `expired_at` and
 a scope: `paths` (lockfiles) or `purl` (`pkg:npm/<name>[@<version>]`); an entry scoped to
 nothing is rejected. The window is checked against the YAML `added` (not in the future) and
 against the date the entry first appeared in the base branch's history of the file; a
 shallow clone that cannot establish that date is an error. An entry that matches no current
 shipped finding is rejected, and an expired entry covers nothing, so the finding blocks
-again. Only the gate script reads this file: it lives outside the repository root because
+again. Only the gate script reads this Trivy ignore file: it lives outside the repository root because
 Trivy auto-loads a root `.trivyignore.yaml` into the `security` job, and the gate still runs
 Trivy with its own ignore file disabled. `Dependency Review` keeps its default scopes; a
 fixable toolchain HIGH/CRITICAL that a pull request adds or changes is blocked by the tier
