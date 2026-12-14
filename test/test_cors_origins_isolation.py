@@ -56,7 +56,7 @@ def test_the_same_list_object_is_restored_not_replaced():
         patch("uvicorn.run"),
         patch.dict("os.environ"),
     ):
-        args.return_value = MagicMock(agents_dir=None, host=None, port=None, terminal=None)
+        args.return_value = MagicMock(agents_dir=None, host=None, port=9889, terminal=None)
         api_main.main()
     assert LEAKED in held, "main() no longer extends the allowlist; this test needs a new leak"
 

@@ -46,7 +46,9 @@ unaffected.
 
 ### Events and AG-UI
 
-- `/events` and `/events/history` expose server events.
+- `/events` and `/events/history` expose the live MCP Apps event ring; `GET /journal`
+  reads the independent durable timeline with an exclusive `after` sequence cursor,
+  `next_after` and `truncated`. See [event-store.md](event-store.md).
 - `GET`/`POST /agui/v1/stream` serve the sessions and terminals this server can
   see as an AG-UI 1.0 run, and `/agui/v1/emit_ui` takes generative UI input. `POST /agui/v1/run` is the run
   plane for approval interrupts, and `GET /agui/v1/capabilities` returns its
@@ -265,6 +267,12 @@ See [Skills](skills.md) for discovery, installation, and catalog behavior.
   tracked in [#965](https://github.com/awslabs/cli-agent-orchestrator/issues/965)); see
   [Tool Restrictions](tool-restrictions.md#cross-provider-inheritance) for what
   that does and does not guarantee.
+- `POST /sessions` accepts an optional `launched_from_terminal_id` in the JSON body
+  (at most 64 characters; a longer value is refused with 422): the
+  `CAO_TERMINAL_ID` of the shell that asked for the launch, which `cao launch` and
+  the ops MCP `launch_session` send. It is lineage only, recorded as the new
+  launch's parent in `spawn_edges`; it is never a caller identity or a ceiling key,
+  and it is ignored unless it names a local terminal.
 - `POST /sessions`, `POST /sessions/{session_name}/terminals` and
   `POST /sessions/{session_name}/terminals:operator` accept an optional `engine` query
   parameter, and `POST /terminals/run-step` an optional `engine` body field: the Kiro
@@ -386,6 +394,34 @@ also preserve an operator's subsequent edit. A non-null normalized creation
 description participates in the request fingerprint: omitting it is not
 equivalent to supplying a nonempty description on a retry. Normalization applies
 to new inputs and edits; existing rows and stored fingerprints are not migrated.
+
+#### Worker memory briefing fields
+
+- `memory_pack: object | null` (default `null`) is accepted on all three bodies.
+  Only local terminal creation and run-step support a pack; `POST /sessions`
+  returns `400` ("memory_pack is only supported on local assign and handoff").
+  Packs require `memory.enabled` and `memory.briefing.enabled` and a local
+  memory owner. The pack accepts only:
+  `keys` (up to 10 nonempty strings of at most 256 characters each, without
+  control characters, `<`, `>`, `\`, or `/`; normalized to at most 60
+  characters), `query` (string of at most 200 characters), and `access`
+  (`"read_write"` only; default `"read_write"`). Keys and query default to
+  empty. Non-object values (such as lists or strings) fail request-body parsing
+  with `422`; invalid objects return `400` with the validation detail:
+  "memory accepts only keys, query and access",
+  "memory.keys must be a list of at most 10 nonempty keys",
+  "memory.keys must contain valid keys",
+  "memory.query must be at most 200 characters", or
+  "memory.access only supports read_write; read_only is not yet available".
+  The remaining `400` details are "worker memory briefing requires
+  memory.enabled", "worker memory briefing requires memory.briefing.enabled",
+  "worker memory briefing requires a local memory owner", and, for run-step
+  reuse, "memory_pack cannot be combined with reuse_terminal_id".
+- `memory_briefing: object` is present on the returned `Terminal` and
+  `RunStepResponse` when an explicit pack was supplied and resolved. It has
+  `briefed` key/scope pairs (at most eight), `dropped` key/reason pairs, and
+  `digest` (a hash of note identities and versions, not note bodies).
+  Without an explicit pack the response omits `memory_briefing`.
 
 #### Delegation body fields
 
@@ -509,7 +545,9 @@ than calling these routes directly.
   `{status, reserved_notes, errors, format_version, removed_keys}`. `status` is `pass`,
   `pass_reserved`, `fail` or `upgrade_required`. `upgrade_required` means a format 1 file whose
   upgraded form validates; `removed_keys` lists what its upgrade would drop, and
-  `format_version` is the format the file is written in. Validation or size failures are reported in the `200`
+  `format_version` is the format the file is written in. A script result (`tier:
+  "script"`, from the `"python"` source form or a `.py` path) has `format_version: null`, as
+  its `GET /workflows` row does. Validation or size failures are reported in the `200`
   result. Supplying both forms or neither, sending `tier` with `path`, or sending source that
   cannot be encoded as UTF-8 returns `400`.
   - For a YAML spec, in either form, once the grammar check passes, each step's params are

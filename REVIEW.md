@@ -209,7 +209,7 @@ Trust boundaries, secrets, permissions, injection and the supply chain.
 Providers, Python versions, operating systems, configs, saved data and APIs.
 
 - **New provider.** The PR records one end-to-end run of
-  [`examples/assign`](examples/assign/README.md) at its head, with the new
+  [`examples/basics/assign`](examples/basics/assign/README.md) at its head, with the new
   provider for all five agents (step 9 of the
   [provider guide](skills/cao-provider/SKILL.md)). The record gives the
   commit, the CLI version, the model and the command, and shows that:

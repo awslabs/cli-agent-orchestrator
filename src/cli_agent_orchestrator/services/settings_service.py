@@ -561,6 +561,47 @@ _SERVER_ENV_VARS = {
     "state_buffer_max": "CAO_STATE_BUFFER_MAX",
 }
 
+EVENT_DEFAULTS = {"enabled": True, "retention_days": 30, "retention_max_rows": 1_000_000}
+EVENT_ENV_VARS = {
+    "enabled": "CAO_EVENTS_ENABLED",
+    "retention_days": "CAO_EVENTS_RETENTION_DAYS",
+    "retention_max_rows": "CAO_EVENTS_RETENTION_MAX_ROWS",
+}
+
+
+def get_event_settings() -> Dict[str, Any]:
+    """Resolve event settings: environment, then settings.json, then defaults."""
+    block = _load().get("events", {})
+    if not isinstance(block, dict):
+        block = {}
+    result = dict(EVENT_DEFAULTS)
+    for key, default in EVENT_DEFAULTS.items():
+        env_name = EVENT_ENV_VARS[key]
+        candidates = (os.environ.get(env_name), block.get(key), default)
+        for index, value in enumerate(candidates):
+            if value is None or value == "":
+                continue
+            if key == "enabled":
+                if isinstance(value, bool):
+                    result[key] = value
+                    break
+                if isinstance(value, str) and value.lower() in {"true", "false", "1", "0"}:
+                    result[key] = value.lower() in {"true", "1"}
+                    break
+            elif not isinstance(value, bool):
+                try:
+                    parsed = int(value)
+                    if parsed > 0 and str(value) == str(parsed):
+                        result[key] = (
+                            min(parsed, 2**63 - 1) if key == "retention_max_rows" else parsed
+                        )
+                        break
+                except (ValueError, TypeError):
+                    pass
+            if index == 0:
+                logger.warning("Invalid %s; using settings.json or default", env_name)
+    return result
+
 
 _server_settings_cache: Optional[Dict[str, Any]] = None
 _server_settings_mtime_ns: int = -1
@@ -956,6 +997,15 @@ def is_memory_injection_v1_fixes_enabled() -> bool:
 def is_memory_injection_write_project_files_enabled() -> bool:
     """Whether provider plugins write memory into project files (default false)."""
     return _memory_injection_flag("write_project_files")
+
+
+def is_memory_briefing_enabled() -> bool:
+    """Whether an explicit worker briefing is allowed (opt-in)."""
+    try:
+        briefing = get_memory_settings().get("briefing", {})
+        return isinstance(briefing, dict) and briefing.get("enabled") is True
+    except Exception:
+        return False
 
 
 def get_memory_injection_v2_settings() -> dict:
@@ -1459,6 +1509,7 @@ def set_memory_setting(key: str, value: Any) -> Dict[str, Any]:
         ``enabled`` (bool) — master switch for the memory subsystem.
         ``explain_enabled`` (bool) — on-demand CLI relevance diagnostic.
         ``lifecycle.enabled`` (bool) — opt-in supersedes lifecycle.
+        ``briefing.enabled`` (bool) — opt-in worker briefing packs.
         ``injection.clear_on_empty`` (bool) — replace stale provider blocks on empty retrieval.
         ``injection.v1_fixes`` (bool) — enable injection traversal and clipping fixes.
         ``injection.write_project_files`` (bool) — opt-in provider project-file writes.
@@ -1506,9 +1557,9 @@ def set_memory_setting(key: str, value: Any) -> Dict[str, Any]:
                 f"instruction_promotion_enabled must be a bool, got {type(value).__name__}"
             )
         coerced = value
-    elif key == "lifecycle.enabled":
+    elif key in {"lifecycle.enabled", "briefing.enabled"}:
         if not isinstance(value, bool):
-            raise ValueError("lifecycle.enabled must be a bool")
+            raise ValueError(f"{key} must be a bool")
         coerced = value
     elif key == "ranking.default_sort":
         from cli_agent_orchestrator.services.memory_scoring import DEFAULT_SORT_VALUES
@@ -1600,6 +1651,11 @@ def set_memory_setting(key: str, value: Any) -> Dict[str, Any]:
             if not isinstance(lifecycle, dict):
                 lifecycle = {}
             memory["lifecycle"] = {**lifecycle, "enabled": coerced}
+        elif key == "briefing.enabled":
+            briefing = memory.get("briefing", {})
+            if not isinstance(briefing, dict):
+                briefing = {}
+            memory["briefing"] = {**briefing, "enabled": coerced}
         elif key == "parser.lenient":
             parser = memory.get("parser", {})
             if not isinstance(parser, dict):
