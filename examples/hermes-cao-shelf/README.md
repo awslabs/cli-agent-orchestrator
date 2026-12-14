@@ -141,7 +141,7 @@ The tests do not use your `cao-server`. You can leave it running. The tests poin
 python -m pytest examples/hermes-cao-shelf/tests -q
 ```
 
-2. From the repository root, run the backend tests. These tests use the Kiro Crew copy of the package:
+2. From the repository root, run the backend tests. These tests cover the shared `cao_shelf` package in `examples/kiro-crew-cao-shelf/backend`, the same package the Hermes routes import:
 
 ```bash
 python -m pytest \
@@ -157,6 +157,23 @@ python -m pytest \
   -q
 ```
 
+3. Run the page tests. They render `desktop/plugin.js` in jsdom, with the React version of the Hermes desktop app, against a scripted plugin API. You need Node.js 20.6 or later.
+
+```bash
+cd examples/hermes-cao-shelf/tests/page
+npm ci
+npm test
+```
+
+CI runs the route tests in the Unit Tests job, and runs the page tests in the **Hermes CAO Shelf page** job when the page or its tests change.
+
+## Where the plugin keeps its data
+
+The plugin writes two files in `plugin-data/cao-shelf` under the Hermes home. For the default profile, that is `~/.hermes/plugin-data/cao-shelf`:
+
+- `config.json`: the settings, such as the CAO address.
+- `ledger.json`: the session history. It holds session names, terminal ids, counts and times. It holds no message text. It is on by default. To turn it off, set `persist_history` to `false` with `PUT /api/plugins/cao-shelf/config`.
+
 ## Remove the plugin
 
 1. Disable the plugin:
@@ -170,4 +187,10 @@ hermes plugins disable cao-shelf
 ```bash
 rm ~/.hermes/plugins/cao-shelf
 rm ~/.hermes/desktop-plugins/cao-shelf/plugin.js
+```
+
+3. If you also want to remove the settings and the session history, remove the data folder:
+
+```bash
+rm -r ~/.hermes/plugin-data/cao-shelf
 ```

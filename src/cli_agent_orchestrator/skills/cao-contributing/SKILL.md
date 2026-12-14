@@ -104,6 +104,7 @@ noise. `test/test_cao_contributing_skill_accuracy.py` fails if this table drifts
 | **Transport simulator** | transport example (3.11 / 3.12), path-selected | **Yes** when selected |
 | **Factory simulator** | factory example (3.11 / 3.12), path-selected | **Yes** when selected |
 | **Docs site build** | Docusaurus typecheck and build when docs paths change; production Pages deployment stays separate | **Yes** when selected |
+| **Hermes CAO Shelf page** | `node --test` of `examples/hermes-cao-shelf/desktop/plugin.js` in jsdom when the page or its tests change | **Yes** when selected |
 | **Filtered jobs gate** | validates every selected job: only a no-match PR path result allows a skip | **Yes** |
 | **CI gate (advisory)** | one pass/fail verdict over every other `ci.yml` job; filtered jobs may skip only when changed paths succeeded and did not select them; `Dependency Review` may skip outside upstream PRs | **Yes** — like the jobs above, a failure fails the CI run. No ruleset requires it yet (#1350 step 6). |
 

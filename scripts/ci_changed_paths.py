@@ -52,6 +52,10 @@ FILTERS = {
         "examples/robotics/hierarchical-factory/images/**",
         ".github/workflows/gh-pages.yml",
     ),
+    "hermes_shelf": (
+        "examples/hermes-cao-shelf/desktop/**",
+        "examples/hermes-cao-shelf/tests/page/**",
+    ),
 }
 
 for name in FILTERS:

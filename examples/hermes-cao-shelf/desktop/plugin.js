@@ -338,7 +338,8 @@ function AnswerBox({ terminal, disabledReason, onNotice }) {
         })
         .catch(err => {
           if (gone) return
-          shown.current = ''
+          // Keep shown.current: the next good read must still be compared with the question the
+          // user last saw, or a typed answer for it would survive a read error into a new question.
           setPrompt(null)
           setReadError(messageOf(err))
         })

@@ -250,3 +250,74 @@ def test_an_unexpected_error_keeps_the_envelope_and_logs_the_route(client, monke
     assert response.json()["error"]["code"] == "internal"
     assert "unhandled KeyError in /sessions/{name}/ask" in caplog.text
     assert "<lambda>" not in caplog.text
+
+
+def test_a_content_length_that_is_not_a_number_is_a_400(client):
+    response = client.post(
+        "/api/plugins/cao-shelf/stop/plan",
+        content=b"{}",
+        headers={"content-type": "application/json", "content-length": "abc"},
+    )
+    assert response.status_code == 400
+    assert response.json()["error"]["code"] == "invalid_request"
+
+
+class _Recorder:
+    """One part of the runtime tuple; each method records its name and arguments."""
+
+    def __init__(self, part, calls):
+        self._part = part
+        self._calls = calls
+
+    def __getattr__(self, method):
+        def call(*args):
+            self._calls.append((self._part, method, args))
+            return {"part": self._part, "method": method}
+
+        return call
+
+
+@pytest.fixture
+def recorded(client, monkeypatch):
+    calls = []
+    parts = tuple(_Recorder(part, calls) for part in ("config", "ledger", "poller", "actions"))
+    monkeypatch.setattr(plugin_api, "runtime", lambda: parts)
+    return calls
+
+
+@pytest.mark.parametrize(
+    ("path", "expected"),
+    [
+        ("/shelf", ("poller", "shelf", (None,))),
+        ("/shelf?since=7", ("poller", "shelf", (7,))),
+        ("/status", ("poller", "status", ())),
+        ("/config", ("config", "get", ())),
+        ("/profiles", ("actions", "profiles", ())),
+        ("/sessions/payments-fix/history", ("poller", "history", ("payments-fix",))),
+        ("/terminals/t1/prompt", ("actions", "prompt", ("t1",))),
+    ],
+)
+def test_each_read_route_asks_the_right_part_of_the_runtime(client, recorded, path, expected):
+    response = client.get(f"/api/plugins/cao-shelf{path}")
+    assert response.status_code == 200
+    assert recorded == [expected]
+    if path == "/status":
+        assert response.json()["host"] == "hermes"
+
+
+@pytest.mark.parametrize(
+    ("method", "path", "expected"),
+    [
+        ("PUT", "/config", ("config", "update", ({"k": "v"},))),
+        ("POST", "/sessions/payments-fix/ask", ("actions", "ask", ("payments-fix", {"k": "v"}))),
+        ("POST", "/terminals/t1/answer", ("actions", "answer", ("t1", {"k": "v"}))),
+        ("POST", "/sessions", ("actions", "start", ({"k": "v"},))),
+        ("POST", "/stop/plan", ("actions", "stop_plan", ({"k": "v"},))),
+        ("POST", "/stop/execute", ("actions", "stop_execute", ({"k": "v"},))),
+    ],
+)
+def test_each_write_route_asks_the_right_part_of_the_runtime(
+    client, recorded, method, path, expected
+):
+    client.request(method, f"/api/plugins/cao-shelf{path}", json={"k": "v"})
+    assert recorded[0] == expected
