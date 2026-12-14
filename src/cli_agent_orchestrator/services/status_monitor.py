@@ -10,7 +10,7 @@ import threading
 import time
 from concurrent.futures import Future, ThreadPoolExecutor
 from datetime import datetime, timezone
-from typing import TYPE_CHECKING, Dict, List, NamedTuple, Optional, Tuple
+from typing import TYPE_CHECKING, Any, Dict, List, NamedTuple, Optional, Tuple
 
 from cli_agent_orchestrator.constants import (
     CAO_PYTE_STATUS,
@@ -354,12 +354,58 @@ class StatusMonitor:
             try:
                 event = await queue.get()
                 terminal_id = terminal_id_from_topic(event["topic"])
-                await asyncio.to_thread(self._process_chunk, terminal_id, event["data"]["data"])
+                await asyncio.to_thread(self._handle_output, terminal_id, event["data"])
             except Exception as e:
                 logger.exception(f"Error in StatusMonitor: {e}")
 
-    def _process_chunk(self, terminal_id: str, chunk: str) -> None:
+    def _handle_output(self, terminal_id: str, payload: Dict[str, Any]) -> None:
+        """Route one ``terminal.*.output`` payload: live output or a viewport replay."""
+        if payload.get("replay"):
+            self.replay_viewport(terminal_id, payload["data"])
+        else:
+            self._process_chunk(terminal_id, payload["data"])
+
+    def replay_viewport(self, terminal_id: str, chunk: str) -> None:
+        """Detect from a re-attach's viewport snapshot without crediting a pending input (#663).
+
+        The snapshot is the screen as it is when the pipe is re-attached, not
+        output of the last input sent. It is detected like any chunk, so an
+        idle agent leaves UNKNOWN even when an input is still pending (one that
+        went to a dead or replaced window never shows work). But it must not
+        count as that input's work: a previous answer still on screen would
+        otherwise read as the new turn's COMPLETED. So when an input is pending
+        across the replay, its boundary moves past the replayed output, and
+        ``started_on_last_input`` keeps waiting for real output, and the
+        PROCESSING arm ``notify_input_sent`` set is restored (a ready status
+        latched from the replay would otherwise block that input's genuine
+        PROCESSING).
+
+        The pending check is taken under the lock when the replay is processed,
+        not when it was published, so an input dispatched in between (its
+        ``notify_input_sent`` landing before this chunk) is covered as well.
+        """
+        with self._lock:
+            dispatched = self._dispatch_generation.get(terminal_id)
+            credited = dispatched is not None and self._turn_credited_locked(terminal_id)
+        replay_generation = self._process_chunk(terminal_id, chunk)
+        with self._lock:
+            current = self._dispatch_generation.get(terminal_id)
+            if current is None:
+                return
+            if current == dispatched and credited:
+                return  # the turn had already shown work before the replay
+            if self._dispatch_output_generation.get(terminal_id, 0) >= replay_generation:
+                return  # the input was sent after the replay landed
+            self._dispatch_generation[terminal_id] = self._capture_generation.get(terminal_id, 0)
+            self._dispatch_output_generation[terminal_id] = self._output_generation.get(
+                terminal_id, 0
+            )
+            self._allow_processing_revert[terminal_id] = True
+
+    def _process_chunk(self, terminal_id: str, chunk: str) -> int:
         """Append chunk to the rolling buffer and (re)detect status.
+
+        Returns the output generation this chunk was counted as.
 
         Two detection paths share one latch/publish backend (_apply_detection):
         - RAW (default, every provider): regex over the rolling state buffer
@@ -406,7 +452,8 @@ class StatusMonitor:
             self._buffer_changed_at[terminal_id] = time.monotonic()
             capture_generation = self._capture_generation.get(terminal_id, 0) + 1
             self._capture_generation[terminal_id] = capture_generation
-            self._output_generation[terminal_id] = self._output_generation.get(terminal_id, 0) + 1
+            output_generation = self._output_generation.get(terminal_id, 0) + 1
+            self._output_generation[terminal_id] = output_generation
             self._pending_stale_capture.pop(terminal_id, None)
             self._confirmed_stale_capture_commit.pop(terminal_id, None)
             capture_handle = self._stale_capture_handle.pop(terminal_id, None)
@@ -421,9 +468,10 @@ class StatusMonitor:
             # before re-detecting (catches IDLE/COMPLETED without running costly
             # regex on every single chunk during bursts).
             self._schedule_raw_detection(terminal_id, buffer, capture_generation)
-            return
+            return output_generation
 
         self._schedule_screen_detection(terminal_id, provider)
+        return output_generation
 
     def _apply_detection(
         self,
@@ -1208,16 +1256,20 @@ class StatusMonitor:
                     return True
                 active_at = self._native_activity_at.get(terminal_id)
                 return active_at is not None and active_at > sent_at
-            dispatched = self._dispatch_generation.get(terminal_id)
-            if dispatched is None:
-                return True
-            if self._processing_generation.get(terminal_id, dispatched) > dispatched:
-                return True
-            if self._waiting_generation.get(terminal_id, dispatched) > dispatched:
-                return True
-            completed = self._last_status.get(terminal_id) == TerminalStatus.COMPLETED
-            earned_at = self._status_generation.get(terminal_id, 0)
-            return completed and earned_at > self._dispatch_output_generation.get(terminal_id, 0)
+            return self._turn_credited_locked(terminal_id)
+
+    def _turn_credited_locked(self, terminal_id: str) -> bool:
+        """Pipe-pane half of ``started_on_last_input``. Caller holds ``self._lock``."""
+        dispatched = self._dispatch_generation.get(terminal_id)
+        if dispatched is None:
+            return True
+        if self._processing_generation.get(terminal_id, dispatched) > dispatched:
+            return True
+        if self._waiting_generation.get(terminal_id, dispatched) > dispatched:
+            return True
+        completed = self._last_status.get(terminal_id) == TerminalStatus.COMPLETED
+        earned_at = self._status_generation.get(terminal_id, 0)
+        return completed and earned_at > self._dispatch_output_generation.get(terminal_id, 0)
 
     def last_input_at(self, terminal_id: str) -> Optional[float]:
         """``time.monotonic()`` at the last ``notify_input_sent``, or None if none was seen.

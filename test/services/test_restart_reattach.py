@@ -998,7 +998,9 @@ class TestPrimeStatusFromPane:
         assert ts._prime_status_from_pane("term-1", "cao-s", "win-1") is True
 
         backend.get_history.assert_called_once_with("cao-s", "win-1", visible_only=True)
-        assert published == [("terminal.term-1.output", {"data": "line one\r\nline two ❯"})]
+        assert published == [
+            ("terminal.term-1.output", {"data": "line one\r\nline two ❯", "replay": True})
+        ]
 
     @pytest.mark.parametrize("viewport", ["", "   \n  ", None])
     def test_empty_viewport_publishes_nothing(self, monkeypatch, viewport):
@@ -1026,7 +1028,7 @@ class TestPrimeStatusFromPane:
 
         Runs ``_prime_status_from_pane`` against a fake viewport and hands each
         payload it publishes to a real StatusMonitor exactly as
-        ``StatusMonitor.run`` does (topic -> terminal id, ``data["data"]``).
+        ``StatusMonitor.run`` does (topic -> terminal id, payload -> ``_handle_output``).
         """
         from cli_agent_orchestrator.utils.event import terminal_id_from_topic
 
@@ -1056,7 +1058,7 @@ class TestPrimeStatusFromPane:
             assert len(published) == 1
             topic, payload = published[0]
             assert topic == "terminal.term-1.output"
-            monitor._process_chunk(terminal_id_from_topic(topic), payload["data"])
+            monitor._handle_output(terminal_id_from_topic(topic), payload)
             assert monitor.get_status("term-1") == TerminalStatus.IDLE
 
 
@@ -1282,18 +1284,21 @@ class TestOnDemandReattach:
             ts.reattach_terminal("term-1")
         assert not any(e[0] in ("seed", "prime") for e in self.events)
 
-    def test_in_flight_turn_is_not_primed_from_the_old_screen(self, monkeypatch):
-        """F6: an input with no work shown yet is not primed from the current viewport."""
+    def test_pending_input_does_not_block_the_prime(self, monkeypatch):
+        """An input sent to the dead window never shows work; the prime still runs.
+
+        The replay is flagged, so the StatusMonitor does not credit it to that
+        input (see TestReplayViewport); skipping the prime would leave an idle
+        agent UNKNOWN with its inbox stuck.
+        """
         backend = _identity_backend(TerminalCleanupOutcome.STILL_PRESENT)
         monkeypatch.setattr(ts, "get_backend", lambda: backend)
-        self_sm = ts.status_monitor
-        self_sm.started_on_last_input.return_value = False
+        ts.status_monitor.started_on_last_input.return_value = False
 
         result = ts.reattach_terminal("term-1")
 
-        assert result["primed"] is False
-        assert ("attach", "term-1", "cao-s", "win-1", True) in self.events
-        assert not any(e[0] == "prime" for e in self.events)
+        assert result["primed"] is True
+        assert any(e[0] == "prime" for e in self.events)
 
     def test_reader_that_does_not_stop_blocks_the_attach(self, monkeypatch):
         backend = _identity_backend(TerminalCleanupOutcome.STILL_PRESENT)
@@ -1462,3 +1467,98 @@ class TestResetBufferKeepsTurnTracking:
             monitor.reset_buffer("term-1")
             assert "term-1" not in monitor._output_generation
             assert monitor.started_on_last_input("term-1") is True
+
+
+def _detecting_provider():
+    """A provider whose status is read from the last line of the buffer."""
+    provider = MagicMock()
+    provider.supports_screen_detection = False
+
+    def status(buffer):
+        last = buffer.rstrip().splitlines()[-1] if buffer.strip() else ""
+        if "DONE" in last:
+            return TerminalStatus.COMPLETED
+        if "working" in last:
+            return TerminalStatus.PROCESSING
+        if "❯" in last:
+            return TerminalStatus.IDLE
+        return TerminalStatus.UNKNOWN
+
+    provider.get_status.side_effect = status
+    return provider
+
+
+class TestReplayViewport:
+    """A flagged viewport replay sets status without crediting a pending input (#663)."""
+
+    @pytest.fixture
+    def monitor(self):
+        monitor = StatusMonitor()
+        backend = MagicMock()
+        backend.supports_event_inbox.return_value = False
+        with (
+            patch("cli_agent_orchestrator.services.status_monitor.provider_manager") as fake_pm,
+            patch(
+                "cli_agent_orchestrator.services.status_monitor.get_server_settings",
+                return_value={"state_buffer_max": 8192},
+            ),
+            patch("cli_agent_orchestrator.backends.registry.get_backend", return_value=backend),
+        ):
+            fake_pm.get_provider.return_value = _detecting_provider()
+            yield monitor
+
+    def test_pending_input_to_dead_window_still_reaches_idle(self, monitor):
+        """F1: the input went to the dead window; the idle survivor leaves UNKNOWN."""
+        monitor.notify_input_sent("term-1")
+        monitor.replay_viewport("term-1", "agent ready\r\n❯ ")
+
+        assert monitor.get_status("term-1") == TerminalStatus.IDLE
+        assert monitor.started_on_last_input("term-1") is False
+
+    def test_previous_answer_on_screen_is_not_the_pending_turns_completion(self, monitor):
+        """F6: an old completion on screen does not count as the pending input's work."""
+        monitor.notify_input_sent("term-1")
+        monitor.replay_viewport("term-1", "previous answer\r\nDONE")
+
+        assert monitor.get_status("term-1") == TerminalStatus.COMPLETED
+        assert monitor.started_on_last_input("term-1") is False
+
+        # The input's own work still flips the replayed ready latch.
+        monitor._process_chunk("term-1", "\r\nworking on it\r\n")
+        assert monitor.get_status("term-1") == TerminalStatus.PROCESSING
+        assert monitor.started_on_last_input("term-1") is True
+
+    def test_input_dispatched_while_the_replay_is_queued_is_not_credited(self, monitor):
+        """F4: the in-flight check is taken when the replay is processed, not published."""
+        process = monitor._process_chunk
+
+        def input_lands_first(terminal_id, chunk):
+            monitor.notify_input_sent(terminal_id)
+            return process(terminal_id, chunk)
+
+        monitor._process_chunk = input_lands_first
+        monitor.replay_viewport("term-1", "previous answer\r\nDONE")
+
+        assert monitor.started_on_last_input("term-1") is False
+
+    def test_input_sent_after_the_replay_keeps_its_own_boundary(self, monitor):
+        monitor.replay_viewport("term-1", "agent ready\r\n❯ ")
+        monitor.notify_input_sent("term-1")
+        monitor._process_chunk("term-1", "working on it\r\n")
+
+        assert monitor.started_on_last_input("term-1") is True
+
+    def test_turn_credited_before_the_replay_stays_credited(self, monitor):
+        monitor.notify_input_sent("term-1")
+        monitor._process_chunk("term-1", "working on it\r\n")
+        assert monitor.started_on_last_input("term-1") is True
+
+        monitor.replay_viewport("term-1", "working on it\r\n")
+
+        assert monitor.started_on_last_input("term-1") is True
+
+    def test_live_output_is_not_treated_as_a_replay(self, monitor):
+        monitor.notify_input_sent("term-1")
+        monitor._handle_output("term-1", {"data": "previous answer\r\nDONE"})
+
+        assert monitor.started_on_last_input("term-1") is True

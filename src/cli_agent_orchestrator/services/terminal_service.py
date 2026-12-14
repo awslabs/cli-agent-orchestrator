@@ -4889,7 +4889,12 @@ def _prime_status_from_pane(terminal_id: str, session_name: str, window_name: st
 
     from cli_agent_orchestrator.services.event_bus import bus
 
-    bus.publish(f"terminal.{terminal_id}.output", {"data": viewport.replace("\n", "\r\n")})
+    # ``replay`` tells the StatusMonitor this is the current screen, not output
+    # of the last input, so a pending input is not credited with it.
+    bus.publish(
+        f"terminal.{terminal_id}.output",
+        {"data": viewport.replace("\n", "\r\n"), "replay": True},
+    )
     return True
 
 
@@ -4973,11 +4978,6 @@ def reattach_terminal(terminal_id: str, *, adopt: bool = False) -> Dict[str, Any
                 f"addressed by name: {exc}"
             )
 
-        # A turn that was dispatched but has shown no work yet must not be
-        # primed from the current screen: it may still show the previous
-        # turn's answer, which would read as this turn's completion.
-        turn_pending = not status_monitor.started_on_last_input(terminal_id)
-
         # Replace whatever this process holds for the terminal: a reader left
         # from the window the operator replaced would make the attach below a
         # no-op, and its status buffer describes a screen that no longer exists.
@@ -4991,17 +4991,15 @@ def reattach_terminal(terminal_id: str, *, adopt: bool = False) -> Dict[str, Any
         except (ValueError, RuntimeError) as exc:
             # The window vanished (or tmux could not be read) between the
             # checks above and the attach: a conflict, not an unknown terminal.
-            raise TerminalReattachError(f"re-attach of {terminal_id} failed: {exc}")
+            # The reader is already stopped here: the caller has to retry.
+            raise TerminalReattachError(
+                f"re-attach of {terminal_id} failed after its reader was stopped; " f"retry: {exc}"
+            )
 
     status_monitor.seed_from_viewport(terminal_id, session_name, window_name)
-    primed = False
-    if turn_pending:
-        logger.info(
-            "Not priming %s from its viewport: its last input has shown no work yet",
-            terminal_id,
-        )
-    else:
-        primed = _prime_status_from_pane(terminal_id, session_name, window_name)
+    # The replay is flagged as such: an input still pending (including one that
+    # went to the dead window) is not credited with the current screen.
+    primed = _prime_status_from_pane(terminal_id, session_name, window_name)
     logger.info(
         "Re-attached output pipeline for terminal %s (%s:%s, adopted=%s, primed=%s)",
         terminal_id,
