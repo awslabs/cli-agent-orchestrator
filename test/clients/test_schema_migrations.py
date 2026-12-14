@@ -1061,8 +1061,10 @@ def test_started_nonrerunnable_step_is_refused(schema_db, monkeypatch):
             "INSERT INTO cao_schema_migrations VALUES "
             "(2, 'unfinished', 'started', 'future', 'now', NULL, 'backup.db')"
         )
-    with pytest.raises(migrations.MigrationInterruptedError, match="backup.db"):
+    with pytest.raises(migrations.MigrationInterruptedError, match="was interrupted") as refusal:
         database_module.init_db()
+    assert "backup.db" in str(refusal.value)
+    assert "migration in progress" not in str(refusal.value)
 
 
 def test_unknown_registry_version_is_refused(schema_db):
@@ -1491,7 +1493,8 @@ def test_schedule_and_decision_mcp_surface_schema_error(schema_db, monkeypatch):
         )
     result = CliRunner().invoke(schedule, ["list"])
     assert result.exit_code != 0
-    assert "restore the backup" in result.output
+    assert "restart this process" in result.output
+    assert "restore" not in result.output.lower()
     assert "Traceback" not in result.output
     init_result = CliRunner().invoke(init_command)
     assert init_result.exit_code != 0

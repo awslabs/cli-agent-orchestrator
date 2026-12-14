@@ -16,9 +16,10 @@ Design constraints (functional-design business-logic-model §0/§1, B4-BR-1..5):
   ``_validate_key_part``) BEFORE they reach this layer; the journal does NOT
   re-validate ad-hoc (project Mandated rule, B4-BR-2).
 
-These helpers raise ``sqlite3.Error`` on a DB failure; the **caller** (the engine
-write-through, business-logic-model §1) wraps them best-effort per B4-BR-5 — a
-dropped write never raises into the engine drive loop. The read helpers
+These helpers raise ``sqlite3.Error`` or ``SchemaError`` on a DB failure; the
+**caller** (the engine write-through, business-logic-model §1) wraps them
+best-effort per B4-BR-5 — a dropped write never raises into the engine drive
+loop. The read helpers
 (``get_run``/``get_steps``) are used by the rebuild + resume read path.
 
 U3 (issue #312, script-tier journal extension, C3) additively extends this
@@ -40,6 +41,7 @@ import sqlite3
 from dataclasses import dataclass
 from typing import Dict, List, Mapping, Optional, Sequence, Set, Tuple
 
+from cli_agent_orchestrator.clients.schema_migrations import SchemaRetryableError
 from cli_agent_orchestrator.services.workflow_errors import ReplayDivergenceError
 from cli_agent_orchestrator.utils.sqlite_connection import closing_transaction
 
@@ -318,6 +320,10 @@ def _connect() -> sqlite3.Connection:
         _migrate_workflow_run,
         _migrate_workflow_run_step,
     )
+    from cli_agent_orchestrator.clients.schema_migrations import (
+        connect_checked,
+        require_writable_path,
+    )
     from cli_agent_orchestrator.constants import (
         DATABASE_FILE,
         WORKFLOW_JOURNAL_BUSY_TIMEOUT_MS,
@@ -326,11 +332,12 @@ def _connect() -> sqlite3.Connection:
     path = str(DATABASE_FILE)  # read at call time, never cached (BR-5)
     needs_migration = path not in _MIGRATED_PATHS
     if needs_migration:
+        require_writable_path()
         _migrate_workflow_run()
         _migrate_workflow_run_step()
     # The caller owns the connection and closes it (closing_transaction); until it is
     # handed back, a failure here closes it.
-    conn = sqlite3.connect(path)
+    conn = connect_checked(path)
     try:
         conn.execute(f"PRAGMA busy_timeout = {WORKFLOW_JOURNAL_BUSY_TIMEOUT_MS}")
     except BaseException:
@@ -1452,15 +1459,20 @@ def _connect_event() -> sqlite3.Connection:
         _migrate_workflow_run_event,
         _migrate_workflow_run_seq,
     )
+    from cli_agent_orchestrator.clients.schema_migrations import (
+        connect_checked,
+        require_writable_path,
+    )
     from cli_agent_orchestrator.constants import DATABASE_FILE
 
     path = str(DATABASE_FILE)
     if path not in _event_migrated_paths:
+        require_writable_path()
         _migrate_workflow_run_event()
         _migrate_workflow_run_seq()
         _event_migrated_paths.add(path)
     # The caller owns the connection and closes it (closing_transaction).
-    return sqlite3.connect(path)
+    return connect_checked(path)
 
 
 # ---------------------------------------------------------------------------
@@ -1606,9 +1618,10 @@ _TERMINAL_RUN_STATES = frozenset({"completed", "failed", "cancelled"})
 def _is_terminal_run(run_id: str) -> bool:
     """Whether the run has durably ended — the gate for declaring a trailing gap.
 
-    A missing/unreadable run row answers ``False`` (declare nothing) rather than
-    raising into the read path: a gap is an assertion about lost data, so the
-    quiet answer is the safe default when the run's state cannot be established.
+    A missing row or SQLite/retryable schema fault answers ``False`` (declare
+    nothing): a gap is an assertion about lost data, so the quiet answer is the
+    safe default when the run's state cannot be established. Other schema
+    refusals raise ``SchemaError`` into the read path.
 
     Uses the MEMOIZED ``_connect_event`` rather than ``_connect`` (PR #526
     review): this runs on every ``read_events_with_gaps`` call, which the SSE
@@ -1631,7 +1644,7 @@ def _is_terminal_run(run_id: str) -> bool:
                 "SELECT state FROM workflow_run WHERE run_id = ?",
                 (run_id,),
             ).fetchone()
-    except sqlite3.Error as e:
+    except (sqlite3.Error, SchemaRetryableError) as e:
         logger.debug(f"trailing-gap state read failed for run '{run_id}': {e}")
         return False
     return row is not None and str(row[0]) in _TERMINAL_RUN_STATES
@@ -1767,8 +1780,8 @@ def persisted_high_water(run_id: str) -> int:
 
     One of the two rebuild re-seed terms consumed by U2: the counter is restored
     to ``max(persisted_high_water, max_event_seq)`` so a resume never reuses an
-    allocated slot (BR-3). Read failures degrade to ``0`` rather than raising into
-    the rebuild path.
+    allocated slot (BR-3). SQLite and retryable schema faults degrade to ``0``;
+    other schema refusals raise ``SchemaError`` into the rebuild path.
     """
     try:
         with closing_transaction(_connect_event()) as conn:
@@ -1777,7 +1790,7 @@ def persisted_high_water(run_id: str) -> int:
                 (run_id,),
             ).fetchone()
         return int(row[0]) if row is not None else 0
-    except sqlite3.Error as e:
+    except (sqlite3.Error, SchemaRetryableError) as e:
         logger.debug(f"persisted_high_water read failed for run '{run_id}': {e}")
         return 0
 
@@ -1788,7 +1801,8 @@ def max_event_seq(run_id: str) -> int:
     The co-floor of the rebuild re-seed ``max(persisted_high_water, max_event_seq)``
     (consumed by U2): the term that preserves an event whose high-water write was
     swallowed but whose append succeeded — that durable event is the floor, so its
-    seq is not clobbered (BR-3). Read failures degrade to ``0``.
+    seq is not clobbered (BR-3). SQLite and retryable schema faults degrade to
+    ``0``; other schema refusals raise ``SchemaError``.
     """
     try:
         with closing_transaction(_connect_event()) as conn:
@@ -1797,7 +1811,7 @@ def max_event_seq(run_id: str) -> int:
                 (run_id,),
             ).fetchone()
         return int(row[0]) if row is not None else 0
-    except sqlite3.Error as e:
+    except (sqlite3.Error, SchemaRetryableError) as e:
         logger.debug(f"max_event_seq read failed for run '{run_id}': {e}")
         return 0
 
@@ -1864,6 +1878,9 @@ def delete_run(run_id: str) -> None:
     otherwise deleting an unknown id on a cold DB, before any ``insert_run``,
     would fault on a missing table rather than being the BR-12 no-op.
     """
+    from cli_agent_orchestrator.clients.schema_migrations import require_writable_path
+
+    require_writable_path()
     from cli_agent_orchestrator.clients.database import (
         _migrate_workflow_run,
         _migrate_workflow_run_step,

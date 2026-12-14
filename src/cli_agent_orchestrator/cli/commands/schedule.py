@@ -5,7 +5,7 @@ import asyncio
 import click
 
 from cli_agent_orchestrator.clients.database import init_db
-from cli_agent_orchestrator.clients.schema_migrations import SchemaError
+from cli_agent_orchestrator.clients.schema_migrations import SchemaError, require_writable_path
 from cli_agent_orchestrator.constants import API_BASE_URL
 from cli_agent_orchestrator.services import flow_service
 from cli_agent_orchestrator.utils import api_http
@@ -26,6 +26,7 @@ _FLOW_RUN_REQUEST_TIMEOUT = 600.0
 
 def _init_schedule_db() -> None:
     try:
+        require_writable_path()
         init_db()
     except SchemaError as error:
         raise click.ClickException(str(error)) from error

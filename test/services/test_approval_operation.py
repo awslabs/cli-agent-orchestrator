@@ -159,6 +159,19 @@ def test_a_caller_supplied_approved_by_is_ignored(client):
     assert body["approved_by"] != "someone-else-entirely"
 
 
+def test_approve_endpoint_returns_503_for_schema_refusal(client, monkeypatch):
+    from cli_agent_orchestrator.clients.schema_migrations import SchemaTooNewError
+    from cli_agent_orchestrator.services import approval_store
+
+    def stale_store(*_args, **_kwargs):
+        raise SchemaTooNewError("restart this process with the installed CAO")
+
+    monkeypatch.setattr(approval_store, "_connect", stale_store)
+    response = client.post("/workflows/plans/approve", json={"plan_id": "plan-v1:stale"})
+    assert response.status_code == 503
+    assert "restart this process with the installed CAO" in response.json()["detail"]
+
+
 # ---------------------------------------------------------------------------
 # The scope — the control that makes the MCP decision real
 # ---------------------------------------------------------------------------

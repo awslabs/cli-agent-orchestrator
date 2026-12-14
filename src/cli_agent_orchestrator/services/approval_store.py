@@ -32,14 +32,18 @@ takes approval BEFORE running. ``approval-gate``'s refusal message MUST carry th
 has nothing to act on.
 """
 
+import logging
 import sqlite3
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Optional
 
 from cli_agent_orchestrator.clients.database import _migrate_workflow_plan_approval
+from cli_agent_orchestrator.clients.schema_migrations import SchemaError
 from cli_agent_orchestrator.constants import DATABASE_FILE
 from cli_agent_orchestrator.utils.sqlite_connection import closing_transaction
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -72,9 +76,15 @@ def _connect() -> sqlite3.Connection:
     establishes nothing — which is a lot of machinery for three columns. Revisit if this table ever lands on a
     hot path.
     """
+    from cli_agent_orchestrator.clients.schema_migrations import (
+        connect_checked,
+        require_writable_path,
+    )
+
+    require_writable_path(DATABASE_FILE)
     _migrate_workflow_plan_approval()
     # The caller owns the connection and closes it (closing_transaction).
-    return sqlite3.connect(str(DATABASE_FILE))
+    return connect_checked(DATABASE_FILE)
 
 
 def grant(plan_id: str, approved_by: str) -> None:
@@ -98,6 +108,17 @@ ABSENT = "absent"
 UNKNOWN = "unknown"
 
 
+class SchemaRefusedState(str):
+    reason: str
+    error: SchemaError
+
+    def __new__(cls, error: SchemaError):
+        state = super().__new__(cls, UNKNOWN)
+        state.reason = str(error)
+        state.error = error
+        return state
+
+
 def approval_state(plan_id: str) -> str:
     """Return APPROVED, ABSENT, or UNKNOWN when the database cannot be read."""
     try:
@@ -105,6 +126,9 @@ def approval_state(plan_id: str) -> str:
             row = conn.execute(
                 "SELECT 1 FROM workflow_plan_approval WHERE plan_id = ?", (plan_id,)
             ).fetchone()
+    except SchemaError as error:
+        logger.error("approval store schema refused: %s", error)
+        return SchemaRefusedState(error)
     except sqlite3.Error:
         # A database fault is not "no approval". UNKNOWN keeps the run fail-closed (the gate refuses)
         # while preserving that the cause was a store the gate could not read, not a missing approval.
@@ -129,7 +153,7 @@ def get_approval(plan_id: str) -> Optional[PlanApproval]:
                 "SELECT plan_id, approved_at, approved_by FROM workflow_plan_approval WHERE plan_id = ?",
                 (plan_id,),
             ).fetchone()
-    except sqlite3.Error:
+    except (sqlite3.Error, SchemaError):
         return None
     if row is None:
         return None

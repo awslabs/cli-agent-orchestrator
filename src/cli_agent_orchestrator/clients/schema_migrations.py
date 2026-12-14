@@ -12,8 +12,10 @@ import logging
 import os
 import shutil
 import sqlite3
+import threading
 import time
 from contextlib import closing, contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from importlib.metadata import PackageNotFoundError, version
@@ -33,6 +35,8 @@ from cli_agent_orchestrator.utils import server_lock
 logger = logging.getLogger(__name__)
 SCHEMA_MIGRATE_LOCK_TIMEOUT_S = constants.SCHEMA_MIGRATE_LOCK_TIMEOUT_S
 RECORD_TABLE = "cao_schema_migrations"
+_RUNNING_SCHEMA_MIGRATION: ContextVar[bool] = ContextVar("running_schema_migration", default=False)
+_MIGRATION_ACTIVE: tuple[int, int] | None = None
 CREATE_RECORD = """CREATE TABLE IF NOT EXISTS cao_schema_migrations (
     version INTEGER PRIMARY KEY,
     name TEXT NOT NULL,
@@ -52,6 +56,10 @@ class SchemaTooNewError(SchemaError):
     """The recorded version is not understood by this binary."""
 
 
+class SchemaHistoryGapError(SchemaTooNewError):
+    """Applied schema history has a missing migration."""
+
+
 class UnrecognisedSchemaError(SchemaError):
     """The database does not have a recognised CAO layout."""
 
@@ -62,6 +70,17 @@ class SchemaRetryableError(SchemaError):
 
 class MigrationInterruptedError(SchemaError):
     """An unfinished non-rerunnable migration needs manual recovery."""
+
+
+def schema_refusal_detail(error: SchemaError) -> str:
+    """Return fixed HTTP advice without exposing the database path or writer version."""
+    if isinstance(error, SchemaRetryableError):
+        return "Database schema could not be checked; retry when SQLite is available (see docs/updating.md)."
+    if isinstance(error, MigrationInterruptedError):
+        return "Database migration is incomplete; retry after it finishes or restore a known-good backup (see docs/updating.md)."
+    if isinstance(error, SchemaTooNewError):
+        return "Database schema is newer or unknown; restart this process with the installed CAO (upgrade CAO if necessary); see docs/updating.md."
+    return "Database schema is unrecognised; restore a known-good backup (see docs/updating.md)."
 
 
 class MigrationFailedError(SchemaError):
@@ -162,6 +181,38 @@ def _migration_lock(path: Path) -> Iterator[int]:
         os.close(descriptor)
 
 
+@contextmanager
+def _migration_lock_holder(path: Path) -> Iterator[str | None]:
+    lock = path.parent / constants.SCHEMA_MIGRATE_LOCK_NAME
+    try:
+        descriptor = os.open(lock, os.O_RDONLY | os.O_CLOEXEC)
+    except FileNotFoundError:
+        yield None
+        return
+    except OSError as error:
+        raise SchemaRetryableError(f"Cannot check schema migration lock {lock}: {error}") from error
+    try:
+        try:
+            fcntl.flock(descriptor, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        except BlockingIOError:
+            try:
+                os.lseek(descriptor, 0, os.SEEK_SET)
+                holder = os.read(descriptor, 128).decode("ascii", errors="replace").strip()
+            except OSError as error:
+                raise SchemaRetryableError(
+                    f"Cannot read schema migration lock {lock}: {error}"
+                ) from error
+            yield holder or "holder unknown"
+            return
+        except OSError as error:
+            raise SchemaRetryableError(
+                f"Cannot check schema migration lock {lock}: {error}"
+            ) from error
+        yield None
+    finally:
+        os.close(descriptor)
+
+
 def _lock_phase(descriptor: int, phase: str) -> None:
     os.lseek(descriptor, 0, os.SEEK_SET)
     os.write(descriptor, f"pid {os.getpid()}, phase {phase}".encode("ascii"))
@@ -250,6 +301,116 @@ def _change_counter(path: Path) -> int:
         return int.from_bytes(database_file.read(4), "big")
 
 
+def _check_record_rows(rows: list[tuple]) -> int:
+    known = {step.version: step for step in MIGRATIONS}
+    for step_version, name, state, writer, backup_path in rows:
+        if step_version not in known or step_version > HEAD or name != known[step_version].name:
+            raise SchemaTooNewError(
+                f"Schema version {step_version} written by CAO {writer} exceeds or is unknown "
+                f"to this binary (HEAD {HEAD}); upgrade CAO, or restore the backup made "
+                f"before that upgrade ({backup_path or 'no recorded backup'}); see docs/updating.md"
+            )
+        if state == "started" and not known[step_version].rerunnable:
+            raise MigrationInterruptedError(
+                f"Migration {step_version} was interrupted; restore "
+                f"{backup_path or 'a known-good backup'} (see docs/updating.md)"
+            )
+    applied = max((row[0] for row in rows if row[2] == "applied"), default=0)
+    if any(
+        step not in {row[0] for row in rows if row[2] == "applied"}
+        for step in range(1, applied + 1)
+    ):
+        raise SchemaHistoryGapError(
+            "Unknown gap in schema history; restore a matching backup (see docs/updating.md)"
+        )
+    return applied
+
+
+def _migration_skip_active() -> bool:
+    return _RUNNING_SCHEMA_MIGRATION.get() and _MIGRATION_ACTIVE == (
+        os.getpid(),
+        threading.get_ident(),
+    )
+
+
+def require_writable(connection: sqlite3.Connection, path: Path) -> None:
+    try:
+        _require_writable(connection, path)
+    except sqlite3.DatabaseError as error:
+        raise _schema_read_error(error, path) from error
+
+
+def _require_writable(connection: sqlite3.Connection, path: Path) -> None:
+    if _migration_skip_active():
+        return
+    record = connection.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (RECORD_TABLE,)
+    ).fetchone()
+    if record is None:
+        return
+    rows = connection.execute(
+        "SELECT version, name, state, cao_version, backup_path "
+        "FROM cao_schema_migrations ORDER BY version"
+    ).fetchall()
+    try:
+        _check_record_rows(rows)
+    except SchemaError as error:
+        if isinstance(error, MigrationInterruptedError):
+            with _migration_lock_holder(path) as holder:
+                if holder is not None:
+                    nonrerunnable = {step.version for step in MIGRATIONS if not step.rerunnable}
+                    version = next(
+                        row[0] for row in rows if row[2] == "started" and row[0] in nonrerunnable
+                    )
+                    raise MigrationInterruptedError(
+                        f"{path}: migration {version} in progress ({holder}); "
+                        "retry when it finishes"
+                    ) from error
+                rows = connection.execute(
+                    "SELECT version, name, state, cao_version, backup_path "
+                    "FROM cao_schema_migrations ORDER BY version"
+                ).fetchall()
+                try:
+                    _check_record_rows(rows)
+                except SchemaError as updated_error:
+                    error = updated_error
+                else:
+                    return
+        if isinstance(error, SchemaTooNewError) and not isinstance(error, SchemaHistoryGapError):
+            recorded = max((row[0] for row in rows), default=0)
+            writer = next((row[3] for row in rows if row[0] == recorded), "unknown")
+            raise SchemaTooNewError(
+                f"{path}: schema version {recorded} written by CAO {writer} is unknown "
+                "to this process; restart this process with the installed CAO "
+                "(upgrade CAO if necessary); see docs/updating.md"
+            ) from error
+        raise type(error)(f"{path}: {error}") from error
+
+
+def require_writable_path(path: Path | None = None) -> None:
+    if _migration_skip_active():
+        return
+    path = Path(path if path is not None else constants.DATABASE_FILE)
+    if not path.is_file():
+        return
+    try:
+        with closing(sqlite3.connect(f"{path.resolve().as_uri()}?mode=rw", uri=True)) as connection:
+            require_writable(connection, path)
+    except sqlite3.DatabaseError as error:
+        raise _schema_read_error(error, path) from error
+
+
+def connect_checked(path: Path | str | None = None) -> sqlite3.Connection:
+    path = Path(path if path is not None else constants.DATABASE_FILE)
+    connection = sqlite3.connect(path)
+    try:
+        require_writable(connection, path)
+    except BaseException:
+        connection.close()
+        raise
+    return connection
+
+
 def _classify(connection: sqlite3.Connection) -> tuple[int, bool, str | None]:
     tables = {
         row[0]
@@ -269,27 +430,7 @@ def _classify(connection: sqlite3.Connection) -> tuple[int, bool, str | None]:
         "SELECT version, name, state, cao_version, backup_path "
         "FROM cao_schema_migrations ORDER BY version"
     ).fetchall()
-    known = {step.version: step for step in MIGRATIONS}
-    for step_version, name, state, writer, backup_path in rows:
-        if step_version not in known or step_version > HEAD or name != known[step_version].name:
-            raise SchemaTooNewError(
-                f"Schema version {step_version} written by CAO {writer} exceeds or is unknown "
-                f"to this binary (HEAD {HEAD}); upgrade CAO, or restore the backup made "
-                f"before that upgrade ({backup_path or 'no recorded backup'}); see docs/updating.md"
-            )
-        if state == "started" and not known[step_version].rerunnable:
-            raise MigrationInterruptedError(
-                f"Migration {step_version} was interrupted; restore "
-                f"{backup_path or 'a known-good backup'} (see docs/updating.md)"
-            )
-    applied = max((row[0] for row in rows if row[2] == "applied"), default=0)
-    if any(
-        step not in {row[0] for row in rows if row[2] == "applied"}
-        for step in range(1, applied + 1)
-    ):
-        raise SchemaTooNewError(
-            "Unknown gap in schema history; restore a matching backup (see docs/updating.md)"
-        )
+    applied = _check_record_rows(rows)
     pending_backup = next((row[4] for row in rows if row[2] == "started"), None)
     if applied < HEAD and pending_backup is None and "cao_schema_migration_backups" in tables:
         columns = {
@@ -361,6 +502,7 @@ def check() -> None:
 
 def migrate(*, caller: str = "cli") -> None:
     """Refuse incompatible files before running any legacy schema operation."""
+    global _MIGRATION_ACTIVE
     path = constants.DATABASE_FILE
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     with _migration_lock(path) as lock_descriptor:
@@ -423,7 +565,14 @@ def migrate(*, caller: str = "cli") -> None:
                         "VALUES (?, ?, 'started', ?, ?, NULL, ?)",
                         (step.version, step.name, _writer_version(), _now(), backup_path),
                     )
-                    step.apply(connection)
+                    token = _RUNNING_SCHEMA_MIGRATION.set(True)
+                    previous_owner = _MIGRATION_ACTIVE
+                    _MIGRATION_ACTIVE = (os.getpid(), threading.get_ident())
+                    try:
+                        step.apply(connection)
+                    finally:
+                        _MIGRATION_ACTIVE = previous_owner
+                        _RUNNING_SCHEMA_MIGRATION.reset(token)
                     connection.execute(
                         "UPDATE cao_schema_migrations SET state='applied', applied_at=? "
                         "WHERE version=?",

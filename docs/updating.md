@@ -60,6 +60,35 @@ refuses an upgrade if it cannot make and verify a backup, or if available space
 is less than twice the database file's size. Never use a live file copy as a
 backup: it can omit transactions or WAL data.
 
+Other database-writing entry points check the record before writing, including
+the CLI, gateway and local memory paths. After a newer binary upgrades the
+database, older CAO 3.x processes refuse guarded writers and ORM database
+connections, not every read-only command. `cao schedule` and the `cao decisions`
+`list` and `purge` commands refuse, as do workflow journal writes; read-only
+`cao decisions status` still reports. Older `cao-server` processes return HTTP
+503 with restart advice in `detail` for a schema refusal on `GET /sessions`,
+`GET /sessions/{name}`, `GET /sessions/{name}/terminals`,
+`GET /terminals/{id}`, `GET /terminals/{id}/working-directory`,
+`GET /terminals/{id}/output`, `GET /terminals/{id}/output/range` and
+`GET /terminals/{id}/siblings`.
+The shared runner-error handling also returns 503 on schema refusal for
+`POST /sessions`, `DELETE /sessions/{name}`, both terminal-creation routes under
+`/sessions/{name}/terminals`, terminal input, key, exit, run-step and deletion,
+inbox-message creation, and flow runs. Other broad-catch routes, including
+`GET /terminals/{id}/inbox/messages`,
+still return 500 with the same restart advice in `detail`; they are not the
+session and terminal status/output paths polled by the CLI, MCP dashboard and
+web UI. A schema refusal never means the database write succeeded. Examples of affected
+memory commands include
+`cao memory list`, `cao memory show`, `cao memory export`, `cao memory lint`,
+`cao memory vault status` and `cao memory relationships list` or `inspect`.
+Agents' long-lived MCP servers also refuse `memory_recall` when it
+accesses the database. A migration still in progress instead says "retry when
+it finishes". Restart CAO processes and restart agent sessions to restart
+their MCP servers after upgrading CAO. An in-flight
+write can still pass its check immediately before another process commits a
+new schema version; the guard does not make a check and subsequent write atomic.
+
 Use `cao db status` to inspect the database without creating it, taking the
 migration lock or running an upgrade. It shows the schema classification,
 recorded migration history, this binary's HEAD and pending steps, the last

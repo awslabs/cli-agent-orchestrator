@@ -19,9 +19,16 @@ Four carry the unit's load:
 """
 
 import json
+import sqlite3
 
 import pytest
 
+from cli_agent_orchestrator.clients.schema_migrations import (
+    MigrationInterruptedError,
+    SchemaHistoryGapError,
+    SchemaTooNewError,
+    schema_refusal_detail,
+)
 from cli_agent_orchestrator.services import approval_gate, approval_store, settings_service
 from cli_agent_orchestrator.services.approval_gate import (
     PlanApprovalRequiredError,
@@ -187,21 +194,50 @@ def test_a_store_fault_is_not_reported_as_a_missing_approval(enforcement_on, mon
     assert "Approve this plan identifier" not in message
 
 
-def test_a_database_error_refuses_rather_than_permits(enforcement_on, monkeypatch):
+@pytest.mark.parametrize("fault", [sqlite3.OperationalError, SchemaTooNewError])
+def test_a_database_error_refuses_rather_than_permits(enforcement_on, monkeypatch, fault):
     """A store fault refuses rather than permits — the fail-closed posture is preserved.
 
     The refusal is now a distinct :class:`PlanApprovalUnavailableError` (issue #696) rather than
     :class:`PlanApprovalRequiredError`, but it is still a refusal: an unreadable store never admits
     a run.
     """
-    import sqlite3
 
     def unreadable_store(*_args, **_kwargs):
-        raise sqlite3.OperationalError("database is locked")
+        raise fault("database is locked")
 
     monkeypatch.setattr(approval_store, "_connect", unreadable_store)
     with pytest.raises(approval_gate.PlanApprovalUnavailableError):
         ensure_plan_approved(tier="script", manifest_json=MANIFEST)
+
+
+def test_schema_refusal_is_logged_and_gate_preserves_restart_advice(
+    enforcement_on, monkeypatch, caplog
+):
+    sentinel = "schema-writer-only-sentinel"
+
+    def stale_store(*_args, **_kwargs):
+        raise SchemaTooNewError(f"{sentinel}: restart this process with the installed CAO")
+
+    monkeypatch.setattr(approval_store, "_connect", stale_store)
+    with pytest.raises(approval_gate.PlanApprovalUnavailableError) as refusal:
+        ensure_plan_approved(tier="script", manifest_json=MANIFEST)
+    assert "restart this process with the installed CAO" in caplog.text
+    assert sentinel not in str(refusal.value)
+    assert "restart this process with the installed CAO" in str(refusal.value)
+
+
+@pytest.mark.parametrize("fault", [MigrationInterruptedError, SchemaHistoryGapError])
+def test_schema_recovery_advice_reaches_gate(enforcement_on, monkeypatch, fault):
+    advice = "restore a matching backup (see docs/updating.md)"
+
+    def unreadable_store(*_args, **_kwargs):
+        raise fault(advice)
+
+    monkeypatch.setattr(approval_store, "_connect", unreadable_store)
+    with pytest.raises(approval_gate.PlanApprovalUnavailableError) as refusal:
+        ensure_plan_approved(tier="script", manifest_json=MANIFEST)
+    assert schema_refusal_detail(fault(advice)) in str(refusal.value)
 
 
 def test_an_unknown_store_state_is_a_distinct_refusal_carrying_the_plan_id(

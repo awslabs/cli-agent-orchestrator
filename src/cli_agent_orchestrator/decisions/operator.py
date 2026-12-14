@@ -6,6 +6,7 @@ from datetime import datetime, timezone
 from typing import Any
 
 from cli_agent_orchestrator.clients.database import init_db
+from cli_agent_orchestrator.clients.schema_migrations import require_writable_path
 from cli_agent_orchestrator.decisions import catalog, egress, settings
 from cli_agent_orchestrator.decisions.packages import installed_deciders
 from cli_agent_orchestrator.decisions.settings import load_settings
@@ -100,6 +101,7 @@ def parse_date(value: str | None) -> datetime | None:
 def records(
     *, point: str | None = None, since: str | None = None, limit: int = 100
 ) -> list[dict[str, Any]]:
+    require_writable_path()
     init_db()
     return DecisionStore().list(point=point, since=parse_date(since), limit=limit)
 
@@ -108,5 +110,6 @@ def purge(*, before: str | None = None, all_records: bool = False, rotate: bool 
     if (before is None) == (not all_records):
         raise ValueError("provide exactly one of before or all")
     cutoff = parse_date(before)
+    require_writable_path()
     init_db()
     return DecisionStore().purge(before=cutoff, rotate=rotate, all_records=all_records)

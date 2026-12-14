@@ -727,13 +727,14 @@ def _connect():
     """
     import sqlite3
 
+    from cli_agent_orchestrator.clients.schema_migrations import connect_checked
     from cli_agent_orchestrator.constants import (
         DATABASE_FILE,
         WORKFLOW_SPEC_INDEX_BUSY_TIMEOUT_MS,
     )
 
     # The caller owns the connection and closes it (closing_transaction).
-    conn = sqlite3.connect(str(DATABASE_FILE))
+    conn = connect_checked(DATABASE_FILE)
     try:
         conn.execute(f"PRAGMA busy_timeout = {WORKFLOW_SPEC_INDEX_BUSY_TIMEOUT_MS}")
     except sqlite3.Error as exc:

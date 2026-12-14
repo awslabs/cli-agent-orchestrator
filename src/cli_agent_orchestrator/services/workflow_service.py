@@ -37,6 +37,7 @@ if TYPE_CHECKING:  # avoid a runtime circular import (script_runner imports this
 
 from pydantic import ValidationError
 
+from cli_agent_orchestrator.clients.schema_migrations import SchemaError
 from cli_agent_orchestrator.constants import (
     WORKFLOW_DEFAULT_STEP_RETRIES,
     WORKFLOW_STEP_TIMEOUT,
@@ -1570,6 +1571,8 @@ def get_run_status(run_id: str) -> RunStatus:
         row = None
         try:
             row = workflow_journal.get_run(run_id)
+        except SchemaError:
+            raise
         except (
             Exception
         ) as e:  # noqa: BLE001 — journal read is best-effort on a status read (B4-RD-4)
@@ -1623,6 +1626,8 @@ def _rebuild_record_from_journal(run_id: str) -> Optional[RunRecord]:
     """
     try:
         row = workflow_journal.get_run(run_id)
+    except SchemaError:
+        raise
     except (
         Exception
     ) as e:  # noqa: BLE001 — journal read is best-effort; a missing/failed table degrades to "absent" (B4-RD-4), the caller raises KeyError -> 404
@@ -1699,8 +1704,8 @@ def _rebuild_record_from_journal(run_id: str) -> Optional[RunRecord]:
     # been swallowed independently: the high-water can lag a durable append (if
     # the high-water write was lost), and an append can lag the high-water (if the
     # append was lost) — max() of both recovers the true floor. Both reads are
-    # best-effort and already degrade to 0 on failure (matching the seeded reads
-    # above), so this never raises into the rebuild path.
+    # best-effort for SQLite and retryable schema faults (degrading to 0); other
+    # schema refusals raise SchemaError into the rebuild path.
     #
     # THIRD TERM (PR #526 review): both durable reads degrade to 0 on failure, so
     # a DOUBLE read fault re-seeded the counter to 0 and the next emission
@@ -1776,11 +1781,10 @@ def update_run_generation(run_id: str, generation: str) -> None:
     write-helper contract (module docstring), and the caller (U4/U5, out of
     scope for U3) decides whether to retry or abort the resume/cancel.
     """
-    import sqlite3
-
+    from cli_agent_orchestrator.clients.schema_migrations import connect_checked
     from cli_agent_orchestrator.constants import DATABASE_FILE
 
-    with closing_transaction(sqlite3.connect(str(DATABASE_FILE))) as conn:
+    with closing_transaction(connect_checked(DATABASE_FILE)) as conn:
         conn.execute(
             "UPDATE workflow_run SET generation = ? WHERE run_id = ?",
             (generation, run_id),
