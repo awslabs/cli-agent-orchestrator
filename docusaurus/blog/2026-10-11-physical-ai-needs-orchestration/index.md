@@ -11,14 +11,14 @@ Agentic AI can take on this coordination. Agentic AI is AI that works toward a g
 
 Multi-agent orchestration is the coordination of several AI agents, each with its own role, so that together they do a job that no single agent should do alone. CLI Agent Orchestrator (CAO) is an open-source tool for multi-agent orchestration. It runs a team of CLI agents: AI assistants that work in a terminal, for example Claude Code, Kiro CLI, or Codex. Each agent has its own role, its own tools, and its own credential, the key that sets what the agent can do.
 
-In this post, you learn why physical AI needs agentic AI, and why agentic AI that moves machines needs orchestration. The first physical AI example of CAO, [cross-zone transport](https://github.com/awslabs/cli-agent-orchestrator/tree/main/examples/robotics/cross-zone-transport), applies CAO to a parcel on a simulated factory floor. A supervisor agent plans the job. Two zone worker agents each move only the robots of their own zone, and an independent checker agent verifies the result. In 10 live runs, every run ended in the expected state. Custody is the responsibility for the parcel. Exactly one zone has custody at a time, so one team at a time is responsible for the parcel. Custody changed 6 times, and each time only after the simulator measured the parcel at the dock. The 3 requests that were not possible ended with no command to any robot. You also see the five criteria that a team of agents must meet on a shared floor, and how the example meets each one with CAO. Then you see what a run looks like, and how the example maps to a real site.
+In this post, you learn why physical AI needs agentic AI, and why agentic AI that moves machines needs orchestration. The first physical AI example of CAO, [cross-zone transport](https://github.com/awslabs/cli-agent-orchestrator/tree/main/examples/showcases/robotics/cross-zone-transport), applies CAO to a parcel on a simulated factory floor. A supervisor agent plans the job. Two zone worker agents each move only the robots of their own zone, and an independent checker agent verifies the result. In 10 live runs, every run ended in the expected state. Custody is the responsibility for the parcel. Exactly one zone has custody at a time, so one team at a time is responsible for the parcel. Custody changed 6 times, and each time only after the simulator measured the parcel at the dock. The 3 requests that were not possible ended with no command to any robot. You also see the five criteria that a team of agents must meet on a shared floor, and how the example meets each one with CAO. Then you see what a run looks like, and how the example maps to a real site.
 
-![The simulated floor at the end of the demo. The pink parcel is on the green east cart at etch, in the east zone. The blue west cart waits at the amber dock.](../../../examples/robotics/cross-zone-transport/images/run-5-delivered.png)
+![The simulated floor at the end of the demo. The pink parcel is on the green east cart at etch, in the east zone. The blue west cart waits at the amber dock.](../../../examples/showcases/robotics/cross-zone-transport/images/run-5-delivered.png)
 
 <details>
 <summary>Play the animation of the demo (13 seconds, repeats)</summary>
 
-![Animation of the cross-zone transport in MuJoCo. The blue west cart carries the pink parcel from stock to the amber dock. West offers custody to east, and east accepts it. Then the green east cart carries the parcel to etch, and the checker confirms the parcel at etch, owner east.](../../../examples/robotics/cross-zone-transport/images/cross-zone-transport.gif)
+![Animation of the cross-zone transport in MuJoCo. The blue west cart carries the pink parcel from stock to the amber dock. West offers custody to east, and east accepts it. Then the green east cart carries the parcel to etch, and the checker confirms the parcel at etch, owner east.](../../../examples/showcases/robotics/cross-zone-transport/images/cross-zone-transport.gif)
 
 </details>
 
@@ -58,7 +58,7 @@ An agent that moves machines must also be safe. A language model does not see th
 
 The example uses only a small part of MuJoCo. The robots are carts that move along straight lines. The parcel moves with its cart. The simulator measures the positions of the carts and the parcel. A zone can change custody only when the measured positions show the cart and the parcel at the dock.
 
-![The simulated floor at the start of a run. The west zone is light blue and the east zone is light green. The pink parcel is on the blue west cart at stock. The green east cart waits at the amber shared dock.](../../../examples/robotics/cross-zone-transport/images/run-1-start.png)
+![The simulated floor at the start of a run. The west zone is light blue and the east zone is light green. The pink parcel is on the blue west cart at stock. The green east cart waits at the amber shared dock.](../../../examples/showcases/robotics/cross-zone-transport/images/run-1-start.png)
 
 A local process, the **controller** (`demo.py serve`), runs the MuJoCo world. The agents use the world only through the tools of the controller. The controller is an MCP server: it offers its tools over the [Model Context Protocol](https://modelcontextprotocol.io/docs/getting-started/intro) (MCP), an open standard that connects AI agents to tools. Each agent connects to the controller as the `transport-sim` MCP server.
 
@@ -211,7 +211,7 @@ The controller can also save pictures of the MuJoCo world, with `demo.py serve -
 
 | The west leg | The custody handoff at the dock | Delivered |
 | --- | --- | --- |
-| ![The blue west cart carries the pink parcel from stock toward the amber dock.](../../../examples/robotics/cross-zone-transport/images/run-2-west-leg.png) | ![The parcel is at the dock, above the two carts. West offers custody to east, and east accepts.](../../../examples/robotics/cross-zone-transport/images/run-3-dock.png) | ![The green east cart has carried the parcel to etch. The blue west cart stays at the dock.](../../../examples/robotics/cross-zone-transport/images/run-5-delivered.png) |
+| ![The blue west cart carries the pink parcel from stock toward the amber dock.](../../../examples/showcases/robotics/cross-zone-transport/images/run-2-west-leg.png) | ![The parcel is at the dock, above the two carts. West offers custody to east, and east accepts.](../../../examples/showcases/robotics/cross-zone-transport/images/run-3-dock.png) | ![The green east cart has carried the parcel to etch. The blue west cart stays at the dock.](../../../examples/showcases/robotics/cross-zone-transport/images/run-5-delivered.png) |
 
 The final answer of the supervisor names each worker, each leg, the custody handoff, and the evidence of the checker. This excerpt comes from the same run as the log, with the lines wrapped:
 
@@ -256,12 +256,12 @@ Across the 10 runs, custody changed 6 times, and each change followed a finished
 
 The third row of the table is the extended demo, and it shows best how the agents decide. The request names only the start and the destination. The supervisor reads the scene, and finds a route through two shared docks. Then it gives one leg to each of three zone workers, and custody changes two times:
 
-![Three zones at the end: the pink parcel on the orange north cart at warehouse. The blue west cart is at the dock, and the green east cart is at north-dock.](../../../examples/robotics/cross-zone-transport/images/three-zones-delivered.png)
+![Three zones at the end: the pink parcel on the orange north cart at warehouse. The blue west cart is at the dock, and the green east cart is at north-dock.](../../../examples/showcases/robotics/cross-zone-transport/images/three-zones-delivered.png)
 
 <details>
 <summary>Play the animation of the three-zone run (15 seconds, repeats)</summary>
 
-![Animation of the three-zone route in MuJoCo. West moves the parcel to the dock, and east accepts custody. East moves the parcel to north-dock, and north accepts custody. North moves the parcel to the warehouse, and the checker confirms the parcel at the warehouse, owner north.](../../../examples/robotics/cross-zone-transport/images/three-zones.gif)
+![Animation of the three-zone route in MuJoCo. West moves the parcel to the dock, and east accepts custody. East moves the parcel to north-dock, and north accepts custody. North moves the parcel to the warehouse, and the checker confirms the parcel at the warehouse, owner north.](../../../examples/showcases/robotics/cross-zone-transport/images/three-zones.gif)
 
 </details>
 
@@ -325,14 +325,14 @@ The AWS Physical AI Toolchain announcement makes a similar point about the cloud
 From the repository root, prepare a run:
 
 ```bash
-cd examples/robotics/cross-zone-transport
+cd examples/showcases/robotics/cross-zone-transport
 uv sync --locked
 export RUN_DIR=/tmp/cao-transport-demo
 REQUEST="Move parcel from stock to etch. Coordinate the ownership handoff and have an independent checker verify delivery."
 uv run --locked python demo.py prepare --run-dir "$RUN_DIR" --request "$REQUEST" --provider claude_code
 ```
 
-Then follow the [README of the example](https://github.com/awslabs/cli-agent-orchestrator/blob/main/examples/robotics/cross-zone-transport/README.md). It starts the controller, installs one run copy of a profile for each agent, launches the supervisor, and shows what to watch. When you finish, follow its [Stop and clean up](https://github.com/awslabs/cli-agent-orchestrator/blob/main/examples/robotics/cross-zone-transport/README.md#stop-and-clean-up) steps. They stop the simulation and the CAO session, and they remove the profiles and the run directory.
+Then follow the [README of the example](https://github.com/awslabs/cli-agent-orchestrator/blob/main/examples/showcases/robotics/cross-zone-transport/README.md). It starts the controller, installs one run copy of a profile for each agent, launches the supervisor, and shows what to watch. When you finish, follow its [Stop and clean up](https://github.com/awslabs/cli-agent-orchestrator/blob/main/examples/showcases/robotics/cross-zone-transport/README.md#stop-and-clean-up) steps. They stop the simulation and the CAO session, and they remove the profiles and the run directory.
 
 ## Conclusion
 
@@ -350,7 +350,7 @@ Try the example, and tell us what you build in [GitHub Discussions](https://gith
 
 For more information:
 
-- [The README of the cross-zone transport example](https://github.com/awslabs/cli-agent-orchestrator/blob/main/examples/robotics/cross-zone-transport/README.md)
+- [The README of the cross-zone transport example](https://github.com/awslabs/cli-agent-orchestrator/blob/main/examples/showcases/robotics/cross-zone-transport/README.md)
 - [`handoff`](/docs/patterns/handoff) and [agent profiles](/docs/features/profiles) in the CAO documentation
 - [The MuJoCo documentation](https://mujoco.readthedocs.io/en/stable/overview.html)
 - [Introducing CLI Agent Orchestrator](https://aws.amazon.com/blogs/opensource/introducing-cli-agent-orchestrator-transforming-developer-cli-tools-into-a-multi-agent-powerhouse/)

@@ -614,7 +614,7 @@ NO_SHIP_PREFIXES = ("examples/",)
 #: runtime (non-dev) packages are shipped. Owner ruling on #1400: the decision-model-host
 #: CDK app is a deployable stack, so what it installs at deploy time runs in an account.
 SHIPPED_EXAMPLES = {
-    "examples/decision-model-host/aws/cdk/package-lock.json": (
+    "examples/deploy/decision-model-host/aws/cdk/package-lock.json": (
         "deployable CDK app: its runtime dependencies run in the deployed stack"
     ),
 }
