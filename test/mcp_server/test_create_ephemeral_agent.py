@@ -45,6 +45,7 @@ async def test_workflow_runtime_refusal_reaches_http_and_mcp(create_store, monke
         },
     )
     monkeypatch.setenv("CAO_TERMINAL_ID", CALLER)
+    monkeypatch.setattr(server.requests, "get", Mock(return_value=Mock(status_code=404)))
     monkeypatch.setattr(
         server.requests, "post", lambda url, **kwargs: client().post("/ephemeral-agents", **kwargs)
     )
@@ -611,6 +612,7 @@ async def test_A_M1_real_create_rule_relay(create_store, monkeypatch, fault, rul
         },
     )
     monkeypatch.setenv("CAO_TERMINAL_ID", CALLER)
+    monkeypatch.setattr(server.requests, "get", Mock(return_value=Mock(status_code=404)))
     monkeypatch.setattr(
         server.requests, "post", lambda url, **kwargs: client().post("/ephemeral-agents", **kwargs)
     )

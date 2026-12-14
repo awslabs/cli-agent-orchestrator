@@ -73,7 +73,7 @@ def test_filters_do_not_use_double_star_slash():
 def test_robotics_filters_cover_example_and_shared_sources(name: str):
     example = "cross-zone-transport" if name == "transport" else "hierarchical-factory"
     assert {
-        f"examples/robotics/{example}/**",
+        f"examples/showcases/robotics/{example}/**",
         "src/cli_agent_orchestrator/models/provider.py",
         "src/cli_agent_orchestrator/schemas/agent_profile.schema.json",
         "src/cli_agent_orchestrator/utils/enforcement.py",

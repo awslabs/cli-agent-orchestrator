@@ -6,7 +6,7 @@ CAO stores user configuration in a single file, `~/.aws/cli-agent-orchestrator/s
 CLI flag  >  CAO_* environment variable  >  settings.json  >  built-in default
 ```
 
-`ConfigService` (`services/config_service.py`) is the single reader/writer behind this precedence chain. `agents`, `skills`, `server`, `memory`, `terminal`, and `apps` are fully wired: setting any of their keys in `settings.json` (or the mapped `CAO_*` env var) has a real runtime effect. `network` and `auth` are schema-only for now — see the "env-var only" callouts in those sections below and in the env-var reference.
+`ConfigService` (`services/config_service.py`) is the single reader/writer behind this precedence chain. `agents`, `skills`, `server`, `memory`, `terminal`, `apps`, and `data_foundation` are fully wired: setting any of their keys in `settings.json` (or the mapped `CAO_*` env var) has a real runtime effect. `network` and `auth` are schema-only for now — see the "env-var only" callouts in those sections below and in the env-var reference.
 
 > `.env` file handling (`utils/env.py`, forwarded provider env vars) is a separate, out-of-scope surface — unaffected by this doc.
 
@@ -32,6 +32,13 @@ Every derived path resolves from this value, so one override moves everything �
 - Provider-native agent directories (`~/.kiro/agents`, `~/.copilot/agents`) — intentionally separate since each provider manages its own agent install path independently of CAO's data tree.
 
 ## settings.json schema
+
+Event history is enabled by default. Set `events.enabled` to `false` to disable
+new writes, or tune `events.retention_days` (default `30`) and
+`events.retention_max_rows` (default `1000000`). The respective environment
+overrides are `CAO_EVENTS_ENABLED`, `CAO_EVENTS_RETENTION_DAYS`, and
+`CAO_EVENTS_RETENTION_MAX_ROWS`. Disabling events also stops retention sweeps;
+re-enable events to resume pruning previously recorded rows. See [event-store.md](event-store.md).
 
 ```json
 {
@@ -93,6 +100,11 @@ Every derived path resolves from this value, so one override moves everything �
     "audience": "",
     "issuer": ""
   },
+  "events": {
+    "enabled": true,
+    "retention_days": 30,
+    "retention_max_rows": 1000000
+  },
   "logging": {
     "level": "INFO"
   },
@@ -113,12 +125,15 @@ Every derived path resolves from this value, so one override moves everything �
   "model_tiers": {},
   "kiro": {
     "v3_allow_unverified_versions": false
+  },
+  "data_foundation": {
+    "spawn_edges": {"retention_days": 90}
   }
 }
 ```
 
 Every top-level key is optional — omit any section/key you don't want to override; `ConfigService` fills in built-in defaults.
-The `ephemeral`, `decisions`, `model_tiers` and `kiro` blocks are read outside `ConfigService`. See
+The `events`, `ephemeral`, `decisions`, `model_tiers` and `kiro` blocks are read outside `ConfigService`. See
 [Ephemeral agents (`ephemeral`)](#ephemeral-agents-ephemeral) below for every `ephemeral` key,
 [Launch decisions](decisions.md#settings) for `decisions` and `model_tiers`, and
 [Kiro v3 (`kiro`)](#kiro-v3-kiro) for `kiro`.
@@ -493,6 +508,16 @@ Default-off. See [../src/cli_agent_orchestrator/ext_apps/apps.py](../src/cli_age
 | `enabled` | `false` | Enables the MCP Apps surface (dashboard/agent/event-stream views + app tools + topology widget). |
 | `static_dir` | `null` | Override for the built `apps_static/` directory (packaged/dev-tree locations are tried automatically otherwise). |
 
+### Data Foundation (`data_foundation`)
+
+Lineage ([design](design/data-foundation-p0.md)). Lifecycle events are the `events` block above ([event-store.md](event-store.md)).
+
+| Setting | Default | Description |
+|---------|---------|--------------|
+| `spawn_edges.retention_days` | `90` | Days, counted from when a launch started, that its lineage row is kept once the launch has ended. `0` keeps them forever. A live launch keeps its row whatever its age, so a launch that ran longer than the window loses its row at the first prune after it ends. Pruned at startup. |
+
+`spawn_edges` rows are written on every launch. No setting turns them off. They hold ids, the spawn primitive, the parent or root reason and trace ids, never message content.
+
 ### Network (`network`) — env-var only
 
 > **`network.*` keys in `settings.json` are schema-only and have no runtime effect yet.** `constants.py` builds `CORS_ORIGINS` / `ALLOWED_HOSTS` / `WS_ALLOWED_CLIENTS` as module-level lists at import time, and Starlette's CORS/TrustedHost middleware are instantiated once at server startup holding a reference to those exact list objects (`add_local_cors_origins` depends on this reference semantics). Only the `CAO_ALLOWED_HOSTS` / `CAO_CORS_ORIGINS` / `CAO_WS_ALLOWED_CLIENTS` / `CAO_WS_ALLOWED_ORIGINS` / `CAO_FORWARDED_ALLOW_IPS` env vars are read — directly in `constants.py`, not through `ConfigService`. Routing these through the unified config would require either a live-invalidation path for the middleware's list references or restructuring how the middleware is wired; both are out of scope for this PR.
@@ -562,6 +587,7 @@ Every `CAO_*` variable below maps 1:1 to a `settings.json` key and is resolved t
 | `CAO_TERMINAL_PANE_LAYOUT` | `terminal.pane_layout` | str |
 | `CAO_MCP_APPS_ENABLED` | `apps.enabled` | bool |
 | `CAO_MCP_APPS_STATIC_DIR` | `apps.static_dir` | str |
+| `CAO_SPAWN_EDGES_RETENTION_DAYS` | `data_foundation.spawn_edges.retention_days` | int (default 90, `0` = forever) |
 | `CAO_LOG_LEVEL` | `logging.level` | str |
 | `CAO_MEMORY_ENABLED` | `memory.enabled` | bool |
 | `CAO_MEMORY_LIFECYCLE_ENABLED` | `memory.lifecycle.enabled` | bool |
@@ -608,6 +634,19 @@ environment override. See [Launch decisions](decisions.md#settings) and
 [Matching helpers to models](decisions.md#matching-helpers-to-models).
 
 ### Not yet routed through ConfigService
+
+The event settings loader reads these overrides before the `events` block in
+`settings.json`; empty values are ignored, and invalid values log a warning
+and fall back to the file or built-in default.
+
+| Env var | Config path | Type |
+|---|---|---|
+| `CAO_EVENTS_ENABLED` | `events.enabled` | bool (`true`/`false`/`1`/`0`) |
+| `CAO_EVENTS_RETENTION_DAYS` | `events.retention_days` | positive int |
+| `CAO_EVENTS_RETENTION_MAX_ROWS` | `events.retention_max_rows` | positive int |
+
+`events.retention_max_rows` is capped at SQLite's maximum signed integer
+(`2**63-1`); the retention sweep caps `events.retention_days` at 365,000.
 
 A number of other `CAO_*` variables (runtime/process-identity vars like `CAO_TERMINAL_ID`, `CAO_SESSION_NAME`, `CAO_WORKFLOW_RUN_ID`; provider-tuning vars like `CAO_HERMES_*`, `CAO_AGENTS_DIR`, `CAO_API_HOST`/`CAO_API_PORT`, `CAO_PYTE_STATUS`, `CAO_EAGER_INBOX_DELIVERY`; and `CAO_AUTH_LOCAL_TOKEN`) are still read ad hoc via `os.getenv` at their call sites, mostly in `constants.py`, `mcp_server/server.py`, `security/auth.py`, and the `providers/*` modules. These were deliberately left out of this pass to keep the diff scoped to the two surfaces issue #357 named explicitly (`settings.json` + `config.json`); folding them into the registry is a natural follow-up but not required for config unification.
 
