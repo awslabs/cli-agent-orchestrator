@@ -65,11 +65,16 @@ Git and GitHub checks, scheduled rechecks, workflow-step checks, the Web UI and
 needs-you queue are deferred.
 
 The task row is current truth. `task_events` is the task's own metadata-only
-history, separate from the durable event store's `cao_events` table (merged in
-#1658); task events are not forwarded to `cao_events`. A row update and its
-history entry commit in one transaction. `task_acceptances` records local
-account, channel and trust. No prompt body, worker reply or artifact content is
-stored in task history. The server resolves task actors from caller terminals
+history. When `data_foundation.events.enabled` is on, every task event is mirrored
+into the durable `cao_events` table in the same transaction as the task row and
+history entry. When the event store is off, task writes still succeed and do not
+create `cao_events` rows. The mirror carries only bounded metadata: ids, kind,
+version, state and a 512-character summary of check facts; it does not carry the
+full facts. `task.assigned` carries the worker's integer `worker_launch_id`,
+which joins `spawn_edges.launch_id` even when terminal ids are reused. If a
+launch record could not be written, that field is null. `task_acceptances`
+records local account, channel and trust. No prompt body, worker reply or artifact
+content is stored in task history. The server resolves task actors from caller terminals
 using the same shared-bearer/same-user trust model as existing delegation. HTTP
 `caller_id` is caller-supplied and checked only for a live terminal; before #774
 an adversarial local caller can claim another live terminal's ID. History also

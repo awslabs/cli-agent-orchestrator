@@ -38,8 +38,12 @@ def _connect() -> sqlite3.Connection:
     return conn
 
 
-def migrate() -> None:
-    with closing_transaction(_connect()) as conn:
+def migrate(conn: Optional[sqlite3.Connection] = None) -> None:
+    if conn is None:
+        with closing_transaction(_connect()) as connection:
+            migrate(connection)
+        return
+    if conn is not None:
         conn.execute("""CREATE TABLE IF NOT EXISTS cao_events (
                 seq INTEGER PRIMARY KEY AUTOINCREMENT,
                 id TEXT NOT NULL UNIQUE,

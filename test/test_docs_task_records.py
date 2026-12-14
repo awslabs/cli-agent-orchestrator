@@ -33,6 +33,17 @@ def test_task_docs_name_held_exit_and_acceptance_evaluation():
     assert "reported_done" in tasks
 
 
+def test_task_history_docs_describe_mirror_and_launch_join():
+    tasks = (ROOT / "docs/tasks.md").read_text()
+    feature_map = (ROOT / "docs/feature-map/server-and-health.md").read_text()
+    for text in (tasks, feature_map):
+        assert "worker_launch_id" in text
+        assert "spawn_edges.launch_id" in text
+        assert "cao_events" in text
+        assert "events disabled" in text or "event store is off" in text
+        assert "not forwarded" not in text
+
+
 def test_task_docs_walkthrough_and_unbounded_retention_policy():
     tasks = (ROOT / "docs/tasks.md").read_text()
     walkthrough = tasks.split("## Walkthrough", 1)[1].split("\n## ", 1)[0]

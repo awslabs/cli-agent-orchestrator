@@ -1,8 +1,19 @@
-"""Task-local transactional history, not forwarded to the durable cao_events store."""
+"""Task-local transactional history, mirrored into the durable event store when enabled."""
 
 import json
 import uuid
 from datetime import datetime, timezone
+
+from cli_agent_orchestrator.models.event_store import (
+    EXTENSION_KINDS,
+    TaskEvent,
+    register_namespace,
+)
+from cli_agent_orchestrator.services import event_store
+from cli_agent_orchestrator.services.settings_service import get_event_settings
+
+if "task" not in EXTENSION_KINDS:
+    register_namespace("task", TaskEvent)
 
 EVENT_KINDS = frozenset(
     {
@@ -38,4 +49,25 @@ def record(conn, kind: str, task_id: str, actor: str, payload: dict) -> str:
             json.dumps(payload, sort_keys=True),
         ),
     )
+    if get_event_settings()["enabled"]:
+        version, state = conn.execute(
+            "SELECT version, state FROM tasks WHERE id=?", (task_id,)
+        ).fetchone()
+        mirror = {"task_id": task_id, "kind": kind, "version": version, "state": state}
+        for field in ("status", "result"):
+            if field in payload:
+                mirror[field] = str(payload[field])[:48]
+        if "worker_launch_id" in payload:
+            mirror["worker_launch_id"] = payload["worker_launch_id"]
+        if "facts" in payload:
+            mirror["facts_summary"] = json.dumps(payload["facts"], sort_keys=True)[:512]
+        event_store.append(
+            kind,
+            payload=mirror,
+            conn=conn,
+            subject_type="task",
+            subject_id=task_id,
+            actor_type="task_actor",
+            actor_id=actor,
+        )
     return event_id

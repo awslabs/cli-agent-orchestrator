@@ -32,6 +32,36 @@ def test_existing_terminal_create_body_carries_task_id():
     assert main.CreateTerminalBody(task_id="task-123").model_dump().get("task_id") == "task-123"
 
 
+def test_assign_route_uses_new_workers_launch_record(tmp_path, monkeypatch):
+    from cli_agent_orchestrator.models.terminal import Terminal
+    from cli_agent_orchestrator.services import event_store, task_events, task_service
+
+    monkeypatch.setattr(constants, "DATABASE_FILE", tmp_path / "tasks.db")
+    task_service.migrate()
+    monkeypatch.setattr(task_events, "get_event_settings", lambda: {"enabled": True})
+    monkeypatch.setattr(event_store, "get_event_settings", lambda: {"enabled": True})
+    task = task_service.create("work", "result", actor="deadbeef", working_directory=str(tmp_path))
+    task_service.approve(
+        task["id"], actor="deadbeef", check={"kind": "artifact_present@1", "path": "out"}
+    )
+    worker = Terminal(id="feed1234", name="worker", provider="kiro_cli", session_name="s")
+    monkeypatch.setattr(main.terminal_service, "create_terminal", AsyncMock(return_value=worker))
+    monkeypatch.setattr(main, "get_plugin_registry", lambda request: None)
+    monkeypatch.setattr(main, "get_launch_record", lambda terminal_id: {"id": 987})
+    monkeypatch.setattr(settings_service, "is_tasks_enabled", lambda: True)
+    response = TestClient(main.app, base_url="http://localhost").post(
+        "/sessions/s/terminals",
+        params={"caller_id": "deadbeef", "agent_profile": "developer", "provider": "kiro_cli"},
+        json={"task_id": task["id"], "expect_callback": False},
+    )
+    assert response.status_code == 201, response.text
+    with closing(sqlite3.connect(constants.DATABASE_FILE)) as conn:
+        payload = json.loads(
+            conn.execute("SELECT payload FROM cao_events WHERE kind='task.assigned'").fetchone()[0]
+        )
+    assert payload["worker_launch_id"] == 987
+
+
 def test_task_routes_precede_web_mount():
     source = inspect.getsource(main)
     last_task_route = max(

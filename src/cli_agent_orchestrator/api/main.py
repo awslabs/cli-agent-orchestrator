@@ -77,6 +77,7 @@ from cli_agent_orchestrator.clients.database import (
     find_any_edge,
     get_handoff_result,
     get_inbox_messages,
+    get_launch_record,
     get_terminal_metadata,
     init_db,
     upsert_handoff_result,
@@ -5744,6 +5745,9 @@ async def create_terminal_in_session(
                             body.task_id,
                             actor=str(caller_id),
                             assignee=str(result.id),
+                            worker_launch_id=(
+                                (await asyncio.to_thread(get_launch_record, str(result.id))) or {}
+                            ).get("id"),
                         )
                 except (ValueError, KeyError, PermissionError) as exc:
                     raise HTTPException(status_code=409, detail=str(exc)) from exc

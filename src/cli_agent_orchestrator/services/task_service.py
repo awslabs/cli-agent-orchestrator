@@ -12,7 +12,7 @@ from typing import cast
 from cli_agent_orchestrator import constants
 from cli_agent_orchestrator.clients.database import _migrate_tasks
 from cli_agent_orchestrator.models.task import TaskInput, WorkerReport, WorkerStatus
-from cli_agent_orchestrator.services import task_events
+from cli_agent_orchestrator.services import event_store, task_events
 from cli_agent_orchestrator.services.done_checks import (
     APPROVAL_POLICY,
     accepted_facts,
@@ -32,6 +32,8 @@ DB_BUSY_TIMEOUT_SECONDS = 5.0
 
 def migrate() -> None:
     _migrate_tasks()
+    with _db(write=True) as conn:
+        event_store.migrate(conn)
 
 
 @contextmanager
@@ -250,7 +252,7 @@ def request_check_change(task_id: str, *, actor: str, check: dict, channel: str 
         )
 
 
-def assign(task_id: str, *, actor: str, assignee: str) -> dict:
+def assign(task_id: str, *, actor: str, assignee: str, worker_launch_id: int | None = None) -> dict:
     with _db(write=True) as conn:
         task = _get(conn, task_id)
         _require_owner(task, actor)
@@ -261,7 +263,7 @@ def assign(task_id: str, *, actor: str, assignee: str) -> dict:
             task,
             actor,
             "task.assigned",
-            {"assignee": assignee},
+            {"assignee": assignee, "worker_launch_id": worker_launch_id},
             state="assigned",
             assignee=assignee,
             worker_status=None,

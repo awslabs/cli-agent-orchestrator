@@ -38,6 +38,9 @@ first.
   [api.md](../api.md).
 - Opt-in task records add `/tasks`, task-local history, and gated MCP tools;
   [tasks.md](../tasks.md) describes their lifecycle and completion checks.
+  With events enabled, each task history entry mirrors to `cao_events` in the same
+  transaction; with events disabled, tasks still write without a mirror.
+  `task.assigned` joins `spawn_edges.launch_id` by its `worker_launch_id`, not a reused terminal id.
   Task creation accepts only existing directories inside the caller terminal's directory.
   Task ids are validated and encoded before they reach a URL in the MCP task tools;
   `cao task` validates ids before using the local task store.
@@ -120,6 +123,8 @@ ERROR:    Application startup failed. Exiting.
 Tests: `test/api/`, `test/utils/test_server_lock.py`, `test/api/test_server_lock_lifespan.py`.
 For task id handling, run `uv run pytest --no-cov -q test/mcp_server/test_task_tools.py
 test/cli/commands/test_task.py`.
+For mirrored task events and their launch-id join, run
+`uv run pytest --no-cov -q test/services/test_task_event_mirror.py`.
 The test suite points `CAO_API_PORT` at 1 and rejects loopback connections to
 port 9889 at the socket boundary;
 `test/test_default_port_isolation.py` drives this guard without contacting a live server.
