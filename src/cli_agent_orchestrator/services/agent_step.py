@@ -462,6 +462,8 @@ async def run_agent_step(
     keep_on_success: Optional[Callable[[str], bool]] = None,
     memory_pack: Optional[dict[str, Any]] = None,
     fingerprint_agent: Optional[str] = None,
+    spawn_primitive: str = "unknown",
+    lineage_run_id: Optional[str] = None,
 ) -> AgentStepResult:
     """Run one agent step and return its result (success only).
 
@@ -628,6 +630,14 @@ async def run_agent_step(
                 agent,
                 declared_ephemeral=True,
             )
+    try:
+        await asyncio.to_thread(
+            frozen_run_memory.check_before_create,
+            (env_vars or {}).get("CAO_WORKFLOW_RUN_ID"),
+        )
+    except frozen_run_memory.MemoryChangedError as exc:
+        raise StepExecutionError(str(exc), kind="error") from exc
+    if created_here:
         # Inherit working directory from supervisor when not explicitly set.
         # Without this, a handoff worker starts in the cao-server process CWD
         # instead of the supervisor's project directory. Best-effort: if
@@ -743,6 +753,8 @@ async def run_agent_step(
             delegating_terminal_id=delegating_terminal_id,
             caller_ceiling=caller_ceiling,
             memory_pack=memory_pack,
+            spawn_primitive=spawn_primitive,
+            lineage_run_id=lineage_run_id,
         )
         terminal_id = terminal.id
         # #1099: a routed ephemeral launch runs another CLI than the request names; its
@@ -798,9 +810,9 @@ async def run_agent_step(
     # (FR-9). The run id is read from ``env_vars`` rather than taken as a new parameter, because the
     # engine already sets ``CAO_WORKFLOW_RUN_ID`` there for the worker's ``workflow_return`` routing.
     #
-    # Resolution happens HERE and nowhere earlier, which is the requirement rather than an
-    # optimisation: a run that never creates a terminal must resolve nothing, because an unresolved
-    # block is sensitive text that would be stored for no reason (NFR-1).
+    # Script runs resolve memory at admission, before the first terminal; this call reads their
+    # held admission block or the persisted manifest copy. Runs without a terminal store a digest
+    # but never persist a memory content block (NFR-1).
     #
     # ``None`` means there is no workflow manifest to honour, so use the historical live-memory path.
     # ``""`` is different: it means an existing manifest's memory fill could not persist and MUST be

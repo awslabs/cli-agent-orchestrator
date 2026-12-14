@@ -1133,11 +1133,17 @@ necessary because the `plan_id` does not exist before run admission computes it.
 
 ### Memory is frozen too, and the copy the agent sees is redacted
 
-A script-tier run resolves CAO memory **once**, at its first terminal, and records the content, its source and a
-hash of the **full** resolved content into the same manifest. Every later terminal of that run — and every resume,
-however long afterwards — is given that recorded copy. **Editing CAO memory after a failure therefore does not
-change what a resumed run sees.** After a memory resolution error, nothing is recorded, so a later terminal or a
-resume resolves it again.
+A script-tier run resolves CAO memory **once at admission, before the approval check**, using the run root's
+project memory and global memory (no session scope or curator). The run row stores the digest of the full
+resolved content. At the first terminal CAO records the bounded, redacted block in the manifest, then gives
+that recorded copy to the first terminal, every later terminal, and every resume. A run with no terminal
+stores only the digest, not a memory block. **Editing CAO memory after admission does not change what the run
+sees.** After a restart or a resume before the first terminal, CAO re-resolves non-empty admission memory
+and refuses to create a terminal when the digest differs. An empty admission block (including one from a
+resolution error) remains empty without re-resolution or a persisted memory record, rather than using live
+memory at a later step.
+With approval enforcement off, if memory is switched off at the first terminal and back on before a later
+terminal, the first sees no memory while the later terminal receives and records the held admission block.
 Memory content is not part of plan identity; the memory-enabled setting is recorded at the
 approval check while approval enforcement is on, and changing it stops further agent launches for
 that run while enforcement remains on.
@@ -1151,6 +1157,15 @@ One consequence is worth stating plainly, because it differs from a non-workflow
 
 The recorded hash covers the full resolved content, taken **before** redaction, so it identifies what was resolved
 rather than what survived the redaction rules of the day.
+
+This run-level resolution trades away four behaviors: the first step no longer gets curator steering by its
+prompt; a script that puts steps in a named session does not get that session's memories; a step whose
+`working_directory` belongs to a different project gets the run root's project memories instead; and script
+runs receive the v1 memory block regardless of `memory.injection.mode`, including when it is set to v2. Script-run
+terminals never write memory into provider project files, even when the legacy
+`memory.injection.write_project_files` setting is on. An existing project file written earlier by another
+terminal in the same directory can still be read by the provider at startup; it is **not covered by the
+freeze**. Keep the legacy setting off if you rely on approvals.
 
 ### What an approval does not cover
 
@@ -1180,10 +1195,15 @@ from what was reviewed and still match the same `plan_id`:
   next agent launch in that run (`plan_inputs_changed`); the next NEW run gets a new `plan_id` and is
   refused until re-approved. What a profile edit cannot change is a run that already launched its
   steps.
-- **Memory content.** CAO memory is resolved at a run's first agent terminal and is not part of the
-  `plan_id`. Memory added or edited after approval, including through the `memory_store` tool, reaches
-  the next run's steps under the original `plan_id`. Only the memory-enabled setting is checked, and
-  only within a run. Tracked in #828.
+- **Memory content.** An approval binds the plan, not memory content, and that is by design.
+  **Anything that can write to the run's project scope or to global memory can change what an
+  approved plan's agents are told, up to the moment that run is admitted.** That includes an agent
+  calling the `memory_store` tool. Admission reads neither session memories nor agent-scope lessons.
+  Memory content is not part of the `plan_id`, so a later run of an approved plan sees memory as it
+  stood at that run's admission. Within one run, every terminal and every resume gets the recorded copy (see
+  [Memory is frozen too](#memory-is-frozen-too-and-the-copy-the-agent-sees-is-redacted)). Only the
+  memory-enabled setting is checked, and only within a run. An opt-in memory pin that would tie an approval to memory content is
+  #1679.
 - **Files in a non-Git working directory.** The `plan_id` records which directory it is — its path and
   its device and inode — not what is inside it. Files added, changed or removed there after approval
   are used by the next run under the original `plan_id`. A directory *moved or renamed away* and
@@ -1273,7 +1293,7 @@ above.
   - [`conditional_example.py`](examples/conditional_example.py) — branching, explicit `step_id` per branch.
   - [`fanout_example.py`](examples/fanout_example.py) — concurrent fan-out via `ThreadPoolExecutor`.
   - [`loop_raw_http_example.py`](examples/loop_raw_http_example.py) — the same loop with no shim, raw `urllib` against the identity env vars.
-- [`examples/workflows/pr-health/`](../examples/workflows/pr-health/) — a
+- [`examples/showcases/pr-health/`](../examples/showcases/pr-health/) — a
   deterministic open-PR health scorer with comment-only notifications, an
   epoch-bounded notification lifecycle (fixed grace periods, a 90-day re-entry
   cooldown, and lifetime caps past which decisions are report-only), a

@@ -562,6 +562,47 @@ _SERVER_ENV_VARS = {
     "state_buffer_max": "CAO_STATE_BUFFER_MAX",
 }
 
+EVENT_DEFAULTS = {"enabled": True, "retention_days": 30, "retention_max_rows": 1_000_000}
+EVENT_ENV_VARS = {
+    "enabled": "CAO_EVENTS_ENABLED",
+    "retention_days": "CAO_EVENTS_RETENTION_DAYS",
+    "retention_max_rows": "CAO_EVENTS_RETENTION_MAX_ROWS",
+}
+
+
+def get_event_settings() -> Dict[str, Any]:
+    """Resolve event settings: environment, then settings.json, then defaults."""
+    block = _load().get("events", {})
+    if not isinstance(block, dict):
+        block = {}
+    result = dict(EVENT_DEFAULTS)
+    for key, default in EVENT_DEFAULTS.items():
+        env_name = EVENT_ENV_VARS[key]
+        candidates = (os.environ.get(env_name), block.get(key), default)
+        for index, value in enumerate(candidates):
+            if value is None or value == "":
+                continue
+            if key == "enabled":
+                if isinstance(value, bool):
+                    result[key] = value
+                    break
+                if isinstance(value, str) and value.lower() in {"true", "false", "1", "0"}:
+                    result[key] = value.lower() in {"true", "1"}
+                    break
+            elif not isinstance(value, bool):
+                try:
+                    parsed = int(value)
+                    if parsed > 0 and str(value) == str(parsed):
+                        result[key] = (
+                            min(parsed, 2**63 - 1) if key == "retention_max_rows" else parsed
+                        )
+                        break
+                except (ValueError, TypeError):
+                    pass
+            if index == 0:
+                logger.warning("Invalid %s; using settings.json or default", env_name)
+    return result
+
 
 _server_settings_cache: Optional[Dict[str, Any]] = None
 _server_settings_mtime_ns: int = -1
@@ -825,6 +866,7 @@ def get_memory_settings() -> Dict[str, Any]:
         "relationships": {"content_links": False},
         "supersede": {"auto": False},
         "lifecycle": {"enabled": False},
+        "entities": {"enabled": False, "aliases": {}},
         "injection": dict(MEMORY_INJECTION_DEFAULTS),
         "ranking": {"default_sort": "recency"},
     }
@@ -865,6 +907,14 @@ def get_memory_settings() -> Dict[str, Any]:
         result["supersede"] = {
             **(supersede if isinstance(supersede, dict) else {}),
             "auto": env_supersede.strip().lower() in ("1", "true", "yes", "on"),
+        }
+
+    env_entities = os.environ.get("CAO_MEMORY_ENTITIES_ENABLED")
+    if env_entities is not None and env_entities.strip():
+        entities = result.get("entities", {})
+        result["entities"] = {
+            **(entities if isinstance(entities, dict) else {}),
+            "enabled": env_entities.strip().lower() in ("1", "true", "yes", "on"),
         }
 
     env_content_links = os.environ.get("CAO_MEMORY_RELATIONSHIPS_CONTENT_LINKS")
@@ -1482,6 +1532,7 @@ def set_memory_setting(key: str, value: Any) -> Dict[str, Any]:
         ``parser.lenient`` (bool) — parse valid native topics without canonical timestamps.
         ``relationships.content_links`` (bool) — parse authored links into relationship edges.
         ``supersede.auto`` (bool) — report same-key replacements with a version-pinned undo hint.
+        ``entities.enabled`` (bool) — opt into the native memory entity map.
         ``flush_threshold`` (float, 0.0 < x ≤ 1.0) — context-usage trigger.
         ``lint_enabled`` (bool) — expensive wiki lint enrichment switch.
         ``learning_enabled`` (bool) — workflow self-learning (outcome capture).
@@ -1578,6 +1629,7 @@ def set_memory_setting(key: str, value: Any) -> Dict[str, Any]:
         "parser.lenient",
         "relationships.content_links",
         "supersede.auto",
+        "entities.enabled",
     }:
         if not isinstance(value, bool):
             raise ValueError(f"{key} must be a bool, got {type(value).__name__}")
@@ -1636,6 +1688,11 @@ def set_memory_setting(key: str, value: Any) -> Dict[str, Any]:
             if not isinstance(supersede, dict):
                 supersede = {}
             memory["supersede"] = {**supersede, "auto": coerced}
+        elif key == "entities.enabled":
+            entities = memory.get("entities", {})
+            if not isinstance(entities, dict):
+                entities = {}
+            memory["entities"] = {**entities, "enabled": coerced}
         elif key == "ranking.default_sort":
             ranking = memory.get("ranking", {})
             if not isinstance(ranking, dict):

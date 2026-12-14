@@ -266,6 +266,10 @@ _CAO_MCP_EXEMPT: Dict[str, str] = {
     "delete_terminal": "ownership-checked in-handler via _target_binding_denial",
 }
 _CAO_MCP_EXEMPT["memory_restore"] = _IDENTITY_LOCAL
+_CAO_MCP_EXEMPT["memory_map"] = (
+    "read-only entity counts and hooks: each indexed note passes the caller's note-read policy; "
+    "the internal route accepts memory read, write, or admin scope and mints no agent_profile"
+)
 
 
 def _mcp_tool_registrations(mcp: FastMCP) -> Dict[str, bool]:
@@ -292,11 +296,20 @@ def _cao_mcp_registrations() -> Dict[str, bool]:
         scratch = FastMCP("memory-restore-policy-coverage")
         scratch.tool()(cao_mcp.memory_restore)
         registrations.update(_mcp_tool_registrations(scratch))
+    if "memory_map" not in registrations:
+        scratch = FastMCP("memory-map-policy-coverage")
+        scratch.tool()(cao_mcp.memory_map)
+        registrations.update(_mcp_tool_registrations(scratch))
     return registrations
 
 
 def test_memory_restore_policy_is_checked_with_feature_off():
     assert "memory_restore" in _cao_mcp_registrations()
+
+
+def test_memory_map_policy_is_checked_with_feature_off():
+    assert "memory_map" not in _mcp_tool_registrations(cao_mcp.mcp)
+    assert "memory_map" in _cao_mcp_registrations()
 
 
 # --------------------------------------------------------------------------- #
