@@ -22,18 +22,18 @@ first.
   terminal count (`cli/commands/info.py:33-78`).
 - **`GET /health`**: the server's version, active terminal backend and a few
   binary probes (`api/main.py:2350-2405`).
-- **Lineage and the durable event store** (Data Foundation P0,
-  [design](../design/data-foundation-p0.md)): every launch writes one `spawn_edges` row
-  (parent or explicit root, primitive, trace ids) next to its `launch_records` row. The
-  `events` table mirrors the in-memory event log only when
-  `data_foundation.events.enabled` (`CAO_EVENT_STORE_ENABLED`) is on; it is off by
-  default. Drive: `CAO_EVENT_STORE_ENABLED=true cao-server`, launch a team, then
+- **Lineage** (Data Foundation P0, [design](../design/data-foundation-p0.md)): every
+  launch writes one `spawn_edges` row (parent or explicit root, primitive, trace ids)
+  next to its `launch_records` row. The `terminal.created` event in `cao_events` carries
+  the same parent as an optional `parent` object. Drive: launch a team, then
   `sqlite3 <home>/db/cli-agent-orchestrator.db "select primitive, parent_source,
-  parent_terminal_id from spawn_edges order by id"`. With the store off, the AG-UI
-  replay ring is empty after a restart, as before; with it on, a pre-restart
-  Last-Event-ID still replays. Only `cao-server` attaches the ring to the table (its
-  lifespan); the MCP server reads history over `GET /events/history`. Agent UI `props` are not
-  stored. Expired events are pruned at startup and hourly.
+  parent_terminal_id from spawn_edges order by id"`, or
+  `curl -s 'localhost:9889/journal?kind=terminal.created'`.
+- **`GET /journal`**: ordered, retained lifecycle metadata from `cao_events`;
+  unlike `/events/history`, it works without the MCP Apps surface. A failed
+  inbox delivery records each attempt (`final=false` for a retry); removing
+  a terminal row records `terminal.ended`. Disabling events also pauses
+  retention until recording is re-enabled.
 - Settings and env vars: [configuration.md](../configuration.md). API reference:
   [api.md](../api.md).
 
@@ -43,6 +43,7 @@ first.
   `--agents-dir`, `--decision <point>=off|shadow|on`).
 - `cao init`, `cao info`, `cao --version`.
 - `curl http://localhost:${CAO_API_PORT:-9889}/health`.
+- `curl "http://localhost:${CAO_API_PORT:-9889}/journal?limit=1"`.
 - The web UI's server card reads `version` from `/health`.
 
 ## How to drive it

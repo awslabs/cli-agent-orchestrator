@@ -38,6 +38,7 @@ TERMINAL_ID = "abcdef12"
 # Literal paths (not derived from the route table) so a renamed/removed route
 # fails the guard instead of silently passing it.
 _GATED_ROUTES = [
+    ("GET", "/journal"),
     ("GET", "/agents/profiles"),
     ("GET", "/agents/profiles/{name}"),
     ("GET", "/agents/profiles/{name}/source"),
@@ -67,6 +68,7 @@ _GATED_ROUTES = [
 def _sample_requests():
     """Example (method, url, request-kwargs) for each gated route's HTTP tests."""
     return [
+        ("GET", "/journal", {}),
         ("GET", "/agents/profiles", {}),
         ("GET", "/agents/profiles/sample", {}),
         ("GET", "/agents/profiles/sample/source", {}),
