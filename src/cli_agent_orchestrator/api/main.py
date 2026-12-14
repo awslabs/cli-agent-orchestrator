@@ -8036,6 +8036,11 @@ async def _run_in_background(
         # BR-2: the engine's own write-through normally settles the terminal state;
         # this only fires if the exception escaped before the engine settled the row.
         _failed_backstop("drive raised")
+    finally:
+        if tier == "script":
+            from cli_agent_orchestrator.services import frozen_run_memory
+
+            frozen_run_memory.clear_admission(run_id)
 
 
 class PlanApprovalRequest(BaseModel):
@@ -8559,6 +8564,10 @@ async def submit_workflow_run_endpoint(
             inputs=resolved,
             cwd=root,
         )
+        from cli_agent_orchestrator.services import frozen_run_memory
+
+        admitted_memory = await asyncio.to_thread(frozen_run_memory.resolve_at_admission, root)
+        memory_digest = frozen_run_memory.digest(admitted_memory)
         manifest_json = frozen.manifest_json
         try:
             # Keep the admission snapshot even if the profile set changes during
@@ -8629,6 +8638,7 @@ async def submit_workflow_run_endpoint(
                 # on it; reusing it rather than rebuilding is what makes checked-equals-stored true.
                 manifest_json,
                 **_workflow_caller_kwargs(body.caller_id),
+                memory_digest=memory_digest,
             )
         except sqlite3.IntegrityError:
             # TOCTOU (PR #525 review): step 0's uniqueness check and this insert are
@@ -8648,6 +8658,7 @@ async def submit_workflow_run_endpoint(
                 detail=f"failed to durably record run '{run_id}': {e}",
             )
         # Step 6 — the live script record.
+        frozen_run_memory.hold_admission(run_id, admitted_memory)
         record = script_runner.ScriptRunRecord(
             run_id=run_id,
             workflow_name=spec.name,
@@ -12087,6 +12098,7 @@ class InternalMemoryInjectionRequest(BaseModel):
     budget_chars: int = Field(default=3000, ge=0, le=20000)
     mode: str = Field(default="v1", pattern="^(v1|v2)$")
     task_description: str = Field(default="", max_length=1000)
+    include_session_scope: bool = True
 
 
 @app.post("/internal/memory/store")
@@ -12257,7 +12269,12 @@ async def internal_memory_context(
     if body.mode == "v2":
         context = service.get_memory_context_v2(terminal_context, body.task_description)
     else:
-        context = service.get_memory_context(terminal_context, budget_chars=body.budget_chars)
+        context = service.get_memory_context(
+            terminal_context,
+            budget_chars=body.budget_chars,
+            include_session_scope=body.include_session_scope,
+            include_agent_scope=body.include_session_scope,
+        )
     return {"context": context}
 
 

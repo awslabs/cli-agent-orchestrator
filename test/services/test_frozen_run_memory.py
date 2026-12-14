@@ -14,6 +14,7 @@ Four carry the unit's load:
   fields. If it ever becomes one, every approval on the machine silently stops matching.
 """
 
+import hashlib
 import json
 import threading
 from concurrent.futures import ThreadPoolExecutor
@@ -72,6 +73,102 @@ def resolves(monkeypatch):
 
     monkeypatch.setattr(frozen_run_memory, "_resolve_live", _resolve)
     return calls
+
+
+def test_admitted_block_is_the_only_block_for_first_later_and_resume(
+    journalled_run, monkeypatch, tmp_path
+):
+    from cli_agent_orchestrator.services import memory_gateway
+
+    original = "<cao-memory>before admission</cao-memory>"
+    latest = [original]
+    monkeypatch.setattr(memory_gateway, "memory_context_for_run", lambda root: latest[0])
+    admitted = frozen_run_memory.resolve_at_admission(str(tmp_path))
+    assert admitted == original
+    with workflow_journal._connect() as connection:
+        connection.execute(
+            "UPDATE workflow_run SET memory_digest = ? WHERE run_id = ?",
+            (hashlib.sha256(original.encode()).hexdigest(), journalled_run),
+        )
+    frozen_run_memory.hold_admission(journalled_run, admitted)
+    latest[0] = "<cao-memory>after admission</cao-memory>"
+
+    frozen_run_memory.check_before_create(journalled_run)
+    first = frozen_run_memory.frozen_memory_for(journalled_run, "first")
+    second = frozen_run_memory.frozen_memory_for(journalled_run, "later")
+    frozen_run_memory.clear_admission(journalled_run)
+    resumed = frozen_run_memory.frozen_memory_for(journalled_run, "resumed")
+
+    assert first == second == resumed == original
+    assert latest[0] not in workflow_journal.get_run(journalled_run).manifest_json
+
+
+def test_restart_before_first_terminal_compares_digest_and_refuses_drift(
+    journalled_run, monkeypatch, tmp_path
+):
+    from cli_agent_orchestrator.services import memory_gateway
+
+    root = str(tmp_path)
+    current = ["original"]
+    monkeypatch.setattr(memory_gateway, "memory_context_for_run", lambda cwd: current[0])
+    with workflow_journal._connect() as connection:
+        connection.execute(
+            "UPDATE workflow_run SET memory_digest = ?, spec_snapshot = ? WHERE run_id = ?",
+            (
+                hashlib.sha256(b"original").hexdigest(),
+                json.dumps({"working_directory": root}),
+                journalled_run,
+            ),
+        )
+    frozen_run_memory.clear_admission(journalled_run)
+    frozen_run_memory.check_before_create(journalled_run)
+    current[0] = "changed"
+    frozen_run_memory.clear_admission(journalled_run)
+    with pytest.raises(frozen_run_memory.MemoryChangedError, match="memory.*changed"):
+        frozen_run_memory.check_before_create(journalled_run)
+    assert (
+        execution_manifest.parse(
+            workflow_journal.get_run(journalled_run).manifest_json
+        ).memory.source
+        == ""
+    )
+
+
+def test_admission_resolver_uses_only_root_project_and_global(monkeypatch, tmp_path):
+    from cli_agent_orchestrator.services import memory_gateway
+
+    call = Mock(return_value="")
+    monkeypatch.setattr(memory_gateway.MemoryService, "get_memory_context", call)
+    monkeypatch.setattr(memory_gateway, "remote_memory_url", lambda: None)
+    monkeypatch.setattr(
+        "cli_agent_orchestrator.services.settings_service.is_memory_enabled", lambda: True
+    )
+    assert memory_gateway.memory_context_for_run(str(tmp_path)) == ""
+    call.assert_called_once_with(
+        {"cwd": str(tmp_path)}, include_session_scope=False, include_agent_scope=False
+    )
+
+
+def test_admitted_memory_is_redacted_bounded_and_stored_once(journalled_run):
+    from cli_agent_orchestrator.constants import WORKFLOW_MANIFEST_MAX_BYTES
+
+    original = "AKIAIOSFODNN7EXAMPLE" + "m" * (WORKFLOW_MANIFEST_MAX_BYTES * 2)
+    with workflow_journal._connect() as connection:
+        connection.execute(
+            "UPDATE workflow_run SET memory_digest = ? WHERE run_id = ?",
+            (frozen_run_memory.digest(original), journalled_run),
+        )
+    frozen_run_memory.hold_admission(journalled_run, original)
+    block = frozen_run_memory.frozen_memory_for(journalled_run, "first")
+    row = workflow_journal.get_run(journalled_run)
+    manifest = execution_manifest.parse(row.manifest_json)
+    assert manifest.memory.content_hash == frozen_run_memory.digest(original)
+    assert manifest.memory.content == block
+    assert original not in row.manifest_json
+    assert "AKIAIOSFODNN7EXAMPLE" not in row.manifest_json
+    assert manifest.memory.truncated and manifest.redacted
+    assert len(row.manifest_json.encode()) <= WORKFLOW_MANIFEST_MAX_BYTES
+    assert journalled_run not in frozen_run_memory._admission_blocks
 
 
 # ---------------------------------------------------------------------------

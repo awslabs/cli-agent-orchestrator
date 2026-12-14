@@ -133,6 +133,9 @@ class ClaudeCodeMemoryPlugin(CaoPlugin):
     async def on_post_create_terminal(self, event: PostCreateTerminalEvent) -> None:
         """Write the <cao-memory> block into <cwd>/.claude/CLAUDE.md."""
 
+        if event.frozen_memory_only:
+            return
+
         if event.provider != "claude_code":
             return
 

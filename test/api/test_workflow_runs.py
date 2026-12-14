@@ -550,7 +550,7 @@ async def test_blocking_script_manifest_freeze_is_offloaded_from_event_loop(monk
         script_runner, "lint_script", lambda source, path: SimpleNamespace(status="pass")
     )
     monkeypatch.setattr(script_runner.approval_gate, "ensure_plan_approved", lambda **kwargs: None)
-    monkeypatch.setattr(script_runner.workflow_journal, "insert_run", lambda *args: None)
+    monkeypatch.setattr(script_runner.workflow_journal, "insert_run", lambda *args, **kwargs: None)
     monkeypatch.setattr(script_runner, "_drive_process", _drive)
 
     run_task = asyncio.create_task(script_runner.run_script_workflow(spec, {}, "manifest-blocking"))
@@ -1275,7 +1275,7 @@ async def test_submit_script_manifest_freeze_is_offloaded_from_event_loop(monkey
         script_runner, "lint_script", lambda source, path: SimpleNamespace(status="pass")
     )
     monkeypatch.setattr(api_main.approval_gate, "ensure_plan_approved", lambda **kwargs: None)
-    monkeypatch.setattr(workflow_journal, "insert_run", lambda *args: None)
+    monkeypatch.setattr(workflow_journal, "insert_run", lambda *args, **kwargs: None)
     monkeypatch.setattr(api_main, "_schedule_background_drive", lambda *args, **kwargs: None)
 
     body = api_main.WorkflowRunRequest(name_or_path="scr", inputs={}, run_id="manifest-submit")

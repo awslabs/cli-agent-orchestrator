@@ -221,9 +221,8 @@ def freeze_manifest(
             # The explanation travels IN the envelope, in its own field rather than smuggled into a
             # field meant for a provider name.
             notes=OMITTED_FIELDS_NOTE,
-            # Empty at freeze time: there is no resolved memory at run start. ``memory-resolve-once``
-            # (pass 2B) owns populating this, and a reader expecting FR-9's payload here would otherwise
-            # read the empty record as a defect.
+            # The admission digest is separate from this manifest's empty memory record.
+            # The bounded, redacted content is stored only when a terminal is first created.
             memory_content="",
             memory_source="",
         )

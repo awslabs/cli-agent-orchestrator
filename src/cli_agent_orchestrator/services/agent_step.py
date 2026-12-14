@@ -621,6 +621,14 @@ async def run_agent_step(
             (env_vars or {}).get("CAO_WORKFLOW_RUN_ID"),
             agent,
         )
+    try:
+        await asyncio.to_thread(
+            frozen_run_memory.check_before_create,
+            (env_vars or {}).get("CAO_WORKFLOW_RUN_ID"),
+        )
+    except frozen_run_memory.MemoryChangedError as exc:
+        raise StepExecutionError(str(exc), kind="error") from exc
+    if created_here:
         # Inherit working directory from supervisor when not explicitly set.
         # Without this, a handoff worker starts in the cao-server process CWD
         # instead of the supervisor's project directory. Best-effort: if

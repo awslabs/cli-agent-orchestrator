@@ -70,6 +70,33 @@ def _patch_terminal_layer(
 
 
 class TestHappyPath:
+    def test_restart_memory_mismatch_refuses_before_create(self):
+        from cli_agent_orchestrator.services.frozen_run_memory import MemoryChangedError
+
+        create, send, delete, get_output, exit_cli, get_wd, wait, status = _patch_terminal_layer()
+        with (
+            create as mocked_create,
+            send,
+            delete,
+            get_output,
+            exit_cli,
+            get_wd,
+            wait,
+            status,
+            patch(f"{_MODULE}.launch_guard.check"),
+            patch(
+                f"{_MODULE}.frozen_run_memory.check_before_create",
+                side_effect=MemoryChangedError("Run admission memory changed after restart"),
+            ),
+            pytest.raises(StepExecutionError, match="memory changed"),
+        ):
+            asyncio.run(
+                run_agent_step(
+                    "kiro_cli", "dev", "task", env_vars={"CAO_WORKFLOW_RUN_ID": "script"}
+                )
+            )
+        mocked_create.assert_not_awaited()
+
     def test_an_empty_frozen_block_is_passed_to_suppress_live_memory(self):
         create, send, delete, get_output, exit_cli, get_wd, wait, status = _patch_terminal_layer()
         with (
