@@ -62,10 +62,10 @@ check-agent-plugin-links:
 	uv run python scripts/build_agent_plugin.py --check-links
 
 # --- CAO Dojo AG-UI trace (#1116) --------------------------------------------
-# See examples/ag-ui/cao-dojo/README.md, "Recorded trace and drift checks".
-AGUI_TOOLS := examples/ag-ui/cao-dojo/tools
-AGUI_TRACE := examples/ag-ui/cao-dojo/trace/cao-dojo-trace.ndjson
-AGUI_NODE_DIR := examples/ag-ui/ag-ui-stock-client-live
+# See examples/ui/ag-ui/cao-dojo/README.md, "Recorded trace and drift checks".
+AGUI_TOOLS := examples/ui/ag-ui/cao-dojo/tools
+AGUI_TRACE := examples/ui/ag-ui/cao-dojo/trace/cao-dojo-trace.ndjson
+AGUI_NODE_DIR := examples/ui/ag-ui/ag-ui-stock-client-live
 RECORD_PORT ?= 19899
 # The release-path check is stdlib-only, so the publish workflow runs it with a
 # plain `python` (AGUI_PY=python) and no uv.

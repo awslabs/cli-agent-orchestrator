@@ -21,6 +21,8 @@ The plan for the whole set is in issue
 ## Status
 
 - **Available**: the guide exists and is ready to follow.
+- **Rehearsed**: the guide exists, and an agent followed it on Linux up to the provider
+  login. The run with a logged-in provider is still to do, so expect fixes.
 - **Planned**: on the roadmap; the guide doesn't exist yet.
 
 New guides are each followed end to end once, on Linux, before they're listed as available.
@@ -28,12 +30,14 @@ macOS is best effort unless a guide says otherwise.
 
 ## Available guides
 
-These two predate this folder and keep their paths, so existing links still work.
+The first two predate this folder and keep their paths, so existing links still work.
 
 | Guide | Feature | What it sets up | Status |
 | --- | --- | --- | --- |
 | [Set up ephemeral agents and a decider](../ephemeral-agents-agent-setup.md) | `ephemeral-agents` | Single-use helper agents, and a decider that picks their model size | Available |
 | [Set up a fresh CAO box on EC2](../../examples/remote/ec2/AGENT-SETUP.md) | `remote-ec2` | One always-on CAO box in AWS, reached from your laptop over SSM. The optional Telegram relay has its own [manual guide](../../examples/remote/ec2/telegram/README.md) | Available |
+| [Install CAO and launch a first supervisor](install.md) | `install` | Python, uv and tmux 3.3+; `uv tool install`; start `cao-server` and check `/health`; the `cao` on `PATH` belongs to that server; `code_supervisor` launched with an explicit `--provider`, attached and answering | Rehearsed |
+| [Set up a provider for CAO](providers.md) | `providers` | The shared provider steps (install, log in outside CAO, first run, server and pane `PATH`, CAO's MCP tools), with sections for Claude Code, Codex and Kiro CLI v2 | Rehearsed for Claude Code, Codex and Kiro v2; the other providers are planned |
 
 ## Planned guides
 
@@ -41,8 +45,7 @@ Listed in roadmap order. File names are the planned ones, so they aren't links y
 
 | Planned guide | File | What it will cover | Status |
 | --- | --- | --- | --- |
-| Install and first launch | `install.md` | Python, uv and tmux 3.3+; `uv tool install`; start `cao-server` and check `/health`; the `cao` on `PATH` belongs to that server; a first supervisor with an explicit `--provider` | Planned |
-| Providers | `providers.md` | The shared provider steps (install, log in outside CAO, first run, `PATH`, CAO's MCP tools), then Claude Code, Codex and Kiro v2 first; Hermes, Kimi and OpenCode next; then Copilot, Cursor, Antigravity, Qwen, MiniMax, OMP and Grok | Planned |
+| Providers, second and third waves | sections in `providers.md` | Hermes, Kimi and OpenCode next; then Copilot, Cursor, Antigravity, Qwen, MiniMax, OMP and Grok | Planned |
 | Headless CI and GitHub Actions | `headless-ci.md` | Runner prerequisites, credentials as CI secrets (or the `mock_cli` provider), wait for `/health`, poll with `--json`, clean up, exit codes | Planned |
 | Kiro CLI v3 engine | `kiro-v3.md` | The supported `kiro-cli` versions, workspace `.kiro/` checks, `cao install --engine v3`, and each refusal with its fix | Planned |
 | Workflows: first run and plan approval | `workflows.md` | A headless provider, create from a draft, the discovery run, your approval, the real run, the result | Planned |

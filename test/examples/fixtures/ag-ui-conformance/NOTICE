@@ -5,7 +5,7 @@ The three *.json files in this directory are vendored, unmodified, from the
 upstream AG-UI protocol repository. CAO's Dojo trace tests run them through
 the same lifecycle check they apply to CAO's own recorded frames, to prove the
 check can fail (see test/examples/test_cao_dojo_trace_replay.py and
-examples/ag-ui/ag-ui-stock-client-live/verify-trace.mjs).
+examples/ui/ag-ui/ag-ui-stock-client-live/verify-trace.mjs).
 
 Source project : AG-UI protocol
 Source URL     : https://github.com/ag-ui-protocol/ag-ui
