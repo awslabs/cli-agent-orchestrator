@@ -2,7 +2,7 @@
 
 CAO Shelf shows your CAO sessions in the Hermes desktop app.
 
-This example uses the same backend as the [Kiro Crew CAO Shelf](../kiro-crew-cao-shelf). It does not keep a second copy of that backend. The file `dashboard/plugin_api.py` imports the package `cao_shelf` from `examples/kiro-crew-cao-shelf/backend`.
+This example uses the same backend as the [Kiro Crew CAO Shelf](../kiro-crew-cao-shelf). It does not keep a second copy of that backend. The file `dashboard/plugin_api.py` imports the package `cao_shelf` from `examples/showcases/kiro-crew-cao-shelf/backend`.
 
 Only the host is different:
 
@@ -32,7 +32,7 @@ Do these steps from the root of this repository.
 1. Link the plugin folder:
 
 ```bash
-ln -sfn "$PWD/examples/hermes-cao-shelf" ~/.hermes/plugins/cao-shelf
+ln -sfn "$PWD/examples/showcases/hermes-cao-shelf" ~/.hermes/plugins/cao-shelf
 ```
 
 2. Make the desktop plugin folder:
@@ -44,7 +44,7 @@ mkdir -p ~/.hermes/desktop-plugins/cao-shelf
 3. Link the page file. The file name must stay `plugin.js`. The folder name must stay `cao-shelf`.
 
 ```bash
-ln -sfn "$PWD/examples/hermes-cao-shelf/desktop/plugin.js" ~/.hermes/desktop-plugins/cao-shelf/plugin.js
+ln -sfn "$PWD/examples/showcases/hermes-cao-shelf/desktop/plugin.js" ~/.hermes/desktop-plugins/cao-shelf/plugin.js
 ```
 
 4. Enable the Python half of the plugin:
@@ -138,29 +138,29 @@ The tests do not use your `cao-server`. You can leave it running. The tests poin
 1. From the repository root, run the Hermes route tests:
 
 ```bash
-python -m pytest examples/hermes-cao-shelf/tests -q
+python -m pytest examples/showcases/hermes-cao-shelf/tests -q
 ```
 
-2. From the repository root, run the backend tests. These tests cover the shared `cao_shelf` package in `examples/kiro-crew-cao-shelf/backend`, the same package the Hermes routes import:
+2. From the repository root, run the backend tests. These tests cover the shared `cao_shelf` package in `examples/showcases/kiro-crew-cao-shelf/backend`, the same package the Hermes routes import:
 
 ```bash
 python -m pytest \
-  examples/kiro-crew-cao-shelf/tests/test_cao_shelf_tiering.py \
-  examples/kiro-crew-cao-shelf/tests/test_cao_shelf_cao_client.py \
-  examples/kiro-crew-cao-shelf/tests/test_cao_shelf_poller.py \
-  examples/kiro-crew-cao-shelf/tests/test_cao_shelf_answer.py \
-  examples/kiro-crew-cao-shelf/tests/test_cao_shelf_stop.py \
-  examples/kiro-crew-cao-shelf/tests/test_cao_shelf_history.py \
-  examples/kiro-crew-cao-shelf/tests/test_cao_shelf_ledger.py \
-  examples/kiro-crew-cao-shelf/tests/test_cao_shelf_guards.py \
-  examples/kiro-crew-cao-shelf/tests/test_cao_shelf_contract.py \
+  examples/showcases/kiro-crew-cao-shelf/tests/test_cao_shelf_tiering.py \
+  examples/showcases/kiro-crew-cao-shelf/tests/test_cao_shelf_cao_client.py \
+  examples/showcases/kiro-crew-cao-shelf/tests/test_cao_shelf_poller.py \
+  examples/showcases/kiro-crew-cao-shelf/tests/test_cao_shelf_answer.py \
+  examples/showcases/kiro-crew-cao-shelf/tests/test_cao_shelf_stop.py \
+  examples/showcases/kiro-crew-cao-shelf/tests/test_cao_shelf_history.py \
+  examples/showcases/kiro-crew-cao-shelf/tests/test_cao_shelf_ledger.py \
+  examples/showcases/kiro-crew-cao-shelf/tests/test_cao_shelf_guards.py \
+  examples/showcases/kiro-crew-cao-shelf/tests/test_cao_shelf_contract.py \
   -q
 ```
 
 3. Run the page tests. They render `desktop/plugin.js` in jsdom, with the React version of the Hermes desktop app, against a scripted plugin API. You need Node.js 20.6 or later.
 
 ```bash
-cd examples/hermes-cao-shelf/tests/page
+cd examples/showcases/hermes-cao-shelf/tests/page
 npm ci
 npm test
 ```

@@ -1,7 +1,7 @@
 """Hermes API for the CAO Shelf, mounted at ``/api/plugins/cao-shelf/``.
 
 The session projection, CAO client and steering checks are the ``cao_shelf``
-package shared with the Kiro Crew app (``examples/kiro-crew-cao-shelf``). This
+package shared with the Kiro Crew app (``examples/showcases/kiro-crew-cao-shelf``). This
 module only replaces that app's own HTTP server. Remote control (a chat that
 forwards to a conductor) is not part of this host.
 

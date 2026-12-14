@@ -69,6 +69,7 @@ start with **basics**, end with **showcases**.
 - [`pr-health/`](showcases/pr-health/README.md): a pull request health workflow
 - [`super-agent/`](showcases/super-agent/README.md): one conductor and a PR shepherd
 - [`kiro-crew-cao-shelf/`](showcases/kiro-crew-cao-shelf/README.md): every CAO session on one page
+- [`hermes-cao-shelf/`](showcases/hermes-cao-shelf/README.md): the same shelf as a Hermes desktop plugin
 
 ## Adding an example
 
