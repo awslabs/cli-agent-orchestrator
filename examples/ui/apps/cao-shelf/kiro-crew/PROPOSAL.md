@@ -539,7 +539,7 @@ reads per tick. "All history" reads at most 4 inboxes and stops after 8 s of CAO
 1. **From a clone (works at Phase 1, [V] for the local-dir path):**
    ```
    git clone https://github.com/awslabs/cli-agent-orchestrator && cd cli-agent-orchestrator
-   examples/showcases/kiro-crew-cao-shelf/install.sh
+   examples/ui/apps/cao-shelf/kiro-crew/install.sh
    ```
    `install.sh` (workstream C) checks `kirocrew` is on PATH, builds the bundle if `ui/bundle/index.mjs`
    is missing or older than `ui/src`, runs `kirocrew app install <dir>`, prints the trust step
@@ -547,7 +547,7 @@ reads per tick. "All history" reads at most 4 inboxes and stops after 8 s of CAO
    which trusts every third-party app") and runs `kirocrew app enable`. It never sets the blanket
    grant unless `--trust-all` is passed.
 2. **Team registry (Phase 4):** a one-line `registries` entry plus an `app-registry.json` row with
-   `subdirectory: "examples/showcases/kiro-crew-cao-shelf"`. The registry install builds in that
+   `subdirectory: "examples/ui/apps/cao-shelf/kiro-crew"`. The registry install builds in that
    subdirectory, so the folder keeps a root `package.json` whose `build` script builds the UI [I].
 3. **Official catalog:** open an App Store listing request issue (maintainer-curated) once the app has
    a stable tag [V: `publishing-guide.md` s10]. This is the true "one click". It needs a decision on
@@ -584,7 +584,7 @@ with 400 from `TrustedHostMiddleware`; the default allows it [V: `constants.py:6
 ## 14. Folder layout and repository fit (question 8)
 
 ```
-examples/showcases/kiro-crew-cao-shelf/
+examples/ui/apps/cao-shelf/kiro-crew/
   README.md                  (D) what, install, trust, troubleshooting
   PROPOSAL.md SPIKE.md api-contract.md   (this proposal; verified-behaviour appendix; contract)
   app.json                   (C)
@@ -611,7 +611,7 @@ How CAO CI treats examples [V: `.github/workflows/ci.yml`, `pyproject.toml`]:
 * `black --check` and `isort --check-only` run on an **explicit list** of example dirs. Add ours (a
   one-line edit to `ci.yml`, outside this folder, for the owner to approve).
 * `pytest` runs `test/ examples/basics/workflow/tests/ examples/basics/skills/tests/` explicitly with
-  `-m "not e2e"`. Add `examples/showcases/kiro-crew-cao-shelf/tests/` (same edit). Python 3.11 and 3.12 legs.
+  `-m "not e2e"`. Add `examples/ui/apps/cao-shelf/kiro-crew/tests/` (same edit). Python 3.11 and 3.12 legs.
   Test file names are unique-prefixed `test_cao_shelf_*` to avoid basename clashes (repo has no
   `__init__.py` in example test dirs).
 * mypy covers `src/` only; we still run `mypy --strict backend` locally and in our own script.

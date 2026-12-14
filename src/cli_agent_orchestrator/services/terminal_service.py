@@ -3957,6 +3957,23 @@ async def _create_terminal_unguarded(
                 "parent": _terminal_parent_payload(spawn_edge),
             },
         )
+        from cli_agent_orchestrator.services import workflow_journal
+
+        workflow_run_id = (env_vars or {}).get("CAO_WORKFLOW_RUN_ID")
+        frozen_memory_only = False
+        if workflow_run_id:
+            try:
+                run_row = await asyncio.to_thread(workflow_journal.get_run, workflow_run_id)
+                if run_row is None:
+                    from cli_agent_orchestrator.services.workflow_service import run_registry
+
+                    frozen_memory_only = (
+                        getattr(run_registry.get(workflow_run_id), "tier", None) == "script"
+                    )
+                else:
+                    frozen_memory_only = run_row.tier == "script"
+            except Exception:  # noqa: BLE001
+                frozen_memory_only = True
         dispatch_plugin_event(
             registry,
             "post_create_terminal",
@@ -3965,6 +3982,7 @@ async def _create_terminal_unguarded(
                 terminal_id=terminal.id,
                 agent_name=terminal.agent_profile,
                 provider=provider,
+                frozen_memory_only=frozen_memory_only,
             ),
         )
 

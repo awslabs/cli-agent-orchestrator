@@ -4,7 +4,7 @@ Environment (all optional):
   SHELF_SCRATCH            scratch root (default ~/kc-shelf-e2e; never /tmp)
   PLAYWRIGHT_BROWSERS_PATH where chromium lives (Playwright's default cache when unset)
   SHELF_E2E_KEEP=1         leave the isolated gateway and the scratch CAO running afterwards
-Run: python -m pytest e2e/tests -m e2e -q        (from examples/showcases/kiro-crew-cao-shelf/)
+Run: python -m pytest e2e/tests -m e2e -q        (from examples/ui/apps/cao-shelf/kiro-crew/)
 """
 
 from __future__ import annotations

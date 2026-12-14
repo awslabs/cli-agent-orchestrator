@@ -15,6 +15,9 @@ The native OKF archive backend exports and imports bundles
 imports direct Claude Code auto-memory notes without writing back to the provider.
 Vault-bound notes use the configured vault instead of native wiki files. See
 [the memory guide](../memory.md) for scopes, eligibility and relationship details.
+With entity indexing enabled, host aliases mention a canonical host when the
+alias name appears in note body text, not just its header tags or title;
+`memory_map` exposes the caller-visible entity mentions.
 Opt-in worker briefing packs resolve keys and a query under the newly registered
 worker's identity and attach up to eight one-line reference hooks to its first
 message (`src/cli_agent_orchestrator/services/memory_briefing.py:239`).
@@ -25,6 +28,9 @@ Elastic and remote-owner results instead report `memory_receipt_unavailable`.
 If an index update or receipt insert fails after a durable note write, a failure
 marker, when it can be persisted, causes later local receipt reads to report
 unavailable rather than no writes.
+Script workflows resolve root-project and global memory at admission; their run row stores a digest,
+and the first agent terminal persists the bounded, redacted manifest block before injection
+(`src/cli_agent_orchestrator/services/frozen_run_memory.py`).
 
 ## How a user reaches it
 
@@ -78,6 +84,12 @@ one `[CAO memory receipt]` block on the existing assign callback. `op` records
 version-pinned restore hint is available. With the flag off, there is no block.
 
 ## What usually lies
+
+- **Symptom:** A script-run terminal reads memory that its manifest does not contain. **Cause:**
+  A provider can read a project file left by another terminal when the legacy
+  `memory.injection.write_project_files` setting is on. **Fix:** Keep that setting off when relying
+  on workflow approvals; script terminals skip writing the file but cannot remove shared content
+  (`src/cli_agent_orchestrator/services/terminal_service.py`).
 
 - **Symptom:** The worker receives no briefing hooks. **Cause:** Briefing is
   disabled, the pack was omitted, or no eligible worker-visible note matched.

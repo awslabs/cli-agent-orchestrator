@@ -1,4 +1,4 @@
-# CAO Shelf: checks, build, dev harness and e2e. Run from examples/showcases/kiro-crew-cao-shelf/.
+# CAO Shelf: checks, build, dev harness and e2e. Run from examples/ui/apps/cao-shelf/kiro-crew/.
 #
 #   make check-backend     ruff, black, isort, mypy (when installed) and the backend tests
 #   make check-ui          typecheck, lint, component tests, build and the bundle guards (needs `make ui-deps` once)
