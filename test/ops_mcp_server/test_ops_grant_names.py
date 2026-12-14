@@ -48,7 +48,7 @@ from cli_agent_orchestrator.utils.tool_mapping import (
 REPO_ROOT = Path(__file__).resolve().parents[2]
 PLUGIN_MCP_JSON = REPO_ROOT / "agent-plugin" / "cao" / "mcp.json"
 AGENT_PLUGINS_DOC = REPO_ROOT / "docs" / "agent-plugins.md"
-DOGFOOD_DIR = REPO_ROOT / "examples" / "agent-plugins" / "agent-plugins-dogfood"
+DOGFOOD_DIR = REPO_ROOT / "examples" / "integrations" / "agent-plugins" / "agent-plugins-dogfood"
 
 GRANT = CAO_OPS_MCP_SERVER_SELECTOR
 OPS_SCRIPT = "cao-ops-mcp-server"

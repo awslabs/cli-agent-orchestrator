@@ -137,12 +137,12 @@ Add test classes to existing e2e test files and a fixture in `test/e2e/conftest.
 
 ### Step 9: Validate with assign + handoff orchestration
 
-This is the canonical multi-agent e2e test. It exercises assign (non-blocking), handoff (blocking), send_message (async inbox), and status detection under concurrent load. Use the `examples/assign/` profiles:
+This is the canonical multi-agent e2e test. It exercises assign (non-blocking), handoff (blocking), send_message (async inbox), and status detection under concurrent load. Use the `examples/basics/assign/` profiles:
 
 ```bash
-cao install examples/assign/data_analyst.md
-cao install examples/assign/report_generator.md
-cao install examples/assign/analysis_supervisor.md
+cao install examples/basics/assign/data_analyst.md
+cao install examples/basics/assign/report_generator.md
+cao install examples/basics/assign/analysis_supervisor.md
 cao launch --agents analysis_supervisor --provider new_cli --auto-approve
 ```
 
