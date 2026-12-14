@@ -75,6 +75,8 @@ The **edge-type taxonomy** (`EdgeType`) is a closed enum organized by family:
 | `relates_to` | topical | memory provider (from `related_keys`) |
 | `contradiction` | lint-derived | memory provider (from `wiki_lint`) |
 | `supersedes` | lifecycle | **reserved** — no provider emits it in this deliverable |
+| `derived_from` | provenance | memory provider (dream duplicate-merge edges) |
+| `part_of` | grouping | memory provider (dream episode edges) |
 
 > `GraphView` enforces referential integrity (every edge endpoint is a known
 > node) but imposes **no size cap** on node/edge counts or payloads — providers
