@@ -136,6 +136,8 @@ class KiroCliMemoryPlugin(CaoPlugin):
     @hook("post_create_terminal")
     async def on_post_create_terminal(self, event: PostCreateTerminalEvent) -> None:
         """Write <cwd>/.kiro/steering/cao-memory.md with the memory context."""
+        if event.frozen_memory_only:
+            return
 
         if event.provider != "kiro_cli":
             return
