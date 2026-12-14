@@ -321,3 +321,35 @@ def test_each_write_route_asks_the_right_part_of_the_runtime(
 ):
     client.request(method, f"/api/plugins/cao-shelf{path}", json={"k": "v"})
     assert recorded[0] == expected
+
+
+def test_each_profile_data_directory_keeps_its_own_runtime(tmp_path, monkeypatch, closed_cao_url):
+    """Copilot P1 on #1676: one cached runtime must not serve another profile's requests."""
+    monkeypatch.setenv("CAO_SHELF_CAO_URL", closed_cao_url)
+    monkeypatch.delenv("KIROCREW_SPAWNED", raising=False)
+    plugin_api.reset_runtime_for_tests()
+    app = FastAPI()
+    app.include_router(plugin_api.router, prefix="/api/plugins/cao-shelf")
+    a, b = tmp_path / "profile-a", tmp_path / "profile-b"
+    try:
+        with TestClient(app) as client:
+            monkeypatch.setenv("CAO_SHELF_DATA_DIR", str(a))
+            assert (
+                client.put("/api/plugins/cao-shelf/config", json={"poll_seconds": 7}).status_code
+                == 200
+            )
+            monkeypatch.setenv("CAO_SHELF_DATA_DIR", str(b))
+            assert client.get("/api/plugins/cao-shelf/config").json()["poll_seconds"] != 7
+            assert (
+                client.put("/api/plugins/cao-shelf/config", json={"poll_seconds": 9}).status_code
+                == 200
+            )
+            monkeypatch.setenv("CAO_SHELF_DATA_DIR", str(a))  # back to A, no reset in between
+            assert client.get("/api/plugins/cao-shelf/config").json()["poll_seconds"] == 7
+        assert (a / "config.json").is_file() and (b / "config.json").is_file()
+        pollers = [built[2] for built in plugin_api._built.values()]
+        assert len(pollers) == 2
+    finally:
+        plugin_api.reset_runtime_for_tests()
+    assert plugin_api._built == {}
+    assert not any(p.running() for p in pollers)

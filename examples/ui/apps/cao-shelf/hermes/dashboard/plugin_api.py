@@ -54,7 +54,11 @@ log = logging.getLogger(__name__)
 MAX_BODY_BYTES = 64 * 1024
 
 _lock = threading.Lock()
-_built: Optional[tuple] = None
+# One runtime per data directory. Hermes runs another profile's user plugins in that profile's own
+# plugin host (hermes_cli/web_server_plugin_profiles.py), so one process normally sees one
+# directory. Keying by it keeps a profile's config, history and CAO address its own even if a
+# request ever reaches this process scoped to another HERMES_HOME.
+_built: Dict[Path, tuple] = {}
 
 
 def _data_dir() -> Path:
@@ -66,8 +70,7 @@ def _data_dir() -> Path:
     return get_hermes_home() / "plugin-data" / "cao-shelf"
 
 
-def _build() -> tuple:
-    data = _data_dir()
+def _build(data: Path) -> tuple:
     data.mkdir(mode=0o700, parents=True, exist_ok=True)
     config = ConfigStore(data / "config.json")
     ledger = Ledger(data / "ledger.json", enabled=bool(config.get()["persist_history"]))
@@ -86,21 +89,21 @@ def _build() -> tuple:
 
 
 def runtime() -> tuple:
-    """``(config, ledger, poller, actions)``, built once per process."""
-    global _built
+    """``(config, ledger, poller, actions)`` for the data directory of this request's profile."""
+    key = _data_dir().resolve()
     with _lock:
-        if _built is None:
-            _built = _build()
-        return _built
+        built = _built.get(key)
+        if built is None:
+            built = _built[key] = _build(key)
+        return built
 
 
 def reset_runtime_for_tests() -> None:
-    """Drop the cached runtime so a test can point ``CAO_SHELF_DATA_DIR`` elsewhere."""
-    global _built
+    """Stop every cached poller and drop the runtimes."""
     with _lock:
-        if _built is not None:
-            _built[2].stop()
-        _built = None
+        for built in _built.values():
+            built[2].stop()
+        _built.clear()
 
 
 def _fail(err: ShelfError) -> JSONResponse:
