@@ -6,7 +6,7 @@ The shelf rules live in one Python package, `cao_shelf`. Each folder here is the
 
 | Host app | Example | Status |
 |----------|---------|--------|
+| Kiro Crew | [`kiro-crew/`](kiro-crew/README.md) | The first host, with the remote-control chat. `cao_shelf` lives in its `backend/` folder. |
 | Hermes desktop | [`hermes/`](hermes/README.md) | Ask, answer, start and stop. No remote-control chat. |
-| Kiro Crew | [`../../../showcases/kiro-crew-cao-shelf/`](../../../showcases/kiro-crew-cao-shelf/README.md) | The first host, with the remote-control chat. `cao_shelf` lives in its `backend/` folder. |
 
-To add a host app, add a folder here. Import `cao_shelf` from the Kiro Crew example's `backend/` folder, as [`hermes/dashboard/plugin_api.py`](hermes/dashboard/plugin_api.py) does. Do not copy the package.
+To add a host app, add a folder here. Import `cao_shelf` from `kiro-crew/backend/`, as [`hermes/dashboard/plugin_api.py`](hermes/dashboard/plugin_api.py) does. Do not copy the package.
