@@ -30,7 +30,7 @@ macOS is best effort unless a guide says otherwise.
 
 ## Available guides
 
-The first two predate this folder and keep their paths, so existing links still work.
+The first two predate this folder. The EC2 guide now lives in `examples/deploy/ec2/`, after the examples were regrouped, so update any old link to it.
 
 | Guide | Feature | What it sets up | Status |
 | --- | --- | --- | --- |
