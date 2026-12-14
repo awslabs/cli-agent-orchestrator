@@ -61,7 +61,8 @@
         "status",
         "provider",
         "tail",
-        "suggested"
+        "suggested",
+        "prompt_token"
       ],
       "properties": {
         "terminal_id": {
@@ -103,6 +104,14 @@
             }
           },
           "description": "Quick answers, only when the tail matches a known yes/no prompt; otherwise empty and the user types an answer."
+        },
+        "prompt_token": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^(?:[0-9]{1,20}|-):[0-9a-f]{32}$",
+          "description": "What this read saw: CAO's status_generation (or - when CAO reports none) and a hash of the tail. Send it back with the answer; null when the terminal is not waiting."
         }
       }
     },
@@ -111,7 +120,8 @@
       "additionalProperties": false,
       "required": [
         "answer",
-        "expect_status"
+        "expect_status",
+        "prompt_token"
       ],
       "properties": {
         "answer": {
@@ -121,6 +131,11 @@
         },
         "expect_status": {
           "const": "waiting_user_answer"
+        },
+        "prompt_token": {
+          "type": "string",
+          "pattern": "^(?:[0-9]{1,20}|-):[0-9a-f]{32}$",
+          "description": "The prompt_token of the prompt the user answered. A different current prompt gives 409 prompt_changed and nothing is sent."
         }
       }
     },

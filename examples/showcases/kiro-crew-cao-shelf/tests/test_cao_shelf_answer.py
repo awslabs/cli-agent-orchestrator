@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 from pathlib import Path
 from typing import Any, Dict, List
 
@@ -41,6 +42,13 @@ def err(fn: Any, *a: Any) -> ShelfError:
 
 
 ANSWER = {"answer": "y", "expect_status": "waiting_user_answer"}
+SOME_TOKEN = "-:" + "0" * 32  # well-formed; matches no prompt
+
+
+def answer_body(rig: ActionsRig, tid: str = WAITING, text: str = "y") -> Dict[str, Any]:
+    """An answer to the prompt the page last read, as AnswerBox sends it."""
+    token = rig.actions.prompt(tid)["prompt_token"]
+    return {"answer": text, "expect_status": "waiting_user_answer", "prompt_token": token}
 
 
 # ------------------------------------------------------------------------------------ prompt
@@ -136,7 +144,7 @@ def test_only_recorded_prompt_shapes_get_buttons(tail: List[str], expected: bool
 
 # ------------------------------------------------------------------------------------ answer
 def test_answer_goes_to_input_and_never_to_the_inbox(rig: ActionsRig) -> None:
-    got = rig.actions.answer(WAITING, dict(ANSWER))
+    got = rig.actions.answer(WAITING, answer_body(rig))
     assert got == {"delivered": True, "terminal_id": WAITING}
     validate("actions.schema.json", got, "AnswerResponse")
     posts = [c for c in rig.cao.calls if c[0] == "POST"]
@@ -147,39 +155,55 @@ def test_answer_goes_to_input_and_never_to_the_inbox(rig: ActionsRig) -> None:
 
 def test_answer_rechecks_the_status_first(rig: ActionsRig) -> None:
     rig.cao.set_status(WAITING, "idle")
-    e = err(rig.actions.answer, WAITING, dict(ANSWER))
+    e = err(rig.actions.answer, WAITING, dict(ANSWER, prompt_token=SOME_TOKEN))
     assert (e.code, e.http_status, e.detail) == ("not_waiting", 409, {"status": "idle"})
     assert rig.cao.writes() == []
     for status in ("processing", "completed", "error"):
         rig.cao.set_status(WAITING, status)
-        assert err(rig.actions.answer, WAITING, dict(ANSWER)).code == "not_waiting"
+        e = err(rig.actions.answer, WAITING, dict(ANSWER, prompt_token=SOME_TOKEN))
+        assert e.code == "not_waiting"
     assert rig.cao.writes() == []
 
 
 def test_answer_text_survives_url_encoding_exactly(rig: ActionsRig) -> None:
     text = "y & n=1 #frag ?q=1 é 日本\nsecond line"
-    rig.actions.answer(WAITING, {"answer": text, "expect_status": "waiting_user_answer"})
+    rig.actions.answer(WAITING, answer_body(rig, text=text))
     assert rig.cao.calls[-1][2] == {"message": text}
 
 
 def test_answer_carries_no_sender_or_orchestration_type(rig: ActionsRig) -> None:
-    rig.actions.answer(WAITING, dict(ANSWER))
+    rig.actions.answer(WAITING, answer_body(rig))
     assert set(rig.cao.calls[-1][2]) == {"message"}
+
+
+_T = {"prompt_token": SOME_TOKEN}
 
 
 @pytest.mark.parametrize(
     "body",
     [
         {},
-        {"answer": "y"},
-        {"expect_status": "waiting_user_answer"},
-        {"answer": "", "expect_status": "waiting_user_answer"},
-        {"answer": "y", "expect_status": "idle"},
-        {"answer": "y", "expect_status": "waiting_user_answer", "extra": 1},
-        {"answer": 1, "expect_status": "waiting_user_answer"},
-        {"answer": "x" * 2001, "expect_status": "waiting_user_answer"},
-        {"answer": "y\x00", "expect_status": "waiting_user_answer"},
-        {"answer": "日" * 2000, "expect_status": "waiting_user_answer"},  # too long once encoded
+        {"answer": "y", **_T},
+        {"expect_status": "waiting_user_answer", **_T},
+        {"answer": "", "expect_status": "waiting_user_answer", **_T},
+        {"answer": "y", "expect_status": "idle", **_T},
+        {"answer": "y", "expect_status": "waiting_user_answer", "extra": 1, **_T},
+        {"answer": 1, "expect_status": "waiting_user_answer", **_T},
+        {"answer": "x" * 2001, "expect_status": "waiting_user_answer", **_T},
+        {"answer": "y\x00", "expect_status": "waiting_user_answer", **_T},
+        {
+            "answer": "日" * 2000,
+            "expect_status": "waiting_user_answer",
+            **_T,
+        },  # too long once encoded
+        # the prompt token: required, and only the shape prompt() returns
+        {"answer": "y", "expect_status": "waiting_user_answer"},
+        {"answer": "y", "expect_status": "waiting_user_answer", "prompt_token": None},
+        {"answer": "y", "expect_status": "waiting_user_answer", "prompt_token": ""},
+        {"answer": "y", "expect_status": "waiting_user_answer", "prompt_token": "5"},
+        {"answer": "y", "expect_status": "waiting_user_answer", "prompt_token": "x:" + "0" * 32},
+        {"answer": "y", "expect_status": "waiting_user_answer", "prompt_token": "5:" + "A" * 32},
+        {"answer": "y", "expect_status": "waiting_user_answer", "prompt_token": "5:" + "0" * 33},
     ],
 )
 def test_answer_validation_sends_nothing(rig: ActionsRig, body: Dict[str, Any]) -> None:
@@ -188,8 +212,9 @@ def test_answer_validation_sends_nothing(rig: ActionsRig, body: Dict[str, Any]) 
 
 
 def test_answer_for_bad_or_missing_terminals(rig: ActionsRig) -> None:
-    assert err(rig.actions.answer, "../x", dict(ANSWER)).code == "invalid_request"
-    assert err(rig.actions.answer, "ffffffff", dict(ANSWER)).code == "not_found"
+    body = dict(ANSWER, prompt_token=SOME_TOKEN)
+    assert err(rig.actions.answer, "../x", body).code == "invalid_request"
+    assert err(rig.actions.answer, "ffffffff", body).code == "not_found"
     assert rig.cao.writes() == []
 
 
@@ -201,17 +226,95 @@ def test_answer_when_cao_blocks_the_input_is_cao_error_without_text(rig: Actions
             return 409, {"detail": sup.SENTINEL}
         return real(method, path, query, body)
 
+    body = answer_body(rig)
     rig.cao._route = blocked  # type: ignore[method-assign]
-    e = err(rig.actions.answer, WAITING, dict(ANSWER))
+    e = err(rig.actions.answer, WAITING, body)
     assert e.code == "cao_error" and sup.SENTINEL not in json.dumps(e.envelope())
 
 
 def test_answer_logs_nothing_sensitive(rig: ActionsRig, caplog: pytest.LogCaptureFixture) -> None:
     caplog.set_level(logging.DEBUG)
     rig.cao.outputs[WAITING] = f"{sup.SENTINEL}\nAPPROVAL_REQUIRED: {sup.SENTINEL}\n"
-    rig.actions.prompt(WAITING)
-    rig.actions.answer(WAITING, {"answer": sup.SENTINEL, "expect_status": "waiting_user_answer"})
+    rig.actions.answer(WAITING, answer_body(rig, text=sup.SENTINEL))
     assert sup.SENTINEL not in "\n".join(r.getMessage() for r in caplog.records)
+
+
+# ------------------------------------------------------------- the answer reaches the prompt read
+def changed(rig: ActionsRig, body: Dict[str, Any]) -> None:
+    before = rig.cao.count("POST", f"/terminals/{WAITING}/input")
+    e = err(rig.actions.answer, WAITING, body)
+    assert (e.code, e.http_status, e.retryable) == ("prompt_changed", 409, False)
+    validate("errors.schema.json", e.envelope())
+    assert rig.cao.count("POST", f"/terminals/{WAITING}/input") == before  # nothing typed
+
+
+def test_prompt_returns_a_token_only_while_waiting(rig: ActionsRig) -> None:
+    rig.cao.terminals[WAITING]["status_generation"] = 41
+    got = rig.actions.prompt(WAITING)
+    validate("actions.schema.json", got, "PromptResponse")
+    assert re.fullmatch(r"41:[0-9a-f]{32}", got["prompt_token"])
+    del rig.cao.terminals[WAITING]["status_generation"]
+    assert re.fullmatch(r"-:[0-9a-f]{32}", rig.actions.prompt(WAITING)["prompt_token"])
+    rig.cao.set_status(WAITING, "error")
+    assert rig.actions.prompt(WAITING)["prompt_token"] is None
+    assert rig.actions.prompt("1b964846")["prompt_token"] is None  # processing
+
+
+def test_an_answer_to_question_a_is_not_sent_to_question_b(rig: ActionsRig) -> None:
+    """Copilot P1 on #1676: A was answered elsewhere and the terminal now asks B."""
+    rig.cao.outputs[WAITING] = "APPROVAL_REQUIRED: push to a branch?\n"
+    seen_a = answer_body(rig)
+    rig.cao.outputs[WAITING] = "APPROVAL_REQUIRED: force-push to main?\n"
+    changed(rig, seen_a)
+    # the next read shows B at once (no 10 s cache of A), and an answer to B goes through
+    got = rig.actions.prompt(WAITING)
+    assert got["tail"] == ["APPROVAL_REQUIRED: force-push to main?"]
+    rig.actions.answer(WAITING, answer_body(rig))
+    assert rig.cao.calls[-1] == ("POST", f"/terminals/{WAITING}/input", {"message": "y"})
+
+
+def test_the_same_question_asked_again_is_a_new_prompt(rig: ActionsRig) -> None:
+    """Identical text, but CAO earned the waiting status again at a later generation."""
+    rig.cao.terminals[WAITING]["status_generation"] = 7
+    first = answer_body(rig)
+    rig.cao.terminals[WAITING]["status_generation"] = 9
+    changed(rig, first)
+
+
+def test_the_check_reads_the_tail_again_and_not_the_cache(rig: ActionsRig) -> None:
+    rig.cao.outputs[WAITING] = "APPROVAL_REQUIRED: one?\n"
+    body = answer_body(rig)
+    rig.cao.outputs[WAITING] = "APPROVAL_REQUIRED: two?\n"
+    rig.now += 1  # well inside the 10 s the prompt keeps the old tail
+    changed(rig, body)
+
+
+def test_a_prompt_is_answered_once(rig: ActionsRig) -> None:
+    rig.cao.terminals[WAITING]["status_generation"] = 12
+    body = answer_body(rig)
+    rig.actions.answer(WAITING, body)
+    rig.cao.set_status(WAITING, "waiting_user_answer")  # CAO has not seen the answer land yet
+    changed(rig, body)  # a double click, or a second tab, does not type it twice
+    assert rig.cao.count("POST", f"/terminals/{WAITING}/input") == 1
+
+
+def test_without_a_generation_an_identical_question_can_be_answered_again(rig: ActionsRig) -> None:
+    """A CAO that reports no status_generation cannot tell a repeat from the same prompt, so
+    the shelf does not block the repeat; the tail text alone is still checked."""
+    rig.actions.answer(WAITING, answer_body(rig))
+    rig.cao.set_status(WAITING, "waiting_user_answer")
+    rig.actions.answer(WAITING, answer_body(rig))
+    assert rig.cao.count("POST", f"/terminals/{WAITING}/input") == 2
+
+
+def test_the_prompt_cache_ends_at_a_new_generation(rig: ActionsRig) -> None:
+    rig.cao.terminals[WAITING]["status_generation"] = 3
+    rig.actions.prompt(WAITING)
+    rig.actions.prompt(WAITING)
+    assert rig.cao.count("GET", f"/terminals/{WAITING}/output") == 1
+    rig.cao.terminals[WAITING]["status_generation"] = 4
+    rig.actions.prompt(WAITING)
+    assert rig.cao.count("GET", f"/terminals/{WAITING}/output") == 2
 
 
 # -------------------------------------------------------------------------------------- ask

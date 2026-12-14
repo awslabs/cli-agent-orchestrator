@@ -7,6 +7,7 @@ import { resetStub } from './sdk-stub'
 
 const prompt = (suggested: Array<{ label: string; send: string }> = [{ label: 'Approve push', send: 'y' }, { label: 'Deny', send: 'n' }]) => ({
   terminal_id: 'b94da5c6',
+  prompt_token: '7:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
   status: 'waiting_user_answer',
   provider: 'mock_cli',
   tail: ['APPROVAL_REQUIRED: push to origin? [y/n]'],
@@ -127,6 +128,49 @@ describe('answer (AC6)', () => {
     render(<App />)
     await user.click(await screen.findByRole('button', { name: 'Approve push' }))
     expect(await screen.findByRole('alert')).toHaveTextContent('tester is no longer waiting. Nothing was sent.')
+  })
+
+  it('an answer carries the token of the prompt it answers', async () => {
+    const user = userEvent.setup()
+    const b = mockBackend({ ...ready(), 'POST /terminals/b94da5c6/answer': { delivered: true, terminal_id: 'b94da5c6' } })
+    render(<App />)
+    await user.click(await screen.findByRole('button', { name: 'Approve push' }))
+    await waitFor(() => expect(b.writes()).toHaveLength(1))
+    expect(b.writes()[0].body).toEqual({ answer: 'y', expect_status: 'waiting_user_answer', prompt_token: prompt().prompt_token })
+  })
+
+  it('prompt_changed shows the new question and asks for a new answer (Copilot P1 on #1676)', async () => {
+    const user = userEvent.setup()
+    let reads = 0
+    const second = { ...prompt([]), prompt_token: `8:${'b'.repeat(32)}`, tail: ['APPROVAL_REQUIRED: force-push to main? [y/n]'] }
+    const b = mockBackend({
+      ...ready(),
+      'GET /terminals/b94da5c6/prompt': () => ({ body: reads++ === 0 ? prompt() : second }),
+      'POST /terminals/b94da5c6/answer': () => err(409, 'prompt_changed', 'changed'),
+    })
+    render(<App />)
+    await user.click(await screen.findByRole('button', { name: 'Approve push' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent('tester asks something new. Nothing was sent.')
+    // the new question replaces the old one, and the old Approve is gone
+    expect(await screen.findByText(/force-push to main/)).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Approve push' })).toBeNull()
+    expect(b.writes()).toHaveLength(1)
+  })
+
+  it('a prompt that cannot be read gives no way to answer blind, and can be read again', async () => {
+    const user = userEvent.setup()
+    let reads = 0
+    const b = mockBackend({
+      ...ready(),
+      'GET /terminals/b94da5c6/prompt': () => (reads++ === 0 ? err(502, 'cao_error', 'CAO did not answer') : { body: prompt() }),
+    })
+    render(<App />)
+    expect(await screen.findByText(/An answer is sent only to a prompt you can see/)).toBeInTheDocument()
+    expect(screen.queryByLabelText(/Answer for tester/)).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Approve push' })).toBeNull()
+    await user.click(screen.getByRole('button', { name: 'Read again' }))
+    expect(await screen.findByRole('button', { name: 'Approve push' })).toBeEnabled()
+    expect(b.writes()).toHaveLength(0)
   })
 
   it('actions are disabled while CAO is unreachable', async () => {

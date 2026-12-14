@@ -146,8 +146,18 @@ test suites in one change.
   user types an answer; shapes of real providers are added only from recordings. `tail` lines have
   bidi controls (U+202A to U+202E, U+2066 to U+2069), zero-width and other format characters (Unicode
   category Cf) and C1 controls (U+0080 to U+009F) removed, like inbox row text.
-* `POST /api/terminals/{id}/answer` re-reads the terminal and answers `409 not_waiting`
-  (`detail.status`) if it is no longer `waiting_user_answer`. It sends **only** to
+* `GET /api/terminals/{id}/prompt` also returns `prompt_token` while the terminal is waiting
+  (`null` otherwise): `<status_generation>:<hash>`, where `status_generation` is CAO's (the output
+  generation the waiting status was earned at; `-` when CAO reports none) and `<hash>` is the first
+  32 hex characters of the SHA-256 of the `tail` as JSON. The cached tail is used only while
+  `status_generation` is unchanged.
+* `POST /api/terminals/{id}/answer` requires that `prompt_token`. It re-reads the terminal and
+  answers `409 not_waiting` (`detail.status`) if it is no longer `waiting_user_answer`. It then
+  reads the tail again, uncached, and answers `409 prompt_changed` when the token it computes differs
+  from the one sent (another question, or the same text asked again at a later generation), or when
+  that token was already answered. In both cases nothing is sent. Only the time between this read
+  and CAO's `/input` is not covered. A CAO that reports no `status_generation` is checked on the tail
+  text alone, and the same text asked twice can then be answered twice. It sends **only** to
   `/terminals/{id}/input` and never through the inbox route.
 
 ### Stop and clean-up semantics (the safety contract)
@@ -181,6 +191,7 @@ test suites in one change.
 | Body too large | 413 | `invalid_request` |
 | Session or terminal not found at CAO | 404 | `not_found` |
 | Terminal not waiting any more | 409 | `not_waiting` |
+| Terminal waits on another prompt than the one answered, or it was answered already | 409 | `prompt_changed` |
 | Conductor changed, session changed since the plan | 409 | `conflict_changed` |
 | Plan unknown or older than 5 minutes | 409 | `plan_expired` |
 | `cao_url` not loopback http | 400 | `forbidden_host` |

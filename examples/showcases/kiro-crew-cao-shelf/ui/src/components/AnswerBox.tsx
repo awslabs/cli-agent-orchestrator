@@ -21,19 +21,26 @@ export function AnswerBox({ ask }: { ask: Ask }) {
   const [sent, setSent] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [gone, setGone] = useState(false)
+  // bumped to read the prompt again: after prompt_changed, or from "Read again"
+  const [reads, setReads] = useState(0)
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null)
 
   useEffect(() => {
     let dead = false
     setLoadError(null)
+    setPrompt(null) // nothing from an earlier read stays answerable while this one runs
     api
       .prompt(ask.terminal_id)
       .then((p) => !dead && setPrompt(p))
-      .catch((e) => !dead && setLoadError(toShelfError(e).message || 'The prompt could not be read.'))
+      .catch((e) => {
+        if (dead) return
+        setPrompt(null) // an answer goes only with the token of a prompt the user could read
+        setLoadError(toShelfError(e).message || 'The prompt could not be read.')
+      })
     return () => {
       dead = true
     }
-  }, [api, ask.terminal_id, ask.since])
+  }, [api, ask.terminal_id, ask.since, reads])
 
   useEffect(
     () => () => {
@@ -42,12 +49,14 @@ export function AnswerBox({ ask }: { ask: Ask }) {
     [],
   )
 
+  const token = prompt?.prompt_token ?? null
+
   const send = async (answer: string) => {
-    if (!answer || busy || disabledReason) return
+    if (!answer || busy || disabledReason || !token) return
     setBusy(true)
     setError(null)
     try {
-      await api.answer(ask.terminal_id, { answer, expect_status: 'waiting_user_answer' })
+      await api.answer(ask.terminal_id, { answer, expect_status: 'waiting_user_answer', prompt_token: token })
       setSent(true)
       setText('')
       announce(`Answer sent to ${ask.label}`)
@@ -57,6 +66,12 @@ export function AnswerBox({ ask }: { ask: Ask }) {
       const se = toShelfError(e)
       if (se.code === 'not_waiting') {
         setGone(true)
+        refresh()
+      } else if (se.code === 'prompt_changed') {
+        // the terminal asks something else now: show that question, and make the user answer it
+        setText('')
+        setError(`${ask.label} asks something new. Nothing was sent. Read the prompt and answer again.`)
+        setReads((n) => n + 1)
         refresh()
       } else setError(se.message || 'The answer was not sent.')
     } finally {
@@ -91,8 +106,15 @@ export function AnswerBox({ ask }: { ask: Ask }) {
               ) : null}
             </>
           ) : null}
-          {loadError ? <p className="cs-note">The prompt could not be loaded ({loadError}). You can still type an answer.</p> : null}
-          {prompt && prompt.suggested.length > 0 ? (
+          {loadError ? (
+            <p className="cs-note">
+              The prompt could not be loaded ({loadError}). An answer is sent only to a prompt you can see.{' '}
+              <Button quiet onClick={() => setReads((n) => n + 1)}>
+                Read again
+              </Button>
+            </p>
+          ) : null}
+          {!token ? null : prompt && prompt.suggested.length > 0 ? (
             <div className="cs-row">
               {prompt.suggested.map((s, i) => (
                 // every suggested answer is secondary: the page cannot tell a safe answer from a risky one
@@ -101,7 +123,7 @@ export function AnswerBox({ ask }: { ask: Ask }) {
                 </Button>
               ))}
             </div>
-          ) : prompt || loadError ? (
+          ) : (
             <form
               className="cs-form"
               onSubmit={(e) => {
@@ -117,7 +139,7 @@ export function AnswerBox({ ask }: { ask: Ask }) {
                 {sent ? 'Sent' : 'Send answer'}
               </Button>
             </form>
-          ) : null}
+          )}
           {sent && prompt && prompt.suggested.length > 0 ? <p className="cs-note" role="status">Answer sent.</p> : null}
           <ErrorNotice message={error} />
         </>

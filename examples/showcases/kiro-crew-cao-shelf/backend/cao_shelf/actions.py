@@ -10,6 +10,7 @@ The stop audit line carries a session name, a terminal count and an outcome.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import secrets
@@ -41,6 +42,22 @@ PLAN_TTL_SECONDS = 300
 MAX_PLANS = 20
 MAX_STOP_TARGETS = 25
 PROMPT_CACHE_SECONDS = 10.0
+
+
+def _generation(term: Mapping[str, Any]) -> Optional[int]:
+    """CAO's ``status_generation``: the output generation the status was earned at.
+
+    None for event-inbox backends and CAO servers that do not report it.
+    """
+    raw = term.get("status_generation")
+    return raw if isinstance(raw, int) and not isinstance(raw, bool) and raw >= 0 else None
+
+
+def _prompt_token(generation: Optional[int], tail: List[str]) -> str:
+    digest = hashlib.sha256(json.dumps(tail, ensure_ascii=False).encode("utf-8")).hexdigest()
+    return f"{'-' if generation is None else generation}:{digest[:32]}"
+
+
 PROFILE_CACHE_SECONDS = 60.0
 START_RESULT_SECONDS = 600.0  # a retry inside this time gets the first launch's answer
 MAX_START_RESULTS = 100
@@ -137,9 +154,12 @@ ASK = {
     "message": Field("str", required=True, min_len=1, max_len=8000),
     "conductor_id": Field("str", required=True, pattern=TERMINAL_ID_PATTERN),
 }
+# What the page read with the prompt: "<status_generation or ->:<sha256 of the tail, 32 hex>".
+PROMPT_TOKEN_PATTERN = r"(?:[0-9]{1,20}|-):[0-9a-f]{32}"
 ANSWER = {
     "answer": Field("str", required=True, min_len=1, max_len=2000),
     "expect_status": Field("enum", required=True, choices=("waiting_user_answer",)),
+    "prompt_token": Field("str", required=True, pattern=PROMPT_TOKEN_PATTERN),
 }
 IDEMPOTENCY_KEY_PATTERN = r"[A-Za-z0-9_-]{16,64}"
 START = {
@@ -206,7 +226,10 @@ class Actions:
         self._lock = threading.Lock()
         self._stop_lock = threading.Lock()
         self._plans: Dict[str, _Plan] = {}
-        self._tails: Dict[str, Tuple[float, List[str]]] = {}
+        # terminal id -> (read at, status_generation it was read at, tail)
+        self._tails: Dict[str, Tuple[float, Optional[int], List[str]]] = {}
+        # terminal id -> the prompt token last answered (only tokens with a generation)
+        self._answered: Dict[str, str] = {}
         self._profiles: Optional[Tuple[float, List[Dict[str, Any]]]] = None
 
     def _writer(self) -> CaoWriter:
@@ -294,47 +317,81 @@ class Actions:
         status = tiering._status(term.get("status"))
         raw_provider = term.get("provider")
         provider = raw_provider if isinstance(raw_provider, str) else ""
+        generation = _generation(term)
         tail: List[str] = []
         if status in ("waiting_user_answer", "error"):
-            tail = self._tail(writer, tid)
-        suggested = prompts.suggest(tail, provider) if status == "waiting_user_answer" else []
+            tail = self._tail(writer, tid, generation)
+        waiting = status == "waiting_user_answer"
+        suggested = prompts.suggest(tail, provider) if waiting else []
         return {
             "terminal_id": tid,
             "status": status,
             "provider": provider,
             "tail": tail,
             "suggested": suggested,
+            "prompt_token": _prompt_token(generation, tail) if waiting else None,
         }
 
-    def _tail(self, writer: CaoWriter, tid: str) -> List[str]:
+    def _tail(self, writer: CaoWriter, tid: str, generation: Optional[int]) -> List[str]:
+        """The cleaned tail, cached 10 s, and never past a change of ``status_generation``."""
         now = self._clock()
         with self._lock:
-            for key in [k for k, (at, _) in self._tails.items() if now - at > PROMPT_CACHE_SECONDS]:
+            for key in [
+                k for k, (at, _, _) in self._tails.items() if now - at > PROMPT_CACHE_SECONDS
+            ]:
                 del self._tails[key]
             hit = self._tails.get(tid)
-        if hit is not None:
-            return list(hit[1])
-        tail = prompts.clean_tail(writer.get_output(tid, "full"))
+        if hit is not None and hit[1] == generation:
+            return list(hit[2])
+        tail = self._fresh_tail(writer, tid)
         with self._lock:
             if len(self._tails) >= 64:
                 self._tails.clear()
-            self._tails[tid] = (now, tail)
+            self._tails[tid] = (now, generation, tail)
         return list(tail)
+
+    @staticmethod
+    def _fresh_tail(writer: CaoWriter, tid: str) -> List[str]:
+        return prompts.clean_tail(writer.get_output(tid, "full"))
 
     # --------------------------------------------------------------------------------- answer
     def answer(self, terminal_id: str, body: Any) -> Dict[str, Any]:
+        """Type an answer, but only into the prompt the page showed.
+
+        ``prompt_token`` is what ``prompt()`` returned. The terminal and its tail are read again,
+        uncached, and the answer is refused with ``prompt_changed`` when the token no longer
+        matches (another question, or the same one at a later generation), or when this token was
+        already answered. Only the time between this read and CAO's ``/input`` is left unguarded.
+        """
         tid = check_terminal_id(terminal_id)
         req = validate_object(body, ANSWER)
         _text_ok(req["answer"])
+        CaoWriter._fits(req["answer"])  # a bad answer is a 400 whatever the terminal shows
         writer = self._writer()
-        status = tiering._status(writer.get_terminal(tid).get("status"))
+        term = writer.get_terminal(tid)
+        status = tiering._status(term.get("status"))
         if status != "waiting_user_answer":
             raise ShelfError(
                 "not_waiting", "that terminal is no longer waiting", detail={"status": status}
             )
+        generation = _generation(term)
+        token = _prompt_token(generation, self._fresh_tail(writer, tid))
+        with self._lock:
+            used = self._answered.get(tid) == token
+        if req["prompt_token"] != token or used:
+            with self._lock:
+                self._tails.pop(tid, None)
+            raise ShelfError(
+                "prompt_changed",
+                "the prompt changed since it was read; read it again before answering",
+            )
         writer.post_input(tid, req["answer"])  # typed input; never the inbox route
         with self._lock:
             self._tails.pop(tid, None)
+            if generation is not None:  # without one, a repeat of the same question looks equal
+                if len(self._answered) >= 256:
+                    self._answered.clear()
+                self._answered[tid] = token
         return {"delivered": True, "terminal_id": tid}
 
     # -------------------------------------------------------------------------------- profiles

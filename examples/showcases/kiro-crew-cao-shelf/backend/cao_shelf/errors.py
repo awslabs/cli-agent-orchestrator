@@ -16,6 +16,7 @@ HTTP_STATUS: Dict[str, int] = {
     "cao_error": 502,
     "not_found": 404,
     "not_waiting": 409,
+    "prompt_changed": 409,
     "conflict_changed": 409,
     "plan_expired": 409,
     "invalid_request": 400,

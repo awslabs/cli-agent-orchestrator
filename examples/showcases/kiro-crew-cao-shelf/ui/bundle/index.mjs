@@ -420,27 +420,34 @@ function AnswerBox({ ask }) {
   const [sent, setSent] = useState(false);
   const [error, setError] = useState(null);
   const [gone, setGone] = useState(false);
+  const [reads, setReads] = useState(0);
   const timer = useRef(null);
   useEffect(() => {
     let dead = false;
     setLoadError(null);
-    api.prompt(ask.terminal_id).then((p) => !dead && setPrompt(p)).catch((e) => !dead && setLoadError(toShelfError(e).message || "The prompt could not be read."));
+    setPrompt(null);
+    api.prompt(ask.terminal_id).then((p) => !dead && setPrompt(p)).catch((e) => {
+      if (dead) return;
+      setPrompt(null);
+      setLoadError(toShelfError(e).message || "The prompt could not be read.");
+    });
     return () => {
       dead = true;
     };
-  }, [api, ask.terminal_id, ask.since]);
+  }, [api, ask.terminal_id, ask.since, reads]);
   useEffect(
     () => () => {
       if (timer.current) clearTimeout(timer.current);
     },
     []
   );
+  const token = prompt?.prompt_token ?? null;
   const send = async (answer) => {
-    if (!answer || busy || disabledReason) return;
+    if (!answer || busy || disabledReason || !token) return;
     setBusy(true);
     setError(null);
     try {
-      await api.answer(ask.terminal_id, { answer, expect_status: "waiting_user_answer" });
+      await api.answer(ask.terminal_id, { answer, expect_status: "waiting_user_answer", prompt_token: token });
       setSent(true);
       setText("");
       announce(`Answer sent to ${ask.label}`);
@@ -450,6 +457,11 @@ function AnswerBox({ ask }) {
       const se = toShelfError(e);
       if (se.code === "not_waiting") {
         setGone(true);
+        refresh();
+      } else if (se.code === "prompt_changed") {
+        setText("");
+        setError(`${ask.label} asks something new. Nothing was sent. Read the prompt and answer again.`);
+        setReads((n) => n + 1);
         refresh();
       } else setError(se.message || "The answer was not sent.");
     } finally {
@@ -480,12 +492,14 @@ function AnswerBox({ ask }) {
       loadError ? /* @__PURE__ */ jsxs("p", { className: "cs-note", children: [
         "The prompt could not be loaded (",
         loadError,
-        "). You can still type an answer."
+        "). An answer is sent only to a prompt you can see.",
+        " ",
+        /* @__PURE__ */ jsx(Button, { quiet: true, onClick: () => setReads((n) => n + 1), children: "Read again" })
       ] }) : null,
-      prompt && prompt.suggested.length > 0 ? /* @__PURE__ */ jsx("div", { className: "cs-row", children: prompt.suggested.map((s, i) => (
+      !token ? null : prompt && prompt.suggested.length > 0 ? /* @__PURE__ */ jsx("div", { className: "cs-row", children: prompt.suggested.map((s, i) => (
         // every suggested answer is secondary: the page cannot tell a safe answer from a risky one
         /* @__PURE__ */ jsx(Button, { disabled: !!disabledReason, busy, title: disabledReason ?? void 0, onClick: () => send(s.send), children: s.label }, `${s.send}-${i}`)
-      )) }) : prompt || loadError ? /* @__PURE__ */ jsxs(
+      )) }) : /* @__PURE__ */ jsxs(
         "form",
         {
           className: "cs-form",
@@ -502,7 +516,7 @@ function AnswerBox({ ask }) {
             /* @__PURE__ */ jsx(Button, { type: "submit", primary: true, disabled: !!disabledReason || !text.trim(), busy, title: disabledReason ?? void 0, children: sent ? "Sent" : "Send answer" })
           ]
         }
-      ) : null,
+      ),
       sent && prompt && prompt.suggested.length > 0 ? /* @__PURE__ */ jsx("p", { className: "cs-note", role: "status", children: "Answer sent." }) : null,
       /* @__PURE__ */ jsx(ErrorNotice, { message: error })
     ] })

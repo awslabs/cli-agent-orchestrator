@@ -43,7 +43,7 @@ describe('hostile strings render as text (AC3.4)', () => {
     const { container } = (() => {
       mockBackend({
         'GET /shelf': d,
-        [`GET /terminals/b94da5c6/prompt`]: { terminal_id: 'b94da5c6', status: 'waiting_user_answer', provider: JS, tail: [IMG, SCRIPT, JS], suggested: [{ label: IMG, send: 'y' }] },
+        [`GET /terminals/b94da5c6/prompt`]: { terminal_id: 'b94da5c6', prompt_token: '7:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', status: 'waiting_user_answer', provider: JS, tail: [IMG, SCRIPT, JS], suggested: [{ label: IMG, send: 'y' }] },
       })
       return render(<App />)
     })()
@@ -69,7 +69,7 @@ describe('hostile strings render as text (AC3.4)', () => {
     const d = busy()
     d.stale_snapshot = true
     d.cao = { ...d.cao, reachable: false, base_url: `http://127.0.0.1:9889/${IMG}`, error: { code: 'cao_error', message: IMG, retryable: true } }
-    mockBackend({ 'GET /shelf': d, 'GET /terminals/b94da5c6/prompt': { terminal_id: 'b94da5c6', status: 'waiting_user_answer', provider: 'x', tail: [], suggested: [] } })
+    mockBackend({ 'GET /shelf': d, 'GET /terminals/b94da5c6/prompt': { terminal_id: 'b94da5c6', prompt_token: '7:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', status: 'waiting_user_answer', provider: 'x', tail: [], suggested: [] } })
     const { container } = render(<App />)
     const banner = await screen.findByRole('alert')
     expect(banner.textContent).toContain(IMG)
@@ -83,7 +83,7 @@ describe('hostile strings render as text (AC3.4)', () => {
     h.external_senders = [{ sender_id: SCRIPT, rows: 1 }]
     mockBackend({
       'GET /shelf': busy(),
-      'GET /terminals/b94da5c6/prompt': { terminal_id: 'b94da5c6', status: 'waiting_user_answer', provider: 'x', tail: [], suggested: [] },
+      'GET /terminals/b94da5c6/prompt': { terminal_id: 'b94da5c6', prompt_token: '7:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', status: 'waiting_user_answer', provider: 'x', tail: [], suggested: [] },
       'GET /sessions/payments-fix/history': h,
       [`GET /sessions/payments-fix/history/${h.closed[0].terminal_id}/rows`]: { rows: [{ id: 1, created_at: '2026-11-15T10:00:00+00:00', status: IMG, text: `${IMG}${SCRIPT}` }] },
     })
@@ -101,7 +101,7 @@ describe('hostile strings render as text (AC3.4)', () => {
     const user = userEvent.setup()
     mockBackend({
       'GET /shelf': busy(),
-      'GET /terminals/b94da5c6/prompt': { terminal_id: 'b94da5c6', status: 'waiting_user_answer', provider: 'x', tail: [], suggested: [] },
+      'GET /terminals/b94da5c6/prompt': { terminal_id: 'b94da5c6', prompt_token: '7:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', status: 'waiting_user_answer', provider: 'x', tail: [], suggested: [] },
       'POST /stop/plan': { plan_id: 'p', expires_at: '2026-11-15T12:05:00Z', sessions: [{ name: IMG, tier: 'stale', last_active: '2026-11-10T00:00:00.000000Z', working: false, terminals: [{ id: 'aaaa0001', label: SCRIPT, role: 'helper', status: 'idle' }] }] },
       'GET /profiles': { profiles: [{ name: IMG, description: SCRIPT }] },
     })
