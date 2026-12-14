@@ -46,7 +46,9 @@ unaffected.
 
 ### Events and AG-UI
 
-- `/events` and `/events/history` expose server events.
+- `/events` and `/events/history` expose the live MCP Apps event ring; `GET /journal`
+  reads the independent durable timeline with an exclusive `after` sequence cursor,
+  `next_after` and `truncated`. See [event-store.md](event-store.md).
 - `GET`/`POST /agui/v1/stream` serve the sessions and terminals this server can
   see as an AG-UI 1.0 run, and `/agui/v1/emit_ui` takes generative UI input. `POST /agui/v1/run` is the run
   plane for approval interrupts, and `GET /agui/v1/capabilities` returns its

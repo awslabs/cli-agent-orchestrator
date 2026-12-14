@@ -62,15 +62,6 @@ class RecordingBackend:
         self._calls.append((dict(counts), complete))
 
 
-@pytest.fixture(autouse=True)
-def publisher(monkeypatch):
-    """A fresh background writer for each test, stopped at its end."""
-    fresh = svc._WaitingLabelPublisher()
-    monkeypatch.setattr(svc, "_publisher", fresh)
-    yield fresh
-    fresh.stop()
-
-
 @pytest.fixture
 def db():
     # One connection shared by every thread: the label worker reads the database too.
@@ -698,8 +689,8 @@ class TestTheSweepKeepsGoingAfterOneStepFails:
 
 
 class TestAStoppedPublisherTakesNoMoreRequests:
-    def test_a_request_after_stop_is_dropped(self, db, backend, publisher):
-        publisher.stop()
+    def test_a_request_after_stop_is_dropped(self, db, backend):
+        svc._publisher.stop()
 
         svc.refresh_waiting_labels(["sup"])
 

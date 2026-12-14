@@ -1841,6 +1841,22 @@ def _sweep_tasks_at_startup() -> None:
         logger.warning("Task startup release failed: %s", type(exc).__name__)
 
 
+async def sweep_events_daily() -> None:
+    from cli_agent_orchestrator.services import event_store
+
+    while True:
+        try:
+            event_settings = settings_service.get_event_settings()
+            await asyncio.to_thread(
+                event_store.sweep,
+                retention_days=event_settings["retention_days"],
+                retention_max_rows=event_settings["retention_max_rows"],
+            )
+        except Exception:
+            logger.warning("Event retention sweep failed", exc_info=True)
+        await asyncio.sleep(86400)
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     """Application lifespan events."""
@@ -1986,6 +2002,7 @@ async def lifespan(app: FastAPI):
     # matching cleanup_old_data above: sweep_runs never raises (read failures
     # degrade to a 0-run no-op) and bounds are read from settings.
     asyncio.create_task(asyncio.to_thread(_sweep_workflow_runs_at_startup))
+    event_sweep_task = asyncio.create_task(sweep_events_daily())
 
     # Start flow daemon as background task
     daemon_task = asyncio.create_task(flow_daemon())
@@ -2118,6 +2135,8 @@ async def lifespan(app: FastAPI):
             pass
     # Cancel daemon on shutdown
     daemon_task.cancel()
+    event_sweep_task.cancel()
+    await asyncio.gather(event_sweep_task, return_exceptions=True)
 
     try:
         await asyncio.gather(
@@ -2541,6 +2560,36 @@ async def events_stream(
             yield f"data: {json.dumps(event)}\n\n"
 
     return StreamingResponse(event_generator(), media_type="text/event-stream")
+
+
+@app.get("/journal")
+def journal(
+    after: int = Query(default=0, ge=0, le=2**63 - 1),
+    limit: int = Query(default=100, ge=1, le=500),
+    kind: Optional[str] = None,
+    subject_type: Optional[str] = None,
+    subject_id: Optional[str] = None,
+    correlation_id: Optional[str] = None,
+    since: Optional[str] = None,
+    until: Optional[str] = None,
+    _scopes: List[str] = Depends(require_any_scope(SCOPE_READ, SCOPE_WRITE, SCOPE_ADMIN)),
+) -> Dict[str, Any]:
+    """Read the durable metadata-only event timeline in ascending sequence order."""
+    from cli_agent_orchestrator.services.event_store import read
+
+    try:
+        return read(
+            after=after,
+            limit=limit,
+            kinds=[kind] if kind else None,
+            subject_type=subject_type,
+            subject_id=subject_id,
+            correlation_id=correlation_id,
+            since=since,
+            until=until,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
 @app.get("/events/history")
@@ -5756,6 +5805,7 @@ async def create_terminal_in_session(
         # not a server crash.
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
     except Exception as e:
+        logger.exception("Unexpected error creating terminal in session")
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail=f"Failed to create terminal: {str(e)}",
@@ -5899,6 +5949,7 @@ async def create_terminal_in_session_as_operator(
     except WorktreeError as e:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
     except Exception as e:
+        logger.exception("Unexpected error creating operator terminal")
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail=f"Failed to create terminal: {str(e)}",
@@ -11011,6 +11062,7 @@ async def create_inbox_message_endpoint(
             sender_id,
             receiver_id,
             message,
+            orchestration_type="send_message",
         )
     except ValueError as e:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
