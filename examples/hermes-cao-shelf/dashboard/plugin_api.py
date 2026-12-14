@@ -2,16 +2,28 @@
 
 The session projection, CAO client and steering checks are the ``cao_shelf``
 package shared with the Kiro Crew app (``examples/kiro-crew-cao-shelf``). This
-module only replaces that app's own HTTP server: Hermes already authenticates
-the desktop, and the page talks to CAO through these routes. Remote control
-(a chat that forwards to a conductor) is not part of this host.
+module only replaces that app's own HTTP server. Remote control (a chat that
+forwards to a conductor) is not part of this host.
+
+Authentication is the Hermes server's: its ``auth_middleware`` answers 401 to
+every ``/api/`` path, plugin routes included, unless the request carries the
+dashboard session token in a header (or, behind the OAuth gate, a session
+cookie that the gate refuses on writes from another page). This router adds the
+body checks the Kiro server made: the body must be JSON, sent as
+``application/json``, at most 64 KiB.
+
+Every CAO call is blocking (``urllib``). The routes run it in the thread pool,
+so a slow CAO holds one worker thread, not the Hermes event loop.
 """
 
 from __future__ import annotations
 
 import functools
 import inspect
+import json
+import logging
 import os
+import re
 import sys
 import threading
 from pathlib import Path
@@ -19,6 +31,7 @@ from typing import Any, Callable, Dict, Optional
 
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
+from starlette.concurrency import run_in_threadpool
 
 _BACKEND = Path(__file__).resolve().parents[2] / "kiro-crew-cao-shelf" / "backend"
 if not (_BACKEND / "cao_shelf" / "__init__.py").is_file():
@@ -34,6 +47,9 @@ from cao_shelf.ledger import Ledger  # noqa: E402
 from cao_shelf.poller import Poller  # noqa: E402
 
 router = APIRouter()
+log = logging.getLogger(__name__)
+
+MAX_BODY_BYTES = 64 * 1024
 
 _lock = threading.Lock()
 _built: Optional[tuple] = None
@@ -89,8 +105,16 @@ def _fail(err: ShelfError) -> JSONResponse:
     return JSONResponse(status_code=err.http_status, content=err.envelope())
 
 
+def _internal(fn: Callable[..., Any], exc: Exception) -> JSONResponse:
+    log.error("unhandled %s in %s", type(exc).__name__, fn.__name__)
+    return _fail(ShelfError("internal", "internal error"))
+
+
 def _guard(fn: Callable[..., Dict[str, Any]]) -> Callable[..., Any]:
-    """Catch ``ShelfError`` without hiding the route's signature from FastAPI."""
+    """Map errors onto the envelope without hiding the route's signature from FastAPI.
+
+    The route stays sync, so FastAPI runs it in the thread pool.
+    """
 
     @functools.wraps(fn)
     def wrapped(*args: Any, **kwargs: Any) -> Any:
@@ -98,6 +122,8 @@ def _guard(fn: Callable[..., Dict[str, Any]]) -> Callable[..., Any]:
             return fn(*args, **kwargs)
         except ShelfError as err:
             return _fail(err)
+        except Exception as exc:  # the envelope, not a bare 500
+            return _internal(fn, exc)
 
     setattr(wrapped, "__signature__", inspect.signature(fn))
     return wrapped
@@ -107,15 +133,41 @@ def _since(request: Request) -> Optional[int]:
     raw = request.query_params.get("since")
     if raw is None or raw == "":
         return None
-    if not raw.isdigit() or len(raw) > 12:
+    if re.fullmatch(r"[0-9]{1,12}", raw) is None:
         raise ShelfError("invalid_request", "since must be a revision number")
     return int(raw)
 
 
-def _body(request_body: Any) -> Dict[str, Any]:
-    if not isinstance(request_body, dict):
+async def _body(request: Request) -> Dict[str, Any]:
+    """The JSON object a write route was sent; an empty body is ``{}``, as in the Kiro server."""
+    raw = await request.body()
+    if len(raw) > MAX_BODY_BYTES:
+        raise ShelfError("invalid_request", "the request body is too large", http_status=413)
+    if not raw:
+        return {}
+    media = request.headers.get("content-type", "").split(";", 1)[0].strip().lower()
+    if media != "application/json":
+        raise ShelfError(
+            "invalid_request", "the body must be sent as application/json", http_status=415
+        )
+    try:
+        body = json.loads(raw.decode("utf-8"))
+    except (ValueError, UnicodeDecodeError):
+        raise ShelfError("invalid_request", "the body is not valid JSON") from None
+    if not isinstance(body, dict):
         raise ShelfError("invalid_request", "the body must be a JSON object")
-    return request_body
+    return body
+
+
+async def _write(request: Request, fn: Callable[[Dict[str, Any]], Any]) -> Any:
+    """Read the body on the event loop, then run the blocking CAO call in the thread pool."""
+    try:
+        body = await _body(request)
+        return await run_in_threadpool(fn, body)
+    except ShelfError as err:
+        return _fail(err)
+    except Exception as exc:
+        return _internal(fn, exc)
 
 
 @router.get("/shelf")
@@ -138,16 +190,17 @@ def config_get() -> Dict[str, Any]:
     return runtime()[0].get()
 
 
+def _config_update(body: Dict[str, Any]) -> Dict[str, Any]:
+    config, ledger, poller, _actions = runtime()
+    out = config.update(body)
+    ledger.set_enabled(bool(out["persist_history"]))
+    poller.wake()
+    return out
+
+
 @router.put("/config")
 async def config_put(request: Request) -> Any:
-    try:
-        config, ledger, poller, _actions = runtime()
-        out = config.update(_body(await request.json()))
-        ledger.set_enabled(bool(out["persist_history"]))
-        poller.wake()
-        return out
-    except ShelfError as err:
-        return _fail(err)
+    return await _write(request, _config_update)
 
 
 @router.get("/profiles")
@@ -170,39 +223,24 @@ def prompt(terminal_id: str) -> Dict[str, Any]:
 
 @router.post("/sessions/{name}/ask")
 async def ask(name: str, request: Request) -> Any:
-    try:
-        return runtime()[3].ask(name, _body(await request.json()))
-    except ShelfError as err:
-        return _fail(err)
+    return await _write(request, lambda body: runtime()[3].ask(name, body))
 
 
 @router.post("/terminals/{terminal_id}/answer")
 async def answer(terminal_id: str, request: Request) -> Any:
-    try:
-        return runtime()[3].answer(terminal_id, _body(await request.json()))
-    except ShelfError as err:
-        return _fail(err)
+    return await _write(request, lambda body: runtime()[3].answer(terminal_id, body))
 
 
 @router.post("/sessions", status_code=201)
 async def start(request: Request) -> Any:
-    try:
-        return runtime()[3].start(_body(await request.json()))
-    except ShelfError as err:
-        return _fail(err)
+    return await _write(request, lambda body: runtime()[3].start(body))
 
 
 @router.post("/stop/plan")
 async def stop_plan(request: Request) -> Any:
-    try:
-        return runtime()[3].stop_plan(_body(await request.json()))
-    except ShelfError as err:
-        return _fail(err)
+    return await _write(request, lambda body: runtime()[3].stop_plan(body))
 
 
 @router.post("/stop/execute")
 async def stop_execute(request: Request) -> Any:
-    try:
-        return runtime()[3].stop_execute(_body(await request.json()))
-    except ShelfError as err:
-        return _fail(err)
+    return await _write(request, lambda body: runtime()[3].stop_execute(body))

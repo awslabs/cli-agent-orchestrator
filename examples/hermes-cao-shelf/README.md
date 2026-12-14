@@ -23,6 +23,8 @@ This version can ask a conductor, answer a waiting terminal, start a session, an
 
 The page sends a request to the plugin every 5 seconds. If no page asks for the shelf for 30 seconds, the plugin stops its requests to CAO.
 
+The plugin routes do not check a password or a signature themselves. The Hermes server does this for every path under `/api/`, and the plugin routes are under `/api/`. A request without the Hermes session token, or without a Hermes sign-in, gets 401. The plugin routes also refuse a body that is not JSON, a body that is not sent as `application/json` (415), and a body larger than 64 KiB (413).
+
 ## Install the plugin
 
 Do these steps from the root of this repository.
@@ -62,8 +64,12 @@ The desktop switch and the Python switch are different. The command in step 4 ad
 ## Read the page
 
 1. Read the line under the title. If CAO answers, the line shows the CAO address and the CAO version. If CAO does not answer, the line says that CAO is unreachable.
+
+   - If CAO does not answer and the plugin has no earlier read, the page says **CAO is not reachable**. It does not say that there are no sessions.
+   - If CAO does not answer and the plugin has an earlier read, the page shows that read and says so.
+   - In both cases, **Start session**, **Ask**, **Answer** and **Stop…** are off until CAO answers again.
 2. Read the count line. It gives the number of sessions in each tier: Needs you, Live, Parked, and Stale.
-3. Read the cards. Each card is one session. The first row is the conductor. The chips under it are the helpers.
+3. Read the cards. Each card is one session. The first row is the conductor. The chips under it are the helpers. A card shows five helper chips. If the session has more helpers, the last chip says **+N more**. Hold the pointer on it to see the other helpers.
 4. Click **Show stale** if you want to see Stale sessions. Stale sessions stay hidden until you click that button.
 
 A card with the badge **no conductor** has no conductor. **Ask** is not on that card.
@@ -74,7 +80,16 @@ A card with the badge **no conductor** has no conductor. **Ask** is not on that 
 2. Type the message in **Ask the conductor**.
 3. Click **Ask**.
 
-The page shows one of these results: delivered, queued, failed, or not confirmed. If the conductor changed after the page was drawn, nothing is sent. The page tells you to reload.
+The page shows one of these results:
+
+| CAO result | The page shows |
+|---|---|
+| `delivered` | delivered |
+| `pending` | queued until the conductor is idle |
+| `failed` | failed |
+| `unknown` | not confirmed |
+
+If the conductor changed after the page was drawn, nothing is sent. The page tells you to reload.
 
 ## Answer a waiting terminal
 
@@ -95,7 +110,7 @@ The plugin reads the terminal again before it sends the answer. If the terminal 
 5. Type a first message if you want one.
 6. Click **Start**.
 
-Nothing is sent before you click **Start**. If the start fails, click **Start** again in the same dialog. The same request is not a second session.
+Nothing is sent before you click **Start**. If the start fails, click **Start** again in the same dialog. The same request is not a second session. When the start succeeds, the page shows the name of the new session.
 
 ## Stop a session
 
@@ -103,14 +118,14 @@ A stop removes the session in CAO. You cannot undo it.
 
 1. On the session card, click **Stop…**.
 2. Read the dialog. It names the session and each terminal that will stop.
-3. If the text says that the session is working, read that warning.
+3. If the text says that the session is working, read that warning. Then select **I understand this throws away work in progress**. **Stop session** stays off until you select it.
 4. Click **Cancel** to send nothing. Or click **Stop session** to stop that session.
 
 The plugin reads the session again before the stop. If the session changed, the plugin does not stop it. The page shows the reason.
 
 ## Run the tests
 
-`cao-server` can be stopped. The shelf test then checks that the response says CAO is unreachable and that the session list is empty.
+The tests do not use your `cao-server`. You can leave it running. The tests point the plugin at a closed port on `127.0.0.1`, so the shelf test checks that the response says CAO is unreachable and that the session list is empty.
 
 1. From the repository root, run the Hermes route tests:
 

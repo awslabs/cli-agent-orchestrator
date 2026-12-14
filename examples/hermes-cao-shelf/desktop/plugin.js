@@ -23,6 +23,16 @@ const TONE = {
   unknown: 'muted'
 }
 
+// How the page names each ask delivery code (cao_shelf actions._delivery).
+const DELIVERY = {
+  delivered: 'delivered',
+  pending: 'queued until the conductor is idle',
+  failed: 'failed',
+  unknown: 'not confirmed'
+}
+
+const HELPER_CHIPS = 5
+
 let pluginCtx = null
 
 function rest(path, options) {
@@ -72,6 +82,14 @@ function ShelfPage() {
   const sessions = (shelf && shelf.sessions) || []
   const visible = sessions.filter(s => showStale || s.tier !== 'stale')
   const cao = (shelf && shelf.cao) || {}
+  // CAO down with no earlier read: the empty list is not "no sessions" (tiering.empty_shelf).
+  const noSnapshot = Boolean(shelf) && !cao.reachable && !shelf.stale_snapshot
+  // Actions stay off while CAO or this plugin's API is not answering; the line above says why.
+  const disabledReason = loadError
+    ? 'The CAO Shelf API is not answering.'
+    : shelf && !cao.reachable
+      ? 'CAO is not reachable.'
+      : ''
 
   return jsxs('div', {
     className: 'flex h-full flex-col gap-3 overflow-auto p-4 text-sm text-(--ui-text-primary)',
@@ -99,7 +117,13 @@ function ShelfPage() {
                 onClick: () => setShowStale(v => !v),
                 children: showStale ? 'Hide stale' : 'Show stale'
               }),
-              jsx(Button, { size: 'sm', onClick: () => setStartOpen(true), children: 'Start session' })
+              jsx(Button, {
+                size: 'sm',
+                disabled: !shelf || Boolean(disabledReason),
+                title: disabledReason || undefined,
+                onClick: () => setStartOpen(true),
+                children: 'Start session'
+              })
             ]
           })
         ]
@@ -107,7 +131,7 @@ function ShelfPage() {
       shelf && shelf.stale_snapshot
         ? jsx('div', {
             className: 'text-(--ui-text-secondary)',
-            children: 'Showing the last read. CAO is not answering.'
+            children: 'Showing the last read. CAO is not answering, so actions are off.'
           })
         : null,
       loadError ? jsx('div', { className: 'text-destructive', children: loadError }) : null,
@@ -120,6 +144,11 @@ function ShelfPage() {
         : null,
       !shelf
         ? jsx(EmptyState, { title: 'Reading CAO…' })
+        : noSnapshot
+          ? jsx(EmptyState, {
+              title: 'CAO is not reachable',
+              description: `Sessions cannot be read${cao.base_url ? ` from ${cao.base_url}` : ''}. Check that cao-server is running. Actions are off until it answers.`
+            })
         : visible.length === 0
           ? jsx(EmptyState, {
               title: 'No sessions',
@@ -133,7 +162,7 @@ function ShelfPage() {
                 children: [
                   jsx('div', { className: 'text-xs font-medium text-(--ui-text-tertiary)', children: label }),
                   ...rows.map(session =>
-                    jsx(SessionCard, { session, onNotice: setNotice }, session.name)
+                    jsx(SessionCard, { session, disabledReason, onNotice: setNotice }, session.name)
                   )
                 ]
               }, id)
@@ -145,7 +174,7 @@ function ShelfPage() {
   })
 }
 
-function SessionCard({ session, onNotice }) {
+function SessionCard({ session, disabledReason, onNotice }) {
   const [text, setText] = useState('')
   const [busy, setBusy] = useState(false)
   const [plan, setPlan] = useState(null)
@@ -163,7 +192,7 @@ function SessionCard({ session, onNotice }) {
     })
       .then(res => {
         if (res && res.error) throw res
-        onNotice(`${session.name}: ${res.delivery || 'sent'}`)
+        onNotice(`${session.name}: ${DELIVERY[res.delivery] || DELIVERY.unknown}`)
         setText('')
       })
       .catch(err => onNotice(messageOf(err)))
@@ -201,23 +230,39 @@ function SessionCard({ session, onNotice }) {
                 : null
             ]
           }),
-          jsx(Button, { variant: 'destructiveOutline', size: 'xs', disabled: busy, onClick: stop, children: 'Stop…' })
+          jsx(Button, {
+            variant: 'destructiveOutline',
+            size: 'xs',
+            disabled: busy || Boolean(disabledReason),
+            title: disabledReason || undefined,
+            onClick: stop,
+            children: 'Stop…'
+          })
         ]
       }),
       (session.helpers || []).length
         ? jsx('div', {
             className: 'flex flex-wrap gap-1',
-            children: session.helpers.slice(0, 5).map(h =>
-              jsxs(Badge, {
-                variant: h.orphan ? 'destructive' : h.status === 'waiting_user_answer' ? 'warn' : 'muted',
-                children: [
-                  h.orphan ? 'orphan ' : '',
-                  h.label || h.id,
-                  ' ',
-                  h.status
-                ]
-              }, h.id)
-            )
+            children: [
+              ...session.helpers.slice(0, HELPER_CHIPS).map(h =>
+                jsxs(Badge, {
+                  variant: h.orphan ? 'destructive' : h.status === 'waiting_user_answer' ? 'warn' : 'muted',
+                  children: [
+                    h.orphan ? 'orphan ' : '',
+                    h.label || h.id,
+                    ' ',
+                    h.status
+                  ]
+                }, h.id)
+              ),
+              session.helpers.length > HELPER_CHIPS
+                ? jsx(Badge, {
+                    variant: 'muted',
+                    title: session.helpers.slice(HELPER_CHIPS).map(h => `${h.orphan ? 'orphan ' : ''}${h.label || h.id} ${h.status}`).join(', '),
+                    children: `+${session.helpers.length - HELPER_CHIPS} more`
+                  }, 'more')
+                : null
+            ]
           })
         : null,
       conductor && !session.conductor_missing
@@ -229,17 +274,23 @@ function SessionCard({ session, onNotice }) {
                 placeholder: 'Ask the conductor',
                 onChange: e => setText(e.target.value)
               }),
-              jsx(Button, { size: 'sm', disabled: busy || !text.trim(), onClick: ask, children: 'Ask' })
+              jsx(Button, {
+                size: 'sm',
+                disabled: busy || !text.trim() || Boolean(disabledReason),
+                title: disabledReason || undefined,
+                onClick: ask,
+                children: 'Ask'
+              })
             ]
           })
         : null,
-      ...waiting.map(t => jsx(AnswerBox, { terminal: t, onNotice }, t.id)),
+      ...waiting.map(t => jsx(AnswerBox, { terminal: t, disabledReason, onNotice }, t.id)),
       plan ? jsx(StopDialog, { session, plan, onClose: () => setPlan(null), onNotice }) : null
     ]
   })
 }
 
-function AnswerBox({ terminal, onNotice }) {
+function AnswerBox({ terminal, disabledReason, onNotice }) {
   const [prompt, setPrompt] = useState(null)
   const [answer, setAnswer] = useState('')
   const [busy, setBusy] = useState(false)
@@ -286,7 +337,7 @@ function AnswerBox({ terminal, onNotice }) {
         ? jsx('div', {
             className: 'flex gap-1',
             children: suggested.map(s =>
-              jsx(Button, { key: s, variant: 'chip', size: 'xs', disabled: busy, onClick: () => send(s), children: s }, s)
+              jsx(Button, { key: s, variant: 'chip', size: 'xs', disabled: busy || Boolean(disabledReason), onClick: () => send(s), children: s }, s)
             )
           })
         : null,
@@ -294,7 +345,13 @@ function AnswerBox({ terminal, onNotice }) {
         className: 'flex gap-2',
         children: [
           jsx(Input, { value: answer, placeholder: 'Answer', onChange: e => setAnswer(e.target.value) }),
-          jsx(Button, { size: 'sm', disabled: busy || !answer.trim(), onClick: () => send(), children: 'Answer' })
+          jsx(Button, {
+            size: 'sm',
+            disabled: busy || !answer.trim() || Boolean(disabledReason),
+            title: disabledReason || undefined,
+            onClick: () => send(),
+            children: 'Answer'
+          })
         ]
       })
     ]
@@ -304,19 +361,21 @@ function AnswerBox({ terminal, onNotice }) {
 function StopDialog({ session, plan, onClose, onNotice }) {
   const row = (plan.sessions || []).find(s => s.name === session.name)
   const [busy, setBusy] = useState(false)
+  // A working or waiting session is stopped only after the user ticks the acknowledgement;
+  // the backend skips it otherwise (actions._stop_one, skipped_working).
+  const needAck = Boolean(row && row.working)
+  const [ack, setAck] = useState(false)
   const confirm = () => {
-    if (!row) return
+    if (!row || (needAck && !ack)) return
     setBusy(true)
     rest('/stop/execute', {
       method: 'POST',
       body: {
         plan_id: plan.plan_id,
         sessions: [
-          {
-            name: row.name,
-            last_active: row.last_active,
-            acknowledge_working: Boolean(row.working)
-          }
+          needAck
+            ? { name: row.name, last_active: row.last_active, acknowledge_working: true }
+            : { name: row.name, last_active: row.last_active }
         ]
       }
     })
@@ -351,10 +410,29 @@ function StopDialog({ session, plan, onClose, onNotice }) {
           className: 'text-(--ui-text-secondary)',
           children: terminals.map(t => `${t.role} ${t.label || t.id} (${t.status})`).join(', ') || 'No terminals listed.'
         }),
+        needAck
+          ? jsxs('label', {
+              className: 'flex items-center gap-2',
+              children: [
+                jsx('input', {
+                  type: 'checkbox',
+                  checked: ack,
+                  disabled: busy,
+                  onChange: e => setAck(e.target.checked)
+                }),
+                jsx('span', { children: 'I understand this throws away work in progress.' })
+              ]
+            })
+          : null,
         jsxs(DialogFooter, {
           children: [
             jsx(Button, { variant: 'outline', disabled: busy, onClick: onClose, children: 'Cancel' }),
-            jsx(Button, { variant: 'destructive', disabled: busy || !row, onClick: confirm, children: 'Stop session' })
+            jsx(Button, {
+              variant: 'destructive',
+              disabled: busy || !row || (needAck && !ack),
+              onClick: confirm,
+              children: 'Stop session'
+            })
           ]
         })
       ]
@@ -395,7 +473,7 @@ function StartDialog({ onClose, onNotice }) {
     rest('/sessions', { method: 'POST', body })
       .then(res => {
         if (res && res.error) throw res
-        onNotice(`Started ${res.name || res.session_name || 'session'}`)
+        onNotice(`Started ${res.session || 'session'}`)
         onClose()
       })
       .catch(err => setError(messageOf(err)))
@@ -415,7 +493,7 @@ function StartDialog({ onClose, onNotice }) {
             jsx(DialogDescription, { children: 'Launches one CAO session. Nothing is sent until you press Start.' })
           ]
         }),
-        jsx('label', {
+        jsxs('label', {
           className: 'flex flex-col gap-1',
           children: [
             'Profile',
