@@ -204,5 +204,5 @@ curl -N 'http://localhost:9889/agui/v1/stream?since=2026-07-21T00:00:00Z'
 ## See also
 
 - `docs/agui.md` — full AG-UI reference documentation
-- `examples/ag-ui/ag-ui-stock-client-live/` — stock `@ag-ui/client` HttpAgent demo
-- `examples/ag-ui/ag-ui-meta-dogfood/` — real fleet captured through the stream
+- `examples/ui/ag-ui/ag-ui-stock-client-live/` — stock `@ag-ui/client` HttpAgent demo
+- `examples/ui/ag-ui/ag-ui-meta-dogfood/` — real fleet captured through the stream
