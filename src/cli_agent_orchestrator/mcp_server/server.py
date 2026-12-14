@@ -32,7 +32,7 @@ from cli_agent_orchestrator.mcp_server import utils as mcp_utils
 from cli_agent_orchestrator.mcp_server.models import HandoffResult
 from cli_agent_orchestrator.mcp_server.utils import _auth_headers_for
 from cli_agent_orchestrator.models.memory import mcp_recall_wire_dict
-from cli_agent_orchestrator.models.task import WorkerStatus
+from cli_agent_orchestrator.models.task import WorkerStatus, validate_task_id
 from cli_agent_orchestrator.models.terminal import TerminalStatus
 from cli_agent_orchestrator.models.workflow_runtime import ReturnAck, parse_decision
 from cli_agent_orchestrator.security.mcp_tool_gate import (
@@ -834,8 +834,12 @@ if TASKS_ENABLED:
     async def task_get(task_id: str) -> Dict[str, Any]:
         """Read one task's state and frozen check, without changing it."""
         try:
+            validate_task_id(task_id)
+        except ValueError as exc:
+            return {"ok": False, "error": str(exc)}
+        try:
             response = requests.get(
-                f"{API_BASE_URL}/tasks/{task_id}",
+                f"{API_BASE_URL}/tasks/{quote(task_id, safe='')}",
                 headers=mcp_utils._auth_headers() or None,
                 timeout=_mcp_timeout(),
             )
@@ -848,12 +852,16 @@ if TASKS_ENABLED:
         task_id: str, worker_status: WorkerStatus, evidence: Optional[List[str]] = None
     ) -> Dict[str, Any]:
         """Assignee reports working, blocked, needs_input or reported_done; only the evaluator can mark done."""
+        try:
+            validate_task_id(task_id)
+        except ValueError as exc:
+            return {"ok": False, "error": str(exc)}
         caller = _current_terminal_id()
         if not caller:
             return {"ok": False, "error": "caller terminal required"}
         try:
             response = requests.post(
-                f"{API_BASE_URL}/tasks/{task_id}/status",
+                f"{API_BASE_URL}/tasks/{quote(task_id, safe='')}/status",
                 params={"caller_id": caller},
                 json={"worker_status": worker_status, "evidence": evidence or []},
                 headers=mcp_utils._auth_headers() or None,

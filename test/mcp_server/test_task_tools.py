@@ -6,6 +6,7 @@ import json
 import os
 import subprocess
 import sys
+from uuid import uuid4
 
 import pytest
 
@@ -118,8 +119,8 @@ def test_task_tool_registration_reads_setting_once(tmp_path):
     ("tool_name", "arguments"),
     [
         ("task_create", "'work', 'result', '/tmp'"),
-        ("task_get", "'task-id'"),
-        ("task_report_status", "'task-id', 'working'"),
+        ("task_get", "'123e4567-e89b-42d3-a456-426614174000'"),
+        ("task_report_status", "'123e4567-e89b-42d3-a456-426614174000', 'working'"),
     ],
 )
 def test_task_tools_report_http_error_detail_and_status(tmp_path, tool_name, arguments):
@@ -148,6 +149,65 @@ def test_task_tools_report_http_error_detail_and_status(tmp_path, tool_name, arg
         "error": "not ready",
         "status_code": 409,
     }
+
+
+@pytest.mark.parametrize("tool_name", ["task_get", "task_report_status"])
+def test_task_tools_refuse_ids_that_are_not_task_ids(tmp_path, tool_name):
+    home = tmp_path / "home"
+    home.mkdir()
+    (home / "settings.json").write_text(json.dumps({"tasks": {"enabled": True}}))
+    valid_id = str(uuid4())
+    invalid_ids = ["../sessions", "%2e%2e%2f", "a/b", "", "x" * 10000, valid_id + "\n"]
+    code = (
+        "import asyncio, json; from unittest.mock import Mock; "
+        "from cli_agent_orchestrator.mcp_server import server; "
+        "server.requests.get = Mock(); server.requests.post = Mock(); "
+        "server._current_terminal_id = lambda: 'worker'; "
+        f"ids = {invalid_ids!r}; "
+        f"tool = server.{tool_name}; "
+        "results = [asyncio.run(tool(task_id, 'working')) if tool == server.task_report_status "
+        "else asyncio.run(tool(task_id)) for task_id in ids]; "
+        "assert all(not result['ok'] and 'task id' in result['error'].lower() "
+        "for result in results); "
+        "server.requests.get.assert_not_called(); server.requests.post.assert_not_called()"
+    )
+    subprocess.run(
+        [sys.executable, "-c", code],
+        env={**os.environ, "CAO_HOME_DIR": str(home)},
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+
+
+@pytest.mark.parametrize("tool_name", ["task_get", "task_report_status"])
+def test_task_tool_encodes_path_after_validation(tmp_path, tool_name):
+    home = tmp_path / "home"
+    home.mkdir()
+    (home / "settings.json").write_text(json.dumps({"tasks": {"enabled": True}}))
+    valid_id = str(uuid4())
+    code = (
+        "import asyncio; from unittest.mock import Mock; "
+        "from cli_agent_orchestrator.mcp_server import server; "
+        "server.requests.get = Mock(); server.requests.post = Mock(); "
+        "server._current_terminal_id = lambda: 'worker'; "
+        f"tool = server.{tool_name}; "
+        f"valid_id = {valid_id!r}; "
+        "call = server.requests.get if tool == server.task_get else server.requests.post; "
+        "suffix = '' if tool == server.task_get else '/status'; "
+        "asyncio.run(tool(valid_id, 'working')) if suffix else asyncio.run(tool(valid_id)); "
+        "assert call.call_args.args[0].endswith('/tasks/' + valid_id + suffix); "
+        "server.validate_task_id = lambda task_id: None; "
+        "asyncio.run(tool('a/b', 'working')) if suffix else asyncio.run(tool('a/b')); "
+        "assert call.call_args.args[0].endswith('/tasks/a%2Fb' + suffix)"
+    )
+    subprocess.run(
+        [sys.executable, "-c", code],
+        env={**os.environ, "CAO_HOME_DIR": str(home)},
+        capture_output=True,
+        text=True,
+        check=True,
+    )
 
 
 def test_existing_assign_supports_task_id_when_enabled(tmp_path):

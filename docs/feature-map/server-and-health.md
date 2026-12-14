@@ -32,6 +32,8 @@ first.
 - Opt-in task records add `/tasks`, task-local history, and gated MCP tools;
   [tasks.md](../tasks.md) describes their lifecycle and completion checks.
   Task creation accepts only existing directories inside the caller terminal's directory.
+  Task ids are validated and encoded before they reach a URL in the MCP task tools;
+  `cao task` validates ids before using the local task store.
 
 ## How a user reaches it
 
@@ -109,6 +111,8 @@ ERROR:    Application startup failed. Exiting.
 ```
 
 Tests: `test/api/`, `test/utils/test_server_lock.py`, `test/api/test_server_lock_lifespan.py`.
+For task id handling, run `uv run pytest --no-cov -q test/mcp_server/test_task_tools.py
+test/cli/commands/test_task.py`.
 
 ## What usually lies
 

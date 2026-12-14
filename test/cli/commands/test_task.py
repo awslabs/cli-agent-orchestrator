@@ -3,6 +3,7 @@
 import json
 import sqlite3
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import click
 import pytest
@@ -94,6 +95,29 @@ def test_cli_has_no_direct_done_command(cli_home):
     result = CliRunner().invoke(task_cli.task, ["done", "task-id"])
     assert result.exit_code != 0
     assert "No such command" in result.output
+
+
+@pytest.mark.parametrize("command", ["show", "approve", "accept", "hold", "cancel"])
+@pytest.mark.parametrize(
+    "bad_id",
+    ["../sessions", "%2e%2e%2f", "a/b", "", "x" * 10000, "123e4567-e89b-42d3-a456-426614174000\n"],
+)
+def test_cli_refuses_ids_that_are_not_task_ids(cli_home, monkeypatch, command, bad_id):
+    from cli_agent_orchestrator.cli.commands import task as task_cli
+
+    service_call = Mock()
+    monkeypatch.setattr(
+        task_cli.task_service, "get" if command == "show" else command, service_call
+    )
+    arguments = [command, bad_id]
+    if command == "approve":
+        arguments += ["--check", '{"kind":"artifact_present@1","path":"out"}']
+
+    result = CliRunner().invoke(task_cli.task, arguments)
+
+    assert result.exit_code != 0
+    assert "task id" in result.output.lower()
+    service_call.assert_not_called()
 
 
 @pytest.mark.parametrize("command", ["approve", "accept", "hold", "cancel"])

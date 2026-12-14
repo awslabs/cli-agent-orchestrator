@@ -6,8 +6,23 @@ import pwd
 
 import click
 
+from cli_agent_orchestrator.models.task import validate_task_id
 from cli_agent_orchestrator.services import task_service
 from cli_agent_orchestrator.services.settings_service import is_tasks_enabled
+
+
+class TaskId(click.ParamType):
+    name = "task id"
+
+    def convert(self, value: str, param: click.Parameter | None, ctx: click.Context | None) -> str:
+        try:
+            validate_task_id(value)
+        except ValueError as exc:
+            self.fail(str(exc), param, ctx)
+        return value
+
+
+TASK_ID = TaskId()
 
 
 @click.group()
@@ -42,14 +57,14 @@ def list_cmd() -> None:
 
 
 @task.command()
-@click.argument("task_id")
+@click.argument("task_id", type=TASK_ID)
 def show(task_id: str) -> None:
     """Show one task."""
     _render(lambda: task_service.get(task_id))
 
 
 @task.command()
-@click.argument("task_id")
+@click.argument("task_id", type=TASK_ID)
 @click.option("--check", required=True, help="JSON completion-check spec")
 def approve(task_id: str, check: str) -> None:
     """Approve a valid check and freeze it; records approved_by."""
@@ -61,21 +76,21 @@ def approve(task_id: str, check: str) -> None:
 
 
 @task.command()
-@click.argument("task_id")
+@click.argument("task_id", type=TASK_ID)
 def accept(task_id: str) -> None:
     """Record advisory acceptance; same-user agents may invoke this CLI."""
     _render(lambda: task_service.accept(task_id, actor=_user_actor(), channel="cli"))
 
 
 @task.command()
-@click.argument("task_id")
+@click.argument("task_id", type=TASK_ID)
 def hold(task_id: str) -> None:
     """Hold a non-final task."""
     _render(lambda: task_service.hold(task_id, actor=_user_actor(), channel="cli"))
 
 
 @task.command()
-@click.argument("task_id")
+@click.argument("task_id", type=TASK_ID)
 def cancel(task_id: str) -> None:
     """Cancel a non-final task."""
     _render(lambda: task_service.cancel(task_id, actor=_user_actor(), channel="cli"))

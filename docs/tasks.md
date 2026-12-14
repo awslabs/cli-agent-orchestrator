@@ -85,3 +85,5 @@ Commands: `cao task list`, `cao task show TASK_ID`, `cao task approve TASK_ID
 --check '{"kind":"artifact_present@1","path":"result.txt"}'`, `cao task accept
 TASK_ID`, `cao task hold TASK_ID`, and `cao task cancel TASK_ID`. The CLI talks
 to the local task store; do not expose it to untrusted OS users.
+Task ids are validated and encoded before they reach a URL. The CLI uses the local
+task store directly and validates ids before looking them up.

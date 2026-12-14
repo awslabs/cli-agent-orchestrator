@@ -1,12 +1,22 @@
 """Validated public inputs for durable tasks."""
 
 import re
+import uuid
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 TaskState = Literal["draft", "waiting", "ready", "assigned", "held", "done", "cancelled"]
 WorkerStatus = Literal["working", "blocked", "needs_input", "reported_done"]
+
+
+def validate_task_id(task_id: str) -> None:
+    try:
+        parsed = uuid.UUID(task_id)
+    except (ValueError, AttributeError) as exc:
+        raise ValueError("task id must be a canonical UUIDv4") from exc
+    if parsed.version != 4 or str(parsed) != task_id:
+        raise ValueError("task id must be a canonical UUIDv4")
 
 
 class TaskInput(BaseModel):
