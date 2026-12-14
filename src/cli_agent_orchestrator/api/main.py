@@ -5663,6 +5663,7 @@ async def create_terminal_in_session(
                 claim_id,
                 caller_id,
             )
+        spawn_primitive = _spawn_primitive_for_create(body, "unknown")
         create_kwargs = dict(
             provider=resolved_provider,
             agent_profile=agent_profile,
@@ -5683,7 +5684,6 @@ async def create_terminal_in_session(
             claim_id=claim_id,
             create_working_directory=create_working_directory,
             **_launch_options(launch_plan),
-            spawn_primitive=_spawn_primitive_for_create(body, "unknown"),
         )
         existing = None
         if body and body.task_id:
@@ -5712,6 +5712,7 @@ async def create_terminal_in_session(
                         existing = await terminal_service.create_terminal(
                             caller_id=caller_id,
                             lookup_only=True,
+                            spawn_primitive=spawn_primitive,
                             **create_kwargs,
                         )
                     except IdempotencyKeyNotFound as exc:
@@ -5727,7 +5728,10 @@ async def create_terminal_in_session(
         if body and body.task_id and not is_tasks_enabled():
             raise HTTPException(status_code=404, detail="tasks disabled")
         result = existing or await terminal_service.create_terminal(
-            caller_id=caller_id, **create_kwargs, **lookup_kwargs
+            caller_id=caller_id,
+            spawn_primitive=spawn_primitive,
+            **create_kwargs,
+            **lookup_kwargs,
         )
         try:
             if body and body.task_id:

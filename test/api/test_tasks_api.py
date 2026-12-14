@@ -32,7 +32,8 @@ def test_existing_terminal_create_body_carries_task_id():
     assert main.CreateTerminalBody(task_id="task-123").model_dump().get("task_id") == "task-123"
 
 
-def test_assign_route_uses_new_workers_launch_record(tmp_path, monkeypatch):
+def test_assign_route_uses_new_workers_launch_record(tmp_path, isolated_memory_db, monkeypatch):
+    from cli_agent_orchestrator.clients import database
     from cli_agent_orchestrator.models.terminal import Terminal
     from cli_agent_orchestrator.services import event_store, task_events, task_service
 
@@ -45,9 +46,19 @@ def test_assign_route_uses_new_workers_launch_record(tmp_path, monkeypatch):
         task["id"], actor="deadbeef", check={"kind": "artifact_present@1", "path": "out"}
     )
     worker = Terminal(id="feed1234", name="worker", provider="kiro_cli", session_name="s")
+    edge = database.SpawnEdgeInput(
+        "operator_launch", "root", None, None, "operator", None, "a" * 32, "b" * 16, None
+    )
+    older_id = database.create_launch_record(
+        worker.id, "s", "kiro_cli", "dev", "installed", None, None, spawn_edge=edge
+    )
+    launch_id = database.create_launch_record(
+        worker.id, "s", "kiro_cli", "dev", "installed", None, None, spawn_edge=edge
+    )
+    assert isinstance(launch_id, int)
+    assert older_id != launch_id
     monkeypatch.setattr(main.terminal_service, "create_terminal", AsyncMock(return_value=worker))
     monkeypatch.setattr(main, "get_plugin_registry", lambda request: None)
-    monkeypatch.setattr(main, "get_launch_record", lambda terminal_id: {"id": 987})
     monkeypatch.setattr(settings_service, "is_tasks_enabled", lambda: True)
     response = TestClient(main.app, base_url="http://localhost").post(
         "/sessions/s/terminals",
@@ -59,7 +70,11 @@ def test_assign_route_uses_new_workers_launch_record(tmp_path, monkeypatch):
         payload = json.loads(
             conn.execute("SELECT payload FROM cao_events WHERE kind='task.assigned'").fetchone()[0]
         )
-    assert payload["worker_launch_id"] == 987
+    assert payload["worker_launch_id"] == launch_id
+    assert [row["launch_id"] for row in database.list_spawn_edges(worker.id)] == [
+        older_id,
+        launch_id,
+    ]
 
 
 def test_task_routes_precede_web_mount():
