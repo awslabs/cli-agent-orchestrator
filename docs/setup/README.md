@@ -35,7 +35,7 @@ The first two predate this folder and keep their paths, so existing links still 
 | Guide | Feature | What it sets up | Status |
 | --- | --- | --- | --- |
 | [Set up ephemeral agents and a decider](../ephemeral-agents-agent-setup.md) | `ephemeral-agents` | Single-use helper agents, and a decider that picks their model size | Available |
-| [Set up a fresh CAO box on EC2](../../examples/remote/ec2/AGENT-SETUP.md) | `remote-ec2` | One always-on CAO box in AWS, reached from your laptop over SSM. The optional Telegram relay has its own [manual guide](../../examples/remote/ec2/telegram/README.md) | Available |
+| [Set up a fresh CAO box on EC2](../../examples/deploy/ec2/AGENT-SETUP.md) | `remote-ec2` | One always-on CAO box in AWS, reached from your laptop over SSM. The optional Telegram relay has its own [manual guide](../../examples/deploy/ec2/telegram/README.md) | Available |
 | [Install CAO and launch a first supervisor](install.md) | `install` | Python, uv and tmux 3.3+; `uv tool install`; start `cao-server` and check `/health`; the `cao` on `PATH` belongs to that server; `code_supervisor` launched with an explicit `--provider`, attached and answering | Rehearsed |
 | [Set up a provider for CAO](providers.md) | `providers` | The shared provider steps (install, log in outside CAO, first run, server and pane `PATH`, CAO's MCP tools), with sections for Claude Code, Codex and Kiro CLI v2 | Rehearsed for Claude Code, Codex and Kiro v2; the other providers are planned |
 
