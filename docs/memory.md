@@ -129,7 +129,7 @@ Scope controls where a memory is stored and who can read it back.
 | Scope | Storage location | scope_id | Use when |
 |---|---|---|---|
 | `global` | `memory/global/wiki/global/` | none (`None`) | Cross-project facts: user preferences, coding standards |
-| `project` | `memory/{project_id}/wiki/project/` | `project_id` (cwd hash / override) | Project-specific: architecture decisions, conventions |
+| `project` | `memory/{project_id}/wiki/project/` | `project_id` (remote / local hash / override) | Project-specific: architecture decisions, conventions |
 | `session` | `memory/global/wiki/session/{session_name}/` | `session_name` | Ephemeral: notes for current session only |
 | `agent` | `memory/global/wiki/agent/{agent_profile}/` | `agent_profile` | Role-specific: patterns the agent role always applies |
 | `federated` | `memory/federated/wiki/federated/` | none (`None`) | Machine-wide shared tier: facts shared across all projects on this host |
@@ -138,6 +138,26 @@ Scope controls where a memory is stored and who can read it back.
 `CAO_PROJECT_ID` / `memory.project_id` override, then the normalized git remote URL, then
 `sha256(realpath(cwd))[:12]` as a fallback — so a project stays recallable across renames
 and moves.
+
+With `memory.project_identity.enabled=true` (off by default), project IDs come
+from the canonical origin remote. Git SSH host aliases resolve through the
+configured SSH `HostName`, so SSH and HTTPS spellings of the same host, owner,
+and repository share one project. Different owners, including forks, remain
+different projects. Without a remote, the local folder hash remains the ID
+until that folder acquires one. The display name is the final readable part
+of the project ID; it does not change ownership.
+
+Each project can have multiple identities: historical remote spellings, folder
+hashes, and known paths. Proven joins (the same remote in two spellings, a
+previously known folder hash, or a folder whose remote changes) are recorded
+automatically. Recall and injection search the joined identities, including
+old project directories; notes are never moved or rewritten on upgrade.
+Unproven similarities, such as a shared root commit, do not cause a join.
+`cao memory which` prints the current project and its identities;
+`cao memory project list` shows projects and join receipt IDs. To undo a join,
+use `cao memory project split JOIN_ID`. Splitting marks the receipt undone,
+restores the prior search boundary, and prevents the resolver from immediately
+rejoining that identity. The note files and older alias rows remain unchanged.
 
 **scope_id resolution.** `global` and `federated` need no id (`scope_id=None`). Every
 other scope requires a resolvable id, taken from the terminal's context — `project` from

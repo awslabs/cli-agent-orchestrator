@@ -867,6 +867,7 @@ def get_memory_settings() -> Dict[str, Any]:
         "lifecycle": {"enabled": False},
         "injection": dict(MEMORY_INJECTION_DEFAULTS),
         "ranking": {"default_sort": "recency"},
+        "project_identity": {"enabled": False},
     }
     saved = settings.get("memory", {})
     if not isinstance(saved, dict):

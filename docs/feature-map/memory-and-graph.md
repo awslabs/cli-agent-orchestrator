@@ -24,11 +24,23 @@ Use the MCP tools `memory_store` and `memory_recall` for notes, and the
 `cao memory export` and `cao memory import` CLI commands for bundles. The provider importer is opt-in via
 `--format claude_code_auto_memory` and supports `--scope global|project|federated`
 and `--conflict skip` only.
+With `memory.project_identity.enabled=true`, `cao memory which` shows the canonical
+remote project and its proven identities. `cao memory project list` shows
+reversible join receipts; `cao memory project split JOIN_ID` restores the
+previous visibility boundary without moving notes. The setting defaults to off.
 For local worker delegation, first enable `memory.briefing.enabled` (default
 `false`, and `memory.enabled` must remain on), then pass a `memory` pack to
 `assign` or `handoff`.
 
 ## How to drive it
+
+In an isolated home, create two local git repositories with equivalent SSH
+and HTTPS origin URLs, configure a synthetic SSH alias's `HostName` (use an
+isolated `ssh -G` wrapper so the real user configuration is not read), and enable
+`memory.project_identity.enabled`. Run `cao memory which` in each directory;
+both print the same project ID. `cao memory project list` prints the joined
+legacy identity with a receipt; splitting that receipt removes its old folder
+from contextual recall.
 
 In an isolated home with an initialized database and a synthetic provider
 directory containing a direct `tip.md`, run:

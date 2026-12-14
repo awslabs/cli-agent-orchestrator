@@ -69,6 +69,87 @@ def memory():
     """Manage CAO memories."""
 
 
+@memory.command(name="which")
+def memory_which() -> None:
+    """Show this directory's project and proven identities."""
+    from cli_agent_orchestrator.clients.database import (
+        get_project_display_name,
+        list_aliases_for_project,
+        list_project_joins,
+        list_project_paths,
+        list_project_spellings,
+    )
+    from cli_agent_orchestrator.services.memory_service import resolve_project_id
+
+    project_id = resolve_project_id(Path.cwd())
+    identities = {project_id}
+    owners = {project_id}
+    for join in list_project_joins(project_id):
+        identities.add(join["source_id"])
+        owners.add(join["source_id"])
+        identities.update(alias["alias"] for alias in list_aliases_for_project(join["source_id"]))
+    identities.update(alias["alias"] for alias in list_aliases_for_project(project_id))
+    for owner in owners:
+        identities.update(list_project_paths(owner))
+        identities.update(list_project_spellings(owner))
+    display_name = get_project_display_name(project_id) or project_id
+    click.echo(f"Project: {project_id}\nDisplay name: {_safe_report_name(display_name)}")
+    for identity in sorted(identities):
+        click.echo(f"  {_safe_report_name(identity)}")
+
+
+@memory.group(name="project")
+def memory_project() -> None:
+    """Inspect and split proven project joins."""
+
+
+@memory_project.command(name="list")
+def memory_project_list() -> None:
+    """List project identities and their reversible join receipts."""
+    from cli_agent_orchestrator.clients.database import (
+        get_project_display_name,
+        list_all_project_joins,
+    )
+
+    service = _get_memory_service()
+    ids = (
+        {
+            child.name
+            for child in service.base_dir.iterdir()
+            if child.is_dir()
+            and child.name not in {"global", "federated"}
+            and not child.is_symlink()
+        }
+        if service.base_dir.exists()
+        else set()
+    )
+    joins = list_all_project_joins()
+    ids.update(join["project_id"] for join in joins)
+    for project_id in sorted(ids):
+        display_name = get_project_display_name(project_id)
+        click.echo(
+            f"{project_id} ({_safe_report_name(display_name)})" if display_name else project_id
+        )
+        for join in joins:
+            if join["project_id"] == project_id:
+                status = "undone" if join["undone"] else "active"
+                click.echo(f"  {join['id']}  {join['source_id']}  {join['kind']}  {status}")
+
+
+@memory_project.command(name="split")
+@click.argument("join_id")
+def memory_project_split(join_id: str) -> None:
+    """Undo one join by its receipt ID without moving notes."""
+    from cli_agent_orchestrator.clients.database import split_project_join
+    from cli_agent_orchestrator.services.memory_service import _project_identity_enabled
+
+    if not _project_identity_enabled():
+        raise click.ClickException("Enable memory.project_identity.enabled before splitting a join")
+    if not split_project_join(join_id):
+        raise click.ClickException("Unknown or already split join")
+    click.echo(f"Split: {join_id}")
+
+
 @dataclasses.dataclass(frozen=True)
 class _FixtureFinding:
     path: Path
