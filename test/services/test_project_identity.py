@@ -82,11 +82,11 @@ def clear_overrides(monkeypatch: pytest.MonkeyPatch) -> None:
 
 @pytest.fixture(autouse=True)
 def isolate_ssh_hostname_cache() -> Any:
-    from cli_agent_orchestrator.services.memory_service import _ssh_hostname
+    from cli_agent_orchestrator.services.memory_service import _successful_ssh_hostname
 
-    _ssh_hostname.cache_clear()
+    _successful_ssh_hostname.cache_clear()
     yield
-    _ssh_hostname.cache_clear()
+    _successful_ssh_hostname.cache_clear()
 
 
 def _init_repo(path: Path, remote_url: str) -> None:
@@ -861,6 +861,42 @@ def test_v2_ssh_hostname_cached_for_process(
     assert resolve_project_id(repo) == "github-com-acme-widgets"
     assert resolve_project_id(repo) == "github-com-acme-widgets"
     assert len(ssh_calls) == 1
+
+
+def test_ssh_hostname_failed_lookup_is_retried(monkeypatch: pytest.MonkeyPatch) -> None:
+    from cli_agent_orchestrator.services import memory_service
+
+    calls = []
+
+    def lookup(command: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        calls.append(command)
+        if len(calls) == 1:
+            return subprocess.CompletedProcess(command, 1, "", "unavailable")
+        return subprocess.CompletedProcess(command, 0, "hostname github.com\n", "")
+
+    monkeypatch.setattr(memory_service.subprocess, "run", lookup)
+    assert memory_service._ssh_hostname("github-work") == "github-work"
+    assert memory_service._ssh_hostname("github-work") == "github.com"
+    assert len(calls) == 2
+
+
+def test_identity_cli_reports_missing_tables(
+    tmp_path: Path, isolated_db: Path, clear_overrides: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from click.testing import CliRunner
+
+    from cli_agent_orchestrator.cli.commands.memory import memory
+    from cli_agent_orchestrator.clients import database
+
+    engine = database.SessionLocal.kw["bind"]
+    database.Base.metadata.tables["project_identity_joins"].drop(bind=engine)
+    monkeypatch.chdir(tmp_path)
+    runner = CliRunner()
+    for arguments in (["which"], ["project", "list"]):
+        result = runner.invoke(memory, arguments)
+        assert result.exit_code != 0
+        assert "cao init" in result.output
+        assert "cao-server" in result.output
 
 
 def test_v2_cli_link_reactivates_only_undone_receipt(

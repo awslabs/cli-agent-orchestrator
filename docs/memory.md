@@ -142,28 +142,38 @@ and moves.
 With `memory.project_identity.enabled=true` (off by default), project IDs come
 from the canonical origin remote. Git SSH host aliases resolve through the
 configured SSH `HostName`, so SSH and HTTPS spellings of the same host, owner,
-and repository share one project. Different owners, including forks, remain
-different projects. Without a remote, the local folder hash remains the ID
-until that folder acquires one. The display name is the final readable part
-of the project ID; it does not change ownership.
-When enabled, CAO runs `ssh -G <host>` to read SSH configuration (cached once per
-host per process). It does not connect to the host, but SSH evaluates your
-`Match exec` configuration while reading it. With the setting off, CAO does not
-run `ssh -G`.
+and repository share one project only when the SSH `HostName` equals the HTTPS
+host. Different owners, including forks, remain different projects. Without a
+remote, the local folder hash remains the ID until that folder acquires one.
+The display name is the remote's repository name, or the folder name when
+there is no remote (including when an override is set); it is set on first
+resolution and is not the override or hash. It does not change ownership.
+When enabled, CAO runs `ssh -G <host>` to read SSH configuration (successful
+lookups are cached per host per process). It does not connect to the host, but
+SSH evaluates your `Match exec` configuration while reading it. With the
+setting off, CAO does not run `ssh -G`.
 
 Each project can have multiple identities: historical remote spellings, folder
 hashes, and known paths. Proven joins (the same remote in two spellings, a
-previously known folder hash, or a folder whose remote changes) are recorded
+previously known folder hash, or a folder whose remote changes once) are recorded
 automatically. Recall and injection search the joined identities, including
 old project directories; notes are never moved or rewritten on upgrade.
 Unproven similarities, such as a shared root commit, do not cause a join.
 `cao memory which` prints the current project and its identities;
 `cao memory project list` shows projects and join receipt IDs. To undo a join,
 use `cao memory project split JOIN_ID`. Splitting marks the receipt undone,
-restores the prior search boundary, and prevents the resolver from immediately
-rejoining that identity. `cao memory project link JOIN_ID` explicitly restores
+restores the prior search boundary, and prevents the resolver from automatically
+rejoining that identity. Only `cao memory project link JOIN_ID` restores
 one split receipt; it cannot create a free-form join. The note files and older
 alias rows remain unchanged.
+
+**Known limits.** An SSH checkout whose configured `HostName` differs from the
+HTTPS host (for example `github.com` mapped to `ssh.github.com`) gets a different
+project; notes written from one are not recalled from the other. After a folder's
+second remote change, only its first change is joined; notes from the middle
+remote are hidden from the later project. Turning this setting off stops searching
+joined identities, so notes written while enabled may no longer be recalled until
+the setting is enabled again.
 
 **scope_id resolution.** `global` and `federated` need no id (`scope_id=None`). Every
 other scope requires a resolvable id, taken from the terminal's context — `project` from

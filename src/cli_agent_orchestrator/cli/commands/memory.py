@@ -45,6 +45,19 @@ def _safe_report_name(name: str) -> str:
     return name
 
 
+def _identity_query(query, *args):
+    from sqlalchemy.exc import OperationalError
+
+    try:
+        return query(*args)
+    except OperationalError as exc:
+        if "no such table" not in str(exc) and "does not exist" not in str(exc):
+            raise
+        raise click.ClickException(
+            "Project identity tables are missing; run cao init or restart cao-server."
+        ) from exc
+
+
 _VALID_KEY_RE = re.compile(r"^[a-z0-9\-]+$")
 _MAX_KEY_LENGTH = 60  # mirrors MemoryService._sanitize_key
 
@@ -84,15 +97,15 @@ def memory_which() -> None:
     project_id = resolve_project_id(Path.cwd())
     identities = {project_id}
     owners = {project_id}
-    for join in list_project_joins(project_id):
+    for join in _identity_query(list_project_joins, project_id):
         identities.add(join["source_id"])
         owners.add(join["source_id"])
         identities.update(alias["alias"] for alias in list_aliases_for_project(join["source_id"]))
     identities.update(alias["alias"] for alias in list_aliases_for_project(project_id))
     for owner in owners:
-        identities.update(list_project_paths(owner))
-        identities.update(list_project_spellings(owner))
-    display_name = get_project_display_name(project_id) or project_id
+        identities.update(_identity_query(list_project_paths, owner))
+        identities.update(_identity_query(list_project_spellings, owner))
+    display_name = _identity_query(get_project_display_name, project_id) or project_id
     click.echo(f"Project: {project_id}\nDisplay name: {_safe_report_name(display_name)}")
     for identity in sorted(identities):
         click.echo(f"  {_safe_report_name(identity)}")
@@ -123,10 +136,10 @@ def memory_project_list() -> None:
         if service.base_dir.exists()
         else set()
     )
-    joins = list_all_project_joins()
+    joins = _identity_query(list_all_project_joins)
     ids.update(join["project_id"] for join in joins)
     for project_id in sorted(ids):
-        display_name = get_project_display_name(project_id)
+        display_name = _identity_query(get_project_display_name, project_id)
         click.echo(
             f"{project_id} ({_safe_report_name(display_name)})" if display_name else project_id
         )

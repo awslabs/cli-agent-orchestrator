@@ -472,32 +472,36 @@ def _project_identity_enabled() -> bool:
 _SSH_CONFIG_LOOKUP_TIMEOUT_SECONDS = 2
 
 
-@lru_cache(maxsize=None)
 def _ssh_hostname(host: str) -> str:
-    """Cache the configured SSH hostname per host for the life of the process."""
+    """Use the cached hostname only when SSH configuration was read successfully."""
     try:
-        result = subprocess.run(
-            ["ssh", "-G", host],
-            capture_output=True,
-            text=True,
-            timeout=_SSH_CONFIG_LOOKUP_TIMEOUT_SECONDS,
-            check=False,
-        )
-        actual = (
-            next(
-                (
-                    line.split(None, 1)[1]
-                    for line in result.stdout.splitlines()
-                    if line.lower().startswith("hostname ")
-                ),
-                host,
-            )
-            if result.returncode == 0
-            else host
-        )
-    except (OSError, subprocess.TimeoutExpired):
-        actual = host
-    return actual if re.fullmatch(r"[a-zA-Z0-9._-]+", actual) else host
+        return _successful_ssh_hostname(host)
+    except (OSError, subprocess.TimeoutExpired, ValueError):
+        return host
+
+
+@lru_cache(maxsize=None)
+def _successful_ssh_hostname(host: str) -> str:
+    result = subprocess.run(
+        ["ssh", "-G", host],
+        capture_output=True,
+        text=True,
+        timeout=_SSH_CONFIG_LOOKUP_TIMEOUT_SECONDS,
+        check=False,
+    )
+    if result.returncode != 0:
+        raise ValueError("ssh -G failed")
+    actual = next(
+        (
+            line.split(None, 1)[1]
+            for line in result.stdout.splitlines()
+            if line.lower().startswith("hostname ")
+        ),
+        None,
+    )
+    if actual is None or not re.fullmatch(r"[a-zA-Z0-9._-]+", actual):
+        raise ValueError("ssh -G returned no valid hostname")
+    return actual
 
 
 def _canonical_remote_id(url: str) -> str:

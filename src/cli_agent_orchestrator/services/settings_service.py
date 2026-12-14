@@ -1511,6 +1511,7 @@ def set_memory_setting(key: str, value: Any) -> Dict[str, Any]:
         ``explain_enabled`` (bool) — on-demand CLI relevance diagnostic.
         ``lifecycle.enabled`` (bool) — opt-in supersedes lifecycle.
         ``briefing.enabled`` (bool) — opt-in worker briefing packs.
+        ``project_identity.enabled`` (bool) — opt-in canonical project identities.
         ``injection.clear_on_empty`` (bool) — replace stale provider blocks on empty retrieval.
         ``injection.v1_fixes`` (bool) — enable injection traversal and clipping fixes.
         ``injection.write_project_files`` (bool) — opt-in provider project-file writes.
@@ -1558,7 +1559,7 @@ def set_memory_setting(key: str, value: Any) -> Dict[str, Any]:
                 f"instruction_promotion_enabled must be a bool, got {type(value).__name__}"
             )
         coerced = value
-    elif key in {"lifecycle.enabled", "briefing.enabled"}:
+    elif key in {"lifecycle.enabled", "briefing.enabled", "project_identity.enabled"}:
         if not isinstance(value, bool):
             raise ValueError(f"{key} must be a bool")
         coerced = value
@@ -1657,6 +1658,11 @@ def set_memory_setting(key: str, value: Any) -> Dict[str, Any]:
             if not isinstance(briefing, dict):
                 briefing = {}
             memory["briefing"] = {**briefing, "enabled": coerced}
+        elif key == "project_identity.enabled":
+            identity = memory.get("project_identity", {})
+            if not isinstance(identity, dict):
+                identity = {}
+            memory["project_identity"] = {**identity, "enabled": coerced}
         elif key == "parser.lenient":
             parser = memory.get("parser", {})
             if not isinstance(parser, dict):

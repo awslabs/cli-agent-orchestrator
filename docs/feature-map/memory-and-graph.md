@@ -29,6 +29,12 @@ remote project and its proven identities. `cao memory project list` shows
 reversible join receipts; `cao memory project split JOIN_ID` restores the
 previous visibility boundary without moving notes, and `cao memory project link
 JOIN_ID` reactivates that receipt. The setting defaults to off.
+Set it with `cao config set memory.project_identity.enabled true`.
+When an SSH `HostName` differs from the HTTPS host, those checkouts have different
+project IDs. A second remote change in one folder does not join the middle remote;
+turning the setting off also stops searching joined identities.
+If `which` or `project list` reports missing identity tables, run `cao init` or
+restart `cao-server` before retrying.
 For local worker delegation, first enable `memory.briefing.enabled` (default
 `false`, and `memory.enabled` must remain on), then pass a `memory` pack to
 `assign` or `handoff`.

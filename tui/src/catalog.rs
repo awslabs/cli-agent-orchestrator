@@ -2160,7 +2160,8 @@ mod tests {
     /// with no HTTP route. Experimental `cao remote` adds four local/SSH commands, all HIDE
     /// pending a reviewed TUI interaction, yielding **24/18/75 = 117**. `cao workflow upgrade`
     /// then added one more HIDE (a review-then-write file rewrite with no TUI pane yet), giving
-    /// **24/18/80 = 122**.
+    /// **24/18/76 = 118**. `cao memory which`, `project list`, `project link` and
+    /// `project split` add four HIDE commands, giving **24/18/80 = 122**.
     #[test]
     fn the_policy_distribution_is_twentyfour_eighteen_eighty() {
         let (in_app, handoff, hidden) = distribution();

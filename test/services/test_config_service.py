@@ -76,6 +76,16 @@ class TestPrecedence:
             ConfigService.set("memory.briefing.enabled", "true")
         assert ConfigService.get("memory.briefing.enabled") is True
 
+    def test_project_identity_opt_in_round_trip_and_invalid_value(self, _isolated_settings):
+        assert ConfigService.get("memory.project_identity.enabled") is False
+        assert ConfigService.list_all()["memory.project_identity.enabled"] is False
+        ConfigService.set("memory.project_identity.enabled", True)
+        assert ConfigService.get("memory.project_identity.enabled") is True
+        assert ConfigService.list_all()["memory.project_identity.enabled"] is True
+        with pytest.raises(ValueError, match="project_identity.enabled must be a bool"):
+            ConfigService.set("memory.project_identity.enabled", "true")
+        assert ConfigService.get("memory.project_identity.enabled") is True
+
     def test_returns_builtin_default_when_nothing_set(self, _isolated_settings):
         assert ConfigService.get("terminal.backend") == "tmux"
 
