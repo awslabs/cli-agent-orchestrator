@@ -598,6 +598,164 @@ class LaunchStatusEventModel(Base):
     )
 
 
+#: Data Foundation P0: how a launch came to exist, one per ``spawn_edges`` row.
+#: ``remote_*`` are inbound creates on a worker node (cross-node parents are a
+#: follow-up). ``unknown`` is the fail-closed value for anything else.
+SPAWN_PRIMITIVES = (
+    "operator_launch",
+    "operator_add",
+    "handoff",
+    "assign",
+    "workflow_step",
+    "scheduled_flow",
+    "sidecar",
+    "remote_handoff",
+    "remote_assign",
+    "unknown",
+)
+
+
+class SpawnEdgeModel(Base):
+    """Data Foundation P0: one lineage edge per launch, keyed on ``launch_records.id``.
+
+    Content-free like ``launch_records``: ids, labels and trace ids only. UNIQUE
+    ``launch_id`` makes "one launch, one edge" a database fact. ``parent_*`` are
+    NULL for a root, and ``root_reason`` then says why. Never touched by
+    teardown; only the retention sweep deletes rows.
+    """
+
+    __tablename__ = "spawn_edges"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    launch_id = Column(Integer, nullable=False)
+    parent_launch_id = Column(Integer, nullable=True)
+    terminal_id = Column(String, nullable=False)
+    parent_terminal_id = Column(String, nullable=True)
+    primitive = Column(String, nullable=False)
+    run_id = Column(String, nullable=True)
+    parent_source = Column(String, nullable=False)
+    root_reason = Column(String, nullable=True)
+    session_name = Column(String, nullable=False)
+    trace_id = Column(String, nullable=False)
+    span_id = Column(String, nullable=False)
+    parent_span_id = Column(String, nullable=True)
+    created_at = Column(UTCDateTime, nullable=False, default=_utcnow)
+    __table_args__ = (
+        Index("ux_spawn_edges_launch_id", "launch_id", unique=True),
+        Index("ix_spawn_edges_terminal_id", "terminal_id"),
+        Index("ix_spawn_edges_parent_terminal_id", "parent_terminal_id"),
+        Index("ix_spawn_edges_run_id", "run_id"),
+        Index("ix_spawn_edges_created_at", "created_at"),
+        {"sqlite_autoincrement": True},
+    )
+
+
+class SpawnEdgeInput(NamedTuple):
+    """The resolved lineage for one launch; ``create_launch_record`` adds the ids."""
+
+    primitive: str
+    parent_source: str
+    parent_terminal_id: Optional[str]
+    parent_launch_id: Optional[int]
+    root_reason: Optional[str]
+    run_id: Optional[str]
+    trace_id: str
+    span_id: str
+    parent_span_id: Optional[str]
+
+
+class SpawnParentInfo(NamedTuple):
+    """What lineage needs to know about a candidate parent terminal."""
+
+    terminal_exists: bool
+    launch_id: Optional[int]
+    trace_id: Optional[str]
+    span_id: Optional[str]
+
+
+def get_spawn_parent_info(terminal_id: str) -> SpawnParentInfo:
+    """Read the parent's terminal row and its CURRENT launch and edge. May raise.
+
+    Current means the newest launch record that has not ended, and that launch's
+    own edge. A reused terminal id whose new launch failed to record has no open
+    record, so ``launch_id``/``trace_id``/``span_id`` stay ``None`` rather than
+    naming the previous incarnation (an ended record).
+    """
+    with SessionLocal() as db:
+        terminal_exists = (
+            db.query(TerminalModel.id).filter(TerminalModel.id == terminal_id).first() is not None
+        )
+        launch_id = (
+            db.query(func.max(LaunchRecordModel.id))
+            .filter(
+                LaunchRecordModel.terminal_id == terminal_id,
+                LaunchRecordModel.ended_at.is_(None),
+            )
+            .scalar()
+        )
+        edge = (
+            db.query(SpawnEdgeModel.trace_id, SpawnEdgeModel.span_id)
+            .filter(SpawnEdgeModel.launch_id == launch_id)
+            .first()
+            if launch_id is not None
+            else None
+        )
+    return SpawnParentInfo(
+        terminal_exists=terminal_exists,
+        launch_id=launch_id,
+        trace_id=edge[0] if edge else None,
+        span_id=edge[1] if edge else None,
+    )
+
+
+def get_run_trace_id(run_id: str) -> Optional[str]:
+    """The ``trace_id`` of the first edge recorded for workflow run ``run_id``. May raise."""
+    with SessionLocal() as db:
+        row = (
+            db.query(SpawnEdgeModel.trace_id)
+            .filter(SpawnEdgeModel.run_id == run_id)
+            .order_by(SpawnEdgeModel.id.asc())
+            .first()
+        )
+    return row[0] if row else None
+
+
+def list_spawn_edges(terminal_id: Optional[str] = None) -> List[Dict[str, Any]]:
+    """All edges (or one terminal's), oldest first, as plain dicts."""
+    with SessionLocal() as db:
+        query = db.query(SpawnEdgeModel)
+        if terminal_id is not None:
+            query = query.filter(SpawnEdgeModel.terminal_id == terminal_id)
+        rows = query.order_by(SpawnEdgeModel.id.asc()).all()
+        return [
+            {column.name: getattr(row, column.name) for column in SpawnEdgeModel.__table__.columns}
+            for row in rows
+        ]
+
+
+def prune_spawn_edges(cutoff: datetime) -> int:
+    """Delete edges created before ``cutoff`` whose launch has ended. May raise.
+
+    An edge whose launch is still open (``launch_records.ended_at IS NULL``) is
+    kept whatever its age, so a long-lived supervisor keeps its link. An edge
+    whose launch row is missing counts as ended.
+    """
+    with SessionLocal() as db:
+        open_launch_ids = db.query(LaunchRecordModel.id).filter(
+            LaunchRecordModel.ended_at.is_(None)
+        )
+        deleted = (
+            db.query(SpawnEdgeModel)
+            .filter(
+                SpawnEdgeModel.created_at < cutoff,
+                SpawnEdgeModel.launch_id.notin_(open_launch_ids),
+            )
+            .delete(synchronize_session=False)
+        )
+        db.commit()
+        return int(deleted or 0)
+
+
 def create_launch_record(
     terminal_id: str,
     session_name: str,
@@ -609,12 +767,19 @@ def create_launch_record(
     provider_session_id: Optional[str] = None,
     record_ids: tuple[int, ...] = (),
     caller_id: Optional[str] = None,
+    spawn_edge: Optional[SpawnEdgeInput] = None,
 ) -> Optional[int]:
     """Write the one content-free launch row for a freshly created terminal.
 
     Returns the new row's id, or None if the write failed. Best-effort: never
     raises. A failure here must never fail or alter the launch it describes
     (issue #1082 acceptance criteria).
+
+    With ``spawn_edge`` (Data Foundation P0) its ``spawn_edges`` row is written
+    in a SAVEPOINT inside the same transaction, keyed on the new record's id.
+    A failed edge insert rolls back only the savepoint and is logged: the
+    launch record still commits, as it did before spawn_edges existed. An
+    edge never exists without its launch record.
     """
     try:
         with SessionLocal() as db:
@@ -634,6 +799,23 @@ def create_launch_record(
             db.add(record)
             db.flush()
             record_id = cast(int, record.id)
+            if spawn_edge is not None:
+                try:
+                    with db.begin_nested():
+                        db.add(
+                            SpawnEdgeModel(
+                                launch_id=record_id,
+                                terminal_id=terminal_id,
+                                session_name=session_name,
+                                created_at=record.created_at,
+                                **spawn_edge._asdict(),
+                            )
+                        )
+                except Exception as edge_error:
+                    logger.warning(
+                        f"Spawn edge insert failed for {terminal_id} "
+                        f"(launch record {record_id} kept): {edge_error}"
+                    )
             db.commit()
         return record_id
     except Exception as e:
@@ -1421,6 +1603,118 @@ def init_db() -> None:
     # Appended LAST (reply-delivery-failure). Three additive columns on inbox and
     # delegation_edges, no backfill, so registry order is immaterial here too.
     _migrate_delivery_failure_columns()
+    from cli_agent_orchestrator.services.memory_entities import configuration, ensure_tables
+
+    enabled, _ = configuration()
+    if enabled:
+        with engine.begin() as connection:
+            ensure_tables(connection)
+    _migrate_event_store()
+    # Appended LAST (Data Foundation P0, PR1). One new table with no shared
+    # columns, so registry order is immaterial here too.
+    _migrate_add_spawn_edges()
+
+
+def _migrate_event_store() -> None:
+    """Add the independent global journal after the legacy migration chain."""
+    from cli_agent_orchestrator.services.event_store import migrate
+
+    migrate()
+
+
+def _event(kind: str, *, payload: Dict[str, Any], subject_type: str, subject_id: str) -> None:
+    from cli_agent_orchestrator.services.event_store import emit
+
+    emit(kind, payload=payload, subject_type=subject_type, subject_id=subject_id)
+
+
+def _queued_event(
+    inbox_id: int,
+    sender_id: str,
+    receiver_id: str,
+    message: str,
+    orchestration_type: Optional[str] = None,
+) -> None:
+    _event(
+        "message.queued",
+        subject_type="message",
+        subject_id=str(inbox_id),
+        payload={
+            "inbox_id": inbox_id,
+            "sender_id": sender_id,
+            "receiver_id": receiver_id,
+            "size_bytes": len(message.encode("utf-8")),
+            "orchestration_type": orchestration_type,
+        },
+    )
+
+
+def _closed_event(edge_id: int, state: EdgeState) -> None:
+    try:
+        with SessionLocal() as db:
+            row = db.query(DelegationEdgeModel).filter(DelegationEdgeModel.id == edge_id).first()
+            if row is not None:
+                _event(
+                    "assignment.closed",
+                    subject_type="assignment",
+                    subject_id=str(edge_id),
+                    payload={
+                        "caller_id": row.caller_id,
+                        "worker_id": row.worker_id,
+                        "source": row.source,
+                        "state": state.value,
+                    },
+                )
+    except Exception:
+        from cli_agent_orchestrator.services.event_store import count_gap
+
+        count_gap()
+        logger.warning("Could not describe closed assignment %s", edge_id, exc_info=True)
+
+
+def _migrate_add_spawn_edges() -> None:
+    """Create ``spawn_edges`` and its indexes on existing databases (Data Foundation P0).
+
+    Fresh databases get it from ``create_all``. Idempotent and never raises, in
+    the shape of ``_migrate_add_handoff_results``.
+    """
+    import sqlite3
+
+    from cli_agent_orchestrator.constants import DATABASE_FILE
+
+    try:
+        with closing_transaction(sqlite3.connect(str(DATABASE_FILE))) as conn:
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS spawn_edges (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    launch_id INTEGER NOT NULL,
+                    parent_launch_id INTEGER,
+                    terminal_id VARCHAR NOT NULL,
+                    parent_terminal_id VARCHAR,
+                    primitive VARCHAR NOT NULL,
+                    run_id VARCHAR,
+                    parent_source VARCHAR NOT NULL,
+                    root_reason VARCHAR,
+                    session_name VARCHAR NOT NULL,
+                    trace_id VARCHAR NOT NULL,
+                    span_id VARCHAR NOT NULL,
+                    parent_span_id VARCHAR,
+                    created_at DATETIME NOT NULL
+                )
+                """)
+            conn.execute(
+                "CREATE UNIQUE INDEX IF NOT EXISTS ux_spawn_edges_launch_id ON spawn_edges (launch_id)"
+            )
+            for name, column in (
+                ("ix_spawn_edges_terminal_id", "terminal_id"),
+                ("ix_spawn_edges_parent_terminal_id", "parent_terminal_id"),
+                ("ix_spawn_edges_run_id", "run_id"),
+                ("ix_spawn_edges_created_at", "created_at"),
+            ):
+                conn.execute(f"CREATE INDEX IF NOT EXISTS {name} ON spawn_edges ({column})")
+            conn.commit()
+    except Exception as e:
+        logger.warning(f"Migration check for spawn_edges failed: {e}")
 
 
 def _restrict_db_file_permissions() -> None:
@@ -3847,6 +4141,18 @@ def fail_orphaned_pending_messages(min_age_seconds: int) -> List[str]:
             failed_ids.append(str(message.id))
         if failed_ids:
             db.commit()
+            for message in orphaned:
+                _event(
+                    "message.failed",
+                    subject_type="message",
+                    subject_id=str(message.id),
+                    payload={
+                        "inbox_id": message.id,
+                        "attempts": int(message.delivery_attempts or 0),
+                        "error_kind": "orphaned_receiver",
+                        "final": True,
+                    },
+                )
         return failed_ids
 
 
@@ -3997,6 +4303,12 @@ def delete_terminal(terminal_id: str, *, end_reason: str) -> bool:
         db.commit()
     if deleted:
         _finalize_launch_records_best_effort([terminal_id], end_reason)
+        _event(
+            "terminal.ended",
+            subject_type="terminal",
+            subject_id=terminal_id,
+            payload={"reason": end_reason},
+        )
     return deleted > 0
 
 
@@ -4022,6 +4334,16 @@ def delete_terminals_by_session(tmux_session: str, *, end_reason: str) -> int:
         _delete_kept_rows(db, ids)
         db.commit()
     if ids:
+        from cli_agent_orchestrator.services.event_store import emit, maybe_emit_session_ended
+
+        for terminal_id in ids:
+            emit(
+                "terminal.ended",
+                subject_type="terminal",
+                subject_id=terminal_id,
+                payload={"reason": end_reason},
+            )
+        maybe_emit_session_ended(tmux_session, existed=True)
         _finalize_launch_records_best_effort(ids, end_reason)
     return deleted
 
@@ -4052,6 +4374,22 @@ def delete_terminals_by_ids(terminal_ids: List[str], *, end_reason: str) -> int:
         return 0
     ids = list(dict.fromkeys(terminal_ids))
     with SessionLocal() as db:
+        session_names = [
+            row[0]
+            for row in db.query(TerminalModel.tmux_session)
+            .filter(TerminalModel.id.in_(ids))
+            .distinct()
+            .all()
+        ]
+        closed_edge_ids = [
+            row[0]
+            for row in db.query(DelegationEdgeModel.id)
+            .filter(
+                DelegationEdgeModel.state == EdgeState.OPEN.value,
+                or_(DelegationEdgeModel.worker_id.in_(ids), DelegationEdgeModel.caller_id.in_(ids)),
+            )
+            .all()
+        ]
         deleted_ids = [
             terminal_id
             for terminal_id in ids
@@ -4069,13 +4407,32 @@ def delete_terminals_by_ids(terminal_ids: List[str], *, end_reason: str) -> int:
             synchronize_session=False,
         )
         db.commit()
+    for edge_id in closed_edge_ids:
+        _closed_event(edge_id, EdgeState.WORKER_ENDED)
+    if deleted_ids:
+        from cli_agent_orchestrator.services.event_store import emit, maybe_emit_session_ended
+
+        for terminal_id in deleted_ids:
+            emit(
+                "terminal.ended",
+                subject_type="terminal",
+                subject_id=terminal_id,
+                payload={"reason": end_reason},
+            )
+        for session_name in session_names:
+            maybe_emit_session_ended(session_name, existed=True)
     if deleted_ids:
         _finalize_launch_records_best_effort(deleted_ids, end_reason)
     return len(deleted_ids)
 
 
 def create_inbox_message(
-    sender_id: str, receiver_id: str, message: str, *, is_system_notice: bool = False
+    sender_id: str,
+    receiver_id: str,
+    message: str,
+    *,
+    is_system_notice: bool = False,
+    orchestration_type: Optional[str] = None,
 ) -> InboxMessage:
     """Create inbox message with status=MessageStatus.PENDING.
 
@@ -4099,6 +4456,7 @@ def create_inbox_message(
         db.add(inbox_msg)
         db.commit()
         db.refresh(inbox_msg)
+        _queued_event(inbox_msg.id, sender_id, receiver_id, message, orchestration_type)
         return InboxMessage(
             id=inbox_msg.id,
             sender_id=inbox_msg.sender_id,
@@ -4438,6 +4796,12 @@ def create_delegation_edge(
         db.flush()
         edge = _edge_from_row(row)
         db.commit()
+        _event(
+            "assignment.opened",
+            subject_type="assignment",
+            subject_id=str(edge.id),
+            payload={"caller_id": caller_id, "worker_id": worker_id, "source": source.value},
+        )
         return edge
 
 
@@ -4550,21 +4914,21 @@ def close_edges_replied_by(message_ids: List[int]) -> int:
             )
             for message in delivered
         ]
-        count = (
-            db.query(DelegationEdgeModel)
-            .filter(
-                or_(marked_by_these, *answered_by_these),
-                DelegationEdgeModel.state == EdgeState.OPEN.value,
-            )
-            .update(
-                {
-                    DelegationEdgeModel.state: EdgeState.REPLIED.value,
-                    DelegationEdgeModel.closed_at: _utcnow(),
-                },
-                synchronize_session=False,
-            )
+        query = db.query(DelegationEdgeModel).filter(
+            or_(marked_by_these, *answered_by_these),
+            DelegationEdgeModel.state == EdgeState.OPEN.value,
+        )
+        closed_ids = [row[0] for row in query.with_entities(DelegationEdgeModel.id).all()]
+        count = query.update(
+            {
+                DelegationEdgeModel.state: EdgeState.REPLIED.value,
+                DelegationEdgeModel.closed_at: _utcnow(),
+            },
+            synchronize_session=False,
         )
         db.commit()
+        for edge_id in closed_ids:
+            _closed_event(edge_id, EdgeState.REPLIED)
         return count
 
 
@@ -4591,6 +4955,7 @@ def close_edges_with_delivered_reply(caller_id: str, message_id: int) -> int:
             .all()
         )
         closed = 0
+        closed_ids = []
         for edge in edges:
             replied = (
                 db.query(InboxModel.id)
@@ -4605,8 +4970,11 @@ def close_edges_with_delivered_reply(caller_id: str, message_id: int) -> int:
             if replied is not None:
                 edge.state = EdgeState.REPLIED.value
                 edge.closed_at = _utcnow()
+                closed_ids.append(edge.id)
                 closed += 1
         db.commit()
+        for edge_id in closed_ids:
+            _closed_event(edge_id, EdgeState.REPLIED)
         return closed
 
 
@@ -4673,7 +5041,7 @@ def get_inbox_message(message_id: int) -> Optional[InboxMessage]:
         )
 
 
-def record_delivery_failure(message_id: int, error: str) -> int:
+def record_delivery_failure(message_id: int, error: str, *, final: bool = True) -> int:
     """Count one failed delivery attempt for ``message_id`` and keep ``error``.
 
     Args:
@@ -4692,6 +5060,17 @@ def record_delivery_failure(message_id: int, error: str) -> int:
         row.delivery_attempts = attempts
         row.last_error = error
         db.commit()
+        _event(
+            "message.failed",
+            subject_type="message",
+            subject_id=str(message_id),
+            payload={
+                "inbox_id": message_id,
+                "attempts": attempts,
+                "error_kind": "delivery_failure",
+                "final": final,
+            },
+        )
         return attempts
 
 
@@ -4737,6 +5116,8 @@ def close_delegation_edge(
             synchronize_session=False,
         )
         db.commit()
+        if count:
+            _closed_event(edge_id, state)
         return count > 0
 
 
@@ -4776,17 +5157,23 @@ def close_delegation_edge_with_message(
                 synchronize_session=False,
             )
         )
+        queued = None
         if count and db.query(TerminalModel).filter(TerminalModel.id == receiver_id).first():
-            db.add(
-                InboxModel(
-                    sender_id=sender_id,
-                    receiver_id=receiver_id,
-                    message=message,
-                    status=MessageStatus.PENDING.value,
-                    is_system_notice=1 if is_system_notice else 0,
-                )
+            queued = InboxModel(
+                sender_id=sender_id,
+                receiver_id=receiver_id,
+                message=message,
+                status=MessageStatus.PENDING.value,
+                is_system_notice=1 if is_system_notice else 0,
             )
+            db.add(queued)
+            db.flush()
+            queued_id = queued.id
         db.commit()
+        if count:
+            _closed_event(edge_id, state)
+        if queued is not None:
+            _queued_event(queued_id, sender_id, receiver_id, message)
         return count > 0
 
 

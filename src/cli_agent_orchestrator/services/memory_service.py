@@ -1550,6 +1550,13 @@ class MemoryService:
                     "Memory content-link sync deferred after durable write " "(scope=%s failed=1)",
                     scope,
                 )
+            try:
+                from cli_agent_orchestrator.clients.database import engine as default_engine
+                from cli_agent_orchestrator.services.memory_entities import sync_topic
+
+                sync_topic(self._db_engine or default_engine, scope, scope_id, key, new_content)
+            except Exception:  # noqa: BLE001 — projection is recoverable by repair
+                logger.warning("Memory entity sync deferred after durable write (scope=%s)", scope)
 
             logger.info(f"Memory {action}: key={key} scope={scope} scope_id={scope_id}")
         finally:
@@ -3002,6 +3009,7 @@ class MemoryService:
         *,
         count_entries: bool = False,
         include_history: bool = False,
+        migration_receipts_empty: bool = False,
     ) -> "Optional[Memory]":
         """Load a single related Memory with the same guards as primary recall.
 
@@ -3046,6 +3054,7 @@ class MemoryService:
                 "scope_id": scope_id,
                 "memory_type": "",
                 "tags": "",
+                "_migration_receipts_empty": migration_receipts_empty,
             }
             memory = self._parse_wiki_file(
                 resolved, file_content, entry, count_entries=count_entries
@@ -3478,6 +3487,10 @@ class MemoryService:
         include_history: bool = False,
         resolved_sources: Optional[tuple[list[Path], list[VaultBinding], int, Any]] = None,
         index_entries: Optional[dict[Path, list[dict]]] = None,
+        index_cache: Optional[dict[Path, dict[str, list[dict]]]] = None,
+        source_cache: Optional[
+            dict[Optional[str], tuple[list[Path], list[VaultBinding], int, Any]]
+        ] = None,
         injection_only: bool = False,
     ) -> Optional[Memory]:
         """Read one exact key without routing the lookup through ranked search."""
@@ -3515,11 +3528,21 @@ class MemoryService:
         elif resolved_sources is not None:
             search_dirs, vault_bindings, _max_body_chars, vault_config = resolved_sources
         else:
-            search_dirs, vault_bindings, _max_body_chars, vault_config = self._resolve_sources(
-                scope,
-                terminal_context,
-                scan_all=scan_all,
-            )
+            if source_cache is not None and scope in source_cache:
+                search_dirs, vault_bindings, _max_body_chars, vault_config = source_cache[scope]
+            else:
+                search_dirs, vault_bindings, _max_body_chars, vault_config = self._resolve_sources(
+                    scope,
+                    terminal_context,
+                    scan_all=scan_all,
+                )
+                if source_cache is not None:
+                    source_cache[scope] = (
+                        search_dirs,
+                        vault_bindings,
+                        _max_body_chars,
+                        vault_config,
+                    )
 
         results: list[Memory] = []
         private_scope_ids = self._private_recall_scope_ids(terminal_context, scan_all)
@@ -3527,11 +3550,21 @@ class MemoryService:
             index_path = project_dir / "wiki" / "index.md"
             if not index_path.exists():
                 continue
-            entries = index_entries.get(index_path) if index_entries is not None else None
-            if entries is None:
-                entries = self._parse_index(index_path)
-                if index_entries is not None:
+            entries: Optional[list[dict]]
+            if index_cache is not None:
+                if index_path not in index_cache:
+                    indexed: dict[str, list[dict]] = {}
+                    for indexed_entry in self._parse_index(index_path):
+                        indexed.setdefault(indexed_entry["key"], []).append(indexed_entry)
+                    index_cache[index_path] = indexed
+                entries = index_cache[index_path].get(key, [])
+            elif index_entries is not None:
+                entries = index_entries.get(index_path)
+                if entries is None:
+                    entries = self._parse_index(index_path)
                     index_entries[index_path] = entries
+            else:
+                entries = self._parse_index(index_path)
             for entry in entries:
                 entry = dict(entry)
                 if entry["scope"] == MemoryScope.PROJECT.value:
@@ -4187,6 +4220,26 @@ class MemoryService:
             if edge.target_key == memory.key and len(links_in) < 5:
                 links_in.append({"type": edge.type, "key": edge.source_key})
         return links_out, links_in, None
+
+    async def entity_map(
+        self,
+        *,
+        scope: Optional[str] = None,
+        entity_id: Optional[str] = None,
+        kind: Optional[str] = None,
+        limit: int = 20,
+        terminal_context: Optional[dict] = None,
+    ) -> dict[str, Any]:
+        from cli_agent_orchestrator.services.memory_entities import map_entities
+
+        return await map_entities(
+            self,
+            scope=scope,
+            entity_id=entity_id,
+            kind=kind,
+            limit=limit,
+            terminal_context=terminal_context,
+        )
 
     async def related(
         self,
@@ -5893,10 +5946,10 @@ class MemoryService:
                 return self._strip_recall_see_also(section)
             return self._strip_existing_see_also(section)
 
-        if self._native_identity_is_migration_dormant(
-            entry["key"],
-            entry.get("scope", "global"),
-            entry.get("scope_id"),
+        if not entry.get(
+            "_migration_receipts_empty", False
+        ) and self._native_identity_is_migration_dormant(
+            entry["key"], entry.get("scope", "global"), entry.get("scope_id")
         ):
             return None, None
         # Extract id from comment
@@ -6230,6 +6283,15 @@ class MemoryService:
             # Purge only native-produced relationships. Vault-origin rows are
             # deliberately retained with their vault metadata projection.
             self._purge_relationships(key, scope, scope_id)
+            from cli_agent_orchestrator.clients.database import engine as default_engine
+            from cli_agent_orchestrator.services.memory_entities import forget_topic
+
+            try:
+                forget_topic(self._db_engine or default_engine, scope, scope_id, key)
+            except Exception:  # noqa: BLE001 — projection is recoverable by repair
+                logger.warning(
+                    "Memory entity forget deferred after native cleanup (scope=%s)", scope
+                )
             return ForgetResult("absent", "native", str(wiki_path))
 
         # Delete the wiki file
@@ -6252,6 +6314,13 @@ class MemoryService:
         # the file, the index entry and the metadata row are all gone, so any
         # edge touching this key is dangling.
         self._purge_relationships(key, scope, scope_id)
+        from cli_agent_orchestrator.clients.database import engine as default_engine
+        from cli_agent_orchestrator.services.memory_entities import forget_topic
+
+        try:
+            forget_topic(self._db_engine or default_engine, scope, scope_id, key)
+        except Exception:  # noqa: BLE001 — projection is recoverable by repair
+            logger.warning("Memory entity forget deferred after native cleanup (scope=%s)", scope)
 
         return ForgetResult("deleted", "native", str(wiki_path), (str(wiki_path),))
 

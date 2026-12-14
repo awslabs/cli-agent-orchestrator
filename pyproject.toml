@@ -93,7 +93,7 @@ dependencies = [
     #
     # Declared as a DIRECT floor for the same reason `cryptography` is: no dependent
     # expresses a floor this high (`httpx` requires `anyio>=3.0`), so a bare relock drifts
-    # back down. Note this is the ROOT lockfile — `examples/fleet/panel/uv.lock` was bumped
+    # back down. Note this is the ROOT lockfile — `examples/deploy/fleet/panel/uv.lock` was bumped
     # separately in 9cecfc3b and does not constrain this one.
     "anyio>=4.14.2",
     "jsonschema>=4.25",
@@ -502,6 +502,9 @@ warn_return_any = true
 warn_unused_configs = true
 
 [tool.pytest.ini_options]
+# Healthy calls in CI stay below 117 s; 900 s gives slower runners ample headroom
+# while dumping all worker threads well before the 60-minute CI job timeout.
+faulthandler_timeout = 900
 # CPython 3.13+ emits a ResourceWarning for an unclosed sqlite3.Connection, but Python ignores
 # ResourceWarning by default. pytest-cov (enabled by addopts, CI, and the nightly --cov job)
 # adds a global `default` filter for exactly this message in its `pytest_runtestloop` wrapper,
@@ -558,7 +561,7 @@ addopts = "--cov=src --cov-branch --cov-report=term-missing -m 'not e2e'"
 #
 # The default marker expression above now matches CI's `-m "not e2e"`, but the
 # coverage figure is still measured over CI's `testpaths` -- `test/` AND
-# `examples/workflow/tests/` -- while a local default run only collects
+# `examples/basics/workflow/tests/` -- while a local default run only collects
 # `test/` (see `testpaths` above). The two invocations do not measure the
 # same test population, so a pyproject floor would enforce the CI threshold
 # against a different suite even on a full default local run.

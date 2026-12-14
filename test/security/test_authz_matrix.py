@@ -84,6 +84,7 @@ READ_TIER_MUTATING = READ_TIER_MUTATING_ROUTES | {
     ("POST", "/internal/memory/recall"),
     ("POST", "/internal/memory/get"),
     ("POST", "/internal/memory/related"),
+    ("POST", "/internal/memory/map"),
     ("POST", "/internal/memory/context"),
 }
 

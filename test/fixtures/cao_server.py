@@ -448,7 +448,7 @@ def _seed_omp_e2e_state(home_dir: Path) -> None:
     if not omp_config.exists():
         omp_config.write_text("setupVersion: 1\n", encoding="utf-8")
 
-    examples_dir = Path(__file__).resolve().parents[2] / "examples" / "assign"
+    examples_dir = Path(__file__).resolve().parents[2] / "examples" / "basics" / "assign"
     store_dir = home_dir / ".aws" / "cli-agent-orchestrator" / "agent-store"
     store_dir.mkdir(parents=True, exist_ok=True)
     for name in ("data_analyst", "report_generator", "analysis_supervisor"):
