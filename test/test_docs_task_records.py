@@ -44,6 +44,15 @@ def test_task_history_docs_describe_mirror_and_launch_join():
         assert "not forwarded" not in text
 
 
+def test_task_history_docs_name_the_shipped_event_store_setting():
+    tasks = (ROOT / "docs/tasks.md").read_text()
+    assert "`events.enabled`" in tasks
+    assert "`CAO_EVENTS_ENABLED`" in tasks
+    assert "on by default" in tasks
+    assert "[event store](event-store.md)" in tasks
+    assert "data_foundation.events.enabled" not in tasks
+
+
 def test_task_docs_walkthrough_and_unbounded_retention_policy():
     tasks = (ROOT / "docs/tasks.md").read_text()
     walkthrough = tasks.split("## Walkthrough", 1)[1].split("\n## ", 1)[0]

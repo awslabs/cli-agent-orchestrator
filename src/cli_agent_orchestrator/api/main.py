@@ -5744,14 +5744,20 @@ async def create_terminal_in_session(
                     elif current_task["state"] == "assigned":
                         raise ValueError("idempotency key does not match the assigned worker")
                     else:
+                        try:
+                            launch_record = await asyncio.to_thread(
+                                get_launch_record, str(result.id)
+                            )
+                            worker_launch_id = (launch_record or {}).get("id")
+                        except Exception:
+                            worker_launch_id = None
+                            logger.warning("Task assignment launch record read failed")
                         await asyncio.to_thread(
                             task_service.assign,
                             body.task_id,
                             actor=str(caller_id),
                             assignee=str(result.id),
-                            worker_launch_id=(
-                                (await asyncio.to_thread(get_launch_record, str(result.id))) or {}
-                            ).get("id"),
+                            worker_launch_id=worker_launch_id,
                         )
                 except (ValueError, KeyError, PermissionError) as exc:
                     raise HTTPException(status_code=409, detail=str(exc)) from exc

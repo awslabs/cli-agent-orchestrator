@@ -77,6 +77,51 @@ def test_assign_route_uses_new_workers_launch_record(tmp_path, isolated_memory_d
     ]
 
 
+def test_assign_route_survives_launch_record_read_failure(
+    tmp_path, isolated_memory_db, monkeypatch, caplog
+):
+    from cli_agent_orchestrator.models.terminal import Terminal
+    from cli_agent_orchestrator.services import event_store, task_events, task_service
+
+    monkeypatch.setattr(constants, "DATABASE_FILE", tmp_path / "tasks.db")
+    task_service.migrate()
+    monkeypatch.setattr(task_events, "get_event_settings", lambda: {"enabled": True})
+    monkeypatch.setattr(event_store, "get_event_settings", lambda: {"enabled": True})
+    task = task_service.create("work", "result", actor="deadbeef", working_directory=str(tmp_path))
+    task_service.approve(
+        task["id"], actor="deadbeef", check={"kind": "artifact_present@1", "path": "out"}
+    )
+    worker = Terminal(id="feed1234", name="worker", provider="kiro_cli", session_name="s")
+    create = AsyncMock(return_value=worker)
+    delete = AsyncMock()
+    monkeypatch.setattr(main.terminal_service, "create_terminal", create)
+    monkeypatch.setattr(main.terminal_service, "delete_terminal", delete)
+    monkeypatch.setattr(main, "get_plugin_registry", lambda request: None)
+    monkeypatch.setattr(settings_service, "is_tasks_enabled", lambda: True)
+
+    def fail_launch_record(terminal_id):
+        raise RuntimeError("private database detail")
+
+    monkeypatch.setattr(main, "get_launch_record", fail_launch_record)
+    response = TestClient(main.app, base_url="http://localhost").post(
+        "/sessions/s/terminals",
+        params={"caller_id": "deadbeef", "agent_profile": "developer", "provider": "kiro_cli"},
+        json={"task_id": task["id"], "expect_callback": False},
+    )
+    assert response.status_code == 201, response.text
+    assert task_service.get(task["id"])["assignee"] == worker.id
+    with closing(sqlite3.connect(constants.DATABASE_FILE)) as connection:
+        payload = json.loads(
+            connection.execute(
+                "SELECT payload FROM cao_events WHERE kind='task.assigned'"
+            ).fetchone()[0]
+        )
+    assert payload["worker_launch_id"] is None
+    delete.assert_not_awaited()
+    assert "Task assignment launch record read failed" in caplog.text
+    assert "private database detail" not in caplog.text
+
+
 def test_task_routes_precede_web_mount():
     source = inspect.getsource(main)
     last_task_route = max(
