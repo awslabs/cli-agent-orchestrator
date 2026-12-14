@@ -237,18 +237,19 @@ See [Skills](skills.md) for discovery, installation, and catalog behavior.
   Adoption works for window-spawned terminals only; a `spawn_mode=pane`
   terminal is refused (409). 404 means no terminal has that id.
   - A 409 raised before teardown (no stamp, a window that cannot be addressed
-    by its recorded name, adoption refused, a reader that did not stop) leaves
-    the terminal's reader and status as they were. A 409 whose detail says the
-    re-attach failed after the reader was stopped leaves the terminal with no
-    output pipeline; retry the call.
+    by its recorded name, adoption refused) leaves the terminal's reader and
+    status as they were. A 409 saying the previous reader did not stop, or that
+    the re-attach failed after the reader was stopped, means the old reader is
+    already stopping and unwatched: retry the call.
   - A 200 body carries `terminal_id`, `session_name`, `window_name`, `adopted`
     (whether this call stamped the window) and `primed` (whether a non-empty
     viewport was replayed to the status detector). `primed: false` means the
     pane was blank or unreadable, so status stays `unknown` until the agent
     writes output. The replay sets status from the current screen but does not
-    count as the work of an input still pending, so a delegation callback
-    keeps waiting for that input's own output.
-  The server runs the same re-attach for every surviving stamped window at startup.
+    count as the work of an input still pending: a delegation callback,
+    `send --wait` and inbox pickup keep waiting for that input's own output.
+- At startup the server re-attaches and primes every surviving stamped window
+  (no adoption, and no reader to replace).
 - Terminal responses carry `identity_verified`, whether a `kiro_cli` terminal's
   identity check has passed: `false` until it has (CAO refuses input to it
   meanwhile, whatever `status` says), `true` after, `null` for other providers

@@ -375,7 +375,9 @@ class StatusMonitor:
         count as that input's work: a previous answer still on screen would
         otherwise read as the new turn's COMPLETED. So when an input is pending
         across the replay, its boundary moves past the replayed output, and
-        ``started_on_last_input`` keeps waiting for real output, and the
+        ``started_on_last_input`` keeps waiting for real output, the status
+        latched from the replay keeps a generation at or below that boundary
+        (so ``status_observation`` does not offer it as the input's result), and the
         PROCESSING arm ``notify_input_sent`` set is restored (a ready status
         latched from the replay would otherwise block that input's genuine
         PROCESSING).
@@ -394,8 +396,15 @@ class StatusMonitor:
                 return
             if current == dispatched and credited:
                 return  # the turn had already shown work before the replay
-            if self._dispatch_output_generation.get(terminal_id, 0) >= replay_generation:
+            boundary = self._dispatch_output_generation.get(terminal_id, 0)
+            if boundary >= replay_generation:
                 return  # the input was sent after the replay landed
+            # A status latched from the replay was stamped with the replay's
+            # generation, past the boundary the send sampled: status_observation
+            # would then offer it as this input's result (send --wait, inbox
+            # pickup). Pin it to the boundary so it reads as pre-input.
+            if self._status_generation.get(terminal_id, 0) > boundary:
+                self._status_generation[terminal_id] = boundary
             self._dispatch_generation[terminal_id] = self._capture_generation.get(terminal_id, 0)
             self._dispatch_output_generation[terminal_id] = self._output_generation.get(
                 terminal_id, 0

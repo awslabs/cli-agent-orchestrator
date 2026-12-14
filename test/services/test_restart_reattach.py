@@ -1516,12 +1516,21 @@ class TestReplayViewport:
         assert monitor.started_on_last_input("term-1") is False
 
     def test_previous_answer_on_screen_is_not_the_pending_turns_completion(self, monitor):
-        """F6: an old completion on screen does not count as the pending input's work."""
+        """An old completion on screen does not count as the pending input's work.
+
+        Neither for the delegation callback (started_on_last_input) nor for the
+        generation gate of send --wait and inbox pickup (status_observation
+        compared with the output generation sampled at the send).
+        """
         monitor.notify_input_sent("term-1")
+        sent_at_generation = monitor._dispatch_output_generation["term-1"]
         monitor.replay_viewport("term-1", "previous answer\r\nDONE")
 
         assert monitor.get_status("term-1") == TerminalStatus.COMPLETED
         assert monitor.started_on_last_input("term-1") is False
+        observation = monitor.status_observation("term-1")
+        assert observation.status == TerminalStatus.COMPLETED
+        assert observation.output_generation <= sent_at_generation
 
         # The input's own work still flips the replayed ready latch.
         monitor._process_chunk("term-1", "\r\nworking on it\r\n")
@@ -1538,8 +1547,10 @@ class TestReplayViewport:
 
         monitor._process_chunk = input_lands_first
         monitor.replay_viewport("term-1", "previous answer\r\nDONE")
+        sent_at_generation = 0  # sampled by notify_input_sent before the replay chunk
 
         assert monitor.started_on_last_input("term-1") is False
+        assert monitor.status_observation("term-1").output_generation <= sent_at_generation
 
     def test_input_sent_after_the_replay_keeps_its_own_boundary(self, monitor):
         monitor.replay_viewport("term-1", "agent ready\r\n❯ ")
