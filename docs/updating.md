@@ -26,7 +26,9 @@ different upgrade actions:
 | `uv tool install --editable .` | `editable = "/path"` | *(nothing — prints guidance)* | An editable clone has no remote to advance. `cao update` tells you to update the source and reinstall **with `--editable`** to preserve the editable install. |
 
 For local installs, `cao update` exits non-zero and prints the exact commands
-to run yourself, e.g. for a directory:
+to run yourself, preserving the receipt's extra packages as `--with` arguments.
+If it cannot read the receipt or reconstruct an extra safely, it names the
+receipt and refuses to print an incomplete command. For a directory with no extras:
 
 ```text
 update the local source, then reinstall: uv tool install /path --reinstall

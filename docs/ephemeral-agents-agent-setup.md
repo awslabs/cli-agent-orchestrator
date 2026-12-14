@@ -183,13 +183,14 @@ whether the receipt records it. Upgrade behavior depends on the source:
   index under `[tool.options]` and any decider is carried, since uv would resolve it, or the
   packages a wheel or directory decider requires, without that index. An unpinned
   PyPI install runs `uv tool upgrade`, which keeps recorded deciders;
-- on a local install, `cao update` changes nothing and prints a reinstall command that has no
-  `--with`;
+- on a local install, `cao update` changes nothing and prints a reinstall command
+  carrying recorded deciders as `--with` arguments; if a source cannot be
+  reconstructed safely, it names the receipt and requests a manual fix;
 - after pattern B, any upgrade removes it.
 
 So the user (or you, with their OK) must re-run the check above after **any** CAO upgrade or
-reinstall, reinstall the decider if `jev` is missing, and restart the server. Losing it on a
-local install or after pattern B is a current CAO limitation.
+reinstall, reinstall the decider if `jev` is missing, and restart the server. Losing it
+after pattern B remains a current CAO limitation.
 
 ## 4. Turn on helpers and fill the tier table
 
