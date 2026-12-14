@@ -193,6 +193,24 @@ source of "where did my memory go?" questions.
 
 Scope controls where a memory is stored and who can read it back.
 
+Choose a scope by **who should see the note**. `global` means the fact is true for
+you in every project (such as a preference, standing rule or machine fact).
+Facts about one repository — including its issues, PRs and paths — belong in
+`project`, the default. Use `session` for this session and `agent` for this
+role; `federated` is a machine-wide tier for reusable, non-secret lessons.
+Do not promote a repository fact to global just because its project id is
+uncertain.
+
+When `memory.store_scope_feedback.enabled` is `true` (default `false`), the
+successful MCP `memory_store` reply includes a `reach` line such as
+`global: shown to every agent in every project`. If a global note looks tied
+to the caller's repository, the reply also includes a non-blocking `hint`
+with a one-line `memory_store(content=original_content, scope='project', ...)`
+call. Substitute the original note for `original_content`, confirm the new
+note, and only then remove the global copy. The heuristic looks for the
+repository name, checkout path or a PR/issue reference; ambiguous references
+can cause false positives. With the setting off, the reply is unchanged.
+
 | Scope | Storage location | scope_id | Use when |
 |---|---|---|---|
 | `global` | `memory/global/wiki/global/` | none (`None`) | Cross-project facts: user preferences, coding standards |

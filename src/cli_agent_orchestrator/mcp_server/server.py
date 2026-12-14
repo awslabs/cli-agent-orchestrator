@@ -2003,10 +2003,18 @@ async def memory_store(
 
     Use this to persist facts, decisions, user preferences, and project conventions
     that should be available across agent sessions.
+
+    Choose scope by who should see the note: global is for facts true for you in
+    every project (preferences, standing rules, machine facts); project (the
+    default) is for anything about one repository. Session is for this session,
+    agent for this role, and federated for reusable machine-wide lessons.
     """
     from cli_agent_orchestrator.services.memory_gateway import remote_memory_url, store_memory
     from cli_agent_orchestrator.services.memory_service import MemoryService
-    from cli_agent_orchestrator.services.settings_service import is_memory_enabled
+    from cli_agent_orchestrator.services.settings_service import (
+        is_memory_enabled,
+        is_memory_store_scope_feedback_enabled,
+    )
 
     # Checked before the remote branch, as in memory_recall: the owner applies
     # its own switch, never this caller's (#1087).
@@ -2047,6 +2055,24 @@ async def memory_store(
             result["requested_key"] = key
         if memory.superseded:
             result["superseded"] = [item.model_dump(mode="json") for item in memory.superseded]
+        if is_memory_store_scope_feedback_enabled():
+            try:
+                from cli_agent_orchestrator.services.memory_scope_feedback import (
+                    store_scope_feedback,
+                )
+
+                result.update(
+                    store_scope_feedback(
+                        scope=memory.scope,
+                        content=content,
+                        key=memory.key,
+                        memory_type=memory_type,
+                        tags=tags,
+                        terminal_context=terminal_context,
+                    )
+                )
+            except Exception:
+                logger.warning("Memory store scope feedback unavailable")
         return result
     except MemoryPartialWriteError as e:
         partial_write: Dict[str, Any] = {

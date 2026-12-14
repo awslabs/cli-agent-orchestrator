@@ -858,6 +858,7 @@ def get_memory_settings() -> Dict[str, Any]:
         "flush_threshold": 0.85,
         "lint_enabled": True,
         "learning_enabled": False,
+        "store_scope_feedback": {"enabled": False},
         "instruction_promotion_enabled": False,
         "explain_enabled": True,
         "non_accessing_inspection": True,
@@ -967,6 +968,15 @@ def get_memory_settings() -> Dict[str, Any]:
 
     result["lint_enabled"] = is_memory_lint_enabled(settings=settings)
     return result
+
+
+def is_memory_store_scope_feedback_enabled() -> bool:
+    """Only a literal opt-in enables additive store reply feedback."""
+    try:
+        value = get_memory_settings().get("store_scope_feedback", {})
+        return isinstance(value, dict) and value.get("enabled") is True
+    except SettingsUnreadableError:
+        return False
 
 
 def _memory_injection_flag(key: str) -> bool:
@@ -1528,6 +1538,7 @@ def set_memory_setting(key: str, value: Any) -> Dict[str, Any]:
         ``explain_enabled`` (bool) — on-demand CLI relevance diagnostic.
         ``lifecycle.enabled`` (bool) — opt-in supersedes lifecycle.
         ``briefing.enabled`` (bool) — opt-in worker briefing packs.
+        ``store_scope_feedback.enabled`` (bool) — opt-in store reply guidance.
         ``injection.clear_on_empty`` (bool) — replace stale provider blocks on empty retrieval.
         ``injection.v1_fixes`` (bool) — enable injection traversal and clipping fixes.
         ``injection.write_project_files`` (bool) — opt-in provider project-file writes.
@@ -1576,7 +1587,7 @@ def set_memory_setting(key: str, value: Any) -> Dict[str, Any]:
                 f"instruction_promotion_enabled must be a bool, got {type(value).__name__}"
             )
         coerced = value
-    elif key in {"lifecycle.enabled", "briefing.enabled", "receipt.enabled"}:
+    elif key in {"lifecycle.enabled", "briefing.enabled", "receipt.enabled", "store_scope_feedback.enabled"}:
         if not isinstance(value, bool):
             raise ValueError(f"{key} must be a bool")
         coerced = value
@@ -1681,6 +1692,11 @@ def set_memory_setting(key: str, value: Any) -> Dict[str, Any]:
             if not isinstance(receipt, dict):
                 receipt = {}
             memory["receipt"] = {**receipt, "enabled": coerced}
+        elif key == "store_scope_feedback.enabled":
+            feedback = memory.get("store_scope_feedback", {})
+            if not isinstance(feedback, dict):
+                feedback = {}
+            memory["store_scope_feedback"] = {**feedback, "enabled": coerced}
         elif key == "parser.lenient":
             parser = memory.get("parser", {})
             if not isinstance(parser, dict):

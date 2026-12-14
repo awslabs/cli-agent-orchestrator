@@ -25,11 +25,16 @@ Every memory has a **scope** (where it applies) and a **type** (what kind of fac
 
 | Scope | Applies to | Use for |
 |-------|-----------|---------|
-| `project` (default) | This repo / working directory | Conventions, architecture, build rules |
-| `global` | Every project | User identity, durable cross-project preferences |
-| `federated` | Every project on this machine | Reusable, repo-independent lessons worth sharing across all your work (rejects credentials) |
-| `session` | This run only | Short-lived task context |
-| `agent` | This agent role | Role-specific working notes |
+| `project` (default) | Agents in this project | Conventions, architecture, build rules for one repository |
+| `global` | Every agent in every project | Things true for you in every project: preferences, standing rules, machine facts |
+| `federated` | Agents in every project on this machine | Reusable, repo-independent lessons worth sharing across all your work (rejects credentials) |
+| `session` | Agents in this session | Short-lived task context |
+| `agent` | Agents with this role | Role-specific working notes |
+
+Choose by **who needs to see the note**, not how its project id is detected. Anything
+about one repository, including its PRs, issues and paths, belongs in `project`.
+When unsure, keep the default `project`; don't use `global` as a fallback for
+an uncertain project identity.
 
 **Types:** `project` (default), `user` (who the user is / preferences), `feedback`
 (corrections and how-to-work guidance), `reference` (pointers to docs, tickets, URLs).
@@ -56,6 +61,11 @@ authored-link edge production.
 
 A `memory_store` result may report same-key replacement in append mode when enabled.
 Use its version-pinned `memory_restore(key=..., scope=..., version=...)` hint.
+With `memory.store_scope_feedback.enabled` on, a successful result also reports
+`reach` (the scope and its audience). A global write that looks specific to the
+current repository additionally reports a `hint` with a one-line project-store
+call. Copy the original content into that call; after confirming the new note,
+forget the old global copy. The hint is advisory and never blocks the write.
 
 ## Store — save anything worth remembering, immediately
 
