@@ -505,7 +505,7 @@ def _successful_ssh_hostname(host: str) -> str:
 
 
 def _canonical_remote_id(url: str) -> str:
-    """Resolve SSH HostName without connecting, using the git lookup's two-second budget."""
+    """Resolve dotless SSH aliases without connecting, using the two-second budget."""
     stripped = url.strip()
     is_ssh_uri = stripped.lower().startswith(("ssh://", "git+ssh://"))
     if is_ssh_uri:
@@ -515,7 +515,7 @@ def _canonical_remote_id(url: str) -> str:
         host = stripped.split("@")[-1].split(":", 1)[0]
     else:
         host = None
-    if not host or not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._-]*", host):
+    if not host or "." in host or not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._-]*", host):
         return _normalize_git_remote(url)
     actual = _ssh_hostname(host)
     if actual.lower() == host.lower():

@@ -527,6 +527,70 @@ def test_v2_ssh_alias_and_https_share_project_and_notes(
     assert old in svc._get_search_dirs("project", {"cwd": str(web_repo)})
 
 
+def test_v2_port_443_ssh_and_https_share_project(
+    tmp_path: Path, isolated_db: Path, clear_overrides: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from cli_agent_orchestrator.services import memory_service, settings_service
+
+    monkeypatch.setattr(
+        settings_service,
+        "get_memory_settings",
+        lambda: {"project_identity": {"enabled": True}},
+    )
+    original_run = memory_service.subprocess.run
+    ssh_calls = []
+
+    def ssh_host(command: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        if command[:2] == ["ssh", "-G"]:
+            ssh_calls.append(command[2])
+            return subprocess.CompletedProcess(command, 0, "hostname ssh.github.com\n", "")
+        return original_run(command, **kwargs)
+
+    monkeypatch.setattr(memory_service.subprocess, "run", ssh_host)
+    scp_repo = tmp_path / "scp"
+    uri_repo = tmp_path / "uri"
+    web_repo = tmp_path / "web"
+    _init_repo(scp_repo, "git@github.com:acme/widgets.git")
+    _init_repo(uri_repo, "ssh://git@github.com/acme/widgets.git")
+    _init_repo(web_repo, "https://github.com/acme/widgets.git")
+    assert {resolve_project_id(repo) for repo in (scp_repo, uri_repo, web_repo)} == {
+        "github-com-acme-widgets"
+    }
+    assert ssh_calls == []
+
+
+def test_v2_dotless_ssh_alias_joins_https_host(monkeypatch: pytest.MonkeyPatch) -> None:
+    from cli_agent_orchestrator.services import memory_service
+
+    ssh_calls = []
+
+    def ssh_host(command: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        ssh_calls.append(command[2])
+        return subprocess.CompletedProcess(command, 0, "hostname github.com\n", "")
+
+    monkeypatch.setattr(memory_service.subprocess, "run", ssh_host)
+    assert memory_service._canonical_remote_id("git@github-work:acme/widgets.git") == (
+        memory_service._canonical_remote_id("https://github.com/acme/widgets.git")
+    )
+    assert ssh_calls == ["github-work"]
+
+
+def test_v2_dotted_ssh_alias_is_not_rewritten(monkeypatch: pytest.MonkeyPatch) -> None:
+    from cli_agent_orchestrator.services import memory_service
+
+    ssh_calls = []
+
+    def ssh_host(command: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        ssh_calls.append(command[2])
+        return subprocess.CompletedProcess(command, 0, "hostname github.com\n", "")
+
+    monkeypatch.setattr(memory_service.subprocess, "run", ssh_host)
+    assert memory_service._canonical_remote_id("git@gh.work:acme/widgets.git") == (
+        "gh-work-acme-widgets"
+    )
+    assert ssh_calls == []
+
+
 def test_v2_no_git_gains_remote_and_split_restores_search(
     tmp_path: Path, isolated_db: Path, clear_overrides: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
