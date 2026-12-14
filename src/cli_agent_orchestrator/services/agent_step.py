@@ -933,10 +933,6 @@ async def run_agent_step(
             terminal_id=terminal_id,
         )
 
-    # Persist BEFORE teardown (issue #447): the terminal about to be destroyed
-    # is the only other place this result lives, so a crash during teardown
-    # must not be able to lose it. Off the loop (sqlite I/O); best-effort — a
-    # write failure must not turn a successful step into a reported failure.
     memory_written = None
     memory_receipt_error = None
     if receipt_enabled:
@@ -953,6 +949,10 @@ async def run_agent_step(
         except Exception:
             logger.warning("run_agent_step: memory_receipt_unavailable for %s", terminal_id)
             memory_receipt_error = "memory_receipt_unavailable"
+    # Persist BEFORE teardown (issue #447): the terminal about to be destroyed
+    # is the only other place this result lives, so a crash during teardown
+    # must not be able to lose it. Off the loop (sqlite I/O); best-effort — a
+    # write failure must not turn a successful step into a reported failure.
     if job_id:
         try:
             await asyncio.to_thread(
