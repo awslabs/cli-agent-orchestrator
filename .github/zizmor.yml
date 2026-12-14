@@ -29,3 +29,23 @@ rules:
   cache-poisoning:
     ignore:
       - publish-to-pypi.yml
+
+  # repin-agent-plugin.yml starts on `workflow_run` after a Publish to PyPI run. zizmor rates
+  # this High because a `workflow_run` job usually holds secrets and consumes the
+  # triggering run's artifacts, refs or text. This one consumes none of them: it reads the
+  # run's id, as data, to ask whether its PyPI job succeeded. The key job checks out `main`
+  # and repins to `main`'s own version once PyPI serves it. The trigger is there so that
+  # the `release-deploy` environment, which holds the main-bypass deploy key, can admit the
+  # `main` branch alone instead of `main` and `v*` tags (review on #1460, F1).
+  # test_publish_chain.py (TestTheRepinRunsFromMain) pins those properties. Remove this
+  # entry if the repin moves to a trigger zizmor does not flag.
+  #
+  # Why the whole file and not `repin-agent-plugin.yml:<line>`. zizmor reports every
+  # dangerous trigger at the file's `on:` line, so a line scope hides a later
+  # `pull_request_target` there just as well, and breaks whenever the header comment changes
+  # length (checked with zizmor 1.30.1). What stops another trigger in this file is
+  # test_publish_chain.py's exact-trigger test. test_publish_chain.py also pins this ignore
+  # list, so the acceptance cannot spread to another file without a test change.
+  dangerous-triggers:
+    ignore:
+      - repin-agent-plugin.yml
