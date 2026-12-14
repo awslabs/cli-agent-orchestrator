@@ -140,11 +140,23 @@ class TestMigrations:
                 r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='index'")
             }
             kept = conn.execute("SELECT terminal_id FROM launch_records").fetchall()
+            unique = {
+                r[1]: r[2] for r in conn.execute("PRAGMA index_list('spawn_edges')").fetchall()
+            }
+            row = ("t", "unknown", "root", "s", "a", "b", "2026-01-01 00:00:00")
+            insert = (
+                "INSERT INTO spawn_edges (launch_id, terminal_id, primitive, parent_source,"
+                " session_name, trace_id, span_id, created_at) VALUES (7, ?, ?, ?, ?, ?, ?, ?)"
+            )
+            conn.execute(insert, row)
+            with pytest.raises(sqlite3.IntegrityError):
+                conn.execute(insert, row)
         finally:
             conn.close()
         assert "spawn_edges" in tables
         assert "events" not in tables
         assert kept == [("abcd1234",)]
+        assert unique["ux_spawn_edges_launch_id"] == 1
         assert {
             "ux_spawn_edges_launch_id",
             "ix_spawn_edges_terminal_id",
