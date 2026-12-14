@@ -1,6 +1,6 @@
 # Data Foundation P0 (item 0): durable lineage, event store, per-agent tokens
 
-Status: PR1 (lineage + durable event store) implemented on `feat/data-foundation`; PR2 and PR3 are design only.
+Status: PR1 ships `spawn_edges` lineage and the `terminal.created` parent. The durable event store part of this design (sections 3.2, 5, the `events` rows of 6, 8 and 9, and test 6 of 10) is **superseded by #1658**, which merged the `cao_events` journal (see [event-store.md](../event-store.md)). See 12.0. PR2 and PR3 are design only.
 Branch: `feat/data-foundation`. Sections 2-11 were written against `origin/main` 9dea5495: their `file:line` citations are to that commit and are not refreshed to later heads (use the symbol names). Section 12 lists where PR1 differs from this design and why; a passage of sections 4-10 that PR1 does not ship is marked **Superseded** with a pointer to its 12.1 row.
 Source of the ask: *CAO Product Direction: Multi-Layer Teams*, section 7, item 0, and section 8 ("These three pull requests start the work").
 
@@ -394,6 +394,15 @@ The follow-up needs:
 
 ## 12. PR1 as built
 
+### 12.0 The event store moved to #1658
+
+#1658 merged a durable, metadata-only event journal: the `cao_events` table, `GET /journal`, and the `events.*` settings. It covers the need that the `events` table of this design was for. So PR1 does not ship its own event store:
+
+- There is no `events` table, `EventSink`, ring refill, or `data_foundation.events.*` setting.
+- The AG-UI ring (`event_log_service`) and `cao_fetch_history` work as on `main`.
+- PR1 adds the resolved parent to #1658's `terminal.created` payload as an optional `parent` object: `version` (1), `terminal_id`, `launch_id`, `primitive` and `source` (the `parent_source` step). The values are the same as the launch's `spawn_edges` row.
+- The rows of 12.1 about the `events` table, the writer, the refill, UI props and event trace ids describe code that was removed before merge. They are kept for the review record.
+
 ### 12.1 Where PR1 differs from the design above
 
 | Design said | PR1 does | Why |
@@ -436,13 +445,13 @@ Every path below is driven from its real entry point; the launch kwargs it produ
 | 8 | ops MCP `launch_session` | `test_8_ops_mcp_launch_sends_the_shell_id_when_it_has_one` (+ route as path 1) | `operator_launch` |
 | 9 | memory services | structural site set (no launch call outside the sidecar) | no row |
 
-`TestResolution` covers the fallback order, a forged/unknown shell id, an unknown primitive (fails closed to `unknown`), a resolver error (root `unknown`, launch succeeds), an edge-insert failure (launch record kept, no edge row, launch succeeds, warning logged) and a reused terminal id (two launches, two edges). `test/services/test_event_store.py` covers the setting, OFF (nothing written, ring empty after restart), ON (rows in order with the same ids, restart refill, AG-UI Last-Event-ID replay across a restart over HTTP, trace ids, full backlog), the store attach (an unattached process neither reads nor writes `events`; only `api/main.py` attaches), UI props kept live but not on disk, trace ids across terminal-id reuse, retention (events, edges, a live launch's edge kept, `0` keeps all, startup sweep, the hourly daemon while idle and after turn-off, a failed pass) and the migrations (existing DB, run twice, UNIQUE `launch_id`).
+`TestResolution` covers the fallback order, a forged/unknown shell id, an unknown primitive (fails closed to `unknown`), a resolver error (root `unknown`, launch succeeds), an edge-insert failure (launch record kept, no edge row, launch succeeds, warning logged) and a reused terminal id (two launches, two edges). `TestTerminalCreatedParent` checks the `terminal.created` parent for `cao launch` and a workflow step (both with a NULL `caller_id`), for a root, and the payload schema. `test/services/test_spawn_edges_store.py` covers the retention setting, retention (ended edges pruned, a live launch's edge kept, `0` keeps all, the startup sweep, a huge window) and the migration (a database from before PR1, run twice, UNIQUE `launch_id`).
 
-### 12.3 What "on" looks like
+### 12.3 Sample rows
 
-Rows from `TestTeamSample.test_team_rows` (a supervisor, one handoff worker, one assign worker, then the assign worker sends the supervisor a message), with `CAO_EVENT_STORE_ENABLED=true`. Reproduce with `CAO_DUMP_DATA_FOUNDATION_SAMPLE=1 uv run pytest test/api/test_spawn_edges_paths.py -k team -s`.
+Rows from `TestTeamSample.test_team_rows` (a supervisor, one handoff worker and one assign worker). Reproduce with `CAO_DUMP_DATA_FOUNDATION_SAMPLE=1 uv run pytest test/api/test_spawn_edges_paths.py -k team -s`.
 
-`spawn_edges` (always written):
+`spawn_edges`:
 
 | id | launch_id | parent_launch_id | terminal_id | parent_terminal_id | primitive | parent_source | root_reason | session_name | trace_id | span_id | parent_span_id |
 |---|---|---|---|---|---|---|---|---|---|---|---|
@@ -452,13 +461,4 @@ Rows from `TestTeamSample.test_team_rows` (a supervisor, one handoff worker, one
 
 (`run_id` is NULL for all three; `created_at` omitted.)
 
-`events` (only with the store on):
-
-| seq | id | kind | terminal_id | detail_json | trace_id | span_id |
-|---|---|---|---|---|---|---|
-| 1 | b4563b35-… | launch | 00000001 | `{"event_type": "post_create_terminal", "provider": "kiro_cli", "agent_name": "developer", "session_subagent_run_id": "session:5c03d4c3f3508bab"}` | 50239f5c…24a4cd | 0ec7d353d9cf7f75 |
-| 2 | d2dbaa98-… | launch | 00000002 | same shape | 50239f5c…24a4cd | 17393ea4fb24641a |
-| 3 | d1d438b5-… | launch | 00000003 | same shape | 50239f5c…24a4cd | 3435440261fe063b |
-| 4 | 9d7dbf58-… | handoff | 00000001 | `{"event_type": "post_send_message", "sender": "00000003", "receiver": "00000001", "orchestration_type": "send_message", "session_subagent_run_id": "session:5c03d4c3f3508bab"}` | 50239f5c…24a4cd | 0ec7d353d9cf7f75 |
-
-The message body is not stored (the test asserts it). The `send_message` row's `kind` is `handoff` because that is what the existing `normalize_kind` vocabulary maps a message dispatch to; PR1 does not change it.
+The `terminal.created` event of row 2 then has `"parent": {"version": 1, "terminal_id": "00000001", "launch_id": 1, "primitive": "handoff", "source": "caller"}`.

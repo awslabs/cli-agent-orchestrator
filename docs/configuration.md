@@ -127,7 +127,6 @@ re-enable events to resume pruning previously recorded rows. See [event-store.md
     "v3_allow_unverified_versions": false
   },
   "data_foundation": {
-    "events": {"enabled": false, "retention_days": 14},
     "spawn_edges": {"retention_days": 90}
   }
 }
@@ -509,15 +508,13 @@ Default-off. See [../src/cli_agent_orchestrator/ext_apps/apps.py](../src/cli_age
 
 ### Data Foundation (`data_foundation`)
 
-Lineage and the durable event store ([design](design/data-foundation-p0.md)).
+Lineage ([design](design/data-foundation-p0.md)). Lifecycle events are the `events` block above ([event-store.md](event-store.md)).
 
 | Setting | Default | Description |
 |---------|---------|--------------|
-| `events.enabled` | `false` | Mirrors the in-memory event log to the `events` SQLite table, so the AG-UI replay ring survives a server restart. Only `cao-server` reads or writes the table. Rows are metadata only: an agent UI intent keeps its component name on disk but not its `props`. Off: nothing is written and the ring starts empty after a restart. |
-| `events.retention_days` | `14` | Days stored events are kept. `0` keeps them forever. Pruned at startup and then hourly, also after the store is turned off. |
 | `spawn_edges.retention_days` | `90` | Days, counted from when a launch started, that its lineage row is kept once the launch has ended. `0` keeps them forever. A live launch keeps its row whatever its age, so a launch that ran longer than the window loses its row at the first prune after it ends. Pruned at startup. |
 
-`spawn_edges` rows are written on every launch, whatever `events.enabled` says. They hold ids, the spawn primitive, the parent or root reason and trace ids, never message content.
+`spawn_edges` rows are written on every launch. No setting turns them off. They hold ids, the spawn primitive, the parent or root reason and trace ids, never message content.
 
 ### Network (`network`) — env-var only
 
@@ -588,8 +585,6 @@ Every `CAO_*` variable below maps 1:1 to a `settings.json` key and is resolved t
 | `CAO_TERMINAL_PANE_LAYOUT` | `terminal.pane_layout` | str |
 | `CAO_MCP_APPS_ENABLED` | `apps.enabled` | bool |
 | `CAO_MCP_APPS_STATIC_DIR` | `apps.static_dir` | str |
-| `CAO_EVENT_STORE_ENABLED` | `data_foundation.events.enabled` | bool (default off) |
-| `CAO_EVENT_STORE_RETENTION_DAYS` | `data_foundation.events.retention_days` | int (default 14, `0` = forever) |
 | `CAO_SPAWN_EDGES_RETENTION_DAYS` | `data_foundation.spawn_edges.retention_days` | int (default 90, `0` = forever) |
 | `CAO_LOG_LEVEL` | `logging.level` | str |
 | `CAO_MEMORY_ENABLED` | `memory.enabled` | bool |

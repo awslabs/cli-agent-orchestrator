@@ -214,13 +214,11 @@ def cleanup_old_data():
         logger.error(f"Error during cleanup: {e}")
 
     # Data Foundation P0: outside the shared try, so a failed sweep above cannot
-    # skip them (spawn_edges has no other pruner). Each has its own window and
-    # never raises.
+    # skip it (spawn_edges has no other pruner). It never raises.
     from cli_agent_orchestrator.services import data_foundation
 
     deleted_edges = data_foundation.prune_expired_spawn_edges()
-    deleted_events = data_foundation.prune_expired_events()
-    logger.info(f"Deleted {deleted_edges} old spawn edges and {deleted_events} stored events")
+    logger.info(f"Deleted {deleted_edges} old spawn edges")
 
 
 # =============================================================================

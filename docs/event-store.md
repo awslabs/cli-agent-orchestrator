@@ -21,7 +21,13 @@ Core version-one kinds: `session.created`, `session.ended`, `terminal.created`,
 `terminal.ended`, `message.queued`, `message.delivered`, `message.failed`,
 `assignment.opened`, `assignment.closed`, `store.gap`, `store.pruned`.
 The `terminal.created` payload always includes `caller_id`, including null for a
-root. An assignment's opened and closed events use the same edge id.
+root. It can also include `parent`, the launch's resolved lineage parent (the same
+values as its `spawn_edges` row): `version` (this object's schema version, now `1`),
+`terminal_id` and `launch_id` (null for a root), `primitive`, and `source` (the
+`parent_source` step that decided it, such as `caller`, `shell_env`, `workflow_run`
+or `root`). `parent` is optional and additive, so `kind_version` stays 1. It names a
+parent even when `caller_id` is null, for example for `cao launch` from a CAO
+terminal or a workflow step. An assignment's opened and closed events use the same edge id.
 `message.delivered` records successful dispatch, not the earlier inbox claim;
 redelivery can produce multiple delivered events for one inbox id. A failure
 records the attempt count, never the error text. A delivered event's `attempts`

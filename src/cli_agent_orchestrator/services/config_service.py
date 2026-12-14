@@ -144,13 +144,6 @@ class AppsConfig(BaseModel):
     static_dir: Optional[str] = None
 
 
-class DataFoundationEventsConfig(BaseModel):
-    """``data_foundation.events`` (Data Foundation P0): the opt-in durable event store."""
-
-    enabled: bool = False
-    retention_days: int = 14
-
-
 class DataFoundationSpawnEdgesConfig(BaseModel):
     """``data_foundation.spawn_edges``: lineage retention (rows are always written)."""
 
@@ -158,7 +151,6 @@ class DataFoundationSpawnEdgesConfig(BaseModel):
 
 
 class DataFoundationConfig(BaseModel):
-    events: DataFoundationEventsConfig = Field(default_factory=DataFoundationEventsConfig)
     spawn_edges: DataFoundationSpawnEdgesConfig = Field(
         default_factory=DataFoundationSpawnEdgesConfig
     )
@@ -251,8 +243,6 @@ _OWNED_DEFAULTS: Dict[str, Any] = {
     "terminal.keep_finished.on_cap": "teardown_oldest",
     "apps.enabled": False,
     "apps.static_dir": None,
-    "data_foundation.events.enabled": False,
-    "data_foundation.events.retention_days": 14,
     "data_foundation.spawn_edges.retention_days": 90,
     "auth.jwks_uri": "",
     "auth.audience": "",
@@ -278,8 +268,6 @@ ENV_REGISTRY: Dict[str, Tuple[str, str, Any]] = {
     "CAO_TERMINAL_PANE_LAYOUT": ("terminal.pane_layout", "str", "tiled"),
     "CAO_MCP_APPS_ENABLED": ("apps.enabled", "bool", False),
     "CAO_MCP_APPS_STATIC_DIR": ("apps.static_dir", "str", None),
-    "CAO_EVENT_STORE_ENABLED": ("data_foundation.events.enabled", "bool", False),
-    "CAO_EVENT_STORE_RETENTION_DAYS": ("data_foundation.events.retention_days", "int", 14),
     "CAO_SPAWN_EDGES_RETENTION_DAYS": ("data_foundation.spawn_edges.retention_days", "int", 90),
     "CAO_AUTH_JWKS_URI": ("auth.jwks_uri", "str", ""),
     "CAO_AUTH_AUDIENCE": ("auth.audience", "str", ""),
@@ -708,14 +696,7 @@ def _set_value(path: str, value: Any) -> Any:
 
 def _check_data_foundation_value(path: str, value: Any) -> None:
     """Refuse a bad ``data_foundation.*`` value before anything is written."""
-    if path == "data_foundation.events.enabled":
-        if not isinstance(value, bool):
-            raise ValueError(f"{path} must be a bool, got {type(value).__name__}")
-        return
-    if path in {
-        "data_foundation.events.retention_days",
-        "data_foundation.spawn_edges.retention_days",
-    }:
+    if path == "data_foundation.spawn_edges.retention_days":
         # bool is an int subclass -- reject it so True/False can't pass as 1/0.
         if isinstance(value, bool) or not isinstance(value, int) or value < 0:
             raise ValueError(f"{path} must be an int >= 0 (0 keeps rows forever)")
@@ -725,16 +706,9 @@ def _check_data_foundation_value(path: str, value: Any) -> None:
 
 def _data_foundation_config() -> DataFoundationConfig:
     """The resolved block; an invalid value reads as its default."""
-    from cli_agent_orchestrator.services.data_foundation import (
-        event_store_enabled,
-        event_store_retention_days,
-        spawn_edges_retention_days,
-    )
+    from cli_agent_orchestrator.services.data_foundation import spawn_edges_retention_days
 
     return DataFoundationConfig(
-        events=DataFoundationEventsConfig(
-            enabled=event_store_enabled(), retention_days=event_store_retention_days()
-        ),
         spawn_edges=DataFoundationSpawnEdgesConfig(retention_days=spawn_edges_retention_days()),
     )
 

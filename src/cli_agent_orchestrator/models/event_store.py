@@ -1,6 +1,6 @@
 """Version-one metadata-only event vocabulary."""
 
-from typing import Optional
+from typing import Literal, Optional
 
 from pydantic import BaseModel, ConfigDict
 
@@ -17,10 +17,27 @@ class SessionEnded(EventPayload):
     reason: Optional[str] = None
 
 
+class TerminalParent(EventPayload):
+    """The launch's resolved lineage parent (Data Foundation P0, ``spawn_edges``).
+
+    An optional, additive part of ``terminal.created`` version one. ``version``
+    is this object's own schema version, so it can change without a new kind.
+    ``terminal_id``/``launch_id`` are null for a root; ``source`` is the
+    ``spawn_edges.parent_source`` step that decided it.
+    """
+
+    version: Literal[1]
+    terminal_id: Optional[str]
+    launch_id: Optional[int]
+    primitive: str
+    source: str
+
+
 class TerminalCreated(EventPayload):
     provider: Optional[str] = None
     agent_profile: Optional[str] = None
     caller_id: Optional[str]
+    parent: Optional[TerminalParent] = None
 
 
 class TerminalEnded(EventPayload):

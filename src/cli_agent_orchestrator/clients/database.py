@@ -13,7 +13,6 @@ from typing import (
     NamedTuple,
     Optional,
     Sequence,
-    Set,
     Tuple,
     TypeVar,
     cast,
@@ -651,35 +650,6 @@ class SpawnEdgeModel(Base):
     )
 
 
-class EventModel(Base):
-    """Data Foundation P0: durable mirror of an ``EventLog`` row (opt-in store).
-
-    ``seq`` is monotonic and never reused, so order survives restart and
-    pruning; ``id`` is the existing uuid event id (the SSE ``id:`` and the
-    Last-Event-ID cursor). ``detail_json`` is the metadata-only ``detail``.
-    Written only while ``data_foundation.events.enabled`` is on.
-    """
-
-    __tablename__ = "events"
-
-    seq = Column(Integer, primary_key=True, autoincrement=True)
-    id = Column(String, nullable=False)
-    kind = Column(String, nullable=False)
-    terminal_id = Column(String, nullable=True)
-    session_name = Column(String, nullable=True)
-    ts = Column(String, nullable=False)
-    detail_json = Column(Text, nullable=False)
-    trace_id = Column(String, nullable=True)
-    span_id = Column(String, nullable=True)
-    created_at = Column(UTCDateTime, nullable=False, default=_utcnow)
-    __table_args__ = (
-        Index("ux_events_id", "id", unique=True),
-        Index("ix_events_terminal_seq", "terminal_id", "seq"),
-        Index("ix_events_created_at", "created_at"),
-        {"sqlite_autoincrement": True},
-    )
-
-
 class SpawnEdgeInput(NamedTuple):
     """The resolved lineage for one launch; ``create_launch_record`` adds the ids."""
 
@@ -738,15 +708,6 @@ def get_spawn_parent_info(terminal_id: str) -> SpawnParentInfo:
     )
 
 
-def spawn_edge_exists(launch_id: int) -> bool:
-    """Whether launch ``launch_id`` has its ``spawn_edges`` row. May raise."""
-    with SessionLocal() as db:
-        return (
-            db.query(SpawnEdgeModel.id).filter(SpawnEdgeModel.launch_id == launch_id).first()
-            is not None
-        )
-
-
 def get_run_trace_id(run_id: str) -> Optional[str]:
     """The ``trace_id`` of the first edge recorded for workflow run ``run_id``. May raise."""
     with SessionLocal() as db:
@@ -770,143 +731,6 @@ def list_spawn_edges(terminal_id: Optional[str] = None) -> List[Dict[str, Any]]:
             {column.name: getattr(row, column.name) for column in SpawnEdgeModel.__table__.columns}
             for row in rows
         ]
-
-
-def _edge_trace_at(
-    edges: List[Tuple[Optional[datetime], Optional[datetime], str, str]],
-    timestamp: Any,
-    terminal_live: bool,
-) -> Tuple[Optional[str], Optional[str]]:
-    """The (trace_id, span_id) of the launch incarnation an event belongs to.
-
-    That is the newest edge created at or before ``timestamp``, unless its launch
-    had already ended by then while a terminal row with this id is live: the id
-    was reused by a newer launch whose record (and edge) failed to write, so the
-    event is left unresolved rather than handed the ended launch's trace. With no
-    live row, an event after the end is that launch's own teardown (the kill event
-    is emitted after the row delete stamps ``ended_at``) and keeps its trace.
-    """
-    try:
-        at = as_utc(
-            timestamp if isinstance(timestamp, datetime) else datetime.fromisoformat(timestamp)
-        )
-    except (TypeError, ValueError):
-        return (None, None)
-    found: Tuple[Optional[str], Optional[str]] = (None, None)
-    for created_at, ended_at, trace_id, span_id in edges:  # oldest first
-        if created_at is not None and at is not None and created_at <= at:
-            ended_before = ended_at is not None and ended_at < at
-            found = (None, None) if ended_before and terminal_live else (trace_id, span_id)
-    return found
-
-
-def insert_events(rows: Sequence[Dict[str, Any]]) -> None:
-    """Persist ``EventLog`` rows in order; a row whose ``id`` exists is skipped. May raise."""
-    if not rows:
-        return
-    with SessionLocal() as db:
-        ids = [row["id"] for row in rows]
-        existing = {
-            event_id for (event_id,) in db.query(EventModel.id).filter(EventModel.id.in_(ids))
-        }
-        # Each event carries the trace ids of the launch its terminal had WHEN THE
-        # EVENT HAPPENED (``_edge_trace_at``). A terminal id reused while the row
-        # waited in the writer queue then cannot hand the older event the newer
-        # launch's trace, nor a newer unrecorded launch the older one's.
-        terminal_ids = {row["terminal_id"] for row in rows if row.get("terminal_id")}
-        edges: Dict[str, List[Tuple[Optional[datetime], Optional[datetime], str, str]]] = {}
-        live: Set[str] = set()
-        if terminal_ids:
-            for tid, created_at, ended_at, trace_id, span_id in (
-                db.query(
-                    SpawnEdgeModel.terminal_id,
-                    SpawnEdgeModel.created_at,
-                    LaunchRecordModel.ended_at,
-                    SpawnEdgeModel.trace_id,
-                    SpawnEdgeModel.span_id,
-                )
-                .outerjoin(LaunchRecordModel, LaunchRecordModel.id == SpawnEdgeModel.launch_id)
-                .filter(SpawnEdgeModel.terminal_id.in_(terminal_ids))
-                .order_by(SpawnEdgeModel.id.asc())
-            ):
-                edges.setdefault(tid, []).append(
-                    (as_utc(created_at), as_utc(ended_at), trace_id, span_id)
-                )
-            live = {
-                tid
-                for (tid,) in db.query(TerminalModel.id).filter(TerminalModel.id.in_(terminal_ids))
-            }
-        for row in rows:
-            if row["id"] in existing:
-                continue
-            existing.add(row["id"])
-            tid = row.get("terminal_id") or ""
-            stamped = row.get("launch_trace")
-            if stamped is not None:  # captured when the event happened (EventLog.append)
-                trace_id, span_id = stamped
-            else:  # an id this process never launched (e.g. reattached after a restart)
-                trace_id, span_id = _edge_trace_at(
-                    edges.get(tid, []), row["timestamp"], tid in live
-                )
-            db.add(
-                EventModel(
-                    id=row["id"],
-                    kind=row["kind"],
-                    terminal_id=row.get("terminal_id"),
-                    session_name=row.get("session_name"),
-                    ts=row["timestamp"],
-                    detail_json=_json.dumps(row.get("detail") or {}, default=str),
-                    trace_id=trace_id,
-                    span_id=span_id,
-                    created_at=_utcnow(),
-                )
-            )
-        db.commit()
-
-
-def load_recent_events(since: datetime, limit: int) -> List[Dict[str, Any]]:
-    """The newest ``limit`` stored events created at or after ``since``, oldest first.
-
-    Returned in the ``EventLog`` row shape (``id``, ``kind``, ``terminal_id``,
-    ``session_name``, ``timestamp``, ``detail``). May raise.
-    """
-    with SessionLocal() as db:
-        rows = (
-            db.query(EventModel)
-            .filter(EventModel.created_at >= since)
-            .order_by(EventModel.seq.desc())
-            .limit(limit)
-            .all()
-        )
-        out: List[Dict[str, Any]] = []
-        for row in reversed(rows):
-            try:
-                detail = _json.loads(row.detail_json)
-            except ValueError:
-                detail = {}
-            out.append(
-                {
-                    "id": row.id,
-                    "kind": row.kind,
-                    "terminal_id": row.terminal_id,
-                    "session_name": row.session_name,
-                    "timestamp": row.ts,
-                    "detail": detail if isinstance(detail, dict) else {},
-                }
-            )
-        return out
-
-
-def prune_events(cutoff: datetime) -> int:
-    """Delete stored events created before ``cutoff``; return how many. May raise."""
-    with SessionLocal() as db:
-        deleted = (
-            db.query(EventModel)
-            .filter(EventModel.created_at < cutoff)
-            .delete(synchronize_session=False)
-        )
-        db.commit()
-        return int(deleted or 0)
 
 
 def prune_spawn_edges(cutoff: datetime) -> int:
@@ -1885,7 +1709,6 @@ def _migrate_add_spawn_edges() -> None:
             conn.commit()
     except Exception as e:
         logger.warning(f"Migration check for spawn_edges failed: {e}")
-
 
 
 def _restrict_db_file_permissions() -> None:

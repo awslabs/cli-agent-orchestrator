@@ -27,7 +27,7 @@ from cli_agent_orchestrator.clients import database
 from cli_agent_orchestrator.clients.database import SPAWN_PRIMITIVES
 from cli_agent_orchestrator.models.agent_profile import AgentProfile
 from cli_agent_orchestrator.providers.kiro_capabilities import KiroCapabilities
-from cli_agent_orchestrator.services import data_foundation, terminal_service
+from cli_agent_orchestrator.services import event_store, terminal_service
 
 REAL_CREATE = terminal_service.create_terminal
 SRC = Path(__file__).resolve().parents[2] / "src"
@@ -128,8 +128,11 @@ class TestStructural:
 
 
 @pytest.fixture
-def replay(isolated_memory_db, monkeypatch):
+def replay(isolated_memory_db, monkeypatch, tmp_path):
     """``await replay(kwargs)`` runs the real ``create_terminal`` and returns the terminal."""
+    # #1658's journal (``cao_events``) writes to its own per-test file.
+    monkeypatch.setattr(event_store, "DATABASE_FILE", tmp_path / "journal.sqlite")
+    event_store.migrate()
     sessions: set = set()
     backend = MagicMock()
     backend.session_exists.side_effect = lambda name: name in sessions
@@ -203,11 +206,11 @@ def _edge_of(terminal_id: str) -> Dict[str, Any]:
     return rows[0]
 
 
-def _event_now(event_id: str, terminal_id: str) -> Dict[str, Any]:
-    from datetime import datetime, timezone
-
-    stamp = datetime.now(timezone.utc).isoformat()
-    return {"id": event_id, "kind": "other", "terminal_id": terminal_id, "timestamp": stamp}
+def _created_parent(terminal_id: str) -> Dict[str, Any]:
+    """The ``parent`` object of the one ``terminal.created`` event for ``terminal_id``."""
+    rows = event_store.read(kinds=["terminal.created"], subject_id=terminal_id)["events"]
+    assert len(rows) == 1, rows
+    return rows[0]["payload"]
 
 
 async def _supervisor(replay) -> str:
@@ -772,8 +775,6 @@ class TestResolution:
         old = _edge_of(sup)
         terminal_service._finalize_launch_best_effort(sup, end_reason="deleted")
         database.delete_terminal(sup, end_reason="deleted")
-        # The old launch's own teardown event lands after its row delete: it keeps its trace.
-        database.insert_events([_event_now("ev-old-kill", sup)])
         with (
             patch.object(terminal_service, "generate_terminal_id", return_value=sup),
             patch.object(database, "SpawnEdgeModel", side_effect=RuntimeError("edge down")),
@@ -787,15 +788,6 @@ class TestResolution:
         assert new_launch is not None
         assert info.launch_id == new_launch["id"] != old["launch_id"]
         assert (info.trace_id, info.span_id) == (None, None)
-        # create_terminal noted that this incarnation has no edge, so EventLog.append
-        # stamps its events with no trace whenever the writer runs.
-        assert data_foundation.launch_trace_of(sup) == (None, None)
-        # An event of the new, unrecorded incarnation gets no trace of the old one.
-        database.insert_events([_event_now("ev-new", sup)])
-        with database.SessionLocal() as db:
-            traces = {r.id: (r.trace_id, r.span_id) for r in db.query(database.EventModel)}
-        assert traces["ev-old-kill"] == (old["trace_id"], old["span_id"])
-        assert traces["ev-new"] == (None, None)
         child = await replay({"new_session": True, "caller_id": sup, "spawn_primitive": "assign"})
         edge = _edge_of(child.id)
         assert edge["parent_terminal_id"] == sup
@@ -811,7 +803,6 @@ class TestResolution:
         with patch.object(terminal_service, "generate_terminal_id", return_value=sup):
             await replay({"new_session": True, "spawn_primitive": "operator_launch"})
         current = database.list_spawn_edges(sup)[-1]
-        assert data_foundation.launch_trace_of(sup) == (current["trace_id"], current["span_id"])
         info = database.get_spawn_parent_info(sup)
         assert (info.launch_id, info.trace_id, info.span_id) == (
             current["launch_id"],
@@ -821,66 +812,26 @@ class TestResolution:
 
 
 class TestTeamSample:
-    """A team with one handoff, one assign and one send_message, store on.
+    """A team with one handoff and one assign: edges, and the journal's parents.
 
     Also the source of the stored-row sample in the design doc: run with
     ``CAO_DUMP_DATA_FOUNDATION_SAMPLE=1 -s`` to print the rows.
     """
 
     @pytest.mark.asyncio
-    async def test_team_rows(self, replay, monkeypatch):
+    async def test_team_rows(self, replay):
         import json
         import os
 
-        from cli_agent_orchestrator.plugins.builtin import event_log_publisher as pub
-        from cli_agent_orchestrator.plugins.events import (
-            PostCreateTerminalEvent,
-            PostSendMessageEvent,
-        )
-        from cli_agent_orchestrator.services import data_foundation
-        from cli_agent_orchestrator.services.event_log_service import (
-            get_event_log,
-            reset_event_log,
-        )
-
-        monkeypatch.setenv("CAO_EVENT_STORE_ENABLED", "true")
-        monkeypatch.setattr(pub, "agui_surface_enabled", lambda: False)
-        reset_event_log()
-        get_event_log().attach_store()  # what the cao-server lifespan does
-        publisher = pub.EventLogPublisher()
-
-        async def launch(kwargs):
-            terminal = await replay(kwargs)
-            await publisher.on_post_create_terminal(
-                PostCreateTerminalEvent(
-                    terminal_id=terminal.id,
-                    session_id=terminal.session_name,
-                    agent_name="developer",
-                    provider="kiro_cli",
-                )
-            )
-            return terminal
-
-        sup = await launch(
+        sup = await replay(
             {"new_session": True, "spawn_primitive": "operator_launch", "allowed_tools": ["*"]}
         )
-        worker = await launch(
+        worker = await replay(
             {"session_name": sup.session_name, "caller_id": sup.id, "spawn_primitive": "handoff"}
         )
-        helper = await launch(
+        helper = await replay(
             {"session_name": sup.session_name, "caller_id": sup.id, "spawn_primitive": "assign"}
         )
-        await publisher.on_post_send_message(
-            PostSendMessageEvent(
-                sender=helper.id,
-                receiver=sup.id,
-                session_id=sup.session_name,
-                message="never stored",
-                orchestration_type="send_message",
-            )
-        )
-        data_foundation.flush_event_sink()
-
         edges = database.list_spawn_edges()
         assert [(e["terminal_id"], e["primitive"], e["parent_terminal_id"]) for e in edges] == [
             (sup.id, "operator_launch", None),
@@ -888,23 +839,86 @@ class TestTeamSample:
             (helper.id, "assign", sup.id),
         ]
         assert len({e["trace_id"] for e in edges}) == 1
-        with database.SessionLocal() as db:
-            events = db.query(database.EventModel).order_by(database.EventModel.seq).all()
-        assert [e.kind for e in events][-1] != ""
-        assert len(events) == 4
-        assert all("never stored" not in e.detail_json for e in events)
+        events = event_store.read(kinds=["terminal.created"])["events"]
+        assert [e["subject_id"] for e in events] == [sup.id, worker.id, helper.id]
         if os.environ.get("CAO_DUMP_DATA_FOUNDATION_SAMPLE"):
             for e in edges:
                 print("EDGE", json.dumps(e, default=str))
             for ev in events:
-                print(
-                    "EVENT",
-                    json.dumps(
-                        {
-                            c.name: getattr(ev, c.name)
-                            for c in database.EventModel.__table__.columns
-                        },
-                        default=str,
-                    ),
-                )
-        reset_event_log()
+                print("EVENT", json.dumps(ev, default=str))
+
+
+class TestTerminalCreatedParent:
+    """terminal.created (#1658's journal) carries the resolved parent as ``parent``."""
+
+    @pytest.mark.asyncio
+    async def test_cao_launch_with_no_caller_names_its_shell_parent(self, replay):
+        sup = await _supervisor(replay)
+        child = await replay(
+            {
+                "new_session": True,
+                "spawn_primitive": "operator_launch",
+                "launched_from_terminal_id": sup,
+            }
+        )
+        payload = _created_parent(child.id)
+        assert payload["caller_id"] is None
+        edge = _edge_of(child.id)
+        assert payload["parent"] == {
+            "version": 1,
+            "terminal_id": sup,
+            "launch_id": edge["parent_launch_id"],
+            "primitive": "operator_launch",
+            "source": "shell_env",
+        }
+        assert edge["parent_launch_id"] is not None
+
+    @pytest.mark.asyncio
+    async def test_workflow_step_with_no_caller_names_its_run(self, replay, monkeypatch):
+        monkeypatch.setenv("CAO_WORKFLOW_RUN_ID", "run-parent-1")
+        child = await replay({"new_session": True, "spawn_primitive": "workflow_step"})
+        payload = _created_parent(child.id)
+        assert payload["caller_id"] is None
+        edge = _edge_of(child.id)
+        assert payload["parent"] == {
+            "version": 1,
+            "terminal_id": edge["parent_terminal_id"],
+            "launch_id": edge["parent_launch_id"],
+            "primitive": "workflow_step",
+            "source": edge["parent_source"],
+        }
+
+    @pytest.mark.asyncio
+    async def test_a_root_has_a_null_parent_terminal(self, replay):
+        child = await replay({"new_session": True, "spawn_primitive": "operator_launch"})
+        parent = _created_parent(child.id)["parent"]
+        assert (parent["terminal_id"], parent["launch_id"], parent["source"]) == (
+            None,
+            None,
+            "root",
+        )
+
+    def test_the_payload_schema_accepts_parent_and_rejects_unknown_fields(self):
+        from cli_agent_orchestrator.models.event_store import validate_payload
+
+        ok = {
+            "caller_id": None,
+            "parent": {
+                "version": 1,
+                "terminal_id": None,
+                "launch_id": None,
+                "primitive": "operator_launch",
+                "source": "root",
+            },
+        }
+        assert validate_payload("terminal.created", ok) == ok
+        assert validate_payload("terminal.created", {"caller_id": None}) == {"caller_id": None}
+        with pytest.raises(ValueError):
+            validate_payload(
+                "terminal.created",
+                {"caller_id": None, "parent": {**ok["parent"], "extra": 1}},
+            )
+        with pytest.raises(ValueError):
+            validate_payload(
+                "terminal.created", {"caller_id": None, "parent": {**ok["parent"], "version": 2}}
+            )
