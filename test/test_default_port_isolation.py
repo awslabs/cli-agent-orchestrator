@@ -40,20 +40,39 @@ def test_imported_constants_use_isolated_port_in_child(inherited_port):
         text=True,
         check=True,
         env=environment,
+        cwd=Path(__file__).resolve().parents[1],
     )
     assert result.stdout.strip() == "1 127.0.0.1"
 
 
-def test_swallowed_default_port_hit_fails_the_test(tmp_path):
-    probe = tmp_path / "test_swallowed.py"
-    probe.write_text(
-        "import socket\n"
-        "def test_swallowed():\n"
+@pytest.mark.parametrize(
+    "fixture_source",
+    [
+        "",
+        "@pytest.fixture(scope='module')\n"
+        "def swallowed_hit():\n"
         "    try:\n"
         "        with socket.socket(socket.AF_UNIX) as connection:\n"
         "            connection.connect(('127.0.0.1', 9889))\n"
         "    except Exception:\n"
-        "        pass\n"
+        "        pass\n",
+    ],
+)
+def test_swallowed_default_port_hit_fails_the_test(tmp_path, fixture_source):
+    probe = tmp_path / "test_swallowed.py"
+    probe.write_text(
+        "import socket\nimport pytest\n"
+        + fixture_source
+        + ("def test_swallowed(swallowed_hit):\n" if fixture_source else "def test_swallowed():\n")
+        + (
+            "    try:\n"
+            "        with socket.socket(socket.AF_UNIX) as connection:\n"
+            "            connection.connect(('127.0.0.1', 9889))\n"
+            "    except Exception:\n"
+            "        pass\n"
+            if not fixture_source
+            else "    assert swallowed_hit is None\n"
+        )
     )
     environment = os.environ.copy()
     root = str(Path(__file__).resolve().parents[1])
@@ -75,6 +94,7 @@ def test_swallowed_default_port_hit_fails_the_test(tmp_path):
         capture_output=True,
         text=True,
         env=environment,
+        cwd=root,
     )
     assert result.returncode != 0
     assert "Test isolation" in result.stdout

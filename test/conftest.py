@@ -90,16 +90,24 @@ def _block_default_cao_port():
         patch.object(socket.socket, "connect_ex", guarded_connect_ex),
     ):
         yield
+        leftover_hits = _default_cao_port_hits[:]
+        _default_cao_port_hits.clear()
+        if leftover_hits:
+            pytest.fail(
+                "Test isolation: unclaimed default loopback port 9889 hits "
+                f"outside a test or during fixture teardown: {leftover_hits!r}"
+            )
 
 
 @pytest.fixture(autouse=True)
 def _fail_swallowed_default_cao_port_hit(request):
-    del _default_cao_port_hits[:]
     yield
-    if _default_cao_port_hits:
+    hits = _default_cao_port_hits[:]
+    _default_cao_port_hits.clear()
+    if hits:
         pytest.fail(
             f"Test isolation: {request.node.nodeid} attempted default loopback port 9889 "
-            f"at {_default_cao_port_hits!r}"
+            f"during test or fixture setup/teardown at {hits!r}"
         )
 
 
