@@ -65,10 +65,11 @@ With `memory.store_scope_feedback.enabled` on, a successful result also reports
 `reach` (the scope and who can recall it; startup injection selects eligible
 notes, not every stored note). A global write that looks specific to the current
 repository additionally reports a `hint` with a two-call move on one line:
-`memory_forget` in `global`, then `memory_store` in `project`. Use the original
-content and resolved key in the hint. The move is not atomic: keep the original
-content until the project store succeeds and retry if it fails. Bare PR/issue
-numbers alone do not qualify. The hint is advisory and never blocks the write.
+`memory_store` in `project`, then `memory_forget` in `global` only after the store
+succeeds. Use the original content and resolved key in the hint. The move is
+not atomic: if the project store fails, leave the global copy intact and retry.
+Bare PR/issue numbers alone do not qualify. The hint is advisory and never
+blocks the write.
 
 ## Store — save anything worth remembering, immediately
 
