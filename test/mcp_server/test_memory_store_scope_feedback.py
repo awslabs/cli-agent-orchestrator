@@ -88,9 +88,9 @@ def test_global_project_specific_note_suggests_one_line_move(stored, content):
     assert "memory_type='project'" in result["hint"]
     assert "tags='build,testing'" in result["hint"]
     assert "content=original_content" in result["hint"]
-    assert result["hint"].index("memory_forget(key='build-rules', scope='global')") < result[
-        "hint"
-    ].index("memory_store(content=original_content")
+    assert result["hint"].index("memory_store(content=original_content") < result["hint"].index(
+        "memory_forget(key='build-rules', scope='global')"
+    )
 
 
 @pytest.mark.parametrize("content", ["#123", "PR #123", "issue 123"])
@@ -126,7 +126,9 @@ def test_following_hint_moves_note_to_project_without_leaving_global_copy(
     global_result = store(original_content, key=None)
     assert global_result["success"] is True
     hint = global_result["hint"]
-    forget_call, project_call = hint.split("Move it: ", 1)[1].split("; after success, ")
+    project_call, forget_call = hint.split("Move it: ", 1)[1].split("; after success, ")
+    assert project_call.startswith("memory_store(")
+    assert forget_call.startswith("memory_forget(")
 
     def follow(call):
         expression = ast.parse(call, mode="eval").body
@@ -140,11 +142,27 @@ def test_following_hint_moves_note_to_project_without_leaving_global_copy(
         }
         return asyncio.run(getattr(server, expression.func.id)(**arguments))
 
+    failed_store = follow(project_call.replace("memory_type='project'", "memory_type='invalid'"))
+    assert failed_store["success"] is False
+    global_before_move = asyncio.run(
+        server.memory_recall(query=None, scope="global", memory_type=None, limit=10, sort_by=None)
+    )
+    assert len(global_before_move["memories"]) == 1
+
+    project_result = follow(project_call)
+    assert project_result["success"] is True
+    project_before_forget = asyncio.run(
+        server.memory_recall(query=None, scope="project", memory_type=None, limit=10, sort_by=None)
+    )
+    global_before_forget = asyncio.run(
+        server.memory_recall(query=None, scope="global", memory_type=None, limit=10, sort_by=None)
+    )
+    assert len(project_before_forget["memories"]) == 1
+    assert len(global_before_forget["memories"]) == 1
+
     forgotten_result = follow(forget_call)
     assert forgotten_result["success"] is True
     assert forgotten_result["deleted"] is True
-    project_result = follow(project_call)
-    assert project_result["success"] is True
 
     global_memories = asyncio.run(
         server.memory_recall(query=None, scope="global", memory_type=None, limit=10, sort_by=None)

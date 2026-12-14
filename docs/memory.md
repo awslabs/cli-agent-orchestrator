@@ -208,13 +208,14 @@ When `memory.store_scope_feedback.enabled` is `true` (default `false`), the
 successful MCP `memory_store` reply includes a `reach` line such as
 `global: available to agents across projects via recall; eligible for startup injection`.
 If a global note looks tied to the caller's repository, the reply includes a
-non-blocking `hint` with a two-call move on one line: call `memory_forget` for
-the resolved key in `global`, then store the original content with that key in
-`project`. The hint uses the actual key from the reply, including generated
-keys. This move is not atomic: keep the original content until the project store
-succeeds, and retry the store if it fails. The heuristic looks for the current
-repository name or checkout path (including repository-qualified PR/issue
-references); a bare number such as `#123` is insufficient. With the setting off,
+non-blocking `hint` with a two-call move on one line: store the original content
+with the resolved key in `project`, then call `memory_forget` for that key in
+`global` only after the project store succeeds. The hint uses the actual key
+from the reply, including generated keys. This move is not atomic: if the
+project store fails, leave the global copy intact and retry the store. The
+heuristic looks for the current repository name or checkout path (including
+repository-qualified PR/issue references); a bare number such as `#123` is
+insufficient. With the setting off,
 the reply is unchanged.
 
 | Scope | Storage location | scope_id | Use when |

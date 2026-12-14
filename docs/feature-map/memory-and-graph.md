@@ -52,9 +52,9 @@ before delegating; it defaults to `false` and does not grant memory write tools.
 
 In an isolated test home, set `memory.store_scope_feedback.enabled=true` and
 store a synthetic global note naming the current repository with `memory_store`.
-Verify `reach` describes recall across projects and `hint` suggests forgetting
-the global note, then storing it in `project` with the resolved key;
-repeat with the setting off and verify both fields are absent. The targeted
+Verify `reach` describes recall across projects and `hint` suggests storing
+in `project` with the resolved key, then forgetting the global copy only after
+success; repeat with the setting off and verify both fields are absent. The targeted
 `test/mcp_server/test_memory_store_scope_feedback.py` performs this drive without
 touching the live memory store.
 

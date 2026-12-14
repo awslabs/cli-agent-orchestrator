@@ -63,8 +63,8 @@ def store_scope_feedback(
     if scope == "global" and _looks_project_specific(content, terminal_context):
         feedback["hint"] = (
             "This looks specific to the current project. Move it: "
-            f"memory_forget(key={key!r}, scope='global'); after success, "
             f"memory_store(content=original_content, scope='project', key={key!r}, "
-            f"memory_type={memory_type!r}, tags={tags!r})"
+            f"memory_type={memory_type!r}, tags={tags!r}); after success, "
+            f"memory_forget(key={key!r}, scope='global')"
         )
     return feedback
