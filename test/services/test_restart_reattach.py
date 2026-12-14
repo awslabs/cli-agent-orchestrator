@@ -1149,6 +1149,34 @@ class TestOnDemandReattach:
             ts.reattach_terminal("term-1", adopt=True)
         assert self.events == []
 
+    def test_backend_without_adopt_support_is_a_reattach_error(self, monkeypatch):
+        from cli_agent_orchestrator.backends.base import TerminalBackend
+
+        backend = _identity_backend(TerminalCleanupOutcome.UNKNOWN)
+        # A backend that keeps the base default: adoption is not implemented.
+        backend.adopt_terminal_window.side_effect = (
+            lambda *args: TerminalBackend.adopt_terminal_window(backend, *args)
+        )
+        monkeypatch.setattr(ts, "get_backend", lambda: backend)
+
+        with pytest.raises(ts.TerminalReattachError, match="cannot adopt a terminal window"):
+            ts.reattach_terminal("term-1", adopt=True)
+        assert self.events == []
+
+    def test_row_without_tmux_coordinates_is_refused(self, monkeypatch):
+        backend = _identity_backend()
+        monkeypatch.setattr(ts, "get_backend", lambda: backend)
+        monkeypatch.setattr(
+            ts,
+            "list_all_terminals",
+            lambda: [{"id": "term-1", "tmux_session": "cao-s", "tmux_window": None}],
+        )
+
+        with pytest.raises(ts.TerminalReattachError, match="no tmux session/window recorded"):
+            ts.reattach_terminal("term-1", adopt=True)
+        backend.cleanup_terminal_exact.assert_not_called()
+        assert self.events == []
+
     def test_adopted_window_that_still_fails_identity_is_not_attached(self, monkeypatch):
         backend = _identity_backend(TerminalCleanupOutcome.UNKNOWN, TerminalCleanupOutcome.UNKNOWN)
         monkeypatch.setattr(ts, "get_backend", lambda: backend)
@@ -1299,6 +1327,19 @@ class TestRealTmuxAdoptAndReattach:
                 client.adopt_terminal_window("term-other", sess, "win1")
             with pytest.raises(ValueError, match="exactly one window"):
                 client.adopt_terminal_window("term-other", sess, "missing")
+            with pytest.raises(ValueError, match="no terminal id to stamp"):
+                client.adopt_terminal_window("", sess, "other")
+            with pytest.raises(ValueError, match="not found"):
+                client.adopt_terminal_window("term-other", "no-such-session", "other")
+            # An unstamped window whose pane carries another terminal's id.
+            subprocess.run(tmux + ["new-window", "-d", "-t", sess, "-n", "panewin"], check=True)
+            subprocess.run(
+                tmux
+                + ["set-option", "-p", "-t", f"{sess}:panewin", "@cao_terminal_id", "term-pane"],
+                check=True,
+            )
+            with pytest.raises(ValueError, match="a pane of 'panewin' already carries"):
+                client.adopt_terminal_window("term-other", sess, "panewin")
         finally:
             fresh_fifo.stop_reader(tid)
             subprocess.run(tmux + ["kill-server"], capture_output=True)
