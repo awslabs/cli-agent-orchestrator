@@ -134,6 +134,41 @@ def test_restart_before_first_terminal_compares_digest_and_refuses_drift(
     )
 
 
+def test_restart_with_memory_off_withholds_block_without_freezing_it(
+    journalled_run, monkeypatch, tmp_path
+):
+    from cli_agent_orchestrator.services import memory_gateway, settings_service
+
+    enabled = [False]
+    monkeypatch.setattr(settings_service, "is_memory_enabled", lambda: enabled[0])
+    context = Mock(side_effect=lambda root: "changed" if enabled[0] else "")
+    monkeypatch.setattr(memory_gateway, "memory_context_for_run", context)
+    with workflow_journal._connect() as connection:
+        connection.execute(
+            "UPDATE workflow_run SET memory_digest = ?, spec_snapshot = ? WHERE run_id = ?",
+            (
+                frozen_run_memory.digest("original"),
+                json.dumps({"working_directory": str(tmp_path)}),
+                journalled_run,
+            ),
+        )
+    frozen_run_memory.clear_admission(journalled_run)
+    before = workflow_journal.get_run(journalled_run).manifest_json
+
+    frozen_run_memory.check_before_create(journalled_run)
+    assert frozen_run_memory.frozen_memory_for(journalled_run, "first") == ""
+    assert workflow_journal.get_run(journalled_run).manifest_json == before
+    assert execution_manifest.parse(before).memory.source == ""
+    assert journalled_run not in frozen_run_memory._admission_blocks
+    context.assert_not_called()
+
+    enabled[0] = True
+    with pytest.raises(frozen_run_memory.MemoryChangedError, match="memory.*changed"):
+        frozen_run_memory.check_before_create(journalled_run)
+    context.assert_called_once_with(str(tmp_path))
+    assert workflow_journal.get_run(journalled_run).manifest_json == before
+
+
 def test_admission_resolver_uses_only_root_project_and_global(monkeypatch, tmp_path):
     from cli_agent_orchestrator.services import memory_gateway
 

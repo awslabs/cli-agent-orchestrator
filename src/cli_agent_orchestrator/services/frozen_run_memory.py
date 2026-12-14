@@ -63,6 +63,10 @@ def check_before_create(run_id: Optional[str]) -> None:
         )
     if envelope.memory.source or run_id in _admission_blocks:
         return
+    from cli_agent_orchestrator.services.settings_service import is_memory_enabled
+
+    if not is_memory_enabled():
+        return
     try:
         root = json.loads(row.spec_snapshot)["working_directory"]
         from cli_agent_orchestrator.services.memory_gateway import memory_context_for_run
