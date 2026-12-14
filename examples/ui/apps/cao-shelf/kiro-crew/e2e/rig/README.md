@@ -19,7 +19,7 @@ override with `SHELF_CAO_VENV`).
 ## One command
 
 ```bash
-cd examples/showcases/kiro-crew-cao-shelf
+cd examples/ui/apps/cao-shelf/kiro-crew
 e2e/rig/harness.sh up [--day busy|quiet] [--no-seed] [--no-app]   # gateway + scratch CAO + seed + install the App
 e2e/rig/kiro_crew.sh token                                       # login URL for the isolated dashboard (a secret)
 e2e/rig/harness.sh status
@@ -180,7 +180,7 @@ action and the App never does it.
 ## Installing into your REAL Kiro Crew (documented, not run by anything here)
 
 ```bash
-cd examples/showcases/kiro-crew-cao-shelf
+cd examples/ui/apps/cao-shelf/kiro-crew
 ./install.sh --trust-app        # recommended: trusts only this App; or make real-install REAL_KIROCREW=yes
 ./install.sh --trust-all        # shortcut: trusts every third-party App
 ./install.sh --uninstall        # remove (app data kept; add --purge-data to delete it)

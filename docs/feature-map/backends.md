@@ -116,6 +116,9 @@ hello app map
 {"hidden_finished":0,"terminals":[{"name":"cao-<id>",…}]}
 ```
 
+With `--terminal <terminal-id> --json`, read the selected terminal from the
+`terminal` key. The default session status uses the `conductor` key.
+
 Stop only the scratch core with `HC_SESSION=<scratch-session> hc server stop`.
 See [herdr-app.md](../herdr-app.md#enable-it) and its
 [dedicated CAO window](../herdr-app.md#a-dedicated-cao-window).

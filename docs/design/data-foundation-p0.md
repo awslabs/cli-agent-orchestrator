@@ -382,7 +382,7 @@ Tests:
 What crosses nodes today:
 - Remote handoff/assign deliberately send no `caller_id` or `session_name`, only `caller_ceiling` (`utils/orchestration.py:2413-2429`).
 - The parent reaches the worker node only as `CAO_CALLBACK_URL` / `CAO_CALLBACK_TERMINAL_ID` session env (`utils/orchestration.py:326-332`, `constants.py:539-545`). That env is process-local and lost on restart (`terminal_service.py:6238-6257`).
-- The EKS broker (`examples/cao-clusters/kubernetes/eks/broker.py`):
+- The EKS broker ([`examples/deploy/eks/broker.py`](../../examples/deploy/eks/broker.py)):
   - keeps leases in memory (`:1274-1288`);
   - records the parent as the pod annotation `cao.aws/callback-terminal-id` (`:225, 471`);
   - rewrites `sender_id` to the worker id on callbacks (`:1112-1130`).

@@ -43,6 +43,7 @@ jobs:
       transport: ${{ steps.paths.outputs.transport }}
       factory: ${{ steps.paths.outputs.factory }}
       docs: ${{ steps.paths.outputs.docs }}
+      hermes_shelf: ${{ steps.paths.outputs.hermes_shelf }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -140,7 +141,10 @@ jobs:
           fi
           # CI intentionally includes integration-marked tests except for the Kiro
           # provider test, which requires an authenticated external CLI.
+          # examples/ui/apps/cao-shelf/hermes/tests also exercises the shared cao_shelf
+          # backend (examples/ui/apps/cao-shelf/kiro-crew/backend) through the Hermes routes.
           uv run pytest test/ examples/basics/workflow/tests/ examples/basics/skills/tests/ examples/deploy/ec2/tests/ \
+            examples/ui/apps/cao-shelf/hermes/tests/ \
             --ignore=test/providers/test_kiro_cli_integration.py \
             --ignore=test/e2e \
             -m "not e2e" \
@@ -327,6 +331,34 @@ jobs:
       - name: Type check and test
         run: bun run check
         working-directory: examples/showcases/aidlc-portfolio
+
+  hermes-cao-shelf-page:
+    needs: changed-paths
+    if: ${{ needs.changed-paths.outputs.hermes_shelf == 'true' }}
+    name: Hermes CAO Shelf page
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "22"
+
+      - name: Install dependencies
+        run: npm ci --ignore-scripts --no-audit --no-fund
+        working-directory: examples/ui/apps/cao-shelf/hermes/tests/page
+
+      # Renders desktop/plugin.js in jsdom against a scripted plugin API.
+      - name: Test the page
+        run: npm test
+        working-directory: examples/ui/apps/cao-shelf/hermes/tests/page
 
   cao-mcp-apps:
     name: CAO MCP Apps
@@ -1691,6 +1723,7 @@ jobs:
       - robotics-transport
       - robotics-factory
       - docs-build
+      - hermes-cao-shelf-page
     permissions: {}
     env:
       NEEDS_JSON: ${{ toJSON(needs) }}
@@ -1716,6 +1749,7 @@ jobs:
               "robotics-transport": "transport",
               "robotics-factory": "factory",
               "docs-build": "docs",
+              "hermes-cao-shelf-page": "hermes_shelf",
           }
           failures = []
           for job_id, outcome in needs.items():
