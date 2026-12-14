@@ -1,7 +1,8 @@
-"""A caller-supplied ``run_id`` must stay one path segment under ``/workflows/runs/``.
+"""An agent-supplied id must stay one path segment under its route prefix.
 
-The workflow tools build ``{API_BASE_URL}/workflows/runs/{run_id}/...`` from the id the
-agent passes in. Left raw, ``..`` and ``?`` change which cao-server route is called.
+The workflow tools build ``{API_BASE_URL}/workflows/runs/{run_id}/...`` and ``load_skill``
+builds ``{API_BASE_URL}/skills/{name}`` from a value the agent passes in. Left raw, ``..``
+and ``?`` change which cao-server route is called.
 """
 
 import asyncio
@@ -69,4 +70,28 @@ def test_run_id_cannot_leave_the_runs_prefix(method, tool, run_id):
 
 
 def test_plain_run_id_is_unchanged():
-    assert mcp._run_id_segment("run-123_abc") == "run-123_abc"
+    assert mcp._path_segment("run-123_abc") == "run-123_abc"
+
+
+@pytest.mark.parametrize("name", HOSTILE_IDS)
+def test_load_skill_name_cannot_leave_the_skills_prefix(name):
+    urls = []
+
+    def fake(url, *args, **kwargs):
+        urls.append(requests.Request("GET", url).prepare().url)
+        resp = MagicMock(spec=requests.Response)
+        resp.status_code = 404
+        resp.raise_for_status.side_effect = requests.HTTPError("404", response=resp)
+        resp.json.return_value = {"detail": "Not Found"}
+        resp.text = "Not Found"
+        return resp
+
+    with patch.object(mcp.requests, "get", side_effect=fake):
+        asyncio.run(mcp.load_skill(name=name))
+
+    assert len(urls) == 1
+    parts = urlsplit(urls[0])
+    assert parts.path.startswith("/skills/"), urls[0]
+    assert parts.query == "", urls[0]
+    assert ".." not in parts.path.split("/"), urls[0]
+    assert "." not in parts.path.split("/"), urls[0]

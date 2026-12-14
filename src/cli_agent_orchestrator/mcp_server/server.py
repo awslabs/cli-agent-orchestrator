@@ -79,15 +79,15 @@ from cli_agent_orchestrator.utils.workflow_events import parse_sse_frames
 logger = logging.getLogger(__name__)
 
 
-def _run_id_segment(run_id: str) -> str:
-    """Encode a caller-supplied run id as exactly one URL path segment.
+def _path_segment(value: str) -> str:
+    """Encode an agent-supplied value as exactly one URL path segment.
 
-    An unencoded id such as ``../../terminals/x`` is resolved by ``requests`` and
-    leaves the ``/workflows/runs/`` prefix. ``quote`` covers ``/``, ``?`` and ``#``;
-    ``.`` and ``..`` pass through it unchanged and ``requests`` decodes ``%2E``
-    back to ``.``, so those two are double-encoded to stay an (unknown) id.
+    An unencoded value such as ``../../terminals/x`` is resolved by ``requests`` and
+    leaves the intended route prefix. ``quote`` covers ``/``, ``?`` and ``#``; ``.``
+    and ``..`` pass through it unchanged and ``requests`` decodes ``%2E`` back to
+    ``.``, so those two are double-encoded to stay an (unknown) id.
     """
-    encoded = quote(run_id, safe="")
+    encoded = quote(value, safe="")
     return encoded.replace(".", "%252E") if encoded in {".", ".."} else encoded
 
 
@@ -253,7 +253,7 @@ def _load_skill_impl(name: str) -> Union[str, Dict[str, Any]]:
     """Fetch a skill body from cao-server and return content or a structured error."""
     try:
         response = requests.get(
-            f"{API_BASE_URL}/skills/{name}",
+            f"{API_BASE_URL}/skills/{_path_segment(name)}",
             headers=mcp_utils._auth_headers() or None,
             timeout=_mcp_timeout(),
         )
@@ -2955,7 +2955,7 @@ async def workflow_resume(
         resume_body: Dict[str, Any] = {"decisions": dict(supplied)} if supplied else {}
         _attach_workflow_caller(resume_body)
         response = requests.post(
-            f"{API_BASE_URL}/workflows/runs/{_run_id_segment(run_id)}/resume",
+            f"{API_BASE_URL}/workflows/runs/{_path_segment(run_id)}/resume",
             json=resume_body or None,
             headers=mcp_utils._auth_headers() or None,
             timeout=WORKFLOW_RUN_REQUEST_TIMEOUT,
@@ -2995,7 +2995,7 @@ async def workflow_cancel(
 
     try:
         response = requests.post(
-            f"{API_BASE_URL}/workflows/runs/{_run_id_segment(run_id)}/cancel",
+            f"{API_BASE_URL}/workflows/runs/{_path_segment(run_id)}/cancel",
             headers=mcp_utils._auth_headers() or None,
             timeout=_mcp_timeout(),
         )
@@ -3143,7 +3143,7 @@ async def workflow_plan_approval(
     """
     try:
         response = requests.get(
-            f"{API_BASE_URL}/workflows/runs/{_run_id_segment(run_id)}/plan",
+            f"{API_BASE_URL}/workflows/runs/{_path_segment(run_id)}/plan",
             headers=mcp_utils._auth_headers() or None,
             timeout=_mcp_timeout(),
         )
@@ -3180,7 +3180,7 @@ async def workflow_status(
     """
     try:
         response = requests.get(
-            f"{API_BASE_URL}/workflows/runs/{_run_id_segment(run_id)}",
+            f"{API_BASE_URL}/workflows/runs/{_path_segment(run_id)}",
             headers=mcp_utils._auth_headers() or None,
             timeout=_mcp_timeout(),
         )
@@ -3232,7 +3232,7 @@ async def workflow_result(
     """
     try:
         response = requests.get(
-            f"{API_BASE_URL}/workflows/runs/{_run_id_segment(run_id)}/result",
+            f"{API_BASE_URL}/workflows/runs/{_path_segment(run_id)}/result",
             headers=mcp_utils._auth_headers() or None,
             timeout=_mcp_timeout(),
         )
@@ -3304,7 +3304,7 @@ async def workflow_wait(
     while True:
         try:
             response = requests.get(
-                f"{API_BASE_URL}/workflows/runs/{_run_id_segment(run_id)}",
+                f"{API_BASE_URL}/workflows/runs/{_path_segment(run_id)}",
                 headers=mcp_utils._auth_headers() or None,
                 timeout=_mcp_timeout(),
             )
@@ -3331,7 +3331,7 @@ async def workflow_wait(
     # Terminal — fetch the retained result for the full envelope (MR-2).
     try:
         result_response = requests.get(
-            f"{API_BASE_URL}/workflows/runs/{_run_id_segment(run_id)}/result",
+            f"{API_BASE_URL}/workflows/runs/{_path_segment(run_id)}/result",
             headers=mcp_utils._auth_headers() or None,
             timeout=_mcp_timeout(),
         )
@@ -3373,7 +3373,7 @@ def _classify_events_404(run_id: str, detail: str) -> tuple:
     """
     try:
         probe = requests.get(
-            f"{API_BASE_URL}/workflows/runs/{_run_id_segment(run_id)}",
+            f"{API_BASE_URL}/workflows/runs/{_path_segment(run_id)}",
             headers=mcp_utils._auth_headers() or None,
             timeout=_mcp_timeout(),
         )
@@ -3461,7 +3461,7 @@ async def workflow_events(
 
     try:
         response = requests.get(
-            f"{API_BASE_URL}/workflows/runs/{_run_id_segment(run_id)}/events",
+            f"{API_BASE_URL}/workflows/runs/{_path_segment(run_id)}/events",
             params=params,
             headers=headers,
             stream=True,
