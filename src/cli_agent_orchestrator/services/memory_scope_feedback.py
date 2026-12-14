@@ -12,10 +12,8 @@ AUDIENCES = {
     "project": "agents in this project via recall; eligible for startup injection",
     "session": "agents in this session via recall; eligible for startup injection",
     "agent": "agents with this profile via recall; not ordinarily auto-injected",
-    "federated": "agents across projects on this machine via recall; not auto-injected",
+    "federated": "regular agents across projects on this machine via recall; not auto-injected",
 }
-
-_ISSUE_REFERENCE = re.compile(r"\b(?:PR|issue|pull request)\s*#?\d+\b", re.IGNORECASE)
 
 
 def _looks_project_specific(content: str, terminal_context: Optional[dict]) -> bool:
@@ -41,9 +39,11 @@ def _looks_project_specific(content: str, terminal_context: Optional[dict]) -> b
     else:
         repo = Path(checkout).name
 
-    if len(repo) >= 4 and re.search(r"(?<![\w])" + re.escape(repo) + r"(?![\w])", content, re.I):
+    if len(repo) >= 4 and re.search(
+        r"(?<![\w.-])" + re.escape(repo) + r"(?![\w.-])", content, re.I
+    ):
         return True
-    return bool(_ISSUE_REFERENCE.search(content))
+    return False
 
 
 def store_scope_feedback(
@@ -63,8 +63,8 @@ def store_scope_feedback(
     if scope == "global" and _looks_project_specific(content, terminal_context):
         feedback["hint"] = (
             "This looks specific to the current project. Move it: "
+            f"memory_forget(key={key!r}, scope='global'); after success, "
             f"memory_store(content=original_content, scope='project', key={key!r}, "
-            f"memory_type={memory_type!r}, tags={tags!r}); "
-            f"after success, memory_forget(key={key!r}, scope='global')"
+            f"memory_type={memory_type!r}, tags={tags!r})"
         )
     return feedback

@@ -2007,9 +2007,9 @@ async def memory_store(
     Choose scope by who can recall the note: global is for facts true across
     projects (preferences, standing rules, machine facts); project (the default)
     is for one repository. Session is for this session, agent for this agent
-    profile, and federated for non-secret lessons recallable across projects on
-    this machine (not auto-injected). Startup injection selects eligible notes
-    from session, project and global; it does not show every stored note.
+    profile, and federated for non-secret lessons ordinary agents can recall
+    across projects on this machine (not auto-injected). Startup injection selects
+    eligible notes from session, project and global; it does not show every stored note.
     """
     from cli_agent_orchestrator.services.memory_gateway import remote_memory_url, store_memory
     from cli_agent_orchestrator.services.memory_service import MemoryService

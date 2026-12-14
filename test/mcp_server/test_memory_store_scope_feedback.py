@@ -58,7 +58,10 @@ def store(content, *, scope="global", key="note", memory_type="project", tags=No
         ("project", "agents in this project via recall; eligible for startup injection"),
         ("session", "agents in this session via recall; eligible for startup injection"),
         ("agent", "agents with this profile via recall; not ordinarily auto-injected"),
-        ("federated", "agents across projects on this machine via recall; not auto-injected"),
+        (
+            "federated",
+            "regular agents across projects on this machine via recall; not auto-injected",
+        ),
     ],
 )
 def test_reach_for_every_scope(stored, scope, audience):
@@ -71,7 +74,7 @@ def test_reach_for_every_scope(stored, scope, audience):
     "content",
     [
         "widgets-api requires a release smoke test.",
-        "PR #142 changes how our endpoints work.",
+        "widgets-api PR #142 changes how our endpoints work.",
         "The files in {cwd}/src need a lint pass.",
     ],
 )
@@ -85,7 +88,26 @@ def test_global_project_specific_note_suggests_one_line_move(stored, content):
     assert "memory_type='project'" in result["hint"]
     assert "tags='build,testing'" in result["hint"]
     assert "content=original_content" in result["hint"]
-    assert "; after success, memory_forget(key='build-rules', scope='global')" in result["hint"]
+    assert result["hint"].index("memory_forget(key='build-rules', scope='global')") < result[
+        "hint"
+    ].index("memory_store(content=original_content")
+
+
+@pytest.mark.parametrize("content", ["#123", "PR #123", "issue 123"])
+def test_unqualified_number_does_not_suggest_a_move(stored, content):
+    assert "hint" not in store(content)
+
+
+@pytest.mark.parametrize(
+    "content",
+    ["org/widgets-api#123", "https://github.com/org/widgets-api/issues/123"],
+)
+def test_repository_qualified_number_suggests_a_move(stored, content):
+    assert "memory_forget(key='note', scope='global')" in store(content)["hint"]
+
+
+def test_other_repository_number_does_not_suggest_a_move(stored):
+    assert "hint" not in store("https://github.com/org/widgets-api-fork/issues/123")
 
 
 def test_following_hint_moves_note_to_project_without_leaving_global_copy(
@@ -104,7 +126,7 @@ def test_following_hint_moves_note_to_project_without_leaving_global_copy(
     global_result = store(original_content, key=None)
     assert global_result["success"] is True
     hint = global_result["hint"]
-    project_call, forget_call = hint.split("Move it: ", 1)[1].split("; after success, ")
+    forget_call, project_call = hint.split("Move it: ", 1)[1].split("; after success, ")
 
     def follow(call):
         expression = ast.parse(call, mode="eval").body
@@ -118,11 +140,11 @@ def test_following_hint_moves_note_to_project_without_leaving_global_copy(
         }
         return asyncio.run(getattr(server, expression.func.id)(**arguments))
 
-    project_result = follow(project_call)
-    assert project_result["success"] is True
     forgotten_result = follow(forget_call)
     assert forgotten_result["success"] is True
     assert forgotten_result["deleted"] is True
+    project_result = follow(project_call)
+    assert project_result["success"] is True
 
     global_memories = asyncio.run(
         server.memory_recall(query=None, scope="global", memory_type=None, limit=10, sort_by=None)
