@@ -86,6 +86,48 @@ class TestPrecedence:
         monkeypatch.setenv("CAO_MEMORY_SUPERSEDE_AUTO", "")
         assert ConfigService.get("memory.supersede.auto") is True
 
+    def test_entities_enabled_round_trip_and_refuses_invalid_value(self):
+        assert ConfigService.get("memory.entities.enabled") is False
+        ConfigService.set("memory.entities.enabled", True)
+        assert ConfigService.get("memory.entities.enabled") is True
+        assert settings_service.get_memory_settings()["entities"]["enabled"] is True
+        with pytest.raises(ValueError):
+            ConfigService.set("memory.entities.enabled", "yes")
+        assert ConfigService.get("memory.entities.enabled") is True
+
+    @pytest.mark.parametrize(
+        "env_value,expected",
+        [("1", True), ("off", False), ("", True), ("garbage", False)],
+    )
+    def test_entities_env_override_in_memory_settings(
+        self, _isolated_settings, monkeypatch, env_value, expected
+    ):
+        _isolated_settings["settings"].write_text(
+            json.dumps({"memory": {"entities": {"enabled": True}}})
+        )
+        monkeypatch.setenv("CAO_MEMORY_ENTITIES_ENABLED", env_value)
+        assert settings_service.get_memory_settings()["entities"]["enabled"] is expected
+
+    def test_entities_get_coerces_hand_edited_non_boolean(self, _isolated_settings):
+        _isolated_settings["settings"].write_text(
+            json.dumps({"memory": {"entities": {"enabled": 1}}})
+        )
+        assert ConfigService.get("memory.entities.enabled") is False
+        assert settings_service.get_memory_settings()["entities"]["enabled"] == 1
+
+    def test_typed_config_reflects_entities_settings(self, _isolated_settings):
+        _isolated_settings["settings"].write_text(
+            json.dumps({"memory": {"entities": {"enabled": True, "aliases": {"host:a": "host:b"}}}})
+        )
+        assert ConfigService.get_config().memory.entities == {
+            "enabled": True,
+            "aliases": {"host:a": "host:b"},
+        }
+        _isolated_settings["settings"].write_text(
+            json.dumps({"memory": {"entities": {"enabled": 1}}})
+        )
+        assert ConfigService.get_config().memory.entities["enabled"] is False
+
     def test_supersede_env_matches_runtime_for_on_and_whitespace(
         self, _isolated_settings, monkeypatch
     ):
