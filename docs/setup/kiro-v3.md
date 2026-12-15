@@ -205,15 +205,19 @@ and a 3.1.0 stand-in exercised the opt-in through preflight, with the real
 
 ## 5. Install and check the restricted profile
 
-Before backing up or installing, check the `SOURCE` CAO lists for `reviewer`:
+Before backing up or installing, use the `SOURCE` CAO lists for `reviewer` as
+a discovery hint:
 
 ```bash
 cao profile list | awk '$1 == "reviewer" { print $1, $2 }'
 ```
 
-- `reviewer built-in` or `reviewer local` uses the name install. For `local`,
-  confirm that `agent-store/reviewer.md` in the CAO home from step 1 is a
-  regular file without a symlink.
+- `reviewer built-in` uses the name install. For `reviewer local`, use the
+  name install only if `agent-store/reviewer.md` in the CAO home from step 1
+  is a regular file without a symlink. An empty `agent-store/reviewer/`
+  directory can also produce `reviewer local`. If the flat file is missing
+  or fails that check, have the operator independently confirm the intended
+  `reviewer.md` and use the explicit file import below.
 - `reviewer custom` means a profile from an extra directory. Use
   `cao config get agents.extra_dirs` locally to find the configured directories.
   For an extra or provider directory, use the explicit file import below.
