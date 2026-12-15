@@ -586,18 +586,22 @@ import os
 import sys
 
 path, inode, baseline, queued, terminal = sys.argv[1:]
+baseline, queued = int(baseline), int(queued)
 trigger = f"Delivery trigger (herdr-event) for terminal {terminal}"
 delivery = f"Delivered 1 message(s) to terminal {terminal} (trigger: "
 event = wait = None
 with open(path, "rb") as log:
     info = os.fstat(log.fileno())
-    if info.st_ino != int(inode) or not 0 <= int(baseline) <= int(queued) <= info.st_size:
+    if info.st_ino != int(inode) or not 0 <= baseline <= queued <= info.st_size:
         sys.exit("Log changed. Capture a fresh window and use a new marker.")
-    log.seek(int(queued))
-    for line in log:
-        line = line.decode(errors="replace").rstrip()
+    log.seek(baseline)
+    while raw := log.readline():
+        start = log.tell() - len(raw)
+        line = raw.decode(errors="replace").rstrip()
         if f"Delivery trigger (settled-sweep) for terminal {terminal}" in line:
             sys.exit("A subscription sweep intervened before delivery.")
+        if start < queued:
+            continue
         if trigger in line:
             event, wait = line, None
         elif event and any(
