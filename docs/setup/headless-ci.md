@@ -30,11 +30,9 @@ run one agent and pass its result to the runner.
 
 - Use Bash on Linux, an Ubuntu Actions runner, and a checkout of this repository.
   The local run needs CAO, tmux, curl and Python 3 on `PATH`.
-- Use a disposable local HOME, a private tmux socket directory and a free local
-  port agreed with the user. Run the local steps in the same shell from the
-  repository root. Use the [installation guide](install.md) for CAO and tmux.
-  For an existing server, use [the shared server checks](snippets.md#find-the-servers-python)
-  to identify it before making changes.
+- Agree on an unused loopback port for the local run. Step 1 opens a private
+  shell from the repository root. Use that shell through Undo. Use the
+  [installation guide](install.md) for CAO and tmux.
 - The script uses `--yolo`. This removes CAO's tool restrictions and skips the
   launch confirmation. Provider-specific limits can still apply. For example,
   Kiro CLI takes its available tools from the installed agent. Get the user's
@@ -66,12 +64,28 @@ run one agent and pass its result to the runner.
 
 ## 1. Probe the local runner
 
-In the agreed disposable shell, set `CAO_API_PORT` to the chosen free port before
-running these checks.
+From the repository root, replace the port placeholder and open a clean Bash
+shell. The new shell gets its own HOME, CAO home and tmux socket directory.
+`env -i` clears inherited variables such as `TMUX` and takes the new
+`CAO_HOME_DIR` from the command. Run the remaining local commands inside this
+shell.
+
+```bash
+ci_port='<agreed unused port>'
+ci_dir=$(mktemp -d /tmp/cao-ci.XXXXXX) &&
+mkdir -m 700 "$ci_dir/home" "$ci_dir/cao" "$ci_dir/tmux" &&
+env -i HOME="$ci_dir/home" PATH="$PATH" USER="$(id -un)" SHELL="$(command -v bash)" \
+  TERM="${TERM:-xterm}" LANG="${LANG:-C}" CAO_HOME_DIR="$ci_dir/cao" \
+  TMUX_TMPDIR="$ci_dir/tmux" CAO_API_HOST=127.0.0.1 CAO_API_PORT="$ci_port" \
+  ci_dir="$ci_dir" bash --noprofile --norc
+```
+
+Verify the port is still free before doing any CAO work. Stop if the bind fails.
 
 ```bash
 command -v cao
-command -v cao-server tmux curl python3
+command -v cao-server tmux curl python3 realpath
+python3 -c 'import os, socket; listener = socket.socket(); listener.bind(("127.0.0.1", int(os.environ["CAO_API_PORT"])))'
 tmux -V
 cao --version
 cao launch --help
@@ -84,8 +98,8 @@ test -x examples/basics/headless-ci/run.sh
 test -x test/providers/fixtures/bin/mock_cli
 ```
 
-**What you should see:** five executable paths, tmux 3.3 or later, and
-`cao, version <version>`.
+**What you should see:** six executable paths, a successful port check with
+no output, tmux 3.3 or later, and `cao, version <version>`.
 Each help command exits 0. Launch lists `--headless`, `--async`,
 `--session-name` and `--yolo`. Session status lists `--workers` and `--json`,
 session list lists `--json`, and shutdown lists `--session`. The server lists
@@ -93,19 +107,25 @@ session list lists `--json`, and shutdown lists `--session`. The server lists
 
 ## 2. Start the private server
 
-With the user's OK, create a scratch directory and start CAO. Put the fixture
-on `PATH` before starting the server so its tmux panes can find it. The loop
-checks readiness as in the example's Actions snippet.
+With the user's OK, start CAO in the private shell. Put the fixture on `PATH`
+first so its tmux panes can find it. The readiness loop follows the
+[example's revised Actions snippet](#6-the-user-publishes-and-runs-the-mock-workflow).
 
 ```bash
-: "${CAO_API_PORT:?Set CAO_API_PORT to the agreed free port}"
-ci_dir=$(mktemp -d /tmp/cao-ci.XXXXXX)
-export TMUX_TMPDIR="$ci_dir"
 export PATH="$PWD/test/providers/fixtures/bin:$PATH"
 command -v mock_cli
 CAO_MOCK_CLI_SCRIPTED_PROMPTS=1 cao-server --terminal tmux >"$ci_dir/server.log" 2>&1 &
 server_pid=$!
-trap 'kill "$server_pid" 2>/dev/null || true; wait "$server_pid" 2>/dev/null || true' EXIT
+ci_server_running() {
+  jobs -pr | grep -Fxq "$server_pid"
+}
+stop_ci_server() {
+  if ci_server_running; then
+    kill "$server_pid" 2>/dev/null || true
+  fi
+  wait "$server_pid" 2>/dev/null || true
+}
+trap stop_ci_server EXIT
 for attempt in {1..30}; do
   if curl --fail --silent --max-time 1 "http://127.0.0.1:${CAO_API_PORT}/health" >/dev/null; then
     break
@@ -208,13 +228,21 @@ prints `Session created: cao-ci-status` and `HEADLESS_CI_JSON_OK`. Its JSON has
 
 ## 5. The user optionally configures a real provider
 
-> **User step.** Skip this step for the mock workflow. For a separate Claude
-> Code workflow, install `claude` on the runner and follow the
-> [provider setup guide](providers.md#claude-code-claude_code). In GitHub, open
-> **Settings → Secrets and variables → Actions → New repository secret**.
-> Name it `ANTHROPIC_API_KEY` and enter the value yourself. Set
-> `provider: claude_code` in the copy of `ci_developer.md`. Add this mapping
-> to the step that starts `cao-server` and invokes the sample:
+> **User step.** Skip this step for the mock workflow. Run the credentialed
+> workflow only on reviewed, trusted code and refs. Keep provider secrets out
+> of any job that executes untrusted pull request code, including a
+> `pull_request_target` job that checks out that code. The sample uses
+> `--yolo`, which gives the agent unrestricted CAO tool access in the job.
+>
+> For a separate Claude Code workflow, install `claude` on the runner and
+> follow the [provider setup guide](providers.md#claude-code-claude_code).
+> In GitHub, open **Settings → Secrets and variables → Actions** and check
+> the repository's secret names for `ANTHROPIC_API_KEY`. If it already exists,
+> stop this step and leave it in place. Otherwise select **New repository
+> secret**, name it `ANTHROPIC_API_KEY`, and enter the value yourself. Keep a
+> record of the name you created for Undo. Set `provider: claude_code` in the
+> copy of `ci_developer.md`. Add this mapping to the step that starts
+> `cao-server` and invokes the sample:
 >
 > ```yaml
 > env:
@@ -227,15 +255,21 @@ The mock workflow below uses no secret.
 
 ## 6. The user publishes and runs the mock workflow
 
-> **User step.** This hosted check is pending until you run it. On your review
-> branch, save the workflow below as `.github/workflows/cao-headless-ci.yml`.
-> Review and publish it through the repository's usual process. Once it is on
-> the default branch, open **Actions → CAO headless CI → Run workflow**.
+> **User step.** This hosted check is pending until you run it. Check for
+> `.github/workflows/cao-headless-ci.yml` on your review branch, in your
+> working tree, and on the repository's default branch. If the file already
+> exists in any of those places, stop and leave it in place. Otherwise save
+> the workflow below at that path on your review branch and record the file
+> you created for Undo. Review and publish it through the repository's usual
+> process. Once it is on the default branch, open **Actions → CAO headless CI
+> → Run workflow**.
 
-The [example's GitHub Actions snippet](../../examples/basics/headless-ci/README.md#use-in-github-actions)
-installs tmux if it is missing and checks `/health` up to 30 times before
-installing the profile. It calls out installing the provider CLI on `PATH`
-and configuring non-interactive authentication for the default Kiro profile.
+The revision of the
+[example's GitHub Actions snippet](../../examples/basics/headless-ci/README.md#use-in-github-actions)
+in commit `eb2a1ec8c9024685312197f36df94276673e5b44` installs tmux if it is
+missing and checks `/health` up to 30 times before installing the profile.
+That revision calls out installing the provider CLI on `PATH` and configuring
+non-interactive authentication for the default Kiro profile.
 This workflow uses the repository's mock fixture on `PATH`.
 
 ```yaml
@@ -296,28 +330,63 @@ the user confirms.
 
 ## 7. Undo
 
-With the user's OK, stop only the local server and tmux daemon started in
-step 2. Confirm the session list is empty first. If the named probe still
-exists, stop it with step 4's shutdown command before continuing.
+With the user's OK, run this in the same private shell. If its server is
+still running, first check that CAO lists no sessions. If the named probe
+still exists, stop it with step 4's shutdown command before continuing.
+An absent private tmux socket is expected if no agent has started.
 
 ```bash
-test "$(cao session list --json)" = '[]' &&
-tmux kill-server &&
-kill "$server_pid" &&
-{ wait "$server_pid" || true; } &&
-trap - EXIT
+undo_ci() {
+  local sessions socket
+  if ci_server_running; then
+    sessions=$(cao session list --json) || return 1
+    if [ "$sessions" != '[]' ]; then
+      echo "private CAO sessions remain" >&2
+      return 1
+    fi
+  fi
+
+  stop_ci_server
+  if curl --silent --max-time 1 "http://127.0.0.1:${CAO_API_PORT}/health" >/dev/null; then
+    echo "a server still answers on the agreed port" >&2
+    return 1
+  fi
+
+  if [ "$TMUX_TMPDIR" != "$ci_dir/tmux" ] ||
+     [ "$(realpath -e -- "$TMUX_TMPDIR")" != "$TMUX_TMPDIR" ]; then
+    echo "tmux directory is outside the private setup directory" >&2
+    return 1
+  fi
+  socket="$TMUX_TMPDIR/tmux-$(id -u)/default"
+  if [ -e "$socket" ] || [ -L "$socket" ]; then
+    if [ ! -S "$socket" ] || [ "$(realpath -e -- "$socket")" != "$socket" ]; then
+      echo "tmux socket is outside the private setup directory or invalid" >&2
+      return 1
+    fi
+    sessions=$(tmux -S "$socket" list-sessions -F '#{session_name}') || return 1
+    if [ -n "$sessions" ]; then
+      echo "sessions remain on the private tmux socket" >&2
+      return 1
+    fi
+    tmux -S "$socket" kill-server || return 1
+  fi
+  trap - EXIT
+  echo "private CAO server and tmux stopped"
+}
+undo_ci
 ```
 
-Then dispose of the scratch directory and the dedicated HOME with the
-user's OK. This removes the installed mock profile and its context. If the
-user published the workflow, they remove it through their repository's
-normal review process. If they created a repository secret, they remove
-it in the same GitHub settings page.
+Then dispose of the directory made in step 1 with the user's OK. This
+removes the dedicated HOME, CAO home, mock profile and context. The user
+removes only the workflow file or repository secret recorded as created
+in steps 5 and 6. Use the repository's normal review process for the file
+and the same GitHub settings page for the secret.
 
-**What you should see:** no remaining session or server on the agreed local
-port. A repeat `curl --fail --silent --max-time 1` to the step 2 health URL
-returns nonzero. If the user undid the remote changes too, the workflow and
-secret name are absent from their respective GitHub pages.
+**What you should see:** `private CAO server and tmux stopped`. A repeat
+health request to the step 2 URL returns nonzero. If the user undid the
+remote changes, verify that `.github/workflows/cao-headless-ci.yml` is
+absent on the default branch and that the created secret name is absent
+from the repository's secret list.
 
 ## Symptom → fix
 
