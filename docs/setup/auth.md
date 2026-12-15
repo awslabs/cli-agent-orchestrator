@@ -64,9 +64,10 @@ Follow [Back up `settings.json`](snippets.md#back-up-settingsjson), then
 process's start line and the backup result. This guide does not edit settings,
 but the backup establishes where the running install reads its configuration.
 
-**What you should see:** an identified Python/CLI pair and a backup path or
-`nothing to back up`. If the server is absent, ask how the user starts it;
-never guess a service manager or replace another installation's server.
+**What you should see:** an identified Python/CLI pair and the backup or
+absence marker path from the shared settings section. If the server is absent,
+ask how the user starts it; never guess a service manager or replace another
+installation's server.
 
 ## 2. Probe the build and decide
 
