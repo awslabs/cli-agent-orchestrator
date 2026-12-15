@@ -201,7 +201,7 @@ It gives the key text first and folds the rest. The comment has these parts:
 | Findings | Each finding with its location, check and confidence. Then one line each for the problem, the impact and the fix. The evidence, the other proposals and the adjudicator reason are folded. In panel mode, the votes are folded with them. |
 | Owner questions | Each candidate that needs a decision from the PR owner, in the same form as a finding. The question of the adjudicator is not folded. |
 | Rejected, duplicates, dropped | One line for each candidate. |
-| Coverage | The policy file and the start of its SHA-256, the checks that are not covered, and what each reviewer read. Each seat with no valid report, and the note of each check that a reviewer did not check. |
+| Coverage | The policy file and the start of its SHA-256, the checks that are not covered, a table with the status that each reviewer gave each line check, and what each reviewer read. Each seat with no valid report, and the note of each check that a reviewer did not check. |
 | Unknowns | What each reviewer could not check. |
 | Review details | Folded: the agents and their models, the stage 1 notes, the notes of the checks that a reviewer checked, the files that a reviewer did not read in full, and the reviewer summaries. |
 

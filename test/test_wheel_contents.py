@@ -52,6 +52,7 @@ import os
 import re
 import shutil
 import subprocess
+import tomllib
 import zipfile
 from pathlib import Path
 
@@ -147,6 +148,9 @@ def _assets_referenced_by_index(index_path: Path = WEB_UI_INDEX) -> set[str]:
 def _copy_project_tree(dest: Path) -> Path:
     """Copy the files ``uv build`` needs for a wheel into ``dest`` and return the copy's root.
 
+    Include every source path declared in the wheel's ``force-include`` table so Hatchling
+    can resolve those paths in the copy.
+
     Lets a test mutate the tree it builds from (e.g. deleting a file to simulate a broken
     build) without touching ``REPO_ROOT`` itself. This suite runs under `pytest -n auto`
     (DEVELOPMENT.md:142), so sibling tests build wheels from the real checkout concurrently;
@@ -158,6 +162,19 @@ def _copy_project_tree(dest: Path) -> Path:
         shutil.copy2(REPO_ROOT / name, project_root / name)
     shutil.copytree(REPO_ROOT / "scripts", project_root / "scripts")
     shutil.copytree(REPO_ROOT / "src", project_root / "src")
+
+    with (REPO_ROOT / "pyproject.toml").open("rb") as config_file:
+        config = tomllib.load(config_file)
+    wheel = config["tool"]["hatch"]["build"]["targets"]["wheel"]
+    for relative_path in wheel.get("force-include", {}):
+        source = REPO_ROOT / relative_path
+        target = project_root / relative_path
+        if source.is_dir():
+            shutil.copytree(source, target, dirs_exist_ok=True)
+        else:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(source, target)
+
     return project_root
 
 
