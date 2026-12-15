@@ -306,7 +306,7 @@ A fresh backend also prints `No existing socket at <path>`.
 
 ## 5. Start the dedicated server and check health
 
-During setup, assume nothing else on this account starts or restarts CAO or Herdr, and stop whenever a check sees a different process.
+Assume nothing else on this account starts or restarts CAO or Herdr or creates, replaces or removes the smoke sessions until Step 8 finishes, and stop whenever a check sees a different process or session.
 
 A settings backup cannot restore reconciled rows. Require a fresh registry.
 
@@ -370,11 +370,15 @@ verify_backend() {
     *) return 1 ;;
   esac
 }
-verify_launch() {
+check_home() {
   [[ "${CAO_HOME_DIR:-}" == /* && "$CAO_HOME_DIR" == "${RECORDED_HOME:-}" ]] ||
     { echo 'Stop: CAO_HOME_DIR must match the recorded physical home.' >&2; return 1; }
+}
+verify_launch() {
+  check_home || return 1
   local listener status=0
-  if [ "${CAO_API_PORT:-}" = "${CAO_PORT:?set the recorded port}" ] &&
+  if [ "${CAO_API_HOST-127.0.0.1}" = 127.0.0.1 ] &&
+     [ "${CAO_API_PORT:-}" = "${CAO_PORT:?set the recorded port}" ] &&
      { [ "$BACKEND" = tmux ] || verify_backend; } &&
      same_process "$CAO_SERVER_PID" "$CAO_SERVER_START"; then
     listener="$(lsof -nP -iTCP:"${CAO_API_PORT:?set the dedicated port}" -sTCP:LISTEN -t 2>&1; status=$?; printf x; exit "$status")" || status=$?
@@ -434,10 +438,10 @@ compare with the owner's list. If the component is unavailable, check PATH.
 
 ## 6. Connect the desktop app
 
-> **User step.** Check that the name is free in the already-running app's
-> machine list. On the app host, use the matching command and agreed core
-> name after verifying the Step 3 path and version in the app's exact
-> connection context, including its SSH alias and account.
+> **User step.** Confirm the app window's managing core is the one the local
+> `hc` add uses for that machine list, or stop before adding. Check the name
+> is free there. On the app host, use the matching command and agreed core name
+> after verifying Step 3's path and version in the app's SSH alias and account.
 >
 > ```bash
 > ssh '<ssh-host>' 'command -v hc && hc --version'
@@ -461,6 +465,7 @@ compare with the owner's list. If the component is unavailable, check PATH.
 > target, account and core session. Before opening the entry or a tab, verify
 > the entry and selected tab resolve to that record or stop for the owner.
 
+**What you should see** is the added entry in that same app list.
 Skip Step 6 for the TUI or a headless core.
 
 ## 7. Launch and check inbox delivery
@@ -675,48 +680,44 @@ allow about 10 seconds after the turn ends for the conductor's output to settle.
 
 ## 8. Undo or switch to tmux
 
-Get approval for the scoped shutdown and the exact stop actions from steps
-2 and 5. Include the recorded tmux start if switching. For each smoke
-session, use its recorded IDs, with `WORKER_ID` unset if it had no worker.
+Get approval for scoped shutdown, the exact stops from Steps 2 and 5 and any recorded
+tmux start. Use each smoke's recorded IDs and unset `WORKER_ID` if it had no worker.
 
 ```bash
-verify_launch &&
-  reply=$(curl -sS -w '\n%{http_code}' "http://127.0.0.1:$CAO_PORT/sessions/$SMOKE_SESSION") &&
-  verify_launch &&
-  case "${reply##*$'\n'}" in
-    404) echo 'Smoke session already absent.' ;;
-    200) python3 -c 'import json, sys; d=json.load(sys.stdin); ids=[t["id"] for t in d["terminals"]]; sys.exit(0 if d["session"].get("status") != "terminated" and ids == sys.argv[1:] else "Stop: smoke session or terminal IDs differ. Ask the owner.")' "${CONDUCTOR_ID:?set the recorded conductor ID}" ${WORKER_ID:+"$WORKER_ID"} <<< "${reply%$'\n'*}" &&
-      verify_launch && cao shutdown --session "$SMOKE_SESSION" && verify_launch && cao session list ;;
-    *) echo 'Stop: could not verify the smoke session. Ask the owner.' >&2; false ;;
-  esac
+verify_launch && {
+  if reply=$(cao session status "$SMOKE_SESSION" --workers --json 2>&1); then
+    python3 -c 'import json, sys; d=json.load(sys.stdin); match=d["conductor"]["id"] == sys.argv[1] and all(w["id"] in sys.argv[2:] for w in d["workers"]); sys.exit(0 if match else "Stop: smoke terminal IDs differ. Ask the owner.")' "${CONDUCTOR_ID:?set the recorded conductor ID}" ${WORKER_ID:+"$WORKER_ID"} <<< "$reply" &&
+      verify_launch && cao shutdown --session "$SMOKE_SESSION" && verify_launch && cao session list
+  elif [ "$?" -eq 1 ] && [ "$reply" = "Error: No terminals found for session '$SMOKE_SESSION'" ]; then
+    verify_launch && echo 'Smoke session already absent.'
+  else
+    printf '%s\n' "$reply" >&2; false
+  fi
+}
 ```
 
 Use the named Step 5 list to confirm the smoke workspace or terminals are gone.
 
-> **User step.** If Step 6 added an entry, match it and the selected app tab
-> to the recorded name, target, account and core session or stop for the owner.
-> Remove it in the app and confirm absence before stopping the core. When the
-> restored server no longer needs the Step 3 binary, remove that copy and PATH entry.
+> **User step.** Match any Step 6 entry in the same app list by name, target,
+> account and core session or stop for the owner. Remove it and confirm
+> absence before stopping the core. Remove the Step 3 binary and PATH entry
+> once the restored server no longer needs them.
 
-Use the approved stop commands. For the tracked TUI or core child, send
-`kill -TERM "$BACKEND_PID"` after verifying its listener. Confirm each
-stopped process has released its listener.
+Use the approved stops, with `kill -TERM "$BACKEND_PID"` for a verified child.
+Confirm each stopped process releases its listener.
 
-For full Undo, keep the recorded home set, use the [absence restore](snippets.md#back-up-settingsjson),
-and check settings absence and `check_free_cao_port`. CAO stays stopped.
-Have the owner restore any changed startup or PATH settings. The CAO
-database and logs remain, along with `herdr-server.log` beside the TUI socket
-and the core's `core.log` and `terminals.json` under its named state directory
-in the startup `XDG_STATE_HOME` (or the owner's default state root).
-Closed panes and reconciled terminal rows cannot be restored.
+For full Undo, run `check_home` before the [absence restore](snippets.md#back-up-settingsjson).
+Keep CAO stopped, check settings absence and `check_free_cao_port`, and let the
+owner restore startup or PATH changes. The CAO database and logs remain, as do
+`herdr-server.log` beside the TUI socket and the named core's `core.log` and `terminals.json`
+under startup `XDG_STATE_HOME` (or default state root). Closed panes and reconciled rows stay gone.
 
-For a tmux switch, keep the recorded home set and set
-`terminal.backend` to `tmux` and align any startup
-`--terminal` or `CAO_TERMINAL_BACKEND` override before restarting.
+For tmux, align any startup `--terminal` or `CAO_TERMINAL_BACKEND` override
+and set the recorded home's backend before restarting.
 
 ```bash
-cao config set terminal.backend tmux
-cao config get terminal.backend
+check_home && cao config set terminal.backend tmux &&
+  cao config get terminal.backend
 ```
 
 For tmux, set `BACKEND=tmux`, start the recorded command, capture the new
@@ -724,11 +725,9 @@ CAO PID and start time, and run `wait_for_launch`. Launch a fresh smoke,
 record its conductor and unset `WORKER_ID`. Check `tmux list-sessions` and
 reuse the scoped shutdown fence.
 
-**What you should see** is the smoke session absent from `cao session list`,
-the smoke workspace or terminals absent in the backend, and the dedicated
-server and any owned backend stopped for full Undo. For the tmux switch,
-expect `ok tmux` in health and the test session in both CAO and tmux before
-cleanup.
+**What you should see** for full Undo is the smoke absent in CAO and Herdr,
+with the dedicated server and owned backend stopped. For tmux, expect
+`ok tmux` and see the smoke in both CAO and tmux before cleanup.
 
 ## Symptom → fix
 
