@@ -875,7 +875,7 @@ for `hermes` or the wrapper. Have the user confirm the absolute
 
 Set `PROVIDER=hermes` and follow [shared launch](#5-launch-under-cao).
 
-**6. MCP check.** The [shared MCP check](#6-confirm-caos-mcp-tools-show-up) must list `assign`. The user first confirms the selected profile's MCP entry privately. If missing, stop and have the user privately recheck the selected profile, executable and terminal binding.
+**6. MCP check.** The [shared MCP check](#6-confirm-caos-mcp-tools-show-up) must list `assign`. The user first confirms the selected profile's MCP entry privately. If `assign` is missing, stop and have the user privately recheck the selected profile, executable and terminal binding.
 
 **7. Undo.** Follow [shared Undo](#7-undo). With the user's OK, use the same terminal and fingerprint:
 `[ -n "${HERMES_SHA:-}" ] && [ "$(hermes_sha "$HERMES_EDIT/candidate.yaml")" = "$HERMES_SHA" ] && [ ! -L "$HERMES_CONFIG" ] && [ "$(hermes_sha "$HERMES_CONFIG")" = "$HERMES_SHA" ] && cp -- "$HERMES_EDIT/original.yaml" "$HERMES_CONFIG"`.
