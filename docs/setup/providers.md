@@ -867,13 +867,15 @@ for `hermes` or the wrapper. Have the user confirm the absolute
 > if hashlib.sha256(data).hexdigest() != approved:
 >     raise SystemExit("Hermes candidate changed: stop and ask")
 > Path(config).write_bytes(data)
+> if Path(config).read_bytes() != data:
+>     raise SystemExit("Hermes active config differs: stop and ask")
 > PY
 > ```
 > Stop and ask again on failure. Keep the reviewed fingerprint through Undo.
 
-Expect exit 0. Set `PROVIDER=hermes` and follow [shared launch](#5-launch-under-cao).
+Set `PROVIDER=hermes` and follow [shared launch](#5-launch-under-cao).
 
-**6. MCP check.** The [shared MCP check](#6-confirm-caos-mcp-tools-show-up) must list `assign`. If missing, stop and have the user privately recheck the selected profile, executable and terminal binding.
+**6. MCP check.** The [shared MCP check](#6-confirm-caos-mcp-tools-show-up) must list `assign`. The user first confirms the selected profile's MCP entry privately. If missing, stop and have the user privately recheck the selected profile, executable and terminal binding.
 
 **7. Undo.** Follow [shared Undo](#7-undo). With the user's OK, use the same terminal and fingerprint:
 `[ -n "${HERMES_SHA:-}" ] && [ "$(hermes_sha "$HERMES_EDIT/candidate.yaml")" = "$HERMES_SHA" ] && [ ! -L "$HERMES_CONFIG" ] && [ "$(hermes_sha "$HERMES_CONFIG")" = "$HERMES_SHA" ] && cp -- "$HERMES_EDIT/original.yaml" "$HERMES_CONFIG"`.
@@ -919,7 +921,7 @@ with `CLI=kimi`. Have the operator verify the pane's `KIMI_CODE_HOME` or
 its default `~/.kimi-code` locally. A configured override must be absolute.
 Share agreement and variable names only.
 
-See [Per-Worker KIMI_CODE_HOME](../kimi-cli.md#per-worker-kimi_code_home) for copies, links and trust snapshots. Keep config and credentials private.
+See [Per-Worker KIMI_CODE_HOME](../kimi-cli.md#per-worker-kimi_code_home) for copies, links and trust snapshots. The agent never reads Kimi config or credentials.
 
 **5–6. Launch and verify.** Set `PROVIDER=kimi_cli` and follow
 [shared launch](#5-launch-under-cao) from the approved workspace. The operator checks logs locally and reports only `kimi_dialect_resolved`, `kimi_runtime_home_built` or `kimi_runtime_home_trust_skip`, the dialect label and whether `cao-mcp-server` is listed. Expect `dialect=code` and a built runtime home.
@@ -929,11 +931,9 @@ Follow the [shared MCP check](#6-confirm-caos-mcp-tools-show-up) and use the fir
 **7. Undo.** Follow [shared Undo](#7-undo). CAO removes the stopped
 worker's runtime home on cleanup. The user reverses the trust granted
 in A or restores the prior launcher setting in B using the
-[approved restart procedure](snippets.md#restart-the-server-and-wait-for-health).
+[approved restart procedure](snippets.md#restart-the-server-and-wait-for-health). The user handles source-home cleanup.
 
 ## OpenCode (`opencode_cli`)
-
-See [OpenCode CLI](../opencode-cli.md).
 
 **1. Install check.** Use the [provider prerequisites](../opencode-cli.md#prerequisites)
 (**check before use**). Require a full `major.minor.patch` version and probe the interface it selects:
