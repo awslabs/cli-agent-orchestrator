@@ -38,8 +38,10 @@ steering module that is the only writer to CAO.
                           └── GET then POST/DELETE ──► CAO REST API
 ```
 
-Every request except `GET /health` requires the gateway's proxy signature. The signature
-check runs before the route. The request body must be at most 64 KiB.
+Each host supplies its own authentication. The Kiro Crew host requires the gateway's
+proxy signature on every request except `GET /health`; the Hermes host relies on the
+Hermes server's `auth_middleware`. The check runs before the route. The request body
+must be at most 64 KiB.
 
 The package uses only the Python standard library (3.11 or newer).
 

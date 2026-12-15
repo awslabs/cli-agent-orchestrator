@@ -92,7 +92,8 @@ page open.
 
 ## Security model
 
-All communication stays on loopback. No request leaves the local machine.
+The Shelf backend talks only to CAO and its own Kiro Crew gateway on loopback. Relay chats
+send relayed messages and replies to the relay chat's model provider (see [Privacy](#privacy)).
 
 **Gateway signature.** Every request to the backend except `GET /health` must carry two
 HMAC signatures: v1 (`X-KiroCrew-Proxy`) and v2 with a nonce
@@ -100,8 +101,8 @@ HMAC signatures: v1 (`X-KiroCrew-Proxy`) and v2 with a nonce
 The nonce cache rejects replays within 60 seconds.
 
 **The steering module is the only writer.** `cao_shelf.actions` is the only module that
-sends POST or DELETE to CAO. Every write re-reads CAO first and refuses when the state
-no longer matches what the user saw.
+sends POST or DELETE to CAO. Ask, Answer and Stop re-read CAO first and refuse when the
+state no longer matches what the user saw. Start relies on its idempotency key.
 
 **Loopback-only CAO address.** `cao_url` must be `http://` on `127.0.0.1`, `localhost`
 or `::1`. Any other address is refused with `forbidden_host`.
@@ -169,11 +170,12 @@ Run these from a clone of this repository:
 |---|---|
 | `--trust-app` | Trust only `cao-shelf` (recommended). |
 | `--trust-all` | Set `agent.apps_allow_third_party=true` (trusts every third-party App). |
-| `--cao-url URL` | The CAO the relay agent talks to (loopback `http` only). |
-| `--relay-model ID` | The relay agent's model (default: `auto`). |
+| `--cao-url URL` | The CAO the relay agent talks to (loopback `http` only). Default: `CAO_SHELF_CAO_URL` if set, else `http://127.0.0.1:9889`. |
+| `--relay-model ID` | The relay agent's model. Default: `CAO_SHELF_RELAY_MODEL` if set, else `auto`. See [A cheaper model for the relay](#a-cheaper-model-for-the-relay). |
 | `--dry-run` | Print every command; run none. |
 | `--no-build` | Skip the page build even if the bundle looks stale. |
 | `--uninstall` | Disable and uninstall. App data is kept unless `--purge-data` is also given. |
+| `--purge-data` | With `--uninstall`: delete the App's `data/` folder too. |
 
 **Consent in the dashboard.** Version 0.2.0 asks for session approval. Kiro Crew refuses
 an App's trust-mode call without it. CAO Shelf uses it only to set each relay chat's trust
@@ -192,9 +194,17 @@ The relay agent only forwards messages, so a small model is enough:
 apps/cao-shelf/kiro-crew/install.sh --trust-app --relay-model claude-haiku-4.5
 ```
 
-The script writes the id into the installed copy's agent file. It checks only the shape.
-On KAS, `claude-haiku-4.5` runs Haiku when entitled. On the claude backend, Kiro Crew
-folds it onto Sonnet.
+The script writes the id into the installed copy's agent file; this folder's agent keeps
+`auto`. It checks only the shape. On KAS, `claude-haiku-4.5` runs Haiku when entitled.
+On the claude backend, Kiro Crew folds it onto Sonnet.
+
+Kiro Crew also has its own per-App model pin: Settings, Chat, Model, Apps, row
+CAO Shelf (`apps.cao-shelf.model`). It applies while the agent's `model` is `auto`.
+
+Kiro Crew keeps the model already set on an installed agent when it updates an App.
+So `--relay-model` takes effect on a first install. On an App that is already installed,
+the script says so, and you apply it with `install.sh --uninstall` and then the install
+command again (app data is kept, and you enable CAO Shelf in the dashboard again).
 
 ### The trust step
 
@@ -206,10 +216,16 @@ What you are trusting: the backend is small, stdlib only, open source (Apache-2.
 speaks only to CAO on loopback. Read it before you enable it: `backend/server.py` and
 `../shelf-core/cao_shelf/`.
 
+Kiro Crew's sandbox is **not** relied on as a boundary. On the spike host, a backend in the
+standard sandbox could still write outside its folder and reach loopback ports. The App's
+own rules (see [What it never does](#what-it-never-does)) are the control.
+
 * **Per-app grant (recommended).** `./install.sh --trust-app` adds only `cao-shelf` to
   the trusted list. Uninstalling removes the grant.
 * **Blanket grant.** `--trust-all` sets `agent.apps_allow_third_party=true`, which
   trusts every third-party App.
+
+If you revoke trust later, Kiro Crew stops the backend within one health-watch interval.
 
 ## Configuration
 
@@ -305,6 +321,9 @@ each reply between marker lines.
 **Approvals go through the Answer box.** When the session waits for an approval, the chat
 tells you to answer in the Answer box on the card, then choose Check again.
 
+**Do not use `/compact` in a relay chat.** `/compact` compacts the relay chat's history,
+and with it the setup message that holds the target terminal. The agent then has no target.
+
 **End relay** posts a relay-ended message in the chat. It never touches the CAO session.
 
 ### Answer safety (detail)
@@ -321,28 +340,50 @@ its whole output again, uncached, under a per-terminal lock.
 
 ## Troubleshooting
 
-Error codes are in [schemas/errors.schema.json](../../../../../apps/cao-shelf/shelf-core/schemas/errors.schema.json).
-The page shows them as banners or inline alerts.
+Error codes are the ones in [schemas/errors.schema.json](../../../../../apps/cao-shelf/shelf-core/schemas/errors.schema.json); the page shows them as banners or inline alerts. `app_execution_denied` and the "no reachable
+backend" message come from Kiro Crew, not from this App.
 
-| You see | Cause and fix |
-|---|---|
-| `install.sh` exits 3 | Node 22.12+ not on `PATH`. Install Node or pass `--no-build`. |
-| Enable refused (`app_execution_denied`) | Third-party Apps not trusted. See [the trust step](#the-trust-step). |
-| `app 'cao-shelf' has no reachable backend` | Restart Kiro Crew. Check the App log. |
-| "CAO is not reachable" | Start `cao-server` or fix `cao_url` in Settings. |
-| "auth-enabled CAO is not supported" | CAO answered 401 or 403. Run CAO with auth off. |
-| Banner naming a missing field | Check the CAO version against Requirements. |
-| "<name> is no longer waiting" | The terminal left `waiting_user_answer`. Nothing sent. |
-| "<name> asks something new" | The prompt changed. Read the new prompt and answer again. |
-| "<name> was answered moments ago" | Same prompt answered in last 30 s. Wait and try again. |
-| "This session changed, reload" | Conductor or terminals changed. Reload. |
-| Stop list refused as expired | The list is older than 5 minutes. Open the dialog again. |
-| Remote control `no_conductor` | The conductor was deleted. Start a new session. |
-| Remote control `relay_exists` | The session has an active relay. Open its chat or Take over. |
-| Remote control `gateway_unavailable` | No loopback gateway address. Try again or restart Kiro Crew. |
-| Remote control `gateway_refused (session_approval_not_granted)` | Enable CAO Shelf in the dashboard. |
-| Remote control `relay_cao_mismatch` | Run `install.sh --cao-url <the page's address>`. |
-| A relayed card says a tool request is waiting | Deny unless you are on `claude` without the allow rule and the chat shows one of the five relay tools. |
+| You see | Code or source | Cause and fix |
+|---|---|---|
+| `install.sh` exits 2 | `install.sh` | `kirocrew` is missing or too old, the shared package is not beside the App folder, the CAO address is not loopback `http`, or the relay model is not a valid id. |
+| `install.sh` exits 3 | `install.sh` | The page sources changed after the committed bundle was built, and Node 22.12+ is not on `PATH`. Install Node, run `make build-ui`, or pass `--no-build`. |
+| `install.sh` exits 4 | `install.sh` | No trust option was given. The script says what is set and prints the exact command to finish. |
+| `install.sh` exits 5 | `install.sh` | A `kirocrew` command failed. |
+| `install.sh` exits 6 | `install.sh` | `cao-ops-mcp-server` is not on `PATH`. Nothing was installed. |
+| Enable is refused | `app_execution_denied` (Kiro Crew) | Third-party Apps are not trusted. See [the trust step](#the-trust-step). |
+| `app 'cao-shelf' has no reachable backend` | Kiro Crew | The gateway could not reach the backend's unsigned `GET /health`. Check the App's log in Kiro Crew and that the install finished. |
+| "CAO is not reachable at ..." | `cao_unreachable` | Start CAO with `cao-server`, or fix `cao_url` in Settings. The page never shows "no sessions" in this state. It recovers after CAO returns. |
+| Same banner after a slow CAO | `cao_timeout` | CAO did not answer in time (2 s to connect, 10 s to read, 30 s for Start). Retry. |
+| Banner "auth-enabled CAO is not supported" | `cao_auth_required` | CAO answered 401 or 403. This version cannot supply a token. Run CAO with auth off. |
+| Banner naming a missing field | `cao_incompatible` | CAO answered a shape this App does not understand. Check the CAO version against Requirements. |
+| A banner or inline error with a CAO reason | `cao_error` | CAO answered some other 4xx or 5xx (the status is in the error detail). |
+| "Cannot reach CAO" right after changing the address | `forbidden_host` | `cao_url` must be `http://` and loopback. |
+| "<name> is no longer waiting" | `not_waiting` | The terminal left `waiting_user_answer` between your click and the send. Nothing was sent. |
+| "<name> asks something new" | `prompt_changed` | The terminal is waiting on another prompt. Nothing was sent. Read the new prompt and answer again. |
+| "<name> was answered moments ago" | `already_answered` | That prompt was answered in the last 30 seconds. Nothing was sent. |
+| "This session changed, reload" | `conflict_changed` | The conductor or terminals changed since the page rendered. Nothing was sent. Reload. |
+| Stop list refused as expired | `plan_expired` | The list is older than 5 minutes or was already used. Open the dialog again. |
+| Session or terminal "not found" | `not_found` | It was removed in CAO meanwhile. Wait one refresh. |
+| "too many" | `too_many` | A stop request listed more than 25 sessions, or more than 4 history reads were asked at once. |
+| "invalid request" | `invalid_request` | A name or id failed validation, a field was unknown, or the body was over 64 KiB. For Start, names must match `[A-Za-z0-9][A-Za-z0-9_-]{0,58}`. |
+| "N sessions hidden (unsupported name)" | none | CAO has `cao-` sessions whose names are outside `[A-Za-z0-9][A-Za-z0-9_-]{0,58}`. The Shelf cannot show, answer or stop them: use CAO. |
+| A card says "no conductor" and Ask is off | none | The session's first terminal was deleted and its remaining terminals are helpers of it (flagged ORPHAN). Answer a waiting helper or stop the session. |
+| Sessions look empty right after CAO restarted | none | The backend keeps the last snapshot and marks it stale until CAO answers. Wait one refresh. |
+| Nothing in Needs you although a terminal is waiting | none | Status is inferred from the screen by CAO, so it can lag. A parked session is read only every 15 s. Check the details table. |
+| Remote control says `no_conductor` | `no_conductor` | The session's conductor was deleted. Start a new session. |
+| Remote control says `relay_exists` | `relay_exists` | The session already has an active relay. Open its chat, or press Take over. |
+| Remote control says `gateway_unavailable` | `gateway_unavailable` | The backend has no loopback gateway address or App secret. Try again; if it persists, restart Kiro Crew. |
+| Remote control says `gateway_refused (session_approval_not_granted)` | `gateway_refused` | Kiro Crew needs the App's session-approval consent: enable CAO Shelf in the dashboard. |
+| Remote control says `risk_not_acknowledged` | `risk_not_acknowledged` | A relay request came without `acknowledge_risk: true`. The page sends it only after you press Accept and remote control. |
+| Remote control says `relay_cao_mismatch` | `relay_cao_mismatch` | The agent's ops server was installed for another CAO address than `cao_url`. Run `install.sh --cao-url <the page's address>`. |
+| A relayed card says a tool request is waiting | none | On `kas`, and on `claude` with the allow rule in place, the four CAO tools and `wait` never ask, so deny the request unless you are on `claude`, have not added the rule yet (see [Remote control](#remote-control)) and the chat shows one of those five. |
+| A card says the chat has not been told the relay ended yet | none | Kiro Crew did not answer when the relay ended. CAO Shelf posts the message on every watch pass and the notice goes away once it is posted. |
+| A relayed card says "N not relayed" | none | The agent answered N of your messages without sending them to the session. Repeat the message, or end the relay. |
+| Start fails with a provider error | `cao_error` | The page shows a fixed sentence; the HTTP status CAO answered is in the error detail. Check the name, working directory and profile. |
+
+Reading the details table: each terminal row shows its CAO `status`, its `last_active` time, and its
+`caller_id` (empty for the conductor and for peers). The line under the table names the session's
+refresh class (every poll, about every 15 s, or about every 60 s), which bounds how old its data can be.
 
 **Clearing the ledger.** Turn `persist_history` off in Settings, then delete
 `~/.kiro/crew/apps/cao-shelf/data/ledger.json`. The file is rebuilt from CAO's inbox rows
@@ -355,7 +396,9 @@ apps/cao-shelf/kiro-crew/install.sh --uninstall                 # keeps data/
 apps/cao-shelf/kiro-crew/install.sh --uninstall --purge-data    # deletes data/ too
 ```
 
-This disables and uninstalls the App and removes its per-app trust grant.
+This disables and uninstalls the App and removes its per-app trust grant. It never
+touches the blanket `agent.apps_allow_third_party` setting; if that is still true it
+tells you how to turn it off (`kirocrew config set agent.apps_allow_third_party false`).
 
 ## Remote control
 
@@ -620,7 +663,13 @@ The full contract is in [api-contract.md](../../../../../apps/cao-shelf/shelf-co
   newest 100 inbox rows per conductor can be read. CAO sweeps rows after 14 days. The optional
   ledger keeps ids and times beyond that.
 * **Status is inferred by CAO** from the terminal screen and can disagree with reality.
+* **Handoff and assign look the same** in the data; the card says "conductor working, helper
+  working", not "handoff in flight".
 * **Suggested quick answers** exist today only for the `mock_cli` prompt shape on `mock_cli`.
+  Real provider prompt shapes were not recorded, so for real providers you type the answer.
+* **The Answer path** was verified against `mock_cli` only. For providers that block orchestrated
+  input while waiting, answers use `/terminals/{id}/input` because the inbox route would leave
+  them `pending`.
 * **Sessions with unsupported names** (outside `[A-Za-z0-9][A-Za-z0-9_-]{0,58}`) are counted,
   not shown.
 * **Remote control** keeps the target and fresh replies by the agent's instructions, not by code,

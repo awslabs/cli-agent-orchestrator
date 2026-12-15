@@ -65,13 +65,13 @@ This version does not have remote control (no chat forwarding to a conductor).
 The Hermes server checks every path under `/api/` with its `auth_middleware`. A request
 without the Hermes session token, or without a Hermes sign-in, gets 401.
 
-**Body checks.** The plugin routes refuse a body that is not JSON (415), not sent as
-`application/json`, or larger than 64 KiB (413).
+**Body checks.** The plugin routes refuse a body not sent as `application/json` (415),
+not valid JSON (400), or larger than 64 KiB (413).
 
 **Loopback only.** The backend talks only to CAO on `127.0.0.1`, `localhost` or `::1`.
 
 **The steering module is the only writer.** `cao_shelf.actions` is the only module that
-writes to CAO. Every write re-reads CAO first.
+writes to CAO. Ask, Answer and Stop re-read CAO first. Start relies on its idempotency key.
 
 **One runtime per data directory.** Hermes runs another profile's plugins in that profile's
 host. The runtime is keyed by the data directory, so each profile keeps its own
@@ -132,20 +132,36 @@ If only the page is on, Hermes does not import the Python, and the page cannot r
 
 ## Configuration
 
-The page has a Settings panel at its foot. Settings are stored in
+The Hermes plugin has no Settings panel in the page. Settings are stored in
 `plugin-data/cao-shelf/config.json` under the Hermes home (default
-`~/.hermes/plugin-data/cao-shelf/config.json`):
+`~/.hermes/plugin-data/cao-shelf/config.json`) and are read and written through the
+plugin's HTTP routes:
+
+| Route | What it does |
+|---|---|
+| `GET /api/plugins/cao-shelf/config` | Returns the current settings as JSON. |
+| `PUT /api/plugins/cao-shelf/config` | Writes one or more settings. Send a JSON object with only the fields to change. |
+
+Both routes require the Hermes session token (the same `auth_middleware` that guards
+every `/api/` path). `PUT` requires `Content-Type: application/json` and a body under
+64 KiB.
+
+Example — set `persist_history` to false:
+
+```bash
+curl -X PUT http://127.0.0.1:<hermes-port>/api/plugins/cao-shelf/config \
+  -H "Content-Type: application/json" \
+  -H "Authorization: Bearer <session-token>" \
+  -d '{"persist_history": false}'
+```
 
 | Setting | Default | Range | Meaning |
 |---|---|---|---|
 | `cao_url` | `http://127.0.0.1:9889` | `http://` and loopback host | Where CAO is. |
-| `poll_seconds` | 5 | 3 to 60 | How often the backend reads CAO and the page requests the shelf. |
+| `poll_seconds` | 5 | 3 to 60 | How often the backend reads CAO. The page requests the shelf on its own 5-second timer; changing `poll_seconds` does not change that timer. |
 | `warm_hours` | 1 | 0.25 to 24 | Idle under this is "warm". |
 | `stale_hours` | 48 | 2 to 720 | Idle at or above this is Stale. |
 | `persist_history` | true | on or off | Keep the closed-helper ledger. |
-
-To change `persist_history` without the page, use
-`PUT /api/plugins/cao-shelf/config` with `{"persist_history": false}`.
 
 ## Guided tour of the page
 
@@ -236,10 +252,10 @@ profile, that is `~/.hermes/plugin-data/cao-shelf`:
 
 | You see | Cause and fix |
 |---|---|
-| "CAO is not reachable" and no sessions | Start `cao-server` or fix `cao_url` in Settings. |
+| "CAO is not reachable" and no sessions | Start `cao-server` or fix `cao_url` with `PUT /api/plugins/cao-shelf/config`. |
 | CAO down with an earlier read | The page shows the old read and says so. It recovers when CAO returns. |
 | Start, Ask, Answer, Stop are off | CAO is not answering. Start it or wait for it to return. |
-| "forbidden_host" after changing the address | `cao_url` must be `http://` and loopback only. |
+| "forbidden_host" after changing the address | `cao_url` must be `http://` and loopback only. Use `PUT /api/plugins/cao-shelf/config` to fix it. |
 | "<name> is no longer waiting" | The terminal left `waiting_user_answer`. Nothing sent. |
 | "<name> asks something new" | The prompt changed. Read the new question and answer again. |
 | "answered moments ago" | Same prompt answered in last 30 s. Wait and try again. |

@@ -596,7 +596,7 @@ apps/cao-shelf/shelf-core/       the shared package; every host imports it
   scripts/check_fixtures.py        (C)
   tests/test_cao_shelf_*.py        (A) unit and contract tests
 apps/cao-shelf/kiro-crew/        the App that install.sh installs
-  README.md                  (D) what, install, trust, troubleshooting
+  README.md                  (D) what, install, trust, troubleshooting (short)
   app.json package.json      (C) manifest; root build script for registry installs
   install.sh                 (C) stages a copy with shelf-core/cao_shelf in backend/
   assets/icon.png            (C) 512x512 opaque
@@ -607,8 +607,8 @@ apps/cao-shelf/kiro-crew/        the App that install.sh installs
   ui/test/*.test.tsx ui/test/sdk-stub/*   (B)
   ui/bundle/index.mjs        (B builds, C verifies drift)
   tests/test_cao_shelf_*.py  (C) installer, manifest, entry point, remote-control texts
-examples/ui/apps/cao-shelf/kiro-crew/   this folder: trying and testing the App
-  README.md PROPOSAL.md SPIKE.md   (how to run the rig; this proposal; verified-behaviour appendix)
+examples/ui/apps/cao-shelf/kiro-crew/   this folder: full reference and testing the App
+  README.md PROPOSAL.md SPIKE.md   (full reference: install, architecture, security, remote control, troubleshooting; this proposal; verified-behaviour appendix)
   e2e/{rig,tests}/                 (C) fake CAO, scratch rig, Playwright
   design/ docs/screens/            (reference; do not edit)
 ```

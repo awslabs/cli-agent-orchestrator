@@ -188,7 +188,7 @@ function relayErrorText(e) {
 const NO_CONDUCTOR = "This session has no conductor, so there is nothing to remote control.";
 const NOT_TOLD = "Kiro Crew did not answer, so the chat has not been told the relay ended yet: it keeps relaying until it is. CAO Shelf tells it as soon as Kiro Crew answers.";
 const PENDING_SHORT = "A tool request is waiting in the relay chat. Deny it unless you expect it.";
-const PENDING_NOTICE = `A tool request is waiting in the relay chat. The relay's four CAO tools and its wait tool, which only pauses the chat, never ask on the kas backend, nor on claude with the allow rule from the README section "Remote control", so deny this request unless you are on claude, have not added that rule yet, and the chat shows one of those five tools. The name a request shows can be chosen by the model.`;
+const PENDING_NOTICE = `A tool request is waiting in the relay chat. The relay's four CAO tools and its wait tool, which only pauses the chat, never ask on the kas backend, nor on claude with the allow rule from the CAO Shelf documentation section "Remote control", so deny this request unless you are on claude, have not added that rule yet, and the chat shows one of those five tools. The name a request shows can be chosen by the model.`;
 function RemoteControlIntro() {
   return /* @__PURE__ */ jsxs("div", { className: "cs-rc-intro", role: "note", "aria-label": "About remote control", children: [
     /* @__PURE__ */ jsx("p", { children: RELAY_EXPLAIN }),

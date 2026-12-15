@@ -202,7 +202,7 @@ and the relay texts are in the
 - The backend talks only to CAO and its own Kiro Crew gateway on loopback,
   sends no telemetry, runs no shell, and stores no message text.
 
-The details are in these sections of the App README:
+The details are in these sections of the CAO Shelf documentation:
 [the trust step](../examples/ui/apps/cao-shelf/kiro-crew/README.md#the-trust-step),
 [what the chat can reach](../examples/ui/apps/cao-shelf/kiro-crew/README.md#what-the-chat-can-reach-read-this-first),
 [what holds and what does not](../examples/ui/apps/cao-shelf/kiro-crew/README.md#what-holds-and-what-does-not),

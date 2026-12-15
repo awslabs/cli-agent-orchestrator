@@ -29,7 +29,8 @@ from a chat. You need Kiro Crew 0.12.2, `cao-server` and `cao-ops-mcp-server` on
 | Playwright journeys | `make e2e` | 49 journeys against the harness |
 | The rig's own tests | `make check-rig` | Fake CAO, mock model, dev server and shellcheck |
 
-Build the dependencies first: `make -C ../../../../apps/cao-shelf/kiro-crew ui-deps build-ui`.
+Build the dependencies first: `make -C ../../../../../apps/cao-shelf/kiro-crew ui-deps build-ui`
+(run from `kiro-crew/`).
 
 Full documentation (install, configure, architecture, security, tour, remote control,
 troubleshooting): [`kiro-crew/README.md`](kiro-crew/README.md).
