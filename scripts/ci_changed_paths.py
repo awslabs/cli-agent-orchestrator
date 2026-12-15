@@ -56,6 +56,7 @@ FILTERS = {
         "examples/ui/apps/cao-shelf/hermes/desktop/**",
         "examples/ui/apps/cao-shelf/hermes/tests/page/**",
     ),
+    "cao_shelf": ("examples/ui/apps/cao-shelf/**",),
 }
 
 for name in FILTERS:

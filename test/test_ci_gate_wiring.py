@@ -214,6 +214,7 @@ def test_every_filtered_condition_and_gate_mapping_refer_to_the_same_filter():
         "robotics-factory": "factory",
         "docs-build": "docs",
         "hermes-cao-shelf-page": "hermes_shelf",
+        "cao-shelf-apps": "cao_shelf",
     }
     assert mapping == expected
     assert set(jobs["filtered-gate"]["needs"]) == set(mapping) | {"changed-paths"}

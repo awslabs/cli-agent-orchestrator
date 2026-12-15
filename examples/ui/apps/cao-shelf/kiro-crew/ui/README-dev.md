@@ -6,8 +6,9 @@ Run everything from `examples/ui/apps/cao-shelf/kiro-crew/ui/`. Node 22.12 or la
 |---|---|
 | Install exact dependencies (needs the npm registry once; `node_modules` is git-ignored) | `npm ci` |
 | Type check | `npm run typecheck` |
-| Lint (`react/no-danger` is an error) | `npm run lint` |
+| Lint (`eslint.config.js`: no `dangerouslySetInnerHTML`, no inline `style` or `target` on DOM elements) | `npm run lint` |
 | Component tests | `npm test -- --run` (one file: `npm test -- --run useShelf`, `dialogs`, `a11y`) |
+| Component tests with the coverage floors in `vitest.config.ts` (what CI runs) | `npm run test:coverage` |
 | Regenerate `src/types.ts` from `../schemas/*.json` (every response body has a schema: no hand-typed shapes in `src/api.ts`) | `npm run gen:types` (`test/types.test.ts` fails on drift) |
 | Build the committed bundle `bundle/index.mjs` | `npm run build` |
 | Bundle guards (no HTML sinks, no direct fetch, no status "running", under 120 KB) | `npm run check:bundle` |

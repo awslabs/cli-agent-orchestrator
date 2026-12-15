@@ -18,5 +18,13 @@ export default defineConfig({
     setupFiles: ['./test/setup.ts'],
     include: ['test/**/*.test.{ts,tsx}'],
     css: false,
+    // `npm run test:coverage` (and CI) fail below these. They sit about two points under the
+    // measured figures, so a change that drops coverage fails, while normal churn does not.
+    coverage: {
+      provider: 'v8',
+      include: ['src/**'],
+      reporter: ['text-summary', 'json-summary'],
+      thresholds: { statements: 92, branches: 83, functions: 90, lines: 94 },
+    },
   },
 })

@@ -44,6 +44,7 @@ jobs:
       factory: ${{ steps.paths.outputs.factory }}
       docs: ${{ steps.paths.outputs.docs }}
       hermes_shelf: ${{ steps.paths.outputs.hermes_shelf }}
+      cao_shelf: ${{ steps.paths.outputs.cao_shelf }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -359,6 +360,106 @@ jobs:
       - name: Test the page
         run: npm test
         working-directory: examples/ui/apps/cao-shelf/hermes/tests/page
+
+  # The CAO Shelf apps: the shared cao_shelf backend, the Kiro Crew page and installer, and the
+  # Hermes plugin routes. Each suite has its own coverage floor, about two points under what it
+  # measures today; `-o addopts=` drops the repo-wide `--cov=src`, so the figures are the app's own.
+  cao-shelf-apps:
+    needs: changed-paths
+    if: ${{ needs.changed-paths.outputs.cao_shelf == 'true' }}
+    name: CAO Shelf apps
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    env:
+      SHELF: examples/ui/apps/cao-shelf
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: true
+          cache-dependency-glob: "uv.lock"
+
+      - name: Set up Python
+        run: uv python install 3.12
+
+      - name: Install dependencies
+        run: uv sync --locked --all-extras --dev
+
+      # The repo-wide Code Quality job runs ruff over examples/, but black and isort only over
+      # listed folders; these use the Kiro Crew Makefile's settings.
+      - name: Python format (black, isort)
+        run: |
+          uv run black --check -l 100 "$SHELF/kiro-crew/backend" "$SHELF/kiro-crew/tests" "$SHELF/hermes"
+          uv run isort --check-only --profile black -l 100 \
+            "$SHELF/kiro-crew/backend" "$SHELF/kiro-crew/tests" "$SHELF/hermes"
+
+      - name: Backend tests (cao_shelf, coverage floor 91%)
+        run: |
+          uv run pytest "$SHELF/kiro-crew/tests" -o addopts= -m "not e2e" -p no:cacheprovider \
+            --cov="$SHELF/kiro-crew/backend/cao_shelf" --cov-branch \
+            --cov-report=term-missing --cov-fail-under=91
+
+      - name: Hermes plugin route tests (coverage floor 94%)
+        run: |
+          uv run pytest "$SHELF/hermes/tests" --ignore="$SHELF/hermes/tests/page" \
+            -o addopts= -m "not e2e" -p no:cacheprovider \
+            --cov="$SHELF/hermes/dashboard" --cov-branch \
+            --cov-report=term-missing --cov-fail-under=94
+
+      - name: Backend type check
+        run: uv run --project ../../../../.. mypy --strict backend
+        working-directory: examples/ui/apps/cao-shelf/kiro-crew
+
+      # Installer, manifest and dev-server checks against the real files.
+      - name: Kiro Crew rig tests
+        run: uv run --project ../../../../.. pytest e2e/rig -o addopts= -p no:cacheprovider
+        working-directory: examples/ui/apps/cao-shelf/kiro-crew
+
+      # The committed fixtures are what their generator writes, and they validate.
+      - name: Kiro Crew fixtures
+        run: uv run --project ../../../../.. python e2e/rig/check_fixtures.py
+        working-directory: examples/ui/apps/cao-shelf/kiro-crew
+
+      # shellcheck ships on the ubuntu-latest image.
+      - name: Installer and rig scripts (shellcheck)
+        run: shellcheck -x -P SCRIPTDIR install.sh e2e/rig/*.sh
+        working-directory: examples/ui/apps/cao-shelf/kiro-crew
+
+      - name: Set up Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "22"
+
+      - name: Install page dependencies (exact pins, install scripts off)
+        run: npm ci --ignore-scripts --no-audit --no-fund
+        working-directory: examples/ui/apps/cao-shelf/kiro-crew/ui
+
+      - name: Page types match the schemas
+        run: node scripts/gen-types.mjs --check
+        working-directory: examples/ui/apps/cao-shelf/kiro-crew/ui
+
+      - name: Page type check, lint and tests (coverage floors in vitest.config.ts)
+        run: |
+          npm run typecheck
+          npm run lint
+          npm run test:coverage
+        working-directory: examples/ui/apps/cao-shelf/kiro-crew/ui
+
+      # The bundle is committed: rebuilding it must give the same bytes and the same inputs hash.
+      - name: The committed bundle is what the sources build
+        run: |
+          npm run build
+          git diff --exit-code -- bundle/
+          python3 scripts/inputs_hash.py --check
+          npm run check:bundle
+        working-directory: examples/ui/apps/cao-shelf/kiro-crew/ui
 
   cao-mcp-apps:
     name: CAO MCP Apps
@@ -1724,6 +1825,7 @@ jobs:
       - robotics-factory
       - docs-build
       - hermes-cao-shelf-page
+      - cao-shelf-apps
     permissions: {}
     env:
       NEEDS_JSON: ${{ toJSON(needs) }}
@@ -1750,6 +1852,7 @@ jobs:
               "robotics-factory": "factory",
               "docs-build": "docs",
               "hermes-cao-shelf-page": "hermes_shelf",
+              "cao-shelf-apps": "cao_shelf",
           }
           failures = []
           for job_id, outcome in needs.items():

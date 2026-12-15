@@ -837,7 +837,10 @@ it cannot run). [UNVERIFIED]
 
 What the real stack did **not** show: any provider but `mock_cli`, macOS, a team-registry install,
 the `useNotify` hook against the real host, and peers (real CAO refuses a terminal without
-`caller_id`). CAO's CI does not run this App's checks yet; run `make check` in this folder.
+`caller_id`). CAO's CI runs this App's checks (the "CAO Shelf apps" job) on every change under
+`examples/ui/apps/cao-shelf/`: the backend and page tests with coverage floors, `mypy --strict`, the
+rig and fixtures checks, shellcheck, lint, and a rebuild that must match the committed bundle. It
+does not run the real stack above; run `make check` in this folder for the same checks locally.
 
 ## Uninstall
 
