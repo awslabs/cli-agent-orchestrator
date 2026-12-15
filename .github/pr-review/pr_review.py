@@ -1738,8 +1738,6 @@ def _candidate_block(
         f"- Impact: {clean_text(first['impact'], limit)}",
         f"- Fix: {clean_text(first['fix'], limit)}",
     ]
-    if item["adjudicator_reason"]:
-        lines.append(f"- Adjudicator: {clean_text(item['adjudicator_reason'], limit)}")
     for note in item["notes"]:
         lines.append(f"- Rule: {note}")
     lines.append("")
@@ -1747,10 +1745,16 @@ def _candidate_block(
         return lines
     proof = [f"- Evidence: {clean_text(first['evidence'], limit)}"]
     for number, proposal in enumerate(others, start=2):
+        again = " It was there before the PR." if proposal["pre_existing"] else ""
         proof.append(
             f"- Proposal {number} ({proposal['severity']}, check {proposal['check']}): "
-            f"{clean_text(proposal['failure'], limit)} Fix: {clean_text(proposal['fix'], limit)}"
+            f"{clean_text(proposal['failure'], limit)}{again} "
+            f"Impact: {clean_text(proposal['impact'], limit)} "
+            f"Evidence: {clean_text(proposal['evidence'], limit)} "
+            f"Fix: {clean_text(proposal['fix'], limit)}"
         )
+    if item["adjudicator_reason"]:
+        proof.append(f"- Adjudicator: {clean_text(item['adjudicator_reason'], limit)}")
     if panel:
         vote_severities = ", ".join(vote["severity"] if vote else "none" for vote in item["votes"])
         proof.append(
@@ -1794,6 +1798,21 @@ def _check_notes(context: dict[str, Any], keep: Any) -> list[str]:
     ]
 
 
+def _files(count: int) -> str:
+    return f"{count} file" if count == 1 else f"{count} files"
+
+
+def _seat_gaps(context: dict[str, Any]) -> list[str]:
+    """One line for each seat with no valid report, so even the compact body says why."""
+    stage = context["justification"]["statuses"]
+    lines = []
+    for seat in MODE_SEATS[context["config"]["reviewers"]]:
+        for step, status in (("stage 1", stage.get(seat)), ("line review", context["panel"][seat])):
+            if status not in (None, "valid", "not run") and not str(status).startswith("not run"):
+                lines.append(f"- {seat}, {step}: {clean_text(str(status), 200)}.")
+    return lines
+
+
 def _coverage_lines(context: dict[str, Any]) -> list[str]:
     """The policy, the line checks that are not covered, and what each reviewer read."""
     policy = context["config"]["policy"]
@@ -1809,13 +1828,14 @@ def _coverage_lines(context: dict[str, Any]) -> list[str]:
             lines.append(f"- {seat} sent no report, so it listed no changed file.")
             continue
         text = (
-            f"- {seat} read {len(cover['reviewed'])} files in full and skipped "
+            f"- {seat} read {_files(len(cover['reviewed']))} in full and skipped "
             f"{len(cover['skipped'])} with a reason."
         )
         if cover["missing"]:
             text += f" It did not list {len(cover['missing'])}."
         lines.append(text)
     lines += [f"- {gap}, so the review is incomplete." for gap in context["idle"]]
+    lines += _seat_gaps(context)
     lines += _check_notes(context, lambda status: status == "not_checked")
     lines.append("")
     if context["editorial_files"] and EDITORIAL_CHECK_ID in unchecked:
@@ -1957,14 +1977,17 @@ def render_sections(context: dict[str, Any], compact: bool) -> str:
         mode += " The review stopped there, so no line check ran."
         tally = "no line review"
     elif panel:
-        mode = (
-            "A panel reviewed it: two reviewers, two voters and an adjudicator. "
-            f"Owner questions: {len(groups['owner_question_ids'])}. "
-            f"Rejected: {len(groups['rejected_finding_ids'])}. "
-            f"Duplicates: {len(groups['duplicate_finding_ids'])}."
-        )
+        mode = "A panel reviewed it: two reviewers, two voters and an adjudicator."
+        for label, key in (
+            ("Owner questions", "owner_question_ids"),
+            ("Rejected", "rejected_finding_ids"),
+            ("Duplicates", "duplicate_finding_ids"),
+        ):
+            if groups[key]:
+                mode += f" {label}: {len(groups[key])}."
     else:
         mode = "One agent reviewed it. No second agent checked the findings."
+    reasons = list(dict.fromkeys(clean_text(r, MAX_RISK_REASON_LENGTH) for r in risk["reasons"]))
     lines = [
         "## Result",
         "",
@@ -1973,9 +1996,9 @@ def render_sections(context: dict[str, Any], compact: bool) -> str:
         f"Head `{pr['head_sha'][:12]}` on `{pr['base_ref']}`, engine `{config['engine']}`. "
         f"{mode}",
         "",
-        *[f"- {clean_text(reason, MAX_RISK_REASON_LENGTH)}" for reason in risk["reasons"]],
-        "",
     ]
+    if reasons:
+        lines += ["Risk reasons:", "", *[f"- {reason}" for reason in reasons], ""]
     lines += _justification_lines(context, compact)
     if stopped:
         if not compact:

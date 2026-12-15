@@ -196,11 +196,11 @@ It gives the key text first and folds the rest. The comment has these parts:
 | Part | Content |
 | --- | --- |
 | First line | The engine, the reviewers and the person who started the run. It says that the review is not an approval. A link to the run follows. |
-| Result | The result, the counts, the risk level and its reasons. Then the stage 1 decision in one line. |
-| Justification | Only when a stage 1 check is not met: the table of each seat and the reason. |
-| Findings | Each finding with its location, check and confidence. Then one line each for the problem, the impact and the fix. The evidence is folded. In panel mode, the votes are folded with it. |
+| Result | The result, the counts and the risk level. Then the head, the mode and the risk reasons. Then the stage 1 decision in one line. |
+| Justification | Only when stage 1 does not find the PR justified, or a seat finds a check not met: the table of each seat and the reasons. |
+| Findings | Each finding with its location, check and confidence. Then one line each for the problem, the impact and the fix. The evidence, the other proposals and the adjudicator reason are folded. In panel mode, the votes are folded with them. |
 | Rejected, duplicates, dropped | One line for each candidate. |
-| Coverage | The policy file and the start of its SHA-256, the checks that are not covered, and what each reviewer read. |
+| Coverage | The policy file and the start of its SHA-256, the checks that are not covered, and what each reviewer read. Each seat with no valid report. |
 | Unknowns | What each reviewer could not check. |
 | Review details | Folded: the agents and their models, the notes of each check, the files that a reviewer did not read in full, and the reviewer summaries. |
 

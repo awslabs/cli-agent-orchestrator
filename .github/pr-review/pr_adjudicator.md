@@ -41,6 +41,7 @@ the candidate findings with their votes and the JSON Schema of your report.
 - Write every text field in ASD-STE100 Simplified Technical English.
   Use short sentences: at most 20 words. Give one idea in each sentence.
   Use the active voice and simple words. Keep code names as they are.
-- Give the key fact first. Do not repeat the title, the path or the line.
+- Give the key fact first. Do not repeat the finding title. Give a path
+  and a line where the rules above ask for them.
 - Keep each field to one or two sentences. Leave out text that does not
   help a reader to find, judge or fix the defect.

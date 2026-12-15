@@ -1449,8 +1449,8 @@ def test_compose_sections_cuts_a_body_that_is_too_long_when_compact(
     pr_review: ModuleType, workspace: dict[str, Path]
 ) -> None:
     reason = {"reason": GRIN * 1_000}
-    decisions = {f"F{n}": {**_decision("accept"), **reason} for n in range(1, 61)}
-    settled = pr_review.settle(_long_candidates(60), NO_VOTES, decisions)
+    decisions = {f"F{n}": {**_decision("accept"), **reason} for n in range(1, 81)}
+    settled = pr_review.settle(_long_candidates(80), NO_VOTES, decisions)
     context = _context(pr_review, workspace["source"], settled)
 
     text = pr_review.compose_sections(context)
@@ -1588,8 +1588,8 @@ def test_render_sections_names_the_policy_of_a_stop_and_shows_the_stage_1_text(
     text = pr_review.render_sections(context, False)
     compact = pr_review.render_sections(context, True)
 
-    # A stop has no Checks section, so the stage 1 decision names the policy.
-    assert "## Checks" not in text
+    # A stop has no Coverage section, so the stage 1 decision names the policy.
+    assert "## Coverage" not in text and "## Coverage" not in compact
     assert policy in text and policy in compact
     # The full body shows all the text that the schema allows. The compact body cuts it.
     assert f"- reviewer-a, J1 not met: {'r' * 400} Evidence: {'e' * 400}\n" in text
@@ -1631,6 +1631,86 @@ def test_render_sections_gives_each_finding_as_problem_impact_and_fix_and_folds_
     # The compact body keeps the key text and drops each folded part.
     assert f"- Fix: {proposal['fix']}" in compact
     assert "<details>" not in compact and evidence not in compact
+
+
+def test_render_sections_folds_the_votes_the_adjudicator_and_each_further_proposal(
+    pr_review: ModuleType, workspace: dict[str, Path]
+) -> None:
+    candidate = _candidate("F1", "P2")
+    second = {
+        **candidate["proposals"][0],
+        "pre_existing": True,
+        "failure": "Second failure.",
+        "impact": "Second impact.",
+        "evidence": "Second evidence.",
+        "fix": "Second fix.",
+    }
+    candidate["proposals"].append(second)
+    votes = {
+        "vote-1": {"F1": {**_vote("confirm", "P2"), "evidence": "Vote one text."}},
+        "vote-2": {"F1": {**_vote("confirm", "P3"), "evidence": "Vote two text."}},
+    }
+    decisions = {"F1": {**_decision("accept", "P2"), "reason": "Judge text."}}
+    settled = pr_review.settle([candidate], votes, decisions)
+    context = _context(pr_review, workspace["source"], settled)
+
+    text = pr_review.render_sections(context, False)
+    compact = pr_review.render_sections(context, True)
+
+    key, fold = text.split("<details><summary>Evidence</summary>\n\n", 1)
+    fold = fold.split("</details>", 1)[0]
+    assert (
+        f"- Proposal 2 (P2, check {second['check']}): Second failure. It was there before "
+        "the PR. Impact: Second impact. Evidence: Second evidence. Fix: Second fix."
+    ) in fold
+    assert "- Severity: proposed P2, votes P2, P3, final P2." in fold
+    assert "- Vote 1: confirm (P2): Vote one text." in fold
+    assert "- Vote 2: confirm (P3): Vote two text." in fold
+    assert "- Adjudicator: Judge text." in fold
+    for folded in ("Second failure.", "Vote one text.", "Judge text."):
+        assert folded not in key.split("### F1", 1)[1] and folded not in compact
+
+
+def test_render_sections_names_each_seat_without_a_valid_report_in_the_compact_body(
+    pr_review: ModuleType, workspace: dict[str, Path]
+) -> None:
+    context = _context(pr_review, workspace["source"], [])
+    context["panel"]["vote-2"] = "no report: the agent did not call workflow_return"
+
+    compact = pr_review.render_sections(context, True)
+
+    assert "- vote-2, line review: no report: the agent did not call workflow_return.\n" in compact
+
+
+def test_render_sections_lists_each_risk_reason_once_under_a_label(
+    pr_review: ModuleType, workspace: dict[str, Path]
+) -> None:
+    context = _context(pr_review, workspace["source"], [])
+    context["risk"] = {"level": "high", "reasons": ["Reason one.", "Reason one.", "Reason two."]}
+
+    text = pr_review.render_sections(context, True)
+
+    assert "\n\nRisk reasons:\n\n- Reason one.\n- Reason two.\n\n" in text
+    assert "Owner questions" not in text and "Duplicates:" not in text
+
+
+def test_render_sections_uses_the_singular_for_one_file(
+    pr_review: ModuleType, workspace: dict[str, Path]
+) -> None:
+    context = _context(pr_review, workspace["source"], [])
+    context["reports"]["reviewer-a"] = _reviewer_report(reviewed=(1,), skipped=(2, 3, 4, 5, 6))
+    context["coverage"] = pr_review.coverage(context["reports"], len(FILES), REVIEWERS)
+
+    text = pr_review.render_sections(context, True)
+
+    assert "- reviewer-a read 1 file in full and skipped 5 with a reason." in text
+
+
+def test_the_change_request_names_the_review_that_dismisses_it(github_review: ModuleType) -> None:
+    assert (
+        "A later complete review that accepts no P1 or P2 finding, or a maintainer, "
+        "dismisses this request."
+    ) in github_review.CHANGE_REQUEST_BODY
 
 
 def test_render_sections_folds_the_agents_notes_and_summaries_in_the_full_body(
@@ -1686,6 +1766,9 @@ def test_each_agent_profile_asks_for_short_simplified_technical_english(name: st
     assert "ASD-STE100 Simplified Technical English" in style
     assert "at most 20 words" in style
     assert "one or two sentences" in style
+    # The voter must still give the path and the line of its evidence.
+    assert "Do not repeat the path" not in style
+    assert "Give a path\n  and a line where the rules above ask for them." in style
 
 
 # --------------------------------------------------------------------------

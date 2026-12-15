@@ -167,7 +167,8 @@ CHANGE_REQUEST_BODY = (
     "The `pr-review` workflow found a P1 or P2 defect at `{head_sha}`. "
     "See the findings: {comment_url}\n"
     "\n"
-    "A later clean review or a maintainer dismisses this request.\n"
+    "A later complete review that accepts no P1 or P2 finding, or a maintainer, "
+    "dismisses this request.\n"
     "\n"
     f"{CHANGE_REQUEST_MARKER}\n"
 )
