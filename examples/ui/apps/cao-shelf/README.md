@@ -37,8 +37,8 @@ troubleshooting): [`kiro-crew/README.md`](kiro-crew/README.md).
 
 ### Hermes
 
-The Hermes plugin adds a sidebar page with session cards, tier toggles, ask, answer, start
-and stop. No remote control in this version. You need Hermes, `cao-server` and this
+The Hermes plugin adds a sidebar page with session cards, a Show stale button, ask, answer,
+start and stop. No remote control in this version. You need Hermes, `cao-server` and this
 repository checkout.
 
 Full documentation (install, configure, tour, troubleshooting, remove):

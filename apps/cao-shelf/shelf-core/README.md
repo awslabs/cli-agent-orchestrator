@@ -27,7 +27,7 @@ The package has three layers. They are a read-only CAO client, a cache that the 
 and a steering module that is the only writer to CAO.
 
 ```
- Host HTTP routes (http.py, auth.py)
+ Host HTTP routes (Kiro Crew: http.py + auth.py; Hermes: plugin_api.py + the Hermes auth_middleware)
        │
        ├── reads ──► Poller cache (poller.py)
        │                  │

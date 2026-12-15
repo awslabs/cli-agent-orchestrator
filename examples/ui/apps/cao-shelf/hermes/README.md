@@ -30,7 +30,7 @@ The plugin has two halves: a Python backend (`dashboard/plugin_api.py`) and a pa
    │
    └── plugin.js (page, plain JavaScript)
           │
-          └── fetch /api/plugins/cao-shelf/* ──► Hermes server
+          └── pluginCtx.rest(/api/plugins/cao-shelf/*) ──► Hermes server
                                                     │
                                                     │  auth_middleware checks session token
                                                     │
@@ -43,7 +43,8 @@ The plugin has two halves: a Python backend (`dashboard/plugin_api.py`) and a pa
 **One action end to end (Answer):**
 
 1. The user clicks **Answer** on a card and types a response.
-2. The page sends `POST /api/plugins/cao-shelf/terminals/{id}/answer` through `fetch`.
+2. The page sends `POST /api/plugins/cao-shelf/terminals/{id}/answer` through the Hermes
+   plugin API (`pluginCtx.rest`).
 3. The Hermes server's `auth_middleware` checks the session token. Without a valid token,
    it answers 401.
 4. The plugin route checks that the body is JSON, is `application/json`, and is at most
