@@ -255,11 +255,11 @@ shell where step 5's CLI resolves. Ask the user how they want to run it:
   >
   > ```bash
   > command -v '<provider CLI>'     # substitute claude, codex or kiro-cli before running
-  > printf '%s\n' "$PATH"         # give this PATH value to the agent for step 7
   > cao-server
   > ```
   >
-  > Leave that terminal open.
+  > Leave that terminal open. Keep its launch environment and working directory
+  > available locally for the provider comparison in step 7.
 
 - **B. In the background, started by the agent**, with the user's OK. Its log goes to a file
   in CAO's log folder:
@@ -276,8 +276,8 @@ shell where step 5's CLI resolves. Ask the user how they want to run it:
 Either way, use the wait loop in
 [Restart the server and wait for `/health`](snippets.md#restart-the-server-and-wait-for-health).
 On this first start there is no earlier process to restart or compare: run the snippet's
-check block after starting, including its `ps` start-time and args checks. Keep the
-new `ps` line; `CAO_PY` is not set yet, so step 7 checks its interpreter match.
+check block after starting. The operator checks the process start time and keeps
+the process arguments local. Step 7 checks the interpreter match.
 Never replace the loop with a fixed `sleep`. Then request `/health` on the same port.
 
 **What you should see:** one JSON object with `"status": "ok"`,
@@ -293,8 +293,8 @@ Never replace the loop with a fixed `sleep`. Then request `/health` on the same 
 
 ## 7. Check the server runs this install, and can find the provider
 
-Follow [Find the server's Python](snippets.md#find-the-servers-python). Keep the `ps` line
-if a server was running, and compare its interpreter with this install as the snippet says.
+Follow [Find the server's Python](snippets.md#find-the-servers-python). Have the operator
+keep any process arguments local and compare the interpreter with this install.
 
 **What you should see:** the import succeeds, the last line prints the same path twice,
 and that path is step 4's path. Then the `cao` you'll type, and the server it talks to, are
@@ -309,9 +309,10 @@ curl -sf "http://127.0.0.1:${CAO_API_PORT:-9889}/health" | python3 -c 'import js
 
 **What you should see**, for `claude_code`: `claude: ok`. For the other providers, follow the
 provider guide's [server and pane `PATH` check](providers.md#4-check-the-server-and-the-pane-find-the-same-cli),
-which needs the `PATH` the server started with: in option B that is this shell's `PATH`; in
-option A, use the `PATH` value the user recorded before starting it in step 6, not the
-executable path from `command -v`.
+with the operator running it locally in the server's launch environment and working
+directory. For option B, use the context that started the background process. For option A,
+the user runs the comparison from the terminal setup they used in step 6. Ask only for
+agreement or the verified absolute executable paths and versions.
 
 - `claude: unavailable` while `command -v claude` works in your shell: the server was
   started with another `PATH`. A launch would wait about two minutes and then fail with
@@ -321,20 +322,32 @@ executable path from `command -v`.
 
 ## 8. Install the `code_supervisor` profile for that provider
 
-For every provider, with the user's OK, use [step 5's backup and post-install hash
-procedure](providers.md#5-launch-under-cao): run its backup block before `cao install`
-below, then its hash block immediately afterward. Do not run its separate install or
-launch commands; step 9 handles launch here. Use a private folder the user chooses.
-Record which files were absent too; keep the folder and hashes for step 12. For Kiro,
-the procedure also covers its agent file. Never print file contents.
+Before any write, follow the source check in
+[provider step 5](providers.md#5-launch-under-cao). Use `cao profile list` as a hint
+and verify the source locally. An empty `agent-store/code_supervisor/` can show
+`local` even when the name resolves elsewhere. This hash and Undo procedure requires
+the flat `agent-store/code_supervisor.md` after install.
 
-`code_supervisor` is the built-in supervisor. With the user's OK, install it for the provider
-from step 5:
+- For a verified built-in profile or a verified flat local copy, set
+  `PROFILE_TARGET=code_supervisor` for a name install.
+- For a verified extra-directory profile, set `PROFILE_TARGET` to the absolute
+  path of the reviewed `code_supervisor.md` for an explicit file import.
+
+If the source is unclear, stop. For every provider, use the linked backup and post-install
+hash procedure. With the user's OK, run its backup block before installing into the
+verified CAO home. Use a private folder the user chooses and record which files were absent.
+For Kiro, the procedure also covers its agent file.
+Keep the file contents private and retain the backup and hashes for step 12.
+
+Install the profile for the provider from step 5:
 
 ```bash
 PROVIDER='<claude_code | codex | kiro_cli>'
-cao install code_supervisor --provider "$PROVIDER"
+cao install "$PROFILE_TARGET" --provider "$PROVIDER"
 ```
+
+Run the linked hash block immediately after install. Continue to step 9 after it
+succeeds.
 
 **What you should see:**
 

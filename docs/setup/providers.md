@@ -2,7 +2,7 @@
 feature: providers
 title: Set up a provider for CAO
 applies_to: GET /health "components"."claude"; cao install --provider; cao launch --provider; cao session list --json; tmux list-panes; provider CLIs claude, codex and kiro-cli with the flags each section probes
-user_steps: [2, 3]
+user_steps: [2, 3, 4]
 consent_before: [1, 4, 5, 6, 7]
 touches: [provider CLI install, provider login files, CAO home, ~/.kiro/agents, ~/.claude/settings.json]
 undo: true
@@ -134,54 +134,98 @@ That pane runs a login shell, which reads your shell's startup files again and c
 the `PATH` (tmux starts a login shell unless `default-command` is set). Both must find the
 same program.
 
-The operator runs this check locally in the shell that started `cao-server`, with the
-same exported `PATH` and tmux socket selection as at launch. Run it from the directory
-where the new pane will open. Choose the CLI name before running the block. If no
-tmux server is running, use the intended pane shell as `SHELL` and check locally that
-the tmux configuration leaves `default-command` empty.
+> **User step.** The operator runs this one-time check locally in Bash with Python 3.
+> Use the same launch environment and tmux socket as `cao-server`, from the working
+> directory where the server resolves the CLI. Supply the new pane's directory
+> separately. For an existing tmux session, supply its exact session name so the
+> check reads its effective options. Leave the target empty for a fresh session.
+> If tmux has yet to start, check its startup configuration locally for an empty
+> `default-command` and set `SHELL` to the intended pane shell.
 
-For a service, run the same Bash block under the service account with the launch
-environment from the job or unit, including its `PATH` and tmux socket selection.
-If the environment is set in the launcher, run the block there just before it
-executes `cao-server` on the next approved start. For a `launchd` job, this is the
-wrapper run by the job's `ProgramArguments`. For a `systemd` unit that sets its
-environment in the unit itself, the operator can use a local script as an
-`ExecStartPre` check in that unit. Keep any service configuration and environment
-values local.
+For a service, the operator runs the check under the service account with its
+launch environment and working directory. If reproducing that context requires an
+edit to a launcher or service, the operator first obtains separate approval, saves
+the original configuration locally, and records how to restore it. Run the check
+before `cao-server` in the launcher on the approved start. A `launchd` job can run it
+in its `ProgramArguments` wrapper. A `systemd` unit that sets its own environment
+can run it from a local `ExecStartPre` script. After collecting the result, follow
+the approved undo plan to restore the original configuration and apply it through
+the same service manager. Keep configuration and environment values local.
 
 ```bash
 (
 CLI='<claude | codex | kiro-cli>'
+PANE_DIR='<absolute pane working directory>'
+TARGET_SESSION='<target session or empty for a fresh session>'
 case "$CLI" in
   claude|codex|kiro-cli) ;;
   *) echo "select claude, codex or kiro-cli" >&2; exit 1 ;;
 esac
-DEFAULT_COMMAND="$(tmux show-options -gv default-command 2>/dev/null || true)"
-PANE_SHELL="$(tmux show-options -gv default-shell 2>/dev/null || true)"
-SERVER_CLI="$(/bin/sh -c 'command -v "$1"' _ "$CLI" || true)"
-PANE_CLI=""
-if [ -z "$DEFAULT_COMMAND" ]; then
-  PANE_LOOKUP="printf 'cao-cli: %s\n' \"\$(command -v $CLI)\""
-  PANE_OUTPUT="$("${PANE_SHELL:-${SHELL:-/bin/sh}}" -lic "$PANE_LOOKUP" 2>/dev/null || true)"
-  PANE_CLI="$(printf '%s\n' "$PANE_OUTPUT" | sed -n 's/^cao-cli: //p' | tail -n 1)"
+if [[ "$PANE_DIR" != /* ]] || [ ! -d "$PANE_DIR" ]; then
+  echo "set PANE_DIR to the absolute pane working directory: stop" >&2
+  exit 1
 fi
-printf 'default-command: [%s]\nserver finds: %s\npane finds:   %s\n' \
-  "$DEFAULT_COMMAND" "$SERVER_CLI" "$PANE_CLI"
+if [ -n "$TARGET_SESSION" ]; then
+  if ! TMUX_TARGET="$(tmux display-message -p -t "$TARGET_SESSION:" '#{session_id} #{session_name}' 2>/dev/null)" ||
+     [ "${TMUX_TARGET#* }" != "$TARGET_SESSION" ]; then
+    echo "unable to find that exact tmux session: stop" >&2
+    exit 1
+  fi
+  tmux_options=(-Av -t "${TMUX_TARGET%% *}")
+else
+  tmux_options=(-gv)
+fi
+if ! DEFAULT_COMMAND="$(tmux show-options "${tmux_options[@]}" default-command 2>/dev/null)"; then
+  if [ -n "$TARGET_SESSION" ] || tmux list-sessions >/dev/null 2>&1; then
+    echo "unable to read the tmux options for this check: stop" >&2
+    exit 1
+  fi
+fi
 if [ -n "$DEFAULT_COMMAND" ]; then
+  echo "default-command: set"
   echo "comparison skipped: panes use default-command"
-elif [ -f "$SERVER_CLI" ] && [ -x "$SERVER_CLI" ] &&
-     [ -f "$PANE_CLI" ] && [ -x "$PANE_CLI" ] && [ "$SERVER_CLI" -ef "$PANE_CLI" ]; then
+  exit 1
+fi
+echo "default-command: unset"
+PANE_SHELL="$(tmux show-options "${tmux_options[@]}" default-shell 2>/dev/null || true)"
+
+absolute_cli() {
+  python3 - "$1" "$2" <<'PY'
+import os
+from pathlib import Path
+import sys
+
+name, cwd = sys.argv[1:]
+if name and cwd:
+    try:
+        candidate = (Path(cwd) / name).resolve(strict=True)
+        if candidate.is_file() and os.access(candidate, os.X_OK):
+            print(candidate)
+    except (OSError, RuntimeError):
+        pass
+PY
+}
+SERVER_LOOKUP="$(/bin/sh -c 'command -v "$1"' _ "$CLI" || true)"
+SERVER_CLI="$(absolute_cli "$SERVER_LOOKUP" "$(pwd -P)")" || exit 1
+PANE_LOOKUP="printf 'cao-cwd: %s\n' \"\$(pwd -P)\"; printf 'cao-cli: %s\n' \"\$(command -v $CLI)\""
+PANE_OUTPUT="$(cd -- "$PANE_DIR" && "${PANE_SHELL:-${SHELL:-/bin/sh}}" -lic "$PANE_LOOKUP" 2>/dev/null || true)"
+PANE_LOOKUP="$(printf '%s\n' "$PANE_OUTPUT" | sed -n 's/^cao-cli: //p' | tail -n 1)"
+PANE_CWD="$(printf '%s\n' "$PANE_OUTPUT" | sed -n 's/^cao-cwd: //p' | tail -n 1)"
+PANE_CLI="$(absolute_cli "$PANE_LOOKUP" "$PANE_CWD")" || exit 1
+printf 'server finds: %s\npane finds:   %s\n' "$SERVER_CLI" "$PANE_CLI"
+if [ -n "$SERVER_CLI" ] && [ -n "$PANE_CLI" ] && [ "$SERVER_CLI" -ef "$PANE_CLI" ]; then
   echo "same program"
 else
   echo "CLI lookup differs or did not resolve an executable in both shells"
+  exit 1
 fi
 )
 ```
 
-**What you should see:** `default-command: []`, and the same path after `server finds:` and
-`pane finds:` (or two paths to the same executable), followed by `same program`. Run the
+**What you should see:** `default-command: unset`, and the same absolute path after
+`server finds:` and `pane finds:` (or two paths to the same executable), followed by `same program`. Run the
 provider section's version command with that path to be sure it's the build you probed in
-step 1. The agent uses the operator's report of agreement or the resolved CLI paths and
+step 1. The agent uses the operator's report of agreement or the verified absolute paths and
 versions. Keep the environment values out of that report.
 
 - Nothing after `server finds:`: the server can't find the CLI. Restart the server from a
@@ -190,15 +234,16 @@ versions. Keep the environment values out of that report.
   or ask the user to add the CLI's folder to the server's `PATH`.
 - Nothing after `pane finds:`, or a different path and no `same program`: check how the pane
   shell's startup files set `PATH`. The operator can report the paths and versions it found.
-- Something inside the brackets after `default-command:`: panes run that command. The
-  operator checks its CLI lookup locally before continuing.
+- `default-command: set`: stop the login-shell comparison. The operator checks that
+  command's CLI lookup locally before continuing.
 
 For Claude Code, the server also reports this itself in `/health` (see its section).
 
 ## 5. Launch under CAO
 
-If you came from [install.md](install.md), use the backup and hash blocks below in its
-step 8; that guide runs `cao install` between them and handles launch in step 9.
+If you came from [install.md](install.md), use the source check, backup and hash blocks
+below in its step 8. That guide installs between the backup and hash and handles launch
+in step 9.
 
 On its own, `cao install --provider` writes `<CAO home>/agent-context/code_supervisor.md`.
 It writes `<CAO home>/agent-store/code_supervisor.md` when importing a file or recording
@@ -206,16 +251,26 @@ a different `provider:` for later launches without `--provider`. A name-based in
 a profile from `agents.extra_dirs` can leave the local store without a copy when the
 provider already matches.
 
-The `SOURCE` column in `cao profile list` is a hint. An empty
-`<CAO home>/agent-store/<name>/` directory can show as `local` even when the name
-resolves elsewhere. Check for the flat `agent-store/<name>.md` file. If the profile
-comes from an extra directory and needs a local copy for the checks below, verify
-the intended file and pass its path to `cao install` after making the backups.
+Before any write, use `cao config path` to confirm the CAO home matches the server's
+home. The hash and Undo procedure below requires the flat
+`<CAO home>/agent-store/code_supervisor.md` after install.
 
-Before installing, with the user's OK, use `cao config path` to confirm the CAO home
-matches the server's home, then check whether both files exist and preserve copies
-in a safe local location the user chooses. Do not print the files: the profile may
-contain private text.
+Run `cao profile list` and have the operator confirm which profile resolves. The
+`SOURCE` column is a hint. An empty `agent-store/code_supervisor/` can show as
+`local` even when the name resolves elsewhere. Verify the actual flat
+`agent-store/code_supervisor.md` file and that the local store is enabled before
+using a local profile by name. If the flat file is absent, check the configured
+profile directories for a profile that shadows the built-in one.
+
+- For the verified built-in profile or the verified flat local copy, set
+  `PROFILE_TARGET=code_supervisor` for a name install.
+- For a profile verified in an extra directory, including one listed as `local`
+  because of an empty directory, set `PROFILE_TARGET` to the absolute path of the
+  reviewed `code_supervisor.md` for an explicit file import.
+
+If the operator cannot confirm the source, stop before making backups or installing.
+With the user's OK, check whether both target files exist and preserve copies in
+a safe local location they choose. Keep profile contents private.
 Record which were absent and use a new private backup folder; refuse an existing folder.
 For Kiro, also record
 whether `~/.kiro/agents/code_supervisor.json` existed and back it up if it did. For Claude
@@ -273,7 +328,7 @@ With the user's OK, install the profile for this provider and launch it with an 
 `--provider`:
 
 ```bash
-cao install code_supervisor --provider "$PROVIDER"
+cao install "$PROFILE_TARGET" --provider "$PROVIDER"
 ```
 
 Immediately after install, before another write, record a hash for each file it wrote
