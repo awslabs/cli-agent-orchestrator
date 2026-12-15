@@ -49,6 +49,7 @@ def _looks_project_specific(content: str, terminal_context: Optional[dict]) -> b
 def store_scope_feedback(
     *,
     scope: str,
+    action: str,
     content: str,
     key: str,
     memory_type: str,
@@ -60,7 +61,7 @@ def store_scope_feedback(
     if audience is None:
         return {}
     feedback = {"reach": f"{scope}: available to {audience}"}
-    if scope == "global" and _looks_project_specific(content, terminal_context):
+    if scope == "global" and action == "created" and _looks_project_specific(content, terminal_context):
         feedback["hint"] = (
             "This looks specific to the current project. Move it: "
             f"memory_store(content=original_content, scope='project', key={key!r}, "

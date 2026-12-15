@@ -51,7 +51,7 @@ before delegating; it defaults to `false` and does not grant memory write tools.
 ## How to drive it
 
 In an isolated test home, set `memory.store_scope_feedback.enabled=true` and
-store a synthetic global note naming the current repository with `memory_store`.
+store a synthetic new global note naming the current repository with `memory_store`.
 Verify `reach` describes recall across projects and `hint` suggests storing
 in `project` with the resolved key, then forgetting the global copy only after
 success; repeat with the setting off and verify both fields are absent. The targeted

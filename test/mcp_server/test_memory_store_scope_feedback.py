@@ -2,6 +2,7 @@
 
 import ast
 import asyncio
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -175,6 +176,34 @@ def test_following_hint_moves_note_to_project_without_leaving_global_copy(
     assert not global_memories["memories"]
     assert len(project_memories["memories"]) == 1
     assert project_memories["memories"][0]["key"] == global_result["key"]
+
+
+def test_existing_global_key_keeps_earlier_entries_without_a_move_hint(
+    tmp_path, isolated_memory_db, monkeypatch
+):
+    caller = {"cwd": str(tmp_path / "widgets-api"), "session_name": "work"}
+    monkeypatch.setattr(server, "_get_terminal_context_from_env", lambda: caller)
+    monkeypatch.setattr(memory_service, "MEMORY_BASE_DIR", tmp_path / "memory")
+    monkeypatch.setattr(audit_log, "MEMORY_BASE_DIR", tmp_path / "audit")
+    monkeypatch.setattr(memory_gateway, "remote_memory_url", lambda: None)
+    monkeypatch.setattr(settings_service, "is_memory_enabled", lambda: True)
+    monkeypatch.setattr(settings_service, "is_memory_store_scope_feedback_enabled", lambda: True)
+    monkeypatch.setattr(memory_service, "_git_remote_identity", lambda cwd: None)
+
+    first_content = "Always use clear names across projects."
+    first = store(first_content, key="build-rules")
+    assert first["action"] == "created"
+    assert "hint" not in first
+
+    second_content = "widgets-api requires a release smoke test."
+    second = store(second_content, key="build-rules")
+    assert second["success"] is True
+    assert second["action"] == "updated"
+    assert second["reach"] == first["reach"]
+    assert "hint" not in second
+    topic = Path(second["file_path"]).read_text(encoding="utf-8")
+    assert first_content in topic
+    assert second_content in topic
 
 
 @pytest.mark.parametrize(

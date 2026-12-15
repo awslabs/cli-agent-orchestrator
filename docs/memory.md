@@ -207,7 +207,7 @@ uncertain.
 When `memory.store_scope_feedback.enabled` is `true` (default `false`), the
 successful MCP `memory_store` reply includes a `reach` line such as
 `global: available to agents across projects via recall; eligible for startup injection`.
-If a global note looks tied to the caller's repository, the reply includes a
+If a global store creates a topic tied to the caller's repository, the reply includes a
 non-blocking `hint` with a two-call move on one line: store the original content
 with the resolved key in `project`, then call `memory_forget` for that key in
 `global` only after the project store succeeds. The hint uses the actual key

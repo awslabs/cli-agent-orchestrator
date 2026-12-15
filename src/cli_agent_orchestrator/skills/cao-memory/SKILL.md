@@ -63,8 +63,8 @@ A `memory_store` result may report same-key replacement in append mode when enab
 Use its version-pinned `memory_restore(key=..., scope=..., version=...)` hint.
 With `memory.store_scope_feedback.enabled` on, a successful result also reports
 `reach` (the scope and who can recall it; startup injection selects eligible
-notes, not every stored note). A global write that looks specific to the current
-repository additionally reports a `hint` with a two-call move on one line:
+notes, not every stored note). A global write that creates a topic and looks specific
+to the current repository additionally reports a `hint` with a two-call move on one line:
 `memory_store` in `project`, then `memory_forget` in `global` only after the store
 succeeds. Use the original content and resolved key in the hint. The move is
 not atomic: if the project store fails, leave the global copy intact and retry.

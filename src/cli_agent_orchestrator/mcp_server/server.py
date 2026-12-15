@@ -2066,6 +2066,7 @@ async def memory_store(
                 result.update(
                     store_scope_feedback(
                         scope=memory.scope,
+                        action=result["action"],
                         content=content,
                         key=memory.key,
                         memory_type=memory_type,
