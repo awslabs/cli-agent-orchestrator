@@ -231,6 +231,27 @@ See [Skills](skills.md) for discovery, installation, and catalog behavior.
   if you need a different order.
 - `/terminals/{terminal_id}*` inspects terminals, sends input or keys, reads
   output and working-directory state, exits providers, and deletes terminals.
+- `POST /terminals/{terminal_id}/reattach` (tmux) re-attaches a live terminal's
+  output pipeline (FIFO reader, `pipe-pane`, status primed from the visible pane)
+  without restarting the server, for a window whose pipe is gone, e.g. one an
+  operator recreated by hand. A window with no `@cao_terminal_id` stamp is
+  refused (409) unless `?adopt=true`, which stamps this terminal's id on it.
+  Adoption works for window-spawned terminals only; a `spawn_mode=pane`
+  terminal is refused (409). 404 means no terminal has that id.
+  - A 409 raised before teardown (no stamp, a window that cannot be addressed
+    by its recorded name, adoption refused) leaves the terminal's reader and
+    status as they were. A 409 saying the previous reader did not stop, or that
+    the re-attach failed after the reader was stopped, means the old reader is
+    already stopping and unwatched: retry the call.
+  - A 200 body carries `terminal_id`, `session_name`, `window_name`, `adopted`
+    (whether this call stamped the window) and `primed` (whether a non-empty
+    viewport was replayed to the status detector). `primed: false` means the
+    pane was blank or unreadable, so status stays `unknown` until the agent
+    writes output. The replay sets status from the current screen but does not
+    count as the work of an input still pending: a delegation callback,
+    `send --wait` and inbox pickup keep waiting for that input's own output.
+- At startup the server re-attaches and primes every surviving stamped window
+  (no adoption, and no reader to replace).
 - Terminal responses carry `identity_verified`, whether a `kiro_cli` terminal's
   identity check has passed: `false` until it has (CAO refuses input to it
   meanwhile, whatever `status` says), `true` after, `null` for other providers
