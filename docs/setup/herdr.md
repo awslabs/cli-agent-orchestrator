@@ -2,7 +2,7 @@
 feature: herdr
 title: Set up a Herdr terminal backend
 applies_to: cao config path, get and set, cao-server --terminal, GET /health, cao launch, session list, agent assign and send-message
-user_steps: [3, 6]
+user_steps: [3, 6, 8]
 consent_before: [3, 4, 5, 6, 7, 8]
 touches: [settings.json, server startup, Herdr binary, Herdr session, optional desktop machine entry, smoke-test terminals]
 undo: true
@@ -33,8 +33,9 @@ A single CAO server uses one backend at a time.
 - Both Herdr backends are experimental and opt-in. Get the user's OK before changing
   their backend.
 - Use a running CAO server on Linux or macOS, a configured provider and a profile for
-  that provider. See [provider setup](providers.md). You need `python3`, `curl` and
-  `shasum` or `sha256sum` for the checks, and tmux if you plan to switch back to it.
+  that provider. See [provider setup](providers.md). You need `python3`, `curl`, `lsof`
+  and either `shasum` or `sha256sum` for the checks, `tar` for a core archive and
+  tmux to switch back to it.
 - Agree on the server host, its settings path, a dedicated Herdr session name, and
   the working directory and profile for the smoke test. Leave the user's personal
   Herdr sessions alone. Use a fresh name if you cannot establish who owns an existing
@@ -49,8 +50,8 @@ A single CAO server uses one backend at a time.
 2. Ask for the user's OK before installing binaries, changing server settings
    or startup, restarting, adding a desktop machine, launching the smoke session,
    or undoing the setup (steps 3 through 8). Take provider costs into account.
-3. Hand steps 3 and 6 to the user and wait for confirmation. Logins or SSH trust
-   prompts are the user's to complete.
+3. Hand the user parts of steps 3, 6 and 8 to the user and wait for confirmation.
+   Logins or SSH trust prompts are theirs to complete.
 4. Report environment variable names only. Keep keys, auth headers and provider
    credentials out of commands and reports. Never dump the environment.
 5. Use the exact host, settings path and session names agreed with the user. Ask
@@ -106,7 +107,7 @@ cao shutdown --help
 
 **What you should see** is the same CLI path twice in the interpreter check.
 The probes exit 0. The server help includes `--terminal {tmux,herdr,herdr-app}`.
-Launch includes `--session-name`, `--provider` and `--headless`. The session
+Launch includes `--session-name`, `--provider`, `--headless` and `--auto-approve`. The session
 and agent commands in the smoke test include `--json`. Shutdown includes
 `--session`.
 
@@ -139,9 +140,16 @@ and agent commands in the smoke test include `--json`. Shutdown includes
 >
 > Continue only when that prints `<asset>: OK` and exits 0. For the TUI's raw
 > binary asset, set `VERIFIED_BINARY` to the same file and `BIN_NAME` to `herdr`.
-> For herdr-core, list the verified archive with `tar -tf "$ASSET"` (for a
-> `.tar.gz` asset) and extract its `herdr-core` executable into the temporary
-> directory. Set `VERIFIED_BINARY` to that executable and `BIN_NAME` to `hc`.
+> For a herdr-core `.tar.gz` asset, list the verified archive with
+> `tar -tf "$ASSET"` and find the `herdr-core` member. Set `STAGE` to an
+> empty temporary directory and `MEMBER` to the exact member path.
+>
+> ```bash
+> tar -xf "$ASSET" -C "$STAGE" "$MEMBER"
+> VERIFIED_BINARY="$STAGE/$MEMBER"
+> BIN_NAME=hc
+> ```
+>
 > Use a new directory on the server's `PATH` so you can undo without overwriting
 > an existing binary. From a shell with that directory on `PATH`, run:
 >
@@ -257,14 +265,18 @@ and use the successful named CLI check from step 5.
 
 ## 7. Launch and check inbox delivery
 
-Use a fresh CAO smoke session name and your prepared provider and profile. Run
-this from the agreed working directory.
+Use a fresh CAO smoke session name beginning with `cao-`. CAO adds that prefix
+if it is absent. Use your prepared provider and profile. Review the provider
+and profile with the user before passing `--auto-approve`. For a provider
+with a launch confirmation gate, follow the
+[launch preview](install.md#9-launch-with-an-explicit---provider). Run from the
+agreed working directory.
 
 ```bash
-SMOKE_SESSION='<unused CAO session name>'
+SMOKE_SESSION='cao-<unused name>'
 PROFILE='<prepared agent profile>'
 PROVIDER='<prepared provider>'
-cao launch --agents "$PROFILE" --provider "$PROVIDER" --headless --session-name "$SMOKE_SESSION"
+cao launch --agents "$PROFILE" --provider "$PROVIDER" --headless --auto-approve --session-name "$SMOKE_SESSION"
 cao session list
 ```
 
@@ -275,10 +287,11 @@ connected, confirm the named space and its conductor tab there too.
 
 Open the smoke conductor in the TUI with `herdr --session "$HERDR_SESSION"`.
 For the app path, select the conductor in the app or use
-`HC_SESSION="$APP_SESSION" hc attach '<terminal address from hc ls>'`. Have it assign a same-provider worker with a prepared worker profile and ask the worker
-to send exactly one reply containing `herdr-guide-smoke` while the conductor
-is still working on its turn. For a shell-driven agent, these are the equivalents
-run from the conductor, then the assigned worker. The worker's caller is inferred.
+`HC_SESSION="$APP_SESSION" hc attach '<terminal address from hc ls>'`. In the
+conductor's pane, give it a turn that assigns a worker and keeps the conductor
+busy long enough for the worker to send one reply containing `herdr-guide-smoke`.
+For a shell-driven agent, run these commands from the conductor and then from
+the assigned worker. The worker's caller is inferred.
 
 ```bash
 cao agent assign '<prepared worker profile>' 'While the conductor is working, reply once with herdr-guide-smoke.' --json
@@ -314,12 +327,15 @@ cao shutdown --session "$SMOKE_SESSION"
 cao session list
 ```
 
-For the desktop backend, if step 6 added a machine, have the user run
-`hc machine rm '<machine name recorded in step 6>'` on the app host and
-confirm it disappears from `hc machine ls`. Remove the entry before stopping
-the core so the app cannot reconnect and start it again. Switch or stop CAO
-before stopping a Herdr server. Stop only a dedicated backend started for this
-setup, using the service manager if it owns the process.
+> **User step.** If step 6 added a machine, run
+> `hc machine rm '<machine name recorded in step 6>'` on the app host and
+> confirm it disappears from `hc machine ls`. Remove the entry before stopping
+> the core so the app cannot reconnect and start it again. Once the restored
+> server no longer needs the verified binary from step 3, remove that copy
+> and the PATH entry added for it.
+
+Stop CAO the same way as in step 5. Stop only a dedicated Herdr backend started
+for this setup. Use the service manager if it owns the process.
 
 ```bash
 herdr --session "$HERDR_SESSION" server stop
@@ -342,8 +358,6 @@ cao config get terminal.backend
 Repeat the restart and health checks from step 5. If you choose tmux, repeat
 the smoke launch from step 7 with a fresh CAO session name and confirm it in
 `tmux list-sessions`. Shut down that test session with the same scoped command.
-The user can remove the verified binary and PATH entry added in step 3 once the
-restored server no longer needs them.
 
 **What you should see** is the smoke session absent from `cao session list`,
 the previous backend or `ok tmux` in health, and, for the tmux switch, the
