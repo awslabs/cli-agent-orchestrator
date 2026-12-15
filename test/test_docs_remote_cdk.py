@@ -1,6 +1,9 @@
 """Keep the optional remote-EC2 CDK instructions executable and recoverable."""
 
+import sys
 from pathlib import Path
+
+import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 SAMPLE = ROOT / "examples/deploy/ec2"
@@ -72,7 +75,32 @@ def test_backup_update_describes_retention_policy_loss_and_cleanup():
 
 
 def test_optional_cdk_app_has_added_fragment():
-    fragment = (ROOT / "changelog.d/1673.Added.md").read_text()
+    path = ROOT / "changelog.d/1673.Added.md"
+    if not path.exists():
+        pytest.skip("the fragment was consumed by a release")
+    fragment = path.read_text()
     assert fragment.startswith("- ")
     assert len(fragment.splitlines()) == 1
     assert "remote" in fragment.lower() and "CDK" in fragment
+
+
+@pytest.mark.parametrize(
+    ("fragment", "expected_error"),
+    [
+        (None, pytest.skip.Exception),
+        ("- Remote EC2 CDK deployment.\n", None),
+        ("Remote EC2 CDK deployment.\n", AssertionError),
+    ],
+)
+def test_optional_cdk_app_fragment_release_states(monkeypatch, tmp_path, fragment, expected_error):
+    monkeypatch.setattr(sys.modules[__name__], "ROOT", tmp_path)
+    if fragment is not None:
+        directory = tmp_path / "changelog.d"
+        directory.mkdir()
+        (directory / "1673.Added.md").write_text(fragment)
+
+    if expected_error is None:
+        test_optional_cdk_app_has_added_fragment()
+    else:
+        with pytest.raises(expected_error):
+            test_optional_cdk_app_has_added_fragment()
