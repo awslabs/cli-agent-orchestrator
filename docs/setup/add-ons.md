@@ -18,6 +18,8 @@ Ask your agent to “set up CAO add-ons and check that they survive an update.�
   startup log.
 - A plugin added with `uv pip install` can load today and disappear during an
   upgrade. An already-running server keeps its old plugin loaded.
+- The right `cao` on `PATH` can still update the wrong uv tool directory or
+  install an agent plugin into a different CAO home.
 - The Discord example looks for `.env` from the server's launch directory upward.
   A variable set only in your interactive shell may be missing at server startup.
 - The agent-plugin API returns HTTP 404 with its release gate off. A projected
@@ -43,11 +45,16 @@ See [Event plugins](../plugins.md), [Agent plugins](../agent-plugins.md), and
 2. Get the user's explicit OK before installing or reinstalling packages, changing
    launch configuration, restarting, installing or removing an agent plugin,
    sending a message to the webhook, updating CAO, or changing a provider's
-   marketplace configuration. Those are steps 3–10.
+   marketplace configuration. Those are steps 3–10. Before step 4, get explicit
+   approval for the plugin to send the entire text and sender's window name or
+   terminal ID of every inter-agent message the server emits, including ordinary
+   work in other sessions, to Discord and anyone who can read the chosen channel.
 3. **User steps** are 4, 7, 8 and 9. Hand over the commands and wait for the user.
    The webhook URL, sign-in and marketplace confirmation are theirs.
 4. Report environment variable names only. Keep credentials out of command output
-   and reports. Use approved source paths and retain the original install recipe.
+   and reports. The operator keeps the exact install recipe and private launcher
+   configuration. Report source URLs only after sanitizing them, and identify
+   add-ons by name.
 5. Ask one question at a time. Reuse approval already given for the same action.
 
 **Check before use** marks the live Discord and marketplace steps. Check the
@@ -78,7 +85,11 @@ cao --version
 ```
 
 **What you should see** is `cao, version <version>`. Keep that version, the
-original recipe and the confirmed launch directory.
+original recipe and the confirmed launch directory. Also record the baseline
+Discord discovery or warning in the startup log. On an auth-off loopback
+server, use the step 6 `GET /plugins` request to record the gate's HTTP
+status. On an authenticated server, have the operator use their authenticated
+client. Keep warning details local.
 
 ## 2. Find the server's Python and probe the build
 
@@ -87,6 +98,31 @@ Use [Find the server's Python](snippets.md#find-the-servers-python). Keep
 to identify the CAO source and existing requirements. Follow its stop conditions
 for redacted sources or index options. If either example plugin is already in
 use, review the existing configuration with the user before installing it again.
+Keep the receipt's original requirements for the Undo comparison.
+
+Before step 3, record a rollback target alongside the original recipe. For a
+Git install, run the block below in the verified server interpreter. It prints
+only the installed commit ID from the distribution's `direct_url.json`. A
+moving ref such as `@main` can install a different commit at the same version.
+For a registry install, record the version from the verified interpreter with
+`"$CAO_PY" -c 'from importlib.metadata import version; print(version("cli-agent-orchestrator"))'`.
+
+```bash
+"$CAO_PY" - <<'PYTHON'
+import json
+import re
+from importlib.metadata import PackageNotFoundError, distribution
+
+try:
+    metadata = distribution("cli-agent-orchestrator").read_text("direct_url.json")
+    commit = json.loads(metadata or "{}")["vcs_info"]["commit_id"]
+except (OSError, PackageNotFoundError, KeyError, TypeError, ValueError):
+    commit = None
+if not isinstance(commit, str) or not re.fullmatch(r"(?:[0-9a-f]{40}|[0-9a-f]{64})", commit):
+    raise SystemExit("No valid installed Git commit ID. Stop and check the installation.")
+print(commit)
+PYTHON
+```
 
 ```bash
 cao update --help
@@ -99,7 +135,9 @@ cao launch --help
 `add`, `list` and `remove`. Send-message help includes `--to`. Launch help
 includes `--agents` and `--provider`. The interpreter check gives the same
 resolved CLI path twice and the receipt check prints
-`uv tool venv: the receipt applies`.
+`uv tool venv: the receipt applies`. The Git block prints one full hexadecimal
+commit ID. If it reports `No valid installed Git commit ID. Stop and check the installation.`,
+resolve the rollback target with the user before proceeding.
 
 ## 3. Record the event plugin and optional extra
 
@@ -135,9 +173,30 @@ package has its own requirement. The extra appears on the CAO requirement.
 ## 4. Configure the Discord destination
 
 > **User step.** In Discord, open the chosen channel's **Edit Channel → Integrations
-> → Webhooks**, create a webhook and keep the URL private. Set
-> `CAO_DISCORD_WEBHOOK_URL` in the normal server launcher. For a foreground
-> server, run these commands in the shell that will start it.
+> → Webhooks**, create a webhook and keep the URL private.
+>
+> **Approve the forwarding scope before supplying the URL.** The plugin
+> attempts to post the entire text and the sender's tmux window name or terminal ID
+> for every inter-agent message this server emits, including direct sends,
+> handoffs and assignments. This covers ordinary work in other sessions on the
+> same server. Discord and anyone who can read the chosen channel can see
+> accepted messages. Step 7 uses synthetic text.
+>
+> To stop future forwarding, remove `CAO_DISCORD_WEBHOOK_URL` from the
+> launcher environment and any applicable dotenv source, then restart so the
+> plugin is skipped. Or reinstall from a recipe that omits `cao-discord` so
+> the package is removed from the server's Python, then restart so its entry
+> point is absent. Use the step 10 uv target check before reinstalling and
+> keep that requirement out of the operator's install recipe. Unsetting the
+> variable in another shell or uninstalling the package leaves the running
+> plugin with the URL it read at startup. It can keep forwarding until the
+> process stops.
+> Revoking the webhook in Discord blocks acceptance there. Existing channel
+> messages may remain.
+>
+> Once you approve that scope, set `CAO_DISCORD_WEBHOOK_URL` in the normal
+> server launcher. For a foreground server, run these commands in the shell
+> that will start it.
 >
 > ```bash
 > read -r -s -p 'Discord webhook URL: ' CAO_DISCORD_WEBHOOK_URL
@@ -186,19 +245,57 @@ skills at startup. Adding the example's unmodified operator package can
 report `projection.preexisting_collision` for a built-in skill, for example:
 `Skill 'cao-session-management' from plugin 'cao' was not projected: a built-in or user-added skill of that name already exists and keeps resolving`.
 Use a uniquely named skill for this test so a built-in cannot satisfy the check.
-On a server with auth, use the operator's authenticated API client for
-`GET /plugins`. With auth off on loopback, set `CAO_ORIGIN` to the confirmed
-server origin. Run this check before and after enabling the gate.
+Use the selected server for every plugin and skill API check. With auth on,
+have the operator use their authenticated client. With auth off on loopback,
+set `CAO_ORIGIN` to the confirmed server origin. Run this check before and
+after enabling the gate.
 
 ```bash
-curl -sS -o /dev/null -w '%{http_code}\n' "$CAO_ORIGIN/plugins"
+curl -sS -w '\nHTTP %{http_code}\n' "$CAO_ORIGIN/plugins"
 ```
 
-With the user's OK, set `CAO_AGENT_PLUGINS_ENABLED` to a truthy value in the
-server's launcher and the CLI shell. Restart using step 5 and repeat the API
-check. The CLI shell and server each read their own environment. With the CLI
-gate off, `cao plugin list` reports
+With the user's OK, set `CAO_AGENT_PLUGINS_ENABLED=1` in the server's
+launcher and export it in the CLI shell. For a foreground server this is the
+same command in its launch shell:
+
+```bash
+export CAO_AGENT_PLUGINS_ENABLED=1
+```
+
+For the offline mock check, put `test/providers/fixtures/bin` from the
+checkout on the scratch server's `PATH` before restarting. Restart using
+step 5 and repeat the API check. The gate accepts `1`, `true`, or `yes`,
+ignoring case and surrounding whitespace. The value `on` leaves it off.
+With the CLI gate off, `cao plugin list` reports
 `Error: The agent plugin surface is not released yet (pending graduation, #1244; the verb is decision M1, recorded by the issue author in #573). Set CAO_AGENT_PLUGINS_ENABLED=1 to enable it.`
+
+### Confirm the plugin store
+
+The plugin CLI writes to the CAO home selected by the CLI shell. Confirm the
+chosen server's CAO home from its launcher settings and account. Resolve its
+`CAO_HOME_DIR` in the server's launch directory, or use the server account's
+`~/.aws/cli-agent-orchestrator` when the variable is unset or blank. Set
+`SERVER_CAO_HOME` to that absolute path. Check only paths and variable names.
+In the shell that will run the plugin command, run:
+
+```bash
+python3 - "$SERVER_CAO_HOME" <<'PYTHON'
+import os
+import sys
+from pathlib import Path
+
+server_home = Path(sys.argv[1])
+override = os.environ.get("CAO_HOME_DIR", "").strip()
+cli_home = Path(override).expanduser() if override else Path.home() / ".aws/cli-agent-orchestrator"
+if not server_home.is_absolute() or cli_home.resolve() != server_home.resolve():
+    raise SystemExit("CAO home mismatch. Stop before changing the plugin store.")
+print("CAO homes match")
+PYTHON
+```
+
+Proceed only on `CAO homes match`. If the paths differ or the server's home
+is unknown, stop and have the operator select the correct store before
+running any plugin write.
 
 Before installation, show the user the warning the CLI prints.
 
@@ -244,18 +341,33 @@ cao plugin list --json
 before the server gate opens and HTTP 200 afterward. Validation reports
 `"loadable": true`. The add command prints
 `Agent plugin 'add-ons-rehearsal' installed (1 skill(s) projected)` and the list
-includes `add-ons-rehearsal` in `projected_skill_names`. With auth off, check
-that the server can read the skill.
+includes `add-ons-rehearsal` in `projected_skill_names`. Check the same
+server's `GET /plugins` response for the projection. For the skill body, use
+the operator's authenticated client or this command on an auth-off loopback
+server:
 
 ```bash
 curl -fsS "$CAO_ORIGIN/skills/add-ons-rehearsal" |
   python3 -c 'import json, sys; assert "Add-ons rehearsal skill loaded." in json.load(sys.stdin)["content"]; print("add-ons-rehearsal available")'
 ```
 
-Expect `add-ons-rehearsal available`. For `mock_cli`, check the projection in
-the skill store and find the test terminal ID and skill in `affected_sessions`
-in `GET /plugins`. The mock provider echoes input. CAO resolves the skill
-through its store. Step 9 has the live provider check.
+Expect `add-ons-rehearsal available`. For the offline check, use an unused
+session name and start a [mock terminal](../mock-cli-provider.md#design)
+on the same auth-off scratch server. Use the built-in `developer` profile,
+or a profile whose `skills` filter is absent or matches `add-ons-rehearsal`.
+
+```bash
+curl -fsS --max-time 35 -X POST -G "$CAO_ORIGIN/sessions" \
+  --data-urlencode 'provider=mock_cli' \
+  --data-urlencode 'agent_profile=developer' \
+  --data-urlencode 'session_name=add-ons-mock'
+```
+
+Save the returned `id` as `MOCK_ID`. Expect `idle` from
+`GET /terminals/<MOCK_ID>` and that ID with `add-ons-rehearsal` in
+`affected_sessions` from the same server's `GET /plugins`. The mock
+provider echoes input. CAO resolves the skill through its store. Step 9 has
+the live provider check.
 
 ## 7. Smoke test an inter-agent message
 
@@ -272,8 +384,9 @@ and the same `CAO add-ons smoke message` in the channel with the sender's
 window name or terminal ID as username. If queued, wait for delivery before
 checking the destination. Plain pane input does not trigger this hook. Look for
 `Discord webhook POST failed:` or `Discord webhook POST raised:` if CAO
-delivers the message but the webhook fails. The details after these prefixes
-can be sensitive.
+delivers the message but the webhook fails. Keep the warning details local.
+They can include the first 200 characters of the HTTP response body or the
+HTTP exception text.
 
 For an offline rehearsal, use two idle `mock_cli` terminals and a private
 loopback receiver that logs the POST body and returns HTTP 204. With auth off
@@ -295,11 +408,22 @@ acceptance in the live check.
 ## 8. Update, restart and check again
 
 > **User step.** The update may fetch packages or Git changes. Recheck that the
-> CLI is the server's own installation and retain the receipt checks from step 3.
-> Resolve the CLI path and compare it with step 2 before running the update.
+> CLI is the server's own installation. In the update shell, resolve the CLI:
 >
 > ```bash
 > readlink -f "$(command -v cao)"
+> ```
+>
+> Compare it with step 2. Record the pre-update commit or registry version
+> using step 2. Keep the current receipt requirements, Discord startup outcome
+> and the step 6 gate status as the pre-update baseline. Have the operator
+> keep the corresponding launcher configuration. Immediately before updating, run
+> [the uv tool venv check](snippets.md#check-an-add-on-is-in-uvs-receipt)
+> in this same shell with the verified `CAO_PY`. Proceed only if it prints
+> `uv tool venv: the receipt applies`. A different uv tool directory means
+> stop, even if the CLI path matches.
+>
+> ```bash
 > cao update
 > ```
 
@@ -378,10 +502,18 @@ Step 6 puts skills in CAO's own store.
 
 ## 10. Undo
 
-Get the user's OK before removing packages or restarting. Close demo terminals
-referencing the plugin. If you launched the step 9 demo, close that session
-with `cao shutdown --session cao-add-ons-skill`. Remove only the agent plugin
+Get the user's OK before removing packages or restarting. To roll back only
+the update, keep the local agent plugin and go straight to
+[Reinstall the selected baseline](#reinstall-the-selected-baseline) using
+the step 8 baseline. To undo the whole setup, use the step 2 baseline and
+close demo terminals referencing the plugin. For the step 6 mock session,
+use `DELETE /sessions/<session_name from launch response>` on the chosen
+server. If you launched the step 9 demo, close it with
+`cao shutdown --session cao-add-ons-skill`. Remove only the agent plugin
 installed in step 6. Leave persistent data unless the user requests a purge.
+Before removing it, repeat [Confirm the plugin store](#confirm-the-plugin-store)
+in the removal shell. Proceed only on `CAO homes match` and verify through
+the same server's API.
 
 ```bash
 cao plugin remove add-ons-rehearsal
@@ -389,22 +521,36 @@ cao plugin list --json
 ```
 
 After removal, delete the temporary example folder created in step 6 if it
-still matches the recorded `PLUGIN_ROOT` path. Have the user restore the
-previous launcher configuration or remove the Discord variables and gate
-if this guide added them. Reinstall the original
-CAO recipe with `--reinstall` from the same uv tool environment, and restart
-and check health. To restore an older CAO release, use the previous Git commit
-or pinned registry version. The user can revoke the webhook in Discord and
-uninstall a marketplace package from the chosen client's plugin view.
-Already delivered messages and the remote Git ref's advancement are outside
-this rollback.
+still matches the recorded `PLUGIN_ROOT` path.
 
-**What you should see** is `Agent plugin 'add-ons-rehearsal' removed`, no
-entry for it in the local plugin list, and HTTP 404 for
-`GET /skills/add-ons-rehearsal`. Expect no
-`cao-discord` or newly added `agui` in the restored receipt, and `server answers`
-after restarting. The new startup log has no `Loaded CAO plugin: discord`.
-If the gate was previously off, `GET /plugins` returns 404 again.
+### Reinstall the selected baseline
+
+Have the user restore the launch configuration for the selected baseline.
+Reinstall CAO with
+`uv tool install --reinstall` and the operator's saved extras and
+`--with` requirements for that baseline. To restore its CAO build,
+get the user's OK and pin the requirement at the recorded Git commit or
+registry version. In a Git recipe, replace the moving ref with the recorded
+commit. In a registry recipe, use `==<saved-version>` after any extras.
+Immediately before reinstalling, compare the resolved CLI path with step 2
+and rerun [the uv tool venv check](snippets.md#check-an-add-on-is-in-uvs-receipt)
+in the reinstall shell. Stop unless the paths match and it prints
+`uv tool venv: the receipt applies`. Then restart and check health.
+
+The user can revoke a webhook created for the guide in Discord and uninstall
+a marketplace package from the chosen client's plugin view. Already delivered
+messages and the remote Git ref's advancement are outside this rollback.
+
+**What you should see** after removing the demo plugin is
+`Agent plugin 'add-ons-rehearsal' removed`, no entry for it in the local
+plugin list, and HTTP 404 for `GET /skills/add-ons-rehearsal` on the chosen
+server. After reinstalling and restarting, expect `server answers`, the saved
+Git commit or registry version, and the same Discord startup outcome and
+`GET /plugins` status as the selected baseline. Compare the receipt against
+that baseline's extras and other requirements. Its CAO requirement now
+records the rollback pin in place of any moving ref or version range.
+For example, if the baseline had a working Discord plugin, expect
+`Loaded CAO plugin: discord` and `cao-discord` in the restored receipt.
 
 ## Symptom → fix
 
@@ -422,12 +568,13 @@ If the gate was previously off, `GET /plugins` returns 404 again.
 **Can the agent do the whole thing?** The user configures credentials, runs
 the live send and update, and handles provider sign-in and marketplace prompts.
 
-**What leaves this machine?** uv can fetch packages and Git sources. The event
-plugin sends inter-agent message text and sender display names to the webhook.
-A marketplace install fetches the GitHub catalog and packages.
+**What leaves this machine?** uv can fetch packages and Git sources.
+See step 4 for the webhook's payload and channel visibility. A marketplace
+install fetches the GitHub catalog and packages.
 
 ## Report to the user
 
-Report the CAO source, the receipt entries by package or extra name, checked
-startup lines, projected skill and provider, smoke-test result, pending user
-steps, and the original install recipe for Undo.
+Report the sanitized CAO source, the saved Git commit or registry version,
+receipt entries by package or extra name, startup outcomes, projected skill
+and provider, smoke-test result, and pending user steps. The original
+installation recipe and any warning details stay with the operator.
