@@ -268,8 +268,8 @@ class Actions:
         self._tails: Dict[
             str, Tuple[float, Tuple[Optional[int], Optional[int]], List[str], str]
         ] = {}
-        # terminal id -> (answered at, token): a token answered less than ANSWERED_SECONDS ago
-        self._answered: Dict[str, Tuple[float, str]] = {}
+        # (terminal id, token) -> answered at: each answered prompt, kept ANSWERED_SECONDS
+        self._answered: Dict[Tuple[str, str], float] = {}
         # one answer at a time per terminal: terminal id -> (lock, number of callers using it).
         # An entry goes only when no caller uses it, so two callers always share one lock.
         self._answer_locks: Dict[str, Tuple[threading.Lock, int]] = {}
@@ -425,16 +425,19 @@ class Actions:
 
     def _recently_answered(self, tid: str, token: str, now: float) -> bool:
         with self._lock:
-            hit = self._answered.get(tid)
-            return hit is not None and hit[1] == token and now - hit[0] < ANSWERED_SECONDS
+            at = self._answered.get((tid, token))
+            return at is not None and now - at < ANSWERED_SECONDS
 
     def _record_answer(self, tid: str, token: str, now: float) -> None:
+        """Keep each answered (terminal, token) until it expires. Answering B does not forget A:
+        a screen that comes back byte-identical to A within the window still gets
+        ``already_answered`` (Copilot on 0b429739)."""
         with self._lock:
-            for key in [k for k, (at, _) in self._answered.items() if now - at >= ANSWERED_SECONDS]:
+            for key in [k for k, at in self._answered.items() if now - at >= ANSWERED_SECONDS]:
                 del self._answered[key]
             while len(self._answered) >= MAX_ANSWERED:  # still full: drop the oldest, not all
-                del self._answered[min(self._answered, key=lambda k: self._answered[k][0])]
-            self._answered[tid] = (now, token)
+                del self._answered[min(self._answered, key=self._answered.__getitem__)]
+            self._answered[(tid, token)] = now
 
     # --------------------------------------------------------------------------------- answer
     def answer(self, terminal_id: str, body: Any) -> Dict[str, Any]:

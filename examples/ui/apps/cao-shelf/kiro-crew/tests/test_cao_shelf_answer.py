@@ -581,21 +581,40 @@ def test_the_per_terminal_lock_is_shared_while_used_and_dropped_after(rig: Actio
     assert acts._answer_locks == {}
 
 
+def test_answering_b_does_not_forget_a(rig: ActionsRig) -> None:
+    """Copilot on 0b429739: with no generation, a screen that comes back byte-identical to A
+    within the window must still refuse a stale answer for A, after B was answered."""
+    screen_a = "ran: push to a branch\nAPPROVAL_REQUIRED: go?\n"
+    rig.cao.outputs[WAITING] = screen_a
+    stale_a = answer_body(rig)  # a second tab holds this
+    assert rig.actions.answer(WAITING, answer_body(rig))["delivered"] is True
+
+    rig.cao.set_status(WAITING, "waiting_user_answer")
+    rig.cao.outputs[WAITING] = "ran: force-push\nAPPROVAL_REQUIRED: go?\n"
+    assert rig.actions.answer(WAITING, answer_body(rig))["delivered"] is True
+
+    rig.cao.set_status(WAITING, "waiting_user_answer")
+    rig.cao.outputs[WAITING] = screen_a  # A again, byte for byte
+    already(rig, stale_a)
+    assert rig.cao.count("POST", f"/terminals/{WAITING}/input") == 2
+
+
 def test_the_answered_record_drops_old_entries_first_and_never_all(rig: ActionsRig) -> None:
     """Copilot P2 on #1688: reaching the cap must not clear every live entry."""
     from cao_shelf.actions import ANSWERED_SECONDS, MAX_ANSWERED
 
     acts = rig.actions
     t0 = rig.now
-    acts._record_answer("old00000", "-:" + "1" * 32, t0 - ANSWERED_SECONDS - 1)
+    old, live, nxt = ("old00000", "-:" + "1" * 32), ("live0000", "-:" + "3" * 32), "-:" + "4" * 32
+    acts._record_answer(*old, t0 - ANSWERED_SECONDS - 1)
     for i in range(MAX_ANSWERED - 1):
         acts._record_answer(f"{i:08x}", "-:" + "2" * 32, t0 + i * 0.001)
-    acts._record_answer("live0000", "-:" + "3" * 32, t0 + 1)
-    assert "old00000" not in acts._answered  # expired: dropped first
+    acts._record_answer(*live, t0 + 1)
+    assert old not in acts._answered  # expired: dropped first
     assert len(acts._answered) == MAX_ANSWERED
-    acts._record_answer("next0000", "-:" + "4" * 32, t0 + 2)
+    acts._record_answer("next0000", nxt, t0 + 2)
     assert len(acts._answered) == MAX_ANSWERED  # one dropped, the oldest live one
-    assert "00000000" not in acts._answered and "live0000" in acts._answered
+    assert ("00000000", "-:" + "2" * 32) not in acts._answered and live in acts._answered
 
 
 def test_the_prompt_cache_ends_at_a_new_generation(rig: ActionsRig) -> None:
