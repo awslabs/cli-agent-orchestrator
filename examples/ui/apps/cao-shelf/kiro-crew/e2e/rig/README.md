@@ -7,7 +7,7 @@ touches your real Kiro Crew gateway (port 5476), your real CAO (port 9889), `~/.
 |---|---|---|
 | Isolated Kiro Crew 0.12.2 (own `HOME`) | `$SHELF_SCRATCH/home` | 127.0.0.1:5499 |
 | Scratch `cao-server` with `mock_cli` | `$SHELF_SCRATCH/cao-home`, own tmux socket in `work-c/tmux-tmp` | 127.0.0.1:9990 |
-| Fake CAO replaying `fixtures/cao/<day>/` | in memory | an ephemeral loopback port |
+| Fake CAO replaying `apps/cao-shelf/shelf-core/fixtures/cao/<day>/` | in memory | an ephemeral loopback port |
 | Scripted model `mock_model.py` (chats of the isolated Kiro Crew) | `$SHELF_SCRATCH/work-c/logs/mock-model.jsonl` | 127.0.0.1:9981 |
 
 `SHELF_SCRATCH` defaults to `~/kc-shelf-e2e`. It is never `/tmp`, `/`, your home, or a path containing
@@ -88,7 +88,7 @@ whose tools include `..._get_terminal_status` follows the `cao-remote-control` p
   checks that the agent prompt still says each one and that each has a test.
 
 Every text it writes (tags, handshake, ready line, reply block, options, fixed replies) is read from the
-"Remote control" section of `api-contract.md`, so it matches what the agent prompt says.
+"Remote control" section of [`api-contract.md`](../../../../../../../apps/cao-shelf/shelf-core/api-contract.md#remote-control), so it matches what the agent prompt says.
 
 A chat without the ops tools (the default agent) gets `mock model reply: <text>`.
 
@@ -174,7 +174,7 @@ action and the App never does it.
 | `owner_enable.py` | owner-API consent for the App on the scratch gateway only (after `install.sh` exit 7) |
 | `mock_model.py` | stdlib scripted Anthropic Messages API for the scratch Kiro Crew's chats (see "Chats" above) |
 | `fake_cao.py` | stdlib fake CAO (modes: `down`, `slow`, `401`, `badshape`; `GET /__calls`) |
-| `dev_server.py`, `dev_host/` | `make dev`: fake CAO, the real backend, a signing proxy and a host page with an SDK stub. The stub is `ui/test/sdk-stub/ui.tsx`, the one the component tests use (`dev_host/app-sdk-ui.mjs` re-exports it), and the page carries the host's light and dark token blocks plus `dev_host/host-kit.css` for the look of the stub's host classes; screenshots of record come from the real host (`e2e/tests/test_screens_restyle.py`). The proxy signs whatever reaches it, so it answers only requests whose `Host` is `127.0.0.1:<port>` or `localhost:<port>` and whose `Origin`, when present, is the same (anything else gets 403): another web page open in your browser cannot use it, and neither can a rebound hostname |
+| `dev_server.py`, `dev_host/` | `make dev`: fake CAO, the real backend, a signing proxy and a host page with an SDK stub. The stub is the App's `apps/cao-shelf/kiro-crew/ui/test/sdk-stub/ui.tsx`, the one the component tests use (`dev_host/app-sdk-ui.mjs` re-exports it), and the page carries the host's light and dark token blocks plus `dev_host/host-kit.css` for the look of the stub's host classes; screenshots of record come from the real host (`e2e/tests/test_screens_restyle.py`). The proxy signs whatever reaches it, so it answers only requests whose `Host` is `127.0.0.1:<port>` or `localhost:<port>` and whose `Origin`, when present, is the same (anything else gets 403): another web page open in your browser cannot use it, and neither can a rebound hostname |
 | `test_cao_shelf_*.py` | tests of the rig itself; collected by CI |
 
 ## Installing into your REAL Kiro Crew (documented, not run by anything here)

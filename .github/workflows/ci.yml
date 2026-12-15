@@ -367,14 +367,15 @@ jobs:
   # figures are the app's own. Every tool gets its config file explicitly (pytest -c, mypy
   # --config-file, black --config, isort --settings-path), so a nearer unowned pytest.ini,
   # mypy.ini or pyproject.toml cannot replace the owned ones.
-  # 45 minutes, with 20 for each `uv sync` (3.12, then 3.11): one sync took 15.5 min on
-  # 2026-11-17 (see cao-mcp-apps).
+  # 75 minutes: the timed steps allow 50 (20 for the 3.12 `uv sync`, 10 for `npm ci`, 20 for the
+  # 3.11 sync and suites; one sync took 15.5 min on 2026-11-17, see cao-mcp-apps), and the
+  # untimed suites and build about 10, so a hung step fails at its own timeout, not the job's.
   cao-shelf-apps:
     needs: changed-paths
     if: ${{ needs.changed-paths.outputs.cao_shelf == 'true' }}
     name: CAO Shelf apps
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 75
     permissions:
       contents: read
     env:

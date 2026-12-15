@@ -162,6 +162,33 @@ def test_unrelated_changes_do_not_select_the_cao_shelf_apps_job(path: str):
 
 
 @pytest.mark.parametrize(
+    "path",
+    [
+        "apps/cao-shelf/hermes/desktop/plugin.js",
+        "apps/cao-shelf/hermes/tests/page/page.test.mjs",
+        "apps/cao-shelf/hermes/tests/page/package-lock.json",
+    ],
+)
+def test_hermes_page_changes_select_the_hermes_shelf_job(path: str):
+    assert matching_filters([path])["hermes_shelf"]
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        # the Python half is the cao-shelf-apps job's, not the page job's
+        "apps/cao-shelf/hermes/dashboard/plugin_api.py",
+        "apps/cao-shelf/kiro-crew/ui/src/App.tsx",
+        # the old location is gone; a change there must not select the page job
+        "examples/ui/apps/cao-shelf/hermes/desktop/plugin.js",
+        "README.md",
+    ],
+)
+def test_other_changes_do_not_select_the_hermes_shelf_job(path: str):
+    assert not matching_filters([path])["hermes_shelf"]
+
+
+@pytest.mark.parametrize(
     ("event_name", "payload"),
     [
         ("push", {"before": "base", "after": "head", "commits": [{"modified": ["README.md"]}]}),

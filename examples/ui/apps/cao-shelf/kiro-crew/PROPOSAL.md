@@ -113,7 +113,7 @@ Smaller alternatives considered and rejected:
    changes CAO's public snapshot and a bundle with a size budget (`npm run check:size`), it still
    lacks G5 and G6, and it would need `render_dashboard` to read inboxes server-side. **It is
    recorded as the follow-up that would make this App thinner**; the pure logic in
-   `backend/cao_shelf/tiering.py` is written so it can be ported (Phase 4 question to the CAO
+   `shelf-core/cao_shelf/tiering.py` is written so it can be ported (Phase 4 question to the CAO
    maintainers).
 2. **A Kiro Crew `commands` row that prints the grouping as text** (the concept's `/crew shelf`).
    Cheap and useful in the workshop, but it cannot answer, stop or show history, and it has no
@@ -261,7 +261,7 @@ Components
 | Component | Responsibility | Depends on |
 |---|---|---|
 | `backend/server.py` | 20-line entry: sets `sys.path`, builds the app, serves | cao_shelf |
-| `backend/cao_shelf/*` | as the diagram | stdlib only |
+| `shelf-core/cao_shelf/*` | as the diagram | stdlib only |
 | `ui/src/*` | page, cards, dialogs, own CSS, API wrapper | host SDK (externals) |
 | `app.json` | manifest | Kiro Crew |
 | `e2e/*` | fake CAO, scratch rig, Playwright tests | pytest, playwright |

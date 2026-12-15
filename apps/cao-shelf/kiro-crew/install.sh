@@ -49,7 +49,8 @@
 # The line "Target:" printed at the start names the HOME and the gateway port the commands act on.
 # To rehearse safely first, use the isolated rig: e2e/rig/harness.sh up (see e2e/rig/README.md).
 #
-# Exit codes: 0 done, 2 usage or kirocrew missing, 3 bundle missing or stale and cannot be rebuilt,
+# Exit codes: 0 done, 2 usage, kirocrew missing, or ../shelf-core/cao_shelf not beside this folder,
+#             3 bundle missing or stale and cannot be rebuilt,
 #             4 enable refused for trust, 5 kirocrew command failed, 6 cao-ops-mcp-server not found,
 #             7 enable waits for your session-approval consent in the dashboard.
 
