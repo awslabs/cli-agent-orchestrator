@@ -88,6 +88,7 @@ Beyond the browser dashboard, CAO can render its fleet UI **inside any MCP App-c
 | Dashboard | `ui://cao/dashboard` | Sessions, terminals, provider status, fleet overview |
 | Agent detail | `ui://cao/agent` | One terminal: status, output tail, inbox depth, sub-agents |
 | Event stream | `ui://cao/event-stream` | Compact governance ticker of normalized fleet events |
+| Knowledge graph | `ui://cao/graph` | Memory graph opened by `render_graph_view` |
 | Topology widget | `cao://widget/topology` | Vanilla-JS live event view (build-free fallback) |
 
 ### Enabling MCP Apps
@@ -111,6 +112,7 @@ cao config set apps.enabled true
 ### MCP App Tools
 
 - `render_dashboard` / `render_agent_view` -- return snapshot HTML the host renders
+- `render_graph_view` -- opens the memory graph in the host
 - `cao_fetch_history` -- replay normalized events from the ring buffer
 - `subscribe_events` -- returns the live SSE endpoint descriptor
 - `submit_command` -- single mutation choke point (classifies, scope-checks, routes)
