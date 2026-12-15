@@ -233,6 +233,10 @@ check reports executable availability. The named CLI call must also succeed and
 return the TUI's `result.workspaces` array or the core's `terminals` array.
 An empty array is valid before the smoke launch.
 
+For a named TUI session, CAO looks for `herdr/sessions/<name>/herdr.sock`
+under `XDG_CONFIG_HOME` (or `~/.config`). A different configuration directory
+or account can point the server and CLI at different sockets for the same name.
+
 - `unavailable` for the chosen component means the server's `PATH` is missing
   the binary. Check step 3 and the service's startup.
 - `herdr isn't running for session '<name>', and terminal.herdr_auto_start is false. Start the herdr server that owns this session (for example, its systemd service), then retry.`
@@ -369,7 +373,8 @@ running.
 | Symptom | Likely cause | Fix |
 | --- | --- | --- |
 | The workspace is visible in Herdr but missing in CAO | The TUI and CAO are on different named Herdr sessions | Match `--session` and `terminal.herdr_session` or `CAO_HERDR_SESSION` in step 4, then restart |
-| `No active sessions` after a restart and `Startup DB cleanup: removed <N> ghost terminal(s)` in the log | CAO removed rows whose Herdr panes no longer exist | Check the agreed session's workspace list. Relaunch only agents whose panes are gone |
+| `No active sessions` after a restart | The configured TUI session has no live workspaces | Check the agreed session's workspace list before relaunching |
+| `Startup DB cleanup: removed <N> ghost terminal(s)` in the log | A workspace survived but one or more of its recorded tabs disappeared | Check the workspace's remaining tabs and relaunch only the missing agents |
 | Remote TUI calls fail after an update | Client and host have different Herdr versions | Compare `herdr --version` on both sides and reinstall both from the same verified release |
 | App reply waits after the conductor finishes | The completion wait is still running | Allow about 10 seconds for the output to settle. Check the conductor and the log if the reply is still queued |
 | A short keys-only response with shifted punctuation fails | herdr-core returned `invalid_params` | Use supported key names for keys-only input. If Enter is intended, send the text with Enter |
