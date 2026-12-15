@@ -56,11 +56,12 @@ For the feature's behavior and risk levels, see [Self-learning](../self-learning
 
 ## 1. Back up and identify the target
 
-Follow [Back up `settings.json`](snippets.md#back-up-settingsjson), recording
-whether it existed. Ask for the path of the **user-owned** supervisor profile;
-keep an unchanged copy of that file before editing. Replace the placeholder
-with the user-approved exact path, then record the printed backup path for
-steps 4 and 8. Check the profile and settings location without reading secrets:
+Follow [Back up `settings.json`](snippets.md#back-up-settingsjson) and keep the
+printed backup or absence marker path for Undo. Ask for the path of the
+**user-owned** supervisor profile; keep an unchanged copy of that file before editing.
+Replace the placeholder with the user-approved exact path, then record the
+printed profile backup path for steps 4 and 8. Check the profile and settings
+location without reading secrets:
 
 ```bash
 cao config path
@@ -259,8 +260,8 @@ cao shutdown --session cao-<learning-smoke-session>
 cao session list
 ```
 
-Restore the unchanged settings backup using [the shared
-restore procedure](snippets.md#back-up-settingsjson), and restore the
+Follow [the shared settings Undo](snippets.md#back-up-settingsjson) with the path
+printed by the settings backup, and restore the
 user-owned supervisor profile from the **exact recorded backup path** from
 step 1, not a guessed path. If the user performed step 7,
 they also restore the worker profile's pre-promotion copy or carefully revert
