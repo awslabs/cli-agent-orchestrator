@@ -826,10 +826,13 @@ and `jsonschema` for the contract tests) importable by `PY` (default `python3`);
 environment (`uv sync --dev` at the repository root, then `PY=../../../.venv/bin/python`) has all
 of them. The CAO repository's CI runs the same tools through `uv run`.
 
-To look at the page without Kiro Crew (`make dev`), run the App on an isolated Kiro Crew and a
-scratch CAO (`make harness-up`), or run the Playwright journeys (`make e2e`), use the example in
-[`examples/ui/apps/cao-shelf/kiro-crew/`](../../../examples/ui/apps/cao-shelf/kiro-crew/README.md). Its rig never touches your own CAO or
-Kiro Crew.
+The example in
+[`examples/ui/apps/cao-shelf/kiro-crew/`](../../../examples/ui/apps/cao-shelf/kiro-crew/README.md)
+has three more targets (run them in that folder). Its rig never touches your own CAO or Kiro Crew.
+
+* `make dev`: look at the page without Kiro Crew.
+* `make harness-up`: run the App on an isolated Kiro Crew and a scratch CAO.
+* `make e2e`: run the Playwright journeys.
 
 Check the Markdown links with CAO's validator, which also runs in CI. Run it from the repository
 root:

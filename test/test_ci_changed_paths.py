@@ -142,6 +142,11 @@ def test_filter_matches_nested_docs_and_does_not_match_unrelated():
         # the shipped-set recorder the page's vite.config.ts imports (and its tsc interface)
         "scripts/shipped-packages.mjs",
         "scripts/shipped-packages.d.mts",
+        # the dependency gate code whose check of the page's build record the job runs
+        "scripts/dependency_security.py",
+        ".github/dependency-security/policy.json",
+        "test/test_dependency_security_review.py",
+        "test/test_dependency_security_shipped.py",
         "pyproject.toml",
         "uv.lock",
         "mypy.ini",

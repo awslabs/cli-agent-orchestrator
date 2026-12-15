@@ -56,6 +56,8 @@ bundle-drift:
 	cd $(HERE)ui && python3 scripts/inputs_hash.py --check
 	cd $(HERE)ui && npm run build
 	cd $(HERE) && git diff --exit-code -- ui/bundle
+	@# a file the build newly writes (a chunk, a CSS asset) is untracked, not a diff
+	cd $(HERE) && test -z "$$(git status --porcelain -- ui/bundle)" || { git status --short -- ui/bundle; echo "bundle-drift: untracked files in ui/bundle"; exit 1; }
 
 lint-sh:
 	cd $(HERE) && shellcheck --norc -x -P SCRIPTDIR install.sh

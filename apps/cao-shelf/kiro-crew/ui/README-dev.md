@@ -1,7 +1,8 @@
 # CAO Shelf front-end: developer notes (workstream B)
 
-Run everything from `apps/cao-shelf/kiro-crew/ui/`. Node 20.19, 22.13 or later (ESLint 10
-needs it; building the bundle alone, as `install.sh` does, needs only 22.12).
+Run everything from `apps/cao-shelf/kiro-crew/ui/`. The tasks below need Node 20.19+, 22.13+ or
+24+ (ESLint 10 needs it). `install.sh` rebuilds the bundle only on Node 22.12 or later; on Node 20
+it refuses and asks for a newer Node.
 
 | Task | Command |
 |---|---|

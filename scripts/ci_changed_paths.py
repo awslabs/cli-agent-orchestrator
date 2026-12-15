@@ -70,6 +70,11 @@ FILTERS = {
         # the page's vite.config.ts imports the shipped-set recorder; tsc reads its interface
         "scripts/shipped-packages.mjs",
         "scripts/shipped-packages.d.mts",
+        # the job runs the dependency gate's check of the page's real build record
+        "scripts/dependency_security.py",
+        ".github/dependency-security/policy.json",
+        "test/test_dependency_security_review.py",
+        "test/test_dependency_security_shipped.py",
     ),
 }
 

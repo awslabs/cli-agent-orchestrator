@@ -64,6 +64,11 @@
 # cao.py holds the loopback-only CAO URL check that install.sh uses.
 /apps/cao-shelf/shelf-core/cao_shelf/gateway.py @awslabs/multiq
 /apps/cao-shelf/shelf-core/cao_shelf/cao.py @awslabs/multiq
+# validation.py rejects unknown fields (so no stop request can target "all"); actions.py re-checks
+# a session before DELETE; relays.py enforces acknowledge_risk.
+/apps/cao-shelf/shelf-core/cao_shelf/validation.py @awslabs/multiq
+/apps/cao-shelf/shelf-core/cao_shelf/actions.py @awslabs/multiq
+/apps/cao-shelf/shelf-core/cao_shelf/relays.py @awslabs/multiq
 /apps/cao-shelf/kiro-crew/install.sh @awslabs/multiq
 /apps/cao-shelf/kiro-crew/backend/server.py @awslabs/multiq
 /apps/cao-shelf/hermes/dashboard/plugin_api.py @awslabs/multiq

@@ -40,11 +40,13 @@ SIGTERM and SIGINT shut it down cleanly (exit code 0). `--port` is the only argu
 | `cao_shelf/config.py`, `ledger.py` | `data/config.json` and `data/ledger.json`, both mode 0600; the ledger header holds the CAO address and a ledger of another address is renamed aside. |
 | `cao_shelf/prompts.py`, `text.py` | Prompt tail cleaning and the recognised yes/no shapes (`mock_cli` provider only); `text.py` removes bidi, zero-width and C1 characters. |
 
-## Checks (run from the CAO repository root)
+## Checks
 
-`make check` in this folder runs these, with the coverage floor (`make help` lists the targets). `uv run`
-supplies pytest, pytest-cov, jsonschema, ruff, black, isort and mypy. Inside this folder the same
-tests run as `uv run --project ../../.. python -m pytest tests -q`.
+From this folder, `make check` runs all of these, with the coverage floor (`make help` lists the
+targets), and the tests alone run as `uv run --project ../../.. python -m pytest tests -q`.
+`uv run` supplies pytest, pytest-cov, jsonschema, ruff, black, isort and mypy.
+
+From the repository root:
 
 ```
 uv run python -m pytest apps/cao-shelf/shelf-core/tests -q
