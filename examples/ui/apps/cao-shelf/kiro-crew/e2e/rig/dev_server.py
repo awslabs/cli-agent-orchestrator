@@ -32,6 +32,9 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 EXAMPLE = HERE.parents[1]
+# the App and the shared package live in apps/ at the repository root
+APP = EXAMPLE.parents[4] / "apps" / "cao-shelf" / "kiro-crew"
+CORE = APP.parent / "shelf-core"
 SCRATCH = Path(os.environ.get("SHELF_SCRATCH", str(Path.home() / "kc-shelf-e2e")))
 WORK = SCRATCH / "work-c"
 VENDOR = WORK / "dev-vendor"
@@ -107,7 +110,7 @@ def free_port() -> int:
 
 
 def build_vendor() -> None:
-    esbuild = EXAMPLE / "ui" / "node_modules" / ".bin" / "esbuild"
+    esbuild = APP / "ui" / "node_modules" / ".bin" / "esbuild"
     if not esbuild.exists():
         sys.exit("dev_server: ui/node_modules is missing; run: cd ui && npm ci")
     VENDOR.mkdir(parents=True, exist_ok=True)
@@ -124,7 +127,7 @@ def build_vendor() -> None:
             "app-sdk-ui.mjs",
         )
     ]
-    env = {**os.environ, "NODE_PATH": str(EXAMPLE / "ui" / "node_modules")}
+    env = {**os.environ, "NODE_PATH": str(APP / "ui" / "node_modules")}
     subprocess.run(
         [
             str(esbuild),
@@ -177,7 +180,7 @@ class Proxy(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def _api(self, method: str) -> None:
-        sys.path.insert(0, str(EXAMPLE / "backend"))
+        sys.path.insert(0, str(CORE))
         from cao_shelf.auth import signed_headers  # the helper A documents for the dev harness
 
         target = "/api" + self.path[len(PREFIX) :]
@@ -222,7 +225,7 @@ class Proxy(BaseHTTPRequestHandler):
             return self._send(200, html.encode(), "text/html; charset=utf-8")
         if path == "/bundle/index.mjs":
             return self._send(
-                200, (EXAMPLE / "ui" / "bundle" / "index.mjs").read_bytes(), "text/javascript"
+                200, (APP / "ui" / "bundle" / "index.mjs").read_bytes(), "text/javascript"
             )
         if path.startswith("/vendor/"):
             # look the name up among the files build_vendor wrote (a flat folder) instead of
@@ -270,7 +273,7 @@ def main() -> None:
     args = ap.parse_args()
     if args.port in (5476, 9889):
         sys.exit("dev_server: refusing the owner's ports 5476 and 9889")
-    if not (EXAMPLE / "ui" / "bundle" / "index.mjs").is_file():
+    if not (APP / "ui" / "bundle" / "index.mjs").is_file():
         sys.exit("dev_server: ui/bundle/index.mjs is missing; run: make build-ui")
 
     children: list[subprocess.Popen] = []
@@ -326,7 +329,7 @@ def main() -> None:
         "CAO_SHELF_CAO_URL": cao_url,
         "CAO_SHELF_DATA_DIR": str(data),
     }
-    backend = subprocess.Popen([sys.executable, str(EXAMPLE / "backend" / "server.py")], env=env)
+    backend = subprocess.Popen([sys.executable, str(APP / "backend" / "server.py")], env=env)
     children.append(backend)
 
     server = DevServer(("127.0.0.1", args.port), Proxy)

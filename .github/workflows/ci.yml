@@ -142,7 +142,7 @@ jobs:
           fi
           # CI intentionally includes integration-marked tests except for the Kiro
           # provider test, which requires an authenticated external CLI.
-          # The CAO Shelf apps' tests (examples/ui/apps/cao-shelf/) run once, in the
+          # The CAO Shelf apps' tests (apps/cao-shelf/) run once, in the
           # cao-shelf-apps job, with their own coverage floors.
           uv run pytest test/ examples/basics/workflow/tests/ examples/basics/skills/tests/ examples/deploy/ec2/tests/ \
             --ignore=test/providers/test_kiro_cli_integration.py \
@@ -353,16 +353,19 @@ jobs:
 
       - name: Install dependencies
         run: npm ci --ignore-scripts --no-audit --no-fund
-        working-directory: examples/ui/apps/cao-shelf/hermes/tests/page
+        working-directory: apps/cao-shelf/hermes/tests/page
 
       # Renders desktop/plugin.js in jsdom against a scripted plugin API.
       - name: Test the page
         run: npm test
-        working-directory: examples/ui/apps/cao-shelf/hermes/tests/page
+        working-directory: apps/cao-shelf/hermes/tests/page
 
-  # The CAO Shelf apps: the shared cao_shelf backend, the Kiro Crew page and installer, and the
-  # Hermes plugin routes. Each suite has its own coverage floor, about two points under what it
-  # measures today; `-o addopts=` drops the repo-wide `--cov=src`, so the figures are the app's own.
+  # The CAO Shelf apps (apps/cao-shelf/): the shared shelf-core package, the Kiro Crew App (page,
+  # installer, manifest) and the Hermes plugin routes, plus the Kiro Crew example's rig
+  # (examples/ui/apps/cao-shelf/kiro-crew/). Each suite has its own coverage floor, about two
+  # points under what it measures today; `-o addopts=` drops the repo-wide `--cov=src`, so the
+  # figures are the app's own. Config files are passed explicitly (`-c`, `--config-file`), so a
+  # nearer unowned pytest.ini or mypy.ini cannot replace the owned ones.
   # 45 minutes, with 20 for each `uv sync` (3.12, then 3.11): one sync took 15.5 min on
   # 2026-11-17 (see cao-mcp-apps).
   cao-shelf-apps:
@@ -374,7 +377,8 @@ jobs:
     permissions:
       contents: read
     env:
-      SHELF: examples/ui/apps/cao-shelf
+      SHELF: apps/cao-shelf
+      EXAMPLE: examples/ui/apps/cao-shelf/kiro-crew
     steps:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -403,21 +407,31 @@ jobs:
       - name: Install page dependencies (exact pins, install scripts off)
         timeout-minutes: 10
         run: npm ci --ignore-scripts --no-audit --no-fund
-        working-directory: examples/ui/apps/cao-shelf/kiro-crew/ui
+        working-directory: apps/cao-shelf/kiro-crew/ui
 
-      # The repo-wide Code Quality job runs ruff over examples/, but black and isort only over
-      # listed folders; these use the Kiro Crew Makefile's settings.
+      # The repo-wide Code Quality job runs ruff over examples/ and apps/, but black and isort only
+      # over listed folders; these use the apps' Makefile settings.
       - name: Python format (black, isort)
         run: |
-          uv run black --check -l 100 "$SHELF/kiro-crew/backend" "$SHELF/kiro-crew/tests" "$SHELF/hermes"
-          uv run isort --check-only --profile black -l 100 \
-            "$SHELF/kiro-crew/backend" "$SHELF/kiro-crew/tests" "$SHELF/hermes"
+          PY_DIRS="$SHELF/shelf-core/cao_shelf $SHELF/shelf-core/tests $SHELF/shelf-core/scripts \
+            $SHELF/kiro-crew/backend $SHELF/kiro-crew/tests $SHELF/hermes"
+          # shellcheck disable=SC2086  # PY_DIRS is a list of folders without spaces
+          uv run black --check -l 100 $PY_DIRS
+          # shellcheck disable=SC2086
+          uv run isort --check-only --profile black -l 100 $PY_DIRS
 
-      - name: Backend tests (cao_shelf, coverage floor 91%)
+      - name: Backend tests (shelf-core cao_shelf, coverage floor 91%)
         run: |
-          uv run pytest "$SHELF/kiro-crew/tests" -o addopts= -m "not e2e" -p no:cacheprovider \
-            --cov="$SHELF/kiro-crew/backend/cao_shelf" --cov-branch \
+          uv run pytest "$SHELF/shelf-core/tests" -o addopts= -m "not e2e" -p no:cacheprovider \
+            --cov="$SHELF/shelf-core/cao_shelf" --cov-branch \
             --cov-report=term-missing --cov-fail-under=91
+
+      # The installer, the manifest, the entry point and the remote-control texts. CAO_SHELF_NO_SKIPS
+      # turns the manifest test's "cao-ops-mcp is not installed" skip into a failure.
+      - name: Kiro Crew App tests
+        run: uv run pytest "$SHELF/kiro-crew/tests" -o addopts= -m "not e2e" -p no:cacheprovider -rs
+        env:
+          CAO_SHELF_NO_SKIPS: "1"
 
       - name: Hermes plugin route tests (coverage floor 94%)
         run: |
@@ -427,37 +441,39 @@ jobs:
             --cov-report=term-missing --cov-fail-under=94
 
       - name: Backend type check
-        run: uv run --project ../../../../.. mypy --strict backend
-        working-directory: examples/ui/apps/cao-shelf/kiro-crew
+        run: |
+          uv run mypy --strict --config-file mypy.ini "$SHELF/shelf-core/cao_shelf"
+          MYPYPATH="$SHELF/shelf-core" uv run mypy --strict --config-file mypy.ini \
+            "$SHELF/kiro-crew/backend/server.py"
 
-      # Installer, manifest and dev-server checks against the real files. CAO_SHELF_NO_SKIPS turns
-      # the rig's "not installed here" skips (ui/node_modules, the cao-ops-mcp server) into failures.
+      # The committed fixtures are what their generator writes, and they validate.
+      - name: Shelf-core fixtures
+        run: uv run python "$SHELF/shelf-core/scripts/check_fixtures.py"
+
+      # The example's rig: fake CAO, mock model, dev server and dev host. CAO_SHELF_NO_SKIPS turns
+      # the dev-server test's "ui/node_modules is missing" skip into a failure.
       - name: Kiro Crew rig tests
-        run: uv run --project ../../../../.. pytest e2e/rig -o addopts= -p no:cacheprovider -rs
+        run: uv run --project ../../../../.. pytest -c e2e/pytest.ini e2e/rig -o addopts= -p no:cacheprovider -rs
         working-directory: examples/ui/apps/cao-shelf/kiro-crew
         env:
           CAO_SHELF_NO_SKIPS: "1"
 
-      # The committed fixtures are what their generator writes, and they validate.
-      - name: Kiro Crew fixtures
-        run: uv run --project ../../../../.. python e2e/rig/check_fixtures.py
-        working-directory: examples/ui/apps/cao-shelf/kiro-crew
-
       # shellcheck ships on the ubuntu-latest image.
       - name: Installer and rig scripts (shellcheck)
-        run: shellcheck -x -P SCRIPTDIR install.sh e2e/rig/*.sh
-        working-directory: examples/ui/apps/cao-shelf/kiro-crew
+        run: |
+          shellcheck -x -P SCRIPTDIR "$SHELF/kiro-crew/install.sh"
+          shellcheck -x -P SCRIPTDIR "$EXAMPLE"/e2e/rig/*.sh
 
       - name: Page types match the schemas
         run: node scripts/gen-types.mjs --check
-        working-directory: examples/ui/apps/cao-shelf/kiro-crew/ui
+        working-directory: apps/cao-shelf/kiro-crew/ui
 
       - name: Page type check, lint and tests (coverage floors in vitest.config.ts)
         run: |
           npm run typecheck
           npm run lint
           npm run test:coverage
-        working-directory: examples/ui/apps/cao-shelf/kiro-crew/ui
+        working-directory: apps/cao-shelf/kiro-crew/ui
 
       # The bundle is committed: rebuilding it must give the same bytes and the same inputs hash.
       - name: The committed bundle is what the sources build
@@ -467,18 +483,20 @@ jobs:
           npm run build
           git diff --exit-code -- bundle/
           npm run check:bundle
-        working-directory: examples/ui/apps/cao-shelf/kiro-crew/ui
+        working-directory: apps/cao-shelf/kiro-crew/ui
 
-      # pyproject.toml supports 3.11, and Unit Tests no longer runs these suites, so they run again
+      # pyproject.toml supports 3.11, and Unit Tests does not run these suites, so they run again
       # on 3.11 in a separate environment (the steps above keep the 3.12 one). No floors: the
       # 3.12 run holds them.
       - name: Backend and Hermes route tests on Python 3.11
         timeout-minutes: 20
         env:
           UV_PROJECT_ENVIRONMENT: .venv-py311
+          CAO_SHELF_NO_SKIPS: "1"
         run: |
           uv python install 3.11
           uv sync --locked --all-extras --dev --python 3.11
+          uv run --python 3.11 pytest "$SHELF/shelf-core/tests" -o addopts= -m "not e2e" -p no:cacheprovider -q
           uv run --python 3.11 pytest "$SHELF/kiro-crew/tests" -o addopts= -m "not e2e" -p no:cacheprovider -q
           uv run --python 3.11 pytest "$SHELF/hermes/tests" --ignore="$SHELF/hermes/tests/page" \
             -o addopts= -m "not e2e" -p no:cacheprovider -q
@@ -672,7 +690,7 @@ jobs:
       # deferred rules (F811, ARG, B) are documented in pyproject.toml.
       # Pin the root config because ruff otherwise uses the closest config per file.
       - name: Lint for dead code with ruff
-        run: uv run ruff check --config pyproject.toml --no-respect-gitignore src/ test/ examples/ .github/pr-review/
+        run: uv run ruff check --config pyproject.toml --no-respect-gitignore src/ test/ examples/ apps/ .github/pr-review/
 
       - name: Run type checker with mypy (ratchet)
         # Issue #1005. This step used to be `uv run mypy src/` with

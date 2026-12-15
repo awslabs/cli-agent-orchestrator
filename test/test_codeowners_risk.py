@@ -50,11 +50,11 @@ EXPECTED_PATHS = {
     "/scripts/assert_no_ffi.py",
     "/test/_must_run.py",
     "/test/test_codeowners_risk.py",
-    "/examples/ui/apps/cao-shelf/kiro-crew/ui/vitest.config.ts",
-    "/examples/ui/apps/cao-shelf/kiro-crew/ui/eslint.config.js",
-    "/examples/ui/apps/cao-shelf/kiro-crew/ui/package.json",
-    "/examples/ui/apps/cao-shelf/kiro-crew/ui/tsconfig.json",
-    "/examples/ui/apps/cao-shelf/kiro-crew/ui/scripts/",
+    "/apps/cao-shelf/kiro-crew/ui/vitest.config.ts",
+    "/apps/cao-shelf/kiro-crew/ui/eslint.config.js",
+    "/apps/cao-shelf/kiro-crew/ui/package.json",
+    "/apps/cao-shelf/kiro-crew/ui/tsconfig.json",
+    "/apps/cao-shelf/kiro-crew/ui/scripts/",
     "/examples/ui/apps/cao-shelf/kiro-crew/e2e/pytest.ini",
     "/src/cli_agent_orchestrator/security/",
     "/src/cli_agent_orchestrator/services/secret_gate.py",
@@ -106,7 +106,7 @@ def test_ruff_gate_uses_root_config():
     ruff_steps = [step for step in steps if "ruff check" in step.get("run", "")]
     assert len(ruff_steps) == 1
     assert ruff_steps[0]["run"] == (
-        "uv run ruff check --config pyproject.toml --no-respect-gitignore src/ test/ examples/ .github/pr-review/"
+        "uv run ruff check --config pyproject.toml --no-respect-gitignore src/ test/ examples/ apps/ .github/pr-review/"
     )
 
 

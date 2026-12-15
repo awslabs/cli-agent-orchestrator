@@ -125,14 +125,20 @@ def test_filter_matches_nested_docs_and_does_not_match_unrelated():
 @pytest.mark.parametrize(
     "path",
     [
-        "examples/ui/apps/cao-shelf/kiro-crew/backend/cao_shelf/poller.py",
-        "examples/ui/apps/cao-shelf/kiro-crew/ui/src/components/AnswerBox.tsx",
-        "examples/ui/apps/cao-shelf/kiro-crew/ui/vitest.config.ts",
-        "examples/ui/apps/cao-shelf/kiro-crew/install.sh",
-        "examples/ui/apps/cao-shelf/hermes/dashboard/plugin_api.py",
-        "examples/ui/apps/cao-shelf/hermes/desktop/plugin.js",
-        # read by the job from outside the app folder
+        "apps/cao-shelf/shelf-core/cao_shelf/poller.py",
+        "apps/cao-shelf/shelf-core/schemas/shelf.schema.json",
+        "apps/cao-shelf/kiro-crew/backend/server.py",
+        "apps/cao-shelf/kiro-crew/ui/src/components/AnswerBox.tsx",
+        "apps/cao-shelf/kiro-crew/ui/vitest.config.ts",
+        "apps/cao-shelf/kiro-crew/install.sh",
+        "apps/cao-shelf/hermes/dashboard/plugin_api.py",
+        "apps/cao-shelf/hermes/desktop/plugin.js",
+        # the example the job runs the rig of
+        "examples/ui/apps/cao-shelf/kiro-crew/e2e/rig/fake_cao.py",
+        "examples/ui/apps/cao-shelf/kiro-crew/e2e/pytest.ini",
+        # read by the job from outside the app folders
         "src/cli_agent_orchestrator/ops_mcp_server/server.py",
+        "src/cli_agent_orchestrator/plugins/registry.py",
         "pyproject.toml",
         "uv.lock",
         "mypy.ini",
@@ -144,7 +150,12 @@ def test_cao_shelf_changes_select_the_cao_shelf_apps_job(path: str):
 
 @pytest.mark.parametrize(
     "path",
-    ["examples/ui/ag-ui/README.md", "src/cli_agent_orchestrator/api/main.py", "README.md"],
+    [
+        "examples/ui/ag-ui/README.md",
+        "examples/ui/apps/README.md",
+        "src/cli_agent_orchestrator/api/main.py",
+        "README.md",
+    ],
 )
 def test_unrelated_changes_do_not_select_the_cao_shelf_apps_job(path: str):
     assert not matching_filters([path])["cao_shelf"]

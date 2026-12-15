@@ -141,7 +141,8 @@ relay chat, and puts both files back afterwards.
 ## Run the tests
 
 ```bash
-make check-rig                       # fake CAO, install.sh (stub kirocrew), manifest, fixtures drift, shellcheck
+make check-rig                       # fake CAO, mock model, dev server, owner_enable, shellcheck of the rig scripts
+# the installer, manifest and fixtures checks are the App's: make check in apps/cao-shelf/kiro-crew
 make dev                             # the page without Kiro Crew: http://127.0.0.1:8765/ (fake CAO + real backend)
 PLAYWRIGHT_BROWSERS_PATH=/path/to/pw-browsers make e2e
 # or: python -m pytest -c e2e/pytest.ini e2e/tests -m e2e -q     (needs: pip install playwright pytest)
@@ -180,7 +181,7 @@ action and the App never does it.
 ## Installing into your REAL Kiro Crew (documented, not run by anything here)
 
 ```bash
-cd examples/ui/apps/cao-shelf/kiro-crew
+cd apps/cao-shelf/kiro-crew      # the App, at the repository root
 ./install.sh --trust-app        # recommended: trusts only this App; or make real-install REAL_KIROCREW=yes
 ./install.sh --trust-all        # shortcut: trusts every third-party App
 ./install.sh --uninstall        # remove (app data kept; add --purge-data to delete it)

@@ -2,8 +2,8 @@
 
 Status: the design record. The app in this folder implements it; where the build or a review
 changed a decision, the text below was corrected to match (the README says what was verified).
-Companion files: [api-contract.md](api-contract.md) and [schemas/](schemas/) (the contract),
-[fixtures/](fixtures/) (anonymised data and expected outputs), [SPIKE.md](SPIKE.md) (verified Kiro
+Companion files: [api-contract.md](../../../../../apps/cao-shelf/shelf-core/api-contract.md) and [schemas/](../../../../../apps/cao-shelf/shelf-core/schemas/) (the contract),
+[fixtures/](../../../../../apps/cao-shelf/shelf-core/fixtures/) (anonymised data and expected outputs), [SPIKE.md](SPIKE.md) (verified Kiro
 Crew and CAO behaviour), [design/](design/) (the finished mock and screenshots).
 
 **Targets.** Kiro Crew **v0.12.2** (latest stable at 2026-11-15; `v0.13.0-rc.1` is a pre-release and is
@@ -539,7 +539,7 @@ reads per tick. "All history" reads at most 4 inboxes and stops after 8 s of CAO
 1. **From a clone (works at Phase 1, [V] for the local-dir path):**
    ```
    git clone https://github.com/awslabs/cli-agent-orchestrator && cd cli-agent-orchestrator
-   examples/ui/apps/cao-shelf/kiro-crew/install.sh
+   apps/cao-shelf/kiro-crew/install.sh
    ```
    `install.sh` (workstream C) checks `kirocrew` is on PATH, builds the bundle if `ui/bundle/index.mjs`
    is missing or older than `ui/src`, runs `kirocrew app install <dir>`, prints the trust step
@@ -547,7 +547,7 @@ reads per tick. "All history" reads at most 4 inboxes and stops after 8 s of CAO
    which trusts every third-party app") and runs `kirocrew app enable`. It never sets the blanket
    grant unless `--trust-all` is passed.
 2. **Team registry (Phase 4):** a one-line `registries` entry plus an `app-registry.json` row with
-   `subdirectory: "examples/ui/apps/cao-shelf/kiro-crew"`. The registry install builds in that
+   `subdirectory: "apps/cao-shelf/kiro-crew"`. The registry install builds in that
    subdirectory, so the folder keeps a root `package.json` whose `build` script builds the UI [I].
 3. **Official catalog:** open an App Store listing request issue (maintainer-curated) once the app has
    a stable tag [V: `publishing-guide.md` s10]. This is the true "one click". It needs a decision on
@@ -584,7 +584,7 @@ with 400 from `TrustedHostMiddleware`; the default allows it [V: `constants.py:6
 ## 14. Folder layout and repository fit (question 8)
 
 ```
-examples/ui/apps/cao-shelf/kiro-crew/
+apps/cao-shelf/kiro-crew/
   README.md                  (D) what, install, trust, troubleshooting
   PROPOSAL.md SPIKE.md api-contract.md   (this proposal; verified-behaviour appendix; contract)
   app.json                   (C)
@@ -608,25 +608,27 @@ How CAO CI treats examples [V: `.github/workflows/ci.yml`, `pyproject.toml`]:
 
 * `ruff check src/ test/ examples/` runs on **all** examples (rules F401, F821, F822, F841). Our Python
   must pass. No change needed.
-* `black --check` and `isort --check-only` run on an **explicit list** of example dirs. Add ours (a
-  one-line edit to `ci.yml`, outside this folder, for the owner to approve).
-* `pytest` runs `test/ examples/basics/workflow/tests/ examples/basics/skills/tests/` explicitly with
-  `-m "not e2e"`. Add `examples/ui/apps/cao-shelf/kiro-crew/tests/` (same edit). Python 3.11 and 3.12 legs.
+* The App now lives in `apps/cao-shelf/` (the shared package in `shelf-core/`, this App in
+  `kiro-crew/`), with this example (rig, journeys, design record) in `examples/ui/apps/cao-shelf/`.
+  CI runs both in their own job, **CAO Shelf apps**: black and isort, the shared package's tests
+  (coverage floor 91%), the App's tests, the Hermes routes (94%), `mypy --strict`, the fixtures
+  check, this example's rig, shellcheck, and the page's types, lint, tests (floors in
+  `vitest.config.ts`) and bundle drift; the Python suites run again on 3.11. Unit Tests does not run
+  them.
   Test file names are unique-prefixed `test_cao_shelf_*` to avoid basename clashes (repo has no
   `__init__.py` in example test dirs).
 * mypy covers `src/` only; we still run `mypy --strict backend` locally and in our own script.
 * Coverage gate (`--cov-fail-under=80`) measures `src/cli_agent_orchestrator` only, so it is not affected.
 * `scripts/validate_markdown_links.py` checks every maintained `.md`: relative links in our docs must
   resolve and heading fragments must match. Workstream D runs it.
-* A Node job for `ui/` (typecheck, vitest, build, drift) is added to `ci.yml` modelled on the "CAO
-  MCP Apps" job. The Playwright e2e is `-m e2e`, off in default CI, with an optional manual workflow.
+* The page's Node steps (typecheck, lint, vitest, build, drift) are in that same job. The Playwright
+  e2e is `-m e2e`, off in default CI.
 * License headers: examples carry none; `app.json` has `"license": "Apache-2.0"`. Follow the repo.
 * Docs: README in the example (conventions: title, one-paragraph purpose, setup, usage, expected
   failures, as in `examples/integrations/ops-mcp/README.md`), plus one page, now `docs/kiro-crew.md`, linked
   from the root `README.md`, `docs/control-planes.md`, `docs/mcp-apps.md`, `docs/web-ui.md` and
   `docs/kiro-cli.md`. The docusaurus sidebar is not edited: it lists only the site's own
-  `docusaurus/docs/` pages. The `ci.yml` change is a separate follow-up; until it lands, run
-  `make check` in this folder.
+  `docusaurus/docs/` pages.
 
 ## 15. Performance budget (question 3)
 
@@ -784,8 +786,8 @@ What stays unverified, and the first check that settles it, are the Phase 0 item
 Version 0.2.0 adds remote control: from a card or the Start dialog, CAO Shelf creates a Kiro Crew
 chat on its own `cao-remote-control` agent, which forwards each message you type there to the
 session's conductor through CAO's `cao-ops-mcp` (four tools only) and shows the reply. The
-behaviour and its limits are in the [README](README.md#remote-control), and the relay texts are in
-the [remote control contract](api-contract.md#remote-control).
+behaviour and its limits are in the [README](../../../../../apps/cao-shelf/kiro-crew/README.md#remote-control), and the relay texts are in
+the [remote control contract](../../../../../apps/cao-shelf/shelf-core/api-contract.md#remote-control).
 
 What changes against the sections above:
 

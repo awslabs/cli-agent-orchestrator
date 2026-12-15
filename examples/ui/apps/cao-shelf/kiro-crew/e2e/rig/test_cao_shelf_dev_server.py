@@ -10,6 +10,7 @@ from __future__ import annotations
 import http.client
 import http.server
 import os
+import re
 import sys
 import threading
 from pathlib import Path
@@ -18,7 +19,8 @@ from typing import Any, Dict, Iterator, List, Optional, Tuple
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "backend"))
+APP = Path(__file__).resolve().parents[7] / "apps" / "cao-shelf" / "kiro-crew"
+sys.path.insert(0, str(APP.parent / "shelf-core"))
 import dev_server  # noqa: E402
 
 
@@ -130,8 +132,8 @@ def test_the_check_is_a_pure_function() -> None:
     assert not allowed("[::1]:8765", None, 8765)
 
 
-KIT_NAMES = Path(__file__).resolve().parents[2] / "ui" / "test" / "kit-names.ts"
-ESBUILD = Path(__file__).resolve().parents[2] / "ui" / "node_modules" / ".bin" / "esbuild"
+KIT_NAMES = APP / "ui" / "test" / "kit-names.ts"
+ESBUILD = APP / "ui" / "node_modules" / ".bin" / "esbuild"
 # CI sets CAO_SHELF_NO_SKIPS after `npm ci`: a missing ui/node_modules fails there, not skips.
 NO_SKIPS = os.environ.get("CAO_SHELF_NO_SKIPS") == "1"
 
@@ -177,3 +179,14 @@ def test_vendor_serves_only_the_files_the_build_wrote(
         "/vendor/missing.mjs",
     ):
         assert send(port, "GET", path, host) == 404, path
+
+
+def test_the_dev_host_serves_the_apps_stub_not_a_copy_of_its_own() -> None:
+    """`make dev` and the component tests use one '@kirocrew/app-sdk/ui' stub, so they cannot drift."""
+    dev = (Path(__file__).resolve().parent / "dev_host" / "app-sdk-ui.mjs").read_text(encoding="utf-8")
+    found = re.search(r'export \* from "([^"]+/ui/test/sdk-stub/ui\.tsx)"', dev)
+    assert found, dev
+    assert (Path(__file__).resolve().parent / "dev_host" / found.group(1)).resolve() == (
+        APP / "ui" / "test" / "sdk-stub" / "ui.tsx"
+    )
+    assert not re.search(r"\bfunction\b|createElement", dev)

@@ -53,14 +53,17 @@ FILTERS = {
         ".github/workflows/gh-pages.yml",
     ),
     "hermes_shelf": (
-        "examples/ui/apps/cao-shelf/hermes/desktop/**",
-        "examples/ui/apps/cao-shelf/hermes/tests/page/**",
+        "apps/cao-shelf/hermes/desktop/**",
+        "apps/cao-shelf/hermes/tests/page/**",
     ),
-    # The cao-shelf-apps job also reads the cao-ops-mcp tools (the manifest's disabledTools
-    # check), the Python dependencies and the mypy settings.
+    # The cao-shelf-apps job runs the apps and the Kiro Crew example's rig. It also reads the
+    # cao-ops-mcp tools, including the ones plugins register (the manifest's disabledTools check),
+    # the Python dependencies and the mypy settings.
     "cao_shelf": (
+        "apps/cao-shelf/**",
         "examples/ui/apps/cao-shelf/**",
         "src/cli_agent_orchestrator/ops_mcp_server/**",
+        "src/cli_agent_orchestrator/plugins/**",
         "pyproject.toml",
         "uv.lock",
         "mypy.ini",
