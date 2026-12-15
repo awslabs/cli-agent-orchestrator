@@ -123,7 +123,11 @@ or the snippet finds settings.
 Use the `cao` and `cao-server` from the same CAO installation. Once the
 dedicated port has a listener, use
 [Find the server's Python](snippets.md#find-the-servers-python)
-to verify the running server and CLI match. Probe the CLI you will use now.
+to verify the running server and CLI match. Use normal discovery for this
+shared CAO installation because the disposable variant requires an agreed
+non-default port, the recorded listener PID, and a Python environment under
+a guide-private directory. Expect the two CLI paths to match. Probe the CLI
+you will use now.
 
 ```bash
 cao-server --help
@@ -645,8 +649,11 @@ allow about 10 seconds after the turn ends for the conductor's output to settle.
 
 ## 8. Undo or switch to tmux
 
-With the user's OK, shut down only the sessions created in step 7 while CAO
-still uses the selected backend.
+Before stopping anything, show the user the exact stop actions from steps 2
+and 5 and the scoped shutdown below. For full Undo, record that the dedicated
+server stays stopped. For a tmux switch, include the recorded tmux start
+command as a separate action. Get approval for the plan, then shut down only
+the sessions created in step 7 while CAO still uses the selected backend.
 
 ```bash
 cao shutdown --session "$SMOKE_SESSION"
@@ -664,8 +671,7 @@ are absent from `HC_SESSION="$APP_SESSION" hc ls --json`, as applicable.
 > server no longer needs the verified binary from step 3, remove that copy
 > and the PATH entry added for it.
 
-Show the user the exact Undo commands recorded in steps 2 and 5 and stop
-the dedicated CAO server as agreed. For the TUI child, match the socket,
+Stop the dedicated CAO server as approved. For the TUI child, match the socket,
 listening PID and process start time to the launch record. Then signal that
 PID directly.
 
@@ -678,9 +684,12 @@ service or a core without verified launch provenance stays outside this
 stop plan. If a core has verified launch provenance, use its recorded stop
 command after removing any desktop entry, and recheck the listener.
 
-For a full undo, follow the missing-settings restore block in
-[Back up settings.json](snippets.md#back-up-settingsjson). Keep the dedicated
-server stopped. If its startup configuration or PATH changed, restore the
+For full Undo, follow [Back up settings.json](snippets.md#back-up-settingsjson)
+to restore the settings file's recorded absence. Leave the dedicated server
+stopped and skip the start and API health checks. Verify locally that the
+recorded settings file is absent and that
+`lsof -nP -iTCP:"$CAO_API_PORT" -sTCP:LISTEN -t` finds no listener on the
+recorded port. If its startup configuration or PATH changed, restore the
 recorded configuration through its owner. The settings restore covers the
 file only. It cannot revive a closed pane or restore reconciled terminal
 rows. The dedicated CAO home's logs and runtime records remain. Herdr also
