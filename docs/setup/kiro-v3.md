@@ -91,7 +91,7 @@ kiro-cli chat --help </dev/null
 
 Compare the version with the [supported kiro-cli versions](../kiro-cli.md#supported-kiro-cli-versions)
 and confirm the server resolves the same executable and version using the
-[server PATH check](providers.md#4-check-the-provider-is-on-the-servers-path).
+[server PATH check](providers.md#4-check-the-server-and-the-pane-find-the-same-cli).
 Proceed for a measured row. For a listed pending row, collect the read-only
 checks in step 3 and hand off step 4 before installing. For an unlisted or
 unreadable version, stop. Use a listed measured build or v2. The pending
@@ -175,8 +175,8 @@ warning. Stop until the operator confirms the write.
 Use the built-in `reviewer` or the operator's reviewed local profile with a
 restricted grant. The commands below use `reviewer`. If there is a local
 profile of the same name, have the operator verify which one to use and its
-exact allowlist. Use the
-[provider backup and post-install hash checks](providers.md#5-install-and-preview-the-supervisor-profile)
+exact allowlist. Use only the backup and hash blocks from the
+[provider backup and post-install hash checks](providers.md#5-launch-under-cao)
 with `PROVIDER=kiro_cli` and `reviewer` in place of `code_supervisor`.
 Use that procedure with the default agent-context location. If the operator
 configured a different location, stop until they identify the actual files
@@ -190,12 +190,15 @@ import sys
 from pathlib import Path
 
 agent = json.loads(Path(sys.argv[1]).read_text())
+permissions = agent.get("permissions") if isinstance(agent, dict) else None
 if (
-    agent.get("name") != "reviewer"
+    not isinstance(agent, dict)
+    or agent.get("name") != "reviewer"
     or not isinstance(agent.get("allowedTools"), list)
     or "*" in agent["allowedTools"]
     or not isinstance(agent.get("excludedTools"), list)
-    or not isinstance(agent.get("permissions", {}).get("rules"), list)
+    or not isinstance(permissions, dict)
+    or not isinstance(permissions.get("rules"), list)
     or "kiroUpgrade" in agent
 ):
     raise SystemExit("Kiro v3 reviewer file check failed")
@@ -216,7 +219,8 @@ Check `cao session list --json` for an unused session name. The commands use
 exists, have the user pick another name and use it throughout. Do not retry
 a timed-out launch until the session list and server log show what happened.
 
-> **User step.** Finish Kiro's sign-in in your own terminal if needed.
+> **User step.** If you need to sign in, run `kiro-cli login` in your own
+> terminal and finish the prompts there.
 > From the checked project, run the launch, read the policy and answer
 > `Proceed?` yourself. The smoke prompt goes to Kiro and may incur usage.
 >
@@ -273,6 +277,8 @@ cao session list --json
 Use the [hash-guarded profile undo](providers.md#7-undo) with the same
 `reviewer` and `kiro_cli` substitutions from step 5. It restores prior files
 or removes files that were absent before setup. Stop if a hash differs.
+A repair or reinstall can change these hashes. Keep the original backups
+and have the operator review any changed files before undoing them.
 If step 4 changed settings, follow [Restore settings.json](snippets.md#back-up-settingsjson)
 and its restart instructions. If other settings changed since the backup,
 have the operator restore only the pending-version key to its prior state.
@@ -281,11 +287,11 @@ to its recorded path after stopping the preview session.
 
 **What you should see** is `✓ Shutdown session 'cao-kiro-v3-setup'` and no
 session of that name in the list. The profile undo prints
-`restored or removed the recorded profile files`. The settings snippet
+`guarded undo complete; backup copies deleted`. The settings snippet
 prints `restored settings.json at <path>` or `removed settings.json at <path>`.
 After restoration, `cao config get kiro.v3_allow_unverified_versions` must
 return the original value (`null` if the key was absent). The user owns
-Kiro sign-out. CAO retains session history according to its configuration.
+Kiro sign-out. Undo cannot recall the prompt sent to Kiro.
 
 ## Symptom → fix
 
@@ -302,7 +308,7 @@ Angle brackets stand for the values printed by CAO.
 | `kiro_v3_unverified_version` | `kiro-cli <version>'s v3 engine schema was derived statically and is pending operator verification, so CAO does not launch v3 on it. Retry with engine 'v2'.` | Use v2, or hand step 4 to the operator for the checklist. |
 | `kiro_v3_unrestricted` | `an unrestricted ('*') launch is not supported on Kiro engine 'v3'; restrict the agent's allowedTools, or retry with engine 'v2'.` | Review and narrow the grant, then reinstall (step 5). |
 | `kiro_v3_home_unsupported` | `KIRO_HOME is set to a directory other than ~/.kiro for this launch (the server log names it); Kiro engine 'v3' runs only with the default Kiro home in this release. Unset it, or retry with engine 'v2'.` | Clear the override in the server and launch environments (step 3). |
-| `kiro_v3_agents_dir_unsupported` | `CAO_AGENTS_DIR makes \`cao install\` write Kiro agent files to a directory other than ~/.kiro/agents (the server log names it), but Kiro engine 'v3' loads agents only from ~/.kiro/agents, so the file CAO checks would not be the one Kiro runs. Unset CAO_AGENTS_DIR for cao-server and \`cao install\`, reinstall the agent with --engine v3, or retry with engine 'v2'.` | Clear the override in both places (step 3), then reinstall (step 5). |
+| `kiro_v3_agents_dir_unsupported` | ``CAO_AGENTS_DIR makes `cao install` write Kiro agent files to a directory other than ~/.kiro/agents (the server log names it), but Kiro engine 'v3' loads agents only from ~/.kiro/agents, so the file CAO checks would not be the one Kiro runs. Unset CAO_AGENTS_DIR for cao-server and `cao install`, reinstall the agent with --engine v3, or retry with engine 'v2'.`` | Clear the override in both places (step 3), then reinstall (step 5). |
 | `kiro_v3_not_installed` | ``no Kiro v3 agent file for '<name>' in the directory `cao install` writes (the server log names it). Install it for v3: `cao install <name> --provider kiro_cli --engine v3`.`` | Install the exact requested profile (step 5). |
 | `kiro_v3_agent_unreadable` | ``the Kiro v3 agent file for '<name>' in the directory `cao install` writes could not be read (<exception type>; the server log names the path). Remove whatever is there, then install it for v3: `cao install <name> --provider kiro_cli --engine v3`.`` | Inspect the named filesystem entry, have the user move it aside, then reinstall (step 5). |
 | `kiro_v3_bad_effort` | `kiroConfig.effort must be a lowercase level such as low, medium or high. Fix the profile's kiroConfig.effort, or retry with engine 'v2'.` | Use a plain level accepted by the model, or omit effort. |
