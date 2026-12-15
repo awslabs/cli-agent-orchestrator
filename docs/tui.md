@@ -4,9 +4,9 @@
 CAO commands, shows their fields and available agent and provider pickers, and
 displays server responses in the Results pane.
 
-Start with a running `cao-server`. The TUI connects to the loopback address
-shown by `cao tui --help` by default. Use `CAO_API_HOST` and `CAO_API_PORT` to
-select a different loopback address. The TUI sends unauthenticated requests.
+Start with a running `cao-server`. The TUI uses the default address shown by
+`cao tui -h`. Use `CAO_API_HOST` and `CAO_API_PORT` to select your server address.
+The TUI sends unauthenticated HTTP requests.
 Use the regular CLI when the server requires authentication.
 
 ```bash
@@ -26,5 +26,5 @@ selected command. If leaving the UI while work is running, the server can
 continue that work.
 
 Run `cao tui --version` to check whether the bundled executable runs, or
-`cao tui --help` to see its options. For a missing binary or to build it after
+`cao tui -h` to see its options. For a missing binary or to build it after
 an upgrade, follow the [agent-led TUI setup guide](setup/tui.md).

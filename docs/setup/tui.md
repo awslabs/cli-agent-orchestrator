@@ -4,7 +4,7 @@ title: Set up the Rust TUI
 applies_to: cao --help lists tui; cao tui --version runs the bundled binary; GET /health returns status and terminal_backend
 user_steps: [3, 4]
 consent_before: [3, 4, 5, 6, 8]
-touches: [system C toolchain, user Rust toolchain, uv tool environment, cao-server process]
+touches: [system C toolchain, user Rust toolchain, uv tool environment, source build artifacts, cao-server process]
 undo: false
 ---
 
@@ -25,7 +25,9 @@ again. Each step below ends with a check.
   install method and confirm it with the user before changing anything.
 - Have the exact source used for the current install, including the pinned commit
   for a Git install, and the original install options. For a local checkout,
-  identify its commit and confirm the checkout is at that commit.
+  identify its commit and confirm the checkout is at that commit. The build can
+  stage `src/cli_agent_orchestrator/cao-tui` there. Before reinstalling, record
+  whether that file already exists.
 - Use the server and account that the user intends to use. The TUI sends
   unauthenticated API requests. Use the regular CLI for an authenticated server.
   For first launch of CAO itself, see the [install guide](install.md).
@@ -106,6 +108,10 @@ This usually means one of two things:
 Everything else in CAO works without it — only `cao tui` needs this binary.
 ```
 
+For a wheel install that lacks the binary, find the wheel for your platform
+from the same release and skip to step 5. For a source install, continue to
+the toolchain checks below.
+
 ## 3. Check the C toolchain
 
 Use the compiler check below first. If it fails, get the user's OK and hand off
@@ -144,8 +150,9 @@ location as shown. Hand off the user step if both checks fail.
 > the download directory as your own user. [Rust installation page](https://rustup.rs/)
 >
 > ```bash
-> shasum -a 256 -c rustup-init.sha256
-> chmod +x ./rustup-init && ./rustup-init -y --profile minimal --no-modify-path
+> shasum -a 256 -c rustup-init.sha256 &&
+>   chmod +x ./rustup-init &&
+>   ./rustup-init -y --profile minimal --no-modify-path
 > ```
 >
 > If the checksum file contains only the digest, compare it to the digest from
@@ -156,15 +163,16 @@ cargo --version || "$HOME/.cargo/bin/cargo" --version
 ```
 
 **What you should see** is exit 0 and a line beginning with `cargo <version>`.
+If the fallback command passes, step 5 adds Cargo's directory for the reinstall.
 
 ## 5. Reinstall CAO from the same source
 
-With the user's OK, use the exact source confirmed in step 1. For a Git
-install, use the original Git URL with its original commit. For a local
-install, use the same checkout at the same commit. Keep the original
-extras and tool install options. Below, `CAO_SOURCE` is that original tool
-requirement, including any extras. Ask the user for the original command if
-additional options are needed.
+With the user's OK, keep the original extras and tool install options. For
+a Git install, `CAO_SOURCE` is the original Git URL with its original commit.
+For a local install, use the same checkout at the same commit. For a wheel
+install, set `CAO_SOURCE` to the platform wheel from the same release and run
+`uv tool install --force --no-cache "$CAO_SOURCE"` with the original options,
+then run `cao tui --version`.
 
 The [Hatch build hook](../../scripts/hatch_build_tui_tag.py) reads
 `CAO_TUI_AUTOBUILD` when a wheel has no staged binary. An unset value
@@ -176,20 +184,39 @@ same commands also work with its directory already on `PATH`.
 
 ```bash
 CAO_SOURCE='<original source requirement from step 1>'
-export PATH="$HOME/.cargo/bin:$PATH"
-cargo --version &&
-  env -u CAO_TUI_AUTOBUILD uv tool install --force --no-cache "$CAO_SOURCE" &&
-  cao tui --version
+(
+  if ! command -v cargo >/dev/null; then
+    export PATH="$HOME/.cargo/bin:$PATH"
+  fi
+  cargo --version &&
+    env -u CAO_TUI_AUTOBUILD uv tool install --force --no-cache "$CAO_SOURCE" &&
+    cao tui --version
+)
 ```
 
-**What you should see** is the Cargo version, a successful install, and then
-`cao-tui <version>` with exit 0. A successful install alone is insufficient.
 If the missing-binary message returns, stop and inspect the build output before
 retrying. The hook prints this when it cannot find Cargo.
 
 ```text
 cargo not found — building without the bundled TUI binary. Everything except `cao tui` works; install the Rust toolchain (https://rustup.rs) and reinstall to enable it.
 ```
+
+This message means an explicit build setting disabled the automatic build.
+Check that the setting is unset in the build shell.
+
+```text
+CAO_TUI_AUTOBUILD is falsey — not building the TUI binary automatically
+```
+
+If the hook reports a build failure, report the preceding build diagnostic.
+The failure line contains the numeric exit code in place of `<code>`.
+
+```text
+build_tui.py build failed (exit <code>) — building without the bundled TUI binary. `cao tui` will report it is unavailable.
+```
+
+**What you should see** is the Cargo version for a source install, a successful
+install, and then `cao-tui <version>` with exit 0.
 
 ## 6. Check the running server
 
@@ -240,8 +267,10 @@ install options if you still want the TUI.
 Quit the TUI. With the user's OK, reinstall the original CAO build if step 5
 changed it. Use the original wheel and options from step 1 if available. For
 an original source install without the TUI, rebuild from the original clean
-source with Cargo absent from the install shell's `PATH`. Use the original
-options from step 1. These commands show the basic case without extra options.
+source with Cargo absent from the install shell's `PATH`. For a local checkout,
+remove the staged `src/cli_agent_orchestrator/cao-tui` only if step 1 recorded
+that it was absent and this guide generated it. Use the original options from
+step 1. These commands show the basic case without extra options.
 
 ```bash
 CAO_SOURCE='<original wheel or clean source requirement from step 1>'
@@ -253,8 +282,7 @@ cao tui --version
 If the server was restarted in step 6, restart it using the
 [shared restart checks](snippets.md#restart-the-server-and-wait-for-health) once
 the original CAO build is back. If step 6 started a server for this guide,
-stop that process as the user normally would. Restore the install shell's
-original `PATH` by closing the shell used for step 5.
+stop that process as the user normally would.
 
 Toolchain removal belongs to the user. If step 4 created a new Rustup installation
 solely for this setup, the user can run `rustup self uninstall` from that installation.
