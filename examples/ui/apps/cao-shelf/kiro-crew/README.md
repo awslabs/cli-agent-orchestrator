@@ -5,7 +5,8 @@ each other. The CAO Shelf is a [Kiro Crew](https://github.com/kirodotdev/KiroCre
 sidebar page that shows every CAO session as one card, sorted into four tiers (**Needs you**,
 **Live**, **Parked**, **Stale**). From the page you can ask a conductor, answer a waiting
 helper, start a session, clean up stale sessions, and remote control a session from a Kiro
-Crew chat.
+Crew chat. The name is the picture: cards on a shelf, the busy ones in front and the
+forgotten ones faded at the back.
 
 The App code is in [`apps/cao-shelf/kiro-crew/`](../../../../../apps/cao-shelf/kiro-crew/README.md).
 The shared backend package is in
@@ -67,28 +68,23 @@ proxy.
 6. If the prompt matches, it sends `POST /terminals/{id}/input` to `cao-server`.
 7. The response flows back through the gateway to the page.
 
-**Remote control adds two loopback paths:**
-
-```
- Relay chat agent ──MCP stdio──► cao-ops-mcp-server ──► cao-server
- (cao-remote-control,            (started by Kiro Crew)
-  4 tools only)
-
- Shelf backend ──app token, loopback──► Kiro Crew gateway (/api/chat, /api/chat/*)
-```
+**Remote control adds two loopback paths** (diagram in
+[How it talks to CAO](#how-it-talks-to-cao)).
 
 **Polling cadence.** The backend polls only while a page asked for the shelf in the last
 30 seconds. Each session is read on a timed cycle:
 
 | Session class | Read interval |
 |---|---|
-| Hot (needs you, live) | Every tick (default 5 s) |
+| Hot (needs you, live, or parked under the warm threshold) | Every tick (default 5 s) |
 | Parked | Every 15 s |
 | Stale | Every 60 s |
 
 A parked session that suddenly asks for input can take up to 15 s to reach Needs you.
 While a relay is active, the backend reads each relayed session once a minute even with no
-page open.
+page open. In steady state the design budget is about 0.5 to 2 requests per second to
+CAO, against about 3.3 per second for CAO's Web UI Home page with 12 sessions (counted
+by the backend tests against a counting fake CAO).
 
 ## Security model
 
@@ -114,9 +110,11 @@ or `shell=True`. The manifest sets `permissions.network` to `false`.
 it opens. The backend re-reads each session before the stop and skips it if anything
 changed. At most 25 sessions per request. A list older than 5 minutes is refused.
 
-**Answer safety.** The answer carries a token (CAO's `status_generation` plus a hash of
-the full output). The backend re-reads the terminal under a per-terminal lock before it
-types. Two answers to one terminal never run at the same time through this backend.
+**Answer safety.** See [Answer safety (detail)](#answer-safety-detail) below: the answer
+carries a token, the backend re-reads under a per-terminal lock, and two answers to one
+terminal never run at the same time through this backend. The lock and the record of
+answered prompts live in this backend only: an answer sent through another one (the Hermes
+plugin runs its own) or typed straight into CAO is not covered.
 
 ## Install
 
@@ -169,6 +167,8 @@ Run these from a clone of this repository:
    `~/.cache/cao-shelf-install` when `TMPDIR` is unset, and is removed at the end.
 5. Applies the trust option, then runs `kirocrew app enable cao-shelf`.
 
+Your folder's own `app.json` is not changed.
+
 | Flag | Effect |
 |---|---|
 | `--trust-app` | Trust only `cao-shelf` (recommended). |
@@ -201,7 +201,10 @@ The script writes the id into the installed copy's agent file; this folder's age
 `auto`. It checks only the id's shape, with Kiro Crew's model-name rule: letters, digits,
 `.`, `_` and `-` starting with a letter or digit, with at most one trailing `[qualifier]`,
 or a `provider/model` id. Anything else exits 2. On KAS, `claude-haiku-4.5` runs Haiku
-when entitled. On the claude backend, Kiro Crew folds it onto Sonnet.
+when entitled; Kiro Crew does not use a model the account is not served, the relay stays on
+its current model and Kiro Crew only logs a warning. On another backend such a model can
+fail at the relay chat's first message. On the claude backend, Kiro Crew folds it onto
+Sonnet.
 
 Kiro Crew also has its own per-App model pin: Settings, Chat, Model, Apps, row
 CAO Shelf (`apps.cao-shelf.model`). It applies while the agent's `model` is `auto`.
@@ -225,8 +228,8 @@ Kiro Crew's sandbox is **not** relied on as a boundary. On the spike host, a bac
 standard sandbox could still write outside its folder and reach loopback ports. The App's
 own rules (see [What it never does](#what-it-never-does)) are the control.
 
-* **Per-app grant (recommended).** `./install.sh --trust-app` adds only `cao-shelf` to
-  the trusted list. Uninstalling removes the grant.
+* **Per-app grant (recommended).** `apps/cao-shelf/kiro-crew/install.sh --trust-app` adds
+  only `cao-shelf` to the trusted list. Uninstalling removes the grant.
 * **Blanket grant.** `--trust-all` sets `agent.apps_allow_third_party=true`, which
   trusts every third-party App.
 
@@ -254,7 +257,11 @@ Use the Settings panel.
 
 ### What you see
 
-The two images below are screenshots from the e2e run against the isolated harness:
+The two images below are screenshots from the e2e run (`e2e/tests/test_screens_restyle.py`)
+against the isolated harness with scratch sessions. The e2e run saves the full set
+(360 and 800 px, light and dark, plus the CAO-down banner, an orphan, a session without a
+conductor and the remote-control explainer open) under `e2e/artifacts/screens/`; only
+these two are committed:
 
 ![CAO Shelf at 800 px: a session in Needs you with a waiting helper and an active relay](docs/screens/shelf-needs-you-relay-light-800.png)
 
@@ -297,7 +304,7 @@ active session comes first.
 | **Ask** | Sends a message to the conductor. The page reports: delivered, queued (conductor busy), failed, or not confirmed. If the conductor changed, nothing is sent. A session without a conductor cannot be asked. |
 | **Answer** | Shows the last prompt lines. You type or press a quick button. The backend re-reads the terminal first. If the prompt changed or the terminal is no longer waiting, nothing is sent. Quick buttons exist only for recognised prompt shapes (`mock_cli` on `mock_cli`). |
 | **Start session** | Dialog: profile, optional provider, working directory (required), optional first message, optional name. The dialog picks one idempotency key. A retry cannot create a second session. |
-| **Stop...** / **Clean up stale** | Dialog names every session and terminal. Nothing ticked at open. Red warning if any session is working. Clean up lists only stale, oldest first, at most 25. The backend re-reads before each stop. |
+| **Stop...** / **Clean up stale** | Stopping is destructive: CAO removes the session and its terminals. Dialog names every session and terminal. Nothing ticked at open. Red warning if any session is working. Clean up lists only stale, oldest first, at most 25. The backend re-reads before each stop. Cancel sends nothing to CAO. While a stop is in flight, Escape and Cancel do nothing, so the result of every session is shown before the dialog closes. |
 
 ### Remote control from a chat
 
@@ -323,18 +330,21 @@ For each message: checks the conductor's status, sends only when idle or complet
 busy or waiting, offers numbered options (Check again, Queue it anyway, Cancel). Shows
 each reply between marker lines.
 
-**Approvals go through the Answer box.** When the session waits for an approval, the chat
-tells you to answer in the Answer box on the card, then choose Check again.
+**Approvals go through the Answer box** — see
+[What holds](#what-holds-and-what-does-not) for why.
 
 **Do not use `/compact` in a relay chat.** `/compact` compacts the relay chat's history,
 and with it the setup message that holds the target terminal. The agent then has no target.
 
 **End relay** posts a relay-ended message in the chat. It never touches the CAO session.
+Each relay event (a new relay, an ended relay, a session going away) is noticed within one
+refresh while the page is open, and within a minute when it is not.
 
 ### Answer safety (detail)
 
-An answer can approve something, so it goes only to the prompt the card showed, and only
-once within 30 seconds. The prompt read carries a token (CAO's `status_generation` plus
+The answer goes to the terminal as typed input (`POST /terminals/{id}/input`). An answer
+can approve something, so it goes only to the prompt the card showed, and only once within
+30 seconds. The prompt read carries a token (CAO's `status_generation` plus
 a hash of the full output). The answer sends it back. The backend reads the terminal and
 its whole output again, uncached, under a per-terminal lock.
 
@@ -342,16 +352,19 @@ its whole output again, uncached, under a per-terminal lock.
 * Same prompt answered in last 30 s: nothing sent (`already_answered`).
 * No readable text: no answer box, only "Read again".
 * A provider that changes its screen while waiting gets `prompt_changed` on every answer.
+* After 30 seconds the same prompt can be answered again, in case the agent ignored the
+  answer. A repaint of the same screen does not count as a change.
 
 ## Troubleshooting
 
 Error codes are the ones in [schemas/errors.schema.json](../../../../../apps/cao-shelf/shelf-core/schemas/errors.schema.json); the page shows them as banners or inline alerts. `app_execution_denied` and the "no reachable
-backend" message come from Kiro Crew, not from this App.
+backend" message come from Kiro Crew, not from this App. Other codes in brackets are
+Kiro Crew's own.
 
 | You see | Code or source | Cause and fix |
 |---|---|---|
 | `install.sh` exits 2 | `install.sh` | `kirocrew` is missing or too old, the shared package is not beside the App folder, the CAO address is not loopback `http`, or the relay model is not a valid id. |
-| `install.sh` exits 3 | `install.sh` | The page sources changed after the committed bundle was built, and Node 22.12+ is not on `PATH`. Install Node, run `make build-ui`, or pass `--no-build`. |
+| `install.sh` exits 3 | `install.sh` | The page sources changed after the committed bundle was built, and Node 22.12+ is not on `PATH`. Install Node, run `make -C apps/cao-shelf/kiro-crew ui-deps build-ui` from the repository root (this installs the UI dependencies first), or pass `--no-build`. |
 | `install.sh` exits 4 | `install.sh` | No trust option was given. The script says what is set and prints the exact command to finish. |
 | `install.sh` exits 5 | `install.sh` | A `kirocrew` command failed. |
 | `install.sh` exits 6 | `install.sh` | `cao-ops-mcp-server` is not on `PATH`. Nothing was installed. |
@@ -425,6 +438,15 @@ read or write, web fetch or search, sub-agents) is mounted, Claude Code is not i
 `~/.claude`, its plugins, permission mode and sandbox do not apply), and the servers in your
 `~/.kiro/settings/mcp.json` are excluded. You need no allow rule. This was checked against Kiro Crew
 0.12.2's source, not yet in a live run (see [What holds and what does not](#what-holds-and-what-does-not)).
+
+**How the agent gets exactly its tools.** On the `claude` backend a per-tool grant mounts
+the whole `cao-ops-mcp` server, so the agent also lists every other `cao-ops-mcp` tool in
+its server entry's `disabledTools`. Kiro Crew turns that list into Claude Code
+`permissions.deny` rules (on `kas`, into the agent's `excludedTools`), and the chat is
+offered exactly four of `cao-ops-mcp`'s tools and Kiro Crew's `wait` tool. A tool a later
+`cao-ops-mcp` adds is not in that list: on `claude` it would be offered too. (On `kas` the
+per-tool `tools` refs already narrow the mount to the four ops tools and `wait`, and a new
+tool is not offered.)
 
 **On the `claude` backend** Kiro Crew 0.12.2 runs a relay chat with **your own Claude Code
 settings** and gives an App no way to narrow them. One part is closed: the agent's `toolsSettings`
@@ -574,7 +596,8 @@ is a property of this App's code, not a limit Kiro Crew enforces, which is one m
   refuses the shell and file writes there. The chat's `normal` trust mode asks you only about calls
   the backend asks Kiro Crew about: a call your allow rules cover, any call Claude Code's `auto`
   mode approves, and any call while a YOLO grant is armed runs without a request. Refuse any
-  request in a relay chat for a tool other than the four CAO tools and `wait`.
+  request in a relay chat for a tool other than the four CAO tools and `wait`. On both
+  backends, do not arm a YOLO grant while a relay is active.
 * **Privacy.** Your relayed messages and the session's replies pass through the relay chat's model
   provider and are stored in the Kiro Crew transcript of that chat. CAO Shelf itself keeps no
   message text (see [Privacy](#privacy)).
@@ -686,6 +709,11 @@ The full contract is in [api-contract.md](../../../../../apps/cao-shelf/shelf-co
   them `pending`.
 * **Sessions with unsupported names** (outside `[A-Za-z0-9][A-Za-z0-9_-]{0,58}`) are counted,
   not shown.
+* **The sidebar badge and the notification hooks** depend on Kiro Crew hook signatures not
+  yet checked against 0.12.2 (`useNavBadge` and `useNotify` were exercised only by component
+  tests).
+* **In a read of a live CAO 2.5.4 server,** 20 of 20 terminals were `idle`, none was
+  `processing`, and 9 of 20 had been idle for more than 48 hours.
 * **Remote control** keeps the target and fresh replies by the agent's instructions, not by code,
   and is best effort on CAO 2.5.4 (see [Remote control](#remote-control)). It was not run against a
   real model, the kiro-cli backend or channels. On `claude` it needs your one-time allow rule (or an approval in the
@@ -693,15 +721,6 @@ The full contract is in [api-contract.md](../../../../../apps/cao-shelf/shelf-co
   dashboard.
 * **Not supported in this version:** auth-enabled CAO, remote CAO, Kiro Crew served under a path
   prefix, Windows, a terminal viewer, cost or token display, an event timeline.
-
-## See also
-
-- [Kiro Crew](../../../../../docs/kiro-crew.md): the task guide in CAO's docs
-- [Control planes](../../../../../docs/control-planes.md): choosing between the Web UI, CLI and MCP surfaces
-- [MCP Apps](../../../../../docs/mcp-apps.md): the in-chat `ui://cao/dashboard` this App complements
-- [HTTP API](../../../../../docs/api.md): the REST surface the backend calls
-- [Web UI](../../../../../docs/web-ui.md): CAO's own browser dashboard
-- [`examples/integrations/ops-mcp/`](../../../../../examples/integrations/ops-mcp/README.md): driving the same session lifecycle from an external MCP client
 
 ## Try and test
 
@@ -739,6 +758,9 @@ rig started with `make harness-down`. Details are in [e2e/rig/README.md](e2e/rig
 make e2e               # Playwright journeys against the harness
 make check-rig         # the rig's own tests and shellcheck
 ```
+
+CI runs `check-rig` in the **CAO Shelf apps** job (with `-c e2e/pytest.ini`). It does not
+run `make e2e`.
 
 ## Verified behaviour and limits
 
@@ -811,3 +833,12 @@ the `useNotify` hook against the real host, and peers (real CAO refuses a termin
 | `e2e/rig/` | The dev server, fake CAO, mock model, isolated-harness scripts and their tests |
 | `e2e/tests/` | The Playwright journeys |
 | [The App](../../../../../apps/cao-shelf/kiro-crew/README.md) | `apps/cao-shelf/kiro-crew/`, and the shared package in [`apps/cao-shelf/shelf-core/`](../../../../../apps/cao-shelf/shelf-core/README.md) |
+
+## See also
+
+- [Kiro Crew](../../../../../docs/kiro-crew.md): the task guide in CAO's docs
+- [Control planes](../../../../../docs/control-planes.md): choosing between the Web UI, CLI and MCP surfaces
+- [MCP Apps](../../../../../docs/mcp-apps.md): the in-chat `ui://cao/dashboard` this App complements
+- [HTTP API](../../../../../docs/api.md): the REST surface the backend calls
+- [Web UI](../../../../../docs/web-ui.md): CAO's own browser dashboard
+- [`examples/integrations/ops-mcp/`](../../../../../examples/integrations/ops-mcp/README.md): driving the same session lifecycle from an external MCP client

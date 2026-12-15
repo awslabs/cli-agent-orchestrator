@@ -81,12 +81,16 @@ configuration, history and CAO address.
 
 Do these steps from the root of this repository.
 
-If your links point at an older path, re-point them before you continue:
+Before the move in #1698 the plugin was in `examples/ui/apps/cao-shelf/hermes`. If your
+links still point there, re-point them and reload:
 
 ```bash
 ln -sfn "$PWD/apps/cao-shelf/hermes" ~/.hermes/plugins/cao-shelf
 ln -sfn "$PWD/apps/cao-shelf/hermes/desktop/plugin.js" ~/.hermes/desktop-plugins/cao-shelf/plugin.js
 ```
+
+Then open the command palette (⌘K on macOS, Ctrl+K on Linux) and run **Reload desktop
+plugins**.
 
 1. Link the plugin folder:
 
@@ -146,14 +150,26 @@ Both routes require the Hermes session token (the same `auth_middleware` that gu
 every `/api/` path). `PUT` requires `Content-Type: application/json` and a body under
 64 KiB.
 
-Example — set `persist_history` to false:
+The Hermes web server checks every `/api/` request with its `auth_middleware`. It accepts
+the session token in an `X-Hermes-Session-Token` header (or as `Authorization: Bearer
+<token>`). By default the token is generated per server start and stored in the browser
+through a one-use launch link; outside the browser you can set the environment variable
+`HERMES_DASHBOARD_SESSION_TOKEN` before starting the server (or point it at a file with
+`file:/path`). The default port is 9119.
+
+Example — set `persist_history` to false (replace the token and port):
 
 ```bash
-curl -X PUT http://127.0.0.1:<hermes-port>/api/plugins/cao-shelf/config \
+curl -X PUT http://127.0.0.1:9119/api/plugins/cao-shelf/config \
   -H "Content-Type: application/json" \
-  -H "Authorization: Bearer <session-token>" \
+  -H "X-Hermes-Session-Token: $HERMES_DASHBOARD_SESSION_TOKEN" \
   -d '{"persist_history": false}'
 ```
+
+There is no way to read the auto-generated token from the command line. If you need
+`curl` access, set `HERMES_DASHBOARD_SESSION_TOKEN` before you start the Hermes server.
+In most cases, change the settings through the page instead (a future version may add a
+Settings panel).
 
 | Setting | Default | Range | Meaning |
 |---|---|---|---|
@@ -224,8 +240,9 @@ page showed:
 5. Type a first message (optional).
 6. Click **Start**.
 
-Nothing is sent before you click **Start**. If the start fails, click **Start** again in
-the same dialog (same request, not a second session).
+Nothing is sent before you click **Start**. When the start succeeds, the page shows the
+name of the new session. If the start fails, click **Start** again in the same dialog
+(same request, not a second session).
 
 ### Stop a session
 

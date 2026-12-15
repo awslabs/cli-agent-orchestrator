@@ -5,7 +5,7 @@ ask, answer, start, stop and remote control. The app code is in
 [`apps/cao-shelf/`](../../../../apps/cao-shelf/README.md). This folder holds the material
 for trying, testing and understanding each host.
 
-The plugin imports the shared backend package `cao_shelf` from
+Both host apps import the shared backend package `cao_shelf` from
 [`apps/cao-shelf/shelf-core/`](../../../../apps/cao-shelf/shelf-core/README.md). Only the host
 is different:
 

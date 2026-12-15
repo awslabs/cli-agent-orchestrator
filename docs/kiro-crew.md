@@ -14,7 +14,8 @@ use CAO from Kiro Crew.
   card you see the conductor and its helpers, ask the conductor something,
   answer a waiting helper, start a session, and stop sessions after a
   confirmation dialog that lists them, with none ticked by default. It is an app in the CAO repository,
-  [`apps/cao-shelf/kiro-crew/`](../apps/cao-shelf/kiro-crew/README.md); how to try and test it is in
+  [`apps/cao-shelf/kiro-crew/`](../apps/cao-shelf/kiro-crew/README.md); the full guide (install,
+  configure, architecture, security, remote control, troubleshooting) is in
   [`examples/ui/apps/cao-shelf/kiro-crew/`](../examples/ui/apps/cao-shelf/kiro-crew/README.md).
 - **Remote control.** From a card, you open a Kiro Crew chat tied to that one
   CAO session. Your messages go to the session's conductor and its replies come
@@ -213,8 +214,9 @@ and [privacy](../examples/ui/apps/cao-shelf/kiro-crew/README.md#privacy).
 
 To update, pull the repository and run the same install command again. The
 installer runs `kirocrew app update`, and Kiro Crew keeps the App's data. The
-installer is `apps/cao-shelf/kiro-crew/install.sh`. If your earlier install used
-a different path, run the current path with the same flags: it updates the App
+installer is `apps/cao-shelf/kiro-crew/install.sh` (before the move it was
+`examples/ui/apps/cao-shelf/kiro-crew/install.sh`). If your earlier install
+used that path, run the current one with the same flags: it updates the App
 installed from the old one. Do not update with `kirocrew app update --source`
 on the folder: the App folder alone lacks the shared package, which only
 `install.sh` stages in. Kiro

@@ -596,7 +596,7 @@ apps/cao-shelf/shelf-core/       the shared package; every host imports it
   scripts/check_fixtures.py        (C)
   tests/test_cao_shelf_*.py        (A) unit and contract tests
 apps/cao-shelf/kiro-crew/        the App that install.sh installs
-  README.md                  (D) what, install, trust, troubleshooting (short)
+  README.md                  (D) what, version, files, tests (short)
   app.json package.json      (C) manifest; root build script for registry installs
   install.sh                 (C) stages a copy with shelf-core/cao_shelf in backend/
   assets/icon.png            (C) 512x512 opaque
