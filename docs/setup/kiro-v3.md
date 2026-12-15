@@ -139,7 +139,8 @@ the startup environment of `cao-server` and any environment that would reach
 the launch. For tmux, use the names-only procedure in [the install guide](install.md#10-attach-and-check-what-reached-the-pane).
 Do not inspect the running server's process environment. Ask the operator to
 unset either name wherever it appears, then recheck. If the operator must
-restart CAO, get their OK and use [the shared restart procedure](snippets.md#restart-the-server-and-wait-for-health).
+restart CAO, follow [the shared restart procedure](snippets.md#restart-the-server-and-wait-for-health)
+and present the exact stop and start actions when asking for the operator's OK.
 
 ```bash
 (
@@ -183,9 +184,8 @@ Skip this step for a measured version. For a listed pending version, stop
 unless the operator is running the
 [live checklist](../kiro-cli.md#pending-versions-operator-only). With their
 OK, first follow [Back up settings.json](snippets.md#back-up-settingsjson).
-Keep the printed paths and retain any backup until step 7 restores it or
-the operator decides to discard it. Defer the shared snippet's backup cleanup
-until then.
+Save the printed backup or absence marker path for step 7 and retain that
+file until the operator decides whether to roll back.
 
 > **User step.** From the same CAO home as the server, the operator runs:
 >
@@ -343,17 +343,18 @@ Use the [hash-guarded profile undo](providers.md#7-undo) with the same
 or removes files that were absent before setup. Stop if a hash differs.
 A repair or reinstall can change these hashes. Keep the original backups
 and have the operator review any changed files before undoing them.
-If step 4 changed settings, follow [Restore settings.json](snippets.md#back-up-settingsjson)
-and its restart instructions. If other settings changed since the backup,
+If step 4 changed settings, get the user's approval for the stop and start actions in
+the [shared restart plan](snippets.md#restart-the-server-and-wait-for-health)
+before stopping the server, then follow [settings Undo](snippets.md#back-up-settingsjson)
+with the path saved in step 4. If other settings changed since the backup,
 have the operator restore only the pending-version key to its prior state.
 If the user moved workspace configuration in step 3, have them return it
 to its recorded path after stopping the preview session.
 
 **What you should see** is `✓ Shutdown session 'cao-kiro-v3-setup'` and no
 session of that name in the list. The profile undo prints
-`guarded undo complete; backup copies deleted`. The settings snippet
-prints `restored settings.json at <path>` or `removed settings.json at <path>`.
-After restoration, `cao config get kiro.v3_allow_unverified_versions` must
+`guarded undo complete; backup copies deleted`. After settings Undo,
+`cao config get kiro.v3_allow_unverified_versions` must
 return the original value (`null` if the key was absent). The user owns
 Kiro sign-out. Undo cannot recall the prompt sent to Kiro.
 
