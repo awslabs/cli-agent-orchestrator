@@ -383,20 +383,19 @@ verify_cao_listener() {
 verify_cao_listener
 ```
 
-Run the PID check before following each shared section,
+Once the PID check passes, follow
 [Restart the server and wait for /health](snippets.md#restart-the-server-and-wait-for-health)
 and [Find the server's Python](snippets.md#find-the-servers-python) using
 normal discovery. Confirm the CLI paths match and keep raw process arguments
 operator-local. Keep the setup agent's MCP connection on its original server.
 
 ```bash
-verify_cao_listener &&
-  curl -fsS "http://127.0.0.1:$CAO_API_PORT/health" |
+curl -fsS "http://127.0.0.1:$CAO_API_PORT/health" |
   python3 -c 'import json, sys; d=json.load(sys.stdin); print(d["status"], d["terminal_backend"]); print(d["components"]["herdr"], d["components"]["herdr-core"])'
 ```
 
 ```bash
-: "${CAO_HOME_DIR:?set the dedicated CAO home first}" && verify_cao_listener &&
+: "${CAO_HOME_DIR:?set the dedicated CAO home first}" &&
   cao config path &&
   cao session list --json
 ```
@@ -500,8 +499,7 @@ PROFILE='<prepared agent profile>'
 WORKER_PROFILE='<prepared worker profile>'
 PROVIDER='<prepared provider>'
 API="http://127.0.0.1:${CAO_API_PORT:?set the dedicated CAO port first}"
-verify_cao_listener &&
-  curl -fsS -o /dev/null -w '%{http_code}\n' "$API/agents/profiles/$PROFILE" &&
+curl -fsS -o /dev/null -w '%{http_code}\n' "$API/agents/profiles/$PROFILE" &&
   curl -fsS -o /dev/null -w '%{http_code}\n' "$API/agents/profiles/$WORKER_PROFILE"
 ```
 
@@ -513,8 +511,7 @@ use its authorized API client for the same requests and keep credentials
 out of the guide's commands and report.
 
 ```bash
-verify_cao_listener &&
-  cao launch --agents "$PROFILE" --provider "$PROVIDER" --headless --auto-approve --session-name "$SMOKE_SESSION" &&
+cao launch --agents "$PROFILE" --provider "$PROVIDER" --headless --auto-approve --session-name "$SMOKE_SESSION" &&
   cao session list
 ```
 
@@ -590,21 +587,11 @@ the empty inbox before sending and the exact marker on the first line afterward.
 CAO can append sender metadata. The filter displays counts only.
 
 ```bash
-check_smoke_inbox() {
-  verify_cao_listener || return 1
-  python3 - "$API/terminals/$CONDUCTOR_ID/inbox/messages" "$1" "$WORKER_ID" "$REPLY_MARKER" <<'PY'
-import json
-import subprocess
-import sys
-
-url, expected, worker, marker = sys.argv[1:]
-rows = json.loads(subprocess.check_output(["curl", "-fsS", url]))
-matches = sum(row["status"] == "pending" and row["sender_id"] == worker
-              and row["message"].partition("\n")[0] == marker for row in rows)
-print(f"inbox={len(rows)} pending_marker={matches}")
-sys.exit(0 if len(rows) == matches == int(expected) else 1)
-PY
-}
+check_smoke_inbox() (
+  set -o pipefail
+  curl -fsS "$API/terminals/$CONDUCTOR_ID/inbox/messages" |
+    python3 -c 'import json, sys; expected, worker, marker = sys.argv[1:]; rows = json.load(sys.stdin); hits = sum(r["status"] == "pending" and r["sender_id"] == worker and r["message"].partition("\n")[0] == marker for r in rows); print(f"inbox={len(rows)} pending_marker={hits}"); sys.exit(len(rows) != hits or hits != int(expected))' "$1" "$WORKER_ID" "$REPLY_MARKER"
+)
 check_smoke_inbox 0
 ```
 
@@ -633,42 +620,23 @@ the same post-queue window. The log can trail the pane marker, so allow
 up to 10 seconds for the delivery line.
 
 ```bash
+read_delivery() {
 python3 - "$SERVER_LOG" "$LOG_INODE" "$LOG_OFFSET" "$QUEUE_OFFSET" "$CONDUCTOR_ID" <<'PY'
 import os
 import sys
-import time
 
 path, inode, baseline, queued, terminal = sys.argv[1:]
 baseline, queued = int(baseline), int(queued)
 trigger = f"Delivery trigger (herdr-event) for terminal {terminal}"
 delivery = f"Delivered 1 message(s) to terminal {terminal} (trigger: "
 event = wait = None
-invalid = "Log changed. Capture a fresh window and use a new marker."
-deadline = time.monotonic() + 10
-try:
-    log = open(path, "rb")
-except OSError:
-    sys.exit(invalid)
-with log:
+with open(path, "rb") as log:
     info = os.fstat(log.fileno())
     if info.st_ino != int(inode) or not 0 <= baseline <= queued <= info.st_size:
-        sys.exit(invalid)
+        sys.exit("Log changed. Capture a fresh window and use a new marker.")
     log.seek(baseline)
-    size = info.st_size
-    while time.monotonic() < deadline:
-        try:
-            info = os.stat(path)
-        except OSError:
-            sys.exit(invalid)
-        if info.st_ino != int(inode) or info.st_size < size:
-            sys.exit(invalid)
-        size = info.st_size
-        start = log.tell()
-        raw = log.readline()
-        if not raw.endswith(b"\n"):
-            log.seek(start)
-            time.sleep(0.2)
-            continue
+    while raw := log.readline():
+        start = log.tell() - len(raw)
         line = raw.decode(errors="replace").rstrip()
         if f"Delivery trigger (settled-sweep) for terminal {terminal}" in line:
             sys.exit("A subscription sweep intervened before delivery.")
@@ -692,6 +660,23 @@ with log:
     else:
         sys.exit("No qualifying delivery in the post-queue window.")
 PY
+}
+(
+  size=$QUEUE_OFFSET
+  for attempt in {0..10}; do
+    if ! bytes=$(wc -c 2>/dev/null < "$SERVER_LOG") || [ "$bytes" -lt "$size" ]; then
+      echo 'Log changed. Capture a fresh window and use a new marker.' >&2
+      exit 1
+    fi
+    size=$bytes
+    if proof=$(read_delivery 2>&1); then printf '%s\n' "$proof"; exit 0; fi
+    if [[ "$proof" != 'No qualifying delivery in the post-queue window.' || $attempt -eq 10 ]]; then
+      printf '%s\n' "$proof" >&2
+      exit 1
+    fi
+    sleep 1
+  done
+)
 ```
 
 **What you should see** is `Session created: <name>`, the matching CAO and
@@ -734,9 +719,8 @@ are absent from `HC_SESSION="$APP_SESSION" hc ls --json`, as applicable.
 > server no longer needs the verified binary from step 3, remove that copy
 > and the PATH entry added for it.
 
-Recheck `verify_cao_listener`, then stop the dedicated CAO server as approved.
-For an owned backend child, match the socket, PID and process start time to
-its launch record before using its recorded stop command.
+Before stopping the dedicated CAO server or an owned backend child, match
+its listener, PID and start time to the launch record.
 
 ```bash
 kill -TERM "$TUI_PID"
