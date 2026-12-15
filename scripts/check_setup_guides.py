@@ -123,7 +123,7 @@ def _command_errors(block: str, path: Path, context: click.Context) -> list[str]
     errors = []
     for command in COMMAND.finditer(block):
         name, subname = command.groups()
-        if name.startswith("-") or name in ("--skill", "--version"):
+        if name.startswith("-"):
             continue
         root_cmd = cli.get_command(context, name)
         if root_cmd is None:
@@ -132,7 +132,6 @@ def _command_errors(block: str, path: Path, context: click.Context) -> list[str]
             isinstance(root_cmd, click.Group)
             and subname
             and not subname.startswith("-")
-            and subname not in ("$",)
             and root_cmd.get_command(click.Context(root_cmd, parent=context), subname) is None
         ):
             errors.append(f"{path}: unknown cao command {name} {subname}")
