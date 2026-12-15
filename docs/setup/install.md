@@ -209,9 +209,10 @@ executables, each under the folder `uv tool dir --bin` prints (`~/.local/bin` by
 ## 4. Check the `cao` on your `PATH` is the one you installed
 
 ```bash
-readlink -f "$(command -v cao)"
-readlink -f "$(uv tool dir --bin)/cao"
-cao --version
+(
+CLI="$(command -v cao)" && TOOL_BIN="$(uv tool dir --bin)" || exit 1
+python3 -c 'from pathlib import Path; import sys; print(*(Path(p).resolve(strict=True) for p in sys.argv[1:]), sep="\n")' "$CLI" "$TOOL_BIN/cao" && cao --version
+)
 ```
 
 **What you should see:** the same path twice, under `$(uv tool dir)/cli-agent-orchestrator/`,
@@ -293,44 +294,33 @@ Never replace the loop with a fixed `sleep`. Then request `/health` on the same 
 
 ## 7. Check the server runs this install, and can find the provider
 
-Follow [Find the server's Python](snippets.md#find-the-servers-python). Have the operator
-keep any process arguments local and compare the interpreter with this install.
+Follow [Find the server's Python](snippets.md#find-the-servers-python). Keep process arguments local.
+Require `{"status":"ok"}` from the live listener and step 4's CLI path on both of the last two lines.
+Stop if discovery reports the uv fallback.
 
-**What you should see:** the import succeeds, the last line prints the same path twice,
-and that path is step 4's path. Then the `cao` you'll type, and the server it talks to, are
-the same install.
+For every provider, follow the [server and pane `PATH` check](providers.md#4-check-the-server-and-the-pane-find-the-same-cli).
+The operator uses option A's launch terminal setup or option B's background launch context, including
+its working directory. Ask only for agreement or the verified absolute executable paths and versions.
 
-Now check the server's `PATH` finds the provider. For Claude Code the server answers that
-itself:
+For Claude Code, also check the server component:
 
 ```bash
 curl -sf "http://127.0.0.1:${CAO_API_PORT:-9889}/health" | python3 -c 'import json, sys; print("claude:", json.load(sys.stdin)["components"]["claude"])'
 ```
 
-**What you should see**, for `claude_code`: `claude: ok`. For the other providers, follow the
-provider guide's [server and pane `PATH` check](providers.md#4-check-the-server-and-the-pane-find-the-same-cli),
-with the operator running it locally in the server's launch environment and working
-directory. For option B, use the context that started the background process. For option A,
-the user runs the comparison from the terminal setup they used in step 6. Ask only for
-agreement or the verified absolute executable paths and versions.
-
-- `claude: unavailable` while `command -v claude` works in your shell: the server was
-  started with another `PATH`. A launch would wait about two minutes and then fail with
-  `cao-server refused the launch (500): Failed to create session: Claude Code initialization timed out after 60s`.
-  With the user's OK, stop the server (only if you started it: option B's pid), start it
-  again from a shell where the CLI resolves, and rerun the checks in step 6 and this step.
+**What you should see:** `claude: ok`. If unavailable, have the operator correct the
+launch environment and follow steps 6 and 7 again with the user's OK.
 
 ## 8. Install the `code_supervisor` profile for that provider
 
 Before any write, follow the source check in [provider step 5](providers.md#5-launch-under-cao).
-The operator confirms the default context directory and matching profile name and stem there.
+Confirm the default context directory and require `code_supervisor` as the actual target's stem and name.
 Get the user's OK for any reviewed copy, backups and install before making those writes.
 
-- For a verified flat profile in the enabled local store, set
+- If the name resolves to the flat profile in the enabled local store, set
   `PROFILE_TARGET=code_supervisor` for a name install.
-- For every other source, set `PROFILE_TARGET` to the absolute path of a reviewed
-  private copy named `code_supervisor.md` for an explicit file import. With the user's OK,
-  delete only that copy when finished.
+- Otherwise, verify the private copy with `cao profile show <absolute reviewed file>` and set
+  `PROFILE_TARGET` to its absolute path. With the user's OK, delete only that copy when finished.
 
 If the source or required copy is unavailable, stop. For every provider, use the linked backup
 and post-install hash procedure and run its backup block before installing into the verified CAO home.

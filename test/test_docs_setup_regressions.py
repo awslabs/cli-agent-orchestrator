@@ -77,42 +77,48 @@ def test_kiro_directory_override_check_precedes_backup() -> None:
 
 def test_option_a_keeps_provider_check_operator_local() -> None:
     guide = (SETUP / "install.md").read_text()
-    option_a = guide.split("**A. In a terminal", 1)[1].split("**B. In the background", 1)[0]
+    option_a_start = guide.index("- **A. In a terminal")
+    option_a = guide[option_a_start:].split("- **B. In the background", 1)[0]
     server_check = guide.split("## 7. Check", 1)[1].split("## 8.", 1)[0].partition("\n")[2]
     assert "$PATH" not in option_a
     assert "${PATH}" not in option_a
     normalized_check = " ".join(server_check.split())
     assert "use the `command -v` result" not in normalized_check
     assert "use the `PATH` value the user recorded" not in normalized_check
-    expected = """
-Follow [Find the server's Python](snippets.md#find-the-servers-python). Have the operator
-keep any process arguments local and compare the interpreter with this install.
+    expected_option_a = """
+- **A. In a terminal they keep open** (best for a first run; they can watch its log). This is
+  the user's to do:
 
-**What you should see:** the import succeeds, the last line prints the same path twice,
-and that path is step 4's path. Then the `cao` you'll type, and the server it talks to, are
-the same install.
+  > **User step.** In a new terminal, where the provider's CLI is on the `PATH`:
+  >
+  > ```bash
+  > command -v '<provider CLI>'     # substitute claude, codex or kiro-cli before running
+  > cao-server
+  > ```
+  >
+  > Leave that terminal open. Keep its launch environment and working directory
+  > available locally for the provider comparison in step 7.
+"""
+    expected_server_check = """
+Follow [Find the server's Python](snippets.md#find-the-servers-python). Keep process arguments local.
+Require `{"status":"ok"}` from the live listener and step 4's CLI path on both of the last two lines.
+Stop if discovery reports the uv fallback.
 
-Now check the server's `PATH` finds the provider. For Claude Code the server answers that
-itself:
+For every provider, follow the [server and pane `PATH` check](providers.md#4-check-the-server-and-the-pane-find-the-same-cli).
+The operator uses option A's launch terminal setup or option B's background launch context, including
+its working directory. Ask only for agreement or the verified absolute executable paths and versions.
+
+For Claude Code, also check the server component:
 
 ```bash
 curl -sf "http://127.0.0.1:${CAO_API_PORT:-9889}/health" | python3 -c 'import json, sys; print("claude:", json.load(sys.stdin)["components"]["claude"])'
 ```
 
-**What you should see**, for `claude_code`: `claude: ok`. For the other providers, follow the
-provider guide's [server and pane `PATH` check](providers.md#4-check-the-server-and-the-pane-find-the-same-cli),
-with the operator running it locally in the server's launch environment and working
-directory. For option B, use the context that started the background process. For option A,
-the user runs the comparison from the terminal setup they used in step 6. Ask only for
-agreement or the verified absolute executable paths and versions.
-
-- `claude: unavailable` while `command -v claude` works in your shell: the server was
-  started with another `PATH`. A launch would wait about two minutes and then fail with
-  `cao-server refused the launch (500): Failed to create session: Claude Code initialization timed out after 60s`.
-  With the user's OK, stop the server (only if you started it: option B's pid), start it
-  again from a shell where the CLI resolves, and rerun the checks in step 6 and this step.
+**What you should see:** `claude: ok`. If unavailable, have the operator correct the
+launch environment and follow steps 6 and 7 again with the user's OK.
 """
-    assert normalized_check == " ".join(expected.split())
+    assert " ".join(option_a.split()) == " ".join(expected_option_a.split())
+    assert normalized_check == " ".join(expected_server_check.split())
 
 
 def test_install_lead_ins_follow_prerequisites() -> None:

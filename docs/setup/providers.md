@@ -130,7 +130,7 @@ and nothing is left to answer the first time.
 ## 4. Check the server and the pane find the same CLI
 
 > **User step.** In Bash, `type -t <cli>` must print `file` in both contexts, or stop and ask.
-> Use `command -v` in the server's launch environment and working directory.
+> Use `(hash -r; command -v <cli>)` in the server's launch environment and working directory.
 > For the pane lookup, run the Bash block below inside a
 > representative pane in the intended tmux session and working directory. It needs
 > `tmux` on PATH. If there is no representative pane, stop and ask before creating
@@ -153,7 +153,7 @@ if [ -n "$default_command" ]; then
   echo "default-command: set; stop and ask" >&2
   exit 1
 fi
-[ "$(type -t -- "$CLI")" = file ] && command -v -- "$CLI" || { echo "provider CLI must resolve to a file: stop and ask" >&2; exit 1; }
+hash -r; [ "$(type -t -- "$CLI")" = file ] && command -v -- "$CLI" || { echo "provider CLI must resolve to a file: stop and ask" >&2; exit 1; }
 )
 ```
 
@@ -178,18 +178,15 @@ Before any write, use `cao config path` to confirm the CAO home matches the serv
 The operator must confirm the effective context directory is `<CAO home>/agent-context`, including any `agents.dirs.cao_installed` override, or stop and ask.
 The hash and Undo require the flat `<CAO home>/agent-store/code_supervisor.md` after install.
 
-Run `cao profile list` and have the operator confirm which profile resolves. The
-`SOURCE` column is a hint. An empty `agent-store/code_supervisor/` can show as
-`local` even when the name resolves elsewhere.
-Confirm both the install file stem and the resolved profile name (from `cao profile show`) are `code_supervisor`, or stop and ask before writing.
+Use `cao profile list` as a hint. An empty store directory can show as `local`.
+Confirm the actual install target's stem and resolved profile name are both `code_supervisor`, or stop and ask before backup or install.
 
 Get the user's OK for any reviewed copy, backups and install before making those writes.
 
-- For a verified flat `agent-store/code_supervisor.md` in the enabled local store, set
-  `PROFILE_TARGET=code_supervisor` for a name install.
+- Use `PROFILE_TARGET=code_supervisor` only if the name resolves to the flat `agent-store/code_supervisor.md` in the enabled local store.
 - For every other source, review the intended profile and save a private copy named
-  `code_supervisor.md`. Set `PROFILE_TARGET` to that copy's absolute path for an
-  explicit file import. With the user's OK, delete only that copy when finished.
+  `code_supervisor.md`. Use `cao profile show <absolute reviewed file>` to confirm its name and set `PROFILE_TARGET` to that path.
+  With the user's OK, delete only that copy when finished.
 
 If the operator cannot confirm the source or prepare the required copy, stop
 before making backups or installing.
@@ -541,7 +538,7 @@ claude auth status --json | python3 -c 'import json, sys; d = json.load(sys.stdi
 bypass-permissions and Bedrock model-upgrade dialogs itself (Claude Code page, "How CAO knows
 Claude Code has started"). Any other first-run question needs this run.
 
-**4. `PATH`.** Besides step 4's check, the server reports whether `claude` is on its `PATH`:
+**4. `PATH`.** After passing step 4's comparison, also check the server's `claude` lookup:
 
 ```bash
 curl -sf "http://127.0.0.1:${CAO_API_PORT:-9889}/health" | python3 -c 'import json, sys; print("claude:", json.load(sys.stdin)["components"]["claude"])'

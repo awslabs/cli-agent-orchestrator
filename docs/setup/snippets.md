@@ -48,6 +48,7 @@ backup_cao_settings() {
     fi
     BAK="$backup"
     echo "settings.json at $SETTINGS: backup: $BAK"
+  elif [ -e "$SETTINGS" ] || [ -L "$SETTINGS" ]; then echo "settings path is not a regular file: stop" >&2; return 1
   else
     echo "no settings.json at $SETTINGS: nothing to back up"
   fi
@@ -56,13 +57,10 @@ backup_cao_settings
 ```
 
 **What you should see:** `settings.json at <path>: backup: <backup path>`, or
-`no settings.json at <path>: nothing to back up`. If `cao config path` fails or returns no path,
-stop here; do not proceed with setup. Keep the printed paths and the backup for the guide's
-Undo, which uses the backup to restore the original settings. Only when the backup step
-printed `no settings.json at <path>` may Undo remove the file at that same path. Keep the
-backup until the user decides there will be no rollback. Then, with their OK, delete the
-named backup, which is a plain copy of an operator-only file. Confirm that exact path is
-absent afterward.
+`no settings.json at <path>: nothing to back up`. On error, stop. Keep the paths and backup
+for Undo. Undo may remove settings only if the backup reported no file at that exact path.
+Keep the backup until the user decides against rollback. With their OK, delete only that
+private copy and verify its exact path is absent.
 
 **To restore it,** first capture the exact stop and start actions using
 [Restart the server and wait for `/health`](#restart-the-server-and-wait-for-health).
@@ -79,8 +77,9 @@ BAK='<backup path printed by the backup step>'
 if ! SETTINGS="$(cao config path)" || [ -z "$SETTINGS" ] || [ "$SETTINGS" != "$WAS" ]; then
   echo "settings path did not match $WAS: stop; nothing restored" >&2
   exit 1
+elif { [ -e "$SETTINGS" ] || [ -L "$SETTINGS" ]; } && [ ! -f "$SETTINGS" ]; then echo "settings path is not a regular file: stop" >&2; exit 1
 else
-  cp "$BAK" "$SETTINGS" && echo "restored settings.json at $SETTINGS"
+  cp "$BAK" "$SETTINGS" && [ -f "$SETTINGS" ] && echo "restored settings.json at $SETTINGS"
 fi
 )
 ```
@@ -96,6 +95,7 @@ if ! SETTINGS="$(cao config path)" || [ -z "$SETTINGS" ] || [ "$SETTINGS" != "$W
   exit 1
 elif [ -f "$SETTINGS" ]; then
   rm "$SETTINGS" && echo "removed settings.json at $SETTINGS"
+elif [ -e "$SETTINGS" ] || [ -L "$SETTINGS" ]; then echo "settings path is not a regular file: stop" >&2; exit 1
 else
   echo "no settings.json at $SETTINGS: nothing to remove"
 fi
