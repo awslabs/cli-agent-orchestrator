@@ -1,7 +1,7 @@
 ---
 feature: tui
 title: Set up the Rust TUI
-applies_to: cao --help lists tui; cao tui --version runs the bundled binary; GET /health returns status and terminal_backend
+applies_to: cao --help lists tui, cao tui --version runs the bundled binary, and GET /health returns status and terminal_backend
 user_steps: [3, 4]
 consent_before: [3, 4, 5, 6, 8]
 touches: [system C toolchain, user Rust toolchain, uv tool environment, source build artifacts, cao-server process]
@@ -13,10 +13,13 @@ undo: false
 Ask your agent to "set up `cao tui` for me" and read along. For the screens and keyboard
 controls, see the [TUI user guide](../tui.md).
 
-**Why a runbook.** A source install can succeed without the bundled `cao-tui` binary.
-Missing Cargo on `PATH`, a disabled automatic build, or a failed Rust build can all
-leave you in this state. A fresh source build during an upgrade can drop the binary
-again. Each step below ends with a check.
+**Why a runbook.** The install can succeed while the TUI is unavailable.
+
+- A source install can omit the binary if Cargo is absent from `PATH`, the
+  automatic build is disabled, or the Rust build fails.
+- An upgrade that builds from source can drop a previously working binary.
+
+Each step below ends with a check.
 
 ## Before you start
 
@@ -155,8 +158,9 @@ location as shown. Hand off the user step if both checks fail.
 >   ./rustup-init -y --profile minimal --no-modify-path
 > ```
 >
-> If the checksum file contains only the digest, compare it to the digest from
-> `shasum -a 256 ./rustup-init` before running the installer.
+> The checksum check should print `rustup-init: OK`. If the checksum file contains
+> only the digest, compare it to the digest from `shasum -a 256 ./rustup-init`
+> before running the installer.
 
 ```bash
 cargo --version || "$HOME/.cargo/bin/cargo" --version
