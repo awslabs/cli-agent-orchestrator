@@ -303,14 +303,37 @@ For a matched local installation, use the absolute path to its
 
 The host starts each executable over stdio. Launch the outside host outside a
 CAO-managed terminal, so the operations child has no `CAO_TERMINAL_ID`.
-For JSON-based hosts, check the merged file without printing its contents.
+
+Before reconnecting, check the `cao` child's launch configuration for
+`CAO_MCP_APPS_ENABLED` by name. Ask the user to check the environment the
+host passes on to that child as well. A host-only override can disable the
+render tools even when the API's `/events` returns `200`. With the user's OK,
+remove the override wherever the child gets it so the child reads
+`apps.enabled` from the shared settings file. The user confirms the name
+is absent from the inherited environment. Share only whether it is present.
+
+For the JSON shape above, check the merged file and the child's `env`
+without printing any values:
 
 ```bash
-python3 -m json.tool '<host config path>' >/dev/null
+python3 - '<host config path>' <<'PY'
+import json
+import sys
+
+with open(sys.argv[1], encoding="utf-8") as config_file:
+    child_env = json.load(config_file)["mcpServers"]["cao"].get("env", {})
+if "CAO_MCP_APPS_ENABLED" in child_env:
+    sys.exit("CAO_MCP_APPS_ENABLED is present in mcpServers.cao.env")
+print("CAO_MCP_APPS_ENABLED is absent from mcpServers.cao.env")
+PY
 ```
 
-**What you should see** is exit 0 and no output. Leave the host discovery
-result pending for the user's step 9 check.
+**What you should see** is exit 0 and
+`CAO_MCP_APPS_ENABLED is absent from mcpServers.cao.env`. For a host that
+uses a settings UI, confirm the same name is absent from the child's
+environment entries there. Stop the host setup if the override is still
+present or its absence cannot be confirmed. Leave host discovery pending
+until the user's step 9 check.
 
 ## 7. Restart the server and check the MCP Apps stream and CORS
 
