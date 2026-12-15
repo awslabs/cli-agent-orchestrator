@@ -283,6 +283,27 @@ def test_script_exit_status_checks_selected_root(tmp_path: Path) -> None:
         assert result.returncode == expected, result.stderr
 
 
+@pytest.mark.parametrize("scenario", ["empty", "missing", "wrong-root", "support-files-only"])
+def test_script_fails_if_no_guides_are_found(tmp_path: Path, scenario: str) -> None:
+    root = Path(__file__).resolve().parents[1]
+    setup = tmp_path / "docs/setup"
+    if scenario != "missing":
+        setup.mkdir(parents=True)
+    if scenario == "support-files-only":
+        for name in ("README.md", "TEMPLATE.md", "snippets.md"):
+            (setup / name).touch()
+    selected_root = root / "docs/setup" if scenario == "wrong-root" else tmp_path
+    result = subprocess.run(
+        [sys.executable, str(root / "scripts/check_setup_guides.py"), str(selected_root)],
+        cwd=root,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode != 0
+    assert f"{selected_root / 'docs/setup'}: no setup guide files found" in result.stderr
+
+
 def test_make_recipe_does_not_ignore_guide_failures() -> None:
     root = Path(__file__).resolve().parents[1]
     makefile = (root / "Makefile").read_text(encoding="utf-8")

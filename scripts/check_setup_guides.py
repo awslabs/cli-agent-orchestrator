@@ -207,12 +207,16 @@ def check_guide(path: Path, root: Path) -> list[str]:
 def main(root: Path | None = None) -> int:
     if root is None:
         root = Path(__file__).resolve().parents[1]
-    errors = [
-        error
-        for path in sorted((root / "docs/setup").glob("*.md"))
-        if path.name not in ("TEMPLATE.md", "README.md", "snippets.md")
-        for error in check_guide(path, root)
+    setup_dir = root / "docs/setup"
+    guides = [
+        path
+        for path in sorted(setup_dir.glob("*.md"))
+        if path.name not in ("TEMPLATE.md", "README.md", "snippets.md") and path.is_file()
     ]
+    if not guides:
+        print(f"{setup_dir}: no setup guide files found", file=sys.stderr)
+        return 1
+    errors = [error for path in guides for error in check_guide(path, root)]
     if errors:
         print("\n".join(errors), file=sys.stderr)
     return int(bool(errors))
