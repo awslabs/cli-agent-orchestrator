@@ -68,8 +68,8 @@ _COMMANDS: tuple[tuple[str, str, str, str, bool], ...] = (
         False,
     ),
     ("schedule", _PKG + "schedule", "schedule", "Manage scheduled agent flows.", False),
-    ("setup", _PKG + "setup", "setup", "Browse agent-led setup guides.", False),
     ("session", _PKG + "session", "session", "Manage CAO sessions.", False),
+    ("setup", _PKG + "setup", "setup", "Browse agent-led setup guides.", False),
     (
         "shutdown",
         _PKG + "shutdown",
