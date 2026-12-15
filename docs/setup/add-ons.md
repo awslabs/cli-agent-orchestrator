@@ -4,7 +4,7 @@ title: Set up server add-ons that survive CAO updates
 applies_to: cao update, agent plugin add and list, and agent send-message
 user_steps: [4, 7, 8, 9]
 consent_before: [3, 4, 5, 6, 7, 8, 9, 10]
-touches: [server Python, uv tool receipt, server launch environment, agent plugin store, provider marketplace, webhook destination]
+touches: [server Python, uv tool receipt, server launch environment, agent plugin store, temporary example package, provider marketplace, webhook destination]
 undo: false
 ---
 
@@ -33,7 +33,9 @@ See [Event plugins](../plugins.md), [Agent plugins](../agent-plugins.md), and
 - Choose the CAO instance, its launch directory and log, and the plugin sources
   with the user. For other installation methods, use the server's package manager.
 - For a live message test, use two CAO terminals the user chose. For an offline
-  rehearsal, use `mock_cli` and a private loopback HTTP receiver.
+  rehearsal, use `mock_cli` and a private loopback HTTP receiver. The Discord
+  plugin forwards inter-agent messages from the whole server to the configured
+  destination.
 
 ### Rules for the agent
 
@@ -61,7 +63,7 @@ provider's current instructions for login and consent prompts.
 6. Enable and install the local agent plugin.
 7. Smoke test a message.
 8. Update, restart and check again.
-9. Optionally install from a provider marketplace.
+9. Optionally verify a real provider or install from its marketplace.
 10. Undo if needed.
 
 ## 1. Record the current installation
@@ -90,11 +92,13 @@ use, review the existing configuration with the user before installing it again.
 cao update --help
 cao plugin --help
 cao agent send-message --help
+cao launch --help
 ```
 
-**What you should see** is exit 0 for all three probes. Plugin help includes
-`add`, `list` and `remove`. Send-message help includes `--to`. The interpreter
-check gives the same resolved CLI path twice and the receipt check prints
+**What you should see** is exit 0 for all four probes. Plugin help includes
+`add`, `list` and `remove`. Send-message help includes `--to`. Launch help
+includes `--agents` and `--provider`. The interpreter check gives the same
+resolved CLI path twice and the receipt check prints
 `uv tool venv: the receipt applies`.
 
 ## 3. Record the event plugin and optional extra
@@ -155,8 +159,9 @@ the running server saw it.
 ## 5. Restart and check the event plugin
 
 Follow [Restart the server and wait for health](snippets.md#restart-the-server-and-wait-for-health).
-Check the new process's startup log. Set `STARTUP_LOG` to its file path or
-inspect the same lines in the service journal or terminal.
+Set `STARTUP_LOG` to the application log path printed after `Server logs:` on
+startup. By default the log file includes the discovery line at `INFO`. The
+console receives the application log's `WARNING` and higher messages.
 
 ```bash
 grep -Fq 'Loaded CAO plugin: discord' "$STARTUP_LOG" && printf '%s\n' 'Loaded CAO plugin: discord'
@@ -175,7 +180,12 @@ the Discord line specifically because other plugins can load.
 
 ## 6. Enable and install the local agent plugin
 
-Review the source used in the [agent-plugin dog-food example](../../examples/integrations/agent-plugins/agent-plugins-dogfood/README.md).
+Use the [agent-plugin dog-food example](../../examples/integrations/agent-plugins/agent-plugins-dogfood/README.md)
+as the source for the manifest schema. A running server seeds its built-in
+skills at startup. Adding the example's unmodified operator package can
+report `projection.preexisting_collision` for a built-in skill, for example:
+`Skill 'cao-session-management' from plugin 'cao' was not projected: a built-in or user-added skill of that name already exists and keeps resolving`.
+Use a uniquely named skill for this test so a built-in cannot satisfy the check.
 On a server with auth, use the operator's authenticated API client for
 `GET /plugins`. With auth off on loopback, set `CAO_ORIGIN` to the confirmed
 server origin. Run this check before and after enabling the gate.
@@ -194,40 +204,58 @@ Before installation, show the user the warning the CLI prints.
 
 > Warning: Installing an agent plugin runs untrusted code and content from that source: its skills become instructions injected into your agents' prompts. CAO implements no trust model, signing, or provenance verification for agent plugins — the Agent Plugins specification defers all three.
 
-From the checkout root, run:
-
-```bash
-cao plugin validate ./agent-plugin/cao --json
-cao plugin add ./agent-plugin/cao
-cao plugin list --json
-```
-
-**What you should see** is HTTP 404 with `{"detail":"agent plugin surface disabled"}`
-before the server gate opens and HTTP 200 afterward. The validation report has
-`"loadable": true`. On a fresh install without skill collisions, the add command
-prints `Agent plugin 'cao' installed (4 skill(s) projected)` and the list names
-`cao-session-management` among its projected skills. Check that the server can
-read the skill. With auth off, use:
-
-```bash
-curl -fsS "$CAO_ORIGIN/skills/cao-session-management" |
-  python3 -c 'import json, sys; assert "name: cao-session-management" in json.load(sys.stdin)["content"]; print("cao-session-management available")'
-```
-
-Expect `cao-session-management available`. Launch a fresh terminal with a
-profile that includes the skill and ask it to load `cao-session-management`.
-Expect the named skill. For `mock_cli`, check the projection in the skill store
-and find the terminal ID and the skill in `affected_sessions` in `GET /plugins`.
-The mock provider echoes input. CAO resolves the skill through its store.
-
 Hermes and `mock_cli` have no plugin MCP delivery path. Codex can carry stdio
 servers with names matching `^[A-Za-z0-9_-]+$`. MiniMax Code skips names outside
 `^[a-z][a-z0-9]*(?:[._-][a-z0-9]+)*$`. A name skip reports
 `mcp.server_name_unsupported` with
 `Server <name repr> has a name the target provider cannot express (must match <pattern>); entry skipped`.
-A provider with no MCP path reports `mcp.provider_unsupported` per server.
+A provider with no MCP path reports `mcp.provider_unsupported` per server with
+`Provider <provider repr> has no MCP delivery path in CAO; server <name repr> is not delivered. Its skills are unaffected.`
 See the [provider transport table](../agent-plugins.md#mcp-servers).
 Provider capability and tool permission both apply to the plugin's MCP tools.
+
+From the checkout root, create this temporary example package and keep the
+`PLUGIN_ROOT` path for Undo.
+
+```bash
+PLUGIN_ROOT="$(mktemp -d)"
+python3 - "$PLUGIN_ROOT" <<'PYTHON'
+import json
+import sys
+from pathlib import Path
+
+root = Path(sys.argv[1])
+template = json.loads(Path("agent-plugin/cao/plugin.json").read_text())
+name = "add-ons-rehearsal"
+(root / "plugin.json").write_text(json.dumps({"$schema": template["$schema"], "name": name}))
+skill = root / "skills" / name
+skill.mkdir(parents=True)
+(skill / "SKILL.md").write_text(
+    "---\nname: add-ons-rehearsal\ndescription: Identify the add-ons rehearsal skill.\n"
+    "---\n\nReturn the phrase Add-ons rehearsal skill loaded.\n"
+)
+PYTHON
+cao plugin validate "$PLUGIN_ROOT" --json
+cao plugin add "$PLUGIN_ROOT"
+cao plugin list --json
+```
+
+**What you should see** is HTTP 404 with `{"detail":"agent plugin surface disabled"}`
+before the server gate opens and HTTP 200 afterward. Validation reports
+`"loadable": true`. The add command prints
+`Agent plugin 'add-ons-rehearsal' installed (1 skill(s) projected)` and the list
+includes `add-ons-rehearsal` in `projected_skill_names`. With auth off, check
+that the server can read the skill.
+
+```bash
+curl -fsS "$CAO_ORIGIN/skills/add-ons-rehearsal" |
+  python3 -c 'import json, sys; assert "Add-ons rehearsal skill loaded." in json.load(sys.stdin)["content"]; print("add-ons-rehearsal available")'
+```
+
+Expect `add-ons-rehearsal available`. For `mock_cli`, check the projection in
+the skill store and find the test terminal ID and skill in `affected_sessions`
+in `GET /plugins`. The mock provider echoes input. CAO resolves the skill
+through its store. Step 9 has the live provider check.
 
 ## 7. Smoke test an inter-agent message
 
@@ -247,19 +275,31 @@ checking the destination. Plain pane input does not trigger this hook. Look for
 delivers the message but the webhook fails. The details after these prefixes
 can be sensitive.
 
-For an offline rehearsal, have a private loopback receiver return HTTP 204 for
-the POST. Confirm the JSON contains the same `content` and a `username`. This
-checks that the plugin loads, formats and posts the event. Verify Discord's
+For an offline rehearsal, use two idle `mock_cli` terminals and a private
+loopback receiver that logs the POST body and returns HTTP 204. With auth off
+on the scratch server, send the same message via the inbox API. Set
+`CAO_ORIGIN`, `SENDER_ID` and `RECEIVER_ID` to the scratch origin and IDs.
+
+```bash
+curl -fsS --max-time 50 -X POST -G "$CAO_ORIGIN/terminals/$RECEIVER_ID/inbox/messages" \
+  --data-urlencode "sender_id=$SENDER_ID" \
+  --data-urlencode 'message=CAO add-ons smoke message' \
+  --data-urlencode 'wait_for_outcome=true'
+```
+
+Expect `"delivery": "delivered"` and POST JSON with the same `content` and
+a `username`. Confirm the mock terminal echoes the message. This checks
+that the plugin loads, formats and posts the event. Verify Discord's
 acceptance in the live check.
 
 ## 8. Update, restart and check again
 
 > **User step.** The update may fetch packages or Git changes. Recheck that the
 > CLI is the server's own installation and retain the receipt checks from step 3.
-> Run the first command, compare its path with step 2, then run the second.
+> Resolve the CLI path and compare it with step 2 before running the update.
 >
 > ```bash
-> command -v cao
+> readlink -f "$(command -v cao)"
 > cao update
 > ```
 
@@ -288,7 +328,8 @@ The old server keeps running until restarted. Repeat the receipt and discovery
 checks in steps 3 and 5, and [Reconnect your MCP connection](snippets.md#reconnect-your-mcp-connection).
 Expect `recorded` for each selected add-on, `Loaded CAO plugin: discord` in
 the new startup log, and `load_skill` in the reconnected CAO MCP tool list
-when the profile exposes it. If you selected `agui`, check its import too:
+when the profile exposes it. Run the import check if you selected `agui`,
+and check the agent-plugin list in either case.
 
 ```bash
 "$CAO_PY" -c 'import ag_ui; print("agui import OK")'
@@ -296,12 +337,22 @@ cao plugin list --json
 ```
 
 Expect `agui import OK`, the same agent-plugin skill in the list, HTTP 200
-from `GET /plugins`, and `cao-session-management available` from step 6.
+from `GET /plugins`, and `add-ons-rehearsal available` from step 6.
 Repeat the synthetic message check if the destination is approved.
 
-## 9. Optionally install from a provider marketplace
+## 9. Optionally verify a real provider or install from its marketplace
 
-> **User step.** Check the [marketplace instructions](../agent-plugins.md#install-from-the-marketplace).
+> **User step.** For the CAO skill smoke test in a real provider, complete
+> [provider setup](providers.md) and use an installed profile that can call
+> the CAO `load_skill` tool and includes `add-ons-rehearsal` in its catalog.
+> Set `PROFILE` and `PROVIDER` to those names and confirm the demo session
+> name is unused. Review and answer the launch confirmation yourself.
+>
+> ```bash
+> cao launch --agents "$PROFILE" --provider "$PROVIDER" --headless --session-name add-ons-skill 'Use the CAO load_skill tool to load add-ons-rehearsal. Return the phrase it asks you to return.'
+> ```
+>
+> For a provider-specific installation, check the [marketplace instructions](../agent-plugins.md#install-from-the-marketplace).
 > Sign in using the [provider setup guide](providers.md) and choose the install
 > scope yourself. From a Claude Code prompt, run:
 >
@@ -317,8 +368,10 @@ Repeat the synthetic message check if the destination is approved.
 > codex plugin add cao@cli-agent-orchestrator
 > ```
 
-**What you should see** is `cao@cli-agent-orchestrator` installed in the chosen
-client and scope. Open the client's plugin view and verify the skill
+**What you should see** is `Add-ons rehearsal skill loaded.` if you ran the
+CAO provider check. If you used the marketplace, look for
+`cao@cli-agent-orchestrator` installed in the chosen client and scope. Open
+the client's plugin view and verify the skill
 `cao-session-management`. The GitHub marketplace tracks `main`, so its catalog
 can describe unreleased behavior. The install lives in the selected client.
 Step 6 puts skills in CAO's own store.
@@ -326,16 +379,19 @@ Step 6 puts skills in CAO's own store.
 ## 10. Undo
 
 Get the user's OK before removing packages or restarting. Close demo terminals
-referencing the plugin. Remove only the agent plugin installed in step 6.
-Leave persistent data unless the user specifically requests a purge.
+referencing the plugin. If you launched the step 9 demo, close that session
+with `cao shutdown --session cao-add-ons-skill`. Remove only the agent plugin
+installed in step 6. Leave persistent data unless the user requests a purge.
 
 ```bash
-cao plugin remove cao
+cao plugin remove add-ons-rehearsal
 cao plugin list --json
 ```
 
-Have the user restore the previous launcher configuration or remove the
-Discord variables and gate if this guide added them. Reinstall the original
+After removal, delete the temporary example folder created in step 6 if it
+still matches the recorded `PLUGIN_ROOT` path. Have the user restore the
+previous launcher configuration or remove the Discord variables and gate
+if this guide added them. Reinstall the original
 CAO recipe with `--reinstall` from the same uv tool environment, and restart
 and check health. To restore an older CAO release, use the previous Git commit
 or pinned registry version. The user can revoke the webhook in Discord and
@@ -343,7 +399,9 @@ uninstall a marketplace package from the chosen client's plugin view.
 Already delivered messages and the remote Git ref's advancement are outside
 this rollback.
 
-**What you should see** is no `cao` record in the local plugin list, no
+**What you should see** is `Agent plugin 'add-ons-rehearsal' removed`, no
+entry for it in the local plugin list, and HTTP 404 for
+`GET /skills/add-ons-rehearsal`. Expect no
 `cao-discord` or newly added `agui` in the restored receipt, and `server answers`
 after restarting. The new startup log has no `Loaded CAO plugin: discord`.
 If the gate was previously off, `GET /plugins` returns 404 again.
