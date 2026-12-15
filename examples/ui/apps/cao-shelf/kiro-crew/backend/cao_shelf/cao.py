@@ -205,7 +205,11 @@ class CaoClient:
     def _transport_error(reason: Any) -> ShelfError:
         if isinstance(reason, (TimeoutError, socket.timeout)):
             return ShelfError("cao_timeout", "CAO did not answer in time")
-        return ShelfError("cao_unreachable", "CAO is not reachable")
+        err = ShelfError("cao_unreachable", "CAO is not reachable")
+        # A refused connection happens before the request is sent. A reset or a disconnect can
+        # come after CAO read it, so only a refusal proves that nothing was sent.
+        err.not_sent = isinstance(reason, ConnectionRefusedError)
+        return err
 
     @staticmethod
     def _http_error(code: int) -> ShelfError:

@@ -71,6 +71,7 @@ def test_workflow_run_columns(patched_db):
         "tier",
         "generation",
         "manifest_json",
+        "memory_digest",
         "error",
         "kind",
         # delegation ceiling (PR #948): the starting terminal, nullable.
@@ -82,6 +83,8 @@ def test_workflow_run_columns(patched_db):
     assert cols["spec_snapshot"][3] == 1
     assert cols["current_step_id"][3] == 0
     assert cols["finished_at"][3] == 0
+    assert cols["memory_digest"][2] == "TEXT"
+    assert cols["memory_digest"][3] == 0
     # U3 additive columns (E1): tier/generation default to the YAML-preserving values.
     assert cols["tier"][4] == "'yaml'"
     assert cols["generation"][4] == "'1'"
@@ -311,6 +314,7 @@ def test_workflow_run_indexes_do_not_change_columns(patched_db):
         # workflow_journal._REQUIRED_RUN_COLUMNS — guarded by its own equality assertion in
         # test_workflow_journal_connection_posture.py. Three places, one column set.
         "manifest_json",
+        "memory_digest",
         "error",
         "kind",
         "caller_id",

@@ -534,9 +534,10 @@ def test_logs_carry_no_bodies_or_names(stack: Stack, caplog: pytest.LogCaptureFi
             "message": sup.SENTINEL,
         },
     )
+    token = stack.get("/api/terminals/b94da5c6/prompt").json["prompt_token"]
     stack.post(
         "/api/terminals/b94da5c6/answer",
-        {"answer": sup.SENTINEL, "expect_status": "waiting_user_answer"},
+        {"answer": sup.SENTINEL, "expect_status": "waiting_user_answer", "prompt_token": token},
     )
     stack.post("/api/stop/plan", {"scope": "named", "sessions": ["migrate-db"]})
     stack.post("/api/sessions/payments-fix/ask", {"message": sup.SENTINEL})

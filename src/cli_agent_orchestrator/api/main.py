@@ -123,7 +123,7 @@ from cli_agent_orchestrator.decisions.engine import (
 from cli_agent_orchestrator.decisions.owner import DELEGATION, WORKFLOW_STEP, launch_owner
 from cli_agent_orchestrator.decisions.policy import DecisionInputError
 from cli_agent_orchestrator.decisions.targets import TargetKind, profile_source
-from cli_agent_orchestrator.decisions.types import LaunchPlan
+from cli_agent_orchestrator.decisions.types import LaunchPlan, ProviderOptions
 from cli_agent_orchestrator.ext_apps import mount_widget_static
 from cli_agent_orchestrator.graph.models import GraphView
 from cli_agent_orchestrator.graph.providers import GraphProvider, get_provider
@@ -243,6 +243,7 @@ from cli_agent_orchestrator.services.terminal_service import (
     InputNotSentError,
     OutputMode,
     TerminalInputBlockedError,
+    TerminalReattachError,
     _notify_elastic_terminal_ended,
 )
 from cli_agent_orchestrator.services.workflow_journal import (
@@ -699,7 +700,7 @@ class RunStepRequest(BaseModel):
 
     description: Optional[str] = None
     provider: str = Field(description="Provider type (e.g. 'kiro_cli', 'claude_code')")
-    agent: str = Field(description="Agent profile name")
+    agent: Optional[str] = Field(default=None, description="Installed agent profile name")
     prompt: str = Field(description="Prompt to send (caller applies any prompt shaping first)")
     session_name: Optional[str] = Field(
         default=None,
@@ -896,9 +897,18 @@ class RunStepRequest(BaseModel):
     delegation_message: Optional[str] = Field(default=None, min_length=1)
     orchestration_type: Optional[Literal["handoff"]] = None
     memory_pack: Optional[dict] = None
+    agent_spec: Optional[dict[str, Any]] = Field(
+        default=None, description="Ephemeral agent declared by a script step"
+    )
 
     @model_validator(mode="after")
     def validate_delegation(self) -> "RunStepRequest":
+        if (self.agent is None) == (self.agent_spec is None):
+            raise ValueError("exactly one of agent and agent_spec is required")
+        if self.agent_spec is not None:
+            for field in ("reuse_terminal_id", "allowed_tools", "claim_id"):
+                if getattr(self, field) is not None:
+                    raise ValueError(f"agent_spec cannot be combined with {field}")
         if (self.orchestration_type is None) != (self.delegation_message is None):
             raise ValueError("orchestration_type and delegation_message must travel together")
         if self.orchestration_type is not None and self.reuse_terminal_id is not None:
@@ -922,6 +932,12 @@ class RunStepResponse(BaseModel):
     )
     last_message: str
     memory_briefing: Optional[dict] = Field(default=None, exclude_if=lambda value: value is None)
+    memory_written: Optional[list[dict[str, str]]] = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    memory_receipt_error: Optional[str] = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     status: str
     torn_down: bool = Field(
         default=False,
@@ -6619,6 +6635,35 @@ async def get_terminal_output_range(
         )
 
 
+@app.post("/terminals/{terminal_id}/reattach")
+async def reattach_terminal(
+    terminal_id: TerminalId,
+    adopt: bool = False,
+    _scopes: List[str] = Depends(require_any_scope(SCOPE_WRITE, SCOPE_ADMIN)),
+) -> Dict:
+    """Re-attach a live terminal's output pipeline without restarting the server (#663).
+
+    For a terminal whose window survived (or was recreated by an operator)
+    but whose FIFO reader / ``pipe-pane`` is gone: status then stays UNKNOWN
+    and inbox messages to it stay pending. ``adopt=true`` stamps the terminal
+    id on a recreated window that carries none. 409 when the re-attach is
+    refused (no pipe-pane backend, ineligible row, unprovable identity).
+    """
+    try:
+        return await asyncio.to_thread(
+            lambda: terminal_service.reattach_terminal(terminal_id, adopt=adopt)
+        )
+    except TerminalReattachError as e:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(e))
+    except ValueError as e:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
+    except Exception as e:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Failed to re-attach terminal: {str(e)}",
+        )
+
+
 @app.post("/terminals/{terminal_id}/exit")
 async def exit_terminal(
     terminal_id: TerminalId,
@@ -6796,7 +6841,12 @@ async def run_step(
     # shared ScriptRunRecord's step_states as soon as it exists, so U4's orphan sweep
     # can tear it down if the subprocess dies mid-call. No-op for YAML/handoff
     # callers (no run/step env or no script record in the registry).
-    from cli_agent_orchestrator.services import script_runner, step_replay, workflow_service
+    from cli_agent_orchestrator.services import (
+        ephemeral_service,
+        script_runner,
+        step_replay,
+        workflow_service,
+    )
     from cli_agent_orchestrator.services.launch_guard import PlanInputsChangedError
     from cli_agent_orchestrator.services.script_runner import (
         OrphanedScriptRunError,
@@ -6812,6 +6862,16 @@ async def run_step(
         ReplayDivergenceError,
     )
     from cli_agent_orchestrator.services.workflow_service import StaleGenerationError
+
+    agent_key: Optional[str] = None
+    if body.agent_spec is not None:
+        try:
+            spec = ephemeral_service.validate_shape(body.agent_spec)
+        except EphemeralPolicyError as error:
+            raise HTTPException(status_code=error.status_code, detail=error.as_detail()) from None
+        agent_key = (
+            "ephemeral:" + hashlib.sha256(ephemeral_service.canonical_spec_bytes(spec)).hexdigest()
+        )
 
     # Issue #583, unit ``settlement-rewire``: the recorder now also publishes the
     # step's call fingerprint (computed inside ``run_agent_step``, in the one window
@@ -6961,7 +7021,7 @@ async def run_step(
             compute(
                 StepCallFields(
                     provider=body.provider,
-                    agent=body.agent,
+                    agent=cast(str, agent_key if agent_key is not None else body.agent),
                     prompt=body.prompt,
                     model=body.model,
                     # ``StepCallFields.engine`` is the enum's ``value`` by contract —
@@ -6986,6 +7046,19 @@ async def run_step(
 
     launch_plan: LaunchPlan | None = None
     try:
+        if body.agent_spec is not None:
+            from cli_agent_orchestrator.models.workflow_runtime import RunState
+
+            if body.model is not None:
+                raise EphemeralPolicyError(
+                    "model_override_not_allowed", "set model_tier in the spec"
+                )
+            declared_step = script_runner.script_step_of(body.env_vars)
+            if (
+                declared_step is None
+                or script_runner.run_registry[declared_step[0]].state != RunState.RUNNING
+            ):
+                raise EphemeralPolicyError("agent_spec_requires_script_step")
         # The branch sits AFTER the generation fence and BEFORE ``run_agent_step``,
         # and both directions are load-bearing (BR-1). After the fence: a
         # stale-generation zombie must get the fence's 409 rather than a cached
@@ -7075,8 +7148,10 @@ async def run_step(
             # EXECUTE falls through — the step runs normally.
 
         owner = launch_owner("run_step", body)
-        if body.reuse_terminal_id is None and (
-            body.orchestration_type is not None or owner == WORKFLOW_STEP
+        if (
+            body.agent_spec is None
+            and body.reuse_terminal_id is None
+            and (body.orchestration_type is not None or owner == WORKFLOW_STEP)
         ):
             launch_plan = await _prepare_delegation(
                 DelegationRequest(
@@ -7123,45 +7198,112 @@ async def run_step(
 
             keep_hook = _keep_handoff_worker
 
-        result = await run_agent_step(
-            keep_on_success=keep_hook,
-            provider=body.provider,
-            agent=body.agent,
-            prompt=body.prompt,
-            memory_pack=body.memory_pack,
-            description=body.description,
-            session_name=body.session_name,
-            reuse_terminal_id=body.reuse_terminal_id,
-            teardown=body.teardown,
-            timeout=body.timeout,
-            # BR-10: the ALREADY-RESOLVED directory rides the existing parameter, so
-            # ``run_agent_step``'s own ``working_directory is None and caller_id is
-            # not None`` guard simply does not fire and the resolution never runs
-            # twice. Identical to ``body.working_directory`` for every
-            # non-script-tier call.
-            working_directory=effective_working_directory,
-            caller_id=body.caller_id,
-            allowed_tools=body.allowed_tools,
-            engine=body.engine,
-            registry=get_plugin_registry(request),
-            env_vars=body.env_vars,
-            on_step_terminal_ready=(
-                _on_step_terminal_ready if on_step_terminal_ready is not None else None
-            ),
-            model=body.model,
-            use_worktree=body.use_worktree,
-            job_id=job_id,
-            claim_id=body.claim_id,
-            **_launch_options(launch_plan),
-            caller_ceiling=body.caller_ceiling,
-            # Script-tier step: bounded by the ceiling of the terminal that started
-            # the run, read from the live ScriptRunRecord the generation-fenced run
-            # id names (never from anything the script subprocess asserts). None for
-            # handoff/YAML/operator callers, whose own paths carry the bound.
-            delegating_terminal_id=step_delegating_terminal_id(body.env_vars),
-            # A remote handoff becomes ``remote_handoff`` in create_terminal (caller_ceiling).
-            spawn_primitive="workflow_step" if owner == WORKFLOW_STEP else "handoff",
-        )
+        step_agent = body.agent
+        step_provider = body.provider
+        step_claim = body.claim_id
+        if body.agent_spec is not None:
+            assert replay_run_id is not None and replay_step_id is not None
+            created = await asyncio.to_thread(
+                ephemeral_service.create_ephemeral_agent,
+                body.agent_spec,
+                body.caller_id,
+                workflow_step=(replay_run_id, replay_step_id),
+                workflow_provider=body.provider,
+            )
+            step_agent = created["name"]
+            step_provider = created["provider"]
+            step_claim = created["claim_id"]
+            if ephemeral_service._declares_auto(spec):
+                try:
+                    policy = ephemeral_service.read_settings()
+                    fields = {
+                        point: "auto"
+                        for point, selected in (
+                            ("provider.route", spec.provider),
+                            ("model.route", spec.model_tier),
+                            ("effort.route", spec.effort),
+                        )
+                        if selected == "auto"
+                    }
+                    options = (
+                        ProviderOptions(
+                            (step_provider,),
+                            {step_provider: ephemeral_service.enforcement_label(step_provider)},
+                        )
+                        if spec.provider == "auto"
+                        else None
+                    )
+                    launch_plan = await prepare_launch(
+                        DelegationRequest(
+                            kind="handoff",
+                            provider=step_provider,
+                            agent_profile=step_agent,
+                            model=None,
+                            message=body.prompt,
+                            use_worktree=body.use_worktree,
+                            owner=WORKFLOW_STEP,
+                            target_kind=TargetKind.EPHEMERAL,
+                            field_states=fields,
+                            policy=ephemeral_service.policy_bounds(policy),
+                            purpose=spec.purpose,
+                            description=spec.description,
+                            provider_options=options,
+                            launch_tier=created["model_tier"],
+                            network_granted="web_fetch" in created["effective_tools"],
+                        )
+                    )
+                    if launch_plan is not None:
+                        ephemeral_service.record_decided(
+                            step_agent, step_claim, launch_plan.record_ids
+                        )
+                except BaseException:
+                    await asyncio.to_thread(ephemeral_service.end_claim, step_agent, step_claim)
+                    raise
+        try:
+            result = await run_agent_step(
+                keep_on_success=keep_hook,
+                provider=step_provider,
+                agent=cast(str, step_agent),
+                prompt=body.prompt,
+                memory_pack=body.memory_pack,
+                description=body.description,
+                session_name=body.session_name,
+                reuse_terminal_id=body.reuse_terminal_id,
+                teardown=body.teardown,
+                timeout=body.timeout,
+                # BR-10: the ALREADY-RESOLVED directory rides the existing parameter, so
+                # ``run_agent_step``'s own ``working_directory is None and caller_id is
+                # not None`` guard simply does not fire and the resolution never runs
+                # twice. Identical to ``body.working_directory`` for every
+                # non-script-tier call.
+                working_directory=effective_working_directory,
+                caller_id=body.caller_id,
+                allowed_tools=body.allowed_tools,
+                engine=body.engine,
+                registry=get_plugin_registry(request),
+                env_vars=body.env_vars,
+                on_step_terminal_ready=(
+                    _on_step_terminal_ready if on_step_terminal_ready is not None else None
+                ),
+                model=body.model,
+                use_worktree=body.use_worktree,
+                job_id=job_id,
+                claim_id=step_claim,
+                fingerprint_agent=agent_key,
+                **_launch_options(launch_plan),
+                caller_ceiling=body.caller_ceiling,
+                # Script-tier step: bounded by the ceiling of the terminal that started
+                # the run, read from the live ScriptRunRecord the generation-fenced run
+                # id names (never from anything the script subprocess asserts). None for
+                # handoff/YAML/operator callers, whose own paths carry the bound.
+                delegating_terminal_id=step_delegating_terminal_id(body.env_vars),
+                # A remote handoff becomes ``remote_handoff`` in create_terminal (caller_ceiling).
+                spawn_primitive="workflow_step" if owner == WORKFLOW_STEP else "handoff",
+            )
+        except BaseException:
+            if body.agent_spec is not None and step_agent is not None and step_claim is not None:
+                await asyncio.to_thread(ephemeral_service.end_claim, step_agent, step_claim)
+            raise
         # Success -> transition the script step RUNNING->COMPLETED (no-op for
         # non-script callers). Before building the response so a settle failure
         # is logged, not raised. ``last_message`` is passed here and nowhere else:
@@ -7192,6 +7334,8 @@ async def run_step(
             # False for a kept worker: it was not torn down (#1203 / #1225).
             torn_down=result.torn_down,
             memory_briefing=result.memory_briefing,
+            memory_written=result.memory_written,
+            memory_receipt_error=result.memory_receipt_error,
             kept_until=keep_outcome.kept_until if keep_outcome.kept else None,
             keep_note=keep_outcome.note,
         )
@@ -8141,6 +8285,11 @@ async def _run_in_background(
         # BR-2: the engine's own write-through normally settles the terminal state;
         # this only fires if the exception escaped before the engine settled the row.
         _failed_backstop("drive raised")
+    finally:
+        if tier == "script":
+            from cli_agent_orchestrator.services import frozen_run_memory
+
+            frozen_run_memory.clear_admission(run_id)
 
 
 class PlanApprovalRequest(BaseModel):
@@ -8664,6 +8813,10 @@ async def submit_workflow_run_endpoint(
             inputs=resolved,
             cwd=root,
         )
+        from cli_agent_orchestrator.services import frozen_run_memory
+
+        admitted_memory = await asyncio.to_thread(frozen_run_memory.resolve_at_admission, root)
+        memory_digest = frozen_run_memory.digest(admitted_memory)
         manifest_json = frozen.manifest_json
         try:
             # Keep the admission snapshot even if the profile set changes during
@@ -8734,6 +8887,7 @@ async def submit_workflow_run_endpoint(
                 # on it; reusing it rather than rebuilding is what makes checked-equals-stored true.
                 manifest_json,
                 **_workflow_caller_kwargs(body.caller_id),
+                memory_digest=memory_digest,
             )
         except sqlite3.IntegrityError:
             # TOCTOU (PR #525 review): step 0's uniqueness check and this insert are
@@ -8753,6 +8907,7 @@ async def submit_workflow_run_endpoint(
                 detail=f"failed to durably record run '{run_id}': {e}",
             )
         # Step 6 — the live script record.
+        frozen_run_memory.hold_admission(run_id, admitted_memory)
         record = script_runner.ScriptRunRecord(
             run_id=run_id,
             workflow_name=spec.name,
@@ -12112,8 +12267,9 @@ def _memory_partial_write_response(error: Any, *, include_superseded: bool = Tru
         "scope_id": error.scope_id,
         "file_path": error.file_path,
         "completed_phases": error.completed_phases,
-        "repair_command": error.repair_command,
     }
+    if error.repair_command:
+        partial_write["repair_command"] = error.repair_command
     if include_superseded and error.superseded:
         partial_write["superseded"] = [item.model_dump(mode="json") for item in error.superseded]
     if error.reverse_undo is not None:
@@ -12200,6 +12356,7 @@ class InternalMemoryInjectionRequest(BaseModel):
     budget_chars: int = Field(default=3000, ge=0, le=20000)
     mode: str = Field(default="v1", pattern="^(v1|v2)$")
     task_description: str = Field(default="", max_length=1000)
+    include_session_scope: bool = True
 
 
 @app.post("/internal/memory/store")
@@ -12218,6 +12375,7 @@ async def internal_memory_store(
             memory_type=body.memory_type.value,
             key=body.key,
             tags=body.tags,
+            receipt_source_verified=False,
             terminal_context=(
                 body.terminal_context.model_dump(exclude_none=True)
                 if body.terminal_context
@@ -12362,6 +12520,7 @@ async def internal_memory_restore(
                     if body.terminal_context
                     else None
                 ),
+                receipt_source_verified=False,
             ),
         )
     except PermissionError as error:
@@ -12399,7 +12558,12 @@ async def internal_memory_context(
     if body.mode == "v2":
         context = service.get_memory_context_v2(terminal_context, body.task_description)
     else:
-        context = service.get_memory_context(terminal_context, budget_chars=body.budget_chars)
+        context = service.get_memory_context(
+            terminal_context,
+            budget_chars=body.budget_chars,
+            include_session_scope=body.include_session_scope,
+            include_agent_scope=body.include_session_scope,
+        )
     return {"context": context}
 
 
@@ -12631,8 +12795,10 @@ class RelationshipCreateRequest(BaseModel):
     scope_id: Optional[str] = None
     source_key: str
     target_key: str
-    type: str
-    origin: str
+    type: str = Field(description="relates_to, contradiction, supersedes, derived_from, or part_of")
+    origin: str = Field(
+        description="compiler, content_link, wiki_lint, human, legacy_related_keys, external_import, vault, or dream"
+    )
     status: str = "active"
     confidence: Optional[float] = None
     rank: Optional[int] = None
@@ -13205,6 +13371,7 @@ async def create_lesson_endpoint(
             key=body.key,
             tags=body.tags,
             terminal_context=lesson_context,
+            receipt_source_verified=False,
         )
     except MemoryPartialWriteError as error:
         return _memory_partial_write_response(error, include_superseded=False)

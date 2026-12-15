@@ -16,6 +16,8 @@ HTTP_STATUS: Dict[str, int] = {
     "cao_error": 502,
     "not_found": 404,
     "not_waiting": 409,
+    "prompt_changed": 409,
+    "already_answered": 409,
     "conflict_changed": 409,
     "plan_expired": 409,
     "invalid_request": 400,
@@ -55,6 +57,9 @@ class ShelfError(Exception):
         self.message = message[:300]
         self.detail = detail
         self.http_status = http_status if http_status is not None else HTTP_STATUS[code]
+        # True only when the request certainly never reached CAO (the connection was refused).
+        # Not part of the envelope.
+        self.not_sent = False
 
     @property
     def retryable(self) -> bool:

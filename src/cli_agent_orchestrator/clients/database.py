@@ -334,6 +334,20 @@ class MemoryBriefingRecordModel(Base):
     created_at = Column(UTCDateTime, nullable=False, default=_utcnow)
 
 
+class MemoryWriteEventModel(Base):
+    """Content-free, source-terminal-bound store event or failed receipt marker."""
+
+    __tablename__ = "memory_write_events"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    terminal_id = Column(String, nullable=False, index=True)
+    key = Column(String, nullable=False)
+    scope = Column(String, nullable=False)
+    op = Column(String, nullable=False)
+    undo = Column(String, nullable=True)
+    created_at = Column(UTCDateTime, nullable=False, default=_utcnow)
+
+
 class KeptTerminalModel(Base):
     """A finished child terminal CAO is keeping instead of tearing down (#1225).
 
@@ -427,6 +441,7 @@ class DelegationEdgeModel(Base):
     delivered_at = Column(UTCDateTime, nullable=True)
     closed_at = Column(UTCDateTime, nullable=True)
     reply_message_id = Column(Integer, nullable=True)  # reply stored, not yet delivered
+    receipt_after_id = Column(Integer, nullable=False, default=0, server_default="0")
 
 
 class DecisionRecordModel(Base):
@@ -1337,10 +1352,10 @@ class MemoryRelationshipModel(Base):
     scope_id = Column(String, nullable=False)
     source_key = Column(String, nullable=False)
     target_key = Column(String, nullable=False)
-    # Closed taxonomy reusing the graph EdgeType values.
-    type = Column(String, nullable=False)  # relates_to | contradiction | supersedes
+    # Closed taxonomy: relates_to | contradiction | supersedes | derived_from | part_of.
+    type = Column(String, nullable=False)
     # compiler | content_link | wiki_lint | human | legacy_related_keys |
-    # external_import(reserved) | vault
+    # external_import(reserved) | vault | dream
     origin = Column(String, nullable=False)
     # active | proposal | rejected | superseded | deleted (auditable soft-delete)
     status = Column(String, nullable=False, default="active")
@@ -1478,6 +1493,8 @@ class HandoffResultModel(Base):
     terminal_id = Column(String, nullable=True)
     last_message = Column(Text, nullable=True)
     error_message = Column(Text, nullable=True)
+    memory_written = Column(Text, nullable=True)
+    memory_receipt_error = Column(String, nullable=True)
     created_at = Column(DateTime(timezone=True), default=_utcnow)
     updated_at = Column(DateTime(timezone=True), default=_utcnow, onupdate=_utcnow)
 
@@ -1614,6 +1631,45 @@ def init_db() -> None:
     # Appended LAST (Data Foundation P0, PR1). One new table with no shared
     # columns, so registry order is immaterial here too.
     _migrate_add_spawn_edges()
+    # Appended LAST (#1329). Nullable handoff receipt and id-fenced delegation receipts.
+    _migrate_memory_receipts()
+
+
+def _migrate_memory_receipts() -> None:
+    """Add the optional frozen receipt and delegation id fence to older rows."""
+    import sqlite3
+
+    from cli_agent_orchestrator.constants import DATABASE_FILE
+
+    try:
+        with closing_transaction(sqlite3.connect(str(DATABASE_FILE))) as conn:
+            conn.execute(
+                "CREATE TABLE IF NOT EXISTS memory_write_events ("
+                "id INTEGER PRIMARY KEY AUTOINCREMENT, terminal_id TEXT NOT NULL, "
+                "key TEXT NOT NULL, scope TEXT NOT NULL, op TEXT NOT NULL, "
+                "undo TEXT, created_at DATETIME NOT NULL)"
+            )
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS ix_memory_write_events_terminal_id "
+                "ON memory_write_events (terminal_id)"
+            )
+            for table, column, definition in (
+                ("handoff_results", "memory_written", "TEXT"),
+                ("handoff_results", "memory_receipt_error", "TEXT"),
+                ("delegation_edges", "receipt_after_id", "INTEGER NOT NULL DEFAULT 0"),
+            ):
+                columns = {row[1] for row in conn.execute(f"PRAGMA table_info({table})")}
+                if columns and column not in columns:
+                    try:
+                        conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {definition}")
+                    except sqlite3.OperationalError as exc:
+                        if "duplicate column" not in str(exc).lower():
+                            raise
+    except sqlite3.OperationalError as exc:
+        logger.error(
+            "Memory receipt migration failed (%s); delegation edge reads and receipt snapshots may fail",
+            type(exc).__name__,
+        )
 
 
 def _migrate_tasks() -> None:
@@ -2762,6 +2818,8 @@ def _migrate_workflow_run() -> None:
             if "manifest_json" not in columns:
                 conn.execute("ALTER TABLE workflow_run ADD COLUMN manifest_json TEXT DEFAULT NULL")
                 logger.info("Migration: added manifest_json column to workflow_run")
+            if "memory_digest" not in columns:
+                conn.execute("ALTER TABLE workflow_run ADD COLUMN memory_digest TEXT DEFAULT NULL")
             if "error" not in columns:
                 conn.execute("ALTER TABLE workflow_run ADD COLUMN error TEXT DEFAULT NULL")
                 logger.info("Migration: added error column to workflow_run")
@@ -4501,6 +4559,55 @@ def create_inbox_message(
     with SessionLocal() as db:
         if not db.query(TerminalModel).filter(TerminalModel.id == receiver_id).first():
             raise ValueError(f"Terminal '{receiver_id}' not found")
+        from cli_agent_orchestrator.services.settings_service import is_memory_receipt_enabled
+
+        if is_memory_receipt_enabled():
+            from cli_agent_orchestrator.services.memory_gateway import remote_memory_url
+            from cli_agent_orchestrator.services.memory_write_receipt import (
+                append_receipt_block,
+                append_unavailable,
+                neutralize_receipt_delimiters,
+                receipt_with_watermark_in_session,
+            )
+
+            message = neutralize_receipt_delimiters(message)
+            edge = (
+                db.query(DelegationEdgeModel)
+                .filter(
+                    DelegationEdgeModel.worker_id == sender_id,
+                    DelegationEdgeModel.caller_id == receiver_id,
+                    DelegationEdgeModel.state == EdgeState.OPEN.value,
+                    DelegationEdgeModel.source == EdgeSource.ASSIGN.value,
+                )
+                .first()
+            )
+            worker = db.query(TerminalModel).filter(TerminalModel.id == sender_id).first()
+            if (
+                not is_system_notice
+                and edge is not None
+                and worker is not None
+                and worker.caller_id == receiver_id
+            ):
+                try:
+                    if edge.reply_message_id is not None:
+                        edge.receipt_after_id = -1
+                        message = append_unavailable(message)
+                    elif remote_memory_url() or edge.receipt_after_id < 0:
+                        message = append_unavailable(message)
+                    else:
+                        receipt, last_id = receipt_with_watermark_in_session(
+                            db, sender_id, edge.receipt_after_id
+                        )
+                        message = append_receipt_block(message, receipt)
+                        edge.receipt_after_id = last_id
+                except Exception as exc:
+                    db.rollback()
+                    logger.warning(
+                        "Memory receipt decoration unavailable for terminal %s: %s",
+                        sender_id,
+                        type(exc).__name__,
+                    )
+                    message = append_unavailable(message)
         inbox_msg = InboxModel(
             sender_id=sender_id,
             receiver_id=receiver_id,
@@ -4679,6 +4786,8 @@ def upsert_handoff_result(
     terminal_id: Optional[str] = None,
     last_message: Optional[str] = None,
     error_message: Optional[str] = None,
+    memory_written: Optional[List[Dict[str, str]]] = None,
+    memory_receipt_error: Optional[str] = None,
 ) -> None:
     """Create or update the durable record for a handoff step (issue #447).
 
@@ -4711,6 +4820,8 @@ def upsert_handoff_result(
                 terminal_id=terminal_id,
                 last_message=last_message,
                 error_message=error_message,
+                memory_written=_json.dumps(memory_written) if memory_written is not None else None,
+                memory_receipt_error=memory_receipt_error,
                 created_at=now,
                 updated_at=now,
             )
@@ -4723,6 +4834,10 @@ def upsert_handoff_result(
                 row.last_message = last_message
             if error_message is not None:
                 row.error_message = error_message
+            if memory_written is not None:
+                row.memory_written = _json.dumps(memory_written)
+            if memory_receipt_error is not None:
+                row.memory_receipt_error = memory_receipt_error
             row.updated_at = now
         db.commit()
 
@@ -4733,7 +4848,7 @@ def get_handoff_result(job_id: str) -> Optional[dict]:
         row = db.query(HandoffResultModel).filter(HandoffResultModel.job_id == job_id).first()
         if row is None:
             return None
-        return {
+        result = {
             "job_id": row.job_id,
             "state": row.state,
             "terminal_id": row.terminal_id,
@@ -4742,6 +4857,11 @@ def get_handoff_result(job_id: str) -> Optional[dict]:
             "created_at": row.created_at,
             "updated_at": row.updated_at,
         }
+        if row.memory_written is not None:
+            result["memory_written"] = _json.loads(row.memory_written)
+        if row.memory_receipt_error is not None:
+            result["memory_receipt_error"] = row.memory_receipt_error
+        return result
 
 
 def delete_old_handoff_results(cutoff: datetime) -> int:
@@ -4753,6 +4873,17 @@ def delete_old_handoff_results(cutoff: datetime) -> int:
         deleted = (
             db.query(HandoffResultModel).filter(HandoffResultModel.created_at < cutoff).delete()
         )
+        db.query(MemoryWriteEventModel).filter(
+            MemoryWriteEventModel.created_at < cutoff,
+            ~exists().where(TerminalModel.id == MemoryWriteEventModel.terminal_id),
+            ~exists().where(
+                and_(
+                    DelegationEdgeModel.worker_id == MemoryWriteEventModel.terminal_id,
+                    DelegationEdgeModel.state == EdgeState.OPEN.value,
+                )
+            ),
+            ~exists().where(HandoffResultModel.terminal_id == MemoryWriteEventModel.terminal_id),
+        ).delete(synchronize_session=False)
         db.commit()
         return deleted
 
@@ -4849,6 +4980,32 @@ def create_delegation_edge(
         # reload after commit raised ObjectDeletedError in test runs and would
         # turn a stored edge into a failed create.
         db.flush()
+        if source == EdgeSource.ASSIGN:
+            from cli_agent_orchestrator.services.settings_service import is_memory_receipt_enabled
+
+            if is_memory_receipt_enabled():
+                from cli_agent_orchestrator.services.memory_write_receipt import latest_event_id
+
+                try:
+                    row.receipt_after_id = latest_event_id(db, worker_id)
+                except Exception as exc:
+                    db.rollback()
+                    logger.warning(
+                        "Memory receipt watermark unavailable for terminal %s: %s",
+                        worker_id,
+                        type(exc).__name__,
+                    )
+                    row = DelegationEdgeModel(
+                        caller_id=caller_id,
+                        worker_id=worker_id,
+                        source=source.value,
+                        state=EdgeState.OPEN.value,
+                        reason=reason.value,
+                        message_id=message_id,
+                    )
+                    db.add(row)
+                    db.flush()
+                    row.receipt_after_id = -1
         edge = _edge_from_row(row)
         db.commit()
         _event(
@@ -5056,8 +5213,13 @@ def clear_reply_in_flight(message_ids: List[int]) -> List[DelegationEdge]:
             .all()
         )
         edges = [_edge_from_row(r) for r in rows]
+        from cli_agent_orchestrator.services.settings_service import is_memory_receipt_enabled
+
+        receipts_enabled = is_memory_receipt_enabled() if rows else False
         for row in rows:
             row.reply_message_id = None
+            if receipts_enabled and row.source == EdgeSource.ASSIGN.value:
+                row.receipt_after_id = -1
         db.commit()
         return edges
 
@@ -5200,6 +5362,47 @@ def close_delegation_edge_with_message(
     ``is_system_notice`` marks the queued message as a notice CAO wrote.
     """
     with SessionLocal() as db:
+        from cli_agent_orchestrator.services.settings_service import is_memory_receipt_enabled
+
+        edge = None
+        last_id = None
+        if is_memory_receipt_enabled():
+            from cli_agent_orchestrator.services.memory_gateway import remote_memory_url
+            from cli_agent_orchestrator.services.memory_write_receipt import (
+                append_receipt_block,
+                append_unavailable,
+                neutralize_receipt_delimiters,
+                receipt_with_watermark_in_session,
+            )
+
+            message = neutralize_receipt_delimiters(message)
+            edge = db.query(DelegationEdgeModel).filter(DelegationEdgeModel.id == edge_id).first()
+            worker = db.query(TerminalModel).filter(TerminalModel.id == sender_id).first()
+            if (
+                edge is not None
+                and edge.worker_id == sender_id
+                and edge.caller_id == receiver_id
+                and edge.source == EdgeSource.ASSIGN.value
+                and worker is not None
+                and worker.caller_id == receiver_id
+            ):
+                try:
+                    if remote_memory_url() or edge.receipt_after_id < 0:
+                        message = append_unavailable(message)
+                    else:
+                        receipt, last_id = receipt_with_watermark_in_session(
+                            db, sender_id, edge.receipt_after_id
+                        )
+                        message = append_receipt_block(message, receipt)
+                except Exception as exc:
+                    db.rollback()
+                    last_id = None
+                    logger.warning(
+                        "Memory receipt decoration unavailable for terminal %s: %s",
+                        sender_id,
+                        type(exc).__name__,
+                    )
+                    message = append_unavailable(message)
         count = (
             db.query(DelegationEdgeModel)
             .filter(
@@ -5212,6 +5415,8 @@ def close_delegation_edge_with_message(
                 synchronize_session=False,
             )
         )
+        if count and edge is not None and last_id is not None:
+            edge.receipt_after_id = last_id
         queued = None
         if count and db.query(TerminalModel).filter(TerminalModel.id == receiver_id).first():
             queued = InboxModel(

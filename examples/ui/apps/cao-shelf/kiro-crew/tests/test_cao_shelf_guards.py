@@ -224,7 +224,11 @@ def scenario(stack: Stack) -> None:
     )
     stack.post(
         "/api/terminals/b94da5c6/answer",
-        {"answer": sup.SENTINEL, "expect_status": "waiting_user_answer"},
+        {
+            "answer": sup.SENTINEL,
+            "expect_status": "waiting_user_answer",
+            "prompt_token": prompt.json["prompt_token"],
+        },
     )
     stack.post(
         "/api/sessions",
