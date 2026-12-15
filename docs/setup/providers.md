@@ -131,7 +131,7 @@ and nothing is left to answer the first time.
 
 > **User step.** In the server's launch environment and working directory, check `type -t <cli>` prints `file` in Bash, then use `(hash -r; command -v <cli>)`.
 > In a representative pane in the intended tmux session and working directory, use the block only if the pane's own shell is Bash; never start a child Bash for it.
-> In another shell, the operator confirms the inherited `default-command` is empty and runs a fresh file-only lookup in that shell, ruling out aliases and functions. If either check fails, stop and ask.
+> In another shell, use its fresh file-only lookup. Stop and ask if it fails, finds an alias or function, or the effective `default-command` for the target session is set.
 > If no pane exists, stop and ask. With approval, use `tmux new-session -s <name> -c <working-directory>` on the intended tmux server with the launcher's account, environment and pane shell.
 
 For a service, use its account, environment and working directory for the server
@@ -183,8 +183,8 @@ Get the user's OK for any reviewed copy, backups and install before making those
   `code_supervisor.md`. Use `cao profile show <absolute reviewed file>` to confirm its name and set `PROFILE_TARGET` to that path.
   With the user's OK, delete only that copy when finished.
 
-If the source or required copy cannot be confirmed, stop before making backups or installing.
-In a new private folder the user chooses, back up each target or record its absence, including the Kiro agent file when applicable.
+Stop and ask if the source or copy is unconfirmed.
+Follow the [shared path-kind rule](snippets.md#back-up-settingsjson). In a new private folder the user chooses, back up each target or record its absence, including the Kiro agent file when applicable.
 For Claude Code, capture only the key's prior state with [the settings procedure](#claude-settings-undo) before launch.
 
 If using Kiro, **before the backup block**, check whether `CAO_AGENTS_DIR` or `KIRO_HOME`
@@ -235,7 +235,7 @@ done
 )
 ```
 
-Choose the provider id and a new folder in an existing parent. Keep the backups local and private.
+Choose the provider id and a new folder in an existing parent. Keep profile contents and backups local and private.
 
 With the user's OK, install the profile for this provider and launch it with an explicit
 `--provider`:
@@ -335,10 +335,10 @@ Each of these stops something or removes files, so get the user's OK.
 
 1. Stop the session: `cao shutdown --session "cao-first-$PROVIDER"`.
    **What you should see:** `✓ Shutdown session 'cao-first-<provider>'`.
-2. With the user's OK, run this in the same shell with `CAO_HOME`, `BACKUP_DIR` and
-   `PROVIDER` from step 5. It checks every post-install hash and saved copy or
-   absence record before changing anything. Stop on failure. The store backup
-   restores the earlier provider id. Rerunning `cao install` can overwrite it.
+2. Get the user's OK to restore saved files and remove newly created files. Run this in
+   the same shell with `CAO_HOME`, `BACKUP_DIR` and `PROVIDER` from step 5. It checks every
+   post-install hash and saved copy or absence record first. The store backup restores the earlier provider id.
+   If a guard fails, leave the files and backup in place and ask the user how to resolve it. Do not reinstall as an Undo step.
 
 ```bash
 python3 - "$CAO_HOME" "$BACKUP_DIR" "$PROVIDER" <<'PY'
@@ -387,8 +387,7 @@ print("guarded undo complete; backup copies deleted")
 PY
 ```
 
-   On a failed guard, retain the backup. If the user chooses to keep the current
-   state, delete only the named backup entries with their OK:
+   If the user chooses to keep the current state, delete only the named backup entries with their OK:
 
 ```bash
 python3 - "$BACKUP_DIR" <<'PY'

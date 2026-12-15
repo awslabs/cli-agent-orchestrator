@@ -76,6 +76,21 @@ def test_kiro_directory_override_check_precedes_backup() -> None:
     assert "exit 1" in before_backup.split("ENVIRON", 1)[1]
 
 
+def _requests_unverified_provider_handoff(section: str) -> bool:
+    prose = " ".join(section.replace("`", "").split())
+    return bool(
+        re.search(r"\$(?:PATH\b|\{PATH\})|\bprintenv\s+['\"]?PATH\b", prose)
+        or re.search(
+            r"\b(?:paste|relay|share|send|report)\b[^.]*"
+            r"\b(?:(?-i:PATH)|initial lookup|(?:first|initial) command -v)\b",
+            prose,
+            re.I,
+        )
+        or re.search(r"\buse\b[^.]*\b(?-i:PATH)\b[^.]*\brecorded\b", prose, re.I)
+        or re.search(r"\buse the (?:agent's )?command -v result\b", prose, re.I)
+    )
+
+
 def test_option_a_keeps_provider_check_operator_local() -> None:
     guide = (SETUP / "install.md").read_text()
     option_a_start = guide.index("- **A. In a terminal")
@@ -94,16 +109,20 @@ def test_option_a_keeps_provider_check_operator_local() -> None:
     assert "only for agreement or the verified absolute executable paths and versions" in report
 
     for section in (option_a, server_check):
-        prose = " ".join(section.replace("`", "").split())
-        assert not re.search(r"\$(?:PATH\b|\{PATH\})|\bprintenv\s+['\"]?PATH\b", prose)
-        assert not re.search(
-            r"\b(?:paste|relay|share|send|report)\b[^.\n]*\bserver(?:'s)? PATH\b", prose, re.I
-        )
-        assert not re.search(
-            r"\b(?:paste|relay|share|send|report)\b[^.\n]*\binitial lookup\b", prose, re.I
-        )
-        assert "use the path value the user recorded" not in prose.lower()
-        assert not re.search(r"\buse the (?:agent's )?command -v result\b", prose, re.I)
+        assert not _requests_unverified_provider_handoff(section)
+
+
+@pytest.mark.parametrize(
+    "handoff",
+    [
+        "Ask the user to paste the `PATH` from the server's launch terminal",
+        "Ask the user to paste the `PATH`",
+        "Use the value of `PATH` recorded by the operator",
+        "Ask the user to send the result of the first `command -v`",
+    ],
+)
+def test_install_handoff_guard_rejects_equivalent_wording(handoff: str) -> None:
+    assert _requests_unverified_provider_handoff(handoff)
 
 
 def test_install_lead_ins_follow_prerequisites() -> None:

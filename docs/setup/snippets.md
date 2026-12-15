@@ -51,53 +51,51 @@ backup_cao_settings() {
     echo "settings.json at $SETTINGS: backup: $BAK"
   elif [ -e "$SETTINGS" ] || [ -L "$SETTINGS" ]; then echo "check the settings file: stop" >&2; return 1
   else
-    echo "no settings.json at $SETTINGS: nothing to back up"
+    backup="$(mktemp "${SETTINGS}.absent.XXXXXXXX")" || { echo "could not allocate a private absence marker: stop" >&2; return 1; }
+    echo "no settings.json at $SETTINGS: absence marker: $backup"
   fi
 }
 backup_cao_settings
 ```
 
-**What you should see:** a backup path, or `no settings.json at <path>: nothing to back up`.
-On error, stop. Keep the printed paths for Undo.
-Keep the backup until the user decides against rollback. With their OK, delete only that
-private copy and verify its exact path is absent.
+**What you should see:** `settings.json at <path>: backup: <backup path>` or `no settings.json at <path>: absence marker: <marker path>`.
+On error, stop. Keep the printed backup or marker until the user decides against rollback.
+With their OK, delete only that artifact and verify its exact path is absent.
 
-**To restore it,** first capture the exact stop and start actions using
+**For Undo,** first capture the exact stop and start actions using
 [Restart the server and wait for `/health`](#restart-the-server-and-wait-for-health).
 Show the plan to the user and obtain their approval **before stopping it**. Use
 separate stop and start actions so the settings can be restored between them. If the
 guide's Undo leaves the server stopped, include that outcome in the plan. If the server
 is already stopped and there is no approved plan, stop and ask the operator before
-changing settings. After the approved stop, restore the settings:
+changing settings. After the approved stop, run the Bash block with the artifact path printed by backup.
+Never use a path from memory. Remove settings only for a recorded absence.
 
 ```bash
 (
-WAS='<settings path printed by the backup step>'
-BAK='<backup path printed by the backup step>'
-if ! SETTINGS="$(cao config path)" || [ -z "$SETTINGS" ] || [ "$SETTINGS" != "$WAS" ]; then
-  echo "settings path did not match $WAS: stop; nothing restored" >&2
+ARTIFACT='<backup or absence marker path printed by the backup step>'
+if ! [[ "$ARTIFACT" =~ ^(.+)\.(bak|absent)\.[A-Za-z0-9]{8}$ && -f "$ARTIFACT" && ! -L "$ARTIFACT" ]]; then
+  echo "check the printed settings artifact: stop" >&2
   exit 1
-elif ! { [ -d "$(dirname "$SETTINGS")" ] && [ ! -L "$(dirname "$SETTINGS")" ]; } || [ -L "$SETTINGS" ] || { [ -e "$SETTINGS" ] && [ ! -f "$SETTINGS" ]; }; then echo "check the settings path: stop" >&2; exit 1
-else
-  [ -d "$(dirname "$BAK")" ] && [ ! -L "$(dirname "$BAK")" ] && [ -f "$BAK" ] && [ ! -L "$BAK" ] || { echo "check the saved settings backup: stop" >&2; exit 1; }
-  cp "$BAK" "$SETTINGS" && [ -f "$SETTINGS" ] && echo "restored settings.json at $SETTINGS"
 fi
-)
-```
-
-If the backup step instead printed `no settings.json at <path>: nothing to back up`, use
-this block **instead of** the restore block, with that printed path:
-
-```bash
-(
-WAS='<missing settings path printed by the backup step>'
-if ! SETTINGS="$(cao config path)" || [ -z "$SETTINGS" ] || [ "$SETTINGS" != "$WAS" ]; then
-  echo "settings path did not match $WAS: stop; nothing removed" >&2
+WAS="${BASH_REMATCH[1]}"
+KIND="${BASH_REMATCH[2]}"
+if ! SETTINGS="$(cao config path)" || [ "$SETTINGS" != "$WAS" ]; then
+  echo "settings path does not match the backup record: stop" >&2
   exit 1
-elif [ -L "$(dirname "$SETTINGS")" ] || { [ -e "$(dirname "$SETTINGS")" ] && [ ! -d "$(dirname "$SETTINGS")" ]; }; then echo "check the settings parent: stop" >&2; exit 1
-elif [ -f "$SETTINGS" ] && [ ! -L "$SETTINGS" ]; then
-  rm "$SETTINGS" && echo "removed settings.json at $SETTINGS"
-elif [ -e "$SETTINGS" ] || [ -L "$SETTINGS" ]; then echo "check the settings file: stop" >&2; exit 1
+fi
+PARENT="$(dirname "$SETTINGS")"
+if [[ ! -d "$PARENT" || -L "$PARENT" || -L "$SETTINGS" || ( -e "$SETTINGS" && ! -f "$SETTINGS" ) ]]; then
+  echo "check the settings path: stop" >&2
+  exit 1
+fi
+if [ "$KIND" = bak ]; then
+  cp -- "$ARTIFACT" "$SETTINGS" && [ -f "$SETTINGS" ] && echo "restored settings.json at $SETTINGS"
+elif [ -s "$ARTIFACT" ]; then
+  echo "check the empty settings absence marker: stop" >&2
+  exit 1
+elif [ -f "$SETTINGS" ]; then
+  rm -- "$SETTINGS" && echo "removed settings.json at $SETTINGS"
 else
   echo "no settings.json at $SETTINGS: nothing to remove"
 fi

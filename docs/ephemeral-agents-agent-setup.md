@@ -83,7 +83,7 @@ links to. If your shell drops variables between commands, start each later comma
 
 Before any backup or write, follow the [settings path check in provider step 5](setup/providers.md#5-launch-under-cao):
 have the operator confirm the server's effective settings path and stop and ask if this shell's `cao config path` differs or either path is unconfirmed.
-Follow [Back up `settings.json`](setup/snippets.md#back-up-settingsjson) and keep the backup path for step 9.
+Follow [Back up `settings.json`](setup/snippets.md#back-up-settingsjson) and keep the printed artifact path for step 9.
 
 ## 2. Preflight
 
@@ -408,11 +408,9 @@ Each of these writes settings or restarts the server, so get the user's OK.
    ```
    It stays in force until a point is set again.
 2. Record the [restart plan](setup/snippets.md#restart-the-server-and-wait-for-health)
-   and get the user's approval before stopping the server. After the approved stop, follow the guarded
-   [restore or removal blocks](setup/snippets.md#back-up-settingsjson). Remove only if step 1
-   printed `no settings.json at <path>: nothing to back up` and the current `cao config path`
-   matches that printed path. Otherwise, never delete it. If the user wants to keep later,
-   unrelated settings changes, undo only this setup's keys instead:
+   and get the user's approval before stopping the server. After the approved stop, use the shared
+   [settings Undo](setup/snippets.md#back-up-settingsjson) with step 1's printed artifact path.
+   To keep later, unrelated settings changes, undo only this setup's keys instead:
    `cao config set ephemeral.enabled false`, then
    `cao decisions tier <provider> <tier> --unset` for each mapping this setup added.
 3. Start the server with the approved command (step 6's checks), and tell other connected agents that they keep
@@ -427,7 +425,7 @@ Each of these writes settings or restarts the server, so get the user's OK.
 - uninstall the package: run pattern A again without the decider's `--with`, or
   `uv pip uninstall --python "$CAO_PY" cao-decider-jev` for pattern B.
 
-Once rollback is ruled out, [delete only the captured backup path](setup/snippets.md#back-up-settingsjson) with the user's OK.
+Once rollback is ruled out, [delete only the recorded settings artifact](setup/snippets.md#back-up-settingsjson) with the user's OK.
 
 ## Symptom → fix
 
