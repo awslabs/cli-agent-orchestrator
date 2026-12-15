@@ -243,12 +243,55 @@ def test_all_new_jobs_hold_only_the_permissions_they_need():
         ("provider-kiro", "test/providers/test_kiro_cli_*.py"),
         ("robotics-transport", "examples/showcases/robotics/cross-zone-transport"),
         ("robotics-factory", "examples/showcases/robotics/hierarchical-factory"),
+        ("cao-shelf-apps", '"$SHELF/kiro-crew/tests"'),
+        ("cao-shelf-apps", '"$SHELF/hermes/tests"'),
+        ("cao-shelf-apps", "pytest e2e/rig"),
+        ("cao-shelf-apps", "e2e/rig/check_fixtures.py"),
+        ("cao-shelf-apps", "npm run test:coverage"),
     ],
 )
 def test_moved_jobs_keep_the_filtered_test_targets(job_id: str, target: str):
     job = _ci_jobs()[job_id]
     runs = "\n".join(str(step.get("run", "")) for step in job["steps"])
     assert target in runs or any(step.get("working-directory") == target for step in job["steps"])
+
+
+def _shelf_steps() -> list[dict]:
+    return _ci_jobs()["cao-shelf-apps"]["steps"]
+
+
+def _shelf_step(name_start: str) -> dict:
+    (step,) = [s for s in _shelf_steps() if s.get("name", "").startswith(name_start)]
+    return step
+
+
+@pytest.mark.parametrize(
+    ("name_start", "cov_target", "floor"),
+    [
+        ("Backend tests", '--cov="$SHELF/kiro-crew/backend/cao_shelf"', 91),
+        ("Hermes plugin route tests", '--cov="$SHELF/hermes/dashboard"', 94),
+    ],
+)
+def test_the_cao_shelf_python_floors_stay_in_place(name_start: str, cov_target: str, floor: int):
+    run = _shelf_step(name_start)["run"]
+    assert cov_target in run and "--cov-branch" in run
+    assert f"--cov-fail-under={floor}" in run
+
+
+def test_the_cao_shelf_rig_runs_after_npm_ci_and_may_not_skip_for_a_missing_install():
+    names = [s.get("name", "") for s in _shelf_steps()]
+    npm_ci = names.index("Install page dependencies (exact pins, install scripts off)")
+    rig = names.index("Kiro Crew rig tests")
+    assert npm_ci < rig
+    assert _shelf_step("Kiro Crew rig tests")["env"] == {"CAO_SHELF_NO_SKIPS": "1"}
+
+
+def test_the_cao_shelf_suites_also_run_on_python_3_11():
+    step = _shelf_step("Backend and Hermes route tests on Python 3.11")
+    assert "uv sync --locked --all-extras --dev --python 3.11" in step["run"]
+    assert '"$SHELF/kiro-crew/tests"' in step["run"] and '"$SHELF/hermes/tests"' in step["run"]
+    # its own environment, so the 3.12 steps before it keep theirs
+    assert step["env"]["UV_PROJECT_ENVIRONMENT"] != ".venv"
 
 
 def test_ci_gate_must_run_with_minimal_permissions_and_no_checkout():

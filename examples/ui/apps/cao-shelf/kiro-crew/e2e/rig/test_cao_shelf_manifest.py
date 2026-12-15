@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import importlib
 import json
+import os
 import re
 import struct
 import zlib
@@ -138,7 +140,12 @@ def test_the_agent_turns_every_other_ops_tool_off(manifest: dict) -> None:
 
 
 def test_the_disabled_list_matches_the_cao_ops_mcp_in_this_checkout() -> None:
-    server = pytest.importorskip("cli_agent_orchestrator.ops_mcp_server.server")
+    # Outside CI the rig may run without CAO installed; in CI (CAO_SHELF_NO_SKIPS=1) a moved or
+    # broken cao-ops-mcp server must fail here, not skip.
+    if os.environ.get("CAO_SHELF_NO_SKIPS") == "1":
+        server = importlib.import_module("cli_agent_orchestrator.ops_mcp_server.server")
+    else:
+        server = pytest.importorskip("cli_agent_orchestrator.ops_mcp_server.server")
     import asyncio
 
     names = sorted(t.name for t in asyncio.run(server.mcp.list_tools()))

@@ -35,7 +35,7 @@ RIG := e2e/rig
 help:
 	@sed -n '2,/^$$/p' $(firstword $(MAKEFILE_LIST)) | sed 's/^# \{0,1\}//'
 
-check: check-backend check-ui check-fixtures check-rig
+check: check-backend check-ui bundle-drift check-fixtures check-rig
 
 check-backend:
 	cd $(HERE) && $(PY) -m ruff check backend tests
@@ -55,6 +55,7 @@ ui-deps:
 
 bundle-drift: build-ui
 	cd $(HERE) && git diff --exit-code -- ui/bundle
+	cd $(HERE)ui && python3 scripts/inputs_hash.py --check
 
 check-fixtures:
 	cd $(HERE) && $(PY) $(RIG)/check_fixtures.py

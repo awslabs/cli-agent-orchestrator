@@ -7,7 +7,7 @@
   "scripts": {
     "gen:types": "node scripts/gen-types.mjs",
     "typecheck": "tsc --noEmit",
-    "lint": "eslint src",
+    "lint": "eslint --config eslint.config.js src",
     "test": "vitest",
     "test:coverage": "vitest --run --coverage",
     "build": "vite build && python3 scripts/inputs_hash.py --write",
@@ -15,6 +15,7 @@
     "check": "npm run typecheck && npm run lint && npm run test:coverage && npm run build && npm run check:bundle"
   },
   "devDependencies": {
+    "@eslint-react/eslint-plugin": "5.30.9",
     "@eslint/js": "^10.0.1",
     "@testing-library/jest-dom": "^6.4.0",
     "@testing-library/react": "^16.0.0",

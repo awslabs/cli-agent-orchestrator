@@ -132,18 +132,16 @@ def test_the_check_is_a_pure_function() -> None:
 
 KIT_NAMES = Path(__file__).resolve().parents[2] / "ui" / "test" / "kit-names.ts"
 ESBUILD = Path(__file__).resolve().parents[2] / "ui" / "node_modules" / ".bin" / "esbuild"
-# CI sets this after `npm ci`, so a missing ui/node_modules fails there instead of skipping.
-REQUIRE_UI = os.environ.get("CAO_SHELF_REQUIRE_UI") == "1"
+# CI sets CAO_SHELF_NO_SKIPS after `npm ci`: a missing ui/node_modules fails there, not skips.
+NO_SKIPS = os.environ.get("CAO_SHELF_NO_SKIPS") == "1"
 
 
 @pytest.mark.skipif(
-    not ESBUILD.exists() and not REQUIRE_UI, reason="ui/node_modules is missing (cd ui && npm ci)"
+    not ESBUILD.exists() and not NO_SKIPS, reason="ui/node_modules is missing (cd ui && npm ci)"
 )
 def test_the_built_dev_vendor_exports_every_kit_name(tmp_path: Path, monkeypatch: Any) -> None:
     """`make dev` links the page against the built stub; a name it lacks breaks the page at load."""
-    assert (
-        ESBUILD.exists()
-    ), "CAO_SHELF_REQUIRE_UI=1 but ui/node_modules is missing: run npm ci first"
+    assert ESBUILD.exists(), "CAO_SHELF_NO_SKIPS=1 but ui/node_modules is missing: run npm ci first"
     import re
 
     monkeypatch.setattr(dev_server, "VENDOR", tmp_path / "dev-vendor")

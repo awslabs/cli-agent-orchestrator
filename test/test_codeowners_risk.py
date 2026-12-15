@@ -53,6 +53,8 @@ EXPECTED_PATHS = {
     "/examples/ui/apps/cao-shelf/kiro-crew/ui/vitest.config.ts",
     "/examples/ui/apps/cao-shelf/kiro-crew/ui/eslint.config.js",
     "/examples/ui/apps/cao-shelf/kiro-crew/ui/package.json",
+    "/examples/ui/apps/cao-shelf/kiro-crew/ui/tsconfig.json",
+    "/examples/ui/apps/cao-shelf/kiro-crew/ui/scripts/",
     "/src/cli_agent_orchestrator/security/",
     "/src/cli_agent_orchestrator/services/secret_gate.py",
     "/src/cli_agent_orchestrator/services/vault/",

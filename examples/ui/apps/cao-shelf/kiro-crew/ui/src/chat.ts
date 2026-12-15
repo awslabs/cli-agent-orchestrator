@@ -3,6 +3,8 @@ import type { ShelfError } from './api'
 
 /** Opens a Kiro Crew chat by its slot key, or null when the host has no chat launcher. The hook is
  *  read through the namespace: a host without it gives undefined instead of failing the bundle. */
+// it calls the host's useChatLauncher through `hook`, which the rule cannot see
+// eslint-disable-next-line @eslint-react/no-unnecessary-use-prefix
 export function useOpenChat(): ((slotKey: string) => void) | null {
   const hook = sdk.useChatLauncher
   const launcher = hook ? hook() : null

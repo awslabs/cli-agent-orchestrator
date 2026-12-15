@@ -14,7 +14,8 @@ needs it; building the bundle alone, as `install.sh` does, needs only 22.12).
 | Build the committed bundle `bundle/index.mjs` | `npm run build` |
 | Bundle guards (no HTML sinks, no direct fetch, no status "running", under 120 KB) | `npm run check:bundle` |
 | Drift check for C | `npm run build && git diff --exit-code bundle` |
-| Everything | `npm run check` |
+| All the page's checks (rebuilds `bundle/` but does not compare it with the committed one) | `npm run check` |
+| The committed bundle matches its sources, as CI checks (commit `bundle/` after a source change) | `make bundle-drift` from `..`; `make check` includes it |
 
 The done-check is `npm ci && npm run typecheck && npm test -- --run && npm run build`.
 

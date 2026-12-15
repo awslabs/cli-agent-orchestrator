@@ -32,8 +32,11 @@ export function AnswerBox({ ask }: { ask: Ask }) {
 
   useEffect(() => {
     let dead = false
+    // the reset is the point (the answer guard): nothing from an earlier read stays answerable while this one runs
+    // eslint-disable-next-line @eslint-react/set-state-in-effect
     setLoadError(null)
-    setPrompt(null) // nothing from an earlier read stays answerable while this one runs
+    // eslint-disable-next-line @eslint-react/set-state-in-effect
+    setPrompt(null)
     api
       .prompt(ask.terminal_id)
       .then((p) => {
@@ -149,7 +152,9 @@ export function AnswerBox({ ask }: { ask: Ask }) {
           {!token ? null : prompt && prompt.suggested.length > 0 ? (
             <div className="cs-row">
               {prompt.suggested.map((s, i) => (
-                // every suggested answer is secondary: the page cannot tell a safe answer from a risky one
+                // every suggested answer is secondary: the page cannot tell a safe answer from a risky one.
+                // Two suggestions can send the same text, so the index keeps their keys apart.
+                // eslint-disable-next-line @eslint-react/no-array-index-key
                 <Button key={`${s.send}-${i}`} disabled={!!disabledReason} busy={busy} title={disabledReason ?? undefined} onClick={() => send(s.send)}>
                   {s.label}
                 </Button>

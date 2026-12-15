@@ -523,7 +523,9 @@ function AnswerBox({ ask }) {
       ] }) : null,
       changed ? /* @__PURE__ */ jsx("p", { className: "cs-note", children: "The question changed. Your typed answer was cleared. Read the new question first." }) : null,
       !token ? null : prompt && prompt.suggested.length > 0 ? /* @__PURE__ */ jsx("div", { className: "cs-row", children: prompt.suggested.map((s, i) => (
-        // every suggested answer is secondary: the page cannot tell a safe answer from a risky one
+        // every suggested answer is secondary: the page cannot tell a safe answer from a risky one.
+        // Two suggestions can send the same text, so the index keeps their keys apart.
+        // eslint-disable-next-line @eslint-react/no-array-index-key
         /* @__PURE__ */ jsx(Button, { disabled: !!disabledReason, busy, title: disabledReason ?? void 0, onClick: () => send(s.send), children: s.label }, `${s.send}-${i}`)
       )) }) : /* @__PURE__ */ jsxs(
         "form",

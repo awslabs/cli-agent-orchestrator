@@ -429,13 +429,13 @@ jobs:
         run: uv run --project ../../../../.. mypy --strict backend
         working-directory: examples/ui/apps/cao-shelf/kiro-crew
 
-      # Installer, manifest and dev-server checks against the real files. CAO_SHELF_REQUIRE_UI
-      # turns the dev-server test's "ui/node_modules is missing" skip into a failure.
+      # Installer, manifest and dev-server checks against the real files. CAO_SHELF_NO_SKIPS turns
+      # the rig's "not installed here" skips (ui/node_modules, the cao-ops-mcp server) into failures.
       - name: Kiro Crew rig tests
         run: uv run --project ../../../../.. pytest e2e/rig -o addopts= -p no:cacheprovider -rs
         working-directory: examples/ui/apps/cao-shelf/kiro-crew
         env:
-          CAO_SHELF_REQUIRE_UI: "1"
+          CAO_SHELF_NO_SKIPS: "1"
 
       # The committed fixtures are what their generator writes, and they validate.
       - name: Kiro Crew fixtures
@@ -466,6 +466,20 @@ jobs:
           python3 scripts/inputs_hash.py --check
           npm run check:bundle
         working-directory: examples/ui/apps/cao-shelf/kiro-crew/ui
+
+      # pyproject.toml supports 3.11, and Unit Tests no longer runs these suites, so they run again
+      # on 3.11 in a separate environment (the steps above keep the 3.12 one). No floors: the
+      # 3.12 run holds them.
+      - name: Backend and Hermes route tests on Python 3.11
+        timeout-minutes: 20
+        env:
+          UV_PROJECT_ENVIRONMENT: .venv-py311
+        run: |
+          uv python install 3.11
+          uv sync --locked --all-extras --dev --python 3.11
+          uv run --python 3.11 pytest "$SHELF/kiro-crew/tests" -o addopts= -m "not e2e" -p no:cacheprovider -q
+          uv run --python 3.11 pytest "$SHELF/hermes/tests" --ignore="$SHELF/hermes/tests/page" \
+            -o addopts= -m "not e2e" -p no:cacheprovider -q
 
   cao-mcp-apps:
     name: CAO MCP Apps
