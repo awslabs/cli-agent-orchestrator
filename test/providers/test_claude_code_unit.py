@@ -10,6 +10,7 @@ import time
 from pathlib import Path
 from unittest.mock import MagicMock, mock_open, patch
 
+import pyte
 import pytest
 
 from cli_agent_orchestrator.models.agent_profile import (
@@ -19,10 +20,13 @@ from cli_agent_orchestrator.models.agent_profile import (
 )
 from cli_agent_orchestrator.models.terminal import TerminalStatus
 from cli_agent_orchestrator.providers.claude_code import (
+    EXTRACTION_RESPONSE_PATTERN,
     NEW_TUI_BOX_SPINNER_PATTERN,
     ClaudeCodeProvider,
     ProviderError,
 )
+
+FIXTURES = Path(__file__).parent / "fixtures"
 
 
 @pytest.fixture(autouse=True)
@@ -3192,7 +3196,15 @@ class TestScreenStaleBackgroundWaitLine:
     replied, and the screen path read PROCESSING for about an hour while inbox
     messages to it sat queued. The raw path already ignores a wait line with a
     response or summary below it (GH #392 recency guard); the screen path must
-    do the same. Frames are 185-column pyte rows from a 41-row pane.
+    do the same. Synthetic frames are 185-column pyte rows from a 41-row pane.
+
+    The claude_code_1713_two_bg_agents_*.txt fixtures are real
+    ``tmux capture-pane -p -e`` captures of Claude Code 2.1.348 (185x50 pane,
+    Haiku) running two background Agent tasks, one on ``sleep 30`` and one on
+    ``sleep 150``, replayed through pyte the way StatusMonitor feeds it. When
+    the first agent finished, the TUI printed no new wait line: the reply and
+    "● Agent … finished" landed below "✻ Waiting for 2 background agents to
+    finish" while the agent panel below the box still listed the running agent.
     """
 
     COLS = 185
@@ -3206,6 +3218,13 @@ class TestScreenStaleBackgroundWaitLine:
         rows = conversation + ["", rule, "❯ ", rule, footer]
         rows = [""] * (self.ROWS - len(rows)) + rows
         return [row.ljust(self.COLS) for row in rows]
+
+    def _capture(self, name: str) -> list[str]:
+        raw = (FIXTURES / f"claude_code_1713_two_bg_agents_{name}.txt").read_text(encoding="utf-8")
+        screen = pyte.Screen(185, 50)
+        # capture-pane ends rows with a bare LF; replay as CRLF like fifo_reader.
+        pyte.Stream(screen).feed(raw.replace("\n", "\r\n"))
+        return list(screen.display)
 
     def _launched(self, *names: str) -> list[str]:
         rows = ["  earlier history line"] * 6 + [""]
@@ -3249,10 +3268,11 @@ class TestScreenStaleBackgroundWaitLine:
         assert self._p().get_status_from_screen(screen) == TerminalStatus.PROCESSING
         assert self._p().get_status("\n".join(screen)) == TerminalStatus.PROCESSING
 
-    def test_one_of_two_agents_finished_still_waiting_is_processing(self):
-        """Agent A finished and got a reply, but the newest wait line (for
-        agent B) has nothing below it: still PROCESSING. Only rows below the
-        LAST wait line count."""
+    def test_newer_wait_line_below_finished_agent_is_processing(self):
+        """Only the LAST wait line counts. A finished agent and a reply sit
+        below the first wait line, but a later wait line has nothing below it.
+        2.1.348 does print a later wait line as a turn's closing row (see the
+        both_finished capture), though not in the shape used here."""
         conversation = self._launched("Review A", "Review B") + [
             "● Both reviews are running in the background.",
             "",
@@ -3271,26 +3291,46 @@ class TestScreenStaleBackgroundWaitLine:
         assert self._p().get_status_from_screen(screen) == TerminalStatus.PROCESSING
         assert self._p().get_status("\n".join(screen)) == TerminalStatus.PROCESSING
 
-    def test_both_agents_finished_is_completed(self):
-        conversation = self._launched("Review A", "Review B") + [
-            "✻ Waiting for 2 background agents to finish",
-            "",
-            '● Agent "Review A" finished · 1m 2s',
-            "",
-            "● Review A came back clean. Still waiting on Review B.",
-            "",
+    def test_summary_only_below_wait_line_is_completed(self):
+        """Review F1: an end-of-turn summary alone below the wait line (no ●
+        row) clears it. Isolates the NEW_TUI_BOX_SUMMARY_PATTERN arm."""
+        conversation = self._launched("Review the deploy step") + [
             "✻ Waiting for 1 background agent to finish",
             "",
-            '● Agent "Review B" finished · 2m 10s',
-            "",
-            "● Both reviews came back clean.",
-            "",
-            "✻ Worked for 9s · done 4:05 PM",
+            "✻ Worked for 9s",
         ]
         screen = self._frame(
             conversation,
             "  ⏵⏵ bypass permissions on (shift+tab to cycle)",
         )
+        assert self._p().get_status_from_screen(screen) == TerminalStatus.COMPLETED
+
+    def test_real_two_agents_both_running_is_processing(self):
+        """Real 2.1.348 frame: both agents running. The agent panel's
+        "● main" row below the box matches EXTRACTION_RESPONSE_PATTERN, so
+        the wait line must not be checked against rows below the box."""
+        screen = self._capture("both_running")
+        assert self._p().get_status_from_screen(screen) == TerminalStatus.PROCESSING
+
+    def test_real_one_of_two_agents_finished_is_processing(self):
+        """Real 2.1.348 frame: agent A finished, agent B still runs. No new
+        wait line: the reply and "● Agent … finished" sit below "Waiting for 2
+        background agents"; only the agent panel shows B is still running."""
+        screen = self._capture("one_finished_one_running")
+        assert any("Waiting for 2 background agents" in row for row in screen)
+        assert not any("Waiting for 1 background agent" in row for row in screen)
+        assert self._p().get_status_from_screen(screen) == TerminalStatus.PROCESSING
+
+    def test_real_turn_ended_with_agent_still_running_is_processing(self):
+        """Real 2.1.348 frame: a turn ended with "✻ Worked for 2m 10s · done"
+        while agent B (waiting on its own shell) is still in the agent panel."""
+        screen = self._capture("turn_ended_one_running")
+        assert self._p().get_status_from_screen(screen) == TerminalStatus.PROCESSING
+
+    def test_real_two_agents_both_finished_is_completed(self):
+        """Real 2.1.348 frame after both agents finished: the panel is gone,
+        and the last wait line has "● Agent … finished" below it."""
+        screen = self._capture("both_finished")
         assert self._p().get_status_from_screen(screen) == TerminalStatus.COMPLETED
 
     def test_effort_footer_below_box_does_not_clear_live_wait_line(self):
@@ -3302,6 +3342,19 @@ class TestScreenStaleBackgroundWaitLine:
             "✻ Waiting for 1 background agent to finish",
         ]
         screen = self._frame(conversation, "● high · /effort")
+        assert self._p().get_status_from_screen(screen) == TerminalStatus.PROCESSING
+
+    def test_response_glyph_row_below_box_does_not_clear_live_wait_line(self):
+        """Review F3: a row below the box that EXTRACTION_RESPONSE_PATTERN
+        matches (the agent panel's "● main" row) must not clear a live wait
+        line. Only rows up to the box top are checked."""
+        conversation = self._launched("Review the deploy step") + [
+            "● The review is running in the background.",
+            "",
+            "✻ Waiting for 1 background agent to finish",
+        ]
+        screen = self._frame(conversation, "  ● main")
+        assert EXTRACTION_RESPONSE_PATTERN.match(screen[-1])
         assert self._p().get_status_from_screen(screen) == TerminalStatus.PROCESSING
 
 

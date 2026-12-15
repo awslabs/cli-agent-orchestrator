@@ -264,6 +264,16 @@ BACKGROUND_WAIT_PATTERN = re.compile(
     r"(?m)^[ \t\xa0]*[✶✢✽✻✳·*][ \t\xa0]+Waiting for\b"
     r"(?=[^\n]*\b(?:workflows?|tasks?|to finish|background)\b)"
 )
+# Agent panel row below the input box (Claude Code 2.1.348):
+#   "  ● main"
+#   "  ◯ general-purpose  Sleeping for 150 seconds        1m 38s · ↓ 28.4k tokens"
+# The panel lists the main agent plus one row per RUNNING background agent. A
+# finished agent's row is removed, and the whole panel goes away once none run.
+# ●/◯ is the selection marker, so either glyph can start an agent row; "main" is
+# the main agent itself. An agent row is the agent type, two or more spaces,
+# then its description, which keeps the own-line effort footer
+# ("● high · /effort") out.
+BACKGROUND_AGENT_PANEL_ROW_PATTERN = re.compile(r"^[ \t]*[◯●][ \t]+(?!main\b)\S+[ \t]{2,}\S")
 # End-of-turn summary as the newest line above the input box (GH #865):
 # "✻ Worked for 4s · done 12:26 PM", or "✻ Crunched for " when the redraw clips
 # the duration. The newest TUI draws no spinner while response text streams, so
@@ -1910,9 +1920,16 @@ class ClaudeCodeProvider(BaseProvider):
         # end-of-turn summary below it. So, like the raw path's recency guard,
         # honour only the LAST wait line in the bottom region, and only while
         # no response row (⏺/●) or end-of-turn summary sits below it. Rows
-        # below the input box (footer, own-line effort footer) are not
-        # conversation and are not checked. With several background agents, a
-        # "● Agent … finished" row above a newer wait line leaves it live.
+        # below the input box (footer, agent panel, own-line effort footer) are
+        # not conversation and are not checked for response rows.
+        #
+        # With several background agents, 2.1.348 prints NO new wait line when
+        # one of them finishes: "● Agent … finished" and the reply land below
+        # the original "Waiting for 2 background agents" line while the other
+        # agent still runs (real captures in TestScreenStaleBackgroundWaitLine).
+        # The agent panel below the box still lists that agent, so a wait line
+        # in the bottom region stays live while the panel shows a running
+        # agent row.
         bottom_start = len(rows) - len(bottom)
         wait_idx = [
             bottom_start + i for i, ln in enumerate(bottom) if BACKGROUND_WAIT_PATTERN.search(ln)
@@ -1923,6 +1940,10 @@ class ClaudeCodeProvider(BaseProvider):
             if not any(
                 EXTRACTION_RESPONSE_PATTERN.match(ln) or NEW_TUI_BOX_SUMMARY_PATTERN.match(ln)
                 for ln in rows[last_wait + 1 : end]
+            ):
+                return TerminalStatus.PROCESSING
+            if boxed_rows and any(
+                BACKGROUND_AGENT_PANEL_ROW_PATTERN.match(ln) for ln in rows[boxed_rows[-1] + 1 :]
             ):
                 return TerminalStatus.PROCESSING
 
