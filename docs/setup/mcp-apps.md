@@ -49,9 +49,9 @@ Use the [MCP Apps](../mcp-apps.md), [control planes](../control-planes.md) and
    missing-extra baselines below are expected outcomes.
 2. **Get the user's explicit OK** before writing backups (1), changing settings
    (3), installing frontend dependencies or building (4), provisioning a token
-   (5), editing the host config (6), changing the server launcher or restarting
-   it (7), reinstalling CAO with an extra or restarting it (8), reconnecting the
-   host (9), or undoing changes (10).
+   (5), editing the host config or launcher (6), changing the server launcher
+   or restarting it (7), reinstalling CAO with an extra or restarting it (8),
+   reconnecting the host (9), or undoing changes (10).
 3. **The user runs the native bundle build and host smoke.** The user also
    handles credentials and runs authenticated probes in their own approved
    client. Wait for their reported results.
@@ -85,6 +85,9 @@ With the user's OK, follow [Back up settings.json](snippets.md#back-up-settingsj
 Confirm the path is the target server's settings path. A custom `CAO_HOME_DIR`
 needs to point to the same directory for the CLI, API server and MCP Apps child.
 On the Apps path, make a private backup of the host config before editing it.
+If the host has a separate launcher, have the user privately back up its
+`CAO_MCP_APPS_ENABLED` setting. Record where it was defined or that it was
+absent. The user keeps the original value in the private backup.
 Keep the original server launch settings, CAO install requirement, and add-ons
 for Undo. Record any file that was absent before setup.
 
@@ -92,7 +95,9 @@ for Undo. Record any file that was absent before setup.
 `settings.json at <path>: backup: <backup path>` or
 `no settings.json at <path>: nothing to back up`. For an existing host config,
 compare the backup with the original using `cmp -s` on those two paths and expect
-exit 0. If you cannot establish the paths, stop.
+exit 0. For a separate host launcher, get the user's confirmation that its
+original setting or absence is recorded, without sharing the value. If you
+cannot establish the paths, stop.
 
 ## 2. Identify the running build and establish the API baseline
 
@@ -307,10 +312,11 @@ CAO-managed terminal, so the operations child has no `CAO_TERMINAL_ID`.
 Before reconnecting, check the `cao` child's launch configuration for
 `CAO_MCP_APPS_ENABLED` by name. Ask the user to check the environment the
 host passes on to that child as well. A host-only override can disable the
-render tools even when the API's `/events` returns `200`. With the user's OK,
-remove the override wherever the child gets it so the child reads
-`apps.enabled` from the shared settings file. The user confirms the name
-is absent from the inherited environment. Share only whether it is present.
+render tools even when the API's `/events` returns `200`. Confirm the step 1
+backup before changing a separate host launcher. With the user's OK, remove
+the override wherever the child gets it so the child reads `apps.enabled`
+from the shared settings file. The user confirms the name is absent from
+the inherited environment. Share only whether it is present.
 
 For the JSON shape above, check the merged file and the child's `env`
 without printing any values:
@@ -463,18 +469,25 @@ confirms them. On the AG-UI-only path, skip all MCP tool and view checks.
 
 With the user's OK, restore the original CAO install and add-ons if step 8
 changed them. If you changed host config, restore the backup or remove only
-the added entries, then restart the host. Ask the user to remove any host
-credential configuration they added. Restore the original server launch
-environment. Stop the server and [restore settings.json](snippets.md#back-up-settingsjson), then
+the added entries. If you changed a separate host launcher, have the user
+restore its `CAO_MCP_APPS_ENABLED` setting from the private step 1 backup.
+If it was originally absent, remove it. Have the user confirm restoration
+without sharing the value and remove any host credential configuration they
+added. Restore the original server launch environment. Stop the server and
+[restore settings.json](snippets.md#back-up-settingsjson), then
 [restart and wait for health](snippets.md#restart-the-server-and-wait-for-health).
+After restoring the host config and launcher, restart the host through the
+restored launcher if it changed. If only the host config changed, restart or
+reconnect the host.
 Discard a disposable build checkout or restore any generated output you
 preserved from before step 4. Dependency caches may remain.
 
-**What you should see** is `server answers`, the original tool receipt and
-matching backup contents where backups existed. If both surfaces started
-disabled, repeat step 2 and expect both HTTP 404 responses. If the extra
-started absent on an already enabled server, expect `NOT recorded` for the
-tool receipt and the original HTTP 501 on the run plane.
+**What you should see** is `server answers`, the original tool receipt,
+matching backup contents where backups existed, and the user's confirmation
+that any changed host launcher setting is back to its original state. If
+both surfaces started disabled, repeat step 2 and expect both HTTP 404
+responses. If the extra started absent on an already enabled server, expect
+`NOT recorded` for the tool receipt and the original HTTP 501 on the run plane.
 
 ## Symptom → fix
 
