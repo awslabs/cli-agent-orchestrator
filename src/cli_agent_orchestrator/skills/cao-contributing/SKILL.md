@@ -232,8 +232,10 @@ to rediscover.
    like a pass.
 4. **Run the dependency gate locally** with the Trivy version CI pins (see `SECURITY.md`):
    `uv run python scripts/dependency_security.py` (after `npm run build` in `web/`,
-   `npm run build:all` in `cao_mcp_apps/` and `npm run build` in `docusaurus/`, which record
-   the shipped set). Every HIGH or CRITICAL finding in the shipped set blocks, and local
+   `npm run build:all` in `cao_mcp_apps/`, `npm run build` in `docusaurus/` and
+   `npm ci && npm run build` in `apps/cao-shelf/kiro-crew/ui/`, which record the shipped set;
+   the Hermes page's set comes from the imports of `apps/cao-shelf/hermes/desktop/plugin.js`,
+   with no build). Every HIGH or CRITICAL finding in the shipped set blocks, and local
    mitigations are not exemptions; a finding only in the build or test toolchain is listed
    and does not block (see `SECURITY.md`, "Shipped set and toolchain findings").
 

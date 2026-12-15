@@ -530,6 +530,12 @@ def test_the_hermes_page_ships_what_plugin_js_imports(tmp_path):
         ("import 'react'\nexport * from/*c*/'./helper.js'\n", "not one whole static statement"),
         ("import 'react'\nexport { a } from /*c*/ 'react-dom'\n", "not one whole static statement"),
         ("import 'react'\nimport/*c*/'react-dom'\n", "not one whole static statement"),
+        # Copilot on #1698 (again): comments on both sides of every part of a re-export
+        ("import 'react'\nexport/*c*/ * from/*c*/ 'react-dom'\n", "not one whole static"),
+        ("import 'react'\nexport/*c*/ * from/*c*/ './helper.js'\n", "not one whole static"),
+        ("import 'react'\nexport /*c*/{ a }from'react-dom'\n", "not one whole static"),
+        ("import 'react'\nexport\n*\nfrom\n'react-dom'\n", "not one whole static"),
+        ("import 'react'\nexport{a}\n", "not one whole static"),
         ("import { Badge } from '@hermes/plugin-sdk'\n", "empty shipped set"),
     ],
 )
@@ -542,7 +548,9 @@ def test_a_hermes_page_import_that_cannot_be_attributed_fails(tmp_path, source, 
 def test_every_whole_line_import_of_the_hermes_page_is_counted(tmp_path):
     _hermes_page(
         tmp_path,
-        "import 'react'\nimport * as R from \"react\";\nexport * from 'react'\nconst NAME = 'x'\n",
+        "import 'react'\nimport * as R from \"react\";\nexport * from 'react'\nconst NAME = 'x'\n"
+        "export default { NAME }\nexport const A = 1\nexport async function f() {}\n"
+        "// exports, imports and requirements are only words here\n",
     )
     assert audit.shipped_hermes_page_set(tmp_path) == {("react", "19.3.0")}
 

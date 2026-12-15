@@ -1062,10 +1062,15 @@ _IMPORT_LINE = re.compile(
     r"""|(?:import|export)[ \t]+[\w$*{}, \t]+?[ \t]+from[ \t]*(['"])([^'"\n]+)\3)[ \t]*;?[ \t]*$""",
     re.MULTILINE,
 )
-#: What is left of the source once every accepted line is removed must have none of these. A
-#: re-export (``export *`` / ``export {``) counts whatever follows it, so a comment between
-#: ``from`` and the specifier cannot hide one.
-_MODULE_TOKEN = re.compile(r"""\bimport\b|\brequire\b|\bexport\s*[*{]|\bfrom\s*['"`]""")
+#: What is left of the source once every accepted line is removed must have none of these. Only
+#: ``import``, ``export ... from`` and ``require`` load a module, and a JavaScript keyword cannot
+#: be spelled with escapes, so the rule is on the keywords: any ``import`` or ``require`` left
+#: fails, and so does any ``export`` that is not directly a declaration. A comment anywhere in or
+#: around a re-export (``export/*c*/ * from/*c*/ 'x'``) therefore fails the gate.
+_MODULE_TOKEN = re.compile(
+    r"""\bimport\b|\brequire\b"""
+    r"""|\bexport\b(?!\s+(?:default|const|let|var|function|class|async)\b)"""
+)
 
 
 def _hermes_page_specifiers(source: str) -> list[str]:

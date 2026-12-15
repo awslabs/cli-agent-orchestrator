@@ -43,12 +43,15 @@ The done-check is what CI runs: `npm ci && npm run check` (type check, lint, the
 
 ## Looking at the page without Kiro Crew
 
-Run `make dev` (from the example folder): a fake CAO, the real backend, a signing proxy and the
-built page with the SDK stub, on `http://127.0.0.1:8765/`, with the host's light and dark token
-blocks and an approximation of its component look (`e2e/rig/dev_host/host-kit.css`). The stub renders
-Profile as a native list (the host's touch path), so the desktop Radix picker, the dashboard chrome
-and the exact host look are only on the real host: `make e2e` (`e2e/tests/test_screens_restyle.py`)
-takes the screenshots of record. See `e2e/rig/README.md`.
+Run `make dev` (from the example folder, `examples/ui/apps/cao-shelf/kiro-crew/`): a fake CAO, the
+real backend, a signing proxy and the built page with the SDK stub, on `http://127.0.0.1:8765/`, with
+the host's light and dark token blocks and an approximation of its component look
+([`e2e/rig/dev_host/host-kit.css`](../../../../examples/ui/apps/cao-shelf/kiro-crew/e2e/rig/dev_host/host-kit.css)).
+The stub renders Profile as a native list (the host's touch path), so the desktop Radix picker, the
+dashboard chrome and the exact host look are only on the real host: `make e2e`
+([`e2e/tests/test_screens_restyle.py`](../../../../examples/ui/apps/cao-shelf/kiro-crew/e2e/tests/test_screens_restyle.py))
+takes the screenshots of record. See the
+[rig README](../../../../examples/ui/apps/cao-shelf/kiro-crew/e2e/rig/README.md).
 
 ## Conventions
 

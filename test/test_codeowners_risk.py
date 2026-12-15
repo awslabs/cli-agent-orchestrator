@@ -61,6 +61,8 @@ EXPECTED_PATHS = {
     "/examples/ui/apps/cao-shelf/kiro-crew/e2e/pytest.ini",
     "/apps/cao-shelf/shelf-core/cao_shelf/auth.py",
     "/apps/cao-shelf/shelf-core/cao_shelf/http.py",
+    "/apps/cao-shelf/shelf-core/cao_shelf/gateway.py",
+    "/apps/cao-shelf/shelf-core/cao_shelf/cao.py",
     "/apps/cao-shelf/kiro-crew/install.sh",
     "/apps/cao-shelf/kiro-crew/backend/server.py",
     "/apps/cao-shelf/hermes/dashboard/plugin_api.py",

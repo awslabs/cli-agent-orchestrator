@@ -58,6 +58,10 @@
 # grants, and the two entry points that decide which folder cao_shelf is loaded from.
 /apps/cao-shelf/shelf-core/cao_shelf/auth.py @awslabs/multiq
 /apps/cao-shelf/shelf-core/cao_shelf/http.py @awslabs/multiq
+# gateway.py swaps the App secret for a token and checks the origin proof and the loopback origin;
+# cao.py holds the loopback-only CAO URL check that install.sh uses.
+/apps/cao-shelf/shelf-core/cao_shelf/gateway.py @awslabs/multiq
+/apps/cao-shelf/shelf-core/cao_shelf/cao.py @awslabs/multiq
 /apps/cao-shelf/kiro-crew/install.sh @awslabs/multiq
 /apps/cao-shelf/kiro-crew/backend/server.py @awslabs/multiq
 /apps/cao-shelf/hermes/dashboard/plugin_api.py @awslabs/multiq

@@ -165,7 +165,12 @@ while toolchain HIGH/CRITICAL findings remain. UNKNOWN-severity advisories do no
 
 **Completeness checks (exit 2).** [`.github/dependency-security/policy.json`](.github/dependency-security/policy.json)
 lists every build that must have recorded a manifest (web, the four MCP App views, Docusaurus
-client and server); a missing or empty record fails. Every `.js`, `.mjs`, `.css` and `.html`
+client and server, and the Kiro Crew page of the CAO Shelf App,
+`apps/cao-shelf/kiro-crew/ui`, config `kiro-crew-page`); a missing or empty record fails. The
+Hermes page of the CAO Shelf (`apps/cao-shelf/hermes/desktop/plugin.js`) has no build: its
+shipped set is the packages it imports, at the versions in
+`apps/cao-shelf/hermes/tests/page/package-lock.json`, and an import the gate cannot read whole
+fails. Both CAO Shelf lockfiles have the sentinel `react`. Every `.js`, `.mjs`, `.css` and `.html`
 file under `src/cli_agent_orchestrator/web_ui/` and `src/cli_agent_orchestrator/ext_apps/apps_static/`
 must be listed in some record's `outputs`, so a new bundle with no producer fails. Trivy's
 inventory for every lockfile must be non-empty and contain the policy's sentinel packages
