@@ -30,4 +30,6 @@ def set_kind(topic: str, kind: str | None) -> str:
             if kind is not None:
                 lines.insert(index + 1, f"<!-- cao-kind: {kind} -->\n")
             return "".join(lines)
+    if kind is not None:
+        raise ValueError("cannot record kind: the topic has no id line")
     return topic

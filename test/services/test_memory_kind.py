@@ -12,6 +12,7 @@ from cli_agent_orchestrator.clients.database import Base, MemoryMetadataModel
 from cli_agent_orchestrator.services import memory_gateway, settings_service
 from cli_agent_orchestrator.services.memory_format import TOPIC_HEADER_RE
 from cli_agent_orchestrator.services.memory_injection_v2 import build_injection_v2
+from cli_agent_orchestrator.services.memory_kind import set_kind
 from cli_agent_orchestrator.services.memory_service import MemoryService
 
 
@@ -793,6 +794,99 @@ def test_kind_survives_append_parse_and_old_header(service):
         service._parse_wiki_file(topic, topic.read_text(), {"key": "topic", "scope": "global"}).kind
         == "state"
     )
+
+
+@pytest.mark.parametrize("kind", ["state", "fact"])
+def test_store_refuses_kind_without_id_before_any_writes(service, tmp_path, monkeypatch, kind):
+    monkeypatch.setattr(settings_service, "get_compile_mode", lambda: "append")
+    monkeypatch.setattr(settings_service, "is_memory_receipt_enabled", lambda: True)
+    context = {"terminal_id": "worker"}
+    asyncio.run(service.store("First", scope="global", key="topic", terminal_context=context))
+    topic = service.get_wiki_path("global", None, "topic")
+    topic.write_text(re.sub(r"^<!-- id: .*\n", "", topic.read_text(), count=1, flags=re.M))
+    index = service.get_index_path("global", None)
+    database = tmp_path / "memory.db"
+    before = (topic.read_bytes(), index.read_bytes(), database.read_bytes())
+
+    with pytest.raises(ValueError, match="no id line"):
+        asyncio.run(
+            service.store(
+                "Second", scope="global", key="topic", kind=kind, terminal_context=context
+            )
+        )
+
+    assert (topic.read_bytes(), index.read_bytes(), database.read_bytes()) == before
+
+
+def test_no_id_topic_allows_untyped_update_and_restore_write(service, monkeypatch):
+    monkeypatch.setattr(settings_service, "get_compile_mode", lambda: "append")
+    asyncio.run(service.store("First", scope="global", key="topic"))
+    topic = service.get_wiki_path("global", None, "topic")
+    topic.write_text(re.sub(r"^<!-- id: .*\n", "", topic.read_text(), count=1, flags=re.M))
+    prior = topic.read_text()
+
+    assert asyncio.run(service.store("Second", scope="global", key="topic", kind=None)).kind is None
+    expected = topic.read_text()
+    assert "Second" in expected and "<!-- id: " not in expected
+    assert (
+        asyncio.run(
+            service.store(
+                "Restored",
+                scope="global",
+                key="topic",
+                kind=None,
+                _restore_expected_content=expected,
+            )
+        ).kind
+        is None
+    )
+    assert "Restored" in topic.read_text() and prior.splitlines()[0] in topic.read_text()
+    assert "<!-- id: " not in topic.read_text()
+
+
+@pytest.mark.parametrize("kind", ["state", "fact"])
+def test_set_kind_refuses_kind_without_id(kind):
+    with pytest.raises(ValueError, match="no id line"):
+        set_kind("# hand-edited\n\n## entry\nbody\n", kind)
+
+
+def test_set_kind_without_id_and_without_kind_is_unchanged():
+    text = "# hand-edited\n\n## entry\nbody\n"
+    assert set_kind(text, None) == text
+
+
+@pytest.mark.parametrize("missing_id", [True, False])
+def test_compile_never_loses_existing_state_kind(service, monkeypatch, missing_id):
+    from cli_agent_orchestrator.services import wiki_compiler
+
+    monkeypatch.setattr(settings_service, "get_compile_mode", lambda: "append")
+    asyncio.run(service.store("First", scope="global", key="topic", kind="state"))
+    topic = service.get_wiki_path("global", None, "topic")
+    original = topic.read_text()
+    compiled = original.replace(original.splitlines()[1] + "\n", "") if missing_id else original
+
+    async def fake_compile(*args, **kwargs):
+        return SimpleNamespace(used_llm=True, compiled_content=compiled, elapsed_ms=1)
+
+    monkeypatch.setattr(wiki_compiler, "compile", fake_compile)
+    result = asyncio.run(
+        service._run_background_compile(
+            scope="global",
+            scope_id=None,
+            key="topic",
+            new_entry="",
+            pre_append_content=original,
+            newest_entry_at=None,
+            fallback_updated_at=None,
+            expected_content=original,
+            provider_hint=None,
+        )
+    )
+    assert result == ("error" if missing_id else "applied")
+    if missing_id:
+        assert topic.read_text() == original
+    else:
+        assert topic.read_text().count("<!-- cao-kind: state -->") == 1
 
 
 @pytest.mark.parametrize("kind", ["state", "ruling"])

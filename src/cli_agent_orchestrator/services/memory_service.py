@@ -2546,7 +2546,12 @@ class MemoryService:
 
         compiled_content = result.compiled_content
         if read_kind(expected_content) is not None:
-            compiled_content = set_kind(compiled_content, read_kind(expected_content))
+            try:
+                compiled_content = set_kind(compiled_content, read_kind(expected_content))
+            except ValueError:
+                logger.warning("background wiki compile lost id line (key=%s)", key)
+                _audit("compile_error", "compiled topic lost id line")
+                return "error"
 
         # Second-pass cross-reference detection (See-Also). Only runs when
         # the first pass actually used the LLM — append mode and fallbacks
