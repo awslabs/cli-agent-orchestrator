@@ -276,12 +276,8 @@ CORE_SOCKET_PATH='<confirmed absolute core socket path for that name>'
 check_herdr_name "$APP_SESSION"
 ```
 
-For a fresh backend, check the chosen path with `check_free_herdr_socket`
-and check service definitions for the name, including inactive units or jobs.
-Choose another name if either is taken. Existing dedicated services use the
-owner handoff in step 5.
-
-Set TUI auto-start to false so the agreed Herdr process owns the launch.
+For a fresh backend, check the socket path and service names, including inactive
+units or jobs. Choose another name if either is taken. Disable TUI auto-start.
 
 ```bash
 check_herdr_name "$HERDR_SESSION" &&
@@ -292,8 +288,6 @@ check_herdr_name "$HERDR_SESSION" &&
   cao config get terminal.herdr_session &&
   cao config get terminal.herdr_auto_start
 ```
-
-For the desktop app, use the agreed dedicated core session.
 
 ```bash
 check_herdr_name "$APP_SESSION" &&
@@ -312,34 +306,27 @@ A fresh backend also prints `No existing socket at <path>`.
 
 ## 5. Start the dedicated server and check health
 
-Before startup, check for the database in the dedicated CAO home. A settings
-backup cannot restore rows that TUI startup reconciliation deletes on an
-existing server.
+During setup, assume nothing else on this account starts or restarts CAO or Herdr, and stop whenever a check sees a different process.
+
+A settings backup cannot restore reconciled rows. Require a fresh registry.
 
 ```bash
 DB_PATH="$CAO_HOME_DIR/db/cli-agent-orchestrator.db"
 test ! -e "$DB_PATH" && test ! -L "$DB_PATH"
 ```
 
-Continue only if this exits 0. Choose a new dedicated home if a database
-already exists.
+Get consent for the exact start/stop plan from step 2, including edits, PATH,
+overrides and DEBUG logging. Recheck `check_free_cao_port` just before CAO starts.
 
-Show the user the exact start/stop plan from step 2, including
-any edits, PATH, overrides and DEBUG logging. After consent, run
-`check_free_cao_port` again immediately before starting CAO.
+> **User step.** Make approved service edits. Compare the actual launcher's
+> effective home, Herdr session and config or runtime directory to the
+> dedicated settings and socket path, including `false` for TUI auto-start.
+> Report only match or mismatch. For managed CAO or an existing dedicated
+> backend, supply its independently recorded PID and start time. Stop and
+> ask the owner about any unknown or mismatch. Leave existing backends out of Undo.
 
-> **User step.** Make any approved managed-service edits in its launcher.
-> Before starting CAO, confirm the actual launcher's effective CAO home,
-> Herdr session and config or runtime directory against the dedicated shell's
-> settings and recorded socket path. For the TUI, confirm effective auto-start
-> is `false`. Report only match or mismatch. Stop if any check is inconclusive
-> or differs. Supply the recorded PID for a managed CAO launch or existing
-> dedicated backend. Keep an existing backend outside the stop plan.
-
-For a fresh backend, launch the matching foreground command as a child in
-the owner shell with the verified binary on PATH. Check the pinned core
-build supports foreground `hc serve`. If it cannot provide a trackable
-launch, stop and ask the owner.
+For a fresh backend, start the matching foreground child with the verified
+binary on PATH. Stop and ask if the pinned core lacks foreground `hc serve`.
 
 ```bash
 check_herdr_name "$HERDR_SESSION" && check_free_herdr_socket "$TUI_SOCKET_PATH" && {
@@ -355,86 +342,94 @@ check_herdr_name "$APP_SESSION" && check_free_herdr_socket "$CORE_SOCKET_PATH" &
 }
 ```
 
-Before starting CAO, require the exact Unix socket listener to match the
-captured child PID or the owner's recorded PID. Verify with `ss -xlpn` on
-Linux or `lsof -nP -U` on macOS and record its start time using
-`ps -o lstart= -p <pid>`. Stop if the listener is absent or unowned.
+Set `BACKEND` to the selected backend, `BACKEND_SOCKET` to its recorded path,
+and `BACKEND_PID` to the captured child or owner-supplied PID. Record
+`BACKEND_START` and `CAO_SERVER_START` with `LC_ALL=C ps -o lstart= -p <pid>`.
+Record the agreed `CAO_PORT` and get `CAO_SERVER_PID` from the approved launch
+(for example, `$!`).
 
-Start the dedicated CAO process with the agreed home, port and backend.
-Set `CAO_SERVER_PID` from the approved launch, such as the background
-child's `$!` or the PID recorded by the foreground or service owner. Set
-`CAO_SERVER_START` from `LC_ALL=C ps -o lstart= -p "$CAO_SERVER_PID"`.
-Capture these independently of port discovery. If the owner cannot supply
-the process identity, stop and ask.
+Run `verify_launch` with this record before each Step 7 lookup, launch, pane
+open or write, and before scoped shutdown. Check each listener before
+stopping each owned process. If the port or socket, PID or start time differs,
+stop and have the owner verify the replacement before adopting a new record.
 
 ```bash
-verify_cao_listener() {
-  local current state listener status deadline=$((SECONDS + ${1:-0}))
-  while [ -n "${CAO_SERVER_PID:-}" ] && [ -n "${CAO_SERVER_START:-}" ] &&
-        current="$(LC_ALL=C ps -o lstart= -p "$CAO_SERVER_PID")" &&
-        [ "$current" = "$CAO_SERVER_START" ] &&
-        state="$(ps -o state= -p "$CAO_SERVER_PID")" && [[ "$state" != *Z* ]]; do
-    status=0
+same_process() {
+  local state started
+  read -r state started <<< "$(LC_ALL=C ps -o state= -o lstart= -p "${1:-0}")"
+  [[ -n "${2:-}" && "$state" != Z* && "$started" == "$2" ]]
+}
+verify_backend() {
+  local sockets
+  [[ "$BACKEND_SOCKET" == /* ]] && same_process "$BACKEND_PID" "$BACKEND_START" || return 1
+  case "$(uname -s)" in
+    Linux) sockets=$(ss -H -xlnp) &&
+      awk -v path="$BACKEND_SOCKET" -v pid="$BACKEND_PID" 'index($0, " " path " ") { n++; owned = sub("pid=" pid ",", "") && $0 !~ /pid=/ } END { exit n != 1 || !owned }' <<< "$sockets" ;;
+    Darwin) sockets=$(lsof -nP -a -U -p "$BACKEND_PID" -Fn) &&
+      grep -Fxq "n$BACKEND_SOCKET" <<< "$sockets" ;;
+    *) return 1 ;;
+  esac
+}
+verify_launch() {
+  local listener status=0
+  if [ "${CAO_API_PORT:-}" = "${CAO_PORT:?set the recorded port}" ] &&
+     { [ "$BACKEND" = tmux ] || verify_backend; } &&
+     same_process "$CAO_SERVER_PID" "$CAO_SERVER_START"; then
     listener="$(lsof -nP -iTCP:"${CAO_API_PORT:?set the dedicated port}" -sTCP:LISTEN -t 2>&1; status=$?; printf x; exit "$status")" || status=$?
     [ "$status:$listener" = "0:$CAO_SERVER_PID"$'\n'x ] && return 0
-    [ "$status:$listener" = 1:x ] && [ "$SECONDS" -lt "$deadline" ] || break
-    sleep 1
-  done
-  printf '%s\n' 'Stop: the dedicated port does not match the approved CAO PID and start time.'
+    [[ "${1:-}" == waiting && "$status:$listener" == 1:x ]] && return 2
+  fi
+  echo 'Stop: the recorded launch does not match both listeners.' >&2
   return 1
 }
-verify_cao_listener 10
 ```
 
-The startup call waits up to about 10 seconds on an empty port. Later calls
-check once. After the match, use only the linked
-[health-check block](snippets.md#restart-the-server-and-wait-for-health),
-substitute the recorded `CAO_SERVER_PID` for the listener lookup in
-[Python discovery](snippets.md#find-the-servers-python), and reuse the helper
-and launch record for Step 7, including both panes, and Undo.
-Keep raw process arguments operator-local and the setup agent's MCP
-connection on its original server.
+Require `verify_backend` to pass before starting CAO, then allow about ten
+seconds for its bind and health.
 
 ```bash
-curl -fsS "http://127.0.0.1:$CAO_API_PORT/health" |
-  python3 -c 'import json, sys; d=json.load(sys.stdin); print(d["status"], d["terminal_backend"]); print(d["components"]["herdr"], d["components"]["herdr-core"])'
+wait_for_launch() {
+  local deadline=$((SECONDS + 10)) status health
+  while :; do
+    status=0
+    verify_launch waiting || status=$?
+    [ "$status" -eq 1 ] && return 1
+    if [ "$status" -eq 0 ] && health=$(curl -fs --max-time 1 "http://127.0.0.1:$CAO_API_PORT/health"); then
+      verify_launch && python3 -c 'import json, sys; d=json.load(sys.stdin); backend=sys.argv[1]; component={"herdr":"herdr","herdr-app":"herdr-core"}.get(backend); print(d["status"], d["terminal_backend"], d["components"].get(component, "") if component else ""); sys.exit(d["status"] != "ok" or d["terminal_backend"] != backend or bool(component and d["components"].get(component) != "ok"))' "$BACKEND" <<< "$health"
+      return
+    fi
+    [ "$SECONDS" -lt "$deadline" ] || break
+    sleep 1
+  done
+  echo 'Stop: the recorded launch did not become healthy within ten seconds.' >&2
+  return 1
+}
+wait_for_launch
+```
+
+Use the recorded `CAO_SERVER_PID` in place of the listener lookup in
+[Python discovery](snippets.md#find-the-servers-python). Compare CLI paths,
+keep process arguments operator-local and leave the setup agent's MCP on its original server.
+
+```bash
+verify_launch && cao config path &&
+  sessions=$(cao session list --json) && verify_launch && printf '%s\n' "$sessions"
 ```
 
 ```bash
-: "${CAO_HOME_DIR:?set the dedicated CAO home first}" &&
-  cao config path &&
-  cao session list --json
-```
-
-For the TUI, also run this on the server host under the same account and Herdr
-configuration as the server. For the app, use the second block.
-
-```bash
-herdr --session "$HERDR_SESSION" workspace list
+verify_launch && rows=$(herdr --session "$HERDR_SESSION" workspace list) &&
+  verify_launch && printf '%s\n' "$rows"
 ```
 
 ```bash
-HC_SESSION="$APP_SESSION" hc ls --json
+verify_launch && rows=$(HC_SESSION="$APP_SESSION" hc ls --json) &&
+  verify_launch && printf '%s\n' "$rows"
 ```
 
-**What you should see** is `server answers`, the server's new start time,
-and `ok herdr` with `ok` in the first component position, or `ok herdr-app`
-with `ok` in the second position (`components["herdr-core"]`). The component
-check reports executable availability. The CLI prints the settings path from
-step 1 and lists the dedicated server's sessions. For a fresh backend, the named CLI
-call must return an empty TUI `result.workspaces` array or core `terminals`
-array. An existing dedicated backend may show its owner-confirmed terminals.
-
-For a named TUI session, CAO looks for `herdr/sessions/<name>/herdr.sock`
-under `XDG_CONFIG_HOME` (or `~/.config`). A different configuration directory
-or account can point the server and CLI at different sockets for the same name.
-
-- `unavailable` for the chosen component means the server's `PATH` is missing
-  the binary. Check step 3 and the service's startup.
-- `herdr isn't running for session '<name>', and terminal.herdr_auto_start is false. Start the herdr server that owns this session (for example, its systemd service), then retry.`
-  Start the service that owns the agreed session.
-- `terminal.herdr_app_session is 'default', the herdr-core session the Herdr app opens for your own terminals. CAO starts that session's core, writes its app layout, and kills terminals in it, so it needs a session of its own. Set another name, such as 'cao'.`
-  Choose a dedicated core session in step 4.
+Expect `ok herdr` or `ok herdr-app` with an `ok` component, the step 1
+settings path and an empty CAO list. Run only the matching named CLI check.
+A fresh backend has no workspaces or terminals. For an existing backend,
+compare with the owner's list. If the component is unavailable, check PATH.
 
 ## 6. Connect the desktop app
 
@@ -483,21 +478,15 @@ For Antigravity or Grok on the TUI path, probe the installed TUI first.
 herdr agent start --help
 ```
 
-Look for `agy` or `grok` in the allowed `--kind` values for your provider.
-This describes the installed TUI build. Before relying on either provider with
-the chosen backend, launch that actual provider and get one queued reply
-through the smoke below. The working-to-idle or done event must come from
-the provider itself. On the app path, watch the named core with
-`HC_SESSION="$APP_SESSION" hc events` and match the status event to the
-conductor's address. Use tmux if the probe or smoke fails.
+Check the TUI lists `agy` or `grok` under `--kind`. Rehearse a queued reply
+with the real provider and its own lifecycle event. On the app, use
+`verify_launch && HC_SESSION="$APP_SESSION" hc events` to match the event to
+the conductor's address. Use tmux if the probe or smoke fails.
 
-Use a fresh CAO smoke session name beginning with `cao-`. CAO adds that prefix
-if it is absent. Use your prepared provider and profile. Review the provider
-and profile with the user before passing `--auto-approve`. For a provider
-with a launch confirmation gate, follow the
-[launch preview](install.md#9-launch-with-an-explicit---provider). Run from the
-agreed working directory. Verify the listener before checking profile status
-codes and again before launch. If it fails, stop and ask for a new launch record.
+Use a fresh `cao-` smoke name and the agreed directory, provider and profile.
+Get approval before `--auto-approve` and follow the
+[launch preview](install.md#9-launch-with-an-explicit---provider) for providers
+with a confirmation gate.
 
 ```bash
 SMOKE_SESSION='cao-<unused name>'
@@ -505,45 +494,37 @@ PROFILE='<prepared agent profile>'
 WORKER_PROFILE='<prepared worker profile>'
 PROVIDER='<prepared provider>'
 API="http://127.0.0.1:${CAO_API_PORT:?set the dedicated CAO port first}"
-verify_cao_listener &&
+verify_launch &&
   curl -fsS -o /dev/null -w '%{http_code}\n' "$API/agents/profiles/$PROFILE" &&
   curl -fsS -o /dev/null -w '%{http_code}\n' "$API/agents/profiles/$WORKER_PROFILE"
 ```
 
-Expect `200` twice. For a missing profile, use a built-in profile like
-`developer` if it suits the provider, or prepare the chosen profile in the
-dedicated home with the user's existing setup consent. Then check again.
-The HTTP examples assume a local server without auth. For a server with auth,
-use its authorized API client for the same requests and keep credentials
-out of the guide's commands and report.
+Expect two `200` responses. For a missing profile, retry with a suitable
+built-in profile or prepare it in the dedicated home with setup consent.
+On authenticated servers use the authorized API client and keep credentials
+out of commands and reports.
 
 ```bash
-verify_cao_listener &&
+verify_launch &&
   cao launch --agents "$PROFILE" --provider "$PROVIDER" --headless --auto-approve --session-name "$SMOKE_SESSION" &&
-  cao session list
+  verify_launch && cao session list
 ```
 
-For the TUI, find the CAO session name as a workspace `label` in
-`herdr --session "$HERDR_SESSION" workspace list`. For the app backend, take
-`conductor.id` from `cao session status "$SMOKE_SESSION" --json` and find the
-terminal named `cao-<conductor ID>` in `HC_SESSION="$APP_SESSION" hc ls --json`.
-If the app is connected, confirm that the space named after the CAO session
-contains the conductor's tab.
+Match the smoke name to the TUI workspace label or `cao-<conductor ID>` in
+the core's named terminal list (step 5). In the app, check the space and tab.
 
 ### Verify both terminal identities
 
-From the dedicated CLI, use `cao session status "$SMOKE_SESSION" --json`
-to obtain `conductor.id`. Open that conductor with
-`herdr --session "$HERDR_SESSION"` or select its app tab. A headless core
-also supports `HC_SESSION="$APP_SESSION" hc attach '<terminal address from hc ls>'`.
-
-Run the following in the conductor pane before creating the worker. Fill in
-the smoke session and port from the plan. Set `EXPECTED_ID` to the verified
-conductor or worker ID and check it against the pane's inherited identity.
+Get `conductor.id` with `verify_launch && cao session status "$SMOKE_SESSION" --json`.
+Run `verify_launch` immediately before opening the conductor or worker.
+Use `herdr --session "$HERDR_SESSION"`, the app tab, or
+`HC_SESSION="$APP_SESSION" hc attach '<terminal address from hc ls>'`.
+In each pane use the recorded session and port and its verified ID as
+`EXPECTED_ID` to check the inherited identity.
 
 ```bash
 verify_smoke_identity() {
-  verify_cao_listener || return 1
+  verify_launch || return 1
   if [ "${CAO_API_HOST:-127.0.0.1}" != 127.0.0.1 ] ||
      [ "${CAO_API_PORT:-}" != "$SMOKE_PORT" ] ||
      [ -z "$EXPECTED_ID" ] || [ "${CAO_TERMINAL_ID:-}" != "$EXPECTED_ID" ]; then
@@ -551,7 +532,8 @@ verify_smoke_identity() {
     return 1
   fi
   curl -fsS "http://127.0.0.1:$SMOKE_PORT/sessions/$SMOKE_SESSION/terminals" |
-    python3 -c 'import json, sys; rows = json.load(sys.stdin); sys.exit(0 if any(row["id"] == sys.argv[1] for row in rows) else "Stop: terminal is absent from the dedicated session.")' "$EXPECTED_ID"
+    python3 -c 'import json, sys; rows = json.load(sys.stdin); sys.exit(0 if any(row["id"] == sys.argv[1] for row in rows) else "Stop: terminal is absent from the dedicated session.")' "$EXPECTED_ID" || return 1
+  verify_launch
 }
 verify_smoke_identity
 ```
@@ -570,16 +552,13 @@ verify_smoke_identity &&
   python3 -c 'import json, sys; print(json.load(sys.stdin)["id"])'
 ```
 
-Open that worker's pane and repeat the identity check with its recorded ID
-as `EXPECTED_ID`. Stop on either mismatch. If using MCP, verify
-`send_message` is available in those fresh, verified terminals before sending.
+Repeat the pane check for the worker. For MCP, confirm `send_message`
+is available in both verified terminals.
 
 ### Queue and verify one reply
 
-Before starting the turn, take the conductor ID from
-`cao session status "$SMOKE_SESSION" --json` and the current log path from
-`Server logs: <path>` in the dedicated server's startup output. Capture the
-log position and create a unique marker for this reply.
+Before the turn, use the verified conductor ID and the dedicated startup
+output's `Server logs: <path>`. Capture the log position and a fresh marker.
 
 ```bash
 CONDUCTOR_ID='<id from the smoke session>'
@@ -596,6 +575,7 @@ CAO can append sender metadata. The filter displays counts only.
 ```bash
 check_smoke_inbox() (
   set -o pipefail
+  verify_launch || return 1
   curl -fsS "$API/terminals/$CONDUCTOR_ID/inbox/messages" |
     python3 -c 'import json, sys; expected, worker, marker = sys.argv[1:]; rows = json.load(sys.stdin); hits = sum(r["status"] == "pending" and r["sender_id"] == worker and r["message"].partition("\n")[0] == marker for r in rows); print(f"inbox={len(rows)} pending_marker={hits}"); sys.exit(len(rows) != hits or hits != int(expected))' "$1" "$WORKER_ID" "$REPLY_MARKER"
 )
@@ -617,7 +597,7 @@ TUI, capture the second boundary and confirm `processing` before ending the turn
 
 ```bash
 QUEUE_OFFSET="$(wc -c < "$SERVER_LOG")"
-cao session status "$SMOKE_SESSION" --json |
+verify_launch && cao session status "$SMOKE_SESSION" --json |
   python3 -c 'import json, sys; print(json.load(sys.stdin)["conductor"]["status"])'
 ```
 
@@ -703,21 +683,17 @@ allow about 10 seconds after the turn ends for the conductor's output to settle.
 
 ## 8. Undo or switch to tmux
 
-Before stopping anything, show the user the exact stop actions from steps 2
-and 5 and the scoped shutdown below. For full Undo, record that the dedicated
-server stays stopped. For a tmux switch, include the recorded tmux start
-command as a separate action. After approval, run the scoped shutdown for
-each smoke session created in step 7.
+Get approval for the scoped shutdown and the exact stop actions from steps
+2 and 5. For full Undo, leave CAO stopped. For a tmux switch, include its
+recorded start command. Run the shutdown for each Step 7 smoke session.
 
 ```bash
-verify_cao_listener &&
+verify_launch &&
   cao shutdown --session "$SMOKE_SESSION" &&
-  cao session list
+  verify_launch && cao session list
 ```
 
-Before stopping either backend, verify the smoke workspace is absent from
-`herdr --session "$HERDR_SESSION" workspace list` or the conductor and worker
-are absent from `HC_SESSION="$APP_SESSION" hc ls --json`, as applicable.
+Use the named Step 5 list to confirm the smoke workspace or terminals are gone.
 
 > **User step.** If step 6 added a machine, run
 > `hc machine rm '<machine name recorded in step 6>'` on the app host and
@@ -726,30 +702,17 @@ are absent from `HC_SESSION="$APP_SESSION" hc ls --json`, as applicable.
 > server no longer needs the verified binary from step 3, remove that copy
 > and the PATH entry added for it.
 
-Before stopping the dedicated CAO server or an owned backend child, match
-its listener, PID and start time to the launch record.
+Use the approved stop commands. For the tracked TUI or core child, send
+`kill -TERM "$BACKEND_PID"` after verifying its listener. Confirm each
+stopped process has released its listener.
 
-```bash
-kill -TERM "$TUI_PID"
-```
-
-For an owned core, remove any desktop entry first, then use the recorded
-stop command, such as `kill -TERM "$CORE_PID"` for the foreground child.
-Verify each stopped process no longer owns its listener.
-
-For full Undo, follow [Back up settings.json](snippets.md#back-up-settingsjson)
-to restore the settings file's recorded absence. Leave the dedicated server
-stopped and skip the start and API health checks. Verify locally that the
-recorded settings file is absent and that `check_free_cao_port` passes. If its startup configuration or PATH changed, restore the
-recorded configuration through its owner. The settings restore covers the
-file only. It cannot revive a closed pane or restore reconciled terminal
-rows. The dedicated CAO home's logs and runtime records remain. Herdr also
-retains backend files outside that home, including the TUI's
-`herdr-server.log` and the core's `core.log` and `terminals.json`. Their
-locations depend on the build and startup environment. Look in the named
-TUI session directory recorded with its socket and the named core's state
-directory under the startup `XDG_STATE_HOME` (or the owner's default state
-root). Use the verified session name to locate these files.
+For full Undo, use the absence restore in [Back up settings.json](snippets.md#back-up-settingsjson).
+Verify the file is absent and `check_free_cao_port` passes. Have the owner
+restore any changed startup or PATH settings. CAO stays stopped. The CAO
+database and logs remain, along with `herdr-server.log` beside the TUI socket
+and the core's `core.log` and `terminals.json` under its named state directory
+in the startup `XDG_STATE_HOME` (or the owner's default state root).
+Closed panes and reconciled terminal rows cannot be restored.
 
 If you want to move to tmux instead, set
 `terminal.backend` to `tmux` and align any startup
@@ -760,10 +723,9 @@ cao config set terminal.backend tmux
 cao config get terminal.backend
 ```
 
-If you choose tmux, use the recorded start command and repeat the PID,
-start-time and health checks for the new process. Repeat the step 7 launch
-with a fresh name, confirm it in `tmux list-sessions` and shut it down with
-the same scoped command.
+For tmux, set `BACKEND=tmux`, start the recorded command, capture the new
+CAO PID and start time, and run `wait_for_launch`. Repeat the guarded smoke
+launch with a fresh name, check `tmux list-sessions`, and use scoped shutdown.
 
 **What you should see** is the smoke session absent from `cao session list`,
 the smoke workspace or terminals absent in the backend, and the dedicated
