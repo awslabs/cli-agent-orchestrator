@@ -63,8 +63,8 @@ cao config path
 ```
 
 **What you should see:** `profiles` listed and a path to `settings.json`.
-Do not print that file: it can hold private configuration. Stop if the path
-is different from the backup path.
+Do not print that file: it can hold private configuration. Stop if its path
+differs from the settings path printed during backup.
 
 ## 2. Probe and discover
 
@@ -363,15 +363,17 @@ file. If empty, `rmdir "$SCRATCH"` removes **only** the path created in step 6.
 Do not delete another directory or session. This teardown also applies after
 a failed refusal test if the session was created.
 
-Follow [Restore `settings.json`](snippets.md#back-up-settingsjson) with the
-exact path saved in step 1; obtain the user's OK to restart the server if a
-restart was needed. A built-in `reviewer` is not deleted; for a custom profile,
+Use the [shared restart procedure](snippets.md#restart-the-server-and-wait-for-health)
+to agree on the stop and start commands and get the user's OK before stopping
+the server. Follow [settings Undo](snippets.md#back-up-settingsjson) with the
+backup or absence marker path printed in step 1. A built-in `reviewer` is
+not deleted; for a custom profile,
 ask before `cao profile remove <name>` and remove provider-installed copies
 using that provider's documented process. **The user**, not the agent,
 revokes the external key and runs `cao env unset SERVICE_API_KEY` only if
 they own that entry and no other profile uses it.
 
-**What you should see:** `cao config path` still matches the backup path,
+**What you should see:** `cao config path` still matches the settings path printed during backup,
 and `cao profile show reviewer` still resolves the built-in. Installed
 provider copies and user-owned keys may persist; `undo: false` reflects that
 these cannot be reversed without the provider's and user's own procedure.
