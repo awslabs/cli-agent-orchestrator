@@ -1825,6 +1825,26 @@ def _seat_gaps(context: dict[str, Any]) -> list[str]:
     return lines
 
 
+def _check_table(context: dict[str, Any], checks: list[tuple[str, str]]) -> list[str]:
+    """One row for each line check, with the status that each reviewer gave it."""
+    seats = reviewer_seats(context["config"]["reviewers"])
+    reports = context["reports"]
+    lines = ["| Check | " + " | ".join(seats) + " |", "|---" * (len(seats) + 1) + "|"]
+    for check_id, title in checks:
+        name = clean_text(f"{check_id}. {title}", 100).replace("|", "\\|")
+        cells = [
+            (
+                _status_text(reports[seat]["checks"][check_id]["status"])
+                if reports.get(seat)
+                else "no report"
+            )
+            for seat in seats
+        ]
+        lines.append(f"| {name} | " + " | ".join(cells) + " |")
+    lines.append("")
+    return lines
+
+
 def _coverage_lines(context: dict[str, Any]) -> list[str]:
     """The policy, the line checks that are not covered, and what each reviewer read."""
     policy = context["config"]["policy"]
@@ -1834,6 +1854,7 @@ def _coverage_lines(context: dict[str, Any]) -> list[str]:
         f"Not covered: {', '.join(unchecked)}." if unchecked else "Every line check is covered."
     )
     lines = ["## Coverage", "", f"{_policy_text(policy)}, {len(checks)} line checks. {covered}", ""]
+    lines += _check_table(context, checks)
     for seat in reviewer_seats(context["config"]["reviewers"]):
         cover = context["coverage"][seat]
         if cover is None:

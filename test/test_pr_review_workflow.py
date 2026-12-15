@@ -1561,12 +1561,32 @@ def test_render_sections_shows_the_checks_the_risk_and_single_mode(
     assert " · Risk **medium**\n\n" in text
     assert "\n\n- The PR changes how widgets are cached." in text
     assert f"Policy `REVIEW.md`, SHA-256 `{sha[:12]}`, 2 line checks. Not covered: A2." in text
-    assert "| Check | reviewer-a |" not in text
+    # Both bodies show the rule table, so each review shows what each reviewer checked.
+    table = (
+        "| Check | reviewer-a |\n|---|---|\n"
+        "| A1. Correctness | checked |\n| A2. Security | not checked |\n"
+    )
+    assert table in text and table in compact
     assert "reviewer-b" not in text
     assert "| adjudicator |" not in text
     assert checked_note in text and not_checked_note in text
     # The compact body keeps only the notes that say why a check was not done.
     assert not_checked_note in compact and checked_note not in compact
+
+
+def test_render_sections_shows_a_check_table_column_for_each_panel_reviewer(
+    pr_review: ModuleType, workspace: dict[str, Path]
+) -> None:
+    context = _context(pr_review, workspace["source"], [])
+    context["reports"]["reviewer-b"] = None
+    context["coverage"]["reviewer-b"] = None
+    table = (
+        "| Check | reviewer-a | reviewer-b |\n|---|---|---|\n"
+        "| A1. Correctness | checked | no report |\n| A2. Security | checked | no report |\n"
+    )
+
+    for compact in (False, True):
+        assert table in pr_review.render_sections(context, compact)
 
 
 def test_render_sections_names_the_policy_of_a_stop_and_shows_the_stage_1_text(
