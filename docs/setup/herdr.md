@@ -342,16 +342,16 @@ check_herdr_name "$APP_SESSION" && check_free_herdr_socket "$CORE_SOCKET_PATH" &
 }
 ```
 
-Set `BACKEND` to the selected backend, `BACKEND_SOCKET` to its recorded path,
-and `BACKEND_PID` to the captured child or owner-supplied PID. Record
+Record the Step 1 physical home as `RECORDED_HOME`, the port as `CAO_PORT`,
+and the chosen `BACKEND` and `BACKEND_SOCKET`. Use launch or owner PIDs for
+`BACKEND_PID` and `CAO_SERVER_PID` (for a child, `$!`), and capture
 `BACKEND_START` and `CAO_SERVER_START` with `LC_ALL=C ps -o lstart= -p <pid>`.
-Record the agreed `CAO_PORT` and get `CAO_SERVER_PID` from the approved launch
-(for example, `$!`).
 
-Run `verify_launch` with this record before each Step 7 lookup, launch, pane
-open or write, and before scoped shutdown. Check each listener before
-stopping each owned process. If the port or socket, PID or start time differs,
-stop and have the owner verify the replacement before adopting a new record.
+Run each named TUI or core call and open in the recorded host, account and HOME/XDG scope
+of that backend, stopping if you cannot establish it. After startup, use
+`verify_launch` in each shell before CAO CLI use, Step 7 lookup, launch, pane open or write, and
+scoped shutdown. Recheck each listener before stopping its process. Ask the
+owner to verify any mismatch before adopting a new record.
 
 ```bash
 same_process() {
@@ -371,6 +371,8 @@ verify_backend() {
   esac
 }
 verify_launch() {
+  [[ "${CAO_HOME_DIR:-}" == /* && "$CAO_HOME_DIR" == "${RECORDED_HOME:-}" ]] ||
+    { echo 'Stop: CAO_HOME_DIR must match the recorded physical home.' >&2; return 1; }
   local listener status=0
   if [ "${CAO_API_PORT:-}" = "${CAO_PORT:?set the recorded port}" ] &&
      { [ "$BACKEND" = tmux ] || verify_backend; } &&
@@ -407,9 +409,8 @@ wait_for_launch() {
 wait_for_launch
 ```
 
-Use the recorded `CAO_SERVER_PID` in place of the listener lookup in
-[Python discovery](snippets.md#find-the-servers-python). Compare CLI paths,
-keep process arguments operator-local and leave the setup agent's MCP on its original server.
+Use recorded `CAO_SERVER_PID` for [Python discovery](snippets.md#find-the-servers-python).
+Match CLI paths, keep process arguments operator-local and leave MCP on its original server.
 
 ```bash
 verify_launch && cao config path &&
@@ -433,13 +434,10 @@ compare with the owner's list. If the component is unavailable, check PATH.
 
 ## 6. Connect the desktop app
 
-> **User step.** For the desktop backend, run the matching command on the
-> machine where the Herdr app runs. Use your agreed core session name in
-> place of the placeholder. Use `hc machine ls` before and after the add to
-> confirm the name was free and record the new entry for Undo.
-> Before adding it, use the same SSH host alias, account and remote command
-> context that the desktop uses. Check the resolved path and version against
-> the copy verified in step 3.
+> **User step.** Check that the name is free in the already-running app's
+> machine list. On the app host, use the matching command and agreed core
+> name after verifying the Step 3 path and version in the app's exact
+> connection context, including its SSH alias and account.
 >
 > ```bash
 > ssh '<ssh-host>' 'command -v hc && hc --version'
@@ -457,16 +455,13 @@ compare with the owner's list. If the component is unavailable, check PATH.
 > hc machine add --via "sh -c" --name cao-local --session '<agreed core session name>'
 > ```
 >
-> When the app and CAO are on the same machine, use the second command.
-> Use an unused machine name for either command.
-> If the command offers to install or copy a core, stop and decline. The
-> `--install` option would allow that copy without asking. Correct the remote
-> PATH or the verified release, then repeat the version check. Open the app
-> and select the added machine once the add succeeds.
+> Use the second command for a local connection. Decline any install or copy
+> prompt. The `--install` option skips consent. Correct PATH or the release
+> and recheck the version. In the app list, record the added entry's name,
+> target, account and core session. Before opening the entry or a tab, verify
+> the entry and selected tab resolve to that record or stop for the owner.
 
-**What you should see** is the added machine in `hc machine ls` and in the app.
-If you chose the TUI or are running the core headlessly, skip the app connection
-and use the successful named CLI check from step 5.
+Skip Step 6 for the TUI or a headless core.
 
 ## 7. Launch and check inbox delivery
 
@@ -511,16 +506,15 @@ verify_launch &&
 ```
 
 Match the smoke name to the TUI workspace label or `cao-<conductor ID>` in
-the core's named terminal list (step 5). In the app, check the space and tab.
+the core's Step 5 list. In the app, match the space and tab to the Step 6 record.
 
 ### Verify both terminal identities
 
-Get `conductor.id` with `verify_launch && cao session status "$SMOKE_SESSION" --json`.
-Run `verify_launch` immediately before opening the conductor or worker.
-Use `herdr --session "$HERDR_SESSION"`, the app tab, or
-`HC_SESSION="$APP_SESSION" hc attach '<terminal address from hc ls>'`.
-In each pane use the recorded session and port and its verified ID as
-`EXPECTED_ID` to check the inherited identity.
+Record `conductor.id` as `CONDUCTOR_ID` using
+`verify_launch && cao session status "$SMOKE_SESSION" --json`.
+Run `verify_launch` immediately before each open, then use `herdr --session "$HERDR_SESSION"`,
+the verified app tab, or `HC_SESSION="$APP_SESSION" hc attach '<terminal address from hc ls>'`.
+In each pane check the inherited identity against the recorded session, port and `EXPECTED_ID`.
 
 ```bash
 verify_smoke_identity() {
@@ -557,11 +551,9 @@ is available in both verified terminals.
 
 ### Queue and verify one reply
 
-Before the turn, use the verified conductor ID and the dedicated startup
-output's `Server logs: <path>`. Capture the log position and a fresh marker.
+Before the turn, use the dedicated startup output's `Server logs: <path>`.
 
 ```bash
-CONDUCTOR_ID='<id from the smoke session>'
 SERVER_LOG='<current CAO server log path>'
 LOG_INODE="$(ls -i "$SERVER_LOG" | awk '{print $1}')"
 LOG_OFFSET="$(wc -c < "$SERVER_LOG")"
@@ -684,37 +676,41 @@ allow about 10 seconds after the turn ends for the conductor's output to settle.
 ## 8. Undo or switch to tmux
 
 Get approval for the scoped shutdown and the exact stop actions from steps
-2 and 5. For full Undo, leave CAO stopped. For a tmux switch, include its
-recorded start command. Run the shutdown for each Step 7 smoke session.
+2 and 5. Include the recorded tmux start if switching. For each smoke
+session, use its recorded IDs, with `WORKER_ID` unset if it had no worker.
 
 ```bash
 verify_launch &&
-  cao shutdown --session "$SMOKE_SESSION" &&
-  verify_launch && cao session list
+  reply=$(curl -sS -w '\n%{http_code}' "http://127.0.0.1:$CAO_PORT/sessions/$SMOKE_SESSION") &&
+  verify_launch &&
+  case "${reply##*$'\n'}" in
+    404) echo 'Smoke session already absent.' ;;
+    200) python3 -c 'import json, sys; d=json.load(sys.stdin); ids=[t["id"] for t in d["terminals"]]; sys.exit(0 if d["session"].get("status") != "terminated" and ids == sys.argv[1:] else "Stop: smoke session or terminal IDs differ. Ask the owner.")' "${CONDUCTOR_ID:?set the recorded conductor ID}" ${WORKER_ID:+"$WORKER_ID"} <<< "${reply%$'\n'*}" &&
+      verify_launch && cao shutdown --session "$SMOKE_SESSION" && verify_launch && cao session list ;;
+    *) echo 'Stop: could not verify the smoke session. Ask the owner.' >&2; false ;;
+  esac
 ```
 
 Use the named Step 5 list to confirm the smoke workspace or terminals are gone.
 
-> **User step.** If step 6 added a machine, run
-> `hc machine rm '<machine name recorded in step 6>'` on the app host and
-> confirm it disappears from `hc machine ls`. Remove the entry before stopping
-> the core so the app cannot reconnect and start it again. Once the restored
-> server no longer needs the verified binary from step 3, remove that copy
-> and the PATH entry added for it.
+> **User step.** If Step 6 added an entry, match it and the selected app tab
+> to the recorded name, target, account and core session or stop for the owner.
+> Remove it in the app and confirm absence before stopping the core. When the
+> restored server no longer needs the Step 3 binary, remove that copy and PATH entry.
 
 Use the approved stop commands. For the tracked TUI or core child, send
 `kill -TERM "$BACKEND_PID"` after verifying its listener. Confirm each
 stopped process has released its listener.
 
-For full Undo, use the absence restore in [Back up settings.json](snippets.md#back-up-settingsjson).
-Verify the file is absent and `check_free_cao_port` passes. Have the owner
-restore any changed startup or PATH settings. CAO stays stopped. The CAO
+For full Undo, keep the recorded home set, use the [absence restore](snippets.md#back-up-settingsjson),
+and check settings absence and `check_free_cao_port`. CAO stays stopped.
+Have the owner restore any changed startup or PATH settings. The CAO
 database and logs remain, along with `herdr-server.log` beside the TUI socket
 and the core's `core.log` and `terminals.json` under its named state directory
 in the startup `XDG_STATE_HOME` (or the owner's default state root).
 Closed panes and reconciled terminal rows cannot be restored.
 
-If you want to move to tmux instead, set
+For a tmux switch, keep the recorded home set and set
 `terminal.backend` to `tmux` and align any startup
 `--terminal` or `CAO_TERMINAL_BACKEND` override before restarting.
 
@@ -724,8 +720,9 @@ cao config get terminal.backend
 ```
 
 For tmux, set `BACKEND=tmux`, start the recorded command, capture the new
-CAO PID and start time, and run `wait_for_launch`. Repeat the guarded smoke
-launch with a fresh name, check `tmux list-sessions`, and use scoped shutdown.
+CAO PID and start time, and run `wait_for_launch`. Launch a fresh smoke,
+record its conductor and unset `WORKER_ID`. Check `tmux list-sessions` and
+reuse the scoped shutdown fence.
 
 **What you should see** is the smoke session absent from `cao session list`,
 the smoke workspace or terminals absent in the backend, and the dedicated
