@@ -1,5 +1,6 @@
 """Persist bounded ephemeral profiles and guard their claim lifecycle."""
 
+import ast
 import functools
 import hashlib
 import json
@@ -339,6 +340,14 @@ def _validate_provider_route(settings: dict[str, Any]) -> None:
 
 
 def validate_block(settings: dict[str, Any]) -> None:
+    ceiling = settings["workflow_tool_ceiling"]
+    if not isinstance(ceiling, list) or any(
+        not isinstance(tool, str) or tool not in TOOL_ATOMS for tool in ceiling
+    ):
+        raise EphemeralPolicyError(
+            "policy_config_error:workflow_tool_ceiling",
+            "ephemeral.workflow_tool_ceiling must contain only supported tool atoms",
+        )
     if type(settings["allow_runtime_in_workflows"]) is not bool:
         raise EphemeralPolicyError(
             "policy_config_error:allow_runtime_in_workflows",
@@ -438,10 +447,111 @@ def validate_shape(raw: Any) -> EphemeralSpec:
         raise EphemeralPolicyError("invalid_spec", "; ".join(details), 422) from None
 
 
+def validate_static_specs(source: str) -> list[dict[str, Any]]:
+    """Review literal script declarations without executing them or creating a store row."""
+    from cli_agent_orchestrator.constants import SCRIPT_LINT_MAX_SOURCE_CHARS
+
+    if len(source) > SCRIPT_LINT_MAX_SOURCE_CHARS:
+        return [{"line": 1, "status": "launch_validation", "rule": "source_too_large"}]
+    try:
+        tree = ast.parse(source)
+    except (SyntaxError, RecursionError):
+        return []
+    findings: list[dict[str, Any]] = []
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call) or not (
+            isinstance(node.func, ast.Name)
+            and node.func.id == "ephemeral"
+            or isinstance(node.func, ast.Attribute)
+            and node.func.attr == "ephemeral"
+            and isinstance(node.func.value, ast.Name)
+            and node.func.value.id == "cao_workflow"
+        ):
+            continue
+        entry: dict[str, Any] = {"line": node.lineno}
+        try:
+            if len(node.args) > 1 or any(keyword.arg is None for keyword in node.keywords):
+                raise ValueError("computed arguments")
+            declared = {keyword.arg: ast.literal_eval(keyword.value) for keyword in node.keywords}
+            if node.args:
+                declared["purpose"] = ast.literal_eval(node.args[0])
+        except (ValueError, TypeError, RecursionError, MemoryError):
+            findings.append({**entry, "status": "launch_validation", "rule": "computed_spec"})
+            continue
+        try:
+            spec = validate_shape(declared)
+            config = read_settings()
+            require_enabled(config)
+            validate_block(config)
+            requested = sorted(
+                set(spec.tools if spec.tools is not None else ("fs_read", "fs_list")),
+                key=TOOL_ATOMS.index,
+            )
+            if tools_exceeding(requested, config["workflow_tool_ceiling"]):
+                raise EphemeralPolicyError("tool_exceeds_creator")
+            brief = normalize_brief(spec.brief)
+            if len(brief.encode("utf-8")) > config["max_brief_bytes"]:
+                raise EphemeralPolicyError("brief_too_large")
+            for content in (brief, spec.description or "", spec.purpose):
+                hit = scan_for_secrets(content)
+                if hit:
+                    raise EphemeralPolicyError("secret_detected", hit)
+            if spec.provider not in (None, "auto"):
+                provider = cast(ProviderType, spec.provider).value
+                refusal = provider_refusal(provider, config, requested, declared=True)
+                if refusal is not None:
+                    raise refusal
+                for point, value in (
+                    ("model.route", spec.model_tier),
+                    ("effort.route", spec.effort),
+                ):
+                    if value not in (None, "auto"):
+                        refusal = _value_refusal(
+                            point, value, provider, policy_bounds(config), config["_model_tiers"]
+                        )
+                        if refusal is not None:
+                            raise refusal
+            findings.append(
+                {
+                    **entry,
+                    "status": (
+                        "validated" if spec.provider not in (None, "auto") else "launch_validation"
+                    ),
+                    "rule": (
+                        "fallback_at_launch" if spec.provider in (None, "auto") else "literal_spec"
+                    ),
+                    "auto": {
+                        field: config["default_" + default]
+                        for field, default in (("model_tier", "tier"), ("effort", "effort"))
+                        if getattr(spec, field) == "auto"
+                    },
+                }
+            )
+        except EphemeralPolicyError as error:
+            findings.append({**entry, "status": "error", "rule": error.rule})
+    return findings
+
+
 def render_prompt_parts(
-    name: str, caller_id: str, purpose: str, tools: list[str], memory_family: Optional[str] = None
+    name: str,
+    caller_id: str,
+    purpose: str,
+    tools: list[str],
+    memory_family: Optional[str] = None,
+    *,
+    workflow_step: bool = False,
 ) -> tuple[str, str]:
     # Markers are prompt structure, not a security boundary; the tool ceiling and honesty statement describe the boundary.
+    owner = (
+        f"You are {name}, created by workflow step {caller_id} for {purpose}.\n"
+        if workflow_step
+        else f"You are {name}, created by terminal {caller_id} for {purpose}.\n"
+    )
+    reply = (
+        "Return the result as your final response.\n\n"
+        if workflow_step
+        else f"Report results using send_message to terminal {caller_id}.\n\n"
+    )
     guidance = (
         f"Your memory family is {memory_family}.\n"
         f'Lessons you store with scope="agent" reach the next {memory_family} helper.\n'
@@ -449,9 +559,9 @@ def render_prompt_parts(
         else ""
     )
     prefix = (
-        f"You are {name}, created by terminal {caller_id} for {purpose}.\n"
-        f"Your tool ceiling is: {', '.join(tools)}.\n"
-        f"Report results using send_message to terminal {caller_id}.\n\n"
+        owner
+        + f"Your tool ceiling is: {', '.join(tools)}.\n"
+        + reply
         + FENCE_SENTENCE
         + "\n"
         + guidance
@@ -470,6 +580,7 @@ def render_profile(
     model: Optional[str] = None,
     effort: Optional[str] = None,
     role_family_enabled: Optional[bool] = None,
+    workflow_step: bool = False,
 ) -> bytes:
     metadata = {
         "name": name,
@@ -502,7 +613,9 @@ def render_profile(
         if role_family_enabled and is_memory_enabled() and not remote_memory_url()
         else None
     )
-    prefix, suffix = render_prompt_parts(name, caller_id, spec.purpose, tools, family)
+    prefix, suffix = render_prompt_parts(
+        name, caller_id, spec.purpose, tools, family, workflow_step=workflow_step
+    )
     return cast(
         str,
         (
@@ -756,9 +869,14 @@ def _stored_spec(row: dict[str, Any]) -> Optional[EphemeralSpec]:
 
 
 def create_ephemeral_agent(
-    raw: Any, caller_id: Optional[str], settings: Optional[dict[str, Any]] = None
+    raw: Any,
+    caller_id: Optional[str],
+    settings: Optional[dict[str, Any]] = None,
+    *,
+    workflow_step: Optional[tuple[str, str]] = None,
+    workflow_provider: Optional[str] = None,
 ) -> dict[str, Any]:
-    """Validate before persistence; archive/spec/profile precede the pending row."""
+    """Validate before persistence; archive/spec/profile precede the owner row."""
     name = None
     held = ExitStack()
     try:
@@ -773,37 +891,114 @@ def create_ephemeral_agent(
                 "policy_config_error:max_live_per_session",
                 "ephemeral.max_live_per_session must be a non-negative integer (0: no cap)",
             )
-        try:
-            if not caller_id or not re.fullmatch(r"[0-9a-f]{8}", caller_id):
-                raise ValueError("invalid creator id")
-            creator = database.get_terminal_metadata(caller_id)
-            if creator is None:
-                raise ValueError("missing creator")
-            session = creator["tmux_session"]
+        from cli_agent_orchestrator.models.workflow_runtime import RunState
+        from cli_agent_orchestrator.services.script_runner import (
+            script_step_of,
+            step_delegating_terminal_id,
+            workflow_step_of_terminal,
+        )
+        from cli_agent_orchestrator.utils.delegation import ceiling_from_row
+
+        if workflow_step is not None:
+            marker = {
+                "CAO_WORKFLOW_RUN_ID": workflow_step[0],
+                "CAO_WORKFLOW_STEP_ID": workflow_step[1],
+            }
+            from cli_agent_orchestrator.services.script_runner import run_registry
+
+            if (
+                script_step_of(marker) != workflow_step
+                or run_registry[workflow_step[0]].state != RunState.RUNNING
+            ):
+                raise EphemeralPolicyError("agent_spec_requires_script_step")
+            session = "workflow-" + workflow_step[0]
             if not _safe_segment(session):
-                raise ValueError("invalid session segment")
-            creator_tools = caller_effective_allowed_tools(creator)
-            if creator_tools is None:
-                raise ValueError("missing creator tools")
-        except Exception:
-            raise EphemeralPolicyError("creator_unresolved") from None
-        assert caller_id is not None  # The creator step established a registered caller.
-        if database.is_ephemeral_terminal(caller_id):
+                raise EphemeralPolicyError("agent_spec_requires_script_step")
+            owner_id = "/".join(workflow_step)
+            creator_tools = config["workflow_tool_ceiling"]
+            run_owner = step_delegating_terminal_id(marker)
+            step_state = run_registry[workflow_step[0]].step_states.get(workflow_step[1])
+            step_terminal = step_state.terminal_id if step_state is not None else None
+            if step_terminal is not None and database.is_ephemeral_terminal(step_terminal):
+                with database.SessionLocal() as db:
+                    own_child = (
+                        db.query(database.EphemeralAgentModel)
+                        .filter_by(
+                            launched_terminal_id=step_terminal,
+                            owner_kind="workflow_step",
+                            owner_id=owner_id,
+                        )
+                        .first()
+                        is not None
+                    )
+                if not own_child:
+                    raise EphemeralPolicyError(
+                        "max_depth_exceeded",
+                        "ephemeral agents cannot create ephemeral agents (ephemeral.max_depth=1)",
+                    )
+            if run_owner is not None and database.is_ephemeral_terminal(run_owner):
+                raise EphemeralPolicyError(
+                    "max_depth_exceeded",
+                    "ephemeral agents cannot create ephemeral agents (ephemeral.max_depth=1)",
+                )
+            if run_owner is not None:
+                try:
+                    owner = database.get_terminal_metadata(run_owner)
+                    owner_tools = ceiling_from_row(owner) if owner is not None else None
+                except Exception:
+                    owner_tools = None
+                if owner_tools is None:
+                    raise EphemeralPolicyError("creator_unresolved")
+                creator_tools = [
+                    tool for tool in creator_tools if not tools_exceeding([tool], owner_tools)
+                ]
+            if caller_id is not None:
+                creator = database.get_terminal_metadata(caller_id)
+                caller_tools = (
+                    caller_effective_allowed_tools(creator) if creator is not None else None
+                )
+                if caller_tools is None:
+                    raise EphemeralPolicyError("creator_unresolved")
+                creator_tools = [
+                    tool for tool in creator_tools if not tools_exceeding([tool], caller_tools)
+                ]
+            creator = {"provider": workflow_provider, "agent_profile": "workflow_step"}
+            runtime_workflow_step = None
+        else:
+            try:
+                if not caller_id or not re.fullmatch(r"[0-9a-f]{8}", caller_id):
+                    raise ValueError("invalid creator id")
+                creator = database.get_terminal_metadata(caller_id)
+                if creator is None:
+                    raise ValueError("missing creator")
+                session = creator["tmux_session"]
+                if not _safe_segment(session):
+                    raise ValueError("invalid session segment")
+                creator_tools = caller_effective_allowed_tools(creator)
+                if creator_tools is None:
+                    raise ValueError("missing creator tools")
+            except Exception:
+                raise EphemeralPolicyError("creator_unresolved") from None
+            assert caller_id is not None
+            owner_id = caller_id
+            runtime_workflow_step = workflow_step_of_terminal(caller_id)
+        if caller_id is not None and database.is_ephemeral_terminal(caller_id):
             raise EphemeralPolicyError(
                 "max_depth_exceeded",
                 "ephemeral agents cannot create ephemeral agents (ephemeral.max_depth=1)",
             )
-        from cli_agent_orchestrator.services.script_runner import workflow_step_of_terminal
-
-        workflow_step = workflow_step_of_terminal(caller_id)
-        if workflow_step and not config["allow_runtime_in_workflows"]:
+        if runtime_workflow_step and not config["allow_runtime_in_workflows"]:
             raise EphemeralPolicyError(
                 "runtime_ephemeral_disabled_in_workflows",
                 "ephemeral creation from a workflow step requires operator opt-in",
             )
-        if "@cao-mcp-server" not in creator_tools and "*" not in creator_tools:
+        if (
+            workflow_step is None
+            and "@cao-mcp-server" not in creator_tools
+            and "*" not in creator_tools
+        ):
             raise EphemeralPolicyError("tool_exceeds_creator", "@cao-mcp-server")
-        if _declares_auto(spec):
+        if workflow_step is None and _declares_auto(spec):
             refusal = _auto_refusal(config, spec, at_create=True)
             if refusal is not None:
                 raise refusal
@@ -811,6 +1006,8 @@ def create_ephemeral_agent(
         # later check, the row and the live profile use; a decision never changes them.
         declared = spec.provider not in (None, "auto")
         provider = cast(ProviderType, spec.provider).value if declared else creator["provider"]
+        if workflow_step is not None and provider != workflow_provider:
+            raise EphemeralPolicyError("provider_mismatch")
         if provider not in {item.value for item in ProviderType}:
             raise EphemeralPolicyError("creator_unresolved")
         requested = sorted(
@@ -838,7 +1035,7 @@ def create_ephemeral_agent(
         excess = tools_exceeding(requested, creator_tools)
         if excess:
             raise EphemeralPolicyError("tool_exceeds_creator", ", ".join(excess))
-        tools = requested + ["@cao-mcp-server"]
+        tools = requested + (["@cao-mcp-server"] if workflow_step is None else [])
         brief = normalize_brief(spec.brief)
         size = len(brief.encode("utf-8"))
         if size > config["max_brief_bytes"]:
@@ -914,17 +1111,21 @@ def create_ephemeral_agent(
                     spec,
                     provider,
                     tools,
-                    caller_id,
+                    owner_id,
                     model=model,
                     effort=effort,
                     role_family_enabled=config.get("_role_family_enabled", False),
+                    workflow_step=workflow_step is not None,
                 )
                 profile_digest = hashlib.sha256(profile).hexdigest()
                 archive = {
-                    "runtime_unapproved": workflow_step is not None,
+                    "runtime_unapproved": runtime_workflow_step is not None,
                     **(
-                        {"workflow_run_id": workflow_step[0], "workflow_step_id": workflow_step[1]}
-                        if workflow_step
+                        {
+                            "workflow_run_id": runtime_workflow_step[0],
+                            "workflow_step_id": runtime_workflow_step[1],
+                        }
+                        if runtime_workflow_step
                         else {}
                     ),
                     "launch_values": {
@@ -939,7 +1140,7 @@ def create_ephemeral_agent(
                     "provider": provider,
                     "effective_tools": tools,
                     "creator": {
-                        "terminal_id": caller_id,
+                        "terminal_id": caller_id if workflow_step is None else None,
                         "agent_profile": creator["agent_profile"],
                         "tools": creator_tools,
                     },
@@ -958,14 +1159,22 @@ def create_ephemeral_agent(
                     (EPHEMERAL_DIR / "live" / (name + ".md"), profile),
                 ):
                     _write_exclusive(path, payload, owned)
+                token = secrets.token_hex(16) if workflow_step is not None else None
+                deadline = (
+                    created + timedelta(seconds=config["claim_lease_seconds"])
+                    if workflow_step is not None
+                    else None
+                )
                 with database.SessionLocal() as db:
                     db.add(
                         database.EphemeralAgentModel(
                             name=name,
-                            owner_kind="terminal",
-                            owner_id=caller_id,
+                            owner_kind="workflow_step" if workflow_step is not None else "terminal",
+                            owner_id=owner_id,
                             session_name=session,
-                            state="pending",
+                            state="claimed" if workflow_step is not None else "pending",
+                            claim_id=token,
+                            claim_expires_at=deadline,
                             provider=provider,
                             effective_tools=json.dumps(tools),
                             model_tier=tier,
@@ -979,6 +1188,8 @@ def create_ephemeral_agent(
                         )
                     )
                     db.commit()
+                if workflow_step is not None:
+                    result["claim_id"] = token
             except FileExistsError:
                 _cleanup(owned)
                 continue
@@ -990,7 +1201,13 @@ def create_ephemeral_agent(
                 raise
             except BaseException:
                 _cleanup(owned)
+                if workflow_step is not None:
+                    discard_workflow_claim(name)
                 raise
+            if workflow_step is not None:
+                row = database.get_ephemeral_agent(name)
+                if row is not None:
+                    _audit_update(row, "claimed")
             return result
         raise EphemeralPolicyError("name_space_exhausted", status_code=409)
     except EphemeralPolicyError as exc:
@@ -1075,7 +1292,13 @@ def _lapse(db: Any, row: dict[str, Any], now: Any) -> dict[str, Any]:
                 db,
                 row["name"],
                 "claimed",
-                dict(state="pending", claim_id=None, claim_expires_at=None, idempotency_key=None),
+                (
+                    dict(state="gc", gc_reason="claim_expired")
+                    if row["owner_kind"] == "workflow_step"
+                    else dict(
+                        state="pending", claim_id=None, claim_expires_at=None, idempotency_key=None
+                    )
+                ),
                 row["claim_id"],
             )
         db.expire_all()
@@ -1178,6 +1401,19 @@ def end_claim(name: Optional[str], claim_id: str) -> None:
             _finish_gc(row)
     except Exception:
         pass  # Cleanup must not replace the original launch failure.
+
+
+def discard_workflow_claim(name: str) -> None:
+    with _transaction() as db:
+        row = _row(db, name)
+        if row is None or row["owner_kind"] != "workflow_step":
+            return
+        if row["state"] not in ("pending", "claimed"):
+            return
+        if not _change(db, name, row["state"], dict(state="gc", gc_reason="launch_failed")):
+            return
+        row.update(state="gc", gc_reason="launch_failed")
+    _finish_gc(row)
 
 
 def _collect_policy_changed(row: dict[str, Any], state: str, claim_id: Optional[str]) -> None:
@@ -1310,6 +1546,7 @@ def finalize(
             model=values.get("model"),
             effort=values.get("effort"),
             role_family_enabled=role_family_enabled,
+            workflow_step=row["owner_kind"] == "workflow_step",
         )
         temp = EPHEMERAL_DIR / "live" / ("." + name + ".md." + secrets.token_hex(4) + ".tmp")
         _write_exclusive(temp, profile, owned)
@@ -1888,6 +2125,7 @@ def bind_ephemeral_agent(
     idempotency_key: Optional[str] = None,
     *,
     launched_provider: Optional[str] = None,
+    workflow_step: Optional[tuple[str, str]] = None,
 ) -> None:
     """Bind exactly one owner launch before any backend resource or terminal row.
 
@@ -1897,6 +2135,16 @@ def bind_ephemeral_agent(
     """
     row = None
     try:
+        from cli_agent_orchestrator.services.script_runner import script_step_of
+
+        step_owner = None
+        if workflow_step is not None:
+            step_owner = "/".join(workflow_step)
+            marker = {
+                "CAO_WORKFLOW_RUN_ID": workflow_step[0],
+                "CAO_WORKFLOW_STEP_ID": workflow_step[1],
+            }
+        owner = caller_id
         now = database._utcnow()
         if claim_id is None:
             error: Optional[EphemeralPolicyError] = None
@@ -1904,14 +2152,16 @@ def bind_ephemeral_agent(
             require_enabled(config)
             with _transaction() as db:
                 row = _row(db, name)
-                if row is None or row["provider"] != provider or row["owner_id"] != caller_id:
-                    error = _bind_rule(row, caller_id, provider, None)
+                if row is not None and row["owner_kind"] == "workflow_step":
+                    owner = step_owner
+                if row is None or row["provider"] != provider or row["owner_id"] != owner:
+                    error = _bind_rule(row, owner, provider, None)
                 else:
                     row = _lapse(db, row, now)
                     error = (
                         None
                         if row["state"] == "pending"
-                        else _bind_rule(row, caller_id, provider, None)
+                        else _bind_rule(row, owner, provider, None)
                     )
             if error is not None:
                 if row is not None and row["state"] == "gc":
@@ -1922,10 +2172,17 @@ def bind_ephemeral_agent(
         with _transaction() as db:
             row = _row(db, name)
             if row is not None:
+                if row["owner_kind"] == "workflow_step" and (
+                    step_owner is None
+                    or row["owner_id"] != step_owner
+                    or script_step_of(marker) != workflow_step
+                ):
+                    raise EphemeralPolicyError("agent_spec_requires_script_step")
+                owner = step_owner if row["owner_kind"] == "workflow_step" else caller_id
                 tools = _launch_tools(row, None, allowed_tools)
             table = database.EphemeralAgentModel
             statement = update(table).where(
-                table.name == name, table.owner_id == caller_id, table.provider == provider
+                table.name == name, table.owner_id == owner, table.provider == provider
             )
             values = dict(state="launched", launched_terminal_id=terminal_id, bound_at=now)
             if claim_id is None:
@@ -1945,7 +2202,7 @@ def bind_ephemeral_agent(
         if not changed:
             if row is not None and row["state"] == "gc":
                 _finish_gc(row)
-            raise _bind_rule(row, caller_id, provider, claim_id)
+            raise _bind_rule(row, owner, provider, claim_id)
         assert row is not None
         bound_facts: dict[str, Any] = {}
         # #1099 (provisional): a routed launch's bound event names the provider that ran.
@@ -2140,14 +2397,18 @@ def _terminal_exists(db: Any, terminal_id: Optional[str]) -> bool:
     return terminal_id is not None and db.get(database.TerminalModel, terminal_id) is not None
 
 
+def _owner_gone(db: Any, row: dict[str, Any]) -> bool:
+    if row["owner_kind"] == "workflow_step":
+        return False
+    return row["owner_kind"] == "terminal" and not _terminal_exists(db, row["owner_id"])
+
+
 def _sweep_due(
     db: Any, row: dict[str, Any], now: Any, startup: bool, grace: Optional[timedelta]
 ) -> bool:
     """ADR-4's per-state rules: an in-lease claim or a launched row with a terminal never is."""
     if row["state"] == "pending":
-        return _expired(row["expires_at"], now) or (
-            row["owner_kind"] == "terminal" and not _terminal_exists(db, row["owner_id"])
-        )
+        return _expired(row["expires_at"], now) or _owner_gone(db, row)
     if row["state"] == "claimed":
         return _expired(row["claim_expires_at"], now)
     if row["state"] != "launched" or _terminal_exists(db, row["launched_terminal_id"]):
@@ -2183,9 +2444,7 @@ def _sweep_row(
             reason = "terminal_gone"
         else:
             row = _lapse(db, row, now)
-            owner_gone = row["owner_kind"] == "terminal" and not _terminal_exists(
-                db, row["owner_id"]
-            )
+            owner_gone = _owner_gone(db, row)
             if row["state"] != "pending" or not owner_gone:
                 return row if row["state"] == "gc" else None
             reason = "owner_gone"

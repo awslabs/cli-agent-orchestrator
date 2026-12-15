@@ -7,6 +7,11 @@ The server creates bounded, creator-owned ephemeral profiles. Their lifecycle is
 of creation and later events. Launch uses `assign` or `handoff`. By default a
 creator recorded as a running YAML or script workflow step is refused; see
 [Ephemeral agents](../ephemeral-agents.md) for the lifecycle and operator settings.
+Declared `cao_workflow.ephemeral(...)` script steps instead create and claim
+in-process without a creator terminal. Their ceiling defaults to `fs_read` and
+`fs_list`, intersected with the run owner's delegation ceiling and any request
+`caller_id` allowlist. Re-executing the same running step does not mistake its
+own recorded child for a requester.
 
 ## How a user reaches it
 
@@ -76,12 +81,15 @@ the isolated check with the repository's normal pytest tooling:
 
 ```bash
 uv run pytest --no-cov -q test/services/test_ephemeral_workflow_boundary.py test/mcp_server/test_create_ephemeral_agent.py
+uv run pytest --no-cov -q test/api/test_ephemeral_script_step.py test/services/test_ephemeral_script_claim.py
 ```
 
-The isolated check passed with a fresh test HOME and CAO_HOME_DIR:
+Recorded results for commit `7165c3ced6bcaa926704251db57f86e12e27bd66`
+with scratch pytest homes (`--no-cov`, `-p no:cacheprovider`):
 
 ```text
-89 passed, 7 warnings in 8.01s
+test/services/test_ephemeral_workflow_boundary.py test/mcp_server/test_create_ephemeral_agent.py: 89 passed, 7 warnings
+test/api/test_ephemeral_script_step.py test/services/test_ephemeral_script_claim.py: 50 passed, 2 warnings
 ```
 
 ## What usually lies
@@ -103,7 +111,7 @@ The isolated check passed with a fresh test HOME and CAO_HOME_DIR:
   (`src/cli_agent_orchestrator/services/script_runner.py:615`). **Fix:** treat this
   check as advisory, not as an authorization boundary, and keep the feature off
   unless the operator accepts the documented limitations
-  (`src/cli_agent_orchestrator/services/ephemeral_service.py:775`;
+  (`src/cli_agent_orchestrator/services/ephemeral_service.py`, `runtime_ephemeral_disabled_in_workflows`;
   [operator settings](../ephemeral-agents.md#operator-settings)).
 - **Symptom:** a timed-out YAML step worker can create during a later retry.
   **Cause:** completion timeout leaves that worker alive; the next attempt replaces
