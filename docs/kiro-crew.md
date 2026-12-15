@@ -60,7 +60,7 @@ Run these steps from a clone of this repository.
    - `--trust-all` sets `agent.apps_allow_third_party=true`, which trusts
      every third-party App, not only this one.
 
-   Read [the trust step](../apps/cao-shelf/kiro-crew/README.md#the-trust-step-in-plain-words)
+   Read [the trust step](../examples/ui/apps/cao-shelf/kiro-crew/README.md#the-trust-step)
    before you choose.
 
 3. Run the installer:
@@ -80,7 +80,7 @@ Run these steps from a clone of this repository.
    - `--relay-model ID` sets the relay agent's model, for example
      `claude-haiku-4.5`, since the relay only forwards messages. The default
      is `auto`. The installer checks the id's shape, not your entitlement. See
-     [a cheaper model for the relay](../apps/cao-shelf/kiro-crew/README.md#a-cheaper-model-for-the-relay).
+     [a cheaper model for the relay](../examples/ui/apps/cao-shelf/kiro-crew/README.md#a-cheaper-model-for-the-relay).
      Instead of this option, you can also pin a model per App in Kiro Crew:
      Settings, Chat, Model, Apps, row CAO Shelf (`apps.cao-shelf.model`). That
      pin applies while the agent's model is `auto`.
@@ -115,7 +115,7 @@ the App's own `data/config.json`:
 
 You cannot pass environment variables to an App, so the Settings panel is the
 only way to point it at another CAO. The full table is in
-[Configuration](../apps/cao-shelf/kiro-crew/README.md#configuration).
+[Configuration](../examples/ui/apps/cao-shelf/kiro-crew/README.md#configuration).
 
 ### Your ACP backend decides what a relay chat can reach
 
@@ -203,7 +203,7 @@ and the relay texts are in the
   sends no telemetry, runs no shell, and stores no message text.
 
 The details are in these sections of the App README:
-[the trust step](../apps/cao-shelf/kiro-crew/README.md#the-trust-step-in-plain-words),
+[the trust step](../examples/ui/apps/cao-shelf/kiro-crew/README.md#the-trust-step),
 [what the chat can reach](../apps/cao-shelf/kiro-crew/README.md#what-the-chat-can-reach-read-this-first),
 [what holds and what does not](../apps/cao-shelf/kiro-crew/README.md#what-holds-and-what-does-not),
 [what it never does](../apps/cao-shelf/kiro-crew/README.md#what-it-never-does),
@@ -250,11 +250,11 @@ with `kirocrew config set agent.apps_allow_third_party false`.
 | A relayed card says a tool request is waiting | Deny it, unless you are on `claude`, have not added the allow rule yet, and the chat shows one of the five relay tools. |
 
 The full table is in
-[Troubleshooting](../apps/cao-shelf/kiro-crew/README.md#troubleshooting).
+[Troubleshooting](../examples/ui/apps/cao-shelf/kiro-crew/README.md#troubleshooting).
 
 ## See also
 
-- [CAO Shelf README](../apps/cao-shelf/kiro-crew/README.md): the full
+- [CAO Shelf documentation](../examples/ui/apps/cao-shelf/kiro-crew/README.md): the full
   guide, verified behaviour, and limits
 - [CAO Shelf proposal](../examples/ui/apps/cao-shelf/kiro-crew/PROPOSAL.md): why the
   App exists and how it is designed

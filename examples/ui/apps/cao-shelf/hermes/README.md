@@ -1,0 +1,271 @@
+# CAO Shelf for Hermes
+
+CLI Agent Orchestrator (CAO) runs coding-agent CLIs in terminals and lets them hand work to
+each other. The CAO Shelf is a plugin for the Hermes desktop app. It adds a sidebar page
+that shows every CAO session as a card, sorted into tiers (**Needs you**, **Live**,
+**Parked**, **Stale**), with controls to ask a conductor, answer a waiting terminal, start
+a session and stop a session.
+
+The plugin code is in
+[`apps/cao-shelf/hermes/`](../../../../../apps/cao-shelf/hermes/README.md). The shared
+backend package is in
+[`apps/cao-shelf/shelf-core/`](../../../../../apps/cao-shelf/shelf-core/README.md). This
+document is the full reference: install, configure, use, troubleshoot and remove.
+
+## Requirements
+
+1. Install CAO and Hermes on the same computer.
+2. Start `cao-server` on `http://127.0.0.1:9889`. Leave authentication off (the default).
+3. Keep this repository checkout. Do not copy only the plugin folder. The plugin loads the
+   shared backend package from the sibling folder `shelf-core/`.
+4. Use macOS or Linux. CAO needs tmux or herdr.
+
+## Architecture
+
+The plugin has two halves: a Python backend (`dashboard/plugin_api.py`) and a page
+(`desktop/plugin.js`). The Hermes server mounts the Python routes at
+`/api/plugins/cao-shelf/`.
+
+```
+ Hermes desktop app
+   │
+   └── plugin.js (page, plain JavaScript)
+          │
+          └── fetch /api/plugins/cao-shelf/* ──► Hermes server
+                                                    │
+                                                    │  auth_middleware checks session token
+                                                    │
+                                                    └──► plugin_api.py (FastAPI routes)
+                                                              │
+                                                              └── cao_shelf package ──► cao-server
+                                                                  (shelf-core)          (127.0.0.1:9889)
+```
+
+**One action end to end (Answer):**
+
+1. The user clicks **Answer** on a card and types a response.
+2. The page sends `POST /api/plugins/cao-shelf/terminals/{id}/answer` through `fetch`.
+3. The Hermes server's `auth_middleware` checks the session token. Without a valid token,
+   it answers 401.
+4. The plugin route checks that the body is JSON, is `application/json`, and is at most
+   64 KiB.
+5. The `cao_shelf.actions` module re-reads the terminal and its full output from CAO to
+   confirm the prompt has not changed.
+6. If the prompt matches, it sends `POST /terminals/{id}/input` to `cao-server`.
+7. The response flows back through Hermes to the page.
+
+**Polling cadence.** The page requests the shelf every 5 seconds. If no request arrives
+for 30 seconds, the plugin stops its requests to CAO.
+
+This version does not have remote control (no chat forwarding to a conductor).
+
+## Security model
+
+**Authentication.** The plugin routes do not check a password or signature themselves.
+The Hermes server checks every path under `/api/` with its `auth_middleware`. A request
+without the Hermes session token, or without a Hermes sign-in, gets 401.
+
+**Body checks.** The plugin routes refuse a body that is not JSON (415), not sent as
+`application/json`, or larger than 64 KiB (413).
+
+**Loopback only.** The backend talks only to CAO on `127.0.0.1`, `localhost` or `::1`.
+
+**The steering module is the only writer.** `cao_shelf.actions` is the only module that
+writes to CAO. Every write re-reads CAO first.
+
+**One runtime per data directory.** Hermes runs another profile's plugins in that profile's
+host. The runtime is keyed by the data directory, so each profile keeps its own
+configuration, history and CAO address.
+
+## Install
+
+Do these steps from the root of this repository.
+
+> **Moved.** Before PR #1698 the plugin was in `examples/ui/apps/cao-shelf/hermes`. A
+> link to that path breaks when you pull. Re-point both links and reload:
+>
+> ```bash
+> ln -sfn "$PWD/apps/cao-shelf/hermes" ~/.hermes/plugins/cao-shelf
+> ln -sfn "$PWD/apps/cao-shelf/hermes/desktop/plugin.js" ~/.hermes/desktop-plugins/cao-shelf/plugin.js
+> ```
+
+1. Link the plugin folder:
+
+   ```bash
+   ln -sfn "$PWD/apps/cao-shelf/hermes" ~/.hermes/plugins/cao-shelf
+   ```
+
+2. Make the desktop plugin folder:
+
+   ```bash
+   mkdir -p ~/.hermes/desktop-plugins/cao-shelf
+   ```
+
+3. Link the page file. The file name must stay `plugin.js`. The folder name must stay
+   `cao-shelf`.
+
+   ```bash
+   ln -sfn "$PWD/apps/cao-shelf/hermes/desktop/plugin.js" ~/.hermes/desktop-plugins/cao-shelf/plugin.js
+   ```
+
+4. Enable the Python half:
+
+   ```bash
+   hermes plugins enable cao-shelf
+   ```
+
+5. Open the Hermes desktop app.
+6. Run **Reload desktop plugins**. Open the command palette (⌘K on macOS, Ctrl+K on
+   Linux), then choose that command.
+7. Open **CAO Shelf** in the sidebar.
+
+Hermes loads the Python routes at the first request. You do not restart the messaging
+gateway for this plugin.
+
+The plugin has two halves, and each has its own switch:
+
+- The page (`plugin.js`). Hermes turns it on when it finds the file in step 6. Its switch
+  is in **Settings → Capabilities → Plugins**.
+- The routes (`dashboard/plugin_api.py`). The command in step 4 turns them on. It adds
+  `cao-shelf` to `plugins.enabled`.
+
+If only the page is on, Hermes does not import the Python, and the page cannot read CAO.
+
+## Configuration
+
+The page has a Settings panel at its foot. Settings are stored in
+`plugin-data/cao-shelf/config.json` under the Hermes home (default
+`~/.hermes/plugin-data/cao-shelf/config.json`):
+
+| Setting | Default | Range | Meaning |
+|---|---|---|---|
+| `cao_url` | `http://127.0.0.1:9889` | `http://` and loopback host | Where CAO is. |
+| `poll_seconds` | 5 | 3 to 60 | How often the backend reads CAO and the page requests the shelf. |
+| `warm_hours` | 1 | 0.25 to 24 | Idle under this is "warm". |
+| `stale_hours` | 48 | 2 to 720 | Idle at or above this is Stale. |
+| `persist_history` | true | on or off | Keep the closed-helper ledger. |
+
+To change `persist_history` without the page, use
+`PUT /api/plugins/cao-shelf/config` with `{"persist_history": false}`.
+
+## Guided tour of the page
+
+### Read the page
+
+1. Read the line under the title. If CAO answers, it shows the CAO address and version.
+   If CAO does not answer, it says CAO is unreachable.
+   - CAO down and no earlier read: the page says **CAO is not reachable**. It does not
+     say there are no sessions.
+   - CAO down and an earlier read: the page shows that read and says so.
+   - In both cases, **Start**, **Ask**, **Answer** and **Stop** are off until CAO answers.
+2. Read the count line. It gives the number of sessions in each tier.
+3. Read the cards. Each card is one session. The first row is the conductor. The chips are
+   the helpers. A card shows five chips. If there are more, the last says **+N more**.
+4. Click **Show stale** to see Stale sessions. They stay hidden until you click.
+
+A card with the badge **no conductor** has no conductor. **Ask** is not on that card.
+
+### Ask the conductor
+
+1. Find the session card.
+2. Type the message in **Ask the conductor**.
+3. Click **Ask**.
+
+| CAO result | The page shows |
+|---|---|
+| `delivered` | delivered |
+| `pending` | queued until the conductor is idle |
+| `failed` | failed |
+| `unknown` | not confirmed |
+
+If the conductor changed after the page was drawn, nothing is sent.
+
+### Answer a waiting terminal
+
+Do this only when a terminal status is `waiting_user_answer`.
+
+1. Read the question on the card (the last non-empty line). Click **Last N lines** to
+   see the lines before it.
+2. Answer:
+   - Click a suggested answer (**Approve** or **Deny**). The page sends it at once.
+   - Or type an answer, then click **Answer**.
+
+The page reads the question again every 10 seconds and each time the terminal changes. If
+the question changes after you typed, the page clears your answer and tells you.
+
+The plugin reads the terminal again before it sends, and sends only to the question the
+page showed:
+- Not waiting: nothing sent.
+- Different question: nothing sent. The page reads the new question.
+- Answered in the last 30 seconds: nothing sent.
+- No readable text: no way to answer until one is available.
+
+### Start a session
+
+1. Click **Start session**.
+2. Select a profile.
+3. Type the full path of the working directory.
+4. Type a session name (optional; CAO chooses if empty).
+5. Type a first message (optional).
+6. Click **Start**.
+
+Nothing is sent before you click **Start**. If the start fails, click **Start** again in
+the same dialog (same request, not a second session).
+
+### Stop a session
+
+A stop removes the session in CAO. You cannot undo it.
+
+1. On the card, click **Stop…**.
+2. Read the dialog. It names the session and each terminal that will stop.
+3. If it says the session is working, read that warning. Select **I understand this throws
+   away work in progress**. **Stop session** stays off until you do.
+4. Click **Cancel** to send nothing, or **Stop session** to stop.
+
+The plugin reads the session again before the stop. If it changed, nothing is stopped.
+
+## Where the plugin keeps its data
+
+The plugin writes to `plugin-data/cao-shelf` under the Hermes home. For the default
+profile, that is `~/.hermes/plugin-data/cao-shelf`:
+
+- `config.json`: settings (CAO address, thresholds, persist_history).
+- `ledger.json`: closed-helper history. It holds session names, terminal ids, counts and
+  times. It holds no message text. It is on by default.
+
+## Troubleshooting
+
+| You see | Cause and fix |
+|---|---|
+| "CAO is not reachable" and no sessions | Start `cao-server` or fix `cao_url` in Settings. |
+| CAO down with an earlier read | The page shows the old read and says so. It recovers when CAO returns. |
+| Start, Ask, Answer, Stop are off | CAO is not answering. Start it or wait for it to return. |
+| "forbidden_host" after changing the address | `cao_url` must be `http://` and loopback only. |
+| "<name> is no longer waiting" | The terminal left `waiting_user_answer`. Nothing sent. |
+| "<name> asks something new" | The prompt changed. Read the new question and answer again. |
+| "answered moments ago" | Same prompt answered in last 30 s. Wait and try again. |
+| "This session changed, reload" | The conductor or terminals changed. Reload. |
+| Session name refused | Names must match `[A-Za-z0-9][A-Za-z0-9_-]{0,58}`. |
+| 401 on every request | Sign in to Hermes. The plugin routes require a session token. |
+| Page shows but cannot read CAO | Run `hermes plugins enable cao-shelf` (step 4 of install). |
+
+## Remove the plugin
+
+1. Disable the plugin:
+
+   ```bash
+   hermes plugins disable cao-shelf
+   ```
+
+2. Remove the two links. Do not remove the files in this repository.
+
+   ```bash
+   rm ~/.hermes/plugins/cao-shelf
+   rm ~/.hermes/desktop-plugins/cao-shelf/plugin.js
+   ```
+
+3. If you also want to remove settings and history, remove the data folder:
+
+   ```bash
+   rm -r ~/.hermes/plugin-data/cao-shelf
+   ```
