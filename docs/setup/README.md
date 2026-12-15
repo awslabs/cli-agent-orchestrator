@@ -11,9 +11,10 @@ A guide covers setup only. For what a feature is and how it behaves, it links th
 doc.
 
 - **Writing a guide?** Start from the [template](TEMPLATE.md), and add a row below.
-- **In the CLI?** Run `cao setup list` to list the guides shipped in this folder with
-  your installed CAO build, then `cao setup show <feature>` to read one. These commands
-  print only; they change nothing.
+- **In the CLI?** Use `cao setup list` and `cao setup show <feature>` for the guides
+  shipped from this folder. Read `ephemeral-agents` and `remote-ec2` from their repository
+  links below. Run `cao setup show snippets` to read the shared steps in the CLI.
+  These commands are read-only.
 - **Steps every guide shares** (back up settings, find the server's Python, check an add-on is
   in uv's receipt, restart and wait for health, reconnect MCP) are on one page:
   [Shared setup snippets](snippets.md).
