@@ -76,7 +76,8 @@ A single CAO server uses one backend at a time.
 
 ## 1. Back up
 
-On the server host, use an absolute CAO home path that does not exist yet.
+On the server host, choose a new CAO home using the physical absolute path
+of its parent (`pwd -P`).
 The first config probe can create this directory, so get the user's OK before
 running it. Use the agreed home and port in every CAO command in the guide,
 including its server startup. Confirm the path before running
@@ -87,9 +88,14 @@ export CAO_HOME_DIR='<absolute path to new dedicated CAO home>'
 export CAO_API_HOST=127.0.0.1
 export CAO_API_PORT='<unused loopback port>'
 check_new_cao_home() {
-  local settings
+  local canonical settings
   if [ -e "$CAO_HOME_DIR" ] || [ -L "$CAO_HOME_DIR" ]; then
     printf '%s\n' 'Stop: the dedicated CAO home path already exists.'
+    return 1
+  fi
+  if ! canonical="$(python3 -c 'import pathlib, sys; print(pathlib.Path(sys.argv[1]).resolve())' "$CAO_HOME_DIR")" ||
+     [ "$canonical" != "$CAO_HOME_DIR" ]; then
+    printf '%s\n' 'Stop: use the physical absolute path for the dedicated CAO home.'
     return 1
   fi
   if ! settings="$(cao config path)" || [ "$settings" != "$CAO_HOME_DIR/settings.json" ]; then
