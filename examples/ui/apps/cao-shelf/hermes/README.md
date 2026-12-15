@@ -14,7 +14,7 @@ This document is the full reference: install, configure, use, troubleshoot and r
 ## Requirements
 
 1. Install CAO and Hermes on the same computer.
-2. Start `cao-server` on `http://127.0.0.1:9889`. Leave authentication off (the default).
+2. Start `cao-server` on `http://127.0.0.1:9889`. Leave CAO authentication off. Off is the CAO default.
 3. Keep this repository checkout. Do not copy only the plugin folder. The plugin loads the
    shared backend package from the sibling folder `shelf-core/`.
 4. Use macOS or Linux. CAO needs tmux or herdr.
@@ -81,8 +81,8 @@ configuration, history and CAO address.
 
 Do these steps from the root of this repository.
 
-Before the move in #1698 the plugin was in `examples/ui/apps/cao-shelf/hermes`. If your
-links still point there, re-point them and reload:
+Before the move to `apps/cao-shelf/hermes` the plugin was in `examples/ui/apps/cao-shelf/hermes`. A
+link to that path breaks when you pull. Re-point both links and reload:
 
 ```bash
 ln -sfn "$PWD/apps/cao-shelf/hermes" ~/.hermes/plugins/cao-shelf
@@ -187,8 +187,8 @@ Use the `PUT /api/plugins/cao-shelf/config` route above.
    - CAO down and no earlier read: the page says **CAO is not reachable**. It does not
      say there are no sessions.
    - CAO down and an earlier read: the page shows that read and says so.
-   - In both cases, **Start**, **Ask**, **Answer** and **Stop** are off until CAO answers.
-2. Read the count line. It gives the number of sessions in each tier.
+   - In both cases, **Start**, **Ask**, **Answer** and **Stop** are off until CAO answers again.
+2. Read the count line. It gives the number of sessions in each tier: Needs you, Live, Parked and Stale.
 3. Read the cards. Each card is one session. The first row is the conductor. The chips are
    the helpers. A card shows five chips. If there are more, the last says **+N more**.
 4. Click **Show stale** to see Stale sessions. They stay hidden until you click.
@@ -208,7 +208,7 @@ A card with the badge **no conductor** has no conductor. **Ask** is not on that 
 | `failed` | failed |
 | `unknown` | not confirmed |
 
-If the conductor changed after the page was drawn, nothing is sent.
+If the conductor changed after the page was drawn, nothing is sent. The page tells you to reload.
 
 ### Answer a waiting terminal
 
@@ -217,7 +217,7 @@ Do this only when a terminal status is `waiting_user_answer`.
 1. Read the question on the card (the last non-empty line). Click **Last N lines** to
    see the lines before it.
 2. Answer:
-   - Click a suggested answer (**Approve** or **Deny**). The page sends it at once.
+   - Click a suggested answer (**Approve** or **Deny**). The page sends it at once. There is no second click.
    - Or type an answer, then click **Answer**.
 
 The page reads the question again every 10 seconds and each time the terminal changes. If
@@ -226,7 +226,7 @@ the question changes after you typed, the page clears your answer and tells you.
 The plugin reads the terminal again before it sends, and sends only to the question the
 page showed:
 - Not waiting: nothing sent.
-- Different question: nothing sent. The page reads the new question.
+- Different question: nothing sent. The page reads the new question and clears your typed answer.
 - Answered in the last 30 seconds: nothing sent.
 - No readable text: no way to answer until one is available.
 

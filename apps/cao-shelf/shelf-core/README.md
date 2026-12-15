@@ -43,7 +43,7 @@ proxy signature on every request except `GET /health`; the Hermes host relies on
 Hermes server's `auth_middleware`. The check runs before the route. The request body
 must be at most 64 KiB.
 
-The package uses only the Python standard library (3.11 or newer).
+The package uses only the Python standard library (3.11 or newer). Nothing in it needs installing.
 
 ## Modules
 
@@ -58,7 +58,7 @@ The package uses only the Python standard library (3.11 or newer).
 | `cao_shelf/http.py` | HTTP layer: `ThreadingHTTPServer` on loopback, the routes of the API contract, logging. |
 | `cao_shelf/auth.py` | Proxy-signature verification: v1 and v2 (with a nonce cache). Both are required. |
 | `cao_shelf/config.py` | Settings in `data/config.json` (mode 0600) and the atomic file writer. |
-| `cao_shelf/ledger.py` | On-disk ledger of closed helpers in `data/ledger.json`. Ids, counts and times only. |
+| `cao_shelf/ledger.py` | On-disk ledger of closed helpers in `data/ledger.json` (mode 0600). The header holds the CAO address; a ledger of another address is renamed aside. Ids, counts and times only. |
 | `cao_shelf/prompts.py` | Prompt tail cleaning and the recognised yes/no shapes (`mock_cli` provider only). |
 | `cao_shelf/text.py` | Removes bidi, zero-width and C1 control characters. |
 | `cao_shelf/gateway.py` | Calls to the Kiro Crew gateway for relay chats. Loopback only. |
@@ -143,7 +143,7 @@ socket use an in-process fake CAO (`tests/cao_shelf_support.py`).
 * A failed Start returns `cao_error` with `detail.cao_status` and a fixed message. CAO's text
   is never copied.
 * `GET /health` of CAO is read at start, after an outage and every 5 minutes (not every
-  minute).
+  minute): the design budget of about 2.75 requests per tick leaves no room for it.
 * Closed-helper history is read four sessions per tick. `history_total` stays `null` until
   every session was read once.
 * `GET /api/status` reports `cao_error` as the error code string or `null`.

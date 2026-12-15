@@ -20,7 +20,7 @@ or later; on Node 20 it refuses and asks for a newer Node.
 | Regenerate `src/types.ts` from `../../shelf-core/schemas/*.json` (every response body has a schema; no hand-typed shapes in `src/api.ts`) | `npm run gen:types` (`test/types.test.ts` fails on drift) |
 | Build the committed bundle `bundle/index.mjs` | `npm run build` |
 | Bundle guards (no HTML sinks, no direct fetch, no status "running", under 120 KB) | `npm run check:bundle` |
-| All the page's checks | `npm run check` |
+| All the page's checks (rebuilds `bundle/` but does not compare it with the committed one) | `npm run check` |
 | The committed bundle matches its sources | `make bundle-drift` from `..`; `make check` includes it |
 
 The done-check is what CI runs: `npm ci && npm run check` (type check, lint, the tests with
@@ -73,6 +73,7 @@ the dashboard chrome and the exact host look are only on the real host.
 * Colours come from host tokens only: `src/styles.ts` reads an allowlisted set of
   `var(--x)` with no fallback value, defines no variables, has no dark-mode branch and no
   colour literal. `test/styles.test.ts` and `test/kit-imports.test.ts` enforce it. Dark
-  mode is whatever the host paints. No inline `style` props.
+  mode is whatever the host paints. No inline `style` props (the `no-restricted-syntax` rule
+  in `eslint.config.js`).
 * Session-level wording follows PROPOSAL 4.3: idle age, never "running"; "last message N
   ago" for closed helpers; "waiting on helper" instead of "handoff".

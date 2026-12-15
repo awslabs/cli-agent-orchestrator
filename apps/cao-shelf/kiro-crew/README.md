@@ -51,12 +51,14 @@ make lint-sh           # shellcheck of install.sh
 make build-ui          # build ui/bundle/index.mjs
 ```
 
-These targets need `ruff`, `black`, `isort`, `pytest` and `pytest-cov` (and `jsonschema` for
-the contract tests) importable by `PY` (default `python3`). Run
+These targets need `ruff`, `black`, `isort`, `pytest` and `pytest-cov` (for the coverage
+floor; and `jsonschema` for the contract tests) importable by `PY` (default `python3`). Run
 `make check PY=/path/to/venv/bin/python` for a venv. The CAO repository's dev environment
-(`uv sync --dev` at the root, then `PY=../../../.venv/bin/python`) has all of them.
+(`uv sync --dev` at the root, then `PY=../../../.venv/bin/python`) has all of them. The CAO
+repository's CI runs the same tools through `uv run`.
 
-Check the Markdown links from the repository root:
+Check the Markdown links with CAO's validator, which also runs in CI. Run from the repository
+root. It prints nothing when every relative link and heading fragment resolves:
 
 ```bash
 uv run python scripts/validate_markdown_links.py
