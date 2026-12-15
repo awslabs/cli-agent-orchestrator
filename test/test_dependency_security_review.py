@@ -4,6 +4,7 @@ entries, and a fail-closed top level. Reuses the fixtures of test_dependency_sec
 from __future__ import annotations
 
 import json
+import os
 import shutil
 from datetime import date
 from pathlib import Path
@@ -643,7 +644,13 @@ def test_an_external_missing_from_its_record_packages_fails(tmp_path):
 def test_the_kiro_page_ships_its_externals_runtime_dependencies():
     record = ROOT / "apps/cao-shelf/kiro-crew/ui/.shipped/bundled-packages.kiro-crew-page.json"
     if not record.exists():
-        pytest.skip("the Kiro Crew page was not built (CI's Dependency Security job builds it)")
+        reason = (
+            "the Kiro Crew page was not built (npm run build in apps/cao-shelf/kiro-crew/ui); "
+            "the CAO Shelf apps CI job builds it and runs this test"
+        )
+        if os.environ.get("CAO_SHELF_NO_SKIPS") == "1":
+            pytest.fail(reason)
+        pytest.skip(reason)
     names = {name for name, _ in audit.load_bundled_packages(record.parents[1])}
     assert {"react", "react-dom", "scheduler", "loose-envify"} <= names
 

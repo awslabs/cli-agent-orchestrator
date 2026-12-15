@@ -362,8 +362,9 @@ jobs:
 
   # The CAO Shelf apps (apps/cao-shelf/): the shared shelf-core package, the Kiro Crew App (page,
   # installer, manifest) and the Hermes plugin routes, plus the Kiro Crew example's rig
-  # (examples/ui/apps/cao-shelf/kiro-crew/). Each suite has its own coverage floor, about two
-  # points under what it measures today; `-o addopts=` drops the repo-wide `--cov=src`, so the
+  # (examples/ui/apps/cao-shelf/kiro-crew/). The shelf-core, Hermes route and page suites have
+  # coverage floors, about two points under what they measure today; the App and rig tests have
+  # none. `-o addopts=` drops the repo-wide `--cov=src`, so the
   # figures are the app's own. Every tool gets its config file explicitly (pytest -c, mypy
   # --config-file, black --config, isort --settings-path), so a nearer unowned pytest.ini,
   # mypy.ini or pyproject.toml cannot replace the owned ones.
@@ -488,6 +489,14 @@ jobs:
           git diff --exit-code -- bundle/
           npm run check:bundle
         working-directory: apps/cao-shelf/kiro-crew/ui
+
+      # The build above wrote the page's record for the dependency gate; its externals must bring
+      # their locked runtime dependencies. Unit Tests never builds the page, so that test skips
+      # there; here CAO_SHELF_NO_SKIPS turns the skip into a failure.
+      - name: The page's shipped set includes its externals' dependencies
+        run: uv run pytest -c pyproject.toml test/test_dependency_security_review.py -k kiro_page_ships -o addopts= -p no:cacheprovider -rs
+        env:
+          CAO_SHELF_NO_SKIPS: "1"
 
       # pyproject.toml supports 3.11, and Unit Tests does not run these suites, so they run again
       # on 3.11 in a separate environment (the steps above keep the 3.12 one). No floors: the

@@ -787,7 +787,7 @@ The App was run end to end on an isolated Kiro Crew 0.12.2 and a scratch `cao-se
 example: [Verified behaviour and limits](../../../examples/ui/apps/cao-shelf/kiro-crew/README.md#verified-behaviour-and-limits).
 
 CAO's CI runs this App's checks (the "CAO Shelf apps" job) on every change under `apps/cao-shelf/`
-and `examples/ui/apps/cao-shelf/`: the shared package's and the App's tests with coverage floors,
+and `examples/ui/apps/cao-shelf/`: the shared package's tests with a coverage floor, the App's tests,
 `mypy --strict`, the example's rig, shellcheck, the page's lint and tests with their floors, and a
 rebuild that must match the committed bundle. It does not run the real stack. `make check` in this
 folder runs the same App checks with the same floors; the job also runs the Hermes plugin's tests

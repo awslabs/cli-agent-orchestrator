@@ -57,6 +57,7 @@ EXPECTED_PATHS = {
     "/apps/cao-shelf/kiro-crew/ui/package.json",
     "/apps/cao-shelf/kiro-crew/ui/tsconfig.json",
     "/apps/cao-shelf/kiro-crew/ui/scripts/",
+    "/apps/cao-shelf/shelf-core/scripts/",
     "/apps/cao-shelf/kiro-crew/ui/vite.config.ts",
     "/examples/ui/apps/cao-shelf/kiro-crew/e2e/pytest.ini",
     "/apps/cao-shelf/shelf-core/cao_shelf/auth.py",

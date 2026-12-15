@@ -24,7 +24,9 @@ The done-check is what CI runs: `npm ci && npm run check` (type check, lint, the
   `ui.entry = "bundle/index.mjs"`.
 * The host provides `react`, `react-dom`, `react/jsx-runtime`, `@kirocrew/app-sdk`,
   `@kirocrew/app-sdk/ui`, `lucide-react` and `@tanstack/react-query` through its import map; they are
-  Vite externals and are never installed for the build. `src/sdk.d.ts` declares the SDK pieces used:
+  Vite externals, so none of them is in the bundle. `react` and `react-dom` are installed (as
+  devDependencies) for the build, the tests and the dependency gate's record; the other three are
+  not installed (`hostProvided` in `vite.config.ts`). `src/sdk.d.ts` declares the SDK pieces used:
   `useAppApi`, `useAppInfo`, `useNavBadge` and `useChatLauncher` from `@kirocrew/app-sdk`, and from the
   host's App Kit (`@kirocrew/app-sdk/ui`) `Badge`, `Btn`, `Card`, `CardTitle`, `EmptyState`,
   `ErrorNotice`, `Input`, `Modal`, `PageHeader`, `Skeleton` and `Toggle`, which may be imported by name,

@@ -111,4 +111,4 @@ the `useNotify` hook against the real host, and peers (real CAO refuses a termin
 | [design/](design/), [docs/screens/](docs/screens/) | Visual mock, concept text and screenshots |
 | `e2e/rig/` | The dev server, fake CAO, mock model, isolated-harness scripts and their tests |
 | `e2e/tests/` | The Playwright journeys |
-| [The App](../../../../../apps/cao-shelf/kiro-crew/README.md) | `apps/cao-shelf/kiro-crew/`, and the shared package in [`apps/cao-shelf/shelf-core/`](../../../../../apps/cao-shelf/kiro-crew/../shelf-core/README.md) |
+| [The App](../../../../../apps/cao-shelf/kiro-crew/README.md) | `apps/cao-shelf/kiro-crew/`, and the shared package in [`apps/cao-shelf/shelf-core/`](../../../../../apps/cao-shelf/shelf-core/README.md) |
