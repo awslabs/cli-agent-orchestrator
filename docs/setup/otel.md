@@ -40,7 +40,8 @@ also reject a bad header while CAO continues serving requests.
 1. Stop at the first failed check and report it.
 2. Ask for the user's OK before reinstalling the tool, changing launch settings,
    starting the collector, restarting the server, dispatching a test message,
-   or undoing changes (steps 3, 4, 5, 6, 7 and 9).
+   or undoing changes (steps 3, 4, 5, 6, 7 and 9). Include any provider charges
+   in the OK for step 7.
 3. Hand steps 5, 8 and the collector portion of step 9 to the user. Any backend
    credentials or private package source configuration are also the user's.
 4. Report environment variable names only. Never print or copy header values,
@@ -168,7 +169,7 @@ fi
 
 **What you should see:** `loopback OTLP/HTTP launch settings ready`, or the
 operator's confirmation of the same checks for the service. The interval above
-is in milliseconds. It shortens the wait for the smoke test.
+is in milliseconds. The SDK normally exports metrics every 60 seconds.
 
 ## 5. Start the local Collector
 
@@ -198,20 +199,23 @@ service:
 ```
 
 ```bash
+lsof -nP -iTCP:4317 -iTCP:4318 -sTCP:LISTEN
 otelcol validate --config ./otel-config.yaml
 otelcol --config ./otel-config.yaml
 ```
 
-**What you should see:** validation exits 0. The foreground process stays up
-and logs the gRPC listener on `127.0.0.1:4317` and HTTP on `127.0.0.1:4318`.
+**What you should see:** `lsof` lists no listeners for the two ports. If it lists
+one, stop before running the Collector. Validation exits 0. The foreground
+process stays up and logs the gRPC listener on `127.0.0.1:4317` and HTTP on `127.0.0.1:4318`.
 Leave that terminal open for step 8.
 
 ## 6. Restart the server
 
 Use [Restart the server and wait for `/health`](snippets.md#restart-the-server-and-wait-for-health)
 with the environment from step 4. Use the same server, address and interpreter
-identified in step 2. Find the startup line in the server's INFO log. This setup
-uses the CLI for the test dispatch. If the restart disconnected your MCP client,
+identified in step 2. The server prints `Server logs: <path>` at launch. Look
+for the startup line there because INFO messages go to the log file. If the
+restart disconnected your MCP client,
 follow [Reconnect your MCP connection](snippets.md#reconnect-your-mcp-connection)
 and look for `send_message` in its tool list.
 
@@ -298,6 +302,16 @@ already seen in the console cannot be recalled.
 | Message delivered, server answers, collector has neither signal | Endpoint or transport mismatch | Match gRPC to port `4317` or HTTP/protobuf to `4318`. Check both per-signal overrides and the exporter log. gRPC aimed at HTTP can report `StatusCode.UNAVAILABLE` |
 | Span appears without the counter | Metrics exporter stayed off, or the first metric export has yet to run | Check the startup line's metrics field and the metrics endpoint and protocol, then wait for the next export |
 | External backend reports 401 or 403 | Header missing or rejected | Have the backend operator verify the header privately and inspect ingest logs |
+
+With gRPC aimed at an HTTP/1 listener, the SDK reported the following in the
+loopback rehearsal. The endpoint, retry delay, and connection details vary.
+The messages help identify a protocol mismatch when the caller still receives
+the dispatch.
+
+```text
+Transient error StatusCode.UNAVAILABLE encountered while exporting traces to <endpoint>, retrying in <seconds>s. Error details: <details>
+Failed to export traces to <endpoint>, error code: StatusCode.UNAVAILABLE, error details: <details>
+```
 
 ## FAQ
 
