@@ -191,6 +191,7 @@ Use the `PUT /api/plugins/cao-shelf/config` route above.
 2. Read the count line. It gives the number of sessions in each tier: Needs you, Live, Parked and Stale.
 3. Read the cards. Each card is one session. The first row is the conductor. The chips are
    the helpers. A card shows five chips. If there are more, the last says **+N more**.
+   Hold the pointer on it to see the other helpers and their status.
 4. Click **Show stale** to see Stale sessions. They stay hidden until you click.
 
 A card with the badge **no conductor** has no conductor. **Ask** is not on that card.
