@@ -89,9 +89,8 @@ for step 9.
 **Find the Python interpreter the running `cao-server` really uses**, and check the `cao` on
 your `PATH` is that server's own CLI: follow
 [Find the server's Python](setup/snippets.md#find-the-servers-python). Every later check runs
-in that `"$CAO_PY"`. Keep its `ps` line for step 6, and find out how the server is started
-(step 6 restarts it the same way). If no server was running, tell the user the path is a guess
-until step 6 confirms it.
+in that `"$CAO_PY"`. Have the operator verify the listener and original launch plan locally and report only the result.
+If the port is idle, the interpreter stays unconfirmed until step 6.
 
 **Check the build has the decision platform.** The version number can't tell you, so probe the
 commands this runbook uses:
@@ -303,11 +302,10 @@ its key.
 
 ## 6. Restart the server and reconnect your MCP
 
-`cao-server` only looks for deciders when it starts. Get the user's OK, then follow
-[Restart the server and wait for `/health`](setup/snippets.md#restart-the-server-and-wait-for-health),
-restarting it the way step 2 found it running. If step 2 printed a `ps` line, the new line
-must match it. Otherwise, follow the snippet's no-server check against `"$CAO_PY"` to confirm
-the server runs the Python you installed into. Then check the server loaded the decider:
+`cao-server` only looks for deciders when it starts. Follow the approved plan in
+[Restart the server and wait for `/health`](setup/snippets.md#restart-the-server-and-wait-for-health).
+Have the operator confirm the listener matches the original launch plan locally and report only the result.
+Then check the server loaded the decider:
 
 ```bash
 "$(dirname "$CAO_PY")/cao" decisions status | "$CAO_PY" -c "import json,sys; print([d['name'] for d in json.load(sys.stdin)['installed_deciders']])"
@@ -428,7 +426,7 @@ Each of these writes settings or restarts the server, so get the user's OK.
 - uninstall the package: run pattern A again without the decider's `--with`, or
   `uv pip uninstall --python "$CAO_PY" cao-decider-jev` for pattern B.
 
-Delete the `settings.json.bak.*` files once the user no longer needs them.
+Once rollback is ruled out, [delete only the captured backup path](setup/snippets.md#back-up-settingsjson) with the user's OK.
 
 ## Symptom → fix
 

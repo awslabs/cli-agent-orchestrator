@@ -322,20 +322,19 @@ agreement or the verified absolute executable paths and versions.
 
 ## 8. Install the `code_supervisor` profile for that provider
 
-Before any write, follow the source check in
-[provider step 5](providers.md#5-launch-under-cao). Use `cao profile list` as a hint
-and verify the source locally. An empty `agent-store/code_supervisor/` can show
-`local` even when the name resolves elsewhere. This hash and Undo procedure requires
-the flat `agent-store/code_supervisor.md` after install.
+Before any write, follow the source check in [provider step 5](providers.md#5-launch-under-cao).
+The operator confirms the default context directory and matching profile name and stem there.
+Get the user's OK for any reviewed copy, backups and install before making those writes.
 
 - For a verified flat profile in the enabled local store, set
   `PROFILE_TARGET=code_supervisor` for a name install.
 - For every other source, set `PROFILE_TARGET` to the absolute path of a reviewed
-  private copy named `code_supervisor.md` for an explicit file import.
+  private copy named `code_supervisor.md` for an explicit file import. With the user's OK,
+  delete only that copy when finished.
 
-If the source or required copy is unavailable, stop. For every provider, use the linked backup and post-install
-hash procedure. With the user's OK, run its backup block before installing into the
-verified CAO home. Use a private folder the user chooses and record which files were absent.
+If the source or required copy is unavailable, stop. For every provider, use the linked backup
+and post-install hash procedure and run its backup block before installing into the verified CAO home.
+Use a private folder the user chooses and record which files were absent.
 For Kiro, the procedure also covers its agent file.
 Keep the file contents private and retain the backup and hashes for step 12.
 

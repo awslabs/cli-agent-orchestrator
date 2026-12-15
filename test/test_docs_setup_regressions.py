@@ -78,23 +78,41 @@ def test_kiro_directory_override_check_precedes_backup() -> None:
 def test_option_a_keeps_provider_check_operator_local() -> None:
     guide = (SETUP / "install.md").read_text()
     option_a = guide.split("**A. In a terminal", 1)[1].split("**B. In the background", 1)[0]
-    server_check = guide.split("## 7. Check", 1)[1].split("## 8.", 1)[0]
+    server_check = guide.split("## 7. Check", 1)[1].split("## 8.", 1)[0].partition("\n")[2]
     assert "$PATH" not in option_a
     assert "${PATH}" not in option_a
     normalized_check = " ".join(server_check.split())
     assert "use the `command -v` result" not in normalized_check
     assert "use the `PATH` value the user recorded" not in normalized_check
-    handoff_start = server_check.index("**What you should see**, for `claude_code`:")
-    handoff = server_check[handoff_start:].split("\n\n- ", 1)[0]
-    assert " ".join(handoff.split()) == (
-        "**What you should see**, for `claude_code`: `claude: ok`. For the other providers, follow "
-        "the provider guide's [server and pane `PATH` check]"
-        "(providers.md#4-check-the-server-and-the-pane-find-the-same-cli), with the operator "
-        "running it locally in the server's launch environment and working directory. For "
-        "option B, use the context that started the background process. For option A, the user "
-        "runs the comparison from the terminal setup they used in step 6. Ask only for "
-        "agreement or the verified absolute executable paths and versions."
-    )
+    expected = """
+Follow [Find the server's Python](snippets.md#find-the-servers-python). Have the operator
+keep any process arguments local and compare the interpreter with this install.
+
+**What you should see:** the import succeeds, the last line prints the same path twice,
+and that path is step 4's path. Then the `cao` you'll type, and the server it talks to, are
+the same install.
+
+Now check the server's `PATH` finds the provider. For Claude Code the server answers that
+itself:
+
+```bash
+curl -sf "http://127.0.0.1:${CAO_API_PORT:-9889}/health" | python3 -c 'import json, sys; print("claude:", json.load(sys.stdin)["components"]["claude"])'
+```
+
+**What you should see**, for `claude_code`: `claude: ok`. For the other providers, follow the
+provider guide's [server and pane `PATH` check](providers.md#4-check-the-server-and-the-pane-find-the-same-cli),
+with the operator running it locally in the server's launch environment and working
+directory. For option B, use the context that started the background process. For option A,
+the user runs the comparison from the terminal setup they used in step 6. Ask only for
+agreement or the verified absolute executable paths and versions.
+
+- `claude: unavailable` while `command -v claude` works in your shell: the server was
+  started with another `PATH`. A launch would wait about two minutes and then fail with
+  `cao-server refused the launch (500): Failed to create session: Claude Code initialization timed out after 60s`.
+  With the user's OK, stop the server (only if you started it: option B's pid), start it
+  again from a shell where the CLI resolves, and rerun the checks in step 6 and this step.
+"""
+    assert normalized_check == " ".join(expected.split())
 
 
 def test_install_lead_ins_follow_prerequisites() -> None:

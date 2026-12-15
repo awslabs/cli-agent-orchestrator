@@ -129,9 +129,9 @@ and nothing is left to answer the first time.
 
 ## 4. Check the server and the pane find the same CLI
 
-> **User step.** The operator does both lookups locally. In the server's actual
-> launch environment and working directory, run the provider lookup, such as
-> `command -v codex`. For the pane lookup, run the Bash block below inside a
+> **User step.** In Bash, `type -t <cli>` must print `file` in both contexts, or stop and ask.
+> Use `command -v` in the server's launch environment and working directory.
+> For the pane lookup, run the Bash block below inside a
 > representative pane in the intended tmux session and working directory. It needs
 > `tmux` on PATH. If there is no representative pane, stop and ask before creating
 > one under the same launch conditions.
@@ -144,28 +144,16 @@ locally and record how to restore and reapply it. Keep any configuration values 
 (
 CLI='<claude | codex | kiro-cli>'
 command -v tmux >/dev/null || { echo "tmux is missing: stop and ask" >&2; exit 1; }
-if ! result="$(LC_ALL=C tmux list-sessions -F '#{session_id}' 2>&1)"; then
-  case "$result" in
-    "no server running on "*|"error connecting to "*"(No such file or directory)")
-      echo "no tmux server is running: stop and ask" >&2 ;;
-    *) echo "could not query tmux: stop and ask" >&2 ;;
-  esac
-  exit 1
-fi
 if [ -z "${TMUX_PANE:-}" ] ||
-   ! target="$(tmux display-message -p -t "$TMUX_PANE" '#{session_id}')"; then
+   ! default_command="$(tmux show-options -Av -t "$TMUX_PANE" default-command 2>/dev/null)"; then
   echo "run this inside a representative tmux pane: stop and ask" >&2
-  exit 1
-fi
-if ! default_command="$(tmux show-options -Av -t "$target" default-command)"; then
-  echo "could not query the tmux session: stop and ask" >&2
   exit 1
 fi
 if [ -n "$default_command" ]; then
   echo "default-command: set; stop and ask" >&2
   exit 1
 fi
-command -v -- "$CLI"
+[ "$(type -t -- "$CLI")" = file ] && command -v -- "$CLI" || { echo "provider CLI must resolve to a file: stop and ask" >&2; exit 1; }
 )
 ```
 
@@ -186,30 +174,27 @@ If you came from [install.md](install.md), use the source check, backup and hash
 below in its step 8. That guide installs between the backup and hash and handles launch
 in step 9.
 
-On its own, `cao install --provider` writes `<CAO home>/agent-context/code_supervisor.md`.
-It writes `<CAO home>/agent-store/code_supervisor.md` when importing a file with that
-name or recording a different `provider:` for later launches without `--provider`.
-
-Before any write, use `cao config path` to confirm the CAO home matches the server's
-home. The hash and Undo procedure below requires the flat
-`<CAO home>/agent-store/code_supervisor.md` after install.
+Before any write, use `cao config path` to confirm the CAO home matches the server's.
+The operator must confirm the effective context directory is `<CAO home>/agent-context`, including any `agents.dirs.cao_installed` override, or stop and ask.
+The hash and Undo require the flat `<CAO home>/agent-store/code_supervisor.md` after install.
 
 Run `cao profile list` and have the operator confirm which profile resolves. The
 `SOURCE` column is a hint. An empty `agent-store/code_supervisor/` can show as
 `local` even when the name resolves elsewhere.
+Confirm both the install file stem and the resolved profile name (from `cao profile show`) are `code_supervisor`, or stop and ask before writing.
+
+Get the user's OK for any reviewed copy, backups and install before making those writes.
 
 - For a verified flat `agent-store/code_supervisor.md` in the enabled local store, set
   `PROFILE_TARGET=code_supervisor` for a name install.
 - For every other source, review the intended profile and save a private copy named
   `code_supervisor.md`. Set `PROFILE_TARGET` to that copy's absolute path for an
-  explicit file import. The copy needs that filename even if the source is a
-  built-in profile or a nested `code_supervisor/agent.md`.
+  explicit file import. With the user's OK, delete only that copy when finished.
 
 If the operator cannot confirm the source or prepare the required copy, stop
 before making backups or installing.
-With the user's OK, check whether both target files exist and preserve copies in
-a safe local location they choose. Keep profile contents private.
-Record which were absent and use a new private backup folder; refuse an existing folder.
+Back up both target files that exist in a new private folder the user chooses.
+Record absent files and keep profile contents private.
 For Kiro, also record
 whether `~/.kiro/agents/code_supervisor.json` existed and back it up if it did. For Claude
 Code, capture only the key's prior state with [the settings procedure](#claude-settings-undo)
