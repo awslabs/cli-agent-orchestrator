@@ -13,6 +13,8 @@ Use the regular CLI when the server requires authentication.
 cao tui
 ```
 
+Select a command to check the server and load the pickers.
+
 | Where | Keys |
 | --- | --- |
 | Command list | **Up** and **Down** move through commands. **Enter** selects one. |

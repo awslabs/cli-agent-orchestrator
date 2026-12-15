@@ -248,12 +248,15 @@ loopback address.
 cao tui
 ```
 
-Press `q` in the command list to quit. On an agent-led run, use a terminal you own.
+Press `Enter` once in the command list to select the highlighted command and
+check the server indicator. Press `Left` to return to the command list, then
+`q` to quit. On an agent-led run, use a terminal you own.
 
-**What you should see** is the `cao-tui <version>` header and
-`server: ok (backend tmux)` for tmux, or the same line with your backend name.
-Check that the status and backend match the step 6 health JSON. After `q`, the
-shell prompt returns and the command exits 0.
+**What you should see** is the `cao-tui <version>` header with
+`server: not checked yet` at launch. After selecting the command, expect
+`server: ok (backend tmux)` for tmux, or the same line with your backend
+name. Check that the status and backend match the step 6 health JSON.
+After `q`, the shell prompt returns and the command exits 0.
 
 After each upgrade, run the binary check again. A source build with no Cargo
 on `PATH` can replace a working bundled binary with a wheel lacking it.
