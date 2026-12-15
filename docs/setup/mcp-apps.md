@@ -91,11 +91,10 @@ absent. The user keeps the original value in the private backup.
 Keep the original server launch settings, CAO install requirement, and add-ons
 for Undo. Record any file that was absent before setup.
 
-**What you should see** in the settings backup check is
-`settings.json at <path>: backup: <backup path>` or
-`no settings.json at <path>: nothing to back up`. For an existing host config,
-compare the backup with the original using `cmp -s` on those two paths and expect
-exit 0. For a separate host launcher, get the user's confirmation that its
+**What you should see** is the settings path and the backup or absence marker
+path described in the shared section. Keep the latter for Undo. For an existing
+host config, compare it with its private copy using `cmp -s` and expect exit 0.
+For a separate host launcher, get the user's confirmation that its
 original setting or absence is recorded, without sharing the value. If you
 cannot establish the paths, stop.
 
@@ -349,8 +348,9 @@ lowercases the value before checking for `1`, `true` or `yes`. A value such
 as `on` leaves the dedicated flag off. MCP Apps also enables AG-UI, so the
 dedicated flag is optional on the `apps` path. For a separate browser origin,
 add the exact origin to the server's comma-separated `CAO_CORS_ORIGINS`.
-Preserve any existing entries. With the user's OK, follow
-[Restart the server and wait for health](snippets.md#restart-the-server-and-wait-for-health).
+Preserve any existing entries. Follow
+[Restart the server and wait for health](snippets.md#restart-the-server-and-wait-for-health),
+showing the exact stop and start actions when asking for the user's OK.
 
 On trusted loopback with auth off, rerun the step 3 check for your chosen
 path. With auth on, have the user repeat the equivalent request.
@@ -411,9 +411,9 @@ uv tool install --force 'cli-agent-orchestrator[agui]==<installed version>'
 For a local tool install without other add-ons, use
 `uv tool install --force '<absolute checkout path>[agui]'`. For a different
 install type, follow the same receipt snippet's stop-and-ask rule, and use the
-install method the user confirms. Then
-[restart and wait for health](snippets.md#restart-the-server-and-wait-for-health)
-with the user's OK and recheck the live interpreter.
+install method the user confirms. Show the exact stop and start actions when
+asking for the user's OK to [restart and wait for health](snippets.md#restart-the-server-and-wait-for-health),
+then recheck the live interpreter.
 
 ```bash
 "$CAO_PY" -c 'from cli_agent_orchestrator.services.agui.run_plane import AG_UI_AVAILABLE; print(AG_UI_AVAILABLE); raise SystemExit(not AG_UI_AVAILABLE)'
@@ -473,9 +473,11 @@ the added entries. If you changed a separate host launcher, have the user
 restore its `CAO_MCP_APPS_ENABLED` setting from the private step 1 backup.
 If it was originally absent, remove it. Have the user confirm restoration
 without sharing the value and remove any host credential configuration they
-added. Restore the original server launch environment. Stop the server and
-[restore settings.json](snippets.md#back-up-settingsjson), then
-[restart and wait for health](snippets.md#restart-the-server-and-wait-for-health).
+added. Restore the original server launch environment. Follow the
+[shared restart plan](snippets.md#restart-the-server-and-wait-for-health) and get
+the user's approval for the exact stop and start actions before stopping the server.
+Follow [settings Undo](snippets.md#back-up-settingsjson) with the backup or marker
+path saved in step 1, then use the approved start action and check health.
 After restoring the host config and launcher, restart the host through the
 restored launcher if it changed. If only the host config changed, restart or
 reconnect the host.
