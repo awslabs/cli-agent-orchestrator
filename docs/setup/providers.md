@@ -134,31 +134,64 @@ That pane runs a login shell, which reads your shell's startup files again and c
 the `PATH` (tmux starts a login shell unless `default-command` is set). Both must find the
 same program.
 
-You need the `PATH` the server started with. If you started it from this shell, that's
-`$PATH`. If the user started it (a terminal, `launchd`, `systemd`), ask them for it: don't
-read the server's environment. Then:
+The operator runs this check locally in the shell that started `cao-server`, with the
+same exported `PATH` and tmux socket selection as at launch. Run it from the directory
+where the new pane will open. Choose the CLI name before running the block. If no
+tmux server is running, use the intended pane shell as `SHELL` and check locally that
+the tmux configuration leaves `default-command` empty.
+
+For a service, run the same Bash block under the service account with the launch
+environment from the job or unit, including its `PATH` and tmux socket selection.
+If the environment is set in the launcher, run the block there just before it
+executes `cao-server` on the next approved start. For a `launchd` job, this is the
+wrapper run by the job's `ProgramArguments`. For a `systemd` unit that sets its
+environment in the unit itself, the operator can use a local script as an
+`ExecStartPre` check in that unit. Keep any service configuration and environment
+values local.
 
 ```bash
+(
 CLI='<claude | codex | kiro-cli>'
-SERVER_PATH='<the PATH cao-server started with>'
-echo "default-command: [$(tmux show-options -gv default-command 2>/dev/null)]"   # [] means panes run a login shell
-PANE_SHELL="$(tmux show-options -gv default-shell 2>/dev/null || echo "$SHELL")"
-echo "server finds: $(env PATH="$SERVER_PATH" sh -c 'command -v "$1"' _ "$CLI")"
-echo "pane finds:   $(env PATH="$SERVER_PATH" "$PANE_SHELL" -lic "command -v $CLI" 2>/dev/null | tail -n 1)"
+case "$CLI" in
+  claude|codex|kiro-cli) ;;
+  *) echo "select claude, codex or kiro-cli" >&2; exit 1 ;;
+esac
+DEFAULT_COMMAND="$(tmux show-options -gv default-command 2>/dev/null || true)"
+PANE_SHELL="$(tmux show-options -gv default-shell 2>/dev/null || true)"
+SERVER_CLI="$(/bin/sh -c 'command -v "$1"' _ "$CLI" || true)"
+PANE_CLI=""
+if [ -z "$DEFAULT_COMMAND" ]; then
+  PANE_LOOKUP="printf 'cao-cli: %s\n' \"\$(command -v $CLI)\""
+  PANE_OUTPUT="$("${PANE_SHELL:-${SHELL:-/bin/sh}}" -lic "$PANE_LOOKUP" 2>/dev/null || true)"
+  PANE_CLI="$(printf '%s\n' "$PANE_OUTPUT" | sed -n 's/^cao-cli: //p' | tail -n 1)"
+fi
+printf 'default-command: [%s]\nserver finds: %s\npane finds:   %s\n' \
+  "$DEFAULT_COMMAND" "$SERVER_CLI" "$PANE_CLI"
+if [ -n "$DEFAULT_COMMAND" ]; then
+  echo "comparison skipped: panes use default-command"
+elif [ -f "$SERVER_CLI" ] && [ -x "$SERVER_CLI" ] &&
+     [ -f "$PANE_CLI" ] && [ -x "$PANE_CLI" ] && [ "$SERVER_CLI" -ef "$PANE_CLI" ]; then
+  echo "same program"
+else
+  echo "CLI lookup differs or did not resolve an executable in both shells"
+fi
+)
 ```
 
 **What you should see:** `default-command: []`, and the same path after `server finds:` and
-`pane finds:`. Run the provider section's version command with that path to be sure it's the
-build you probed in step 1.
+`pane finds:` (or two paths to the same executable), followed by `same program`. Run the
+provider section's version command with that path to be sure it's the build you probed in
+step 1. The agent uses the operator's report of agreement or the resolved CLI paths and
+versions. Keep the environment values out of that report.
 
 - Nothing after `server finds:`: the server can't find the CLI. Restart the server from a
   shell where it can (with the user's OK, following
   [Restart the server and wait for `/health`](snippets.md#restart-the-server-and-wait-for-health)),
   or ask the user to add the CLI's folder to the server's `PATH`.
-- Nothing, or a different path, after `pane finds:`: a startup file changes the `PATH` in the
-  pane. Show the user both paths; fixing their startup files is their call.
-- Something inside the brackets after `default-command:`: panes run that instead of a login
-  shell. Ask the user what it is.
+- Nothing after `pane finds:`, or a different path and no `same program`: check how the pane
+  shell's startup files set `PATH`. The operator can report the paths and versions it found.
+- Something inside the brackets after `default-command:`: panes run that command. The
+  operator checks its CLI lookup locally before continuing.
 
 For Claude Code, the server also reports this itself in `/health` (see its section).
 
