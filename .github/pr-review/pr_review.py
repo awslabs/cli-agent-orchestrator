@@ -1726,8 +1726,13 @@ def _candidate_block(
     source_dir: Path,
     compact: bool,
     panel: bool,
+    question: bool = False,
 ) -> list[str]:
-    """One finding: what is wrong, what it does and how to fix it. The proof is folded."""
+    """One finding: what is wrong, what it does and how to fix it. The proof is folded.
+
+    For an owner question, the adjudicator reason names what the owner must decide,
+    so it stays in the key text, also in the compact body.
+    """
     limit = COMPACT_TEXT_LIMIT if compact else FULL_TEXT_LIMIT
     severity = item["final_severity"]
     first, *others = item["proposals"]
@@ -1742,6 +1747,8 @@ def _candidate_block(
         f"- Impact: {clean_text(first['impact'], limit)}",
         f"- Fix: {clean_text(first['fix'], limit)}",
     ]
+    if question and item["adjudicator_reason"]:
+        lines.append(f"- Question: {clean_text(item['adjudicator_reason'], limit)}")
     for note in item["notes"]:
         lines.append(f"- Rule: {note}")
     lines.append("")
@@ -1757,7 +1764,7 @@ def _candidate_block(
             f"Evidence: {clean_text(proposal['evidence'], limit)} "
             f"Fix: {clean_text(proposal['fix'], limit)}"
         )
-    if item["adjudicator_reason"]:
+    if item["adjudicator_reason"] and not question:
         proof.append(f"- Adjudicator: {clean_text(item['adjudicator_reason'], limit)}")
     if panel:
         vote_severities = ", ".join(vote["severity"] if vote else "none" for vote in item["votes"])
@@ -2016,7 +2023,14 @@ def render_sections(context: dict[str, Any], compact: bool) -> str:
         if groups[key]:
             lines += [f"## {heading}", ""]
             for finding_id in groups[key]:
-                lines += _candidate_block(by_id[finding_id], evidence, source_dir, compact, panel)
+                lines += _candidate_block(
+                    by_id[finding_id],
+                    evidence,
+                    source_dir,
+                    compact,
+                    panel,
+                    question=key == "owner_question_ids",
+                )
     if groups["duplicate_finding_ids"]:
         lines += ["## Duplicates", ""]
         for finding_id in groups["duplicate_finding_ids"]:

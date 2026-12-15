@@ -1705,6 +1705,34 @@ def test_render_sections_names_only_the_seats_that_have_a_gap(
     assert ("- adjudicator," in compact) is listed
 
 
+def test_render_sections_gives_the_panel_counts_the_owner_question_and_rejected_lines(
+    pr_review: ModuleType, workspace: dict[str, Path]
+) -> None:
+    candidates = [_candidate("F1"), _candidate("F2", line=3), _candidate("F3", line=4)]
+    candidates.append(_candidate("F4", line=5))
+    decisions = {
+        "F1": {**_decision("owner_decision"), "reason": "Decide if the cache may be stale."},
+        "F2": {**_decision("reject"), "reason": "The cache is cleared at line 3."},
+        "F3": _decision("accept"),
+        "F4": _decision("accept", duplicate_of="F3"),
+    }
+    settled = pr_review.settle(candidates, NO_VOTES, decisions)
+    context = _context(pr_review, workspace["source"], settled)
+
+    for compact in (False, True):
+        text = pr_review.render_sections(context, compact)
+        key = text.split("## Owner questions\n", 1)[1].split("<details>", 1)[0]
+
+        assert " Owner questions: 1. Rejected: 1. Duplicates: 1.\n" in text
+        assert "- Question: Decide if the cache may be stale." in key
+        assert (
+            "- F2 · proposed P2 · Defect F2 (`src/app.py` line 3): "
+            "The cache is cleared at line 3."
+        ) in text
+        assert "- F4 (Defect F4) has the same mechanism as F3." in text
+    assert "- Adjudicator: Decide if" not in pr_review.render_sections(context, False)
+
+
 def test_render_sections_lists_each_risk_reason_once_under_a_label(
     pr_review: ModuleType, workspace: dict[str, Path]
 ) -> None:
