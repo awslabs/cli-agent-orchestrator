@@ -67,6 +67,9 @@ FILTERS = {
         "pyproject.toml",
         "uv.lock",
         "mypy.ini",
+        # the page's vite.config.ts imports the shipped-set recorder; tsc reads its interface
+        "scripts/shipped-packages.mjs",
+        "scripts/shipped-packages.d.mts",
     ),
 }
 

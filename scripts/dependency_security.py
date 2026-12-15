@@ -1055,12 +1055,35 @@ HERMES_PAGE_LOCKFILE = "apps/cao-shelf/hermes/tests/page/package-lock.json"
 HERMES_PAGE_FILE = "apps/cao-shelf/hermes/desktop/plugin.js"
 #: Supplied by the Hermes desktop app at runtime and not installed by the page's tests.
 HERMES_HOST_PROVIDED = ("@hermes/plugin-sdk",)
-#: ``import 'x'`` (side effect) or ``import ... from 'x'`` / ``export ... from 'x'``.
-_STATIC_IMPORT = re.compile(
-    r"""^\s*(?:import\s*['"]([^'"]+)['"]|(?:import|export)\b[^'"`;=]*?\bfrom\s*['"]([^'"]+)['"])""",
+#: One whole import statement alone on its line: ``import 'x'``, ``import <bindings> from 'x'``
+#: or ``export <names> from 'x'``. Anything sharing the line makes it not match.
+_IMPORT_LINE = re.compile(
+    r"""^[ \t]*(?:import[ \t]*(['"])([^'"\n]+)\1"""
+    r"""|(?:import|export)[ \t]+[\w$*{}, \t]+?[ \t]+from[ \t]*(['"])([^'"\n]+)\3)[ \t]*;?[ \t]*$""",
     re.MULTILINE,
 )
-_UNATTRIBUTABLE = re.compile(r"\bimport\s*\(|\brequire\s*\(")
+#: What is left of the source once every accepted line is removed must have none of these.
+_MODULE_TOKEN = re.compile(r"""\bimport\b|\bfrom\s*['"`]|\brequire\b""")
+
+
+def _hermes_page_specifiers(source: str) -> list[str]:
+    """Every module specifier of ``plugin.js``, or ShippedSetError when one cannot be read.
+
+    Fail closed instead of parsing JavaScript: each import must be one whole statement on its own
+    line. Two statements on a line, a multi-line import, ``import()``, ``require`` or the word
+    ``import`` anywhere else (a string, a comment) all leave a token behind and are refused.
+    """
+    specifiers = [m.group(2) or m.group(4) for m in _IMPORT_LINE.finditer(source)]
+    rest = _IMPORT_LINE.sub("", source)
+    leftover = _MODULE_TOKEN.search(rest)
+    if leftover:
+        line = rest.count("\n", 0, leftover.start()) + 1
+        raise ShippedSetError(
+            f"{HERMES_PAGE_FILE}: an import, export-from or require (near {leftover.group()!r}, "
+            f"line {line} of the source without its import lines) is not one whole static "
+            "statement on its own line, so the gate cannot attribute it; write one import per line"
+        )
+    return specifiers
 
 
 def shipped_hermes_page_set(root: Path) -> set[tuple[str, str]]:
@@ -1069,14 +1092,12 @@ def shipped_hermes_page_set(root: Path) -> set[tuple[str, str]]:
     ``plugin.js`` is shipped as written (no build), so what it ships is what it imports: every
     static ``import``/``export ... from`` specifier. The versions are this lockfile's (the
     page's tests run against them; Hermes supplies the real modules, so this is conservative).
-    A dynamic ``import()``, a ``require()`` or a relative import cannot be attributed and is
-    refused, and so is a bare import this lockfile does not install unless the host supplies it.
+    An import the gate cannot read whole (``_hermes_page_specifiers``) or a relative import
+    cannot be attributed and is refused, and so is a bare import this lockfile does not install
+    unless the host supplies it.
     """
     source = (root / HERMES_PAGE_FILE).read_text(encoding="utf-8")
-    if _UNATTRIBUTABLE.search(source):
-        raise ShippedSetError(
-            f"{HERMES_PAGE_FILE}: a dynamic import() or require() cannot be attributed"
-        )
+    specifiers = _hermes_page_specifiers(source)
     try:
         packages = json.loads((root / HERMES_PAGE_LOCKFILE).read_text(encoding="utf-8"))["packages"]
     except (OSError, ValueError, KeyError, TypeError) as exc:
@@ -1091,8 +1112,7 @@ def shipped_hermes_page_set(root: Path) -> set[tuple[str, str]]:
         and entry.get("version")
     }
     shipped: set[tuple[str, str]] = set()
-    for side_effect, imported in _STATIC_IMPORT.findall(source):
-        specifier = side_effect or imported
+    for specifier in specifiers:
         if specifier.startswith((".", "/")) or ":" in specifier:
             raise ShippedSetError(f"{HERMES_PAGE_FILE}: imports {specifier!r}, not a package")
         parts = specifier.split("/")

@@ -416,7 +416,8 @@ jobs:
       - name: Python format (black, isort)
         run: |
           PY_DIRS="$SHELF/shelf-core/cao_shelf $SHELF/shelf-core/tests $SHELF/shelf-core/scripts \
-            $SHELF/kiro-crew/backend $SHELF/kiro-crew/tests $SHELF/hermes"
+            $SHELF/shelf-core/fixtures/_gen $SHELF/kiro-crew/backend $SHELF/kiro-crew/tests \
+            $SHELF/kiro-crew/assets $SHELF/kiro-crew/ui/scripts $SHELF/hermes"
           # shellcheck disable=SC2086  # PY_DIRS is a list of folders without spaces
           uv run black --check --config pyproject.toml $PY_DIRS
           # shellcheck disable=SC2086

@@ -515,9 +515,15 @@ def test_the_hermes_page_ships_what_plugin_js_imports(tmp_path):
 @pytest.mark.parametrize(
     ("source", "message"),
     [
-        ("const m = await import('react')\n", "dynamic import"),
-        ("const m = require('react')\n", "dynamic import"),
+        ("const m = await import('react')\n", "not one whole static statement"),
+        ("const m = require('react')\n", "not one whole static statement"),
+        # Copilot on #1698: a second statement on the line must not escape the count
+        ("import 'react'; import 'react-dom'\n", "not one whole static statement"),
+        ("import 'react'; import './helper.js'\n", "not one whole static statement"),
+        ("import {\n  useState,\n} from 'react'\n", "not one whole static statement"),
+        ("import { useState } from 'react'\n// import from 'left-pad' later\n", "not one whole"),
         ("import { x } from './helper.js'\n", "not a package"),
+        ("export { x } from './helper.js'\n", "not a package"),
         ("import { x } from 'left-pad'\n", "does not install"),
         ("import { Badge } from '@hermes/plugin-sdk'\n", "empty shipped set"),
     ],
@@ -526,6 +532,23 @@ def test_a_hermes_page_import_that_cannot_be_attributed_fails(tmp_path, source, 
     _hermes_page(tmp_path, source)
     with pytest.raises(audit.ShippedSetError, match=message):
         audit.shipped_hermes_page_set(tmp_path)
+
+
+def test_every_whole_line_import_of_the_hermes_page_is_counted(tmp_path):
+    _hermes_page(
+        tmp_path,
+        "import 'react'\nimport * as R from \"react\";\nexport * from 'react'\nconst NAME = 'x'\n",
+    )
+    assert audit.shipped_hermes_page_set(tmp_path) == {("react", "19.3.0")}
+
+
+def test_the_real_hermes_page_is_read_whole():
+    source = (ROOT / audit.HERMES_PAGE_FILE).read_text(encoding="utf-8")
+    assert sorted(audit._hermes_page_specifiers(source)) == [
+        "@hermes/plugin-sdk",
+        "react",
+        "react/jsx-runtime",
+    ]
 
 
 def test_other_examples_still_ship_nothing():

@@ -47,6 +47,8 @@ EXPECTED_PATHS = {
     "/scripts/mypy_ratchet.py",
     "/cao_mcp_apps/scripts/coverage-ratchet.mjs",
     "/scripts/test-shipped-packages.mjs",
+    "/scripts/shipped-packages.mjs",
+    "/scripts/shipped-packages.d.mts",
     "/scripts/assert_no_ffi.py",
     "/test/_must_run.py",
     "/test/test_codeowners_risk.py",

@@ -37,6 +37,9 @@
 /scripts/mypy_ratchet.py @awslabs/multiq
 /cao_mcp_apps/scripts/coverage-ratchet.mjs @awslabs/multiq
 /scripts/test-shipped-packages.mjs @awslabs/multiq
+# The recorder itself (and its interface) decides which npm packages count as shipped.
+/scripts/shipped-packages.mjs @awslabs/multiq
+/scripts/shipped-packages.d.mts @awslabs/multiq
 /scripts/assert_no_ffi.py @awslabs/multiq
 /test/_must_run.py @awslabs/multiq
 /test/test_codeowners_risk.py @awslabs/multiq

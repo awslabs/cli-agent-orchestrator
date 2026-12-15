@@ -139,6 +139,9 @@ def test_filter_matches_nested_docs_and_does_not_match_unrelated():
         # read by the job from outside the app folders
         "src/cli_agent_orchestrator/ops_mcp_server/server.py",
         "src/cli_agent_orchestrator/plugins/registry.py",
+        # the shipped-set recorder the page's vite.config.ts imports (and its tsc interface)
+        "scripts/shipped-packages.mjs",
+        "scripts/shipped-packages.d.mts",
         "pyproject.toml",
         "uv.lock",
         "mypy.ini",

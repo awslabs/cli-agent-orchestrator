@@ -31,8 +31,8 @@ check: lint typecheck test check-fixtures
 
 lint:
 	cd $(HERE) && $(PY) -m ruff check cao_shelf tests scripts
-	cd $(HERE) && $(PY) -m black --check --config $(REPO)/pyproject.toml cao_shelf tests scripts
-	cd $(HERE) && $(PY) -m isort --check-only --settings-path $(REPO)/pyproject.toml cao_shelf tests scripts
+	cd $(HERE) && $(PY) -m black --check --config $(REPO)/pyproject.toml cao_shelf tests scripts fixtures/_gen
+	cd $(HERE) && $(PY) -m isort --check-only --settings-path $(REPO)/pyproject.toml cao_shelf tests scripts fixtures/_gen
 
 # --config-file: a mypy.ini nearer this folder must not replace the repository's settings
 typecheck:

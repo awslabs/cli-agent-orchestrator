@@ -37,8 +37,8 @@ check-core:
 # mypy: --config-file so a nearer mypy.ini cannot replace the repository's; MYPYPATH finds cao_shelf
 check-app:
 	cd $(HERE) && $(PY) -m ruff check backend tests
-	cd $(HERE) && $(PY) -m black --check --config $(REPO)/pyproject.toml backend tests
-	cd $(HERE) && $(PY) -m isort --check-only --settings-path $(REPO)/pyproject.toml backend tests
+	cd $(HERE) && $(PY) -m black --check --config $(REPO)/pyproject.toml backend tests assets ui/scripts
+	cd $(HERE) && $(PY) -m isort --check-only --settings-path $(REPO)/pyproject.toml backend tests assets ui/scripts
 	@if $(PY) -c "import mypy" 2>/dev/null; then cd $(HERE) && MYPYPATH=$(CORE) $(PY) -m mypy --strict --config-file $(REPO)/mypy.ini backend/server.py; else echo "check-app: mypy not installed, skipped"; fi
 	cd $(HERE) && $(PYTEST) $(PYTEST_FLAGS) tests
 
