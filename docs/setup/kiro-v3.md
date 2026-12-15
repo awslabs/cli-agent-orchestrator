@@ -1,8 +1,8 @@
 ---
 feature: kiro-v3
 title: Set up the Kiro CLI v3 engine
-applies_to: cao install and launch --engine v3, cao config get and set, GET /health, GET /terminals/{id}
-user_steps: [4, 6]
+applies_to: cao install and launch --engine v3, cao profile list, cao config get and set, GET /health, GET /terminals/{id}
+user_steps: [2, 4, 6]
 consent_before: [4, 5, 6, 7]
 touches: [settings.json and backup for the operator checklist, CAO profile and context, Kiro agent file, CAO session]
 undo: false
@@ -44,8 +44,9 @@ Ask your agent to “set up a Kiro v3 preview session with a restricted reviewer
 2. Get the user's OK before backing up or changing settings in step 4,
    backing up and installing the profile in step 5, starting the signed-in
    smoke in step 6, or undoing anything in step 7.
-3. Hand the operator opt-in and all sign-in, confirmation prompts, the live
-   launch and its smoke prompt to the user. Wait for their result.
+3. Hand the server executable comparison, operator opt-in, sign-in,
+   confirmation prompts, live launch and smoke prompt to the user. Wait for
+   their result.
 4. Report variable names only. Keep backups, profile contents, logs and pane
    captures local. Ask one question at a time and use exact profile and
    session names.
@@ -65,12 +66,23 @@ Ask your agent to “set up a Kiro v3 preview session with a restricted reviewer
 Follow [Find the server's Python](snippets.md#find-the-servers-python) and keep
 `CAO_PY` for the later checks. Have the operator confirm that the server and
 this shell use the same CAO home, Kiro home and profile paths. If the server is
-stopped, follow [the health check](snippets.md#restart-the-server-and-wait-for-health)
-after the user starts it.
+stopped, have the operator start it as described in the
+[shared startup procedure](snippets.md#restart-the-server-and-wait-for-health),
+then repeat the interpreter check. Run the same health request whether the
+server was already running or just started:
+
+```bash
+(
+  health="$(curl -fsS --max-time 5 "http://127.0.0.1:${CAO_API_PORT:-9889}/health")" || exit 1
+  printf '%s\n' "$health" |
+    python3 -c 'import json, sys; sys.exit(json.load(sys.stdin).get("status") != "ok")' || exit 1
+  printf '%s\n' '{"status":"ok"}'
+)
+```
 
 **What you should see** is the same resolved `cao` path twice in the shared
-check and `"status":"ok"` in the server's `/health` response. Stop if the
-server or the target paths are unconfirmed.
+check and `{"status":"ok"}` from the health command. Stop if the request fails
+or the target paths are unconfirmed.
 
 ## 2. Probe the commands and version
 
@@ -81,6 +93,7 @@ cao install --help
 cao launch --help
 cao config get --help
 cao config set --help
+cao profile list --help
 cao session list --help
 cao session status --help
 cao session send --help
@@ -89,9 +102,21 @@ kiro-cli --version
 kiro-cli chat --help </dev/null
 ```
 
-Compare the version with the [supported kiro-cli versions](../kiro-cli.md#supported-kiro-cli-versions)
-and confirm the server resolves the same executable and version using the
-[server PATH check](providers.md#4-check-the-server-and-the-pane-find-the-same-cli).
+> **User step.** Run this comparison locally from the install shell, from the
+> environment used to start `cao-server`, and from the shell used for new
+> agent panes. Use the server's configured launch environment if it starts
+> through a service manager. Report whether the results agree, or share only
+> the resolved executable paths and versions so the agent can compare them.
+>
+> ```bash
+> (
+>   kiro_executable="$(command -v kiro-cli)" || exit 1
+>   test -x "$kiro_executable" && printf '%s\n' "$kiro_executable" && "$kiro_executable" --version
+> )
+> ```
+
+Compare the agreed version with the
+[supported kiro-cli versions](../kiro-cli.md#supported-kiro-cli-versions).
 Proceed for a measured row. For a listed pending row, collect the read-only
 checks in step 3 and hand off step 4 before installing. For an unlisted or
 unreadable version, stop. Use a listed measured build or v2. The pending
@@ -103,7 +128,9 @@ applies only to ephemeral helpers.
 for install and launch, `--json` for session list and status, `--timeout`
 for send, and `--session` for shutdown. The Kiro version line has the form
 `kiro-cli <version>`. Chat help advertises `v3` for `--agent-engine` and
-lists `--trust-all-tools` and `--trust-workspace`. Stop on missing capabilities.
+lists `--trust-all-tools` and `--trust-workspace`. The operator's command
+prints the executable path and `kiro-cli <version>` on separate lines. Stop
+if the path or version differs, or if any probe fails.
 
 ## 3. Check directory overrides and the workspace
 
@@ -156,7 +183,9 @@ Skip this step for a measured version. For a listed pending version, stop
 unless the operator is running the
 [live checklist](../kiro-cli.md#pending-versions-operator-only). With their
 OK, first follow [Back up settings.json](snippets.md#back-up-settingsjson).
-Keep the printed paths for step 7.
+Keep the printed paths and retain any backup until step 7 restores it or
+the operator decides to discard it. Defer the shared snippet's backup cleanup
+until then.
 
 > **User step.** From the same CAO home as the server, the operator runs:
 >
@@ -170,12 +199,30 @@ this setting. There is no dedicated server settings API for this key. The
 server reads it on admission, and step 6 checks the live `launch_notes`
 warning. Stop until the operator confirms the write.
 
+In the offline rehearsal, Kiro CLI 3.9.0 stopped at strict version admission
+and a 3.1.0 stand-in exercised the opt-in through preflight, with the real
+3.1.0 binary and signed-in launch still pending.
+
 ## 5. Install and check the restricted profile
 
-Use the built-in `reviewer` or the operator's reviewed local profile with a
-restricted grant. The commands below use `reviewer`. If there is a local
-profile of the same name, have the operator verify which one to use and its
-exact allowlist. Use only the backup and hash blocks from the
+Before backing up or installing, check the `SOURCE` CAO lists for `reviewer`:
+
+```bash
+cao profile list | awk '$1 == "reviewer" { print $1, $2 }'
+```
+
+- `reviewer built-in` or `reviewer local` uses the name install. For `local`,
+  confirm that `agent-store/reviewer.md` in the CAO home from step 1 is a
+  regular file without a symlink.
+- `reviewer custom` means a profile from an extra directory. Use
+  `cao config get agents.extra_dirs` locally to find the configured directories.
+  For an extra or provider directory, use the explicit file import below.
+  That import creates the agent-store copy the hash check needs.
+
+Have the operator verify the source and its restricted grant. For a file
+import, verify the file is named `reviewer.md` and declares `name: reviewer`.
+If the source or exact file is unclear, stop before backing up or installing.
+Use only the backup and hash blocks from the
 [provider backup and post-install hash checks](providers.md#5-launch-under-cao)
 with `PROVIDER=kiro_cli` and `reviewer` in place of `code_supervisor`.
 Use that procedure with the default agent-context location. If the operator
@@ -184,6 +231,17 @@ to back up and hash. Keep the hashes for Undo.
 
 ```bash
 cao install reviewer --provider kiro_cli --engine v3
+```
+
+For the explicit file import, use the reviewed absolute path:
+
+```bash
+cao install '/absolute/path/to/reviewer.md' --provider kiro_cli --engine v3
+```
+
+After the chosen install succeeds, check the generated file:
+
+```bash
 "$CAO_PY" - "$HOME/.kiro/agents/reviewer.json" <<'PY'
 import json
 import sys
@@ -208,8 +266,10 @@ PY
 
 **What you should see** is `✓ Agent 'reviewer' installed successfully`,
 `✓ Context file: <path>`, `✓ kiro_cli agent: <home>/.kiro/agents/reviewer.json`
-and `Kiro v3 reviewer file check passed`. Complete the provider guide's
-post-install hash check now. Install validates against CAO's pinned schemas.
+and `Kiro v3 reviewer file check passed`. The file import also prints
+`✓ Copied agent from file to local store`. Complete the provider guide's
+post-install hash check now and confirm `HASHES_OK=1` for all three files.
+Install validates against CAO's pinned schemas.
 The server still has to admit the installed binary and attest the pane.
 
 ## 6. The user launches and verifies the running agent
