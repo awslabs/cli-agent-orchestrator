@@ -3,7 +3,7 @@ import { resolve } from 'node:path'
 import { vi } from 'vitest'
 import type { ShelfResponse } from '../src/types'
 
-// vitest runs from ui/, so fixtures are one level up.
+// vitest runs from ui/; the fixtures are the shared package's, in apps/cao-shelf/shelf-core.
 const fx = (p: string) => resolve(process.cwd(), '../../shelf-core/fixtures/expected', p)
 export const load = <T = any,>(p: string): T => JSON.parse(readFileSync(fx(p), 'utf8')) as T
 export const quiet = () => load<ShelfResponse>('quiet.shelf.json')

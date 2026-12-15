@@ -27,6 +27,15 @@ The plugin routes do not check a password or a signature themselves. The Hermes 
 
 ## Install the plugin
 
+> **Moved.** Before #1698 the plugin was in `examples/ui/apps/cao-shelf/hermes`. A link to that
+> path breaks when you pull, and the CAO Shelf page stops loading. Re-point both links from the
+> repository root, then reload the desktop plugins (Ctrl+K, **Reload desktop plugins**):
+>
+> ```bash
+> ln -sfn "$PWD/apps/cao-shelf/hermes" ~/.hermes/plugins/cao-shelf
+> ln -sfn "$PWD/apps/cao-shelf/hermes/desktop/plugin.js" ~/.hermes/desktop-plugins/cao-shelf/plugin.js
+> ```
+
 Do these steps from the root of this repository.
 
 1. Link the plugin folder:

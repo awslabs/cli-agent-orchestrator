@@ -212,7 +212,13 @@ and [privacy](../apps/cao-shelf/kiro-crew/README.md#privacy).
 ## Update and uninstall
 
 To update, pull the repository and run the same install command again. The
-installer runs `kirocrew app update`, and Kiro Crew keeps the App's data. Kiro
+installer runs `kirocrew app update`, and Kiro Crew keeps the App's data. Since
+#1698 the installer is `apps/cao-shelf/kiro-crew/install.sh`; it was
+`examples/ui/apps/cao-shelf/kiro-crew/install.sh` before, and that path no
+longer exists. Run the new path with the same flags: it updates the App
+installed from the old one. Do not update with `kirocrew app update --source`
+on the folder: the App folder alone lacks the shared package, which only
+`install.sh` stages in. Kiro
 Crew also keeps the model already set on the installed relay agent, so a new
 `--relay-model` takes effect only after you uninstall and install again (then
 enable CAO Shelf in the dashboard again). An update from version 0.1.0 asks

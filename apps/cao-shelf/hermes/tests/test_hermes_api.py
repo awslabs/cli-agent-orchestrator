@@ -1,7 +1,7 @@
 """Hermes host for the CAO Shelf backend.
 
-The engine tests live with the Kiro Crew app and import ``cao_shelf`` from that
-tree. These tests cover only the FastAPI routes added for Hermes.
+The engine tests live with the shared package in ``apps/cao-shelf/shelf-core/tests``
+and import ``cao_shelf`` from there. These tests cover only the FastAPI routes added for Hermes.
 """
 
 from __future__ import annotations

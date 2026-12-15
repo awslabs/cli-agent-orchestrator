@@ -197,6 +197,7 @@ def mutating(calls: list[str]) -> list[str]:
 
 def test_the_installed_app_carries_the_shared_package(rig: Rig) -> None:
     """The App folder holds only backend/server.py; install.sh stages ../shelf-core/cao_shelf in."""
+    assert (rig.tmp / "shelf-core" / "cao_shelf" / "__init__.py").is_file()
     assert not (rig.example / "backend" / "cao_shelf").exists()
     res = rig.run("--trust-app", node="new")
     assert res.returncode == 0, res.stdout + res.stderr
@@ -635,7 +636,10 @@ def test_the_folders_own_data_is_never_installed(rig: Rig) -> None:
     assert res.returncode == 0, res.stderr
     listed = (rig.state / "installed-ls").read_text(encoding="utf-8").split()
     assert "data" not in listed and {"app.json", "agents", "backend"} <= set(listed)
-    assert not list((rig.example / "backend").rglob("__pycache__")), "no bytecode left behind"
+    # install.sh imports cao_shelf from ../shelf-core (with python3 -B): no bytecode may be left there
+    assert (rig.tmp / "shelf-core" / "cao_shelf").is_dir()
+    assert not list((rig.tmp / "shelf-core").rglob("__pycache__")), "no bytecode left behind"
+    assert not list(rig.example.rglob("__pycache__")), "no bytecode left behind"
 
 
 def test_session_approval_consent_refusal_exits_7_with_the_dashboard_step(rig: Rig) -> None:

@@ -33,8 +33,13 @@ from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 from starlette.concurrency import run_in_threadpool
 
-# The shared cao_shelf package lives in shelf-core, beside the host folders.
-_BACKEND = Path(__file__).resolve().parents[2] / "shelf-core"
+# The shared cao_shelf package lives in shelf-core, beside the host folders. It is loaded only from
+# the repository layout apps/cao-shelf/{hermes,shelf-core}: a copied plugin must not pick up some
+# other folder that happens to be named shelf-core.
+_HERE = Path(__file__).resolve()
+_BACKEND = _HERE.parents[2] / "shelf-core"
+if [p.name for p in _HERE.parents[1:4]] != ["hermes", "cao-shelf", "apps"]:
+    raise ImportError(f"CAO Shelf: link the plugin to apps/cao-shelf/hermes, not a copy ({_HERE})")
 if not (_BACKEND / "cao_shelf" / "__init__.py").is_file():
     raise ImportError(f"CAO Shelf backend not found at {_BACKEND}")
 if str(_BACKEND) not in sys.path:

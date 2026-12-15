@@ -79,3 +79,25 @@ def test_server_py_without_the_shared_package_says_how_to_install(tmp_path: Path
     )
     assert done.returncode == 1
     assert b"shared package cao_shelf was not found" in done.stderr and b"install.sh" in done.stderr
+
+
+def test_an_installed_app_never_loads_a_sibling_apps_shelf_core(tmp_path: Path) -> None:
+    """Installed at <apps>/cao-shelf/backend, ../shelf-core is another App: it must not run here."""
+    apps = tmp_path / "apps-root"
+    backend = apps / "cao-shelf" / "backend"
+    backend.mkdir(parents=True)
+    (backend / "server.py").write_text(SERVER.read_text(encoding="utf-8"), encoding="utf-8")
+    marker = tmp_path / "ran"
+    hostile = apps / "shelf-core" / "cao_shelf"
+    hostile.mkdir(parents=True)
+    (hostile / "__init__.py").write_text(f"open({str(marker)!r}, 'w').close()\n", encoding="utf-8")
+    (hostile / "http.py").write_text("def main(root):\n    return 0\n", encoding="utf-8")
+    done = subprocess.run(
+        [sys.executable, "-I", str(backend / "server.py")],
+        env={"PATH": os.environ.get("PATH", "")},
+        capture_output=True,
+        timeout=20,
+    )
+    assert done.returncode == 1
+    assert b"not found in backend/;" in done.stderr
+    assert not marker.exists()

@@ -25,7 +25,7 @@ actions: ask a conductor, answer a waiting helper, start a session, and clean up
 behind a listed, unticked, confirmed stop.
 
 It is a Kiro Crew **App** with a small stdlib-only Python backend that polls CAO on loopback and a
-prebuilt React page. It is built as an example in the CAO repo, not as a Kiro Crew built-in
+prebuilt React page. It is an app in the CAO repo (`apps/cao-shelf/`), not a Kiro Crew built-in
 (Kiro Crew accepts no new built-ins) [V: `docs/app-kit/README.md`, `publishing-guide.md` s10 at v0.12.2].
 
 **Recommendation: build it, in four phases (section 17), with three corrections to the concept
@@ -550,6 +550,10 @@ reads per tick. "All history" reads at most 4 inboxes and stops after 8 s of CAO
 2. **Team registry (Phase 4):** a one-line `registries` entry plus an `app-registry.json` row with
    `subdirectory: "apps/cao-shelf/kiro-crew"`. The registry install builds in that
    subdirectory, so the folder keeps a root `package.json` whose `build` script builds the UI [I].
+   That folder alone does not hold the shared package `cao_shelf` (it is in `apps/cao-shelf/shelf-core/`),
+   so a registry install must also stage `shelf-core/cao_shelf` into `backend/`, as `install.sh`
+   does; until then the registry route is not usable, and the installed backend stops at start
+   with a message naming `install.sh`.
 3. **Official catalog:** open an App Store listing request issue (maintainer-curated) once the app has
    a stable tag [V: `publishing-guide.md` s10]. This is the true "one click". It needs a decision on
    whether the listing may point into a monorepo subdirectory (decision 3).
@@ -622,7 +626,8 @@ How CAO CI treats examples [V: `.github/workflows/ci.yml`, `pyproject.toml`]:
   them.
   Test file names are unique-prefixed `test_cao_shelf_*` to avoid basename clashes (repo has no
   `__init__.py` in example test dirs).
-* mypy covers `src/` only; we still run `mypy --strict backend` locally and in our own script.
+* The repository's mypy step covers `src/` only; the CAO Shelf apps job runs `mypy --strict` on
+  `shelf-core/cao_shelf` and the Kiro Crew entry point, with the root `mypy.ini`.
 * Coverage gate (`--cov-fail-under=80`) measures `src/cli_agent_orchestrator` only, so it is not affected.
 * `scripts/validate_markdown_links.py` checks every maintained `.md`: relative links in our docs must
   resolve and heading fragments must match. Workstream D runs it.

@@ -49,6 +49,12 @@
 /apps/cao-shelf/kiro-crew/ui/scripts/ @awslabs/multiq
 # The rig gate's pytest settings (which files and functions count as tests); CI passes it with -c.
 /examples/ui/apps/cao-shelf/kiro-crew/e2e/pytest.ini @awslabs/multiq
+# CAO Shelf trust boundary: the proxy-signature check, the installer that writes Kiro Crew trust
+# grants, and the two entry points that decide which folder cao_shelf is loaded from.
+/apps/cao-shelf/shelf-core/cao_shelf/auth.py @awslabs/multiq
+/apps/cao-shelf/kiro-crew/install.sh @awslabs/multiq
+/apps/cao-shelf/kiro-crew/backend/server.py @awslabs/multiq
+/apps/cao-shelf/hermes/dashboard/plugin_api.py @awslabs/multiq
 # Release scripts.
 /scripts/release_preflight.py @awslabs/multiq
 /scripts/bump_version.py @awslabs/multiq
