@@ -407,7 +407,7 @@ are missing, the provider section's MCP check says where it broke.
 > cwd.
 >
 > ```bash
-> cao session send "$SESSION" "Call handoff with agent_profile=code_supervisor. Ask the worker to reply HANDOFF_OK without editing files or delegating. Report the returned result." --timeout 300
+> cao session send "$SESSION" "Call handoff with agent_profile=code_supervisor, timeout=180. Ask the worker to reply HANDOFF_OK without editing files or delegating. Report the returned result." --timeout 300
 > ```
 >
 > Inspect the actual tool result for `HANDOFF_OK`: the user attaches to the supervisor's
@@ -1065,9 +1065,8 @@ launch is pending, the user runs `tmux attach -t cao-first-cursor_cli` there as 
 Only the user answers the trust prompt, using the directory check above. Stop and ask on refusal, repeat or timeout.
 Expect idle after the composer appears.
 
-**6. MCP check** (pending user step). The operator privately checks the
-[generated plugin manifest](../cursor-cli.md#agent-profile-integration) for this terminal's `cao-mcp-server` and reports
-yes/no.
+**6. MCP check** (pending user step). The operator privately checks `<CAO home>/tmp/<terminal-id>-cursor-plugins/plugin.json`
+for this terminal's `cao-mcp-server` and reports yes/no. See the [generated plugin manifest](../cursor-cli.md#agent-profile-integration).
 Follow the [shared MCP check](#6-confirm-caos-mcp-tools-show-up) and [round trip](#second-wave-supervisor-round-trip).
 Stop on missing tools or an MCP approval dialog.
 
@@ -1099,7 +1098,7 @@ The user runs `agy models`. CAO passes the profile's model verbatim. Stop if it 
 > only the intended folder and bootstrap model call.
 
 Set `PROVIDER=antigravity_cli` and use shared launch. CAO tracks [shared MCP entries](../antigravity-cli.md#mcp-servers)
-via `caoTerminalIds`. Each `agy` starts all entries and inherits its own `CAO_TERMINAL_ID`.
+via `caoTerminalIds`. Each `agy` starts all entries and inherits its own `CAO_TERMINAL_ID`. Keep the shared file and bindings private.
 
 **6. MCP check** (pending user step). Have the operator check the generated `cao-mcp-server-<digest>` entry and
 the terminal's ownership privately. Report yes/no only.
@@ -1107,7 +1106,8 @@ Expect the `? for shortcuts` ready footer and follow the [shared MCP check](#6-c
 and [supervisor round trip](#second-wave-supervisor-round-trip). Stop if readiness or tools cannot be verified.
 
 **7. Undo.** Follow [shared Undo](#7-undo). CAO releases each stopped terminal's registrations and removes entries with
-their last owner. The user verifies cleanup and handles restoration and private records with approval. Before restoring
+their last owner. The user verifies this run's terminal IDs are absent from `caoTerminalIds`, entries with other owners
+remain, and entries with no owners are gone. The user handles restoration and private records with approval. Before restoring
 the copy or removing a file created by this run, confirm no later edits or other owners will be lost. Stop and ask on
 uncertainty.
 
@@ -1140,22 +1140,22 @@ The authentication picker needs the user outside CAO.
 CAO writes a private `--mcp-config` file and `--json-file` journal. Confirm screen status is enabled and keep the journal
 private (see [Qwen status notes](../qwen-cli.md#status-and-response-handling)).
 
-**6. MCP check** (pending user step). The operator checks the generated MCP entry for this terminal and reports
-yes/no. Follow the [shared MCP check](#6-confirm-caos-mcp-tools-show-up) and [round trip](#second-wave-supervisor-round-trip).
+**6. MCP check** (pending user step). The operator checks the server's `cao_qwen_mcp_*.json` named by `--mcp-config`
+for this terminal's MCP entry and reports yes/no. Follow the [shared MCP check](#6-confirm-caos-mcp-tools-show-up) and [round trip](#second-wave-supervisor-round-trip).
 Use `mcp__cao-mcp-server__send_message` for the callback. CAO passes `--exclude-tools send_message` to prevent
 the native tool from intercepting it. Stop on an auth picker, missing tools or an unacknowledged dispatch.
 
-**7. Undo.** Follow [shared Undo](#7-undo). CAO cleans up its MCP file and journal.
+**7. Undo.** Follow [shared Undo](#7-undo). CAO cleans up its MCP file and journal. The user handles native configuration edits.
 
 ## MiniMax Code (`mcode`)
 
 See [MiniMax Code install instructions](../minimax-code.md#install-and-authenticate). tmux only (see
 [step 4](#4-check-the-server-and-the-pane-find-the-same-cli)).
 
-**1. Install check.** Run `mcode --version`. Expect a MiniMax Code version. CAO resolves `mcode` by name and has no
-numeric launch gate. Stop on a failed probe or an unknown CLI.
+**1. Install check.** Run `mcode --version`. Expect a MiniMax Code version. Stop on a failed probe or an unknown CLI.
 
 **2–3. Login and first run.** The user runs `mcode login` and then `mcode` in [shared steps 2–3](#2-log-in-outside-cao).
+The agent never reads, writes or prints MiniMax authentication files or native config.
 
 **4. Paths.** Use the [operator-local comparison](#4-check-the-server-and-the-pane-find-the-same-cli) with
 `CLI=mcode`. The user verifies the same absolute source home for login, server and pane (`MINIMAX_DATA_DIR` or
@@ -1200,7 +1200,7 @@ same-name entries take precedence.
 The user privately confirms the entry resolves to this CAO and isn't shadowed. Report yes/no and stop on a conflict. Follow the
 [shared MCP check](#6-confirm-caos-mcp-tools-show-up) and [round trip](#second-wave-supervisor-round-trip).
 
-**7. Undo.** Follow [shared Undo](#7-undo). CAO removes its per-terminal files.
+**7. Undo.** Follow [shared Undo](#7-undo). CAO removes its per-terminal files. The user handles native configuration edits.
 
 ## Grok Build (`grok_cli`)
 
@@ -1216,7 +1216,7 @@ grok --help
 
 Expect an official Grok Build version (status calibrated on 1.0.0), `--no-alt-screen`, `--rules` and
 `--no-subagents`. Check `--model` if selected and the [permission arguments](../grok-cli.md#runtime-behavior) for the
-selected grant. CAO resolves `grok` by name and has no numeric launch gate.
+selected grant. Require `--disable-web-search` for a restricted grant without `web_fetch`.
 Stop on a failed probe, unknown CLI or missing flag.
 
 **2–3. Login and first run.** The user runs `grok login`, `grok models` and `grok` in
@@ -1233,8 +1233,8 @@ With approval, CAO creates a link to `auth.json` from its private home. Keep `gr
 [shared launch](#5-launch-under-cao) with `PROVIDER=grok_cli`. CAO refuses directory trust. Stop on that
 prompt. The user resolves project config before retrying.
 
-**6. MCP check** (pending user step). The operator privately checks `cao-mcp-server` and this terminal's identity in the
-[private Grok home](../grok-cli.md#mcp-isolation) and reports yes/no.
+**6. MCP check** (pending user step). The operator privately checks `cao-mcp-server` and this terminal's identity in `config.toml`
+in the terminal home under `<CAO home>/grok/terminals/` and reports yes/no (see [private Grok home](../grok-cli.md#mcp-isolation)).
 Follow the [shared MCP check](#6-confirm-caos-mcp-tools-show-up) and [round trip](#second-wave-supervisor-round-trip).
 Stop on missing tools.
 
