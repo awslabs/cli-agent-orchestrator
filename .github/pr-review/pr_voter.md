@@ -41,3 +41,12 @@ Schema of your report.
 - When you finish, call `workflow_return` once with your report and the
   schema from the task message. If it answers `validated: false`, correct the
   report and call it again. Then reply with the single word `done`.
+
+## Style
+
+- Write every text field in ASD-STE100 Simplified Technical English.
+  Use short sentences: at most 20 words. Give one idea in each sentence.
+  Use the active voice and simple words. Keep code names as they are.
+- Give the key fact first. Do not repeat the title, the path or the line.
+- Keep each field to one or two sentences. Leave out text that does not
+  help a reader to find, judge or fix the defect.

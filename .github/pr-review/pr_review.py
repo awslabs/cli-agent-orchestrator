@@ -1707,6 +1707,15 @@ def _vote_text(vote: Optional[dict[str, Any]], limit: int) -> str:
     return f"{vote['vote']} ({vote['severity']}): {clean_text(vote['evidence'], limit)}"
 
 
+def _details(summary: str, lines: list[str]) -> list[str]:
+    """A folded block. GitHub shows only ``summary`` until the reader opens it."""
+    while lines and not lines[-1]:
+        lines = lines[:-1]
+    if not lines:
+        return []
+    return [f"<details><summary>{summary}</summary>", "", *lines, "", "</details>", ""]
+
+
 def _candidate_block(
     item: dict[str, Any],
     evidence: dict[str, Any],
@@ -1714,40 +1723,42 @@ def _candidate_block(
     compact: bool,
     panel: bool,
 ) -> list[str]:
+    """One finding: what is wrong, what it does and how to fix it. The proof is folded."""
     limit = COMPACT_TEXT_LIMIT if compact else FULL_TEXT_LIMIT
     severity = item["final_severity"]
+    first, *others = item["proposals"]
+    old = " This defect was there before the PR." if first["pre_existing"] else ""
     lines = [
         f"### {item['id']} · {severity} · {clean_text(item['title'], 200)}",
         "",
-        f"- Location: {_location(item, evidence, source_dir)}",
+        f"{_location(item, evidence, source_dir)} · check {first['check']} · "
+        f"{first['confidence']} confidence",
+        "",
+        f"- Problem: {clean_text(first['failure'], limit)}{old}",
+        f"- Impact: {clean_text(first['impact'], limit)}",
+        f"- Fix: {clean_text(first['fix'], limit)}",
     ]
-    proposals = item["proposals"][:1] if compact else item["proposals"]
-    for number, proposal in enumerate(proposals, start=1):
-        label = f"Proposal {number}" if len(proposals) > 1 else "Proposal"
-        old = ""
-        if proposal["pre_existing"]:
-            old = " The reviewer says that this defect was there before the PR."
-        lines.append(
-            f"- {label} ({proposal['severity']}, check {proposal['check']}, confidence "
-            f"{proposal['confidence']}): {clean_text(proposal['failure'], limit)}{old}"
-        )
-        lines.append(f"  - Impact: {clean_text(proposal['impact'], limit)}")
-        lines.append(f"  - Evidence: {clean_text(proposal['evidence'], limit)}")
-        lines.append(f"  - Fix: {clean_text(proposal['fix'], limit)}")
-    if panel:
-        vote_severities = ", ".join(vote["severity"] if vote else "none" for vote in item["votes"])
-        lines.append(
-            f"- Severity: proposed {item['severity']}, votes {vote_severities}, "
-            f"final {severity}."
-        )
-        for number, vote in enumerate(item["votes"], start=1):
-            lines.append(f"- Vote {number}: {_vote_text(vote, limit)}")
     if item["adjudicator_reason"]:
         lines.append(f"- Adjudicator: {clean_text(item['adjudicator_reason'], limit)}")
     for note in item["notes"]:
         lines.append(f"- Rule: {note}")
     lines.append("")
-    return lines
+    if compact:
+        return lines
+    proof = [f"- Evidence: {clean_text(first['evidence'], limit)}"]
+    for number, proposal in enumerate(others, start=2):
+        proof.append(
+            f"- Proposal {number} ({proposal['severity']}, check {proposal['check']}): "
+            f"{clean_text(proposal['failure'], limit)} Fix: {clean_text(proposal['fix'], limit)}"
+        )
+    if panel:
+        vote_severities = ", ".join(vote["severity"] if vote else "none" for vote in item["votes"])
+        proof.append(
+            f"- Severity: proposed {item['severity']}, votes {vote_severities}, final {severity}."
+        )
+        for number, vote in enumerate(item["votes"], start=1):
+            proof.append(f"- Vote {number}: {_vote_text(vote, limit)}")
+    return lines + _details("Evidence", proof)
 
 
 def _rejected_line(item: dict[str, Any]) -> str:
@@ -1769,34 +1780,43 @@ def _policy_text(policy: dict[str, Any]) -> str:
     return f"Policy {code_span(policy['path'].name)}, SHA-256 `{policy['sha256'][:12]}`"
 
 
-def _check_lines(context: dict[str, Any], compact: bool) -> list[str]:
+def _check_notes(context: dict[str, Any], keep: Any) -> list[str]:
+    """The note of each line check of each seat for which ``keep(status)`` is true."""
+    checks = line_checks(context["config"]["policy"]["checks"])
+    reports = context["reports"]
+    return [
+        f"- {seat}, {check_id} {_status_text(item['status'])}: {clean_text(item['note'], 200)}"
+        for seat in reviewer_seats(context["config"]["reviewers"])
+        if reports.get(seat)
+        for check_id, _ in checks
+        for item in (reports[seat]["checks"][check_id],)
+        if keep(item["status"])
+    ]
+
+
+def _coverage_lines(context: dict[str, Any]) -> list[str]:
+    """The policy, the line checks that are not covered, and what each reviewer read."""
     policy = context["config"]["policy"]
     checks = line_checks(policy["checks"])
-    reviewers = reviewer_seats(context["config"]["reviewers"])
-    reports = context["reports"]
     unchecked = context["not_checked_ids"]
     covered = (
         f"Not covered: {', '.join(unchecked)}." if unchecked else "Every line check is covered."
     )
-    lines = [
-        "## Checks",
-        "",
-        f"{_policy_text(policy)}, {len(checks)} line checks. {covered}",
-        "",
-        "| Check | " + " | ".join(reviewers) + " |",
-        "|---" * (len(reviewers) + 1) + "|",
-    ]
-    for check_id, title in checks:
-        name = clean_text(f"{check_id}. {title}", 100).replace("|", "\\|")
-        cells = [
-            (
-                _status_text(reports[seat]["checks"][check_id]["status"])
-                if reports.get(seat)
-                else "no report"
-            )
-            for seat in reviewers
-        ]
-        lines.append(f"| {name} | " + " | ".join(cells) + " |")
+    lines = ["## Coverage", "", f"{_policy_text(policy)}, {len(checks)} line checks. {covered}", ""]
+    for seat in reviewer_seats(context["config"]["reviewers"]):
+        cover = context["coverage"][seat]
+        if cover is None:
+            lines.append(f"- {seat} sent no report, so it listed no changed file.")
+            continue
+        text = (
+            f"- {seat} read {len(cover['reviewed'])} files in full and skipped "
+            f"{len(cover['skipped'])} with a reason."
+        )
+        if cover["missing"]:
+            text += f" It did not list {len(cover['missing'])}."
+        lines.append(text)
+    lines += [f"- {gap}, so the review is incomplete." for gap in context["idle"]]
+    lines += _check_notes(context, lambda status: status == "not_checked")
     lines.append("")
     if context["editorial_files"] and EDITORIAL_CHECK_ID in unchecked:
         lines += [
@@ -1804,34 +1824,40 @@ def _check_lines(context: dict[str, Any], compact: bool) -> list[str]:
             "and read every changed documentation source in full.",
             "",
         ]
-    notes = [
-        f"- {seat}, {check_id} {_status_text(item['status'])}: " f"{clean_text(item['note'], 200)}"
-        for seat in reviewers
-        if reports.get(seat)
-        for check_id, _ in checks
-        for item in (reports[seat]["checks"][check_id],)
-        if not compact or item["status"] == "not_checked"
-    ]
-    if notes:
-        lines += [*notes, ""]
     return lines
 
 
+def _stage_notes(context: dict[str, Any], limit: int, keep: Any) -> list[str]:
+    """The reason and evidence of each stage 1 check for which ``keep(result)`` is true."""
+    stage = context["justification"]
+    checks = justification_checks(context["config"]["policy"]["checks"])
+    reports = stage["reports"]
+    return [
+        f"- {seat}, {check_id} {_status_text(item['result'])}: "
+        f"{clean_text(item['reason'], limit)} Evidence: {clean_text(item['evidence'], limit)}"
+        for seat in stage["statuses"]
+        if reports.get(seat)
+        for check_id, _ in checks
+        for item in (reports[seat]["checks"][check_id],)
+        if keep(item["result"])
+    ]
+
+
 def _justification_lines(context: dict[str, Any], compact: bool) -> list[str]:
-    """The decision of stage 1, its rule, and the result of each seat for each check."""
+    """The decision of stage 1 and its rule. A table and notes only when a check is not met."""
     stage = context["justification"]
     policy = context["config"]["policy"]
     checks = justification_checks(policy["checks"])
     seats = list(stage["statuses"])
     reports = stage["reports"]
-    lines = [
-        "## Justification",
-        "",
-        f"**{JUSTIFICATION_TITLES[stage['decision']]}.** {stage['rule']}",
-        "",
-    ]
+    limit = COMPACT_TEXT_LIMIT if compact else FULL_TEXT_LIMIT
+    decision = f"**{JUSTIFICATION_TITLES[stage['decision']]}.** {stage['rule']}"
+    not_met = _stage_notes(context, limit, lambda result: result == "not_met")
+    if stage["decision"] == "justified" and not not_met:
+        return [f"Stage 1: {decision}", ""]
+    lines = ["## Justification", "", decision, ""]
     if stage["decision"] != "justified":
-        # A review that stops here has no Checks section, which names the policy.
+        # A review that stops here has no Coverage section, which names the policy.
         lines += [f"{_policy_text(policy)}, {len(checks)} stage 1 checks.", ""]
     lines += [
         "| Check | " + " | ".join(seats) + " |",
@@ -1848,19 +1874,7 @@ def _justification_lines(context: dict[str, Any], compact: bool) -> list[str]:
             for seat in seats
         ]
         lines.append(f"| {name} | " + " | ".join(cells) + " |")
-    lines.append("")
-    limit = COMPACT_TEXT_LIMIT if compact else FULL_TEXT_LIMIT
-    notes = [
-        f"- {seat}, {check_id} {_status_text(item['result'])}: "
-        f"{clean_text(item['reason'], limit)} Evidence: {clean_text(item['evidence'], limit)}"
-        for seat in seats
-        if reports.get(seat)
-        for check_id, _ in checks
-        for item in (reports[seat]["checks"][check_id],)
-        if not compact or item["result"] == "not_met"
-    ]
-    if notes:
-        lines += [*notes, ""]
+    lines += ["", *not_met, ""]
     return lines
 
 
@@ -1868,7 +1882,7 @@ def _agent_lines(context: dict[str, Any]) -> list[str]:
     config = context["config"]
     stage = context["justification"]["statuses"]
     lines = [
-        "## Agents",
+        "**Agents**",
         "",
         "| Agent | Model | Stage 1 report | Line review report |",
         "|---|---|---|---|",
@@ -1883,11 +1897,48 @@ def _agent_lines(context: dict[str, Any]) -> list[str]:
     return lines
 
 
+def _detail_lines(context: dict[str, Any], stopped: bool) -> list[str]:
+    """The folded part of the full body: the agents and the notes that support the result."""
+    reviewers = reviewer_seats(context["config"]["reviewers"])
+    files = context["evidence"]["files"]
+    lines = _agent_lines(context)
+    met = _stage_notes(context, FULL_TEXT_LIMIT, lambda result: result != "not_met")
+    if met:
+        lines += ["**Stage 1 notes**", "", *met, ""]
+    if stopped:
+        return _details("Review details", lines)
+    checked = _check_notes(context, lambda status: status != "not_checked")
+    if checked:
+        lines += ["**Check notes**", "", *checked, ""]
+    skipped = []
+    for seat in reviewers:
+        cover = context["coverage"][seat]
+        if cover is None:
+            continue
+        for index, reason in sorted(cover["skipped"].items()):
+            skipped.append(
+                f"- {seat} skipped {code_span(files[index - 1]['path'])}: "
+                f"{clean_text(reason, 200)}"
+            )
+        for index in cover["missing"]:
+            skipped.append(f"- {seat} did not list {code_span(files[index - 1]['path'])}.")
+    if skipped:
+        lines += ["**Files not read in full**", "", *skipped, ""]
+    summaries = [
+        f"- {seat}: {clean_text(context['reports'][seat]['summary'], 800)}"
+        for seat in reviewers
+        if context["reports"].get(seat)
+    ]
+    if summaries:
+        lines += ["**Reviewer summaries**", "", *summaries, ""]
+    return _details("Review details", lines)
+
+
 def render_sections(context: dict[str, Any], compact: bool) -> str:
+    """The review body. The key text first; the full body folds the rest under it."""
     config = context["config"]
     evidence = context["evidence"]
     pr = evidence["pr"]
-    files = evidence["files"]
     settled = context["settled"]
     by_id = {item["id"]: item for item in settled}
     groups = context["groups"]
@@ -1900,44 +1951,38 @@ def render_sections(context: dict[str, Any], compact: bool) -> str:
     stopped = context["justification"]["decision"] != "justified"
     title = STATE_TITLES[states[0]]
     also = f" (also: {', '.join(STATE_TITLES[s] for s in states[1:])})" if states[1:] else ""
-    tally = f"Accepted findings: {counts['P1']} P1, {counts['P2']} P2, {counts['P3']} P3."
+    tally = f"{counts['P1']} P1, {counts['P2']} P2, {counts['P3']} P3"
     if stopped:
-        mode = (
-            "A panel did stage 1 of this review: two reviewers, and one voter if they "
-            "do not agree."
-            if panel
-            else "One agent did stage 1 of this review. No second agent checked its results."
-        )
-        tally = "The review stopped at stage 1, the justification stage, so no line check ran."
+        mode = "A panel did stage 1." if panel else "One agent did stage 1."
+        mode += " The review stopped there, so no line check ran."
+        tally = "no line review"
     elif panel:
-        mode = "A panel reviewed this PR: two reviewers, two voters and an adjudicator."
-        tally += (
-            f" Owner questions: {len(groups['owner_question_ids'])}. "
-            f"Rejected candidates: {len(groups['rejected_finding_ids'])}. "
+        mode = (
+            "A panel reviewed it: two reviewers, two voters and an adjudicator. "
+            f"Owner questions: {len(groups['owner_question_ids'])}. "
+            f"Rejected: {len(groups['rejected_finding_ids'])}. "
             f"Duplicates: {len(groups['duplicate_finding_ids'])}."
         )
     else:
-        mode = "One agent reviewed this PR. No second agent checked its findings."
+        mode = "One agent reviewed it. No second agent checked the findings."
     lines = [
         "## Result",
         "",
-        f"**{title}**{also}",
+        f"**{title}**{also} · {tally} · Risk **{risk['level']}**",
         "",
-        f"Reviewed head `{pr['head_sha']}` against `{pr['base_ref']}` at "
-        f"`{pr['base_sha']}` (merge base `{pr['merge_base']}`) with `{config['engine']}`.",
-        mode,
-        tally,
-        "",
-        f"Risk: **{risk['level']}**",
+        f"Head `{pr['head_sha'][:12]}` on `{pr['base_ref']}`, engine `{config['engine']}`. "
+        f"{mode}",
         "",
         *[f"- {clean_text(reason, MAX_RISK_REASON_LENGTH)}" for reason in risk["reasons"]],
         "",
     ]
     lines += _justification_lines(context, compact)
     if stopped:
-        return "\n".join(lines + _agent_lines(context)).strip() + "\n"
+        if not compact:
+            lines += _detail_lines(context, stopped)
+        return "\n".join(lines).strip() + "\n"
     for heading, key in (
-        ("Accepted findings", "accepted_finding_ids"),
+        ("Findings", "accepted_finding_ids"),
         ("Owner questions", "owner_question_ids"),
     ):
         if groups[key]:
@@ -1955,18 +2000,14 @@ def render_sections(context: dict[str, Any], compact: bool) -> str:
         lines.append("")
     if groups["rejected_finding_ids"]:
         lines += ["## Rejected candidates", ""]
-        if compact:
-            lines += [_rejected_line(by_id[i]) for i in groups["rejected_finding_ids"]]
-            lines.append("")
-        else:
-            for finding_id in groups["rejected_finding_ids"]:
-                lines += _candidate_block(by_id[finding_id], evidence, source_dir, compact, panel)
+        lines += [_rejected_line(by_id[i]) for i in groups["rejected_finding_ids"]]
+        lines.append("")
     if context["dropped"]:
         lines += [
             "## Dropped findings",
             "",
-            "These findings name a path or a line that the head commit does not have, "
-            "so nobody checked them.",
+            "These findings name a path or a line that the head commit does not have. "
+            "Nobody checked them.",
             "",
         ]
         lines += [
@@ -1975,38 +2016,7 @@ def render_sections(context: dict[str, Any], compact: bool) -> str:
             for item in context["dropped"]
         ]
         lines.append("")
-    lines += _check_lines(context, compact)
-    lines += ["## Coverage", ""]
-    lines += [
-        "| Reviewer | Read in full | Skipped with a reason | Not listed |",
-        "|---|---|---|---|",
-    ]
-    for seat in reviewers:
-        cover = context["coverage"][seat]
-        if cover is None:
-            lines.append(f"| {seat} | no report | no report | all |")
-        else:
-            lines.append(
-                f"| {seat} | {len(cover['reviewed'])} | {len(cover['skipped'])} | "
-                f"{len(cover['missing'])} |"
-            )
-    lines.append("")
-    if context["idle"]:
-        lines += [f"- {gap}, so the review is incomplete." for gap in context["idle"]]
-        lines.append("")
-    if not compact:
-        for seat in reviewers:
-            cover = context["coverage"][seat]
-            if cover is None:
-                continue
-            for index, reason in sorted(cover["skipped"].items()):
-                lines.append(
-                    f"- {seat} skipped {code_span(files[index - 1]['path'])}: "
-                    f"{clean_text(reason, 200)}"
-                )
-            for index in cover["missing"]:
-                lines.append(f"- {seat} did not list {code_span(files[index - 1]['path'])}.")
-        lines.append("")
+    lines += _coverage_lines(context)
     unknowns = [
         (seat, text)
         for seat in reviewers
@@ -2017,17 +2027,8 @@ def render_sections(context: dict[str, Any], compact: bool) -> str:
         lines += ["## Unknowns", ""]
         lines += [f"- {seat}: {clean_text(text, 300)}" for seat, text in unknowns]
         lines.append("")
-    lines += _agent_lines(context)
     if not compact:
-        summaries = [
-            (seat, context["reports"][seat]["summary"])
-            for seat in reviewers
-            if context["reports"].get(seat)
-        ]
-        if summaries:
-            lines += ["## Reviewer summaries", ""]
-            lines += [f"- {seat}: {clean_text(text, 800)}" for seat, text in summaries]
-            lines.append("")
+        lines += _detail_lines(context, stopped)
     return "\n".join(lines).strip() + "\n"
 
 
