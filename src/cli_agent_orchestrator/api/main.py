@@ -241,6 +241,7 @@ from cli_agent_orchestrator.services.terminal_service import (
     InputNotSentError,
     OutputMode,
     TerminalInputBlockedError,
+    TerminalReattachError,
     _notify_elastic_terminal_ended,
 )
 from cli_agent_orchestrator.services.workflow_journal import (
@@ -919,6 +920,12 @@ class RunStepResponse(BaseModel):
     )
     last_message: str
     memory_briefing: Optional[dict] = Field(default=None, exclude_if=lambda value: value is None)
+    memory_written: Optional[list[dict[str, str]]] = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    memory_receipt_error: Optional[str] = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     status: str
     torn_down: bool = Field(
         default=False,
@@ -6514,6 +6521,35 @@ async def get_terminal_output_range(
         )
 
 
+@app.post("/terminals/{terminal_id}/reattach")
+async def reattach_terminal(
+    terminal_id: TerminalId,
+    adopt: bool = False,
+    _scopes: List[str] = Depends(require_any_scope(SCOPE_WRITE, SCOPE_ADMIN)),
+) -> Dict:
+    """Re-attach a live terminal's output pipeline without restarting the server (#663).
+
+    For a terminal whose window survived (or was recreated by an operator)
+    but whose FIFO reader / ``pipe-pane`` is gone: status then stays UNKNOWN
+    and inbox messages to it stay pending. ``adopt=true`` stamps the terminal
+    id on a recreated window that carries none. 409 when the re-attach is
+    refused (no pipe-pane backend, ineligible row, unprovable identity).
+    """
+    try:
+        return await asyncio.to_thread(
+            lambda: terminal_service.reattach_terminal(terminal_id, adopt=adopt)
+        )
+    except TerminalReattachError as e:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(e))
+    except ValueError as e:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
+    except Exception as e:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Failed to re-attach terminal: {str(e)}",
+        )
+
+
 @app.post("/terminals/{terminal_id}/exit")
 async def exit_terminal(
     terminal_id: TerminalId,
@@ -7087,6 +7123,8 @@ async def run_step(
             # False for a kept worker: it was not torn down (#1203 / #1225).
             torn_down=result.torn_down,
             memory_briefing=result.memory_briefing,
+            memory_written=result.memory_written,
+            memory_receipt_error=result.memory_receipt_error,
             kept_until=keep_outcome.kept_until if keep_outcome.kept else None,
             keep_note=keep_outcome.note,
         )
@@ -12018,8 +12056,9 @@ def _memory_partial_write_response(error: Any, *, include_superseded: bool = Tru
         "scope_id": error.scope_id,
         "file_path": error.file_path,
         "completed_phases": error.completed_phases,
-        "repair_command": error.repair_command,
     }
+    if error.repair_command:
+        partial_write["repair_command"] = error.repair_command
     if include_superseded and error.superseded:
         partial_write["superseded"] = [item.model_dump(mode="json") for item in error.superseded]
     if error.reverse_undo is not None:
@@ -12125,6 +12164,7 @@ async def internal_memory_store(
             memory_type=body.memory_type.value,
             key=body.key,
             tags=body.tags,
+            receipt_source_verified=False,
             terminal_context=(
                 body.terminal_context.model_dump(exclude_none=True)
                 if body.terminal_context
@@ -12269,6 +12309,7 @@ async def internal_memory_restore(
                     if body.terminal_context
                     else None
                 ),
+                receipt_source_verified=False,
             ),
         )
     except PermissionError as error:
@@ -13117,6 +13158,7 @@ async def create_lesson_endpoint(
             key=body.key,
             tags=body.tags,
             terminal_context=lesson_context,
+            receipt_source_verified=False,
         )
     except MemoryPartialWriteError as error:
         return _memory_partial_write_response(error, include_superseded=False)

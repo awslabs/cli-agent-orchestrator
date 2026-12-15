@@ -244,6 +244,7 @@ Timeouts and buffer sizes used by the CAO runtime. All values have safe defaults
 | `enabled` | `true` | Master switch for the memory subsystem. |
 | `role_family.enabled` | `false` | Opt into local [role-family agent scopes](memory.md#memory-scopes) for ephemeral helpers. |
 | `briefing.enabled` | `false` | Opt into [worker briefing packs](memory.md#briefing-a-worker) for local assign and handoff. Nested under `memory.briefing`; no environment override. |
+| `receipt.enabled` | `false` | Opt into [worker write receipts](memory.md#worker-write-receipts). Nested under `memory.receipt`; no environment override. |
 | `compile_mode` | `"llm"` | `llm` or `append`. `append` skips the LLM wiki-compiler entirely. |
 | `parser.lenient` | `true` | Parse header-valid native topics without canonical entry headings. Set to `false` to restore legacy parsing. |
 | `lifecycle.enabled` | `false` | Opt-in active supersedes exclusion for injection plus recall demotion/labels. Nested under `memory.lifecycle`; env override `CAO_MEMORY_LIFECYCLE_ENABLED`. Read/validation errors leave it off. |
