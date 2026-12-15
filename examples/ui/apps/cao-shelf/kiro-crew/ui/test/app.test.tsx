@@ -7,6 +7,7 @@ import { resetStub, stubState } from './sdk-stub'
 
 const prompt = {
   terminal_id: 'b94da5c6',
+  prompt_token: '7:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
   status: 'waiting_user_answer',
   provider: 'mock_cli',
   tail: ['working...', 'APPROVAL_REQUIRED: push to origin? [y/n]'],

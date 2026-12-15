@@ -183,6 +183,7 @@ agent's terminal.
 |---------|---------|-------------|
 | `enabled` | `false` | Enable ephemeral creation, claims and owner-only HTTP launch. |
 | `allow_runtime_in_workflows` | `false` | Allow create from a recorded active YAML or script workflow step. Detection is advisory; a delegated child is not matched. Invalid non-boolean values refuse creates, claims and launches with `policy_config_error:allow_runtime_in_workflows`. |
+| `workflow_tool_ceiling` | `["fs_read", "fs_list"]` | Upper bound for declared ephemeral agents in script steps, intersected with the run owner's recorded delegation ceiling and, when present, the request's `caller_id` allowlist. Excess requested tools are refused. Invalid values refuse ephemeral creates, claims and launches (including terminal callers) with `policy_config_error:workflow_tool_ceiling`; only the five supported tool atoms are valid. |
 | `allowed_providers` | `["claude_code"]` | Providers permitted for creation; re-checked at every claim. Codex and Kiro (`kiro_cli`) are operator opt-ins. |
 | `max_brief_bytes` | `8192` | Maximum UTF-8 bytes after brief normalization. |
 | `pending_ttl_seconds` | `900` | Checked at claim; expired names are collected when touched or swept. |
@@ -243,6 +244,7 @@ Timeouts and buffer sizes used by the CAO runtime. All values have safe defaults
 |---------|---------|--------------|
 | `enabled` | `true` | Master switch for the memory subsystem. |
 | `briefing.enabled` | `false` | Opt into [worker briefing packs](memory.md#briefing-a-worker) for local assign and handoff. Nested under `memory.briefing`; no environment override. |
+| `receipt.enabled` | `false` | Opt into [worker write receipts](memory.md#worker-write-receipts). Nested under `memory.receipt`; no environment override. |
 | `compile_mode` | `"llm"` | `llm` or `append`. `append` skips the LLM wiki-compiler entirely. |
 | `parser.lenient` | `true` | Parse header-valid native topics without canonical entry headings. Set to `false` to restore legacy parsing. |
 | `lifecycle.enabled` | `false` | Opt-in active supersedes exclusion for injection plus recall demotion/labels. Nested under `memory.lifecycle`; env override `CAO_MEMORY_LIFECYCLE_ENABLED`. Read/validation errors leave it off. |

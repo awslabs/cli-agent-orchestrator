@@ -107,7 +107,12 @@ Do this only when a terminal status is `waiting_user_answer`.
 
 The page reads the question again every 10 seconds and each time the terminal changes. If the question changes after you typed an answer, the page clears your answer and tells you. Read the new question before you answer.
 
-The plugin reads the terminal again before it sends the answer. If the terminal is no longer waiting, nothing is sent.
+The plugin reads the terminal again before it sends the answer, and sends it only to the question the page showed:
+
+- If the terminal is no longer waiting, nothing is sent.
+- If the terminal now asks something else, nothing is sent. The page reads the new question and clears your typed answer.
+- If that question was answered in the last 30 seconds, for example from a second window, nothing is sent.
+- If the question has no readable text, the page offers no way to answer until it can read one.
 
 ## Start a session
 

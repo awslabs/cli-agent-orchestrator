@@ -68,6 +68,22 @@ class TestRunStepEndpoint:
         assert kwargs["prompt"] == "do it"
         assert kwargs["model"] is None
 
+    def test_response_includes_memory_receipt_fields(self, client):
+        memory_written = [{"key": "example", "scope": "global", "op": "created"}]
+        result = AgentStepResult(
+            terminal_id="abc12345",
+            last_message="all done",
+            status=TerminalStatus.COMPLETED,
+            memory_written=memory_written,
+            memory_receipt_error="memory_receipt_unavailable",
+        )
+        with patch(_RUN_STEP, new=AsyncMock(return_value=result)):
+            resp = client.post(TERMINALS_RUN_STEP_ROUTE, json=_body())
+
+        assert resp.status_code == 200
+        assert resp.json()["memory_written"] == memory_written
+        assert resp.json()["memory_receipt_error"] == "memory_receipt_unavailable"
+
     @pytest.mark.parametrize("torn_down", [True, False])
     def test_response_reports_torn_down_from_the_step(self, client, torn_down):
         """Issue #1203: the response states whether the server deleted the worker."""
