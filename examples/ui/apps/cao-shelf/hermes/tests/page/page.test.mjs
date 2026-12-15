@@ -248,9 +248,10 @@ function waitingShelf(lastActive = 't1') {
   return shelf(UP, [session('ap', { helpers: [waiter] })])
 }
 
-// Like cao_shelf: "<status_generation>:<sha256 of the whole output>"; a test sets state.gen to
-// model a prompt CAO earned again at a later generation, and state.token = null for a prompt with
-// no readable text.
+// Shaped like cao_shelf's token ("<status_generation>:<32 hex>"). The backend hashes CAO's whole
+// output; this model hashes the tail it serves, which is all the page sees. A test sets state.gen
+// to model a prompt CAO earned again at a later generation, and state.token = null for a prompt
+// with no readable text.
 const tokenOf = state =>
   state.token !== undefined
     ? state.token

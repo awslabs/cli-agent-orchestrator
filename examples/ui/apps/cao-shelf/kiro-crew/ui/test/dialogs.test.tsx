@@ -162,10 +162,11 @@ describe('answer (AC6)', () => {
     const b = busy()
     let polls = 0
     const askOf = (d: any) => d.sessions.flatMap((s: any) => s.asks).find((a: any) => a.terminal_id === 'b94da5c6')
-    const second = { ...prompt([]), prompt_token: `9:${'c'.repeat(32)}`, tail: ['APPROVAL_REQUIRED: force-push to main? [y/n]'] }
+    const second = { ...prompt(), prompt_token: `9:${'c'.repeat(32)}`, tail: ['APPROVAL_REQUIRED: force-push to main? [y/n]'] }
     let reads = 0
     mockBackend({
       ...ready(),
+      'POST /terminals/b94da5c6/answer': { delivered: true, terminal_id: 'b94da5c6' },
       'GET /shelf': () => {
         const d = structuredClone(b)
         if (polls++ > 0) {
@@ -183,7 +184,10 @@ describe('answer (AC6)', () => {
     })
     expect(await screen.findByText(/force-push to main/)).toBeInTheDocument()
     expect(await screen.findByText(/Your typed answer was cleared/)).toBeInTheDocument()
-    expect(screen.getByLabelText(/Answer for tester/)).toHaveValue('')
+    expect(screen.queryByDisplayValue('yes, push it')).toBeNull() // the draft for A is gone
+    // Copilot on 5b09796d: a quick-button answer to B types nothing, and the notice still goes
+    await user.click(await screen.findByRole('button', { name: 'Approve push' }))
+    await waitFor(() => expect(screen.queryByText(/Your typed answer was cleared/)).toBeNull())
   })
 
   it('already_answered says so and sends nothing more', async () => {

@@ -76,6 +76,7 @@ export function AnswerBox({ ask }: { ask: Ask }) {
       await api.answer(ask.terminal_id, { answer, expect_status: 'waiting_user_answer', prompt_token: token })
       setSent(true)
       setText('')
+      setChanged(false) // the notice was about the draft that was cleared; this send is done
       announce(`Answer sent to ${ask.label}`)
       timer.current = setTimeout(() => setSent(false), 2000)
       refresh()

@@ -463,6 +463,7 @@ function AnswerBox({ ask }) {
       await api.answer(ask.terminal_id, { answer, expect_status: "waiting_user_answer", prompt_token: token });
       setSent(true);
       setText("");
+      setChanged(false);
       announce(`Answer sent to ${ask.label}`);
       timer.current = setTimeout(() => setSent(false), 2e3);
       refresh();
