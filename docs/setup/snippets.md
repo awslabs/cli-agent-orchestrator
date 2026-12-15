@@ -25,17 +25,29 @@ or `cat` a file that can hold a credential. Keep it that way when you adapt them
 
 ## Back up `settings.json`
 
-Do this before the first settings write:
+Get the user's OK for the settings backup as directed by the guide. After they agree,
+run this before the first settings write:
 
 ```bash
 backup_cao_settings() {
+  local backup
+  unset BAK
   if ! SETTINGS="$(cao config path)" || [ -z "$SETTINGS" ]; then
     echo "cao config path failed or returned no path: stop and ask the user" >&2
     return 1
   fi
   if [ -f "$SETTINGS" ]; then
-    BAK="$SETTINGS.bak.$(date +%s)"
-    cp "$SETTINGS" "$BAK" && echo "settings.json at $SETTINGS: backup: $BAK"
+    backup="$(mktemp "${SETTINGS}.bak.XXXXXXXX")" || {
+      echo "could not allocate a private settings backup: stop" >&2
+      return 1
+    }
+    if ! cp "$SETTINGS" "$backup"; then
+      rm -f -- "$backup"
+      echo "could not copy settings to the backup: stop" >&2
+      return 1
+    fi
+    BAK="$backup"
+    echo "settings.json at $SETTINGS: backup: $BAK"
   else
     echo "no settings.json at $SETTINGS: nothing to back up"
   fi
@@ -49,9 +61,15 @@ stop here; do not proceed with setup. Keep the printed paths and the backup for 
 Undo, which uses the backup to restore the original settings. Only when the backup step
 printed `no settings.json at <path>` may Undo remove the file at that same path. Keep the
 backup until the user decides there will be no rollback. Then, with their OK, delete the
-named backup, which is a plain copy of an operator-only file.
+named backup, which is a plain copy of an operator-only file. Confirm that exact path is
+absent afterward.
 
-**To restore it,** stop the server first (this needs the user's OK), then:
+**To restore it,** first capture the exact stop and start actions using
+[Restart the server and wait for `/health`](#restart-the-server-and-wait-for-health).
+Show the plan to the user and obtain their approval **before stopping it**. Use
+separate stop and start actions so the settings can be restored between them. If the
+guide's Undo leaves the server stopped, include that outcome in the plan. After the
+approved stop, restore the settings:
 
 ```bash
 WAS='<settings path printed by the backup step>'
@@ -79,146 +97,185 @@ fi
 
 In either case, stop if the current path fails, is empty, or differs from the path printed
 by the backup step; never use a path from memory alone.
-After any settings write, check through the relevant server API that the server sees it
-(for memory settings, `GET /settings/memory`):
-`cao config path` only reflects this shell, not the server's `CAO_HOME_DIR`. Ask the user
-whether the server was started with `CAO_HOME_DIR` if the API disagrees.
+After restoring or removing the file, use the approved start action and run the
+restart checks below. This is a restart after a stop. Use the recorded plan even
+though the port is currently idle. Once health passes, verify the restored settings
+through the relevant server API, such as `GET /settings/memory`. `cao config path`
+reflects this shell's home. If the API disagrees, ask the operator to confirm which
+CAO home the restarted server uses.
 
-Then start the server again and run the restart checks below.
+If the approved Undo plan leaves the server stopped, check the restored file locally
+and skip the start and API checks.
 
 ## Find the server's Python
 
-Every later check runs in the Python interpreter the running `cao-server` really uses, not in a
-guessed path and not in your own virtual environment. Take it from the process listening on the
-CAO port. Read only the process's command line, never its environment:
+Run these checks in Bash with `python3`, `curl`, `lsof`, `ps` and `cao` available.
+The stopped-server fallback also requires `uv`. Later checks use the Python
+interpreter of the `cao-server` listener on the selected port.
+
+**Optional variant for a guide that runs its own disposable instance.** Before
+running the same block, set `CAO_DISCOVERY_MODE=disposable` in the guide's private
+shell. Set `CAO_GUIDE_PORT` to the port agreed with the user, `CAO_GUIDE_PID` to
+the PID recorded at launch and `CAO_GUIDE_DIR` to the private directory containing
+the server's Python environment. Start the server using its absolute path.
+`CAO_API_PORT` must equal the agreed port. Set `CAO_ALLOW_DEFAULT_PORT=yes`
+only if the user explicitly agreed to use port 9889 for this disposable instance.
 
 ```bash
-PORT="${CAO_API_PORT:-9889}"
-PID="$(lsof -nP -iTCP:"$PORT" -sTCP:LISTEN -t | head -n 1)"
-if [ -n "$PID" ]; then
-  ps -o args= -p "$PID"   # e.g. /path/to/venv/bin/python3 /path/to/cao-server
-  CAO_PY="$(ps -o args= -p "$PID" | awk '{print $1}')"
-  "$CAO_PY" -c 'import cli_agent_orchestrator' 2>/dev/null ||   # e.g. a macOS framework Python
-    CAO_PY="$(head -n 1 "$(ps -o args= -p "$PID" | awk '{print $2}')" | sed 's/^#! *//')"
-  if (
-    set -o pipefail
-    curl -sf --max-time 2 "http://127.0.0.1:${PORT}/health" |
-      python3 -c 'import json, sys; sys.exit(json.load(sys.stdin).get("status") != "ok")' 2>/dev/null
-  ); then
-    printf '%s\n' '{"status":"ok"}'
-  else
-    echo "/health did not report status ok on port $PORT: stop and ask" >&2
-  fi
-elif curl -sf "http://127.0.0.1:${PORT}/health" >/dev/null; then
-  echo "/health answers but lsof sees no listener: the server may run as another user: stop and ask"
-else
-  echo "no cao-server on port $PORT: using the uv tool path, unconfirmed"
-  CAO_PY="$(uv tool dir)/cli-agent-orchestrator/bin/python"
-fi
-"$CAO_PY" -c 'import sys, cli_agent_orchestrator as c; print(sys.prefix); print(c.__file__)'
-readlink -f "$(command -v cao)"; readlink -f "$(dirname "$CAO_PY")/cao"
-```
-
-**What you should see:** the import succeeds, and the last line prints the same path twice. That
-means the `cao` on your `PATH` is that server's own CLI. If the paths differ, or a path has
-spaces (which `awk` cuts), stop and ask. If no server was running, tell the user the path is a
-guess until the restart checks confirm it.
-
-When a listener was found, also expect the health check to print `{"status":"ok"}`.
-Stop if that status is missing or the request fails.
-
-Keep the `ps` line if a server was running: the restart checks compare against it.
-
-**Find out how the server is started:** a foreground terminal, a background process, `launchd`
-or a container. The `ps` line above helps. A restart has to use the same way, and CAO won't
-start a server for you. Ask the user if it isn't obvious.
-
-**Optional variant for a guide that runs its own disposable instance.** Use this block
-instead of the one above. In the guide's private shell, set `CAO_GUIDE_PORT` to the port
-agreed with the user, `CAO_GUIDE_PID` to the PID recorded at launch, and `CAO_GUIDE_DIR`
-to the guide's private directory containing the server's Python environment.
-Start the server using its absolute path. `CAO_API_PORT` must already be set to the
-agreed port. Set `CAO_ALLOW_DEFAULT_PORT=yes` only if the user explicitly agreed
-to use port 9889 for this disposable instance.
-
-```bash
-find_disposable_cao_python() {
-  CAO_PY=""
-  PORT="${CAO_API_PORT:-}"
-  case "$PORT" in
-    ''|0*|*[!0-9]*) echo "set CAO_API_PORT to the agreed port: stop" >&2; return 1 ;;
+find_cao_python() {
+  unset CAO_PY
+  local tool mode private_dir candidate details
+  for tool in python3 curl lsof ps cao; do
+    command -v "$tool" >/dev/null || { echo "missing $tool: stop and ask" >&2; return 1; }
+  done
+  mode="${CAO_DISCOVERY_MODE:-normal}"
+  private_dir=""
+  case "$mode" in
+    normal) PORT="${CAO_API_PORT:-9889}" ;;
+    disposable)
+      PORT="${CAO_API_PORT:-}"
+      if [ "$PORT" = 9889 ] && [ "${CAO_ALLOW_DEFAULT_PORT:-}" != yes ]; then
+        echo "default port 9889 requires explicit agreement: stop" >&2
+        return 1
+      fi
+      if [ "$PORT" != "${CAO_GUIDE_PORT:-}" ]; then
+        echo "CAO_API_PORT does not match the agreed port: stop" >&2
+        return 1
+      fi
+      if [ -z "${CAO_GUIDE_DIR:-}" ]; then
+        echo "set CAO_GUIDE_DIR to the private instance directory: stop" >&2
+        return 1
+      fi
+      private_dir="$(cd -P -- "$CAO_GUIDE_DIR" && pwd -P)" || return 1
+      ;;
+    *) echo "unknown CAO discovery mode: stop" >&2; return 1 ;;
   esac
-  if [ "$PORT" = 9889 ] && [ "${CAO_ALLOW_DEFAULT_PORT:-}" != yes ]; then
-    echo "default port 9889 requires explicit agreement: stop" >&2
+  if [[ ! "$PORT" =~ ^[1-9][0-9]{0,4}$ ]] || [ "$PORT" -gt 65535 ]; then
+    echo "select a valid CAO port: stop" >&2
     return 1
   fi
-  if [ "${#PORT}" -gt 5 ] || [ "$PORT" -gt 65535 ] || [ "$PORT" != "${CAO_GUIDE_PORT:-}" ]; then
-    echo "CAO_API_PORT does not match the agreed port: stop" >&2
-    return 1
-  fi
+
   PID="$(lsof -nP -iTCP:"$PORT" -sTCP:LISTEN -t || true)"
-  if [ -z "$PID" ] || [ "$PID" != "${CAO_GUIDE_PID:-}" ]; then
+  if [ "$mode" = disposable ] && { [ -z "$PID" ] || [ "$PID" != "${CAO_GUIDE_PID:-}" ]; }; then
     echo "listener PID does not match the guide's recorded PID: stop" >&2
     return 1
   fi
 
-  local private_dir args candidate candidate_dir script
-  private_dir="$(cd -P -- "${CAO_GUIDE_DIR:?set CAO_GUIDE_DIR}" && pwd -P)" || return 1
-  args="$(ps -o args= -p "$PID")" || return 1
-  read -r candidate script _ <<< "$args"
-  case "$candidate" in
-    "$private_dir"/*) ;;
-    *) # macOS can show the framework Python; use the private cao-server script's shebang.
-      script="$(readlink -f -- "$script" 2>/dev/null || true)"
-      case "$script" in
-        "$private_dir"/*/cao-server)
-          candidate="$(head -n 1 "$script" | sed -n 's/^#! *//p')"
-          ;;
-      esac
-      ;;
-  esac
-  candidate_dir=""
-  if [[ "$candidate" = /* ]]; then
-    candidate_dir="$(cd -P -- "$(dirname "$candidate")" 2>/dev/null && pwd -P)" || candidate_dir=""
-  fi
-  case "$candidate_dir" in
-    "$private_dir"/*) ;;
-    *) echo "listener's Python is outside the guide's private directory: stop" >&2; return 1 ;;
-  esac
+  if [ -n "$PID" ]; then
+    if [[ ! "$PID" =~ ^[1-9][0-9]*$ ]]; then
+      echo "expected exactly one listener PID: stop and ask" >&2
+      return 1
+    fi
+    if ! (
+      set -o pipefail
+      curl -sf --max-time 2 "http://127.0.0.1:${PORT}/health" |
+        python3 -c 'import json, sys; data = json.load(sys.stdin); sys.exit(data.get("status") != "ok" or data.get("service") != "cli-agent-orchestrator")' 2>/dev/null
+    ); then
+      echo "/health did not identify a healthy CAO server on port $PORT: stop" >&2
+      return 1
+    fi
+    candidate="$(python3 - "$PID" "$private_dir" <<'PY'
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
 
-  if ! (
-    set -o pipefail
-    curl -sf --max-time 2 "http://127.0.0.1:${PORT}/health" |
-      python3 -c 'import json, sys; sys.exit(json.load(sys.stdin).get("status") != "ok")' 2>/dev/null
-  ); then
-    echo "/health did not report status ok on port $PORT: stop" >&2
+pid, private_dir = sys.argv[1:]
+try:
+    args = subprocess.check_output(["ps", "-o", "args=", "-p", pid], text=True).split()
+    program = Path(args[0])
+    interpreter_form = re.fullmatch(r"python(?:[0-9.]+)?", program.name, re.IGNORECASE)
+    entry = Path(args[1]) if interpreter_form else program
+    if not entry.is_absolute() or entry.name != "cao-server":
+        raise ValueError
+    entry = entry.resolve(strict=True)
+    if entry.name != "cao-server" or not entry.is_file() or not os.access(entry, os.X_OK):
+        raise ValueError
+except (IndexError, OSError, RuntimeError, ValueError, subprocess.CalledProcessError):
+    raise SystemExit("could not confirm the listener's cao-server entry point: stop")
+
+private = Path(private_dir) if private_dir else None
+if private and not entry.is_relative_to(private):
+    raise SystemExit("cao-server entry point is outside the guide's private directory: stop")
+
+try:
+    if not interpreter_form or ".framework" in str(program) or program.name == "Python":
+        # A macOS framework process can show its launcher instead of the venv path.
+        with entry.open("rb") as script:
+            shebang = script.readline(4096).decode().strip()
+        if not shebang.startswith("#!"):
+            raise ValueError
+        program = Path(shebang[2:].strip())
+    if not program.is_absolute() or not program.is_file() or not os.access(program, os.X_OK):
+        raise ValueError
+    # Keep the venv interpreter name even when it symlinks to the base Python.
+    program = program.parent.resolve(strict=True) / program.name
+except (OSError, RuntimeError, ValueError):
+    raise SystemExit("could not confirm the listener's Python path: stop")
+
+if private and not program.is_relative_to(private):
+    raise SystemExit("listener's Python is outside the guide's private directory: stop")
+print(program)
+PY
+)" || return 1
+  elif curl -sf --max-time 2 "http://127.0.0.1:${PORT}/health" >/dev/null; then
+    echo "/health answers but lsof sees no listener: stop and ask the operator" >&2
     return 1
+  else
+    command -v uv >/dev/null || { echo "missing uv for the stopped-server fallback: stop" >&2; return 1; }
+    local tool_dir
+    tool_dir="$(uv tool dir)" || return 1
+    candidate="$tool_dir/cli-agent-orchestrator/bin/python"
   fi
-  printf '%s\n' "$args" '{"status":"ok"}'
-  "$candidate" - "$private_dir" <<'PY' || return 1
+
+  details="$("$candidate" - "$private_dir" "$(command -v cao)" "$candidate" <<'PY'
 from pathlib import Path
 import sys
 
-if not Path(sys.prefix).resolve().is_relative_to(sys.argv[1]):
-    raise SystemExit("listener's Python environment is outside the guide's private directory: stop")
-import cli_agent_orchestrator as c
+private, cli_path, interpreter = sys.argv[1:]
+if private and not Path(sys.prefix).resolve().is_relative_to(private):
+    raise SystemExit("Python environment is outside the guide's private directory: stop")
+try:
+    user_cli = Path(cli_path).resolve(strict=True)
+    server_cli = (Path(interpreter).parent / "cao").resolve(strict=True)
+    if not user_cli.samefile(server_cli):
+        raise ValueError
+    import cli_agent_orchestrator as c
+except (ImportError, OSError, RuntimeError, ValueError):
+    raise SystemExit("could not match the cao CLI and server's Python: stop")
 print(sys.prefix)
 print(c.__file__)
+print(user_cli)
+print(server_cli)
 PY
-  if [ ! "$(command -v cao)" -ef "$candidate_dir/cao" ]; then
-    echo "cao on PATH is outside the listener's Python environment: stop" >&2
-    return 1
-  fi
+)" || return 1
   CAO_PY="$candidate"
-  printf 'private listener confirmed at PID %s; Python: %s\n' "$PID" "$CAO_PY"
+  if [ -z "$PID" ]; then
+    echo "no cao-server on port $PORT: using the uv tool path, unconfirmed"
+  else
+    printf '%s\n' '{"status":"ok"}'
+  fi
+  if [ "$mode" = disposable ]; then
+    printf 'private listener confirmed at PID %s; Python: %s\n' "$PID" "$CAO_PY"
+  fi
+  printf '%s\n' "$details"
 }
-find_disposable_cao_python
+find_cao_python
 ```
 
-Expect the recorded process, the health status `{"status":"ok"}`, and
-`private listener confirmed`. Keep the `ps` line for restart and use this block
-again after recording the new PID. Stop if any check fails or if a path contains
-spaces and cannot be read from the command line.
+**What you should see:** with a listener, the health check prints `{"status":"ok"}`
+after verifying it is CAO. The disposable variant also prints
+`private listener confirmed`. The last two lines resolve to the same executable.
+If no server was running, the normal variant reports the uv tool path as unconfirmed.
+A failed check returns nonzero and leaves `CAO_PY` unset. If an entry point path
+contains spaces and the process listing is ambiguous, ask the operator to verify it locally.
+
+If the server was running, the operator can inspect `ps -o args= -p "$PID"` locally
+to identify the listener. Keep the unfiltered process line local. Report the PID,
+verified executable path or comparison result. Find out whether a foreground terminal,
+background process, `launchd`, `systemd` or a container started it. Use that launcher
+for a restart.
 
 ## Check an add-on is in uv's receipt
 
@@ -283,61 +340,90 @@ same.
 ## Restart the server and wait for `/health`
 
 Most opt-in features are read only when `cao-server` starts. A restart affects every live
-session. Before asking for the user's OK, record the exact stop and start commands for
-the launcher that owns the listener. Fill in the actual PID, label, unit or container
-name and record any launch flags or working directory the restart needs.
+session. Before requesting approval, have the operator confirm the original launcher,
+its working directory and applicable overrides locally. Record the exact stop and start
+actions for that launcher, with the actual PID, label, unit or container name. Use the
+process line only to confirm the listener. Stop if the original invocation cannot be
+established. Keep the original plan for Undo and show the user the actions with any
+secret values removed.
 
 - For a foreground terminal, record Ctrl-C in the terminal that owns the process and
-  the exact start command from the `ps` line, including where it was run.
+  the operator-confirmed start command, including any wrapper, working directory
+  and launch overrides.
 - For an unmanaged background process, record `kill -TERM <listener PID>` and the
   original start command, working directory and any redirection. Confirm the PID
   still owns the port before stopping it and wait for it to exit before starting it again.
 - For `launchd`, record `launchctl kickstart -k gui/$(id -u)/<label>` for a GUI job
   or the actual domain and label of the job. The `-k` flag stops the existing process
-  and starts the job again in one command.
+  and starts the job again in one command. For a restore that needs to happen while the
+  server is stopped, have the operator confirm separate stop and start actions for
+  that job.
 - For `systemd`, record `systemctl stop <unit>` and `systemctl start <unit>`
   with the exact unit name. Include `--user` in both commands for a user unit.
 - For a container, record the commands its launcher uses to stop and start that
   container, including the container or service name and any project arguments.
 
-If no server was running, confirm the start command with the user. A plain uv tool
-install can start `"$(dirname "$CAO_PY")/cao-server"` in a foreground terminal.
-Show the recorded plan with the consent request and run it only after the user agrees.
-Keep the original launch command and working directory for Undo. If any command
-contains a secret, the operator keeps it local and reports the plan without that value.
+For an existing server, show the stop and start plan and obtain approval before
+stopping it. If you already stopped it under an approved Undo plan, use that plan's
+start action after restoring the settings. On a first start with no previous server
+to restore, confirm and approve just the start command. A plain uv tool install can
+start `"$(dirname "$CAO_PY")/cao-server"` in a foreground terminal.
 
 Find the process by its port, never by matching command-line text: your own shell can match that
-text too. Then check the restart. The block waits for the server, trying once a second: about
+text too. Use Bash and make sure `python3`, `curl`, `lsof` and `ps` are available.
+After the approved start, the block waits for the server, trying once a second: about
 30 s if nothing listens, or up to about 90 s if a server accepts the connection but never
 answers. Don't replace it with a fixed `sleep`.
 
 ```bash
-PORT="${CAO_API_PORT:-9889}"
-UP=""
-for i in $(seq 1 30); do
-  if curl -sf --max-time 2 "http://127.0.0.1:${PORT}/health" >/dev/null; then UP=1; break; fi
-  sleep 1
-done
-if [ -n "$UP" ]; then
+wait_for_cao_health() {
+  local tool UP i program entry
+  for tool in python3 curl lsof ps; do
+    command -v "$tool" >/dev/null || { echo "missing $tool: stop and ask" >&2; return 1; }
+  done
+  PORT="${CAO_API_PORT:-9889}"
+  UP=""
+  for i in $(seq 1 30); do
+    if curl -sf --max-time 2 "http://127.0.0.1:${PORT}/health" >/dev/null; then UP=1; break; fi
+    sleep 1
+  done
+  if [ -z "$UP" ]; then
+    echo "no answer on port $PORT after 30 tries: stop and report" >&2
+    return 1
+  fi
+  if ! (
+    set -o pipefail
+    curl -sf --max-time 2 "http://127.0.0.1:${PORT}/health" |
+      python3 -c 'import json, sys; data = json.load(sys.stdin); sys.exit(data.get("status") != "ok" or data.get("service") != "cli-agent-orchestrator")' 2>/dev/null
+  ); then
+    echo "/health did not identify a healthy CAO server on port $PORT: stop" >&2
+    return 1
+  fi
+  PID="$(lsof -nP -iTCP:"$PORT" -sTCP:LISTEN -t || true)"
+  if [[ ! "$PID" =~ ^[1-9][0-9]*$ ]] ||
+     ! read -r program entry _ < <(ps -o args= -p "$PID" 2>/dev/null); then
+    echo "could not confirm one listener PID: stop and ask" >&2
+    return 1
+  fi
+  case "${program##*/}" in
+    python|python[0-9]*|Python) program="$entry" ;;
+  esac
+  if [[ "$program" != /*/cao-server ]] || [ ! -x "$program" ]; then
+    echo "could not confirm the listener's cao-server entry point: stop" >&2
+    return 1
+  fi
   echo "server answers"
-  PID="$(lsof -nP -iTCP:"$PORT" -sTCP:LISTEN -t | head -n 1)"
-  ps -o pid,lstart,etime -p "$PID"                   # the start time must be after your change
-  ps -o args= -p "$PID"                              # compare with the earlier ps line, if any
-else
-  echo "no answer on port $PORT after 30 tries: stop and report"
-fi
+  ps -o pid,lstart,etime -p "$PID"
+}
+wait_for_cao_health
 ```
 
-**What you should see:** `server answers` and a start time after your change. If a server was
-running before, expect the same `ps` line. If none was running, inspect the new `ps` line:
-its Python interpreter must be `"$CAO_PY"`, or, for a `cao-server` executable, its shebang
-must resolve to `"$CAO_PY"`. If you cannot establish the match, stop and ask rather than
-claiming the guessed interpreter is confirmed. If it prints `no answer`, stop and report it.
-
-When there was an earlier `ps` line, compare with it, not with `"$CAO_PY"`: when
-that snippet used the shebang fallback, the two differ even after a correct restart. A matching
-line means the server still runs the Python you installed into. The guide then says what
-proves the feature loaded; a log line that only echoes your settings isn't proof.
+**What you should see:** `server answers` and a start time after your change. Any failed
+check returns nonzero. For a restart, the operator compares the new process arguments
+with the earlier process line locally and confirms the listener matches the approved
+plan. For a first start, run the Python discovery block and confirm any previously
+unconfirmed interpreter. Share the verification result and keep raw process arguments
+local. Continue with the guide's feature check once the listener is verified.
 
 ## Reconnect your MCP connection
 
