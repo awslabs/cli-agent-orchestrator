@@ -1578,13 +1578,21 @@ def test_render_sections_shows_a_check_table_column_for_each_panel_reviewer(
     pr_review: ModuleType, workspace: dict[str, Path]
 ) -> None:
     context = _context(pr_review, workspace["source"], [])
-    context["reports"]["reviewer-b"] = None
-    context["coverage"]["reviewer-b"] = None
-    table = (
+    no_report = (
         "| Check | reviewer-a | reviewer-b |\n|---|---|---|\n"
         "| A1. Correctness | checked | no report |\n| A2. Security | checked | no report |\n"
     )
+    for compact in (False, True):
+        assert no_report in pr_review.render_sections(context, compact)
 
+    # Each seat has its own status, so a column that reads another seat's report fails.
+    context["reports"]["reviewer-b"] = _reviewer_report()
+    context["reports"]["reviewer-b"]["checks"]["A2"]["status"] = "not_checked"
+    context["not_checked_ids"] = ["A2"]
+    table = (
+        "| Check | reviewer-a | reviewer-b |\n|---|---|---|\n"
+        "| A1. Correctness | checked | checked |\n| A2. Security | checked | not checked |\n"
+    )
     for compact in (False, True):
         assert table in pr_review.render_sections(context, compact)
 
@@ -1824,7 +1832,9 @@ def test_render_sections_shows_the_stage_1_table_when_one_seat_finds_a_check_not
     text = pr_review.render_sections(context, True)
 
     assert "## Justification" in text
-    assert "| Check | reviewer-a | reviewer-b |" in text
+    # The Coverage table has the same header, so look only at the Justification part.
+    stage_1 = text.split("## Justification", 1)[1].split("## Coverage", 1)[0]
+    assert "| Check | reviewer-a | reviewer-b |" in stage_1
     assert "- reviewer-b, J2 not met: Checked J2 against the PR record." in text
     assert "J1 met" not in text
 

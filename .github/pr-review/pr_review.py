@@ -1825,16 +1825,16 @@ def _seat_gaps(context: dict[str, Any]) -> list[str]:
     return lines
 
 
-def _check_table(context: dict[str, Any], checks: list[tuple[str, str]]) -> list[str]:
-    """One row for each line check, with the status that each reviewer gave it."""
-    seats = reviewer_seats(context["config"]["reviewers"])
-    reports = context["reports"]
+def _status_table(
+    checks: list[tuple[str, str]], seats: list[str], reports: dict[str, Any], key: str
+) -> list[str]:
+    """One row for each check and one column for each seat, with the ``key`` of its report."""
     lines = ["| Check | " + " | ".join(seats) + " |", "|---" * (len(seats) + 1) + "|"]
     for check_id, title in checks:
         name = clean_text(f"{check_id}. {title}", 100).replace("|", "\\|")
         cells = [
             (
-                _status_text(reports[seat]["checks"][check_id]["status"])
+                _status_text(reports[seat]["checks"][check_id][key])
                 if reports.get(seat)
                 else "no report"
             )
@@ -1843,6 +1843,12 @@ def _check_table(context: dict[str, Any], checks: list[tuple[str, str]]) -> list
         lines.append(f"| {name} | " + " | ".join(cells) + " |")
     lines.append("")
     return lines
+
+
+def _check_table(context: dict[str, Any], checks: list[tuple[str, str]]) -> list[str]:
+    """One row for each line check, with the status that each reviewer gave it."""
+    seats = reviewer_seats(context["config"]["reviewers"])
+    return _status_table(checks, seats, context["reports"], "status")
 
 
 def _coverage_lines(context: dict[str, Any]) -> list[str]:
@@ -1902,7 +1908,6 @@ def _justification_lines(context: dict[str, Any], compact: bool) -> list[str]:
     policy = context["config"]["policy"]
     checks = justification_checks(policy["checks"])
     seats = list(stage["statuses"])
-    reports = stage["reports"]
     limit = COMPACT_TEXT_LIMIT if compact else FULL_TEXT_LIMIT
     decision = f"**{JUSTIFICATION_TITLES[stage['decision']]}.** {stage['rule']}"
     not_met = _stage_notes(context, limit, lambda result: result == "not_met")
@@ -1912,22 +1917,8 @@ def _justification_lines(context: dict[str, Any], compact: bool) -> list[str]:
     if stage["decision"] != "justified":
         # A review that stops here has no Coverage section, which names the policy.
         lines += [f"{_policy_text(policy)}, {len(checks)} stage 1 checks.", ""]
-    lines += [
-        "| Check | " + " | ".join(seats) + " |",
-        "|---" * (len(seats) + 1) + "|",
-    ]
-    for check_id, title in checks:
-        name = clean_text(f"{check_id}. {title}", 100).replace("|", "\\|")
-        cells = [
-            (
-                _status_text(reports[seat]["checks"][check_id]["result"])
-                if reports.get(seat)
-                else "no report"
-            )
-            for seat in seats
-        ]
-        lines.append(f"| {name} | " + " | ".join(cells) + " |")
-    lines += ["", *not_met, ""]
+    lines += _status_table(checks, seats, stage["reports"], "result")
+    lines += [*not_met, ""]
     return lines
 
 
