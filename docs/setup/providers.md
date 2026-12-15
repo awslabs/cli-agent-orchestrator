@@ -13,22 +13,11 @@ undo: true
 The second and third waves use this standalone guide with a running CAO until
 [Install CAO and launch a first supervisor](install.md) supports them.
 
-**Why a runbook.** Most of the ways a provider setup goes wrong are silent:
-
-- a provider that isn't logged in shows its sign-in screen inside CAO's pane, and that looks
-  like a hang until the launch times out;
-- `cao-server` looks for the CLI on **its own** `PATH`, and the pane runs it from a login
-  shell's `PATH`. A CLI your shell finds can be missing for either one;
-- CAO filters explicit forwarding, but the shared tmux server's global environment may
-  pass an exported key into the pane;
-- an agent can start fine but without CAO's MCP tools, and then it can't `assign` or
-  `handoff` anything.
+**Why a runbook.** Sign-in prompts can block launch. The server and pane can pick different
+executables, and a pane can reach idle without MCP tools. A shared tmux server can pass exported keys.
 
 Check for [missing Hermes MCP](#hermes-hermes), [unusable Kimi trust](#kimi-code-kimi_cli)
 and [OpenCode project overrides](#opencode-opencode_cli) before launching.
-Also check for [Copilot's missing MCP flag](#copilot-copilot_cli), [Cursor trust](#cursor-cursor_cli),
-[Antigravity on herdr](#antigravity-antigravity_cli), [Qwen auth](#qwen-code-qwen_cli), [MiniMax auth copies](#minimax-code-mcode),
-[OMP MCP overrides](#oh-my-pi-omp) and [Grok directory trust](#grok-build-grok_cli).
 
 The steps are the same for every provider. The provider sections below give each step's
 exact commands. Read your section before starting: [Claude Code](#claude-code-claude_code),
@@ -70,8 +59,8 @@ The operator is the person responsible for the server and its launch environment
 
 > **User step.** Marks a step you hand to the user. Wait for them to say it's done.
 
-**Check before use** marks a command this page can't verify offline (a vendor's install
-link, a screen inside the CLI). Check it against the vendor's current docs first.
+**Check before use** marks vendor details to verify against current vendor docs and the installed build.
+For Copilot through Grok below, it covers installation, sign-in, onboarding, account model discovery and help/version probes.
 
 ## The steps at a glance
 
@@ -118,7 +107,7 @@ Names starting `CLAUDE` or `CODEX_` (except the six Claude auth flags) are refus
 [the full rules](../tmux.md#forwarding-env-vars-to-spawned-agents).
 
 **What you may check yourself:** the provider section's status command, where offered.
-Otherwise ask the user to confirm sign-in. Keep credentials private.
+Otherwise ask the user to confirm sign-in. The agent never reads, writes or prints login material.
 
 ## 3. The first run, in a normal terminal
 
@@ -134,6 +123,10 @@ pane until the launch times out.
 and nothing is left to answer the first time.
 
 ## 4. Check the server and the pane find the same CLI
+
+For a tmux-only section, require the running server's `GET /health` to report `terminal_backend` exactly `tmux`, and stop
+and ask on any other value or unverified response (see the
+[approved restart procedure](snippets.md#restart-the-server-and-wait-for-health)).
 
 > **User step.** In every launch mode, the operator runs the pane block in item 2 in the
 > representative pane and does the comparison in item 3, and all results stay local.
@@ -391,7 +384,8 @@ are missing, the provider section's MCP check says where it broke.
 > **User step.** The signed-in round trip is pending for the second- and third-wave providers.
 > Confirm the supervisor's provider with `cao session status "$SESSION"` and get approval for model calls and cost.
 > Verify the enabled flat profile's provider as in [step 5](#5-launch-under-cao).
-> Confirm each worker's provider and actual working directory while live. For assign, use `--workers` for the provider and the pane for the directory. For handoff, check both in its pane. Pass the approved directory only if the tool offers that input. Stop if either differs or you cannot verify it.
+> For both workers, verify the live provider and actual pane working directory. Pass the approved directory only if the
+> tool offers that input. Stop if either differs or you cannot verify it.
 >
 > ```bash
 > cao session send "$SESSION" "Call assign with agent_profile=code_supervisor. Ask the worker to call send_message with ASSIGN_OK and finish without editing files or delegating. Return the worker ID immediately." --timeout 300
@@ -407,7 +401,10 @@ are missing, the provider section's MCP check says where it broke.
 > ```
 >
 > Expect an entry whose `"message"` contains `ASSIGN_OK`. Stop on a refusal, a prompt
-> or no verified callback within 300 seconds. Then:
+> or no verified callback within 300 seconds.
+> Before handoff, open a second shell and set `SESSION` to the same session name. Repeat
+> `cao session status "$SESSION" --workers` there while handoff is running and check the live worker's provider and pane
+> cwd.
 >
 > ```bash
 > cao session send "$SESSION" "Call handoff with agent_profile=code_supervisor. Ask the worker to reply HANDOFF_OK without editing files or delegating. Report the returned result." --timeout 300
@@ -417,7 +414,7 @@ are missing, the provider section's MCP check says where it broke.
 > pane (`tmux attach -t "$SESSION"`) and reads the `handoff` result there without typing.
 > No `cao` command shows a handoff's returned result, and CAO removes the handoff worker
 > once it answers (check before use). Treat supervisor stdout alone
-> as inconclusive. Stop on failure or missing evidence. Report both markers and
+> as inconclusive. Stop if the CLI cannot show the result, the tool failed or evidence is missing. Report both markers and
 > end through [Undo](#7-undo). A `mock_cli` run checks only CAO orchestration.
 
 ## 7. Undo
@@ -504,8 +501,7 @@ PY
    not a copy of the entire settings file. Another CAO Claude launch sets the
    key again.
 
-These are **the user's** steps: logging out of the provider (its section names the command),
-and uninstalling the CLI.
+The user handles provider logout and CLI uninstall.
 
 ### Claude settings undo
 
@@ -1003,24 +999,17 @@ chooses. Verify the old path is absent. Stop and ask on any uncertainty.
 
 ## Copilot (`copilot_cli`)
 
-See [Copilot CLI prerequisites](../copilot-cli.md#prerequisites) (**check before use**).
+See [Copilot CLI prerequisites](../copilot-cli.md#prerequisites).
 
-**1. Install check.** Run:
+**1. Install check.** Run `copilot --version` and `copilot --help`. Require a version and `--agent`, `--allow-all`,
+`--autopilot`, `--config-dir` and `--add-dir`. Include `--model` if the profile selects a model and check the
+[restriction flags](../copilot-cli.md#required-copilot-cli-flags) for a restricted grant.
+Require `--additional-mcp-config` on help stdout. CAO checks the server's help stdout and silently skips MCP injection
+when it omits the flag, even if the pane reaches idle. Stop on a failed probe or missing flag.
 
-```bash
-copilot --version
-copilot --help
-```
-
-Expect a version and `--agent`, `--allow-all`, `--autopilot`, `--config-dir`, `--add-dir` and
-`--additional-mcp-config`. For a restricted grant also check the
-[restriction flags](../copilot-cli.md#required-copilot-cli-flags). Stop on a failed probe or missing flag.
-CAO probes the server's `copilot --help` stdout. If it omits `--additional-mcp-config`, CAO silently skips the
-inline MCP JSON and the pane can still reach idle.
-
-**2–3. Login and first run.** The user runs `copilot login` and then `copilot` in the approved folder. The user
-handles any trust choice, confirms a reply and exits. The agent never reads, writes or prints login material.
-Before launch, approve the folder and CAO's automatic handling of recognized trust prompts.
+**2–3. Login and first run.** The user runs `copilot login` and then `copilot` in
+[shared steps 2–3](#2-log-in-outside-cao). Before launch, approve the folder and CAO's automatic handling of recognized
+trust prompts.
 
 **4. Paths.** Use the [operator-local comparison](#4-check-the-server-and-the-pane-find-the-same-cli) with
 `CLI=copilot`. Require the operator's login, invoking CLI, server and target pane to agree on the absolute
@@ -1038,17 +1027,16 @@ preview or launch. Stop on any mismatch.
 [shared MCP check](#6-confirm-caos-mcp-tools-show-up) and [round trip](#second-wave-supervisor-round-trip).
 Stop if a tool is missing or CAO reports `Copilot initialization timed out after 60 seconds`.
 
-**7. Undo.** Follow [shared Undo](#7-undo). The user removes only the recorded Copilot agent file with approval
-after confirming its path and digest still match. If either differs, preserve the file and ask. With approval,
-the user also removes any recorded parent directories created by this run that are still empty. The user
-handles logout and uninstall.
+**7. Undo.** Follow [shared Undo](#7-undo). With approval, the user removes the recorded Copilot agent file only if its
+path and digest still match. Otherwise preserve it and ask. With approval, the user removes only recorded empty parent
+directories created by this run.
 
 ## Cursor (`cursor_cli`)
 
-See [Cursor CLI](../cursor-cli.md) for install and login (**check before use**).
+See [Cursor CLI](../cursor-cli.md) for install and login.
 
 **1. Install check.** Prefer `cursor-agent`. Use `agent` only if the alias is absent. Set `CLI` to the selected
-name and run (**check before use**):
+name and run:
 
 ```bash
 "$CLI" --version
@@ -1059,11 +1047,10 @@ Expect `--force`, `--plugin-dir` and `--approve-mcps`, plus `--model` if selecte
 must print a banner containing `agent` followed by whitespace and `YYYY.M.D` (an optional suffix is fine). Stop
 on a failed probe, missing flag or unexpected fallback banner.
 
-**2–3. Login, first run and trust.** The user runs `"$CLI" login` and then `"$CLI"` in the approved folder,
-confirms a reply and exits. The agent never reads, writes or prints login material.
+**2–3. Login, first run and trust.** The user runs `"$CLI" login` and then `"$CLI"` in [shared steps 2–3](#2-log-in-outside-cao).
 
 > **User step.** At `Workspace Trust Required`, confirm the displayed directory. If you approve it, press `a`
-> for `Trust this workspace`. If you refuse, press `q` for `Quit` (**check before use** for older dialogs).
+> for `Trust this workspace`. If you refuse, press `q` for `Quit`.
 > Stop if the directory differs, the dialog repeats or you refuse.
 
 CAO leaves this decision to the user. `--force` covers tool approvals, and CAO omits `--trust` in the
@@ -1073,31 +1060,29 @@ interactive REPL.
 Confirm both contexts choose the same executable and use the login's effective native home.
 Stop if either comparison is unconfirmed. Report agreement only.
 
-**5. Launch.** Set `PROVIDER=cursor_cli` and follow [shared launch](#5-launch-under-cao).
-If the startup dialog appears in CAO, the user makes the same trust decision in the pane. Stop and ask on a
-refusal, repeat or timeout. Expect idle after the composer appears.
+**5. Launch.** Before [shared launch](#5-launch-under-cao) with `PROVIDER=cursor_cli`, keep a second terminal open. While
+launch is pending, the user runs `tmux attach -t cao-first-cursor_cli` there as soon as the session exists.
+Only the user answers the trust prompt, using the directory check above. Stop and ask on refusal, repeat or timeout.
+Expect idle after the composer appears.
 
-**6. MCP check** (pending user step). CAO writes a terminal-local `plugin.json` under
-`<CAO home>/tmp/<terminal-id>-cursor-plugins/` and passes `--plugin-dir` and `--approve-mcps`.
-The operator privately checks the manifest for this terminal's `cao-mcp-server` and reports yes/no. Follow the
-[shared MCP check](#6-confirm-caos-mcp-tools-show-up) and [round trip](#second-wave-supervisor-round-trip). Stop on missing tools or an MCP approval dialog.
+**6. MCP check** (pending user step). The operator privately checks the
+[generated plugin manifest](../cursor-cli.md#agent-profile-integration) for this terminal's `cao-mcp-server` and reports
+yes/no.
+Follow the [shared MCP check](#6-confirm-caos-mcp-tools-show-up) and [round trip](#second-wave-supervisor-round-trip).
+Stop on missing tools or an MCP approval dialog.
 
-**7. Undo.** Use [shared Undo](#7-undo). CAO removes its generated plugin directory. The user owns native trust
-changes, logout and uninstall.
+**7. Undo.** Use [shared Undo](#7-undo). CAO removes its plugin directory. The user handles native trust changes.
 
 ## Antigravity (`antigravity_cli`)
 
-See [Antigravity CLI](../antigravity-cli.md). Use tmux. On herdr, pipe-pane is a no-op and there's no pushed
-FIFO feed. CAO can fall back to native status or a live pane read, which can leave readiness unconfirmed. Stop
-at the backend check and ask to use tmux.
+See [Antigravity CLI](../antigravity-cli.md). tmux only (see [step 4](#4-check-the-server-and-the-pane-find-the-same-cli)).
 
-**1. Install check.** Follow the [provider prerequisites](../antigravity-cli.md#prerequisites) (**check before
-use**). Run `agy --version` and `agy --help`. Expect a version and `--dangerously-skip-permissions`, `--model`
+**1. Install check.** Follow the [provider prerequisites](../antigravity-cli.md#prerequisites). Run `agy --version` and
+`agy --help`. Expect a version and `--dangerously-skip-permissions`, `--model`
 and `-i` (`--prompt-interactive`). Stop on a failed probe or missing flag.
 
-**2–3. Sign in and first run.** The user runs `agy` in the approved folder, completes Google sign-in, color
-scheme and Terms/Data-Use onboarding, confirms a reply and exits. The agent never reads, writes or prints login
-material.
+**2–3. Sign in and first run.** In [shared steps 2–3](#2-log-in-outside-cao), the user runs `agy` and completes
+[sign-in and onboarding](../antigravity-cli.md#prerequisites).
 The user runs `agy models`. CAO passes the profile's model verbatim. Stop if it isn't listed. Example strings:
 `"Gemini 3.1 Pro (High)"`, `"Gemini 3.5 Flash (High)"`, `"Claude Sonnet 4.6 (Thinking)"`.
 
@@ -1113,25 +1098,23 @@ The user runs `agy models`. CAO passes the profile's model verbatim. Stop if it 
 > approve CAO's write separately. CAO can accept the workspace trust dialog and skips tool approvals. Approve
 > only the intended folder and bootstrap model call.
 
-Set `PROVIDER=antigravity_cli` and use shared launch. CAO registers shared `<server>-<8-hex digest>` entries
-with `caoTerminalIds`. Each `agy` starts every entry and inherits its own `CAO_TERMINAL_ID`. Keep the file and
-terminal bindings private.
+Set `PROVIDER=antigravity_cli` and use shared launch. CAO tracks [shared MCP entries](../antigravity-cli.md#mcp-servers)
+via `caoTerminalIds`. Each `agy` starts all entries and inherits its own `CAO_TERMINAL_ID`.
 
 **6. MCP check** (pending user step). Have the operator check the generated `cao-mcp-server-<digest>` entry and
 the terminal's ownership privately. Report yes/no only.
 Expect the `? for shortcuts` ready footer and follow the [shared MCP check](#6-confirm-caos-mcp-tools-show-up)
 and [supervisor round trip](#second-wave-supervisor-round-trip). Stop if readiness or tools cannot be verified.
 
-**7. Undo.** Follow [shared Undo](#7-undo). CAO drops each stopped terminal's registration and removes an entry
-with its last owner.
-The user verifies this run's entries are gone and handles any shared file restoration. Before restoring the
-saved copy or removing a file created by this run, confirm no later edits or other owners will be lost. Stop and
-ask on uncertainty. The user owns logout, uninstall and approved cleanup of private records.
+**7. Undo.** Follow [shared Undo](#7-undo). CAO releases each stopped terminal's registrations and removes entries with
+their last owner. The user verifies cleanup and handles restoration and private records with approval. Before restoring
+the copy or removing a file created by this run, confirm no later edits or other owners will be lost. Stop and ask on
+uncertainty.
 
 ## Qwen Code (`qwen_cli`)
 
-See [Qwen CLI](../qwen-cli.md). Use tmux and the
-[provider's install instructions](../qwen-cli.md#install-and-authenticate) (**check before use**).
+See [Qwen CLI install instructions](../qwen-cli.md#install-and-authenticate). tmux only (see
+[step 4](#4-check-the-server-and-the-pane-find-the-same-cli)).
 
 **1. Install check.** Run:
 
@@ -1144,9 +1127,8 @@ Expect Qwen 0.28 or later and `--json-file`, `--approval-mode`, `--mcp-config`, 
 `--exclude-tools`. Also check `--model` if the profile sets a model. Stop on a failed probe, older version or
 missing flag.
 
-**2–3. Login and first run.** The user runs `qwen` in the approved folder, completes native sign-in and
-first-run choices, confirms a reply and exits. Subscription login can be used without a key. The agent never
-reads, writes or prints login material.
+**2–3. Login and first run.** In [shared steps 2–3](#2-log-in-outside-cao), the user runs `qwen` and completes
+[native sign-in](../qwen-cli.md#install-and-authenticate).
 CAO can answer Qwen's theme and folder-trust prompts, so get the user's approval for that folder before launch.
 The authentication picker needs the user outside CAO.
 
@@ -1155,89 +1137,75 @@ The authentication picker needs the user outside CAO.
 `~/.qwen`, **check before use**) as their standalone login. Stop if unconfirmed. Report agreement only.
 
 **5. Launch.** Set `PROVIDER=qwen_cli` and follow [shared launch](#5-launch-under-cao).
-CAO passes `--mcp-config` with a mode-0600 `cao_qwen_mcp_*.json` in the server's temporary directory and
-`--json-file` with a private journal under `<CAO home>/tmp/qwen/`. Check that screen status is enabled as in
-the [Qwen status notes](../qwen-cli.md#status-and-response-handling). Never publish the journal.
+CAO writes a private `--mcp-config` file and `--json-file` journal. Confirm screen status is enabled and keep the journal
+private (see [Qwen status notes](../qwen-cli.md#status-and-response-handling)).
 
 **6. MCP check** (pending user step). The operator checks the generated MCP entry for this terminal and reports
 yes/no. Follow the [shared MCP check](#6-confirm-caos-mcp-tools-show-up) and [round trip](#second-wave-supervisor-round-trip).
 Use `mcp__cao-mcp-server__send_message` for the callback. CAO passes `--exclude-tools send_message` to prevent
 the native tool from intercepting it. Stop on an auth picker, missing tools or an unacknowledged dispatch.
 
-**7. Undo.** Follow [shared Undo](#7-undo). CAO cleans up its MCP file and journal. The user handles native
-configuration, logout and uninstall.
+**7. Undo.** Follow [shared Undo](#7-undo). CAO cleans up its MCP file and journal.
 
 ## MiniMax Code (`mcode`)
 
-See [MiniMax Code](../minimax-code.md). Use tmux and the
-[provider's install instructions](../minimax-code.md#install-and-authenticate) (**check before use**).
+See [MiniMax Code install instructions](../minimax-code.md#install-and-authenticate). tmux only (see
+[step 4](#4-check-the-server-and-the-pane-find-the-same-cli)).
 
-**1. Install check.** Run `mcode --version`. Expect a MiniMax Code version (the provider page records `0.6.12` for the M3 catalog). CAO resolves `mcode` by
-name and has no numeric launch gate. Stop on a failed probe or an unknown CLI.
+**1. Install check.** Run `mcode --version`. Expect a MiniMax Code version. CAO resolves `mcode` by name and has no
+numeric launch gate. Stop on a failed probe or an unknown CLI.
 
-**2–3. Login and first run.** The user runs `mcode login` and then `mcode` in the approved folder, confirms a
-reply and exits. The agent never reads, writes or prints authentication files or native config.
+**2–3. Login and first run.** The user runs `mcode login` and then `mcode` in [shared steps 2–3](#2-log-in-outside-cao).
 
 **4. Paths.** Use the [operator-local comparison](#4-check-the-server-and-the-pane-find-the-same-cli) with
 `CLI=mcode`. The user verifies the same absolute source home for login, server and pane (`MINIMAX_DATA_DIR` or
 `~/.minimax`, **check before use**). If unconfirmed, stop and ask. Report agreement only.
 
 **5. Launch.**
-> **User step.** Confirm the source home privately and approve CAO copying `config.yaml`,
-> `local-runtime.auth.json` and `cli-auth/` when present. Approve its bootstrap model call before launch. Stop
-> if the source or permission to copy is unconfirmed.
+> **User step.** Before approval, privately check the path kinds of each existing source below, its parents and everything
+> inside `cli-auth/`. Stop and ask on any symlink, special file or unexpected path kind. Share only the check result.
+> Approve CAO copying `config.yaml`, `local-runtime.auth.json` and `cli-auth/` when present, and approve the bootstrap
+> model call before launch. Stop if the source or permission to copy is unconfirmed.
 
 Set `PROVIDER=mcode` and follow [shared launch](#5-launch-under-cao). CAO puts the copies and
-`plugins/cao-orchestrator/servers.mcp.json` under a private
-`<CAO home>/providers/minimax_code/<terminal-id hash>/`. CAO launches with `MINIMAX_DATA_DIR` pointed there and
-can set `defaultModel` in the copy.
+[MCP Plugin](../minimax-code.md#authentication-and-plugin-isolation) in its private `MINIMAX_DATA_DIR` and can set
+`defaultModel` in the copy.
 Expect `CAO_MCODE_READY` and a settled bootstrap. Stop on a login screen, approval prompt or timeout.
 
 **6. MCP check** (pending user step). Have the operator check the generated Plugin for this terminal's
 `cao-mcp-server` and report yes/no. Follow the [shared MCP check](#6-confirm-caos-mcp-tools-show-up) and [round trip](#second-wave-supervisor-round-trip). Stop on missing tools.
 
-**7. Undo.** Follow [shared Undo](#7-undo). CAO removes its private terminal data directory. The user owns
-source-home edits, logout and uninstall.
+**7. Undo.** Follow [shared Undo](#7-undo). CAO removes its private terminal data directory. The user owns source-home edits.
 
 ## Oh My Pi (`omp`)
 
-See [Oh My Pi](../omp-cli.md). Use tmux and the [prerequisites](../omp-cli.md#prerequisites) (**check before
-use**).
+See [Oh My Pi prerequisites](../omp-cli.md#prerequisites). tmux only (see [step 4](#4-check-the-server-and-the-pane-find-the-same-cli)).
 
-**1. Install check.** Run:
+**1. Install check.** Run `omp --version` and `omp --help`. Use 17.2.10 or a documented 18.x build. Require `--config`,
+`--append-system-prompt`, `--extension` and `--model` if selected. Stop on a failed probe, unverified version or missing
+flag.
 
-```bash
-omp --version
-omp --help
-```
-
-Use 17.2.10 or 18.x as documented. CAO has no numeric launch gate. Expect `--config`, `--append-system-prompt`
-and `--extension`. Check `--model` if selected. Stop on a failed probe, unverified version or missing flag.
-
-**2–3. Authenticate and first run.** The user runs `omp` in the approved folder, completes its native auth flow
-(**check before use**), confirms a reply and exits. The agent never reads, writes or prints login material.
+**2–3. Authenticate and first run.** The user runs `omp` and completes native auth in [shared steps 2–3](#2-log-in-outside-cao).
 
 **4. Paths.** Follow the [operator-local comparison](#4-check-the-server-and-the-pane-find-the-same-cli) with
 `CLI=omp`. Have the operator confirm the server and pane agree on the native configuration roots the user
 tested (normally `~/.omp/agent/` and the project's `.omp/`, **check before use**). Stop on disagreement.
 
 **5. Launch.** Set `PROVIDER=omp` and follow [shared launch](#5-launch-under-cao).
-CAO writes `cao-input.yml`, role context and an MCP extension under `<CAO home>/tmp/omp/<terminal-id>/`.
-Native config and approvals still apply. The overlay prevents the large-paste menu from swallowing Enter.
-Stop on a stuck composer or approval prompt.
+CAO writes its [paste overlay and role context](../omp-cli.md#native-configuration-is-preserved) under
+`<CAO home>/tmp/omp/<terminal-id>/`. Native config and approvals still apply. Stop on a stuck composer or approval prompt.
 
 **6. MCP check** (pending user step). The extension's `.mcp.json` is delivered via `--extension`. Native
 same-name entries take precedence.
 The user privately confirms the entry resolves to this CAO and isn't shadowed. Report yes/no and stop on a conflict. Follow the
 [shared MCP check](#6-confirm-caos-mcp-tools-show-up) and [round trip](#second-wave-supervisor-round-trip).
 
-**7. Undo.** Follow [shared Undo](#7-undo). CAO removes its per-terminal files. The user owns native config
-edits, logout and uninstall.
+**7. Undo.** Follow [shared Undo](#7-undo). CAO removes its per-terminal files.
 
 ## Grok Build (`grok_cli`)
 
-See [Grok CLI](../grok-cli.md). Use tmux and the official Grok Build executable from the
-[provider prerequisites](../grok-cli.md#prerequisites) (**check before use**).
+Use the official Grok Build executable from the [Grok CLI prerequisites](../grok-cli.md#prerequisites). tmux only (see
+[step 4](#4-check-the-server-and-the-pane-find-the-same-cli)).
 
 **1. Install check.** Run:
 
@@ -1247,31 +1215,30 @@ grok --help
 ```
 
 Expect an official Grok Build version (status calibrated on 1.0.0), `--no-alt-screen`, `--rules` and
-`--no-subagents`. Also check `--model` if selected. CAO resolves `grok` by name and has no numeric launch gate.
+`--no-subagents`. Check `--model` if selected and the [permission arguments](../grok-cli.md#runtime-behavior) for the
+selected grant. CAO resolves `grok` by name and has no numeric launch gate.
 Stop on a failed probe, unknown CLI or missing flag.
 
-**2–3. Login and first run.** The user runs `grok login` and `grok models`, then `grok` in the approved folder.
-Confirm the desired model is listed and the first prompt gets a reply. The agent never reads, writes or prints
-login material.
+**2–3. Login and first run.** The user runs `grok login`, `grok models` and `grok` in
+[shared steps 2–3](#2-log-in-outside-cao). Confirm the desired model is listed.
 
 **4. Paths.** Use the [operator-local comparison](#4-check-the-server-and-the-pane-find-the-same-cli) with
 `CLI=grok`. Have the user confirm the server resolves the same source `GROK_HOME` (or `~/.grok`,
 **check before use**) as the standalone login. The CAO pane will use a separate generated home. Stop if the
 source is unconfirmed and report agreement only.
 
-**5. Launch.** Before approval, have the user privately check for conflicting project MCP, LSP or hooks. Keep
-`grokNativeWorkflows` off for the CAO round trip. Get approval for CAO to link existing login state into its
-private home. Set `PROVIDER=grok_cli` and follow [shared launch](#5-launch-under-cao).
-CAO refuses directory trust. Stop on that prompt. The user resolves project config before retrying.
+**5. Launch.** Before approval, the user privately checks for conflicting project MCP, LSP or hooks and verifies that
+source `auth.json` is a regular file. Stop and ask on a pre-existing link or unconfirmed target.
+With approval, CAO creates a link to `auth.json` from its private home. Keep `grokNativeWorkflows` off and follow
+[shared launch](#5-launch-under-cao) with `PROVIDER=grok_cli`. CAO refuses directory trust. Stop on that
+prompt. The user resolves project config before retrying.
 
-**6. MCP check** (pending user step). CAO writes a private `config.toml` under `<CAO home>/grok/terminals/` and
-launches with that terminal's directory as `GROK_HOME`.
-The operator checks the `cao-mcp-server` entry and terminal binding privately and reports yes/no. Follow the
-[shared MCP check](#6-confirm-caos-mcp-tools-show-up) and [round trip](#second-wave-supervisor-round-trip). Stop on missing tools. `Help improve Grok` is a
-nonblocking telemetry choice.
+**6. MCP check** (pending user step). The operator privately checks `cao-mcp-server` and this terminal's identity in the
+[private Grok home](../grok-cli.md#mcp-isolation) and reports yes/no.
+Follow the [shared MCP check](#6-confirm-caos-mcp-tools-show-up) and [round trip](#second-wave-supervisor-round-trip).
+Stop on missing tools.
 
-**7. Undo.** Follow [shared Undo](#7-undo). CAO removes its generated home and auth link. The user owns
-source-home config, project edits, logout and uninstall.
+**7. Undo.** Follow [shared Undo](#7-undo). CAO removes its generated home and auth link. The user owns source-home and project edits.
 
 ---
 
