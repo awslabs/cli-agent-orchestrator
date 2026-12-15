@@ -72,6 +72,7 @@ running these checks.
 ```bash
 command -v cao
 command -v cao-server tmux curl python3
+tmux -V
 cao --version
 cao launch --help
 cao install --help
@@ -83,7 +84,8 @@ test -x examples/basics/headless-ci/run.sh
 test -x test/providers/fixtures/bin/mock_cli
 ```
 
-**What you should see:** five executable paths and `cao, version <version>`.
+**What you should see:** five executable paths, tmux 3.3 or later, and
+`cao, version <version>`.
 Each help command exits 0. Launch lists `--headless`, `--async`,
 `--session-name` and `--yolo`. Session status lists `--workers` and `--json`,
 session list lists `--json`, and shutdown lists `--session`. The server lists
@@ -178,7 +180,8 @@ mock can report the unanswered prompt.
 - Exit `1` means an error or a prompt awaiting input. Depending on when the
   error occurs, launch can fail first or the script prints
   `[ci] agent reached error`. For the scripted prompt it prints
-  `[ci] agent is waiting for input — fail fast (CI cannot answer)`.
+  `[ci] agent is waiting for input — fail fast (CI cannot answer)` and the
+  fixture shows `APPROVAL_REQUIRED: Allow?`.
 - Exit `124` means the polling deadline expired. The timeout starts after
   launch confirms delivery. The sleeping fixture should print
   `[ci] timeout after 1s (last status: processing)`.
@@ -205,8 +208,8 @@ prints `Session created: cao-ci-status` and `HEADLESS_CI_JSON_OK`. Its JSON has
 
 ## 5. The user optionally configures a real provider
 
-> **User step.** Skip this step for the mock workflow. For a Claude Code run,
-> install `claude` on the runner and follow the
+> **User step.** Skip this step for the mock workflow. For a separate Claude
+> Code workflow, install `claude` on the runner and follow the
 > [provider setup guide](providers.md#claude-code-claude_code). In GitHub, open
 > **Settings → Secrets and variables → Actions → New repository secret**.
 > Name it `ANTHROPIC_API_KEY` and enter the value yourself. Set
@@ -261,8 +264,8 @@ jobs:
           CAO_CI_TIMEOUT: 20
           CAO_CI_POLL_INTERVAL: 1
         run: |
-          uv tool install --python 3.12 .
           export PATH="$(uv tool dir --bin):$PWD/test/providers/fixtures/bin:$PATH"
+          uv tool install --python 3.12 .
           ci_dir=$(mktemp -d /tmp/cao-ci.XXXXXX)
           export TMUX_TMPDIR="$ci_dir"
           cao-server --terminal tmux >"$ci_dir/server.log" 2>&1 &
