@@ -211,7 +211,8 @@ PY
 check_managed_folder before
 ```
 
-Proceed when it prints `managed folder path checked`.
+Proceed when it prints `managed folder path checked`. Record the Python
+path, vault root and managed folder for the postcheck.
 
 > **User step.** With your OK, create the agreed folder in your own
 > terminal. Set `VAULT_ROOT` and `MANAGED_FOLDER` to the answers from step 1
@@ -231,6 +232,9 @@ Proceed when it prints `managed folder path checked`.
 > ```
 
 After confirmation, record whether the folder was created for this setup.
+Run the postcheck in the same agent shell as the first block. If you resume
+in a fresh shell, restore the recorded `CAO_PY`, `VAULT_ROOT`, and
+`MANAGED_FOLDER` values and rerun the first block there before the postcheck.
 
 ```bash
 check_managed_folder after
