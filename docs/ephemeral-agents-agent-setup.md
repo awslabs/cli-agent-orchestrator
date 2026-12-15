@@ -410,7 +410,7 @@ Each of these writes settings or restarts the server, so get the user's OK.
 2. Record the [restart plan](setup/snippets.md#restart-the-server-and-wait-for-health)
    and get the user's approval before stopping the server. After the approved stop, use the shared
    [settings Undo](setup/snippets.md#back-up-settingsjson) with step 1's printed artifact path.
-   To keep later, unrelated settings changes, undo only this setup's keys instead:
+   If the user wants to keep later, unrelated settings changes, undo only this setup's keys instead:
    `cao config set ephemeral.enabled false`, then
    `cao decisions tier <provider> <tier> --unset` for each mapping this setup added.
 3. Start the server with the approved command (step 6's checks), and tell other connected agents that they keep

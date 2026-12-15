@@ -131,7 +131,7 @@ and nothing is left to answer the first time.
 
 > **User step.** In the server's launch environment and working directory, check `type -t <cli>` prints `file` in Bash, then use `(hash -r; command -v <cli>)`.
 > In a representative pane in the intended tmux session and working directory, use the block only if the pane's own shell is Bash; never start a child Bash for it.
-> In another shell, use its fresh file-only lookup. Stop and ask if it fails, finds an alias or function, or the effective `default-command` for the target session is set.
+> In another shell, confirm the target session's effective `default-command` is empty and run a fresh file-only lookup in that shell. Stop and ask if either check fails or the lookup finds an alias or function.
 > If no pane exists, stop and ask. With approval, use `tmux new-session -s <name> -c <working-directory>` on the intended tmux server with the launcher's account, environment and pane shell.
 
 For a service, use its account, environment and working directory for the server

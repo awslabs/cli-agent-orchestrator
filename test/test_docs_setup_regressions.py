@@ -86,6 +86,7 @@ def _requests_unverified_provider_handoff(section: str) -> bool:
             prose,
             re.I,
         )
+        or "use the path value the user recorded" in prose.lower()
         or re.search(r"\buse\b[^.]*\b(?-i:PATH)\b[^.]*\brecorded\b", prose, re.I)
         or re.search(r"\buse the (?:agent's )?command -v result\b", prose, re.I)
     )
@@ -119,6 +120,7 @@ def test_option_a_keeps_provider_check_operator_local() -> None:
         "Ask the user to paste the `PATH`",
         "Use the value of `PATH` recorded by the operator",
         "Ask the user to send the result of the first `command -v`",
+        "Use the path value the user recorded.",
     ],
 )
 def test_install_handoff_guard_rejects_equivalent_wording(handoff: str) -> None:
