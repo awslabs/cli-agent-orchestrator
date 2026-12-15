@@ -29,6 +29,11 @@ The shared backend package is in
 configuration guide, architecture, security model, and a guided tour. It also has the dev
 server, the e2e rig and the design record.
 
+> **Status.** The backend, the page, the installer and the e2e rig were built and run
+> together against an isolated Kiro Crew 0.12.2 and a scratch CAO. See
+> [Verified behaviour and limits](#verified-behaviour-and-limits) for what was run.
+> Items marked **[UNVERIFIED]** come from documentation or source reading, not live runs.
+
 ## Requirements
 
 | Item | Needed | Notes |
