@@ -3,7 +3,7 @@ feature: otel
 title: Set up OpenTelemetry for CAO
 applies_to: cao agent send-message --json, cao-server --help, and GET /health
 user_steps: [5, 8, 9]
-consent_before: [3, 4, 5, 6, 7, 9]
+consent_before: [1, 3, 4, 5, 6, 7, 9]
 touches: [the server's Python, uv tool receipt, server launch environment, local collector config, test message]
 undo: false
 ---
@@ -22,10 +22,12 @@ also reject a bad header while CAO continues serving requests.
 
 ## Before you start
 
-- Use macOS or Linux, a running CAO server you can restart, and a test session
-  with an existing worker and its caller. The caller needs to be idle. The
-  worker must have been created by that caller using `assign` or `handoff`.
-  See [CLI orchestration](../control-planes.md#shell-cli).
+- Use macOS or Linux with Python 3.11+, uv, tmux, `lsof`, and a local CAO
+  checkout with the [mock provider fixture](../mock-cli-provider.md).
+- Run this smoke check on an isolated test instance with synthetic traffic
+  only. Get the user's OK before starting it. Give it its own `CAO_HOME_DIR`,
+  private loopback port and tmux socket, and use only the two `mock_cli`
+  terminals created below.
 - Use an existing OpenTelemetry Collector build that includes the `otlp`
   receiver and `debug` exporter. `otelcol` below is the executable name. If
   your installed distribution calls it `otelcol-contrib`, use that name in
@@ -38,10 +40,10 @@ also reject a bad header while CAO continues serving requests.
 ### Rules for the agent
 
 1. Stop at the first failed check and report it.
-2. Ask for the user's OK before reinstalling the tool, changing launch settings,
-   starting the collector, restarting the server, dispatching a test message,
-   or undoing changes (steps 3, 4, 5, 6, 7 and 9). Include any provider charges
-   in the OK for step 7.
+2. Ask for the user's OK before creating the isolated instance, reinstalling its
+   tool, changing its launch settings, starting the Collector, restarting the
+   instance, creating the test terminals and sending the message, or undoing
+   changes (steps 1, 3, 4, 5, 6, 7 and 9).
 3. Hand steps 5, 8 and the collector portion of step 9 to the user. Any backend
    credentials or private package source configuration are also the user's.
 4. Report environment variable names only. Never print or copy header values,
@@ -52,7 +54,7 @@ also reject a bad header while CAO continues serving requests.
 
 ## The steps at a glance
 
-1. Record the existing launch settings.
+1. Start an isolated test instance and record its launch settings.
 2. Find the server's Python and probe the build.
 3. Install and verify the `otel` extra.
 4. Prepare the server's exporter settings.
@@ -62,17 +64,69 @@ also reject a bad header while CAO continues serving requests.
 8. Read the span and counter in the Collector console.
 9. Undo, if needed.
 
-## 1. Record the existing launch settings
+## 1. Start the isolated test instance
 
-Record the server address, how it was started, and whether telemetry was enabled.
-Ask the operator to retain their existing launch command or service configuration
-privately so they can restore the server's previous environment in step 9. Keep
-only uncredentialed paths and the names of any settings that will change. This
-guide changes the launch environment and leaves `settings.json` alone.
+With the user's OK, run this smoke check on an isolated test instance with
+synthetic traffic only. Use the two `mock_cli` terminals in step 7. Leave your
+regular CAO sessions on their own instance. Set `CAO_SOURCE` to the absolute
+path of your local CAO checkout and run this block to open a private shell.
+Keep that shell for the remaining agent steps.
 
-**What you should see:** an operator-confirmed server address and launch method,
-and confirmation that the previous launch settings can be restored. Stop if the
-operator cannot tell you how to restart the same server.
+```bash
+CAO_SOURCE='<absolute CAO checkout path>'
+test -x "$CAO_SOURCE/test/providers/fixtures/bin/mock_cli" &&
+  OTEL_TEST_DIR=$(mktemp -d "${TMPDIR:-/tmp}/cao-otel.XXXXXXXX") &&
+  mkdir -m 700 "$OTEL_TEST_DIR/home" "$OTEL_TEST_DIR/tmux" &&
+  env -i HOME="$OTEL_TEST_DIR/home" PATH="$PATH" USER="$(id -un)" SHELL="$(command -v bash)" \
+    TERM="${TERM:-xterm}" LANG="${LANG:-C}" TMUX_TMPDIR="$OTEL_TEST_DIR/tmux" \
+    OTEL_TEST_DIR="$OTEL_TEST_DIR" CAO_SOURCE="$CAO_SOURCE" bash --noprofile --norc
+```
+
+In the private shell, install the base package and start its server. Python
+selects an unused loopback port. If another process claims it before CAO
+starts, stop and choose a fresh port. Use the shared restart snippet to wait
+for health after this first start as well as after every restart.
+
+```bash
+export CAO_HOME_DIR="$OTEL_TEST_DIR/cao"
+export UV_TOOL_DIR="$OTEL_TEST_DIR/tools" UV_TOOL_BIN_DIR="$OTEL_TEST_DIR/bin"
+export PATH="$UV_TOOL_BIN_DIR:$CAO_SOURCE/test/providers/fixtures/bin:$PATH"
+CAO_API_PORT=$(python3 - <<'PY'
+import socket
+
+while True:
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", 0))
+        port = listener.getsockname()[1]
+    if port not in (4317, 4318, 9889):
+        print(port)
+        break
+PY
+) || exit
+export CAO_API_PORT
+
+start_otel_test_server() {
+  "$UV_TOOL_BIN_DIR/cao-server" --host 127.0.0.1 --port "$CAO_API_PORT" --terminal tmux \
+    > "$OTEL_TEST_DIR/server.log" 2>&1 &
+  OTEL_TEST_SERVER_PID=$!
+}
+stop_otel_test_server() {
+  if jobs -pr | grep -Fxq "$OTEL_TEST_SERVER_PID"; then
+    kill -TERM "$OTEL_TEST_SERVER_PID"
+    wait "$OTEL_TEST_SERVER_PID" || [ "$?" -eq 143 ]
+  fi
+}
+
+CAO_TUI_AUTOBUILD=0 uv tool install "$CAO_SOURCE" && start_otel_test_server
+```
+
+Record the test directory, port, launch settings and current log level. A
+fresh private shell uses CAO's default INFO level. Use this record for undo.
+Check the listener with [Restart the server and wait for `/health`](snippets.md#restart-the-server-and-wait-for-health).
+
+**What you should see:** `server answers`. The PID in the health check matches
+`OTEL_TEST_SERVER_PID`, and the command line points into the test tool
+installation. Only continue with this instance.
 
 ## 2. Find the server's Python and probe the build
 
@@ -99,6 +153,11 @@ If you find other extras, private sources, or index options you cannot preserve,
 stop and have the user handle the reinstall. For a non-uv-tool installation,
 confirm its install method with the user first, then use the deployment matrix.
 An unpinned source or moving ref can pick up a newer CAO build on reinstall.
+Stop the test server with `stop_otel_test_server` before reinstalling.
+
+For the test instance created in step 1, run the local directory form below.
+Use the same checkout and prefix the command with `CAO_TUI_AUTOBUILD=0` as in
+step 1.
 
 For an existing uv tool install without the extra, these are the command forms
 for a version-pinned PyPI package, a Git ref, or a local directory respectively.
@@ -127,11 +186,8 @@ still listed. Repeat both checks after `cao update` or a reinstall.
 
 ## 4. Prepare the server's exporter settings
 
-With the user's OK, prepare these settings in the environment that will start
-`cao-server`. For a foreground start, use the server's launch shell. For a
-service, use its existing launch configuration and have the user apply any
-changes that require their credentials. The following values are for a
-credential-free loopback smoke test:
+With the user's OK, prepare these settings in the test instance's private
+launch shell:
 
 ```bash
 export OTEL_SDK_DISABLED=false
@@ -146,14 +202,12 @@ unset OTEL_EXPORTER_OTLP_HEADERS OTEL_EXPORTER_OTLP_TRACES_HEADERS OTEL_EXPORTER
 An unset `OTEL_SDK_DISABLED` or `true` leaves telemetry off. gRPC is the default
 when no protocol variable is set. Each signal's protocol variable can override
 the common setting. A common HTTP endpoint gets `/v1/traces` or `/v1/metrics`
-appended by the exporter. If you set a per-signal HTTP endpoint for another
-deployment, its URL must include the corresponding path. For an authenticated
+appended by the exporter. A per-signal HTTP endpoint includes the corresponding
+path. For an authenticated
 backend, hand `OTEL_EXPORTER_OTLP_HEADERS` and any signal-specific headers to
 its operator. Keep their values private.
 
-In the foreground launch shell, check the loopback profile without printing its
-settings. For a service, have the operator check the same predicates against
-its prepared configuration privately.
+In the private launch shell, check the loopback settings without printing them.
 
 ```bash
 if [ "$OTEL_SDK_DISABLED" = false ] &&
@@ -167,15 +221,16 @@ if [ "$OTEL_SDK_DISABLED" = false ] &&
 fi
 ```
 
-**What you should see:** `loopback OTLP/HTTP launch settings ready`, or the
-operator's confirmation of the same checks for the service. The interval above
-is in milliseconds. The SDK normally exports metrics every 60 seconds.
+**What you should see:** `loopback OTLP/HTTP launch settings ready`. The interval
+above is in milliseconds. The SDK normally exports metrics every 60 seconds.
 
 ## 5. Start the local Collector
 
-> **User step.** In a test directory, create a new `otel-config.yaml` with the
-> block below. Use another directory if that name is taken. Confirm the two
-> loopback ports are available before starting your installed Collector.
+> **User step.** Pending a real Collector run. In a private test directory,
+> create a new `otel-config.yaml` with the block below. Use another directory
+> if that name is taken. Keep the listener on loopback on the same machine,
+> keep the console private, and leave its output out of pasted text. Confirm
+> the two loopback ports are available before starting your installed Collector.
 
 ```yaml
 receivers:
@@ -200,34 +255,36 @@ service:
 
 ```bash
 lsof -nP -iTCP:4317 -iTCP:4318 -sTCP:LISTEN
-otelcol validate --config ./otel-config.yaml
+otelcol validate --config ./otel-config.yaml &&
 otelcol --config ./otel-config.yaml
 ```
 
 **What you should see:** `lsof` lists no listeners for the two ports. If it lists
-one, stop before running the Collector. Validation exits 0. The foreground
-process stays up and logs the gRPC listener on `127.0.0.1:4317` and HTTP on `127.0.0.1:4318`.
-Leave that terminal open for step 8.
+one, stop before running the Collector. The start command runs only after
+validation exits 0. Expect a foreground process with a gRPC listener on
+`127.0.0.1:4317` and an HTTP listener on `127.0.0.1:4318`. Leave that terminal
+open for step 8.
 
 ## 6. Restart the server
 
-Use [Restart the server and wait for `/health`](snippets.md#restart-the-server-and-wait-for-health)
-with the environment from step 4. Use the same server, address and interpreter
-identified in step 2. The server prints `Server logs: <path>` at launch. Look
-for the startup line there because INFO messages go to the log file. If the
-restart disconnected your MCP client,
-follow [Reconnect your MCP connection](snippets.md#reconnect-your-mcp-connection)
-and look for `send_message` in its tool list.
+With the user's OK, run `stop_otel_test_server` if the test server is still
+running, then run `start_otel_test_server` from the shell prepared in step 4.
+Use [Restart the server and wait for `/health`](snippets.md#restart-the-server-and-wait-for-health).
+The test instance's `server.log` contains the `Server logs: <path>` line from
+launch. INFO records go to the file at that path.
 
 **What you should see:** `server answers`, a matching server command line and a
-new start time. The INFO log contains
+new start time. At INFO, the server log file contains
 `OTel telemetry enabled (service=cao, traces=http/protobuf, metrics=http/protobuf)`.
-This establishes initialization. Step 8 checks export.
+If the recorded launch level is WARNING, CAO suppresses that INFO record.
+After health passes and the log shows no initialization warning, continue to
+step 7 and require both signals in step 8 to confirm the setup.
 
 If one of these startup messages appears, go back to the relevant step:
 
 ```text
 OTEL_SDK_DISABLED=false but the OpenTelemetry SDK is not installed; telemetry stays off. Install the extra: pip install cli-agent-orchestrator[otel]
+OTEL_SDK_DISABLED=false but the OpenTelemetry packages are not installed; telemetry stays off. Install the extra: pip install cli-agent-orchestrator[otel]
 OTEL_SDK_DISABLED=false but the OTLP http/protobuf exporter (opentelemetry-exporter-otlp-proto-http) is not installed; telemetry stays off. Install the extra: pip install cli-agent-orchestrator[otel]
 OTel metrics stay off: the OTLP http/protobuf exporter (opentelemetry-exporter-otlp-proto-http) is not installed; tracing continues. Install the extra: pip install cli-agent-orchestrator[otel]
 OTel metrics setup failed; tracing continues
@@ -242,12 +299,41 @@ the refused protocol, the same exception names that signal's protocol variable.
 
 ## 7. Send one test message
 
-From the worker's shell inside the test session, send this synthetic message to
-its idle caller. Omitting `--to` uses the recorded caller. An MCP-only worker can
-call `send_message` with this same message and omit `receiver_id`.
+With the user's OK, create two `mock_cli` terminals on the test instance. The
+second terminal records the first as its caller. Then send the synthetic
+message as the worker. Omitting `--to` uses the recorded caller. Keep the UTC
+dispatch time for the Collector check. Use `tmux attach -t cao-otel-smoke` from
+the private shell to view the caller's pane, then detach with Ctrl-B followed
+by D.
 
 ```bash
-cao agent send-message 'OpenTelemetry smoke check. Reply locally with OK.' --json
+OTEL_TEST_WORKER=$(python3 - <<'PY'
+import json
+import os
+from urllib.parse import urlencode
+from urllib.request import Request, urlopen
+
+base = "http://127.0.0.1:" + os.environ["CAO_API_PORT"]
+params = {"agent_profile": "developer", "provider": "mock_cli",
+          "working_directory": os.environ["OTEL_TEST_DIR"]}
+
+
+def create(path, options):
+    request = Request(base + path + "?" + urlencode(options), method="POST")
+    with urlopen(request, timeout=60) as response:
+        return json.load(response)
+
+
+caller = create("/sessions", dict(params, session_name="otel-smoke"))
+worker = create("/sessions/" + caller["session_name"] + "/terminals",
+                dict(params, caller_id=caller["id"]))
+assert caller["provider"] == worker["provider"] == "mock_cli"
+assert worker["caller_id"] == caller["id"]
+print(worker["id"])
+PY
+) && date -u +%Y-%m-%dT%H:%M:%SZ &&
+  CAO_TERMINAL_ID="$OTEL_TEST_WORKER" \
+  cao agent send-message 'OpenTelemetry smoke check. Reply locally with OK.' --json
 ```
 
 **What you should see:** the result contains `"success": true` and
@@ -258,38 +344,44 @@ it fails to arrive. Send the test message once.
 
 ## 8. Read both signals in the Collector
 
-> **User step.** Watch the foreground Collector console after step 7. Confirm
-> the span and metric below from the same test run. Read back these field names
-> and the observed count. Keep identifiers and unrelated log contents private.
+> **User step.** Pending a real Collector run. Inspect the foreground Collector
+> console privately after step 7. Confirm the fields and the count without
+> sharing the console output.
 
-The debug exporter with `verbosity: detailed` prints the span's `Name` as
-`execute_tool send_message:send_message`, under a resource with `service.name`
-set to `cao`. The span's attributes include `gen_ai.operation.name` with
-`execute_tool`, and `gen_ai.conversation.id` with the test session's name. The
-metrics output has `Name: cao.orchestration.dispatches`, a `Sum` metric with
-`cao.orchestration.type` set to `send_message`. Its count rises by `1` after
-one delivered test message, or starts at `1` for this label in a fresh server
-with no other send-message traffic. Periodic metric exports can repeat that
-same cumulative value.
+**Expected fields** for the `debug` exporter with `verbosity: detailed`:
 
-**What you should see:** the caller's pane shows the dispatch from step 7, and
-the Collector prints the matching span and a one-dispatch increase on the
-`send_message` counter. Allow 15 seconds for a batch of spans and a periodic
-metric export before consulting the table below.
+| Signal | Fields to check |
+| --- | --- |
+| Span | `Name` is `execute_tool send_message:send_message`. Resource `service.name` is `cao`. Attributes include `gen_ai.operation.name` with `execute_tool` and `gen_ai.conversation.id` with the test session's name. Match the span's session name and timestamp to the dispatch in step 7. |
+| Metric | `Name` is `cao.orchestration.dispatches`. The metric is a `Sum` with `cao.orchestration.type` set to `send_message`. |
+
+The counter adds up `send_message` dispatches across the server. Keep the
+window between the baseline and the post-dispatch sample free of other
+send-message traffic. A fresh test instance starts at zero for this label,
+with no sample for it until the first dispatch. Periodic exports can repeat
+the same cumulative value.
+
+**What you should see:** the caller's pane shows the message from step 7. In
+the Collector, expect a matching span and a one-dispatch increase on the
+`send_message` counter (`1` on a fresh instance). Allow 15 seconds for a batch
+of spans and a periodic metric export before consulting the table below.
 
 ## 9. Undo
 
-With the user's OK, restore the original server launch environment recorded in
-step 1, including the original metric interval. If you added `otel` in step 3,
-reinstall from the original requirements without that newly added extra, using
-the same receipt route. Recheck the receipt before restarting. Restart via the
+With the user's OK, run `stop_otel_test_server` and restore the test instance's
+launch settings from step 1, including its metric interval. If you added
+`otel` in step 3, reinstall from the original requirements without the newly
+added extra, using the same receipt route. Recheck the receipt, then start the
+test instance with `start_otel_test_server` and run the
 [shared health check](snippets.md#restart-the-server-and-wait-for-health).
+After it answers, run `stop_otel_test_server` and `tmux kill-server` in that
+private shell. Exit the shell and remove only the test directory from step 1.
 
 > **User step.** In the foreground Collector terminal press Ctrl-C. Remove
 > only the `otel-config.yaml` you created in step 5, if you no longer need it.
 
-**What you should see:** `server answers` from the original server and the
-original receipt entries when they apply. The Collector command returns to the
+**What you should see:** `server answers` from the restored test instance and
+the original receipt entries before you stop it. The Collector command returns to the
 shell prompt. Report that the delivered test message and exported telemetry
 already seen in the console cannot be recalled.
 
@@ -320,8 +412,8 @@ and handles any credentials. A loopback smoke test needs no backend account.
 
 **What leaves the server?** The debug Collector receives CAO trace and metric
 records, including the session name, on loopback. The dispatch span records the
-operation and conversation ID. If you later point CAO at a remote backend, these
-records go to that backend.
+operation and conversation ID. Pointing CAO at any destination other than this
+guide's loopback receiver is outside this guide.
 
 ## Report to the user
 
