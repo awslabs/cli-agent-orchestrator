@@ -161,14 +161,13 @@ curl -fsS "http://127.0.0.1:${PORT}/memory/${NATIVE_KEY}?scope=global" | "$CAO_P
 ```
 
 With the user's OK, follow [Back up settings.json](snippets.md#back-up-settingsjson).
-Keep the original and backup paths. Retain the backup after setup until
+Keep the printed backup or absence marker path and retain that file until
 the user chooses to close the Undo window. If this scope starts empty,
 record that baseline and proceed with the backup.
 
 **What you should see** is `<native key> global native` for the global
-baseline when one exists, followed by
-`settings.json at <path>: backup: <backup path>` or
-`no settings.json at <path>: nothing to back up`.
+baseline when one exists, followed by the settings path and the backup or
+absence marker path described in the shared settings section.
 
 ## 4. Create or confirm the managed folder
 
@@ -282,7 +281,8 @@ The example sets the explicit recall limit to the injection scope budget
 and uses the default [scan bounds](../obsidian-vault.md#scan-selection-and-bounds).
 
 Follow [Restart the server and wait for health](snippets.md#restart-the-server-and-wait-for-health)
-with the user's OK. Check what the restarted server sees.
+and present the exact stop and start actions when asking for the user's OK.
+Check what the restarted server sees.
 
 ```bash
 curl -fsS "http://127.0.0.1:${PORT}/settings/memory"
@@ -429,12 +429,13 @@ writable scope. A read-only global mapping gives
 
 ## 10. Undo
 
-With the user's OK, stop the server, follow
-[Restore settings.json](snippets.md#back-up-settingsjson), then follow
-[Restart the server and wait for health](snippets.md#restart-the-server-and-wait-for-health).
-Use the original settings path and retained backup from step 3. If settings
-changed since step 5, review those changes with the user before restoring the
-whole backup. Any project alias created or repointed in step 2 stays in the
+Get the user's approval for the exact stop and start actions in the
+[shared restart plan](snippets.md#restart-the-server-and-wait-for-health) before
+stopping the server. Follow [settings Undo](snippets.md#back-up-settingsjson) with
+the backup or marker path saved in step 3, then use the approved start action
+and check health. If settings changed since step 5, review those changes with
+the user before whole-file Undo.
+Any project alias created or repointed in step 2 stays in the
 CAO database after restoring settings.
 Remove the managed directory
 with `rmdir` only if step 4 created it, it is empty and the user wants it
@@ -485,5 +486,5 @@ copies eligible again, subject to any migration receipts.
 
 Report the vault ID, mapped folders and scopes, whether any native corpus is
 now hidden, the scan and apply counts, the recall key and source, any
-migration preview, and the settings backup path to retain until the user
-closes the Undo window.
+migration preview, and the backup or marker path printed in step 3 to retain
+until the user closes the Undo window.
