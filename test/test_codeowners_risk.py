@@ -64,6 +64,8 @@ EXPECTED_PATHS = {
     "/apps/cao-shelf/kiro-crew/install.sh",
     "/apps/cao-shelf/kiro-crew/backend/server.py",
     "/apps/cao-shelf/hermes/dashboard/plugin_api.py",
+    "/apps/cao-shelf/kiro-crew/app.json",
+    "/apps/cao-shelf/kiro-crew/agents/",
     "/apps/cao-shelf/kiro-crew/tests/test_cao_shelf_server_entry.py",
     "/apps/cao-shelf/hermes/tests/test_hermes_backend_location.py",
     "/src/cli_agent_orchestrator/security/",

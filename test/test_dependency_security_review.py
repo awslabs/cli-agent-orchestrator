@@ -525,6 +525,11 @@ def test_the_hermes_page_ships_what_plugin_js_imports(tmp_path):
         ("import { x } from './helper.js'\n", "not a package"),
         ("export { x } from './helper.js'\n", "not a package"),
         ("import { x } from 'left-pad'\n", "does not install"),
+        # Copilot on #1698: a comment between `from` and the specifier must not hide a re-export
+        ("import 'react'\nexport * from/*c*/'react-dom'\n", "not one whole static statement"),
+        ("import 'react'\nexport * from/*c*/'./helper.js'\n", "not one whole static statement"),
+        ("import 'react'\nexport { a } from /*c*/ 'react-dom'\n", "not one whole static statement"),
+        ("import 'react'\nimport/*c*/'react-dom'\n", "not one whole static statement"),
         ("import { Badge } from '@hermes/plugin-sdk'\n", "empty shipped set"),
     ],
 )
@@ -540,6 +545,20 @@ def test_every_whole_line_import_of_the_hermes_page_is_counted(tmp_path):
         "import 'react'\nimport * as R from \"react\";\nexport * from 'react'\nconst NAME = 'x'\n",
     )
     assert audit.shipped_hermes_page_set(tmp_path) == {("react", "19.3.0")}
+
+
+def test_an_aliased_hermes_page_import_records_the_real_name_too(tmp_path):
+    """Copilot on #1698: Trivy reports an npm alias under its real name, so both are shipped."""
+    _hermes_page(tmp_path, "import 'helper'\n")
+    _lockfile(
+        tmp_path,
+        audit.HERMES_PAGE_LOCKFILE,
+        {"node_modules/helper": {"version": "1.0.0", "name": "@scope/real-helper", "dev": True}},
+    )
+    assert audit.shipped_hermes_page_set(tmp_path) == {
+        ("helper", "1.0.0"),
+        ("@scope/real-helper", "1.0.0"),
+    }
 
 
 def test_the_real_hermes_page_is_read_whole():

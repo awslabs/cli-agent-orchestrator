@@ -61,6 +61,9 @@
 /apps/cao-shelf/kiro-crew/install.sh @awslabs/multiq
 /apps/cao-shelf/kiro-crew/backend/server.py @awslabs/multiq
 /apps/cao-shelf/hermes/dashboard/plugin_api.py @awslabs/multiq
+# The App's permissions (app.json) and the relay agent's tool grants and denials.
+/apps/cao-shelf/kiro-crew/app.json @awslabs/multiq
+/apps/cao-shelf/kiro-crew/agents/ @awslabs/multiq
 # ...and the tests that pin those entry-point and loader guards.
 /apps/cao-shelf/kiro-crew/tests/test_cao_shelf_server_entry.py @awslabs/multiq
 /apps/cao-shelf/hermes/tests/test_hermes_backend_location.py @awslabs/multiq

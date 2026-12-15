@@ -1062,8 +1062,10 @@ _IMPORT_LINE = re.compile(
     r"""|(?:import|export)[ \t]+[\w$*{}, \t]+?[ \t]+from[ \t]*(['"])([^'"\n]+)\3)[ \t]*;?[ \t]*$""",
     re.MULTILINE,
 )
-#: What is left of the source once every accepted line is removed must have none of these.
-_MODULE_TOKEN = re.compile(r"""\bimport\b|\bfrom\s*['"`]|\brequire\b""")
+#: What is left of the source once every accepted line is removed must have none of these. A
+#: re-export (``export *`` / ``export {``) counts whatever follows it, so a comment between
+#: ``from`` and the specifier cannot hide one.
+_MODULE_TOKEN = re.compile(r"""\bimport\b|\brequire\b|\bexport\s*[*{]|\bfrom\s*['"`]""")
 
 
 def _hermes_page_specifiers(source: str) -> list[str]:
@@ -1104,7 +1106,7 @@ def shipped_hermes_page_set(root: Path) -> set[tuple[str, str]]:
         raise ShippedSetError(f"{HERMES_PAGE_LOCKFILE}: unreadable: {exc}") from exc
     # the top-level install of each name, dev or not: the dev flag says nothing about what ships
     installed = {
-        key[len("node_modules/") :]: entry["version"]
+        key[len("node_modules/") :]: entry
         for key, entry in packages.items()
         if key.startswith("node_modules/")
         and "/node_modules/" not in key[len("node_modules/") :]
@@ -1118,7 +1120,13 @@ def shipped_hermes_page_set(root: Path) -> set[tuple[str, str]]:
         parts = specifier.split("/")
         name = "/".join(parts[:2]) if specifier.startswith("@") else parts[0]
         if name in installed:
-            shipped.add((name, installed[name]))
+            entry = installed[name]
+            shipped.add((name, entry["version"]))
+            # An npm alias ("helper": "npm:@scope/real-helper@1.0.0") sits in the folder "helper"
+            # but Trivy reports the real name, so record both, as npm_runtime_packages does.
+            real = entry.get("name")
+            if isinstance(real, str) and real and real != name:
+                shipped.add((real, entry["version"]))
         elif name not in HERMES_HOST_PROVIDED:
             raise ShippedSetError(
                 f"{HERMES_PAGE_FILE}: imports {name}, which {HERMES_PAGE_LOCKFILE} does not install"

@@ -615,8 +615,8 @@ examples/ui/apps/cao-shelf/kiro-crew/   this folder: trying and testing the App
 
 How CAO CI treats examples [V: `.github/workflows/ci.yml`, `pyproject.toml`]:
 
-* `ruff check src/ test/ examples/` runs on **all** examples (rules F401, F821, F822, F841). Our Python
-  must pass. No change needed.
+* The dead-code ruff gate (rules F401, F821, F822, F841) runs on `src/ test/ examples/ apps/`; this
+  change added `apps/` when the App moved there. Our Python must pass.
 * The App now lives in `apps/cao-shelf/` (the shared package in `shelf-core/`, this App in
   `kiro-crew/`), with this example (rig, journeys, design record) in `examples/ui/apps/cao-shelf/`.
   CI runs both in their own job, **CAO Shelf apps**: black and isort, the shared package's tests

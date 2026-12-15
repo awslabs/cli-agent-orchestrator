@@ -47,7 +47,8 @@
 # Installing into your real Kiro Crew (documented here, not run by anything in this repository):
 #   apps/cao-shelf/kiro-crew/install.sh --trust-app
 # The line "Target:" printed at the start names the HOME and the gateway port the commands act on.
-# To rehearse safely first, use the isolated rig: e2e/rig/harness.sh up (see e2e/rig/README.md).
+# To rehearse safely first, use the isolated rig in the example:
+#   examples/ui/apps/cao-shelf/kiro-crew/e2e/rig/harness.sh up (see the README beside it).
 #
 # Exit codes: 0 done, 2 usage, kirocrew missing, or ../shelf-core/cao_shelf not beside this folder,
 #             3 bundle missing or stale and cannot be rebuilt,
