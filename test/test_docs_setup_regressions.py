@@ -66,7 +66,8 @@ def test_install_claude_undo_describes_when_settings_file_is_removed() -> None:
 def test_kiro_directory_override_check_precedes_backup() -> None:
     guide = (SETUP / "providers.md").read_text()
     backup = guide.split("## 5. Launch under CAO", 1)[1].split("Immediately after install", 1)[0]
-    before_backup = backup.split('CAO_HOME="$(dirname "$(cao config path)")"', 1)[0]
+    before_backup, marker, _ = backup.partition('SETTINGS="$(cao config path)"')
+    assert marker
     assert "CAO_AGENTS_DIR" in before_backup
     assert "KIRO_HOME" in before_backup
     assert "ENVIRON" in before_backup
@@ -80,45 +81,29 @@ def test_option_a_keeps_provider_check_operator_local() -> None:
     option_a_start = guide.index("- **A. In a terminal")
     option_a = guide[option_a_start:].split("- **B. In the background", 1)[0]
     server_check = guide.split("## 7. Check", 1)[1].split("## 8.", 1)[0].partition("\n")[2]
-    assert "$PATH" not in option_a
-    assert "${PATH}" not in option_a
-    normalized_check = " ".join(server_check.split())
-    assert "use the `command -v` result" not in normalized_check
-    assert "use the `PATH` value the user recorded" not in normalized_check
-    expected_option_a = """
-- **A. In a terminal they keep open** (best for a first run; they can watch its log). This is
-  the user's to do:
+    option_a = re.sub(r"^\s*> ?", "", option_a, flags=re.MULTILINE)
+    blocks = re.findall(r"^```bash\n(.*?)^```", option_a, re.MULTILINE | re.DOTALL)
+    assert len(blocks) == 1
+    commands = [line.partition("#")[0].strip() for line in blocks[0].splitlines()]
+    assert [command for command in commands if command] == [
+        "command -v '<provider CLI>'",
+        "cao-server",
+    ]
+    report = " ".join(server_check.split())
+    assert "The operator compares" in report
+    assert "only for agreement or the verified absolute executable paths and versions" in report
 
-  > **User step.** In a new terminal, where the provider's CLI is on the `PATH`:
-  >
-  > ```bash
-  > command -v '<provider CLI>'     # substitute claude, codex or kiro-cli before running
-  > cao-server
-  > ```
-  >
-  > Leave that terminal open. Keep its launch environment and working directory
-  > available locally for the provider comparison in step 7.
-"""
-    expected_server_check = """
-Follow [Find the server's Python](snippets.md#find-the-servers-python). Keep process arguments local.
-Require `{"status":"ok"}` from the live listener and step 4's CLI path on both of the last two lines.
-Stop if discovery reports the uv fallback.
-
-For every provider, follow the [server and pane `PATH` check](providers.md#4-check-the-server-and-the-pane-find-the-same-cli).
-The operator uses option A's launch terminal setup or option B's background launch context, including
-its working directory. Ask only for agreement or the verified absolute executable paths and versions.
-
-For Claude Code, also check the server component:
-
-```bash
-curl -sf "http://127.0.0.1:${CAO_API_PORT:-9889}/health" | python3 -c 'import json, sys; print("claude:", json.load(sys.stdin)["components"]["claude"])'
-```
-
-**What you should see:** `claude: ok`. If unavailable, have the operator correct the
-launch environment and follow steps 6 and 7 again with the user's OK.
-"""
-    assert " ".join(option_a.split()) == " ".join(expected_option_a.split())
-    assert normalized_check == " ".join(expected_server_check.split())
+    for section in (option_a, server_check):
+        prose = " ".join(section.replace("`", "").split())
+        assert not re.search(r"\$(?:PATH\b|\{PATH\})|\bprintenv\s+['\"]?PATH\b", prose)
+        assert not re.search(
+            r"\b(?:paste|relay|share|send|report)\b[^.\n]*\bserver(?:'s)? PATH\b", prose, re.I
+        )
+        assert not re.search(
+            r"\b(?:paste|relay|share|send|report)\b[^.\n]*\binitial lookup\b", prose, re.I
+        )
+        assert "use the path value the user recorded" not in prose.lower()
+        assert not re.search(r"\buse the (?:agent's )?command -v result\b", prose, re.I)
 
 
 def test_install_lead_ins_follow_prerequisites() -> None:

@@ -81,8 +81,9 @@ links to. If your shell drops variables between commands, start each later comma
 
 ## 1. Back up `settings.json`
 
-Follow [Back up `settings.json`](setup/snippets.md#back-up-settingsjson). Keep the backup path
-for step 9.
+Before any backup or write, follow the [settings path check in provider step 5](setup/providers.md#5-launch-under-cao):
+have the operator confirm the server's effective settings path and stop and ask if this shell's `cao config path` differs or either path is unconfirmed.
+Follow [Back up `settings.json`](setup/snippets.md#back-up-settingsjson) and keep the backup path for step 9.
 
 ## 2. Preflight
 

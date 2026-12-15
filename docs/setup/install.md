@@ -209,9 +209,10 @@ executables, each under the folder `uv tool dir --bin` prints (`~/.local/bin` by
 ## 4. Check the `cao` on your `PATH` is the one you installed
 
 ```bash
-(
-CLI="$(command -v cao)" && TOOL_BIN="$(uv tool dir --bin)" || exit 1
-python3 -c 'from pathlib import Path; import sys; print(*(Path(p).resolve(strict=True) for p in sys.argv[1:]), sep="\n")' "$CLI" "$TOOL_BIN/cao" && cao --version
+# Run in Bash.
+hash -r && (
+[ "$(type -t -- cao)" = file ] && CLI="$(command -v cao)" && TOOL_BIN="$(uv tool dir --bin)" || { echo "check the CLI and uv tool paths: stop and ask" >&2; exit 1; }
+python3 -c 'from pathlib import Path; import sys; print(*(Path(p).resolve(strict=True) for p in sys.argv[1:]), sep="\n")' "$CLI" "$TOOL_BIN/cao" && "$CLI" --version
 )
 ```
 
@@ -299,8 +300,8 @@ Require `{"status":"ok"}` from the live listener and step 4's CLI path on both o
 Stop if discovery reports the uv fallback.
 
 For every provider, follow the [server and pane `PATH` check](providers.md#4-check-the-server-and-the-pane-find-the-same-cli).
-The operator uses option A's launch terminal setup or option B's background launch context, including
-its working directory. Ask only for agreement or the verified absolute executable paths and versions.
+The operator compares option A's launch terminal setup or option B's background launch context with the representative pane's own shell and its working directory.
+Ask only for agreement or the verified absolute executable paths and versions.
 
 For Claude Code, also check the server component:
 
@@ -308,25 +309,15 @@ For Claude Code, also check the server component:
 curl -sf "http://127.0.0.1:${CAO_API_PORT:-9889}/health" | python3 -c 'import json, sys; print("claude:", json.load(sys.stdin)["components"]["claude"])'
 ```
 
-**What you should see:** `claude: ok`. If unavailable, have the operator correct the
-launch environment and follow steps 6 and 7 again with the user's OK.
+**What you should see:** `claude: ok`. If unavailable, correct the launch environment and use the [approved restart procedure](snippets.md#restart-the-server-and-wait-for-health):
+the operator stops option A, the agent stops only its own option B process, then rerun steps 6 and 7.
 
 ## 8. Install the `code_supervisor` profile for that provider
 
 Before any write, follow the source check in [provider step 5](providers.md#5-launch-under-cao).
-Confirm the default context directory and require `code_supervisor` as the actual target's stem and name.
-Get the user's OK for any reviewed copy, backups and install before making those writes.
-
-- If the name resolves to the flat profile in the enabled local store, set
-  `PROFILE_TARGET=code_supervisor` for a name install.
-- Otherwise, verify the private copy with `cao profile show <absolute reviewed file>` and set
-  `PROFILE_TARGET` to its absolute path. With the user's OK, delete only that copy when finished.
-
-If the source or required copy is unavailable, stop. For every provider, use the linked backup
-and post-install hash procedure and run its backup block before installing into the verified CAO home.
-Use a private folder the user chooses and record which files were absent.
-For Kiro, the procedure also covers its agent file.
-Keep the file contents private and retain the backup and hashes for step 12.
+Use its enabled-store check to choose the name or the absolute reviewed file for `PROFILE_TARGET`.
+For every provider, use the linked backup and post-install hash procedure and run its backup block
+before installing into the verified CAO home. Retain the private backup, absence records and hashes for step 12.
 
 Install the profile for the provider from step 5:
 

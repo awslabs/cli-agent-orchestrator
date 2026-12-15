@@ -25,8 +25,8 @@ or `cat` a file that can hold a credential. Keep it that way when you adapt them
 
 ## Back up `settings.json`
 
-Get the user's OK for the settings backup as directed by the guide. After they agree,
-run this before the first settings write:
+These blocks expect settings, backups, profiles and their parent folders to be ordinary files and folders, respectively, and stop on symlinks or special files.
+With the user's OK, run this before the first settings write:
 
 ```bash
 backup_cao_settings() {
@@ -36,7 +36,8 @@ backup_cao_settings() {
     echo "cao config path failed or returned no path: stop and ask the user" >&2
     return 1
   fi
-  if [ -f "$SETTINGS" ]; then
+  [ -d "$(dirname "$SETTINGS")" ] && [ ! -L "$(dirname "$SETTINGS")" ] || { echo "check the settings parent: stop" >&2; return 1; }
+  if [ -f "$SETTINGS" ] && [ ! -L "$SETTINGS" ]; then
     backup="$(mktemp "${SETTINGS}.bak.XXXXXXXX")" || {
       echo "could not allocate a private settings backup: stop" >&2
       return 1
@@ -48,7 +49,7 @@ backup_cao_settings() {
     fi
     BAK="$backup"
     echo "settings.json at $SETTINGS: backup: $BAK"
-  elif [ -e "$SETTINGS" ] || [ -L "$SETTINGS" ]; then echo "settings path is not a regular file: stop" >&2; return 1
+  elif [ -e "$SETTINGS" ] || [ -L "$SETTINGS" ]; then echo "check the settings file: stop" >&2; return 1
   else
     echo "no settings.json at $SETTINGS: nothing to back up"
   fi
@@ -56,9 +57,8 @@ backup_cao_settings() {
 backup_cao_settings
 ```
 
-**What you should see:** `settings.json at <path>: backup: <backup path>`, or
-`no settings.json at <path>: nothing to back up`. On error, stop. Keep the paths and backup
-for Undo. Undo may remove settings only if the backup reported no file at that exact path.
+**What you should see:** a backup path, or `no settings.json at <path>: nothing to back up`.
+On error, stop. Keep the printed paths for Undo.
 Keep the backup until the user decides against rollback. With their OK, delete only that
 private copy and verify its exact path is absent.
 
@@ -77,8 +77,9 @@ BAK='<backup path printed by the backup step>'
 if ! SETTINGS="$(cao config path)" || [ -z "$SETTINGS" ] || [ "$SETTINGS" != "$WAS" ]; then
   echo "settings path did not match $WAS: stop; nothing restored" >&2
   exit 1
-elif { [ -e "$SETTINGS" ] || [ -L "$SETTINGS" ]; } && [ ! -f "$SETTINGS" ]; then echo "settings path is not a regular file: stop" >&2; exit 1
+elif ! { [ -d "$(dirname "$SETTINGS")" ] && [ ! -L "$(dirname "$SETTINGS")" ]; } || [ -L "$SETTINGS" ] || { [ -e "$SETTINGS" ] && [ ! -f "$SETTINGS" ]; }; then echo "check the settings path: stop" >&2; exit 1
 else
+  [ -d "$(dirname "$BAK")" ] && [ ! -L "$(dirname "$BAK")" ] && [ -f "$BAK" ] && [ ! -L "$BAK" ] || { echo "check the saved settings backup: stop" >&2; exit 1; }
   cp "$BAK" "$SETTINGS" && [ -f "$SETTINGS" ] && echo "restored settings.json at $SETTINGS"
 fi
 )
@@ -93,17 +94,16 @@ WAS='<missing settings path printed by the backup step>'
 if ! SETTINGS="$(cao config path)" || [ -z "$SETTINGS" ] || [ "$SETTINGS" != "$WAS" ]; then
   echo "settings path did not match $WAS: stop; nothing removed" >&2
   exit 1
-elif [ -f "$SETTINGS" ]; then
+elif [ -L "$(dirname "$SETTINGS")" ] || { [ -e "$(dirname "$SETTINGS")" ] && [ ! -d "$(dirname "$SETTINGS")" ]; }; then echo "check the settings parent: stop" >&2; exit 1
+elif [ -f "$SETTINGS" ] && [ ! -L "$SETTINGS" ]; then
   rm "$SETTINGS" && echo "removed settings.json at $SETTINGS"
-elif [ -e "$SETTINGS" ] || [ -L "$SETTINGS" ]; then echo "settings path is not a regular file: stop" >&2; exit 1
+elif [ -e "$SETTINGS" ] || [ -L "$SETTINGS" ]; then echo "check the settings file: stop" >&2; exit 1
 else
   echo "no settings.json at $SETTINGS: nothing to remove"
 fi
 )
 ```
 
-In either case, stop if the current path fails, is empty, or differs from the path printed
-by the backup step; never use a path from memory alone.
 After restoring or removing the file, use the approved start action and run the
 restart checks below. This is a restart after a stop. Use the recorded plan even
 though the port is currently idle. Once health passes, verify the restored settings

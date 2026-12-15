@@ -129,12 +129,10 @@ and nothing is left to answer the first time.
 
 ## 4. Check the server and the pane find the same CLI
 
-> **User step.** In Bash, `type -t <cli>` must print `file` in both contexts, or stop and ask.
-> Use `(hash -r; command -v <cli>)` in the server's launch environment and working directory.
-> For the pane lookup, run the Bash block below inside a
-> representative pane in the intended tmux session and working directory. It needs
-> `tmux` on PATH. If there is no representative pane, stop and ask before creating
-> one under the same launch conditions.
+> **User step.** In the server's launch environment and working directory, check `type -t <cli>` prints `file` in Bash, then use `(hash -r; command -v <cli>)`.
+> In a representative pane in the intended tmux session and working directory, use the block only if the pane's own shell is Bash; never start a child Bash for it.
+> In another shell, the operator confirms the inherited `default-command` is empty and runs a fresh file-only lookup in that shell, ruling out aliases and functions. If either check fails, stop and ask.
+> If no pane exists, stop and ask. With approval, use `tmux new-session -s <name> -c <working-directory>` on the intended tmux server with the launcher's account, environment and pane shell.
 
 For a service, use its account, environment and working directory for the server
 lookup. If a launcher edit is needed, get separate approval, back up its configuration
@@ -170,32 +168,24 @@ For Claude Code, the server also reports whether it can find the CLI in `/health
 
 ## 5. Launch under CAO
 
-If you came from [install.md](install.md), use the source check, backup and hash blocks
-below in its step 8. That guide installs between the backup and hash and handles launch
-in step 9.
+From [install.md](install.md), use this section's source, backup and hash checks in step 8 and launch in step 9.
 
-Before any write, use `cao config path` to confirm the CAO home matches the server's.
+Before any write, have the operator confirm the server's effective settings path. Run `cao config path` in this shell and stop and ask unless it prints that exact path.
 The operator must confirm the effective context directory is `<CAO home>/agent-context`, including any `agents.dirs.cao_installed` override, or stop and ask.
 The hash and Undo require the flat `<CAO home>/agent-store/code_supervisor.md` after install.
 
-Use `cao profile list` as a hint. An empty store directory can show as `local`.
-Confirm the actual install target's stem and resolved profile name are both `code_supervisor`, or stop and ask before backup or install.
+Use `cao profile list` as a hint. An empty store directory can show as `local`. Stop if the target's stem or profile name differs from `code_supervisor`.
 
 Get the user's OK for any reviewed copy, backups and install before making those writes.
 
-- Use `PROFILE_TARGET=code_supervisor` only if the name resolves to the flat `agent-store/code_supervisor.md` in the enabled local store.
+- Use `PROFILE_TARGET=code_supervisor` only if `cao config get agents.disabled_dirs` succeeds and excludes `<CAO home>/agent-store` (expand `~` and resolve paths before comparing), and its regular, non-symlink `code_supervisor.md` shows `name: code_supervisor` in `cao profile show <absolute flat file>`.
 - For every other source, review the intended profile and save a private copy named
   `code_supervisor.md`. Use `cao profile show <absolute reviewed file>` to confirm its name and set `PROFILE_TARGET` to that path.
   With the user's OK, delete only that copy when finished.
 
-If the operator cannot confirm the source or prepare the required copy, stop
-before making backups or installing.
-Back up both target files that exist in a new private folder the user chooses.
-Record absent files and keep profile contents private.
-For Kiro, also record
-whether `~/.kiro/agents/code_supervisor.json` existed and back it up if it did. For Claude
-Code, capture only the key's prior state with [the settings procedure](#claude-settings-undo)
-before launch; do not copy the whole settings file.
+If the source or required copy cannot be confirmed, stop before making backups or installing.
+In a new private folder the user chooses, back up each target or record its absence, including the Kiro agent file when applicable.
+For Claude Code, capture only the key's prior state with [the settings procedure](#claude-settings-undo) before launch.
 
 If using Kiro, **before the backup block**, check whether `CAO_AGENTS_DIR` or `KIRO_HOME`
 is set. The backup, hash and undo below use `~/.kiro/agents`; if either name appears,
@@ -213,36 +203,39 @@ fi
 ```
 
 ```bash
-CAO_HOME="$(dirname "$(cao config path)")"
+CAO_HOME=
+SETTINGS="$(cao config path)" && [ -n "$SETTINGS" ] && CAO_HOME="$(dirname "$SETTINGS")"
 BACKUP_DIR='<new private backup folder chosen by user>'
 PROVIDER='<claude_code | codex | kiro_cli>'
 (
 set -e -o pipefail
+[ -d "$CAO_HOME" ] && [ ! -L "$CAO_HOME" ] || { echo 'cannot confirm the CAO home: stop and ask'; exit 1; }
+PARENT="$(dirname "$BACKUP_DIR")"
+[ -d "$PARENT" ] && [ ! -L "$PARENT" ] || { echo 'check the backup parent: stop and ask'; exit 1; }
 mkdir -m 700 "$BACKUP_DIR" || { echo 'backup folder exists or cannot be created: stop and ask'; exit 1; }
-for NAME in agent-store/code_supervisor.md agent-context/code_supervisor.md; do
-  SOURCE="$CAO_HOME/$NAME"
-  TARGET="$BACKUP_DIR/$(basename "$(dirname "$NAME")")-code_supervisor.md"
-  [ ! -e "$TARGET" ] || { echo 'backup exists: stop and ask'; exit 1; }
-  if [ -e "$SOURCE" ]; then
+FILES=(agent-store/code_supervisor.md agent-context/code_supervisor.md)
+[ "$PROVIDER" != kiro_cli ] || FILES+=(kiro-code_supervisor.json)
+for NAME in "${FILES[@]}"; do
+  if [ "$NAME" = kiro-code_supervisor.json ]; then SOURCE="$HOME/.kiro/agents/code_supervisor.json"; else SOURCE="$CAO_HOME/$NAME"; fi
+  TARGET="$BACKUP_DIR/${NAME/\//-}"
+  PARENT="$(dirname "$SOURCE")"
+  for DIR in "$PARENT" "$(dirname "$PARENT")"; do
+    { [ ! -e "$DIR" ] && [ ! -L "$DIR" ]; } || { [ -d "$DIR" ] && [ ! -L "$DIR" ]; } || { echo 'check the profile parent: stop and ask'; exit 1; }
+  done
+  if [ -f "$SOURCE" ] && [ ! -L "$SOURCE" ]; then
     cp -p "$SOURCE" "$TARGET"
     echo "$NAME existed; backup saved (contents not shown)"
+  elif [ ! -e "$SOURCE" ] && [ ! -L "$SOURCE" ]; then
+    touch "$TARGET.absent"
+    echo "$NAME absent; absence recorded"
   else
-    echo "$NAME absent: record this for undo"
+    echo 'check the profile file: stop and ask'; exit 1
   fi
 done
-if [ "$PROVIDER" = kiro_cli ]; then
-  SOURCE="$HOME/.kiro/agents/code_supervisor.json"
-  TARGET="$BACKUP_DIR/kiro-code_supervisor.json"
-  [ ! -e "$TARGET" ] || { echo 'backup exists: stop and ask'; exit 1; }
-  if [ -e "$SOURCE" ]; then cp -p "$SOURCE" "$TARGET"; else echo 'Kiro agent absent'; fi
-fi
 )
 ```
 
-Choose the provider id before this block. Choose a new folder in an existing parent;
-`mkdir -m 700` refuses an existing folder without changing its permissions. A backup folder may contain private data:
-keep it local and private. If the server used a different `CAO_HOME_DIR`, stop and ask
-rather than backing up the wrong home; `cao config path` reflects this shell's home.
+Choose the provider id and a new folder in an existing parent. Keep the backups local and private.
 
 With the user's OK, install the profile for this provider and launch it with an explicit
 `--provider`:
@@ -259,10 +252,11 @@ hash to a temporary file so a failed hash cannot leave an empty final hash file:
 HASHES_OK=0
 (
 set -e -o pipefail
+[ -d "$BACKUP_DIR" ] && [ ! -L "$BACKUP_DIR" ] || { echo 'check the backup folder: stop and ask'; exit 1; }
 hash_file() {
   local source="$1" target="$2" temporary
-  [ -f "$source" ] || { echo 'post-install file missing: stop and ask'; return 1; }
-  [ ! -e "$target" ] || { echo 'post-install hash exists: stop and ask'; return 1; }
+  [ -f "$source" ] && [ ! -L "$source" ] || { echo 'check the post-install file: stop and ask'; return 1; }
+  [ ! -e "$target" ] && [ ! -L "$target" ] || { echo 'post-install hash exists: stop and ask'; return 1; }
   temporary="$(mktemp "${target}.tmp.XXXXXX")" || { echo 'cannot create temporary hash: stop and ask'; return 1; }
   if ! python3 -c 'import hashlib, sys; from pathlib import Path; print(hashlib.sha256(Path(sys.argv[1]).read_bytes()).hexdigest())' "$source" > "$temporary"; then
     rm -f "$temporary"
@@ -342,12 +336,9 @@ Each of these stops something or removes files, so get the user's OK.
 1. Stop the session: `cao shutdown --session "cao-first-$PROVIDER"`.
    **What you should see:** `✓ Shutdown session 'cao-first-<provider>'`.
 2. With the user's OK, run this in the same shell with `CAO_HOME`, `BACKUP_DIR` and
-   `PROVIDER` from step 5. It checks **every** post-install hash before changing any
-   file. If one differs, stop and ask; do not run `cao install` or overwrite it.
-   `install_service.py` records the selected provider in the profile, so an earlier
-   provider id is restored by the hash-guarded agent-store backup. Do not
-   re-run `cao install`: it can overwrite the prior provider's agent file.
-   The script never prints file contents.
+   `PROVIDER` from step 5. It checks every post-install hash and saved copy or
+   absence record before changing anything. Stop on failure. The store backup
+   restores the earlier provider id. Rerunning `cao install` can overwrite it.
 
 ```bash
 python3 - "$CAO_HOME" "$BACKUP_DIR" "$PROVIDER" <<'PY'
@@ -364,31 +355,40 @@ files = {
 }
 if provider == "kiro_cli":
     files["kiro-code_supervisor.json"] = pathlib.Path.home() / ".kiro/agents/code_supervisor.json"
+def regular(path):
+    return path.is_file() and not path.is_symlink()
+def missing(path):
+    return not path.exists() and not path.is_symlink()
+def folder(path):
+    return path.is_dir() and not path.is_symlink()
+if not folder(backup) or not folder(backup.parent):
+    raise SystemExit("check the backup folder: stop and ask")
 for label, path in files.items():
-    expected = (backup / (label + ".sha256")).read_text().strip()
-    if not re.fullmatch(r"[0-9a-f]{64}", expected) or not path.is_file():
-        raise SystemExit("missing post-install file or hash: stop and ask")
-    actual = hashlib.sha256(path.read_bytes()).hexdigest()
-    if actual != expected:
+    saved, absent, digest = (backup / (label + suffix) for suffix in ("", ".absent", ".sha256"))
+    if not ((regular(saved) and missing(absent)) or (missing(saved) and regular(absent) and absent.stat().st_size == 0)):
+        raise SystemExit(f"need a saved copy or absence record for {label}: stop and ask")
+    if not (folder(path.parent) and folder(path.parent.parent) and regular(path) and regular(digest)):
+        raise SystemExit("check the post-install file and hash: stop and ask")
+    expected = digest.read_text().strip()
+    if not re.fullmatch(r"[0-9a-f]{64}", expected) or hashlib.sha256(path.read_bytes()).hexdigest() != expected:
         raise SystemExit("later edits detected: leave files unchanged and ask the user")
 for label, path in files.items():
     saved = backup / label
-    if saved.exists():
+    if saved.is_file():
         shutil.copy2(saved, path)
     else:
         path.unlink()
-    saved.unlink(missing_ok=True)
-    (backup / (label + ".sha256")).unlink()
+for label in files:
+    for suffix in ("", ".absent", ".sha256"):
+        (backup / (label + suffix)).unlink(missing_ok=True)
 if not any(backup.iterdir()):
     backup.rmdir()
 print("guarded undo complete; backup copies deleted")
 PY
 ```
 
-   Only run this after the user chooses to undo the profile and any newly created
-   files. If a guard fails, leave the backups until they choose to keep the current
-   state or resolve the edits. If they choose to keep the current state, delete just
-   the named backup copies and hash files with their OK:
+   On a failed guard, retain the backup. If the user chooses to keep the current
+   state, delete only the named backup entries with their OK:
 
 ```bash
 python3 - "$BACKUP_DIR" <<'PY'
@@ -396,10 +396,12 @@ import pathlib
 import sys
 
 backup = pathlib.Path(sys.argv[1])
+if not all(path.is_dir() and not path.is_symlink() for path in (backup, backup.parent)):
+    raise SystemExit("check the backup folder: stop and ask")
 for label in ("agent-store-code_supervisor.md", "agent-context-code_supervisor.md",
               "kiro-code_supervisor.json"):
-    (backup / label).unlink(missing_ok=True)
-    (backup / (label + ".sha256")).unlink(missing_ok=True)
+    for suffix in ("", ".absent", ".sha256"):
+        (backup / (label + suffix)).unlink(missing_ok=True)
 if not any(backup.iterdir()):
     backup.rmdir()
 print("private backup copies deleted (contents not shown)")
@@ -690,14 +692,20 @@ one: `✓ kiro_cli agent: ~/.kiro/agents/code_supervisor.json`. Check that `CAO_
 
 ```bash
 awk 'BEGIN { for (key in ENVIRON) print key }' | grep -x 'CAO_AGENTS_DIR\|KIRO_HOME' || echo "neither is set"
-python3 - "$HOME/.kiro/agents/code_supervisor.json" <<'EOF'
-import json, os, sys
+(
+TOOL_BIN="$(uv tool dir --bin)" || exit 1
+python3 - "$HOME/.kiro/agents/code_supervisor.json" "$TOOL_BIN/cao-mcp-server" <<'EOF'
+import json, sys
+from pathlib import Path
 spec = json.load(open(sys.argv[1]))
+command = Path(spec["mcpServers"]["cao-mcp-server"]["command"]).resolve(strict=True)
+installed = Path(sys.argv[2]).resolve(strict=True)
 print("servers:", sorted(spec["mcpServers"]))
-print("command:", os.path.realpath(spec["mcpServers"]["cao-mcp-server"]["command"]))
+print("command:", command)
+print("install:", installed)
 print("tools:", spec["tools"])
 EOF
-echo "install: $(readlink -f "$(uv tool dir --bin)/cao-mcp-server")"
+)
 ```
 
 **What you should see:** `neither is set`; `servers:` includes `cao-mcp-server`; `command:`
