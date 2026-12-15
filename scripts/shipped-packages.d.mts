@@ -21,6 +21,7 @@ export function writeBundledPackages(options: {
   packages: ShippedPackage[];
   outputDir?: string | null;
   outputs?: string[];
+  externals?: ShippedPackage[];
 }): string;
 export function bundledPackagesPlugin(options?: {
   project?: string;

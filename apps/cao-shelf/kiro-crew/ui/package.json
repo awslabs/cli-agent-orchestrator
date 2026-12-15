@@ -6,11 +6,11 @@
   "description": "Front-end page of the CAO Shelf Kiro Crew App (workstream B).",
   "scripts": {
     "gen:types": "node scripts/gen-types.mjs",
-    "typecheck": "tsc --noEmit",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
     "lint": "eslint --config eslint.config.js src",
-    "test": "vitest",
-    "test:coverage": "vitest --run --coverage",
-    "build": "vite build && python3 scripts/inputs_hash.py --write",
+    "test": "vitest --config vitest.config.ts",
+    "test:coverage": "vitest --config vitest.config.ts --run --coverage",
+    "build": "vite build --config vite.config.ts && python3 scripts/inputs_hash.py --write",
     "check:bundle": "node scripts/check-bundle.mjs",
     "check": "npm run typecheck && npm run lint && npm run test:coverage && npm run build && npm run check:bundle"
   },

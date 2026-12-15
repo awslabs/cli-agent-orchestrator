@@ -130,6 +130,8 @@ export function externalPackages(external, projectRoot, hostProvided = []) {
     // SDK) and that this project does not install has no version in this lockfile: none of
     // its code comes from here. Installed, it is recorded like any other external.
     if (hostProvided.includes(name) && !existsSync(join(projectRoot, "node_modules", name, "package.json"))) continue;
+    // `react` and `react/jsx-runtime` are one package
+    if (found.some((pkg) => pkg.name === name)) continue;
     found.push({ name, version: installedVersion(projectRoot, name) });
   }
   return found;
@@ -174,6 +176,7 @@ export function writeBundledPackages({
   packages,
   outputDir = null,
   outputs = [],
+  externals = [],
 }) {
   if (packages.length === 0) {
     throw new Error(
@@ -183,11 +186,10 @@ export function writeBundledPackages({
   const directory = join(projectRoot, ".shipped");
   mkdirSync(directory, { recursive: true });
   const file = join(directory, `bundled-packages.${config}.json`);
-  writeFileSync(
-    file,
-    `${JSON.stringify({ schema: 1, project, config, output_dir: outputDir, outputs, packages }, null, 2)}\n`,
-    "utf8",
-  );
+  // `externals` (a subset of `packages`) are loaded at runtime, not bundled: the dependency
+  // gate adds each one's locked runtime dependencies, which the bundle does not show.
+  const record = { schema: 1, project, config, output_dir: outputDir, outputs, packages, externals };
+  writeFileSync(file, `${JSON.stringify(record, null, 2)}\n`, "utf8");
   return file;
 }
 
@@ -205,6 +207,7 @@ export function bundledPackagesPlugin({ project, config, projectRoot, repoRoot, 
   let outDir = null;
   let external;
   let packages = [];
+  let externals = [];
   return {
     name: "cao-bundled-packages",
     apply: "build",
@@ -220,7 +223,8 @@ export function bundledPackagesPlugin({ project, config, projectRoot, repoRoot, 
       for (const output of Object.values(bundle)) {
         if (output.type === "chunk") ids.push(...Object.keys(output.modules ?? {}));
       }
-      packages = collectPackages(ids, root, externalPackages(external, root, hostProvided));
+      externals = externalPackages(external, root, hostProvided);
+      packages = collectPackages(ids, root, externals);
     },
     writeBundle(_options, bundle) {
       writeBundledPackages({
@@ -230,6 +234,7 @@ export function bundledPackagesPlugin({ project, config, projectRoot, repoRoot, 
         packages,
         outputDir: outDir,
         outputs: Object.keys(bundle).sort(),
+        externals,
       });
     },
   };

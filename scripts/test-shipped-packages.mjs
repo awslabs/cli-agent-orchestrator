@@ -81,6 +81,27 @@ test("the plugin writes packages and the emitted file names", () => {
   assert.equal(record.output_dir, "dist/ui");
   assert.deepEqual(record.outputs, ["assets/a.css", "assets/a.js"]);
   assert.deepEqual(record.packages, [{ name: "react", version: "19.0.0" }]);
+  assert.deepEqual(record.externals, []);
+});
+
+test("externals are recorded once each, apart, for the gate to add their runtime dependencies", () => {
+  const root = project({ react: "18.3.1", "react-dom": "18.3.1" });
+  const external = ["react", "react/jsx-runtime", "react-dom", "react-dom/client"];
+  assert.deepEqual(externalPackages(external, root), [
+    { name: "react", version: "18.3.1" },
+    { name: "react-dom", version: "18.3.1" },
+  ]);
+  const plugin = bundledPackagesPlugin({ project: "page", config: "page", projectRoot: root });
+  plugin.configResolved({ root, build: { outDir: "dist", rollupOptions: { external } } });
+  const bundle = { "a.js": { type: "chunk", modules: {} } };
+  plugin.generateBundle({}, bundle);
+  plugin.writeBundle({}, bundle);
+  const record = JSON.parse(readFileSync(join(root, ".shipped", "bundled-packages.page.json"), "utf8"));
+  assert.deepEqual(record.externals, [
+    { name: "react", version: "18.3.1" },
+    { name: "react-dom", version: "18.3.1" },
+  ]);
+  assert.deepEqual(record.packages, record.externals);
 });
 
 test("a nested project passes repoRoot, so output_dir stays repo-relative", () => {

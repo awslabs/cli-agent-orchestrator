@@ -960,8 +960,35 @@ def load_bundled_packages(project_dir: Path) -> set[tuple[str, str]]:
         pairs = _pairs(document.get("packages"), file.name)
         if not pairs:
             raise ShippedSetError(f"{file.name}: bundled no packages (empty shipped set)")
-        union |= pairs
+        union |= pairs | _external_closure(project_dir, document, pairs, file.name)
     return union
+
+
+def _external_closure(
+    project_dir: Path, document: dict, pairs: set[tuple[str, str]], name: str
+) -> set[tuple[str, str]]:
+    """The locked runtime dependencies of a record's ``externals``.
+
+    A bundled package's own dependencies are in the bundle (and so in the record) when they are
+    used; an external is loaded at runtime with whatever it needs, which the bundle does not
+    show. Each external must also be in ``packages``, and is resolved in the project's lockfile.
+    """
+    externals = document.get("externals")
+    if externals is None or externals == []:
+        return set()
+    listed = _pairs(externals, name)
+    if not listed <= pairs:
+        raise ShippedSetError(f"{name}: an external is not in its own packages list")
+    lockfile = project_dir / "package-lock.json"
+    label = f"{document.get('project') or project_dir.name}/package-lock.json"
+    try:
+        packages = json.loads(lockfile.read_text(encoding="utf-8"))["packages"]
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        raise ShippedSetError(f"{label}: unreadable: {exc}") from exc
+    closure: set[tuple[str, str]] = set()
+    for external, _version in sorted(listed):
+        closure |= _npm_runtime_closure(packages, f"node_modules/{external}", label)
+    return closure
 
 
 def _check_view_coverage(project_dir: Path) -> None:
@@ -1093,7 +1120,9 @@ def _hermes_page_specifiers(source: str) -> list[str]:
     return specifiers
 
 
-def _locked_entry(packages: dict, key: str) -> tuple[str, dict] | None:
+def _locked_entry(
+    packages: dict, key: str, label: str = HERMES_PAGE_LOCKFILE
+) -> tuple[str, dict] | None:
     """``(path, entry)`` installed at ``key``; an npm ``link`` is followed to its target, whose
     path is returned (its dependencies resolve from there). None if nothing is installed."""
     path, seen = key, {key}
@@ -1101,13 +1130,15 @@ def _locked_entry(packages: dict, key: str) -> tuple[str, dict] | None:
     while isinstance(entry, dict) and entry.get("link"):
         target = entry.get("resolved")
         if not isinstance(target, str) or target in seen:
-            raise ShippedSetError(f"{HERMES_PAGE_LOCKFILE}: {key}: a link with no target")
+            raise ShippedSetError(f"{label}: {key}: a link with no target")
         seen.add(target)
         path, entry = target, packages.get(target)
     return (path, entry) if isinstance(entry, dict) and entry.get("version") else None
 
 
-def _node_lookup(packages: dict, real_path: str, dep: str) -> str | None:
+def _node_lookup(
+    packages: dict, real_path: str, dep: str, label: str = HERMES_PAGE_LOCKFILE
+) -> str | None:
     """The lockfile key Node loads ``dep`` from, for a package whose real folder is
     ``real_path``: ``<dir>/node_modules/<dep>`` for each ancestor ``<dir>`` (not itself a
     ``node_modules`` folder), from the package's own folder up to the root."""
@@ -1117,12 +1148,14 @@ def _node_lookup(packages: dict, real_path: str, dep: str) -> str | None:
             continue
         prefix = "/".join(parts[:i])
         candidate = f"{prefix}/node_modules/{dep}" if prefix else f"node_modules/{dep}"
-        if _locked_entry(packages, candidate) is not None:
+        if _locked_entry(packages, candidate, label) is not None:
             return candidate
     return None
 
 
-def _npm_runtime_closure(packages: dict, start: str) -> set[tuple[str, str]]:
+def _npm_runtime_closure(
+    packages: dict, start: str, label: str = HERMES_PAGE_LOCKFILE
+) -> set[tuple[str, str]]:
     """Every package ``start`` loads at runtime, as ``(name, version)``, from a v2/v3 lockfile.
 
     Each dependency resolves the way Node does, from the package's real folder (a linked
@@ -1136,9 +1169,9 @@ def _npm_runtime_closure(packages: dict, start: str) -> set[tuple[str, str]]:
     todo, done = [start], set()
     while todo:
         key = todo.pop()
-        found = _locked_entry(packages, key)
+        found = _locked_entry(packages, key, label)
         if found is None:
-            raise ShippedSetError(f"{HERMES_PAGE_LOCKFILE}: {key} is not installed")
+            raise ShippedSetError(f"{label}: {key} is not installed")
         real_path, entry = found
         folder = key.rsplit("node_modules/", 1)[1]
         shipped.add((folder, entry["version"]))
@@ -1153,13 +1186,11 @@ def _npm_runtime_closure(packages: dict, start: str) -> set[tuple[str, str]]:
             entry.get("peerDependencies") or {}
         )
         for dep in sorted(required | optional):
-            where = _node_lookup(packages, real_path, dep)
+            where = _node_lookup(packages, real_path, dep, label)
             if where is not None:
                 todo.append(where)
             elif dep in required and dep not in optional:
-                raise ShippedSetError(
-                    f"{HERMES_PAGE_LOCKFILE}: {key} needs {dep}, which is not installed"
-                )
+                raise ShippedSetError(f"{label}: {key} needs {dep}, which is not installed")
     return shipped
 
 

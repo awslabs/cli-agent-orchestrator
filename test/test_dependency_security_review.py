@@ -603,6 +603,51 @@ def test_a_missing_required_runtime_dependency_fails():
         audit._npm_runtime_closure(packages, "node_modules/a")
 
 
+def _record(project_dir: Path, packages: list, externals: list | None) -> None:
+    shipped = project_dir / ".shipped"
+    shipped.mkdir(parents=True, exist_ok=True)
+    body = {"schema": 1, "project": "page", "config": "page", "packages": packages}
+    if externals is not None:
+        body["externals"] = externals
+    (shipped / "bundled-packages.page.json").write_text(json.dumps(body))
+
+
+def test_an_external_brings_its_locked_runtime_dependencies(tmp_path):
+    """Copilot on #1698: the Kiro Crew page's external react-dom also loads scheduler."""
+    page = tmp_path / "page"
+    _lockfile(
+        tmp_path,
+        "page/package-lock.json",
+        {
+            "node_modules/react-dom": {"version": "18.3.1", "dependencies": {"scheduler": "^0"}},
+            "node_modules/scheduler": {"version": "0.23.2", "dev": True},
+            "node_modules/unused": {"version": "1.0.0"},
+        },
+    )
+    pkg = {"name": "react-dom", "version": "18.3.1"}
+    _record(page, [pkg], [pkg])
+    assert audit.load_bundled_packages(page) == {("react-dom", "18.3.1"), ("scheduler", "0.23.2")}
+    # a record with no externals (or older, without the field) is what it bundled, as before
+    _record(page, [pkg], None)
+    assert audit.load_bundled_packages(page) == {("react-dom", "18.3.1")}
+
+
+def test_an_external_missing_from_its_record_packages_fails(tmp_path):
+    page = tmp_path / "page"
+    _lockfile(tmp_path, "page/package-lock.json", {})
+    _record(page, [{"name": "a", "version": "1"}], [{"name": "b", "version": "1"}])
+    with pytest.raises(audit.ShippedSetError, match="not in its own packages list"):
+        audit.load_bundled_packages(page)
+
+
+def test_the_kiro_page_ships_its_externals_runtime_dependencies():
+    record = ROOT / "apps/cao-shelf/kiro-crew/ui/.shipped/bundled-packages.kiro-crew-page.json"
+    if not record.exists():
+        pytest.skip("the Kiro Crew page was not built (CI's Dependency Security job builds it)")
+    names = {name for name, _ in audit.load_bundled_packages(record.parents[1])}
+    assert {"react", "react-dom", "scheduler", "loose-envify"} <= names
+
+
 def test_a_linked_package_resolves_its_dependencies_from_its_target():
     """Copilot on #1698: node_modules/a -> packages/a loads packages/a/node_modules/helper, not
     the hoisted node_modules/helper decoy, so what only the target-local helper needs ships."""
