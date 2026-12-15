@@ -416,16 +416,20 @@ def test_two_answers_at_once_type_once(rig: ActionsRig) -> None:
 
 
 @pytest.mark.parametrize(
-    ("status", "detail", "counts_as_answered"),
+    ("status", "detail", "code", "counts_as_answered"),
     [
-        (504, None, True),  # CAO may have typed it before the gateway gave up
-        (500, None, True),
-        (409, {"detail": "blocked"}, False),  # CAO refused it: nothing was typed
-        (422, None, False),
+        (504, None, "cao_error", True),  # CAO may have typed it before the gateway gave up
+        (500, None, "cao_error", True),
+        (409, {"detail": "blocked"}, "cao_error", False),  # CAO refused it: nothing was typed
+        (422, None, "cao_error", False),
+        # pr-review F3 on 5b09796d: these map to their own codes, and still count as not sent
+        (401, None, "cao_auth_required", False),
+        (403, None, "cao_auth_required", False),
+        (404, None, "not_found", False),
     ],
 )
 def test_a_send_cao_may_have_typed_counts_as_answered(
-    rig: ActionsRig, status: int, detail: Any, counts_as_answered: bool
+    rig: ActionsRig, status: int, detail: Any, code: str, counts_as_answered: bool
 ) -> None:
     """Copilot on #1688: retrying after an ambiguous failure must not type the answer twice."""
     body = answer_body(rig)
@@ -439,7 +443,7 @@ def test_a_send_cao_may_have_typed_counts_as_answered(
         return real(method, path, query, raw)
 
     rig.cao._route = failing_once  # type: ignore[method-assign]
-    assert err(rig.actions.answer, WAITING, body).code == "cao_error"
+    assert err(rig.actions.answer, WAITING, body).code == code
     if counts_as_answered:
         already(rig, answer_body(rig))
     else:

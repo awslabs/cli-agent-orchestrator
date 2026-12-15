@@ -294,11 +294,13 @@ The backend log records one audit line per stop attempt with the session name, a
 the outcome, and no text.
 
 **The answer reaches the prompt you read.** An answer can approve something, so it goes only to the
-prompt the card showed, and only once. The prompt read carries a token: CAO's `status_generation`
-plus a hash of the whole output CAO returned (not only the lines shown).
+prompt the card showed, and only once within 30 seconds. The prompt read carries a token: CAO's
+`status_generation` plus a hash of the whole output CAO returned (not only the lines shown).
 The answer sends it back. Just before typing, the backend reads the terminal and its whole output
-again, without the 10 s cache, under a lock per terminal, so two answers to one terminal never run
-at the same time.
+again, without the 10 s cache, under a lock per terminal, so two answers to one terminal through
+this backend never run at the same time. The lock and the record of answered prompts live in this
+backend only: an answer sent through another one (the Hermes plugin runs its own) or typed straight
+into CAO is not covered.
 
 * When the terminal now asks something else, asks the same text after new output, or has no
   readable text, it sends nothing and answers `prompt_changed`. The card shows the new prompt.
