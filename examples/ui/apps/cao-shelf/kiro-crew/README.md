@@ -175,14 +175,14 @@ Run these from a clone of this repository:
 2. Finds `cao-ops-mcp-server` on `PATH` and the CAO address.
 3. Builds the page only if the bundle is missing or the content hash differs (needs
    Node 22.12+).
-4. Stages a copy of this folder. The relay agent in the copy names the absolute path of
+4. Stages a copy of the App folder. The relay agent in the copy names the absolute path of
    `cao-ops-mcp-server` and that CAO address. `app.json` never declares the server. The
    script then runs `kirocrew app install` on the copy. If the App is already installed, it
    runs `kirocrew app update` instead (app data is kept). The copy goes under `$TMPDIR`, or
    under `~/.cache/cao-shelf-install` when `TMPDIR` is unset. It is removed at the end.
 5. Applies the trust option, then runs `kirocrew app enable cao-shelf`.
 
-Your folder's own `app.json` is not changed.
+The App folder's own `app.json` is not changed.
 
 | Flag | Effect |
 |---|---|
@@ -203,18 +203,18 @@ from 0.1.0, `kirocrew app enable` refuses with "asks to control your chats". `in
 exits 7 with Kiro Crew's link to the App's page. Open it and enable the App. Run
 `install.sh` again afterwards only if you change something.
 
-Install through `install.sh`, not with `kirocrew app install` on this folder. The App's
-backend needs the shared package `cao_shelf`, which lives beside it in
-[`../shelf-core/`](../../../../../apps/cao-shelf/shelf-core/README.md): `install.sh` stages
-a copy of this folder with the package in `backend/cao_shelf/` and installs that copy.
-`kirocrew app install` or `app update --source` pointed at this folder copies it without
+Install through `install.sh`, not with `kirocrew app install` on the App folder. The App's
+backend needs the shared package `cao_shelf`, which lives in
+[`apps/cao-shelf/shelf-core/`](../../../../../apps/cao-shelf/shelf-core/README.md): `install.sh` stages
+a copy of the App folder with the package in `backend/cao_shelf/` and installs that copy.
+`kirocrew app install` or `app update --source` pointed at the App folder copies it without
 the package. The App's backend then stops at start with "the shared package cao_shelf
 was not found".
 
 To rehearse without touching your own Kiro Crew, use the isolated rig (`make install-isolated`
 from this folder, see [e2e/rig/README.md](e2e/rig/README.md)).
 
-To pick up changes after you edit the folder, run `install.sh` again. On an installed App
+To pick up changes after you edit the App folder, run `install.sh` again. On an installed App
 it runs `kirocrew app update` with a freshly staged copy. App data is kept.
 
 ### A cheaper model for the relay
@@ -225,11 +225,11 @@ The relay agent only forwards messages, so a small model is enough:
 apps/cao-shelf/kiro-crew/install.sh --trust-app --relay-model claude-haiku-4.5
 ```
 
-The script writes the id into the installed copy's agent file; this folder's agent keeps
+The script writes the id into the installed copy's agent file; the App folder's agent keeps
 `auto`. It checks only the id's shape, with Kiro Crew's model-name rule. Allowed: letters, digits,
 `.`, `_` and `-`, starting with a letter or digit, with at most one trailing `[qualifier]`,
 or a `provider/model` id. Anything else exits 2. On KAS, `claude-haiku-4.5` runs Haiku
-when entitled; If the account is not served for a model, Kiro Crew does not use it. The relay stays on
+when entitled; if the account is not served for a model, Kiro Crew does not use it. The relay stays on
 its current model. Kiro Crew only logs a warning. On another backend such a model can
 fail at the relay chat's first message. On the claude backend, Kiro Crew folds it onto
 Sonnet.
@@ -249,8 +249,9 @@ Kiro Crew denies third-party App code by default. Enable is refused with
 the privileges of the Kiro Crew gateway** (your user account).
 
 What you are trusting: the backend is small, stdlib only, open source (Apache-2.0), and
-speaks only to CAO on loopback. Read it before you enable it: `backend/server.py` and
-`../shelf-core/cao_shelf/`.
+speaks only to CAO on loopback. Read it before you enable it:
+[`apps/cao-shelf/kiro-crew/backend/server.py`](../../../../../apps/cao-shelf/kiro-crew/backend/server.py)
+and [`apps/cao-shelf/shelf-core/cao_shelf/`](../../../../../apps/cao-shelf/shelf-core/cao_shelf/).
 
 Kiro Crew's sandbox is **not** relied on as a boundary. On the spike host, a backend in the
 standard sandbox could still write outside its folder and reach loopback ports. The App's
@@ -263,6 +264,7 @@ own rules (see [What it never does](#what-it-never-does)) are the control.
   trusts every third-party App.
 
 If you revoke trust later, Kiro Crew stops the backend within one health-watch interval.
+[UNVERIFIED]
 
 ## Configuration
 
@@ -407,7 +409,7 @@ answer), Check again checks the status and sends your message if the session is 
 a send (still working after 30 status checks, or stopped for an approval), it keeps waiting
 for the same turn with a new budget. It sends nothing again.
 
-**Approvals go through the Answer box** — see
+**Approvals go through the Answer box.** See
 [What holds](#what-holds-and-what-does-not) for why.
 
 **Do not use `/compact` in a relay chat.** `/compact` compacts the relay chat's history,
@@ -661,7 +663,7 @@ App's own chats. Kiro Crew
 refuses the App's call that sets a relay chat's trust mode to `normal` without it, so remote control
 needs it. CAO Shelf's own code uses it only for that: setting `normal` mode on its own relay chats.
 It approves nothing and sends only its setup and relay-ended messages to its own relay chats. That is a property of this App's code, not a limit Kiro Crew enforces. This is one more
-reason to read `../shelf-core/cao_shelf/` (installed as `backend/cao_shelf/`) before you
+reason to read [`apps/cao-shelf/shelf-core/cao_shelf/`](../../../../../apps/cao-shelf/shelf-core/cao_shelf/) (installed as `backend/cao_shelf/`) before you
 enable it.
 
 ### What holds and what does not
@@ -926,7 +928,7 @@ the Makefile targets of the single folder it had then:
 
 `make harness-up` installs the App into the isolated Kiro Crew with
 `--cao-url http://127.0.0.1:9990`. It gives the session-approval consent through that
-gateway's owner API. The CLI refuses it by design; `install.sh` exits 7). Relay chats run on the Claude backend (claude-agent-acp 0.99.1 and Claude Code) with a
+gateway's owner API. (The CLI refuses it by design; `install.sh` exits 7.) Relay chats run on the Claude backend (claude-agent-acp 0.99.1 and Claude Code) with a
 scripted model (`e2e/rig/mock_model.py`) in place of a real one. Everything else is real. `e2e/tests/test_j9_remote_control.py` proved, against a scratch CAO `mock_cli`
 conductor:
 

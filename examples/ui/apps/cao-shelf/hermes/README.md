@@ -167,8 +167,7 @@ curl -X PUT http://127.0.0.1:9119/api/plugins/cao-shelf/config \
 
 There is no way to read the auto-generated token from the command line. If you need
 `curl` access, set `HERMES_DASHBOARD_SESSION_TOKEN` before you start the Hermes server.
-In most cases, change the settings through the page instead (a future version may add a
-Settings panel).
+Use the `PUT /api/plugins/cao-shelf/config` route above.
 
 | Setting | Default | Range | Meaning |
 |---|---|---|---|
