@@ -1093,12 +1093,74 @@ def _hermes_page_specifiers(source: str) -> list[str]:
     return specifiers
 
 
+def _locked_entry(packages: dict, key: str) -> dict | None:
+    """The lockfile entry at ``key``, following an npm ``link`` to its target; None if absent."""
+    entry = packages.get(key)
+    seen = {key}
+    while isinstance(entry, dict) and entry.get("link"):
+        target = entry.get("resolved")
+        if not isinstance(target, str) or target in seen:
+            raise ShippedSetError(f"{HERMES_PAGE_LOCKFILE}: {key}: a link with no target")
+        seen.add(target)
+        entry = packages.get(target)
+    return entry if isinstance(entry, dict) and entry.get("version") else None
+
+
+def _npm_runtime_closure(packages: dict, start: str) -> set[tuple[str, str]]:
+    """Every package ``start`` loads at runtime, as ``(name, version)``, from a v2/v3 lockfile.
+
+    A dependency of the package at ``node_modules/a/node_modules/b`` resolves the way Node does:
+    the nearest ``node_modules/<dep>`` from b's folder up to the root. ``dependencies`` must be
+    installed (else the lockfile is not what was tested, and the set is refused); an optional or
+    peer dependency counts when it is installed. An npm alias (the folder ``helper`` holding
+    ``@scope/real-helper``) is recorded under both names, because Trivy reports the real one.
+    """
+    shipped: set[tuple[str, str]] = set()
+    todo, seen = [start], set()
+    while todo:
+        key = todo.pop()
+        if key in seen:
+            continue
+        seen.add(key)
+        entry = _locked_entry(packages, key)
+        if entry is None:
+            raise ShippedSetError(f"{HERMES_PAGE_LOCKFILE}: {key} is not installed")
+        folder = key.rsplit("node_modules/", 1)[1]
+        shipped.add((folder, entry["version"]))
+        real = entry.get("name")
+        if isinstance(real, str) and real and real != folder:
+            shipped.add((real, entry["version"]))
+        required = set(entry.get("dependencies") or {})
+        optional = set(entry.get("optionalDependencies") or {}) | set(
+            entry.get("peerDependencies") or {}
+        )
+        for dep in sorted(required | optional):
+            base = key
+            while True:
+                candidate = f"{base}/node_modules/{dep}"
+                if _locked_entry(packages, candidate) is not None:
+                    todo.append(candidate)
+                    break
+                if "/node_modules/" not in base:
+                    top = f"node_modules/{dep}"
+                    if _locked_entry(packages, top) is not None:
+                        todo.append(top)
+                    elif dep in required and dep not in optional:
+                        raise ShippedSetError(
+                            f"{HERMES_PAGE_LOCKFILE}: {key} needs {dep}, which is not installed"
+                        )
+                    break
+                base = base.rsplit("/node_modules/", 1)[0]
+    return shipped
+
+
 def shipped_hermes_page_set(root: Path) -> set[tuple[str, str]]:
     """The packages the Hermes plugin page loads at runtime, at this lockfile's versions.
 
     ``plugin.js`` is shipped as written (no build), so what it ships is what it imports: every
     static ``import``/``export ... from`` specifier. The versions are this lockfile's (the
-    page's tests run against them; Hermes supplies the real modules, so this is conservative).
+    page's tests run against them; Hermes supplies the real modules, so this is conservative),
+    and each imported package brings its locked runtime closure (``_npm_runtime_closure``).
     An import the gate cannot read whole (``_hermes_page_specifiers``) or a relative import
     cannot be attributed and is refused, and so is a bare import this lockfile does not install
     unless the host supplies it.
@@ -1109,29 +1171,15 @@ def shipped_hermes_page_set(root: Path) -> set[tuple[str, str]]:
         packages = json.loads((root / HERMES_PAGE_LOCKFILE).read_text(encoding="utf-8"))["packages"]
     except (OSError, ValueError, KeyError, TypeError) as exc:
         raise ShippedSetError(f"{HERMES_PAGE_LOCKFILE}: unreadable: {exc}") from exc
-    # the top-level install of each name, dev or not: the dev flag says nothing about what ships
-    installed = {
-        key[len("node_modules/") :]: entry
-        for key, entry in packages.items()
-        if key.startswith("node_modules/")
-        and "/node_modules/" not in key[len("node_modules/") :]
-        and isinstance(entry, dict)
-        and entry.get("version")
-    }
     shipped: set[tuple[str, str]] = set()
     for specifier in specifiers:
         if specifier.startswith((".", "/")) or ":" in specifier:
             raise ShippedSetError(f"{HERMES_PAGE_FILE}: imports {specifier!r}, not a package")
         parts = specifier.split("/")
         name = "/".join(parts[:2]) if specifier.startswith("@") else parts[0]
-        if name in installed:
-            entry = installed[name]
-            shipped.add((name, entry["version"]))
-            # An npm alias ("helper": "npm:@scope/real-helper@1.0.0") sits in the folder "helper"
-            # but Trivy reports the real name, so record both, as npm_runtime_packages does.
-            real = entry.get("name")
-            if isinstance(real, str) and real and real != name:
-                shipped.add((real, entry["version"]))
+        if _locked_entry(packages, f"node_modules/{name}") is not None:
+            # the dev flag says nothing about what ships: the import and all it needs at runtime
+            shipped |= _npm_runtime_closure(packages, f"node_modules/{name}")
         elif name not in HERMES_HOST_PROVIDED:
             raise ShippedSetError(
                 f"{HERMES_PAGE_FILE}: imports {name}, which {HERMES_PAGE_LOCKFILE} does not install"

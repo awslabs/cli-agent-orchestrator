@@ -5,7 +5,7 @@
 #   kiro_crew.sh start       start the scratch gateway on 127.0.0.1:$SHELF_KC_PORT (default 5499)
 #   kiro_crew.sh status      pid, port, token URL host (no secret printed)
 #   kiro_crew.sh token       print the dashboard URL with an access token (a secret; scratch only)
-#   kiro_crew.sh install-app run ./install.sh against the scratch home and enable the App
+#   kiro_crew.sh install-app run apps/cao-shelf/kiro-crew/install.sh against the scratch home and enable the App
 #   kiro_crew.sh stop        stop the scratch gateway by its recorded pid
 #   kiro_crew.sh teardown    stop, then uninstall the App from the scratch home (data kept; --purge-data)
 #   kiro_crew.sh model-start start only the scripted model (SHELF_MODEL_SCRIPT=<json> selects behaviours)

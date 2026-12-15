@@ -569,6 +569,53 @@ def test_an_aliased_hermes_page_import_records_the_real_name_too(tmp_path):
     }
 
 
+def test_an_import_brings_its_locked_runtime_dependencies(tmp_path):
+    """Copilot on #1698: `react-dom/client` also ships scheduler (and its peer, react)."""
+    page = tmp_path / audit.HERMES_PAGE_FILE
+    page.parent.mkdir(parents=True, exist_ok=True)
+    page.write_text("import { createRoot } from 'react-dom/client'\n")
+    real = ROOT / audit.HERMES_PAGE_LOCKFILE
+    (tmp_path / audit.HERMES_PAGE_LOCKFILE).parent.mkdir(parents=True, exist_ok=True)
+    (tmp_path / audit.HERMES_PAGE_LOCKFILE).write_text(real.read_text())
+    shipped = audit.shipped_hermes_page_set(tmp_path)
+    assert {name for name, _ in shipped} == {"react-dom", "scheduler", "react"}
+
+
+def test_the_runtime_closure_resolves_the_way_node_does():
+    packages = {
+        "node_modules/a": {"version": "1.0.0", "dependencies": {"b": "^1", "c": "^1"}},
+        "node_modules/a/node_modules/b": {"version": "2.0.0", "dependencies": {"c": "^1"}},
+        "node_modules/b": {"version": "1.0.0", "dev": True},
+        "node_modules/c": {"version": "3.0.0", "optionalDependencies": {"gone": "^1"}},
+        "node_modules/d": {"version": "4.0.0", "dev": True},
+    }
+    # a's b is the nested one; c is found by walking up to the root; d is not reached
+    assert audit._npm_runtime_closure(packages, "node_modules/a") == {
+        ("a", "1.0.0"),
+        ("b", "2.0.0"),
+        ("c", "3.0.0"),
+    }
+
+
+def test_a_missing_required_runtime_dependency_fails():
+    packages = {"node_modules/a": {"version": "1.0.0", "dependencies": {"gone": "^1"}}}
+    with pytest.raises(audit.ShippedSetError, match="needs gone, which is not installed"):
+        audit._npm_runtime_closure(packages, "node_modules/a")
+
+
+def test_the_runtime_closure_follows_links_and_aliases():
+    packages = {
+        "node_modules/a": {"link": True, "resolved": "packages/a"},
+        "packages/a": {"version": "1.0.0", "dependencies": {"helper": "npm:@s/real@1"}},
+        "node_modules/helper": {"version": "1.0.0", "name": "@s/real"},
+    }
+    assert audit._npm_runtime_closure(packages, "node_modules/a") == {
+        ("a", "1.0.0"),
+        ("helper", "1.0.0"),
+        ("@s/real", "1.0.0"),
+    }
+
+
 def test_the_real_hermes_page_is_read_whole():
     source = (ROOT / audit.HERMES_PAGE_FILE).read_text(encoding="utf-8")
     assert sorted(audit._hermes_page_specifiers(source)) == [

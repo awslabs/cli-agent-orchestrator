@@ -1,7 +1,8 @@
 // Test double for '@kirocrew/app-sdk/ui', shared by vitest (vitest.config.ts alias) and `make dev`
-// (e2e/rig/dev_host/app-sdk-ui.mjs re-exports this file). It copies the DOM contract of the Kiro
-// Crew host's components at v0.12.2 (website/src): roles, ARIA attributes, test ids and the
-// variant classes, not their code or look. `data-kit` names the component for the page's tests;
+// (examples/ui/apps/cao-shelf/kiro-crew/e2e/rig/dev_host/app-sdk-ui.mjs re-exports this file). It
+// copies the DOM contract of the Kiro Crew host's components at v0.12.2 (website/src): roles, ARIA
+// attributes, test ids and the variant classes, not their code or look. `data-kit` names the
+// component for the page's tests;
 // the host does not render it. sdk-stub.test.tsx pins every export against the host source.
 import {
   forwardRef,
