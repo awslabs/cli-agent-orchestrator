@@ -32,12 +32,9 @@ def _fences(tokens: list[Token]) -> list[Token]:
 
 
 def _command_segments(line: str) -> list[list[str]]:
-    try:
-        lexer = shlex.shlex(line, posix=True, punctuation_chars=";&|<>")
-        lexer.whitespace_split = True
-        words = list(lexer)
-    except ValueError:
-        return []
+    lexer = shlex.shlex(line, posix=True, punctuation_chars=";&|<>")
+    lexer.whitespace_split = True
+    words = list(lexer)
     segments: list[list[str]] = [[]]
     for word in words:
         if word in (";", "&&", "||", "|", "&"):
@@ -47,13 +44,28 @@ def _command_segments(line: str) -> list[list[str]]:
     return segments
 
 
-def _unsafe_commands(block: str, path: Path) -> list[str]:
+def _unsafe_commands(block: str, path: Path, first_line: int) -> list[str]:
     errors = []
-    for line in block.splitlines():
+    lines = enumerate(block.splitlines(), start=first_line)
+    for line_number, line in lines:
         command_line = re.sub(r"^\s*(?:\$\s+|>\s+)", "", line)
+        while True:
+            try:
+                segments = _command_segments(command_line)
+                break
+            except ValueError as error:
+                # shlex reports this only for an active escape, so a comment ending in
+                # a backslash cannot consume the next command.
+                if str(error) == "No escaped character" and (continuation := next(lines, None)):
+                    command_line = command_line[:-1] + continuation[1]
+                    continue
+                errors.append(f"{path}:{line_number}: cannot parse command line: {error}")
+                segments = []
+                break
         for substitution in SUBSTITUTION.finditer(command_line):
-            errors.extend(_unsafe_commands(substitution.group(1) or substitution.group(2), path))
-        for segment in _command_segments(command_line):
+            nested_command = substitution.group(1) or substitution.group(2) or ""
+            errors.extend(_unsafe_commands(nested_command, path, line_number))
+        for segment in segments:
             words = segment[:]
             while words and words[0] in ("sudo", "command"):
                 launcher = words.pop(0)
@@ -173,7 +185,8 @@ def check_guide(path: Path, root: Path) -> list[str]:
     for fence in fences:
         if fence.info.strip().split(" ")[0].lower() in OUTPUT_ONLY_INFO:
             continue
-        errors.extend(_unsafe_commands(fence.content, path))
+        first_line = fence.map[0] + 2 if fence.map is not None else 1
+        errors.extend(_unsafe_commands(fence.content, path, first_line))
         errors.extend(_command_errors(fence.content, path, ctx))
     for token in tokens:
         if token.type == "inline" and token.children:

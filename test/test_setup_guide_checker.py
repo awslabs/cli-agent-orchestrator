@@ -5,6 +5,7 @@ import sys
 from pathlib import Path
 
 import click
+import pytest
 from markdown_it import MarkdownIt
 
 from scripts import check_setup_guides as checker
@@ -35,13 +36,13 @@ def test_real_guides_scan_every_fence(monkeypatch) -> None:
     original = checker._unsafe_commands
     depth = 0
 
-    def counted(block, path):
+    def counted(block, path, first_line):
         nonlocal depth
         if depth == 0:
             counts.append(path)
         depth += 1
         try:
-            return original(block, path)
+            return original(block, path, first_line)
         finally:
             depth -= 1
 
@@ -171,6 +172,38 @@ def test_planted_bad_guide(tmp_path: Path) -> None:
         guide = tmp_path / "install.md"
         guide.write_text(original.replace(old, new))
         assert any(diagnostic in error for error in check_guide(guide, guide.parent)), diagnostic
+
+
+@pytest.mark.parametrize(
+    ("command", "diagnostic"),
+    [
+        ("cat ~/.aws/credentials \\\n | wc -l", "cat of key file"),
+        ("cao env \\\nlist", "cao env list"),
+        ("echo hello # comment \\\nprintenv", "bare environment dump"),
+    ],
+)
+def test_command_blocks_check_continuations(tmp_path: Path, command: str, diagnostic: str) -> None:
+    guide = make_guide(tmp_path)
+    guide.write_text(guide.read_text().replace("cao install code_supervisor", command))
+    assert any(diagnostic in error for error in check_guide(guide, tmp_path))
+
+
+def test_command_block_reports_unparseable_line(tmp_path: Path) -> None:
+    guide = make_guide(tmp_path)
+    text = guide.read_text().replace(
+        "cao install code_supervisor", 'echo ready\necho "unterminated'
+    )
+    guide.write_text(text)
+    line = text.splitlines().index('echo "unterminated') + 1
+    assert check_guide(guide, tmp_path) == [
+        f"{guide}:{line}: cannot parse command line: No closing quotation"
+    ]
+
+
+def test_command_block_accepts_harmless_continuation(tmp_path: Path) -> None:
+    guide = make_guide(tmp_path)
+    guide.write_text(guide.read_text().replace("cao install code_supervisor", "echo \\\n hello"))
+    assert check_guide(guide, tmp_path) == []
 
 
 def test_public_keyboard_file_is_not_a_secret(tmp_path: Path) -> None:
