@@ -30,7 +30,7 @@ manifest test checks that they match.
 | Path | Contents |
 |---|---|
 | `app.json`, `package.json`, `install.sh`, `Makefile` | The App's manifest, version and installer |
-| `backend/server.py` | The entry point Kiro Crew starts; `install.sh` puts the shared package beside it |
+| `backend/server.py` | The entry point Kiro Crew starts; it adds `shelf-core/` to `sys.path` in the repository or its own `backend/` when installed (where `install.sh` puts the shared package) |
 | [`ui/`](ui/README.md) | The page (React) and its committed bundle |
 | `agents/cao-remote-control.json` | The remote-control relay agent (prompt and its four tools) |
 | `tests/` | The App's own tests: installer, manifest, entry point, remote-control texts |

@@ -21,7 +21,7 @@ security model, a guided tour, the dev server, the e2e rig and the design record
 | Kiro Crew | `kirocrew` on `PATH`, version **0.12.2** | The only version tested. `minKiroCrewVersion` in `app.json` is `0.12.2`. Later releases are not tested. |
 | OS | macOS or Linux | CAO needs tmux or herdr, so Windows is out. The spike ran on Linux only; macOS is not tested. |
 | Python | None to install | The backend runs with Kiro Crew's own Python (3.12 in 0.12.2) and uses only the standard library. |
-| Node | 22.12 or later, **only to rebuild the page** | A built page, `ui/bundle/index.mjs`, is committed with a content hash of its inputs. A clone installs without Node. |
+| Node | 22.12 or later, **only to rebuild the page** | A built page, `ui/bundle/index.mjs`, is committed with `ui/bundle/.inputs-sha256`, a content hash of its inputs (`ui/src`, `package.json`, `package-lock.json`, `vite.config.ts`, `tsconfig.json`), so a clone installs without Node: `install.sh` compares that hash, not file times. |
 | Network | Loopback only | The backend talks only to CAO on `127.0.0.1`, `localhost` or `::1` and to its own Kiro Crew gateway on loopback. |
 | `cao-ops-mcp-server` | On `PATH` when you run `install.sh` | Comes with CAO. The remote-control agent runs it. `install.sh` refuses without it. |
 
@@ -162,8 +162,11 @@ Run these from a clone of this repository:
 2. Finds `cao-ops-mcp-server` on `PATH` and the CAO address.
 3. Builds the page only if the bundle is missing or the content hash differs (needs
    Node 22.12+).
-4. Stages a copy with the relay agent naming the absolute path of `cao-ops-mcp-server`
-   and the CAO address. Runs `kirocrew app install` (or `kirocrew app update`).
+4. Stages a copy of this folder whose relay agent names the absolute path of
+   `cao-ops-mcp-server` and that CAO address (`app.json` never declares the server), then
+   runs `kirocrew app install` on the copy (or `kirocrew app update` when the App is already
+   installed; app data is kept). The copy goes under `$TMPDIR`, or
+   `~/.cache/cao-shelf-install` when `TMPDIR` is unset, and is removed at the end.
 5. Applies the trust option, then runs `kirocrew app enable cao-shelf`.
 
 | Flag | Effect |
@@ -195,8 +198,10 @@ apps/cao-shelf/kiro-crew/install.sh --trust-app --relay-model claude-haiku-4.5
 ```
 
 The script writes the id into the installed copy's agent file; this folder's agent keeps
-`auto`. It checks only the shape. On KAS, `claude-haiku-4.5` runs Haiku when entitled.
-On the claude backend, Kiro Crew folds it onto Sonnet.
+`auto`. It checks only the id's shape, with Kiro Crew's model-name rule: letters, digits,
+`.`, `_` and `-` starting with a letter or digit, with at most one trailing `[qualifier]`,
+or a `provider/model` id. Anything else exits 2. On KAS, `claude-haiku-4.5` runs Haiku
+when entitled. On the claude backend, Kiro Crew folds it onto Sonnet.
 
 Kiro Crew also has its own per-App model pin: Settings, Chat, Model, Apps, row
 CAO Shelf (`apps.cao-shelf.model`). It applies while the agent's `model` is `auto`.
@@ -277,8 +282,8 @@ A session goes in the first tier that matches:
 
 | Tier | When | Notes |
 |---|---|---|
-| Needs you | Any terminal is `waiting_user_answer` or `error` | `error` gets a red edge. The age shown is "about" (CAO has no "waiting since" time). |
-| Live | Any terminal is `processing`, or one is `completed` and the newest `last_active` is under the warm threshold | After the warm window, a `completed` session is tiered by age. |
+| Needs you | Any terminal is `waiting_user_answer` or `error` | `error` gets a red edge, waiting gets an amber edge. The age shown is "about" (CAO has no "waiting since" time). |
+| Live | Any terminal is `processing`, or one is `completed` and the newest `last_active` is under the warm threshold | CAO keeps a terminal `completed` until it gets new input, so after the warm window a `completed` session is tiered by age. |
 | Parked | Idle, and the newest `last_active` is under the stale threshold | Under the warm threshold is "warm". Missing `last_active` stays Parked ("age unknown"), never Stale. |
 | Stale | Idle, and the newest `last_active` is at or over the stale threshold | Dimmed; full colour on hover or focus. Hidden by default. |
 
@@ -578,6 +583,15 @@ is a property of this App's code, not a limit Kiro Crew enforces, which is one m
   prompt; open are the `cao-shelf:ops` tool names with a colon, servers KAS starts for every session, and the CAO
   address reaching the ops server), the plain kiro-cli backend, Kiro Crew channels (whether a
   channel conversation can use the agent), and how faithfully a real model relays. [UNVERIFIED]
+
+`install.sh` resolves `cao-ops-mcp-server` to an absolute path and writes that path, and
+the CAO address, into the installed copy of the relay agent
+(`agents/cao-remote-control.json`, server `cao-shelf:ops`). The server is declared there
+only, never in `app.json`: Kiro Crew copies every App manifest MCP server into your
+default agent's config (`kirocrew.json`), which would give your ordinary chats the whole
+`cao-ops-mcp` tool set. On the rig the default agent's config holds no `cao-shelf` server
+and a default-agent chat is offered no ops tool. Keep that address equal to the page's
+`cao_url`: CAO Shelf refuses to attach a relay when they differ (`relay_cao_mismatch`).
 
 The relay routes are `GET /api/relays`, `POST /api/relays`, `POST /api/relays/{id}/end` and
 `POST /api/relays/{id}/takeover` (contract in [api-contract.md](../../../../../apps/cao-shelf/shelf-core/api-contract.md#remote-control)).

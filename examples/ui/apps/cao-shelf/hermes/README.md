@@ -237,7 +237,8 @@ A stop removes the session in CAO. You cannot undo it.
    away work in progress**. **Stop session** stays off until you do.
 4. Click **Cancel** to send nothing, or **Stop session** to stop.
 
-The plugin reads the session again before the stop. If it changed, nothing is stopped.
+The plugin reads the session again before the stop. If it changed, nothing is stopped. The
+page shows the result and the reason, for example `skipped, it changed since the list was made`.
 
 ## Where the plugin keeps its data
 

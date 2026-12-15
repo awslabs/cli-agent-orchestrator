@@ -92,7 +92,7 @@ PORT=9993 KIROCREW_PROXY_SECRET=dev-secret CAO_SHELF_DATA_DIR=<scratch>/data \
 |---|---|---|
 | `PORT` | Kiro Crew (or `--port N`) | Port to listen on. Always bound to `127.0.0.1`. |
 | `KIROCREW_PROXY_SECRET` | Kiro Crew | Key for the proxy signature. Empty means every route except `/health` answers 401. |
-| `CAO_SHELF_DATA_DIR` | Tests and the dev harness only | Where `config.json` and `ledger.json` live. Ignored when `KIROCREW_SPAWNED` is set. |
+| `CAO_SHELF_DATA_DIR` | Tests and the dev harness only | Where `config.json` and `ledger.json` live. Ignored when `KIROCREW_SPAWNED` is set; the default is `<app>/data`. |
 | `CAO_SHELF_CAO_URL` | Tests and the dev harness only | Overrides `cao_url`. Ignored when `KIROCREW_SPAWNED` is set. Must be `http://127.0.0.1:<port>`, `localhost` or `[::1]`. |
 
 Health route: `GET /health` returns `{"status":"ok"}`, needs no signature and never calls CAO.
@@ -112,6 +112,9 @@ uv run --project ../../.. python -m pytest tests -q
 ```
 
 `uv run` supplies pytest, pytest-cov, jsonschema, ruff, black, isort and mypy.
+
+CI runs the same checks in the **CAO Shelf apps** job, and runs the tests again on
+Python 3.11.
 
 From the repository root:
 

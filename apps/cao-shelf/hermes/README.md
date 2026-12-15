@@ -50,3 +50,7 @@ npm test
 
 The tests do not use your `cao-server`. They point the plugin at a closed port on
 `127.0.0.1`.
+
+CI runs the route tests in the **CAO Shelf apps** job with a coverage floor of 94% on
+Python 3.12, and again without the floor on Python 3.11. It runs the page tests in the
+**Hermes CAO Shelf page** job when the page or its tests change.
