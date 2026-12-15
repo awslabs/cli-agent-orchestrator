@@ -203,9 +203,7 @@ An unset `OTEL_SDK_DISABLED` or `true` leaves telemetry off. gRPC is the default
 when no protocol variable is set. Each signal's protocol variable can override
 the common setting. A common HTTP endpoint gets `/v1/traces` or `/v1/metrics`
 appended by the exporter. A per-signal HTTP endpoint includes the corresponding
-path. For an authenticated
-backend, hand `OTEL_EXPORTER_OTLP_HEADERS` and any signal-specific headers to
-its operator. Keep their values private.
+path. For other destinations, see the [OpenTelemetry deployment matrix](../otel-deployment.md).
 
 In the private launch shell, check the loopback settings without printing them.
 
@@ -255,15 +253,19 @@ service:
 
 ```bash
 lsof -nP -iTCP:4317 -iTCP:4318 -sTCP:LISTEN
+```
+
+Expect empty output. `lsof` exits 1 when it finds no listeners. If it lists a
+listener or prints an error, stop before running the next block.
+
+```bash
 otelcol validate --config ./otel-config.yaml &&
 otelcol --config ./otel-config.yaml
 ```
 
-**What you should see:** `lsof` lists no listeners for the two ports. If it lists
-one, stop before running the Collector. The start command runs only after
-validation exits 0. Expect a foreground process with a gRPC listener on
-`127.0.0.1:4317` and an HTTP listener on `127.0.0.1:4318`. Leave that terminal
-open for step 8.
+**What you should see:** validation exits 0, then the foreground process starts
+with a gRPC listener on `127.0.0.1:4317` and an HTTP listener on
+`127.0.0.1:4318`. Leave that terminal open for step 8.
 
 ## 6. Restart the server
 
@@ -276,9 +278,10 @@ launch. INFO records go to the file at that path.
 **What you should see:** `server answers`, a matching server command line and a
 new start time. At INFO, the server log file contains
 `OTel telemetry enabled (service=cao, traces=http/protobuf, metrics=http/protobuf)`.
-If the recorded launch level is WARNING, CAO suppresses that INFO record.
-After health passes and the log shows no initialization warning, continue to
-step 7 and require both signals in step 8 to confirm the setup.
+Check the startup line's metrics field if present. At WARNING, CAO suppresses
+that INFO record. Look for the initialization warnings below and verify the
+endpoint and protocol in step 4. After health and these checks pass, continue
+to step 7 and require both signals in step 8 to confirm the setup.
 
 If one of these startup messages appears, go back to the relevant step:
 
@@ -375,16 +378,50 @@ added extra, using the same receipt route. Recheck the receipt, then start the
 test instance with `start_otel_test_server` and run the
 [shared health check](snippets.md#restart-the-server-and-wait-for-health).
 After it answers, run `stop_otel_test_server` in the private shell. Use the
-test directory recorded in step 1 to stop tmux. If the test socket is absent,
-tmux cleanup is already complete.
+test directory recorded in step 1 to stop tmux. An absent socket or the
+message `no server running on <socket>` for that socket means tmux is already
+stopped. Stop and report any other tmux error.
 
 ```bash
-if [ -n "${OTEL_TEST_DIR:-}" ] && [ -S "$OTEL_TEST_DIR/tmux/tmux-$(id -u)/default" ]; then
-  tmux -S "$OTEL_TEST_DIR/tmux/tmux-$(id -u)/default" kill-server
-fi
+stop_otel_test_tmux() {
+  if [ -z "${OTEL_TEST_DIR:-}" ]; then
+    printf '%s\n' 'Set OTEL_TEST_DIR to the test directory recorded in step 1.' >&2
+    return 1
+  fi
+
+  local socket="$OTEL_TEST_DIR/tmux/tmux-$(id -u)/default"
+  local reply attempt
+  if [ -S "$socket" ] && ! reply=$(tmux -S "$socket" kill-server 2>&1) &&
+     [ "$reply" != "no server running on $socket" ]; then
+    printf '%s\n' "$reply" >&2
+    return 1
+  fi
+
+  for attempt in {1..10}; do
+    if [ ! -S "$socket" ]; then
+      printf '%s\n' 'test tmux stopped'
+      return 0
+    fi
+    if reply=$(tmux -S "$socket" list-sessions 2>&1); then
+      sleep 1
+    elif [ "$reply" = "no server running on $socket" ]; then
+      printf '%s\n' 'test tmux stopped'
+      return 0
+    else
+      printf '%s\n' "$reply" >&2
+      return 1
+    fi
+  done
+
+  printf '%s\n' 'test tmux is still running after 10 checks' >&2
+  return 1
+}
+stop_otel_test_tmux
 ```
 
-Exit the private shell and remove only the test directory from step 1.
+Only after the command prints `test tmux stopped`, exit the private shell and
+remove the test directory from step 1. If tmux is still running after the
+checks, keep the directory and report the failure.
 
 > **User step.** In the foreground Collector terminal press Ctrl-C. Remove
 > only the `otel-config.yaml` you created in step 5, if you no longer need it.
@@ -401,8 +438,8 @@ already seen in the console cannot be recalled.
 | Server answers and export never starts | Telemetry is disabled in the server environment, or step 6 logged a missing dependency | Check step 4 and the server's interpreter in step 3, then restart |
 | Server answers and `OTel telemetry init failed; continuing` appears | An invalid setting such as `http/json` | Read the exception locally to identify the setting, correct it and restart |
 | Message delivered, server answers, collector has neither signal | Endpoint or transport mismatch | Match gRPC to port `4317` or HTTP/protobuf to `4318`. Check both per-signal overrides and the exporter log. gRPC aimed at HTTP can report `StatusCode.UNAVAILABLE` |
-| Span appears without the counter | Metrics exporter stayed off, or the first metric export has yet to run | Check the startup line's metrics field and the metrics endpoint and protocol, then wait for the next export |
-| External backend reports 401 or 403 | Header missing or rejected | Have the backend operator verify the header privately and inspect ingest logs |
+| Span appears without the counter | Metrics exporter stayed off, or the first metric export has yet to run | Check the startup line's metrics field if present. At WARNING, check the initialization warnings in step 6. Verify the metrics endpoint and protocol in step 4, then wait for the next export. |
+| External backend reports 401 or 403 | External backend configuration | See the [OpenTelemetry deployment matrix](../otel-deployment.md). |
 
 With gRPC aimed at an HTTP/1 listener, the SDK reported the following in the
 loopback rehearsal. The endpoint, retry delay, and connection details vary.
@@ -416,8 +453,8 @@ Failed to export traces to <endpoint>, error code: StatusCode.UNAVAILABLE, error
 
 ## FAQ
 
-**Can the agent do the whole thing?** The user starts and checks the Collector
-and handles any credentials. A loopback smoke test needs no backend account.
+**Can the agent do the whole thing?** The user starts and checks the Collector.
+For other destinations, see the [OpenTelemetry deployment matrix](../otel-deployment.md).
 
 **What leaves the server?** The debug Collector receives CAO trace and metric
 records, including the session name, on loopback. The dispatch span records the
