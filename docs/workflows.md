@@ -54,6 +54,26 @@ review = run_step("claude_code", "reviewer", f"Critique this note in one line: {
 emit_output({"note": note.output, "review": review.output})
 ```
 
+For a task-specific ephemeral worker, import `ephemeral` and pass its frozen
+declaration to `step` or `run_step` instead of an installed profile name:
+
+```python
+from cao_workflow import ephemeral, step
+
+worker = ephemeral("log_triage", brief="Read the logs; report failures.", tools=["fs_read"])
+report = step("claude_code", worker, "Check the build log.", recovery="idempotent")
+```
+
+This requires the operator to enable ephemeral agents; the operator's
+`ephemeral.workflow_tool_ceiling`, which defaults to `fs_read` and `fs_list`,
+bounds the child. A per-step `model=` override
+is rejected: use `model_tier=` on `ephemeral()` instead. The script source is
+part of plan approval, and the operator's `ephemeral` settings block and
+`model_tiers` table join plan-v2's profile-set identity **when either block is
+non-empty**. With both absent or empty, existing approvals remain valid. Changes
+to a non-empty block require a new approval for new runs; resume keeps its frozen plan.
+See [ephemeral agents](ephemeral-agents.md#from-a-workflow-script).
+
 ```bash
 # create validates the draft, installs it under the name you give it, and prints the content_hash
 cao workflow create hello --from-file ./hello.py
@@ -1149,16 +1169,24 @@ freeze**. Keep the legacy setting off if you rely on approvals.
 
 ### What an approval does not cover
 
-An approval binds four things: the script source, its resolved inputs, the state of the run's
-working directory when the run is admitted, and the installed agent profile set (every profile's
+An approval binds the script source, its resolved inputs, the state of the run's
+working directory when the run is admitted, the installed agent profile set (every profile's
 source text plus the files `cao install` wrote for it, including the shared OpenCode `opencode.json`,
 which is bound whole because OpenCode reads the whole file, so an edit to your own key in it also moves
-every `plan_id`). For a Git repository the directory state is
+every `plan_id`), and the operator's non-empty `ephemeral` and `model_tiers` settings blocks
+for script-tier steps. For a Git repository the directory state is
 the commit and the worktree changes, not the path, so two checkouts in the same state share one
 approval. For a directory outside any Git repository it is the directory's canonical path plus its
 device and inode, so the path cannot be pointed at a *moved-away* directory's replacement, or at a
 different mount, under an existing approval — but still nothing about the files inside it, and not a
 directory deleted and created again at the same path (see the inode-reuse item below).
+
+For script-tier steps, the operator's non-empty `ephemeral` or `model_tiers`
+settings block also contributes to the plan identity on a new run; empty blocks
+do not. A run already admitted retains its frozen manifest and approval, but
+unexecuted steps read the **current** ephemeral policy and tier table. Changing
+either block after admission can therefore affect later steps without changing
+the frozen plan; a new run with the changed block needs its own approval.
 
 Everything else is read when a step runs, so a new run of an approved plan can do something different
 from what was reviewed and still match the same `plan_id`:
@@ -1230,8 +1258,9 @@ whether an operator's agent-plugin or skill change should invalidate every appro
   admitted. Changes made after that, including while a submitted run waits for background-drive capacity, are not
   detected.
 - **Agents a step delegates to** with assign or handoff. They run with their current profiles,
-  including creator-owned ephemeral agents through that separate claim/launch path. Fresh agent steps
-  in an approved script run still refuse reserved ephemeral profiles until their definitions are bound.
+  including creator-owned ephemeral agents through that separate claim/launch path. A step naming
+  a reserved ephemeral name with `agent=` is refused; a script step declaring `agent_spec` is
+  checked through its run-owned claim instead.
 
 With API authentication off, which is the default, any process running as you can change these inputs,
 and can also run `cao workflow approve`. The gate makes sure that a changed script, changed inputs,
