@@ -90,7 +90,7 @@ PORT=9993 KIROCREW_PROXY_SECRET=dev-secret CAO_SHELF_DATA_DIR=<scratch>/data \
 
 | Variable | Set by | Meaning |
 |---|---|---|
-| `PORT` | Kiro Crew (or `--port N`) | Port to listen on. Always bound to `127.0.0.1`. |
+| `PORT` | Kiro Crew (or `--port N`) | Port to listen on. Always bound to `127.0.0.1`; any other address is refused. |
 | `KIROCREW_PROXY_SECRET` | Kiro Crew | Key for the proxy signature. Empty means every route except `/health` answers 401. |
 | `CAO_SHELF_DATA_DIR` | Tests and the dev harness only | Where `config.json` and `ledger.json` live. Ignored when `KIROCREW_SPAWNED` is set; the default is `<app>/data`. |
 | `CAO_SHELF_CAO_URL` | Tests and the dev harness only | Overrides `cao_url`. Ignored when `KIROCREW_SPAWNED` is set. Must be `http://127.0.0.1:<port>`, `localhost` or `[::1]`. |
@@ -138,7 +138,8 @@ socket use an in-process fake CAO (`tests/cao_shelf_support.py`).
 * A history request (drawer or "All history") re-reads an inbox whose cache is older than 15 s
   (`HISTORY_OPEN_MAX_AGE`). The background poller still re-reads at most once per 5 minutes
   and only when the conductor's `last_active` moved. "All history" reads at most 4 sessions
-  per call, oldest cache first.
+  per call and none after 8 s of CAO time, oldest cache first; a failed read leaves that
+  session's cache as it was and the answer marked incomplete.
 * A failed Start returns `cao_error` with `detail.cao_status` and a fixed message. CAO's text
   is never copied.
 * `GET /health` of CAO is read at start, after an outage and every 5 minutes (not every

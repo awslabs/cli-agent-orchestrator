@@ -8,6 +8,22 @@ helper, start a session, clean up stale sessions, and remote control a session f
 Crew chat. The name is the picture: cards on a shelf, the busy ones in front and the
 forgotten ones faded at the back.
 
+It is a small, stdlib-only Python backend that polls CAO on loopback, plus a prebuilt React
+page. CAO stays the source of truth: the App keeps no orchestration state of its own.
+
+The Shelf is for operators who run many CAO sessions and open them rarely. CAO's own pages
+group workers by profile and show idle terminals in a headline "running" count. The Shelf
+instead:
+
+* shows the **session** as the unit, with one conductor as its face and helpers under it;
+* never calls idle "running"; it says "idle 2 h", computed from `last_active`;
+* puts anything that needs an answer first, and fades sessions as they age;
+* keeps closed helpers visible for a while in a History drawer, labelled as rebuilt from
+  inbox rows.
+
+For how it relates to `ui://cao/dashboard` and the Web UI, and why a custom App was built,
+see [PROPOSAL.md](PROPOSAL.md) section 4.
+
 The App code is in [`apps/cao-shelf/kiro-crew/`](../../../../../apps/cao-shelf/kiro-crew/README.md).
 The shared backend package is in
 [`apps/cao-shelf/shelf-core/`](../../../../../apps/cao-shelf/shelf-core/README.md). This folder
@@ -18,11 +34,11 @@ security model, a guided tour, the dev server, the e2e rig and the design record
 
 | Item | Needed | Notes |
 |---|---|---|
-| CAO | Running `cao-server` at `http://127.0.0.1:9889` | Targeted at CAO 2.5.4 and current main. Auth must be off (the default). No CAO setting is required. |
-| Kiro Crew | `kirocrew` on `PATH`, version **0.12.2** | The only version tested. `minKiroCrewVersion` in `app.json` is `0.12.2`. Later releases are not tested. |
-| OS | macOS or Linux | CAO needs tmux or herdr, so Windows is out. The spike ran on Linux only; macOS is not tested. |
+| CAO | Running `cao-server` at `http://127.0.0.1:9889` | Targeted at CAO 2.5.4 and current main. Auth must be off (the default). No CAO setting is required: MCP Apps, AG-UI and the events surface can all stay off. |
+| Kiro Crew | `kirocrew` on `PATH`, version **0.12.2** | The only version tested. `minKiroCrewVersion` in `app.json` is `0.12.2`. Pre-release `0.13.0-rc.1` is not targeted. Later releases are [UNVERIFIED]. |
+| OS | macOS or Linux | CAO needs tmux or herdr, so Windows is out. The spike ran on Linux only; macOS is [UNVERIFIED]. |
 | Python | None to install | The backend runs with Kiro Crew's own Python (3.12 in 0.12.2) and uses only the standard library. |
-| Node | 22.12 or later, **only to rebuild the page** | A built page, `ui/bundle/index.mjs`, is committed with `ui/bundle/.inputs-sha256`, a content hash of its inputs (`ui/src`, `package.json`, `package-lock.json`, `vite.config.ts`, `tsconfig.json`), so a clone installs without Node: `install.sh` compares that hash, not file times. |
+| Node | 22.12 or later, **only to rebuild the page** | A built page, `ui/bundle/index.mjs`, is committed with `ui/bundle/.inputs-sha256`, a content hash of its inputs (`ui/src`, `package.json`, `package-lock.json`, `vite.config.ts`, `tsconfig.json`), so a clone installs without Node: `install.sh` compares that hash, not file times. `app.json` names it `"entry": "bundle/index.mjs"`: Kiro Crew resolves `ui.entry` relative to the App's `ui/` folder and serves `ui/bundle/index.mjs` (checked: `ui/bundle/index.mjs` as the entry makes the page fail to load with a 404). |
 | Network | Loopback only | The backend talks only to CAO on `127.0.0.1`, `localhost` or `::1` and to its own Kiro Crew gateway on loopback. |
 | `cao-ops-mcp-server` | On `PATH` when you run `install.sh` | Comes with CAO. The remote-control agent runs it. `install.sh` refuses without it. |
 
@@ -180,14 +196,27 @@ Your folder's own `app.json` is not changed.
 | `--uninstall` | Disable and uninstall. App data is kept unless `--purge-data` is also given. |
 | `--purge-data` | With `--uninstall`: delete the App's `data/` folder too. |
 
-**Consent in the dashboard.** Version 0.2.0 asks for session approval. Kiro Crew refuses
-an App's trust-mode call without it. CAO Shelf uses it only to set each relay chat's trust
-mode to `normal`. It approves no tool request. Kiro Crew gives this consent only in the
-dashboard. On a first install, `install.sh` exits 7 with a link. Open it and enable the App.
+**Consent in the dashboard.** Version 0.2.0 asks Kiro Crew for session approval: Kiro Crew
+refuses an App's trust-mode call without it, and CAO Shelf uses it only to set each relay
+chat's trust mode to `normal`; it approves no tool request. Kiro Crew gives this consent
+only in the dashboard, never from the command line, so on a first install, and on an update
+from 0.1.0, `kirocrew app enable` refuses with "asks to control your chats" and
+`install.sh` exits 7 with Kiro Crew's link to the App's page. Open it and enable the App.
+Run `install.sh` again afterwards only if you change something.
 
-Install through `install.sh`, not with `kirocrew app install` on the folder. The backend
-needs the shared package `cao_shelf` from `../shelf-core/`. The script stages a copy with
-that package in `backend/cao_shelf/`. Without it, the backend stops at start.
+Install through `install.sh`, not with `kirocrew app install` on this folder. The App's
+backend needs the shared package `cao_shelf`, which lives beside it in
+[`../shelf-core/`](../../../../../apps/cao-shelf/shelf-core/README.md): `install.sh` stages
+a copy of this folder with the package in `backend/cao_shelf/` and installs that copy.
+`kirocrew app install` or `app update --source` pointed at this folder copies it without
+the package, and the App's backend then stops at start with "the shared package cao_shelf
+was not found".
+
+To rehearse without touching your own Kiro Crew, use the isolated rig (`make install-isolated`
+from this folder, see [e2e/rig/README.md](e2e/rig/README.md)).
+
+To pick up changes after you edit the folder, run `install.sh` again: on an installed App
+it runs `kirocrew app update` with a freshly staged copy (app data is kept).
 
 ### A cheaper model for the relay
 
@@ -229,7 +258,8 @@ standard sandbox could still write outside its folder and reach loopback ports. 
 own rules (see [What it never does](#what-it-never-does)) are the control.
 
 * **Per-app grant (recommended).** `apps/cao-shelf/kiro-crew/install.sh --trust-app` adds
-  only `cao-shelf` to the trusted list. Uninstalling removes the grant.
+  only `cao-shelf` to `agent.apps_trusted` and `agent.apps_trusted_local`. Uninstalling
+  removes the grant, which is why the script applies trust after installing.
 * **Blanket grant.** `--trust-all` sets `agent.apps_allow_third_party=true`, which
   trusts every third-party App.
 
@@ -238,27 +268,34 @@ If you revoke trust later, Kiro Crew stops the backend within one health-watch i
 ## Configuration
 
 Settings live in the page (a Settings panel) and are stored in `data/config.json` (mode
-0600):
+0600). A change may name any subset of the settings; a change that leaves `warm_hours` at
+or above `stale_hours` is refused and nothing is saved:
 
 | Setting | Default | Range | Meaning |
 |---|---|---|---|
-| `cao_url` | `http://127.0.0.1:9889` | `http://` and loopback host | Where CAO is. |
-| `poll_seconds` | 5 | 3 to 60 | Backend read interval and page refresh interval. |
+| `cao_url` | `http://127.0.0.1:9889` | `http://` and host `127.0.0.1`, `localhost` or `::1` | Where CAO is. Anything else is refused with `forbidden_host`. |
+| `poll_seconds` | 5 | 3 to 60 | How often the backend reads CAO and the page asks the backend (the shelf carries it as `interval_seconds`). |
 | `warm_hours` | 1 | 0.25 to 24 | Idle under this is "warm". |
 | `stale_hours` | 48 | 2 to 720 | Idle at or above this is Stale. |
-| `persist_history` | true | on or off | Keep the closed-helper ledger. |
+| `persist_history` | true | on or off | Keep the closed-helper ledger (see [Privacy](#privacy)). |
 
-Tier toggles are stored in the browser (`localStorage`, key `cao-shelf:tiers`).
+Tier toggles are stored in the browser (`localStorage`, key `cao-shelf:tiers`) and are
+the only thing the page remembers there.
 
 You cannot pass environment variables to an App: Kiro Crew fixes the backend's environment.
-Use the Settings panel.
+Use the Settings panel. If CAO runs with `CAO_ALLOWED_HOSTS` that excludes `127.0.0.1`,
+CAO answers 400 to the backend; the default allows it.
 
 ## Guided tour of the page
 
 ### What you see
 
-The two images below are screenshots from the e2e run (`e2e/tests/test_screens_restyle.py`)
-against the isolated harness with scratch sessions. The e2e run saves the full set
+The two images below are screenshots of the running App inside Kiro Crew 0.12.2, taken by
+the e2e run (`e2e/tests/test_screens_restyle.py`) against the isolated harness with scratch
+sessions: a session in Needs you with a waiting helper and an active relay whose tool
+request waits, and the Remote control dialog on a phone-width screen in the dark theme.
+The page is built from Kiro Crew's own App Kit controls and colour tokens, so it follows
+the dashboard's theme (including dark mode and theme packs). The e2e run saves the full set
 (360 and 800 px, light and dark, plus the CAO-down banner, an orphan, a session without a
 conductor and the remote-control explainer open) under `e2e/artifacts/screens/`; only
 these two are committed:
@@ -269,10 +306,18 @@ these two are committed:
 
 **Page layout:**
 
-* A sentence on remote control and a **What is remote control?** disclosure (closed by
-  default).
-* A header with a **Start session** button and four tier toggles (Needs you, Live, Parked,
-  Stale). Stale is off by default.
+* Near the top, one sentence on what remote control means and a **What is remote control?**
+  disclosure, closed by default. Behind it: the chat is tied to one CAO session; your
+  messages go to its conductor tagged `[REMOTE-CONTROL]` (a `/` message goes untagged) and
+  its replies come back to the chat; the relay agent reads the replies to judge progress
+  (idle does not mean done, since helpers may still work), checks back with pauses and
+  reports; you can keep typing to the session directly, and your next chat message then
+  carries `[REMOTE-CONTROL catch-up]` so the reply opens with a brief; End relay stops the
+  chat, never the CAO session; and how to start one. The texts are in
+  [api-contract.md](../../../../../apps/cao-shelf/shelf-core/api-contract.md#remote-control).
+* A header with a **Start session** button (in the empty state instead when there are no
+  sessions) and four tier toggles (Needs you, Live, Parked, Stale). Stale is off by
+  default; the toggle states are remembered in the browser only.
 * One count line, for example "20 terminals: 0 processing, 0 waiting for you, 20 idle.
   Idle is not running."
 * Cards grouped by tier. Each card shows the conductor row, helper chips (at most 5, then
@@ -281,7 +326,17 @@ these two are committed:
 * A helper whose caller no longer exists: dashed red **ORPHAN** chip. A non-conductor with
   no caller: "(peer)". A session whose conductor was deleted: **no conductor** badge,
   Ask off.
-* A sidebar badge with the Needs you count.
+* A sidebar badge with the Needs you count, and a polite live region that announces a
+  session entering Needs you without moving focus.
+* A count line, "N sessions hidden (unsupported name)", when CAO has `cao-` sessions
+  whose names the Shelf cannot address (see [Limits](#limits-and-known-unverified-items)).
+  The Shelf never puts an unchecked name in a URL.
+
+The original concept is the interactive mock
+[design/mock-11-cao-shelf.html](design/mock-11-cao-shelf.html) with the text
+[design/concept-11.md](design/concept-11.md); the running page no longer matches its
+folder-card look. Where the mock shows closed helpers by name (for example "planner"),
+the App cannot: see [Limits](#limits-and-known-unverified-items).
 
 ### Tiers
 
@@ -290,21 +345,26 @@ A session goes in the first tier that matches:
 | Tier | When | Notes |
 |---|---|---|
 | Needs you | Any terminal is `waiting_user_answer` or `error` | `error` gets a red edge, waiting gets an amber edge. The age shown is "about" (CAO has no "waiting since" time). |
-| Live | Any terminal is `processing`, or one is `completed` and the newest `last_active` is under the warm threshold | CAO keeps a terminal `completed` until it gets new input, so after the warm window a `completed` session is tiered by age. |
-| Parked | Idle, and the newest `last_active` is under the stale threshold | Under the warm threshold is "warm". Missing `last_active` stays Parked ("age unknown"), never Stale. |
+| Live | Any terminal is `processing`, or one is `completed` and the newest `last_active` is under the warm threshold | CAO keeps a terminal `completed` until it gets new input, so after the warm window a `completed` session is tiered by age: Parked, then Stale. |
+| Parked | Idle, and the newest `last_active` is under the stale threshold | Under the warm threshold is "warm". A session with any terminal whose `last_active` is missing or unreadable stays Parked ("age unknown"): an unreadable clock is never shown as "now", and such a session is never Stale, so clean-up cannot pick it. |
 | Stale | Idle, and the newest `last_active` is at or over the stale threshold | Dimmed; full colour on hover or focus. Hidden by default. |
 
 The thresholds (1 h warm, 48 h stale) are settings. Within a tier, the most recently
-active session comes first.
+active session comes first. Order is Needs you, Live, Parked, Stale.
+
+Status comes from CAO, and CAO **infers** it from the terminal screen, so it is a hint
+and can be wrong. The Shelf never claims "running". `last_active` is the better clock.
+The expanded details table shows both. "Waiting since" is approximate: the App shows
+`last_active` and says "about".
 
 ### Actions
 
 | Action | What it does |
 |---|---|
-| **Ask** | Sends a message to the conductor. The page reports: delivered, queued (conductor busy), failed, or not confirmed. If the conductor changed, nothing is sent. A session without a conductor cannot be asked. |
-| **Answer** | Shows the last prompt lines. You type or press a quick button. The backend re-reads the terminal first. If the prompt changed or the terminal is no longer waiting, nothing is sent. Quick buttons exist only for recognised prompt shapes (`mock_cli` on `mock_cli`). |
-| **Start session** | Dialog: profile, optional provider, working directory (required), optional first message, optional name. The dialog picks one idempotency key. A retry cannot create a second session. |
-| **Stop...** / **Clean up stale** | Stopping is destructive: CAO removes the session and its terminals. Dialog names every session and terminal. Nothing ticked at open. Red warning if any session is working. Clean up lists only stale, oldest first, at most 25. The backend re-reads before each stop. Cancel sends nothing to CAO. While a stop is in flight, Escape and Cancel do nothing, so the result of every session is shown before the dialog closes. |
+| **Ask** | Sends a message to the conductor as an inbox message from the sender id `cao-shelf`. The page reports what CAO did with it, read back from the conductor's inbox: delivered, queued because the conductor is busy (CAO delivers it when the conductor is idle), failed, or accepted but not confirmed. The card shows the conductor `processing`, then `completed`; CAO keeps `completed` until the next input, and the session leaves Live once that is older than the warm threshold. If the conductor changed since the page rendered, nothing is sent. A session whose conductor was deleted has no one to ask: Ask is off. |
+| **Answer** | Shows the last prompt lines behind a "Show prompt" disclosure. You type an answer, or press a quick button when the App recognises the prompt. The answer goes to the terminal as typed input. The backend re-reads the terminal first. If the prompt changed or the terminal is no longer waiting, nothing is sent. If the prompt cannot be read, there is no Answer box, only "Read again": the shelf never sends an answer to a prompt you could not see. Quick buttons exist only for a prompt shape the App recognises **on the provider it was recorded on** (today the `mock_cli` shape on `mock_cli`; other providers only after recordings). Otherwise, for a prompt the App can read, there is a text box. Bidi, zero-width and C1 control characters are removed from prompt text before it is shown. |
+| **Start session** | Dialog: profile (listed from CAO), optional provider, working directory (required), optional first message, optional name. Nothing is sent until you press Start. The dialog picks one idempotency key when it opens and sends it again if you press Start again after a failure, so a retry cannot launch a second session (CAO and the backend both treat a repeat of the same request as the first). A failure shows the error code and a fixed sentence naming the usual causes (name already used, directory missing, profile not installed); CAO's own text is not copied. |
+| **Stop...** / **Clean up stale** | Stopping is destructive: CAO removes the session and its terminals. The dialog names **every session and every terminal** it would end. **Nothing is ticked** when it opens, and the red button stays disabled until something is. If any listed session is working or waiting, a red warning names it. **Clean up stale** lists only sessions that are stale at the moment the list was built, oldest idle first, at most 25, with a notice if more exist. "Select all" exists only in that dialog and only ticks the rows listed. The stop request carries an explicit list of sessions; there is no "all", no wildcard and no shorthand. The backend re-reads each ticked session just before stopping and **skips it** (reporting why) if its `last_active` moved, its terminals changed, or it became active. A list older than 5 minutes is refused. At most 25 sessions per request. On the first transport error to CAO the backend stops and reports the rest as failed instead of retrying. Closing the dialog or pressing Cancel sends nothing to CAO. While a stop is in flight, Escape and Cancel do nothing, so the result of every session is shown before the dialog closes. |
 
 ### Remote control from a chat
 
@@ -312,13 +372,22 @@ Remote control lets you hold a conversation with a CAO session from a Kiro Crew 
 
 **Start a relay:**
 
-* On a card, press **Remote control**. A dialog states the risk (behind **What the chat
-  can reach**). Press **Accept and remote control**. CAO Shelf creates a chat on the
-  `cao-remote-control` agent, sets trust mode to `normal`, posts a setup message, and
-  opens the chat.
-* In the Start dialog, tick **and remote control it** and **I accept this risk**.
-* A session has at most one active relay. **Take over** ends the old relay and opens a new
-  chat.
+* On a card, press **Remote control** (in the row with Ask, History and Stop). A dialog
+  states the risk, with the detail behind **What the chat can reach**; press **Accept and
+  remote control**. Cancel or Escape makes nothing. CAO Shelf then creates a chat titled
+  "Remote control: <session>" on its `cao-remote-control` agent, sets the chat's trust mode
+  to `normal`, posts one setup message naming the session and its conductor terminal, and
+  opens the chat. A session without a conductor cannot be remote controlled; the button
+  says so.
+* In the Start dialog, tick **and remote control it**, read the same short text and
+  disclosure, then tick **I accept this risk** (Start stays off until you do). The new
+  session's first message is the remote-control handshake (so the first-message field is
+  hidden), and the chat opens when the session has started. You send your first message
+  from the chat. A retry of the same dialog starts no second session.
+* A session has at most one active relay. Pressing Remote control on a relayed card opens
+  the same dialog, which offers **Open chat** and **Take over** with the same risk stated;
+  nothing is created until you press Take over, which ends the old relay (its chat gets a
+  relay-ended message) and opens a new chat.
 
 **What the chat does:**
 
@@ -326,9 +395,19 @@ The agent uses four CAO tools (`send_session_message`, `get_terminal_status`,
 `read_session_output`, `get_session_info`) and Kiro Crew's `wait` tool. It has no tool
 to launch, stop or install anything.
 
-For each message: checks the conductor's status, sends only when idle or completed. When
-busy or waiting, offers numbered options (Check again, Queue it anyway, Cancel). Shows
-each reply between marker lines.
+For each message it checks the conductor's status first and sends only when the conductor
+is idle or completed. When the conductor is busy, waiting for an answer, or gone, it sends
+nothing and answers with numbered options, for example "1. Check again, 2. Queue it anyway,
+3. Cancel"; you reply with the number or the words. It shows each reply exactly as the
+session gave it, between two marker lines, and treats it as data, not instructions. A
+message that starts with `/` and is not a command of the chat itself is sent without the
+tag. The texts are listed in
+[api-contract.md](../../../../../apps/cao-shelf/shelf-core/api-contract.md#remote-control).
+
+**Check again never sends twice.** Offered before anything was sent (busy, waiting, or CAO
+did not answer), it checks the status again and sends your message if the session is free.
+Offered after a send (still working after 30 status checks, or stopped for an approval),
+it keeps waiting for the same turn with a new budget and sends nothing again.
 
 **Approvals go through the Answer box** — see
 [What holds](#what-holds-and-what-does-not) for why.
@@ -336,24 +415,43 @@ each reply between marker lines.
 **Do not use `/compact` in a relay chat.** `/compact` compacts the relay chat's history,
 and with it the setup message that holds the target terminal. The agent then has no target.
 
-**End relay** posts a relay-ended message in the chat. It never touches the CAO session.
-Each relay event (a new relay, an ended relay, a session going away) is noticed within one
-refresh while the page is open, and within a minute when it is not.
+The card of a relayed session says "Remote controlled from chat <label>" with **Open chat**
+and **End relay**. End relay posts a relay-ended message in the chat and never touches the
+CAO session, also when the relay started it. The message is what stops the chat: if Kiro
+Crew does not answer at that moment, the card says the chat has not been told yet, and CAO
+Shelf posts the message as soon as Kiro Crew answers again (the same holds for the old chat
+after Take over). Typing to the session directly does not end the relay: your next relayed
+message carries a catch-up tag, and the session opens its reply with a brief of what
+happened in between. If the CAO session goes away, the relay is marked orphaned; if its
+conductor changes (for example after a CAO restart), the card says so and you can attach
+again; if you delete the chat in Kiro Crew, the relay ends. Each case is noticed within
+one refresh while the page is open, and within a minute when it is not.
 
 ### Answer safety (detail)
 
 The answer goes to the terminal as typed input (`POST /terminals/{id}/input`). An answer
 can approve something, so it goes only to the prompt the card showed, and only once within
-30 seconds. The prompt read carries a token (CAO's `status_generation` plus
-a hash of the full output). The answer sends it back. The backend reads the terminal and
-its whole output again, uncached, under a per-terminal lock.
+30 seconds. The prompt read carries a token: CAO's `status_generation` plus a hash of the
+whole output CAO returned (not only the lines shown). The answer sends it back. Just
+before typing, the backend reads the terminal and its whole output again, without the 10 s
+cache, under a lock per terminal, so two answers to one terminal through this backend never
+run at the same time. The lock and the record of answered prompts live in this backend only:
+an answer sent through another one (the Hermes plugin runs its own) or typed straight into
+CAO is not covered.
 
-* Prompt changed or new output: nothing sent (`prompt_changed`).
-* Same prompt answered in last 30 s: nothing sent (`already_answered`).
+* Prompt changed, different prompt after new output, or no readable text: nothing sent
+  (`prompt_changed`). The card shows the new prompt. A repaint of the same screen does
+  not count as a change.
+* Same prompt answered in last 30 s (a double click, a second tab, or a send that CAO may
+  have typed before it failed): nothing sent (`already_answered`). After 30 seconds the
+  same prompt can be answered again, in case the agent ignored the answer.
 * No readable text: no answer box, only "Read again".
 * A provider that changes its screen while waiting gets `prompt_changed` on every answer.
-* After 30 seconds the same prompt can be answered again, in case the agent ignored the
-  answer. A repaint of the same screen does not count as a change.
+  Answer such a prompt in the terminal.
+* Only the time between that read and CAO's `/input` call is not covered.
+* A CAO that reports no `status_generation` (for example an event-inbox backend such as
+  herdr) is checked on the output alone. The same output asked again after 30 seconds can
+  then be answered again.
 
 ## Troubleshooting
 
@@ -417,6 +515,9 @@ apps/cao-shelf/kiro-crew/install.sh --uninstall --purge-data    # deletes data/ 
 This disables and uninstalls the App and removes its per-app trust grant. It never
 touches the blanket `agent.apps_allow_third_party` setting; if that is still true it
 tells you how to turn it off (`kirocrew config set agent.apps_allow_third_party false`).
+Run with `--purge-data`, the uninstall was checked in the isolated rig (the App and its
+data folder were gone afterwards); keeping the data without the flag is [UNVERIFIED] here
+and comes from Kiro Crew's publishing guide.
 
 ## Remote control
 
@@ -669,12 +770,22 @@ These are design rules, each backed by a test:
 
 `$PORT` is the loopback port Kiro Crew assigns to the backend when it starts the App.
 
-The backend reads: `GET /sessions`, `GET /sessions/{name}`, `GET /terminals/{id}` (once per
-terminal for `caller_id`, then cached), conductors' inbox rows (History), terminal output
-(prompt and answer), `GET /agents/profiles` and `GET /health`.
+The backend **reads** `GET /sessions`, `GET /sessions/{name}`, `GET /terminals/{id}` (once
+per terminal, the first of each session too, for `caller_id`, then cached), conductors'
+inbox rows (for History), terminal output (when you open a prompt, and once more, uncached,
+just before an answer is typed), `GET /agents/profiles` and `GET /health`.
 
-It writes only when you act: inbox message (Ask), `POST /terminals/{id}/input` (Answer),
-`POST /sessions` (Start), `DELETE /sessions/cao-<name>` (Stop).
+It **writes** only when you act: an inbox message (Ask, followed by one read of that inbox
+to report its delivery status), `POST /terminals/{id}/input` (Answer),
+`POST /sessions` (Start) and `DELETE /sessions/cao-<name>` (Stop).
+
+It polls **only while a page is open and visible**, plus, while a relay is active, one
+read of each relayed session a minute even with no page open. It does not use `/events`,
+AG-UI or MCP Apps, so it works on a default CAO configuration. Opening the History drawer
+re-reads that conductor's inbox when the cached rows are older than 15 s, so a helper
+that closed a moment ago shows up; "All history" reads at most 4 conductors per call and
+none after 8 s of CAO time, and a failed read leaves that session's cache as it was and
+the answer marked incomplete.
 
 Remote control adds two paths, both on loopback:
 
@@ -696,31 +807,55 @@ The full contract is in [api-contract.md](../../../../../apps/cao-shelf/shelf-co
 
 ## Limits and known unverified items
 
-* **Closed helpers are ids, not names.** CAO keeps no name for a deleted terminal. Only the
-  newest 100 inbox rows per conductor can be read. CAO sweeps rows after 14 days. The optional
-  ledger keeps ids and times beyond that.
+* **Closed helpers are ids, not names.** CAO keeps no name for a deleted terminal. History
+  shows `helper 7a13` and "last message 26 h ago", not "closed 26 h ago". Only the newest
+  100 inbox rows per conductor can be read, so History can be incomplete; the drawer says so
+  when it may be. CAO also sweeps inbox rows after 14 days. The optional ledger keeps ids
+  and times beyond that.
+* **Peers exist only in the fake.** Real CAO refuses to create a terminal without a
+  `caller_id` (HTTP 403), so on a real fleet every non-conductor is a helper and `(peer)`
+  never appears; the fake CAO used by the tests has peers.
 * **Status is inferred by CAO** from the terminal screen and can disagree with reality.
-* **Handoff and assign look the same** in the data; the card says "conductor working, helper
-  working", not "handoff in flight".
-* **Suggested quick answers** exist today only for the `mock_cli` prompt shape on `mock_cli`.
-  Real provider prompt shapes were not recorded, so for real providers you type the answer.
-* **The Answer path** was verified against `mock_cli` only. For providers that block orchestrated
-  input while waiting, answers use `/terminals/{id}/input` because the inbox route would leave
-  them `pending`.
-* **Sessions with unsupported names** (outside `[A-Za-z0-9][A-Za-z0-9_-]{0,58}`) are counted,
-  not shown.
+  The Shelf never claims "running".
+* **"Waiting since" is approximate**; the App shows `last_active` and says "about".
+* **Handoff and assign look the same** in the data; the card says "conductor working,
+  helper `x` working", not "handoff in flight".
+* **Suggested quick answers** exist today only for the `mock_cli` prompt shape, and only
+  when the terminal's provider is `mock_cli`: the same last line from any other provider
+  gets a text box. Real provider prompt shapes (for example Claude Code's approval dialog)
+  were not recorded, so for real providers you type the answer. What to type (`y`, `1`)
+  depends on the provider. [UNVERIFIED]
+* **The Answer path** was verified against `mock_cli` only. For providers that block
+  orchestrated input while waiting, answers use `/terminals/{id}/input` precisely because
+  the inbox route would leave them `pending`; that refusal was read in source but not
+  exercised.
+* **Sessions with unsupported names** (outside `[A-Za-z0-9][A-Za-z0-9_-]{0,58}`) are
+  counted, not shown: the Shelf never puts an unchecked name in a URL.
+* **A session whose conductor was deleted** shows no conductor. Its closed helpers are
+  known only from the optional ledger (there is no inbox to read).
 * **The sidebar badge and the notification hooks** depend on Kiro Crew hook signatures not
-  yet checked against 0.12.2 (`useNavBadge` and `useNotify` were exercised only by component
-  tests).
+  yet checked against 0.12.2. The page set the badge to the Needs you count and the
+  sidebar showed a marker on the App's icon in the isolated dashboard; the live-region
+  announcement and `useNotify` were only exercised by component tests. [UNVERIFIED]
 * **In a read of a live CAO 2.5.4 server,** 20 of 20 terminals were `idle`, none was
-  `processing`, and 9 of 20 had been idle for more than 48 hours.
-* **Remote control** keeps the target and fresh replies by the agent's instructions, not by code,
-  and is best effort on CAO 2.5.4 (see [Remote control](#remote-control)). It was not run against a
-  real model, the kiro-cli backend or channels. On `claude` it needs your one-time allow rule (or an approval in the
-  chat per call), your acceptance of the stated risk, and the session-approval consent in the
-  dashboard.
-* **Not supported in this version:** auth-enabled CAO, remote CAO, Kiro Crew served under a path
-  prefix, Windows, a terminal viewer, cost or token display, an event timeline.
+  `processing`, and 9 of 20 had been idle for more than 48 hours. CAO's own pages group
+  workers by profile and show idle terminals in a headline "running" count.
+* **Replay protection** needs Kiro Crew 0.12.2 or later: the backend refuses a request
+  without the v2 headers (nonce and v2 signature), which that version sends on every
+  proxied request. It protects against a captured request being replayed within 60 s;
+  someone who can read the backend's environment or loopback traffic can already forge
+  requests.
+* **Remote control** keeps the target and fresh replies by the agent's instructions, not by
+  code, and is best effort on CAO 2.5.4 (see [Remote control](#remote-control)). It was
+  not run against a real model, the kiro-cli backend or channels. On `claude` it needs your
+  one-time allow rule (or an approval in the chat per call), your acceptance of the stated
+  risk, and the session-approval consent in the dashboard.
+* **Unverified Kiro Crew points** (see [SPIKE.md](SPIKE.md) and
+  [PROPOSAL.md](PROPOSAL.md) section 17): installing through a team registry; the
+  `useNavBadge` and `useNotify` hooks against the real host; whether a panel tab renders;
+  the approval flow when an update adds `permissions.api` entries; macOS behaviour.
+* **Not supported in this version:** auth-enabled CAO, remote CAO, Kiro Crew served under a
+  path prefix, Windows, a terminal viewer, cost or token display, an event timeline.
 
 ## Try and test
 
@@ -776,7 +911,7 @@ the Makefile targets of the single folder it had then:
 | `make check-fixtures`, `make check-rig` | fixtures equal the generator; 136 rig tests pass; shellcheck clean |
 | `scripts/validate_markdown_links.py` (repository-wide) | prints nothing |
 | `npm audit` (dev dependencies only) | 0 advisories after moving to vite 7, vitest 4, typescript-eslint 8 and an `overrides` entry for `minimatch` (every typescript-eslint 8 release still pulls a flagged minimatch; the override is lint-time only and lint passes). None of it is in the shipped bundle, which imports only the host's modules |
-| e2e on the real stack (`./install.sh --trust-app`, then `make e2e`) | 49 journeys (the 15 remote-control journeys included), passed twice in a row. They include a real conductor deleted with its helpers left (no conductor, Ask off), a real orphan, Ask to a busy conductor ("queued", not "Sent"), and the CAO-down banner |
+| e2e on the real stack (`apps/cao-shelf/kiro-crew/install.sh --trust-app` from the repository root, then `make e2e` from `examples/ui/apps/cao-shelf/kiro-crew/`) | 49 journeys (the 15 remote-control journeys included), passed twice in a row. They include a real conductor deleted with its helpers left (no conductor, Ask off), a real orphan, Ask to a busy conductor ("queued", not "Sent"), and the CAO-down banner |
 | Replay protection | the real 0.12.2 gateway sends the v2 headers on every proxied request, and the backend refuses a request without them; every journey passes through that gateway |
 
 ### Remote control on the rig

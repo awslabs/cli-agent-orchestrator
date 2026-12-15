@@ -6,11 +6,11 @@ that shows every CAO session as a card, sorted into tiers (**Needs you**, **Live
 **Parked**, **Stale**), with controls to ask a conductor, answer a waiting terminal, start
 a session and stop a session.
 
-The plugin code is in
-[`apps/cao-shelf/hermes/`](../../../../../apps/cao-shelf/hermes/README.md). The shared
-backend package is in
-[`apps/cao-shelf/shelf-core/`](../../../../../apps/cao-shelf/shelf-core/README.md). This
-document is the full reference: install, configure, use, troubleshoot and remove.
+This plugin uses the same backend as the
+[Kiro Crew CAO Shelf](../../../../../apps/cao-shelf/kiro-crew/README.md). It does not keep
+a second copy of that backend. The file `dashboard/plugin_api.py` imports the package
+`cao_shelf` from [`apps/cao-shelf/shelf-core`](../../../../../apps/cao-shelf/shelf-core/README.md).
+This document is the full reference: install, configure, use, troubleshoot and remove.
 
 ## Requirements
 

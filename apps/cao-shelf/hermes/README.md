@@ -48,9 +48,14 @@ npm ci
 npm test
 ```
 
-The tests do not use your `cao-server`. They point the plugin at a closed port on
-`127.0.0.1`.
+The tests do not use your `cao-server`. You can leave it running. They point the plugin
+at a closed port on `127.0.0.1`, so the shelf test checks that the response says CAO is
+unreachable and that the session list is empty.
 
-CI runs the route tests in the **CAO Shelf apps** job with a coverage floor of 94% on
-Python 3.12, and again without the floor on Python 3.11. It runs the page tests in the
-**Hermes CAO Shelf page** job when the page or its tests change.
+The page tests render `desktop/plugin.js` in jsdom, with the React version of the Hermes
+desktop app, against a scripted plugin API. They need Node.js 20.6 or later.
+
+CI runs the route tests in the **CAO Shelf apps** job with a coverage floor of 94% (line
+and branch coverage combined) on Python 3.12, and again without the floor on Python 3.11.
+It runs the page tests in the **Hermes CAO Shelf page** job when the page or its tests
+change.
