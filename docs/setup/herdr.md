@@ -306,7 +306,8 @@ A fresh backend also prints `No existing socket at <path>`.
 
 ## 5. Start the dedicated server and check health
 
-Assume nothing else on this account starts or restarts CAO or Herdr or creates, replaces or removes the smoke sessions until Step 8 finishes, and stop whenever a check sees a different process or session.
+Have the owner confirm that nothing else on this account starts or restarts CAO or Herdr, or creates, replaces or removes the smoke sessions, until Step 8 finishes.
+Stop and ask if the owner cannot confirm, and stop whenever a check sees a different process or session.
 
 A settings backup cannot restore reconciled rows. Require a fresh registry.
 
@@ -371,7 +372,7 @@ verify_backend() {
   esac
 }
 check_home() {
-  [[ "${CAO_HOME_DIR:-}" == /* && "$CAO_HOME_DIR" == "${RECORDED_HOME:-}" ]] ||
+  python3 -c 'import os, sys; home = sys.argv[1]; sys.exit(not home.startswith("/") or os.environ.get("CAO_HOME_DIR") != home)' "${RECORDED_HOME:-}" ||
     { echo 'Stop: CAO_HOME_DIR must match the recorded physical home.' >&2; return 1; }
 }
 verify_launch() {
@@ -689,14 +690,15 @@ verify_launch && {
     python3 -c 'import json, sys; d=json.load(sys.stdin); match=d["conductor"]["id"] == sys.argv[1] and all(w["id"] in sys.argv[2:] for w in d["workers"]); sys.exit(0 if match else "Stop: smoke terminal IDs differ. Ask the owner.")' "${CONDUCTOR_ID:?set the recorded conductor ID}" ${WORKER_ID:+"$WORKER_ID"} <<< "$reply" &&
       verify_launch && cao shutdown --session "$SMOKE_SESSION" && verify_launch && cao session list
   elif [ "$?" -eq 1 ] && [ "$reply" = "Error: No terminals found for session '$SMOKE_SESSION'" ]; then
-    verify_launch && echo 'Smoke session already absent.'
+    verify_launch && echo 'No CAO terminals remain. Verify backend absence.'
   else
-    printf '%s\n' "$reply" >&2; false
+    printf '%s\n' "$reply" 'Ask the owner.' >&2; false
   fi
 }
 ```
 
-Use the named Step 5 list to confirm the smoke workspace or terminals are gone.
+Use the named Step 5 list. If the smoke workspace or terminals remain, stop
+and ask the owner before stopping any process.
 
 > **User step.** Match any Step 6 entry in the same app list by name, target,
 > account and core session or stop for the owner. Remove it and confirm
