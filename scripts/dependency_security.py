@@ -527,6 +527,7 @@ def scan(
                 else collect_shipped_sets(root, inputs)
             )
         else:
+            check_no_ship_lockfiles(root, inputs)
             shipped = validate_shipped_sets({"schema": 1, "sets": shipped}, inputs)
     except (OSError, ValueError, subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
         return {
@@ -1093,6 +1094,25 @@ def _producers(root: Path, policy: dict | None = None) -> dict[str, tuple[str, o
     }
 
 
+def check_no_ship_lockfiles(root: Path, inputs: list[Path]) -> None:
+    """A NO_SHIP_LOCKFILES lockfile must still have no runtime (non-dev) package.
+
+    Called for both sources of shipped sets (the producers and a supplied ``--shipped-set``),
+    so a runtime dependency added to a listed lockfile is never classified as toolchain.
+    """
+    for path in inputs:
+        key = path.as_posix()
+        if key not in NO_SHIP_LOCKFILES:
+            continue
+        runtime = npm_runtime_packages(root, key)
+        if runtime:
+            names = ", ".join(sorted(f"{n}@{v}" for n, v in runtime)[:5])
+            raise ShippedSetError(
+                f"{key}: listed in NO_SHIP_LOCKFILES but has runtime packages ({names}); "
+                "make them devDependencies, or give this lockfile a producer"
+            )
+
+
 def collect_shipped_sets(
     root: Path, inputs: list[Path], policy: dict | None = None
 ) -> dict[str, dict]:
@@ -1103,18 +1123,12 @@ def collect_shipped_sets(
     """
     if policy is not None:
         verify_build_outputs(root, policy)
+    check_no_ship_lockfiles(root, inputs)
     producers = _producers(root, policy)
     sets: dict[str, dict] = {}
     for path in inputs:
         key = path.as_posix()
         if key in NO_SHIP_LOCKFILES:
-            runtime = npm_runtime_packages(root, key)
-            if runtime:
-                names = ", ".join(sorted(f"{n}@{v}" for n, v in runtime)[:5])
-                raise ShippedSetError(
-                    f"{key}: listed in NO_SHIP_LOCKFILES but has runtime packages ({names}); "
-                    "make them devDependencies, or give this lockfile a producer"
-                )
             continue
         if ships_nothing(key):
             continue
@@ -1497,7 +1511,12 @@ def classify_findings(
         ecosystem = ecosystems.get(path, "")
         name = _canonical(ecosystem, finding["package"])
         if ships_nothing(path):
-            record["classification"], record["reason"] = "toolchain", "ships nothing (examples/)"
+            reason = (
+                "ships nothing (NO_SHIP_LOCKFILES)"
+                if path in NO_SHIP_LOCKFILES
+                else "ships nothing (examples/)"
+            )
+            record["classification"], record["reason"] = "toolchain", reason
         elif path not in members:
             record["classification"] = "shipped"
             record["reason"] = "no shipped set for this lockfile; treated as shipped"

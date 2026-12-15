@@ -449,6 +449,50 @@ def test_a_named_app_lockfile_with_a_runtime_package_fails_the_gate(tmp_path, mo
         audit.collect_shipped_sets(tmp_path, [Path(lockfile)])
 
 
+def _no_ship_repository(tmp_path, monkeypatch, *, dev: bool):
+    import subprocess as sp
+
+    root = tmp_path / "no-ship-repository"
+    lockfile = "apps/x/package-lock.json"
+    (root / lockfile).parent.mkdir(parents=True)
+    entry = {"version": "1.3.0", **({"dev": True} if dev else {})}
+    packages = {"": {"name": "x"}, "node_modules/left-pad": entry}
+    (root / lockfile).write_text(json.dumps({"lockfileVersion": 3, "packages": packages}))
+    sp.run(["git", "init", "--quiet", str(root)], check=True)
+    sp.run(["git", "add", "."], cwd=root, check=True)
+    monkeypatch.setattr(audit, "NO_SHIP_LOCKFILES", {lockfile: "test"})
+    return root
+
+
+def _scanned(lockfile: str) -> dict:
+    result = {"Target": lockfile, "Type": "npm", "Packages": [pkg("left-pad", "1.3.0")]}
+    return {"SchemaVersion": 2, "Results": [{**result, "Vulnerabilities": []}]}
+
+
+def test_a_supplied_shipped_set_cannot_skip_the_runtime_check(tmp_path, monkeypatch):
+    """--shipped-set takes the validate path, which must run the NO_SHIP_LOCKFILES check too."""
+    from test.test_dependency_security_shipped import fake_trivy
+
+    root = _no_ship_repository(tmp_path, monkeypatch, dev=False)
+    fake_trivy(monkeypatch, _scanned("apps/x/package-lock.json"))
+    result = audit.scan(
+        root, shipped={}, ignore_file=tmp_path / "none.yaml", today=date(2026, 1, 1)
+    )
+    assert result["status"] == "error"
+    assert "left-pad@1.3.0" in result["error"]
+
+
+def test_a_supplied_shipped_set_passes_a_dev_only_listed_lockfile(tmp_path, monkeypatch):
+    from test.test_dependency_security_shipped import fake_trivy
+
+    root = _no_ship_repository(tmp_path, monkeypatch, dev=True)
+    fake_trivy(monkeypatch, _scanned("apps/x/package-lock.json"))
+    result = audit.scan(
+        root, shipped={}, ignore_file=tmp_path / "none.yaml", today=date(2026, 1, 1)
+    )
+    assert result["status"] != "error", result.get("error")
+
+
 def test_other_examples_still_ship_nothing():
     assert audit.ships_nothing("examples/ui/ag-ui/ag-ui-operator-dashboard/package-lock.json")
     assert not audit.ships_nothing(CDK_LOCK)
