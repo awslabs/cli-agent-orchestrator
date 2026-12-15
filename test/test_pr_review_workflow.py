@@ -1763,8 +1763,10 @@ def test_each_agent_profile_asks_for_short_simplified_technical_english(name: st
     text = (REPO_ROOT / ".github" / "pr-review" / name).read_text(encoding="utf-8")
     style = text.split("\n## Style\n", 1)[1]
 
-    assert "ASD-STE100 Simplified Technical English" in style
-    assert "at most 20 words" in style
+    assert "about 80% ASD-STE100 Simplified Technical\n  English" in style
+    assert "Use its main rules, not every rule" in style
+    assert "Write every text field in ASD-STE100" not in style
+    assert "at most\n  20 words" in style
     assert "one or two sentences" in style
     # The voter must still give the path and the line of its evidence.
     assert "Do not repeat the path" not in style

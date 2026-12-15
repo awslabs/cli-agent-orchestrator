@@ -207,8 +207,8 @@ It gives the key text first and folds the rest. The comment has these parts:
 When the review stopped at stage 1, the comment gives only the result, the
 risk level, the stage 1 decision and the folded details. The risk level then
 comes from the stage 1 reports, and the stage 1 decision names the policy.
-The agent profiles ask for ASD-STE100 Simplified Technical English and one or
-two short sentences in each text field. `review.json` keeps the full text.
+The agent profiles ask for about 80% ASD-STE100 Simplified Technical English
+and one or two short sentences in each text field. `review.json` keeps the full text.
 
 A hidden marker at the end holds only validated values, such as the run ID
 and the result. A later run finds the earlier review comments by this marker
