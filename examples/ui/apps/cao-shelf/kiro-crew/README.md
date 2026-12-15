@@ -264,7 +264,7 @@ wrong. `last_active` is the better clock. The expanded details table shows both.
 | Action | What it does | Confirmation and safety |
 |---|---|---|
 | **Ask** | Sends a message to the session's conductor, as an inbox message from the sender id `cao-shelf`. The page then says what CAO did with it, read back from the conductor's inbox: delivered, or **queued** because the conductor is busy (CAO delivers it when the conductor is idle), or failed, or accepted but not confirmed. The card shows the conductor `processing`, then `completed`; CAO keeps `completed` until the next input, and the session leaves Live once that is older than the warm threshold. | If the conductor changed since the page rendered, nothing is sent and you see "This session changed, reload". A session whose conductor was deleted has no one to ask: Ask is off (and the backend refuses it), so a helper is never asked as if it were the conductor. |
-| **Answer** | For a terminal that is waiting, shows the last lines of its prompt as plain text behind a "Show prompt" disclosure. You type an answer, or press a quick button when the App recognised the prompt. The answer goes to the terminal as typed input. The card quotes the last line of the prompt as the question (the shelf itself carries no question text). | The backend re-reads the terminal first. If it is no longer waiting, nothing is sent and you see "<name> is no longer waiting". Quick buttons exist only for a prompt shape the App recognises **on the provider it was recorded on** (today the `mock_cli` shape on `mock_cli`; other providers only after recordings, see Limits). Otherwise there is always a text box. Bidi, zero-width and C1 control characters are removed from prompt text before it is shown. |
+| **Answer** | For a terminal that is waiting, shows the last lines of its prompt as plain text behind a "Show prompt" disclosure. You type an answer, or press a quick button when the App recognised the prompt. The answer goes to the terminal as typed input. The card quotes the last line of the prompt as the question (the shelf itself carries no question text). | The backend re-reads the terminal first. If it is no longer waiting, nothing is sent and you see "<name> is no longer waiting". If it now asks something else, nothing is sent, the card shows the new prompt, and you answer again (see "The answer reaches the prompt you read" under Safety of the steering actions). If the prompt cannot be read, there is no Answer box, only "Read again": the shelf never sends an answer to a prompt you could not see. Quick buttons exist only for a prompt shape the App recognises **on the provider it was recorded on** (today the `mock_cli` shape on `mock_cli`; other providers only after recordings, see Limits). Otherwise, for a prompt the App can read, there is a text box. Bidi, zero-width and C1 control characters are removed from prompt text before it is shown. |
 | **Start session** | Opens a dialog: profile (listed from CAO), optional provider, working directory (required), optional first message, optional name. | Nothing is sent until you press Start. The dialog picks one idempotency key when it opens and sends it again if you press Start again after a failure, so a retry cannot launch a second session (CAO and the backend both treat a repeat of the same request as the first). A failure shows the error code and a fixed sentence naming the usual causes (name already used, directory missing, profile not installed); CAO's own text is not copied. |
 | **Stop...** and **Clean up stale (N)...** | Ends sessions in CAO. | See the next section. |
 
@@ -292,6 +292,29 @@ it cannot stop anything you did not see listed and tick:
 
 The backend log records one audit line per stop attempt with the session name, a terminal count and
 the outcome, and no text.
+
+**The answer reaches the prompt you read.** An answer can approve something, so it goes only to the
+prompt the card showed, and only once within 30 seconds. The prompt read carries a token: CAO's
+`status_generation` plus a hash of the whole output CAO returned (not only the lines shown).
+The answer sends it back. Just before typing, the backend reads the terminal and its whole output
+again, without the 10 s cache, under a lock per terminal, so two answers to one terminal through
+this backend never run at the same time. The lock and the record of answered prompts live in this
+backend only: an answer sent through another one (the Hermes plugin runs its own) or typed straight
+into CAO is not covered.
+
+* When the terminal now asks something else, asks the same text after new output, or has no
+  readable text, it sends nothing and answers `prompt_changed`. The card shows the new prompt.
+  A repaint of the same screen does not count as a change.
+* When that prompt was answered in the last 30 seconds (a double click, a second tab, or a send
+  that CAO may have typed before it failed), it sends nothing and answers `already_answered`.
+  After 30 seconds the same prompt can be answered again, in case the agent ignored the answer.
+* When the prompt has no readable text, the card offers no answer box, only "Read again".
+* Only the time between that read and CAO's `/input` call is not covered.
+* A provider that keeps changing its screen while it waits (for example a running timer) gets
+  `prompt_changed` on every answer. Answer such a prompt in the terminal.
+* A CAO that reports no `status_generation` (for example an event-inbox backend such as herdr) is
+  checked on the output alone. The same output asked again after 30 seconds can then be answered
+  again.
 
 ## Remote control
 
@@ -586,7 +609,7 @@ backend through Kiro Crew's proxy, and the backend calls CAO's REST API over loo
 
 * The backend **reads** `GET /sessions`, `GET /sessions/{name}`, `GET /terminals/{id}` (once per
   terminal, the first of each session too, for `caller_id`, then cached), conductors' inbox rows (for History), terminal output
-  (only when you open a prompt), `GET /agents/profiles` and `GET /health`.
+  (when you open a prompt, and once more, uncached, just before an answer is typed), `GET /agents/profiles` and `GET /health`.
 * It **writes** only when you act: an inbox message (Ask, followed by one read of that inbox to
   report its delivery status), `POST /terminals/{id}/input` (Answer),
   `POST /sessions` (Start) and `DELETE /sessions/cao-<name>` (Stop).
@@ -647,7 +670,8 @@ These are design rules, each backed by a test:
 * Logs hold timestamps, endpoint, status, durations, counts and error codes; session names appear
   only in stop audit lines. Bodies never do.
 * The prompt tail is fetched when you open it, kept in memory for 10 seconds, and never logged or
-  saved.
+  saved. Before each answer the whole output is read once more, uncached, only to check that the
+  prompt is still the one you read; it is not kept or logged either.
 * Inbox row bodies are passed to the page when you ask for them and are not stored.
 * `data/` holds `config.json` and, if `persist_history` is on, `ledger.json`: closed-helper
   ids, row counts and times, **no text**, with the CAO address it was written for in its header.
@@ -678,6 +702,8 @@ backend" message come from Kiro Crew, not from this App.
 | A banner or inline error with a CAO reason | `cao_error` | CAO answered some other 4xx or 5xx (the status is in the error detail). |
 | "Cannot reach CAO" right after changing the address | `forbidden_host` | `cao_url` must be `http://` and loopback. |
 | "<name> is no longer waiting" | `not_waiting` | The terminal left `waiting_user_answer` between your click and the send. Nothing was sent. |
+| "<name> asks something new" | `prompt_changed` | The terminal is waiting on another prompt than the one you answered, or its prompt has no readable text. Nothing was sent. Read the new prompt and answer again. |
+| "<name> was answered moments ago" | `already_answered` | That prompt was answered in the last 30 seconds. Nothing was sent. If the agent ignored the answer, answer again after 30 seconds. |
 | "This session changed, reload" | `conflict_changed` | The conductor or terminals changed since the page rendered. Nothing was sent. Reload. |
 | Stop list refused as expired | `plan_expired` | The list is older than 5 minutes or was already used. Open the dialog again. |
 | Session or terminal "not found" | `not_found` | It was removed in CAO meanwhile. Wait one refresh. |
