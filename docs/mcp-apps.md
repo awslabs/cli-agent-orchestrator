@@ -41,11 +41,58 @@ Goose) can't be captured headlessly, so this harness is a faithful stand-in.
 
 ## Enabling
 
+If you run CAO from a checkout, [build the views](#building-the-frontend) first.
+Install CAO so the host can launch `cao-mcp-server` without your interactive
+shell's configuration (see [Install CAO](../README.md#install-cao)).
+
+Start the API server in its own terminal and leave it running:
+
 ```bash
 export CAO_MCP_APPS_ENABLED=true   # default: false
 uv run cao-server                  # FastAPI + /events on :9889
-uv run cao-mcp-server              # registers the MCP App tools/resources
 ```
+
+The MCP server is a separate stdio process. Your MCP host starts it when it
+connects, so do not also run `uv run cao-mcp-server` in a second terminal.
+
+### Connect an MCP host
+
+Add this entry to the host's configuration. The example uses the
+`mcpServers` JSON shape accepted by desktop hosts that launch local stdio
+servers.
+
+```json
+{
+  "mcpServers": {
+    "cao": {
+      "command": "/absolute/path/to/cao-mcp-server",
+      "env": {
+        "CAO_MCP_APPS_ENABLED": "true"
+      }
+    }
+  }
+}
+```
+
+Replace `command` with the absolute path to the installed executable; for
+example, run `command -v cao-mcp-server` in your shell to locate it. Do not
+rely on that shell's `PATH` or environment reaching the host. Other hosts may
+use a different key, such as `servers`, or their own UI for adding a local
+stdio server. Use the same executable and environment variable there, then
+restart or reconnect the host.
+
+Both processes need the setting: the `env` entry enables the MCP tools and
+resources for the host-launched process, while `cao-server` needs the variable
+for its event endpoints. Exporting it in the API server's terminal does not
+configure a host launched from the desktop.
+
+Once connected, the host should show `render_dashboard`, `render_agent_view`
+and `render_graph_view` beside CAO's other tools, plus the `ui://cao/*`
+resources listed under [Surfaces](#surfaces). Calling `render_dashboard` with
+`cao-server` running returns a fleet snapshot, including when there are no
+sessions. If the host only shows CAO's other tools and no `ui://cao/` resources,
+check the host's MCP server log and confirm that its child process received
+`CAO_MCP_APPS_ENABLED=true`.
 
 The surface is packaged as the built-in **`mcp_apps` event plugin** (discovered via the
 `cao.plugins` entry-point group). On MCP server startup the event plugin's

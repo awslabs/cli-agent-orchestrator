@@ -5,11 +5,17 @@ driving it. Full reference: [`docs/mcp-apps.md`](../../../docs/mcp-apps.md).
 
 ## 1. Start CAO with the surface enabled
 
+Start the API server in its own terminal and leave it running:
+
 ```bash
 export CAO_MCP_APPS_ENABLED=true
 uv run cao-server        # FastAPI + SSE /events on http://127.0.0.1:9889
-uv run cao-mcp-server    # registers the MCP App tools/resources/widget
 ```
+
+Your MCP host launches `cao-mcp-server` over stdio. See
+[Connect an MCP host](../../../docs/mcp-apps.md#connect-an-mcp-host) for the
+host configuration. The setting must also be in that server entry's `env`;
+the export above only configures the API server.
 
 ## 2. Confirm the surface is live
 
@@ -26,11 +32,12 @@ curl -s "http://127.0.0.1:9889/events/history?limit=20"
 
 ## 3. Use it from an MCP App host
 
-Point an MCP App-capable host (Claude / Claude Desktop, ChatGPT, VS Code GitHub
-Copilot, Microsoft 365 Copilot, Goose, Postman, MCPJam, Archestra.AI — see the
-[client matrix](https://modelcontextprotocol.io/extensions/client-matrix))
-at `cao-mcp-server`. The host discovers the `io.modelcontextprotocol/ui`
-capability during `initialize` and offers the views:
+Configure an MCP App-capable host (Claude / Claude Desktop, ChatGPT, VS Code
+GitHub Copilot, Microsoft 365 Copilot, Goose, Postman, MCPJam, Archestra.AI —
+see the [client matrix](https://modelcontextprotocol.io/extensions/client-matrix))
+as described in [Connect an MCP host](../../../docs/mcp-apps.md#connect-an-mcp-host).
+The host discovers the `io.modelcontextprotocol/ui` capability during
+`initialize` and offers the views:
 
 - **Dashboard** (`ui://cao/dashboard`) — call `render_dashboard` to see sessions,
   terminals, and provider status, then act on the fleet.
