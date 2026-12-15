@@ -3084,8 +3084,9 @@ class TestClaudeCodeBackgroundTaskNotCompleted:
         assert self._p().get_status_from_screen(screen) == TerminalStatus.PROCESSING
 
     def test_screen_finished_frame_is_completed(self):
-        """The finished repaint no longer shows the wait line — composited
-        screens carry only live content, so COMPLETED resumes normally."""
+        """A finished repaint without the wait line reads COMPLETED. A wait
+        line that stays on screen above the reply is covered by
+        TestScreenStaleBackgroundWaitLine."""
         screen = [
             "● All 12 acceptance criteria pass — artifact link below.",
             "✻ Baked for 7m 48s",
@@ -3178,6 +3179,130 @@ class TestBackgroundWaitReviewHardening:
             + "\n  ⏵⏵ bypass permissions on\n"
         )
         assert self._p().get_status(output) == TerminalStatus.COMPLETED
+
+
+class TestScreenStaleBackgroundWaitLine:
+    """A wait line that stays in the transcript must not pin PROCESSING.
+
+    Claude Code 2.1.347 keeps "✻ Waiting for 1 background agent to finish" in
+    the transcript after the background agent finishes. The finished agent, the
+    reply and a new end-of-turn summary render below it, and the wait line stays
+    in the bottom 25 rows until enough output pushes it off. Observed live: a
+    supervisor started a background Agent, the agent finished, the supervisor
+    replied, and the screen path read PROCESSING for about an hour while inbox
+    messages to it sat queued. The raw path already ignores a wait line with a
+    response or summary below it (GH #392 recency guard); the screen path must
+    do the same. Frames are 185-column pyte rows from a 41-row pane.
+    """
+
+    COLS = 185
+    ROWS = 41
+
+    def _p(self):
+        return ClaudeCodeProvider("test123", "test-session", "window-0")
+
+    def _frame(self, conversation: list[str], footer: str) -> list[str]:
+        rule = "─" * self.COLS
+        rows = conversation + ["", rule, "❯ ", rule, footer]
+        rows = [""] * (self.ROWS - len(rows)) + rows
+        return [row.ljust(self.COLS) for row in rows]
+
+    def _launched(self, *names: str) -> list[str]:
+        rows = ["  earlier history line"] * 6 + [""]
+        for name in names:
+            rows += [f'● Agent "{name}" launched', ""]
+        return rows
+
+    def test_wait_line_with_reply_and_summary_below_is_completed(self):
+        """The stale frame from the report: wait line, then the agent's
+        finished line, the reply and a completion summary below it."""
+        conversation = self._launched("Review the deploy step") + [
+            "● The review is running in the background; I will report back when it finishes.",
+            "",
+            "✻ Waiting for 1 background agent to finish",
+            "",
+            '● Agent "Review the deploy step" finished · 1m 33s',
+            "",
+            "● The review came back clean: the deploy step is idempotent and the rollback path was",
+            "  exercised. Nothing else is pending on my side.",
+            "",
+            "✻ Sautéed for 1m 55s · done 3:52 PM",
+            " " * (self.COLS - 40) + "✔ Update installed · /restart to apply",
+        ]
+        screen = self._frame(
+            conversation,
+            "  ⏵⏵ bypass permissions on (shift+tab to cycle) · ← 4 agents",
+        )
+        assert self._p().get_status_from_screen(screen) == TerminalStatus.COMPLETED
+        assert self._p().get_status("\n".join(screen)) == TerminalStatus.COMPLETED
+
+    def test_live_wait_line_below_reply_is_processing(self):
+        conversation = self._launched("Review the deploy step") + [
+            "● The review is running in the background; I will report back when it finishes.",
+            "",
+            "✻ Waiting for 1 background agent to finish",
+        ]
+        screen = self._frame(
+            conversation,
+            "  ⏵⏵ bypass permissions on (shift+tab to cycle) · ← 1 agent",
+        )
+        assert self._p().get_status_from_screen(screen) == TerminalStatus.PROCESSING
+        assert self._p().get_status("\n".join(screen)) == TerminalStatus.PROCESSING
+
+    def test_one_of_two_agents_finished_still_waiting_is_processing(self):
+        """Agent A finished and got a reply, but the newest wait line (for
+        agent B) has nothing below it: still PROCESSING. Only rows below the
+        LAST wait line count."""
+        conversation = self._launched("Review A", "Review B") + [
+            "● Both reviews are running in the background.",
+            "",
+            "✻ Waiting for 2 background agents to finish",
+            "",
+            '● Agent "Review A" finished · 1m 2s',
+            "",
+            "● Review A came back clean. Still waiting on Review B.",
+            "",
+            "✻ Waiting for 1 background agent to finish",
+        ]
+        screen = self._frame(
+            conversation,
+            "  ⏵⏵ bypass permissions on (shift+tab to cycle) · ← 1 agent",
+        )
+        assert self._p().get_status_from_screen(screen) == TerminalStatus.PROCESSING
+        assert self._p().get_status("\n".join(screen)) == TerminalStatus.PROCESSING
+
+    def test_both_agents_finished_is_completed(self):
+        conversation = self._launched("Review A", "Review B") + [
+            "✻ Waiting for 2 background agents to finish",
+            "",
+            '● Agent "Review A" finished · 1m 2s',
+            "",
+            "● Review A came back clean. Still waiting on Review B.",
+            "",
+            "✻ Waiting for 1 background agent to finish",
+            "",
+            '● Agent "Review B" finished · 2m 10s',
+            "",
+            "● Both reviews came back clean.",
+            "",
+            "✻ Worked for 9s · done 4:05 PM",
+        ]
+        screen = self._frame(
+            conversation,
+            "  ⏵⏵ bypass permissions on (shift+tab to cycle)",
+        )
+        assert self._p().get_status_from_screen(screen) == TerminalStatus.COMPLETED
+
+    def test_effort_footer_below_box_does_not_clear_live_wait_line(self):
+        """The own-line effort footer "● high · /effort" renders below the
+        box, after the wait line; it is not a response and must not clear it."""
+        conversation = self._launched("Review the deploy step") + [
+            "● The review is running in the background.",
+            "",
+            "✻ Waiting for 1 background agent to finish",
+        ]
+        screen = self._frame(conversation, "● high · /effort")
+        assert self._p().get_status_from_screen(screen) == TerminalStatus.PROCESSING
 
 
 class TestWaitUntilInputReady:

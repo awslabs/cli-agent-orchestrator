@@ -1902,12 +1902,29 @@ class ClaudeCodeProvider(BaseProvider):
         # read COMPLETED. Checked AFTER the Ink selection footer on purpose: a
         # permission prompt co-rendering with a wait line must surface as
         # WAITING_USER_ANSWER (a security gate the user has to answer), never
-        # be masked as "working" — mirrors the raw path's precedence. The
-        # composited screen shows only LIVE content — the line disappears on
-        # the finished repaint — so presence in the bottom region is a safe
-        # PROCESSING signal (no staleness risk, unlike the raw buffer path).
-        if any(BACKGROUND_WAIT_PATTERN.search(ln) for ln in bottom):
-            return TerminalStatus.PROCESSING
+        # be masked as "working" — mirrors the raw path's precedence.
+        #
+        # The wait line is NOT always cleared on the finished repaint: Claude
+        # Code 2.1.347 leaves "✻ Waiting for 1 background agent to finish" in
+        # the transcript, then prints the finished agent, the reply and a new
+        # end-of-turn summary below it. So, like the raw path's recency guard,
+        # honour only the LAST wait line in the bottom region, and only while
+        # no response row (⏺/●) or end-of-turn summary sits below it. Rows
+        # below the input box (footer, own-line effort footer) are not
+        # conversation and are not checked. With several background agents, a
+        # "● Agent … finished" row above a newer wait line leaves it live.
+        bottom_start = len(rows) - len(bottom)
+        wait_idx = [
+            bottom_start + i for i, ln in enumerate(bottom) if BACKGROUND_WAIT_PATTERN.search(ln)
+        ]
+        if wait_idx:
+            last_wait = wait_idx[-1]
+            end = box_top if box_top is not None and box_top > last_wait else len(rows)
+            if not any(
+                EXTRACTION_RESPONSE_PATTERN.match(ln) or NEW_TUI_BOX_SUMMARY_PATTERN.match(ln)
+                for ln in rows[last_wait + 1 : end]
+            ):
+                return TerminalStatus.PROCESSING
 
         if box_top is not None:
             # No spinner is drawn while text streams; see NEW_TUI_BOX_SUMMARY_PATTERN.
