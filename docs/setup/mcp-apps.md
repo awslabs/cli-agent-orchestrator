@@ -21,9 +21,11 @@ Use the [MCP Apps](../mcp-apps.md), [control planes](../control-planes.md) and
 - The render tools can be listed while their HTML bundles are missing. A host
   without SEP-1865 UI support can return tool JSON without rendering the view.
 - `uvx` pointed at Git `main` may run a newer operations client than your API server.
-- A successful AG-UI ambient stream says nothing about whether the run-plane SDK
-  is installed. A browser can also reject a successful HTTP response if the
-  origin's scheme, host or port differs from the allowlist.
+- Both the default AG-UI ambient stream and the run plane need the `agui`
+  extra in the server's Python. The flag alone can leave the ambient stream
+  returning HTTP 500 and the run plane returning HTTP 501.
+- A browser can reject a successful HTTP response if the origin's scheme,
+  host or port differs from the allowlist.
 
 ## Before you start
 
@@ -67,9 +69,9 @@ passing environment variables. Use its current documentation.
 4. Check or build the frontend bundles.
 5. Have the user configure host authentication if needed.
 6. Register both stdio servers with the host.
-7. Restart, reconnect and check both streams and CORS.
-8. Install the run-plane extra if needed and verify its receipt.
-9. Smoke test the host views and the AG-UI run plane.
+7. Restart, reconnect and check the MCP Apps stream and CORS.
+8. Install the AG-UI extra if needed and verify its receipt.
+9. Smoke test the host views and both AG-UI endpoints.
 10. Undo, if needed.
 
 ## 1. Back up the settings and record the original setup
@@ -106,7 +108,8 @@ curl -sS --max-time 5 "$BASE/health"
 
 On a fresh, unauthenticated setup with both surfaces off, check the two routes.
 On an enabled installation, record the current state using the stream checks
-in step 7 and keep the enablement settings in your Undo baseline.
+in steps 7 and 9 and keep the enablement settings in your Undo baseline. Record
+any missing SDK before changing the install in step 8.
 
 ```bash
 curl -sS --max-time 5 -w '\n%{http_code}\n' "$BASE/events"
@@ -244,7 +247,7 @@ python3 -m json.tool '<host config path>' >/dev/null
 **What you should see** is exit 0 and no output. The reconnect check below
 confirms actual tool discovery.
 
-## 7. Restart, reconnect and check both streams and CORS
+## 7. Restart, reconnect and check the MCP Apps stream and CORS
 
 Set `CAO_AGUI_ENABLED` to `true` in the API server's launch environment.
 MCP Apps also enables AG-UI. To use AG-UI by itself, keep `apps.enabled` off
@@ -262,7 +265,6 @@ On trusted loopback with auth off, run:
 events_status=$(curl -s -N --max-time 2 -o /dev/null -w '%{http_code}' "$BASE/events") || [ "$?" -eq 28 ]
 printf '%s\n' "$events_status"
 test "$events_status" = 200
-curl -sS -N --max-time 5 "$BASE/agui/v1/stream?maxSeconds=1"
 ```
 
 Set `BROWSER_ORIGIN` to the agreed origin and `OTHER_ORIGIN` to a value with
@@ -277,16 +279,15 @@ for origin in "$OTHER_ORIGIN" "$BROWSER_ORIGIN"; do
 done
 ```
 
-**What you should see** is `server answers` from the restart check,
-`200` from `/events` (curl exit 28 is normal for this bounded open stream),
-and a first AG-UI `data:` frame whose JSON `type` is `RUN_STARTED`. The
-mismatched preflight returns HTTP 400 without `access-control-allow-origin`.
+**What you should see** is `server answers` from the restart check and
+`200` from `/events` (curl exit 28 is normal for this bounded open stream).
+The mismatched preflight returns HTTP 400 without `access-control-allow-origin`.
 The matched one returns HTTP 200 and `access-control-allow-origin` equal to
 `BROWSER_ORIGIN`. The MCP host lists `render_dashboard`, `render_agent_view`
 and `render_graph_view` for the `cao` child and `list_sessions` for
 `cao-ops-mcp`. If you enabled only AG-UI, `/events` still returns 404.
 
-## 8. Install the run-plane extra if needed
+## 8. Install the AG-UI extra if needed
 
 Use the following read-only input. The empty message list and absence of
 `resume` let the run plane return a snapshot without launching a provider or
@@ -327,7 +328,14 @@ with the user's OK and recheck the live interpreter.
 from the interpreter check. An already working run plane needs no reinstall.
 Repeat the receipt and run-plane checks after updating CAO.
 
-## 9. Smoke test the host and the AG-UI run plane
+## 9. Smoke test the host and both AG-UI endpoints
+
+On trusted loopback with auth off, check that the ambient stream sends its
+first event. With auth on, the user runs the equivalent check from step 5.
+
+```bash
+curl -sS -N --max-time 5 "$BASE/agui/v1/stream?maxSeconds=1"
+```
 
 Repeat the POST in step 8. In the host, call `render_dashboard` with `{}`
 and confirm the rendered dashboard shows the same fleet as the operations
@@ -336,7 +344,8 @@ and confirm the rendered dashboard shows the same fleet as the operations
 store can produce an empty graph. Keep any live fleet or graph data in the
 user's approved host.
 
-**What you should see** is `200` and the AG-UI frame types `RUN_STARTED`,
+**What you should see** is a first ambient `data:` frame whose JSON `type`
+is `RUN_STARTED`. The POST prints `200` and the frame types `RUN_STARTED`,
 `STATE_SNAPSHOT` and `RUN_FINISHED` in order for the no-prompt run. Verify
 that `RUN_STARTED` and `RUN_FINISHED` both carry the submitted `threadId` and
 `runId`. In the host, expect a rendered `ui://cao/dashboard`, a successful
@@ -370,6 +379,7 @@ tool receipt and the original HTTP 501 on the run plane.
 | Tools return JSON without a view | Host lacks SEP-1865 UI support or the resource failed to load | Check host capability and the child's resource directory. |
 | The view opens but its live stream is blocked on a custom port | The app's CSP allows only localhost or 127.0.0.1 on port 9889 | See the [MCP Apps endpoint descriptor](../mcp-apps.md#mcp-tools-mcp_serverapp_toolspy). |
 | `AG-UI surface disabled` | Neither enablement path is active | Check step 7 in the API server launcher and restart. |
+| HTTP 500 with `Internal Server Error` on the ambient stream and `ModuleNotFoundError: No module named 'ag_ui'` in the server log | The default stream's encoder is missing | Follow step 8, then repeat step 9. |
 | HTTP 501 on the run plane | The server Python lacks the SDK | Follow step 8. |
 | Browser CORS failure despite an HTTP response | Origin mismatch | Re-run the matching and mismatched preflights in step 7. |
 
