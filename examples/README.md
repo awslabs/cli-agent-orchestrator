@@ -45,6 +45,7 @@ start with **basics**, end with **showcases**.
 - [`deed-page-publisher/`](integrations/deed-page-publisher/README.md): publish a web page
 - [`fxmacrodata-macro/`](integrations/fxmacrodata-macro/README.md): macro-economic release analysis
 - [`serply-research/`](integrations/serply-research/README.md): research with Scholar and News
+- [`firecrawl-research/`](integrations/firecrawl-research/README.md): research with the web and Firecrawl Alexandria
 - [`obsidian-vault-demo/`](integrations/obsidian-vault-demo/README.md): an Obsidian vault as memory
 - [`plugins/`](integrations/plugins/README.md): server event plugins (Discord)
 - [`agent-plugins/`](integrations/agent-plugins/README.md): agent plugin install, bench and dog-food

@@ -11,6 +11,7 @@ CAO working with an outside service, an MCP server or a plugin.
 | [`deed-page-publisher/`](deed-page-publisher/README.md) | An agent that publishes a web page with deed.page | Nothing extra |
 | [`fxmacrodata-macro/`](fxmacrodata-macro/README.md) | An analyst that reads macro-economic releases | Optional API key |
 | [`serply-research/`](serply-research/README.md) | A researcher that cites Scholar and News results | Serply API key |
+| [`firecrawl-research/`](firecrawl-research/README.md) | A researcher that cites web pages and Firecrawl Alexandria data | Firecrawl API key |
 | [`obsidian-vault-demo/`](obsidian-vault-demo/README.md) | An Obsidian vault as a memory source, in a scratch home | Nothing extra |
 | [`plugins/`](plugins/README.md) | Server-side event plugins, such as forwarding messages to Discord | Discord webhook |
 | [`agent-plugins/`](agent-plugins/README.md) | Install agent plugins, with a benchmark and a dog-food run | `claude`, `kiro-cli` |
