@@ -374,8 +374,17 @@ launch settings from step 1, including its metric interval. If you added
 added extra, using the same receipt route. Recheck the receipt, then start the
 test instance with `start_otel_test_server` and run the
 [shared health check](snippets.md#restart-the-server-and-wait-for-health).
-After it answers, run `stop_otel_test_server` and `tmux kill-server` in that
-private shell. Exit the shell and remove only the test directory from step 1.
+After it answers, run `stop_otel_test_server` in the private shell. Use the
+test directory recorded in step 1 to stop tmux. If the test socket is absent,
+tmux cleanup is already complete.
+
+```bash
+if [ -n "${OTEL_TEST_DIR:-}" ] && [ -S "$OTEL_TEST_DIR/tmux/tmux-$(id -u)/default" ]; then
+  tmux -S "$OTEL_TEST_DIR/tmux/tmux-$(id -u)/default" kill-server
+fi
+```
+
+Exit the private shell and remove only the test directory from step 1.
 
 > **User step.** In the foreground Collector terminal press Ctrl-C. Remove
 > only the `otel-config.yaml` you created in step 5, if you no longer need it.
