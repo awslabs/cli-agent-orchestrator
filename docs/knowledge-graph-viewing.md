@@ -384,18 +384,16 @@ Steps:
 
 ```bash
 # 1. Build the view bundles (emits graph.html into apps_static/)
-cd cao_mcp_apps && npm ci && npm run build:all
+(cd cao_mcp_apps && npm ci && npm run build:all)
 
-# 2. Enable the surface and run both servers
+# 2. Leave the API server running in this terminal
 export CAO_MCP_APPS_ENABLED=true
 uv run cao-server        # FastAPI + /events on :9889
-uv run cao-mcp-server    # registers render_graph_view + ui://cao/graph
 ```
 
-Then, from an MCP-Apps-capable host connected to `cao-mcp-server`, ask in
-**Agent-mode chat** to render the graph — the host renders the `ui://cao/graph`
-view. See [`mcp-apps.md`](mcp-apps.md#enabling) for the full enable-and-drive
-flow.
+[Configure the host](mcp-apps.md#connect-an-mcp-host) to launch `cao-mcp-server`
+over stdio with `CAO_MCP_APPS_ENABLED=true` in its environment. In **Agent-mode
+chat**, ask the host to call `render_graph_view` to display `ui://cao/graph`.
 
 > **Caveat — not every host renders the canvas.** Enterprise/managed hosts and
 > some third-party builds (e.g. Claude "cowork"-style deployments) may **not**
