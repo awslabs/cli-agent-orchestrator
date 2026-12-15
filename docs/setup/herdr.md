@@ -278,8 +278,8 @@ check_herdr_name "$APP_SESSION"
 
 For a fresh backend, check the chosen path with `check_free_herdr_socket`
 and check service definitions for the name, including inactive units or jobs.
-Choose another name if either is taken. For an agreed dedicated service or
-desktop-owned core, confirm its exact name and recorded PID with its owner.
+Choose another name if either is taken. Existing dedicated services use the
+owner handoff in step 5.
 
 Set TUI auto-start to false so the agreed Herdr process owns the launch.
 
@@ -305,8 +305,7 @@ check_herdr_name "$APP_SESSION" &&
 
 A startup `--terminal` option overrides `CAO_TERMINAL_BACKEND`, which
 overrides `terminal.backend`. Likewise `CAO_HERDR_SESSION` and
-`CAO_HERDR_APP_SESSION` override their settings. Align any override in the
-actual server startup with the choice above. [Terminal settings](../configuration.md#terminal-backend-terminal)
+`CAO_HERDR_APP_SESSION` override their settings. [Terminal settings](../configuration.md#terminal-backend-terminal)
 
 **What you should see** is the chosen backend and session name in JSON.
 A fresh backend also prints `No existing socket at <path>`.
@@ -329,10 +328,13 @@ Show the user the exact start/stop plan from step 2, including
 any edits, PATH, overrides and DEBUG logging. After consent, run
 `check_free_cao_port` again immediately before starting CAO.
 
-> **User step.** If the plan changes a managed CAO or Herdr service, make
-> those edits in the approved launcher and confirm them. Supply the service's
-> recorded PID at launch. For a pre-provisioned or desktop-owned backend,
-> supply its recorded PID and keep that process outside this guide's stop plan.
+> **User step.** Make any approved managed-service edits in its launcher.
+> Before starting CAO, confirm the actual launcher's effective CAO home,
+> Herdr session and config or runtime directory against the dedicated shell's
+> settings and recorded socket path. For the TUI, confirm effective auto-start
+> is `false`. Report only match or mismatch. Stop if any check is inconclusive
+> or differs. Supply the recorded PID for a managed CAO launch or existing
+> dedicated backend. Keep an existing backend outside the stop plan.
 
 For a fresh backend, launch the matching foreground command as a child in
 the owner shell with the verified binary on PATH. Check the pinned core
@@ -357,9 +359,6 @@ Before starting CAO, require the exact Unix socket listener to match the
 captured child PID or the owner's recorded PID. Verify with `ss -xlpn` on
 Linux or `lsof -nP -U` on macOS and record its start time using
 `ps -o lstart= -p <pid>`. Stop if the listener is absent or unowned.
-For the TUI, verify `terminal.herdr_auto_start` is effectively `false` in
-the server's startup environment. Have the service owner correct any
-override as part of the user step above.
 
 Start the dedicated CAO process with the agreed home, port and backend.
 Set `CAO_SERVER_PID` from the approved launch, such as the background
@@ -370,24 +369,31 @@ the process identity, stop and ask.
 
 ```bash
 verify_cao_listener() {
-  local current listener
-  if [ -z "${CAO_SERVER_PID:-}" ] || [ -z "${CAO_SERVER_START:-}" ] ||
-     ! current="$(LC_ALL=C ps -o lstart= -p "$CAO_SERVER_PID")" ||
-     [ "$current" != "$CAO_SERVER_START" ] ||
-     ! listener="$(lsof -nP -iTCP:"${CAO_API_PORT:?set the dedicated port}" -sTCP:LISTEN -t 2>&1)" ||
-     [ "$listener" != "$CAO_SERVER_PID" ]; then
-    printf '%s\n' 'Stop: the dedicated port does not match the approved CAO PID and start time.'
-    return 1
-  fi
+  local current state listener status deadline=$((SECONDS + ${1:-0}))
+  while [ -n "${CAO_SERVER_PID:-}" ] && [ -n "${CAO_SERVER_START:-}" ] &&
+        current="$(LC_ALL=C ps -o lstart= -p "$CAO_SERVER_PID")" &&
+        [ "$current" = "$CAO_SERVER_START" ] &&
+        state="$(ps -o state= -p "$CAO_SERVER_PID")" && [[ "$state" != *Z* ]]; do
+    status=0
+    listener="$(lsof -nP -iTCP:"${CAO_API_PORT:?set the dedicated port}" -sTCP:LISTEN -t 2>&1; status=$?; printf x; exit "$status")" || status=$?
+    [ "$status:$listener" = "0:$CAO_SERVER_PID"$'\n'x ] && return 0
+    [ "$status:$listener" = 1:x ] && [ "$SECONDS" -lt "$deadline" ] || break
+    sleep 1
+  done
+  printf '%s\n' 'Stop: the dedicated port does not match the approved CAO PID and start time.'
+  return 1
 }
-verify_cao_listener
+verify_cao_listener 10
 ```
 
-Once the PID check passes, follow
-[Restart the server and wait for /health](snippets.md#restart-the-server-and-wait-for-health)
-and [Find the server's Python](snippets.md#find-the-servers-python) using
-normal discovery. Confirm the CLI paths match and keep raw process arguments
-operator-local. Keep the setup agent's MCP connection on its original server.
+The startup call waits up to about 10 seconds on an empty port. Later calls
+check once. After the match, use only the linked
+[health-check block](snippets.md#restart-the-server-and-wait-for-health),
+substitute the recorded `CAO_SERVER_PID` for the listener lookup in
+[Python discovery](snippets.md#find-the-servers-python), and reuse the helper
+and launch record for Step 7, including both panes, and Undo.
+Keep raw process arguments operator-local and the setup agent's MCP
+connection on its original server.
 
 ```bash
 curl -fsS "http://127.0.0.1:$CAO_API_PORT/health" |
@@ -490,8 +496,8 @@ if it is absent. Use your prepared provider and profile. Review the provider
 and profile with the user before passing `--auto-approve`. For a provider
 with a launch confirmation gate, follow the
 [launch preview](install.md#9-launch-with-an-explicit---provider). Run from the
-agreed working directory. Before launching, confirm that the dedicated server
-can resolve both profiles. These requests print status codes only.
+agreed working directory. Verify the listener before checking profile status
+codes and again before launch. If it fails, stop and ask for a new launch record.
 
 ```bash
 SMOKE_SESSION='cao-<unused name>'
@@ -499,7 +505,8 @@ PROFILE='<prepared agent profile>'
 WORKER_PROFILE='<prepared worker profile>'
 PROVIDER='<prepared provider>'
 API="http://127.0.0.1:${CAO_API_PORT:?set the dedicated CAO port first}"
-curl -fsS -o /dev/null -w '%{http_code}\n' "$API/agents/profiles/$PROFILE" &&
+verify_cao_listener &&
+  curl -fsS -o /dev/null -w '%{http_code}\n' "$API/agents/profiles/$PROFILE" &&
   curl -fsS -o /dev/null -w '%{http_code}\n' "$API/agents/profiles/$WORKER_PROFILE"
 ```
 
@@ -511,7 +518,8 @@ use its authorized API client for the same requests and keep credentials
 out of the guide's commands and report.
 
 ```bash
-cao launch --agents "$PROFILE" --provider "$PROVIDER" --headless --auto-approve --session-name "$SMOKE_SESSION" &&
+verify_cao_listener &&
+  cao launch --agents "$PROFILE" --provider "$PROVIDER" --headless --auto-approve --session-name "$SMOKE_SESSION" &&
   cao session list
 ```
 
@@ -530,8 +538,7 @@ to obtain `conductor.id`. Open that conductor with
 also supports `HC_SESSION="$APP_SESSION" hc attach '<terminal address from hc ls>'`.
 
 Run the following in the conductor pane before creating the worker. Fill in
-the smoke session and port from the plan. Bring the step 5 listener function
-and recorded PID/start time into both panes. Set `EXPECTED_ID` to the verified
+the smoke session and port from the plan. Set `EXPECTED_ID` to the verified
 conductor or worker ID and check it against the pane's inherited identity.
 
 ```bash
