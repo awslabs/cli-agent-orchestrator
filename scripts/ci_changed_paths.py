@@ -56,7 +56,15 @@ FILTERS = {
         "examples/ui/apps/cao-shelf/hermes/desktop/**",
         "examples/ui/apps/cao-shelf/hermes/tests/page/**",
     ),
-    "cao_shelf": ("examples/ui/apps/cao-shelf/**",),
+    # The cao-shelf-apps job also reads the cao-ops-mcp tools (the manifest's disabledTools
+    # check), the Python dependencies and the mypy settings.
+    "cao_shelf": (
+        "examples/ui/apps/cao-shelf/**",
+        "src/cli_agent_orchestrator/ops_mcp_server/**",
+        "pyproject.toml",
+        "uv.lock",
+        "mypy.ini",
+    ),
 }
 
 for name in FILTERS:

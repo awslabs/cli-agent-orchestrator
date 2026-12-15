@@ -24,6 +24,8 @@ PY ?= python3
 PYTEST ?= $(PY) -m pytest -p no:cacheprovider
 # the repository's pytest addopts (coverage on src/) do not apply to this folder when run alone
 PYTEST_FLAGS ?= -o addopts= -q
+# the same backend coverage floor as the cao-shelf-apps CI job
+COV_FLAGS ?= --cov=backend/cao_shelf --cov-branch --cov-report=term --cov-fail-under=91
 PW_PY ?= $(PY)
 RIG := e2e/rig
 
@@ -40,7 +42,7 @@ check-backend:
 	cd $(HERE) && $(PY) -m black --check -l 100 backend tests
 	cd $(HERE) && $(PY) -m isort --check-only --profile black -l 100 backend tests
 	@if $(PY) -c "import mypy" 2>/dev/null; then cd $(HERE) && $(PY) -m mypy --strict backend; else echo "check-backend: mypy not installed, skipped"; fi
-	cd $(HERE) && $(PYTEST) $(PYTEST_FLAGS) tests
+	cd $(HERE) && $(PYTEST) $(PYTEST_FLAGS) $(COV_FLAGS) tests
 
 check-ui:
 	cd $(HERE)ui && npm run check

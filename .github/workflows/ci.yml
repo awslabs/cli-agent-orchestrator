@@ -142,10 +142,9 @@ jobs:
           fi
           # CI intentionally includes integration-marked tests except for the Kiro
           # provider test, which requires an authenticated external CLI.
-          # examples/ui/apps/cao-shelf/hermes/tests also exercises the shared cao_shelf
-          # backend (examples/ui/apps/cao-shelf/kiro-crew/backend) through the Hermes routes.
+          # The CAO Shelf apps' tests (examples/ui/apps/cao-shelf/) run once, in the
+          # cao-shelf-apps job, with their own coverage floors.
           uv run pytest test/ examples/basics/workflow/tests/ examples/basics/skills/tests/ examples/deploy/ec2/tests/ \
-            examples/ui/apps/cao-shelf/hermes/tests/ \
             --ignore=test/providers/test_kiro_cli_integration.py \
             --ignore=test/e2e \
             -m "not e2e" \
@@ -364,12 +363,13 @@ jobs:
   # The CAO Shelf apps: the shared cao_shelf backend, the Kiro Crew page and installer, and the
   # Hermes plugin routes. Each suite has its own coverage floor, about two points under what it
   # measures today; `-o addopts=` drops the repo-wide `--cov=src`, so the figures are the app's own.
+  # 30 minutes, with 20 for `uv sync`: one sync took 15.5 min on 2026-11-17 (see cao-mcp-apps).
   cao-shelf-apps:
     needs: changed-paths
     if: ${{ needs.changed-paths.outputs.cao_shelf == 'true' }}
     name: CAO Shelf apps
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
     permissions:
       contents: read
     env:
@@ -390,7 +390,19 @@ jobs:
         run: uv python install 3.12
 
       - name: Install dependencies
+        timeout-minutes: 20
         run: uv sync --locked --all-extras --dev
+
+      # The page dependencies come first: the rig's dev-server test builds with ui/node_modules.
+      - name: Set up Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "22"
+
+      - name: Install page dependencies (exact pins, install scripts off)
+        timeout-minutes: 10
+        run: npm ci --ignore-scripts --no-audit --no-fund
+        working-directory: examples/ui/apps/cao-shelf/kiro-crew/ui
 
       # The repo-wide Code Quality job runs ruff over examples/, but black and isort only over
       # listed folders; these use the Kiro Crew Makefile's settings.
@@ -417,10 +429,13 @@ jobs:
         run: uv run --project ../../../../.. mypy --strict backend
         working-directory: examples/ui/apps/cao-shelf/kiro-crew
 
-      # Installer, manifest and dev-server checks against the real files.
+      # Installer, manifest and dev-server checks against the real files. CAO_SHELF_REQUIRE_UI
+      # turns the dev-server test's "ui/node_modules is missing" skip into a failure.
       - name: Kiro Crew rig tests
-        run: uv run --project ../../../../.. pytest e2e/rig -o addopts= -p no:cacheprovider
+        run: uv run --project ../../../../.. pytest e2e/rig -o addopts= -p no:cacheprovider -rs
         working-directory: examples/ui/apps/cao-shelf/kiro-crew
+        env:
+          CAO_SHELF_REQUIRE_UI: "1"
 
       # The committed fixtures are what their generator writes, and they validate.
       - name: Kiro Crew fixtures
@@ -431,15 +446,6 @@ jobs:
       - name: Installer and rig scripts (shellcheck)
         run: shellcheck -x -P SCRIPTDIR install.sh e2e/rig/*.sh
         working-directory: examples/ui/apps/cao-shelf/kiro-crew
-
-      - name: Set up Node.js
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: "22"
-
-      - name: Install page dependencies (exact pins, install scripts off)
-        run: npm ci --ignore-scripts --no-audit --no-fund
-        working-directory: examples/ui/apps/cao-shelf/kiro-crew/ui
 
       - name: Page types match the schemas
         run: node scripts/gen-types.mjs --check

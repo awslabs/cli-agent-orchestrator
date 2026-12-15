@@ -840,7 +840,8 @@ the `useNotify` hook against the real host, and peers (real CAO refuses a termin
 `caller_id`). CAO's CI runs this App's checks (the "CAO Shelf apps" job) on every change under
 `examples/ui/apps/cao-shelf/`: the backend and page tests with coverage floors, `mypy --strict`, the
 rig and fixtures checks, shellcheck, lint, and a rebuild that must match the committed bundle. It
-does not run the real stack above; run `make check` in this folder for the same checks locally.
+does not run the real stack above. `make check` in this folder runs the same Kiro Crew checks with
+the same floors; the job also runs the Hermes plugin's tests (see `../hermes/README.md`).
 
 ## Uninstall
 

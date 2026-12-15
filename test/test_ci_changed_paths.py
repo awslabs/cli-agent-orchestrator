@@ -123,6 +123,34 @@ def test_filter_matches_nested_docs_and_does_not_match_unrelated():
 
 
 @pytest.mark.parametrize(
+    "path",
+    [
+        "examples/ui/apps/cao-shelf/kiro-crew/backend/cao_shelf/poller.py",
+        "examples/ui/apps/cao-shelf/kiro-crew/ui/src/components/AnswerBox.tsx",
+        "examples/ui/apps/cao-shelf/kiro-crew/ui/vitest.config.ts",
+        "examples/ui/apps/cao-shelf/kiro-crew/install.sh",
+        "examples/ui/apps/cao-shelf/hermes/dashboard/plugin_api.py",
+        "examples/ui/apps/cao-shelf/hermes/desktop/plugin.js",
+        # read by the job from outside the app folder
+        "src/cli_agent_orchestrator/ops_mcp_server/server.py",
+        "pyproject.toml",
+        "uv.lock",
+        "mypy.ini",
+    ],
+)
+def test_cao_shelf_changes_select_the_cao_shelf_apps_job(path: str):
+    assert matching_filters([path])["cao_shelf"]
+
+
+@pytest.mark.parametrize(
+    "path",
+    ["examples/ui/ag-ui/README.md", "src/cli_agent_orchestrator/api/main.py", "README.md"],
+)
+def test_unrelated_changes_do_not_select_the_cao_shelf_apps_job(path: str):
+    assert not matching_filters([path])["cao_shelf"]
+
+
+@pytest.mark.parametrize(
     ("event_name", "payload"),
     [
         ("push", {"before": "base", "after": "head", "commits": [{"modified": ["README.md"]}]}),

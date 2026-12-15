@@ -1,6 +1,7 @@
 # CAO Shelf front-end: developer notes (workstream B)
 
-Run everything from `examples/ui/apps/cao-shelf/kiro-crew/ui/`. Node 22.12 or later.
+Run everything from `examples/ui/apps/cao-shelf/kiro-crew/ui/`. Node 20.19, 22.13 or later (ESLint 10
+needs it; building the bundle alone, as `install.sh` does, needs only 22.12).
 
 | Task | Command |
 |---|---|
@@ -56,6 +57,6 @@ takes the screenshots of record. See `e2e/rig/README.md`.
 * Colours come from host tokens only: `src/styles.ts` reads an allowlisted set of `var(--x)` with no
   fallback value, defines no variables, has no dark-mode branch and no colour literal, and
   `test/styles.test.ts` and `test/kit-imports.test.ts` enforce it. Dark mode is whatever the host
-  paints. No inline `style` props (ESLint `react/forbid-dom-props`).
+  paints. No inline `style` props (the `no-restricted-syntax` rule in `eslint.config.js`).
 * Session-level wording follows PROPOSAL 4.3: idle age, never "running"; "last message N ago" for closed
   helpers; "waiting on helper" instead of "handoff".
