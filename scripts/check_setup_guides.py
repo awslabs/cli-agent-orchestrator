@@ -21,7 +21,8 @@ CANONICAL_STEP = re.compile(r"^## (\d+)\. ")
 COMMAND = re.compile(r"\bcao[ \t]+([\w-]+)(?:[ \t]+([\w-]+))?")
 OUTPUT_ONLY_INFO = frozenset({"text", "json", "yaml", "toml"})
 PRIVATE_FILE = re.compile(
-    r"(?<![a-z0-9])(?:credentials?|(?:keys?|tokens?|secrets?|api[_-]?key)(?=$|[._-])|\.netrc|\.env(?:\..*)?|.*\.pem|id_[a-z0-9]+)(?![a-z0-9])",
+    r"(?<![a-z0-9])(?:credentials?|(?:keys?|tokens?|secrets?|api[_-]?key)(?=$|[._-])|\.netrc|\.env(?:\..*)?|.*\.pem|id_[a-z0-9]+)(?![a-z0-9])"
+    r"|\Aauth\.json\Z",
     re.I,
 )
 SUBSTITUTION = re.compile(r"\$\(([^()]*)\)|`([^`]*)`")
@@ -42,6 +43,34 @@ def _command_segments(line: str) -> list[list[str]]:
         else:
             segments[-1].append(word)
     return segments
+
+
+def _is_environment_dump(words: list[str]) -> bool:
+    command = words[0]
+    arguments = iter(words[1:])
+    operand = next(arguments, None)
+    while operand is not None and operand.startswith("-") and operand != "-":
+        if operand in ("--help", "--version"):
+            return False
+        if operand == "--":
+            operand = next(arguments, None)
+            break
+        if command == "env" and (
+            operand in ("--unset", "--chdir") or re.fullmatch(r"-[0iv]*[uCP]", operand)
+        ):
+            if next(arguments, None) is None:
+                return False
+        operand = next(arguments, None)
+    if command == "env":
+        if operand == "-":
+            operand = next(arguments, None)
+        while operand is not None and "=" in operand:
+            operand = next(arguments, None)
+    return (
+        operand is None
+        or operand.startswith((">", "<", "&"))
+        or (operand.isdigit() and next(arguments, "").startswith((">", "<")))
+    )
 
 
 def _command_block_errors(
@@ -75,19 +104,12 @@ def _command_block_errors(
                     option = words.pop(0)
                     if launcher == "sudo" and option in ("-u", "-g", "-h", "-p", "-C") and words:
                         words.pop(0)
-            if (
-                words
-                and words[0] in ("env", "printenv")
-                and (
-                    len(words) == 1
-                    or words[1].startswith((">", "<", "&"))
-                    or (len(words) > 2 and words[1].isdigit() and words[2].startswith((">", "<")))
-                )
-            ):
+            if words and words[0] in ("env", "printenv") and _is_environment_dump(words):
                 errors.append(f"{path}: bare environment dump in command block")
             if words and words[0] in ("cat", "head", "tail", "less", "grep", "sed", "awk"):
                 for argument in words[1:]:
-                    if PRIVATE_FILE.search(Path(argument).name):
+                    target = Path(argument)
+                    if PRIVATE_FILE.search(target.name) or target.match(".config/gh/hosts.yml"):
                         errors.append(f"{path}: cat of key file in command block")
                         break
         if re.search(r"\bcao\s+env\s+list\b", command_line):

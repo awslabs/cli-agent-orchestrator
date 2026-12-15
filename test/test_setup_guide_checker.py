@@ -233,6 +233,55 @@ def test_public_keyboard_file_is_not_a_secret(tmp_path: Path) -> None:
     assert check_guide(guide, tmp_path) == []
 
 
+@pytest.mark.parametrize(
+    ("name", "private"),
+    [
+        ("~/.grok/auth.json", True),
+        ("~/.codex/auth.json", True),
+        ("~/.claude/.credentials.json", True),
+        ("~/.config/gh/hosts.yml", True),
+        ("auth.json", True),
+        ("example-auth.json", False),
+        ("inventory/hosts.yml", False),
+    ],
+)
+def test_provider_login_files(tmp_path: Path, name: str, private: bool) -> None:
+    guide = make_guide(tmp_path)
+    guide.write_text(guide.read_text().replace("cao install code_supervisor", f"cat {name}"))
+    expected = [f"{guide}: cat of key file in command block"] if private else []
+    assert check_guide(guide, tmp_path) == expected
+
+
+@pytest.mark.parametrize(
+    ("command", "dump"),
+    [
+        ("env -0", True),
+        ("env --null", True),
+        ("env -u NAME", True),
+        ("env -0u NAME", True),
+        ("env --unset NAME", True),
+        ("env --unset=NAME", True),
+        ("env -uNAME", True),
+        ("env -0 2>/dev/null", True),
+        ("env FOO=bar", True),
+        ("printenv -0", True),
+        ("printenv --null --", True),
+        ("env FOO=bar some_command", False),
+        ("env -u NAME FOO=bar some_command", False),
+        ("env --unset=NAME -- some_command", False),
+        ("env -uNAME some_command", False),
+        ("printenv -0 NAME", False),
+        ("env --help", False),
+        ("printenv --version", False),
+    ],
+)
+def test_environment_dump_options(tmp_path: Path, command: str, dump: bool) -> None:
+    guide = make_guide(tmp_path)
+    guide.write_text(guide.read_text().replace("cao install code_supervisor", command))
+    expected = [f"{guide}: bare environment dump in command block"] if dump else []
+    assert check_guide(guide, tmp_path) == expected
+
+
 def test_user_step_can_omit_check(tmp_path: Path) -> None:
     guide = make_guide(tmp_path)
     guide.write_text(
