@@ -48,6 +48,7 @@ _HISTORICAL = {
     "24/18/75 = 117",
     "24/18/76 = 118",
     "24/18/77 = 119",
+    "24/18/79 = 121",
     "33/5/22",
     "33 IN-APP / 5 HANDOFF / 23 HIDE = 61",
     "22/16/23",
@@ -63,7 +64,7 @@ def _source() -> str:
 def test_task_catalog_history_accounts_for_new_hidden_leaves():
     source = _source()
     assert "24/18/76 = 118" in source
-    assert "six" in source[source.index("24/18/76 = 118") : source.index("24/18/83 = 125")].lower()
+    assert "six" in source[source.index("24/18/76 = 118") : source.index("24/18/85 = 127")].lower()
 
 
 def _declared_count(source: str) -> int:
@@ -175,7 +176,8 @@ def test_the_distribution_test_name_matches_its_assertions():
         "seventyone": 71,
         "seventyfive": 75,
         "seventysix": 76,
-        "eightythree": 83,
+        "seventyseven": 77,
+        "eightyfive": 85,
         "seventy": 70,
         "five": 5,
         "sixteen": 16,
