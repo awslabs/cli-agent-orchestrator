@@ -796,7 +796,7 @@ What stays unverified, and the first check that settles it, are the Phase 0 item
 Version 0.2.0 adds remote control: from a card or the Start dialog, CAO Shelf creates a Kiro Crew
 chat on its own `cao-remote-control` agent, which forwards each message you type there to the
 session's conductor through CAO's `cao-ops-mcp` (four tools only) and shows the reply. The
-behaviour and its limits are in the [README](../../../../../apps/cao-shelf/kiro-crew/README.md#remote-control), and the relay texts are in
+behaviour and its limits are in the [README](README.md#remote-control), and the relay texts are in
 the [remote control contract](../../../../../apps/cao-shelf/shelf-core/api-contract.md#remote-control).
 
 What changes against the sections above:

@@ -8,16 +8,6 @@ controls to ask a conductor, answer a waiting terminal, start a session and stop
 This version does not have remote control (no chat). It does not read CAO output into a
 chat.
 
-The plugin imports the shared backend package `cao_shelf` from
-[`../shelf-core/`](../shelf-core/README.md). It does not keep a second copy. Only the host
-is different:
-
-| Part | Kiro Crew | Hermes |
-|------|-----------|--------|
-| Routes | `backend/server.py` with signed proxy | `dashboard/plugin_api.py`, mounted at `/api/plugins/cao-shelf/` |
-| Page | `ui/` React bundle | `desktop/plugin.js` (plain JavaScript, no build step) |
-| Remote control | Yes (chat on `cao-remote-control` agent) | Not in this version |
-
 For install, configuration, a guided tour, troubleshooting and removal, see the
 [comprehensive documentation](../../../examples/ui/apps/cao-shelf/hermes/README.md) in
 the example folder.

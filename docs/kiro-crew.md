@@ -156,7 +156,7 @@ CAO Shelf never edits that file.
 ```
 
 The rule is user-wide and matches by name. Read
-[the one-time setup](../apps/cao-shelf/kiro-crew/README.md#one-time-setup-the-claude-allow-rule)
+[the one-time setup](../examples/ui/apps/cao-shelf/kiro-crew/README.md#one-time-setup-the-claude-allow-rule)
 for what else it matches. On `kas` you skip this step.
 
 ## Remote control a session
@@ -183,7 +183,7 @@ Keep these points in mind:
 
 To start a session and remote control it at once, tick **and remote control
 it** in the Start dialog, then tick **I accept this risk**. The full behaviour
-is in [Remote control](../apps/cao-shelf/kiro-crew/README.md#remote-control),
+is in [Remote control](../examples/ui/apps/cao-shelf/kiro-crew/README.md#remote-control),
 and the relay texts are in the
 [remote control contract](../apps/cao-shelf/shelf-core/api-contract.md#remote-control).
 
@@ -204,18 +204,17 @@ and the relay texts are in the
 
 The details are in these sections of the App README:
 [the trust step](../examples/ui/apps/cao-shelf/kiro-crew/README.md#the-trust-step),
-[what the chat can reach](../apps/cao-shelf/kiro-crew/README.md#what-the-chat-can-reach-read-this-first),
-[what holds and what does not](../apps/cao-shelf/kiro-crew/README.md#what-holds-and-what-does-not),
-[what it never does](../apps/cao-shelf/kiro-crew/README.md#what-it-never-does),
-and [privacy](../apps/cao-shelf/kiro-crew/README.md#privacy).
+[what the chat can reach](../examples/ui/apps/cao-shelf/kiro-crew/README.md#what-the-chat-can-reach-read-this-first),
+[what holds and what does not](../examples/ui/apps/cao-shelf/kiro-crew/README.md#what-holds-and-what-does-not),
+[what it never does](../examples/ui/apps/cao-shelf/kiro-crew/README.md#what-it-never-does),
+and [privacy](../examples/ui/apps/cao-shelf/kiro-crew/README.md#privacy).
 
 ## Update and uninstall
 
 To update, pull the repository and run the same install command again. The
-installer runs `kirocrew app update`, and Kiro Crew keeps the App's data. Since
-#1698 the installer is `apps/cao-shelf/kiro-crew/install.sh`; it was
-`examples/ui/apps/cao-shelf/kiro-crew/install.sh` before, and that path no
-longer exists. Run the new path with the same flags: it updates the App
+installer runs `kirocrew app update`, and Kiro Crew keeps the App's data. The
+installer is `apps/cao-shelf/kiro-crew/install.sh`. If your earlier install used
+a different path, run the current path with the same flags: it updates the App
 installed from the old one. Do not update with `kirocrew app update --source`
 on the folder: the App folder alone lacks the shared package, which only
 `install.sh` stages in. Kiro

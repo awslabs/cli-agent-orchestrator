@@ -81,13 +81,12 @@ configuration, history and CAO address.
 
 Do these steps from the root of this repository.
 
-> **Moved.** Before PR #1698 the plugin was in `examples/ui/apps/cao-shelf/hermes`. A
-> link to that path breaks when you pull. Re-point both links and reload:
->
-> ```bash
-> ln -sfn "$PWD/apps/cao-shelf/hermes" ~/.hermes/plugins/cao-shelf
-> ln -sfn "$PWD/apps/cao-shelf/hermes/desktop/plugin.js" ~/.hermes/desktop-plugins/cao-shelf/plugin.js
-> ```
+If your links point at an older path, re-point them before you continue:
+
+```bash
+ln -sfn "$PWD/apps/cao-shelf/hermes" ~/.hermes/plugins/cao-shelf
+ln -sfn "$PWD/apps/cao-shelf/hermes/desktop/plugin.js" ~/.hermes/desktop-plugins/cao-shelf/plugin.js
+```
 
 1. Link the plugin folder:
 
