@@ -146,6 +146,10 @@ Set `CAO_SOURCE` to the original CAO requirement and `DISCORD_PLUGIN` to the
 absolute path to `examples/integrations/plugins/cao-discord`. For Git, keep the
 same URL and ref.
 
+Reinstalling the same moving Git ref can advance CAO during this step, so
+record the installed commit before and after the reinstall using the step 2
+probe to distinguish this change from the update in step 8.
+
 With the user's OK, run this from the uv tool installation found in step 2.
 Append each existing `--with` or `--with-editable` argument from the original
 recipe. Keep the existing extras in `CAO_SOURCE`.
@@ -516,6 +520,7 @@ in the removal shell. Proceed only on `CAO homes match` and verify through
 the same server's API.
 
 ```bash
+export CAO_AGENT_PLUGINS_ENABLED=1
 cao plugin remove add-ons-rehearsal
 cao plugin list --json
 ```
