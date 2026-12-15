@@ -3,9 +3,9 @@ feature: herdr
 title: Set up a Herdr terminal backend
 applies_to: cao config path, get and set, cao-server --terminal, GET /health, cao launch, session list, agent assign and send-message
 user_steps: [3, 6, 8]
-consent_before: [3, 4, 5, 6, 7, 8]
-touches: [settings.json, server startup, Herdr binary, Herdr session, optional desktop machine entry, smoke-test terminals]
-undo: true
+consent_before: [1, 3, 4, 5, 6, 7, 8]
+touches: [dedicated CAO home, settings.json, server startup, Herdr binary, Herdr session, optional desktop machine entry, smoke-test terminals]
+undo: false
 ---
 
 # Set up a Herdr terminal backend
@@ -17,29 +17,31 @@ A single CAO server uses one backend at a time.
 
 **Why a runbook.** Most setup failures are quiet.
 
-- A workspace can be visible in the TUI while CAO is looking at a different
-  `--session`. A restart can also remove old database rows when their panes are gone.
+- CAO can attach to an existing socket when a name is reused. A different
+  `--session` can hide workspaces from CAO. Startup reconciliation can delete
+  old terminal rows when their panes are gone.
 - Running `herdr update` or upgrading the package on only one side of a remote TUI
   connection can break every CAO call. Pin the same TUI version on the client and host.
 - An open app can restart a stopped core while it still has a machine entry for it.
   App inbox delivery may wait about 10 seconds after a turn ends. Keys-only sends with
   shifted punctuation such as `?`, `!`, `_` or `:` are rejected before anything is typed.
 - Antigravity (`antigravity_cli`) and Grok (`grok_cli`) need a provider-specific
-  launch and inbox check before you rely on them with Herdr. Use tmux for either
-  provider if that check fails.
+  [launch and inbox check](#7-launch-and-check-inbox-delivery) before you rely
+  on them with Herdr. Use tmux for either provider if that check fails.
 
 ## Before you start
 
 - Both Herdr backends are experimental and opt-in. Get the user's OK before changing
   their backend.
-- Use a running CAO server on Linux or macOS, a configured provider and a profile for
+- Use an installed CAO build on Linux or macOS, a configured provider and a profile for
   that provider. See [provider setup](providers.md). You need `python3`, `curl`, `lsof`
   and either `shasum` or `sha256sum` for the checks, `tar` for a core archive and
   tmux to switch back to it.
-- Agree on the server host, its settings path, a dedicated Herdr session name, and
-  the working directory and profile for the smoke test. Leave the user's personal
-  Herdr sessions alone. Use a fresh name if you cannot establish who owns an existing
-  session. Plan the restart with the user if other CAO sessions are active.
+- Agree on the server host and account, a new dedicated CAO home, an unused
+  loopback port, a fresh Herdr session name beginning with `cao-`, and the smoke
+  test's working directory and profile. A new CAO home gives the first Herdr
+  start an empty terminal registry, so startup reconciliation has no prior rows
+  to delete. Leave any existing CAO server and personal Herdr sessions alone.
 - For the desktop path, herdr-core 0.1.21 or later is required. The desktop app
   is needed to see the terminals in its UI. The core can run on its own.
 
@@ -47,9 +49,10 @@ A single CAO server uses one backend at a time.
 
 1. Stop at the first failed check and report the exact output. **Check before use**
    marks a vendor step that needs confirmation against the release for this platform.
-2. Ask for the user's OK before installing binaries, changing server settings
-   or startup, restarting, adding a desktop machine, launching the smoke session,
-   or undoing the setup (steps 3 through 8). Take provider costs into account.
+2. Ask for the user's OK before creating the dedicated CAO home (step 1),
+   installing binaries, changing server settings or startup, starting the
+   server, adding a desktop machine, launching the smoke session or undoing
+   setup (steps 3 through 8). Take provider costs into account.
 3. Hand the user parts of steps 3, 6 and 8 to the user and wait for confirmation.
    Logins or SSH trust prompts are theirs to complete.
 4. Report environment variable names only. Keep keys, auth headers and provider
@@ -62,35 +65,45 @@ A single CAO server uses one backend at a time.
 ## The steps at a glance
 
 1. Back up the server settings.
-2. Probe this CAO build and find its server.
+2. Probe this CAO build and record the server commands.
 3. Verify and install the pinned binary.
 4. Select the backend and session.
-5. Restart and check health.
+5. Start the dedicated server and check health.
 6. Connect the desktop app, if chosen.
 7. Launch and check inbox delivery.
 8. Undo or switch to tmux.
 
 ## 1. Back up
 
-On the server host, use the same CAO settings directory as the running server.
-Follow [Back up settings.json](snippets.md#back-up-settingsjson) and record the
-original backend and the options used to start the service.
+On the server host, use an absolute CAO home path that does not exist yet.
+The first config probe can create this directory, so get the user's OK before
+running it. Use the agreed home and port in every CAO command in the guide,
+including its server startup. Confirm the path before running
+[Back up settings.json](snippets.md#back-up-settingsjson).
 
 ```bash
-cao config path
+export CAO_HOME_DIR='<absolute path to new dedicated CAO home>'
+export CAO_API_HOST=127.0.0.1
+export CAO_API_PORT='<unused loopback port>'
+test ! -e "$CAO_HOME_DIR" && test ! -L "$CAO_HOME_DIR" &&
+  test "$(cao config path)" = "$CAO_HOME_DIR/settings.json" &&
+  printf 'Settings path verified: %s/settings.json\n' "$CAO_HOME_DIR"
+lsof -nP -iTCP:"$CAO_API_PORT" -sTCP:LISTEN -t
 cao config get terminal.backend
 ```
 
-**What you should see** is the agreed settings path, either
-`settings.json at <path>: backup: <backup path>` or
-`no settings.json at <path>: nothing to back up`, and one JSON string
-(`"tmux"`, `"herdr"` or `"herdr-app"`). Stop if the path differs.
+**What you should see** is `Settings path verified: <path>/settings.json`, no listener output
+(`lsof` exits 1 when none is found), and
+`no settings.json at <path>: nothing to back up` from the snippet. Record the
+resolved backend and path. Stop if the path exists, the port has a listener,
+or the snippet finds settings.
 
-## 2. Probe the build and confirm the server
+## 2. Probe the build and record the server commands
 
-Follow [Find the server's Python](snippets.md#find-the-servers-python).
-Save the server's command line and confirm how it was started. Probe the CLI you
-will use.
+Use the `cao` and `cao-server` from the same CAO installation. Once the
+dedicated port has a listener, use
+[Find the server's Python](snippets.md#find-the-servers-python)
+to verify the running server and CLI match. Probe the CLI you will use now.
 
 ```bash
 cao-server --help
@@ -105,7 +118,33 @@ cao agent send-message --help
 cao shutdown --help
 ```
 
-**What you should see** is the same CLI path twice in the interpreter check.
+Write down the exact start and stop commands for the dedicated server,
+including its host, account, CAO home, port, chosen backend, verified binary
+directory on `PATH`, and any startup overrides. For the TUI inbox check, start
+it with `CAO_LOG_LEVEL` set to `DEBUG` for this rehearsal.
+
+- For a foreground launch, record the complete invocation and the terminal
+  where its owner will press Ctrl-C. For an agent-started background process,
+  record the invocation and plan to use `kill -TERM <recorded PID>` only after
+  matching that PID and its start time to the dedicated listener.
+- For a managed service, obtain the owner's exact unit or job name, user or
+  system scope, and stop and start commands. For example, a systemd user
+  unit uses `systemctl --user stop '<unit>'` and
+  `systemctl --user start '<unit>'` with its actual unit name. Record the
+  exact changes to the startup configuration. The user handles those edits.
+- Record the original commands and startup configuration for Undo. A new
+  server has no prior process to stop. If switching this dedicated server to
+  tmux later, record the tmux start command with the original PATH and
+  logging settings.
+
+For example, the foreground TUI plan uses the home and port from step 1 and
+the exact verified binary directory from step 3.
+
+```bash
+PATH="$BIN_DIR:$PATH" CAO_LOG_LEVEL=DEBUG cao-server --host 127.0.0.1 --port "$CAO_API_PORT" --terminal herdr
+```
+
+**What you should see** is a complete start/stop plan for the chosen method.
 The probes exit 0. The server help includes `--terminal {tmux,herdr,herdr-app}`.
 Launch includes `--session-name`, `--provider`, `--headless` and `--auto-approve`. The session
 and agent commands in the smoke test include `--json`. Shutdown includes
@@ -162,22 +201,71 @@ and agent commands in the smoke test include `--json`. Shutdown includes
 
 **What you should see** is `<asset>: OK`, followed by `herdr <pinned version>`
 or `hc <pinned version>`. Before restarting, confirm that the intended server
-startup resolves `herdr` or `hc` to that directory. For a remote TUI compare
+startup resolves `herdr` or `hc` to that directory. Record the exact binary path
+and where its directory was added to PATH for Undo. For a remote TUI compare
 `herdr --version` from the client and host. Stop on a digest, path or version mismatch.
 
 ## 4. Select the backend and session
 
-Use only the block for the backend you chose. The two session settings default
-to `cao`. Use the dedicated name agreed in preflight. Keep that name for all
-later commands.
+Use only the settings block for the backend you chose. Both settings default
+to `cao`. Use a short, fresh name such as `cao-smoke-7f91` and keep it for
+all later commands. Run the collision check on the server host, in the target
+account and the startup plan's configuration and runtime directories. For a
+pre-provisioned TUI service, use the ownership check below instead of the
+fresh-socket check.
 
-For the TUI, use the same name in `herdr --session` and in CAO. CAO starts the
-named Herdr server if its socket is absent. If a service manager owns it, ensure
-that service starts the same session and set `terminal.herdr_auto_start` to
-`false` to keep it as the only owner.
+```bash
+check_new_herdr_name() {
+  case "$1" in
+    *[!a-z0-9-]*) printf '%s\n' 'Use lowercase letters, digits and hyphens.'; return 1 ;;
+    cao-?*) ;;
+    *) printf '%s\n' 'Choose a fresh name beginning with cao- (default is reserved).'; return 1 ;;
+  esac
+  if [ -e "$2" ] || [ -L "$2" ]; then
+    printf 'Stop: the path already exists: %s\n' "$2"
+    return 1
+  fi
+  printf 'No existing socket at %s\n' "$2"
+}
+```
+
+Use the TUI socket path below. If set, `XDG_CONFIG_HOME` must be an absolute,
+nonempty directory. For the app, determine the exact core socket
+path for the startup environment before checking it. On Linux with
+`XDG_RUNTIME_DIR` set and no custom socket configured, it is
+`$XDG_RUNTIME_DIR/herdr-core/<name>.sock`. If the runtime directory is unset,
+the host is different, or the core has a socket setting, confirm its resolved
+path with the owner. Stop if you cannot establish it.
+Run named `hc` checks from outside an app terminal in a shell without
+inherited `HC_SOCKET`, `HC_TERMINAL_SOCKET`, `HC_TERMINAL_ID` or `HC_SCOPE`.
 
 ```bash
 HERDR_SESSION='<agreed TUI session name>'
+TUI_SOCKET_PATH="${XDG_CONFIG_HOME-$HOME/.config}/herdr/sessions/$HERDR_SESSION/herdr.sock"
+check_new_herdr_name "$HERDR_SESSION" "$TUI_SOCKET_PATH"
+```
+
+```bash
+APP_SESSION='<agreed core session name>'
+CORE_SOCKET_PATH='<confirmed absolute core socket path for that name>'
+check_new_herdr_name "$APP_SESSION" "$CORE_SOCKET_PATH"
+```
+
+Check the target account's service definitions for the name, including
+inactive units or jobs. Use a different name if a service already owns it
+or the socket check fails. An intentionally pre-provisioned, dedicated TUI
+service is the exception. Confirm its exact name and socket owner read-only
+with the user, and have them make any service changes. Set
+`terminal.herdr_auto_start` to `false` with their OK. In the server's startup
+environment, `cao config get terminal.herdr_auto_start` must print `false`.
+If `CAO_HERDR_AUTO_START` overrides the file, have the user correct the
+startup environment. Keep the service out of the list of processes this
+guide can stop.
+
+For the TUI, use the same name in `herdr --session` and in CAO. CAO starts the
+named Herdr server if its socket is absent and auto-start is enabled.
+
+```bash
 cao config set terminal.backend herdr
 cao config set terminal.herdr_session "$HERDR_SESSION"
 cao config get terminal.backend
@@ -188,7 +276,6 @@ For the desktop app, use a dedicated core session. The name `default` belongs
 to the user's app. CAO starts its own named core if needed.
 
 ```bash
-APP_SESSION='<agreed core session name>'
 cao config set terminal.backend herdr-app
 cao config set terminal.herdr_app_session "$APP_SESSION"
 cao config get terminal.backend
@@ -200,13 +287,39 @@ overrides `terminal.backend`. Likewise `CAO_HERDR_SESSION` and
 `CAO_HERDR_APP_SESSION` override their settings. Align any override in the
 actual server startup with the choice above. [Terminal settings](../configuration.md#terminal-backend-terminal)
 
-**What you should see** is the chosen backend as a JSON string and the exact
-dedicated name as a JSON string. Step 5 checks what the running server sees.
+**What you should see** for a fresh backend is `No existing socket at <path>`
+and confirmation that no service already owns that name. The TUI service
+exception requires verified ownership and `false` for auto-start. Both paths
+then print the chosen backend and exact session name as JSON strings.
 
-## 5. Restart and check health
+## 5. Start the dedicated server and check health
 
-Follow [Restart the server and wait for /health](snippets.md#restart-the-server-and-wait-for-health)
-and [Reconnect your MCP connection](snippets.md#reconnect-your-mcp-connection).
+Before startup, check for the database in the dedicated CAO home. A settings
+backup cannot restore rows that TUI startup reconciliation deletes on an
+existing server. Confirm the fresh name is still free immediately before
+starting it. If using the TUI service exception, recheck its ownership and
+effective auto-start setting instead.
+
+```bash
+DB_PATH="$CAO_HOME_DIR/db/cli-agent-orchestrator.db"
+test ! -e "$DB_PATH" && test ! -L "$DB_PATH"
+```
+
+Continue only if this exits 0. Choose a new dedicated home if a database
+already exists.
+
+Show the user the exact commands from step 2 before asking for consent.
+Include any service edit, the exact stop command or the fact that this is a
+first start, and the start command with the backend, binary/PATH change and
+temporary debug logging. Run the approved plan and use the verification block
+in [Restart the server and wait for /health](snippets.md#restart-the-server-and-wait-for-health).
+Record the new listener PID and start time. For a backend started by this
+guide, record the now-present socket, the listening PID, and its process start
+time (for example, use `lsof -nP -U` filtered to the exact recorded socket and
+`ps -o pid,lstart,comm` for the owner). Keep these for the ownership check in
+Undo.
+
+Follow [Reconnect your MCP connection](snippets.md#reconnect-your-mcp-connection).
 Check that `send_message` is available to the agent if it will use MCP for the
 smoke test.
 
@@ -229,9 +342,9 @@ HC_SESSION="$APP_SESSION" hc ls --json
 **What you should see** is `server answers`, the server's new start time,
 and `ok herdr` with `ok` in the first component position, or `ok herdr-app`
 with `ok` in the second position (`components["herdr-core"]`). The component
-check reports executable availability. The named CLI call must also succeed and
-return the TUI's `result.workspaces` array or the core's `terminals` array.
-An empty array is valid before the smoke launch.
+check reports executable availability. For a fresh backend, the named CLI
+call must return an empty TUI `result.workspaces` array or core `terminals`
+array. A pre-provisioned TUI service may show its owner-confirmed workspaces.
 
 For a named TUI session, CAO looks for `herdr/sessions/<name>/herdr.sock`
 under `XDG_CONFIG_HOME` (or `~/.config`). A different configuration directory
@@ -248,8 +361,19 @@ or account can point the server and CLI at different sockets for the same name.
 
 > **User step.** For the desktop backend, run the matching command on the
 > machine where the Herdr app runs. Use your agreed core session name in
-> place of the placeholder. Record the machine name shown by `hc machine ls`.
-> When connecting over SSH, use a host that already has the verified core.
+> place of the placeholder. Use `hc machine ls` before and after the add to
+> confirm the name was free and record the new entry for Undo.
+> Before adding it, use the same SSH host alias, account and remote command
+> context that the desktop uses. Check the resolved path and version against
+> the copy verified in step 3.
+>
+> ```bash
+> ssh '<ssh-host>' 'command -v hc && hc --version'
+> ```
+>
+> For the local `sh -c` connection below, use
+> `sh -c 'command -v hc && hc --version'` from the app's startup environment.
+> Continue only when both the path and pinned version match.
 >
 > ```bash
 > hc machine add '<ssh-host>' --session '<agreed core session name>'
@@ -260,14 +384,31 @@ or account can point the server and CLI at different sockets for the same name.
 > ```
 >
 > When the app and CAO are on the same machine, use the second command.
-> Choose a different unused machine name if `cao-local` is already present.
-> Open the app and select the added machine.
+> Use an unused machine name for either command.
+> If the command offers to install or copy a core, stop and decline. The
+> `--install` option would allow that copy without asking. Correct the remote
+> PATH or the verified release, then repeat the version check. Open the app
+> and select the added machine once the add succeeds.
 
 **What you should see** is the added machine in `hc machine ls` and in the app.
 If you chose the TUI or are running the core headlessly, skip the app connection
 and use the successful named CLI check from step 5.
 
 ## 7. Launch and check inbox delivery
+
+For Antigravity or Grok on the TUI path, probe the installed TUI first.
+
+```bash
+herdr agent start --help
+```
+
+Look for `agy` or `grok` in the allowed `--kind` values for your provider.
+This describes the installed TUI build. Before relying on either provider with
+the chosen backend, launch that actual provider and get one queued reply
+through the smoke below. The working-to-idle or done event must come from
+the provider itself. On the app path, watch the named core with
+`HC_SESSION="$APP_SESSION" hc events` and match the status event to the
+conductor's address. Use tmux if the probe or smoke fails.
 
 Use a fresh CAO smoke session name beginning with `cao-`. CAO adds that prefix
 if it is absent. Use your prepared provider and profile. Review the provider
@@ -291,37 +432,66 @@ terminal named `cao-<conductor ID>` in `HC_SESSION="$APP_SESSION" hc ls --json`.
 If the app is connected, confirm that the space named after the CAO session
 contains the conductor's tab.
 
-Open the smoke conductor in the TUI with `herdr --session "$HERDR_SESSION"`.
-For the app path, select the conductor in the app or use
-`HC_SESSION="$APP_SESSION" hc attach '<terminal address from hc ls>'`. In the
-conductor's pane, give it a turn that assigns a worker and keeps the conductor
-busy long enough for the worker to send one reply containing `herdr-guide-smoke`.
-For a shell-driven agent, run these commands from the conductor and then from
-the assigned worker. The worker's caller is inferred.
-
-```bash
-cao agent assign '<prepared worker profile>' 'While the conductor is working, reply once with herdr-guide-smoke.' --json
-cao agent send-message 'herdr-guide-smoke' --json
-```
-
-Watch the conductor output and the log path in the server's startup output
-(`Server logs: <path>`). For the TUI, search the current log for the
-conductor ID from `cao session status "$SMOKE_SESSION" --json`.
+Before starting the turn, take the conductor ID from
+`cao session status "$SMOKE_SESSION" --json` and the current log path from
+`Server logs: <path>` in the dedicated server's startup output. Capture the
+log position and create a unique marker for this reply.
 
 ```bash
 CONDUCTOR_ID='<id from the smoke session>'
 SERVER_LOG='<current CAO server log path>'
-grep -F "to terminal $CONDUCTOR_ID (trigger: herdr-event)" "$SERVER_LOG"
+LOG_INODE="$(ls -i "$SERVER_LOG" | awk '{print $1}')"
+LOG_OFFSET="$(wc -c < "$SERVER_LOG")"
+REPLY_MARKER="herdr-guide-smoke-$(python3 -c 'import uuid; print(uuid.uuid4().hex)')"
+```
+
+Open the conductor with `herdr --session "$HERDR_SESSION"`. For the app,
+select its tab or use
+`HC_SESSION="$APP_SESSION" hc attach '<terminal address from hc ls>'`.
+Give the conductor a turn that assigns a worker and stays busy while the
+worker sends one inbox reply carrying the exact marker. For a shell-driven
+smoke, assign the worker from the conductor pane. Run the send command once
+from that worker pane, with the same marker in its shell. The worker's caller
+is inferred.
+
+```bash
+cao agent assign '<prepared worker profile>' "Send one inbox reply containing $REPLY_MARKER while the conductor is working." --json
+cao agent send-message "$REPLY_MARKER" --json
+```
+
+Confirm the send returned `"delivery": "queued"` while the conductor is
+still working, then let the turn finish. Look for the marker in the
+incoming inbox message in the conductor pane. For the TUI, inspect only the
+new part of the log. If the log was replaced or truncated, capture a fresh
+window and use a new marker.
+
+```bash
+if [ "$(ls -i "$SERVER_LOG" | awk '{print $1}')" = "$LOG_INODE" ] &&
+   [ "$(wc -c < "$SERVER_LOG")" -ge "$LOG_OFFSET" ]; then
+  tail -c "+$((LOG_OFFSET + 1))" "$SERVER_LOG" |
+    grep -F -e "Delivery trigger (herdr-event) for terminal $CONDUCTOR_ID" \
+      -e "Delivered 1 message(s) to terminal $CONDUCTOR_ID (trigger: herdr-event)" \
+      -e "Delivered 1 message(s) to terminal $CONDUCTOR_ID (trigger: herdr-settle)"
+else
+  printf '%s\n' 'Log changed. Capture a fresh window and use a new marker.'
+fi
 ```
 
 **What you should see** is `Session created: <name>`, the matching CAO and
-Herdr workspace or terminal, and the smoke message in the conductor's pane. For the TUI, the
-server log must include `Delivered 1 message(s) to terminal <id> (trigger: herdr-event)`
-for the queued reply. If it was delivered immediately, it did not exercise the
-event path. If the log shows `herdr-settle`, readiness deferred the send.
-Repeat with a fresh smoke message while the conductor is busy and look for
-`herdr-event` after it becomes ready. For the app, allow about 10 seconds for
-the conductor's output to settle after its turn.
+Herdr workspace or terminal, `"delivery": "queued"`, and the exact new marker
+in the conductor pane. For the TUI, the fresh log must also show one of these
+sequences for that conductor.
+
+- `Delivered 1 message(s) to terminal <id> (trigger: herdr-event)`.
+- `Delivery trigger (herdr-event) for terminal <id>`, then
+  `Delivered 1 message(s) to terminal <id> (trigger: herdr-settle)`. The DEBUG
+  line identifies a native idle/done event for that terminal's registered
+  pane. The settle retry follows the readiness wait, which can take about
+  10 seconds. A subscribe-time sweep can also arm a settle retry, so require
+  the event line before the settle delivery.
+
+An immediate delivery does not exercise the queue. For the app, allow about
+10 seconds after the turn ends for the conductor's output to settle.
 
 ## 8. Undo or switch to tmux
 
@@ -333,6 +503,10 @@ cao shutdown --session "$SMOKE_SESSION"
 cao session list
 ```
 
+Before stopping either backend, verify the smoke workspace is absent from
+`herdr --session "$HERDR_SESSION" workspace list` or the conductor and worker
+are absent from `HC_SESSION="$APP_SESSION" hc ls --json`, as applicable.
+
 > **User step.** If step 6 added a machine, run
 > `hc machine rm '<machine name recorded in step 6>'` on the app host and
 > confirm it disappears from `hc machine ls`. Remove the entry before stopping
@@ -340,8 +514,11 @@ cao session list
 > server no longer needs the verified binary from step 3, remove that copy
 > and the PATH entry added for it.
 
-Stop CAO the same way as in step 5. Stop only a dedicated Herdr backend started
-for this setup. Use the service manager if it owns the process.
+Show the user the exact Undo commands recorded in step 2 and stop the
+dedicated CAO server as agreed. Before stopping Herdr, match the socket,
+listening PID and process start time to the record from step 5. Stop only
+the backend this guide started. A pre-provisioned service stays under its
+owner's control. Verify the stopped backend's socket has no listener.
 
 ```bash
 herdr --session "$HERDR_SESSION" server stop
@@ -351,9 +528,14 @@ herdr --session "$HERDR_SESSION" server stop
 HC_SESSION="$APP_SESSION" hc server stop
 ```
 
-For a full undo, follow [Restore settings.json](snippets.md#back-up-settingsjson)
-and restore the server startup options from step 1. If you want to move to
-tmux instead, set `terminal.backend` to `tmux` and align any startup
+For a full undo, follow the missing-settings restore block in
+[Back up settings.json](snippets.md#back-up-settingsjson). Keep the dedicated
+server stopped. If its startup configuration or PATH changed, restore the
+recorded configuration through its owner. The settings restore covers the
+file only. It cannot revive a closed pane or
+restore reconciled terminal rows, and the dedicated CAO home's logs and
+runtime records remain. If you want to move to tmux instead, set
+`terminal.backend` to `tmux` and align any startup
 `--terminal` or `CAO_TERMINAL_BACKEND` override before restarting.
 
 ```bash
@@ -361,14 +543,15 @@ cao config set terminal.backend tmux
 cao config get terminal.backend
 ```
 
-Repeat the restart and health checks from step 5. If you choose tmux, repeat
-the smoke launch from step 7 with a fresh CAO session name and confirm it in
+If you choose tmux, use the recorded tmux start command and repeat the listener
+and health checks. Repeat the smoke launch from step 7 with a fresh CAO session name and confirm it in
 `tmux list-sessions`. Shut down that test session with the same scoped command.
 
 **What you should see** is the smoke session absent from `cao session list`,
-the previous backend or `ok tmux` in health, and, for the tmux switch, the
-test session in both CAO and tmux before cleanup. Other Herdr sessions keep
-running.
+the smoke workspace or terminals absent in the backend, and the dedicated
+server and any owned backend stopped for full Undo. For the tmux switch,
+expect `ok tmux` in health and the test session in both CAO and tmux before
+cleanup.
 
 ## Symptom → fix
 
