@@ -200,12 +200,22 @@ For Claude Code, the server also reports this itself in `/health` (see its secti
 If you came from [install.md](install.md), use the backup and hash blocks below in its
 step 8; that guide runs `cao install` between them and handles launch in step 9.
 
-On its own, `cao install --provider` writes `<CAO home>/agent-store/code_supervisor.md`
-and `<CAO home>/agent-context/code_supervisor.md`. It **replaces the recorded `provider:`**
-in the profile, changing the provider used by later launches without `--provider`. Before
-installing, with the user's OK, use `cao config path` to confirm the CAO home matches the
-server's home, then check whether both files exist and preserve copies in a safe local
-location the user chooses. Do not print the files: the profile may contain private text.
+On its own, `cao install --provider` writes `<CAO home>/agent-context/code_supervisor.md`.
+It writes `<CAO home>/agent-store/code_supervisor.md` when importing a file or recording
+a different `provider:` for later launches without `--provider`. A name-based install of
+a profile from `agents.extra_dirs` can leave the local store without a copy when the
+provider already matches.
+
+The `SOURCE` column in `cao profile list` is a hint. An empty
+`<CAO home>/agent-store/<name>/` directory can show as `local` even when the name
+resolves elsewhere. Check for the flat `agent-store/<name>.md` file. If the profile
+comes from an extra directory and needs a local copy for the checks below, verify
+the intended file and pass its path to `cao install` after making the backups.
+
+Before installing, with the user's OK, use `cao config path` to confirm the CAO home
+matches the server's home, then check whether both files exist and preserve copies
+in a safe local location the user chooses. Do not print the files: the profile may
+contain private text.
 Record which were absent and use a new private backup folder; refuse an existing folder.
 For Kiro, also record
 whether `~/.kiro/agents/code_supervisor.json` existed and back it up if it did. For Claude
