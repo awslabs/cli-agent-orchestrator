@@ -284,10 +284,12 @@ cao launch --agents "$PROFILE" --provider "$PROVIDER" --headless --auto-approve 
 cao session list
 ```
 
-Check the same name appears as a workspace `label` in
-`herdr --session "$HERDR_SESSION" workspace list` for the TUI, or as a terminal
-under the named core in `HC_SESSION="$APP_SESSION" hc ls --json`. If the app is
-connected, confirm the named space and its conductor tab there too.
+For the TUI, find the CAO session name as a workspace `label` in
+`herdr --session "$HERDR_SESSION" workspace list`. For the app backend, take
+`conductor.id` from `cao session status "$SMOKE_SESSION" --json` and find the
+terminal named `cao-<conductor ID>` in `HC_SESSION="$APP_SESSION" hc ls --json`.
+If the app is connected, confirm that the space named after the CAO session
+contains the conductor's tab.
 
 Open the smoke conductor in the TUI with `herdr --session "$HERDR_SESSION"`.
 For the app path, select the conductor in the app or use
@@ -312,8 +314,8 @@ SERVER_LOG='<current CAO server log path>'
 grep -F "to terminal $CONDUCTOR_ID (trigger: herdr-event)" "$SERVER_LOG"
 ```
 
-**What you should see** is `Session created: <name>`, the same name in CAO
-and Herdr, and the smoke message in the conductor's pane. For the TUI, the
+**What you should see** is `Session created: <name>`, the matching CAO and
+Herdr workspace or terminal, and the smoke message in the conductor's pane. For the TUI, the
 server log must include `Delivered 1 message(s) to terminal <id> (trigger: herdr-event)`
 for the queued reply. If it was delivered immediately, it did not exercise the
 event path. If the log shows `herdr-settle`, readiness deferred the send.
