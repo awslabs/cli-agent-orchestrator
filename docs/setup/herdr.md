@@ -118,8 +118,8 @@ check_new_cao_home
 ```
 
 **What you should see** is `Settings path verified: <path>/settings.json` and
-`no settings.json at <path>: nothing to back up` from the snippet. Record the
-backend and path. Continue only if the port probe exits 1 with empty output
+`no settings.json at <path>: absence marker: <marker path>` from the snippet.
+Record the backend, settings path and marker path. Continue only if the port probe exits 1 with empty output
 and the backup confirms the settings file was absent.
 
 ## 2. Probe the build and record the server commands
@@ -708,7 +708,7 @@ and ask the owner before stopping any process.
 Use the approved stops, with `kill -TERM "$BACKEND_PID"` for a verified child.
 Confirm each stopped process releases its listener.
 
-For full Undo, run `check_home` before the [absence restore](snippets.md#back-up-settingsjson).
+For full Undo, run `check_home` before the [shared settings Undo](snippets.md#back-up-settingsjson) with the Step 1 marker path.
 Keep CAO stopped, check settings absence and `check_free_cao_port`, and let the
 owner restore startup or PATH changes. The CAO database and logs remain, as do
 `herdr-server.log` beside the TUI socket and the named core's `core.log` and `terminals.json`
@@ -756,4 +756,4 @@ prompts go to the configured provider.
 
 Give the pinned version and digest check, the backend and exact session name,
 the health result, the smoke session and inbox log result, any remaining app
-check, and the settings backup path for undo.
+check, and the settings absence marker path for undo.
