@@ -431,6 +431,24 @@ def test_cdk_dev_alias_is_not_recorded(cdk_repository):
     assert not {name for name, _ in shipped} & {"helper", "@scope/real-helper"}
 
 
+@pytest.mark.parametrize("lockfile", sorted(audit.NO_SHIP_LOCKFILES))
+def test_the_named_app_lockfiles_ship_nothing_and_have_no_runtime_package(lockfile: str):
+    assert audit.ships_nothing(lockfile)
+    assert (ROOT / lockfile).is_file()
+    assert audit.npm_runtime_packages(ROOT, lockfile) == set()
+
+
+def test_a_named_app_lockfile_with_a_runtime_package_fails_the_gate(tmp_path, monkeypatch):
+    lockfile = "apps/x/package-lock.json"
+    (tmp_path / lockfile).parent.mkdir(parents=True)
+    packages = {"": {}, "node_modules/left-pad": {"version": "1.3.0"}}
+    (tmp_path / lockfile).write_text(json.dumps({"lockfileVersion": 3, "packages": packages}))
+    monkeypatch.setattr(audit, "NO_SHIP_LOCKFILES", {lockfile: "test"})
+    monkeypatch.setattr(audit, "_producers", lambda root, policy=None: {})
+    with pytest.raises(audit.ShippedSetError, match="left-pad@1.3.0"):
+        audit.collect_shipped_sets(tmp_path, [Path(lockfile)])
+
+
 def test_other_examples_still_ship_nothing():
     assert audit.ships_nothing("examples/ui/ag-ui/ag-ui-operator-dashboard/package-lock.json")
     assert not audit.ships_nothing(CDK_LOCK)

@@ -622,13 +622,27 @@ SHIPPED_EXAMPLES = {
         "deployable CDK app: its runtime dependencies run in the deployed stack"
     ),
 }
+#: Lockfiles outside NO_SHIP_PREFIXES whose packages are all dev-only: they build or test an app
+#: but none of their code ships. The gate checks that each still has no runtime (non-dev)
+#: package, so a runtime dependency added later needs a producer above instead.
+NO_SHIP_LOCKFILES = {
+    "apps/cao-shelf/kiro-crew/ui/package-lock.json": (
+        "the CAO Shelf page's build and test tools: the bundle imports only the host's modules"
+    ),
+    "apps/cao-shelf/hermes/tests/page/package-lock.json": (
+        "the Hermes CAO Shelf page's jsdom test harness; the plugin page ships as plain JS"
+    ),
+}
 #: CAO does not ship this Copilot CLI, but the PR Review workflow runs it with a credential
 #: on untrusted PR text, so its runtime (non-dev) packages are gated like shipped ones.
 PR_REVIEW_TOOL_LOCKFILE = ".github/pr-review/copilot/package-lock.json"
 
 
 def ships_nothing(lockfile: str) -> bool:
-    """A lockfile under NO_SHIP_PREFIXES that is not a named SHIPPED_EXAMPLES exception."""
+    """A lockfile under NO_SHIP_PREFIXES that is not a named SHIPPED_EXAMPLES exception, or a
+    named NO_SHIP_LOCKFILES one."""
+    if lockfile in NO_SHIP_LOCKFILES:
+        return True
     return lockfile.startswith(NO_SHIP_PREFIXES) and lockfile not in SHIPPED_EXAMPLES
 
 
@@ -1093,6 +1107,15 @@ def collect_shipped_sets(
     sets: dict[str, dict] = {}
     for path in inputs:
         key = path.as_posix()
+        if key in NO_SHIP_LOCKFILES:
+            runtime = npm_runtime_packages(root, key)
+            if runtime:
+                names = ", ".join(sorted(f"{n}@{v}" for n, v in runtime)[:5])
+                raise ShippedSetError(
+                    f"{key}: listed in NO_SHIP_LOCKFILES but has runtime packages ({names}); "
+                    "make them devDependencies, or give this lockfile a producer"
+                )
+            continue
         if ships_nothing(key):
             continue
         if key not in producers:
@@ -1243,7 +1266,9 @@ def check_stage_b_ignores(root: Path, today: date, base_rev: str | None = None) 
         if not configured:
             return
         section = re.search(r"(?ms)^\[advisories\]\s*\n(.*?)(?=^\[|\Z)", text)
-        ignore = re.search(r"(?ms)^ignore\s*=\s*\[(.*?)^\s*\]", section.group(1)) if section else None
+        ignore = (
+            re.search(r"(?ms)^ignore\s*=\s*\[(.*?)^\s*\]", section.group(1)) if section else None
+        )
         if section and ignore is None:
             ignore = re.search(r"(?m)^ignore[ \t]*=[ \t]*\[([^\n]*?)\]", section.group(1))
         if configured and ignore is None:
