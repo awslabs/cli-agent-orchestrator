@@ -1587,7 +1587,12 @@ def set_memory_setting(key: str, value: Any) -> Dict[str, Any]:
                 f"instruction_promotion_enabled must be a bool, got {type(value).__name__}"
             )
         coerced = value
-    elif key in {"lifecycle.enabled", "briefing.enabled", "receipt.enabled", "store_scope_feedback.enabled"}:
+    elif key in {
+        "lifecycle.enabled",
+        "briefing.enabled",
+        "receipt.enabled",
+        "store_scope_feedback.enabled",
+    }:
         if not isinstance(value, bool):
             raise ValueError(f"{key} must be a bool")
         coerced = value
