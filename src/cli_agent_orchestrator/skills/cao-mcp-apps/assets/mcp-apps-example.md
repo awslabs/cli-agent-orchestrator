@@ -8,8 +8,9 @@ driving it. Full reference: [`docs/mcp-apps.md`](https://github.com/awslabs/cli-
 ```bash
 export CAO_MCP_APPS_ENABLED=true
 uv run cao-server        # FastAPI + SSE /events on http://127.0.0.1:9889
-uv run cao-mcp-server    # registers the MCP App tools/resources/widget
 ```
+
+Leave this terminal running and run the checks below in another terminal.
 
 ## 2. Confirm the surface is live
 
@@ -26,10 +27,10 @@ curl -s "http://127.0.0.1:9889/events/history?limit=20"
 
 ## 3. Use it from an MCP App host
 
-Point an MCP App-capable host (Claude / Claude Desktop, ChatGPT, VS Code GitHub
-Copilot, Microsoft 365 Copilot, Goose, Postman, MCPJam, Archestra.AI — see the
-[client matrix](https://modelcontextprotocol.io/extensions/client-matrix))
-at `cao-mcp-server`. The host discovers the `io.modelcontextprotocol/ui`
+[Configure an MCP App-capable host](https://github.com/awslabs/cli-agent-orchestrator/blob/main/docs/mcp-apps.md#connect-an-mcp-host)
+to launch `cao-mcp-server` over stdio with `CAO_MCP_APPS_ENABLED=true` in
+the child process environment. See the [client matrix](https://modelcontextprotocol.io/extensions/client-matrix)
+for supported hosts. The host discovers the `io.modelcontextprotocol/ui`
 capability during `initialize` and offers the views:
 
 - **Dashboard** (`ui://cao/dashboard`) — call `render_dashboard` to see sessions,

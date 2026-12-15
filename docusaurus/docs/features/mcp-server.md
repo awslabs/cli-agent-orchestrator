@@ -97,10 +97,13 @@ MCP Apps is **default-off** and behavior-preserving. Enable it:
 ```bash
 export CAO_MCP_APPS_ENABLED=true
 cao-server                  # REST + SSE /events on :9889
-cao-mcp-server              # registers MCP App tools/resources for your host
 ```
 
-Or persist in settings.json:
+Leave the API server running. [Configure your MCP host](https://github.com/awslabs/cli-agent-orchestrator/blob/main/docs/mcp-apps.md#connect-an-mcp-host)
+to launch `cao-mcp-server` over stdio with `CAO_MCP_APPS_ENABLED=true` in the
+child process environment. A desktop host may not inherit the terminal's export.
+
+If both processes use the same CAO settings, you can persist the flag instead:
 ```bash
 cao config set apps.enabled true
 ```

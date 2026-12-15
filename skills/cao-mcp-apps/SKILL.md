@@ -29,8 +29,11 @@ The surface is **default-off**. Enable and run:
 ```bash
 export CAO_MCP_APPS_ENABLED=true
 uv run cao-server        # :9889 (REST + SSE /events)
-uv run cao-mcp-server    # registers tools/resources via the mcp_apps plugin
 ```
+
+Leave the API server running. [Configure the host](https://github.com/awslabs/cli-agent-orchestrator/blob/main/docs/mcp-apps.md#connect-an-mcp-host)
+to launch `cao-mcp-server` over stdio with `CAO_MCP_APPS_ENABLED=true` in
+the child process environment. The terminal export only sets it for the API server.
 
 It is packaged as the built-in `mcp_apps` plugin (`cao.plugins` entry-point). The
 plugin's `on_mcp_server` hook registers the `ui://cao/*` resources, the five app
