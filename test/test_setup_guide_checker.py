@@ -33,20 +33,20 @@ def test_real_guides_pass() -> None:
 def test_real_guides_scan_every_fence(monkeypatch) -> None:
     root = Path(__file__).resolve().parents[1]
     counts = []
-    original = checker._unsafe_commands
+    original = checker._command_block_errors
     depth = 0
 
-    def counted(block, path, first_line):
+    def counted(block, path, first_line, context=None):
         nonlocal depth
         if depth == 0:
             counts.append(path)
         depth += 1
         try:
-            return original(block, path, first_line)
+            return original(block, path, first_line, context)
         finally:
             depth -= 1
 
-    monkeypatch.setattr(checker, "_unsafe_commands", counted)
+    monkeypatch.setattr(checker, "_command_block_errors", counted)
     for name in ("install", "providers"):
         path = root / "docs/setup" / f"{name}.md"
         expected = sum(
@@ -111,6 +111,25 @@ def test_real_providers_detects_removed_config_path(monkeypatch) -> None:
             "unknown cao command config path" in error
             for error in check_guide(root / "docs/setup/providers.md", root)
         )
+
+
+@pytest.mark.parametrize(
+    ("commands", "unknown"),
+    [
+        ("cao --version\ncao frobnicate", "frobnicate"),
+        ("command -v cao\nreadlink -f x", None),
+        ("cao \\\n session \\\n frobnicate", "session frobnicate"),
+        ("cao session \\\n status", None),
+        ("command -v cao # comment \\\nreadlink -f x", None),
+    ],
+)
+def test_click_commands_follow_logical_lines(
+    tmp_path: Path, commands: str, unknown: str | None
+) -> None:
+    guide = make_guide(tmp_path)
+    guide.write_text(guide.read_text().replace("cao install code_supervisor", commands))
+    expected = [f"{guide}: unknown cao command {unknown}"] if unknown else []
+    assert check_guide(guide, tmp_path) == expected
 
 
 def test_planted_bad_guide(tmp_path: Path) -> None:

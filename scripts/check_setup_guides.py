@@ -18,7 +18,7 @@ from cli_agent_orchestrator.utils.markdown_links import _links, _validate_destin
 REQUIRED = {"feature", "title", "applies_to", "user_steps", "consent_before", "touches", "undo"}
 STEP = re.compile(r"^#{1,4}\s*\d+\s*[.)].*$", re.MULTILINE)
 CANONICAL_STEP = re.compile(r"^## (\d+)\. ")
-COMMAND = re.compile(r"\bcao\s+([\w-]+)(?:\s+([\w-]+))?")
+COMMAND = re.compile(r"\bcao[ \t]+([\w-]+)(?:[ \t]+([\w-]+))?")
 OUTPUT_ONLY_INFO = frozenset({"text", "json", "yaml", "toml"})
 PRIVATE_FILE = re.compile(
     r"(?<![a-z0-9])(?:credentials?|(?:keys?|tokens?|secrets?|api[_-]?key)(?=$|[._-])|\.netrc|\.env(?:\..*)?|.*\.pem|id_[a-z0-9]+)(?![a-z0-9])",
@@ -44,7 +44,9 @@ def _command_segments(line: str) -> list[list[str]]:
     return segments
 
 
-def _unsafe_commands(block: str, path: Path, first_line: int) -> list[str]:
+def _command_block_errors(
+    block: str, path: Path, first_line: int, context: click.Context | None = None
+) -> list[str]:
     errors = []
     lines = enumerate(block.splitlines(), start=first_line)
     for line_number, line in lines:
@@ -64,7 +66,7 @@ def _unsafe_commands(block: str, path: Path, first_line: int) -> list[str]:
                 break
         for substitution in SUBSTITUTION.finditer(command_line):
             nested_command = substitution.group(1) or substitution.group(2) or ""
-            errors.extend(_unsafe_commands(nested_command, path, line_number))
+            errors.extend(_command_block_errors(nested_command, path, line_number))
         for segment in segments:
             words = segment[:]
             while words and words[0] in ("sudo", "command"):
@@ -90,6 +92,8 @@ def _unsafe_commands(block: str, path: Path, first_line: int) -> list[str]:
                         break
         if re.search(r"\bcao\s+env\s+list\b", command_line):
             errors.append(f"{path}: cao env list in command block")
+        if context is not None:
+            errors.extend(_command_errors(command_line, path, context))
     return errors
 
 
@@ -186,8 +190,7 @@ def check_guide(path: Path, root: Path) -> list[str]:
         if fence.info.strip().split(" ")[0].lower() in OUTPUT_ONLY_INFO:
             continue
         first_line = fence.map[0] + 2 if fence.map is not None else 1
-        errors.extend(_unsafe_commands(fence.content, path, first_line))
-        errors.extend(_command_errors(fence.content, path, ctx))
+        errors.extend(_command_block_errors(fence.content, path, first_line, ctx))
     for token in tokens:
         if token.type == "inline" and token.children:
             for child in token.children:
