@@ -1353,10 +1353,10 @@ class MemoryRelationshipModel(Base):
     scope_id = Column(String, nullable=False)
     source_key = Column(String, nullable=False)
     target_key = Column(String, nullable=False)
-    # Closed taxonomy reusing the graph EdgeType values.
-    type = Column(String, nullable=False)  # relates_to | contradiction | supersedes
+    # Closed taxonomy: relates_to | contradiction | supersedes | derived_from | part_of.
+    type = Column(String, nullable=False)
     # compiler | content_link | wiki_lint | human | legacy_related_keys |
-    # external_import(reserved) | vault
+    # external_import(reserved) | vault | dream
     origin = Column(String, nullable=False)
     # active | proposal | rejected | superseded | deleted (auditable soft-delete)
     status = Column(String, nullable=False, default="active")

@@ -8,6 +8,11 @@ Relationship editing and vault operations are not covered by this drive step.
 
 ## What exists
 
+The deterministic dream stages selected native memory scopes outside the wiki
+tree, tests typed reversible changes against recall, and never changes the source.
+The bundled workflow that applies these changes automatically with undo is not
+yet available.
+
 `src/cli_agent_orchestrator/services/memory_service.py:1066` stores scoped wiki notes.
 The native OKF archive backend exports and imports bundles
 (`src/cli_agent_orchestrator/services/memory_archive/okf.py:193`);
@@ -37,6 +42,9 @@ and the first agent terminal persists the bounded, redacted manifest block befor
 
 ## How a user reaches it
 
+Run `cao memory dream --scope global|project --dry-run`; choose a separate
+scratch directory with `--staging-root` when testing. There is no apply mode.
+
 Use the MCP tools `memory_store` and `memory_recall` for notes, and the
 `cao memory export` and `cao memory import` CLI commands for bundles. The provider importer is opt-in via
 `--format claude_code_auto_memory` and supports `--scope global|project|federated`
@@ -50,6 +58,13 @@ To see content-free write receipts, set `memory.receipt.enabled` to `true`
 before delegating; it defaults to `false` and does not grant memory write tools.
 
 ## How to drive it
+
+In an isolated home with two dated synthetic notes and an initialized database,
+run `cao memory dream --scope global --dry-run --staging-root ./scratch-dream`.
+Expect `DRY-RUN scope=global`, counts and before/after metrics. Check that
+the source note files and database rows are unchanged and the staging directory
+is outside the source memory wiki. No result means the score gate may have
+blocked the proposed change; read the `BLOCKED` lines.
 
 In an isolated home with an initialized database and a synthetic provider
 directory containing a direct `tip.md`, run:

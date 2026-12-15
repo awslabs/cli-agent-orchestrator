@@ -19,6 +19,9 @@ new project-file blocks.
 
 `memory.ranking.default_sort` defaults to `recency`; set it to `bm25` to opt query recall into BM25-first results. No-query listings remain recency ordered.
 
+`memory.dream.retention_days` defaults to `7` (integer from 0 to 365,000). It retains
+isolated staging runs for the [dream dry run](memory.md#dream-dry-run).
+
 `memory.relationships.content_links` defaults to `false`; set it to `true` to
 opt into future store and repair operations producing relationships from
 authored memory links. `CAO_MEMORY_RELATIONSHIPS_CONTENT_LINKS` overrides the

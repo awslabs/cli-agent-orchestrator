@@ -2186,7 +2186,7 @@ async def memory_related(
     depth: int = Field(default=1, description="Traversal depth, capped at 2", ge=1),
     types: Optional[List[str]] = Field(
         default=None,
-        description="Optional relationship types to follow",
+        description="Optional relationship types to follow: relates_to, contradiction, supersedes, derived_from, part_of",
     ),
     direction: str = Field(
         default="both",

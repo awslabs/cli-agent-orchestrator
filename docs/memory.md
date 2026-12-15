@@ -824,6 +824,10 @@ cao memory heal --scope project              # dry-run plan
 cao memory heal --scope project --apply
 cao memory heal --scope project --apply --aggressive   # also heal poison_frequency
 
+# Deterministic dream on an isolated snapshot (never applies to the source)
+cao memory dream --scope global --dry-run
+cao memory dream --scope project --dry-run --staging-root ./scratch-dream
+
 # Export a scope as an OKF archive bundle (directory, or .tar.gz file path)
 cao memory export --scope global -o ./memory-bundle
 cao memory export --scope global -o ./memory-bundle.tar.gz
@@ -899,10 +903,37 @@ shift. A later memory-v2 phase adds BM25 as the default ranking mode.
 ### Typed relationships
 
 Memories are linked by typed, provenance-tagged edges (`relates_to`,
-`contradiction`, `supersedes`) held in a durable store rather than inferred at
+`contradiction`, `supersedes`, `derived_from`, `part_of`) held in a durable store rather than inferred at
 read time. Each edge records its `origin` — `compiler`, `wiki_lint`, `human`,
-`legacy_related_keys`, `external_import`, `vault`, or `content_link` — and a
+`legacy_related_keys`, `external_import`, `vault`, `dream`, or `content_link` — and a
 `status`.
+
+### Dream dry run
+
+`cao memory dream --scope global|project --dry-run` snapshots the selected
+scope into a dream-owned staging directory, by default `<CAO home>/memory-dream/`
+(outside the memory wiki tree). `--staging-root` selects an alternative isolated
+directory. The source wiki and database are read-only; staging contains only
+the selected native scope's files and rows. A dream never reads transcripts or
+provider memory directories. `--dry-run` is required: there is no apply or
+proposal-accept command. Automatic application, one journal and one undo for
+the workflow arrive with the later memory workflow, not this dry run.
+
+It stages headings for truly invisible notes, unambiguous corrected links,
+episode pages for date-suffix families, new notes for exact duplicate bodies
+(with `derived_from` links; source notes stay intact), and `applies_to`
+annotations for host-local paths. Other possible duplicates and ambiguous
+links remain unchanged and appear as deferred findings. It scores original and candidate copies separately
+using the store's configured ranking, one change at a time. Any decrease in
+p@3 or, when scored, multi-hop coverage blocks that change; p@1 is reported
+but does not block, because visibility can lower recency-ranked p@1. Frozen
+three stable queries sampled from the original keys are proxy checks, not independent
+human-labelled quality judgments. A disabled memory store refuses the dry run;
+with no valid probes or zero baseline p@3, the gate approves nothing and reports
+the reason. The report shows counts, up to 20 changes with evidence, blocked changes and
+before/after scores. Runtime logs contain no note bodies. Staged runs are
+removed after `memory.dream.retention_days` (default 7); only directories
+owned by this feature are eligible for retention cleanup.
 
 With `memory.relationships.content_links=true` (opt-in), native topic content
 is also a relationship producer. On store and repair, same-scope
