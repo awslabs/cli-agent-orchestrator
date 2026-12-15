@@ -3949,10 +3949,22 @@ async def test_prepared_drive_defers_to_resume_holding_active_drives_before_regi
     await asyncio.wait_for(entered_get_run.wait(), timeout=2.0)
 
     # Simulate resume_script_run passing Gate 2 and claiming _active_drives before
-    # swapping run_registry[run_id].
+    # swapping run_registry[run_id]. While only the claim is held, the queued task
+    # must wait (neither spawning nor cancelling prematurely).
     script_runner._active_drives.add(run_id)
     try:
         release_get_run.set()
+        await asyncio.sleep(0.02)
+        assert not task.done()
+        assert counts == {"spawn": 0, "stage": 0}
+        assert record.cancelled is False
+
+        # Once the resume is admitted and swaps run_registry, the queued task wakes
+        # and settles locally as CANCELLED without spawning, writing the journal, or
+        # discarding the resume's _active_drives claim.
+        resumed_record = _make_record(run_id, process=None, generation="2")
+        script_runner.run_registry[run_id] = resumed_record
+        script_runner._notify_drive_waiters(run_id)
         result = await asyncio.wait_for(task, timeout=2.0)
 
         assert counts == {"spawn": 0, "stage": 0}
@@ -3963,6 +3975,77 @@ async def test_prepared_drive_defers_to_resume_holding_active_drives_before_regi
         assert row is not None and row.state == RunState.RUNNING.value and row.generation == "1"
     finally:
         script_runner._active_drives.discard(run_id)
+        script_runner._notify_drive_waiters(run_id)
+
+
+@pytest.mark.asyncio
+async def test_prepared_drive_proceeds_when_transient_resume_claim_is_rejected(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+):
+    """Round 2 F1: if a concurrent resume transiently claims _active_drives (Gate 2) and is
+    then rejected (e.g., Gate 5/6/7) before swapping run_registry or bumping generation, an
+    uncancelled queued run must NOT be cancelled or stranded — once the claim clears, it
+    proceeds to spawn once and complete normally."""
+    import threading
+
+    run_id = "prepared-transient-resume-rejected"
+    source = "print('CAO_WORKFLOW_OUTPUT:{\"ran\": true}')\n"
+    _seed_script_run(run_id)
+    record = _make_record(run_id, process=None, generation="1")
+    script_runner.run_registry[run_id] = record
+
+    real_get_run = workflow_journal.get_run
+    entered_get_run = asyncio.Event()
+    release_get_run = threading.Event()
+    loop = asyncio.get_running_loop()
+    blocked_once = False
+
+    def _blocking_get_run(rid: str):
+        nonlocal blocked_once
+        row = real_get_run(rid)
+        if rid == run_id and not blocked_once:
+            blocked_once = True
+            loop.call_soon_threadsafe(entered_get_run.set)
+            assert release_get_run.wait(timeout=2.0)
+        return row
+
+    counts = {"spawn": 0}
+
+    async def _counting_spawn(*args, **kwargs):
+        counts["spawn"] += 1
+        return _FakeProcess(exit_rc=0, stdout=b'CAO_WORKFLOW_OUTPUT:{"ran": true}\n')
+
+    monkeypatch.setattr(workflow_journal, "get_run", _blocking_get_run)
+    monkeypatch.setattr(script_runner.asyncio, "create_subprocess_exec", _counting_spawn)
+
+    env = build_env(run_id, "1", {})
+    task = asyncio.create_task(
+        run_script_workflow_prepared(
+            record, source=source, env=env, working_directory=str(tmp_path)
+        )
+    )
+    await asyncio.wait_for(entered_get_run.wait(), timeout=2.0)
+
+    # Simulate resume claiming _active_drives transiently, then failing admission and
+    # releasing the claim without swapping run_registry or bumping generation.
+    script_runner._active_drives.add(run_id)
+    release_get_run.set()
+    await asyncio.sleep(0.02)
+    assert not task.done()
+    assert counts["spawn"] == 0
+    assert record.cancelled is False
+
+    script_runner._active_drives.discard(run_id)
+    script_runner._notify_drive_waiters(run_id)
+    result = await asyncio.wait_for(task, timeout=2.0)
+
+    assert counts == {"spawn": 1}
+    assert result.state == RunState.COMPLETED
+    assert record.cancelled is False
+    assert record.state == RunState.COMPLETED
+    row = real_get_run(run_id)
+    assert row is not None and row.state == RunState.COMPLETED.value
+    assert run_id not in script_runner._active_drives
 
 
 @pytest.mark.asyncio

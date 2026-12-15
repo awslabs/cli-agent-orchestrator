@@ -1650,6 +1650,38 @@ async def run_script_workflow(
         return await _drive_frozen(record, spec.source, env, working_directory=root)
     finally:
         _active_drives.discard(run_id)
+        _notify_drive_waiters(run_id)
+
+
+_drive_state_waiters: Dict[str, List[asyncio.Event]] = {}
+_DRIVE_WAIT_POLL_INTERVAL = 0.05
+
+
+def _notify_drive_waiters(run_id: str) -> None:
+    """Wake any prepared task waiting on a transient ``_active_drives`` claim."""
+    waiters = _drive_state_waiters.pop(run_id, ())
+    for event in waiters:
+        event.set()
+
+
+async def _wait_for_drive_state_change(run_id: str) -> None:
+    """Wait until ``_active_drives`` clears or ``run_registry`` ownership changes."""
+    event = asyncio.Event()
+    waiters = _drive_state_waiters.setdefault(run_id, [])
+    waiters.append(event)
+    try:
+        await asyncio.wait_for(event.wait(), timeout=_DRIVE_WAIT_POLL_INTERVAL)
+    except asyncio.TimeoutError:
+        pass
+    finally:
+        current = _drive_state_waiters.get(run_id)
+        if current is not None:
+            try:
+                current.remove(event)
+            except ValueError:
+                pass
+            if not current:
+                _drive_state_waiters.pop(run_id, None)
 
 
 def _needs_generation_persist(row: Any, record_generation: str) -> bool:
@@ -1675,72 +1707,86 @@ async def _check_prepared_attempt_ineligible(
 ) -> Tuple[bool, bool, Any]:
     """Return ``(ineligible, superseded, row)`` before staging or spawning a prepared run.
 
-    Rechecks the live record (``cancelled``, ``state``, ``generation``,
-    ``run_registry`` ownership, and ``_active_drives`` liveness) and the durable
-    journal row (when present) so a queued attempt cancelled or superseded before
-    acquiring capacity never stages a snapshot or spawns a process. The live state
-    is rechecked synchronously AFTER awaiting the durable read so a cancel or
-    resume claiming ``_active_drives`` across that await is observed before
-    staging, spawning, or touching the journal.
+    Rechecks the live record (``cancelled``, ``state``, ``generation``, and
+    ``run_registry`` ownership) and the durable journal row (when present) so a
+    queued attempt cancelled or superseded before acquiring capacity never stages
+    a snapshot or spawns a process.
 
-    ``superseded`` is True when a newer attempt (for example a separately
-    authorized resume) has already claimed ``_active_drives``, replaced ``record``
-    in ``run_registry``, or advanced the durable generation beyond
-    ``record.generation``; in that case the stale queued attempt settles locally
-    without overwriting the newer generation's durable row or ``_active_drives``
-    membership.
+    ``superseded`` is True ONLY when a newer attempt has actually taken over —
+    by replacing ``record`` in ``run_registry`` or advancing the durable
+    generation beyond ``record.generation``. If another attempt (for example a
+    concurrent ``resume_script_run`` evaluating Gates 3-7) transiently holds
+    ``_active_drives`` without yet swapping ``run_registry`` or bumping the
+    generation, this check waits for that claim to resolve and rechecks rather
+    than cancelling an uncancelled queued run: a rejected resume releases the
+    claim and lets the queued run proceed, while an admitted resume swaps
+    ``run_registry`` and is observed as ``superseded``.
     """
     expected_generation = env.get("CAO_WORKFLOW_GENERATION")
 
     def _live_status() -> Tuple[bool, bool]:
         live = run_registry.get(record.run_id)
-        superseded = (live is not None and live is not record) or (record.run_id in _active_drives)
+        superseded = live is not None and live is not record
         gen_mismatch = expected_generation is not None and record.generation != expected_generation
         cancelled = record.cancelled or record.state == RunState.CANCELLED
         return (superseded or cancelled or gen_mismatch, superseded)
 
-    ineligible, superseded = _live_status()
-    if superseded:
-        return True, True, None
+    while True:
+        ineligible, superseded = _live_status()
+        if superseded:
+            return True, True, None
 
-    row = None
-    try:
-        row = await asyncio.to_thread(workflow_journal.get_run, record.run_id)
-    except Exception as e:  # noqa: BLE001 — journal read is best-effort; live checks still guard
-        logger.warning(
-            "prepared drive: journal pre-check for run '%s' failed (falling back to live state): %s",
-            record.run_id,
-            type(e).__name__,
-        )
+        if record.run_id in _active_drives:
+            await _wait_for_drive_state_change(record.run_id)
+            continue
 
-    # Recheck live state synchronously after the await so a cancel or resume
-    # (including a resume that claimed _active_drives before swapping run_registry)
-    # arriving while reading the journal is observed before staging or spawning.
-    ineligible, superseded = _live_status()
-    if superseded:
-        return True, True, row
+        row = None
+        try:
+            row = await asyncio.to_thread(workflow_journal.get_run, record.run_id)
+        except (
+            Exception
+        ) as e:  # noqa: BLE001 — journal read is best-effort; live checks still guard
+            logger.warning(
+                "prepared drive: journal pre-check for run '%s' failed (falling back to live state): %s",
+                record.run_id,
+                type(e).__name__,
+            )
 
-    if row is not None:
-        if row.generation != record.generation:
-            try:
-                durable_newer = int(row.generation) > int(record.generation)
-            except (TypeError, ValueError):
-                logger.warning(
-                    "prepared drive: unparseable generation for run '%s' "
-                    "(row=%r, record=%r); failing closed as CANCELLED",
-                    record.run_id,
-                    row.generation,
-                    record.generation,
-                )
+        # Recheck live state synchronously after the await so a cancel or an
+        # admitted resume arriving while reading the journal is observed before
+        # staging, spawning, or touching the journal.
+        ineligible, superseded = _live_status()
+        if superseded:
+            return True, True, row
+
+        # If a concurrent resume claimed _active_drives across the journal read
+        # without yet swapping run_registry or failing its admission gates, wait
+        # for it to resolve and recheck rather than stranding an uncancelled run.
+        if record.run_id in _active_drives:
+            await _wait_for_drive_state_change(record.run_id)
+            continue
+
+        if row is not None:
+            if row.generation != record.generation:
+                try:
+                    durable_newer = int(row.generation) > int(record.generation)
+                except (TypeError, ValueError):
+                    logger.warning(
+                        "prepared drive: unparseable generation for run '%s' "
+                        "(row=%r, record=%r); failing closed as CANCELLED",
+                        record.run_id,
+                        row.generation,
+                        record.generation,
+                    )
+                    return True, False, row
+                if durable_newer:
+                    return True, True, row
+            if row.state == RunState.CANCELLED.value or (
+                expected_generation is not None and row.generation != expected_generation
+            ):
                 return True, False, row
-            if durable_newer:
-                return True, True, row
-        if row.state == RunState.CANCELLED.value or (
-            expected_generation is not None and row.generation != expected_generation
-        ):
-            return True, False, row
 
-    return ineligible, False, row
+        return ineligible, False, row
 
 
 def _local_cancelled_result(record: ScriptRunRecord) -> WorkflowRunResult:
@@ -1771,11 +1817,12 @@ async def run_script_workflow_prepared(
     """Drive an already-linted, already-journaled, already-registered script run (U2, ADR-3).
 
     The DEDICATED prepared entry the async submission path's background task
-    (``_run_in_background``) invokes for the script tier. It is the EXACT tail of
-    :func:`run_script_workflow` (the ``_active_drives.add`` -> ``_drive_frozen``
-    -> ``finally discard`` block) with the pre-drive key-validate, lint gate,
-    record build, registration, and durable insert REMOVED — the async handler
-    (C1) has already done all of those BEFORE acking with 202.
+    (``_run_in_background``) invokes for the script tier. It omits the pre-drive
+    key-validate, lint gate, record build, registration, and durable insert — the
+    async handler (C1) has already done all of those BEFORE acking with 202 — and
+    adds a pre-spawn eligibility recheck (:func:`_check_prepared_attempt_ineligible`)
+    plus a ``CANCELLED`` settle path before entering the shared
+    ``_active_drives.add`` -> ``_drive_frozen`` -> ``finally discard`` tail.
 
     Re-entering the blocking :func:`run_script_workflow` here would re-run the lint
     gate and re-``insert_run`` (a plain INSERT -> ``IntegrityError`` on the
@@ -1812,12 +1859,14 @@ async def run_script_workflow_prepared(
             return await _finalize(record, state=RunState.CANCELLED, kind="cancelled")
         finally:
             _active_drives.discard(record.run_id)
+            _notify_drive_waiters(record.run_id)
 
     _active_drives.add(record.run_id)
     try:
         return await _drive_frozen(record, source, env, working_directory=working_directory)
     finally:
         _active_drives.discard(record.run_id)
+        _notify_drive_waiters(record.run_id)
 
 
 # ---------------------------------------------------------------------------
@@ -2076,6 +2125,7 @@ async def resume_script_run(
                     logger.warning("resume: generation restore for '%s' failed: %s", run_id, e)
             raise
         run_registry[run_id] = record
+        _notify_drive_waiters(run_id)
 
         # Re-open the durable row to RUNNING (best-effort) so a status read reflects it.
         # No await from the final admission check through registration until the child is forked.
@@ -2099,6 +2149,7 @@ async def resume_script_run(
             )
     finally:
         _active_drives.discard(run_id)
+        _notify_drive_waiters(run_id)
         _delete_temp_file(snapshot_path)  # ALWAYS deleted after reap (BR-30)
         # BR-9's second half (PR #628 review, F6). ONE decision authorises exactly ONE
         # attempt, and this drive was that attempt — so any consent it did not consume is
