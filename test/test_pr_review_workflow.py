@@ -1682,6 +1682,29 @@ def test_render_sections_names_each_seat_without_a_valid_report_in_the_compact_b
     assert "- vote-2, line review: no report: the agent did not call workflow_return.\n" in compact
 
 
+@pytest.mark.parametrize(
+    ("status", "listed"),
+    [
+        ("valid (second try; first try: no report: the step ended in state failed)", False),
+        ("valid; this phase had 900 s, not the step timeout of 1800 s", False),
+        ("not run: no candidate findings", False),
+        ("not run: the review stopped at stage 1", False),
+        ("not run: too little time was left before the CAO time limit", True),
+        ("no report: the agent did not call workflow_return", True),
+    ],
+)
+def test_render_sections_names_only_the_seats_that_have_a_gap(
+    pr_review: ModuleType, workspace: dict[str, Path], status: str, listed: bool
+) -> None:
+    context = _context(pr_review, workspace["source"], [])
+    context["panel"]["adjudicator"] = status
+
+    compact = pr_review.render_sections(context, True)
+
+    assert (f"- adjudicator, line review: {status}." in compact) is listed
+    assert ("- adjudicator," in compact) is listed
+
+
 def test_render_sections_lists_each_risk_reason_once_under_a_label(
     pr_review: ModuleType, workspace: dict[str, Path]
 ) -> None:

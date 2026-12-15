@@ -282,6 +282,10 @@ RULE_STAGE_MISSING = (
 )
 NOT_RUN_STOPPED = "not run: the review stopped at stage 1"
 NOT_RUN_NO_TIME = "not run: too little time was left before the CAO time limit"
+NOT_RUN_NO_CANDIDATES = "not run: no candidate findings"
+# Statuses of a seat that the review did not need. Every other status that does not
+# start with "valid" is a gap, also NOT_RUN_NO_TIME.
+NOT_NEEDED = (None, "not run", NOT_RUN_STOPPED, NOT_RUN_NO_CANDIDATES)
 
 # The policy file owns the review rules and the severity scale. These rules stay in
 # the prompt, so a change to the policy cannot give an agent more access.
@@ -1808,7 +1812,8 @@ def _seat_gaps(context: dict[str, Any]) -> list[str]:
     lines = []
     for seat in MODE_SEATS[context["config"]["reviewers"]]:
         for step, status in (("stage 1", stage.get(seat)), ("line review", context["panel"][seat])):
-            if status not in (None, "valid", "not run") and not str(status).startswith("not run"):
+            # A valid status can have a note on a second try or a shorter phase.
+            if status not in NOT_NEEDED and not str(status).startswith("valid"):
                 lines.append(f"- {seat}, {step}: {clean_text(str(status), 200)}.")
     return lines
 
@@ -2237,7 +2242,7 @@ def run_review(
         settled = settle(candidates, votes, decisions)
     else:
         for seat in (*VOTER_SEATS, "adjudicator"):
-            panel[seat] = "not run: no candidate findings"
+            panel[seat] = NOT_RUN_NO_CANDIDATES
         settled = []
 
     groups = group_ids(settled)
