@@ -12690,8 +12690,10 @@ class RelationshipCreateRequest(BaseModel):
     scope_id: Optional[str] = None
     source_key: str
     target_key: str
-    type: str
-    origin: str
+    type: str = Field(description="relates_to, contradiction, supersedes, derived_from, or part_of")
+    origin: str = Field(
+        description="compiler, content_link, wiki_lint, human, legacy_related_keys, external_import, vault, or dream"
+    )
     status: str = "active"
     confidence: Optional[float] = None
     rank: Optional[int] = None

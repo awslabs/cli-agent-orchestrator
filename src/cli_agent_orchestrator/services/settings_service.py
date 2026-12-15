@@ -869,6 +869,7 @@ def get_memory_settings() -> Dict[str, Any]:
         "entities": {"enabled": False, "aliases": {}},
         "injection": dict(MEMORY_INJECTION_DEFAULTS),
         "ranking": {"default_sort": "recency"},
+        "dream": {"retention_days": 7},
     }
     saved = settings.get("memory", {})
     if not isinstance(saved, dict):
@@ -876,6 +877,11 @@ def get_memory_settings() -> Dict[str, Any]:
         saved = {}
     result = dict(defaults)
     result.update(saved)
+    saved_dream = saved.get("dream", {})
+    result["dream"] = {
+        **defaults["dream"],
+        **(saved_dream if isinstance(saved_dream, dict) else {}),
+    }
     saved_injection = saved.get("injection", {})
     if not isinstance(saved_injection, dict):
         logger.warning(
@@ -1521,6 +1527,17 @@ _WORKFLOW_JOURNAL_INT_KEYS = frozenset(
 )
 
 
+DREAM_RETENTION_MAX_DAYS = 365_000
+
+
+def validate_dream_retention_days(value: Any) -> int:
+    if type(value) is not int or not 0 <= value <= DREAM_RETENTION_MAX_DAYS:
+        raise ValueError(
+            f"dream.retention_days must be an integer between 0 and {DREAM_RETENTION_MAX_DAYS}"
+        )
+    return value
+
+
 def set_memory_setting(key: str, value: Any) -> Dict[str, Any]:
     """Update a single memory setting.
 
@@ -1542,6 +1559,7 @@ def set_memory_setting(key: str, value: Any) -> Dict[str, Any]:
         ``relationships.content_links`` (bool) — parse authored links into relationship edges.
         ``supersede.auto`` (bool) — report same-key replacements with a version-pinned undo hint.
         ``entities.enabled`` (bool) — opt into the native memory entity map.
+        ``dream.retention_days`` (int, 0..365000) — retain isolated dream staging runs.
         ``flush_threshold`` (float, 0.0 < x ≤ 1.0) — context-usage trigger.
         ``lint_enabled`` (bool) — expensive wiki lint enrichment switch.
         ``learning_enabled`` (bool) — workflow self-learning (outcome capture).
@@ -1589,6 +1607,8 @@ def set_memory_setting(key: str, value: Any) -> Dict[str, Any]:
                 f"ranking.default_sort must be one of {sorted(DEFAULT_SORT_VALUES)}, got {value!r}"
             )
         coerced = value
+    elif key == "dream.retention_days":
+        coerced = validate_dream_retention_days(value)
     elif key == "injection.mode":
         if value not in ("v1", "v2") or not isinstance(value, str):
             raise ValueError("injection.mode must be v1 or v2")
@@ -1712,6 +1732,11 @@ def set_memory_setting(key: str, value: Any) -> Dict[str, Any]:
             if not isinstance(ranking, dict):
                 ranking = {}
             memory["ranking"] = {**ranking, "default_sort": coerced}
+        elif key == "dream.retention_days":
+            dream = memory.get("dream", {})
+            if not isinstance(dream, dict):
+                dream = {}
+            memory["dream"] = {**dream, "retention_days": coerced}
         else:
             memory[key] = coerced
         settings["memory"] = memory
