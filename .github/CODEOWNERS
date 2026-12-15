@@ -47,6 +47,8 @@
 /apps/cao-shelf/kiro-crew/ui/package.json @awslabs/multiq
 /apps/cao-shelf/kiro-crew/ui/tsconfig.json @awslabs/multiq
 /apps/cao-shelf/kiro-crew/ui/scripts/ @awslabs/multiq
+# The page's build config registers the recorder of what the bundle ships (the dependency gate).
+/apps/cao-shelf/kiro-crew/ui/vite.config.ts @awslabs/multiq
 # The rig gate's pytest settings (which files and functions count as tests); CI passes it with -c.
 /examples/ui/apps/cao-shelf/kiro-crew/e2e/pytest.ini @awslabs/multiq
 # CAO Shelf trust boundary: the proxy-signature check, the installer that writes Kiro Crew trust

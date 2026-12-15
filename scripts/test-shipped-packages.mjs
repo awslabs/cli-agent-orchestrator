@@ -83,6 +83,54 @@ test("the plugin writes packages and the emitted file names", () => {
   assert.deepEqual(record.packages, [{ name: "react", version: "19.0.0" }]);
 });
 
+test("a nested project passes repoRoot, so output_dir stays repo-relative", () => {
+  const repo = mkdtempSync(join(tmpdir(), "cao-repo-"));
+  const root = join(repo, "apps", "cao-shelf", "kiro-crew", "ui");
+  mkdirSync(join(root, "node_modules", "escape-string-regexp"), { recursive: true });
+  writeFileSync(
+    join(root, "node_modules", "escape-string-regexp", "package.json"),
+    '{"version":"5.0.0"}',
+  );
+  const plugin = bundledPackagesPlugin({
+    project: "apps/cao-shelf/kiro-crew/ui",
+    config: "kiro-crew-page",
+    projectRoot: root,
+    repoRoot: repo,
+  });
+  plugin.configResolved({ root, build: { outDir: "bundle", rollupOptions: {} } });
+  // a devDependency the page imports and does not externalize is bundled, so it ships
+  const id = `${root}/node_modules/escape-string-regexp/index.js`;
+  const bundle = { "index.mjs": { type: "chunk", modules: { [id]: {} } } };
+  plugin.generateBundle({}, bundle);
+  plugin.writeBundle({}, bundle);
+  const record = JSON.parse(
+    readFileSync(join(root, ".shipped", "bundled-packages.kiro-crew-page.json"), "utf8"),
+  );
+  assert.equal(record.output_dir, "apps/cao-shelf/kiro-crew/ui/bundle");
+  assert.deepEqual(record.packages, [{ name: "escape-string-regexp", version: "5.0.0" }]);
+});
+
+test("the Kiro Crew page's Vite config records what it bundles", () => {
+  const text = readFileSync(
+    new URL("../apps/cao-shelf/kiro-crew/ui/vite.config.ts", import.meta.url),
+    "utf8",
+  );
+  assert.match(text, /bundledPackagesPlugin\(\{[\s\S]*?config: 'kiro-crew-page'[\s\S]*?repoRoot/);
+});
+
+test("a host-provided external that is not installed is not recorded", () => {
+  const root = project({ react: "18.3.1" });
+  assert.deepEqual(externalPackages(["react", "@kirocrew/app-sdk"], root, ["@kirocrew/app-sdk"]), [
+    { name: "react", version: "18.3.1" },
+  ]);
+  // not listed as host-provided, a missing external still fails
+  assert.throws(() => externalPackages(["@kirocrew/app-sdk"], root), /not installed/);
+  // listed but installed: recorded at the lockfile's version, like any external
+  assert.deepEqual(externalPackages(["react"], root, ["react"]), [
+    { name: "react", version: "18.3.1" },
+  ]);
+});
+
 test("the plugin refuses to record an empty bundle", () => {
   const root = project({});
   const plugin = bundledPackagesPlugin({ project: "web", config: "web", projectRoot: root });

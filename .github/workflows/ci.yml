@@ -460,11 +460,12 @@ jobs:
         env:
           CAO_SHELF_NO_SKIPS: "1"
 
-      # shellcheck ships on the ubuntu-latest image.
+      # shellcheck ships on the ubuntu-latest image. --norc: a nearer unowned .shellcheckrc must not
+      # disable checks of the owned install.sh.
       - name: Installer and rig scripts (shellcheck)
         run: |
-          shellcheck -x -P SCRIPTDIR "$SHELF/kiro-crew/install.sh"
-          shellcheck -x -P SCRIPTDIR "$EXAMPLE"/e2e/rig/*.sh
+          shellcheck --norc -x -P SCRIPTDIR "$SHELF/kiro-crew/install.sh"
+          shellcheck --norc -x -P SCRIPTDIR "$EXAMPLE"/e2e/rig/*.sh
 
       - name: Page types match the schemas
         run: node scripts/gen-types.mjs --check

@@ -46,6 +46,9 @@ that ships code; ``examples/**`` lockfiles are deliberately absent)::
        "web/package-lock.json":      {"producer": "bundled-packages.json", "packages": [...]},
        "cao_mcp_apps/package-lock.json": {"producer": "bundled-packages.json", "packages": [...]},
        "docusaurus/package-lock.json":   {"producer": "bundled-packages.json", "packages": [...]},
+       "apps/cao-shelf/kiro-crew/ui/package-lock.json": {"producer": "bundled-packages.json", ...},
+       "apps/cao-shelf/hermes/tests/page/package-lock.json":
+                                     {"producer": "plugin.js runtime imports", ...},
        "tui/Cargo.lock":             {"producer": "cargo tree -e normal", "packages": [...]}
      }}
 
@@ -116,7 +119,8 @@ policy.json (checked in; schema 1)::
 
 * ``expected_outputs`` lists every build that must have recorded
   ``<project>/.shipped/bundled-packages.<config>.json``: web, the 4 MCP App views, docusaurus
-  ``client`` and ``server``. A missing or empty record is exit 2 (``verify_build_outputs``).
+  ``client`` and ``server``, and the CAO Shelf page for Kiro Crew (``kiro-crew-page``). A
+  missing or empty record is exit 2 (``verify_build_outputs``).
 * Records now also carry ``"output_dir"`` (repo-relative posix path or null) and ``"outputs"``
   (file names relative to it). ``verify_build_outputs`` also walks each ``output_dir`` that
   appears in the policy: every ``.js``, ``.mjs``, ``.css`` and ``.html`` file must be in the
@@ -527,7 +531,6 @@ def scan(
                 else collect_shipped_sets(root, inputs)
             )
         else:
-            check_no_ship_lockfiles(root, inputs)
             shipped = validate_shipped_sets({"schema": 1, "sets": shipped}, inputs)
     except (OSError, ValueError, subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
         return {
@@ -623,27 +626,13 @@ SHIPPED_EXAMPLES = {
         "deployable CDK app: its runtime dependencies run in the deployed stack"
     ),
 }
-#: Lockfiles outside NO_SHIP_PREFIXES whose packages are all dev-only: they build or test an app
-#: but none of their code ships. The gate checks that each still has no runtime (non-dev)
-#: package, so a runtime dependency added later needs a producer above instead.
-NO_SHIP_LOCKFILES = {
-    "apps/cao-shelf/kiro-crew/ui/package-lock.json": (
-        "the CAO Shelf page's build and test tools: the bundle imports only the host's modules"
-    ),
-    "apps/cao-shelf/hermes/tests/page/package-lock.json": (
-        "the Hermes CAO Shelf page's jsdom test harness; the plugin page ships as plain JS"
-    ),
-}
 #: CAO does not ship this Copilot CLI, but the PR Review workflow runs it with a credential
 #: on untrusted PR text, so its runtime (non-dev) packages are gated like shipped ones.
 PR_REVIEW_TOOL_LOCKFILE = ".github/pr-review/copilot/package-lock.json"
 
 
 def ships_nothing(lockfile: str) -> bool:
-    """A lockfile under NO_SHIP_PREFIXES that is not a named SHIPPED_EXAMPLES exception, or a
-    named NO_SHIP_LOCKFILES one."""
-    if lockfile in NO_SHIP_LOCKFILES:
-        return True
+    """A lockfile under NO_SHIP_PREFIXES that is not a named SHIPPED_EXAMPLES exception."""
     return lockfile.startswith(NO_SHIP_PREFIXES) and lockfile not in SHIPPED_EXAMPLES
 
 
@@ -1062,6 +1051,65 @@ def shipped_cargo_set(root: Path) -> set[tuple[str, str]]:
     return pairs
 
 
+HERMES_PAGE_LOCKFILE = "apps/cao-shelf/hermes/tests/page/package-lock.json"
+HERMES_PAGE_FILE = "apps/cao-shelf/hermes/desktop/plugin.js"
+#: Supplied by the Hermes desktop app at runtime and not installed by the page's tests.
+HERMES_HOST_PROVIDED = ("@hermes/plugin-sdk",)
+#: ``import 'x'`` (side effect) or ``import ... from 'x'`` / ``export ... from 'x'``.
+_STATIC_IMPORT = re.compile(
+    r"""^\s*(?:import\s*['"]([^'"]+)['"]|(?:import|export)\b[^'"`;=]*?\bfrom\s*['"]([^'"]+)['"])""",
+    re.MULTILINE,
+)
+_UNATTRIBUTABLE = re.compile(r"\bimport\s*\(|\brequire\s*\(")
+
+
+def shipped_hermes_page_set(root: Path) -> set[tuple[str, str]]:
+    """The packages the Hermes plugin page loads at runtime, at this lockfile's versions.
+
+    ``plugin.js`` is shipped as written (no build), so what it ships is what it imports: every
+    static ``import``/``export ... from`` specifier. The versions are this lockfile's (the
+    page's tests run against them; Hermes supplies the real modules, so this is conservative).
+    A dynamic ``import()``, a ``require()`` or a relative import cannot be attributed and is
+    refused, and so is a bare import this lockfile does not install unless the host supplies it.
+    """
+    source = (root / HERMES_PAGE_FILE).read_text(encoding="utf-8")
+    if _UNATTRIBUTABLE.search(source):
+        raise ShippedSetError(
+            f"{HERMES_PAGE_FILE}: a dynamic import() or require() cannot be attributed"
+        )
+    try:
+        packages = json.loads((root / HERMES_PAGE_LOCKFILE).read_text(encoding="utf-8"))["packages"]
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        raise ShippedSetError(f"{HERMES_PAGE_LOCKFILE}: unreadable: {exc}") from exc
+    # the top-level install of each name, dev or not: the dev flag says nothing about what ships
+    installed = {
+        key[len("node_modules/") :]: entry["version"]
+        for key, entry in packages.items()
+        if key.startswith("node_modules/")
+        and "/node_modules/" not in key[len("node_modules/") :]
+        and isinstance(entry, dict)
+        and entry.get("version")
+    }
+    shipped: set[tuple[str, str]] = set()
+    for side_effect, imported in _STATIC_IMPORT.findall(source):
+        specifier = side_effect or imported
+        if specifier.startswith((".", "/")) or ":" in specifier:
+            raise ShippedSetError(f"{HERMES_PAGE_FILE}: imports {specifier!r}, not a package")
+        parts = specifier.split("/")
+        name = "/".join(parts[:2]) if specifier.startswith("@") else parts[0]
+        if name in installed:
+            shipped.add((name, installed[name]))
+        elif name not in HERMES_HOST_PROVIDED:
+            raise ShippedSetError(
+                f"{HERMES_PAGE_FILE}: imports {name}, which {HERMES_PAGE_LOCKFILE} does not install"
+            )
+    if not shipped:
+        raise ShippedSetError(
+            f"{HERMES_PAGE_FILE}: no import resolved to a package (empty shipped set)"
+        )
+    return shipped
+
+
 def _producers(root: Path, policy: dict | None = None) -> dict[str, tuple[str, object]]:
     def bundled(project: str):
         def produce() -> set[tuple[str, str]]:
@@ -1080,6 +1128,11 @@ def _producers(root: Path, policy: dict | None = None) -> dict[str, tuple[str, o
         "web/package-lock.json": ("bundled-packages.json", bundled("web")),
         "cao_mcp_apps/package-lock.json": ("bundled-packages.json", bundled("cao_mcp_apps")),
         "docusaurus/package-lock.json": ("bundled-packages.json", docusaurus),
+        "apps/cao-shelf/kiro-crew/ui/package-lock.json": (
+            "bundled-packages.json",
+            bundled("apps/cao-shelf/kiro-crew/ui"),
+        ),
+        HERMES_PAGE_LOCKFILE: ("plugin.js runtime imports", lambda: shipped_hermes_page_set(root)),
         PR_REVIEW_TOOL_LOCKFILE: (
             "package-lock.json non-dev packages",
             lambda: npm_runtime_packages(root, PR_REVIEW_TOOL_LOCKFILE),
@@ -1094,25 +1147,6 @@ def _producers(root: Path, policy: dict | None = None) -> dict[str, tuple[str, o
     }
 
 
-def check_no_ship_lockfiles(root: Path, inputs: list[Path]) -> None:
-    """A NO_SHIP_LOCKFILES lockfile must still have no runtime (non-dev) package.
-
-    Called for both sources of shipped sets (the producers and a supplied ``--shipped-set``),
-    so a runtime dependency added to a listed lockfile is never classified as toolchain.
-    """
-    for path in inputs:
-        key = path.as_posix()
-        if key not in NO_SHIP_LOCKFILES:
-            continue
-        runtime = npm_runtime_packages(root, key)
-        if runtime:
-            names = ", ".join(sorted(f"{n}@{v}" for n, v in runtime)[:5])
-            raise ShippedSetError(
-                f"{key}: listed in NO_SHIP_LOCKFILES but has runtime packages ({names}); "
-                "make them devDependencies, or give this lockfile a producer"
-            )
-
-
 def collect_shipped_sets(
     root: Path, inputs: list[Path], policy: dict | None = None
 ) -> dict[str, dict]:
@@ -1123,13 +1157,10 @@ def collect_shipped_sets(
     """
     if policy is not None:
         verify_build_outputs(root, policy)
-    check_no_ship_lockfiles(root, inputs)
     producers = _producers(root, policy)
     sets: dict[str, dict] = {}
     for path in inputs:
         key = path.as_posix()
-        if key in NO_SHIP_LOCKFILES:
-            continue
         if ships_nothing(key):
             continue
         if key not in producers:
@@ -1511,12 +1542,7 @@ def classify_findings(
         ecosystem = ecosystems.get(path, "")
         name = _canonical(ecosystem, finding["package"])
         if ships_nothing(path):
-            reason = (
-                "ships nothing (NO_SHIP_LOCKFILES)"
-                if path in NO_SHIP_LOCKFILES
-                else "ships nothing (examples/)"
-            )
-            record["classification"], record["reason"] = "toolchain", reason
+            record["classification"], record["reason"] = "toolchain", "ships nothing (examples/)"
         elif path not in members:
             record["classification"] = "shipped"
             record["reason"] = "no shipped set for this lockfile; treated as shipped"

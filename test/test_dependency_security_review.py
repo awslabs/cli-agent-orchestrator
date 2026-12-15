@@ -431,66 +431,101 @@ def test_cdk_dev_alias_is_not_recorded(cdk_repository):
     assert not {name for name, _ in shipped} & {"helper", "@scope/real-helper"}
 
 
-@pytest.mark.parametrize("lockfile", sorted(audit.NO_SHIP_LOCKFILES))
-def test_the_named_app_lockfiles_ship_nothing_and_have_no_runtime_package(lockfile: str):
-    assert audit.ships_nothing(lockfile)
-    assert (ROOT / lockfile).is_file()
-    assert audit.npm_runtime_packages(ROOT, lockfile) == set()
+KIRO_PAGE_LOCKFILE = "apps/cao-shelf/kiro-crew/ui/package-lock.json"
 
 
-def test_a_named_app_lockfile_with_a_runtime_package_fails_the_gate(tmp_path, monkeypatch):
-    lockfile = "apps/x/package-lock.json"
-    (tmp_path / lockfile).parent.mkdir(parents=True)
-    packages = {"": {}, "node_modules/left-pad": {"version": "1.3.0"}}
-    (tmp_path / lockfile).write_text(json.dumps({"lockfileVersion": 3, "packages": packages}))
-    monkeypatch.setattr(audit, "NO_SHIP_LOCKFILES", {lockfile: "test"})
-    monkeypatch.setattr(audit, "_producers", lambda root, policy=None: {})
-    with pytest.raises(audit.ShippedSetError, match="left-pad@1.3.0"):
-        audit.collect_shipped_sets(tmp_path, [Path(lockfile)])
+def _lockfile(root: Path, lockfile: str, packages: dict) -> None:
+    (root / lockfile).parent.mkdir(parents=True, exist_ok=True)
+    body = {"lockfileVersion": 3, "packages": {"": {"name": "x"}, **packages}}
+    (root / lockfile).write_text(json.dumps(body))
 
 
-def _no_ship_repository(tmp_path, monkeypatch, *, dev: bool):
-    import subprocess as sp
+def test_the_cao_shelf_lockfiles_have_measured_producers():
+    producers = audit._producers(ROOT)
+    assert producers[KIRO_PAGE_LOCKFILE][0] == "bundled-packages.json"
+    assert producers[audit.HERMES_PAGE_LOCKFILE][0] == "plugin.js runtime imports"
+    for lockfile in (KIRO_PAGE_LOCKFILE, audit.HERMES_PAGE_LOCKFILE):
+        assert not audit.ships_nothing(lockfile)
+    policy = json.loads((ROOT / ".github/dependency-security/policy.json").read_text())
+    entries = [e for e in policy["expected_outputs"] if e["lockfile"] == KIRO_PAGE_LOCKFILE]
+    assert entries == [
+        {
+            "project": "apps/cao-shelf/kiro-crew/ui",
+            "config": "kiro-crew-page",
+            "lockfile": KIRO_PAGE_LOCKFILE,
+            "output_dir": "apps/cao-shelf/kiro-crew/ui/bundle",
+        }
+    ]
+    assert policy["sentinels"][KIRO_PAGE_LOCKFILE] == ["react"]
+    assert policy["sentinels"][audit.HERMES_PAGE_LOCKFILE] == ["react"]
 
-    root = tmp_path / "no-ship-repository"
-    lockfile = "apps/x/package-lock.json"
-    (root / lockfile).parent.mkdir(parents=True)
-    entry = {"version": "1.3.0", **({"dev": True} if dev else {})}
-    packages = {"": {"name": "x"}, "node_modules/left-pad": entry}
-    (root / lockfile).write_text(json.dumps({"lockfileVersion": 3, "packages": packages}))
-    sp.run(["git", "init", "--quiet", str(root)], check=True)
-    sp.run(["git", "add", "."], cwd=root, check=True)
-    monkeypatch.setattr(audit, "NO_SHIP_LOCKFILES", {lockfile: "test"})
-    return root
 
-
-def _scanned(lockfile: str) -> dict:
-    result = {"Target": lockfile, "Type": "npm", "Packages": [pkg("left-pad", "1.3.0")]}
-    return {"SchemaVersion": 2, "Results": [{**result, "Vulnerabilities": []}]}
-
-
-def test_a_supplied_shipped_set_cannot_skip_the_runtime_check(tmp_path, monkeypatch):
-    """--shipped-set takes the validate path, which must run the NO_SHIP_LOCKFILES check too."""
-    from test.test_dependency_security_shipped import fake_trivy
-
-    root = _no_ship_repository(tmp_path, monkeypatch, dev=False)
-    fake_trivy(monkeypatch, _scanned("apps/x/package-lock.json"))
-    result = audit.scan(
-        root, shipped={}, ignore_file=tmp_path / "none.yaml", today=date(2026, 1, 1)
+def test_a_devdependency_the_kiro_page_bundles_is_shipped(tmp_path):
+    """npm's dev flag is no proof: the build record decides (Copilot on #1698)."""
+    _lockfile(
+        tmp_path,
+        KIRO_PAGE_LOCKFILE,
+        {"node_modules/escape-string-regexp": {"version": "5.0.0", "dev": True}},
     )
-    assert result["status"] == "error"
-    assert "left-pad@1.3.0" in result["error"]
+    assert audit.npm_runtime_packages(tmp_path, KIRO_PAGE_LOCKFILE) == set()
+    shipped = tmp_path / "apps/cao-shelf/kiro-crew/ui/.shipped"
+    shipped.mkdir(parents=True)
+    record = {
+        "schema": 1,
+        "project": "apps/cao-shelf/kiro-crew/ui",
+        "config": "kiro-crew-page",
+        "packages": [{"name": "escape-string-regexp", "version": "5.0.0"}],
+    }
+    (shipped / "bundled-packages.kiro-crew-page.json").write_text(json.dumps(record))
+    produce = audit._producers(tmp_path)[KIRO_PAGE_LOCKFILE][1]
+    assert produce() == {("escape-string-regexp", "5.0.0")}
 
 
-def test_a_supplied_shipped_set_passes_a_dev_only_listed_lockfile(tmp_path, monkeypatch):
-    from test.test_dependency_security_shipped import fake_trivy
+def test_the_kiro_page_without_a_build_record_fails(tmp_path):
+    _lockfile(tmp_path, KIRO_PAGE_LOCKFILE, {})
+    with pytest.raises(audit.ShippedSetError, match="build did not run"):
+        audit._producers(tmp_path)[KIRO_PAGE_LOCKFILE][1]()
 
-    root = _no_ship_repository(tmp_path, monkeypatch, dev=True)
-    fake_trivy(monkeypatch, _scanned("apps/x/package-lock.json"))
-    result = audit.scan(
-        root, shipped={}, ignore_file=tmp_path / "none.yaml", today=date(2026, 1, 1)
+
+def _hermes_page(root: Path, source: str) -> None:
+    page = root / audit.HERMES_PAGE_FILE
+    page.parent.mkdir(parents=True, exist_ok=True)
+    page.write_text(source)
+    _lockfile(
+        root,
+        audit.HERMES_PAGE_LOCKFILE,
+        {
+            "node_modules/react": {"version": "19.3.0", "dev": True},
+            "node_modules/jsdom/node_modules/react": {"version": "1.0.0", "dev": True},
+        },
     )
-    assert result["status"] != "error", result.get("error")
+
+
+def test_the_hermes_page_ships_what_plugin_js_imports(tmp_path):
+    _hermes_page(
+        tmp_path,
+        "import { Badge } from '@hermes/plugin-sdk'\n"
+        "import { useState } from 'react'\n"
+        "import { jsx } from 'react/jsx-runtime'\n"
+        "export const NAME = 'cao-shelf'\n",
+    )
+    assert audit.shipped_hermes_page_set(tmp_path) == {("react", "19.3.0")}
+
+
+@pytest.mark.parametrize(
+    ("source", "message"),
+    [
+        ("const m = await import('react')\n", "dynamic import"),
+        ("const m = require('react')\n", "dynamic import"),
+        ("import { x } from './helper.js'\n", "not a package"),
+        ("import { x } from 'left-pad'\n", "does not install"),
+        ("import { Badge } from '@hermes/plugin-sdk'\n", "empty shipped set"),
+    ],
+)
+def test_a_hermes_page_import_that_cannot_be_attributed_fails(tmp_path, source, message):
+    _hermes_page(tmp_path, source)
+    with pytest.raises(audit.ShippedSetError, match=message):
+        audit.shipped_hermes_page_set(tmp_path)
 
 
 def test_other_examples_still_ship_nothing():

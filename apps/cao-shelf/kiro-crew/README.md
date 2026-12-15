@@ -205,7 +205,8 @@ package in `backend/cao_shelf/` and installs that copy. `kirocrew app install` o
 --source` pointed at this folder copies it without the package, and the App's backend then stops
 at start with "the shared package cao_shelf was not found".
 
-To rehearse without touching your own Kiro Crew, use the isolated rig (`make install-isolated`,
+To rehearse without touching your own Kiro Crew, use the isolated rig in the example (`make -C
+examples/ui/apps/cao-shelf/kiro-crew install-isolated` from the repository root,
 see [e2e/rig/README.md](../../../examples/ui/apps/cao-shelf/kiro-crew/e2e/rig/README.md)).
 
 To pick up changes after you edit the folder, run `install.sh` again: on an installed App it runs

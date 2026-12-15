@@ -35,7 +35,7 @@ check-rig: lint-sh
 	cd $(HERE) && $(PYTEST) -c e2e/pytest.ini $(PYTEST_FLAGS) $(RIG) --ignore=$(RIG)/dev_host
 
 lint-sh:
-	cd $(HERE) && shellcheck -x -P SCRIPTDIR $(RIG)/*.sh
+	cd $(HERE) && shellcheck --norc -x -P SCRIPTDIR $(RIG)/*.sh
 
 dev:
 	cd $(HERE) && $(PY) $(RIG)/dev_server.py $(DEV_ARGS)

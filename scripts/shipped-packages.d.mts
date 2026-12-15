@@ -4,7 +4,11 @@ export interface ShippedPackage {
 }
 export function owningPackage(moduleId: string): { dir: string; name: string } | null;
 export function virtualOwner(id: string): string;
-export function externalPackages(external: unknown, projectRoot: string): ShippedPackage[];
+export function externalPackages(
+  external: unknown,
+  projectRoot: string,
+  hostProvided?: string[],
+): ShippedPackage[];
 export function collectPackages(
   moduleIds: Iterable<string>,
   projectRoot: string,
@@ -22,6 +26,8 @@ export function bundledPackagesPlugin(options?: {
   project?: string;
   config?: string;
   projectRoot?: string;
+  repoRoot?: string;
+  hostProvided?: string[];
 }): import("vite").Plugin;
 export function docusaurusClientPackagesPlugin(context: { siteDir: string }): {
   name: string;

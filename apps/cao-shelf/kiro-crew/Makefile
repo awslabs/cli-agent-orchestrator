@@ -58,7 +58,7 @@ bundle-drift:
 	cd $(HERE) && git diff --exit-code -- ui/bundle
 
 lint-sh:
-	cd $(HERE) && shellcheck -x -P SCRIPTDIR install.sh
+	cd $(HERE) && shellcheck --norc -x -P SCRIPTDIR install.sh
 
 real-install:
 	@if [ "$(REAL_KIROCREW)" != "yes" ]; then \

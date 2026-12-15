@@ -216,6 +216,8 @@ test suites in one change.
 
 ## Cadence and caching (what produces the request counts in PROPOSAL.md)
 
+The counts are in the example's design record, [PROPOSAL.md section 15](../../../examples/ui/apps/cao-shelf/kiro-crew/PROPOSAL.md#15-performance-budget-question-3).
+
 | What | When | Requests |
 |---|---|---|
 | Poller | Only while a client called `/api/shelf` in the last 30 s | tick every `poll_seconds` (default 5) |
