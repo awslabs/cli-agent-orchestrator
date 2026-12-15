@@ -120,10 +120,11 @@ ci_server_running() {
   jobs -pr | grep -Fxq "$server_pid"
 }
 stop_ci_server() {
-  if ci_server_running; then
-    kill "$server_pid" 2>/dev/null || true
+  if ci_server_running || jobs -ps | grep -Fxq "$server_pid"; then
+    kill -TERM "$server_pid" 2>/dev/null || true
+    kill -CONT "$server_pid" 2>/dev/null || true
   fi
-  wait "$server_pid" 2>/dev/null || true
+  wait -f "$server_pid" 2>/dev/null || true
 }
 trap stop_ci_server EXIT
 for attempt in {1..30}; do
@@ -383,10 +384,10 @@ in steps 5 and 6. Use the repository's normal review process for the file
 and the same GitHub settings page for the secret.
 
 **What you should see:** `private CAO server and tmux stopped`. A repeat
-health request to the step 2 URL returns nonzero. If the user undid the
-remote changes, verify that `.github/workflows/cao-headless-ci.yml` is
-absent on the default branch and that the created secret name is absent
-from the repository's secret list.
+health request to the step 2 URL returns nonzero. If the user removed the
+workflow recorded in step 6, verify that `.github/workflows/cao-headless-ci.yml`
+is absent on the default branch. If the user removed the secret recorded in
+step 5, verify that its name is absent from the repository's secret list.
 
 ## Symptom → fix
 
