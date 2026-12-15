@@ -1,9 +1,9 @@
 # Apps
 
-CAO inside another desktop app. Each example is a plugin of the host app: it adds a page there that shows CAO and talks to `cao-server`.
+How to run, try and test the apps that bring CAO into another desktop app. The apps themselves are in [`apps/`](../../../apps/README.md) at the repository root; these examples drive them.
 
-These are not [MCP Apps](../mcp-apps/README.md). MCP Apps are widgets that any MCP client can render; the examples here are written for one host app each.
+These are not [MCP Apps](../mcp-apps/README.md). MCP Apps are widgets that any MCP client can render; the apps here are written for one host app each.
 
 | Example | Shows |
 |---------|-------|
-| [`cao-shelf/`](cao-shelf/README.md) | The CAO Shelf: every CAO session on one page, with ask, answer, start and stop |
+| [`cao-shelf/`](cao-shelf/README.md) | The CAO Shelf: look at the page without the host, run it against an isolated Kiro Crew, and the e2e journeys |

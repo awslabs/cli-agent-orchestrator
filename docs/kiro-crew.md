@@ -13,7 +13,8 @@ use CAO from Kiro Crew.
   session as one card, sorted into Needs you, Live, Parked, and Stale. From a
   card you see the conductor and its helpers, ask the conductor something,
   answer a waiting helper, start a session, and stop sessions after a
-  confirmation dialog that lists them, with none ticked by default. It lives in the CAO repository as an example:
+  confirmation dialog that lists them, with none ticked by default. It is an app in the CAO repository,
+  [`apps/cao-shelf/kiro-crew/`](../apps/cao-shelf/kiro-crew/README.md); how to try and test it is in
   [`examples/ui/apps/cao-shelf/kiro-crew/`](../examples/ui/apps/cao-shelf/kiro-crew/README.md).
 - **Remote control.** From a card, you open a Kiro Crew chat tied to that one
   CAO session. Your messages go to the session's conductor and its replies come
@@ -59,13 +60,13 @@ Run these steps from a clone of this repository.
    - `--trust-all` sets `agent.apps_allow_third_party=true`, which trusts
      every third-party App, not only this one.
 
-   Read [the trust step](../examples/ui/apps/cao-shelf/kiro-crew/README.md#the-trust-step-in-plain-words)
+   Read [the trust step](../apps/cao-shelf/kiro-crew/README.md#the-trust-step-in-plain-words)
    before you choose.
 
 3. Run the installer:
 
    ```bash
-   examples/ui/apps/cao-shelf/kiro-crew/install.sh --trust-app
+   apps/cao-shelf/kiro-crew/install.sh --trust-app
    ```
 
    The first line it prints, `Target:`, names the `HOME` and gateway port it
@@ -79,7 +80,7 @@ Run these steps from a clone of this repository.
    - `--relay-model ID` sets the relay agent's model, for example
      `claude-haiku-4.5`, since the relay only forwards messages. The default
      is `auto`. The installer checks the id's shape, not your entitlement. See
-     [a cheaper model for the relay](../examples/ui/apps/cao-shelf/kiro-crew/README.md#a-cheaper-model-for-the-relay).
+     [a cheaper model for the relay](../apps/cao-shelf/kiro-crew/README.md#a-cheaper-model-for-the-relay).
      Instead of this option, you can also pin a model per App in Kiro Crew:
      Settings, Chat, Model, Apps, row CAO Shelf (`apps.cao-shelf.model`). That
      pin applies while the agent's model is `auto`.
@@ -114,7 +115,7 @@ the App's own `data/config.json`:
 
 You cannot pass environment variables to an App, so the Settings panel is the
 only way to point it at another CAO. The full table is in
-[Configuration](../examples/ui/apps/cao-shelf/kiro-crew/README.md#configuration).
+[Configuration](../apps/cao-shelf/kiro-crew/README.md#configuration).
 
 ### Your ACP backend decides what a relay chat can reach
 
@@ -155,7 +156,7 @@ CAO Shelf never edits that file.
 ```
 
 The rule is user-wide and matches by name. Read
-[the one-time setup](../examples/ui/apps/cao-shelf/kiro-crew/README.md#one-time-setup-the-claude-allow-rule)
+[the one-time setup](../apps/cao-shelf/kiro-crew/README.md#one-time-setup-the-claude-allow-rule)
 for what else it matches. On `kas` you skip this step.
 
 ## Remote control a session
@@ -182,9 +183,9 @@ Keep these points in mind:
 
 To start a session and remote control it at once, tick **and remote control
 it** in the Start dialog, then tick **I accept this risk**. The full behaviour
-is in [Remote control](../examples/ui/apps/cao-shelf/kiro-crew/README.md#remote-control),
+is in [Remote control](../apps/cao-shelf/kiro-crew/README.md#remote-control),
 and the relay texts are in the
-[remote control contract](../examples/ui/apps/cao-shelf/kiro-crew/api-contract.md#remote-control).
+[remote control contract](../apps/cao-shelf/shelf-core/api-contract.md#remote-control).
 
 ## Security notes
 
@@ -202,16 +203,22 @@ and the relay texts are in the
   sends no telemetry, runs no shell, and stores no message text.
 
 The details are in these sections of the App README:
-[the trust step](../examples/ui/apps/cao-shelf/kiro-crew/README.md#the-trust-step-in-plain-words),
-[what the chat can reach](../examples/ui/apps/cao-shelf/kiro-crew/README.md#what-the-chat-can-reach-read-this-first),
-[what holds and what does not](../examples/ui/apps/cao-shelf/kiro-crew/README.md#what-holds-and-what-does-not),
-[what it never does](../examples/ui/apps/cao-shelf/kiro-crew/README.md#what-it-never-does),
-and [privacy](../examples/ui/apps/cao-shelf/kiro-crew/README.md#privacy).
+[the trust step](../apps/cao-shelf/kiro-crew/README.md#the-trust-step-in-plain-words),
+[what the chat can reach](../apps/cao-shelf/kiro-crew/README.md#what-the-chat-can-reach-read-this-first),
+[what holds and what does not](../apps/cao-shelf/kiro-crew/README.md#what-holds-and-what-does-not),
+[what it never does](../apps/cao-shelf/kiro-crew/README.md#what-it-never-does),
+and [privacy](../apps/cao-shelf/kiro-crew/README.md#privacy).
 
 ## Update and uninstall
 
 To update, pull the repository and run the same install command again. The
-installer runs `kirocrew app update`, and Kiro Crew keeps the App's data. Kiro
+installer runs `kirocrew app update`, and Kiro Crew keeps the App's data. Since
+#1698 the installer is `apps/cao-shelf/kiro-crew/install.sh`; it was
+`examples/ui/apps/cao-shelf/kiro-crew/install.sh` before, and that path no
+longer exists. Run the new path with the same flags: it updates the App
+installed from the old one. Do not update with `kirocrew app update --source`
+on the folder: the App folder alone lacks the shared package, which only
+`install.sh` stages in. Kiro
 Crew also keeps the model already set on the installed relay agent, so a new
 `--relay-model` takes effect only after you uninstall and install again (then
 enable CAO Shelf in the dashboard again). An update from version 0.1.0 asks
@@ -220,8 +227,8 @@ for the session-approval consent once more.
 To uninstall:
 
 ```bash
-examples/ui/apps/cao-shelf/kiro-crew/install.sh --uninstall                 # keeps data/
-examples/ui/apps/cao-shelf/kiro-crew/install.sh --uninstall --purge-data    # deletes data/ too
+apps/cao-shelf/kiro-crew/install.sh --uninstall                 # keeps data/
+apps/cao-shelf/kiro-crew/install.sh --uninstall --purge-data    # deletes data/ too
 ```
 
 Uninstalling removes the per-app trust grant. It never changes
@@ -243,15 +250,15 @@ with `kirocrew config set agent.apps_allow_third_party false`.
 | A relayed card says a tool request is waiting | Deny it, unless you are on `claude`, have not added the allow rule yet, and the chat shows one of the five relay tools. |
 
 The full table is in
-[Troubleshooting](../examples/ui/apps/cao-shelf/kiro-crew/README.md#troubleshooting).
+[Troubleshooting](../apps/cao-shelf/kiro-crew/README.md#troubleshooting).
 
 ## See also
 
-- [CAO Shelf README](../examples/ui/apps/cao-shelf/kiro-crew/README.md): the full
+- [CAO Shelf README](../apps/cao-shelf/kiro-crew/README.md): the full
   guide, verified behaviour, and limits
 - [CAO Shelf proposal](../examples/ui/apps/cao-shelf/kiro-crew/PROPOSAL.md): why the
   App exists and how it is designed
-- [CAO Shelf backend contract](../examples/ui/apps/cao-shelf/kiro-crew/api-contract.md):
+- [CAO Shelf backend contract](../apps/cao-shelf/shelf-core/api-contract.md):
   the routes and the remote control texts
 - [Control planes](control-planes.md): choose between the Web UI, the CLI, and
   `cao-ops-mcp`

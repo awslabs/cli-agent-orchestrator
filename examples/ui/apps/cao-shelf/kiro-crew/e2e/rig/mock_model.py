@@ -83,7 +83,7 @@ OPS_TOOLS = (
 WAIT_TOOL = "wait"  # Kiro Crew's kirocrew-core wait tool (offered as mcp__kirocrew-core__wait on claude)
 BASE_TOOLS = OPS_TOOLS + (WAIT_TOOL,)
 REQUEST_MARK = "[CURRENT USER REQUEST -- respond to this]"
-CONTRACT = Path(__file__).resolve().parents[2] / "api-contract.md"
+CONTRACT = Path(__file__).resolve().parents[7] / "apps" / "cao-shelf" / "shelf-core" / "api-contract.md"
 
 # Fallbacks only; the texts are read from api-contract.md ("Remote control", the block after each
 # ``<!-- rc:<name> -->`` marker), which is the single source the agent prompt is checked against.
