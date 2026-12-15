@@ -10,8 +10,8 @@ Starts, as children of this process only:
   * this HTTP server on 127.0.0.1:<port>: ``/`` is a host page with an import map, ``/vendor/*`` the React
     and SDK-stub modules (built once with esbuild from ui/node_modules), ``/bundle/index.mjs`` the built page,
     and ``/apps/cao-shelf/api/*`` a signing proxy to the backend (what the gateway does).
-Ctrl-C (or SIGTERM) stops exactly the children it started. It needs ui/bundle/index.mjs (make build-ui) and
-ui/node_modules (cd ui && npm ci) once.
+Ctrl-C (or SIGTERM) stops exactly the children it started. It needs the App's built page and its
+dependencies once: make -C ../../../../../apps/cao-shelf/kiro-crew ui-deps build-ui (from the example).
 """
 
 from __future__ import annotations
@@ -112,7 +112,7 @@ def free_port() -> int:
 def build_vendor() -> None:
     esbuild = APP / "ui" / "node_modules" / ".bin" / "esbuild"
     if not esbuild.exists():
-        sys.exit("dev_server: ui/node_modules is missing; run: cd ui && npm ci")
+        sys.exit(f"dev_server: {APP / 'ui' / 'node_modules'} is missing; run: make -C {APP} ui-deps")
     VENDOR.mkdir(parents=True, exist_ok=True)
     for old in VENDOR.glob("*.*js"):
         old.unlink()  # only the files this script generated, inside its own scratch directory
@@ -274,7 +274,7 @@ def main() -> None:
     if args.port in (5476, 9889):
         sys.exit("dev_server: refusing the owner's ports 5476 and 9889")
     if not (APP / "ui" / "bundle" / "index.mjs").is_file():
-        sys.exit("dev_server: ui/bundle/index.mjs is missing; run: make build-ui")
+        sys.exit(f"dev_server: {APP / 'ui' / 'bundle' / 'index.mjs'} is missing; run: make -C {APP} build-ui")
 
     children: list[subprocess.Popen] = []
 

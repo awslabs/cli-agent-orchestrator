@@ -39,7 +39,7 @@ The done-check is what CI runs: `npm ci && npm run check` (type check, lint, the
   enforces the declared path and throws `AppApiError`-shaped errors, and `ui.tsx` copies the host App
   Kit's DOM contract at Kiro Crew 0.12.2 (roles, ARIA, test ids, variant classes; pinned by
   `test/sdk-stub.test.tsx`). The same `ui.tsx` is what `make dev` serves, so there is one stub.
-  The tests also replace `globalThis.fetch` with a router (`test/helpers.tsx`) fed by `../fixtures/expected/*`. No gateway is started.
+  The tests also replace `globalThis.fetch` with a router (`test/helpers.tsx`) fed by `../../shelf-core/fixtures/expected/*`. No gateway is started.
 
 ## Looking at the page without Kiro Crew
 

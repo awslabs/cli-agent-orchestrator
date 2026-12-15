@@ -15,7 +15,8 @@ SHELL := /bin/bash
 HERE := $(dir $(abspath $(lastword $(MAKEFILE_LIST))))
 REPO := $(abspath $(HERE)../../..)
 PY ?= python3
-PYTEST ?= $(PY) -m pytest -p no:cacheprovider
+# the root pyproject.toml is named, so a nearer pytest.ini cannot replace it
+PYTEST ?= $(PY) -m pytest -p no:cacheprovider -c $(REPO)/pyproject.toml
 # the repository's pytest addopts (coverage on src/) do not apply to this folder when run alone
 PYTEST_FLAGS ?= -o addopts= -q
 # the same floor as the cao-shelf-apps CI job
@@ -30,8 +31,8 @@ check: lint typecheck test check-fixtures
 
 lint:
 	cd $(HERE) && $(PY) -m ruff check cao_shelf tests scripts
-	cd $(HERE) && $(PY) -m black --check -l 100 cao_shelf tests scripts
-	cd $(HERE) && $(PY) -m isort --check-only --profile black -l 100 cao_shelf tests scripts
+	cd $(HERE) && $(PY) -m black --check --config $(REPO)/pyproject.toml cao_shelf tests scripts
+	cd $(HERE) && $(PY) -m isort --check-only --settings-path $(REPO)/pyproject.toml cao_shelf tests scripts
 
 # --config-file: a mypy.ini nearer this folder must not replace the repository's settings
 typecheck:

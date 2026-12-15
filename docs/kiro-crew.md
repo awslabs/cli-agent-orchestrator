@@ -13,8 +13,9 @@ use CAO from Kiro Crew.
   session as one card, sorted into Needs you, Live, Parked, and Stale. From a
   card you see the conductor and its helpers, ask the conductor something,
   answer a waiting helper, start a session, and stop sessions after a
-  confirmation dialog that lists them, with none ticked by default. It lives in the CAO repository as an example:
-  [`apps/cao-shelf/kiro-crew/`](../apps/cao-shelf/kiro-crew/README.md).
+  confirmation dialog that lists them, with none ticked by default. It is an app in the CAO repository,
+  [`apps/cao-shelf/kiro-crew/`](../apps/cao-shelf/kiro-crew/README.md); how to try and test it is in
+  [`examples/ui/apps/cao-shelf/kiro-crew/`](../examples/ui/apps/cao-shelf/kiro-crew/README.md).
 - **Remote control.** From a card, you open a Kiro Crew chat tied to that one
   CAO session. Your messages go to the session's conductor and its replies come
   back to the chat, so you can steer a session from your phone.

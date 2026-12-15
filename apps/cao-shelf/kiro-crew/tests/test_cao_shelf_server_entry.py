@@ -64,3 +64,18 @@ def test_server_py_needs_a_port() -> None:
         timeout=20,
     )
     assert done.returncode == 2 and b"PORT" in done.stderr
+
+
+def test_server_py_without_the_shared_package_says_how_to_install(tmp_path: Path) -> None:
+    """A copy of the App folder without cao_shelf (kirocrew app install on it) names the fix."""
+    alone = tmp_path / "app" / "backend"
+    alone.mkdir(parents=True)
+    (alone / "server.py").write_text(SERVER.read_text(encoding="utf-8"), encoding="utf-8")
+    done = subprocess.run(
+        [sys.executable, "-I", str(alone / "server.py")],
+        env={"PATH": os.environ.get("PATH", "")},
+        capture_output=True,
+        timeout=20,
+    )
+    assert done.returncode == 1
+    assert b"shared package cao_shelf was not found" in done.stderr and b"install.sh" in done.stderr

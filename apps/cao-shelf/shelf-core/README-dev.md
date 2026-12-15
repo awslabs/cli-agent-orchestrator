@@ -1,14 +1,15 @@
-# CAO Shelf backend: developer notes
+# CAO Shelf core: developer notes
 
-Stdlib-only Python 3.11 or newer. Nothing in `backend/` needs installing.
+The `cao_shelf` package is stdlib-only Python 3.11 or newer. Nothing in it needs installing.
 
 ## Run it
 
-Kiro Crew starts it as `python backend/server.py` and sets the environment. To run it by hand:
+Kiro Crew starts it as `python backend/server.py` in the installed App and sets the environment. From
+the repository, run the Kiro Crew entry point, which imports the package from this folder:
 
 ```
 PORT=9993 KIROCREW_PROXY_SECRET=dev-secret CAO_SHELF_DATA_DIR=<scratch>/data \
-  python3 backend/server.py
+  python3 ../kiro-crew/backend/server.py
 ```
 
 | Variable | Set by | Meaning |
@@ -29,7 +30,7 @@ SIGTERM and SIGINT shut it down cleanly (exit code 0). `--port` is the only argu
 
 | File | Job |
 |---|---|
-| `server.py` | Entry point (puts `backend/` on `sys.path`, calls `cao_shelf.http.main`). |
+| `../kiro-crew/backend/server.py` | The Kiro Crew entry point: puts the folder that holds `cao_shelf` on `sys.path` (its own `backend/` when installed, this folder in the repository) and calls `cao_shelf.http.main`. |
 | `cao_shelf/tiering.py` | Pure: tiers, roles, orphans, counts, ordering, change signature. |
 | `cao_shelf/history.py` | Pure: closed helpers from inbox rows, ledger merge. |
 | `cao_shelf/cao.py` | Read-only CAO client (loopback only, no redirects, 4 MiB cap, timeouts). |

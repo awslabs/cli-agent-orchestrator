@@ -364,8 +364,9 @@ jobs:
   # installer, manifest) and the Hermes plugin routes, plus the Kiro Crew example's rig
   # (examples/ui/apps/cao-shelf/kiro-crew/). Each suite has its own coverage floor, about two
   # points under what it measures today; `-o addopts=` drops the repo-wide `--cov=src`, so the
-  # figures are the app's own. Config files are passed explicitly (`-c`, `--config-file`), so a
-  # nearer unowned pytest.ini or mypy.ini cannot replace the owned ones.
+  # figures are the app's own. Every tool gets its config file explicitly (pytest -c, mypy
+  # --config-file, black --config, isort --settings-path), so a nearer unowned pytest.ini,
+  # mypy.ini or pyproject.toml cannot replace the owned ones.
   # 45 minutes, with 20 for each `uv sync` (3.12, then 3.11): one sync took 15.5 min on
   # 2026-11-17 (see cao-mcp-apps).
   cao-shelf-apps:
@@ -410,32 +411,32 @@ jobs:
         working-directory: apps/cao-shelf/kiro-crew/ui
 
       # The repo-wide Code Quality job runs ruff over examples/ and apps/, but black and isort only
-      # over listed folders; these use the apps' Makefile settings.
+      # over listed folders; these use the root pyproject.toml settings (100 columns, black profile).
       - name: Python format (black, isort)
         run: |
           PY_DIRS="$SHELF/shelf-core/cao_shelf $SHELF/shelf-core/tests $SHELF/shelf-core/scripts \
             $SHELF/kiro-crew/backend $SHELF/kiro-crew/tests $SHELF/hermes"
           # shellcheck disable=SC2086  # PY_DIRS is a list of folders without spaces
-          uv run black --check -l 100 $PY_DIRS
+          uv run black --check --config pyproject.toml $PY_DIRS
           # shellcheck disable=SC2086
-          uv run isort --check-only --profile black -l 100 $PY_DIRS
+          uv run isort --check-only --settings-path pyproject.toml $PY_DIRS
 
       - name: Backend tests (shelf-core cao_shelf, coverage floor 91%)
         run: |
-          uv run pytest "$SHELF/shelf-core/tests" -o addopts= -m "not e2e" -p no:cacheprovider \
+          uv run pytest -c pyproject.toml "$SHELF/shelf-core/tests" -o addopts= -m "not e2e" -p no:cacheprovider \
             --cov="$SHELF/shelf-core/cao_shelf" --cov-branch \
             --cov-report=term-missing --cov-fail-under=91
 
       # The installer, the manifest, the entry point and the remote-control texts. CAO_SHELF_NO_SKIPS
       # turns the manifest test's "cao-ops-mcp is not installed" skip into a failure.
       - name: Kiro Crew App tests
-        run: uv run pytest "$SHELF/kiro-crew/tests" -o addopts= -m "not e2e" -p no:cacheprovider -rs
+        run: uv run pytest -c pyproject.toml "$SHELF/kiro-crew/tests" -o addopts= -m "not e2e" -p no:cacheprovider -rs
         env:
           CAO_SHELF_NO_SKIPS: "1"
 
       - name: Hermes plugin route tests (coverage floor 94%)
         run: |
-          uv run pytest "$SHELF/hermes/tests" --ignore="$SHELF/hermes/tests/page" \
+          uv run pytest -c pyproject.toml "$SHELF/hermes/tests" --ignore="$SHELF/hermes/tests/page" \
             -o addopts= -m "not e2e" -p no:cacheprovider \
             --cov="$SHELF/hermes/dashboard" --cov-branch \
             --cov-report=term-missing --cov-fail-under=94
@@ -496,9 +497,9 @@ jobs:
         run: |
           uv python install 3.11
           uv sync --locked --all-extras --dev --python 3.11
-          uv run --python 3.11 pytest "$SHELF/shelf-core/tests" -o addopts= -m "not e2e" -p no:cacheprovider -q
-          uv run --python 3.11 pytest "$SHELF/kiro-crew/tests" -o addopts= -m "not e2e" -p no:cacheprovider -q
-          uv run --python 3.11 pytest "$SHELF/hermes/tests" --ignore="$SHELF/hermes/tests/page" \
+          uv run --python 3.11 pytest -c pyproject.toml "$SHELF/shelf-core/tests" -o addopts= -m "not e2e" -p no:cacheprovider -q
+          uv run --python 3.11 pytest -c pyproject.toml "$SHELF/kiro-crew/tests" -o addopts= -m "not e2e" -p no:cacheprovider -q
+          uv run --python 3.11 pytest -c pyproject.toml "$SHELF/hermes/tests" --ignore="$SHELF/hermes/tests/page" \
             -o addopts= -m "not e2e" -p no:cacheprovider -q
 
   cao-mcp-apps:

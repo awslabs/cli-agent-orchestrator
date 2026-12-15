@@ -231,7 +231,7 @@ A session is `hot` when its tier is `needs_you` or `live`, or it is `parked` and
 ## Remote control
 
 A relay lets a Kiro Crew chat drive one CAO session. CAO Shelf creates the chat on its
-`cao-remote-control` agent (`agents/cao-remote-control.json`; the server is declared in that file
+`cao-remote-control` agent (`../kiro-crew/agents/cao-remote-control.json`; the server is declared in that file
 only, never in `app.json`, so that Kiro Crew does not copy it into the owner's default agent), whose only MCP server is CAO's
 `cao-ops-mcp`, limited to `send_session_message`, `get_terminal_status`, `read_session_output` and
 `get_session_info`, plus Kiro Crew's own `wait` tool (`@kirocrew-core/wait`; the manifest's
@@ -269,7 +269,7 @@ On both backends a host plugin can add an MCP server to every agent, this one in
 
 Whatever its state, the page says near its top what remote control means: one sentence, then the
 detail (one paragraph per block entry) behind a "What is remote control?" disclosure that starts
-closed. `ui/src/chat.ts` carries both word for word, and `ui/test/explainer.test.tsx` checks that
+closed. `../kiro-crew/ui/src/chat.ts` carries both word for word, and `../kiro-crew/ui/test/explainer.test.tsx` checks that
 they match:
 
 <!-- explain:relay -->
@@ -292,7 +292,7 @@ To start, press Remote control on a session's card, or tick and remote control i
 
 The texts below are the single source. The agent prompt carries every one of them word for word;
 `cao_shelf/relays.py` carries the handshake, the setup message and the relay-ended message.
-`tests/test_cao_shelf_agent_prompt.py` and `tests/test_cao_shelf_relays.py` check that they match.
+`../kiro-crew/tests/test_cao_shelf_agent_prompt.py` and `tests/test_cao_shelf_relays.py` check that they match.
 Each text is the fenced block after its `rc:` marker. Words in angle brackets are filled in.
 
 ### Relay semantics

@@ -11,6 +11,11 @@ for folder in (HERE, HERE.parents[1] / "shelf-core"):
     if (folder / "cao_shelf" / "__init__.py").is_file():
         sys.path.insert(0, str(folder))
         break
+else:
+    sys.exit(
+        "CAO Shelf: the shared package cao_shelf was not found in backend/ or ../shelf-core/; "
+        "install the App with apps/cao-shelf/kiro-crew/install.sh, which stages it in"
+    )
 
 from cao_shelf.http import main  # noqa: E402
 

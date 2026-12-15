@@ -38,7 +38,7 @@ case "${1:-}" in
       info) [ -f "$S/installed" ] ;;
       update) if [ "${STUB_NO_GATEWAY:-}" = 1 ]; then echo "No running gateway answered, so nothing was updated." >&2; exit 1; fi
               cp "$5/app.json" "$S/installed-app.json"; cp "$5/agents/cao-remote-control.json" "$S/installed-agent.json"; touch "$S/installed" ;;
-      install) cp "$3/app.json" "$S/installed-app.json"; cp "$3/agents/cao-remote-control.json" "$S/installed-agent.json"; printf '%s' "$3" >"$S/install-src"; ls -A "$3" >"$S/installed-ls"; touch "$S/installed" ;;
+      install) cp "$3/app.json" "$S/installed-app.json"; cp "$3/agents/cao-remote-control.json" "$S/installed-agent.json"; printf '%s' "$3" >"$S/install-src"; ls -A "$3" >"$S/installed-ls"; [ -f "$3/backend/cao_shelf/__init__.py" ] && touch "$S/installed-has-core"; touch "$S/installed" ;;
       enable)
         if [ "${STUB_CONSENT:-}" = pending ]; then
           echo "❌ cao-shelf asks to control your chats. Nothing was enabled." >&2
@@ -193,6 +193,22 @@ def mutating(calls: list[str]) -> list[str]:
             )
         )
     ]
+
+
+def test_the_installed_app_carries_the_shared_package(rig: Rig) -> None:
+    """The App folder holds only backend/server.py; install.sh stages ../shelf-core/cao_shelf in."""
+    assert not (rig.example / "backend" / "cao_shelf").exists()
+    res = rig.run("--trust-app", node="new")
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert (rig.state / "installed-has-core").is_file()
+
+
+def test_without_the_shared_package_beside_it_the_install_stops_with_exit_2(rig: Rig) -> None:
+    shutil.rmtree(rig.tmp / "shelf-core")
+    res = rig.run("--trust-app", node="new")
+    assert res.returncode == 2
+    assert "shared backend package was not found" in res.stderr
+    assert not (rig.state / "installed").exists()
 
 
 def test_missing_kirocrew_exits_2_with_a_plain_message(rig: Rig) -> None:

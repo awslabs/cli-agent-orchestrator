@@ -1,6 +1,7 @@
 # Proposal: CAO Shelf, a Kiro Crew App
 
-Status: the design record. The app in this folder implements it; where the build or a review
+Status: the design record. The app in [`apps/cao-shelf/kiro-crew/`](../../../../../apps/cao-shelf/kiro-crew/README.md), with the shared package in
+[`apps/cao-shelf/shelf-core/`](../../../../../apps/cao-shelf/shelf-core/README.md), implements it; where the build or a review
 changed a decision, the text below was corrected to match (the README says what was verified).
 Companion files: [api-contract.md](../../../../../apps/cao-shelf/shelf-core/api-contract.md) and [schemas/](../../../../../apps/cao-shelf/shelf-core/schemas/) (the contract),
 [fixtures/](../../../../../apps/cao-shelf/shelf-core/fixtures/) (anonymised data and expected outputs), [SPIKE.md](SPIKE.md) (verified Kiro
@@ -584,24 +585,28 @@ with 400 from `TrustedHostMiddleware`; the default allows it [V: `constants.py:6
 ## 14. Folder layout and repository fit (question 8)
 
 ```
-apps/cao-shelf/kiro-crew/
+apps/cao-shelf/shelf-core/       the shared package; every host imports it
+  cao_shelf/{__init__,http,auth,cao,tiering,history,actions,poller,ledger,config,prompts,text,validation,errors,relays,gateway}.py   (A)
+  api-contract.md schemas/*.json   (shared; changed only with both A and B)
+  fixtures/{cao,expected,_gen}/    (A owns generator; shared data)
+  scripts/check_fixtures.py        (C)
+  tests/test_cao_shelf_*.py        (A) unit and contract tests
+apps/cao-shelf/kiro-crew/        the App that install.sh installs
   README.md                  (D) what, install, trust, troubleshooting
-  PROPOSAL.md SPIKE.md api-contract.md   (this proposal; verified-behaviour appendix; contract)
-  app.json                   (C)
-  package.json               (C) root build script for registry installs
-  install.sh                 (C)
+  app.json package.json      (C) manifest; root build script for registry installs
+  install.sh                 (C) stages a copy with shelf-core/cao_shelf in backend/
   assets/icon.png            (C) 512x512 opaque
   backend/server.py          (A)
-  backend/cao_shelf/{__init__,http,auth,cao,tiering,history,actions,poller,ledger,config,prompts,text,validation,errors}.py   (A)
+  agents/cao-remote-control.json
   ui/package.json ui/vite.config.ts ui/tsconfig.json ui/vitest.config.ts   (B)
   ui/src/{App.tsx,api.ts,types.ts,sdk.d.ts,styles.ts,components/*.tsx,hooks/*.ts}   (B)
   ui/test/*.test.tsx ui/test/sdk-stub/*   (B)
   ui/bundle/index.mjs        (B builds, C verifies drift)
-  schemas/*.json api-contract.md   (shared; changed only with both A and B)
-  fixtures/{cao,expected,_gen}/   (A owns generator; shared data)
-  tests/test_cao_shelf_*.py    (A) unit and contract tests
+  tests/test_cao_shelf_*.py  (C) installer, manifest, entry point, remote-control texts
+examples/ui/apps/cao-shelf/kiro-crew/   this folder: trying and testing the App
+  README.md PROPOSAL.md SPIKE.md   (how to run the rig; this proposal; verified-behaviour appendix)
   e2e/{rig,tests}/                 (C) fake CAO, scratch rig, Playwright
-  design/                          (reference; do not edit)
+  design/ docs/screens/            (reference; do not edit)
 ```
 
 How CAO CI treats examples [V: `.github/workflows/ci.yml`, `pyproject.toml`]:

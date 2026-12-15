@@ -45,7 +45,8 @@ CI runs `check-rig` in the "CAO Shelf apps" job, with `-c e2e/pytest.ini`; it do
 
 Run on one Linux host against an isolated Kiro Crew 0.12.2 (own `HOME`, gateway on 5499) and a
 scratch `cao-server` (9990) with `mock_cli`, after the reviews of the shelf and of remote control
-were fixed:
+were fixed. The run predates the split into `apps/cao-shelf/` and this example, so the table names
+the Makefile targets of the single folder it had then:
 
 | Check | Result |
 |---|---|

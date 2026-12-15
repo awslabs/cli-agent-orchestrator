@@ -15,38 +15,6 @@ import pytest
 from cao_shelf_support import Stack
 
 BACKEND_FILES = sorted((sup.BACKEND / "cao_shelf").rglob("*.py"))
-FORBIDDEN_IMPORTS = {
-    "subprocess",
-    "pickle",
-    "marshal",
-    "ctypes",
-    "shelve",
-    "pty",
-    "importlib",
-    "runpy",
-    "multiprocessing",
-    "ftplib",
-    "smtplib",
-    "telnetlib",
-    "xmlrpc",
-    "webbrowser",
-    "code",
-}
-FORBIDDEN_CALLS = {"eval", "exec", "compile", "__import__", "breakpoint"}
-FORBIDDEN_ATTRS = {
-    "system",
-    "popen",
-    "execv",
-    "execve",
-    "execl",
-    "execlp",
-    "execvp",
-    "spawnl",
-    "spawnv",
-    "fork",
-    "forkpty",
-    "startfile",
-}
 
 
 def tree_of(path: Path) -> ast.AST:
@@ -60,26 +28,7 @@ def test_there_are_backend_files_to_check() -> None:
 
 @pytest.mark.parametrize("path", BACKEND_FILES, ids=lambda p: p.name)
 def test_no_shell_no_eval_no_dynamic_import(path: Path) -> None:
-    for node in ast.walk(tree_of(path)):
-        if isinstance(node, ast.Import):
-            assert not {a.name.split(".")[0] for a in node.names} & FORBIDDEN_IMPORTS, node.lineno
-        elif isinstance(node, ast.ImportFrom):
-            assert (node.module or "").split(".")[0] not in FORBIDDEN_IMPORTS, node.lineno
-        elif isinstance(node, ast.Call):
-            fn = node.func
-            if isinstance(fn, ast.Name):
-                assert fn.id not in FORBIDDEN_CALLS, (path.name, node.lineno, fn.id)
-                assert fn.id != "getattr" or not any(
-                    isinstance(a, ast.Name) and a.id == "os" for a in node.args
-                ), (path.name, node.lineno)
-            if isinstance(fn, ast.Attribute):
-                assert fn.attr not in FORBIDDEN_ATTRS, (path.name, node.lineno, fn.attr)
-            for kw in node.keywords:
-                assert not (
-                    kw.arg == "shell" and getattr(kw.value, "value", None) is True
-                ), node.lineno
-        elif isinstance(node, ast.Constant) and isinstance(node.value, str):
-            assert "shell=True" not in node.value
+    sup.assert_no_shell_no_eval_no_dynamic_import(path)
 
 
 @pytest.mark.parametrize("path", BACKEND_FILES, ids=lambda p: p.name)

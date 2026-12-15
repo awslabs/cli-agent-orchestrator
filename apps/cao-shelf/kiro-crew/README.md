@@ -198,18 +198,18 @@ agent when it updates an App. So the id takes effect on a first install; on an A
 installed, the script says so, and you apply it with `install.sh --uninstall` and then the install
 command again (app data is kept, and you enable CAO Shelf in the dashboard again).
 
-The equivalent manual steps, which were run in the spike with the same Kiro Crew commands:
-
-```bash
-kirocrew app install apps/cao-shelf/kiro-crew
-kirocrew app enable cao-shelf
-```
+Install through `install.sh`, not with `kirocrew app install` on this folder. The App's backend
+needs the shared package `cao_shelf`, which lives beside it in
+[`../shelf-core/`](../shelf-core/README.md): `install.sh` stages a copy of this folder with the
+package in `backend/cao_shelf/` and installs that copy. `kirocrew app install` or `app update
+--source` pointed at this folder copies it without the package, and the App's backend then stops
+at start with "the shared package cao_shelf was not found".
 
 To rehearse without touching your own Kiro Crew, use the isolated rig (`make install-isolated`,
 see [e2e/rig/README.md](../../../examples/ui/apps/cao-shelf/kiro-crew/e2e/rig/README.md)).
 
-To pick up changes after you edit the folder, `kirocrew app update cao-shelf --source
-apps/cao-shelf/kiro-crew` re-copies it.
+To pick up changes after you edit the folder, run `install.sh` again: on an installed App it runs
+`kirocrew app update` with a freshly staged copy (app data is kept).
 
 ## The trust step, in plain words
 

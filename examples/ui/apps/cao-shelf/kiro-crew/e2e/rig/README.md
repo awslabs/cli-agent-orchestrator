@@ -175,7 +175,6 @@ action and the App never does it.
 | `mock_model.py` | stdlib scripted Anthropic Messages API for the scratch Kiro Crew's chats (see "Chats" above) |
 | `fake_cao.py` | stdlib fake CAO (modes: `down`, `slow`, `401`, `badshape`; `GET /__calls`) |
 | `dev_server.py`, `dev_host/` | `make dev`: fake CAO, the real backend, a signing proxy and a host page with an SDK stub. The stub is `ui/test/sdk-stub/ui.tsx`, the one the component tests use (`dev_host/app-sdk-ui.mjs` re-exports it), and the page carries the host's light and dark token blocks plus `dev_host/host-kit.css` for the look of the stub's host classes; screenshots of record come from the real host (`e2e/tests/test_screens_restyle.py`). The proxy signs whatever reaches it, so it answers only requests whose `Host` is `127.0.0.1:<port>` or `localhost:<port>` and whose `Origin`, when present, is the same (anything else gets 403): another web page open in your browser cannot use it, and neither can a rebound hostname |
-| `check_fixtures.py` | fixtures equal the generator output and validate against `schemas/` |
 | `test_cao_shelf_*.py` | tests of the rig itself; collected by CI |
 
 ## Installing into your REAL Kiro Crew (documented, not run by anything here)

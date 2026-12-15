@@ -139,7 +139,8 @@ NO_SKIPS = os.environ.get("CAO_SHELF_NO_SKIPS") == "1"
 
 
 @pytest.mark.skipif(
-    not ESBUILD.exists() and not NO_SKIPS, reason="ui/node_modules is missing (cd ui && npm ci)"
+    not ESBUILD.exists() and not NO_SKIPS,
+    reason="the App's ui/node_modules is missing (make -C apps/cao-shelf/kiro-crew ui-deps)",
 )
 def test_the_built_dev_vendor_exports_every_kit_name(tmp_path: Path, monkeypatch: Any) -> None:
     """`make dev` links the page against the built stub; a name it lacks breaks the page at load."""

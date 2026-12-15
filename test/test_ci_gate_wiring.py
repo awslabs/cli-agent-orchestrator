@@ -250,8 +250,8 @@ def test_all_new_jobs_hold_only_the_permissions_they_need():
         ("cao-shelf-apps", '"$SHELF/shelf-core/scripts/check_fixtures.py"'),
         ("cao-shelf-apps", "npm run test:coverage"),
         # the non-test gates (#1698 review F6): deleting one of these must fail a test
-        ("cao-shelf-apps", "uv run black --check -l 100 $PY_DIRS"),
-        ("cao-shelf-apps", "uv run isort --check-only --profile black -l 100 $PY_DIRS"),
+        ("cao-shelf-apps", "uv run black --check --config pyproject.toml $PY_DIRS"),
+        ("cao-shelf-apps", "uv run isort --check-only --settings-path pyproject.toml $PY_DIRS"),
         ("cao-shelf-apps", 'mypy --strict --config-file mypy.ini "$SHELF/shelf-core/cao_shelf"'),
         ("cao-shelf-apps", '"$SHELF/kiro-crew/backend/server.py"'),
         ("cao-shelf-apps", 'shellcheck -x -P SCRIPTDIR "$SHELF/kiro-crew/install.sh"'),
@@ -306,6 +306,14 @@ def test_the_cao_shelf_gates_name_their_config_files():
     assert "pytest -c e2e/pytest.ini" in _shelf_step("Kiro Crew rig tests")["run"]
     run = _shelf_step("Backend type check")["run"]
     assert run.count("mypy --strict --config-file mypy.ini") == 2
+    # every pytest run in the job names the root config
+    for step in _shelf_steps():
+        for line in str(step.get("run", "")).splitlines():
+            if " pytest " in f" {line} ":
+                assert "pytest -c " in line, (step.get("name"), line)
+    fmt = _shelf_step("Python format")["run"]
+    assert "black --check --config pyproject.toml" in fmt
+    assert "isort --check-only --settings-path pyproject.toml" in fmt
 
 
 def test_the_cao_shelf_suites_also_run_on_python_3_11():
