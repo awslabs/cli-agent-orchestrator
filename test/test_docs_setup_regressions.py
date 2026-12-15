@@ -79,9 +79,18 @@ def test_option_a_records_server_path_not_executable_path() -> None:
     guide = (SETUP / "install.md").read_text()
     option_a = guide.split("**A. In a terminal", 1)[1].split("**B. In the background", 1)[0]
     server_check = guide.split("## 7. Check", 1)[1].split("## 8.", 1)[0]
-    assert "printf '%s\\n' \"$PATH\"" in option_a
-    assert "use the `PATH` value the user recorded" in server_check
+    server_check = " ".join(server_check.split())
+    assert "$PATH" not in option_a
+    assert "${PATH}" not in option_a
+    assert (
+        "with the operator running it locally in the server's launch environment and working "
+        "directory" in server_check
+    )
+    assert "Ask only for agreement or the verified absolute executable paths and versions." in (
+        server_check
+    )
     assert "use the `command -v` result" not in server_check
+    assert "use the `PATH` value the user recorded" not in server_check
 
 
 def test_install_lead_ins_follow_prerequisites() -> None:
