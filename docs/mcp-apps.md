@@ -94,9 +94,9 @@ resources listed under [Surfaces](#surfaces). Calling `render_dashboard` with
 `cao-server` running returns a fleet snapshot, including when there are no
 sessions. If the render tools are missing, check that the host's child process
 received `CAO_MCP_APPS_ENABLED=true`. If the tools appear without the views,
-check the server log for `apps_static/ not found` and verify that
-`CAO_MCP_APPS_STATIC_DIR` contains `dashboard.html`, `agent.html`,
-`event-stream.html` and `graph.html`. Rebuild missing files and reconnect.
+check the directory the host passes in `CAO_MCP_APPS_STATIC_DIR`. It should
+contain `dashboard.html`, `agent.html`, `event-stream.html` and `graph.html`.
+Rebuild missing files and reconnect.
 
 The surface is packaged as the built-in **`mcp_apps` event plugin** (discovered via the
 `cao.plugins` entry-point group). On MCP server startup the event plugin's

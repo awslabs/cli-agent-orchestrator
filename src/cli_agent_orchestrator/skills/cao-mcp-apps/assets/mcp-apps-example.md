@@ -37,6 +37,7 @@ capability during `initialize` and offers the views:
   terminals, and provider status, then act on the fleet.
 - **Agent detail** (`ui://cao/agent`) — call `render_agent_view` for one terminal.
 - **Event stream** (`ui://cao/event-stream`) — a live governance ticker.
+- **Knowledge graph** (`ui://cao/graph`) — call `render_graph_view` for the memory graph.
 
 All state changes go through the single `submit_command` choke point, e.g.:
 
@@ -83,8 +84,8 @@ stable [2026-01-26 spec](https://github.com/modelcontextprotocol/ext-apps/blob/m
 
 | MCP Apps capability (spec) | CAO surface |
 |---|---|
-| `ui://` UI resources + `text/html;profile=mcp-app` | `ui://cao/dashboard`, `ui://cao/agent`, `ui://cao/event-stream` |
-| Tool→UI linkage (`_meta.ui.resourceUri` + `visibility`) | `render_dashboard` / `render_agent_view` carry `_meta.ui` |
+| `ui://` UI resources + `text/html;profile=mcp-app` | `ui://cao/dashboard`, `ui://cao/agent`, `ui://cao/event-stream`, `ui://cao/graph` |
+| Tool→UI linkage (`_meta.ui.resourceUri` + `visibility`) | `render_dashboard`, `render_agent_view` and `render_graph_view` carry `_meta.ui` |
 | Resource `_meta.ui` `csp` / `permissions` / `domain` / `prefersBorder` | structured loopback `csp`; **no elevated `permissions`** by design; per-view `domain`; `prefersBorder` |
 | `ui/initialize` handshake + `appCapabilities.availableDisplayModes` | bridge handshake, declares `inline` + `fullscreen` |
 | `tools/call` from the app | every read/poll + the `submit_command` choke point |

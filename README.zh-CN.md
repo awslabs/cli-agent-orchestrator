@@ -234,7 +234,7 @@ hot-reload 开发模式、通过 SSH 远程访问，以及从源码重新构建�
 
 除浏览器 dashboard 外，CAO 也可以通过 [MCP Apps](https://modelcontextprotocol.io/extensions/apps/overview) 扩展（SEP-1865），把 fleet UI 渲染到支持 MCP App 的 host 内部，例如 Claude / Claude Desktop、ChatGPT、VS Code GitHub Copilot、Microsoft 365 Copilot、Goose、Postman、MCPJam、Archestra.AI。客户端支持情况见 [client matrix](https://modelcontextprotocol.io/extensions/client-matrix)。这样你可以在不离开聊天 host 的情况下观察并控制 Agent。
 
-该能力包含三个单文件视图（`ui://cao/dashboard`、`ui://cao/agent`、`ui://cao/event-stream`）和一个无需构建的 topology widget，后端由进程内 event ring buffer 和单一审计过的 `submit_command` mutation 路径支撑。
+该能力包含四个单文件视图（`ui://cao/dashboard`、`ui://cao/agent`、`ui://cao/event-stream`、`ui://cao/graph`）和一个无需构建的 topology widget，后端由进程内 event ring buffer 和单一审计过的 `submit_command` mutation 路径支撑。
 
 ![CAO MCP Apps — fleet dashboard rendered in an MCP App host](docs/media/mcp-apps-dashboard.png)
 

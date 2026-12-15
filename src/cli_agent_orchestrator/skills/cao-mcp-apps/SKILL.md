@@ -35,10 +35,10 @@ Leave the API server running. [Configure the host](https://github.com/awslabs/cl
 to launch `cao-mcp-server` over stdio with `CAO_MCP_APPS_ENABLED=true` in
 the child process environment. The terminal export only sets it for the API server.
 
-It is packaged as the built-in `mcp_apps` plugin (`cao.plugins` entry-point). The
-plugin's `on_mcp_server` hook registers the `ui://cao/*` resources, the five app
-tools, the topology widget, and advertises the `io.modelcontextprotocol/ui`
-capability — best-effort and default-off, so nothing changes when the flag is unset.
+When enabled, the built-in `mcp_apps` plugin (`cao.plugins` entry-point) registers
+the `ui://cao/*` resources, three render tools, three app-only tools and the
+topology widget. Its `on_mcp_server` hook also advertises the
+`io.modelcontextprotocol/ui` capability.
 
 To check a running server, run this skill's `scripts/validate.sh`. It curls `localhost:9889`
 and reports whether the topology widget, the `/events` stream and the AG-UI stream answer. It
@@ -49,6 +49,7 @@ prints `SKIP` and exits 0 when no server is up.
 - `ui://cao/dashboard` — fleet overview + the mutation entry point.
 - `ui://cao/agent` — one terminal's status, output tail, inbox, sub-agents.
 - `ui://cao/event-stream` — live governance ticker (app-only).
+- `ui://cao/graph` — memory graph opened by `render_graph_view`.
 - `cao://widget/topology` + `/widgets/topology/` — build-free live event view.
 
 All mutations flow through `submit_command(kind, payload)` — kinds:
