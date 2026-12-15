@@ -1,11 +1,10 @@
 # CAO Shelf for Kiro Crew
 
 CLI Agent Orchestrator (CAO) runs coding-agent CLIs in terminals and lets them hand work to
-each other. The CAO Shelf is a [Kiro Crew](https://github.com/kirodotdev/KiroCrew) App: a
-sidebar page that shows every CAO session as one card, sorted into four tiers (**Needs you**,
-**Live**, **Parked**, **Stale**). From the page you can ask a conductor, answer a waiting
-helper, start a session, clean up stale sessions, and remote control a session from a Kiro
-Crew chat. The name is the picture: cards on a shelf, the busy ones in front and the
+each other. The CAO Shelf is a [Kiro Crew](https://github.com/kirodotdev/KiroCrew) App. It is a
+sidebar page that shows every CAO session as one card. Cards are sorted into four tiers:
+**Needs you**, **Live**, **Parked** and **Stale**. From the page you can ask a conductor, answer a waiting helper, and start a session. You
+can also clean up stale sessions and remote control a session from a Kiro Crew chat. The name is the picture: cards on a shelf, the busy ones in front and the
 forgotten ones faded at the back.
 
 It is a small, stdlib-only Python backend that polls CAO on loopback, plus a prebuilt React
@@ -26,9 +25,9 @@ see [PROPOSAL.md](PROPOSAL.md) section 4.
 
 The App code is in [`apps/cao-shelf/kiro-crew/`](../../../../../apps/cao-shelf/kiro-crew/README.md).
 The shared backend package is in
-[`apps/cao-shelf/shelf-core/`](../../../../../apps/cao-shelf/shelf-core/README.md). This folder
-holds everything for trying and testing the App: install and configuration guide, architecture,
-security model, a guided tour, the dev server, the e2e rig and the design record.
+[`apps/cao-shelf/shelf-core/`](../../../../../apps/cao-shelf/shelf-core/README.md). This folder holds everything for trying and testing the App. It has the install and
+configuration guide, architecture, security model, and a guided tour. It also has the dev
+server, the e2e rig and the design record.
 
 ## Requirements
 
@@ -98,9 +97,9 @@ proxy.
 
 A parked session that suddenly asks for input can take up to 15 s to reach Needs you.
 While a relay is active, the backend reads each relayed session once a minute even with no
-page open. In steady state the design budget is about 0.5 to 2 requests per second to
-CAO, against about 3.3 per second for CAO's Web UI Home page with 12 sessions (counted
-by the backend tests against a counting fake CAO).
+page open. In steady state the design budget is about 0.5 to 2 requests per second to CAO. For
+comparison, CAO's Web UI Home page with 12 sessions does about 3.3 per second. The backend
+tests measured this against a counting fake CAO.
 
 ## Security model
 
@@ -126,11 +125,11 @@ or `shell=True`. The manifest sets `permissions.network` to `false`.
 it opens. The backend re-reads each session before the stop and skips it if anything
 changed. At most 25 sessions per request. A list older than 5 minutes is refused.
 
-**Answer safety.** See [Answer safety (detail)](#answer-safety-detail) below: the answer
-carries a token, the backend re-reads under a per-terminal lock, and two answers to one
+**Answer safety.** See [Answer safety (detail)](#answer-safety-detail) below. The answer
+carries a token. The backend re-reads under a per-terminal lock. Two answers to one
 terminal never run at the same time through this backend. The lock and the record of
-answered prompts live in this backend only: an answer sent through another one (the Hermes
-plugin runs its own) or typed straight into CAO is not covered.
+answered prompts live in this backend only. An answer sent through another backend (the
+Hermes plugin runs its own) or typed straight into CAO is not covered.
 
 ## Install
 
@@ -176,11 +175,11 @@ Run these from a clone of this repository:
 2. Finds `cao-ops-mcp-server` on `PATH` and the CAO address.
 3. Builds the page only if the bundle is missing or the content hash differs (needs
    Node 22.12+).
-4. Stages a copy of this folder whose relay agent names the absolute path of
-   `cao-ops-mcp-server` and that CAO address (`app.json` never declares the server), then
-   runs `kirocrew app install` on the copy (or `kirocrew app update` when the App is already
-   installed; app data is kept). The copy goes under `$TMPDIR`, or
-   `~/.cache/cao-shelf-install` when `TMPDIR` is unset, and is removed at the end.
+4. Stages a copy of this folder. The relay agent in the copy names the absolute path of
+   `cao-ops-mcp-server` and that CAO address. `app.json` never declares the server. The
+   script then runs `kirocrew app install` on the copy. If the App is already installed, it
+   runs `kirocrew app update` instead (app data is kept). The copy goes under `$TMPDIR`, or
+   under `~/.cache/cao-shelf-install` when `TMPDIR` is unset. It is removed at the end.
 5. Applies the trust option, then runs `kirocrew app enable cao-shelf`.
 
 Your folder's own `app.json` is not changed.
@@ -196,27 +195,27 @@ Your folder's own `app.json` is not changed.
 | `--uninstall` | Disable and uninstall. App data is kept unless `--purge-data` is also given. |
 | `--purge-data` | With `--uninstall`: delete the App's `data/` folder too. |
 
-**Consent in the dashboard.** Version 0.2.0 asks Kiro Crew for session approval: Kiro Crew
-refuses an App's trust-mode call without it, and CAO Shelf uses it only to set each relay
-chat's trust mode to `normal`; it approves no tool request. Kiro Crew gives this consent
-only in the dashboard, never from the command line, so on a first install, and on an update
-from 0.1.0, `kirocrew app enable` refuses with "asks to control your chats" and
-`install.sh` exits 7 with Kiro Crew's link to the App's page. Open it and enable the App.
-Run `install.sh` again afterwards only if you change something.
+**Consent in the dashboard.** Version 0.2.0 asks Kiro Crew for session approval. Kiro Crew
+refuses an App's trust-mode call without it. CAO Shelf uses it only to set each relay
+chat's trust mode to `normal`. It approves no tool request. Kiro Crew gives this consent
+only in the dashboard, never from the command line. On a first install, and on an update
+from 0.1.0, `kirocrew app enable` refuses with "asks to control your chats". `install.sh`
+exits 7 with Kiro Crew's link to the App's page. Open it and enable the App. Run
+`install.sh` again afterwards only if you change something.
 
 Install through `install.sh`, not with `kirocrew app install` on this folder. The App's
 backend needs the shared package `cao_shelf`, which lives beside it in
 [`../shelf-core/`](../../../../../apps/cao-shelf/shelf-core/README.md): `install.sh` stages
 a copy of this folder with the package in `backend/cao_shelf/` and installs that copy.
 `kirocrew app install` or `app update --source` pointed at this folder copies it without
-the package, and the App's backend then stops at start with "the shared package cao_shelf
+the package. The App's backend then stops at start with "the shared package cao_shelf
 was not found".
 
 To rehearse without touching your own Kiro Crew, use the isolated rig (`make install-isolated`
 from this folder, see [e2e/rig/README.md](e2e/rig/README.md)).
 
-To pick up changes after you edit the folder, run `install.sh` again: on an installed App
-it runs `kirocrew app update` with a freshly staged copy (app data is kept).
+To pick up changes after you edit the folder, run `install.sh` again. On an installed App
+it runs `kirocrew app update` with a freshly staged copy. App data is kept.
 
 ### A cheaper model for the relay
 
@@ -227,11 +226,11 @@ apps/cao-shelf/kiro-crew/install.sh --trust-app --relay-model claude-haiku-4.5
 ```
 
 The script writes the id into the installed copy's agent file; this folder's agent keeps
-`auto`. It checks only the id's shape, with Kiro Crew's model-name rule: letters, digits,
-`.`, `_` and `-` starting with a letter or digit, with at most one trailing `[qualifier]`,
+`auto`. It checks only the id's shape, with Kiro Crew's model-name rule. Allowed: letters, digits,
+`.`, `_` and `-`, starting with a letter or digit, with at most one trailing `[qualifier]`,
 or a `provider/model` id. Anything else exits 2. On KAS, `claude-haiku-4.5` runs Haiku
-when entitled; Kiro Crew does not use a model the account is not served, the relay stays on
-its current model and Kiro Crew only logs a warning. On another backend such a model can
+when entitled; If the account is not served for a model, Kiro Crew does not use it. The relay stays on
+its current model. Kiro Crew only logs a warning. On another backend such a model can
 fail at the relay chat's first message. On the claude backend, Kiro Crew folds it onto
 Sonnet.
 
@@ -239,9 +238,9 @@ Kiro Crew also has its own per-App model pin: Settings, Chat, Model, Apps, row
 CAO Shelf (`apps.cao-shelf.model`). It applies while the agent's `model` is `auto`.
 
 Kiro Crew keeps the model already set on an installed agent when it updates an App.
-So `--relay-model` takes effect on a first install. On an App that is already installed,
-the script says so, and you apply it with `install.sh --uninstall` and then the install
-command again (app data is kept, and you enable CAO Shelf in the dashboard again).
+So `--relay-model` takes effect on a first install. On an App that is already installed, the script says so. Apply it with
+`install.sh --uninstall` and then the install command again. App data is kept. You must
+enable CAO Shelf in the dashboard again.
 
 ### The trust step
 
@@ -268,8 +267,8 @@ If you revoke trust later, Kiro Crew stops the backend within one health-watch i
 ## Configuration
 
 Settings live in the page (a Settings panel) and are stored in `data/config.json` (mode
-0600). A change may name any subset of the settings; a change that leaves `warm_hours` at
-or above `stale_hours` is refused and nothing is saved:
+0600). A change may name any subset of the settings. If a change leaves `warm_hours` at or above
+`stale_hours`, the change is refused and nothing is saved:
 
 | Setting | Default | Range | Meaning |
 |---|---|---|---|
@@ -290,15 +289,17 @@ CAO answers 400 to the backend; the default allows it.
 
 ### What you see
 
-The two images below are screenshots of the running App inside Kiro Crew 0.12.2, taken by
-the e2e run (`e2e/tests/test_screens_restyle.py`) against the isolated harness with scratch
-sessions: a session in Needs you with a waiting helper and an active relay whose tool
-request waits, and the Remote control dialog on a phone-width screen in the dark theme.
-The page is built from Kiro Crew's own App Kit controls and colour tokens, so it follows
-the dashboard's theme (including dark mode and theme packs). The e2e run saves the full set
-(360 and 800 px, light and dark, plus the CAO-down banner, an orphan, a session without a
-conductor and the remote-control explainer open) under `e2e/artifacts/screens/`; only
-these two are committed:
+The two images below are screenshots of the running App inside Kiro Crew 0.12.2. The e2e
+run (`e2e/tests/test_screens_restyle.py`) took them against the isolated harness with scratch
+sessions. The first shows a session in Needs you with a waiting helper and an active relay
+whose tool request waits. The second shows the Remote control dialog on a phone-width screen
+in the dark theme.
+
+The page is built from Kiro Crew's own App Kit controls and colour tokens. It follows the
+dashboard's theme, including dark mode and theme packs. The e2e run saves the full set under
+`e2e/artifacts/screens/`. That set covers 360 and 800 px, light and dark, plus the CAO-down
+banner, an orphan, a session without a conductor and the remote-control explainer open.
+Only these two are committed:
 
 ![CAO Shelf at 800 px: a session in Needs you with a waiting helper and an active relay](docs/screens/shelf-needs-you-relay-light-800.png)
 
@@ -307,16 +308,15 @@ these two are committed:
 **Page layout:**
 
 * Near the top, one sentence on what remote control means and a **What is remote control?**
-  disclosure, closed by default. Behind it: the chat is tied to one CAO session; your
-  messages go to its conductor tagged `[REMOTE-CONTROL]` (a `/` message goes untagged) and
-  its replies come back to the chat; the relay agent reads the replies to judge progress
-  (idle does not mean done, since helpers may still work), checks back with pauses and
-  reports; you can keep typing to the session directly, and your next chat message then
-  carries `[REMOTE-CONTROL catch-up]` so the reply opens with a brief; End relay stops the
-  chat, never the CAO session; and how to start one. The texts are in
+  disclosure, closed by default. Behind it: the chat is tied to one CAO session. Your messages go to its conductor tagged
+  `[REMOTE-CONTROL]`. A `/` message goes untagged. Replies come back to the chat. The relay
+  agent reads the replies to judge progress (idle does not mean done, since helpers may still
+  work). It checks back with pauses and reports. You can keep typing to the session directly.
+  Your next chat message then carries `[REMOTE-CONTROL catch-up]` so the reply opens with a
+  brief. End relay stops the chat, never the CAO session. It also explains how to start one. The texts are in
   [api-contract.md](../../../../../apps/cao-shelf/shelf-core/api-contract.md#remote-control).
-* A header with a **Start session** button (in the empty state instead when there are no
-  sessions) and four tier toggles (Needs you, Live, Parked, Stale). Stale is off by
+* A header with a **Start session** button and four tier toggles (Needs you, Live, Parked,
+  Stale). When there are no sessions, the empty state shows instead. Stale is off by
   default; the toggle states are remembered in the browser only.
 * One count line, for example "20 terminals: 0 processing, 0 waiting for you, 20 idle.
   Idle is not running."
@@ -374,20 +374,18 @@ Remote control lets you hold a conversation with a CAO session from a Kiro Crew 
 
 * On a card, press **Remote control** (in the row with Ask, History and Stop). A dialog
   states the risk, with the detail behind **What the chat can reach**; press **Accept and
-  remote control**. Cancel or Escape makes nothing. CAO Shelf then creates a chat titled
-  "Remote control: <session>" on its `cao-remote-control` agent, sets the chat's trust mode
-  to `normal`, posts one setup message naming the session and its conductor terminal, and
-  opens the chat. A session without a conductor cannot be remote controlled; the button
+  remote control**. Cancel or Escape makes nothing. CAO Shelf then creates a chat titled "Remote control: <session>" on its
+  `cao-remote-control` agent. It sets the chat's trust mode to `normal`. It posts one setup
+  message that names the session and its conductor terminal, then opens the chat. A session without a conductor cannot be remote controlled; the button
   says so.
-* In the Start dialog, tick **and remote control it**, read the same short text and
-  disclosure, then tick **I accept this risk** (Start stays off until you do). The new
+* In the Start dialog, tick **and remote control it**. Read the same short text and
+  disclosure, then tick **I accept this risk**. Start stays off until you do. The new
   session's first message is the remote-control handshake (so the first-message field is
   hidden), and the chat opens when the session has started. You send your first message
   from the chat. A retry of the same dialog starts no second session.
-* A session has at most one active relay. Pressing Remote control on a relayed card opens
-  the same dialog, which offers **Open chat** and **Take over** with the same risk stated;
-  nothing is created until you press Take over, which ends the old relay (its chat gets a
-  relay-ended message) and opens a new chat.
+* A session has at most one active relay. Pressing Remote control on a relayed card opens the same dialog. It offers **Open chat**
+  and **Take over** with the same risk stated. Nothing is created until you press Take over.
+  Take over ends the old relay (its chat gets a relay-ended message) and opens a new chat.
 
 **What the chat does:**
 
@@ -404,10 +402,10 @@ message that starts with `/` and is not a command of the chat itself is sent wit
 tag. The texts are listed in
 [api-contract.md](../../../../../apps/cao-shelf/shelf-core/api-contract.md#remote-control).
 
-**Check again never sends twice.** Offered before anything was sent (busy, waiting, or CAO
-did not answer), it checks the status again and sends your message if the session is free.
-Offered after a send (still working after 30 status checks, or stopped for an approval),
-it keeps waiting for the same turn with a new budget and sends nothing again.
+**Check again never sends twice.** Before anything was sent (busy, waiting, or CAO did not
+answer), Check again checks the status and sends your message if the session is free. After
+a send (still working after 30 status checks, or stopped for an approval), it keeps waiting
+for the same turn with a new budget. It sends nothing again.
 
 **Approvals go through the Answer box** — see
 [What holds](#what-holds-and-what-does-not) for why.
@@ -417,14 +415,12 @@ and with it the setup message that holds the target terminal. The agent then has
 
 The card of a relayed session says "Remote controlled from chat <label>" with **Open chat**
 and **End relay**. End relay posts a relay-ended message in the chat and never touches the
-CAO session, also when the relay started it. The message is what stops the chat: if Kiro
-Crew does not answer at that moment, the card says the chat has not been told yet, and CAO
-Shelf posts the message as soon as Kiro Crew answers again (the same holds for the old chat
-after Take over). Typing to the session directly does not end the relay: your next relayed
-message carries a catch-up tag, and the session opens its reply with a brief of what
-happened in between. If the CAO session goes away, the relay is marked orphaned; if its
-conductor changes (for example after a CAO restart), the card says so and you can attach
-again; if you delete the chat in Kiro Crew, the relay ends. Each case is noticed within
+CAO session, also when the relay started it. The message is what stops the chat. If Kiro Crew does not answer at that moment, the card
+says the chat has not been told yet. CAO Shelf posts the message as soon as Kiro Crew
+answers again. The same holds for the old chat after Take over. Typing to the session directly does not end the relay. Your next relayed message carries a
+catch-up tag. The session opens its reply with a brief of what happened in between. If the CAO session goes away, the relay is marked orphaned. If its conductor changes (for
+example after a CAO restart), the card says so and you can attach again. If you delete the
+chat in Kiro Crew, the relay ends. Each case is noticed within
 one refresh while the page is open, and within a minute when it is not.
 
 ### Answer safety (detail)
@@ -432,18 +428,17 @@ one refresh while the page is open, and within a minute when it is not.
 The answer goes to the terminal as typed input (`POST /terminals/{id}/input`). An answer
 can approve something, so it goes only to the prompt the card showed, and only once within
 30 seconds. The prompt read carries a token: CAO's `status_generation` plus a hash of the
-whole output CAO returned (not only the lines shown). The answer sends it back. Just
-before typing, the backend reads the terminal and its whole output again, without the 10 s
-cache, under a lock per terminal, so two answers to one terminal through this backend never
-run at the same time. The lock and the record of answered prompts live in this backend only:
-an answer sent through another one (the Hermes plugin runs its own) or typed straight into
-CAO is not covered.
+whole output CAO returned (not only the lines shown). The answer sends it back. Just before typing, the backend reads the terminal and its whole output again, without the
+10 s cache, under a lock per terminal. Two answers to one terminal through this backend
+never run at the same time. The lock and the record of answered prompts live in this backend only. An answer sent
+through another backend (the Hermes plugin runs its own) or typed straight into CAO is not
+covered.
 
 * Prompt changed, different prompt after new output, or no readable text: nothing sent
   (`prompt_changed`). The card shows the new prompt. A repaint of the same screen does
   not count as a change.
-* Same prompt answered in last 30 s (a double click, a second tab, or a send that CAO may
-  have typed before it failed): nothing sent (`already_answered`). After 30 seconds the
+* Same prompt answered in the last 30 s: nothing sent (`already_answered`). Causes include
+  a double click, a second tab, or a send that CAO may have typed before it failed. After 30 seconds the
   same prompt can be answered again, in case the agent ignored the answer.
 * No readable text: no answer box, only "Read again".
 * A provider that changes its screen while waiting gets `prompt_changed` on every answer.
@@ -498,8 +493,8 @@ Kiro Crew's own.
 | Start fails with a provider error | `cao_error` | The page shows a fixed sentence; the HTTP status CAO answered is in the error detail. Check the name, working directory and profile. |
 
 Reading the details table: each terminal row shows its CAO `status`, its `last_active` time, and its
-`caller_id` (empty for the conductor and for peers). The line under the table names the session's
-refresh class (every poll, about every 15 s, or about every 60 s), which bounds how old its data can be.
+`caller_id` (empty for the conductor and for peers). The line under the table names the session's refresh class (every poll, about every 15 s,
+or about every 60 s). That class bounds how old its data can be.
 
 **Clearing the ledger.** Turn `persist_history` off in Settings, then delete
 `~/.kiro/crew/apps/cao-shelf/data/ledger.json`. The file is rebuilt from CAO's inbox rows
@@ -515,9 +510,9 @@ apps/cao-shelf/kiro-crew/install.sh --uninstall --purge-data    # deletes data/ 
 This disables and uninstalls the App and removes its per-app trust grant. It never
 touches the blanket `agent.apps_allow_third_party` setting; if that is still true it
 tells you how to turn it off (`kirocrew config set agent.apps_allow_third_party false`).
-Run with `--purge-data`, the uninstall was checked in the isolated rig (the App and its
-data folder were gone afterwards); keeping the data without the flag is [UNVERIFIED] here
-and comes from Kiro Crew's publishing guide.
+With `--purge-data`, the uninstall was checked in the isolated rig. The App and its data
+folder were gone afterwards. Keeping the data without the flag is [UNVERIFIED] here and
+comes from Kiro Crew's publishing guide.
 
 ## Remote control
 
@@ -531,88 +526,95 @@ What reaches a relay chat besides its four CAO tools and Kiro Crew's `wait` tool
 Crew's ACP backend (the
 `agent.acp_backend` setting): `kas` or `claude`.
 
-**On the `kas` backend** the agent's `tools` list is a strict allowlist. The chat is offered exactly
-the four CAO tools and `wait`, and its `allowedTools` become `permissions` allow rules for those
-five, so they run without asking you; `wait` only pauses the chat, and a CAO tool runs for any
-terminal id the model chooses. No Kiro built-in tool (shell, file
-read or write, web fetch or search, sub-agents) is mounted, Claude Code is not involved (so
-`~/.claude`, its plugins, permission mode and sandbox do not apply), and the servers in your
+**On the `kas` backend** the agent's `tools` list is a strict allowlist. The chat is offered
+exactly the four CAO tools and `wait`. Its `allowedTools` become `permissions` allow rules
+for those five, so they run without asking you. `wait` only pauses the chat. A CAO tool runs
+for any terminal id the model chooses. No Kiro built-in tool (shell, file read or write, web
+fetch or search, sub-agents) is mounted. Claude Code is not involved (so `~/.claude`, its
+plugins, permission mode and sandbox do not apply). The servers in your
 `~/.kiro/settings/mcp.json` are excluded. You need no allow rule. This was checked against Kiro Crew
 0.12.2's source, not yet in a live run (see [What holds and what does not](#what-holds-and-what-does-not)).
 
 **How the agent gets exactly its tools.** On the `claude` backend a per-tool grant mounts
-the whole `cao-ops-mcp` server, so the agent also lists every other `cao-ops-mcp` tool in
-its server entry's `disabledTools`. Kiro Crew turns that list into Claude Code
-`permissions.deny` rules (on `kas`, into the agent's `excludedTools`), and the chat is
-offered exactly four of `cao-ops-mcp`'s tools and Kiro Crew's `wait` tool. A tool a later
+the whole `cao-ops-mcp` server. The agent also lists every other `cao-ops-mcp` tool in its
+server entry's `disabledTools`. Kiro Crew turns that list into Claude Code `permissions.deny` rules (on `kas`, into the
+agent's `excludedTools`). The chat is offered exactly four of `cao-ops-mcp`'s tools and
+Kiro Crew's `wait` tool. A tool a later
 `cao-ops-mcp` adds is not in that list: on `claude` it would be offered too. (On `kas` the
 per-tool `tools` refs already narrow the mount to the four ops tools and `wait`, and a new
 tool is not offered.)
 
 **On the `claude` backend** Kiro Crew 0.12.2 runs a relay chat with **your own Claude Code
-settings** and gives an App no way to narrow them. One part is closed: the agent's `toolsSettings`
-make Kiro Crew refuse every shell command and every call of Claude Code's file-edit tools (Edit,
-MultiEdit, NotebookEdit, Write) in the chat, sub-agents' calls included, under any permission mode
-(proved on the rig with `"defaultMode": "auto"` in the user settings), with one exception: when the
-Claude Code sandbox is on (`sandbox.enabled`) and `sandbox.autoAllowBashIfSandboxed` is true, Claude
-Code approves a shell command that will run in its sandbox by itself, and Kiro Crew never sees it
-(shown on the rig: no refusal row). Do not rely on that setting's default: it differs between Claude
-Code builds (true in 2.1.312 and 2.1.220, taken from a remote feature gate in 2.1.325), and Kiro Crew
-may run any of them. **If you enable the Claude Code sandbox, also set
+settings**. It gives an App no way to narrow them. One part is closed: the agent's `toolsSettings` make Kiro Crew refuse every shell command
+and every call of Claude Code's file-edit tools (Edit, MultiEdit, NotebookEdit, Write) in
+the chat. Sub-agents' calls are included. This holds under any permission mode (proved on
+the rig with `"defaultMode": "auto"` in the user settings).
+
+There is one exception. When the Claude Code sandbox is on (`sandbox.enabled`) and
+`sandbox.autoAllowBashIfSandboxed` is true, Claude Code approves a shell command that will
+run in its sandbox by itself. Kiro Crew never sees it (shown on the rig: no refusal row).
+
+Do not rely on that setting's default. It differs between Claude Code builds (true in
+2.1.312 and 2.1.220, taken from a remote feature gate in 2.1.325). Kiro Crew may run any
+of them. **If you enable the Claude Code sandbox, also set
 `sandbox.autoAllowBashIfSandboxed: false` explicitly.** A tool that writes on its own
 (`EnterWorktree`, or a plugin tool) is not covered either. The rest of your Claude Code setup
 reaches the chat beside its four CAO tools and `wait`:
 
 * your plugins and user-level MCP servers (for example Slack, mail, ticket, code review or GitHub
   tools), which Claude Code mounts in every session;
-* the other built-in tools. On the rig (claude-agent-acp 0.99.1, Claude Code 2.1.325) a relay chat
-  was offered `Agent`, `AskUserQuestion`, `CronCreate`, `CronDelete`, `CronList`, `EnterPlanMode`,
+* the other built-in tools. On the rig (claude-agent-acp 0.99.1, Claude Code 2.1.325) a
+  relay chat was offered `Agent`, `AskUserQuestion`, `CronCreate`, `CronDelete`, `CronList`, `EnterPlanMode`,
   `ExitPlanMode`, `EnterWorktree`, `ExitWorktree`, `ListAgents`, `ListMcpResourcesTool`,
   `ReadMcpResourceTool`, `ReadMcpResourceDirTool`, `Monitor`, `Read`, `ReportFindings`,
   `ScheduleWakeup`, `SendMessage`, `Skill`, `TaskStop`, `WebFetch`, `WebSearch` and `Workflow`,
-  beside `Bash`, `Edit`, `NotebookEdit` and `Write`; your build's list can differ. A sub-agent
-  (`Agent`) started there with no permission request at all, in `normal` mode with no allow rule,
-  and ran asynchronously: a sub-agent started from a relay chat can keep running after End relay or
-  Take over, because the relay-ended message stops only the relay chat's own agent;
+  beside `Bash`, `Edit`, `NotebookEdit` and `Write`. Your build's list can differ. A
+  sub-agent (`Agent`) started there with no permission request at all, in `normal` mode with
+  no allow rule, and ran asynchronously. A sub-agent started from a relay chat
+  can keep running after End relay or
+  Take over. The relay-ended message stops only the relay chat's own agent;
 * your permission mode and your `permissions.allow` rules.
 
-**On both backends, a host plugin can add servers to every agent.** Kiro Crew lets an installed
-plugin add an MCP server to every agent spec it renders, the relay agent included. On some
-installs a plugin adds a credentials server, whose tool hands out cloud credentials; the relay
-agent's installed file (`~/.kiro/agents/cao-shelf--cao-remote-control.json`) then lists that server
-in its `tools`, so it is mounted on `kas` too. Such a plugin adds the server to `tools` only, never to
-`allowedTools`, so its calls ask you first unless an allow rule, `auto` mode or a YOLO grant covers
-them. CAO Shelf cannot remove a server a host plugin adds. Look at that file after you install or
+**On both backends, a host plugin can add servers to every agent.** Kiro Crew lets an
+installed plugin add an MCP server to every agent spec it renders. The relay agent is
+included. On some installs a plugin adds a credentials server whose tool hands out cloud credentials.
+The relay agent's installed file (`~/.kiro/agents/cao-shelf--cao-remote-control.json`) then
+lists that server in its `tools`. It is therefore mounted on `kas` too. Such a plugin adds the server to `tools` only, never to `allowedTools`. Its calls ask you
+first unless an allow rule, `auto` mode or a YOLO grant covers them. CAO Shelf cannot remove a server a host plugin adds. Look at that file after you install or
 update a plugin.
 
-The chat's model reads what the CAO session wrote, and that text can carry instructions from
-whatever the session read (a web page, an issue, a file in a repository). The agent is told to
-treat it as data, but that is an instruction to a model, not a control. If such text makes the model
-call a tool, the call **runs without asking you** when it is one of the four CAO tools or `wait` on
-`kas`, when an allow rule covers it, or (on `claude`) when your `defaultMode` is `auto` (or `bypassPermissions`);
-otherwise the chat shows a permission request, which you should refuse. On `claude` the worst case
+The chat's model reads what the CAO session wrote. That text can carry instructions from
+whatever the session read (a web page, an issue, or a file in a repository). The agent is told to
+treat it as data, but that is an instruction to a model, not a control. If such text makes the model call a tool, the call **runs without asking you** in these
+cases:
+
+* It is one of the four CAO tools or `wait` on `kas`.
+* An allow rule covers it.
+* On `claude`, your `defaultMode` is `auto` (or `bypassPermissions`).
+
+Otherwise the chat shows a permission request. Refuse it. On `claude` the worst case
 is concrete: `Read` plus `WebFetch`, or any plugin that posts or sends, is enough to send out any
-file you can read, `~/.aws` included. CAO Shelf states this and makes no relay chat until you accept
-it, in the Remote control dialog of a card ("Accept and remote control") and in the Start dialog
-("I accept this risk"). The page shows the short text, with the detail behind "What the chat can
+file you can read, `~/.aws` included. CAO Shelf states this and makes no relay chat until you accept it. You accept in the Remote
+control dialog of a card ("Accept and remote control") or in the Start dialog ("I accept
+this risk"). The page shows the short text, with the detail behind "What the chat can
 reach":
 
 > A Kiro Crew chat sends your messages to the CAO session and shows its replies. Text from the session reaches the chat's model, so an instruction hidden in it could make the model call a tool the chat has, and an allowed tool runs without asking you. On the claude backend the chat also has your own Claude Code tools and plugins, and on any backend a host plugin can add servers to every agent, for example a credentials server.
 >
 > **What the chat can reach** (behind a disclosure on the page):
 >
-> On the kas backend the chat is offered only its four CAO tools (send_session_message, get_terminal_status, read_session_output and get_session_info) and Kiro Crew's wait tool, which only pauses the chat. They run without asking you, and a CAO tool runs for any terminal the model names. No Kiro built-in tool (shell, files, web or sub-agents), no Claude Code setting or plugin and no server from your mcp.json reaches it, except servers that Kiro Crew or a host plugin adds to every agent.
+> On the kas backend the chat is offered only its four CAO tools (send_session_message, get_terminal_status, read_session_output and get_session_info) and Kiro Crew's wait tool, which only pauses the chat. They run without asking you, and a CAO tool runs for any terminal the model names. No Kiro built-in tool (shell, files, web or sub-agents), no Claude Code setting or plugin and no server from your mcp.json reaches it. The exception is servers that Kiro Crew or a host plugin adds to every agent.
 >
-> On the claude backend the chat runs with your own Claude Code settings. Besides its four CAO tools and Kiro Crew's wait tool (which only pauses the chat), it can reach your Claude Code plugins, your user-level MCP servers and Claude Code's other built-in tools (for example Read, WebFetch, sub-agents, scheduled tasks and worktrees). Kiro Crew refuses the shell and Claude Code's file-edit tools here; if you enable the Claude Code sandbox, also set sandbox.autoAllowBashIfSandboxed to false, or sandboxed shell commands run without that refusal. A call runs without asking you when your Claude Code settings allow that tool or use auto mode. Sub-agents start without asking and can go on after End relay or Take over. Read plus WebFetch, or any plugin that posts or sends, is enough to send out any file you can read.
+> On the claude backend the chat runs with your own Claude Code settings. Besides its four CAO tools and Kiro Crew's wait tool (which only pauses the chat), it can reach more. It has your Claude Code plugins, your user-level MCP servers and Claude Code's other built-in tools (for example Read, WebFetch, sub-agents, scheduled tasks and worktrees). Kiro Crew refuses the shell and Claude Code's file-edit tools here; if you enable the Claude Code sandbox, also set sandbox.autoAllowBashIfSandboxed to false, or sandboxed shell commands run without that refusal. A call runs without asking you when your Claude Code settings allow that tool or use auto mode. Sub-agents start without asking and can go on after End relay or Take over. Read plus WebFetch, or any plugin that posts or sends, is enough to send out any file you can read.
 >
 > On both backends a host plugin can add an MCP server to every agent, this one included: on some installs a credentials server whose tool hands out cloud credentials. Such a tool asks you first unless an allow rule, auto mode or a YOLO grant covers it. In a relay chat, refuse any request for a tool other than the four CAO tools and wait.
 
 ### One-time setup: the Claude allow rule
 
-You need this only on the `claude` backend. On `kas` the five tool calls (the four ops tools and
-Kiro Crew's `wait`) never ask (the agent's `allowedTools` become KAS allow rules for exactly those),
-and Claude Code's settings do not apply; adding the rule there does no harm, but it only affects
-your Claude Code sessions.
+You need this only on the `claude` backend. On `kas` the five tool calls (the four ops tools
+and Kiro Crew's `wait`) never ask. The agent's `allowedTools` become KAS allow rules for
+exactly those. Claude Code's settings do not apply. Adding the rule there does no harm, but
+it only affects your Claude Code sessions.
 
 On the `claude` backend each of the four tool calls, and each wait, asks for your permission until
 you allow them.
@@ -633,83 +635,86 @@ Add this rule once to your Claude Code user settings (`~/.claude/settings.json`)
 }
 ```
 
-CAO Shelf never edits that file. When a relay chat has an unanswered tool request, the card says a
-request is waiting. On `kas`, and on `claude` with the rule in place, the four tools and `wait`
-never ask, so such a request is for another tool: deny it unless you are on `claude`, have not added
-the rule yet, and the chat shows one of those five.
-The name a request shows can be chosen by the model (a sub-agent's title is its description), so
-CAO Shelf does not read it and never tells you to approve. The rule is
-user-wide and matches by name: it pre-approves these four tools of any MCP server Claude Code names
-`cao-shelf_ops`, in every Claude Code session you run (a project `.mcp.json` that defines a server
-under that name included, once you accepted that server). CAO Shelf's agent is the only one that
+CAO Shelf never edits that file. When a relay chat has an unanswered tool request, the card
+says a request is waiting. On `kas`, and on `claude` with the rule in place, the four tools
+and `wait` never ask. Such a request is therefore for another tool. Deny it unless you are
+on `claude`, have not added the rule yet, and the chat shows one of those five.
+
+The name a request shows can be chosen by the model. A sub-agent's title is its
+description. CAO Shelf does not read the name and never tells you to approve. The rule is
+user-wide and matches by name. It pre-approves these four tools of any MCP server Claude
+Code names `cao-shelf_ops`, in every Claude Code session you run. A project `.mcp.json` that
+defines a server under that name is included, once you accepted that server. CAO Shelf's agent is the only one that
 ships a server by that name. `mcp__kirocrew-core__wait` pre-approves Kiro Crew's own `wait` tool
 (a pause of 60 to 1800 seconds) in every Claude Code session that mounts `kirocrew-core`.
 
-**CAO Shelf never approves a request for you.** An earlier draft had an optional App-side approver
-for the four tools. It was removed: Kiro Crew 0.12.2 records no trusted tool identity on a
-permission request in a Claude-backend chat, only a title, and the model can choose a title (a
-sub-agent call titled like an ops tool, for example), so an approver could be talked into approving
-another tool. Approve in the chat, or add the rule above.
+**CAO Shelf never approves a request for you.** An earlier draft had an optional App-side approver for the four tools. It was removed. Kiro
+Crew 0.12.2 records no trusted tool identity on a permission request in a Claude-backend
+chat. It records only a title. The model can choose a title (a sub-agent call titled like
+an ops tool, for example). An approver could therefore be talked into approving another
+tool. Approve in the chat, or add the rule above.
 
 **What the session-approval consent grants.** You give it in the dashboard when you enable the App
 (see [Install](#install)). It lets the App's backend approve tool requests in, send messages to, and
-set the approval mode of **any** of your local Kiro Crew chats, not only the App's own. Kiro Crew
+set the approval mode of **any** of your local Kiro Crew chats. This is not limited to the
+App's own chats. Kiro Crew
 refuses the App's call that sets a relay chat's trust mode to `normal` without it, so remote control
 needs it. CAO Shelf's own code uses it only for that: setting `normal` mode on its own relay chats.
-It approves nothing and sends only its setup and relay-ended messages to its own relay chats. That
-is a property of this App's code, not a limit Kiro Crew enforces, which is one more reason to read
-`../shelf-core/cao_shelf/` (installed as `backend/cao_shelf/`) before you enable it.
+It approves nothing and sends only its setup and relay-ended messages to its own relay chats. That is a property of this App's code, not a limit Kiro Crew enforces. This is one more
+reason to read `../shelf-core/cao_shelf/` (installed as `backend/cao_shelf/`) before you
+enable it.
 
 ### What holds and what does not
 
-* **The target is held by the agent's instructions, not by code.** The setup message names one
-  conductor terminal, and the agent is told to use only that one and to refuse any request, yours
-  or the session's, to address another. Code holds the rest: which `cao-ops-mcp` tools are
-  offered, the refusal of shell and file writes, the `normal` trust mode, the risk you accept, one
-  relay per session, the records, and reconcile. On `kas`, and on `claude` with the allow rule in
-  place, the four tools and `wait` run without a prompt; a CAO tool runs for any terminal id the
-  model chooses.
-* **Fresh replies are held by the instructions too.** On current CAO the agent waits until the
-  conductor's `status_generation` moves past the reading it sent at. CAO 2.5.4 reports no
-  `status_generation`, so there the agent waits until it has seen `processing` for this message:
-  replies are best effort on CAO 2.5.4, and the catch-up tag is not used there (the session's own
-  unprompted brief is the fallback).
-* **Waiting costs a wait, not a model call a second.** Before each status check of a turn the agent
-  calls Kiro Crew's own `wait` tool for 60 seconds (300 seconds while it watches delegated work),
-  which pauses the chat without a model call; the App's manifest declares `mcpTools: ["wait"]`, so
-  Kiro Crew withholds every other `kirocrew-core` tool from the agent. A reply therefore shows up to
-  a minute after the turn ends. At most 30 status checks per message (30 minutes of turn, two and a
-  half hours of watching); then it says the session is still working and offers Check again (a new
-  budget) or Stop waiting. Pressing End wait on a wait counts as Stop waiting. Before the wait tool,
-  a 120-second `mock_cli` turn took 113 status checks on the rig, back to back, each a model call;
-  with it, see [Verified behaviour and limits](#verified-behaviour-and-limits).
-* **Approvals go through the Answer box.** `cao-ops-mcp` cannot type into a waiting terminal, so
-  when the session waits for an approval, the chat tells you to answer it in the Answer box on the
-  card, then choose Check again.
-* **Idle is not done.** The agent reads every reply and judges from it. A conductor that assigned or
-  handed off work can be idle while its helpers work, so a reply that says it delegated, is waiting
-  for helpers or callbacks, or will report back is shown with a line naming the helper terminals
-  that are processing (from `get_session_info`), and the agent keeps watching, without asking you,
-  until a reply says the request is finished, failed or needs input.
-* **On `claude`, your own Claude Code tools reach the chat; on both backends, so do servers a host
-  plugin adds to every agent** (see
-  [What the chat can reach](#what-the-chat-can-reach-read-this-first)). On `claude` Kiro Crew
-  refuses the shell and file writes there. The chat's `normal` trust mode asks you only about calls
-  the backend asks Kiro Crew about: a call your allow rules cover, any call Claude Code's `auto`
-  mode approves, and any call while a YOLO grant is armed runs without a request. Refuse any
+* **The target is held by the agent's instructions, not by code.** The setup message names
+  one conductor terminal. The agent is told to use only that one. It must refuse any request,
+  yours or the session's, to address another. Code holds the rest. It controls which `cao-ops-mcp` tools are offered, the refusal of
+  shell and file writes, the `normal` trust mode, the risk you accept, one relay per session,
+  the records, and reconcile. On `kas`, and on `claude` with the allow rule in place, the four tools and `wait` run
+  without a prompt. A CAO tool runs for any terminal id the model chooses.
+* **Fresh replies are held by the instructions too.** On current CAO the agent waits until
+  the conductor's `status_generation` moves past the reading it sent at. CAO 2.5.4 reports no `status_generation`. There the agent waits until it has seen
+  `processing` for this message. Replies are best effort on CAO 2.5.4. The catch-up tag is
+  not used there; the session's own unprompted brief is the fallback.
+* **Waiting costs a wait, not a model call a second.** Before each status check of a turn
+  the agent calls Kiro Crew's own `wait` tool for 60 seconds (300 seconds while it watches
+  delegated work). This pauses the chat without a model call. The App's manifest declares
+  `mcpTools: ["wait"]`, so Kiro Crew withholds every other `kirocrew-core` tool from the
+  agent. A reply therefore shows up to a minute after the turn ends.
+
+  The budget is at most 30 status checks per message (30 minutes of turn, two and a half
+  hours of watching). Then it says the session is still working and offers Check again (a new
+  budget) or Stop waiting. Pressing End wait on a wait counts as Stop waiting. Before the wait tool, a 120-second `mock_cli` turn took 113 status checks on the rig, back
+  to back, each a model call. For the result with the wait tool, see
+  [Verified behaviour and limits](#verified-behaviour-and-limits).
+* **Approvals go through the Answer box.** `cao-ops-mcp` cannot type into a waiting
+  terminal. When the session waits for an approval, the chat tells you to answer it in the
+  Answer box on the card. Then choose Check again.
+* **Idle is not done.** The agent reads every reply and judges from it. A conductor that assigned or handed off work can be idle while its helpers work. A reply
+  that says it delegated, is waiting for helpers or callbacks, or will report back is shown
+  with a line naming the helper terminals that are processing (from `get_session_info`). The
+  agent keeps watching, without asking you, until a reply says the request is finished,
+  failed or needs input.
+* **On `claude`, your own Claude Code tools reach the chat. On both backends, so do servers
+  a host plugin adds to every agent** (see
+  [What the chat can reach](#what-the-chat-can-reach-read-this-first)). On `claude` Kiro
+  Crew refuses the shell and file writes there. The chat's `normal` trust mode asks you only about calls the backend asks Kiro Crew about.
+  A call your allow rules cover runs without a request. So does any call Claude Code's `auto`
+  mode approves. Any call while a YOLO grant is armed also runs without a request. Refuse any
   request in a relay chat for a tool other than the four CAO tools and `wait`. On both
   backends, do not arm a YOLO grant while a relay is active.
-* **Privacy.** Your relayed messages and the session's replies pass through the relay chat's model
-  provider and are stored in the Kiro Crew transcript of that chat. CAO Shelf itself keeps no
+* **Privacy.** Your relayed messages and the session's replies pass through the relay chat's
+  model provider. They are stored in the Kiro Crew transcript of that chat. CAO Shelf itself keeps no
   message text (see [Privacy](#privacy)).
-* **Not verified:** the `kas` backend in a live run (checked against Kiro Crew 0.12.2's source
-  only: `tools` is a strict allowlist and `allowedTools` pin the four tools and `wait` without a
-  prompt; open are the `cao-shelf:ops` tool names with a colon, servers KAS starts for every session, and the CAO
-  address reaching the ops server), the plain kiro-cli backend, Kiro Crew channels (whether a
-  channel conversation can use the agent), and how faithfully a real model relays. [UNVERIFIED]
+* **Not verified:** the `kas` backend in a live run. It was checked against Kiro Crew
+  0.12.2's source only. `tools` is a strict allowlist and `allowedTools` pin the four tools
+  and `wait` without a prompt. Open points are the `cao-shelf:ops` tool names with a colon,
+  servers KAS starts for every session, and the CAO address reaching the ops server. Also not
+  verified: the plain kiro-cli backend, Kiro Crew channels (whether a channel conversation
+  can use the agent), and how faithfully a real model relays. [UNVERIFIED]
 
-`install.sh` resolves `cao-ops-mcp-server` to an absolute path and writes that path, and
-the CAO address, into the installed copy of the relay agent
+`install.sh` resolves `cao-ops-mcp-server` to an absolute path. It writes that path and
+the CAO address into the installed copy of the relay agent
 (`agents/cao-remote-control.json`, server `cao-shelf:ops`). The server is declared there
 only, never in `app.json`: Kiro Crew copies every App manifest MCP server into your
 default agent's config (`kirocrew.json`), which would give your ordinary chats the whole
@@ -727,13 +732,13 @@ These are design rules, each backed by a test:
 * No telemetry, analytics or external network calls; the manifest sets `permissions.network` to
   false, and a browser test checks the page requests only its own `/apps/cao-shelf/api/`.
 * No shell: the backend has no `subprocess`, `os.system`, `eval`, `exec` or `shell=True`.
-* It reads one injected secret, the App secret Kiro Crew sets, to get an app token for its own
-  relay chats; it never stores or logs either. CAO auth tokens are not supported in this version.
+* It reads one injected secret, the App secret Kiro Crew sets, to get an app token for its
+  own relay chats. It never stores or logs either. CAO auth tokens are not supported in this version.
 * It never edits your Claude settings; the allow rule for remote control is a step you take.
 * No writes anywhere but its own `data/` folder.
 * No answer through the inbox route, and no stop of a session that was not listed and ticked.
-* No rendering of CAO text as HTML: session names, profiles, prompts and messages are shown as plain
-  text only, and no link is built from CAO data.
+* No rendering of CAO text as HTML: session names, profiles, prompts and messages are shown
+  as plain text only. No link is built from CAO data.
 * No message bodies, prompt text, answers, working directories or first messages in logs.
 * It does not read or write Kiro Crew's own settings or heartbeat. Its only Kiro Crew calls are
   the chat calls of its own relay chats.
@@ -746,19 +751,20 @@ These are design rules, each backed by a test:
 * Logs hold timestamps, endpoint, status, durations, counts and error codes; session names appear
   only in stop audit lines. Bodies never do.
 * The prompt tail is fetched when you open it, kept in memory for 10 seconds, and never logged or
-  saved. Before each answer the whole output is read once more, uncached, only to check that the
-  prompt is still the one you read; it is not kept or logged either.
+  saved. Before each answer the whole output is read once more, uncached. This only checks that the
+  prompt is still the one you read. It is not kept or logged either.
 * Inbox row bodies are passed to the page when you ask for them and are not stored.
-* `data/` holds `config.json` and, if `persist_history` is on, `ledger.json`: closed-helper
-  ids, row counts and times, **no text**, with the CAO address it was written for in its header.
+* `data/` holds `config.json` and, if `persist_history` is on, `ledger.json`. The ledger
+  holds closed-helper ids, row counts and times, **no text**. The CAO address it was written
+  for is in its header.
   If you point the App at another CAO, the old ledger is renamed aside
-  (`ledger.json.<UTC time>.aside`) so two CAOs that share a session name never mix history; delete
-  the `.aside` files when you no longer need them. With `persist_history` off, the ledger is not written.
+  (`ledger.json.<UTC time>.aside`). Two CAOs that share a session name never mix history.
+  Delete the `.aside` files when you no longer need them. With `persist_history` off, the ledger is not written.
 * `data/relays.json` holds each relay's ids, session name, label, state, times, "not relayed" count
   and the CAO address, and **no message or reply text**. It is kept whatever `persist_history` says.
-* Relayed messages and replies pass through the relay chat's model provider and are stored in the
-  Kiro Crew transcript of that chat, as any chat is. CAO Shelf reads a relay chat's rows only to
-  count turns the agent did not forward and to see a pending permission request; it keeps neither.
+* Relayed messages and replies pass through the relay chat's model provider. They are stored
+  in the Kiro Crew transcript of that chat, as any chat is. CAO Shelf reads a relay chat's rows only to count turns the agent did not forward and to
+  see a pending permission request. It keeps neither.
   `data/` is mode 0700 (set by Kiro Crew) and the files the App creates are 0600.
 
 ## How it talks to CAO
@@ -770,22 +776,22 @@ These are design rules, each backed by a test:
 
 `$PORT` is the loopback port Kiro Crew assigns to the backend when it starts the App.
 
-The backend **reads** `GET /sessions`, `GET /sessions/{name}`, `GET /terminals/{id}` (once
-per terminal, the first of each session too, for `caller_id`, then cached), conductors'
-inbox rows (for History), terminal output (when you open a prompt, and once more, uncached,
-just before an answer is typed), `GET /agents/profiles` and `GET /health`.
+The backend **reads** `GET /sessions`, `GET /sessions/{name}`, and `GET /terminals/{id}`
+(once per terminal, the first of each session too, for `caller_id`, then cached). It also
+reads conductors' inbox rows (for History) and terminal output (when you open a prompt, and
+once more, uncached, just before an answer is typed). It reads `GET /agents/profiles` and
+`GET /health`.
 
-It **writes** only when you act: an inbox message (Ask, followed by one read of that inbox
-to report its delivery status), `POST /terminals/{id}/input` (Answer),
-`POST /sessions` (Start) and `DELETE /sessions/cao-<name>` (Stop).
+It **writes** only when you act. It sends an inbox message (Ask, followed by one read of
+that inbox to report its delivery status). Other writes are `POST /terminals/{id}/input`
+(Answer), `POST /sessions` (Start) and `DELETE /sessions/cao-<name>` (Stop).
 
-It polls **only while a page is open and visible**, plus, while a relay is active, one
-read of each relayed session a minute even with no page open. It does not use `/events`,
-AG-UI or MCP Apps, so it works on a default CAO configuration. Opening the History drawer
-re-reads that conductor's inbox when the cached rows are older than 15 s, so a helper
-that closed a moment ago shows up; "All history" reads at most 4 conductors per call and
-none after 8 s of CAO time, and a failed read leaves that session's cache as it was and
-the answer marked incomplete.
+It polls **only while a page is open and visible**. While a relay is active, it also reads
+each relayed session once a minute, even with no page open. It does not use `/events`,
+AG-UI or MCP Apps, so it works on a default CAO configuration. Opening the History drawer re-reads that conductor's inbox when the cached rows are older
+than 15 s. A helper that closed a moment ago then shows up. "All history" reads at most 4
+conductors per call and none after 8 s of CAO time. A failed read leaves that session's
+cache as it was and the answer marked incomplete.
 
 Remote control adds two paths, both on loopback:
 
@@ -799,9 +805,9 @@ Remote control adds two paths, both on loopback:
 
 The agent's `cao-ops-mcp-server` sends relayed messages as inbox messages from the sender
 `cao-ops-mcp`, reads `GET /terminals/{id}` for status, and reads terminal output and session info.
-The backend calls its own gateway (`KIROCREW_GATEWAY_ORIGIN`, loopback only) with an app token:
-it creates relay chats, sets trust mode, posts setup and relay-ended messages, reads relay chat
-rows for card signals. It never approves a tool request.
+The backend calls its own gateway (`KIROCREW_GATEWAY_ORIGIN`, loopback only) with an app
+token. It creates relay chats, sets trust mode, posts setup and relay-ended messages, and
+reads relay chat rows for card signals. It never approves a tool request.
 
 The full contract is in [api-contract.md](../../../../../apps/cao-shelf/shelf-core/api-contract.md) and [schemas/](../../../../../apps/cao-shelf/shelf-core/schemas/).
 
@@ -813,49 +819,51 @@ The full contract is in [api-contract.md](../../../../../apps/cao-shelf/shelf-co
   when it may be. CAO also sweeps inbox rows after 14 days. The optional ledger keeps ids
   and times beyond that.
 * **Peers exist only in the fake.** Real CAO refuses to create a terminal without a
-  `caller_id` (HTTP 403), so on a real fleet every non-conductor is a helper and `(peer)`
-  never appears; the fake CAO used by the tests has peers.
+  `caller_id` (HTTP 403). On a real fleet every non-conductor is a helper and `(peer)` never
+  appears. The fake CAO used by the tests has peers.
 * **Status is inferred by CAO** from the terminal screen and can disagree with reality.
   The Shelf never claims "running".
 * **"Waiting since" is approximate**; the App shows `last_active` and says "about".
 * **Handoff and assign look the same** in the data; the card says "conductor working,
   helper `x` working", not "handoff in flight".
-* **Suggested quick answers** exist today only for the `mock_cli` prompt shape, and only
-  when the terminal's provider is `mock_cli`: the same last line from any other provider
+* **Suggested quick answers** exist today only for the `mock_cli` prompt shape and only
+  when the terminal's provider is `mock_cli`. The same last line from any other provider
   gets a text box. Real provider prompt shapes (for example Claude Code's approval dialog)
   were not recorded, so for real providers you type the answer. What to type (`y`, `1`)
   depends on the provider. [UNVERIFIED]
-* **The Answer path** was verified against `mock_cli` only. For providers that block
-  orchestrated input while waiting, answers use `/terminals/{id}/input` precisely because
-  the inbox route would leave them `pending`; that refusal was read in source but not
-  exercised.
+* **The Answer path** was verified against `mock_cli` only. For providers that block orchestrated input while waiting, answers use
+  `/terminals/{id}/input` precisely because the inbox route would leave them `pending`. That
+  refusal was read in source but not exercised.
 * **Sessions with unsupported names** (outside `[A-Za-z0-9][A-Za-z0-9_-]{0,58}`) are
   counted, not shown: the Shelf never puts an unchecked name in a URL.
 * **A session whose conductor was deleted** shows no conductor. Its closed helpers are
   known only from the optional ledger (there is no inbox to read).
 * **The sidebar badge and the notification hooks** depend on Kiro Crew hook signatures not
-  yet checked against 0.12.2. The page set the badge to the Needs you count and the
-  sidebar showed a marker on the App's icon in the isolated dashboard; the live-region
-  announcement and `useNotify` were only exercised by component tests. [UNVERIFIED]
-* **In a read of a live CAO 2.5.4 server,** 20 of 20 terminals were `idle`, none was
-  `processing`, and 9 of 20 had been idle for more than 48 hours. CAO's own pages group
+  yet checked against 0.12.2. The page set the badge to the Needs you count. The sidebar showed a marker on the App's
+  icon in the isolated dashboard. The live-region announcement and `useNotify` were only
+  exercised by component tests. [UNVERIFIED]
+* **In a read of a live CAO 2.5.4 server,** 20 of 20 terminals were `idle`. None was
+  `processing`. 9 of 20 had been idle for more than 48 hours. CAO's own pages group
   workers by profile and show idle terminals in a headline "running" count.
-* **Replay protection** needs Kiro Crew 0.12.2 or later: the backend refuses a request
-  without the v2 headers (nonce and v2 signature), which that version sends on every
-  proxied request. It protects against a captured request being replayed within 60 s;
+* **Replay protection** needs Kiro Crew 0.12.2 or later. The backend refuses a request
+  without the v2 headers (nonce and v2 signature). That version sends them on every proxied
+  request. It protects against a captured request being replayed within 60 s;
   someone who can read the backend's environment or loopback traffic can already forge
   requests.
 * **Remote control** keeps the target and fresh replies by the agent's instructions, not by
-  code, and is best effort on CAO 2.5.4 (see [Remote control](#remote-control)). It was
-  not run against a real model, the kiro-cli backend or channels. On `claude` it needs your
-  one-time allow rule (or an approval in the chat per call), your acceptance of the stated
-  risk, and the session-approval consent in the dashboard.
+  code. It is best effort on CAO 2.5.4 (see [Remote control](#remote-control)). It was
+  not run against a real model, the kiro-cli backend or channels. On `claude` it needs your one-time allow rule (or an approval in the chat per call). It
+  also needs your acceptance of the stated risk and the session-approval consent in the
+  dashboard.
 * **Unverified Kiro Crew points** (see [SPIKE.md](SPIKE.md) and
-  [PROPOSAL.md](PROPOSAL.md) section 17): installing through a team registry; the
-  `useNavBadge` and `useNotify` hooks against the real host; whether a panel tab renders;
-  the approval flow when an update adds `permissions.api` entries; macOS behaviour.
-* **Not supported in this version:** auth-enabled CAO, remote CAO, Kiro Crew served under a
-  path prefix, Windows, a terminal viewer, cost or token display, an event timeline.
+  [PROPOSAL.md](PROPOSAL.md) section 17):
+  - installing through a team registry
+  - the `useNavBadge` and `useNotify` hooks against the real host
+  - whether a panel tab renders
+  - the approval flow when an update adds `permissions.api` entries
+  - macOS behaviour
+* **Not supported in this version:** auth-enabled CAO, remote CAO, Kiro Crew served under
+  a path prefix, Windows, a terminal viewer, cost or token display, and an event timeline.
 
 ## Try and test
 
@@ -882,7 +890,7 @@ make harness-down
 ```
 
 The rig runs a scratch CAO on its own port (never 9889), its own `CAO_HOME_DIR` and tmux
-socket, and an isolated Kiro Crew home, all under `SHELF_SCRATCH` (default
+socket, and an isolated Kiro Crew home. All live under `SHELF_SCRATCH` (default
 `~/kc-shelf-e2e`, never `/tmp`). It never touches your own CAO or Kiro Crew. Do not run
 `kirocrew stop` or `restart` to clean up: those act on your real service. Stop what the
 rig started with `make harness-down`. Details are in [e2e/rig/README.md](e2e/rig/README.md).
@@ -899,9 +907,9 @@ run `make e2e`.
 
 ## Verified behaviour and limits
 
-Run on one Linux host against an isolated Kiro Crew 0.12.2 (own `HOME`, gateway on 5499) and a
-scratch `cao-server` (9990) with `mock_cli`, after the reviews of the shelf and of remote control
-were fixed. The run predates the split into `apps/cao-shelf/` and this example, so the table names
+Run on one Linux host against an isolated Kiro Crew 0.12.2 (own `HOME`, gateway on 5499)
+and a scratch `cao-server` (9990) with `mock_cli`. The reviews of the shelf and of remote
+control were fixed before this run. The run predates the split into `apps/cao-shelf/` and this example, so the table names
 the Makefile targets of the single folder it had then:
 
 | Check | Result |
@@ -916,11 +924,10 @@ the Makefile targets of the single folder it had then:
 
 ### Remote control on the rig
 
-`make harness-up` installs the App into the isolated Kiro Crew with `--cao-url http://127.0.0.1:9990`
-and gives the session-approval consent through that gateway's owner API (the CLI refuses it by
-design; `install.sh` exits 7). Relay chats run on the Claude backend (claude-agent-acp 0.99.1 and
-Claude Code) with a scripted model (`e2e/rig/mock_model.py`) in place of a real one; everything
-else is real. `e2e/tests/test_j9_remote_control.py` proved, against a scratch CAO `mock_cli`
+`make harness-up` installs the App into the isolated Kiro Crew with
+`--cao-url http://127.0.0.1:9990`. It gives the session-approval consent through that
+gateway's owner API. The CLI refuses it by design; `install.sh` exits 7). Relay chats run on the Claude backend (claude-agent-acp 0.99.1 and Claude Code) with a
+scripted model (`e2e/rig/mock_model.py`) in place of a real one. Everything else is real. `e2e/tests/test_j9_remote_control.py` proved, against a scratch CAO `mock_cli`
 conductor:
 
 | Journey | What was observed |
@@ -947,16 +954,22 @@ conductor:
 
 `make e2e` passed twice in a row with these journeys included.
 
-Still **not verified**: how faithfully a real model follows the relay procedure (the target, the
-tags, the verbatim block; only the scripted model ran), the kiro-cli backend, Kiro Crew channels,
-replies from a CAO v2.5.4 server (no `status_generation`; the rig's CAO reports one), whether a
-target session opens a catch-up reply with the brief (`mock_cli` only echoes), and what Claude Code's
-`auto` classifier decides for a plugin or MCP tool call in a relay chat with a real model (on the rig
-it cannot run). [UNVERIFIED]
+Still **not verified**:
 
-What the real stack did **not** show: any provider but `mock_cli`, macOS, a team-registry install,
-the `useNotify` hook against the real host, and peers (real CAO refuses a terminal without
-`caller_id`).
+* How faithfully a real model follows the relay procedure (the target, the tags, the
+  verbatim block). Only the scripted model ran.
+* The kiro-cli backend.
+* Kiro Crew channels.
+* Replies from a CAO v2.5.4 server (no `status_generation`; the rig's CAO reports one).
+* Whether a target session opens a catch-up reply with the brief (`mock_cli` only echoes).
+* What Claude Code's `auto` classifier decides for a plugin or MCP tool call in a relay chat
+  with a real model (on the rig it cannot run).
+
+[UNVERIFIED]
+
+What the real stack did **not** show: any provider but `mock_cli`, macOS, a team-registry
+install, the `useNotify` hook against the real host, and peers. Real CAO refuses a terminal
+without `caller_id`.
 
 ## Files
 

@@ -13,9 +13,9 @@ questions. CAO stays the source of truth: the Shelf keeps no orchestration state
 
 ## How the folders relate
 
-One shared Python package (`cao_shelf`) holds the backend logic: the CAO client, the poller,
-the session projection into tiers, and the steering actions (ask, answer, start, stop).
-Each host folder adds the page and the HTTP routes for one desktop app.
+One shared Python package (`cao_shelf`) holds the backend logic. It contains the CAO client,
+the poller, the session projection into tiers, and the steering actions (ask, answer, start,
+stop). Each host folder adds the page and the HTTP routes for one desktop app.
 
 ```
  apps/cao-shelf/

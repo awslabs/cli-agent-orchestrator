@@ -6,9 +6,9 @@ into four tiers: **Needs you**, **Live**, **Parked** and **Stale**. One glance a
 questions: does anything need me, what is working, and what has been idle for days.
 
 A card is one CAO session. The title is the session's conductor (the first agent, which hands
-work out). The helpers (agents that work for it) are small chips. From the page you can ask a
-conductor, answer a waiting helper, start a session, clean up stale sessions behind a listed
-and confirmed stop, and remote control a session from a Kiro Crew chat.
+work out). The helpers (agents that work for it) are small chips. From the page you can ask a conductor, answer a waiting helper, start a session, and
+remote control a session from a Kiro Crew chat. You can also clean up stale sessions
+behind a listed and confirmed stop.
 
 The backend is a small, stdlib-only Python process that polls CAO on loopback. The page is a
 prebuilt React bundle. CAO stays the source of truth: the App keeps no orchestration state

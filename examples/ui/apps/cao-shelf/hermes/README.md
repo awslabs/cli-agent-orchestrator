@@ -1,10 +1,9 @@
 # CAO Shelf for Hermes
 
 CLI Agent Orchestrator (CAO) runs coding-agent CLIs in terminals and lets them hand work to
-each other. The CAO Shelf is a plugin for the Hermes desktop app. It adds a sidebar page
-that shows every CAO session as a card, sorted into tiers (**Needs you**, **Live**,
-**Parked**, **Stale**), with controls to ask a conductor, answer a waiting terminal, start
-a session and stop a session.
+each other. The CAO Shelf is a plugin for the Hermes desktop app. It adds a sidebar page that shows every CAO session as a card, sorted into tiers (**Needs
+you**, **Live**, **Parked**, **Stale**). It has controls to ask a conductor, answer a
+waiting terminal, start a session and stop a session.
 
 This plugin uses the same backend as the
 [Kiro Crew CAO Shelf](../../../../../apps/cao-shelf/kiro-crew/README.md). It does not keep
@@ -152,10 +151,10 @@ every `/api/` path). `PUT` requires `Content-Type: application/json` and a body 
 
 The Hermes web server checks every `/api/` request with its `auth_middleware`. It accepts
 the session token in an `X-Hermes-Session-Token` header (or as `Authorization: Bearer
-<token>`). By default the token is generated per server start and stored in the browser
-through a one-use launch link; outside the browser you can set the environment variable
-`HERMES_DASHBOARD_SESSION_TOKEN` before starting the server (or point it at a file with
-`file:/path`). The default port is 9119.
+<token>`). By default the token is generated per server start and stored in the browser through a
+one-use launch link. Outside the browser, set the environment variable
+`HERMES_DASHBOARD_SESSION_TOKEN` before you start the server. You can also point it at a
+file with `file:/path`. The default port is 9119.
 
 Example — set `persist_history` to false (replace the token and port):
 

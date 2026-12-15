@@ -36,33 +36,33 @@ the coverage floors, build, bundle guards), then `make bundle-drift` from `..`.
   installed (as devDependencies) for the build, the tests and the dependency gate's record.
   The other three are not installed (`hostProvided` in `vite.config.ts`). `src/sdk.d.ts`
   declares the SDK pieces the page uses: `useAppApi`, `useAppInfo`, `useNavBadge` and
-  `useChatLauncher` from `@kirocrew/app-sdk`, and from the host's App Kit
-  (`@kirocrew/app-sdk/ui`) `Badge`, `Btn`, `Card`, `CardTitle`, `EmptyState`,
+  `useChatLauncher` from `@kirocrew/app-sdk`. From the host's App Kit
+  (`@kirocrew/app-sdk/ui`): `Badge`, `Btn`, `Card`, `CardTitle`, `EmptyState`,
   `ErrorNotice`, `Input`, `Modal`, `PageHeader`, `Skeleton` and `Toggle`. `Select` and
   `guideCaution` are read only through the namespace import in `src/components/kit.tsx`,
   with a native `<select>` fallback. `scripts/check-bundle.mjs` fails the build on a named
   import outside that list.
-* Every page button goes through `src/components/Button.tsx` (the host `Btn`,
-  `type="button"` by default, the `cs-btn` class for the 44 px touch rule, the guide's
-  caution marker on danger).
+* Every page button goes through `src/components/Button.tsx`. It uses the host `Btn`,
+  `type="button"` by default, the `cs-btn` class for the 44 px touch rule, and the
+  guide's caution marker on danger.
 * The page calls only `/apps/cao-shelf/api/*` through `useAppApi()`. `permissions.api` needs
   `/apps/cao-shelf/api` and `/apps/cao-shelf/api/*`. No `fetch` appears in `src/`.
 * Tests alias the two SDK module names to `test/sdk-stub/`: `index.tsx` is an in-memory
-  double that enforces the declared path and throws `AppApiError`-shaped errors, and
+  double that enforces the declared path and throws `AppApiError`-shaped errors.
   `ui.tsx` copies the host App Kit's DOM contract at Kiro Crew 0.12.2 (roles, ARIA, test
-  ids, variant classes; pinned by `test/sdk-stub.test.tsx`). The same `ui.tsx` is what
+  ids, variant classes). `test/sdk-stub.test.tsx` pins that contract. The same `ui.tsx` is what
   `make dev` serves, so there is one stub. The tests also replace `globalThis.fetch` with a
   router (`test/helpers.tsx`) fed by `../../shelf-core/fixtures/expected/*`.
 
 ## Look at the page without Kiro Crew
 
-Run `make dev` from the example folder
-(`examples/ui/apps/cao-shelf/kiro-crew/`): a fake CAO, the real backend, a signing proxy and
-the built page with the SDK stub, on `http://127.0.0.1:8765/`, with the host's light and
-dark token blocks and an approximation of its component look
+Run `make dev` from the example folder (`examples/ui/apps/cao-shelf/kiro-crew/`). It starts a
+fake CAO, the real backend, a signing proxy and the built page with the SDK stub on
+`http://127.0.0.1:8765/`. It includes the host's light and dark token blocks and an
+approximation of its component look
 ([`e2e/rig/dev_host/host-kit.css`](../../../../examples/ui/apps/cao-shelf/kiro-crew/e2e/rig/dev_host/host-kit.css)).
-The stub renders Profile as a native list (the host's touch path), so the
-desktop Radix picker, the dashboard chrome and the exact host look are only on the real host:
+The stub renders Profile as a native list (the host's touch path). The desktop Radix picker,
+the dashboard chrome and the exact host look are only on the real host.
 `make e2e` takes the screenshots of record. See the
 [rig README](../../../../examples/ui/apps/cao-shelf/kiro-crew/e2e/rig/README.md).
 

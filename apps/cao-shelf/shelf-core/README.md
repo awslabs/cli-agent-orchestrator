@@ -1,7 +1,7 @@
 # CAO Shelf core
 
 CLI Agent Orchestrator (CAO) runs coding-agent CLIs in terminals and lets them hand work to
-each other. The CAO Shelf is a page that shows every CAO session on one screen, with controls
+each other. The CAO Shelf is a page that shows every CAO session on one screen. It has controls
 to ask a conductor, answer a waiting terminal, start a session and stop a session.
 
 This folder holds the shared Python package `cao_shelf`. Every host of the CAO Shelf imports
@@ -23,8 +23,8 @@ checks that they match.
 
 ## Architecture
 
-The package has three layers: a read-only CAO client, a cache that the poller fills, and a
-steering module that is the only writer to CAO.
+The package has three layers. They are a read-only CAO client, a cache that the poller fills,
+and a steering module that is the only writer to CAO.
 
 ```
  Host HTTP routes (http.py, auth.py)
@@ -138,7 +138,7 @@ socket use an in-process fake CAO (`tests/cao_shelf_support.py`).
 * A history request (drawer or "All history") re-reads an inbox whose cache is older than 15 s
   (`HISTORY_OPEN_MAX_AGE`). The background poller still re-reads at most once per 5 minutes
   and only when the conductor's `last_active` moved. "All history" reads at most 4 sessions
-  per call and none after 8 s of CAO time, oldest cache first; a failed read leaves that
+  per call and none after 8 s of CAO time, oldest cache first. A failed read leaves that
   session's cache as it was and the answer marked incomplete.
 * A failed Start returns `cao_error` with `detail.cao_status` and a fixed message. CAO's text
   is never copied.
