@@ -311,7 +311,8 @@ already exists.
 Show the user the exact commands from step 2 before asking for consent.
 Include any service edit, the exact stop command or the fact that this is a
 first start, and the start command with the backend, binary/PATH change and
-temporary debug logging. Run the approved plan and use the verification block
+temporary debug logging. Run the approved plan and confirm the dedicated port
+is still set before using the verification block
 in [Restart the server and wait for /health](snippets.md#restart-the-server-and-wait-for-health).
 Record the new listener PID and start time. For a backend started by this
 guide, record the now-present socket, the listening PID, and its process start
@@ -324,7 +325,7 @@ Check that `send_message` is available to the agent if it will use MCP for the
 smoke test.
 
 ```bash
-curl -fsS "http://127.0.0.1:${CAO_API_PORT:-9889}/health" |
+curl -fsS "http://127.0.0.1:${CAO_API_PORT:?set the dedicated CAO port first}/health" |
   python3 -c 'import json, sys; d=json.load(sys.stdin); print(d["status"], d["terminal_backend"]); print(d["components"]["herdr"], d["components"]["herdr-core"])'
 ```
 
