@@ -465,6 +465,7 @@ fn route(id: CommandId) -> Option<Route> {
         // compiler and lint repair in-process; `memory doctor` inspects local files).
         CommandId::MemoryCompact => None,
         CommandId::MemoryDoctor => None,
+        CommandId::MemoryDream => None,
         CommandId::MemoryHeal => None,
         CommandId::MemoryStore => None,
         // HANDOFF, all five — OQ-6. No route exists, and ADR-02 forbids the subprocess that

@@ -2377,6 +2377,46 @@ async def test_resume_with_the_root_intact_is_unchanged(monkeypatch, tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_resume_preserves_frozen_plan_after_operator_policy_changes(monkeypatch, tmp_path):
+    from cli_agent_orchestrator.services import approval_store, manifest_freeze, settings_service
+
+    monkeypatch.setattr(script_runner, "_reconcile_orphans", _noop_sweep)
+    root = tmp_path / "work"
+    root.mkdir()
+    _resumable_run_bound_to(monkeypatch, tmp_path, "run-policy-frozen", root)
+    frozen = workflow_journal.get_run("run-policy-frozen")
+    assert frozen is not None and frozen.manifest_json is not None
+    frozen_plan = json.loads(frozen.manifest_json)["plan_id"]
+    settings_service.SETTINGS_FILE.write_text(
+        json.dumps(
+            {
+                "workflow": {"require_approval": True},
+                "ephemeral": {"workflow_tool_ceiling": ["fs_read"]},
+                "model_tiers": {"claude_code": {"small": "new-model"}},
+            }
+        )
+    )
+    monkeypatch.setattr(
+        manifest_freeze,
+        "freeze_manifest",
+        lambda **kwargs: pytest.fail("resume must not recompute a plan"),
+    )
+    seen = []
+
+    def approved(plan):
+        seen.append(plan)
+        return approval_store.APPROVED
+
+    monkeypatch.setattr(approval_store, "approval_state", approved)
+    _install_fake_spawn(monkeypatch, _FakeProcess(exit_rc=0, stdout=b"CAO_WORKFLOW_OUTPUT:null\n"))
+    result = await resume_script_run("run-policy-frozen")
+    assert result.state == RunState.COMPLETED
+    assert seen == [frozen_plan]
+    resumed = workflow_journal.get_run("run-policy-frozen")
+    assert resumed is not None and resumed.manifest_json == frozen.manifest_json
+
+
+@pytest.mark.asyncio
 async def test_resume_of_a_record_written_before_the_root_binding_is_not_refused(
     monkeypatch, tmp_path
 ):

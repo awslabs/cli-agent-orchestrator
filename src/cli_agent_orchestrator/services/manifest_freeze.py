@@ -49,12 +49,14 @@ not resolve memory (``memory-resolve-once``, pass 2B, fills the record this leav
 the YAML tier at all.
 """
 
+import hashlib
+import json
 import logging
 import os
 from dataclasses import dataclass
 from typing import Any, Dict, Mapping, Optional
 
-from cli_agent_orchestrator.services import execution_manifest, plan_identifier
+from cli_agent_orchestrator.services import execution_manifest, plan_identifier, settings_service
 from cli_agent_orchestrator.utils.agent_profiles import (
     ProfileEntry,
     profile_set_digest,
@@ -65,6 +67,22 @@ from cli_agent_orchestrator.utils.git_baseline import (
     normalize_unavailable_reason,
     root_identity,
 )
+
+
+def _plan_profile_set_digest(profiles: Mapping[str, ProfileEntry]) -> str:
+    profile_digest = profile_set_digest(profiles)
+    settings = settings_service._load_or_raise()
+    blocks = {key: settings[key] for key in ("ephemeral", "model_tiers") if settings.get(key)}
+    if not blocks:
+        return profile_digest
+    encoded = json.dumps(blocks, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode(
+        "utf-8"
+    )
+    digest = hashlib.sha256()
+    for component in (b"ephemeral-plan-profile-v1", profile_digest.encode("utf-8"), encoded):
+        digest.update(str(len(component)).encode("ascii") + b":" + component)
+    return "sha256:" + digest.hexdigest()
+
 
 logger = logging.getLogger(__name__)
 
@@ -183,7 +201,7 @@ def freeze_manifest(
         except OSError:
             logger.warning("manifest freeze unavailable profile set: reason=profiles_unreadable")
             return FrozenManifest(None, "profiles_unreadable")
-        profile_set = profile_set_digest(profile_snapshot)
+        profile_set = _plan_profile_set_digest(profile_snapshot)
 
         # Six of FR-8's nine fields are None here because they have no run-level source in this tier
         # (see the module docstring). ``plan_identifier`` renders a None scalar as a distinct

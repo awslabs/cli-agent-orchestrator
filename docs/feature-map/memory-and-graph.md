@@ -8,6 +8,12 @@ Worker write receipt citations were checked against `79dcd118b6820f877526ff23226
 
 Native notes are Markdown topics; SQLite mirrors lookup metadata and provenance. Each native topic may carry `kind=fact|ruling|state` on a separate line below its original header. Unset and vault notes have no kind. A state note remains recallable but never enters a startup block. Related notes have scoped graph edges.
 Native-to-vault migration refuses the entire scope before writing if any native note has `kind=state`; remove state notes from the migration scope and retry. Other kinds are reported as lossy on migration.
+
+The deterministic dream stages selected native memory scopes outside the wiki
+tree, tests typed reversible changes against recall, and never changes the source.
+The bundled workflow that applies these changes automatically with undo is not
+yet available.
+
 With entity indexing enabled, host aliases mention a canonical host when the
 alias name appears in note body text, not just its header tags or title;
 `memory_map` exposes the caller-visible entity mentions.
@@ -25,6 +31,10 @@ unavailable rather than no writes.
 ## How a user reaches it
 
 Use MCP `memory_store` and `memory_recall`, or the local `cao memory store` command. `memory.injection.mode=v2` enables task-ranked startup notes; `memory.injection.note_rulings=["release-check"]` lists approved ruling-note keys, after explicit settings rules. The list defaults to empty.
+
+Run `cao memory dream --scope global|project --dry-run`; choose a separate
+scratch directory with `--staging-root` when testing. There is no apply mode.
+
 To see content-free write receipts, set `memory.receipt.enabled` to `true`
 before delegating; it defaults to `false` and does not grant memory write tools.
 
@@ -76,6 +86,13 @@ and `--conflict skip` only.
 ### How to drive it
 
 Relationship editing and vault operations are not covered by this drive step.
+
+In an isolated home with two dated synthetic notes and an initialized database,
+run `cao memory dream --scope global --dry-run --staging-root ./scratch-dream`.
+Expect `DRY-RUN scope=global`, counts and before/after metrics. Check that
+the source note files and database rows are unchanged and the staging directory
+is outside the source memory wiki. No result means the score gate may have
+blocked the proposed change; read the `BLOCKED` lines.
 
 In an isolated home with an initialized database and a synthetic provider
 directory containing a direct `tip.md`, run:
