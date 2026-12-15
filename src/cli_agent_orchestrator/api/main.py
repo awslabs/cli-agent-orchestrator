@@ -3028,6 +3028,19 @@ async def agui_stream(
         return _agui_fleet_snapshot(list(scopes), profiles=framing != AGUI_FRAMING_LEGACY)
 
     if framing != AGUI_FRAMING_LEGACY:
+        from cli_agent_orchestrator.services.agui.run_plane import AG_UI_AVAILABLE
+
+        if not AG_UI_AVAILABLE:
+            return JSONResponse(
+                status_code=501,
+                content={
+                    "detail": (
+                        "ag-ui-protocol is not installed. "
+                        "Install with: pip install cli-agent-orchestrator[agui]"
+                    )
+                },
+            )
+
         import uuid
 
         from cli_agent_orchestrator.services.agui.ambient_run import DEFAULT_THREAD_ID
