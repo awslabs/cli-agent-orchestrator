@@ -19,6 +19,8 @@
 
 **CLI Agent Orchestrator (CAO)** 是一个开源的多 Agent 编排框架，面向 Claude Code、Kiro CLI、Codex CLI、Antigravity CLI、Hermes Agent、Kimi CLI、Qwen Code、MiniMax Code、GitHub Copilot CLI、OpenCode、Oh My Pi、Cursor CLI 和 Grok Build CLI 等 AI 编程 CLI。CAO 会把每个 Agent 运行在隔离的 tmux 会话中，并通过 Model Context Protocol (MCP) 以 supervisor-worker 模式协调它们。一个 supervisor Agent 可以并行、串行，或以 swarm 方式把任务分派给多个专长不同的 Agent。
 
+想为项目做贡献？请先阅读[贡献者快速入门](https://github.com/awslabs/cli-agent-orchestrator/blob/main/CONTRIBUTING.md#quick-start-for-new-contributors)。
+
 📚 **[文档站点](https://awslabs.github.io/cli-agent-orchestrator/)** —— 指南、参考文档，以及两门交互式课程（英文）。
 
 ## CAO 是什么？
@@ -448,6 +450,11 @@ Plugins 是 observer-only 的 Python 扩展，会在 `cao-server` 内部响应 s
 - [Showcases](examples/showcases/README.md)：AI-DLC portfolio、机器人工厂、PR health 和 super agent。
 
 ## 贡献
+
+- [贡献者快速入门](https://github.com/awslabs/cli-agent-orchestrator/blob/main/CONTRIBUTING.md#quick-start-for-new-contributors)
+- [适合新手的议题](https://github.com/awslabs/cli-agent-orchestrator/issues?q=is%3Aissue%20is%3Aopen%20label%3A%22good%20first%20issue%22)
+- [讨论区](https://github.com/awslabs/cli-agent-orchestrator/discussions)
+- [选择问题报告或功能建议模板](https://github.com/awslabs/cli-agent-orchestrator/issues/new/choose)
 
 贡献指南请参考 [CONTRIBUTING.md](CONTRIBUTING.md)。
 
