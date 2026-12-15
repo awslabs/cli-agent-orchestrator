@@ -2,7 +2,7 @@
 feature: providers
 title: Set up a provider for CAO
 applies_to: GET /health "components"."claude"; cao install --provider; cao launch --provider; cao session list --json; tmux list-panes; provider CLIs claude, codex, kiro-cli, hermes, kimi and opencode with the flags each section probes
-user_steps: [2, 3, 4, 6]
+user_steps: [2, 3, 4, 5, 6]
 consent_before: [1, 3, 4, 5, 6, 7]
 touches: [provider CLI install, provider login files, CAO home, ~/.kiro/agents, ~/.claude/settings.json, Hermes profile config, Kimi workspace trust, server launcher, ~/.aws/opencode]
 undo: true
@@ -10,7 +10,8 @@ undo: true
 
 # Set up a provider for CAO: a runbook an agent can follow
 
-Use this guide with a running CAO or from [Install CAO and launch a first supervisor](install.md).
+Hermes, Kimi Code and OpenCode use this standalone guide with a running CAO until
+[Install CAO and launch a first supervisor](install.md) supports them.
 
 **Why a runbook.** Most of the ways a provider setup goes wrong are silent:
 
@@ -23,7 +24,8 @@ Use this guide with a running CAO or from [Install CAO and launch a first superv
 - an agent can start fine but without CAO's MCP tools, and then it can't `assign` or
   `handoff` anything.
 
-Each step below ends with a check, so a failure shows up at that step.
+Check for [missing Hermes MCP](#hermes-hermes), [unusable Kimi trust](#kimi-code-kimi_cli)
+and [OpenCode project overrides](#opencode-opencode_cli) before launching.
 
 The steps are the same for every provider. The provider sections below give each step's
 exact commands. Read your section before starting: [Claude Code](#claude-code-claude_code),
@@ -214,6 +216,8 @@ For Claude Code, the server also reports whether it can find the CLI in `/health
 
 From [install.md](install.md), use this section's source, backup and hash checks in step 8 and launch in step 9.
 
+> **User step.** Hermes users run the [private MCP configuration](#hermes-hermes) before launch.
+
 Before any write, have the operator confirm the server's effective settings path from its launch environment.
 It is `settings.json` under the server's `CAO_HOME_DIR`, which defaults to the launch account's
 `~/.aws/cli-agent-orchestrator` if the override is unset or empty.
@@ -380,24 +384,24 @@ are missing, the provider section's no-model check says where it broke.
 
 > **User step.** The signed-in round trip is pending for Hermes, Kimi Code and OpenCode.
 > Confirm the supervisor's provider with `cao session status "$SESSION"` and get approval for model calls and cost.
-> Verify the enabled flat profile as in [step 5](#5-launch-under-cao) and confirm its recorded provider matches. Use the same approved folder for all three terminals.
+> Verify the enabled flat profile's provider as in [step 5](#5-launch-under-cao).
+> Confirm each worker's provider and actual working directory while live. For assign, use `--workers` for the provider and the pane for the directory. For handoff, check both in its pane. Pass the approved directory only if the tool offers that input. Stop if either differs or you cannot verify it.
 >
 > ```bash
 > cao session send "$SESSION" "Call assign with agent_profile=code_supervisor. Ask the worker to call send_message with ASSIGN_OK and finish without editing files or delegating. Return the worker ID immediately." --timeout 300
 > cao session status "$SESSION" --workers
 > ```
 >
-> Expect a new worker on the chosen provider and a real `ASSIGN_OK` callback in
-> the supervisor pane. The worker gets one turn. Stop on a refusal, a different
-> provider, no callback within 300 seconds, or a prompt. After the callback:
+> Verify the worker and its `ASSIGN_OK` callback. Stop on a refusal, a prompt
+> or no verified callback within 300 seconds. Then:
 >
 > ```bash
 > cao session send "$SESSION" "Call handoff with agent_profile=code_supervisor. Ask the worker to reply HANDOFF_OK without editing files or delegating. Report the returned result." --timeout 300
 > ```
 >
-> Expect `HANDOFF_OK` from the actual worker call. Stop on failure or missing
-> output. Report both markers and end the session through [Undo](#7-undo).
-> A keyless `mock_cli` round trip checks only CAO's orchestration.
+> Inspect the actual tool result for `HANDOFF_OK`. Treat supervisor stdout alone
+> as inconclusive. Stop on failure or missing evidence. Report both markers and
+> end through [Undo](#7-undo). A `mock_cli` run checks only CAO orchestration.
 
 ## 7. Undo
 
@@ -810,7 +814,7 @@ executable wrapper. Without it CAO uses `hermes`. CAO launches with
 tools before launch consent. CAO has no native Hermes deny list.
 
 **1. Install check.** Use the [vendor instructions](https://github.com/NousResearch/hermes-agent)
-(**check before use**). Use the exact wrapper name instead if selected.
+(**check before use** for installation, version and help probes). Use the exact wrapper name if selected.
 
 ```bash
 hermes --version
@@ -829,12 +833,10 @@ user to confirm a reply and exit. Keep sign-in and profile contents private.
 for `hermes` or the wrapper. Have the user confirm the absolute
 `cao-mcp-server` path belongs to the running CAO install.
 
-**5. MCP configuration** (user step, before [shared launch](#5-launch-under-cao)).
-CAO selects the command but does not edit Hermes YAML. The user confirms
-the config it uses, normally `~/.hermes/config.yaml` for the default home
-or `~/.hermes/profiles/<profile>/config.yaml` for a named profile. Stop if
-the location cannot be confirmed. The user prepares a private candidate:
+**5. MCP configuration** (before [shared launch](#5-launch-under-cao)).
 
+> **User step.** Confirm the config selected by your Hermes command (**check before use** for the vendor's default path). Your verified path is authoritative. Approve both private copies before running this whole block in your own Bash terminal:
+>
 > ```bash
 > HERMES_CONFIG='<operator-confirmed absolute Hermes config path>'
 > [ -f "$HERMES_CONFIG" ] && [ ! -L "$HERMES_CONFIG" ] &&
@@ -842,44 +844,40 @@ the location cannot be confirmed. The user prepares a private candidate:
 >   cp -- "$HERMES_CONFIG" "$HERMES_EDIT/original.yaml" &&
 >   cp -- "$HERMES_CONFIG" "$HERMES_EDIT/candidate.yaml"
 > ```
-
-Expect exit 0. The user edits only the candidate, merging this entry into
-`mcp_servers`. Stop and ask if the entry already exists. Leave the terminal
-variable reference literal.
-
-```yaml
-mcp_servers:
-  cao-mcp-server:
-    enabled: true
-    command: /absolute/path/to/cao-mcp-server
-    env:
-      CAO_TERMINAL_ID: ${CAO_TERMINAL_ID}
-```
-
-> The user runs `diff -U0 "$HERMES_EDIT/original.yaml" "$HERMES_EDIT/candidate.yaml"`
-> locally. Expect exit 1 and only the MCP edit. Show the user this exact diff
-> in their own terminal and get their OK before writing the active config.
-> Keep the diff and file contents out of the agent transcript. Then the user runs:
+>
+> On exit 0, edit only the candidate using the [absolute-path MCP example](../hermes.md#mcp-configuration). Keep `CAO_TERMINAL_ID` literal and stop and ask if the entry exists.
+> Close the editor, fingerprint the candidate, and review the exact diff in this terminal:
 >
 > ```bash
-> [ ! -L "$HERMES_CONFIG" ] && cmp -s "$HERMES_CONFIG" "$HERMES_EDIT/original.yaml" &&
->   cp -- "$HERMES_EDIT/candidate.yaml" "$HERMES_CONFIG" &&
->   cmp -s "$HERMES_CONFIG" "$HERMES_EDIT/candidate.yaml"
+> hermes_sha() { python3 -c 'import hashlib, sys; print(hashlib.sha256(open(sys.argv[1], "rb").read()).hexdigest())' "$1"; }
+> HERMES_SHA="$(hermes_sha "$HERMES_EDIT/candidate.yaml")" &&
+>   diff -U0 "$HERMES_EDIT/original.yaml" "$HERMES_EDIT/candidate.yaml"
 > ```
+>
+> Expect exit 1 and only the MCP edit. Keep the diff, fingerprint and contents in your terminal. Approve the active write separately, then run:
+>
+> ```bash
+> [ -n "${HERMES_SHA:-}" ] && [ ! -L "$HERMES_CONFIG" ] &&
+>   cmp -s "$HERMES_CONFIG" "$HERMES_EDIT/original.yaml" &&
+>   python3 - "$HERMES_EDIT/candidate.yaml" "$HERMES_CONFIG" "$HERMES_SHA" <<'PY'
+> import hashlib, sys
+> from pathlib import Path
+> candidate, config, approved = sys.argv[1:]
+> data = Path(candidate).read_bytes()
+> if hashlib.sha256(data).hexdigest() != approved:
+>     raise SystemExit("Hermes candidate changed: stop and ask")
+> Path(config).write_bytes(data)
+> PY
+> ```
+> Stop and ask again on failure. Keep the reviewed fingerprint through Undo.
 
 Expect exit 0. Set `PROVIDER=hermes` and follow [shared launch](#5-launch-under-cao).
 
-**6. MCP check.** Have the user confirm the selected profile's MCP entry
-privately. The [shared MCP check](#6-confirm-caos-mcp-tools-show-up) must
-list `assign`. If missing, stop and have the user recheck the profile,
-executable and terminal ID binding before an approved relaunch. The
-[signed-in round trip](#second-wave-supervisor-round-trip) is pending.
+**6. MCP check.** The [shared MCP check](#6-confirm-caos-mcp-tools-show-up) must list `assign`. If missing, stop and have the user privately recheck the selected profile, executable and terminal binding.
 
-**7. Undo.** Follow [shared Undo](#7-undo). With their OK, the user runs
-`[ ! -L "$HERMES_CONFIG" ] && cmp -s "$HERMES_CONFIG" "$HERMES_EDIT/candidate.yaml" && cp -- "$HERMES_EDIT/original.yaml" "$HERMES_CONFIG"`.
-On failure, preserve the files and ask. Verify the restored config with
-`cmp -s` against the original. The user approves cleanup of the private
-copies and handles sign-out and uninstall.
+**7. Undo.** Follow [shared Undo](#7-undo). With the user's OK, use the same terminal and fingerprint:
+`[ -n "${HERMES_SHA:-}" ] && [ "$(hermes_sha "$HERMES_EDIT/candidate.yaml")" = "$HERMES_SHA" ] && [ ! -L "$HERMES_CONFIG" ] && [ "$(hermes_sha "$HERMES_CONFIG")" = "$HERMES_SHA" ] && cp -- "$HERMES_EDIT/original.yaml" "$HERMES_CONFIG"`.
+On failure, preserve the files and ask again. Verify restoration with `cmp -s` against the original and get approval before removing the private copies.
 
 ## Kimi Code (`kimi_cli`)
 
@@ -904,13 +902,12 @@ terminal and confirms device-code sign-in without sharing the code.
 explicitly. Trust can start project MCP commands and load project
 `AGENTS.md`. Explain this before asking.
 
-- **A. Trust each folder.** The user runs `kimi` in the intended directory
+- **A. Trust each folder.** Confirm server auto-trust is off. Stop and ask the user to resolve any active or unconfirmed opt-in before proceeding. The user runs `kimi` in the intended directory
   with the same Kimi home the launch pane will see and chooses **Trust
   this folder** or **Trust and continue**. CAO snapshots the decision
   so it applies to that folder. Repeat only for other approved folders.
-- **B. Allow server-wide trust.** For the first-run reply, the user runs
-  `kimi` in a separate, already trusted folder. With their explicit OK,
-  set `CAO_KIMI_CODE_TRUST_WORKSPACE=1` in the server launcher and follow
+- **B. Allow server-wide trust.** Stop and ask if there is no already trusted folder for the user's first run. The user runs `kimi` there for the first reply. With their explicit OK, set
+  `CAO_KIMI_CODE_TRUST_WORKSPACE=1` in the running server's launcher and follow
   the [approved restart procedure](snippets.md#restart-the-server-and-wait-for-health).
   CAO can then trust any launched folder, including unreviewed folders,
   after matching the dialog to the pane's cwd. New trust stays in that worker's home.
@@ -922,36 +919,24 @@ with `CLI=kimi`. Have the operator verify the pane's `KIMI_CODE_HOME` or
 its default `~/.kimi-code` locally. A configured override must be absolute.
 Share agreement and variable names only.
 
-Each Kimi Code worker gets a disposable `kimi-home` from that source.
-CAO copies selected config and credentials, merges runtime `mcp.json`, and snapshots
-trust without following trust links. History and session state stay out.
-The binary directory and skill or plugin links can reach the source.
-CAO disables worker auto-update. Never inspect config or credentials.
-For a pre-trust failure, have the user check for a linked trust store. CAO
-logs `kimi_runtime_home_trust_skip reason=top-level-symlink` when it skips one.
+See [Per-Worker KIMI_CODE_HOME](../kimi-cli.md#per-worker-kimi_code_home) for copies, links and trust snapshots. Keep config and credentials private.
 
 **5–6. Launch and verify.** Set `PROVIDER=kimi_cli` and follow
-[shared launch](#5-launch-under-cao) from the approved workspace. In the
-provider log, expect `kimi_dialect_resolved` with `dialect=code` and
-`kimi_runtime_home_built`. Check these markers and MCP names locally.
-Use the [shared MCP check](#6-confirm-caos-mcp-tools-show-up). The first
-assigned worker in the [signed-in round trip](#second-wave-supervisor-round-trip)
-is the single worker trust check. Expect its callback from that folder
-before starting the handoff. Stop on a trust dialog, refusal or absent
-callback and have the user revisit their choice.
+[shared launch](#5-launch-under-cao) from the approved workspace. The operator checks logs locally and reports only `kimi_dialect_resolved`, `kimi_runtime_home_built` or `kimi_runtime_home_trust_skip`, the dialect label and whether `cao-mcp-server` is listed. Expect `dialect=code` and a built runtime home.
+Stop and ask on a skipped, truncated or `not-a-directory` trust snapshot.
+Follow the [shared MCP check](#6-confirm-caos-mcp-tools-show-up) and use the first assigned worker in the [round trip](#second-wave-supervisor-round-trip) to check trust. Verify its callback and directory before handoff. Stop on a trust prompt or refusal.
 
 **7. Undo.** Follow [shared Undo](#7-undo). CAO removes the stopped
 worker's runtime home on cleanup. The user reverses the trust granted
 in A or restores the prior launcher setting in B using the
 [approved restart procedure](snippets.md#restart-the-server-and-wait-for-health).
-Sign-out and source-home cleanup are the user's.
 
 ## OpenCode (`opencode_cli`)
 
-See [OpenCode CLI](../opencode-cli.md). Both generations use CAO-installed agents with install-time permissions.
+See [OpenCode CLI](../opencode-cli.md).
 
 **1. Install check.** Use the [provider prerequisites](../opencode-cli.md#prerequisites)
-(**check before use**). Check the version and probe the interface it selects:
+(**check before use**). Require a full `major.minor.patch` version and probe the interface it selects:
 
 ```bash
 opencode --version
@@ -972,23 +957,16 @@ writes or prints the personal config or login files.
 
 **3. First run** (user step). Run `opencode` on v1 or
 `opencode mini --standalone` on v2 in the user's terminal in the intended
-folder. Wait for a reply and a clean exit. If a project OpenCode file
+folder. Wait for a reply and a clean exit. If a project `opencode.json`
 conflicts with CAO's MCP wiring, stop and have the user resolve it.
 
 **4. Paths.** Follow the [operator-local comparison](#4-check-the-server-and-the-pane-find-the-same-cli)
 with `CLI=opencode`. Require the same executable and step 1's version
-and interface. Report agreement or the verified paths and versions.
+and interface.
 
-**5. Install and launch.** The managed tree is `~/.aws/opencode` under
-the CAO server account's home, separate from personal configuration.
-Confirm that account with the operator. This walkthrough requires that
-tree to be absent, including a dangling link. Stop and ask if it exists
-or the location is uncertain. Record its absence before install.
+**5. Install and launch.** Before install, have the operator confirm that the CLI and server resolve CAO's managed `OPENCODE_CONFIG_DIR` (`~/.aws/opencode` in each process's home) to the same absolute path. Stop and ask if it differs, cannot be verified or already exists, including as a dangling link. Record the absent target.
 Set `PROVIDER=opencode_cli` and follow [shared launch](#5-launch-under-cao).
-Run installs sequentially. The install must report the OpenCode agent
-path under the managed `agents/` directory. Have the user verify the
-installed agent's MCP wiring privately. A project `opencode.json` can
-override the managed tool grants.
+Run installs sequentially. Expect the agent under `agents/` in that exact target. In its managed `opencode.json`, have the user privately confirm `mcp.cao-mcp-server` and `agent.code_supervisor.tools["cao-mcp-server*"]` set to `true` for the grant.
 
 **First launch.** The pane can stay blank for 5–30 seconds while
 OpenCode installs `@opencode-ai/plugin` dependencies into the managed tree. Wait for
@@ -998,16 +976,13 @@ initialization timeout. Have the user inspect the pane privately and
 resolve the cause before retrying.
 
 **6. MCP check.** Follow [shared MCP verification](#6-confirm-caos-mcp-tools-show-up).
-If `assign` is missing, stop and have the user check for a project tool
-override or an incorrect installed agent. The
-[signed-in round trip](#second-wave-supervisor-round-trip) is pending.
+If `assign` is missing, stop and have the user recheck step 3 or the installed grant.
 
 **7. Undo.** Follow [shared Undo](#7-undo) and confirm the test session
-is gone. If this run created the managed tree, have the user confirm
+is gone. Use the recorded step 5 target. If this run created it, have the user confirm
 nobody else uses it and there are no later changes to keep. With their
 OK, move only that tree to a new private archive directory the user
 chooses. Verify the old path is absent. Stop and ask on any uncertainty.
-Personal credentials, sign-out and uninstall stay with the user.
 
 ---
 
