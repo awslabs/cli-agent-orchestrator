@@ -415,7 +415,7 @@ padding on each side (296 px wide at 360, 256 px at 320); their footer buttons w
 
 All CAO-derived strings (session names, window names, profile names, provider, prompt tail, message
 bodies) are inserted as React text nodes only. No `dangerouslySetInnerHTML`, no markdown rendering,
-no `href` built from CAO data. An ESLint rule (`react/no-danger`) and a test enforce this.
+no `href` built from CAO data. ESLint rules in `ui/eslint.config.js` (`@eslint-react/dom-no-dangerously-set-innerhtml` and a `no-restricted-syntax` rule) and a test enforce this.
 
 ## 9. Security and privacy
 
@@ -663,7 +663,7 @@ that suddenly asks (stated, accepted; the `poll_seconds` and class intervals are
 | Unit, pure logic | pytest | tiering boundaries (47.99 h vs 48.00 h, warm at 1 h), role and orphan rules, "unread session must not create orphans", counts, ordering, history rebuild, 100-row window flag, external senders, ledger merge. Inputs are `fixtures/cao/*`, expected `fixtures/expected/*` | `tests/test_cao_shelf_tiering.py`, `..._history.py` |
 | Contract | pytest + fake CAO (`e2e/rig/fake_cao.py`, stdlib server replaying fixtures) + the real backend on a loopback port with a test secret | every endpoint of api-contract.md against `schemas/` (`jsonschema`), every error code, CAO down/timeout/401/odd shape, request counting against the budget, signature rejection, the stop safety rules (not in plan, changed, working, `all` rejected), answer never uses the inbox route, no body in logs | `tests/test_cao_shelf_contract.py` |
 | Front-end component | vitest + @testing-library/react + jsdom, SDK replaced by `ui/test/sdk-stub` | US-1 to US-10 ACs against the two fixture shelves: sections and counts, honest line, chips cap "+N", orphan chip, escaping of hostile strings, dialog rules (unticked, disabled red button, focus trap, Escape), live region, narrow class names, reduced motion | `ui/test/*.test.tsx` |
-| Type and lint | tsc, eslint (`react/no-danger`), ruff, black, isort, mypy | | |
+| Type and lint | tsc, eslint (`ui/eslint.config.js`: no `dangerouslySetInnerHTML`), ruff, black, isort, mypy | | |
 | Bundle check | node script | bundle has no `dangerouslySetInnerHTML`, no `fetch(` to an absolute URL, no "running" status string, size under 120 KB | workstream B/C |
 | End to end | Playwright (python), real `cao-server`, isolated Kiro Crew | below | `e2e/tests/` |
 

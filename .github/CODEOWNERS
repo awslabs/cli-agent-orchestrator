@@ -47,6 +47,8 @@
 /examples/ui/apps/cao-shelf/kiro-crew/ui/package.json @awslabs/multiq
 /examples/ui/apps/cao-shelf/kiro-crew/ui/tsconfig.json @awslabs/multiq
 /examples/ui/apps/cao-shelf/kiro-crew/ui/scripts/ @awslabs/multiq
+# The rig gate's pytest settings (which files and functions count as tests).
+/examples/ui/apps/cao-shelf/kiro-crew/e2e/pytest.ini @awslabs/multiq
 # Release scripts.
 /scripts/release_preflight.py @awslabs/multiq
 /scripts/bump_version.py @awslabs/multiq

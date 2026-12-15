@@ -4,9 +4,9 @@
 #   make check-ui          typecheck, lint, component tests, build and the bundle guards (needs `make ui-deps` once)
 #   make check-fixtures    the committed fixtures equal the generator output and validate against schemas/
 #   make check-rig         the rig's own tests (fake CAO, install.sh, manifest) and shellcheck
-#   make check             all four
+#   make check             all five: check-backend, bundle-drift, check-ui, check-fixtures, check-rig
 #   make build-ui          build ui/bundle/index.mjs      make ui-deps   npm ci in ui/
-#   make bundle-drift      rebuild and fail when ui/bundle differs from git (CI)
+#   make bundle-drift      the committed inputs hash is current, and a rebuild leaves ui/bundle unchanged (CI)
 #   make fixtures          regenerate fixtures in place (a shared-contract change: schemas/ and api-contract.md move with it)
 #   make dev               look at the page without Kiro Crew (fake CAO + real backend + SDK stub), port 8765
 #   make harness-up / harness-down / harness-status   isolated Kiro Crew (5499) + scratch CAO (9990) + the App
@@ -35,7 +35,7 @@ RIG := e2e/rig
 help:
 	@sed -n '2,/^$$/p' $(firstword $(MAKEFILE_LIST)) | sed 's/^# \{0,1\}//'
 
-check: check-backend check-ui bundle-drift check-fixtures check-rig
+check: check-backend bundle-drift check-ui check-fixtures check-rig
 
 check-backend:
 	cd $(HERE) && $(PY) -m ruff check backend tests
@@ -53,9 +53,10 @@ build-ui:
 ui-deps:
 	cd $(HERE)ui && npm ci
 
-bundle-drift: build-ui
-	cd $(HERE) && git diff --exit-code -- ui/bundle
+bundle-drift:
 	cd $(HERE)ui && python3 scripts/inputs_hash.py --check
+	$(MAKE) build-ui
+	cd $(HERE) && git diff --exit-code -- ui/bundle
 
 check-fixtures:
 	cd $(HERE) && $(PY) $(RIG)/check_fixtures.py

@@ -170,7 +170,7 @@ npm ci
 npm test
 ```
 
-CI runs the route tests in the **CAO Shelf apps** job, with a branch-coverage floor of 94% on Python 3.12 and again without the floor on Python 3.11, whenever anything under `examples/ui/apps/cao-shelf/` changes. It runs the page tests in the **Hermes CAO Shelf page** job when the page or its tests change.
+CI runs the route tests in the **CAO Shelf apps** job, with a coverage floor of 94% (line and branch coverage combined) on Python 3.12 and again without the floor on Python 3.11, whenever anything under `examples/ui/apps/cao-shelf/` changes. It runs the page tests in the **Hermes CAO Shelf page** job when the page or its tests change.
 
 ## Where the plugin keeps its data
 

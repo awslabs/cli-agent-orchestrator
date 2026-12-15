@@ -865,7 +865,8 @@ make check-backend     # ruff, black, isort, mypy --strict (when installed) and 
 make check-ui          # typecheck, lint, component tests, build, bundle guards (make ui-deps once)
 make check-fixtures    # fixtures equal the generator output and validate against schemas/
 make check-rig         # the rig's own tests (fake CAO, install.sh, manifest) and shellcheck
-make check             # all four
+make bundle-drift      # the committed inputs hash is current, and a rebuild leaves ui/bundle unchanged
+make check             # all five: check-backend, bundle-drift, check-ui, check-fixtures, check-rig
 make build-ui          # build ui/bundle/index.mjs
 make fixtures          # regenerate fixtures (a shared-contract change: schemas/ and api-contract.md move with it)
 make dev               # fake CAO + real backend + SDK stub on port 8765, without Kiro Crew (answers only its own Host and Origin)
@@ -874,9 +875,11 @@ make e2e               # Playwright journeys against that harness (needs playwri
 make install-isolated  # install.sh into the ISOLATED home only
 ```
 
-`make check-backend` needs `ruff`, `black`, `isort` and `pytest` (and `jsonschema` for the contract
-tests) importable by `PY` (default `python3`); run `make check-backend PY=/path/to/venv/bin/python`
-if they live in a venv. The CAO repository's CI runs the same tools through `uv run`.
+`make check-backend` needs `ruff`, `black`, `isort`, `pytest` and `pytest-cov` (for the coverage
+floor; and `jsonschema` for the contract tests) importable by `PY` (default `python3`); run
+`make check-backend PY=/path/to/venv/bin/python` if they live in a venv. The CAO repository's dev
+environment (`uv sync --dev` at the repository root, then `PY=../../../../../.venv/bin/python`) has
+all of them. The CAO repository's CI runs the same tools through `uv run`.
 
 The end-to-end rig runs a scratch CAO on its own port (never 9889), its own `CAO_HOME_DIR` and tmux
 socket, and an isolated Kiro Crew home, all under a scratch folder you choose. It is designed never

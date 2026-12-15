@@ -363,13 +363,14 @@ jobs:
   # The CAO Shelf apps: the shared cao_shelf backend, the Kiro Crew page and installer, and the
   # Hermes plugin routes. Each suite has its own coverage floor, about two points under what it
   # measures today; `-o addopts=` drops the repo-wide `--cov=src`, so the figures are the app's own.
-  # 30 minutes, with 20 for `uv sync`: one sync took 15.5 min on 2026-11-17 (see cao-mcp-apps).
+  # 45 minutes, with 20 for each `uv sync` (3.12, then 3.11): one sync took 15.5 min on
+  # 2026-11-17 (see cao-mcp-apps).
   cao-shelf-apps:
     needs: changed-paths
     if: ${{ needs.changed-paths.outputs.cao_shelf == 'true' }}
     name: CAO Shelf apps
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     permissions:
       contents: read
     env:
@@ -461,9 +462,10 @@ jobs:
       # The bundle is committed: rebuilding it must give the same bytes and the same inputs hash.
       - name: The committed bundle is what the sources build
         run: |
+          # before the build, which rewrites the hash: a source change without a rebuilt bundle fails
+          python3 scripts/inputs_hash.py --check
           npm run build
           git diff --exit-code -- bundle/
-          python3 scripts/inputs_hash.py --check
           npm run check:bundle
         working-directory: examples/ui/apps/cao-shelf/kiro-crew/ui
 
