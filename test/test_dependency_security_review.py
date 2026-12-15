@@ -603,6 +603,38 @@ def test_a_missing_required_runtime_dependency_fails():
         audit._npm_runtime_closure(packages, "node_modules/a")
 
 
+def test_a_linked_package_resolves_its_dependencies_from_its_target():
+    """Copilot on #1698: node_modules/a -> packages/a loads packages/a/node_modules/helper, not
+    the hoisted node_modules/helper decoy, so what only the target-local helper needs ships."""
+    packages = {
+        "node_modules/a": {"link": True, "resolved": "packages/a"},
+        "packages/a": {"version": "1.0.0", "dependencies": {"helper": "^2"}},
+        "packages/a/node_modules/helper": {"version": "2.0.0", "dependencies": {"leaf": "^1"}},
+        "node_modules/helper": {"version": "1.0.0"},
+        "node_modules/leaf": {"version": "1.0.0"},
+    }
+    assert audit._npm_runtime_closure(packages, "node_modules/a") == {
+        ("a", "1.0.0"),
+        ("helper", "2.0.0"),
+        ("leaf", "1.0.0"),
+    }
+
+
+def test_a_linked_package_walks_up_from_its_target_folder():
+    packages = {
+        "node_modules/a": {"link": True, "resolved": "packages/a"},
+        "packages/a": {"version": "1.0.0", "dependencies": {"shared": "^1", "top": "^1"}},
+        "packages/node_modules/shared": {"version": "3.0.0"},
+        "node_modules/shared": {"version": "9.9.9"},
+        "node_modules/top": {"version": "1.0.0"},
+    }
+    assert audit._npm_runtime_closure(packages, "node_modules/a") == {
+        ("a", "1.0.0"),
+        ("shared", "3.0.0"),
+        ("top", "1.0.0"),
+    }
+
+
 def test_the_runtime_closure_follows_links_and_aliases():
     packages = {
         "node_modules/a": {"link": True, "resolved": "packages/a"},

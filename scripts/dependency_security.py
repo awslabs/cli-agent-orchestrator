@@ -1093,64 +1093,73 @@ def _hermes_page_specifiers(source: str) -> list[str]:
     return specifiers
 
 
-def _locked_entry(packages: dict, key: str) -> dict | None:
-    """The lockfile entry at ``key``, following an npm ``link`` to its target; None if absent."""
-    entry = packages.get(key)
-    seen = {key}
+def _locked_entry(packages: dict, key: str) -> tuple[str, dict] | None:
+    """``(path, entry)`` installed at ``key``; an npm ``link`` is followed to its target, whose
+    path is returned (its dependencies resolve from there). None if nothing is installed."""
+    path, seen = key, {key}
+    entry = packages.get(path)
     while isinstance(entry, dict) and entry.get("link"):
         target = entry.get("resolved")
         if not isinstance(target, str) or target in seen:
             raise ShippedSetError(f"{HERMES_PAGE_LOCKFILE}: {key}: a link with no target")
         seen.add(target)
-        entry = packages.get(target)
-    return entry if isinstance(entry, dict) and entry.get("version") else None
+        path, entry = target, packages.get(target)
+    return (path, entry) if isinstance(entry, dict) and entry.get("version") else None
+
+
+def _node_lookup(packages: dict, real_path: str, dep: str) -> str | None:
+    """The lockfile key Node loads ``dep`` from, for a package whose real folder is
+    ``real_path``: ``<dir>/node_modules/<dep>`` for each ancestor ``<dir>`` (not itself a
+    ``node_modules`` folder), from the package's own folder up to the root."""
+    parts = real_path.split("/")
+    for i in range(len(parts), -1, -1):
+        if i and parts[i - 1] == "node_modules":
+            continue
+        prefix = "/".join(parts[:i])
+        candidate = f"{prefix}/node_modules/{dep}" if prefix else f"node_modules/{dep}"
+        if _locked_entry(packages, candidate) is not None:
+            return candidate
+    return None
 
 
 def _npm_runtime_closure(packages: dict, start: str) -> set[tuple[str, str]]:
     """Every package ``start`` loads at runtime, as ``(name, version)``, from a v2/v3 lockfile.
 
-    A dependency of the package at ``node_modules/a/node_modules/b`` resolves the way Node does:
-    the nearest ``node_modules/<dep>`` from b's folder up to the root. ``dependencies`` must be
+    Each dependency resolves the way Node does, from the package's real folder (a linked
+    package's target, not the link) up to the root (``_node_lookup``). ``dependencies`` must be
     installed (else the lockfile is not what was tested, and the set is refused); an optional or
-    peer dependency counts when it is installed. An npm alias (the folder ``helper`` holding
-    ``@scope/real-helper``) is recorded under both names, because Trivy reports the real one.
+    peer dependency counts when it is installed. A package is recorded under the folder name it
+    was loaded by and its lockfile ``name``, so an npm alias (the folder ``helper`` holding
+    ``@scope/real-helper``) is recorded under both, because Trivy reports the real one.
     """
     shipped: set[tuple[str, str]] = set()
-    todo, seen = [start], set()
+    todo, done = [start], set()
     while todo:
         key = todo.pop()
-        if key in seen:
-            continue
-        seen.add(key)
-        entry = _locked_entry(packages, key)
-        if entry is None:
+        found = _locked_entry(packages, key)
+        if found is None:
             raise ShippedSetError(f"{HERMES_PAGE_LOCKFILE}: {key} is not installed")
+        real_path, entry = found
         folder = key.rsplit("node_modules/", 1)[1]
         shipped.add((folder, entry["version"]))
         real = entry.get("name")
-        if isinstance(real, str) and real and real != folder:
+        if isinstance(real, str) and real:
             shipped.add((real, entry["version"]))
+        if real_path in done:
+            continue
+        done.add(real_path)
         required = set(entry.get("dependencies") or {})
         optional = set(entry.get("optionalDependencies") or {}) | set(
             entry.get("peerDependencies") or {}
         )
         for dep in sorted(required | optional):
-            base = key
-            while True:
-                candidate = f"{base}/node_modules/{dep}"
-                if _locked_entry(packages, candidate) is not None:
-                    todo.append(candidate)
-                    break
-                if "/node_modules/" not in base:
-                    top = f"node_modules/{dep}"
-                    if _locked_entry(packages, top) is not None:
-                        todo.append(top)
-                    elif dep in required and dep not in optional:
-                        raise ShippedSetError(
-                            f"{HERMES_PAGE_LOCKFILE}: {key} needs {dep}, which is not installed"
-                        )
-                    break
-                base = base.rsplit("/node_modules/", 1)[0]
+            where = _node_lookup(packages, real_path, dep)
+            if where is not None:
+                todo.append(where)
+            elif dep in required and dep not in optional:
+                raise ShippedSetError(
+                    f"{HERMES_PAGE_LOCKFILE}: {key} needs {dep}, which is not installed"
+                )
     return shipped
 
 
