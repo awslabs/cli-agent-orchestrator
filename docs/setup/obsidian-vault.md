@@ -8,7 +8,7 @@ touches: [settings.json, settings backup, managed folder, CAO server, vault proj
 undo: false
 ---
 
-# Set up an Obsidian vault for CAO memory
+# Set up an Obsidian vault for CAO memory as an agent-led runbook
 
 Ask your agent to “connect this Obsidian vault to CAO memory” and follow along.
 
@@ -82,7 +82,8 @@ Ask in this order, skipping answers already provided.
 4. Which folder and memory scope should each mapping cover? Collect a project
    directory for each `project` mapping and the exact profile name for each
    `agent` mapping. Repeat for each mapping. Agree with the user which one
-   contains the managed folder and is writable.
+   contains the managed folder and is writable. For a new folder, confirm
+   its nearest existing parent resolves inside the vault root.
 5. Which existing note with a known `cao.key` and scope should prove recall?
    If possible, also choose a native key in a scope that will be mapped so you
    can check that it returns after undo.
@@ -137,7 +138,8 @@ Use the canonical ID it prints.
 help probe. Status and reconcile include `--format`, scan includes
 `--dry-run`, reconcile and migrate include `--apply`, and migrate, list and
 show include `--scope`. The memory endpoint reports `"enabled":true` and
-`"settings_readable":true`. The vault endpoint returns
+`"settings_readable":true`. For a project mapping, the resolver prints a
+nonempty project ID. The vault endpoint returns
 `{"configured":false,"vaults":[]}` for a first setup. If it is already
 configured, stop and review the existing mappings with the user.
 
@@ -167,6 +169,12 @@ baseline when one exists, followed by
 > in that terminal. If the directory already exists, confirm the exact
 > directory CAO may manage. For the demo copy, place the original
 > `CAO/Agent Notes.md` in the managed folder after creating it.
+> To prepare a zero-finding sample, make the demo's four cross-scope
+> wikilinks plain text in the disposable copies. Remove the square brackets
+> around `Managed Folder` and `Scopes` in `CAO/Agent Notes.md`, and around
+> `Agent Notes` in both `Notes/Managed Folder.md` and `Notes/Wikilinks.md`.
+> CAO reports these links as `link_dangling` because their targets are in a
+> different scope. Keep the other links intact.
 >
 > ```bash
 > mkdir -p "$VAULT_ROOT/$MANAGED_FOLDER"
@@ -179,7 +187,7 @@ test -d "$VAULT_ROOT/$MANAGED_FOLDER" && test -w "$VAULT_ROOT/$MANAGED_FOLDER" &
 ```
 
 **What you should see** is `managed folder writable` for the agreed real
-directory. Stop if the path resolves outside the vault.
+directory. Confirm the server runs as an account that can write there.
 
 ## 5. Configure the vault and restart
 
@@ -243,8 +251,9 @@ cao memory vault status
 ```
 
 **What you should see** for the fresh demo projection is `vault_id: demo`
-and `finding_counts: -`. Scan prints `Scanned 7 note(s);` followed by
-bytes and the limit, including `scanned: Notes/Start Here.md`. The preview's
+and `finding_counts: -`. Scan prints
+`Scanned 7 note(s); 5466 bytes (limit 67108864).` and
+`indexed: Notes/Start Here.md`. The preview's
 key lines are `indexed: 7`, `quarantined: 0`, `skipped: 0` and
 `findings: 0`. The second status still shows `status_counts: -` for an
 empty projection. For a real vault, compare the counts with the approved
@@ -280,18 +289,28 @@ the apply is the evidence that the projection changed.
 
 Use the key and scope chosen in step 1. The demo checks a global note in the
 local CLI and through the server. The pipeline prints only three metadata
-fields. Use the same CAO home for both checks.
+fields. Use the same CAO home for both checks. Replace the demo key and scope
+when checking another vault.
 
 ```bash
 cao memory list --scope global
-DEMO_KEY='vault-start-here'
-curl -fsS "http://127.0.0.1:${PORT}/memory/${DEMO_KEY}?scope=global" | "$CAO_PY" -c 'import json, sys; row = json.load(sys.stdin); print(row["key"], row["scope"], row["source_kind"])'
+VAULT_KEY='vault-start-here'
+curl -fsS "http://127.0.0.1:${PORT}/memory/${VAULT_KEY}?scope=global" | "$CAO_PY" -c 'import json, sys; row = json.load(sys.stdin); print(row["key"], row["scope"], row["source_kind"])'
 ```
 
 From the project directory used for step 2, also run:
 
 ```bash
 cao memory list --scope project
+```
+
+If you recorded a native global key, check its request while the mapping is
+active. Also check a plain CLI with no agent terminal identity if you mapped
+agent notes.
+
+```bash
+curl -sS "http://127.0.0.1:${PORT}/memory/${NATIVE_KEY}?scope=global"
+cao memory list --scope agent
 ```
 
 For an agent mapping, use the running mapped profile's `memory_recall`
@@ -306,7 +325,9 @@ the server request (`scope=project&scope_id=<resolved ID>`).
 The project list includes `vault-agent-notes` with scope `project`.
 An ordinary CLI without a resolvable terminal prints `No memories found.`
 for `cao memory list --scope agent` when only vault agent notes are present.
-The native key recorded in step 3 is absent while its scope is vault-mapped.
+The native key recorded in step 3 returns HTTP 404 with
+`{"detail":"Memory '<native key>' not found"}` while its scope is
+vault-mapped.
 
 ## 9. Preview migration, if requested
 
@@ -320,7 +341,8 @@ cao memory vault migrate --scope project
 cao memory vault migrate --scope global
 ```
 
-Review `planned`, `skipped`, `findings` and `lossy_fields` with the user
+Review `planned`, `failed`, `errors`, `skipped_vault_authoritative` and
+`lossy_fields` with the user
 before considering a migration. Applying migration writes managed files and
 receipts and makes retained native copies dormant. If the user wants that
 separate operation, use the
@@ -336,7 +358,9 @@ writable scope. A read-only global mapping gives
 With the user's OK, stop the server, follow
 [Restore settings.json](snippets.md#back-up-settingsjson), then follow
 [Restart the server and wait for health](snippets.md#restart-the-server-and-wait-for-health).
-Use the original settings path from step 3. Remove the managed directory
+Use the original settings path from step 3. If settings changed since step 5,
+review those changes with the user before restoring the whole backup.
+Remove the managed directory
 with `rmdir` only if step 4 created it, it is empty and the user wants it
 removed. Preserve any notes the user wants to keep. The derived vault
 projection can remain in the database after disabling the mapping. Its
@@ -354,7 +378,7 @@ Restoring settings alone leaves a migrated native copy dormant.
 
 **What you should see** is `server answers`,
 `{"configured":false,"vaults":[]}` and, when a global native key was
-recorded, `<native key> global native`. A local status check now returns
+recorded, `<native key> global native`. A local `cao memory vault status` check now returns
 `Error: memory vault is disabled by configuration` for the original
 unconfigured home.
 
