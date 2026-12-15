@@ -256,6 +256,55 @@ def test_phase_chain_groups_all_notes_even_when_prefixes_differ(source, tmp_path
     assert len(groups[0].targets) == 7
 
 
+def test_long_episode_families_have_stable_distinct_keys(source, tmp_path):
+    from cli_agent_orchestrator.services.memory_dream import run_dry_run
+
+    service, database = source
+    prefix = "long-episode-family-" + "x" * 20
+    for family in (prefix + "-alpha", prefix + "-beta"):
+        for phase in (1, 2):
+            _write(service, f"{family}-{phase}", f"Different fact for {family} phase {phase}")
+    reports = [
+        run_dry_run(
+            service,
+            "global",
+            None,
+            tmp_path / f"scratch-{number}",
+            database,
+            scorer=lambda _: {"p3": 1.0},
+        )
+        for number in (1, 2)
+    ]
+    keys = [
+        {change.key for change in report.gate.approved if change.kind == "episode_group"}
+        for report in reports
+    ]
+    assert keys[0] == keys[1]
+    assert len(keys[0]) == 2
+    assert all(len(key) <= 60 for key in keys[0])
+
+
+def test_existing_generated_episode_key_is_blocked_not_fatal(source, tmp_path):
+    from cli_agent_orchestrator.services.memory_dream import (
+        find_changes,
+        run_dry_run,
+        snapshot_scope,
+    )
+
+    service, database = source
+    _write(service, "known-family-1", "First episode")
+    _write(service, "known-family-2", "Second episode")
+    snapshot = snapshot_scope(service, "global", None, tmp_path / "seed", database)
+    key = next(change.key for change in find_changes(snapshot) if change.kind == "episode_group")
+    _write(service, key, "Existing authored note must not be overwritten")
+    report = run_dry_run(
+        service, "global", None, tmp_path / "scratch", database, scorer=lambda _: {"p3": 1.0}
+    )
+    assert any(
+        change.key == key and "already exists" in change.evidence for change in report.gate.blocked
+    )
+
+
 def test_gate_blocks_regressing_change(source, tmp_path):
     from cli_agent_orchestrator.services.memory_dream import (
         DreamChange,
@@ -316,7 +365,7 @@ def test_gate_blocks_regression_against_previous_approved_change(source, tmp_pat
 
     def scorer(state):
         path = state.candidate_dir / "memory/global/wiki/global/stable-target.md"
-        return {"p3": 1.0 if path.read_text() == "gain" else 0.0}
+        return {"p3": {"gain": 1.0, "loss": 0.0}.get(path.read_text(), 0.5)}
 
     result = gate_changes(snapshot, [gain, loss], scorer)
     assert result.approved == (gain,)
@@ -378,6 +427,74 @@ def test_zero_probes_fail_closed(source, tmp_path):
         gate_changes(snapshot, [])
 
 
+def test_empty_recall_baseline_blocks_all_changes_with_reason(source, tmp_path):
+    from cli_agent_orchestrator.services.memory_dream import (
+        DreamChange,
+        gate_changes,
+        snapshot_scope,
+    )
+
+    service, database = source
+    _write(service, "target", "Original")
+    snapshot = snapshot_scope(service, "global", None, tmp_path / "scratch", database)
+    before = _hash_tree(snapshot.candidate_dir)
+    change = DreamChange("heading", "target", "fixture", "Replacement")
+    result = gate_changes(snapshot, [change], lambda _: {"p1": 0.0, "p3": 0.0})
+    assert result.approved == ()
+    assert result.blocked == (change,)
+    assert result.reason == "baseline p@3 is zero; recall gate not measured"
+    assert _hash_tree(snapshot.candidate_dir) == before
+    measured = gate_changes(snapshot, [change], lambda _: {"p1": 1.0, "p3": 1.0})
+    assert measured.approved == (change,)
+    assert measured.reason is None
+
+
+def test_memory_disabled_refuses_dream_before_staging(source, tmp_path, monkeypatch):
+    from click.testing import CliRunner
+
+    from cli_agent_orchestrator import constants
+    from cli_agent_orchestrator.cli.commands import memory as memory_commands
+    from cli_agent_orchestrator.services import settings_service
+    from cli_agent_orchestrator.services.memory_dream import run_dry_run
+
+    service, database = source
+    _write(service, "target", "A memory for a disabled dream")
+    monkeypatch.setattr(settings_service, "get_memory_settings", lambda: {"enabled": False})
+    staging = tmp_path / "staging"
+    with pytest.raises(ValueError, match="memory is disabled"):
+        run_dry_run(service, "global", None, staging, database)
+    assert not staging.exists()
+    monkeypatch.setattr(constants, "DATABASE_FILE", database)
+    monkeypatch.setattr(memory_commands, "_get_memory_service", lambda: service)
+    result = CliRunner().invoke(
+        memory_commands.memory, ["dream", "--dry-run", "--staging-root", str(staging)]
+    )
+    assert result.exit_code != 0
+    assert "memory is disabled" in result.output
+    assert not staging.exists()
+
+
+def test_cli_reports_unmeasured_recall_gate(source, tmp_path, monkeypatch):
+    from click.testing import CliRunner
+
+    from cli_agent_orchestrator import constants
+    from cli_agent_orchestrator.cli.commands import memory as memory_commands
+    from cli_agent_orchestrator.services import memory_dream
+
+    service, database = source
+    _write(service, "host-note", "Only applies on ~/fixture/host")
+    monkeypatch.setattr(constants, "DATABASE_FILE", database)
+    monkeypatch.setattr(memory_commands, "_get_memory_service", lambda: service)
+    monkeypatch.setattr(memory_dream, "_score", lambda _: {"p1": 0.0, "p3": 0.0})
+    result = CliRunner().invoke(
+        memory_commands.memory,
+        ["dream", "--dry-run", "--staging-root", str(tmp_path / "scratch")],
+    )
+    assert result.exit_code == 0, result.output
+    assert "approved=0 blocked=1" in result.output
+    assert "gate_reason=baseline p@3 is zero; recall gate not measured" in result.output
+
+
 def test_scorer_uses_configured_recall_ranking():
     from cli_agent_orchestrator.services.memory_eval_scoring import score_recall
 
@@ -413,6 +530,39 @@ def test_dream_setting_validated_without_live_settings(tmp_path, monkeypatch):
     assert settings_service.set_memory_setting("dream.retention_days", 2)["dream"] == {
         "retention_days": 2
     }
+
+
+def test_oversized_retention_is_rejected_at_setting_and_dream_run(source, tmp_path, monkeypatch):
+    from click.testing import CliRunner
+
+    from cli_agent_orchestrator import constants
+    from cli_agent_orchestrator.cli.commands import memory as memory_commands
+    from cli_agent_orchestrator.services import settings_service
+    from cli_agent_orchestrator.services.memory_dream import run_dry_run
+
+    monkeypatch.setattr(settings_service, "SETTINGS_FILE", tmp_path / "settings.json")
+    with pytest.raises(ValueError, match="dream.retention_days"):
+        settings_service.set_memory_setting("dream.retention_days", 1_000_000)
+    service, database = source
+    _write(service, "target", "A memory for the retention boundary")
+    staging = tmp_path / "staging"
+    staging.mkdir()
+    with pytest.raises(ValueError, match="dream.retention_days"):
+        run_dry_run(service, "global", None, staging, database, retention_days=1_000_000)
+    assert list(staging.iterdir()) == []
+    monkeypatch.setattr(
+        settings_service,
+        "get_memory_settings",
+        lambda: {"enabled": True, "dream": {"retention_days": 1_000_000}},
+    )
+    monkeypatch.setattr(constants, "DATABASE_FILE", database)
+    monkeypatch.setattr(memory_commands, "_get_memory_service", lambda: service)
+    result = CliRunner().invoke(
+        memory_commands.memory, ["dream", "--dry-run", "--staging-root", str(staging)]
+    )
+    assert result.exit_code != 0
+    assert "dream.retention_days" in result.output
+    assert not list(staging.iterdir())
 
 
 def test_cli_requires_dry_run_and_has_scratch_option(source, tmp_path, monkeypatch):
@@ -515,6 +665,20 @@ def test_scratch_mutant_gate_is_killed(source, tmp_path):
 
     with pytest.raises(AssertionError):
         assert not mutant.gate_changes(snapshot, [change], score).approved
+
+
+def test_scratch_mutant_empty_baseline_gate_is_killed(source, tmp_path):
+    mutant = _mutant(
+        tmp_path,
+        'if before["p3"] <= 0:',
+        'if False and before["p3"] <= 0:',
+    )
+    service, database = source
+    _write(service, "target-key", "Original")
+    snapshot = mutant.snapshot_scope(service, "global", None, tmp_path / "scratch", database)
+    change = mutant.DreamChange("heading", "target-key", "seed", "Replacement")
+    with pytest.raises(AssertionError):
+        assert not mutant.gate_changes(snapshot, [change], lambda _: {"p3": 0.0}).approved
 
 
 def test_scratch_mutant_hash_check_is_killed(source, tmp_path):

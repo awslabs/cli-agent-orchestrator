@@ -86,6 +86,8 @@ def dream_cmd(scope: str, dry_run: bool, staging_root: Path | None) -> None:
     from cli_agent_orchestrator.services import settings_service
     from cli_agent_orchestrator.services.memory_dream import run_dry_run
 
+    if not settings_service.is_memory_enabled():
+        raise click.ClickException("memory is disabled; cannot run dream dry run")
     service = _get_memory_service()
     context = _cwd_context()
     scope_id = service.resolve_scope_id(scope, context) if scope == "project" else None
@@ -94,8 +96,10 @@ def dream_cmd(scope: str, dry_run: bool, staging_root: Path | None) -> None:
     settings = settings_service.get_memory_settings()
     dream_settings = settings.get("dream")
     days = dream_settings.get("retention_days", 7) if isinstance(dream_settings, dict) else 7
-    if type(days) is not int or days < 0:
-        raise click.ClickException("invalid memory.dream.retention_days")
+    try:
+        days = settings_service.validate_dream_retention_days(days)
+    except ValueError as exc:
+        raise click.ClickException(str(exc)) from exc
     ranking = settings.get("ranking")
     from cli_agent_orchestrator.services.memory_scoring import validate_default_sort
 
@@ -131,6 +135,8 @@ def dream_cmd(scope: str, dry_run: bool, staging_root: Path | None) -> None:
     click.echo(
         f"ranking={sort_by} metrics_before={report.gate.before} metrics_after={report.gate.after}"
     )
+    if report.gate.reason is not None:
+        click.echo(f"gate_reason={report.gate.reason}")
     top = (report.gate.approved + report.gate.blocked)[:20]
     for change in top + tuple(change for change in report.gate.blocked if change not in top):
         state = "BLOCKED" if change in report.gate.blocked else "STAGED"

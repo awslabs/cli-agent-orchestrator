@@ -840,8 +840,9 @@ using the store's configured ranking, one change at a time. Any decrease in
 p@3 or, when scored, multi-hop coverage blocks that change; p@1 is reported
 but does not block, because visibility can lower recency-ranked p@1. Frozen
 three stable queries sampled from the original keys are proxy checks, not independent
-human-labelled quality judgments. With no valid probes the gate fails closed.
-The report shows counts, up to 20 changes with evidence, blocked changes and
+human-labelled quality judgments. A disabled memory store refuses the dry run;
+with no valid probes or zero baseline p@3, the gate approves nothing and reports
+the reason. The report shows counts, up to 20 changes with evidence, blocked changes and
 before/after scores. Runtime logs contain no note bodies. Staged runs are
 removed after `memory.dream.retention_days` (default 7); only directories
 owned by this feature are eligible for retention cleanup.

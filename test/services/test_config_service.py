@@ -68,6 +68,7 @@ class TestPrecedence:
         assert ConfigService.get("memory.briefing.enabled") is False
         ConfigService.set("memory.briefing.enabled", True)
         assert ConfigService.get("memory.briefing.enabled") is True
+
         assert settings_service.is_memory_briefing_enabled() is True
         assert json.loads(_isolated_settings["settings"].read_text())["memory"]["briefing"] == {
             "enabled": True
@@ -75,6 +76,15 @@ class TestPrecedence:
         with pytest.raises(ValueError, match="briefing.enabled must be a bool"):
             ConfigService.set("memory.briefing.enabled", "true")
         assert ConfigService.get("memory.briefing.enabled") is True
+
+    def test_dream_retention_is_visible_and_round_trips(self, _isolated_settings):
+        assert ConfigService.get("memory.dream.retention_days") == 7
+        assert ConfigService.list_all()["memory.dream.retention_days"] == 7
+        assert ConfigService.get_config().memory.dream.retention_days == 7
+        ConfigService.set("memory.dream.retention_days", 14)
+        assert ConfigService.get("memory.dream.retention_days") == 14
+        assert ConfigService.list_all()["memory.dream.retention_days"] == 14
+        assert ConfigService.get_config().memory.dream.retention_days == 14
 
     def test_returns_builtin_default_when_nothing_set(self, _isolated_settings):
         assert ConfigService.get("terminal.backend") == "tmux"

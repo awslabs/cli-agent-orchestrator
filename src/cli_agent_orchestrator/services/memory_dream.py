@@ -17,6 +17,7 @@ from typing import Any, Callable
 from sqlalchemy import create_engine
 
 from cli_agent_orchestrator.clients.database import Base
+from cli_agent_orchestrator.services import settings_service
 from cli_agent_orchestrator.services.memory_eval_scoring import score_recall
 from cli_agent_orchestrator.services.memory_service import MemoryService
 from cli_agent_orchestrator.utils.sqlite_connection import closing_transaction
@@ -69,6 +70,7 @@ class GateResult:
     blocked: tuple[DreamChange, ...]
     before: dict[str, float]
     after: dict[str, float]
+    reason: str | None = None
 
 
 @dataclass(frozen=True)
@@ -343,17 +345,17 @@ def find_changes(snapshot: Snapshot) -> list[DreamChange]:
                 )
     for family, members in sorted(episodes.items()):
         if len(members) > 1:
-            key = f"dream-episode-{family[:40]}"[:60]
-            if key not in keys:
-                changes.append(
-                    DreamChange(
-                        "episode_group",
-                        key,
-                        "dated suffix chain",
-                        "Episode: " + family,
-                        tuple(sorted(members)),
-                    )
+            identifier = hashlib.sha256(family.encode()).hexdigest()[:10]
+            key = f"dream-episode-{family[:32]}-{identifier}"
+            changes.append(
+                DreamChange(
+                    "episode_group",
+                    key,
+                    "dated suffix chain",
+                    "Episode: " + family,
+                    tuple(sorted(members)),
                 )
+            )
     service._db_engine.dispose()
     return sorted(changes, key=lambda change: (change.kind, change.key))
 
@@ -537,11 +539,21 @@ def gate_changes(
     before = evaluate(original)
     if not before or "p3" not in before:
         raise ValueError("cannot gate without p@3 probes")
+    if before["p3"] <= 0:
+        return GateResult(
+            (), tuple(changes), before, before, "baseline p@3 is zero; recall gate not measured"
+        )
     approved: list[DreamChange] = []
     blocked: list[DreamChange] = []
     current = before
     for change in changes:
-        undo = apply_to_staging(snapshot, change)
+        try:
+            undo = apply_to_staging(snapshot, change)
+        except ValueError as exc:
+            if str(exc) != "generated key already exists":
+                raise
+            blocked.append(replace(change, evidence=f"{change.evidence}; {exc}"))
+            continue
         try:
             after = evaluate(snapshot)
             gate_metrics = {"p3", "multihop_full"} & current.keys()
@@ -561,8 +573,9 @@ def gate_changes(
 
 def sweep_staging(root: Path, retention_days: int) -> int:
     """Remove only old, real dream-run directories by exact owned path."""
-    if retention_days < 0 or root.is_symlink() or not root.is_dir():
-        raise ValueError("invalid dream staging root or retention")
+    settings_service.validate_dream_retention_days(retention_days)
+    if root.is_symlink() or not root.is_dir():
+        raise ValueError("invalid dream staging root")
     cutoff = datetime.now(timezone.utc) - timedelta(days=retention_days)
     deleted = 0
     for path in root.iterdir():
@@ -600,6 +613,9 @@ def run_dry_run(
     retention_days: int = 7,
     scorer: Callable[[Snapshot], dict[str, float]] | None = None,
 ) -> DreamReport:
+    settings_service.validate_dream_retention_days(retention_days)
+    if not settings_service.is_memory_enabled():
+        raise ValueError("memory is disabled; cannot run dream dry run")
     if staging_root.is_dir():
         sweep_staging(staging_root, retention_days)
     before = _scope_fingerprint(service, scope, scope_id, database)
