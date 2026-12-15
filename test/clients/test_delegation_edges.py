@@ -24,6 +24,7 @@ from cli_agent_orchestrator.clients.database import (
     list_unarmed_assign_edges,
     mark_assign_edges_delivered,
     mark_message_edges_delivered,
+    update_message_status,
 )
 from cli_agent_orchestrator.models.delegation import EdgeReason, EdgeSource, EdgeState
 from cli_agent_orchestrator.models.inbox import MessageStatus
@@ -112,6 +113,32 @@ def test_close_open_edges_for_terminal_returns_inbound_only(db):
 
 class TestCloseWithMessage:
     """The claim and the message it sends are one commit (PR #1247 review, P2-1 path 3)."""
+
+    def test_receipts_disabled_close_preserves_reply_without_query(self, db):
+        create_terminal("sup", "cao-s", "sup", "claude_code")
+        edge = create_delegation_edge("sup", "w1", EdgeSource.ASSIGN)
+        reply = "result\nmemory_written: worker-provided text"
+
+        with (
+            patch(
+                "cli_agent_orchestrator.services.settings_service.is_memory_receipt_enabled",
+                return_value=False,
+            ),
+            patch(
+                "cli_agent_orchestrator.services.memory_write_receipt.receipt_with_watermark_in_session"
+            ) as receipt_query,
+        ):
+            assert close_delegation_edge_with_message(
+                edge.id, EdgeState.AUTO_FORWARDED, "w1", "sup", reply
+            )
+
+        receipt_query.assert_not_called()
+        assert list_open_edges_into("w1") == []
+        (message,) = get_inbox_messages("sup")
+        assert update_message_status(message.id, MessageStatus.DELIVERED)
+        (message,) = get_inbox_messages("sup")
+        assert message.message == reply
+        assert message.status == MessageStatus.DELIVERED
 
     def test_claim_queues_the_message_for_the_caller(self, db):
         create_terminal("sup", "cao-s", "sup", "claude_code")

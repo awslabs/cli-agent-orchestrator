@@ -1038,6 +1038,9 @@ async def complete_assignment(
             "error": "complete_assignment is only available inside an elastic worker",
         }
 
+    from cli_agent_orchestrator.services.settings_service import is_memory_receipt_enabled
+
+    receipt_unavailable = is_memory_receipt_enabled()
     delivered = _send_message_impl(None, message)
     if delivered.get("delivery") == "uncertain":
         # The result may already be with the supervisor: releasing would end the
@@ -1075,6 +1078,7 @@ async def complete_assignment(
         "delivered": delivered,
         "worker_id": worker_id,
         "release_scheduled": True,
+        **({"error_kind": "memory_receipt_unavailable"} if receipt_unavailable else {}),
     }
 
 
@@ -1292,6 +1296,12 @@ def get_handoff_result(
             "terminal_id": data.get("terminal_id"),
             "last_message": data.get("last_message"),
             "error_message": data.get("error_message"),
+            **({"memory_written": data["memory_written"]} if "memory_written" in data else {}),
+            **(
+                {"memory_receipt_error": data["memory_receipt_error"]}
+                if "memory_receipt_error" in data
+                else {}
+            ),
         }
     except requests.HTTPError as e:
         if e.response is not None and e.response.status_code == 404:
@@ -2045,8 +2055,9 @@ async def memory_store(
             "scope_id": e.scope_id,
             "file_path": e.file_path,
             "completed_phases": e.completed_phases,
-            "repair_command": e.repair_command,
         }
+        if e.repair_command:
+            partial_write["repair_command"] = e.repair_command
         if e.superseded:
             partial_write["superseded"] = [item.model_dump(mode="json") for item in e.superseded]
         return {
@@ -2308,8 +2319,9 @@ async def memory_restore(
             "scope_id": e.scope_id,
             "file_path": e.file_path,
             "completed_phases": e.completed_phases,
-            "repair_command": e.repair_command,
         }
+        if e.repair_command:
+            partial_write["repair_command"] = e.repair_command
         if e.reverse_undo is not None:
             partial_write["reverse_undo"] = e.reverse_undo
         return {

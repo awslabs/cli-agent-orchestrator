@@ -2001,6 +2001,8 @@ async def _run_step_and_build_result(
         + nudge,
         output=output,
         memory_briefing=data.get("memory_briefing"),
+        memory_written=data.get("memory_written"),
+        memory_receipt_error=data.get("memory_receipt_error"),
         terminal_id=terminal_id,
     )
 
@@ -2931,6 +2933,10 @@ def _assign_remote(
         "target_host": target_host,
         "message": _append_decision_note(message_text, notes),
     }
+    from cli_agent_orchestrator.services.settings_service import is_memory_receipt_enabled
+
+    if is_memory_receipt_enabled():
+        result["memory_receipt_error"] = "memory_receipt_unavailable"
     if session_name:
         result["session_name"] = session_name
         result["delete_url"] = delete_url

@@ -792,6 +792,29 @@ async def run_agent_step(
 
     assert terminal_id is not None  # for type-checkers: set in both branches
 
+    from cli_agent_orchestrator.services.settings_service import is_memory_receipt_enabled
+
+    receipt_enabled = is_memory_receipt_enabled()
+    receipt_after_id = 0
+    watermark_unavailable = False
+    if receipt_enabled:
+        from cli_agent_orchestrator.clients.database import SessionLocal
+        from cli_agent_orchestrator.services.memory_write_receipt import latest_event_id
+
+        def read_watermark():
+            with SessionLocal() as receipt_db:
+                return latest_event_id(receipt_db, terminal_id)
+
+        try:
+            receipt_after_id = await asyncio.to_thread(read_watermark)
+        except Exception as exc:
+            logger.warning(
+                "run_agent_step: memory receipt watermark unavailable for %s: %s",
+                terminal_id,
+                type(exc).__name__,
+            )
+            watermark_unavailable = True
+
     # Send the prompt. send_input is synchronous tmux I/O (bracketed paste +
     # key sends); run it off the event loop so a slow tmux call cannot freeze
     # the whole server for other requests (same hazard as issue #382, which was
@@ -918,6 +941,22 @@ async def run_agent_step(
             terminal_id=terminal_id,
         )
 
+    memory_written = None
+    memory_receipt_error = None
+    if receipt_enabled:
+        from cli_agent_orchestrator.services.memory_gateway import remote_memory_url
+        from cli_agent_orchestrator.services.memory_write_receipt import read_receipt
+
+        try:
+            if remote_memory_url() or watermark_unavailable:
+                memory_receipt_error = "memory_receipt_unavailable"
+            else:
+                memory_written = await asyncio.to_thread(
+                    read_receipt, terminal_id, receipt_after_id
+                )
+        except Exception:
+            logger.warning("run_agent_step: memory_receipt_unavailable for %s", terminal_id)
+            memory_receipt_error = "memory_receipt_unavailable"
     # Persist BEFORE teardown (issue #447): the terminal about to be destroyed
     # is the only other place this result lives, so a crash during teardown
     # must not be able to lose it. Off the loop (sqlite I/O); best-effort — a
@@ -930,6 +969,8 @@ async def run_agent_step(
                 "completed",
                 terminal_id=terminal_id,
                 last_message=last_message,
+                memory_written=memory_written,
+                memory_receipt_error=memory_receipt_error,
             )
         except Exception:  # noqa: BLE001 — persistence is best-effort; step already succeeded
             # Prefix only, never the whole id -- job_id is the sole retrieval
@@ -968,6 +1009,8 @@ async def run_agent_step(
         status=TerminalStatus.COMPLETED,
         torn_down=torn_down,
         memory_briefing=memory_briefing,
+        memory_written=memory_written,
+        memory_receipt_error=memory_receipt_error,
     )
 
 

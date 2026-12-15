@@ -3,6 +3,7 @@
 Existing code citations in this partial entry were checked against commit
 `2e802c681d3124c5d9fb3dec0cd30698b8f6f669`; the worker-briefing
 citations below were checked against `4fb35264c764eef712da5b54dce938b3e033fdc3`.
+Worker write receipt citations were checked against `79dcd118b6820f877526ff2322634dfeb9084735`.
 Relationship editing and vault operations are not covered by this drive step.
 
 ## What exists
@@ -20,6 +21,13 @@ alias name appears in note body text, not just its header tags or title;
 Opt-in worker briefing packs resolve keys and a query under the newly registered
 worker's identity and attach up to eight one-line reference hooks to its first
 message (`src/cli_agent_orchestrator/services/memory_briefing.py:239`).
+Opt-in `memory.receipt.enabled` persists content-free, per-worker write events;
+the local handoff result and the existing assign supervisor reply show
+delegation-fenced writes (`src/cli_agent_orchestrator/services/memory_write_receipt.py:36`).
+Elastic and remote-owner results instead report `memory_receipt_unavailable`.
+If an index update or receipt insert fails after a durable note write, a failure
+marker, when it can be persisted, causes later local receipt reads to report
+unavailable rather than no writes.
 Script workflows resolve root-project and global memory at admission; their run row stores a digest,
 and the first agent terminal persists the bounded, redacted manifest block before injection
 (`src/cli_agent_orchestrator/services/frozen_run_memory.py`).
@@ -33,6 +41,8 @@ and `--conflict skip` only.
 For local worker delegation, first enable `memory.briefing.enabled` (default
 `false`, and `memory.enabled` must remain on), then pass a `memory` pack to
 `assign` or `handoff`.
+To see content-free write receipts, set `memory.receipt.enabled` to `true`
+before delegating; it defaults to `false` and does not grant memory write tools.
 
 ## How to drive it
 
@@ -68,6 +78,10 @@ For a briefed worker, inspect `memory_briefing.briefed` (key/scope pairs),
 `memory_briefing.dropped` (key/reason pairs), and the content-free digest in
 the assign/handoff result. A missing or inaccessible key reports the same
 `unavailable` reason; extra visible keys beyond eight report `over_limit`.
+For a writing worker, inspect `memory_written` on the handoff result or the
+one `[CAO memory receipt]` block on the existing assign callback. `op` records
+`created`, `updated`, or `superseded`; `undo` appears only when the exact
+version-pinned restore hint is available. With the flag off, there is no block.
 
 ## What usually lies
 
