@@ -68,31 +68,38 @@ absent afterward.
 [Restart the server and wait for `/health`](#restart-the-server-and-wait-for-health).
 Show the plan to the user and obtain their approval **before stopping it**. Use
 separate stop and start actions so the settings can be restored between them. If the
-guide's Undo leaves the server stopped, include that outcome in the plan. After the
-approved stop, restore the settings:
+guide's Undo leaves the server stopped, include that outcome in the plan. If the server
+is already stopped and there is no approved plan, stop and ask the operator before
+changing settings. After the approved stop, restore the settings:
 
 ```bash
+(
 WAS='<settings path printed by the backup step>'
 BAK='<backup path printed by the backup step>'
 if ! SETTINGS="$(cao config path)" || [ -z "$SETTINGS" ] || [ "$SETTINGS" != "$WAS" ]; then
   echo "settings path did not match $WAS: stop; nothing restored" >&2
+  exit 1
 else
   cp "$BAK" "$SETTINGS" && echo "restored settings.json at $SETTINGS"
 fi
+)
 ```
 
 If the backup step instead printed `no settings.json at <path>: nothing to back up`, use
 this block **instead of** the restore block, with that printed path:
 
 ```bash
+(
 WAS='<missing settings path printed by the backup step>'
 if ! SETTINGS="$(cao config path)" || [ -z "$SETTINGS" ] || [ "$SETTINGS" != "$WAS" ]; then
   echo "settings path did not match $WAS: stop; nothing removed" >&2
+  exit 1
 elif [ -f "$SETTINGS" ]; then
   rm "$SETTINGS" && echo "removed settings.json at $SETTINGS"
 else
   echo "no settings.json at $SETTINGS: nothing to remove"
 fi
+)
 ```
 
 In either case, stop if the current path fails, is empty, or differs from the path printed
@@ -110,8 +117,10 @@ and skip the start and API checks.
 ## Find the server's Python
 
 Run these checks in Bash with `python3`, `curl`, `lsof`, `ps` and `cao` available.
-The stopped-server fallback also requires `uv`. Later checks use the Python
-interpreter of the `cao-server` listener on the selected port.
+The stopped-server fallback also requires `uv`. Use absolute paths without spaces
+for the launched `cao-server` entry point and its Python interpreter. If the current
+launch uses another form, stop and ask the operator to confirm a launch with
+supported paths before retrying.
 
 **Optional variant for a guide that runs its own disposable instance.** Before
 running the same block, set `CAO_DISCOVERY_MODE=disposable` in the guide's private
@@ -124,7 +133,7 @@ only if the user explicitly agreed to use port 9889 for this disposable instance
 ```bash
 find_cao_python() {
   unset CAO_PY
-  local tool mode private_dir candidate details
+  local tool mode private_dir candidate details probe_status
   for tool in python3 curl lsof ps cao; do
     command -v "$tool" >/dev/null || { echo "missing $tool: stop and ask" >&2; return 1; }
   done
@@ -219,10 +228,13 @@ if private and not program.is_relative_to(private):
 print(program)
 PY
 )" || return 1
-  elif curl -sf --max-time 2 "http://127.0.0.1:${PORT}/health" >/dev/null; then
-    echo "/health answers but lsof sees no listener: stop and ask the operator" >&2
-    return 1
   else
+    probe_status=0
+    curl -s --max-time 2 "http://127.0.0.1:${PORT}/health" >/dev/null || probe_status=$?
+    if [ "$probe_status" -ne 7 ]; then
+      echo "lsof sees no PID and the connection was not refused: stop and ask the operator" >&2
+      return 1
+    fi
     command -v uv >/dev/null || { echo "missing uv for the stopped-server fallback: stop" >&2; return 1; }
     local tool_dir
     tool_dir="$(uv tool dir)" || return 1
@@ -267,9 +279,9 @@ find_cao_python
 **What you should see:** with a listener, the health check prints `{"status":"ok"}`
 after verifying it is CAO. The disposable variant also prints
 `private listener confirmed`. The last two lines resolve to the same executable.
-If no server was running, the normal variant reports the uv tool path as unconfirmed.
-A failed check returns nonzero and leaves `CAO_PY` unset. If an entry point path
-contains spaces and the process listing is ambiguous, ask the operator to verify it locally.
+The normal variant reports the uv tool path as unconfirmed only after a failed
+connection (curl exit 7). Any HTTP response means a listener is present. A failed
+check returns nonzero and leaves `CAO_PY` unset.
 
 If the server was running, the operator can inspect `ps -o args= -p "$PID"` locally
 to identify the listener. Keep the unfiltered process line local. Report the PID,
@@ -409,7 +421,7 @@ wait_for_cao_health() {
     python|python[0-9]*|Python) program="$entry" ;;
   esac
   if [[ "$program" != /*/cao-server ]] || [ ! -x "$program" ]; then
-    echo "could not confirm the listener's cao-server entry point: stop" >&2
+    echo "could not confirm the listener's cao-server entry point: stop and check the paths in Find the server's Python" >&2
     return 1
   fi
   echo "server answers"

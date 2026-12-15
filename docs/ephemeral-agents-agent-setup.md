@@ -408,14 +408,15 @@ Each of these writes settings or restarts the server, so get the user's OK.
    cao decisions off
    ```
    It stays in force until a point is set again.
-2. Put `settings.json` back the way it was. With the server stopped, follow the guarded
+2. Record the [restart plan](setup/snippets.md#restart-the-server-and-wait-for-health)
+   and get the user's approval before stopping the server. After the approved stop, follow the guarded
    [restore or removal blocks](setup/snippets.md#back-up-settingsjson). Remove only if step 1
    printed `no settings.json at <path>: nothing to back up` and the current `cao config path`
    matches that printed path. Otherwise, never delete it. If the user wants to keep later,
    unrelated settings changes, undo only this setup's keys instead:
    `cao config set ephemeral.enabled false`, then
    `cao decisions tier <provider> <tier> --unset` for each mapping this setup added.
-3. Start the server again (step 6's checks), and tell other connected agents that they keep
+3. Start the server with the approved command (step 6's checks), and tell other connected agents that they keep
    seeing `create_ephemeral_agent` until they reconnect MCP.
 
 > **User step.** These are **the user's** steps:

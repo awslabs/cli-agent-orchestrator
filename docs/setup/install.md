@@ -328,12 +328,12 @@ and verify the source locally. An empty `agent-store/code_supervisor/` can show
 `local` even when the name resolves elsewhere. This hash and Undo procedure requires
 the flat `agent-store/code_supervisor.md` after install.
 
-- For a verified built-in profile or a verified flat local copy, set
+- For a verified flat profile in the enabled local store, set
   `PROFILE_TARGET=code_supervisor` for a name install.
-- For a verified extra-directory profile, set `PROFILE_TARGET` to the absolute
-  path of the reviewed `code_supervisor.md` for an explicit file import.
+- For every other source, set `PROFILE_TARGET` to the absolute path of a reviewed
+  private copy named `code_supervisor.md` for an explicit file import.
 
-If the source is unclear, stop. For every provider, use the linked backup and post-install
+If the source or required copy is unavailable, stop. For every provider, use the linked backup and post-install
 hash procedure. With the user's OK, run its backup block before installing into the
 verified CAO home. Use a private folder the user chooses and record which files were absent.
 For Kiro, the procedure also covers its agent file.

@@ -75,22 +75,26 @@ def test_kiro_directory_override_check_precedes_backup() -> None:
     assert "exit 1" in before_backup.split("ENVIRON", 1)[1]
 
 
-def test_option_a_records_server_path_not_executable_path() -> None:
+def test_option_a_keeps_provider_check_operator_local() -> None:
     guide = (SETUP / "install.md").read_text()
     option_a = guide.split("**A. In a terminal", 1)[1].split("**B. In the background", 1)[0]
     server_check = guide.split("## 7. Check", 1)[1].split("## 8.", 1)[0]
-    server_check = " ".join(server_check.split())
     assert "$PATH" not in option_a
     assert "${PATH}" not in option_a
-    assert (
-        "with the operator running it locally in the server's launch environment and working "
-        "directory" in server_check
+    normalized_check = " ".join(server_check.split())
+    assert "use the `command -v` result" not in normalized_check
+    assert "use the `PATH` value the user recorded" not in normalized_check
+    handoff_start = server_check.index("**What you should see**, for `claude_code`:")
+    handoff = server_check[handoff_start:].split("\n\n- ", 1)[0]
+    assert " ".join(handoff.split()) == (
+        "**What you should see**, for `claude_code`: `claude: ok`. For the other providers, follow "
+        "the provider guide's [server and pane `PATH` check]"
+        "(providers.md#4-check-the-server-and-the-pane-find-the-same-cli), with the operator "
+        "running it locally in the server's launch environment and working directory. For "
+        "option B, use the context that started the background process. For option A, the user "
+        "runs the comparison from the terminal setup they used in step 6. Ask only for "
+        "agreement or the verified absolute executable paths and versions."
     )
-    assert "Ask only for agreement or the verified absolute executable paths and versions." in (
-        server_check
-    )
-    assert "use the `command -v` result" not in server_check
-    assert "use the `PATH` value the user recorded" not in server_check
 
 
 def test_install_lead_ins_follow_prerequisites() -> None:
