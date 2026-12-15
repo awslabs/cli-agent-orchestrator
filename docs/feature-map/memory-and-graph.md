@@ -2,6 +2,7 @@
 
 The citations below were checked against commit
 `794ff2120e1db08443e34e19530118c2b81374ac`.
+Worker write receipt citations were checked against `79dcd118b6820f877526ff2322634dfeb9084735`.
 
 ## What exists
 
@@ -13,10 +14,19 @@ alias name appears in note body text, not just its header tags or title;
 Script workflows resolve root-project and global memory at admission; their run row stores a digest,
 and the first agent terminal persists the bounded, redacted manifest block before injection
 (`src/cli_agent_orchestrator/services/frozen_run_memory.py`).
+Opt-in `memory.receipt.enabled` persists content-free, per-worker write events;
+the local handoff result and the existing assign supervisor reply show
+delegation-fenced writes (`src/cli_agent_orchestrator/services/memory_write_receipt.py:36`).
+Elastic and remote-owner results instead report `memory_receipt_unavailable`.
+If an index update or receipt insert fails after a durable note write, a failure
+marker, when it can be persisted, causes later local receipt reads to report
+unavailable rather than no writes.
 
 ## How a user reaches it
 
 Use MCP `memory_store` and `memory_recall`, or the local `cao memory store` command. `memory.injection.mode=v2` enables task-ranked startup notes; `memory.injection.note_rulings=["release-check"]` lists approved ruling-note keys, after explicit settings rules. The list defaults to empty.
+To see content-free write receipts, set `memory.receipt.enabled` to `true`
+before delegating; it defaults to `false` and does not grant memory write tools.
 
 Forgetting a key when its project memory directory does not exist returns `absent` without creating the directory or a topic lock file. If the directory already exists, the forget creates the topic lock file even for a missing key.
 
@@ -139,6 +149,10 @@ For a briefed worker, inspect `memory_briefing.briefed` (key/scope pairs),
 `memory_briefing.dropped` (key/reason pairs), and the content-free digest in
 the assign/handoff result. A missing or inaccessible key reports the same
 `unavailable` reason; extra visible keys beyond eight report `over_limit`.
+For a writing worker, inspect `memory_written` on the handoff result or the
+one `[CAO memory receipt]` block on the existing assign callback. `op` records
+`created`, `updated`, or `superseded`; `undo` appears only when the exact
+version-pinned restore hint is available. With the flag off, there is no block.
 
 ### What usually lies
 

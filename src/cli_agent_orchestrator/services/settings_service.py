@@ -1018,6 +1018,15 @@ def is_memory_briefing_enabled() -> bool:
         return False
 
 
+def is_memory_receipt_enabled() -> bool:
+    """Opt-in durable content-free memory write receipts."""
+    try:
+        receipt = get_memory_settings().get("receipt", {})
+        return isinstance(receipt, dict) and receipt.get("enabled") is True
+    except Exception:
+        return False
+
+
 def get_memory_injection_v2_settings() -> dict:
     """Read opt-in v2 settings; malformed persisted values fail closed."""
     from cli_agent_orchestrator.services.memory_injection_v2 import (
@@ -1608,7 +1617,7 @@ def set_memory_setting(key: str, value: Any) -> Dict[str, Any]:
                 f"instruction_promotion_enabled must be a bool, got {type(value).__name__}"
             )
         coerced = value
-    elif key in {"lifecycle.enabled", "briefing.enabled"}:
+    elif key in {"lifecycle.enabled", "briefing.enabled", "receipt.enabled"}:
         if not isinstance(value, bool):
             raise ValueError(f"{key} must be a bool")
         coerced = value
@@ -1712,6 +1721,11 @@ def set_memory_setting(key: str, value: Any) -> Dict[str, Any]:
             if not isinstance(briefing, dict):
                 briefing = {}
             memory["briefing"] = {**briefing, "enabled": coerced}
+        elif key == "receipt.enabled":
+            receipt = memory.get("receipt", {})
+            if not isinstance(receipt, dict):
+                receipt = {}
+            memory["receipt"] = {**receipt, "enabled": coerced}
         elif key == "parser.lenient":
             parser = memory.get("parser", {})
             if not isinstance(parser, dict):

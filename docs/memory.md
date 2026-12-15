@@ -57,6 +57,73 @@ Without an explicit pack, API responses omit `memory_briefing`.
 The `memory.enabled` switch takes precedence. Remote placement and remote
 memory owners do not support a pack.
 
+## Worker write receipts
+
+Run `cao config set memory.receipt.enabled true` to opt in (default: `false`).
+When a worker calls the existing `memory_store` tool, CAO persists a
+content-free event under that worker's terminal ID after the memory write. A
+delegation receipt includes only events newer than its opening fence: the
+latest event ID recorded when CAO starts tracking that delegation. An edge is
+the pending caller-to-worker request that awaits a reply; a reused terminal's
+handoff includes only its current step.
+At most 50 entries are shown, followed by `{"truncated":"at least 1"}`
+if necessary; the marker does not include a total count.
+The successful `handoff` result and timed-out `get_handoff_result` retrieval
+carry `memory_written: [{"key": "...", "scope": "...", "op": "created"}]`;
+`op` may be `created`, `updated`, or `superseded`. A same-key supersede
+includes the exact version-pinned `undo` hint when available. The receipt
+never includes the note body, tags, file path, or scope ID.
+
+Result paths when tracking is enabled:
+
+- **Handoff:** A local completed step returns `memory_written` with writes since
+  this step's opening fence. A timed-out request's persisted result includes
+  the same snapshot through `get_handoff_result`.
+- **Assign reply:** The supervisor who created the worker sees a server-generated
+  `[CAO memory receipt]` block on the existing reply. If that worker sends
+  another reply while the assign edge remains open and no prior reply is
+  pending, the next block covers only subsequent writes. A peer's
+  `expect_reply` edge gets no receipt.
+- **Auto-forward:** If the worker ends without replying, the existing
+  supervisor notice carries the same block. No extra notification is sent.
+- **Remote and elastic:** A bound cross-node receipt would need to prove that
+  events on another node belong to this exact worker step; CAO does not do
+  that yet. Remote-placed `assign` and `assign_elastic` report
+  `memory_receipt_error="memory_receipt_unavailable"` once at launch. If a local
+  worker's memory owner is remote, the supervisor's copy of the worker's reply
+  carries an unavailable block. Elastic `complete_assignment` returns
+  `success: true` with `error_kind: "memory_receipt_unavailable"` and still
+  delivers and releases the worker.
+- **Failures:** A reply sent while an earlier reply remains undelivered, or
+  after a delivery failure, carries an unavailable block. A local handoff with
+  a failed receipt read preserves its result and returns
+  `memory_receipt_error="memory_receipt_unavailable"`. A failed receipt insert
+  or index update after a durable note write records an unavailable marker when
+  the database permits it; later receipt reads then report unavailable instead
+  of an empty success. If the database rejects the marker too, `memory_store`
+  still reports the partial write, but a later receipt cannot prove the failure
+  occurred.
+
+CAO neutralizes lookalike delimiters, including Unicode formatting characters
+and selected Cyrillic and Greek lookalikes, in inbox messages and notices. Other
+Unicode lookalikes are not covered. The unavailable marker is enclosed in the
+same server block; a worker cannot close that block.
+No second message or mid-task notice is sent, and disabling the setting leaves
+the original result shape intact. This switch never grants `memory_store` to a
+worker whose tool allowlist excludes it.
+
+If a native note survives a failed metadata/receipt transaction,
+`memory_store` returns `success=false`,
+`error_kind="memory_receipt_partial_write"`, and `partial_write` repair
+details. If a vault note and its projection are saved but only receipt
+insertion fails, the same named outcome carries completed phases `vault` and
+`projection`, no repair command, and "the note is saved; do not retry".
+Neither case claims an empty successful receipt. Restore a superseded note
+with the existing `memory_restore` tool and its pinned `undo` hint.
+The `/internal/memory/store`, `/internal/memory/restore`, and `/lessons` routes
+retain source provenance but do not record a receipt event for an unverified
+client-supplied terminal ID.
+
 ## How It Works
 
 1. **Agent stores a memory** via `memory_store` MCP tool during a session

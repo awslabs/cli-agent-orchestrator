@@ -190,21 +190,29 @@ If the run cannot make a review, `review.json` is Blocked: `publishable` is
 a valid report in stage 1 or in the line review. The `review` job then fails at
 its check step, and nothing is posted.
 
-Each run posts its review as a new comment on the PR. The comment starts with a
-line that names the engine, the reviewers and the person who started the run,
-and says that the review is not an approval. Then it gives a link to the run,
-the result, the risk level with its reasons, and the stage 1 decision with the
-result of each seat for each stage 1 check. Then it gives each finding with its
-check, location, impact, evidence and suggested fix. In panel mode, each
-candidate also shows its votes and its decision. Then come the dropped
-findings, the status of each check of `REVIEW.md`, the coverage of each
-reviewer, and the agents with their models. When the review stopped at stage
-1, the comment gives only the result, the risk level, the stage 1 decision and
-the agents, and the risk level comes from the stage 1 reports. The checks
-section names the policy file and the start of its SHA-256. When the review
-stopped at stage 1, the stage 1 decision names them. A hidden marker at
-the end holds only validated values, such as the run
-ID and the result. A later run finds the earlier review comments by this marker
+Each run posts its review as a new comment on the PR. The comment is short.
+It gives the key text first and folds the rest. The comment has these parts:
+
+| Part | Content |
+| --- | --- |
+| First line | The engine, the reviewers and the person who started the run. It says that the review is not an approval. A link to the run follows. |
+| Result | The result, the counts and the risk level. Then the head, the mode and the risk reasons. Then the stage 1 decision in one line. |
+| Justification | Only when stage 1 does not find the PR justified, or a seat finds a check not met: the table of each seat and the reasons. |
+| Findings | Each finding with its location, check and confidence. Then one line each for the problem, the impact and the fix. The evidence, the other proposals and the adjudicator reason are folded. In panel mode, the votes are folded with them. |
+| Owner questions | Each candidate that needs a decision from the PR owner, in the same form as a finding. The question of the adjudicator is not folded. |
+| Rejected, duplicates, dropped | One line for each candidate. |
+| Coverage | The policy file and the start of its SHA-256, the checks that are not covered, and what each reviewer read. Each seat with no valid report, and the note of each check that a reviewer did not check. |
+| Unknowns | What each reviewer could not check. |
+| Review details | Folded: the agents and their models, the stage 1 notes, the notes of the checks that a reviewer checked, the files that a reviewer did not read in full, and the reviewer summaries. |
+
+When the review stopped at stage 1, the comment gives only the result, the
+risk level, the stage 1 decision and the folded details. The risk level then
+comes from the stage 1 reports, and the stage 1 decision names the policy.
+The agent profiles ask for about 80% ASD-STE100 Simplified Technical English
+and one or two short sentences in each text field. `review.json` keeps the full text.
+
+A hidden marker at the end holds only validated values, such as the run ID
+and the result. A later run finds the earlier review comments by this marker
 and by their author. It never edits or deletes them. Each run reviews the PR at
 another time, often at another head, and GitHub sends no notification for an
 edit. The workflow posts no inline comments.
@@ -576,8 +584,8 @@ profiles and the PR, and all three come from the dispatched ref.
   the seat used 19 to more than 30 minutes. These runs were before stage 1,
   which adds one step for each reviewer.
 - The review must fit one GitHub comment. The full text is used first, then a
-  compact text, then a cut text with a note. The cut is at the end of a line, so
-  it cannot split a code span. The `pr-review-result` artifact keeps
+  compact text without the folded parts, then a cut text with a note. The cut
+  is at the end of a line, so it cannot split a code span. The `pr-review-result` artifact keeps
   `review.json` with every finding and each stage 1 report for 7 days.
 - `publish` reads at most 5,000 comments of the PR to find the earlier review
   comment. If the PR has more, `publish` posts no comment.
