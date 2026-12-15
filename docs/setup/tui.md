@@ -17,7 +17,8 @@ controls, see the [TUI user guide](../tui.md).
 
 - A source install can omit the binary if Cargo is absent from `PATH`, the
   automatic build is disabled, or the Rust build fails.
-- An upgrade that builds from source can drop a previously working binary.
+- An upgrade that builds from source without a staged binary can drop a
+  previously working binary.
 
 Each step below ends with a check.
 
@@ -26,11 +27,10 @@ Each step below ends with a check.
 - Use macOS or Linux and a terminal with interactive input. This guide covers CAO
   installed with `uv tool`. If CAO uses a different installer, use its original
   install method and confirm it with the user before changing anything.
-- Have the exact source used for the current install, including the pinned commit
-  for a Git install, and the original install options. For a local checkout,
-  identify its commit and confirm the checkout is at that commit. The build can
-  stage `src/cli_agent_orchestrator/cao-tui` there. Before reinstalling, record
-  whether that file already exists.
+- Have the original install source and options. Step 1 finds the installed
+  commit for a Git install, including an install from `@main`. For a local
+  checkout, confirm its commit and record whether
+  `src/cli_agent_orchestrator/cao-tui` already exists there.
 - Use the server and account that the user intends to use. The TUI sends
   unauthenticated API requests. Use the regular CLI for an authenticated server.
   For first launch of CAO itself, see the [install guide](install.md).
@@ -70,18 +70,50 @@ Follow [Find the server's Python](snippets.md#find-the-servers-python) and
 [Check an add-on is in uv's receipt](snippets.md#check-an-add-on-is-in-uvs-receipt)
 to match the CLI to the environment and identify the original source and install
 options. Record the current version, original install command and any add-ons
-needed to restore the install. Before changing CAO, keep a copy of the original
-wheel if you have it, or confirm how to rebuild the original pinned source.
+needed to restore the install. Keep a copy of the original wheel if you have it.
 Follow the shared snippet's stop conditions for redacted sources and custom indexes.
+
+For a Git install, the receipt may show `?rev=main`. That records the
+requested ref. Use the verified interpreter from the shared check to read
+the installed commit from the distribution's VCS metadata. This command
+prints only a validated Git commit ID.
+
+```bash
+"$CAO_PY" - <<'PY'
+import json
+import re
+from importlib.metadata import PackageNotFoundError, distribution
+
+try:
+    metadata = json.loads(distribution("cli-agent-orchestrator").read_text("direct_url.json") or "{}")
+    vcs = metadata["vcs_info"]
+    commit = vcs["commit_id"]
+    if vcs["vcs"] != "git" or not re.fullmatch(r"[0-9a-fA-F]{40}|[0-9a-fA-F]{64}", commit):
+        raise ValueError
+except (KeyError, OSError, PackageNotFoundError, TypeError, ValueError):
+    raise SystemExit("Installed Git commit unavailable")
+print(commit)
+PY
+```
+
+Keep the repository URL and receipt local. For the source reinstall, take the
+original Git requirement and replace its ref with the full commit from the
+probe. For the standard CAO install, that gives
+`git+https://github.com/awslabs/cli-agent-orchestrator.git@<commit>`. Keep any
+extras and other install options. A reinstall with the commit writes a pinned
+receipt. Later runs of [`cao update`](../updating.md) retain that pin. Record the
+original moving ref for step 8 and tell the user about the pin before step 5.
 
 ```bash
 cao --version
 ```
 
 **What you should see** in the shared checks is the same resolved `cao` path
-twice and `uv tool venv: the receipt applies`. The version command prints
-`cao, version <version>`. If the source or install options are uncertain, stop
-before reinstalling.
+twice and `uv tool venv: the receipt applies`. For a Git install, expect one
+full hexadecimal commit ID from the metadata probe. If it prints
+`Installed Git commit unavailable`, or the source or install options are
+uncertain, stop before reinstalling. The version command prints
+`cao, version <version>`.
 
 ## 2. Probe this build
 
@@ -172,34 +204,55 @@ If the fallback command passes, step 5 adds Cargo's directory for the reinstall.
 ## 5. Reinstall CAO from the same source
 
 With the user's OK, keep the original extras and tool install options. For
-a Git install, `CAO_SOURCE` is the original Git URL with its original commit.
-For a local install, use the same checkout at the same commit. For a wheel
+a Git install, `CAO_SOURCE` is the requirement pinned in step 1.
+For a local install, use the confirmed source commit. For a wheel
 install, set `CAO_SOURCE` to the platform wheel from the same release and run
 `uv tool install --force --no-cache "$CAO_SOURCE"` with the original options,
-then run `cao tui --version`.
+then run the installed binary checks below.
 
 The [Hatch build hook](../../scripts/hatch_build_tui_tag.py) reads
-`CAO_TUI_AUTOBUILD` when a wheel has no staged binary. An unset value
-allows the automatic build when Cargo is on `PATH`. An explicitly false value
-skips it. The hook calls [the build script](../../scripts/build_tui.py), which
-runs Cargo and stages the binary for packaging. Use a fresh build so a cached
-wheel cannot hide the result. If Cargo is already usable in this shell, the
-same commands also work with its directory already on `PATH`.
+`CAO_TUI_AUTOBUILD` when a wheel has no staged binary and the build permits a
+platform wheel. An unset value allows the automatic build when Cargo is on
+`PATH`. An explicitly false value skips it. A false `CAO_TUI_PLATFORM_WHEEL`
+requests a pure wheel and bypasses the Cargo build. The hook packages an
+existing stage without invoking Cargo when the platform-wheel setting permits
+it. An explicit pure-wheel request conflicts with an existing stage.
+
+If the local checkout already has a staged binary and you need a rebuild, stop
+and confirm with the user that you should preserve that file and use a clean
+copy of the same commit. Keep that checkout available if it becomes the uv
+tool's recorded source.
+
+For a source install, use verbose uv output and keep it locally so you can
+inspect the hook's diagnostics. The [build script](../../scripts/build_tui.py)
+runs Cargo and stages the binary for packaging.
 
 ```bash
-CAO_SOURCE='<original source requirement from step 1>'
+CAO_SOURCE='<pinned Git requirement or confirmed local source>'
 (
   if ! command -v cargo >/dev/null; then
     export PATH="$HOME/.cargo/bin:$PATH"
   fi
   cargo --version &&
-    env -u CAO_TUI_AUTOBUILD uv tool install --force --no-cache "$CAO_SOURCE" &&
-    cao tui --version
+    env -u CAO_TUI_AUTOBUILD -u CAO_TUI_PLATFORM_WHEEL \
+    uv -v tool install --force --no-cache "$CAO_SOURCE"
 )
 ```
 
-If the missing-binary message returns, stop and inspect the build output before
-retrying. The hook prints this when it cannot find Cargo.
+A fresh source build should show
+`staged src/cli_agent_orchestrator/cao-tui (<bytes> bytes)` in the verbose
+output. For a Git requirement, uv builds in its own checkout, so use the
+staging line in the log. For a local checkout, also run this check with the
+absolute path to the checkout you built.
+
+```bash
+CAO_CHECKOUT='<absolute path to the checkout used in step 5>'
+test -x "$CAO_CHECKOUT/src/cli_agent_orchestrator/cao-tui"
+```
+
+A Cargo failure can still leave uv reporting a successful install. If the
+staging line is missing or the local check fails, stop and inspect the build
+output. The hook prints this when it cannot find Cargo.
 
 ```text
 cargo not found — building without the bundled TUI binary. Everything except `cao tui` works; install the Rust toolchain (https://rustup.rs) and reinstall to enable it.
@@ -219,8 +272,27 @@ The failure line contains the numeric exit code in place of `<code>`.
 build_tui.py build failed (exit <code>) — building without the bundled TUI binary. `cao tui` will report it is unavailable.
 ```
 
-**What you should see** is the Cargo version for a source install, a successful
-install, and then `cao-tui <version>` with exit 0.
+If the log has no build attempt and no staged binary, check whether
+`CAO_TUI_PLATFORM_WHEEL` forced a pure wheel in the build shell.
+
+For either source or wheel, check that the verified uv tool Python sees the
+packaged binary as executable, then run it.
+
+```bash
+"$CAO_PY" - <<'PY' && cao tui --version
+import os
+from importlib.resources import files
+
+binary = files("cli_agent_orchestrator").joinpath("cao-tui")
+if not binary.is_file() or not os.access(str(binary), os.X_OK):
+    raise SystemExit("Bundled cao-tui is missing or not executable")
+print("Bundled cao-tui is executable")
+PY
+```
+
+**What you should see** is the Cargo version and staging line for a fresh
+source build, followed by `Bundled cao-tui is executable` and then
+`cao-tui <version>` with exit 0. Stop if an expected check fails.
 
 ## 6. Check the running server
 
@@ -258,8 +330,9 @@ check the server indicator. Press `Left` to return to the command list, then
 name. Check that the status and backend match the step 6 health JSON.
 After `q`, the shell prompt returns and the command exits 0.
 
-After each upgrade, run the binary check again. A source build with no Cargo
-on `PATH` can replace a working bundled binary with a wheel lacking it.
+After each upgrade, run the binary check again. A source build with no staged
+binary and no Cargo on `PATH` can replace a working bundled binary with a wheel
+lacking it. A local checkout can carry forward an existing stage.
 
 ```bash
 cao tui --version
@@ -277,7 +350,25 @@ an original source install without the TUI, rebuild from the original clean
 source with Cargo absent from the install shell's `PATH`. For a local checkout,
 remove the staged `src/cli_agent_orchestrator/cao-tui` only if step 1 recorded
 that it was absent and this guide generated it. Use the original options from
-step 1. These commands show the basic case without extra options.
+step 1.
+
+For an original moving Git ref, use the saved commit to restore the exact
+build. If the user wants to resume tracking the ref, first check its current
+commit. For `@main`, run this with the original repository URL, omitting
+the `git+` prefix and revision suffix.
+
+```bash
+git ls-remote --exit-code '<original repository URL>' refs/heads/main
+```
+
+Expect the full commit ID and `refs/heads/main`. If the ref still points to
+the original commit, you can use the original requirement to resume tracking it.
+If the ref has advanced, the pinned requirement restores the old build. Get the
+user's OK to install the newer commit if they want to resume tracking the moving
+ref. After reinstalling from a Git ref, repeat the metadata probe from step 1
+to verify which commit uv installed.
+
+These commands show the basic case without extra options.
 
 ```bash
 CAO_SOURCE='<original wheel or clean source requirement from step 1>'
