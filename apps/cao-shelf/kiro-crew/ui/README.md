@@ -17,7 +17,7 @@ or later; on Node 20 it refuses and asks for a newer Node.
 | Lint (`eslint.config.js`: no `dangerouslySetInnerHTML`, no inline `style` or `target` on DOM elements) | `npm run lint` |
 | Component tests | `npm test -- --run` (one file: `npm test -- --run useShelf`, `dialogs`, `a11y`) |
 | Component tests with the coverage floors in `vitest.config.ts` | `npm run test:coverage` |
-| Regenerate `src/types.ts` from `../../shelf-core/schemas/*.json` | `npm run gen:types` (`test/types.test.ts` fails on drift) |
+| Regenerate `src/types.ts` from `../../shelf-core/schemas/*.json` (every response body has a schema; no hand-typed shapes in `src/api.ts`) | `npm run gen:types` (`test/types.test.ts` fails on drift) |
 | Build the committed bundle `bundle/index.mjs` | `npm run build` |
 | Bundle guards (no HTML sinks, no direct fetch, no status "running", under 120 KB) | `npm run check:bundle` |
 | All the page's checks | `npm run check` |
