@@ -10,11 +10,12 @@ from cli_agent_orchestrator.utils.sqlite_connection import closing_transaction
 
 
 @pytest.fixture
-def store(tmp_path):
+def store(tmp_path, monkeypatch):
     from cli_agent_orchestrator.services.backlog import migration, refresh
 
     database = tmp_path / "backlog.sqlite3"
     migration.migrate(database)
+    monkeypatch.setattr(refresh, "_mirror_enabled", lambda: False)
     engine = refresh.RefreshCoordinator(database)
     engine.register("demo", str(tmp_path))
     return database, engine
