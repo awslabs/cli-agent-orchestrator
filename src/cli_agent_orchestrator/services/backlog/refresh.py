@@ -9,6 +9,7 @@ from pathlib import Path
 from threading import Lock
 from typing import Any
 from uuid import uuid4
+from weakref import WeakValueDictionary
 
 from cli_agent_orchestrator.services.settings_service import get_event_settings
 
@@ -20,6 +21,7 @@ logger = logging.getLogger(__name__)
 REFRESH_SECONDS = 300
 DEBOUNCE_SECONDS = 2
 HEARTBEAT_MS = 3_600_000
+REFRESH_WAIT_SECONDS = 5.0
 
 
 class RefreshConflict(Exception):
@@ -74,7 +76,8 @@ class RefreshCoordinator:
     def __init__(self, database: Path):
         self.database = database
         self.server_instance_id = str(uuid4())
-        self._locks: dict[str, Lock] = {}
+        self._locks: WeakValueDictionary[str, Lock] = WeakValueDictionary()
+        self._locks_guard = Lock()
 
     def register(
         self, slug: str, root: str, actor: Principal = LOCAL_OPERATOR
@@ -201,16 +204,25 @@ class RefreshCoordinator:
                    refresh_id=?, computed_at=?, duration_ms=?, heartbeat_at=? WHERE slug=?""",
                 (refresh_id, now, duration, now if material or heartbeat else last, slug),
             )
-            return {
-                "refresh_id": refresh_id,
-                "computed_at": now,
-                "duration_ms": duration,
-                "server_instance_id": self.server_instance_id,
-            }
+        if any(outcome.reason == "invalid_intent" for outcome in plan.outcomes):
+            logger.warning("Backlog request rejected: invalid_intent")
+        return {
+            "refresh_id": refresh_id,
+            "computed_at": now,
+            "duration_ms": duration,
+            "server_instance_id": self.server_instance_id,
+        }
 
-    def refresh(self, slug: str, *, retries: int = 1) -> dict:
-        lock = self._locks.setdefault(slug, Lock())
-        if not lock.acquire(blocking=False):
+    def refresh(self, slug: str, *, retries: int = 1, wait: bool = True) -> dict:
+        with connect(self.database) as connection:
+            store.workplace(connection, slug)
+        # A running or waiting caller holds a strong reference. Idle workplaces use no lock entries.
+        with self._locks_guard:
+            lock = self._locks.get(slug)
+            if lock is None:
+                lock = Lock()
+                self._locks[slug] = lock
+        if not lock.acquire(timeout=REFRESH_WAIT_SECONDS if wait else 0):
             raise RefreshConflict
         try:
             for attempt in range(retries + 1):
@@ -240,7 +252,7 @@ class RefreshCoordinator:
         receipts = []
         for slug in workplaces:
             try:
-                receipts.append(self.refresh(slug, retries=0))
+                receipts.append(self.refresh(slug, retries=0, wait=False))
             except RefreshConflict:
                 continue
             except Exception as exc:

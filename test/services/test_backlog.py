@@ -337,3 +337,118 @@ def test_ready_episode_grace_across_source_outage(store, monkeypatch, outage_ms,
         assert during_outage["ready_since"] is None
         assert recovered["episode_id"] and recovered["episode_id"] != initial["episode_id"]
         assert recovered["ready_since"] == clock[0]
+
+
+def test_manual_refresh_waits_for_an_in_flight_pass(store, monkeypatch):
+    from cli_agent_orchestrator.services.backlog import facts
+
+    _, engine = store
+    seed(engine)
+    reading, release, waiter_started = Event(), Event(), Event()
+    original = facts.read_artifact
+
+    def delayed(*args, **kwargs):
+        reading.set()
+        assert release.wait(5)
+        return original(*args, **kwargs)
+
+    def wait_for_pass():
+        waiter_started.set()
+        return engine.refresh("demo")
+
+    monkeypatch.setattr(facts, "read_artifact", delayed)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        first = pool.submit(engine.refresh, "demo")
+        try:
+            assert reading.wait(5)
+            second = pool.submit(wait_for_pass)
+            assert waiter_started.wait(5)
+            with pytest.raises(TimeoutError):
+                second.result(timeout=0.1)
+        finally:
+            release.set()
+        assert first.result(timeout=5)["refresh_id"] != second.result(timeout=5)["refresh_id"]
+    assert not engine._locks
+
+
+def test_refresh_does_not_allocate_locks_for_missing_workplaces(store):
+    from cli_agent_orchestrator.services.backlog.store import NotFound
+
+    _, engine = store
+    for slug in ("missing-one", "missing-two"):
+        with pytest.raises(NotFound):
+            engine.refresh(slug)
+    assert not engine._locks
+
+
+@pytest.mark.parametrize(
+    "malformed",
+    ['{"ask":"private test prose"', '["private test prose"]', '{"kind":"not-supported"}'],
+)
+def test_malformed_pending_intent_is_rejected_without_stalling(store, caplog, malformed):
+    database, engine = store
+    poison = enqueue(engine, "add", "poison-request", key="poison", title="Poisoned item")
+    seed(engine)
+    with closing_transaction(sqlite3.connect(database)) as connection:
+        connection.execute(
+            "UPDATE backlog_requests SET intent=? WHERE request_id=?",
+            (malformed, poison["request_id"]),
+        )
+    engine.refresh("demo")
+    rejected = engine.request("demo", poison["request_id"])
+    assert (rejected["status"], rejected["reason"]) == ("rejected", "invalid_intent")
+    assert [item["key"] for item in engine.list_items("demo")["items"]] == ["one"]
+    engine.refresh("demo")
+    assert caplog.text.count("Backlog request rejected: invalid_intent") == 1
+    assert "private test prose" not in caplog.text
+    with closing_transaction(sqlite3.connect(database)) as connection:
+        assert "private test prose" not in str(
+            connection.execute("SELECT payload FROM backlog_history").fetchall()
+        )
+
+
+def test_removing_a_hold_before_source_recovery_does_not_restore_the_prior_episode(
+    store, monkeypatch
+):
+    from cli_agent_orchestrator.services.backlog import refresh
+
+    _, engine = store
+    clock = [1_000_000]
+    monkeypatch.setattr(refresh, "now_ms", lambda: clock[0])
+    enqueue(
+        engine,
+        "add",
+        key="one",
+        title="One",
+        source_key="feed",
+        check={"kind": "artifact_present@1", "path": "artifact"},
+    )
+    enqueue(engine, "approve", key="one")
+
+    def observe(generation, health):
+        enqueue(
+            engine,
+            "observe_source",
+            f"generation-{generation}",
+            source_key="feed",
+            source_generation=generation,
+            source_health=health,
+        )
+        engine.refresh("demo")
+        return engine.list_items("demo")["items"][0]
+
+    initial = observe(1, "healthy")
+    clock[0] += 1
+    assert observe(2, "degraded")["episode_id"] == initial["episode_id"]
+
+    hold = enqueue(engine, "hold", key="one", who="user", on="none", ask="Review")
+    engine.refresh("demo")
+    assert engine.list_items("demo")["items"][0]["episode_id"] is None
+    enqueue(engine, "release", key="one", hold_id=hold["request_id"])
+    engine.refresh("demo")
+
+    clock[0] += 1
+    recovered = observe(3, "healthy")
+    assert recovered["state"] == "ready"
+    assert recovered["episode_id"] and recovered["episode_id"] != initial["episode_id"]
+    assert recovered["ready_since"] == clock[0]

@@ -171,7 +171,7 @@ def _save_outcome(
     record(
         "request_" + status,
         request_id=request.request_id,
-        request_kind=intent.kind,
+        request_kind=intent.kind if intent is not None else "invalid",
         outcome=status,
         **({"reason": outcome.reason} if outcome.reason is not None else {}),
     )

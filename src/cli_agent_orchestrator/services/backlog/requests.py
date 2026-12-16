@@ -128,8 +128,15 @@ def pending(connection: sqlite3.Connection, workplace: str) -> list[Pending]:
            ) ORDER BY r.sequence""",
         (workplace,),
     ):
-        data = json.loads(row["intent"])
-        intent = Accept.model_validate(data) if data.get("kind") == "accept" else parse_intent(data)
+        intent: Intent | None
+        try:
+            data = json.loads(row["intent"])
+            if isinstance(data, dict) and data.get("kind") == "accept":
+                intent = Accept.model_validate(data)
+            else:
+                intent = parse_intent(data)
+        except (ValueError, TypeError, RecursionError):
+            intent = None
         result.append(
             Pending(
                 row["request_id"],
@@ -227,6 +234,8 @@ def _creates_cycle(dependencies: dict[str, set[str]], item_id: str, target_id: s
 def _apply(plan: Plan, request: Pending, now: int) -> Applied:
     snapshot = plan.snapshot
     intent = request.intent
+    if intent is None:
+        return Applied(request, reason="invalid_intent")
     if isinstance(intent, Add):
         current = snapshot.items.get(intent.key)
         if current is not None:

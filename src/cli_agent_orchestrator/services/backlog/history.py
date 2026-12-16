@@ -45,6 +45,11 @@ class BacklogEvent(EventPayload):
     counts: Annotated[dict[State, Counter], Field(max_length=6)] | None = None
 
 
+# Python serializes module imports before refresh and request threads can record.
+if "backlog" not in EXTENSION_KINDS:
+    register_namespace("backlog", BacklogEvent)
+
+
 FIELDS = {
     "workplace_registered": set(),
     "item_created": {"item_version"},
@@ -84,8 +89,6 @@ def record(
         (event_id, workplace, item_id, kind, actor.identity, actor.trust, now, json.dumps(payload)),
     )
     if mirror:
-        if "backlog" not in EXTENSION_KINDS:
-            register_namespace("backlog", BacklogEvent)
         event_store.append_transactional(
             kind,
             conn=connection,

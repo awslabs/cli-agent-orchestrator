@@ -26,6 +26,7 @@ Rule = Literal[
 Result = Literal["pass", "fail", "unknown"]
 Health = Literal["healthy", "degraded"]
 Reason = Literal[
+    "invalid_intent",
     "item_exists",
     "unknown_item",
     "item_final",
@@ -313,7 +314,7 @@ class Projection:
 @dataclass(frozen=True)
 class Pending:
     request_id: str
-    intent: Intent
+    intent: Intent | None
     principal: Principal
     received_at: int
 
