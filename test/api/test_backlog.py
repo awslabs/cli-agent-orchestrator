@@ -235,6 +235,11 @@ def test_idempotency_ready_episode_and_health_survive_restart(isolated, tmp_path
         assert suspended["state"] == "unknown"
         assert suspended["episode_id"] == first["episode_id"]
         assert suspended["ready_since"] == first["ready_since"]
+    configure(settings, backlog=False)
+    with client() as api:
+        assert api.get("/backlog/status").status_code == 404
+        assert api.get(f"{WORKPLACE}/items").status_code == 404
+    configure(settings)
     with client() as api:
         repeated = add(api, "one", request_key="one-add", source_key="snapshot")
         assert repeated["request_id"] == receipt["request_id"]

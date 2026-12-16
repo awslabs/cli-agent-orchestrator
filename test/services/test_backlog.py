@@ -263,3 +263,19 @@ def test_an_expired_return_does_not_bypass_dependency_hold_or_degraded_source(
     engine.refresh("demo")
     assert engine.show("demo", item_id)["rule"] == "eligible"
     assert engine.show("demo", item_id)["recheck_hold_id"]
+
+
+def test_incompatible_partial_schema_is_preserved(tmp_path):
+    from cli_agent_orchestrator.services.backlog import migration
+
+    database = tmp_path / "partial.sqlite3"
+    with closing_transaction(sqlite3.connect(database)) as connection:
+        connection.execute("CREATE TABLE backlog_workplaces (slug TEXT PRIMARY KEY)")
+        connection.execute("INSERT INTO backlog_workplaces VALUES ('demo')")
+    with pytest.raises(sqlite3.DatabaseError, match="incompatible backlog schema"):
+        migration.migrate(database)
+    with closing_transaction(sqlite3.connect(database)) as connection:
+        assert connection.execute("SELECT * FROM backlog_workplaces").fetchall() == [("demo",)]
+        assert connection.execute(
+            "SELECT name FROM sqlite_master WHERE name GLOB 'backlog_*'"
+        ).fetchall() == [("backlog_workplaces",)]
