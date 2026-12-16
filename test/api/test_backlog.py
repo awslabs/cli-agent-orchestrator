@@ -3,7 +3,7 @@
 import json
 import sqlite3
 import time
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import click
 import pytest
@@ -17,6 +17,7 @@ from cli_agent_orchestrator.services import event_store, settings_service
 from cli_agent_orchestrator.utils.sqlite_connection import closing_transaction
 
 WORKPLACE = "/backlog/workplaces/demo"
+MISSING_ITEM_ID = UUID(int=0)
 ARTIFACT = {"kind": "artifact_present@1", "path": "artifact"}
 PERSON = {"kind": "person_accepted@1", "who": "local-operator", "ask": "Review the artifact"}
 
@@ -325,17 +326,17 @@ def test_acceptance_is_hash_bound_and_events_exclude_prose(isolated, tmp_path, c
         ("GET", "/backlog/status", "read", True),
         ("GET", WORKPLACE, "read", True),
         ("GET", f"{WORKPLACE}/items", "read", True),
-        ("GET", f"{WORKPLACE}/items/{uuid4()}", "read", True),
-        ("GET", f"{WORKPLACE}/items/{uuid4()}/history", "read", True),
+        ("GET", f"{WORKPLACE}/items/{MISSING_ITEM_ID}", "read", True),
+        ("GET", f"{WORKPLACE}/items/{MISSING_ITEM_ID}/history", "read", True),
         ("GET", f"{WORKPLACE}/requests/{'a' * 64}", "read", True),
         ("POST", "/backlog/workplaces", "read", False),
         ("POST", f"{WORKPLACE}/requests", "read", False),
-        ("POST", f"{WORKPLACE}/items/{uuid4()}/accept", "read", False),
+        ("POST", f"{WORKPLACE}/items/{MISSING_ITEM_ID}/accept", "read", False),
         ("POST", f"{WORKPLACE}/refresh", "read", False),
         ("POST", f"{WORKPLACE}/requests", "write", True),
         ("POST", f"{WORKPLACE}/refresh", "write", True),
         ("POST", "/backlog/workplaces", "admin", False),
-        ("POST", f"{WORKPLACE}/items/{uuid4()}/accept", "admin", False),
+        ("POST", f"{WORKPLACE}/items/{MISSING_ITEM_ID}/accept", "admin", False),
     ],
 )
 def test_auth_scope_matrix(isolated, monkeypatch, method, path, scope, allowed):
