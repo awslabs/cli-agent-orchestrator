@@ -8,6 +8,9 @@ from typing import Iterator, Literal
 
 from cli_agent_orchestrator.utils.sqlite_connection import closing_transaction
 
+# Match the event journal's 2,500 ms busy budget on the shared database.
+DB_BUSY_TIMEOUT_SECONDS = 2.5
+
 DDL = (
     """CREATE TABLE IF NOT EXISTS backlog_workplaces (
         slug TEXT PRIMARY KEY, root TEXT NOT NULL, root_device INTEGER NOT NULL,
@@ -106,7 +109,9 @@ DDL = (
 def connect(
     database: Path, transaction: Literal["read", "write"] | None = None
 ) -> Iterator[sqlite3.Connection]:
-    with closing_transaction(sqlite3.connect(database, timeout=2.5)) as connection:
+    with closing_transaction(
+        sqlite3.connect(database, timeout=DB_BUSY_TIMEOUT_SECONDS)
+    ) as connection:
         connection.row_factory = sqlite3.Row
         connection.execute("PRAGMA foreign_keys = ON")
         if transaction is not None:

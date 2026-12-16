@@ -14,6 +14,9 @@ from cli_agent_orchestrator.constants import API_BASE_URL
 from cli_agent_orchestrator.services.backlog.models import DIGEST_ADAPTER, SLUG_ADAPTER
 from cli_agent_orchestrator.utils import api_http
 
+# Client wait budget for a local call. Request receipts can be retried by idempotency key.
+REQUEST_TIMEOUT_SECONDS = 30
+
 workplace_option = click.option("--workplace", required=True, metavar="SLUG")
 json_option = click.option("--json", "as_json", is_flag=True, help="Print JSON.")
 accept_states = click.Choice(["waiting", "unknown", "queued", "ready", "done", "cancelled"])
@@ -69,7 +72,7 @@ def _call(method, path, **kwargs):
     try:
         response = client(
             API_BASE_URL.rstrip("/") + "/backlog" + path,
-            timeout=30,
+            timeout=REQUEST_TIMEOUT_SECONDS,
             allow_redirects=False,
             **kwargs,
         )

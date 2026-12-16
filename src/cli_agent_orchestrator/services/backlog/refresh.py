@@ -50,7 +50,7 @@ class RefreshFence:
     items: dict[str, tuple[int, str | None]]
 
     @classmethod
-    def capture(cls, snapshot: Snapshot) -> "RefreshFence":
+    def from_snapshot(cls, snapshot: Snapshot) -> "RefreshFence":
         return cls(
             snapshot.workplace.input_revision,
             {item.item_id: (item.version, item.check_hash) for item in snapshot.items.values()},
@@ -165,7 +165,7 @@ class RefreshCoordinator:
         refresh_id = str(uuid4())
         with connect(self.database, "read") as connection:
             snapshot = store.snapshot(connection, slug)
-        fence = RefreshFence.capture(snapshot)
+        fence = RefreshFence.from_snapshot(snapshot)
         sampled = now_ms()
         plan = requests.plan_requests(snapshot, sampled)
         observations = projector.prepare_facts(plan, sampled)
