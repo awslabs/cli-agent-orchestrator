@@ -71,11 +71,11 @@ passing environment variables. Use its current documentation.
 1. Back up the settings and record the original setup.
 2. Identify the running build and establish the API baseline.
 3. Set and verify the MCP Apps state.
-4. Use packaged bundles or hand the source build to the user.
-5. Have the user configure host authentication if needed.
+4. Check or build the frontend bundles.
+5. The user sets the host credential if auth is enabled.
 6. Register both stdio servers with the host.
 7. Restart the server and check the MCP Apps stream and CORS.
-8. Install the AG-UI extra if needed and verify its receipt.
+8. Install the AG-UI extra if needed.
 9. Smoke test AG-UI and hand the host checks to the user.
 10. Undo, if needed.
 
@@ -222,16 +222,22 @@ directory and run the same read-only check. Step 6 uses
 `CAO_MCP_APPS_STATIC_DIR` when the host needs bundles from the checkout.
 
 ```bash
-for view in dashboard agent event-stream graph; do
-  test -s "$CAO_APPS_ARTIFACTS/$view.html" || exit 1
-  printf '%s.html\n' "$view"
-done
+(
+  for view in dashboard agent event-stream graph; do
+    if ! test -s "$CAO_APPS_ARTIFACTS/$view.html"; then
+      printf '%s.html is missing or empty\n' "$view" >&2
+      exit 1
+    fi
+    printf '%s.html\n' "$view"
+  done
+)
 ```
 
 **What you should see** is exit 0 and four lines in order: `dashboard.html`,
 `agent.html`, `event-stream.html`, `graph.html`. When a source build is
 needed, keep it pending until the user confirms this result. If the files
-are unavailable, leave the host checks pending and continue the HTTP checks.
+are unavailable, the check names the first missing or empty file and returns
+exit 1. Leave the host checks pending and continue the HTTP checks.
 
 ## 5. The user sets the host credential if auth is enabled
 
