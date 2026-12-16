@@ -279,3 +279,61 @@ def test_incompatible_partial_schema_is_preserved(tmp_path):
         assert connection.execute(
             "SELECT name FROM sqlite_master WHERE name GLOB 'backlog_*'"
         ).fetchall() == [("backlog_workplaces",)]
+
+
+@pytest.mark.parametrize(
+    "outage_ms,keeps_episode", [(599_999, True), (600_001, False)], ids=["short", "long"]
+)
+def test_ready_episode_grace_across_source_outage(store, monkeypatch, outage_ms, keeps_episode):
+    from cli_agent_orchestrator.services.backlog import refresh
+
+    _, engine = store
+    clock = [1_000_000]
+    monkeypatch.setattr(refresh, "now_ms", lambda: clock[0])
+    enqueue(
+        engine,
+        "add",
+        key="one",
+        title="One",
+        source_key="snapshot",
+        check={"kind": "artifact_present@1", "path": "artifact"},
+    )
+    enqueue(engine, "approve", key="one")
+
+    def observe(generation, health):
+        enqueue(
+            engine,
+            "observe_source",
+            f"snapshot-{generation}",
+            source_key="snapshot",
+            source_generation=generation,
+            source_health=health,
+        )
+        engine.refresh("demo")
+        return engine.list_items("demo")["items"][0]
+
+    initial = observe(1, "healthy")
+    assert initial["state"] == "ready"
+    assert initial["ready_since"] == clock[0]
+    assert initial["episode_id"]
+
+    clock[0] += 1
+    suspended = observe(2, "degraded")
+    assert suspended["state"] == "unknown"
+    assert suspended["ready_since"] == initial["ready_since"]
+    assert suspended["episode_id"] == initial["episode_id"]
+
+    clock[0] += outage_ms
+    engine.refresh("demo")
+    during_outage = engine.list_items("demo")["items"][0]
+    assert during_outage["state"] == "unknown"
+    recovered = observe(3, "healthy")
+    assert recovered["state"] == "ready"
+    if keeps_episode:
+        assert during_outage["episode_id"] == recovered["episode_id"] == initial["episode_id"]
+        assert recovered["ready_since"] == initial["ready_since"]
+    else:
+        assert during_outage["episode_id"] is None
+        assert during_outage["ready_since"] is None
+        assert recovered["episode_id"] and recovered["episode_id"] != initial["episode_id"]
+        assert recovered["ready_since"] == clock[0]

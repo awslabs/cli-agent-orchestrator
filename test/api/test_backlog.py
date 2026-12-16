@@ -165,10 +165,8 @@ def test_dependency_chain_and_rejections_are_resolved_in_one_refresh(isolated, t
             approval(api, key)
         submit(api, "depend", key="two", dependency_key="one")
         submit(api, "depend", key="three", dependency_key="two")
-        cycle = submit(api, "depend", key="one", dependency_key="three")
         unknown_key = submit(api, "depend", key="one", dependency_key="absent")
         refresh(api)
-        assert status(api, cycle)["reason"] == "dependency_cycle"
         assert status(api, unknown_key)["reason"] == "unknown_dependency"
         assert show(api, "three")["state"] == "queued"
         (tmp_path / "one").write_text("one")
@@ -512,3 +510,47 @@ def test_shared_bearer_grants_local_advisory_approval_but_denies_forwarding(
         assert acceptance.status_code == 202
         assert api.post(f"{WORKPLACE}/refresh", headers=credential).status_code == 200
         assert api.get(f"{WORKPLACE}/items/{item_id}", headers=credential).json()["state"] == "done"
+
+
+@pytest.mark.parametrize(
+    "prerequisites", [(), ("two",), ("two", "three")], ids=["self", "direct", "indirect"]
+)
+def test_dependency_cycle_is_refused(isolated, tmp_path, prerequisites):
+    _, settings = isolated
+    configure(settings)
+    chain = ("one", *prerequisites)
+    with client() as api:
+        register(api, tmp_path)
+        for key in chain:
+            add(api, key)
+            approval(api, key)
+        edges = [
+            submit(api, "depend", key=prior, dependency_key=following)
+            for prior, following in zip(chain, chain[1:])
+        ]
+        cycle = submit(api, "depend", key=chain[-1], dependency_key=chain[0])
+        refresh(api)
+        for edge in edges:
+            assert status(api, edge)["status"] == "applied"
+        rejected = status(api, cycle)
+        assert (rejected["status"], rejected["reason"]) == ("rejected", "dependency_cycle")
+        assert show(api, chain[-1])["state"] == "ready"
+
+
+def test_checked_completion_precedes_dependency_and_hold(isolated, tmp_path):
+    _, settings = isolated
+    configure(settings)
+    with client() as api:
+        register(api, tmp_path)
+        add(api, "prerequisite", check={"kind": "artifact_present@1", "path": "prerequisite"})
+        add(api, "held")
+        for key in ("prerequisite", "held"):
+            approval(api, key)
+        submit(api, "depend", key="held", dependency_key="prerequisite")
+        submit(api, "hold", key="held", who="user", on="none", ask="Wait for acceptance")
+        refresh(api)
+        assert show(api, "held")["rule"] == "dependency_pending"
+        (tmp_path / "artifact").write_text("checked evidence")
+        refresh(api)
+        assert show(api, "prerequisite")["state"] == "ready"
+        assert show(api, "held")["state"] == "done"
