@@ -49,8 +49,7 @@ run one agent and pass its result to the runner.
    Report variable names only. Keep credentials out of prompts and logs.
 4. Ask one question at a time. Use the exact provider, profile and session names.
 
-> **User step.** Hand this step to the user and wait for them to confirm the
-> result. A local smoke test leaves the hosted run pending.
+> **User step.** Marks a step you hand to the user. Wait for them to say it's done.
 
 ## The steps at a glance
 
@@ -109,7 +108,7 @@ session list lists `--json`, and shutdown lists `--session`. The server lists
 
 With the user's OK, start CAO in the private shell. Put the fixture on `PATH`
 first so its tmux panes can find it. The readiness loop follows the
-[example's revised Actions snippet](#6-the-user-publishes-and-runs-the-mock-workflow).
+[mock workflow in step 6](#6-the-user-publishes-and-runs-the-mock-workflow).
 
 ```bash
 export PATH="$PWD/test/providers/fixtures/bin:$PATH"
@@ -123,8 +122,10 @@ stop_ci_server() {
   if ci_server_running || jobs -ps | grep -Fxq "$server_pid"; then
     kill -TERM "$server_pid" 2>/dev/null || true
     kill -CONT "$server_pid" 2>/dev/null || true
+    while kill -0 "$server_pid" 2>/dev/null; do
+      sleep 1
+    done
   fi
-  wait -f "$server_pid" 2>/dev/null || true
 }
 trap stop_ci_server EXIT
 for attempt in {1..30}; do
@@ -265,11 +266,10 @@ The mock workflow below uses no secret.
 > process. Once it is on the default branch, open **Actions → CAO headless CI
 > → Run workflow**.
 
-The revision of the
+The
 [example's GitHub Actions snippet](../../examples/basics/headless-ci/README.md#use-in-github-actions)
-in commit `eb2a1ec8c9024685312197f36df94276673e5b44` installs tmux if it is
-missing and checks `/health` up to 30 times before installing the profile.
-That revision calls out installing the provider CLI on `PATH` and configuring
+installs tmux if missing and checks `/health` up to 30 times before installing
+the profile. The README covers adding the provider CLI to `PATH` and configuring
 non-interactive authentication for the default Kiro profile.
 This workflow uses the repository's mock fixture on `PATH`.
 
@@ -296,6 +296,7 @@ jobs:
       - name: Run credential-free smoke test
         shell: bash
         env:
+          CAO_TUI_AUTOBUILD: 0
           CAO_CI_TIMEOUT: 20
           CAO_CI_POLL_INTERVAL: 1
         run: |
@@ -373,18 +374,27 @@ undo_ci() {
   fi
   trap - EXIT
   echo "private CAO server and tmux stopped"
+
+  if [[ ${ci_dir:-} != /tmp/cao-ci.* || ${ci_dir%/*} != /tmp ||
+        ! -d "$ci_dir" || -L "$ci_dir" ]]; then
+    echo "refusing to remove a path outside the private setup directory" >&2
+    return 1
+  fi
+  rm -r -- "$ci_dir" || return 1
+  [[ ! -e "$ci_dir" && ! -L "$ci_dir" ]] || return 1
+  echo "private setup directory removed"
 }
 undo_ci
 ```
 
-Then dispose of the directory made in step 1 with the user's OK. This
-removes the dedicated HOME, CAO home, mock profile and context. The user
-removes only the workflow file or repository secret recorded as created
-in steps 5 and 6. Use the repository's normal review process for the file
-and the same GitHub settings page for the secret.
+Undo removes the dedicated HOME, CAO home, mock profile and context from
+step 1. The user removes only the workflow file or repository secret recorded
+as created in steps 5 and 6. Use the repository's normal review process for
+the file and the same GitHub settings page for the secret.
 
-**What you should see:** `private CAO server and tmux stopped`. A repeat
-health request to the step 2 URL returns nonzero. If the user removed the
+**What you should see:** `private CAO server and tmux stopped` and
+`private setup directory removed`. A repeat health request to the step 2 URL
+returns nonzero. If the user removed the
 workflow recorded in step 6, verify that `.github/workflows/cao-headless-ci.yml`
 is absent on the default branch. If the user removed the secret recorded in
 step 5, verify that its name is absent from the repository's secret list.
