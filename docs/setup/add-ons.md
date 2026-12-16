@@ -456,15 +456,23 @@ The old server keeps running until restarted. Repeat the receipt and discovery
 checks in steps 3 and 5, and [Reconnect your MCP connection](snippets.md#reconnect-your-mcp-connection).
 Expect `recorded` for each selected add-on, `Loaded CAO plugin: discord` in
 the new startup log, and `load_skill` in the reconnected CAO MCP tool list
-when the profile exposes it. Run the import check if you selected `agui`,
-and check the agent-plugin list in either case.
+when the profile exposes it.
+
+Only if you selected `agui`, run the import check and expect `agui import OK`.
 
 ```bash
 "$CAO_PY" -c 'import ag_ui; print("agui import OK")'
+```
+
+Repeat [Confirm the plugin store](#confirm-the-plugin-store) in the shell where
+you run the agent-plugin list check.
+
+```bash
+export CAO_AGENT_PLUGINS_ENABLED=1
 cao plugin list --json
 ```
 
-Expect `agui import OK`, the same agent-plugin skill in the list, HTTP 200
+Expect the same agent-plugin skill in the list, HTTP 200
 from `GET /plugins`, and `add-ons-rehearsal available` from step 6.
 Repeat the synthetic message check if the destination is approved.
 
@@ -519,9 +527,20 @@ Before removing it, repeat [Confirm the plugin store](#confirm-the-plugin-store)
 in the removal shell. Proceed only on `CAO homes match` and verify through
 the same server's API.
 
+Removal can list live sessions that reference the plugin's skills and ask
+`Remove it anyway? [y/N]:`. Have the user answer the prompt. In a
+non-interactive shell, the agent can pass `--yes` only after the user approves
+removal despite those live sessions. If removal aborts, the CLI prints
+`Aborted!` and the plugin stays installed.
+
 ```bash
 export CAO_AGENT_PLUGINS_ENABLED=1
 cao plugin remove add-ons-rehearsal
+```
+
+After successful removal, check the plugin list.
+
+```bash
 cao plugin list --json
 ```
 
