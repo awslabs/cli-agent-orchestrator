@@ -22,8 +22,8 @@ Use the [MCP Apps](../mcp-apps.md), [control planes](../control-planes.md) and
   without SEP-1865 UI support can return tool JSON without rendering the view.
 - `uvx` pointed at Git `main` may run a newer operations client than your API server.
 - Both the default AG-UI ambient stream and the run plane need the `agui`
-  extra in the server's Python. The flag alone can leave the ambient stream
-  returning HTTP 500 and the run plane returning HTTP 501.
+  extra in the server's Python. When enabled without the extra, both return
+  HTTP 501 with an install hint.
 - A browser can reject a successful HTTP response if the origin's scheme,
   host or port differs from the allowlist.
 
@@ -117,11 +117,9 @@ health_status=$(curl -sS --max-time 5 -o /dev/null -w '%{http_code}' "$BASE/heal
 ```
 
 Stop here if the health check fails. Run the POST in [step 8](#8-install-the-ag-ui-extra-if-needed)
-to record the run-plane baseline. On an enabled server, use this POST before
-any default ambient GET. Without the SDK, the default ambient GET gives HTTP
-500 and the run plane gives HTTP 501 with an install hint. Record the result
-and keep the original enablement settings for Undo. Leave the ambient GET
-until step 9 on an enabled installation.
+to record the run-plane baseline. On an enabled server, use this POST to check
+for the SDK before opening the default ambient stream in step 9. Record the
+result and keep the original enablement settings for Undo.
 
 When both surfaces are off, the POST returns `{"detail":"AG-UI surface disabled"}`
 with HTTP 404. Confirm both disabled routes on trusted loopback with auth off:
@@ -382,11 +380,11 @@ reconnects in step 9. On the AG-UI-only path, skip the MCP host checks.
 
 ## 8. Install the AG-UI extra if needed
 
-Run this POST before the default ambient GET. The run plane reports HTTP 501
-with an install hint when the SDK is missing. The default ambient GET instead
-returns HTTP 500 on that build. Use the following read-only input. The empty
-message list and absence of `resume` let the run plane return a snapshot
-without launching a provider or answering an approval.
+Run this POST to verify the server has the SDK before opening the default
+ambient stream. When the SDK is missing, both the run plane and the default
+ambient GET return HTTP 501 with the same install hint. Use the following
+read-only input. The empty message list and absence of `resume` let the run
+plane return a snapshot without launching a provider or answering an approval.
 
 ```bash
 RUN_BODY='{"threadId":"setup-smoke","runId":"setup-smoke-1","messages":[]}'
@@ -501,8 +499,7 @@ responses. If the extra started absent on an already enabled server, expect
 | Tools return JSON without a view | Host lacks SEP-1865 UI support or the resource failed to load | Check host capability and the child's resource directory. |
 | The view opens but its live stream is blocked on a custom port | The app's CSP allows only localhost or 127.0.0.1 on port 9889 | See the [MCP Apps endpoint descriptor](../mcp-apps.md#mcp-tools-mcp_serverapp_toolspy). |
 | `AG-UI surface disabled` | Neither enablement path is active | Check step 7 in the API server launcher and restart. |
-| HTTP 500 with `Internal Server Error` on the ambient stream and `ModuleNotFoundError: No module named 'ag_ui'` in the server log | The default stream's encoder is missing | Follow step 8, then repeat step 9. |
-| HTTP 501 on the run plane | The server Python lacks the SDK | Follow step 8. |
+| HTTP 501 with the install hint on the default ambient GET or run plane. On older servers, the default ambient GET returns HTTP 500 with `ModuleNotFoundError: No module named 'ag_ui'` in the server log. | The server Python lacks the SDK | Follow step 8, then repeat step 9. |
 | Browser CORS failure despite an HTTP response | Origin mismatch | Re-run the matching and mismatched preflights in step 7. |
 
 ## FAQ
