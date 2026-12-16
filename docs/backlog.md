@@ -99,12 +99,14 @@ latch, material blocker, or longer outage ends it.
 ## Authorization and roots
 
 Read operations require any CAO read, write, or admin scope when auth is
-enabled. Mutations require write or admin scope. Root registration, source
-observations, approval, and acceptance are local operator actions. They use
-the server's direct loopback surface with auth off or a standalone shared
-bearer and record advisory trust. Keep this surface local. Same-host callers
-can exercise the installation's advisory privileges. The CLI refuses
-mutations from inside a CAO terminal.
+enabled. Mutations require write or admin scope. Root registration,
+item and group approval, acceptance, source observations, and add or propose
+requests with a `source_key` are local operator actions. They use the server's
+direct loopback surface with auth off or a standalone shared bearer and
+record advisory trust. Use a direct local connection without a reverse proxy
+or tunnel. An SSH port forward can appear to the server as an ordinary
+loopback connection. Same-host callers can exercise the installation's
+advisory privileges. The CLI refuses mutations from inside a CAO terminal.
 
 IdP callers can read, refresh, and submit ordinary requests within their
 installation scopes. For recorded intent the server derives an opaque actor
@@ -139,14 +141,41 @@ healthy generation. Use a stable relative marker path in the frozen check.
 Unobserved, stale, and degraded sources block readiness. Observations expire
 after ten minutes. Completion remains final if a source subsequently degrades.
 
+### Request bodies
+
+Send a JSON object with a `kind` and the fields in the table. The workplace
+slug goes in the path, and `Idempotency-Key` goes in the header. The server
+limits each JSON body to 32 KiB and derives the actor, channel and trust.
+
+| Kind | Required fields | Optional fields |
+|---|---|---|
+| `add`, `propose` | `key`, `title` | `group`, `priority` (−100 to 100), `weight` (`light` or `heavy`), `check`, `source_key` |
+| `approve` | Exactly one of `key` or `group` | |
+| `set_check` | `key`, `check` | |
+| `cancel`, `unpark` | `key` | |
+| `depend`, `undepend` | `key`, `dependency_key` | |
+| `prioritise` | `key`, `priority` | |
+| `set_weight` | `key`, `weight` | |
+| `park` | `key`, `reason` (up to 160 characters) | |
+| `hold` | `key`, `who`, `on` (`item:KEY` or `none`), `ask` | `return_days` (1 to 365, for `none`) |
+| `release` | `key`, `hold_id` (the hold's request ID) | |
+| `observe_source` | `source_key`, `source_generation`, `source_health` | |
+
+The `check` field is a versioned check object, as shown in the walkthrough.
+The `weight` CLI command sends `set_weight`, and the `hold --waiting-on`
+option supplies `who`. The dedicated acceptance route takes `check_hash`
+in its body and also requires `Idempotency-Key`. Workplace registration takes
+`slug` and an absolute `root` directory.
+
+
 ## Receipts and recovery
 
 List and history use cursor pages of up to 200 rows. An item view reports the
 first 200 blockers in each category and the full counts. Status and refresh
 receipts include the current server-instance ID, and workplace status
 includes the last committed refresh ID, duration, state counts, and source
-health totals. A refresh conflict returns HTTP 409. Retry it or wait for the
-timer. The server discards a stale plan before making any projection writes.
+health totals. Manual refresh waits up to five seconds for an in-flight pass.
+A wait timeout or stale refresh returns HTTP 409. The server discards a stale plan before making any projection writes.
 
 Backlog history commits with its mutation. With events enabled, the same
 transaction also writes bounded, metadata-only `backlog.*` entries to the

@@ -1,5 +1,6 @@
 """SQLite schema, reader, and refresh fence regressions."""
 
+import os
 import sqlite3
 from concurrent.futures import ThreadPoolExecutor
 from threading import Event
@@ -452,3 +453,67 @@ def test_removing_a_hold_before_source_recovery_does_not_restore_the_prior_episo
     assert recovered["state"] == "ready"
     assert recovered["episode_id"] and recovered["episode_id"] != initial["episode_id"]
     assert recovered["ready_since"] == clock[0]
+
+
+@pytest.mark.parametrize(
+    ("shape", "relative_path", "state", "rule", "result"),
+    [
+        ("leaf symlink", "artifact", "unknown", "source_unavailable", "unknown"),
+        ("directory symlink", "link/artifact", "unknown", "source_unavailable", "unknown"),
+        ("fifo", "artifact", "unknown", "source_unavailable", "unknown"),
+        ("oversized", "artifact", "unknown", "source_unavailable", "unknown"),
+        ("absent", "nonexistent/artifact", "ready", "eligible", "fail"),
+    ],
+)
+def test_artifact_root_classifies_unsafe_and_missing_paths(
+    store,
+    tmp_path,
+    shape,
+    relative_path,
+    state,
+    rule,
+    result,
+):
+    _, engine = store
+    if shape == "leaf symlink":
+        target = tmp_path / "target"
+        target.write_text("proof")
+        (tmp_path / "artifact").symlink_to(target)
+    elif shape == "directory symlink":
+        target = tmp_path / "target"
+        target.mkdir()
+        (target / "artifact").write_text("proof")
+        (tmp_path / "link").symlink_to(target, target_is_directory=True)
+    elif shape == "fifo":
+        os.mkfifo(tmp_path / "artifact")
+    elif shape == "oversized":
+        with (tmp_path / "artifact").open("wb") as artifact:
+            artifact.truncate(64 * 1024 * 1024 + 1)
+
+    enqueue(
+        engine,
+        "add",
+        key="one",
+        title="One",
+        check={"kind": "artifact_present@1", "path": relative_path},
+    )
+    enqueue(engine, "approve", key="one")
+    engine.refresh("demo")
+    item = engine.list_items("demo")["items"][0]
+    assert (item["state"], item["rule"], item["check_result"]) == (state, rule, result)
+
+
+def test_artifact_symlink_that_escapes_root_is_rejected_at_add(store, tmp_path):
+    _, engine = store
+    (tmp_path / "artifact").symlink_to(tmp_path.parent / "outside")
+    receipt = enqueue(
+        engine,
+        "add",
+        key="one",
+        title="One",
+        check={"kind": "artifact_present@1", "path": "artifact"},
+    )
+    engine.refresh("demo")
+    rejected = engine.request("demo", receipt["request_id"])
+    assert (rejected["status"], rejected["reason"]) == ("rejected", "invalid_check")
+    assert engine.list_items("demo")["items"] == []
