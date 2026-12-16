@@ -10,10 +10,10 @@ undo: true
 
 # Set up control-plane authentication: a runbook an agent can follow
 
-Ask your agent to "help me turn on CAO authentication". Read
-[Auth and network configuration](../configuration.md#auth-auth--env-var-only)
-and [Web UI](../web-ui.md) for the full behavior. This guide does not create,
-receive, display or store your credentials; the user handles them privately.
+Ask your agent to "help me turn on CAO authentication". See
+[Auth and network configuration](../configuration.md#auth-auth--env-var-only),
+including its Clients paragraph for the Web UI token. The user handles all
+credentials privately.
 
 **Why a runbook.** CAO auth is off by default: any local process or user that
 reaches the port can call the API, including terminal keystroke injection.
@@ -61,8 +61,8 @@ variable **names** and HTTP status codes only. Ask one question at a time.
 
 Follow [Back up `settings.json`](snippets.md#back-up-settingsjson), then
 [Find the server's Python](snippets.md#find-the-servers-python). Keep the
-process's start line and the backup result. This guide does not edit settings,
-but the backup establishes where the running install reads its configuration.
+process's start line and the backup result. The backup gives you a safety
+copy for any later settings changes.
 
 **What you should see:** an identified Python/CLI pair and the backup or
 absence marker path from the shared settings section. If the server is absent,
@@ -109,11 +109,17 @@ local secret in IdP mode: it would not pass the IdP signature check.
 
 > **User step.** The user restarts the server **the way it was already
 > started**, with the provisioned credential in its process environment, and
-> restarts or reconnects every CLI/agent/MCP host from a matching authorized
-> environment. Follow [Restart the server and wait for `/health`](snippets.md#restart-the-server-and-wait-for-health)
-> and [Reconnect your MCP connection](snippets.md#reconnect-your-mcp-connection)
+> restarts or reconnects external CLI/agent/MCP clients from a matching
+> authorized environment. Follow [Restart the server and wait for `/health`](snippets.md#restart-the-server-and-wait-for-health)
 > with the user's OK. Never terminate a process merely because its name
 > matches `cao-server`.
+>
+> Sessions started before the restart and their workers keep the session's
+> original environment and miss the newly provisioned `CAO_AUTH_LOCAL_TOKEN`.
+> With the user's OK, shut down each affected session by name and launch it
+> again from the authorized environment. For a pane started after the restart,
+> restart or reconnect its MCP host using
+> [Reconnect your MCP connection](snippets.md#reconnect-your-mcp-connection).
 
 **What you may check yourself:** `/health` returns `200`. After the restart,
 re-run [Find the server's Python](snippets.md#find-the-servers-python) and use
@@ -123,10 +129,13 @@ server did not restart, stop rather than testing the old instance.
 
 ## 5. Prove the three non-browser paths
 
-Do these from a client shell the user has already authorized (the shell must
-have the credential, but never reveal it). An unauthenticated `curl` adds no
-bearer header even when the shell has a token. Use a scope-gated route, not
-public `/health` or `/docs`:
+Run the shell commands in steps 5 and 6 from an authorized client shell with
+`CAO_AUTH_LOCAL_TOKEN`. If the agent started outside that environment, the
+user can restart it from there and have it resume at step 5, or run the
+commands and paste the output. Keep the token private.
+
+Use the scope-gated `/sessions` route for the unauthenticated `curl` check.
+This request sends no bearer header even when the shell has the token.
 
 ```bash
 curl -sS -o /dev/null -w '%{http_code}\n' "http://127.0.0.1:${CAO_API_PORT:-9889}/sessions"
@@ -135,16 +144,16 @@ cao workflow runs --json
 ```
 
 **What you should see:** `401`, then two successful authenticated CLI reads.
-`cao workflow runs --json` may return an empty list. An unauthorized CLI
-request without a credential begins: `The cao-server requires
+`cao workflow runs --json` may return an empty list. When either CLI command
+runs without a credential, its error contains `The cao-server requires
 authentication (401) and CAO_AUTH_LOCAL_TOKEN is not set in this shell`.
-Stop and let the user fix that client's
-environment, not the server's access controls.
+Stop and have the user fix that client's environment.
 
 For an actual in-pane check, start a *new* supervised session only with the
 user's OK (substitute a profile that already has `cao-mcp-server`, their
-installed provider and a fresh session name). Check `cao session list`
-first; if that session name exists, choose another before launching:
+installed provider and a fresh session name). This check applies to that new
+session. Relaunch affected older sessions as described in step 4. Check
+`cao session list` first and choose another name if it is already in use.
 
 ```bash
 cao session list
@@ -238,7 +247,7 @@ security downgrade: report it explicitly and do not undo without consent.
 | Symptom | Likely cause | Fix |
 | --- | --- | --- |
 | `/health` works but `/sessions` is 401 | Auth is active, client sent no bearer | Ask the user to provision that client in step 3 |
-| CLI works, in-pane MCP returns 401 | Pane's MCP process lacks the bearer | Have the user restart/reconnect it under step 4 |
+| CLI works, in-pane MCP returns 401 | Pane's MCP process lacks the bearer | For a session started before the restart, get the user's OK, shut it down by name, and relaunch it. For a newer pane, restart or reconnect its MCP host. See step 4. |
 | Web UI sessions fail but CLI works | Browser tab lacks Server Access Token | User performs step 6 |
 | Browser PTY is denied after 200 API reads | Client IP or Origin is not permitted | Review only the corresponding allowlist in step 7 |
 
