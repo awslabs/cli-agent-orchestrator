@@ -184,3 +184,82 @@ def test_changed_inputs_fence_a_plan_under_the_write_lock(store, monkeypatch):
         )
     engine.refresh("demo")
     assert engine.list_items("demo")["items"][0]["state"] == "cancelled"
+
+
+def test_defensive_check_validation_and_root_pin_fail_closed(store):
+    database, engine = store
+    seed(engine)
+    engine.refresh("demo")
+    with closing_transaction(sqlite3.connect(database)) as connection:
+        original_hash = connection.execute("SELECT check_hash FROM backlog_items").fetchone()[0]
+        connection.execute("UPDATE backlog_items SET check_hash=?", ("a" * 64,))
+    engine.refresh("demo")
+    assert engine.list_items("demo")["items"][0]["rule"] == "invalid_check"
+
+    with closing_transaction(sqlite3.connect(database)) as connection:
+        connection.execute("UPDATE backlog_items SET check_hash=?", (original_hash,))
+        connection.execute("UPDATE backlog_workplaces SET root_inode=root_inode+1")
+    (database.parent / "artifact").write_text("must not complete outside pinned root")
+    engine.refresh("demo")
+    item = engine.list_items("demo")["items"][0]
+    assert (item["state"], item["rule"]) == ("unknown", "source_unavailable")
+
+
+def test_an_expired_return_does_not_bypass_dependency_hold_or_degraded_source(
+    store,
+    monkeypatch,
+):
+    from cli_agent_orchestrator.services.backlog import refresh
+
+    _, engine = store
+    clock = [1_000_000]
+    monkeypatch.setattr(refresh, "now_ms", lambda: clock[0])
+    enqueue(engine, "add", "first", key="prerequisite", title="Prerequisite")
+    enqueue(
+        engine,
+        "add",
+        key="one",
+        title="One",
+        source_key="import",
+        check={"kind": "artifact_present@1", "path": "artifact"},
+    )
+    enqueue(engine, "approve", key="one")
+    enqueue(engine, "depend", key="one", dependency_key="prerequisite")
+    enqueue(
+        engine, "hold", "return", key="one", who="reviewer", on="none", ask="Review", return_days=1
+    )
+    hold = enqueue(
+        engine, "hold", "stay", key="one", who="user", on="none", ask="Hold", return_days=1
+    )
+    enqueue(
+        engine,
+        "observe_source",
+        "healthy-one",
+        source_key="import",
+        source_generation=1,
+        source_health="healthy",
+    )
+    engine.refresh("demo")
+    clock[0] += 86_400_001
+    engine.refresh("demo")
+    item_id = engine.list_items("demo", key="one")["items"][0]["item_id"]
+    assert engine.show("demo", item_id)["rule"] == "source_unavailable"
+
+    enqueue(
+        engine,
+        "observe_source",
+        "healthy-two",
+        source_key="import",
+        source_generation=2,
+        source_health="healthy",
+    )
+    engine.refresh("demo")
+    assert engine.show("demo", item_id)["rule"] == "dependency_pending"
+    enqueue(engine, "undepend", key="one", dependency_key="prerequisite")
+    engine.refresh("demo")
+    item = engine.show("demo", item_id)
+    assert item["rule"] == "active_hold" and item["holds"][0]["overdue"]
+    enqueue(engine, "release", key="one", hold_id=hold["request_id"])
+    engine.refresh("demo")
+    assert engine.show("demo", item_id)["rule"] == "eligible"
+    assert engine.show("demo", item_id)["recheck_hold_id"]

@@ -10,6 +10,7 @@ import os
 import pty
 import re
 import signal
+import sqlite3
 import stat
 import struct
 import subprocess
@@ -1958,6 +1959,16 @@ async def lifespan(app: FastAPI):
     except Exception:
         logger.warning("OTel telemetry init failed; continuing", exc_info=True)
     init_db()
+    backlog_mode = settings_service.get_backlog_mode()
+    if backlog_mode == "effective":
+        from cli_agent_orchestrator.constants import DATABASE_FILE
+        from cli_agent_orchestrator.services.backlog.migration import activate
+
+        try:
+            activate(DATABASE_FILE, effective=True)
+        except sqlite3.Error:
+            server_lock_handle.release()
+            raise RuntimeError("backlog schema migration failed") from None
     _sweep_tasks_at_startup()
     from cli_agent_orchestrator.utils import agent_profiles
 
@@ -2129,7 +2140,14 @@ async def lifespan(app: FastAPI):
         herdr_inbox_task = asyncio.create_task(app_svc.start())
         logger.info("Herdr app inbox service started")
 
-    yield
+    if backlog_mode == "off":
+        yield
+    else:
+        from cli_agent_orchestrator.api.backlog import serve
+        from cli_agent_orchestrator.constants import DATABASE_FILE
+
+        async with serve(backlog_mode, app, DATABASE_FILE):
+            yield
 
     # AG-UI ambient streams: backstop for launches whose shutdown reaches the
     # lifespan before the streams close (uvicorn waits for connections first).

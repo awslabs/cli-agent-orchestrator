@@ -2,6 +2,7 @@
 
 import json
 import sqlite3
+import time
 from uuid import uuid4
 
 import click
@@ -12,7 +13,7 @@ from fastapi.testclient import TestClient
 from cli_agent_orchestrator import constants
 from cli_agent_orchestrator.api import main
 from cli_agent_orchestrator.cli.main import cli
-from cli_agent_orchestrator.services import settings_service
+from cli_agent_orchestrator.services import event_store, settings_service
 from cli_agent_orchestrator.utils.sqlite_connection import closing_transaction
 
 WORKPLACE = "/backlog/workplaces/demo"
@@ -24,6 +25,8 @@ PERSON = {"kind": "person_accepted@1", "who": "local-operator", "ask": "Review t
 def isolated(tmp_path, monkeypatch):
     database = tmp_path / "backlog.sqlite3"
     settings = tmp_path / "settings.json"
+    with closing_transaction(sqlite3.connect(database)) as connection:
+        event_store.migrate(connection)
     monkeypatch.setattr(constants, "DATABASE_FILE", database)
     monkeypatch.setattr(settings_service, "SETTINGS_FILE", settings)
     monkeypatch.setenv("CAO_HOME_DIR", str(tmp_path))
@@ -336,6 +339,7 @@ def test_auth_scope_matrix(isolated, monkeypatch, method, path, scope, allowed):
     _, settings = isolated
     configure(settings)
     monkeypatch.setenv("CAO_AUTH_JWKS_URI", "http://test.invalid/jwks")
+    monkeypatch.setenv("CAO_AUTH_ISSUER", "https://issuer.invalid")
     monkeypatch.setattr(
         auth,
         "verified_claims",
@@ -362,9 +366,13 @@ def test_cli_operator_guard_and_walkthrough(isolated, tmp_path, monkeypatch):
     with client() as api:
 
         def post(url, **kwargs):
+            kwargs.pop("allow_redirects", None)
+            kwargs.pop("timeout", None)
             return api.post("/backlog" + url.split("/backlog", 1)[-1], **kwargs)
 
         def get(url, **kwargs):
+            kwargs.pop("allow_redirects", None)
+            kwargs.pop("timeout", None)
             return api.get("/backlog" + url.split("/backlog", 1)[-1], **kwargs)
 
         monkeypatch.setattr(api_http, "post", post)
@@ -396,3 +404,105 @@ def test_cli_operator_guard_and_walkthrough(isolated, tmp_path, monkeypatch):
         shown = runner.invoke(cli, ["backlog", "show", "one", "--workplace", "demo", "--json"])
         assert shown.exit_code == 0, shown.output
         assert json.loads(shown.output)["state"] == "ready"
+
+
+def test_off_and_diagnostic_have_no_backlog_schema_and_feature_precedes_auth(
+    isolated,
+    monkeypatch,
+):
+    database, settings = isolated
+    monkeypatch.setenv("CAO_AUTH_LOCAL_TOKEN", "stub-shared-bearer")
+    assert "backlog" not in cli.list_commands(click.Context(cli))
+    for requested in (False, True):
+        configure(settings, backlog=requested, tasks=False)
+        with client() as api:
+            assert api.post(f"{WORKPLACE}/refresh").status_code == 404
+            assert api.get("/backlog/status").status_code == (401 if requested else 404)
+            diagnostic = api.get(
+                "/backlog/status", headers={"Authorization": "Bearer " + "stub-shared-bearer"}
+            )
+            assert diagnostic.status_code == (200 if requested else 404)
+        with closing_transaction(sqlite3.connect(database)) as connection:
+            assert (
+                connection.execute(
+                    "SELECT name FROM sqlite_master WHERE name GLOB 'backlog_*'"
+                ).fetchall()
+                == []
+            )
+
+
+def test_debounced_and_periodic_refresh_without_manual_call(isolated, tmp_path, monkeypatch):
+    from cli_agent_orchestrator.services.backlog import refresh as runtime
+
+    _, settings = isolated
+    configure(settings, events=False)
+    monkeypatch.setattr(runtime, "DEBOUNCE_SECONDS", 0.01)
+    monkeypatch.setattr(runtime, "REFRESH_SECONDS", 0.1)
+    with client() as api:
+        register(api, tmp_path)
+        add(api, "one")
+        receipt = approval(api, "one")
+        deadline = time.monotonic() + 5
+        while status(api, receipt)["status"] == "pending" and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert status(api, receipt)["status"] == "applied"
+        assert show(api, "one")["state"] == "ready"
+        (tmp_path / "artifact").write_text("evidence")
+        while show(api, "one")["state"] != "done" and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert show(api, "one")["state"] == "done"
+    database, _ = isolated
+    with closing_transaction(sqlite3.connect(database)) as connection:
+        assert (
+            connection.execute(
+                "SELECT COUNT(*) FROM cao_events WHERE kind LIKE 'backlog.%'"
+            ).fetchone()[0]
+            == 0
+        )
+        assert (
+            connection.execute(
+                "SELECT COUNT(*) FROM backlog_history WHERE kind='backlog.done'"
+            ).fetchone()[0]
+            == 1
+        )
+
+
+def test_shared_bearer_grants_local_advisory_approval_but_denies_forwarding(
+    isolated,
+    tmp_path,
+    monkeypatch,
+):
+    _, settings = isolated
+    configure(settings)
+    monkeypatch.setenv("CAO_AUTH_LOCAL_TOKEN", "stub-shared-bearer")
+    credential = {"Authorization": "Bearer " + "stub-shared-bearer"}
+    with client() as api:
+        response = api.post(
+            "/backlog/workplaces",
+            headers={**credential, "X-Forwarded-For": "127.0.0.1"},
+            json={"slug": "demo", "root": str(tmp_path)},
+        )
+        assert response.status_code == 403
+        register(api, tmp_path, headers=credential)
+        for key, fields in (
+            ("add", {"kind": "add", "key": "one", "title": "One", "check": PERSON}),
+            ("approve", {"kind": "approve", "key": "one"}),
+        ):
+            response = api.post(
+                f"{WORKPLACE}/requests",
+                headers={**credential, "Idempotency-Key": key},
+                json=fields,
+            )
+            assert response.status_code == 202
+        assert api.post(f"{WORKPLACE}/refresh", headers=credential).status_code == 200
+        item_id = api.get(f"{WORKPLACE}/items", headers=credential).json()["items"][0]["item_id"]
+        item = api.get(f"{WORKPLACE}/items/{item_id}", headers=credential).json()
+        assert item["approval_trust"] == "advisory"
+        acceptance = api.post(
+            f"{WORKPLACE}/items/{item_id}/accept",
+            headers={**credential, "Idempotency-Key": "accept"},
+            json={"check_hash": item["check_hash"]},
+        )
+        assert acceptance.status_code == 202
+        assert api.post(f"{WORKPLACE}/refresh", headers=credential).status_code == 200
+        assert api.get(f"{WORKPLACE}/items/{item_id}", headers=credential).json()["state"] == "done"

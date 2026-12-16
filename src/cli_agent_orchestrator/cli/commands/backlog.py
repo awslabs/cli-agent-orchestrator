@@ -1,0 +1,386 @@
+"""Operator commands for the server's checked backlog."""
+
+import json
+import os
+from functools import wraps
+from uuid import uuid4
+
+import click
+from pydantic import ValidationError
+from requests import RequestException
+
+from cli_agent_orchestrator.cli.main import _backlog_mode
+from cli_agent_orchestrator.constants import API_BASE_URL
+from cli_agent_orchestrator.services.backlog.models import DIGEST_ADAPTER, SLUG_ADAPTER
+from cli_agent_orchestrator.utils import api_http
+
+workplace_option = click.option("--workplace", required=True, metavar="SLUG")
+json_option = click.option("--json", "as_json", is_flag=True, help="Print JSON.")
+accept_states = click.Choice(["waiting", "unknown", "queued", "ready", "done", "cancelled"])
+weights = click.Choice(["light", "heavy"])
+
+
+class _BacklogGroup(click.Group):
+    def list_commands(self, ctx):
+        if _backlog_mode() == "diagnostic":
+            return ["status"]
+        return super().list_commands(ctx)
+
+    def get_command(self, ctx, cmd_name):
+        if _backlog_mode() == "diagnostic" and cmd_name != "status":
+            return None
+        return super().get_command(ctx, cmd_name)
+
+
+@click.group(cls=_BacklogGroup)
+def backlog():
+    """Inspect and manage the checked backlog."""
+
+
+def _operator(command):
+    @wraps(command)
+    def guarded(*args, **kwargs):
+        if "CAO_TERMINAL_ID" in os.environ:
+            raise click.ClickException("backlog mutations are for operators outside CAO terminals")
+        return command(*args, **kwargs)
+
+    return guarded
+
+
+def _mutation(command):
+    return click.option("--request-key", help="Reuse a key to retry the same request.")(
+        _operator(command)
+    )
+
+
+def _validated(adapter, value, label):
+    try:
+        return adapter.validate_python(value)
+    except ValidationError:
+        raise click.ClickException(f"invalid {label}") from None
+
+
+def _path(workplace):
+    return "/workplaces/" + _validated(SLUG_ADAPTER, workplace, "workplace slug")
+
+
+def _call(method, path, **kwargs):
+    client = api_http.get if method == "GET" else api_http.post
+    try:
+        response = client(
+            API_BASE_URL.rstrip("/") + "/backlog" + path,
+            timeout=30,
+            allow_redirects=False,
+            **kwargs,
+        )
+    except api_http.AuthNotConfiguredError as exc:
+        raise click.ClickException(str(exc)) from None
+    except RequestException:
+        raise click.ClickException("could not reach the backlog server") from None
+    if response.status_code >= 300:
+        messages = {
+            401: "backlog authentication required",
+            403: "backlog access refused",
+            404: "backlog record or route missing",
+            409: "backlog conflict",
+            413: "backlog request exceeds size limit",
+            422: "invalid backlog input",
+            503: "backlog storage unavailable",
+        }
+        raise click.ClickException(messages.get(response.status_code, "backlog request failed"))
+    return response.json()
+
+
+def _show(value, as_json=False):
+    if as_json:
+        click.echo(json.dumps(value, ensure_ascii=True))
+    elif "items" in value:
+        for item in value["items"]:
+            click.echo(f"{item['key']}  {item['state']}  {item['title']}")
+        if value["next_cursor"]:
+            click.echo(f"Next cursor: {value['next_cursor']}")
+    else:
+        click.echo(json.dumps(value, indent=2, ensure_ascii=True))
+
+
+def _submit(workplace, request_key, kind, **fields):
+    _show(
+        _call(
+            "POST",
+            _path(workplace) + "/requests",
+            json={
+                "kind": kind,
+                **{key: value for key, value in fields.items() if value is not None},
+            },
+            headers={"Idempotency-Key": request_key or uuid4().hex},
+        )
+    )
+
+
+def _item_path(workplace, key):
+    path = _path(workplace) + "/items"
+    matches = _call("GET", path, params={"key": key})["items"]
+    if not matches:
+        raise click.ClickException("backlog item missing")
+    return path + "/" + matches[0]["item_id"]
+
+
+def _check(text):
+    try:
+        return json.loads(text) if text is not None else None
+    except (ValueError, RecursionError):
+        raise click.ClickException("check must be a JSON object") from None
+
+
+@backlog.command()
+@click.option("--workplace", metavar="SLUG")
+@json_option
+def status(workplace, as_json):
+    """Show activation and refresh status."""
+    params = {"workplace": workplace} if workplace is not None else {}
+    _show(_call("GET", "/status", params=params), as_json)
+
+
+@backlog.command("list")
+@workplace_option
+@click.option("--state", type=accept_states)
+@click.option("--after")
+@json_option
+def list_items(workplace, state, after, as_json):
+    """List the workplace's projected items."""
+    params = {
+        key: value for key, value in {"state": state, "after": after}.items() if value is not None
+    }
+    _show(_call("GET", _path(workplace) + "/items", params=params), as_json)
+
+
+@backlog.command()
+@workplace_option
+@click.argument("key")
+@json_option
+def show(workplace, key, as_json):
+    """Show an item, its blockers, and its check receipt."""
+    _show(_call("GET", _item_path(workplace, key)), as_json)
+
+
+@backlog.command()
+@workplace_option
+@click.argument("key")
+@click.option("--after", type=click.IntRange(min=0), default=0)
+@json_option
+def history(workplace, key, after, as_json):
+    """Read an item's metadata history."""
+    _show(_call("GET", _item_path(workplace, key) + "/history", params={"after": after}), as_json)
+
+
+@backlog.command()
+@workplace_option
+@click.argument("request_id")
+@json_option
+def request(workplace, request_id, as_json):
+    """Look up the durable outcome of a request."""
+    digest = _validated(DIGEST_ADAPTER, request_id, "request ID")
+    _show(_call("GET", _path(workplace) + "/requests/" + digest), as_json)
+
+
+def _addition(command):
+    for decorator in (
+        click.argument("key"),
+        click.option("--title", required=True),
+        click.option("--group"),
+        click.option("--priority", type=click.IntRange(-100, 100), default=0),
+        click.option("--weight", type=weights, default="light"),
+        click.option("--check"),
+        workplace_option,
+        _mutation,
+    ):
+        command = decorator(command)
+    return command
+
+
+@backlog.command()
+@_addition
+def add(workplace, request_key, key, title, group, priority, weight, check):
+    """Append a request to add a draft item."""
+    _submit(
+        workplace,
+        request_key,
+        "add",
+        key=key,
+        title=title,
+        group=group,
+        priority=priority,
+        weight=weight,
+        check=_check(check),
+    )
+
+
+@backlog.command()
+@_addition
+def propose(workplace, request_key, key, title, group, priority, weight, check):
+    """Append a proposal for a draft item."""
+    _submit(
+        workplace,
+        request_key,
+        "propose",
+        key=key,
+        title=title,
+        group=group,
+        priority=priority,
+        weight=weight,
+        check=_check(check),
+    )
+
+
+@backlog.command()
+@workplace_option
+@click.argument("key", required=False)
+@click.option("--group")
+@_mutation
+def approve(workplace, request_key, key, group):
+    """Approve and freeze the check of an item or current group."""
+    if (key is None) == (group is None):
+        raise click.ClickException("supply one item key or --group")
+    _submit(workplace, request_key, "approve", key=key, group=group)
+
+
+@backlog.command()
+@workplace_option
+@click.argument("key")
+@_mutation
+def accept(workplace, request_key, key):
+    """Record advisory acceptance of the current frozen check."""
+    path = _item_path(workplace, key)
+    check_hash = _call("GET", path)["check_hash"]
+    if check_hash is None:
+        raise click.ClickException("approval is required before acceptance")
+    _show(
+        _call(
+            "POST",
+            path + "/accept",
+            json={"check_hash": check_hash},
+            headers={"Idempotency-Key": request_key or uuid4().hex},
+        )
+    )
+
+
+@backlog.command()
+@workplace_option
+@click.argument("key")
+@click.option("--waiting-on", required=True)
+@click.option("--on", required=True)
+@click.option("--ask", required=True)
+@click.option("--return-days", type=click.IntRange(1, 365))
+@_mutation
+def hold(workplace, request_key, key, waiting_on, on, ask, return_days):
+    """File a structured hold on an item."""
+    _submit(
+        workplace,
+        request_key,
+        "hold",
+        key=key,
+        who=waiting_on,
+        on=on,
+        ask=ask,
+        return_days=return_days,
+    )
+
+
+@backlog.command()
+@workplace_option
+@click.argument("key")
+@click.argument("hold_id")
+@_mutation
+def release(workplace, request_key, key, hold_id):
+    """Release an item's hold by its request ID."""
+    _submit(workplace, request_key, "release", key=key, hold_id=hold_id)
+
+
+@backlog.command()
+@workplace_option
+@click.argument("key")
+@_mutation
+def cancel(workplace, request_key, key):
+    """Cancel an open item."""
+    _submit(workplace, request_key, "cancel", key=key)
+
+
+@backlog.command()
+@workplace_option
+@click.argument("key")
+@click.argument("dependency_key")
+@_mutation
+def depend(workplace, request_key, key, dependency_key):
+    """Require another workplace item to finish first."""
+    _submit(workplace, request_key, "depend", key=key, dependency_key=dependency_key)
+
+
+@backlog.command()
+@workplace_option
+@click.argument("key")
+@click.argument("dependency_key")
+@_mutation
+def undepend(workplace, request_key, key, dependency_key):
+    """Remove an item's dependency."""
+    _submit(workplace, request_key, "undepend", key=key, dependency_key=dependency_key)
+
+
+@backlog.command()
+@workplace_option
+@click.argument("key")
+@click.argument("priority", type=click.IntRange(-100, 100))
+@_mutation
+def prioritise(workplace, request_key, key, priority):
+    """Set an item's priority."""
+    _submit(workplace, request_key, "prioritise", key=key, priority=priority)
+
+
+@backlog.command()
+@workplace_option
+@click.argument("key")
+@click.argument("weight", type=weights)
+@_mutation
+def weight(workplace, request_key, key, weight):
+    """Set an item's weight."""
+    _submit(workplace, request_key, "set_weight", key=key, weight=weight)
+
+
+@backlog.command()
+@workplace_option
+@click.argument("key")
+@click.option("--check", required=True)
+@_mutation
+def set_check(workplace, request_key, key, check):
+    """Set a draft item's completion check."""
+    _submit(workplace, request_key, "set_check", key=key, check=_check(check))
+
+
+@backlog.command()
+@workplace_option
+@json_option
+@_operator
+def refresh(workplace, as_json):
+    """Run a server-side workspace refresh."""
+    _show(_call("POST", _path(workplace) + "/refresh"), as_json)
+
+
+@backlog.group()
+def workplace():
+    """Register and inspect workplaces."""
+
+
+@workplace.command("add")
+@click.argument("slug")
+@click.option("--root", required=True)
+@_operator
+def workplace_add(slug, root):
+    """Register a trusted directory for a workplace."""
+    _show(_call("POST", "/workplaces", json={"slug": slug, "root": root}))
+
+
+@workplace.command("show")
+@click.argument("slug")
+@json_option
+def workplace_show(slug, as_json):
+    """Show a registered workplace."""
+    _show(_call("GET", _path(slug)), as_json)

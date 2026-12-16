@@ -14,7 +14,7 @@ from cli_agent_orchestrator.services.settings_service import get_event_settings
 
 from . import history, projector, requests, store
 from .migration import connect
-from .models import Accept, Intent, Principal, Snapshot
+from .models import LOCAL_OPERATOR, Accept, Intent, Principal, Snapshot
 
 logger = logging.getLogger(__name__)
 REFRESH_SECONDS = 300
@@ -76,10 +76,9 @@ class RefreshCoordinator:
         self.server_instance_id = str(uuid4())
         self._locks: dict[str, Lock] = {}
 
-    def register(self, slug: str, root: str, actor: Principal | None = None) -> tuple[dict, bool]:
-        from .models import LOCAL_OPERATOR
-
-        actor = actor or LOCAL_OPERATOR
+    def register(
+        self, slug: str, root: str, actor: Principal = LOCAL_OPERATOR
+    ) -> tuple[dict, bool]:
         try:
             given = Path(root)
             if not given.is_absolute():
@@ -266,6 +265,12 @@ class RefreshLoop:
         self._stopped = True
         self._wake.set()
 
+    async def _refresh_due(self, workplaces: list[str] | None = None) -> None:
+        try:
+            await asyncio.to_thread(self.coordinator.refresh_due, workplaces)
+        except sqlite3.Error as exc:
+            logger.warning("Backlog scheduler could not read workplaces (%s)", type(exc).__name__)
+
     async def run(self) -> None:
         next_timer = time.monotonic()
         while not self._stopped:
@@ -273,13 +278,13 @@ class RefreshLoop:
             due = [slug for slug, deadline in self._due.items() if deadline <= now]
             if now >= next_timer:
                 self._due.clear()
-                await asyncio.to_thread(self.coordinator.refresh_due)
+                await self._refresh_due()
                 next_timer = now + REFRESH_SECONDS
                 continue
             if due:
                 for slug in due:
                     self._due.pop(slug)
-                await asyncio.to_thread(self.coordinator.refresh_due, due)
+                await self._refresh_due(due)
                 continue
             next_due = min(self._due.values(), default=next_timer)
             self._wake.clear()

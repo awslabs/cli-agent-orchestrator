@@ -221,6 +221,13 @@ def _load() -> Dict[str, Any]:
         return {}
 
 
+def get_backlog_mode() -> str:
+    """Read the two activation flags as one server startup snapshot."""
+    from cli_agent_orchestrator.services.backlog import configured_mode
+
+    return configured_mode(_load())
+
+
 def settings_readable() -> bool:
     """True when settings.json is absent or readable; False when it cannot be read."""
     try:

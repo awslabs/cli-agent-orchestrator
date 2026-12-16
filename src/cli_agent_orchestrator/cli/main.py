@@ -26,6 +26,7 @@ _PKG = "cli_agent_orchestrator.cli.commands."
 # command's own get_short_help_str(); test/cli/test_agent_help.py enforces it.
 _COMMANDS: tuple[tuple[str, str, str, str, bool], ...] = (
     ("agent", _PKG + "agent", "agent", "Orchestrate other agents from the shell.", False),
+    ("backlog", _PKG + "backlog", "backlog", "Inspect and manage the checked backlog.", False),
     (
         "config",
         _PKG + "config",
@@ -97,7 +98,7 @@ _COMMANDS: tuple[tuple[str, str, str, str, bool], ...] = (
 _BY_NAME = {entry[0]: entry for entry in _COMMANDS}
 
 
-def _tasks_visible() -> bool:
+def _cli_settings() -> dict:
     raw_home = os.environ.get("CAO_HOME_DIR", "").strip()
     home = (
         Path(raw_home).expanduser() if raw_home else Path.home() / ".aws" / "cli-agent-orchestrator"
@@ -105,12 +106,28 @@ def _tasks_visible() -> bool:
     try:
         settings = json.loads((home / "settings.json").read_text(encoding="utf-8"))
     except (OSError, ValueError):
-        return False
-    return (
-        isinstance(settings, dict)
-        and isinstance(settings.get("tasks"), dict)
-        and settings["tasks"].get("enabled") is True
-    )
+        return {}
+    return settings if isinstance(settings, dict) else {}
+
+
+def _enabled(settings: dict, section: str) -> bool:
+    block = settings.get(section)
+    return isinstance(block, dict) and block.get("enabled") is True
+
+
+def _backlog_mode() -> str:
+    settings = _cli_settings()
+    if not _enabled(settings, "backlog"):
+        return "off"
+    return "effective" if _enabled(settings, "tasks") else "diagnostic"
+
+
+def _visible(name: str) -> bool:
+    if name == "task":
+        return _enabled(_cli_settings(), "tasks")
+    if name == "backlog":
+        return _backlog_mode() != "off"
+    return True
 
 
 def _add_footer(cmd: click.Command) -> None:
@@ -129,11 +146,11 @@ class _LazyGroup(click.Group):
     """Root group that imports a command's module only when the command is resolved."""
 
     def list_commands(self, ctx: click.Context) -> list[str]:
-        return sorted(name for name in _BY_NAME if name != "task" or _tasks_visible())
+        return sorted(name for name in _BY_NAME if _visible(name))
 
     def get_command(self, ctx: click.Context, cmd_name: str) -> click.Command | None:
         entry = _BY_NAME.get(cmd_name)
-        if entry is None or (cmd_name == "task" and not _tasks_visible()):
+        if entry is None or not _visible(cmd_name):
             return None
         _, module, attr, _, _ = entry
         cmd: click.Command = getattr(importlib.import_module(module), attr)
@@ -146,7 +163,7 @@ class _LazyGroup(click.Group):
         rows = [
             (name, short)
             for name, _, _, short, hidden in _COMMANDS
-            if not hidden and (name != "task" or _tasks_visible())
+            if not hidden and (_visible(name))
         ]
         limit = formatter.width - 6 - max(len(name) for name, _ in rows)
         with formatter.section("Commands"):
