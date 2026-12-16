@@ -3,7 +3,7 @@ feature: self-learning
 title: Set up self-learning
 applies_to: cao config set, cao profile validate, cao install, cao memory promote, report_outcome, list_outcomes
 user_steps: [3, 7]
-consent_before: [2, 3, 4, 5, 7, 8]
+consent_before: [2, 3, 4, 5, 6, 7, 8]
 touches: [settings.json, supervisor profile, installed agent profile, agent outcomes, agent memories]
 undo: false
 ---
@@ -34,7 +34,7 @@ For the feature's behavior and risk levels, see [Self-learning](../self-learning
 
 1. Stop at the first failed check. Never treat a disabled result, a 503, or a
    missing lesson as evidence that learning succeeded.
-2. Ask for explicit OK before steps 2, 3, 4, 5, 7 and 8. A user step is the
+2. Ask for explicit OK before steps 2, 3, 4, 5, 6, 7 and 8. A user step is the
    user's action: hand it over, then wait for confirmation.
 3. Never run promotion with `--apply` yourself. It edits a shared profile;
    the user reviews the proposed additions and runs it, if desired.
@@ -167,14 +167,24 @@ supervisor must actually hand off after a work item.
 
 ## 5. Record an outcome and read it back
 
-With the user's OK, launch a new session using the installed profile. Choose
-an unused session name (check `cao session list` before launch); never reuse
-an existing session for this teardown:
+Choose an unused session name with `cao session list`. For providers with a
+confirmation gate, including `claude_code`, `codex` and `kiro_cli`, preview
+the launch with stdin closed. Skip the preview for `mock_cli`, which starts
+a session immediately.
 
 ```bash
-cao session list
-cao launch --agents <supervisor-profile-name> --provider <installed-provider> --headless --session-name <learning-smoke-session>
-cao session send cao-<learning-smoke-session> "Call report_outcome with task_label 'learning-smoke' and success true, then list_outcomes; reply with only the outcome_id and count."
+cao launch --agents '<supervisor-profile-name>' --provider '<installed-provider>' --headless --session-name '<learning-smoke-session>' </dev/null
+```
+
+**What you should see:** the tool policy and `Proceed? [Y/n]: Error:` with
+exit status 1. Check `cao session list` again to confirm the name is unused,
+then show the policy to the user. Follow any provider-specific pre-launch
+instructions in [the install guide](install.md#9-launch-with-an-explicit---provider).
+With the user's OK, launch with `--auto-approve` and send the smoke request.
+
+```bash
+cao launch --agents '<supervisor-profile-name>' --provider '<installed-provider>' --headless --session-name '<learning-smoke-session>' --auto-approve
+cao session send 'cao-<learning-smoke-session>' "Call report_outcome with task_label 'learning-smoke' and success true, then list_outcomes; reply with only the outcome_id and count."
 ```
 
 Do not use an HTTP write as a substitute for this in-pane check: the
@@ -198,12 +208,31 @@ called the MCP tools; keep the provider-side result pending until verified.
 
 ## 6. Review lessons and dry-run promotion
 
-Ask the retrospector to read the work item's outcome via `list_outcomes`,
-then propose and store one *generalizable*, conclusions-only lesson for the
-worker profile with `store_lesson`. Ask the worker to recall that lesson
-during normal work. Repeated recalls reinforce a lesson; the default
-threshold is three. Do not promote a synthetic or unreviewed lesson into a
-real profile. A stored lesson is advisory until explicitly recalled.
+Choose another unused name with `cao session list`. For a provider with a
+confirmation gate, repeat the step 5 preview with `retrospector` and the new
+session name. With the user's OK, launch the installed retrospector and send
+it the name of the session you shut down in step 5.
+
+```bash
+cao launch --agents retrospector --provider '<installed-provider>' --headless --session-name '<retrospector-session>' --auto-approve
+cao session send 'cao-<retrospector-session>' "Call list_outcomes with session_name='cao-<learning-smoke-session>' and confirm the learning-smoke outcome."
+```
+
+`list_outcomes` reads retained outcomes by name after shutdown and defaults
+to the retrospector's current session. For a real work item, provide its
+session name and ask the retrospector to store one *generalizable*,
+conclusions-only lesson for the worker profile with `store_lesson`. Use
+reviewed lessons from real work for promotion.
+
+**What you should see:** the matching smoke outcome. When a real lesson is
+stored, `store_lesson` returns `success: true`, a `key`, `scope: agent` and
+a `scope_id` matching the worker profile. Ask the retrospector to report
+those fields.
+
+Shut down the new session with `cao shutdown --session 'cao-<retrospector-session>'`
+and verify it is gone with `cao session list`. Ask the worker to recall
+the lesson during normal work. Repeated recalls reinforce a lesson. The
+default threshold is three. A stored lesson is advisory until explicitly recalled.
 
 Once a real lesson has enough recalls, preview its proposed changes to the
 user-owned, writable worker profile:
@@ -252,18 +281,27 @@ this step**, and the user may choose never to perform it.
 
 ## 8. Undo what can be reversed
 
-With the user's OK, stop the step-5 smoke session if still running and only
-if you launched it; check `cao session list` to confirm shutdown:
+With the user's OK, use `cao session list` to find the smoke and retrospector
+sessions you launched in steps 5 and 6. Run the corresponding shutdown
+command for each one that is still running, then confirm it is gone.
 
 ```bash
 cao shutdown --session cao-<learning-smoke-session>
+cao shutdown --session cao-<retrospector-session>
 cao session list
 ```
 
 Follow [the shared settings Undo](snippets.md#back-up-settingsjson) with the path
 printed by the settings backup, and restore the
 user-owned supervisor profile from the **exact recorded backup path** from
-step 1, not a guessed path. If the user performed step 7,
+step 1. Reinstall it with the same provider and flags as step 4.
+
+```bash
+cao install '<user-owned-supervisor.md>' --provider '<installed-provider>'
+cao profile validate '<user-owned-supervisor.md>'
+```
+
+If the user performed step 7,
 they also restore the worker profile's pre-promotion copy or carefully revert
 only the reviewed `## Learned Patterns` entries. The user decides whether
 to remove their installed retrospector profile and retained outcomes/memories;
@@ -272,11 +310,16 @@ outcome-deletion command; existing outcomes remain after this rollback, so
 this guide's `undo` flag is false. Restart the server if the restored settings
 are not active.
 
-**What you should see:** repeat step 2's authorized-capable
-`GET /settings/memory` to check the original
-learning flag; `cao config get memory.instruction_promotion_enabled` reports
-the original promotion flag from the verified settings location. Both profiles validate, and the user's SOP no
-longer contains the two additions. Restoring flags does not erase outcomes.
+Repeat the step 2 curl command to check the original learning flag. Run
+`cao config get memory.instruction_promotion_enabled` to check the original
+promotion flag from the verified settings location. If you used a worker
+profile in step 6 or 7, run `cao profile validate '<user-owned-worker.md>'`.
+
+**What you should see:** the original flag values and successful profile
+validation. Check that the seven-line supervisor SOP block approved in step 3
+is gone from the restored source, the installed `agent-store/<supervisor-file-stem>.md`
+beside `settings.json` (see `cao config path`), and the `Context file` shown by
+the reinstall. Restoring flags does not erase outcomes.
 
 ## Symptom → fix
 
