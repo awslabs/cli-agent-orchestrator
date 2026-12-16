@@ -113,8 +113,8 @@ means unreadable settings, not that the user opted out.
 ## 3. The user approves the supervisor SOP
 
 > **User step.** Show the following *proposed* change to the user for their
-> own supervisor profile. Replace the example step numbers and task label to
-> fit their SOP. The user approves the actual diff before anyone edits it.
+> own supervisor profile. Adapt the wording to their SOP. The user approves
+> the actual diff before anyone edits it.
 
 ```diff
 + After each meaningful work item, call the report_outcome MCP tool with a
@@ -153,7 +153,9 @@ cao profile show retrospector
 diff "$PROFILE_BACKUP" '<user-owned-supervisor.md>'
 ```
 
-**What you should see:** both installations report the selected provider;
+**What you should see:** each install prints `✓ Agent '<name>' installed successfully`
+and a `✓ Context file:` line. Only `kiro_cli`, `copilot_cli` and `opencode_cli`
+also print `✓ <provider> agent: <file>`.
 `diff` shows only the approved SOP change compared with the recorded backup
 and exits 1 for that expected difference; stop if it shows unrelated changes,
 no change (exit 0), or an error (exit greater than 1). `cao profile show` only
@@ -184,17 +186,18 @@ With the user's OK, launch with `--auto-approve` and send the smoke request.
 
 ```bash
 cao launch --agents '<supervisor-profile-name>' --provider '<installed-provider>' --headless --session-name '<learning-smoke-session>' --auto-approve
-cao session send 'cao-<learning-smoke-session>' "Call report_outcome with task_label 'learning-smoke' and success true, then list_outcomes; reply with only the outcome_id and count."
+cao session send 'cao-<learning-smoke-session>' "Call report_outcome with task_label 'learning-smoke' and success true, then call list_outcomes. Reply with the outcome_id, the count, and the task_label and success of the newest listed entry."
 ```
 
 Do not use an HTTP write as a substitute for this in-pane check: the
 MCP call resolves the session from the pane's `CAO_TERMINAL_ID`.
 
-**What you should see:** the first tool returns `success: true` and an
-`outcome_id`; the second returns `success: true`, `count` at least 1, and an
-entry with the same label and success value. `disabled: true` means learning
-is off. A 503 indicates unreadable settings. If the server is unreachable,
-stop instead of treating the failed tool call as an opt-out.
+**What you should see:** both tools return `success: true`. The supervisor's
+reply includes the `outcome_id`, a `count` of at least 1, and the newest listed
+entry's `task_label` of `learning-smoke` and `success` of `true`.
+`disabled: true` means learning is off. A 503 indicates unreadable settings.
+If the server is unreachable, stop instead of treating the failed tool call as
+an opt-out.
 With the user's OK, stop **only that newly launched session** and verify it
 has gone:
 
@@ -291,14 +294,17 @@ cao shutdown --session cao-<retrospector-session>
 cao session list
 ```
 
-Follow [the shared settings Undo](snippets.md#back-up-settingsjson) with the path
-printed by the settings backup, and restore the
-user-owned supervisor profile from the **exact recorded backup path** from
-step 1. Reinstall it with the same provider and flags as step 4.
+With the user's OK to restore the settings and overwrite their supervisor
+profile, follow [the shared settings Undo](snippets.md#back-up-settingsjson)
+with the path printed by the settings backup. Restore the supervisor profile
+from the **exact recorded backup path** from step 1, then reinstall it with
+the same provider and flags as step 4.
 
 ```bash
-cao install '<user-owned-supervisor.md>' --provider '<installed-provider>'
-cao profile validate '<user-owned-supervisor.md>'
+PROFILE_BACKUP='<recorded-backup-path-from-step-1>'
+cp -p "$PROFILE_BACKUP" '<user-owned-supervisor.md>' &&
+  cao install '<user-owned-supervisor.md>' --provider '<installed-provider>' &&
+  cao profile validate '<user-owned-supervisor.md>'
 ```
 
 If the user performed step 7,
@@ -316,8 +322,8 @@ promotion flag from the verified settings location. If you used a worker
 profile in step 6 or 7, run `cao profile validate '<user-owned-worker.md>'`.
 
 **What you should see:** the original flag values and successful profile
-validation. Check that the seven-line supervisor SOP block approved in step 3
-is gone from the restored source, the installed `agent-store/<supervisor-file-stem>.md`
+validation. Check that the lines approved in step 3 are gone from the restored
+source, the installed `agent-store/<supervisor-file-stem>.md`
 beside `settings.json` (see `cao config path`), and the `Context file` shown by
 the reinstall. Restoring flags does not erase outcomes.
 
