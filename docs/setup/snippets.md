@@ -72,7 +72,11 @@ guide's Undo leaves the server stopped, include that outcome in the plan. If the
 is already stopped and there is no approved plan, stop and ask the operator before
 changing settings. After the approved stop, run the Bash block with the artifact path printed by backup.
 Never use a path from memory. Remove settings only for a recorded absence.
-Before whole-file Undo, stop and ask unless the operator confirms that this run produced the printed artifact and, if removing a present settings file, that this run created it and it has no later changes (use the guide's key-only Undo if available and the user chooses it).
+Before whole-file Undo, stop and ask unless the operator gives the required confirmations:
+
+1. For every whole-file Undo, confirm that this run produced the printed artifact.
+2. To remove a present settings file, also confirm this run created it and it has no later changes.
+3. If the guide offers key-only Undo and the user chooses it, use that procedure.
 
 ```bash
 (
@@ -267,7 +271,7 @@ PY
   if [ -z "$PID" ]; then
     echo "no cao-server on port $PORT: using the uv tool path, unconfirmed"
   else
-    printf '%s\n' '{"status":"ok"}'
+    printf 'CAO /health verified on port %s\n' "$PORT"
   fi
   if [ "$mode" = disposable ]; then
     printf 'private listener confirmed at PID %s; Python: %s\n' "$PID" "$CAO_PY"
@@ -277,8 +281,8 @@ PY
 find_cao_python
 ```
 
-**What you should see:** with a listener, the health check prints `{"status":"ok"}`
-after verifying it is CAO. The disposable variant also prints
+**What you should see:** with a listener, discovery prints `CAO /health verified on port <port>`
+after verifying the health response. The disposable variant also prints
 `private listener confirmed`. The last two lines resolve to the same executable.
 The normal variant reports the uv tool path as unconfirmed only after a failed
 connection (curl exit 7). Any HTTP response means a listener is present. A failed

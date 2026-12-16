@@ -299,12 +299,13 @@ Never replace the loop with a fixed `sleep`. Then request `/health` on the same 
 ## 7. Check the server runs this install, and can find the provider
 
 Follow [Find the server's Python](snippets.md#find-the-servers-python). Keep process arguments local.
-Require `{"status":"ok"}` from the live listener and step 4's CLI path on both of the last two lines.
+Require the discovery message `CAO /health verified on port <port>` and step 4's CLI path on both of the last two lines.
 Stop if discovery reports the uv fallback.
 
 For every provider, follow the [server and pane `PATH` check](providers.md#4-check-the-server-and-the-pane-find-the-same-cli).
 The operator compares the lookup in the launch environment and working directory with the lookup in the representative pane.
-For option B, the operator creates the pane from the same shell that started the server. If that shell is unavailable, stop and ask.
+For option B, after the operator's OK, the agent shows and runs the detached check-session command in provider step 4 from the shell that started the server.
+The operator uses `tmux attach -t =<name>` for the pane lookup.
 Ask only whether the two lookups agree.
 
 For Claude Code, also check the server component:

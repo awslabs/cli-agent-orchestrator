@@ -135,13 +135,16 @@ and nothing is left to answer the first time.
 >
 > 1. In Bash in the server's launch environment and working directory, run `hash -r`,
 >    check that `type -t <cli>` prints `file`, then run `command -v <cli>`.
-> 2. Use a fresh representative pane on the intended tmux server. With approval, run
->    `tmux new-session -s <name> -c <working-directory> -e "PATH=$PATH"`
->    from the server's launch environment and account. This passes `PATH` without displaying it.
->    The `-e` flag needs tmux 3.2 or later. Stop and ask if it is unavailable or the launch environment is unconfirmed.
->    Confirm the pane uses the intended session's shell and its effective `default-command` is empty.
->    Run the block below in the pane's own Bash. Stop and ask if the pane's shell is not
->    Bash, either lookup fails, or a lookup finds an alias or function.
+>    For install option B, the agent runs this lookup in its server launch shell and gives the operator only the resolved executable path.
+> 2. Use a fresh representative pane on the intended tmux server. The `-e` flag needs tmux 3.2 or later.
+>    Stop and ask if it is unavailable or the launch environment is unconfirmed.
+>    For option B, after the operator's OK, the agent shows this command as written and runs it silently from its server launch shell:
+>    `tmux new-session -d -s <name> -c <working-directory> -e "PATH=$PATH"`.
+>    The operator then attaches with `tmux attach -t =<name>`.
+>    Otherwise, with approval, the operator runs `tmux new-session -s <name> -c <working-directory> -e "PATH=$PATH"`
+>    from the server's launch environment and account. Both commands pass `PATH` without displaying its value.
+>    Run the block below in the representative pane. It checks for an empty effective `default-command` and uses the session's Bash or zsh login shell.
+>    Stop and ask if either lookup fails, finds an alias or function, or returns a non-absolute path.
 > 3. Compare the two resolved executables locally and report only whether they agree.
 > 4. With the user's OK, remove the check session after the comparison or if a check fails.
 >    Run `tmux kill-session -t =<name>` on the same tmux server using the exact name you created.
@@ -163,13 +166,22 @@ if [ -n "$default_command" ]; then
   echo "default-command: set; stop and ask" >&2
   exit 1
 fi
-hash -r; [ "$(type -t -- "$CLI")" = file ] && command -v -- "$CLI" || { echo "provider CLI must resolve to a file: stop and ask" >&2; exit 1; }
+PANE_SHELL="$(tmux show-options -Av -t "$TMUX_PANE" default-shell 2>/dev/null)" || { echo "could not read the pane default-shell: stop and ask" >&2; exit 1; }
+case "$(basename "$PANE_SHELL")" in
+  bash|zsh) ;;
+  *) echo "pane default-shell must be Bash or zsh: stop and ask" >&2; exit 1 ;;
+esac
+if ! resolved="$("$PANE_SHELL" -lic 'command -v "$1"' _ "$CLI")" ||
+   [[ "$resolved" != /* ]] || [ ! -f "$resolved" ] || [ ! -x "$resolved" ]; then
+  echo "provider CLI must resolve to an absolute executable path: stop and ask" >&2
+  exit 1
+fi
+printf '%s\n' "$resolved"
 )
 ```
 
-**What you should see:** both lookups resolve to the same executable. Resolve any
-relative result against the working directory of that lookup. Run the provider's
-version check using the verified absolute path. Stop and ask if either lookup fails,
+**What you should see:** both lookups return absolute paths to the same executable. Run the
+provider's version check using the verified path. Stop and ask if either lookup fails,
 the paths resolve to different executables, or the pane check reports
 `default-command: set`. Keep the launch and pane environment values local.
 

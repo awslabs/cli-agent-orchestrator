@@ -309,8 +309,9 @@ its key.
 
 `cao-server` only looks for deciders when it starts. Follow the approved plan in
 [Restart the server and wait for `/health`](setup/snippets.md#restart-the-server-and-wait-for-health).
-Have the operator confirm the listener matches the original launch plan locally and report only the result.
-Then check the server loaded the decider:
+If step 2 found the port idle, run [Find the server's Python](setup/snippets.md#find-the-servers-python) again
+and stop unless it confirms `CAO_PY`. Otherwise, have the operator confirm the listener matches the original
+launch plan locally and report only the result. Then check the server loaded the decider:
 
 ```bash
 "$(dirname "$CAO_PY")/cao" decisions status | "$CAO_PY" -c "import json,sys; print([d['name'] for d in json.load(sys.stdin)['installed_deciders']])"
