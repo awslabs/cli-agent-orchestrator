@@ -244,9 +244,7 @@ def _hold_blockers(
 def _open_rule(
     item: Item, valid: bool, degraded: bool, dependencies: tuple[str, ...], holds: tuple[str, ...]
 ) -> tuple[State, Rule]:
-    if item.approved_at is None:
-        return "waiting", "approval_required"
-    if not valid:
+    if item.approved_at is not None and not valid:
         return "unknown", "invalid_check"
     if degraded:
         return "unknown", "source_unavailable"
@@ -254,6 +252,8 @@ def _open_rule(
         return "queued", "dependency_pending"
     if holds:
         return "waiting", "active_hold"
+    if item.approved_at is None:
+        return "waiting", "approval_required"
     return "ready", "eligible"
 
 
@@ -363,7 +363,7 @@ def project(
             check_hash=item.check_hash,
             leaf_counts=counts,
         )
-        evaluated[item_id] = (result, event_id, missing or not available)
+        evaluated[item_id] = (result, event_id, missing)
         if result == "pass":
             projections[item_id] = Projection(
                 "done",
@@ -391,7 +391,8 @@ def project(
                 )
             )
             holds, returned = _hold_blockers(holds_by_item[item_id], done, now)
-            latest_result, checked_event, degraded = evaluated.get(item_id, (None, None, False))
+            latest_result, checked_event, missing = evaluated.get(item_id, (None, None, False))
+            degraded = missing or not _available(snapshot, item, now)
             state, rule = _open_rule(item, item_id in evaluated, degraded, dependencies, holds)
             ready_since, episode_id, suspended_at = _episode(
                 prior,

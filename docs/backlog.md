@@ -57,11 +57,11 @@ The first matching rule wins.
 | Already final | Preserve the previous final state and timestamps. |
 | Cancel applied in the current batch | `cancelled` |
 | Approved, valid frozen check passes | `done` |
-| Item awaits approval | `waiting` for approval |
-| Frozen specification is invalid | `unknown` |
+| An approved item's frozen specification is invalid | `unknown` |
 | Required facts or source health are unavailable | `unknown` |
 | A prerequisite has yet to reach `done` | `queued` |
 | An active structured hold exists | `waiting` on the hold |
+| An otherwise eligible item awaits approval | `waiting` for approval |
 | All eligibility blockers have cleared | `ready` |
 
 The same batch evaluates all final latches before dependencies and referenced
@@ -69,7 +69,9 @@ holds. A verified check can complete an item while a dependency or hold still
 blocks eligibility. An independently verified branch can satisfy an `any`
 check. A missing artifact in a healthy root is a verified negative, and an
 unreadable, replaced, or unsafe source produces unknown. Unknown blocks
-readiness when the check still lacks authoritative completion.
+readiness when the check still lacks authoritative completion. An open
+unapproved item lists `approval_required` in `blockers` even when source
+health, a dependency, or a hold supplies the primary rule.
 
 Use `depend KEY DEPENDENCY_KEY` and `undepend KEY DEPENDENCY_KEY` to edit the
 dependency graph. The server rejects cycles and unknown keys at application.

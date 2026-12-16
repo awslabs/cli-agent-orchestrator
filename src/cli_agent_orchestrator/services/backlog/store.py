@@ -6,7 +6,7 @@ from collections import Counter
 from dataclasses import asdict
 
 from . import requests
-from .models import Hold, Item, Projection, Snapshot, Source, Workplace
+from .models import ITEM_FINAL, Hold, Item, Projection, Rule, Snapshot, Source, Workplace
 
 PAGE_SIZE = 100
 MAX_PAGE = 200
@@ -199,8 +199,19 @@ def show(connection: sqlite3.Connection, slug: str, item_id: str, now: int) -> d
             for field in ("hold_id", "who", "ask", "referenced_item_id", "created_at", "returns_at")
         } | {"overdue": hold["returns_at"] is not None and now >= hold["returns_at"]}
 
+    blockers: list[Rule] = []
+    if projection.rule in ("invalid_check", "source_unavailable"):
+        blockers.append(projection.rule)
+    if dependencies:
+        blockers.append("dependency_pending")
+    if holds:
+        blockers.append("active_hold")
+    if item.approved_at is None and projection.state not in ITEM_FINAL:
+        blockers.append("approval_required")
+
     return {
         **_summary(row),
+        "blockers": blockers,
         "group": item.group,
         "version": item.version,
         "check": item.check,

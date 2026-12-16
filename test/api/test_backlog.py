@@ -554,3 +554,62 @@ def test_checked_completion_precedes_dependency_and_hold(isolated, tmp_path):
         refresh(api)
         assert show(api, "prerequisite")["state"] == "ready"
         assert show(api, "held")["state"] == "done"
+
+
+@pytest.mark.parametrize(
+    ("blocker", "state", "rule"),
+    [
+        ("dependency", "queued", "dependency_pending"),
+        ("hold", "waiting", "active_hold"),
+        ("source", "unknown", "source_unavailable"),
+    ],
+)
+def test_unapproved_item_reports_eligibility_blocker_first(
+    isolated, tmp_path, blocker, state, rule
+):
+    _, settings = isolated
+    configure(settings)
+    with client() as api:
+        register(api, tmp_path)
+        if blocker == "source":
+            add(api, "draft", source_key="snapshot")
+        else:
+            add(api, "draft")
+        if blocker == "dependency":
+            add(api, "prerequisite")
+            submit(api, "depend", key="draft", dependency_key="prerequisite")
+        elif blocker == "hold":
+            hold = submit(api, "hold", key="draft", who="user", on="none", ask="Review")
+        refresh(api)
+
+        item = show(api, "draft")
+        assert (item["state"], item["rule"]) == (state, rule)
+        assert item["blockers"] == [rule, "approval_required"]
+        assert item["check_result"] is None
+
+        if blocker == "dependency":
+            assert item["dependencies"] == ["prerequisite"]
+            submit(api, "undepend", key="draft", dependency_key="prerequisite")
+        elif blocker == "hold":
+            assert [entry["hold_id"] for entry in item["holds"]] == [hold["request_id"]]
+            submit(api, "release", key="draft", hold_id=hold["request_id"])
+        else:
+            submit(
+                api,
+                "observe_source",
+                source_key="snapshot",
+                source_generation=1,
+                source_health="healthy",
+            )
+        refresh(api)
+
+        item = show(api, "draft")
+        assert (item["state"], item["rule"]) == ("waiting", "approval_required")
+        assert item["blockers"] == ["approval_required"]
+        assert item["check_result"] is None
+
+        approval(api, "draft")
+        refresh(api)
+        item = show(api, "draft")
+        assert (item["state"], item["rule"]) == ("ready", "eligible")
+        assert item["blockers"] == []
