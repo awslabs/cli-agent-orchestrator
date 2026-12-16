@@ -42,6 +42,7 @@ The first two predate this folder. The EC2 guide now lives in `examples/deploy/e
 | [Set up a fresh CAO box on EC2](../../examples/deploy/ec2/AGENT-SETUP.md) | `remote-ec2` | One always-on CAO box in AWS, reached from your laptop over SSM. The optional Telegram relay has its own [manual guide](../../examples/deploy/ec2/telegram/README.md) | Available |
 | [Install CAO and launch a first supervisor](install.md) | `install` | Python, uv and tmux 3.3+; `uv tool install`; start `cao-server` and check `/health`; the `cao` on `PATH` belongs to that server; `code_supervisor` launched with an explicit `--provider`, attached and answering | Rehearsed |
 | [Set up a provider for CAO](providers.md) | `providers` | The shared provider steps (install, log in outside CAO, first run, server and pane `PATH`, CAO's MCP tools), with sections for Claude Code, Codex and Kiro CLI v2 | Rehearsed for Claude Code, Codex and Kiro v2; the other providers are planned |
+| [Set up the Rust TUI](tui.md) | `tui` | Check for the bundled binary, rebuild from source with Cargo, open the TUI and recheck after upgrades | Rehearsed on Linux with existing toolchains |
 
 ## Planned guides
 
@@ -61,7 +62,6 @@ Listed in roadmap order. File names are the planned ones, so they aren't links y
 | OpenTelemetry | `otel.md` | The `otel` extra in the server's Python, the enable and exporter variables, a local collector, one span | Planned |
 | Self-learning | `self-learning.md` | The flags, the supervisor profile lines, the retrospector, outcomes, a promotion dry run | Planned |
 | herdr backends | `herdr.md` | The herdr TUI and herdr-app, pinned installs, the backend setting, health checks, switching back to tmux | Planned |
-| Rust TUI | `tui.md` | Whether the install has the `cao tui` binary, and building it with `cargo` if not | Planned |
 | Multi-machine setups | to be named | The fleet coordinator, EKS elastic workers, the self-hosted decision model and the super-agent kit, each with a cost OK and a teardown | Planned |
 
 ## Front matter
