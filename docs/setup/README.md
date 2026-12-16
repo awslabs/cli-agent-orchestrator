@@ -43,6 +43,9 @@ The first two predate this folder. The EC2 guide now lives in `examples/deploy/e
 | [Install CAO and launch a first supervisor](install.md) | `install` | Python, uv and tmux 3.3+; `uv tool install`; start `cao-server` and check `/health`; the `cao` on `PATH` belongs to that server; `code_supervisor` launched with an explicit `--provider`, attached and answering | Rehearsed |
 | [Set up a provider for CAO](providers.md) | `providers` | The shared provider steps (install, log in outside CAO, first run, server and pane `PATH`, CAO's MCP tools), with sections for Claude Code, Codex and Kiro CLI v2 | Rehearsed for Claude Code, Codex and Kiro v2; the other providers are planned |
 | [Set up agent profiles and tool restrictions](profiles.md) | `profiles` | Discover and install a profile per provider, verify restrictions and settings, and hand key entry to the user | Rehearsed with mock_cli; hard enforcement pending |
+| [Set up MCP Apps and AG-UI in outside hosts](mcp-apps.md) | `mcp-apps` | MCP Apps and outside stdio hosts, AG-UI streams, CORS and the server's `agui` extra | Rehearsed on scratch API; host rendering and bundle build pending |
+| [Set up the Kiro CLI v3 engine](kiro-v3.md) | `kiro-v3` | Version admission, workspace checks, a restricted profile, and the signed-in preview smoke test | Rehearsed offline. Signed-in Kiro launch pending |
+| [Set up server add-ons that survive CAO updates](add-ons.md) | `add-ons` | Event plugins and extras in uv's receipt, projected agent-plugin skills, and restart and delivery checks after an update | Rehearsed on a local Git scratch install with mock_cli and a loopback webhook. Discord, a live `cao update` on the user's installation, live provider checks, and the Claude Code and Codex marketplace installations are pending |
 
 ## Planned guides
 
@@ -52,11 +55,10 @@ Listed in roadmap order. File names are the planned ones, so they aren't links y
 | --- | --- | --- | --- |
 | Providers, second and third waves | sections in `providers.md` | Hermes, Kimi and OpenCode next; then Copilot, Cursor, Antigravity, Qwen, MiniMax, OMP and Grok | Planned |
 | Headless CI and GitHub Actions | `headless-ci.md` | Runner prerequisites, credentials as CI secrets (or the `mock_cli` provider), wait for `/health`, poll with `--json`, clean up, exit codes | Planned |
-| Kiro CLI v3 engine | `kiro-v3.md` | The supported `kiro-cli` versions, workspace `.kiro/` checks, `cao install --engine v3`, and each refusal with its fix | Planned |
 | Workflows: first run and plan approval | `workflows.md` | A headless provider, create from a draft, the discovery run, your approval, the real run, the result | Planned |
 | MCP Apps, AG-UI and outside MCP hosts | `mcp-apps.md` | Turning the surfaces on, host config for `cao-mcp-server` and `cao-ops-mcp-server`, the AG-UI flag, CORS and the `agui` extra | Planned |
+| Agent profiles, tool restrictions and settings | `profiles.md` | Install and verify a profile per provider, `role` or `allowedTools`, which providers enforce, writing settings safely | Planned |
 | Control-plane auth and network | `auth.md` | Local-token and IdP modes, the web UI token, widening the allowed hosts and origins only as needed | Planned |
-| Server add-ons and surviving `cao update` | `add-ons.md` | Event plugins and extras in the server's Python, recorded in uv's receipt; agent plugins; re-checking after `cao update` | Planned |
 | Obsidian vault | `obsidian-vault.md` | The vault root and mappings, the managed folder, `memory.vault`, scan and reconcile, undo | Planned |
 | OpenTelemetry | `otel.md` | The `otel` extra in the server's Python, the enable and exporter variables, a local collector, one span | Planned |
 | Self-learning | `self-learning.md` | The flags, the supervisor profile lines, the retrospector, outcomes, a promotion dry run | Planned |
