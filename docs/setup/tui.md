@@ -143,9 +143,11 @@ This usually means one of two things:
 Everything else in CAO works without it — only `cao tui` needs this binary.
 ```
 
-For a wheel install that lacks the binary, find the wheel for your platform
-from the same release and skip to step 5. For a source install, continue to
-the toolchain checks below.
+If the same release has a wheel for your platform, use it to replace a wheel
+that lacks the binary and skip to step 5. For a source install, continue to
+the toolchain checks below. **Check before use.** If PyPI has no compatible
+wheel for the installed version, the user can choose to rebuild from the
+source distribution (sdist) using steps 3–5.
 
 ## 3. Check the C toolchain
 
@@ -205,10 +207,13 @@ If the fallback command passes, step 5 adds Cargo's directory for the reinstall.
 
 With the user's OK, keep the original extras and tool install options. For
 a Git install, `CAO_SOURCE` is the requirement pinned in step 1.
-For a local install, use the confirmed source commit. For a wheel
-install, set `CAO_SOURCE` to the platform wheel from the same release and run
-`uv tool install --force --no-cache "$CAO_SOURCE"` with the original options,
-then run the installed binary checks below.
+For a local install, set `CAO_SOURCE` to the absolute path of the checkout at
+the confirmed commit. For a PyPI sdist, set `CAO_SOURCE` to
+`cli-agent-orchestrator==<installed version>`.
+
+For a wheel install, set `CAO_SOURCE` to the platform wheel from the same
+release and run `uv tool install --force --no-cache "$CAO_SOURCE"` with the
+original options, then run the installed binary checks below.
 
 The [Hatch build hook](../../scripts/hatch_build_tui_tag.py) reads
 `CAO_TUI_AUTOBUILD` when a wheel has no staged binary and the build permits a
@@ -228,7 +233,7 @@ inspect the hook's diagnostics. The [build script](../../scripts/build_tui.py)
 runs Cargo and stages the binary for packaging.
 
 ```bash
-CAO_SOURCE='<pinned Git requirement or confirmed local source>'
+CAO_SOURCE='<source requirement or absolute checkout path>'
 (
   if ! command -v cargo >/dev/null; then
     export PATH="$HOME/.cargo/bin:$PATH"
@@ -241,9 +246,9 @@ CAO_SOURCE='<pinned Git requirement or confirmed local source>'
 
 A fresh source build should show
 `staged src/cli_agent_orchestrator/cao-tui (<bytes> bytes)` in the verbose
-output. For a Git requirement, uv builds in its own checkout, so use the
-staging line in the log. For a local checkout, also run this check with the
-absolute path to the checkout you built.
+output. For a Git requirement or PyPI sdist, use the staging line in the log.
+For a local checkout, also run this check with the absolute path to the
+checkout you built.
 
 ```bash
 CAO_CHECKOUT='<absolute path to the checkout used in step 5>'
@@ -330,9 +335,9 @@ check the server indicator. Press `Left` to return to the command list, then
 name. Check that the status and backend match the step 6 health JSON.
 After `q`, the shell prompt returns and the command exits 0.
 
-After each upgrade, run the binary check again. A source build with no staged
-binary and no Cargo on `PATH` can replace a working bundled binary with a wheel
-lacking it. A local checkout can carry forward an existing stage.
+Make sure `cargo` is on `PATH` for each source upgrade or reinstall. You can
+add `~/.cargo/bin` to your shell profile. A source build with no staged binary
+omits the TUI when Cargo is missing. Run the binary check after each upgrade.
 
 ```bash
 cao tui --version
@@ -346,11 +351,11 @@ install options if you still want the TUI.
 
 Quit the TUI. With the user's OK, reinstall the original CAO build if step 5
 changed it. Use the original wheel and options from step 1 if available. For
-an original source install without the TUI, rebuild from the original clean
-source with Cargo absent from the install shell's `PATH`. For a local checkout,
-remove the staged `src/cli_agent_orchestrator/cao-tui` only if step 1 recorded
-that it was absent and this guide generated it. Use the original options from
-step 1.
+an original source install without the TUI, use the original clean source. If
+it is a local checkout, remove the staged `src/cli_agent_orchestrator/cao-tui`
+before rebuilding, and only if step 1 recorded it as absent and this guide
+generated it. Rebuild with the original options from step 1 and Cargo absent
+from the install shell's `PATH`.
 
 For an original moving Git ref, use the saved commit to restore the exact
 build. If the user wants to resume tracking the ref, first check its current
@@ -411,3 +416,7 @@ dependencies and Rust crates. The TUI sends requests to the configured CAO serve
 
 Report the source and version, which checks passed, the user steps taken and
 how to undo any changes. Remind the user to repeat the binary check after upgrades.
+If step 5 pinned a Git install, report the commit and explain that `cao update`
+keeps the pin. To resume tracking the original ref, follow the ref check in
+step 8 and reinstall the original Git requirement with Cargo on `PATH` and the
+original install options.
