@@ -1,0 +1,398 @@
+"""The opt-in backlog through its public API and CLI."""
+
+import json
+import sqlite3
+from uuid import uuid4
+
+import click
+import pytest
+from click.testing import CliRunner
+from fastapi.testclient import TestClient
+
+from cli_agent_orchestrator import constants
+from cli_agent_orchestrator.api import main
+from cli_agent_orchestrator.cli.main import cli
+from cli_agent_orchestrator.services import settings_service
+from cli_agent_orchestrator.utils.sqlite_connection import closing_transaction
+
+WORKPLACE = "/backlog/workplaces/demo"
+ARTIFACT = {"kind": "artifact_present@1", "path": "artifact"}
+PERSON = {"kind": "person_accepted@1", "who": "local-operator", "ask": "Review the artifact"}
+
+
+@pytest.fixture
+def isolated(tmp_path, monkeypatch):
+    database = tmp_path / "backlog.sqlite3"
+    settings = tmp_path / "settings.json"
+    monkeypatch.setattr(constants, "DATABASE_FILE", database)
+    monkeypatch.setattr(settings_service, "SETTINGS_FILE", settings)
+    monkeypatch.setenv("CAO_HOME_DIR", str(tmp_path))
+    for name in ("CAO_TERMINAL_ID", "AUTH0_DOMAIN", "CAO_AUTH_JWKS_URI", "CAO_AUTH_LOCAL_TOKEN"):
+        monkeypatch.delenv(name, raising=False)
+    return database, settings
+
+
+def configure(settings, backlog=True, tasks=True, *, events=True):
+    settings.write_text(
+        json.dumps(
+            {
+                "backlog": {"enabled": backlog},
+                "tasks": {"enabled": tasks},
+                "events": {"enabled": events},
+            }
+        )
+    )
+
+
+def client():
+    return TestClient(main.app, base_url="http://localhost", client=("127.0.0.1", 12345))
+
+
+def register(api, tmp_path, slug="demo", **kwargs):
+    response = api.post("/backlog/workplaces", json={"slug": slug, "root": str(tmp_path)}, **kwargs)
+    assert response.status_code == 201, response.text
+    return response.json()
+
+
+def submit(api, kind, *, request_key=None, path=WORKPLACE, **fields):
+    response = api.post(
+        f"{path}/requests",
+        json={"kind": kind, **fields},
+        headers={"Idempotency-Key": request_key or uuid4().hex},
+    )
+    assert response.status_code in {200, 202}, response.text
+    return response.json()
+
+
+def status(api, receipt):
+    response = api.get(f"{WORKPLACE}/requests/{receipt['request_id']}")
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+def refresh(api):
+    response = api.post(f"{WORKPLACE}/refresh")
+    assert response.status_code == 200, response.text
+    assert response.json()["server_instance_id"]
+    return response.json()
+
+
+def show(api, key):
+    response = api.get(f"{WORKPLACE}/items", params={"key": key})
+    assert response.status_code == 200, response.text
+    item_id = response.json()["items"][0]["item_id"]
+    response = api.get(f"{WORKPLACE}/items/{item_id}")
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+def add(api, key, check=ARTIFACT, **fields):
+    return submit(api, "add", key=key, title=f"Item {key}", check=check, **fields)
+
+
+def approval(api, key):
+    return submit(api, "approve", key=key)
+
+
+def test_opt_in_diagnostic_and_cli_visibility(isolated):
+    _, settings = isolated
+    configure(settings, tasks=False)
+    assert "backlog" in cli.list_commands(click.Context(cli))
+    with client() as api:
+        response = api.get("/backlog/status")
+        assert response.status_code == 200
+        assert response.json()["reason"] == "tasks_required"
+        assert api.post(f"{WORKPLACE}/refresh").status_code == 404
+        paths = api.get("/openapi.json").json()["paths"]
+        assert {path for path in paths if path.startswith("/backlog")} == {"/backlog/status"}
+        configure(settings)
+        assert api.post(f"{WORKPLACE}/refresh").status_code == 404
+
+
+def test_walkthrough_checked_completion_absorbs_later_cancel(isolated, tmp_path):
+    _, settings = isolated
+    configure(settings)
+    (tmp_path / "artifact").write_text("evidence")
+    with client() as api:
+        register(api, tmp_path)
+        receipt = add(api, "roadmap:demo/first")
+        refresh(api)
+        assert status(api, receipt)["status"] == "applied"
+        item = show(api, "roadmap:demo/first")
+        assert (item["state"], item["rule"], item["check_result"]) == (
+            "waiting",
+            "approval_required",
+            None,
+        )
+        approval(api, "roadmap:demo/first")
+        refresh(api)
+        item = show(api, "roadmap:demo/first")
+        assert item["state"] == "done" and item["done_at"]
+        cancel = submit(api, "cancel", key="roadmap:demo/first")
+        refresh(api)
+        assert status(api, cancel)["reason"] == "item_final"
+        assert show(api, "roadmap:demo/first")["done_at"] == item["done_at"]
+        register(api, tmp_path, "other")
+        assert api.get(f"/backlog/workplaces/other/items/{item['item_id']}").status_code == 404
+
+
+def test_cancel_in_batch_beats_completion(isolated, tmp_path):
+    _, settings = isolated
+    configure(settings)
+    (tmp_path / "artifact").write_text("evidence")
+    with client() as api:
+        register(api, tmp_path)
+        add(api, "one")
+        approval(api, "one")
+        submit(api, "cancel", key="one")
+        refresh(api)
+        assert show(api, "one")["rule"] == "cancelled"
+        refresh(api)
+        assert show(api, "one")["state"] == "cancelled"
+
+
+def test_dependency_chain_and_rejections_are_resolved_in_one_refresh(isolated, tmp_path):
+    _, settings = isolated
+    configure(settings)
+    with client() as api:
+        register(api, tmp_path)
+        for key in ("one", "two", "three"):
+            add(api, key, {"kind": "artifact_present@1", "path": key})
+            approval(api, key)
+        submit(api, "depend", key="two", dependency_key="one")
+        submit(api, "depend", key="three", dependency_key="two")
+        cycle = submit(api, "depend", key="one", dependency_key="three")
+        unknown_key = submit(api, "depend", key="one", dependency_key="absent")
+        refresh(api)
+        assert status(api, cycle)["reason"] == "dependency_cycle"
+        assert status(api, unknown_key)["reason"] == "unknown_dependency"
+        assert show(api, "three")["state"] == "queued"
+        (tmp_path / "one").write_text("one")
+        (tmp_path / "two").write_text("two")
+        refresh(api)
+        assert [show(api, key)["state"] for key in ("one", "two", "three")] == [
+            "done",
+            "done",
+            "ready",
+        ]
+
+
+def test_blocker_precedence_and_multiple_holds(isolated, tmp_path):
+    _, settings = isolated
+    configure(settings)
+    with client() as api:
+        register(api, tmp_path)
+        add(api, "prerequisite")
+        add(api, "held")
+        approval(api, "held")
+        submit(api, "depend", key="held", dependency_key="prerequisite")
+        first = submit(api, "hold", key="held", who="user", on="none", ask="First hold")
+        second = submit(api, "hold", key="held", who="user", on="none", ask="Second hold")
+        refresh(api)
+        item = show(api, "held")
+        assert item["rule"] == "dependency_pending"
+        assert item["hold_count"] == 2
+        submit(api, "undepend", key="held", dependency_key="prerequisite")
+        submit(api, "release", key="held", hold_id=first["request_id"])
+        refresh(api)
+        item = show(api, "held")
+        assert item["rule"] == "active_hold"
+        assert [hold["hold_id"] for hold in item["holds"]] == [second["request_id"]]
+
+
+def test_idempotency_ready_episode_and_health_survive_restart(isolated, tmp_path):
+    _, settings = isolated
+    configure(settings)
+    with client() as api:
+        register(api, tmp_path)
+        receipt = add(api, "one", request_key="one-add", source_key="snapshot")
+        approval(api, "one")
+        submit(
+            api,
+            "observe_source",
+            source_key="snapshot",
+            source_generation=1,
+            source_health="healthy",
+        )
+        first_refresh = refresh(api)
+        first = show(api, "one")
+        assert first["state"] == "ready"
+        assert first["episode_id"] and first["ready_since"]
+        refresh(api)
+        assert show(api, "one")["ready_since"] == first["ready_since"]
+        submit(
+            api,
+            "observe_source",
+            source_key="snapshot",
+            source_generation=2,
+            source_health="degraded",
+        )
+        refresh(api)
+        suspended = show(api, "one")
+        assert suspended["state"] == "unknown"
+        assert suspended["episode_id"] == first["episode_id"]
+        assert suspended["ready_since"] == first["ready_since"]
+    with client() as api:
+        repeated = add(api, "one", request_key="one-add", source_key="snapshot")
+        assert repeated["request_id"] == receipt["request_id"]
+        assert repeated["status"] == "applied"
+        response = api.post(
+            f"{WORKPLACE}/requests",
+            json={"kind": "add", "key": "one", "title": "Changed"},
+            headers={"Idempotency-Key": "one-add"},
+        )
+        assert response.status_code == 409
+        submit(
+            api,
+            "observe_source",
+            source_key="snapshot",
+            source_generation=3,
+            source_health="healthy",
+        )
+        assert refresh(api)["server_instance_id"] != first_refresh["server_instance_id"]
+        recovered = show(api, "one")
+        assert recovered["state"] == "ready"
+        assert (recovered["episode_id"], recovered["ready_since"]) == (
+            first["episode_id"],
+            first["ready_since"],
+        )
+        history = api.get(f"{WORKPLACE}/items/{recovered['item_id']}/history").json()["events"]
+        assert sum(event["kind"] == "backlog.item_created" for event in history) == 1
+
+
+def test_acceptance_is_hash_bound_and_events_exclude_prose(isolated, tmp_path, caplog):
+    database, settings = isolated
+    configure(settings)
+    secret_example = "test-only-display-prose-canary"
+    with client() as api:
+        register(api, tmp_path)
+        add(api, "one", {**PERSON, "ask": secret_example})
+        approval(api, "one")
+        refresh(api)
+        item = show(api, "one")
+        assert item["state"] == "ready"
+        accept_url = f"{WORKPLACE}/items/{item['item_id']}/accept"
+        headers = {"Idempotency-Key": "bad-accept"}
+        wrong = api.post(accept_url, headers=headers, json={"check_hash": "a" * 64})
+        assert wrong.status_code == 202
+        refresh(api)
+        assert status(api, wrong.json())["reason"] == "check_changed"
+        valid = api.post(
+            accept_url,
+            headers={"Idempotency-Key": "good-accept"},
+            json={"check_hash": item["check_hash"]},
+        )
+        assert valid.status_code == 202
+        refresh(api)
+        assert show(api, "one")["state"] == "done"
+        assert (
+            api.post(
+                f"{WORKPLACE}/requests",
+                headers={"Idempotency-Key": "bad-fields"},
+                json={"kind": "approve", "key": "one", "actor": secret_example},
+            ).status_code
+            == 422
+        )
+        assert secret_example not in caplog.text
+    with closing_transaction(sqlite3.connect(database)) as connection:
+        channel, trust = connection.execute(
+            "SELECT channel, trust FROM backlog_acceptances"
+        ).fetchone()
+        assert (channel, trust) == ("http", "advisory")
+        for table in ("backlog_history", "cao_events"):
+            stored = str(connection.execute(f"SELECT payload FROM {table}").fetchall())
+            assert secret_example not in stored
+            assert str(tmp_path) not in stored
+        assert (
+            connection.execute(
+                "SELECT COUNT(*) FROM cao_events WHERE kind='backlog.done'"
+            ).fetchone()[0]
+            == 1
+        )
+
+
+@pytest.mark.parametrize(
+    ("method", "path", "scope", "allowed"),
+    [
+        ("GET", "/backlog/status", "read", True),
+        ("GET", WORKPLACE, "read", True),
+        ("GET", f"{WORKPLACE}/items", "read", True),
+        ("GET", f"{WORKPLACE}/items/{uuid4()}", "read", True),
+        ("GET", f"{WORKPLACE}/items/{uuid4()}/history", "read", True),
+        ("GET", f"{WORKPLACE}/requests/{'a' * 64}", "read", True),
+        ("POST", "/backlog/workplaces", "read", False),
+        ("POST", f"{WORKPLACE}/requests", "read", False),
+        ("POST", f"{WORKPLACE}/items/{uuid4()}/accept", "read", False),
+        ("POST", f"{WORKPLACE}/refresh", "read", False),
+        ("POST", f"{WORKPLACE}/requests", "write", True),
+        ("POST", f"{WORKPLACE}/refresh", "write", True),
+        ("POST", "/backlog/workplaces", "admin", False),
+        ("POST", f"{WORKPLACE}/items/{uuid4()}/accept", "admin", False),
+    ],
+)
+def test_auth_scope_matrix(isolated, monkeypatch, method, path, scope, allowed):
+    from cli_agent_orchestrator.security import auth
+
+    _, settings = isolated
+    configure(settings)
+    monkeypatch.setenv("CAO_AUTH_JWKS_URI", "http://test.invalid/jwks")
+    monkeypatch.setattr(
+        auth,
+        "verified_claims",
+        lambda token: {"iss": "https://issuer.invalid", "sub": "test", "scope": f"cao:{scope}"},
+        raising=False,
+    )
+    with client() as api:
+        assert api.request(method, path).status_code == 401
+        response = api.request(
+            method,
+            path,
+            headers={"Authorization": "Bearer stub"},
+            json={"kind": "add", "key": "one", "title": "One"},
+        )
+        assert (response.status_code not in {401, 403}) is allowed, response.text
+
+
+def test_cli_operator_guard_and_walkthrough(isolated, tmp_path, monkeypatch):
+    from cli_agent_orchestrator.utils import api_http
+
+    _, settings = isolated
+    configure(settings)
+    runner = CliRunner()
+    with client() as api:
+
+        def post(url, **kwargs):
+            return api.post("/backlog" + url.split("/backlog", 1)[-1], **kwargs)
+
+        def get(url, **kwargs):
+            return api.get("/backlog" + url.split("/backlog", 1)[-1], **kwargs)
+
+        monkeypatch.setattr(api_http, "post", post)
+        monkeypatch.setattr(api_http, "get", get)
+        result = runner.invoke(
+            cli, ["backlog", "workplace", "add", "demo", "--root", str(tmp_path)]
+        )
+        assert result.exit_code == 0, result.output
+        command = [
+            "backlog",
+            "add",
+            "one",
+            "--workplace",
+            "demo",
+            "--title",
+            "Example",
+            "--check",
+            json.dumps(ARTIFACT),
+        ]
+        monkeypatch.setenv("CAO_TERMINAL_ID", "example-terminal")
+        refused = runner.invoke(cli, command)
+        assert refused.exit_code != 0 and "terminal" in refused.output.lower()
+        monkeypatch.delenv("CAO_TERMINAL_ID")
+        added = runner.invoke(cli, command)
+        assert added.exit_code == 0, added.output
+        approved = runner.invoke(cli, ["backlog", "approve", "one", "--workplace", "demo"])
+        assert approved.exit_code == 0, approved.output
+        refresh(api)
+        shown = runner.invoke(cli, ["backlog", "show", "one", "--workplace", "demo", "--json"])
+        assert shown.exit_code == 0, shown.output
+        assert json.loads(shown.output)["state"] == "ready"
