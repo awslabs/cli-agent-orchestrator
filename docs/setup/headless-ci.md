@@ -119,12 +119,18 @@ ci_server_running() {
   jobs -pr | grep -Fxq "$server_pid"
 }
 stop_ci_server() {
+  local attempt=0
   if ci_server_running || jobs -ps | grep -Fxq "$server_pid"; then
     kill -TERM "$server_pid" 2>/dev/null || true
     kill -CONT "$server_pid" 2>/dev/null || true
-    while kill -0 "$server_pid" 2>/dev/null; do
+    while [ "$attempt" -lt 30 ] && kill -0 "$server_pid" 2>/dev/null; do
       sleep 1
+      attempt=$((attempt + 1))
     done
+    if kill -0 "$server_pid" 2>/dev/null; then
+      echo "cao-server did not stop within 30 seconds" >&2
+      return 1
+    fi
   fi
 }
 trap stop_ci_server EXIT
@@ -332,8 +338,10 @@ the user confirms.
 
 ## 7. Undo
 
-With the user's OK, run this in the same private shell. If its server is
-still running, first check that CAO lists no sessions. If the named probe
+With the user's OK, run this in the same private shell to remove the private
+setup directory (its HOME, CAO home, mock profile, context and server log),
+after they read `"$ci_dir/server.log"` if they wish. If its server is still
+running, first check that CAO lists no sessions. If the named probe
 still exists, stop it with step 4's shutdown command before continuing.
 An absent private tmux socket is expected if no agent has started.
 
@@ -348,7 +356,7 @@ undo_ci() {
     fi
   fi
 
-  stop_ci_server
+  stop_ci_server || return 1
   if curl --silent --max-time 1 "http://127.0.0.1:${CAO_API_PORT}/health" >/dev/null; then
     echo "a server still answers on the agreed port" >&2
     return 1
