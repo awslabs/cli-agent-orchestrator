@@ -3,7 +3,7 @@
 #
 #   e2e/rig/kc.sh kirocrew app list
 #   e2e/rig/kc.sh kirocrew config get agent.apps_allow_third_party
-#   e2e/rig/kc.sh ./install.sh --trust-app        (any command, e.g. the install script)
+#   e2e/rig/kc.sh ../../../../../apps/cao-shelf/kiro-crew/install.sh --trust-app   (any command, e.g. the install script)
 #
 # The command runs under `env -i` with HOME set to the scratch home, an explicit PATH and KIROCREW_PORT
 # pinned to the scratch gateway port. `kirocrew stop|restart|service|doctor|gateway` are refused here:

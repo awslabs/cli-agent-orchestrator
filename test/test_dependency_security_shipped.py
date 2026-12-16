@@ -895,6 +895,8 @@ EXPECTED_SENTINELS = {
     "docusaurus/package-lock.json": {"react", "@docusaurus/core"},
     "uv.lock": {"fastapi"},
     "tui/Cargo.lock": {"serde", "ratatui"},
+    "apps/cao-shelf/kiro-crew/ui/package-lock.json": {"react"},
+    "apps/cao-shelf/hermes/tests/page/package-lock.json": {"react"},
 }
 ECOSYSTEM = {"uv.lock": "uv", "tui/Cargo.lock": "cargo"}
 

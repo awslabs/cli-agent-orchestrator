@@ -65,13 +65,35 @@ CAO_CI_TIMEOUT=60 ./examples/basics/headless-ci/run.sh "Quick task"
 
 ## Use in GitHub Actions
 
+On an Ubuntu runner, install CAO and the provider CLI on `PATH` before these
+steps. The shipped profile defaults to Kiro CLI and needs `kiro-cli`
+configured for non-interactive authentication. To use a different provider,
+set `provider:` in `ci_developer.md` before running `cao install`. See the
+[provider setup guide](../../../docs/setup/providers.md).
+
 ```yaml
+- name: Install tmux
+  run: |
+    if ! command -v tmux >/dev/null; then
+      sudo apt-get update
+      sudo apt-get install -y tmux
+    fi
+
 - name: Spawn CAO agent
   env:
     CAO_CI_TIMEOUT: 300
   run: |
     cao-server &
-    sleep 2
+    for attempt in {1..30}; do
+      if curl --fail --silent --max-time 1 "http://127.0.0.1:${CAO_API_PORT:-9889}/health" >/dev/null; then
+        break
+      fi
+      if [ "$attempt" -eq 30 ]; then
+        echo "cao-server did not become ready" >&2
+        exit 1
+      fi
+      sleep 1
+    done
     cao install examples/basics/headless-ci/ci_developer.md
     ./examples/basics/headless-ci/run.sh "Audit dependencies for unused imports."
 ```

@@ -32,7 +32,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlparse
 
-FIXTURES = Path(__file__).resolve().parents[2] / "fixtures" / "cao"
+FIXTURES = Path(__file__).resolve().parents[7] / "apps" / "cao-shelf" / "shelf-core" / "fixtures" / "cao"
 ISO_RE = re.compile(r"^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)(\.\d+)?(Z|\+00:00)$")
 MODES = {"ok", "down", "slow", "401", "badshape"}
 
