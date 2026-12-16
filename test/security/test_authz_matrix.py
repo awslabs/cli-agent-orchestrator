@@ -83,6 +83,7 @@ READ_TIER_MUTATING = READ_TIER_MUTATING_ROUTES | {
     ("POST", "/agui/v1/stream"),
     ("POST", "/internal/memory/recall"),
     ("POST", "/internal/memory/related"),
+    ("POST", "/internal/memory/map"),
     ("POST", "/internal/memory/context"),
 }
 
@@ -316,6 +317,16 @@ def test_write_token_is_admitted_on_every_mutating_route_except_the_admin_tier(m
         "routes refusing a write token that are not pinned in ADMIN_ONLY "
         "(add them there if the move to the admin tier is intended):\n" + stronger
     )
+
+
+def test_prompt_answer_has_exactly_the_input_route_scope_cells(matrix):
+    cells = {cell.key: cell for cell in matrix}
+    answer = cells[("POST", "/terminals/{terminal_id}/answer")]
+    terminal_input = cells[("POST", "/terminals/{terminal_id}/input")]
+    assert answer.status == terminal_input.status
+    assert answer.status["none"] == 401
+    assert answer.status["read"] == 403
+    assert answer.admitted("write") and answer.admitted("admin")
 
 
 def test_pinned_route_sets_have_no_stale_entries(matrix):

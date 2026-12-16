@@ -1,6 +1,6 @@
 [project]
 name = "cli-agent-orchestrator"
-version = "2.5.5"
+version = "2.6.0"
 description = "CLI Agent Orchestrator"
 readme = "README.md"
 requires-python = ">=3.11"
@@ -43,7 +43,7 @@ dependencies = [
     # breakage on a new major release. Tested against 3.x and 4.x.
     "fastmcp>=3.2.0,<5.0.0",
     "mcp>=1.23.0",
-    "pydantic>=2.10.6",
+    "pydantic>=2.12",
     "apscheduler>=3.10.4",
     "sqlalchemy>=2.0.0",
     "uvicorn[standard]>=0.24.0",
@@ -60,7 +60,7 @@ dependencies = [
     # "session not found" — this bound is the belt to that suspenders, keeping
     # the broken releases from arriving silently on another machine. Raise it
     # once upstream zips non-strict or pads short rows.
-    "libtmux>=0.51.0,<0.67.2",
+    "libtmux>=0.51.0,<0.70.1",
     "click>=8.2.0",
     "python-dotenv>=1.2.2",
     "python-frontmatter>=1.1.0",
@@ -93,7 +93,7 @@ dependencies = [
     #
     # Declared as a DIRECT floor for the same reason `cryptography` is: no dependent
     # expresses a floor this high (`httpx` requires `anyio>=3.0`), so a bare relock drifts
-    # back down. Note this is the ROOT lockfile — `examples/fleet/panel/uv.lock` was bumped
+    # back down. Note this is the ROOT lockfile — `examples/deploy/fleet/panel/uv.lock` was bumped
     # separately in 9cecfc3b and does not constrain this one.
     "anyio>=4.14.2",
     "jsonschema>=4.25",
@@ -126,6 +126,7 @@ otel = [
     "opentelemetry-api>=1.27.0",
     "opentelemetry-sdk>=1.27.0",
     "opentelemetry-exporter-otlp-proto-grpc>=1.27.0",
+    "opentelemetry-exporter-otlp-proto-http>=1.27.0",
 ]
 
 [project.scripts]
@@ -156,6 +157,9 @@ build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/cli_agent_orchestrator", "src/cao_workflow"]
+
+[tool.hatch.build.targets.wheel.force-include]
+"docs/setup" = "cli_agent_orchestrator/setup_guides"
 
 # Tag the wheel for the platform its bundled Rust binary targets, instead of the
 # py3-none-any that hatchling emits by default. This is issue #321's wheel-tag defect:
@@ -501,6 +505,9 @@ warn_return_any = true
 warn_unused_configs = true
 
 [tool.pytest.ini_options]
+# Healthy calls in CI stay below 117 s; 900 s gives slower runners ample headroom
+# while dumping all worker threads well before the 60-minute CI job timeout.
+faulthandler_timeout = 900
 # CPython 3.13+ emits a ResourceWarning for an unclosed sqlite3.Connection, but Python ignores
 # ResourceWarning by default. pytest-cov (enabled by addopts, CI, and the nightly --cov job)
 # adds a global `default` filter for exactly this message in its `pytest_runtestloop` wrapper,
@@ -557,7 +564,7 @@ addopts = "--cov=src --cov-branch --cov-report=term-missing -m 'not e2e'"
 #
 # The default marker expression above now matches CI's `-m "not e2e"`, but the
 # coverage figure is still measured over CI's `testpaths` -- `test/` AND
-# `examples/workflow/tests/` -- while a local default run only collects
+# `examples/basics/workflow/tests/` -- while a local default run only collects
 # `test/` (see `testpaths` above). The two invocations do not measure the
 # same test population, so a pyproject floor would enforce the CI threshold
 # against a different suite even on a full default local run.

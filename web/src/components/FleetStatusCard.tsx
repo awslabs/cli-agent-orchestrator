@@ -11,12 +11,13 @@ import { api, FleetStatus } from '../api'
 
 const FLEET_POLL_MS = 10000
 
-export function FleetStatusCard() {
+export function FleetStatusCard({ suspended = false }: { suspended?: boolean }) {
   const [fleet, setFleet] = useState<FleetStatus | null>(null)
   const [unreachable, setUnreachable] = useState<string | null>(null)
   const [hidden, setHidden] = useState(false)
 
   useEffect(() => {
+    if (suspended) return
     let cancelled = false
     let first = true
     const read = () => {
@@ -37,7 +38,7 @@ export function FleetStatusCard() {
     read()
     const interval = setInterval(() => { if (!cancelled) read() }, FLEET_POLL_MS)
     return () => { cancelled = true; clearInterval(interval) }
-  }, [])
+  }, [suspended])
 
   if (hidden) return null
 

@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { AgentPanel } from '../components/AgentPanel'
+import { OutputViewer } from '../components/OutputViewer'
 import { api } from '../api'
 import { useStore } from '../store'
 
@@ -12,13 +13,90 @@ const profiles = [
 const create = vi.fn().mockResolvedValue(undefined)
 beforeEach(() => {
   create.mockClear()
-  useStore.setState({ sessions: [], activeSession: null, activeSessionDetail: null, createSession: create })
+  useStore.setState({ sessions: [], activeSession: null, activeSessionDetail: null, modalCount: 0, createSession: create })
   vi.spyOn(api, 'listProviders').mockResolvedValue([])
 })
 afterEach(() => { cleanup(); vi.restoreAllMocks() })
 const open = () => { fireEvent.click(screen.getByRole('button', { name: /Spawn Agent/i })) }
 
+describe('covering overlays', () => {
+  it('registers the spawn dialog only while it covers the screen', () => {
+    vi.spyOn(api, 'listProfiles').mockResolvedValue([])
+    const { unmount } = render(<AgentPanel />)
+    expect(useStore.getState().modalCount).toBe(0)
+    open()
+    expect(useStore.getState().modalCount).toBe(1)
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+    expect(useStore.getState().modalCount).toBe(0)
+    unmount()
+  })
+
+  it('registers OutputViewer until it unmounts', () => {
+    vi.spyOn(api, 'getTerminalOutput').mockResolvedValue({ output: '', mode: 'last' })
+    const { unmount } = render(<OutputViewer terminalId="alpha001" onClose={() => {}} />)
+    expect(useStore.getState().modalCount).toBe(1)
+    unmount()
+    expect(useStore.getState().modalCount).toBe(0)
+  })
+})
+
 describe('AgentPanel profile search', () => {
+  it('closes the desktop dialog and clears its draft even when creation fails, and closes on success', async () => {
+    vi.spyOn(api, 'listProfiles').mockResolvedValue([])
+    useStore.setState({ createSession: useStore.getInitialState().createSession, fetchSessions: vi.fn().mockResolvedValue(undefined) })
+    const spawn = vi.spyOn(api, 'createSession').mockRejectedValueOnce(new Error('desktop spawn failed'))
+      .mockResolvedValue({} as Awaited<ReturnType<typeof api.createSession>>)
+    render(<AgentPanel />)
+    open()
+    fireEvent.change(await screen.findByRole('textbox', { name: 'Agent Profile' }), { target: { value: 'developer' } })
+    fireEvent.click(screen.getAllByRole('button', { name: 'Spawn Agent' })[1])
+    await waitFor(() => expect(useStore.getState().snackbar?.message).toBe('desktop spawn failed'))
+    await waitFor(() => expect(screen.queryByRole('heading', { name: 'Spawn Agent' })).not.toBeInTheDocument())
+    open()
+    expect(screen.getByRole('textbox', { name: 'Agent Profile' })).toHaveValue('')
+    fireEvent.change(screen.getByRole('textbox', { name: 'Agent Profile' }), { target: { value: 'developer' } })
+    fireEvent.click(screen.getAllByRole('button', { name: 'Spawn Agent' })[1])
+    await waitFor(() => expect(spawn).toHaveBeenCalledTimes(2))
+    await waitFor(() => expect(screen.queryByRole('heading', { name: 'Spawn Agent' })).not.toBeInTheDocument())
+  })
+  it('keeps a failed New spawn open with its form intact, then returns after success', async () => {
+    vi.spyOn(api, 'listProfiles').mockResolvedValue([])
+    useStore.setState({ createSession: useStore.getInitialState().createSession, fetchSessions: vi.fn().mockResolvedValue(undefined) })
+    const spawn = vi.spyOn(api, 'createSession').mockRejectedValueOnce(new Error('spawn failed')).mockResolvedValue({} as Awaited<ReturnType<typeof api.createSession>>)
+    const back = vi.spyOn(window.history, 'back').mockImplementation(() => {})
+    window.history.replaceState(null, '', '/#/new')
+    render(<AgentPanel openSpawn onSpawnClose={() => window.history.back()} />)
+    const profile = await screen.findByRole('textbox', { name: 'Agent Profile' })
+    fireEvent.change(profile, { target: { value: 'developer' } })
+    const name = screen.getByPlaceholderText(/my-session/)
+    fireEvent.change(name, { target: { value: 'my-agent' } })
+    fireEvent.click(screen.getAllByRole('button', { name: 'Spawn Agent' })[1])
+    await waitFor(() => expect(useStore.getState().snackbar?.message).toBe('spawn failed'))
+    expect(spawn).toHaveBeenCalledTimes(1)
+    expect(screen.getByRole('heading', { name: 'Spawn Agent' })).toBeInTheDocument()
+    expect(profile).toHaveValue('developer')
+    expect(name).toHaveValue('my-agent')
+    expect(back).not.toHaveBeenCalled()
+    fireEvent.click(screen.getAllByRole('button', { name: 'Spawn Agent' })[1])
+    await waitFor(() => expect(back).toHaveBeenCalledOnce())
+    expect(spawn).toHaveBeenCalledTimes(2)
+    window.history.replaceState(null, '', '/')
+  })
+  it('follows the New route without leaving its dialog over Sessions', async () => {
+    vi.spyOn(api, 'listProfiles').mockResolvedValue(profiles)
+    const onSpawnClose = vi.fn()
+    const { rerender } = render(<AgentPanel openSpawn={false} onSpawnClose={onSpawnClose} />)
+    expect(screen.queryByRole('heading', { name: 'Spawn Agent' })).not.toBeInTheDocument()
+    rerender(<AgentPanel openSpawn onSpawnClose={onSpawnClose} />)
+    expect(screen.getByRole('heading', { name: 'Spawn Agent' })).toBeInTheDocument()
+    rerender(<AgentPanel openSpawn={false} onSpawnClose={onSpawnClose} />)
+    await waitFor(() => expect(screen.queryByRole('heading', { name: 'Spawn Agent' })).not.toBeInTheDocument())
+    expect(onSpawnClose).not.toHaveBeenCalled()
+    open()
+    expect(screen.getByRole('heading', { name: 'Spawn Agent' })).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+    expect(onSpawnClose).toHaveBeenCalledOnce()
+  })
   it('selects a filtered profile and creates with exact form values; no match retains selection', async () => {
     vi.spyOn(api, 'listProfiles').mockResolvedValue(profiles)
     render(<AgentPanel />)

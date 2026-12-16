@@ -90,6 +90,16 @@ export interface WorkflowLauncherProps {
   focus?: { name: string; seq: number } | null
   /** Opens the builder on a YAML workflow. Without it there is no Edit button. */
   onEdit?: (name: string) => void
+  /**
+   * The workflow to run, chosen outside the launcher (the Workflows page's list).
+   * With it the launcher has no picker of its own.
+   */
+  name?: string
+  /**
+   * Render only the run form, always open, with no "Run a workflow" header, no
+   * picker and no Edit or Delete (the page around it has those).
+   */
+  embedded?: boolean
 }
 
 interface PendingApproval {
@@ -130,24 +140,36 @@ function saveLauncherDraft(d: LauncherDraft) {
   } catch { /* storage denied or full — the draft is a convenience */ }
 }
 
-export function WorkflowLauncher({ reloadKey = 0, focus = null, onEdit }: WorkflowLauncherProps = {}) {
+export function WorkflowLauncher({ reloadKey = 0, focus = null, onEdit, name, embedded = false }: WorkflowLauncherProps = {}) {
   const startWorkflowRun = useStore(s => s.startWorkflowRun)
-  const showSnackbar = useStore(s => s.showSnackbar)
+  const showNotice = useStore(s => s.showWorkflowNotice)
 
   const [draft] = useState(loadLauncherDraft)
   // Open straight away when a plan is still waiting, so a reload doesn't hide it.
-  const [open, setOpen] = useState(!!draft?.pendingApproval)
+  const [openState, setOpen] = useState(!!draft?.pendingApproval)
+  const open = embedded || openState
   const [workflows, setWorkflows] = useState<WorkflowDefRow[]>([])
   const [loadError, setLoadError] = useState<string | null>(null)
-  const [selected, setSelected] = useState(draft?.selected ?? '')
-  const [runId, setRunId] = useState(draft?.runId ?? '')
-  const [inputs, setInputs] = useState<InputRow[]>(draft?.inputs.length ? draft.inputs : EMPTY_ROWS)
+  // A draft for another workflow keeps only its run id; its input rows belong to that workflow.
+  const draftFits = !!draft && (name === undefined || draft.selected === name)
+  const [selected, setSelected] = useState(name ?? draft?.selected ?? '')
+  const [runId, setRunId] = useState(draftFits ? draft!.runId : '')
+  const [inputs, setInputs] = useState<InputRow[]>(draftFits && draft!.inputs.length ? draft!.inputs : EMPTY_ROWS)
   // True until the user edits a row. Only pristine rows are replaced by the
   // selected workflow's declared inputs, so a slow spec read never clobbers
   // typing, and a restored draft (not pristine) wins over the prefill.
-  const pristine = useRef(!draft)
+  const pristine = useRef(!draftFits)
   const [submitting, setSubmitting] = useState(false)
-  const [pendingApproval, setPendingApproval] = useState<PendingApproval | null>(draft?.pendingApproval ?? null)
+  const [pendingApproval, setPendingApproval] = useState<PendingApproval | null>(draftFits ? draft!.pendingApproval : null)
+
+  // A name chosen outside the launcher selects that workflow, with fresh rows.
+  useEffect(() => {
+    if (name === undefined || name === selected) return
+    pristine.current = true
+    setInputs(EMPTY_ROWS)
+    setRunId('')
+    setSelected(name)
+  }, [name])
 
   // Any change to what would run invalidates a shown plan id. Compared against
   // the selection it was refused for, so restoring a draft doesn't clear it.
@@ -219,6 +241,8 @@ export function WorkflowLauncher({ reloadKey = 0, focus = null, onEdit }: Workfl
         if (cancelled) return
         setWorkflows(rows)
         setLoadError(null)
+        // The page chose the workflow: the list is only read for its file path.
+        if (name !== undefined) return
         // Default the picker to the only / first workflow for a one-click run.
         if (rows.length && !selected) setSelected(rows[0].name)
         // The selected workflow is gone (deleted): move to the first one left.
@@ -314,48 +338,52 @@ export function WorkflowLauncher({ reloadKey = 0, focus = null, onEdit }: Workfl
       setPendingApproval(null)
       await run()
     } catch (e: any) {
-      showSnackbar({ type: 'error', message: e?.detail || e?.message || 'Failed to approve plan' })
+      showNotice({ type: 'error', message: e?.detail || e?.message || 'Failed to approve plan' })
     } finally {
       setSubmitting(false)
     }
   }
 
   return (
-    <div className="rounded-xl border border-gray-800 bg-gray-900/40 p-3 mb-4">
-      <button
-        type="button"
-        onClick={() => setOpen(o => !o)}
-        aria-expanded={open}
-        className="flex w-full items-center gap-2 text-sm font-semibold text-gray-300"
-      >
-        {open ? <ChevronDown size={16} aria-hidden="true" /> : <ChevronRight size={16} aria-hidden="true" />}
-        Run a workflow
-      </button>
+    <div className={embedded ? '' : 'rounded-xl border border-gray-800 bg-gray-900/40 p-3 mb-4'} data-testid={embedded ? 'run-form' : undefined}>
+      {!embedded && (
+        <button
+          type="button"
+          onClick={() => setOpen(o => !o)}
+          aria-expanded={open}
+          className="flex w-full items-center gap-2 text-sm font-semibold text-gray-300"
+        >
+          {open ? <ChevronDown size={16} aria-hidden="true" /> : <ChevronRight size={16} aria-hidden="true" />}
+          Run a workflow
+        </button>
+      )}
 
       {open && (
-        <div className="mt-3 space-y-3">
+        <div className={embedded ? 'space-y-3' : 'mt-3 space-y-3'}>
           {loadError ? (
             <p className="text-sm text-red-400" role="alert">{loadError}</p>
-          ) : workflows.length === 0 ? (
+          ) : workflows.length === 0 && !embedded ? (
             <p className="text-sm text-gray-500">
               No stored workflows yet. Create one with New workflow, or author one with the workflow agent, and it appears here.
             </p>
           ) : (
             <>
-              <label className="block">
-                <span className="text-xs text-gray-400">Workflow</span>
-                <select
-                  value={selected}
-                  onChange={e => pickWorkflow(e.target.value)}
-                  className="mt-1 w-full rounded-lg border border-gray-700 bg-gray-900 py-1.5 pl-2 pr-8 text-sm text-gray-200"
-                >
-                  {workflows.map(w => (
-                    <option key={w.name} value={w.name}>{w.name}</option>
-                  ))}
-                </select>
-              </label>
+              {!embedded && (
+                <label className="block">
+                  <span className="text-xs text-gray-400">Workflow</span>
+                  <select
+                    value={selected}
+                    onChange={e => pickWorkflow(e.target.value)}
+                    className="mt-1 w-full rounded-lg border border-gray-700 bg-gray-900 py-1.5 pl-2 pr-8 text-sm text-gray-200"
+                  >
+                    {workflows.map(w => (
+                      <option key={w.name} value={w.name}>{w.name}</option>
+                    ))}
+                  </select>
+                </label>
+              )}
 
-              {selectedDef && isYamlWorkflow(selectedDef) && (
+              {!embedded && selectedDef && isYamlWorkflow(selectedDef) && (
                 <div className="flex items-center gap-2">
                   {onEdit && (
                     <button
@@ -371,6 +399,14 @@ export function WorkflowLauncher({ reloadKey = 0, focus = null, onEdit }: Workfl
                 </div>
               )}
 
+              {embedded && pristine.current && inputs.length === 1 && !inputs[0].key && !inputs[0].value ? (
+                <p className="text-xs text-gray-500" data-testid="run-form-no-inputs">
+                  This workflow declares no inputs.{' '}
+                  <button type="button" onClick={() => edited(rows => [...rows])} className="text-gray-300 underline-offset-2 hover:underline">
+                    Add an input
+                  </button>
+                </p>
+              ) : (
               <div>
                 <span className="text-xs text-gray-400">Inputs</span>
                 <div className="mt-1 space-y-1.5">
@@ -428,16 +464,30 @@ export function WorkflowLauncher({ reloadKey = 0, focus = null, onEdit }: Workfl
                   </button>
                 </div>
               </div>
+              )}
 
-              <label className="block">
-                <span className="text-xs text-gray-400">Run id (optional)</span>
-                <input
-                  value={runId}
-                  onChange={e => setRunId(e.target.value)}
-                  placeholder="auto-generated"
-                  className="mt-1 w-full rounded-lg border border-gray-700 bg-gray-900 px-2 py-1 text-sm text-gray-200 font-mono"
-                />
-              </label>
+              {embedded ? (
+                <details className="text-xs text-gray-500" open={runId ? true : undefined}>
+                  <summary className="cursor-pointer select-none hover:text-gray-300">Run id (optional)</summary>
+                  <input
+                    aria-label="Run id"
+                    value={runId}
+                    onChange={e => setRunId(e.target.value)}
+                    placeholder="auto-generated"
+                    className="mt-1 w-full rounded-lg border border-gray-700 bg-gray-900 px-2 py-1 text-sm text-gray-200 font-mono"
+                  />
+                </details>
+              ) : (
+                <label className="block">
+                  <span className="text-xs text-gray-400">Run id (optional)</span>
+                  <input
+                    value={runId}
+                    onChange={e => setRunId(e.target.value)}
+                    placeholder="auto-generated"
+                    className="mt-1 w-full rounded-lg border border-gray-700 bg-gray-900 px-2 py-1 text-sm text-gray-200 font-mono"
+                  />
+                </label>
+              )}
 
               {/* Run takes the full width; Validate and View spec share the row
                   below, so no label wraps in the narrow side column. */}

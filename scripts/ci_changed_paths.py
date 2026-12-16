@@ -32,13 +32,13 @@ FILTERS = {
         "pyproject.toml",
     ),
     "transport": (
-        "examples/robotics/cross-zone-transport/**",
+        "examples/showcases/robotics/cross-zone-transport/**",
         "src/cli_agent_orchestrator/schemas/agent_profile.schema.json",
         "src/cli_agent_orchestrator/models/provider.py",
         "src/cli_agent_orchestrator/utils/enforcement.py",
     ),
     "factory": (
-        "examples/robotics/hierarchical-factory/**",
+        "examples/showcases/robotics/hierarchical-factory/**",
         "src/cli_agent_orchestrator/schemas/agent_profile.schema.json",
         "src/cli_agent_orchestrator/models/provider.py",
         "src/cli_agent_orchestrator/utils/enforcement.py",
@@ -48,9 +48,33 @@ FILTERS = {
         "patches/**",
         "vendor/**",
         "scripts/test-braces-security.cjs",
-        "examples/robotics/cross-zone-transport/images/**",
-        "examples/robotics/hierarchical-factory/images/**",
+        "examples/showcases/robotics/cross-zone-transport/images/**",
+        "examples/showcases/robotics/hierarchical-factory/images/**",
         ".github/workflows/gh-pages.yml",
+    ),
+    "hermes_shelf": (
+        "apps/cao-shelf/hermes/desktop/**",
+        "apps/cao-shelf/hermes/tests/page/**",
+    ),
+    # The cao-shelf-apps job runs the apps and the Kiro Crew example's rig. It also reads the
+    # cao-ops-mcp tools, including the ones plugins register (the manifest's disabledTools check),
+    # the Python dependencies and the mypy settings.
+    "cao_shelf": (
+        "apps/cao-shelf/**",
+        "examples/ui/apps/cao-shelf/**",
+        "src/cli_agent_orchestrator/ops_mcp_server/**",
+        "src/cli_agent_orchestrator/plugins/**",
+        "pyproject.toml",
+        "uv.lock",
+        "mypy.ini",
+        # the page's vite.config.ts imports the shipped-set recorder; tsc reads its interface
+        "scripts/shipped-packages.mjs",
+        "scripts/shipped-packages.d.mts",
+        # the job runs the dependency gate's check of the page's real build record
+        "scripts/dependency_security.py",
+        ".github/dependency-security/policy.json",
+        "test/test_dependency_security_review.py",
+        "test/test_dependency_security_shipped.py",
     ),
 }
 

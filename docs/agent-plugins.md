@@ -166,7 +166,7 @@ The same operations are available over the HTTP API — `GET/POST /plugins`,
 > The whole management surface is **built but not shipped**. Requirement 16.5
 > forbade it reaching end users while **M1** was open. M1 is now decided, but
 > shipping is a separate maintainer decision, graduation, tracked in
-> [#1244](https://github.com/awslabs/cli-agent-orchestrator/issues/1244). Until
+> [#1393](https://github.com/awslabs/cli-agent-orchestrator/issues/1393) (moved from [#1244](https://github.com/awslabs/cli-agent-orchestrator/issues/1244)). Until
 > then the surface is off by default and refuses to execute: the `cao plugin` command group and all four
 > HTTP routes are gated on the `CAO_AGENT_PLUGINS_ENABLED` environment variable
 > (`1`/`true`/`yes`), the routes returning 404 and the command group erroring out
@@ -548,7 +548,7 @@ own pinned copy of the schemas. Nor does `cao-ag-ui-builder`: `agui-author`
 teaches the emit-side vocabulary (the six allow-listed generative-UI components
 and the `CUSTOM` `cao.generative_ui` frame they ride in), which an agent sends
 through the `emit_ui` tool CAO already gives it. Its recorded wire trace and the
-gates that guard it live in [`examples/ag-ui/cao-dojo`](../examples/ag-ui/cao-dojo/README.md#recorded-trace-and-drift-checks),
+gates that guard it live in [`examples/ui/ag-ui/cao-dojo`](../examples/ui/ag-ui/cao-dojo/README.md#recorded-trace-and-drift-checks),
 because a generated package may hold only its manifest, docs and skills.
 
 The build also refuses to write a pin whose published `cao-ops-mcp-server` does
@@ -635,6 +635,11 @@ What was run, and where:
   `claude plugin install cao --marketplace awslabs/cli-agent-orchestrator`, with
   an empty home directory: Claude Code 2.1.332, from the GitHub repository. It
   added the `cli-agent-orchestrator` marketplace and installed
+  `cao@cli-agent-orchestrator` 2.5.5.
+- The two-step slash form, `/plugin marketplace add awslabs/cli-agent-orchestrator`
+  then `/plugin install cao@cli-agent-orchestrator`, typed at the Claude Code
+  prompt with an empty configuration directory: Claude Code 2.1.335, from the
+  GitHub repository. The install asked for a scope; user scope installed
   `cao@cli-agent-orchestrator` 2.5.5.
 - Not run: the in-session `/plugin install ... --marketplace` form, and any
   Claude Code older than 2.1.328, so the 2.1.275 floor rests on the changelog.
@@ -818,7 +823,7 @@ What each step asserts, and why it is the load-bearing one:
    subprocess is spawned** for it (verified against OpenCode 1.18.15).
 
 The runnable example, the offline-vs-live assertion matrix, and the recorder are
-in [`examples/agent-plugins/agent-plugins-dogfood/`](../examples/agent-plugins/agent-plugins-dogfood/README.md).
+in [`examples/integrations/agent-plugins/agent-plugins-dogfood/`](../examples/integrations/agent-plugins/agent-plugins-dogfood/README.md).
 
 **`cao-agent-plugin-lifecycle` is not exercised by that recording**, which
 installs only `cao`. It is gated in CI by `make check-agent-plugin`, and it is
@@ -852,8 +857,8 @@ client authors is
 A checklist item is split into more than one row where CAO's status differs between
 its parts.
 
-The specification defines no conformance suite, so this table is CAO's own record,
-not a certification. Each test it names asserts the requirement on its row.
+The Agent Plugins project's [conformance suite](https://github.com/agentplugins/agent-plugins-conformance)
+does not certify a client. This table is CAO's own record. Each test it names pins the behaviour on its row; for a row marked Not implemented, that is the current behaviour, not the requirement.
 
 Statuses:
 

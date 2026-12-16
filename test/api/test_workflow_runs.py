@@ -33,7 +33,9 @@ from cli_agent_orchestrator.services import workflow_service
 from cli_agent_orchestrator.utils.sqlite_connection import closing_transaction
 
 _SPEC = WorkflowSpec(
-    name="wf", steps=[WorkflowStep(id="s1", provider="claude_code", agent="dev", prompt="go")]
+    version=2,
+    name="wf",
+    steps=[WorkflowStep(id="s1", provider="claude_code", agent="dev", prompt="go", next=None)],
 )
 
 
@@ -548,7 +550,7 @@ async def test_blocking_script_manifest_freeze_is_offloaded_from_event_loop(monk
         script_runner, "lint_script", lambda source, path: SimpleNamespace(status="pass")
     )
     monkeypatch.setattr(script_runner.approval_gate, "ensure_plan_approved", lambda **kwargs: None)
-    monkeypatch.setattr(script_runner.workflow_journal, "insert_run", lambda *args: None)
+    monkeypatch.setattr(script_runner.workflow_journal, "insert_run", lambda *args, **kwargs: None)
     monkeypatch.setattr(script_runner, "_drive_process", _drive)
 
     run_task = asyncio.create_task(script_runner.run_script_workflow(spec, {}, "manifest-blocking"))
@@ -976,9 +978,10 @@ def test_submit_oversized_inputs_400_pre_journal(client, monkeypatch, tmp_path):
     _migrate_workflow_run_step()
 
     spec = WorkflowSpec(
+        version=2,
         name="wf",
         inputs={"note": InputDecl(type="string", required=False)},
-        steps=[WorkflowStep(id="s1", provider="claude_code", agent="dev", prompt="go")],
+        steps=[WorkflowStep(id="s1", provider="claude_code", agent="dev", prompt="go", next=None)],
     )
     monkeypatch.setattr(
         "cli_agent_orchestrator.services.workflow_spec_service.get_workflow",
@@ -1082,6 +1085,29 @@ def test_submit_manifest_freeze_failure_runs_when_approval_is_disabled(
     row = workflow_journal.get_run("async-without-manifest")
     assert row is not None
     assert row.manifest_json is None
+
+
+def test_submit_script_records_admission_digest_and_holds_block(
+    client, async_script_env, monkeypatch
+):
+    from cli_agent_orchestrator.api import main as api_main
+    from cli_agent_orchestrator.services import frozen_run_memory
+
+    content = "<cao-memory>admitted</cao-memory>"
+    monkeypatch.setattr(frozen_run_memory, "resolve_at_admission", lambda root: content)
+    monkeypatch.setattr(api_main, "_schedule_background_drive", lambda *args, **kwargs: None)
+
+    response = client.post(
+        "/workflows/runs:submit",
+        json={"name_or_path": "scr", "inputs": {}, "run_id": "async-admission-digest"},
+    )
+
+    assert response.status_code == 202
+    assert workflow_journal.get_run(
+        "async-admission-digest"
+    ).memory_digest == frozen_run_memory.digest(content)
+    assert frozen_run_memory._admission_blocks["async-admission-digest"] == content
+    frozen_run_memory.clear_admission("async-admission-digest")
 
 
 def test_submit_manifest_freeze_failure_is_503_when_approval_is_required(
@@ -1272,7 +1298,7 @@ async def test_submit_script_manifest_freeze_is_offloaded_from_event_loop(monkey
         script_runner, "lint_script", lambda source, path: SimpleNamespace(status="pass")
     )
     monkeypatch.setattr(api_main.approval_gate, "ensure_plan_approved", lambda **kwargs: None)
-    monkeypatch.setattr(workflow_journal, "insert_run", lambda *args: None)
+    monkeypatch.setattr(workflow_journal, "insert_run", lambda *args, **kwargs: None)
     monkeypatch.setattr(api_main, "_schedule_background_drive", lambda *args, **kwargs: None)
 
     body = api_main.WorkflowRunRequest(name_or_path="scr", inputs={}, run_id="manifest-submit")
@@ -1322,9 +1348,10 @@ def test_submit_reserved_mode_501_no_row(client, monkeypatch, tmp_path):
     _migrate_workflow_run_step()
 
     spec = WorkflowSpec(
+        version=2,
         name="wf",
         mode="parallel",
-        steps=[WorkflowStep(id="s1", provider="claude_code", agent="dev", prompt="go")],
+        steps=[WorkflowStep(id="s1", provider="claude_code", agent="dev", prompt="go", next=None)],
     )
     monkeypatch.setattr(
         "cli_agent_orchestrator.services.workflow_spec_service.get_workflow",
@@ -3052,10 +3079,20 @@ def test_admission_capture_failure_preserves_gate_precedence(
 # ---------------------------------------------------------------------------
 def _reserved_call_spec(call: str) -> WorkflowSpec:
     return WorkflowSpec(
+        version=2,
         name="wf",
         steps=[
-            WorkflowStep(id="s1", provider="claude_code", agent="dev", prompt="go", call="handoff"),
-            WorkflowStep(id="s2", provider="claude_code", agent="dev", prompt="go", call=call),
+            WorkflowStep(
+                id="s1",
+                provider="claude_code",
+                agent="dev",
+                prompt="go",
+                call="handoff",
+                next="s2",
+            ),
+            WorkflowStep(
+                id="s2", provider="claude_code", agent="dev", prompt="go", call=call, next=None
+            ),
         ],
     )
 
@@ -3119,9 +3156,17 @@ def test_a_reserved_call_is_501_before_any_journal_row(client, reserved_call_env
 def test_a_handoff_call_still_reaches_the_drive(client, reserved_call_env, route, monkeypatch):
     """The guard refuses only reserved calls: an explicit handoff spec is admitted."""
     spec = WorkflowSpec(
+        version=2,
         name="wf",
         steps=[
-            WorkflowStep(id="s1", provider="claude_code", agent="dev", prompt="go", call="handoff")
+            WorkflowStep(
+                id="s1",
+                provider="claude_code",
+                agent="dev",
+                prompt="go",
+                call="handoff",
+                next=None,
+            )
         ],
     )
     monkeypatch.setattr(
@@ -3135,5 +3180,111 @@ def test_a_handoff_call_still_reaches_the_drive(client, reserved_call_env, route
     monkeypatch.setattr(workflow_service, "start_run", _fake_start)
 
     resp = client.post(route, json={"name_or_path": "wf", "inputs": {}, "run_id": "handoff-ok"})
+
+    assert resp.status_code in (200, 202), resp.text
+
+
+# ---------------------------------------------------------------------------
+# Reserved step fields (the loop fields): 501 on both run routes and on resume,
+# before anything runs. ``when`` is not reserved: a spec that uses it is admitted.
+# ---------------------------------------------------------------------------
+_LOOP_FIELDS = {"until": "done", "max_iterations": 3, "on_stall": "halt", "on_no_progress": "halt"}
+
+
+def _loop_spec() -> WorkflowSpec:
+    return WorkflowSpec(
+        version=2,
+        name="wf",
+        steps=[
+            WorkflowStep(id="s1", provider="claude_code", agent="dev", prompt="go", next="s2"),
+            WorkflowStep(
+                id="s2",
+                provider="claude_code",
+                agent="dev",
+                prompt="go",
+                next=None,
+                **_LOOP_FIELDS,
+            ),
+        ],
+    )
+
+
+@pytest.mark.parametrize("route", ["/workflows/runs", "/workflows/runs:submit"])
+def test_a_loop_field_is_501_before_any_journal_row(client, reserved_call_env, route, monkeypatch):
+    monkeypatch.setattr(
+        "cli_agent_orchestrator.services.workflow_spec_service.get_workflow",
+        lambda name_or_path, scan_dir=None: _loop_spec(),
+    )
+    run_id = "reserved-loop"
+
+    resp = client.post(route, json={"name_or_path": "wf", "inputs": {}, "run_id": run_id})
+
+    assert resp.status_code == 501, resp.text
+    assert resp.json()["detail"] == "step 's2' uses 'until', which is reserved (not built yet)"
+    assert workflow_journal.get_run(run_id) is None, "no durable row for a refused run"
+    assert run_id not in workflow_service.run_registry
+    assert reserved_call_env.reached == {"step": 0, "prepared": 0}
+
+
+def test_resume_of_a_snapshot_with_a_loop_field_is_501(client, reserved_call_env):
+    """A run journaled before the refusal existed can carry a loop field."""
+    workflow_journal.insert_run_with_steps(
+        "old-loop",
+        "wf",
+        _loop_spec().model_dump_json(),
+        "{}",
+        RunState.FAILED.value,
+        "2026-11-01T00:00:00Z",
+        [("s1", StepState.COMPLETED.value), ("s2", StepState.FAILED.value)],
+        "2026-11-01T00:00:01Z",
+    )
+
+    resp = client.post("/workflows/runs/old-loop/resume")
+
+    assert resp.status_code == 501, resp.text
+    assert resp.json()["detail"] == "step 's2' uses 'until', which is reserved (not built yet)"
+    assert workflow_journal.get_run("old-loop").state == RunState.FAILED.value
+    assert reserved_call_env.reached == {"step": 0, "prepared": 0}
+
+
+@pytest.mark.parametrize("route", ["/workflows/runs", "/workflows/runs:submit"])
+def test_a_spec_that_uses_when_is_admitted(client, reserved_call_env, route, monkeypatch):
+    spec = WorkflowSpec(
+        version=2,
+        name="wf",
+        steps=[
+            WorkflowStep(
+                id="check",
+                provider="claude_code",
+                agent="dev",
+                prompt="go",
+                output_schema={
+                    "type": "object",
+                    "properties": {"verdict": {"type": "string"}},
+                    "required": ["verdict"],
+                },
+                next="report",
+            ),
+            WorkflowStep(
+                id="report",
+                provider="claude_code",
+                agent="dev",
+                prompt="go",
+                when="steps.check.output.verdict == 'pass'",
+                next=None,
+            ),
+        ],
+    )
+    monkeypatch.setattr(
+        "cli_agent_orchestrator.services.workflow_spec_service.get_workflow",
+        lambda name_or_path, scan_dir=None: spec,
+    )
+
+    async def _fake_start(spec, inputs, run_id):
+        return _result()
+
+    monkeypatch.setattr(workflow_service, "start_run", _fake_start)
+
+    resp = client.post(route, json={"name_or_path": "wf", "inputs": {}, "run_id": "when-ok"})
 
     assert resp.status_code in (200, 202), resp.text

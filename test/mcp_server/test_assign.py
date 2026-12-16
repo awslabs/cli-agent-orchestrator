@@ -854,9 +854,10 @@ class TestAssignSenderIdInjection:
         # falsely conclude the worker has already received the task.
         assert "initializing" in result["message"].lower()
 
+    @patch("cli_agent_orchestrator.utils.orchestration._get_cleanup_nudge", return_value="")
     @patch("cli_agent_orchestrator.utils.orchestration.ENABLE_SENDER_ID_INJECTION", True)
     @patch("cli_agent_orchestrator.utils.orchestration._create_terminal")
-    def test_assign_forwards_model_to_create_terminal(self, mock_create):
+    def test_assign_forwards_model_to_create_terminal(self, mock_create, _nudge):
         from cli_agent_orchestrator.utils.orchestration import _assign_impl
 
         mock_create.return_value = ("worker-1", "claude_code")
@@ -868,9 +869,10 @@ class TestAssignSenderIdInjection:
         _, kwargs = mock_create.call_args
         assert kwargs["model"] == "fable-5"
 
+    @patch("cli_agent_orchestrator.utils.orchestration._get_cleanup_nudge", return_value="")
     @patch("cli_agent_orchestrator.utils.orchestration.ENABLE_SENDER_ID_INJECTION", True)
     @patch("cli_agent_orchestrator.utils.orchestration._create_terminal")
-    def test_assign_omitted_model_passes_none(self, mock_create):
+    def test_assign_omitted_model_passes_none(self, mock_create, _nudge):
         """No model given -> _create_terminal's own model=None default kicks
         in (profile.model, if any, still applies) -- existing callers see
         zero behavior change."""

@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { AlertTriangle, Loader2, X } from 'lucide-react'
+import { useModalPresence } from './useModalPresence'
 
 interface ConfirmModalProps {
   open: boolean
@@ -36,6 +37,7 @@ export function ConfirmModal({
 }: ConfirmModalProps) {
   const cancelRef = useRef<HTMLButtonElement>(null)
   const [typed, setTyped] = useState('')
+  useModalPresence(open)
 
   useEffect(() => {
     if (open) {

@@ -465,6 +465,7 @@ fn route(id: CommandId) -> Option<Route> {
         // compiler and lint repair in-process; `memory doctor` inspects local files).
         CommandId::MemoryCompact => None,
         CommandId::MemoryDoctor => None,
+        CommandId::MemoryDream => None,
         CommandId::MemoryHeal => None,
         // HANDOFF, all five — OQ-6. No route exists, and ADR-02 forbids the subprocess that
         // would be the only alternative, so they cannot run captured in-pane at all. The
@@ -628,6 +629,10 @@ fn route(id: CommandId) -> Option<Route> {
         CommandId::RemoteList => None,
         CommandId::RemoteRemove => None,
 
+        // `cao setup *` — HIDE, reads guides packaged with the CLI.
+        CommandId::SetupList => None,
+        CommandId::SetupShow => None,
+
         // ── `cao skills *` — HANDOFF, all three (OQ-6) ───────────────────────────────────
         // The entire group is routeless. `GET/POST /settings/skill-dirs` is NOT this: it returns
         // and sets two *directory paths* (`api/main.py:1623-1629`), while `cao skills list`
@@ -780,6 +785,7 @@ fn route(id: CommandId) -> Option<Route> {
         // (#583 Bolt 3, authoring-cli-verbs)
         CommandId::WorkflowCreate => None,
         CommandId::WorkflowUpdate => None,
+        CommandId::WorkflowUpgrade => None,
         // HIDE (issue #640), so it is unreachable through `commands()` and needs no route — the
         // arm exists because this `match` is exhaustive, not because a route was withheld. A route
         // does exist (`POST /workflows/runs/{run_id}/steps/{step_id}:replay`); it is unrouted here

@@ -5,6 +5,7 @@
 # (modelcontextprotocol/ext-apps). See skills/vendor/ext-apps/README.md.
 
 .PHONY: refresh-ext-apps-skills check-ext-apps-skills \
+	check-setup-guides \
         refresh-agent-plugins-schemas check-agent-plugins-schemas \
         agent-plugin agent-plugin-keep-pin check-agent-plugin check-agent-plugin-links \
         record-agui-trace check-agui-trace check-agui-trace-release
@@ -62,10 +63,10 @@ check-agent-plugin-links:
 	uv run python scripts/build_agent_plugin.py --check-links
 
 # --- CAO Dojo AG-UI trace (#1116) --------------------------------------------
-# See examples/ag-ui/cao-dojo/README.md, "Recorded trace and drift checks".
-AGUI_TOOLS := examples/ag-ui/cao-dojo/tools
-AGUI_TRACE := examples/ag-ui/cao-dojo/trace/cao-dojo-trace.ndjson
-AGUI_NODE_DIR := examples/ag-ui/ag-ui-stock-client-live
+# See examples/ui/ag-ui/cao-dojo/README.md, "Recorded trace and drift checks".
+AGUI_TOOLS := examples/ui/ag-ui/cao-dojo/tools
+AGUI_TRACE := examples/ui/ag-ui/cao-dojo/trace/cao-dojo-trace.ndjson
+AGUI_NODE_DIR := examples/ui/ag-ui/ag-ui-stock-client-live
 RECORD_PORT ?= 19899
 # The release-path check is stdlib-only, so the publish workflow runs it with a
 # plain `python` (AGUI_PY=python) and no uv.
@@ -97,3 +98,6 @@ check-agui-trace:
 # against an older shape. Needs no server and no credentials.
 check-agui-trace-release:
 	$(AGUI_PY) $(AGUI_TOOLS)/record_trace.py --check-debt
+
+check-setup-guides:
+	uv run python scripts/check_setup_guides.py

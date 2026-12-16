@@ -114,7 +114,9 @@ def test_every_typed_model_field_accepts_kas_and_stores_v3(spelling):
             agent_profile="developer",
             engine=spelling,
         ),
-        WorkflowStep(id="s", provider="kiro_cli", agent="dev", prompt="go", engine=spelling),
+        WorkflowStep(
+            id="s", provider="kiro_cli", agent="dev", prompt="go", engine=spelling, next=None
+        ),
         Terminal(
             id="abcd1234",
             name="w",

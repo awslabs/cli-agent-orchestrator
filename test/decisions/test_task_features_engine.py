@@ -6,6 +6,7 @@ import json
 import logging
 import math
 from pathlib import Path
+from test.decisions._waits import wait_started
 
 import pytest
 from hypothesis import HealthCheck, given, settings
@@ -842,10 +843,10 @@ async def test_features_are_asked_beside_model_route_not_after_it(h):
     async def gate(request):
         if request.points == FEATURE_POINTS:
             started["features"].set()
-            await asyncio.wait_for(started["model"].wait(), 2)
+            await wait_started(started["model"])
         elif request.points == ("model.route",):
             started["model"].set()
-            await asyncio.wait_for(started["features"].wait(), 2)
+            await wait_started(started["features"])
 
     h.decider.gate = gate
     h.configure(route="off", timeout_ms=3000)
@@ -887,7 +888,7 @@ def test_a_fatal_feature_exception_reaches_the_owner_and_binds(h, fatal, when):
         h.configure(route="off", timeout_ms=300)
         launch = asyncio.create_task(request_task())
         if when == "cleanup":
-            await asyncio.wait_for(started.wait(), 1)
+            await wait_started(started)
             launch.cancel()
         await launch
         await asyncio.sleep(0)

@@ -265,11 +265,24 @@ class TestReaderThreadLifecycle:
         stop_reader. The old loop was mid-reopen at that point and the wakeup
         open failed with ENXIO, leaking the thread."""
         manager = self._manager(tmp_path, monkeypatch)
+        real_open = fr._open_fifo
+        opened_modes = []
+        delayed_modes = []
+
+        def delayed_read_open(path, flags):
+            mode = flags & os.O_ACCMODE
+            opened_modes.append(mode)
+            if mode == os.O_RDONLY:
+                delayed_modes.append(mode)
+                time.sleep(0.05)
+            return real_open(path, flags)
+
+        monkeypatch.setattr(fr, "_open_fifo", delayed_read_open)
         manager.create_reader("term-race")
         fifo_path = tmp_path / "term-race.fifo"
 
         # Writer attaches and detaches, like tmux tearing down pipe-pane.
-        wfd = os.open(fifo_path, os.O_WRONLY | os.O_NONBLOCK)
+        wfd = _open_writer(fifo_path)
         os.close(wfd)
 
         thread = self._thread(manager, "term-race")
@@ -278,6 +291,8 @@ class TestReaderThreadLifecycle:
         thread.join(timeout=3.0)
         assert not thread.is_alive()
         assert not fifo_path.exists()
+        assert opened_modes == [os.O_RDONLY, os.O_WRONLY]
+        assert delayed_modes == [os.O_RDONLY]
 
     def test_data_received_across_writer_reconnects(self, tmp_path, monkeypatch):
         """Chunks written by successive writers (tmux re-attaching pipe-pane)
@@ -291,7 +306,7 @@ class TestReaderThreadLifecycle:
         fifo_path = tmp_path / "term-data.fifo"
 
         for payload in (b"first", b"second"):
-            wfd = os.open(fifo_path, os.O_WRONLY | os.O_NONBLOCK)
+            wfd = _open_writer(fifo_path)
             os.write(wfd, payload)
             os.close(wfd)
             # Wait for the reader's select loop to pick the chunk up.
@@ -428,7 +443,7 @@ class TestReaderLoopCoalescing:
 
             # Simulate spinner-frame bursts: 10 tiny writes within one window,
             # separated by short pauses that mimic ~100Hz TUI redraws.
-            wfd = os.open(fifo_path, os.O_WRONLY | os.O_NONBLOCK)
+            wfd = _open_writer(fifo_path)
             try:
                 for i in range(10):
                     os.write(wfd, f"frame-{i}".encode())
@@ -488,7 +503,7 @@ class TestReaderLoopCoalescing:
 
             # One write, then long silence — the coalesce timer must trigger
             # a flush without needing a follow-up write.
-            wfd = os.open(fifo_path, os.O_WRONLY | os.O_NONBLOCK)
+            wfd = _open_writer(fifo_path)
             try:
                 os.write(wfd, b"lonely-chunk")
                 # Wait well beyond the coalesce window.
@@ -1134,7 +1149,7 @@ class TestColdStartStallDetection:
                 assert manager._ever_delivered.get("term-e2e") is False
 
             fifo_path = tmp_path / "term-e2e.fifo"
-            wfd = os.open(fifo_path, os.O_WRONLY | os.O_NONBLOCK)
+            wfd = _open_writer(fifo_path)
             os.write(wfd, b"real bytes")
             os.close(wfd)
 
@@ -1268,8 +1283,9 @@ class TestConcurrencyRaces:
         real_monotonic = time.monotonic
 
         def blocking_monotonic():
-            entered_write_section.set()
-            release_write_section.wait(timeout=2.0)
+            if threading.current_thread() is reader:
+                entered_write_section.set()
+                release_write_section.wait(timeout=2.0)
             return real_monotonic()
 
         with (
@@ -1287,7 +1303,7 @@ class TestConcurrencyRaces:
             reader.start()
             time.sleep(0.1)  # let the reader open its fds
 
-            wfd = os.open(fifo_path, os.O_WRONLY | os.O_NONBLOCK)
+            wfd = _open_writer(fifo_path)
             try:
                 os.write(wfd, b"x")
                 assert entered_write_section.wait(timeout=2.0), (

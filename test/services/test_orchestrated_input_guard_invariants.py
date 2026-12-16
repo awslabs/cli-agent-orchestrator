@@ -119,6 +119,11 @@ _SEAM_MODULE = "terminal_service"
 # already has a one-occurrence row is a new obligation, not a free pass, and a
 # row that no longer matches anything fails so the table can only shrink.
 _ALLOWED_UNTAGGED: Dict[Tuple[str, ...], cl.AllowlistRow] = {
+    ("cli_agent_orchestrator/api/main.py", "dispatch_input"): (
+        "User-triggered /answer path; the route verifies WAITING_USER_ANSWER and "
+        "the exact prompt generation under a lock before dispatch. A machine "
+        "orchestration tag would block the intended human approval."
+    ),
     ("cli_agent_orchestrator/services/terminal_service.py", "send_input"): (
         "teardown exit command: the terminal is being killed, so answering a "
         "dialog with it is moot; dispatch_input's own recursion is tagged"

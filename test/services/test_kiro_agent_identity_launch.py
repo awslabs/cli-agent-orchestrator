@@ -40,7 +40,7 @@ from cli_agent_orchestrator.models.terminal import (
 from cli_agent_orchestrator.providers.kiro_capabilities import KiroCapabilities
 from cli_agent_orchestrator.providers.kiro_cli import KiroCliProvider
 from cli_agent_orchestrator.providers.kiro_identity import KiroAgentIdentityError
-from cli_agent_orchestrator.services import install_service, terminal_service
+from cli_agent_orchestrator.services import install_service, session_env, terminal_service
 from cli_agent_orchestrator.services.terminal_service import create_terminal
 
 _MODULE = "cli_agent_orchestrator.services.terminal_service"
@@ -108,6 +108,7 @@ def allocation():
             providers=providers,
             provider=provider,
         )
+    session_env.clear_session_env("cao-session")
 
 
 def _assert_nothing_allocated(allocation):
