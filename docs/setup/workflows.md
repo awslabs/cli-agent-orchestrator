@@ -107,6 +107,8 @@ cao workflow create first-workflow --from-file ./first-workflow.py
 name already exists, stop: `create` does not overwrite. Use a new name or
 review the existing spec with `cao workflow get first-workflow`; do not silently
 change a workflow the user might depend on.
+Record the created name and the printed `content_hash`. If you chose a new name,
+replace the workflow name `first-workflow` consistently in the commands below.
 
 ## 4. Discover the plan
 
@@ -186,6 +188,10 @@ the result; never grant a new plan automatically.
 
 With the user's OK, delete the stored workflow spec created in step 3 and leave
 the local `./first-workflow.py` draft with the user.
+
+First run `cao workflow get <the name used in step 3>` and compare its `Name:`
+and `Hash:` lines with the recorded name and `content_hash`. Stop and ask the
+user if either check fails or the deletion command targets a different name.
 
 ```bash
 cao workflow delete first-workflow
