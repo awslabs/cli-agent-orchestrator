@@ -3,7 +3,7 @@ feature: workflows
 title: Set up a first workflow and approve its plan
 applies_to: cao workflow create, run, approve, result and setup list
 user_steps: [5]
-consent_before: [3, 5, 6, 7]
+consent_before: [3, 4, 5, 6, 7]
 touches: [workflow spec, workflow approval, workflow run, local draft]
 undo: false
 ---
@@ -13,8 +13,8 @@ undo: false
 Ask your agent to "set up a two-step workflow for me" and follow along. For the
 workflow language and lifecycle, see [Workflows](../workflows.md).
 
-**Why a runbook.** The first run is *refused on purpose*; a changed profile, memory
-setting or working directory can change the plan; and a read-only reviewer asked to
+**Why a runbook.** With approval enforcement on, CAO refuses unapproved plans. A changed profile,
+memory setting or working directory can change the plan, and a read-only reviewer asked to
 write can hang a whole step. A completed run retains its step output. By default the
 result endpoint is unauthenticated: do not put secrets in prompts or outputs, and ask
 the operator about server authentication before using sensitive data.
@@ -22,7 +22,8 @@ the operator about server authentication before using sensitive data.
 ## Before you start
 
 - Choose a provider that can run headlessly in your environment (for example
-  `claude_code`); do **not** choose Kiro until its workflow-step fix lands.
+  `claude_code`). Skip Kiro because it can stop at an interactive prompt in a workflow step.
+  See the [Kiro setup guide](providers.md#kiro-cli-v2-kiro_cli).
 - Follow [the provider setup guide](providers.md) first. Login and any provider
   charges need the user's consent. An offline rehearsal may instead use
   `mock_cli`; its responses are synthetic (see [mock provider](../mock-cli-provider.md)).
@@ -33,9 +34,8 @@ the operator about server authentication before using sensitive data.
 ### Rules for the agent
 
 Stop at the first failed check. Ask the user's OK before creating the spec,
-approving the plan, starting the approved run or deleting the spec (steps 3, 5,
-6 and 7); approval
-itself is **only the user's action**. Never approve for them, retry an
+running discovery, approving the plan, starting the approved run or deleting the spec
+(steps 3–7). Approval itself is **only the user's action**. Never approve for them, retry an
 unapproved run in a loop, print credentials, or use `cao env list`. Keep the
 provider, profiles, settings and working directory unchanged between discovery
 and the approved run. Ask one question at a time.
@@ -114,8 +114,8 @@ Use an unused run ID: `cao workflow status first-workflow-1 --json` must fail
 with `unknown run 'first-workflow-1'` (HTTP 404). If a run exists, choose a new
 ID and use it consistently in both commands. Keep the same absolute working
 directory in both runs.
-The command **must fail** the first time with a 403; do not mistake that for
-a provider login failure.
+Get the user's OK before running the command below. It can start the workflow
+if approval enforcement is off or the plan is already approved.
 
 ```bash
 cao workflow run first-workflow --run-id first-workflow-1 --working-directory "$PWD" --json
@@ -128,6 +128,10 @@ the CLI translates it to `class` and `plan_id`. Present the exact plan ID,
 draft, resolved profiles and intended work to the user. No run record is
 written for a refused start. If `class` is `plan_identity_unavailable`, there
 is **no** plan ID to approve: fix the reported freeze problem instead.
+
+If CAO accepts the run (the JSON contains a `run_id`) or the command exits 0,
+stop and report without running the next steps. Check whether the server
+requires workflow approval and whether the plan was already approved.
 
 ## 5. The user approves
 
@@ -164,12 +168,15 @@ compare the blocking run's emitted `note`/`review` to the retained step outputs.
 If the run fails, use `cao workflow status first-workflow-1 --json` and inspect
 the result; never grant a new plan automatically.
 
-- `plan_inputs_changed` (`detail.kind`, HTTP 409) means the frozen plan inputs changed: inspect
-  the profile, settings and working folder; restore the agreed inputs or start
-  over with a new discovery and a **new** user approval.
-- A run-ID collision can also return HTTP 409. Branch on the JSON `class` or
-  `detail.kind`, **never** on status 409 alone; a collision is not an approval
-  request. Choose a confirmed-unused ID instead.
+- If the blocking result has `"state": "failed"`, `"kind": "error"` and
+  `run-step returned HTTP 409 (plan_inputs_changed): <message>` in `warnings`,
+  inspect the profile, settings and working folder. Restore the agreed inputs
+  or start over with discovery and a **new** user approval.
+- A run ID collision prints `Error: "run_id 'first-workflow-1' already exists"`
+  even with `--json`. Concurrent submissions can print
+  `Error: run id 'first-workflow-1' already exists`. Choose a confirmed-unused ID.
+  Among server refusals, `cao workflow run --json` prints a JSON `class` only
+  for `approval_required` and `plan_identity_unavailable`.
 - `approval_required` (HTTP 403) after a change names a different plan. Stop
   and repeat steps 4–5, rather than reusing the old approval.
 - If a read-only `reviewer` is told to write, change the prompt to ask for a
@@ -177,8 +184,8 @@ the result; never grant a new plan automatically.
 
 ## 7. Undo
 
-With the user's OK, remove the draft *only if it is the file from step 3*, and
-ask before deleting a workflow used by anybody else:
+With the user's OK, delete the stored workflow spec created in step 3 and leave
+the local `./first-workflow.py` draft with the user.
 
 ```bash
 cao workflow delete first-workflow
@@ -194,8 +201,8 @@ approval revocation command. Keep the run ID for audit and tell the user.
 | --- | --- | --- |
 | `approval_required`, 403 | First or changed plan | Give the user step 5, never approve on their behalf |
 | `plan_identity_unavailable`, 503 | No plan identity to approve | Fix the freeze failure; repeat step 4 |
-| `detail.kind=plan_inputs_changed`, 409 | Frozen inputs changed | Inspect the JSON kind; restore them or seek approval for the new plan |
-| 409 without `plan_inputs_changed` | Run ID collision or another conflict | Inspect the JSON `class`/`kind`; choose an unused ID, never approve based only on status |
+| `"state": "failed"` with `run-step returned HTTP 409 (plan_inputs_changed)` in `warnings` | Frozen inputs changed | Restore the agreed inputs or seek approval for the new plan |
+| `Error: "run_id 'first-workflow-1' already exists"` | Run ID collision | Choose a confirmed-unused ID |
 | A reviewer waits while asked to edit | Read-only profile lacks write | Use a read-and-return prompt in step 3 |
 
 ## FAQ
