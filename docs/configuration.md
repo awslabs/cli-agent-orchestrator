@@ -586,6 +586,18 @@ unreadable setting fails closed. Restart the MCP server after changing it.
 The default resolved config output is unchanged; this option is read from
 the settings file directly. See [task records](tasks.md).
 
+### Backlog (`backlog`)
+
+Set `"backlog": {"enabled": true}` alongside `"tasks": {"enabled": true}` in
+`settings.json`, then restart the server. Backlog defaults to off. With tasks
+off, backlog status reports `tasks_required` and the other routes and
+refresh loop stay disabled. The server creates the additive backlog schema
+only when both flags are on. Disabling backlog leaves earlier data in place.
+
+The flag is read directly from the settings file. The default config output
+stays the same. `events.enabled` controls the optional journal mirror
+independently. See [manual backlog](backlog.md).
+
 ## Environment variable reference
 
 ### Wired through ConfigService

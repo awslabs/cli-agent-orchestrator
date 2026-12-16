@@ -45,11 +45,16 @@ first.
   Task ids are validated and encoded before they reach a URL in the MCP task tools;
   `cao task` validates ids before using the local task store.
 
+- Opt-in [manual backlog](../backlog.md) adds workplace-scoped requests,
+  checked projections, and server-managed refresh. Startup requires both
+  `backlog.enabled` and `tasks.enabled`.
+
 ## How a user reaches it
 
 - `cao-server` (flags: `--host`, `--port`, `--terminal tmux|herdr|herdr-app`,
   `--agents-dir`, `--decision <point>=off|shadow|on`).
 - `cao init`, `cao info`, `cao --version`.
+- `cao backlog status` and the operator commands in the backlog walkthrough.
 - `curl http://localhost:${CAO_API_PORT:-9889}/health`.
 - `curl "http://localhost:${CAO_API_PORT:-9889}/journal?limit=1"`.
 - The web UI's server card reads `version` from `/health`.
@@ -125,6 +130,8 @@ For task id handling, run `uv run pytest --no-cov -q test/mcp_server/test_task_t
 test/cli/commands/test_task.py`.
 For mirrored task events and their launch-id join, run
 `uv run pytest --no-cov -q test/services/test_task_event_mirror.py`.
+For the backlog activation, checked walkthrough, and refresh fence, run
+`uv run pytest --no-cov -q test/api/test_backlog.py test/services/test_backlog.py`.
 The test suite points `CAO_API_PORT` at 1 and rejects loopback connections to
 port 9889 at the socket boundary;
 `test/test_default_port_isolation.py` drives this guard without contacting a live server.

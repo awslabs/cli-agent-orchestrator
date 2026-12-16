@@ -94,3 +94,6 @@ TASK_ID`, `cao task hold TASK_ID`, and `cao task cancel TASK_ID`. The CLI talks
 to the local task store; do not expose it to untrusted OS users.
 Task ids are validated and encoded before they reach a URL. The CLI uses the local
 task store directly and validates ids before looking them up.
+
+For longer-lived workplace items that reuse these check kinds, see the
+[manual backlog](backlog.md).
