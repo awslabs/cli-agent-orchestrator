@@ -4,7 +4,7 @@ title: Run a CAO agent in headless CI
 applies_to: cao launch, install, session status, shutdown and GET /health with the tmux backend
 user_steps: [5, 6]
 consent_before: [2, 3, 4, 5, 6, 7]
-touches: [disposable CAO home, tmux sessions, workflow file, optional repository secret]
+touches: [disposable CAO home, tmux sessions, workflow file, optional GitHub environment and secret]
 undo: false
 ---
 
@@ -14,7 +14,7 @@ Ask your agent to “set up a credential-free CAO smoke test for GitHub Actions.
 Use the [headless CI example](../../examples/basics/headless-ci/README.md) to
 run one agent and pass its result to the runner.
 
-## What usually lies
+**Why a runbook.** Most of the ways a headless CI setup goes wrong are silent.
 
 - A running `cao-server` process can still be starting. Wait for `/health` before
   installing the profile and running the sample.
@@ -45,8 +45,9 @@ run one agent and pass its result to the runner.
 2. Ask before starting the disposable server, installing a profile, launching
    the sample, configuring credentials, publishing a workflow, or undoing
    setup. Those consent points are steps 2 through 7.
-3. Hand steps 5 and 6 to the user. They enter secrets and run GitHub Actions.
-   Report variable names only. Keep credentials out of prompts and logs.
+3. Hand steps 5 and 6 to the user. They configure the GitHub environment, enter
+   its secret and run GitHub Actions. Report variable names only. Keep credentials
+   out of prompts and logs.
 4. Ask one question at a time. Use the exact provider, profile and session names.
 
 > **User step.** Marks a step you hand to the user. Wait for them to say it's done.
@@ -57,7 +58,7 @@ run one agent and pass its result to the runner.
 2. Start the server and check readiness.
 3. Install a copy of the profile for the mock provider.
 4. Smoke-test the runner, status JSON and cleanup.
-5. The user optionally configures a provider secret.
+5. The user optionally configures a provider secret in a default-branch GitHub environment.
 6. The user publishes and runs the workflow.
 7. Stop the disposable server and undo setup.
 
@@ -134,23 +135,30 @@ stop_ci_server() {
   fi
 }
 trap stop_ci_server EXIT
-for attempt in {1..30}; do
-  if curl --fail --silent --max-time 1 "http://127.0.0.1:${CAO_API_PORT}/health" >/dev/null; then
-    break
-  fi
-  if [ "$attempt" -eq 30 ]; then
-    echo "cao-server did not become ready" >&2
-    exit 1
-  fi
-  sleep 1
-done
-curl --fail --silent --max-time 1 "http://127.0.0.1:${CAO_API_PORT}/health"
+wait_for_ci_server() {
+  local attempt health
+  for attempt in {1..30}; do
+    if health=$(curl --fail --silent --max-time 1 "http://127.0.0.1:${CAO_API_PORT}/health"); then
+      printf '%s\n' "$health"
+      return 0
+    fi
+    if [ "$attempt" -lt 30 ]; then
+      sleep 1
+    fi
+  done
+  echo "cao-server did not become ready" >&2
+  stop_ci_server
+  return 1
+}
+wait_for_ci_server
 ```
 
 **What you should see:** the path to `test/providers/fixtures/bin/mock_cli`, then
 JSON with `"status":"ok"` and `"terminal_backend":"tmux"`. Its `version` should
 match the CLI. If all 30 probes fail, the block prints
-`cao-server did not become ready` and exits 1. Stop and report that result.
+`cao-server did not become ready`, attempts to stop the private server, and
+returns status 1. Report the failure and use the still-open shell to run
+[Undo](#7-undo) before retrying.
 
 ## 3. Install the mock profile
 
@@ -203,8 +211,8 @@ check_runner 124 1 __mock_sleep_8
 The server started with `CAO_MOCK_CLI_SCRIPTED_PROMPTS=1` in step 2, so the
 mock can report the unanswered prompt.
 
-- Exit `0` means `idle` or `completed`. The mock prints `Last response:`
-  followed by `HEADLESS_CI_OK`.
+- Exit `0` means `idle` or `completed`. `run.sh` prints `Last response:` from
+  `cao session status`, followed by `HEADLESS_CI_OK`.
 - Exit `1` means an error or a prompt awaiting input. Depending on when the
   error occurs, launch can fail first or the script prints
   `[ci] agent reached error`. For the scripted prompt it prints
@@ -245,21 +253,38 @@ prints `Session created: cao-ci-status` and `HEADLESS_CI_JSON_OK`. Its JSON has
 > For a separate Claude Code workflow, install `claude` on the runner and
 > follow the [provider setup guide](providers.md#claude-code-claude_code).
 > In GitHub, open **Settings → Secrets and variables → Actions** and check
-> the repository's secret names for `ANTHROPIC_API_KEY`. If it already exists,
-> stop this step and leave it in place. Otherwise select **New repository
-> secret**, name it `ANTHROPIC_API_KEY`, and enter the value yourself. Keep a
-> record of the name you created for Undo. Set `provider: claude_code` in the
-> copy of `ci_developer.md`. Add this mapping to the step that starts
-> `cao-server` and invokes the sample:
+> the repository secret names for `ANTHROPIC_API_KEY`. If it exists, stop and
+> leave it in place for the user to review. Resume this step only if the name
+> is absent or you created that repository secret for this guide. If you
+> created it, delete it yourself after adding the environment secret below.
+>
+> In **Settings → Environments**, use a dedicated environment called
+> `cao-headless-ci`. Set **Deployment branches and tags** to **Selected
+> branches and tags** and add only the default branch. Under **Environment
+> secrets**, stop and leave `ANTHROPIC_API_KEY` in place if the name is already
+> listed. Otherwise add it as an environment secret and enter the value
+> yourself. Record the secret name and whether you created the environment for
+> Undo. [Limit the secret to the default branch](../../.github/pr-review/README.md#2-limit-the-secret-to-the-default-branch)
+>
+> Set `provider: claude_code` in the copy of `ci_developer.md`. Add the
+> environment at job level, alongside `runs-on` and `steps`.
+>
+> ```yaml
+> environment: cao-headless-ci
+> ```
+>
+> Add this mapping to the step that starts `cao-server` and invokes the sample.
 >
 > ```yaml
 > env:
 >   ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
 > ```
 
-**What you should see:** GitHub lists the name `ANTHROPIC_API_KEY` and the step
-references that name. Stop if the secret is unavailable in the event's context.
-The mock workflow below uses no secret.
+**What you should see:** GitHub lists the `cao-headless-ci` environment with
+only the default branch in its deployment branch rule and `ANTHROPIC_API_KEY`
+in its environment secret names. The job references the environment and the
+step references the secret name. Stop if the secret is unavailable in the
+event's context. The mock workflow below uses no secret.
 
 ## 6. The user publishes and runs the mock workflow
 
@@ -396,22 +421,22 @@ undo_ci
 ```
 
 Undo removes the dedicated HOME, CAO home, mock profile and context from
-step 1. The user removes only the workflow file or repository secret recorded
-as created in steps 5 and 6. Use the repository's normal review process for
-the file and the same GitHub settings page for the secret.
+step 1. The user removes the workflow file recorded in step 6 through the
+repository's normal review process. In **Settings → Environments →
+`cao-headless-ci`**, the user removes the environment secret recorded in step 5
+and verifies that its name is absent from the environment's secret list. The
+user then removes the environment if they created it for this guide.
 
 **What you should see:** `private CAO server and tmux stopped` and
 `private setup directory removed`. A repeat health request to the step 2 URL
-returns nonzero. If the user removed the
-workflow recorded in step 6, verify that `.github/workflows/cao-headless-ci.yml`
-is absent on the default branch. If the user removed the secret recorded in
-step 5, verify that its name is absent from the repository's secret list.
+returns nonzero. If the user removed the workflow recorded in step 6, verify
+that `.github/workflows/cao-headless-ci.yml` is absent on the default branch.
 
 ## Symptom → fix
 
 | Symptom | Likely cause | Fix |
 | --- | --- | --- |
-| `cao-server did not become ready` | The configured server did not answer during the readiness window | Check step 2's server log and port before retrying |
+| `cao-server did not become ready` | The configured server did not answer during the readiness window | Check step 2's server log and port, then run Undo before retrying from step 1 |
 | `waiting_user_answer` | The provider is waiting for a login or another answer | Use the credential-free mock or hand provider setup to the user |
 | `[ci] timeout after 1s (last status: processing)` | The mock task exceeded the polling budget | Expected for the fourth probe in step 4. Review the task budget for real runs. |
 
