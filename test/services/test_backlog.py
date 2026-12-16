@@ -35,6 +35,7 @@ def test_migration_only_when_effective(tmp_path, era):
             migration.migrate(database)
         if era == "partly migrated":
             connection.execute(migration.DDL[0])
+            connection.execute(migration.DDL[1])
         before = connection.execute("SELECT name FROM sqlite_master ORDER BY name").fetchall()
         migration.activate(database, effective=False)
         assert (
@@ -46,6 +47,10 @@ def test_migration_only_when_effective(tmp_path, era):
         assert connection.execute(
             "SELECT name FROM sqlite_master WHERE name='backlog_projection'"
         ).fetchone()
+        assert connection.execute("SELECT version FROM backlog_schema").fetchone() == (1,)
+        assert "park_reason" in {
+            row[1] for row in connection.execute("PRAGMA table_info(backlog_items)")
+        }
         assert (
             connection.execute(
                 "SELECT name FROM sqlite_master WHERE name='backlog_leases'"
@@ -270,15 +275,29 @@ def test_incompatible_partial_schema_is_preserved(tmp_path):
 
     database = tmp_path / "partial.sqlite3"
     with closing_transaction(sqlite3.connect(database)) as connection:
-        connection.execute("CREATE TABLE backlog_workplaces (slug TEXT PRIMARY KEY)")
-        connection.execute("INSERT INTO backlog_workplaces VALUES ('demo')")
+        connection.execute("PRAGMA foreign_keys=ON")
+        connection.execute(migration.DDL[0])
+        connection.execute(migration.DDL[1].replace("park_reason TEXT,", ""))
+        connection.execute(
+            """INSERT INTO backlog_workplaces
+               (slug,root,root_device,root_inode,created_by,created_at)
+               VALUES ('demo',?,1,1,'local-operator',1)""",
+            (str(tmp_path),),
+        )
+        connection.execute("""INSERT INTO backlog_items
+               (workplace,item_id,item_key,title,priority,weight,created_by,created_at,version)
+               VALUES ('demo','item','key','Existing item',0,'light','local-operator',1,1)""")
+        before = connection.execute("SELECT name, sql FROM sqlite_master ORDER BY name").fetchall()
     with pytest.raises(sqlite3.DatabaseError, match="incompatible backlog schema"):
         migration.migrate(database)
     with closing_transaction(sqlite3.connect(database)) as connection:
-        assert connection.execute("SELECT * FROM backlog_workplaces").fetchall() == [("demo",)]
-        assert connection.execute(
-            "SELECT name FROM sqlite_master WHERE name GLOB 'backlog_*'"
-        ).fetchall() == [("backlog_workplaces",)]
+        assert connection.execute("SELECT title FROM backlog_items").fetchall() == [
+            ("Existing item",)
+        ]
+        assert (
+            connection.execute("SELECT name, sql FROM sqlite_master ORDER BY name").fetchall()
+            == before
+        )
 
 
 @pytest.mark.parametrize(
@@ -337,34 +356,3 @@ def test_ready_episode_grace_across_source_outage(store, monkeypatch, outage_ms,
         assert during_outage["ready_since"] is None
         assert recovered["episode_id"] and recovered["episode_id"] != initial["episode_id"]
         assert recovered["ready_since"] == clock[0]
-
-
-def test_v1_items_gain_nullable_park_reason_only_when_enabled(tmp_path):
-    from cli_agent_orchestrator.services.backlog import migration
-
-    database = tmp_path / "v1.sqlite3"
-    with closing_transaction(sqlite3.connect(database)) as connection:
-        for statement in migration.DDL:
-            connection.execute(statement)
-        connection.execute("INSERT INTO backlog_schema VALUES (1, 1)")
-        connection.execute(
-            """INSERT INTO backlog_workplaces
-               (slug,root,root_device,root_inode,created_by,created_at) VALUES (?,?,?,?,?,?)""",
-            ("demo", str(tmp_path), 1, 1, "local-operator", 1),
-        )
-        connection.execute("""INSERT INTO backlog_items
-               (workplace,item_id,item_key,title,priority,weight,created_by,created_at,version)
-               VALUES ('demo','item','key','Existing item',0,'light','local-operator',1,1)""")
-    migration.activate(database, effective=False)
-    with closing_transaction(sqlite3.connect(database)) as connection:
-        assert connection.execute("SELECT version FROM backlog_schema").fetchone() == (1,)
-        assert "park_reason" not in {
-            row[1] for row in connection.execute("PRAGMA table_info(backlog_items)")
-        }
-    migration.activate(database, effective=True)
-    migration.activate(database, effective=True)
-    with closing_transaction(sqlite3.connect(database)) as connection:
-        assert connection.execute("SELECT version FROM backlog_schema").fetchone() == (2,)
-        assert connection.execute(
-            "SELECT title, park_reason FROM backlog_items WHERE item_key='key'"
-        ).fetchone() == ("Existing item", None)
