@@ -156,7 +156,9 @@ def list_items(
 
 
 def _item_row(connection: sqlite3.Connection, slug: str, item_id: str) -> sqlite3.Row:
-    row = connection.execute(_ITEM_VIEW + " AND i.item_id=?", (slug, item_id)).fetchone()
+    row: sqlite3.Row | None = connection.execute(
+        _ITEM_VIEW + " AND i.item_id=?", (slug, item_id)
+    ).fetchone()
     if row is None:
         raise NotFound
     return row

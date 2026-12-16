@@ -7,7 +7,7 @@ import json
 import sqlite3
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import AsyncIterator
+from typing import AsyncIterator, TypeVar
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, FastAPI, HTTPException, Request
@@ -44,6 +44,7 @@ from cli_agent_orchestrator.services.backlog.store import MAX_PAGE, PAGE_SIZE, N
 READ = Depends(auth.require_any_scope(auth.SCOPE_READ, auth.SCOPE_WRITE, auth.SCOPE_ADMIN))
 WRITE = Depends(auth.require_any_scope(auth.SCOPE_WRITE, auth.SCOPE_ADMIN))
 MAX_BODY = 32 * 1024
+T = TypeVar("T")
 WPATH = "/workplaces/{workplace}"
 FORWARDED_HEADERS = {"forwarded", "x-real-ip", "x-original-forwarded-for"}
 
@@ -97,7 +98,7 @@ def _intent_actor(request: Request) -> Principal:
     return Principal(identity, "authenticated", "http")
 
 
-def _value(adapter: TypeAdapter[str], value: object) -> str:
+def _value(adapter: TypeAdapter[T], value: object) -> T:
     try:
         return adapter.validate_python(value, strict=True)
     except ValidationError:

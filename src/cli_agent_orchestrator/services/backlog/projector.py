@@ -391,7 +391,7 @@ def project(
                 )
             )
             holds, returned = _hold_blockers(holds_by_item[item_id], done, now)
-            result, event_id, degraded = evaluated.get(item_id, (None, None, False))
+            latest_result, checked_event, degraded = evaluated.get(item_id, (None, None, False))
             state, rule = _open_rule(item, item_id in evaluated, degraded, dependencies, holds)
             ready_since, episode_id, suspended_at = _episode(
                 prior,
@@ -406,8 +406,8 @@ def project(
                 ready_since,
                 episode_id,
                 suspended_at,
-                check_result=result,
-                check_event_id=event_id,
+                check_result=latest_result,
+                check_event_id=checked_event,
                 dependency_ids=dependencies,
                 hold_ids=holds,
                 recheck_hold_id=returned if state == "ready" else None,
