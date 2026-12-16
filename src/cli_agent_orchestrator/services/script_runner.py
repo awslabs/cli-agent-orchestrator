@@ -1675,11 +1675,8 @@ async def _wait_for_drive_state_change(run_id: str) -> None:
         pass
     finally:
         current = _drive_state_waiters.get(run_id)
-        if current is not None:
-            try:
-                current.remove(event)
-            except ValueError:
-                pass
+        if current is not None and event in current:
+            current.remove(event)
             if not current:
                 _drive_state_waiters.pop(run_id, None)
 

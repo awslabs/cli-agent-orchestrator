@@ -3954,7 +3954,11 @@ async def test_prepared_drive_defers_to_resume_holding_active_drives_before_regi
     script_runner._active_drives.add(run_id)
     try:
         release_get_run.set()
-        await asyncio.sleep(0.02)
+        for _ in range(200):
+            if script_runner._drive_state_waiters.get(run_id):
+                break
+            await asyncio.sleep(0.005)
+        assert script_runner._drive_state_waiters.get(run_id)
         assert not task.done()
         assert counts == {"spawn": 0, "stage": 0}
         assert record.cancelled is False
@@ -4030,7 +4034,11 @@ async def test_prepared_drive_proceeds_when_transient_resume_claim_is_rejected(
     # releasing the claim without swapping run_registry or bumping generation.
     script_runner._active_drives.add(run_id)
     release_get_run.set()
-    await asyncio.sleep(0.02)
+    for _ in range(200):
+        if script_runner._drive_state_waiters.get(run_id):
+            break
+        await asyncio.sleep(0.005)
+    assert script_runner._drive_state_waiters.get(run_id)
     assert not task.done()
     assert counts["spawn"] == 0
     assert record.cancelled is False
@@ -4257,4 +4265,177 @@ async def test_prepared_drive_corrupt_durable_generation_fails_closed_to_cancell
     assert result.state == RunState.CANCELLED and result.kind == "cancelled"
     row = workflow_journal.get_run(run_id)
     assert row is not None and row.state == RunState.CANCELLED.value
+    assert run_id not in script_runner._active_drives
+
+
+@pytest.mark.asyncio
+async def test_prepared_drive_persists_generation_when_cancel_persist_failed(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+):
+    """Round 3 F1: if update_run_generation failed during cancel_script_run (leaving the
+    durable row at generation '1' while record.generation advanced to '2'), the prepared
+    settle path must invoke _persist_generation_best_effort and write generation '2' +
+    CANCELLED."""
+    from cli_agent_orchestrator.services import workflow_service
+
+    run_id = "prepared-cancel-gen-persist-retry"
+    source = "print('should never run')\n"
+    _seed_script_run(run_id)
+    record = _make_record(run_id, process=None, generation="1")
+    script_runner.run_registry[run_id] = record
+    monkeypatch.setattr(script_runner, "_reconcile_orphans", _noop_sweep)
+
+    real_update_gen = workflow_service.update_run_generation
+    fail_once = {"failed": False}
+
+    def _flaky_update_gen(rid: str, gen: str):
+        if rid == run_id and not fail_once["failed"]:
+            fail_once["failed"] = True
+            raise RuntimeError("transient journal lock during cancel")
+        return real_update_gen(rid, gen)
+
+    monkeypatch.setattr(workflow_service, "update_run_generation", _flaky_update_gen)
+    await cancel_script_run(record)
+    assert record.generation == "2"
+    row_before = workflow_journal.get_run(run_id)
+    assert row_before is not None and row_before.generation == "1"
+
+    result = await run_script_workflow_prepared(
+        record, source=source, env=build_env(run_id, "1", {}), working_directory=str(tmp_path)
+    )
+    assert result.state == RunState.CANCELLED and result.kind == "cancelled"
+    row_after = workflow_journal.get_run(run_id)
+    assert row_after is not None
+    assert row_after.generation == "2"
+    assert row_after.state == RunState.CANCELLED.value
+    assert run_id not in script_runner._active_drives
+
+
+@pytest.mark.asyncio
+async def test_prepared_drive_waits_on_preexisting_active_drive_across_poll_timeout(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+):
+    """Cover the pre-journal-read _active_drives wait loop and _wait_for_drive_state_change
+    timeout/cleanup path when no explicit notification arrives before the poll interval."""
+    run_id = "prepared-preexisting-claim-timeout"
+    source = "print('CAO_WORKFLOW_OUTPUT:{\"ok\": true}')\n"
+    _seed_script_run(run_id)
+    record = _make_record(run_id, process=None, generation="1")
+    script_runner.run_registry[run_id] = record
+
+    async def _fake_spawn(*args, **kwargs):
+        return _FakeProcess(exit_rc=0, stdout=b'CAO_WORKFLOW_OUTPUT:{"ok": true}\n')
+
+    monkeypatch.setattr(script_runner, "_DRIVE_WAIT_POLL_INTERVAL", 0.01)
+    monkeypatch.setattr(script_runner.asyncio, "create_subprocess_exec", _fake_spawn)
+
+    # Hold _active_drives BEFORE run_script_workflow_prepared starts (hits pre-read wait)
+    # and let at least one poll interval elapse without calling _notify_drive_waiters.
+    script_runner._active_drives.add(run_id)
+    task = asyncio.create_task(
+        run_script_workflow_prepared(
+            record,
+            source=source,
+            env=build_env(run_id, "1", {}),
+            working_directory=str(tmp_path),
+        )
+    )
+    try:
+        for _ in range(200):
+            if script_runner._drive_state_waiters.get(run_id):
+                break
+            await asyncio.sleep(0.002)
+        assert script_runner._drive_state_waiters.get(run_id)
+        # Wait past one _DRIVE_WAIT_POLL_INTERVAL so asyncio.TimeoutError & cleanup run.
+        await asyncio.sleep(0.03)
+        assert not task.done()
+    finally:
+        script_runner._active_drives.discard(run_id)
+
+    result = await asyncio.wait_for(task, timeout=2.0)
+    assert result.state == RunState.COMPLETED
+    assert run_id not in script_runner._drive_state_waiters
+    assert run_id not in script_runner._active_drives
+
+
+@pytest.mark.asyncio
+async def test_prepared_drive_handles_journal_read_error_and_falls_back_to_live_state(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+):
+    """If workflow_journal.get_run raises during the pre-spawn check, the prepared entry
+    logs a warning, treats row as None (_needs_generation_persist -> True), and still
+    honors live cancellation without spawning."""
+    run_id = "prepared-journal-read-error"
+    source = "print('should never run')\n"
+    _seed_script_run(run_id)
+    record = _make_record(run_id, process=None, generation="2")
+    record.cancelled = True
+    script_runner.run_registry[run_id] = record
+
+    def _boom(rid: str):
+        raise RuntimeError("sqlite busy")
+
+    async def _fail_spawn(*args, **kwargs):
+        raise AssertionError("cancelled attempt must not spawn on journal error")
+
+    monkeypatch.setattr(workflow_journal, "get_run", _boom)
+    monkeypatch.setattr(script_runner.asyncio, "create_subprocess_exec", _fail_spawn)
+
+    result = await run_script_workflow_prepared(
+        record, source=source, env=build_env(run_id, "1", {}), working_directory=str(tmp_path)
+    )
+    assert result.state == RunState.CANCELLED and result.kind == "cancelled"
+    assert run_id not in script_runner._active_drives
+
+
+@pytest.mark.asyncio
+async def test_prepared_drive_detects_registry_swap_during_journal_read(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+):
+    """If run_registry[run_id] is swapped to a resumed record while get_run is in flight,
+    the post-await synchronous live recheck returns superseded immediately without spawning
+    or mutating the journal."""
+    import threading
+
+    run_id = "prepared-registry-swap-during-get-run"
+    source = "print('should never run')\n"
+    _seed_script_run(run_id)
+    record = _make_record(run_id, process=None, generation="1")
+    script_runner.run_registry[run_id] = record
+
+    real_get_run = workflow_journal.get_run
+    entered_get_run = asyncio.Event()
+    release_get_run = threading.Event()
+    loop = asyncio.get_running_loop()
+
+    def _blocking_get_run(rid: str):
+        row = real_get_run(rid)
+        if rid == run_id:
+            loop.call_soon_threadsafe(entered_get_run.set)
+            assert release_get_run.wait(timeout=2.0)
+        return row
+
+    async def _fail_spawn(*args, **kwargs):
+        raise AssertionError("superseded attempt must not spawn")
+
+    monkeypatch.setattr(workflow_journal, "get_run", _blocking_get_run)
+    monkeypatch.setattr(script_runner.asyncio, "create_subprocess_exec", _fail_spawn)
+
+    task = asyncio.create_task(
+        run_script_workflow_prepared(
+            record,
+            source=source,
+            env=build_env(run_id, "1", {}),
+            working_directory=str(tmp_path),
+        )
+    )
+    await asyncio.wait_for(entered_get_run.wait(), timeout=2.0)
+
+    script_runner.run_registry[run_id] = _make_record(run_id, process=None, generation="2")
+    release_get_run.set()
+    result = await asyncio.wait_for(task, timeout=2.0)
+
+    assert result.state == RunState.CANCELLED and result.kind == "cancelled"
+    row = real_get_run(run_id)
+    assert row is not None and row.state == RunState.RUNNING.value
     assert run_id not in script_runner._active_drives
