@@ -17,6 +17,7 @@ Rule = Literal[
     "invalid_check",
     "source_unavailable",
     "dependency_pending",
+    "parked",
     "active_hold",
     "eligible",
     "check_passed",
@@ -142,6 +143,17 @@ class Priority(Body):
     priority: Annotated[int, Field(ge=-100, le=100)]
 
 
+class Park(Body):
+    kind: Literal["park"]
+    key: Key
+    reason: Title
+
+
+class Unpark(Body):
+    kind: Literal["unpark"]
+    key: Key
+
+
 class ChangeWeight(Body):
     kind: Literal["set_weight"]
     key: Key
@@ -194,6 +206,8 @@ PublicIntent = Annotated[
     | Cancel
     | Dependency
     | Priority
+    | Park
+    | Unpark
     | ChangeWeight
     | HoldIntent
     | Release
@@ -254,6 +268,7 @@ class Item:
     approved_at: int | None = None
     approved_by: str | None = None
     approval_trust: str | None = None
+    park_reason: str | None = None
 
 
 @dataclass(frozen=True)

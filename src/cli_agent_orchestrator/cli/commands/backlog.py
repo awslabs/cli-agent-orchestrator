@@ -311,6 +311,25 @@ def cancel(workplace, request_key, key):
 @backlog.command()
 @workplace_option
 @click.argument("key")
+@click.option("--reason", required=True)
+@_mutation
+def park(workplace, request_key, key, reason):
+    """Park an item with a short reason."""
+    _submit(workplace, request_key, "park", key=key, reason=reason)
+
+
+@backlog.command()
+@workplace_option
+@click.argument("key")
+@_mutation
+def unpark(workplace, request_key, key):
+    """Return a parked item to the normal eligibility rules."""
+    _submit(workplace, request_key, "unpark", key=key)
+
+
+@backlog.command()
+@workplace_option
+@click.argument("key")
 @click.argument("dependency_key")
 @_mutation
 def depend(workplace, request_key, key, dependency_key):

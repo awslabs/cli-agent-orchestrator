@@ -11,6 +11,7 @@ from cli_agent_orchestrator.utils.sqlite_connection import closing_transaction
 # Match the event journal's 2,500 ms busy budget on the shared database.
 DB_BUSY_TIMEOUT_SECONDS = 2.5
 
+# Original schema, before the version 2 parking column.
 DDL = (
     """CREATE TABLE IF NOT EXISTS backlog_workplaces (
         slug TEXT PRIMARY KEY, root TEXT NOT NULL, root_device INTEGER NOT NULL,
@@ -105,6 +106,9 @@ DDL = (
 )
 
 
+ADD_PARK_REASON = "ALTER TABLE backlog_items ADD COLUMN park_reason TEXT"
+
+
 @contextmanager
 def connect(
     database: Path, transaction: Literal["read", "write"] | None = None
@@ -132,17 +136,22 @@ def migrate(database: Path) -> None:
     with connect(database, "write") as connection:
         for statement in DDL:
             connection.execute(statement)
+        row = connection.execute("SELECT version FROM backlog_schema WHERE id=1").fetchone()
+        if row is not None and row[0] not in (1, 2):
+            raise sqlite3.DatabaseError("unsupported backlog schema version")
         with closing_transaction(sqlite3.connect(":memory:")) as expected:
             expected.row_factory = sqlite3.Row
             for statement in DDL:
                 expected.execute(statement)
             actual = _schema(connection)
+            if actual["backlog_items"] == _schema(expected)["backlog_items"]:
+                connection.execute(ADD_PARK_REASON)
+                actual = _schema(connection)
+            expected.execute(ADD_PARK_REASON)
             if any(actual.get(name) != sql for name, sql in _schema(expected).items()):
                 raise sqlite3.DatabaseError("incompatible backlog schema")
-        connection.execute("INSERT OR IGNORE INTO backlog_schema VALUES (1, 1)")
-        row = connection.execute("SELECT version FROM backlog_schema WHERE id=1").fetchone()
-        if row[0] != 1:
-            raise sqlite3.DatabaseError("unsupported backlog schema version")
+        connection.execute("""INSERT INTO backlog_schema VALUES (1, 2)
+               ON CONFLICT (id) DO UPDATE SET version=excluded.version WHERE version<>2""")
 
 
 def activate(database: Path, *, effective: bool) -> None:

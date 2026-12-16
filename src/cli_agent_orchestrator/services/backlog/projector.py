@@ -56,12 +56,13 @@ def _save_item(connection: sqlite3.Connection, workplace: str, item: Item) -> No
     connection.execute(
         """INSERT INTO backlog_items
            (workplace,item_id,item_key,title,group_name,priority,weight,check_spec,check_hash,
-            source_key,created_by,created_at,version,approved_at,approved_by,approval_trust)
-           VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+            source_key,created_by,created_at,version,approved_at,approved_by,approval_trust,park_reason)
+           VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
            ON CONFLICT (workplace,item_id) DO UPDATE SET
              priority=excluded.priority, weight=excluded.weight, check_spec=excluded.check_spec,
              check_hash=excluded.check_hash, version=excluded.version, approved_at=excluded.approved_at,
-             approved_by=excluded.approved_by, approval_trust=excluded.approval_trust""",
+             approved_by=excluded.approved_by, approval_trust=excluded.approval_trust,
+             park_reason=excluded.park_reason""",
         (
             workplace,
             item.item_id,
@@ -79,6 +80,7 @@ def _save_item(connection: sqlite3.Connection, workplace: str, item: Item) -> No
             item.approved_at,
             item.approved_by,
             item.approval_trust,
+            item.park_reason,
         ),
     )
 
@@ -250,6 +252,8 @@ def _open_rule(
         return "unknown", "source_unavailable"
     if dependencies:
         return "queued", "dependency_pending"
+    if item.park_reason is not None:
+        return "queued", "parked"
     if holds:
         return "waiting", "active_hold"
     if item.approved_at is None:
@@ -398,7 +402,7 @@ def project(
                 prior,
                 state,
                 rule,
-                bool(dependencies or holds),
+                bool(dependencies or holds or item.park_reason is not None),
                 now,
             )
             projection = Projection(

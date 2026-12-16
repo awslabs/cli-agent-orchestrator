@@ -408,6 +408,16 @@ def test_cli_operator_guard_and_walkthrough(isolated, tmp_path, monkeypatch):
         shown = runner.invoke(cli, ["backlog", "show", "one", "--workplace", "demo", "--json"])
         assert shown.exit_code == 0, shown.output
         assert json.loads(shown.output)["state"] == "ready"
+        parked = runner.invoke(
+            cli, ["backlog", "park", "one", "--workplace", "demo", "--reason", "Later"]
+        )
+        assert parked.exit_code == 0, parked.output
+        refresh(api)
+        assert show(api, "one")["rule"] == "parked"
+        unparked = runner.invoke(cli, ["backlog", "unpark", "one", "--workplace", "demo"])
+        assert unparked.exit_code == 0, unparked.output
+        refresh(api)
+        assert show(api, "one")["state"] == "ready"
 
 
 def test_off_and_diagnostic_have_no_backlog_schema_and_feature_precedes_auth(
@@ -548,8 +558,11 @@ def test_checked_completion_precedes_dependency_and_hold(isolated, tmp_path):
             approval(api, key)
         submit(api, "depend", key="held", dependency_key="prerequisite")
         submit(api, "hold", key="held", who="user", on="none", ask="Wait for acceptance")
+        submit(api, "park", key="held", reason="Reserved for later")
         refresh(api)
-        assert show(api, "held")["rule"] == "dependency_pending"
+        item = show(api, "held")
+        assert item["rule"] == "dependency_pending"
+        assert item["blockers"] == ["dependency_pending", "parked", "active_hold"]
         (tmp_path / "artifact").write_text("checked evidence")
         refresh(api)
         assert show(api, "prerequisite")["state"] == "ready"
@@ -613,3 +626,105 @@ def test_unapproved_item_reports_eligibility_blocker_first(
         item = show(api, "draft")
         assert (item["state"], item["rule"]) == ("ready", "eligible")
         assert item["blockers"] == []
+
+
+def test_park_then_unpark_a_ready_item(isolated, tmp_path, caplog):
+    database, settings = isolated
+    configure(settings)
+    reason = "Postpone this roadmap item".ljust(160, ".")
+    with client() as api:
+        register(api, tmp_path)
+        add(api, "one")
+        approval(api, "one")
+        refresh(api)
+        ready = show(api, "one")
+        assert ready["state"] == "ready"
+        invalid = api.post(
+            f"{WORKPLACE}/requests",
+            json={"kind": "park", "key": "one", "reason": reason + "."},
+            headers={"Idempotency-Key": "park-too-long"},
+        )
+        assert invalid.status_code == 422
+        park = submit(api, "park", key="one", reason=reason)
+        refresh(api)
+        assert status(api, park)["status"] == "applied"
+        item = show(api, "one")
+        assert (item["state"], item["rule"], item["blockers"]) == ("queued", "parked", ["parked"])
+        assert item["park_reason"] == reason
+        assert item["episode_id"] is None
+    with client() as api:
+        assert show(api, "one")["park_reason"] == reason
+        submit(api, "unpark", key="one")
+        refresh(api)
+        item = show(api, "one")
+        assert (item["state"], item["rule"], item["blockers"]) == ("ready", "eligible", [])
+        assert item["park_reason"] is None
+        assert item["episode_id"] and item["episode_id"] != ready["episode_id"]
+    assert reason not in caplog.text
+    with closing_transaction(sqlite3.connect(database)) as connection:
+        for table in ("backlog_history", "cao_events"):
+            assert reason not in str(connection.execute(f"SELECT payload FROM {table}").fetchall())
+
+
+def test_dependency_pending_precedes_park_and_completed_dependency_leaves_it_parked(
+    isolated,
+    tmp_path,
+):
+    _, settings = isolated
+    configure(settings)
+    with client() as api:
+        register(api, tmp_path)
+        add(api, "prerequisite", check={"kind": "artifact_present@1", "path": "prerequisite"})
+        add(api, "one")
+        approval(api, "prerequisite")
+        approval(api, "one")
+        submit(api, "depend", key="one", dependency_key="prerequisite")
+        submit(api, "park", key="one", reason="Reserved for later")
+        refresh(api)
+        item = show(api, "one")
+        assert (item["state"], item["rule"]) == ("queued", "dependency_pending")
+        assert item["blockers"] == ["dependency_pending", "parked"]
+        (tmp_path / "prerequisite").write_text("checked evidence")
+        refresh(api)
+        assert show(api, "prerequisite")["state"] == "done"
+        assert (show(api, "one")["state"], show(api, "one")["rule"]) == ("queued", "parked")
+
+
+def test_park_precedes_active_hold_and_unpark_preserves_hold(isolated, tmp_path):
+    _, settings = isolated
+    configure(settings)
+    with client() as api:
+        register(api, tmp_path)
+        add(api, "one")
+        approval(api, "one")
+        submit(api, "hold", key="one", who="user", on="none", ask="Review")
+        submit(api, "park", key="one", reason="Reserved for later")
+        refresh(api)
+        item = show(api, "one")
+        assert (item["state"], item["rule"]) == ("queued", "parked")
+        assert item["blockers"] == ["parked", "active_hold"]
+        submit(api, "unpark", key="one")
+        refresh(api)
+        item = show(api, "one")
+        assert (item["state"], item["rule"]) == ("waiting", "active_hold")
+        assert item["blockers"] == ["active_hold"]
+
+
+@pytest.mark.parametrize("final", ["done", "cancelled"])
+def test_park_on_a_final_item_is_rejected(isolated, tmp_path, final):
+    _, settings = isolated
+    configure(settings)
+    with client() as api:
+        register(api, tmp_path)
+        add(api, "one")
+        if final == "done":
+            (tmp_path / "artifact").write_text("checked evidence")
+            approval(api, "one")
+        else:
+            submit(api, "cancel", key="one")
+        refresh(api)
+        assert show(api, "one")["state"] == final
+        park = submit(api, "park", key="one", reason="Reserved for later")
+        refresh(api)
+        assert status(api, park)["reason"] == "item_final"
+        assert show(api, "one")["state"] == final

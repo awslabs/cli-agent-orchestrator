@@ -337,3 +337,34 @@ def test_ready_episode_grace_across_source_outage(store, monkeypatch, outage_ms,
         assert during_outage["ready_since"] is None
         assert recovered["episode_id"] and recovered["episode_id"] != initial["episode_id"]
         assert recovered["ready_since"] == clock[0]
+
+
+def test_v1_items_gain_nullable_park_reason_only_when_enabled(tmp_path):
+    from cli_agent_orchestrator.services.backlog import migration
+
+    database = tmp_path / "v1.sqlite3"
+    with closing_transaction(sqlite3.connect(database)) as connection:
+        for statement in migration.DDL:
+            connection.execute(statement)
+        connection.execute("INSERT INTO backlog_schema VALUES (1, 1)")
+        connection.execute(
+            """INSERT INTO backlog_workplaces
+               (slug,root,root_device,root_inode,created_by,created_at) VALUES (?,?,?,?,?,?)""",
+            ("demo", str(tmp_path), 1, 1, "local-operator", 1),
+        )
+        connection.execute("""INSERT INTO backlog_items
+               (workplace,item_id,item_key,title,priority,weight,created_by,created_at,version)
+               VALUES ('demo','item','key','Existing item',0,'light','local-operator',1,1)""")
+    migration.activate(database, effective=False)
+    with closing_transaction(sqlite3.connect(database)) as connection:
+        assert connection.execute("SELECT version FROM backlog_schema").fetchone() == (1,)
+        assert "park_reason" not in {
+            row[1] for row in connection.execute("PRAGMA table_info(backlog_items)")
+        }
+    migration.activate(database, effective=True)
+    migration.activate(database, effective=True)
+    with closing_transaction(sqlite3.connect(database)) as connection:
+        assert connection.execute("SELECT version FROM backlog_schema").fetchone() == (2,)
+        assert connection.execute(
+            "SELECT title, park_reason FROM backlog_items WHERE item_key='key'"
+        ).fetchone() == ("Existing item", None)

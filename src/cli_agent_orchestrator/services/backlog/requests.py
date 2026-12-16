@@ -25,6 +25,7 @@ from .models import (
     Intent,
     Item,
     ObserveSource,
+    Park,
     Pending,
     Principal,
     Priority,
@@ -32,6 +33,7 @@ from .models import (
     Release,
     Snapshot,
     Source,
+    Unpark,
     parse_intent,
 )
 
@@ -285,6 +287,8 @@ def _apply(plan: Plan, request: Pending, now: int) -> Applied:
         _replace(snapshot, item, check=check)
     elif isinstance(intent, Priority):
         _replace(snapshot, item, priority=intent.priority)
+    elif isinstance(intent, (Park, Unpark)):
+        _replace(snapshot, item, park_reason=intent.reason if isinstance(intent, Park) else None)
     elif isinstance(intent, ChangeWeight):
         _replace(snapshot, item, weight=intent.weight)
     elif isinstance(intent, Dependency):

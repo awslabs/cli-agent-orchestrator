@@ -44,6 +44,7 @@ def _item(row: sqlite3.Row) -> Item:
         approved_at=row["approved_at"],
         approved_by=row["approved_by"],
         approval_trust=row["approval_trust"],
+        park_reason=row["park_reason"],
     )
 
 
@@ -204,6 +205,9 @@ def show(connection: sqlite3.Connection, slug: str, item_id: str, now: int) -> d
         blockers.append(projection.rule)
     if dependencies:
         blockers.append("dependency_pending")
+    park_reason = item.park_reason if projection.state not in ITEM_FINAL else None
+    if park_reason is not None:
+        blockers.append("parked")
     if holds:
         blockers.append("active_hold")
     if item.approved_at is None and projection.state not in ITEM_FINAL:
@@ -212,6 +216,7 @@ def show(connection: sqlite3.Connection, slug: str, item_id: str, now: int) -> d
     return {
         **_summary(row),
         "blockers": blockers,
+        "park_reason": park_reason,
         "group": item.group,
         "version": item.version,
         "check": item.check,

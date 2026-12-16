@@ -59,7 +59,8 @@ The first matching rule wins.
 | Approved, valid frozen check passes | `done` |
 | An approved item's frozen specification is invalid | `unknown` |
 | Required facts or source health are unavailable | `unknown` |
-| A prerequisite has yet to reach `done` | `queued` |
+| A prerequisite has yet to reach `done` | `queued` with `dependency_pending` |
+| The item is parked | `queued` with `parked` |
 | An active structured hold exists | `waiting` on the hold |
 | An otherwise eligible item awaits approval | `waiting` for approval |
 | All eligibility blockers have cleared | `ready` |
@@ -71,7 +72,7 @@ check. A missing artifact in a healthy root is a verified negative, and an
 unreadable, replaced, or unsafe source produces unknown. Unknown blocks
 readiness when the check still lacks authoritative completion. An open
 unapproved item lists `approval_required` in `blockers` even when source
-health, a dependency, or a hold supplies the primary rule.
+health, a dependency, parking, or a hold supplies the primary rule.
 
 Use `depend KEY DEPENDENCY_KEY` and `undepend KEY DEPENDENCY_KEY` to edit the
 dependency graph. The server rejects cycles and unknown keys at application.
@@ -82,6 +83,13 @@ become overdue and stay actionable. Other returned holds suggest a recheck
 when dependencies, remaining holds, and source health allow it. The filer
 or local operator can run `release KEY HOLD_REQUEST_ID`. Group approval freezes
 the current group members' open, unapproved checks as one operation.
+
+Run `cao backlog park KEY --workplace SLUG --reason TEXT` to keep an open
+item queued after its prerequisites finish. Item details show its reason
+and include `parked` among its blockers. The reason is limited to 160
+characters and stays out of event payloads. Run
+`cao backlog unpark KEY --workplace SLUG` to restore the normal eligibility
+rules. An approved frozen check can still complete a parked item.
 
 A ready episode has a persisted ID and `ready_since` timestamp. A short,
 health-only outage keeps both fields for up to ten minutes while the state
