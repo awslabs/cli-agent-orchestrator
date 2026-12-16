@@ -11,6 +11,23 @@ Installing an agent plugin runs untrusted code and content from its source. This
 package comes from the CAO repository itself, but the same statement applies to
 every plugin you install from anywhere.
 
+From the marketplace, in Claude Code:
+
+```text
+/plugin install cao-contributor --marketplace awslabs/cli-agent-orchestrator
+```
+
+Needs Claude Code 2.1.275 or later. On an older version:
+`/plugin marketplace add awslabs/cli-agent-orchestrator`, then
+`/plugin install cao-contributor@cli-agent-orchestrator`.
+
+From the marketplace, in Codex:
+
+```text
+codex plugin marketplace add awslabs/cli-agent-orchestrator
+codex plugin add cao-contributor@cli-agent-orchestrator
+```
+
 From a clone:
 
 ```bash

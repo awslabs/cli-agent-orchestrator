@@ -208,6 +208,47 @@ def test_fence_markers_only_at_line_start(content, expected) -> None:
     assert extract_wikilinks(content).links == expected
 
 
+@pytest.mark.parametrize(
+    ("indent", "expected"),
+    [
+        ("   ", ("after",)),
+        ("    ", ("inside", "after")),
+        ("\t", ("inside", "after")),
+        (" \t", ("inside", "after")),
+    ],
+)
+def test_fence_indentation_controls_vault_links(indent, expected) -> None:
+    content = f"{indent}```\n[[inside]]\n{indent}```\n[[after]]"
+    assert tuple(target for _, target in extract_wikilinks(content).links) == expected
+
+
+@pytest.mark.parametrize(
+    ("content", "expected"),
+    [
+        ("````\n[[Inside]]\n````\n[[After]]", ("After",)),
+        ("~~~~\n[[Inside]]\n~~~~\n[[After]]", ("After",)),
+        ("```\n[[Inside]]\n````\n[[After]]", ("After",)),
+        ("~~~\n[[Inside]]\n~~~~\n[[After]]", ("After",)),
+        ("```\n~~~\n[[Inside]]\n```\n[[After]]", ("After",)),
+        ("```\ncode ends ```\n[[Inside]]\n```\n[[After]]", ("After",)),
+        ("```\n```text\n[[Inside]]\n```\n[[After]]", ("After",)),
+        ("```npm i``` then see [[Same]]\n[[After]]", ("Same", "After")),
+        ("```\r\n[[Inside]]\r\n```\r\n[[After]]", ("After",)),
+    ],
+)
+def test_fence_closure_requires_matching_marker_and_clean_line(content, expected) -> None:
+    assert tuple(target for _, target in extract_wikilinks("[[Before]]\n" + content).links) == (
+        "Before",
+        *expected,
+    )
+
+
+@pytest.mark.parametrize("marker", ["`", "~"])
+def test_shorter_commonmark_fence_cannot_close_longer_opener(marker) -> None:
+    text = f"{marker * 4}\n[[hidden]]\n{marker * 3}\n[[also-hidden]]"
+    assert extract_wikilinks(text).links == ()
+
+
 def test_relative_inline_resolution_requires_source_and_matches_exact_source_relative_path():
     candidates = (
         LinkCandidate(

@@ -80,9 +80,9 @@ describe('tokenizePython', () => {
 
   it('preserves every source character in representative workflow scripts', () => {
     for (const path of [
-      '../examples/workflow/workflow.py',
-      '../examples/workflows/pr-health/pr_health.py',
-      '../examples/workflows/pr-health/pr_health_biweekly_guard.py',
+      '../examples/basics/workflow/workflow.py',
+      '../examples/showcases/pr-health/pr_health.py',
+      '../examples/showcases/pr-health/pr_health_biweekly_guard.py',
     ]) {
       const source = readFileSync(join(process.cwd(), path), 'utf-8')
       expect(joined(source)).toBe(source)

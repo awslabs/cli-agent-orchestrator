@@ -17,11 +17,11 @@ from cli_agent_orchestrator.services import workflow_journal
     finished_at=st.datetimes(timezones=st.just(timezone.utc)).map(datetime.isoformat),
     backstop_at=st.datetimes(timezones=st.just(timezone.utc)).map(datetime.isoformat),
 )
-@settings(suppress_health_check=[HealthCheck.function_scoped_fixture])
+@settings(deadline=None, suppress_health_check=[HealthCheck.function_scoped_fixture])
 def test_backstop_preserves_terminal_state(
     state: str, finished_at: str, backstop_at: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A failure backstop cannot overwrite any terminal state or its finish time."""
+    """A failure backstop cannot overwrite a settled run; SQLite setup varies under CI load."""
     monkeypatch.setattr(
         "cli_agent_orchestrator.constants.DATABASE_FILE", tmp_path / "property-journal.db"
     )

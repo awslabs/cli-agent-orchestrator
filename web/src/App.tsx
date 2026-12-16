@@ -1,4 +1,4 @@
-import { useEffect, useState, Suspense } from 'react'
+import { useEffect, useRef, useState, Suspense } from 'react'
 import { api } from './api'
 import { useStore } from './store'
 import { ErrorBoundary } from './components/ErrorBoundary'
@@ -13,12 +13,17 @@ import { PluginsPanel } from './components/PluginsPanel'
 import { WorkspacePanel } from './components/WorkspacePanel'
 import { PLUGINS_TAB_ENABLED } from './featureFlags'
 import { CaoMark } from './components/CaoMark'
+import { AgentDetail } from './components/mobile/AgentDetail'
+import { BottomBar } from './components/mobile/BottomBar'
+import { MoreScreen, type MoreItem } from './components/mobile/MoreScreen'
+import { InboxScreen } from './components/mobile/InboxScreen'
+import { usePoller } from './hooks/usePoller'
+import { parseRoute, primaryFor, routeHash, type ShellKey, type TabKey } from './router'
 import { Bot, Home, Clock, Settings, Brain, Workflow, Puzzle, PanelsTopLeft, CheckCircle, XCircle, Info, Wifi, WifiOff, Package } from 'lucide-react'
 
 // Kept in step with <title> in web/index.html, which shows before the app loads.
 const APP_TITLE = 'CLI Agent Orchestrator'
 
-type TabKey = 'home' | 'profiles' | 'agents' | 'flows' | 'settings' | 'memory' | 'workflows' | 'plugins' | 'workspace'
 
 // Profiles sits between Home and Agents (#510): browsing/authoring profiles
 // precedes launching agents, and AgentPanel stays the launch picker. This was
@@ -44,6 +49,29 @@ const TABS: { key: TabKey; label: string; icon: React.ReactNode }[] = [
   { key: 'workspace', label: 'Workspace', icon: <PanelsTopLeft size={16} /> },
 ]
 
+const SCREEN_TITLE: Record<ShellKey, string> = {
+  home: 'Agents', profiles: 'Profiles', agents: 'Sessions', flows: 'Flows', settings: 'Settings',
+  memory: 'Memory', workflows: 'Workflows', plugins: 'Plugins', workspace: 'Workspace',
+  inbox: 'Inbox', more: 'More', new: 'New agent',
+}
+const MORE_DESCRIPTION: Partial<Record<TabKey, string>> = {
+  profiles: 'Browse, install and author agent profiles', agents: 'Spawn agents and manage sessions',
+  flows: 'Scheduled flows', settings: 'Agent folders and server access', memory: 'Stored memories',
+  workflows: 'Workflows and their runs', plugins: 'Agent plugins',
+  workspace: 'Terminals side by side; best on a larger screen',
+}
+
+// What a hash shows (see router.ts): a tab, and maybe one agent's screen on top
+// of it. An unknown hash, or the hash of a gated tab (Plugins behind its build
+// flag), shows Home.
+function screenFromHash(hash: string): { tab: ShellKey | null; agentId: string | null } {
+  const route = parseRoute(hash)
+  if (!route) return { tab: 'home', agentId: null }
+  if (route.kind === 'agent') return { tab: null, agentId: route.id }
+  if (route.tab === 'plugins' && !PLUGINS_TAB_ENABLED) return { tab: 'home', agentId: null }
+  return { tab: route.tab, agentId: null }
+}
+
 function Snackbar() {
   const { snackbar, hideSnackbar } = useStore()
 
@@ -68,7 +96,7 @@ function Snackbar() {
   }
 
   return (
-    <div role="alert" className={`fixed bottom-4 right-4 z-50 px-4 py-3 rounded-lg border shadow-lg flex items-center gap-2 text-white ${colors[snackbar.type]}`}>
+    <div role="alert" className={`fixed bottom-4 right-4 z-50 px-4 py-3 rounded-lg border shadow-lg flex items-center gap-2 text-white max-lg:left-3 max-lg:right-3 max-lg:bottom-[calc(4.5rem+env(safe-area-inset-bottom))] ${colors[snackbar.type]}`}>
       {icons[snackbar.type]}
       <span className="text-sm whitespace-pre-line">{snackbar.message}</span>
     </div>
@@ -76,7 +104,24 @@ function Snackbar() {
 }
 
 export default function App() {
-  const [tab, setTab] = useState<TabKey>('home')
+  const [desktop, setDesktop] = useState(() => window.matchMedia?.('(min-width: 1024px)').matches ?? false)
+  useEffect(() => {
+    const media = window.matchMedia?.('(min-width: 1024px)')
+    if (!media) return
+    const onChange = () => setDesktop(media.matches)
+    media.addEventListener('change', onChange)
+    return () => media.removeEventListener('change', onChange)
+  }, [])
+  // The screen lives in the URL hash, so a reload, Back, or Safari discarding
+  // a background tab returns to it. An agent hash opens over Home.
+  const [tab, setTab] = useState<ShellKey>(() => screenFromHash(window.location.hash).tab ?? 'home')
+  const [agentId, setAgentId] = useState<string | null>(() => screenFromHash(window.location.hash).agentId)
+  const tabRef = useRef(tab)
+  tabRef.current = tab
+  // True when this page opened the agent screen itself, so Back can pop that
+  // history entry instead of adding one.
+  const openedAgentHere = useRef(false)
+  const openedSpawnHere = useRef(false)
 
   // The ONLY way any surface changes tabs. Refuses while an in-flight
   // interaction (an authoring modal's save) holds the navigation lock:
@@ -85,18 +130,42 @@ export default function App() {
   // unsaved draft would be unrecoverable (#692 review round 7). Reads the
   // lock through getState() so the keydown listener never closes over a
   // stale value.
-  const requestTabChange = (t: TabKey) => {
+  const requestTabChange = (t: ShellKey) => {
     if (useStore.getState().navLockCount > 0) return
+    openedSpawnHere.current = t === 'new' && tabRef.current !== 'new'
     setTab(t)
+    setAgentId(null)
+    if (window.location.hash !== routeHash({ kind: 'tab', tab: t })) window.location.hash = routeHash({ kind: 'tab', tab: t })
+  }
+
+  // The agent screen covers the tab's content without unmounting Home, so
+  // filters, drafts, and expanded sessions survive Back.
+  const openAgent = (id: string) => {
+    if (useStore.getState().navLockCount > 0) return
+    openedAgentHere.current = true
+    setAgentId(id)
+    window.location.hash = routeHash({ kind: 'agent', id })
+  }
+
+  const closeAgent = () => {
+    if (openedAgentHere.current) {
+      openedAgentHere.current = false
+      window.history.back()
+      return
+    }
+    setAgentId(null)
+    window.history.replaceState(null, '', routeHash({ kind: 'tab', tab: tabRef.current }))
   }
   // Default false (fail-closed): a dead backend hides the tab rather than showing a broken panel
   const [memoryEnabled, setMemoryEnabled] = useState(false)
+  const [memoryKnown, setMemoryKnown] = useState(false)
   const { sessions, connected, fetchSessions } = useStore()
   // Subscribed (not just read via getState) so the tab strip re-renders
   // and visibly reflects the refusal while a save owns navigation --
   // matching the modal's own disabled Close/Cancel/mode-tab affordances
   // rather than silently ignoring clicks.
   const navLocked = useStore(s => s.navLockCount > 0)
+  const modalOpen = useStore(s => s.modalCount > 0)
 
   // Two independent gates, both fail-closed. Memory is a runtime capability
   // check; Plugins is the build-time graduation gate (#1244) and mirrors
@@ -106,6 +175,12 @@ export default function App() {
   const visibleTabs = TABS.filter(
     t => (t.key !== 'memory' || memoryEnabled) && (t.key !== 'plugins' || PLUGINS_TAB_ENABLED)
   )
+  const moreItems: MoreItem[] = visibleTabs.filter(t => t.key !== 'home').map(t => ({
+    key: t.key, label: t.key === 'agents' ? 'Sessions' : t.label,
+    description: MORE_DESCRIPTION[t.key], icon: t.icon,
+  }))
+  const desktopPhoneRoute = desktop && (tab === 'inbox' || tab === 'more')
+  const stripTab = tab === 'new' ? 'agents' : desktopPhoneRoute ? 'home' : tab
 
   // The operator's name for this server (CAO_INSTANCE_LABEL via GET /health). A
   // local server and a cluster supervisor serve the same build, so without it two
@@ -128,14 +203,49 @@ export default function App() {
     document.title = prefix + (instanceLabel ? `${instanceLabel} · ${APP_TITLE}` : APP_TITLE)
   }, [instanceLabel])
 
+  // The session list refreshes every 10 s while the page is visible, and at
+  // once when it comes back; a hidden tab makes no requests for it.
+  usePoller(fetchSessions, 10000)
+
   useEffect(() => {
-    fetchSessions()
     api.getMemoryStatus()
       .then(s => setMemoryEnabled(s.enabled))
       .catch(() => {})
-    const interval = setInterval(fetchSessions, 10000)
-    return () => clearInterval(interval)
+      .finally(() => setMemoryKnown(true))
   }, [])
+
+  // Back, forward and edited hashes follow the same rules as a tab click: a
+  // tab change is refused while the nav lock is held, and the current route
+  // goes back in the address bar. An agent screen opens over the current tab.
+  useEffect(() => {
+    const onHash = () => {
+      const next = screenFromHash(window.location.hash)
+      if (next.agentId) {
+        if (useStore.getState().navLockCount > 0) {
+          window.history.replaceState(null, '', routeHash({ kind: 'tab', tab: tabRef.current }))
+          return
+        }
+        setAgentId(next.agentId)
+        return
+      }
+      openedAgentHere.current = false
+      const nextTab = next.tab ?? 'home'
+      if (nextTab !== tabRef.current && useStore.getState().navLockCount > 0) {
+        window.history.replaceState(null, '', routeHash({ kind: 'tab', tab: tabRef.current }))
+        return
+      }
+      setAgentId(null)
+      if (nextTab !== 'new') openedSpawnHere.current = false
+      setTab(nextTab)
+    }
+    window.addEventListener('hashchange', onHash)
+    return () => window.removeEventListener('hashchange', onHash)
+  }, [])
+
+  // A Memory hash waits for the memory status; if memory is off, go Home.
+  useEffect(() => {
+    if (tab === 'memory' && memoryKnown && !memoryEnabled) setTab('home')
+  }, [tab, memoryKnown, memoryEnabled])
 
   // The nav lock stops IN-APP navigation from unmounting an in-flight
   // save, but browser chrome (reload, tab close) bypasses it entirely --
@@ -161,16 +271,17 @@ export default function App() {
   }, [memoryEnabled])
 
   return (
-    <div className={`bg-[#0f0f14] text-gray-200 ${fullBleed ? 'h-screen flex flex-col overflow-hidden' : 'min-h-screen'}`}>
+    <div className={`bg-[#0f0f14] text-gray-200 ${fullBleed ? 'h-screen max-lg:h-dvh flex flex-col overflow-hidden' : 'min-h-screen'}`}>
       {/* Header */}
-      <header className="border-b border-gray-800 bg-gray-900/80 backdrop-blur-xs sticky top-0 z-40">
-        <div className="max-w-7xl mx-auto px-6 py-3 flex items-center justify-between">
+      <header className="border-b border-gray-800 bg-gray-900/80 backdrop-blur-xs sticky top-0 z-40 pt-[env(safe-area-inset-top)]">
+        <div className="max-w-7xl mx-auto px-6 py-3 flex items-center justify-between max-lg:gap-3 max-lg:py-2 max-lg:pl-[max(0.75rem,env(safe-area-inset-left))] max-lg:pr-[max(0.75rem,env(safe-area-inset-right))]">
           {/* min-w-0 only with a label, so a long one truncates on a narrow window
               instead of pushing Live/Offline off screen; the logo keeps its size.
               Without a label, nothing changes. */}
           <div className={`flex items-center gap-3 ${instanceLabel ? 'min-w-0 [&>svg]:shrink-0' : ''}`}>
             <CaoMark size={32} />
-            <h1 className="text-lg font-bold text-white">{APP_TITLE}</h1>
+            <h1 className="text-lg font-bold text-white max-lg:hidden">{APP_TITLE}</h1>
+            <h1 className="lg:hidden min-w-0 truncate text-lg font-bold text-white" data-testid="screen-title">{agentId ? 'Agent' : SCREEN_TITLE[tab]}</h1>
             {instanceLabel && (
               <span
                 className="min-w-0 max-w-xs truncate rounded-md border border-amber-400/70 bg-amber-500/15 px-2.5 text-lg font-bold text-amber-300"
@@ -182,7 +293,7 @@ export default function App() {
             )}
           </div>
           <div className="flex items-center gap-4">
-            <span className="text-xs text-gray-500">{sessions.length} session{sessions.length !== 1 ? 's' : ''}</span>
+            <span className="text-xs text-gray-500 max-sm:hidden">{sessions.length} session{sessions.length !== 1 ? 's' : ''}</span>
             <div className="flex items-center gap-1.5" title={connected ? 'Connected' : 'Disconnected'}>
               {connected ? (
                 <Wifi size={14} className="text-emerald-400" />
@@ -198,29 +309,29 @@ export default function App() {
       </header>
 
       {/* Tab Bar */}
-      <div className="border-b border-gray-800">
+      <div className="border-b border-gray-800 max-lg:hidden">
         <div className="max-w-7xl mx-auto px-6">
           <nav className="flex gap-1 py-2" role="tablist">
             {visibleTabs.map((t, i) => (
               <button
                 key={t.key}
                 role="tab"
-                aria-selected={tab === t.key}
-                aria-disabled={navLocked && tab !== t.key}
+                aria-selected={stripTab === t.key}
+                aria-disabled={navLocked && stripTab !== t.key}
                 onClick={() => requestTabChange(t.key)}
                 className={`px-4 py-2 rounded-lg text-sm font-medium transition-all duration-200 flex items-center gap-2 ${
-                  tab === t.key
+                  stripTab === t.key
                     ? 'bg-linear-to-r from-emerald-600 to-emerald-500 text-white shadow-lg shadow-emerald-500/20'
                     : navLocked
                       ? 'text-gray-600 cursor-not-allowed'
                       : 'text-gray-400 hover:text-white hover:bg-gray-800/50'
                 }`}
-                title={navLocked && tab !== t.key ? 'Finish or cancel the in-flight save first' : `Alt+${i + 1}`}
+                title={navLocked && stripTab !== t.key ? 'Finish or cancel the in-flight save first' : `Alt+${i + 1}`}
               >
                 {t.icon}
                 {t.label}
                 {t.key === 'agents' && sessions.length > 0 && (
-                  <span className={`px-1.5 py-0.5 text-xs rounded-full ${tab === t.key ? 'bg-white/20' : 'bg-gray-700'}`}>
+                  <span className={`px-1.5 py-0.5 text-xs rounded-full ${stripTab === t.key ? 'bg-white/20' : 'bg-gray-700'}`}>
                     {sessions.length}
                   </span>
                 )}
@@ -233,21 +344,42 @@ export default function App() {
       {/* Content */}
       {/* The Workspace fills the viewport below the tab bar: its terminals size
           to their panes, so it cannot live in the centred, scrolling column. */}
-      <main className={fullBleed ? 'flex-1 min-h-0 w-full px-4 py-3' : 'max-w-7xl mx-auto px-6 py-6'}>
+      <main className={fullBleed
+        ? 'flex-1 min-h-0 w-full px-4 py-3 max-lg:px-2 max-lg:pb-[calc(4rem+env(safe-area-inset-bottom))]'
+        : 'max-w-7xl mx-auto px-6 py-6 max-lg:py-4 max-lg:pl-[max(0.75rem,env(safe-area-inset-left))] max-lg:pr-[max(0.75rem,env(safe-area-inset-right))] max-lg:pb-[calc(5rem+env(safe-area-inset-bottom))]'}>
         <ErrorBoundary>
           <Suspense fallback={<div className="text-gray-500 text-sm py-12 text-center">Loading...</div>}>
-            {tab === 'home' && <DashboardHome onNavigate={(t) => requestTabChange(t as TabKey)} />}
+            {(tab === 'home' || desktopPhoneRoute) && <div hidden={Boolean(agentId)}><DashboardHome onNavigate={(t) => requestTabChange(t as TabKey)} onOpenAgent={openAgent} suspended={Boolean(agentId)} /></div>}
+            {!agentId && <>
             {tab === 'profiles' && <ProfilesPanel />}
-            {tab === 'agents' && <AgentPanel />}
+            {(tab === 'agents' || tab === 'new') && <AgentPanel openSpawn={tab === 'new'} onSpawnClose={() => {
+              if (tabRef.current !== 'new') return
+              if (openedSpawnHere.current) {
+                openedSpawnHere.current = false
+                window.history.back()
+              } else {
+                setTab('agents')
+                window.history.replaceState(null, '', routeHash({ kind: 'tab', tab: 'agents' }))
+              }
+            }} />}
             {tab === 'flows' && <FlowsPanel />}
             {tab === 'settings' && <SettingsPanel />}
-            {tab === 'memory' && <MemoryPanel />}
+            {tab === 'memory' && memoryEnabled && <MemoryPanel />}
             {tab === 'workflows' && <WorkflowsPanel />}
             {tab === 'plugins' && PLUGINS_TAB_ENABLED && <PluginsPanel />}
             {tab === 'workspace' && <WorkspacePanel />}
+            {tab === 'inbox' && !desktopPhoneRoute && <InboxScreen onOpenAgent={openAgent} />}
+            {tab === 'more' && !desktopPhoneRoute && <MoreScreen items={moreItems} locked={navLocked} onNavigate={requestTabChange} />}
+            </>}
           </Suspense>
         </ErrorBoundary>
       </main>
+
+      {agentId && <AgentDetail key={agentId} terminalId={agentId} onBack={closeAgent} />}
+
+      <div inert={Boolean(agentId) || tab === 'new' || modalOpen}>
+        <BottomBar active={primaryFor(tab)} locked={navLocked} onNavigate={requestTabChange} />
+      </div>
 
       <Snackbar />
     </div>

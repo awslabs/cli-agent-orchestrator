@@ -32,6 +32,7 @@ from pydantic import BaseModel, Field
 
 from cli_agent_orchestrator.constants import CAO_HOME_DIR
 from cli_agent_orchestrator.services import settings_service
+from cli_agent_orchestrator.services.memory_injection_v2 import PROVIDER_BUDGETS
 from cli_agent_orchestrator.services.vault.config import VaultConfig
 from cli_agent_orchestrator.utils.atomic_file import locked_atomic_rewrite, locked_atomic_write
 
@@ -75,25 +76,49 @@ class InjectionConfig(BaseModel):
     clear_on_empty: bool = True
     v1_fixes: bool = True
     write_project_files: bool = False
+    mode: Literal["v1", "v2"] = "v1"
+    budget_chars: Dict[str, int] = Field(default_factory=lambda: PROVIDER_BUDGETS.copy())
+    pinned_rules: List[str] = Field(default_factory=list)
+    lessons: bool = False
+
+
+_INJECTION_V2_DEFAULTS = {
+    "mode": "v1",
+    "budget_chars": PROVIDER_BUDGETS,
+    "pinned_rules": [],
+    "lessons": False,
+}
 
 
 class RankingConfig(BaseModel):
     default_sort: Literal["recency", "bm25"] = "recency"
 
 
+class DreamConfig(BaseModel):
+    retention_days: int = 7
+
+
 class RelationshipsConfig(BaseModel):
     content_links: bool = False
 
 
+class SupersedeConfig(BaseModel):
+    auto: bool = False
+
+
 class MemoryConfig(BaseModel):
     enabled: bool = True
+    receipt: dict[str, bool] = Field(default_factory=lambda: {"enabled": False})
     explain_enabled: bool = True
     non_accessing_inspection: bool = True
     parser: MemoryParserConfig = Field(default_factory=MemoryParserConfig)
     relationships: RelationshipsConfig = Field(default_factory=RelationshipsConfig)
+    supersede: SupersedeConfig = Field(default_factory=SupersedeConfig)
+    entities: dict[str, Any] = Field(default_factory=lambda: {"enabled": False, "aliases": {}})
     lifecycle: LifecycleConfig = Field(default_factory=LifecycleConfig)
     injection: InjectionConfig = Field(default_factory=InjectionConfig)
     ranking: RankingConfig = Field(default_factory=RankingConfig)
+    dream: DreamConfig = Field(default_factory=DreamConfig)
     compile_mode: str = "llm"
     flush_threshold: float = 0.85
     compile_timeout_s: float = 120.0
@@ -124,6 +149,18 @@ class TerminalConfig(BaseModel):
 class AppsConfig(BaseModel):
     enabled: bool = False
     static_dir: Optional[str] = None
+
+
+class DataFoundationSpawnEdgesConfig(BaseModel):
+    """``data_foundation.spawn_edges``: lineage retention (rows are always written)."""
+
+    retention_days: int = 90
+
+
+class DataFoundationConfig(BaseModel):
+    spawn_edges: DataFoundationSpawnEdgesConfig = Field(
+        default_factory=DataFoundationSpawnEdgesConfig
+    )
 
 
 class NetworkConfig(BaseModel):
@@ -174,6 +211,7 @@ class CAOConfig(BaseModel):
     memory: MemoryConfig = Field(default_factory=MemoryConfig)
     terminal: TerminalConfig = Field(default_factory=TerminalConfig)
     apps: AppsConfig = Field(default_factory=AppsConfig)
+    data_foundation: DataFoundationConfig = Field(default_factory=DataFoundationConfig)
     network: NetworkConfig = Field(default_factory=NetworkConfig)
     auth: AuthConfig = Field(default_factory=AuthConfig)
     logging: LoggingConfig = Field(default_factory=LoggingConfig)
@@ -212,6 +250,7 @@ _OWNED_DEFAULTS: Dict[str, Any] = {
     "terminal.keep_finished.on_cap": "teardown_oldest",
     "apps.enabled": False,
     "apps.static_dir": None,
+    "data_foundation.spawn_edges.retention_days": 90,
     "auth.jwks_uri": "",
     "auth.audience": "",
     "auth.issuer": "",
@@ -236,6 +275,7 @@ ENV_REGISTRY: Dict[str, Tuple[str, str, Any]] = {
     "CAO_TERMINAL_PANE_LAYOUT": ("terminal.pane_layout", "str", "tiled"),
     "CAO_MCP_APPS_ENABLED": ("apps.enabled", "bool", False),
     "CAO_MCP_APPS_STATIC_DIR": ("apps.static_dir", "str", None),
+    "CAO_SPAWN_EDGES_RETENTION_DAYS": ("data_foundation.spawn_edges.retention_days", "int", 90),
     "CAO_AUTH_JWKS_URI": ("auth.jwks_uri", "str", ""),
     "CAO_AUTH_AUDIENCE": ("auth.audience", "str", ""),
     "CAO_AUTH_ISSUER": ("auth.issuer", "str", ""),
@@ -248,6 +288,8 @@ ENV_REGISTRY: Dict[str, Tuple[str, str, Any]] = {
     "CAO_MEMORY_EXPLAIN_ENABLED": ("memory.explain_enabled", "bool", True),
     "CAO_MEMORY_NON_ACCESSING_INSPECTION": ("memory.non_accessing_inspection", "bool", True),
     "CAO_MEMORY_LIFECYCLE_ENABLED": ("memory.lifecycle.enabled", "bool", False),
+    "CAO_MEMORY_SUPERSEDE_AUTO": ("memory.supersede.auto", "bool", False),
+    "CAO_MEMORY_ENTITIES_ENABLED": ("memory.entities.enabled", "bool", False),
     "CAO_MEMORY_RELATIONSHIPS_CONTENT_LINKS": (
         "memory.relationships.content_links",
         "bool",
@@ -492,12 +534,18 @@ def _get_owned_section(path: str, default: Any) -> Any:
     if section == "server":
         return settings_service.get_server_settings().get(key, default)
     if section == "memory":
+        if key == "briefing.enabled":
+            return settings_service.is_memory_briefing_enabled()
+        if key == "receipt.enabled":
+            return settings_service.is_memory_receipt_enabled()
         if key == "lifecycle.enabled":
             return settings_service.is_memory_lifecycle_enabled()
         if key == "parser.lenient":
             return settings_service.is_memory_parser_lenient()
         if key.startswith("injection."):
             injection_key = key.split(".", 1)[1]
+            if injection_key in _INJECTION_V2_DEFAULTS:
+                return settings_service.get_memory_injection_v2_settings()[injection_key]
             if injection_key not in settings_service.MEMORY_INJECTION_DEFAULTS:
                 raise KeyError(path)
             injection = settings_service.get_memory_settings().get("injection", {})
@@ -509,9 +557,17 @@ def _get_owned_section(path: str, default: Any) -> Any:
             )
         if key == "relationships.content_links":
             return settings_service.is_memory_content_links_enabled()
+        if key == "supersede.auto":
+            return settings_service.is_memory_auto_supersede_enabled()
+        if key == "entities.enabled":
+            entities = settings_service.get_memory_settings().get("entities", {})
+            return entities.get("enabled") is True if isinstance(entities, dict) else False
         if key == "ranking.default_sort":
             ranking = settings_service.get_memory_settings().get("ranking", {})
             return ranking.get("default_sort", default) if isinstance(ranking, dict) else default
+        if key == "dream.retention_days":
+            dream = settings_service.get_memory_settings().get("dream", {})
+            return dream.get("retention_days", 7) if isinstance(dream, dict) else 7
         if key == "enabled":
             return settings_service.is_memory_enabled()
         if key == "lint_enabled":
@@ -556,6 +612,15 @@ def _get_value(path: str, default: Any = None, override: Optional[Any] = None) -
         from cli_agent_orchestrator.services import settings_service
 
         return settings_service.is_memory_lint_enabled()
+    if path == "memory.supersede.auto":
+        from cli_agent_orchestrator.services import settings_service
+
+        return settings_service.is_memory_auto_supersede_enabled()
+    if path == "memory.entities.enabled":
+        from cli_agent_orchestrator.services import settings_service
+
+        entities = settings_service.get_memory_settings().get("entities", {})
+        return entities.get("enabled") is True if isinstance(entities, dict) else False
     if path == "memory.vault" or path == "memory.vault.enabled":
         from cli_agent_orchestrator.services import settings_service
 
@@ -642,10 +707,31 @@ def _set_value(path: str, value: Any) -> Any:
         return settings_service.set_memory_setting(key, value)
     if path == "terminal" or path.startswith(settings_service.KEEP_FINISHED_SETTING):
         return _set_keep_finished_value(path, value)
+    if path.startswith("data_foundation"):
+        _check_data_foundation_value(path, value)
 
     keys = _LEGACY_KEY_MAP.get(path, tuple(path.split(".")))
     _mutate_raw(lambda data: _set_nested(data, keys, value))
     return value
+
+
+def _check_data_foundation_value(path: str, value: Any) -> None:
+    """Refuse a bad ``data_foundation.*`` value before anything is written."""
+    if path == "data_foundation.spawn_edges.retention_days":
+        # bool is an int subclass -- reject it so True/False can't pass as 1/0.
+        if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+            raise ValueError(f"{path} must be an int >= 0 (0 keeps rows forever)")
+        return
+    raise ValueError(f"Unknown data_foundation setting: {path}")
+
+
+def _data_foundation_config() -> DataFoundationConfig:
+    """The resolved block; an invalid value reads as its default."""
+    from cli_agent_orchestrator.services.data_foundation import spawn_edges_retention_days
+
+    return DataFoundationConfig(
+        spawn_edges=DataFoundationSpawnEdgesConfig(retention_days=spawn_edges_retention_days()),
+    )
 
 
 def _set_keep_finished_value(path: str, value: Any) -> Any:
@@ -674,6 +760,7 @@ def _set_keep_finished_value(path: str, value: Any) -> Any:
 _ALL_PATHS = sorted(
     set(_PATH_TO_ENV.keys())
     | {f"memory.injection.{key}" for key in settings_service.MEMORY_INJECTION_DEFAULTS}
+    | {f"memory.injection.{key}" for key in _INJECTION_V2_DEFAULTS}
     | {
         "agents.dirs",
         "agents.extra_dirs",
@@ -685,13 +772,18 @@ _ALL_PATHS = sorted(
         "server.provider_init_timeout",
         "server.startup_prompt_handler_timeout",
         "memory.enabled",
+        "memory.briefing.enabled",
+        "memory.receipt.enabled",
         "memory.lint_enabled",
         "memory.compile_mode",
         "memory.flush_threshold",
         "memory.compile_timeout_s",
         "memory.parser.lenient",
         "memory.relationships.content_links",
+        "memory.supersede.auto",
+        "memory.entities.enabled",
         "memory.ranking.default_sort",
+        "memory.dream.retention_days",
         "memory.vault",
         "terminal.keep_finished.enabled",
         "terminal.keep_finished.idle_window_minutes",
@@ -757,6 +849,8 @@ class ConfigService:
         """Assemble and validate the full typed config from resolved values."""
         from cli_agent_orchestrator.services import settings_service
 
+        entities = settings_service.get_memory_settings().get("entities", {})
+        entities = entities if isinstance(entities, dict) else {}
         return CAOConfig(
             agents=AgentsConfig(
                 dirs=_get_value("agents.dirs", default={}),
@@ -777,21 +871,29 @@ class ConfigService:
             ),
             memory=MemoryConfig(
                 enabled=_get_value("memory.enabled", default=True),
+                receipt={"enabled": settings_service.is_memory_receipt_enabled()},
                 explain_enabled=settings_service.is_memory_explain_enabled(),
                 non_accessing_inspection=settings_service.is_non_accessing_inspection_enabled(),
                 parser=MemoryParserConfig(lenient=settings_service.is_memory_parser_lenient()),
                 relationships=RelationshipsConfig(
                     content_links=settings_service.is_memory_content_links_enabled()
                 ),
+                supersede=SupersedeConfig(auto=settings_service.is_memory_auto_supersede_enabled()),
+                entities={**entities, "enabled": entities.get("enabled") is True},
                 lifecycle=LifecycleConfig(enabled=settings_service.is_memory_lifecycle_enabled()),
                 injection=InjectionConfig(
                     **{
                         key: _get_value(f"memory.injection.{key}", default=default)
-                        for key, default in settings_service.MEMORY_INJECTION_DEFAULTS.items()
+                        for key, default in (
+                            settings_service.MEMORY_INJECTION_DEFAULTS | _INJECTION_V2_DEFAULTS
+                        ).items()
                     }
                 ),
                 ranking=RankingConfig(
                     default_sort=_get_value("memory.ranking.default_sort", default="recency")
+                ),
+                dream=DreamConfig(
+                    retention_days=_get_value("memory.dream.retention_days", default=7)
                 ),
                 lint_enabled=_get_value("memory.lint_enabled", default=True),
                 compile_mode=_get_value("memory.compile_mode", default="llm"),
@@ -813,6 +915,7 @@ class ConfigService:
                 enabled=_get_value("apps.enabled", default=False),
                 static_dir=_get_value("apps.static_dir", default=None),
             ),
+            data_foundation=_data_foundation_config(),
             network=NetworkConfig(
                 allowed_hosts=_get_value("network.allowed_hosts", default=[]),
                 cors_origins=_get_value("network.cors_origins", default=[]),

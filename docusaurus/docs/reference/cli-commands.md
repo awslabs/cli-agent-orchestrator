@@ -28,6 +28,7 @@ cao --version           # Show version
 |---------|-------------|
 | `cao launch` | Launch a session with an agent profile |
 | `cao session` | Manage CAO sessions (list, status, send) |
+| `cao setup` | Browse packaged setup guides (list, show) |
 | `cao shutdown` | Shutdown sessions |
 | `cao profile` | Manage agent profiles (list, show, find, validate, remove, templates, create) |
 | `cao schedule` | Manage scheduled flows (add, list, remove, disable, enable, run) |
@@ -137,7 +138,7 @@ cao session status SESSION_NAME [--terminal ID] [--workers] [--json]
 |--------|-------------|
 | `--terminal ID` | Show status of a specific terminal within the session |
 | `--workers` | Include worker status |
-| `--json` | Output in JSON format |
+| `--json` | Output JSON. With `--terminal`, the selected terminal uses the top-level `terminal` key. The default session status uses `conductor`. |
 
 ### cao session send
 
@@ -477,7 +478,7 @@ carries nothing. Check your packages after an update; see
 cao update
 
 # If installed from git, it will fetch the latest commits:
-# $ uv tool install git+https://github.com/awslabs/cli-agent-orchestrator.git@main --upgrade --reinstall
+# $ uv tool upgrade cli-agent-orchestrator --reinstall
 ```
 
 ---

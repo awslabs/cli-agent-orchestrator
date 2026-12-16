@@ -49,6 +49,18 @@ Relevant dependency security controls include:
   scanner exemption. See [SECURITY.md](../SECURITY.md#local-dependency-mitigations)
   for source/provenance verification, the exact-version requirement, and
   conditions for returning to an official release.
+- **`css-what`** is overridden to `^8.1.0`, which fixes CVE-2026-141399,
+  CVE-2026-141400 and CVE-2026-141401: earlier releases re-emit escaped CSS
+  delimiters (`{`, `}`, `;`) raw when they stringify a selector. Four
+  consumers still declare css-what `^6`: `css-select` 5.2.2 (through
+  `cheerio` and `svgo`), `renderkid`'s own `css-select` 4.3.0,
+  `cheerio-select`, and `svgo` 3.3.5 directly. css-what 8 is ESM-only, and they
+  load it with `require()`, which is unflagged only on Node 20.19+ in the 20.x
+  line and 22.12+ after it, so `engines` is `^20.19.0 || >=22.12.0`. Checks
+  cover the re-escaped delimiters, `css-select` 5 and renderkid's `css-select` 4
+  matching, and svgo's `inlineStyles` selector pass. Keep this override until
+  `css-select`, `cheerio-select`, `renderkid` and `svgo` allow css-what 8.1.0 or
+  later themselves.
 - **`http-cache-semantics`** requires `^4.3.0`, outside the affected range
   currently recorded for
   [GHSA-ch52-4w7c-c8xp](https://github.com/advisories/GHSA-ch52-4w7c-c8xp).
@@ -73,10 +85,18 @@ Relevant dependency security controls include:
   exercises worker creation, task execution, cleanup, and the worker-data/state
   layout consumed by Docusaurus. Keep this override until Docusaurus selects a
   fixed version itself.
+- **`websocket-driver`** is overridden to `^0.8.1` (it resolves to `0.8.3`),
+  which fixes CVE-2026-140001 through CVE-2026-140005. `sockjs` 0.3.24, its
+  latest release, still declares `^0.7.4`. `webpack-dev-server` loads `sockjs`
+  only when `webSocketServer: 'sockjs'` is set, so the default dev server uses
+  `ws` instead. A direct `sockjs` echo check (raw and SockJS-framed endpoints,
+  large, fragmented and empty frames) passes on `0.8.3` as it does on `0.7.5`.
+  Keep this override until `sockjs` allows `0.8.x`.
 
 The lockfile also includes upstream security releases for `source-map-js`
-(`1.2.2`), `compression` (`1.8.2`), `proxy-addr` (`2.0.8`), and `joi`
-(`17.13.8`). Source-map regressions cover ordinary mappings, invalid offsets,
+(`1.2.2`), `compression` (`1.8.2`), `proxy-addr` (`2.0.8`), `joi`
+(`17.13.8`), `cross-spawn` (`7.1.2`), `http-proxy-middleware` (`2.0.12`) and
+`ws` (`7.5.14`, `8.23.1`). Source-map regressions cover ordinary mappings, invalid offsets,
 and direct/nested aggregate line limits. Update every affected toolchain rather
 than only the lockfile named by an individual Dependabot PR.
 

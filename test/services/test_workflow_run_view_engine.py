@@ -78,7 +78,13 @@ def _patched_journal(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
 
 
 def _spec(*step_ids: str, schema: Optional[dict] = None, retries: Optional[int] = None):
+    """A linear format-2 spec: each step goes to the one below it, the last ends the run.
+
+    That is the order the engine walked before ``next`` existed, so the sequencing the
+    tests below assert on is unchanged.
+    """
     return WorkflowSpec(
+        version=2,
         name="nightly-check",
         mode="sequential",
         steps=[
@@ -89,8 +95,9 @@ def _spec(*step_ids: str, schema: Optional[dict] = None, retries: Optional[int] 
                 prompt=f"do {sid}",
                 output_schema=schema,
                 retries=retries,
+                next=step_ids[i + 1] if i + 1 < len(step_ids) else None,
             )
-            for sid in step_ids
+            for i, sid in enumerate(step_ids)
         ],
     )
 
@@ -456,6 +463,7 @@ async def test_the_reprompt_records_its_terminal_with_its_own_event(monkeypatch)
         return _ok("0f0f0f02", "second answer")
 
     spec = WorkflowSpec(
+        version=2,
         name="nightly-check",
         mode="sequential",
         steps=[
@@ -465,6 +473,7 @@ async def test_the_reprompt_records_its_terminal_with_its_own_event(monkeypatch)
                 agent="dev",
                 prompt="reprompt-me",
                 output_schema=_SCHEMA,
+                next=None,
             )
         ],
     )

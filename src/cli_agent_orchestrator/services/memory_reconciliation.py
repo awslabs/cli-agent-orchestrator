@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import fcntl
 import hashlib
+import logging
 import os
 import re
 import uuid
@@ -27,6 +28,7 @@ from cli_agent_orchestrator.services.memory_format import (
 )
 
 _KEY_RE = re.compile(r"^[a-z0-9-]{1,60}$")
+logger = logging.getLogger(__name__)
 _SCOPE_ID_RE = re.compile(r"^[A-Za-z0-9._-]{1,128}$")
 _TIMESTAMP_RE = re.compile(r"^## (\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z)$", re.MULTILINE)
 _LOOSE_TIMESTAMP_RE = re.compile(
@@ -1132,6 +1134,14 @@ class MemoryReconciliationService:
             if action == RepairAction.CREATE_METADATA:
                 if rows:
                     raise RuntimeError("metadata identity appeared while repair lock was held")
+                from cli_agent_orchestrator.services.memory_provider_import_policy import (
+                    is_provider_import,
+                )
+
+                preamble = topic.file_path.read_text(encoding="utf-8").split("\n## ", 1)[0]
+                source_provider = (
+                    "claude_code" if is_provider_import(topic.tags, preamble) else None
+                )
                 row = MemoryMetadataModel(
                     id=str(uuid.uuid4()),
                     key=topic.identity.key,
@@ -1140,7 +1150,7 @@ class MemoryReconciliationService:
                     scope_id=topic.identity.scope_id,
                     file_path=str(topic.file_path),
                     tags=topic.tags,
-                    source_provider=None,
+                    source_provider=source_provider,
                     source_terminal_id=None,
                     token_estimate=topic.token_estimate,
                     created_at=topic.created_at,
@@ -1611,6 +1621,52 @@ class MemoryReconciliationService:
                         except Exception as exc:
                             results[index] = self._failed_record(replanned, exc)
 
+            from cli_agent_orchestrator.clients.database import engine as default_engine
+            from cli_agent_orchestrator.services.memory_entities import configuration, rebuild
+
+            if not any(result.status == "failed" for result in results):
+                try:
+                    if configuration()[0]:
+                        rebuild(
+                            self._db_engine or default_engine,
+                            [
+                                (
+                                    identity.scope,
+                                    identity.scope_id,
+                                    identity.key,
+                                    topic.file_path.read_text(encoding="utf-8"),
+                                )
+                                for identity, topic in content_topics.items()
+                            ],
+                            preserved={
+                                (
+                                    record.identity.scope,
+                                    record.identity.scope_id or "",
+                                    record.identity.key,
+                                )
+                                for record in results
+                                if record.status == "skipped"
+                                and record.identity is not None
+                                and Path(record.file_path).is_file()
+                            },
+                        )
+                except Exception as exc:
+                    logger.warning(
+                        "Memory entity projection rebuild deferred (%s)", type(exc).__name__
+                    )
+                    results.append(
+                        RepairRecord(
+                            identity=None,
+                            file_path="",
+                            actions=(RepairAction.FAILED,),
+                            status="failed",
+                            finding=RepairFinding(
+                                kind="entity_projection_failed",
+                                message="entity projection rebuild failed; run cao memory repair --apply",
+                            ),
+                        )
+                    )
+
             # Relationship endpoint validation reads the complete metadata
             # projection. Run this only after every topic's metadata repair, so
             # a source sorted before its target does not lose a valid link.
@@ -1656,6 +1712,11 @@ class MemoryReconciliationService:
 
         self._sort_records(results)
         report = RepairReport(records=tuple(results), applied=True)
+        if any(
+            record.finding is not None and record.finding.kind == "entity_projection_failed"
+            for record in results
+        ):
+            self._ensure_null_scope_unique_index()
         if report.counts["failed"]:
             raise MemoryReconciliationError(report)
         # The repair path is the remediation the uq_memory_key_scope_null

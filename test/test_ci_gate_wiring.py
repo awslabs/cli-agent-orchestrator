@@ -129,6 +129,7 @@ def test_ci_gate_needs_every_other_ci_job():
     gate = jobs["ci-gate"]
     filtered = set(jobs["filtered-gate"]["needs"]) - {"changed-paths"}
     assert set(gate["needs"]) == set(jobs) - filtered - {"ci-gate"}
+    assert "e2e-mock" in gate["needs"]
     assert filtered == {
         job_id for job_id, job in jobs.items() if job.get("needs") == "changed-paths"
     }
@@ -138,6 +139,53 @@ def test_ci_gate_needs_every_other_ci_job():
     assert (
         len(jobs["filtered-gate"]["needs"]) <= 20
     ), "Put a new top-level CI job behind an intermediate gate so ci-gate's needs stays bounded and readable."
+
+
+def test_keyless_e2e_job_runs_on_every_pr_without_secrets():
+    workflow = yaml.safe_load(CI_WORKFLOW.read_text())
+    jobs = _ci_jobs()
+    job = jobs["e2e-mock"]
+    assert job["permissions"] == {"contents": "read"}
+    assert job["timeout-minutes"] >= 30
+    assert job["timeout-minutes"] > sum(step.get("timeout-minutes", 0) for step in job["steps"])
+    setup_uv = next(step for step in job["steps"] if step.get("name") == "Install uv")
+    uv_pins = {
+        step["uses"]
+        for other_job in jobs.values()
+        for step in other_job.get("steps", [])
+        if step.get("uses", "").startswith("astral-sh/setup-uv@")
+    }
+    assert uv_pins == {setup_uv["uses"]}
+    assert "if" not in job and "needs" not in job
+    runs = [step.get("run", "") for step in job["steps"]]
+    install_tmux = next(step for step in job["steps"] if step.get("name") == "Install tmux")
+    assert install_tmux["timeout-minutes"] == 5
+    assert install_tmux["run"] == (
+        "command -v tmux || {\n"
+        "  sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 update\n"
+        "  sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 install -y --no-install-recommends tmux\n"
+        "}\n"
+    )
+    sync = next(step for step in job["steps"] if step.get("name") == "Install dependencies")
+    assert sync["timeout-minutes"] >= 20
+    assert "uv sync --locked --all-extras --dev" in sync["run"]
+    assert any(
+        "-m e2e test/e2e/test_mock_cli_orchestration.py" in run and "-u PYTEST_ADDOPTS" in run
+        for run in runs
+    )
+    e2e = next(step for step in job["steps"] if step.get("name") == "Run keyless orchestration e2e")
+    assert e2e["env"]["CAO_MUST_RUN"] == "e2e-mock"
+    assert "CAO_MUST_RUN" not in e2e["run"]
+    assert "secrets" not in str(job)
+    assert "secrets" not in str(workflow.get("env", {}))
+    logs = next(
+        step for step in job["steps"] if step.get("name") == "Show cao-server log on failure"
+    )
+    assert logs["if"] == "failure() || cancelled()"
+    basetemp = '--basetemp="${RUNNER_TEMP}/cao-e2e-pytest"'
+    assert basetemp in e2e["run"]
+    assert '"${RUNNER_TEMP}/cao-e2e-pytest"' in logs["run"]
+    assert "*/cao_home_session*/server.log" in logs["run"]
 
 
 def _filtered_jobs_mapping() -> dict[str, str]:
@@ -165,6 +213,8 @@ def test_every_filtered_condition_and_gate_mapping_refer_to_the_same_filter():
         "robotics-transport": "transport",
         "robotics-factory": "factory",
         "docs-build": "docs",
+        "hermes-cao-shelf-page": "hermes_shelf",
+        "cao-shelf-apps": "cao_shelf",
     }
     assert mapping == expected
     assert set(jobs["filtered-gate"]["needs"]) == set(mapping) | {"changed-paths"}
@@ -191,14 +241,88 @@ def test_all_new_jobs_hold_only_the_permissions_they_need():
         ("provider-claude", "test/providers/test_busy_pattern_settled_output_guard.py"),
         ("provider-codex", "test/providers/test_codex_*.py"),
         ("provider-kiro", "test/providers/test_kiro_cli_*.py"),
-        ("robotics-transport", "examples/robotics/cross-zone-transport"),
-        ("robotics-factory", "examples/robotics/hierarchical-factory"),
+        ("robotics-transport", "examples/showcases/robotics/cross-zone-transport"),
+        ("robotics-factory", "examples/showcases/robotics/hierarchical-factory"),
+        ("cao-shelf-apps", '"$SHELF/shelf-core/tests"'),
+        ("cao-shelf-apps", '"$SHELF/kiro-crew/tests"'),
+        ("cao-shelf-apps", '"$SHELF/hermes/tests"'),
+        ("cao-shelf-apps", "pytest -c e2e/pytest.ini e2e/rig"),
+        ("cao-shelf-apps", '"$SHELF/shelf-core/scripts/check_fixtures.py"'),
+        ("cao-shelf-apps", "npm run test:coverage"),
+        # the non-test gates (#1698 review F6): deleting one of these must fail a test
+        ("cao-shelf-apps", "uv run black --check --config pyproject.toml $PY_DIRS"),
+        ("cao-shelf-apps", "uv run isort --check-only --settings-path pyproject.toml $PY_DIRS"),
+        ("cao-shelf-apps", 'mypy --strict --config-file mypy.ini "$SHELF/shelf-core/cao_shelf"'),
+        ("cao-shelf-apps", '"$SHELF/kiro-crew/backend/server.py"'),
+        ("cao-shelf-apps", 'shellcheck --norc -x -P SCRIPTDIR "$SHELF/kiro-crew/install.sh"'),
+        ("cao-shelf-apps", 'shellcheck --norc -x -P SCRIPTDIR "$EXAMPLE"/e2e/rig/*.sh'),
+        ("cao-shelf-apps", "node scripts/gen-types.mjs --check"),
+        ("cao-shelf-apps", "npm run lint"),
+        ("cao-shelf-apps", "npm run typecheck"),
+        ("cao-shelf-apps", "python3 scripts/inputs_hash.py --check"),
+        ("cao-shelf-apps", "git diff --exit-code -- bundle/"),
+        ("cao-shelf-apps", "npm run check:bundle"),
     ],
 )
 def test_moved_jobs_keep_the_filtered_test_targets(job_id: str, target: str):
     job = _ci_jobs()[job_id]
     runs = "\n".join(str(step.get("run", "")) for step in job["steps"])
     assert target in runs or any(step.get("working-directory") == target for step in job["steps"])
+
+
+def _shelf_steps() -> list[dict]:
+    return _ci_jobs()["cao-shelf-apps"]["steps"]
+
+
+def _shelf_step(name_start: str) -> dict:
+    (step,) = [s for s in _shelf_steps() if s.get("name", "").startswith(name_start)]
+    return step
+
+
+@pytest.mark.parametrize(
+    ("name_start", "cov_target", "floor"),
+    [
+        ("Backend tests", '--cov="$SHELF/shelf-core/cao_shelf"', 91),
+        ("Hermes plugin route tests", '--cov="$SHELF/hermes/dashboard"', 94),
+    ],
+)
+def test_the_cao_shelf_python_floors_stay_in_place(name_start: str, cov_target: str, floor: int):
+    run = _shelf_step(name_start)["run"]
+    assert cov_target in run and "--cov-branch" in run
+    assert f"--cov-fail-under={floor}" in run
+
+
+def test_the_cao_shelf_rig_runs_after_npm_ci_and_may_not_skip_for_a_missing_install():
+    names = [s.get("name", "") for s in _shelf_steps()]
+    npm_ci = names.index("Install page dependencies (exact pins, install scripts off)")
+    rig = names.index("Kiro Crew rig tests")
+    assert npm_ci < rig
+    assert _shelf_step("Kiro Crew rig tests")["env"] == {"CAO_SHELF_NO_SKIPS": "1"}
+    assert _shelf_step("Kiro Crew App tests")["env"] == {"CAO_SHELF_NO_SKIPS": "1"}
+
+
+def test_the_cao_shelf_gates_name_their_config_files():
+    """A nearer unowned pytest.ini or mypy.ini must not replace the owned ones (#1698 review F1)."""
+    assert "pytest -c e2e/pytest.ini" in _shelf_step("Kiro Crew rig tests")["run"]
+    run = _shelf_step("Backend type check")["run"]
+    assert run.count("mypy --strict --config-file mypy.ini") == 2
+    # every pytest run in the job names the root config
+    for step in _shelf_steps():
+        for line in str(step.get("run", "")).splitlines():
+            if " pytest " in f" {line} ":
+                assert "pytest -c " in line, (step.get("name"), line)
+    fmt = _shelf_step("Python format")["run"]
+    assert "black --check --config pyproject.toml" in fmt
+    assert "isort --check-only --settings-path pyproject.toml" in fmt
+
+
+def test_the_cao_shelf_suites_also_run_on_python_3_11():
+    step = _shelf_step("Backend and Hermes route tests on Python 3.11")
+    assert "uv sync --locked --all-extras --dev --python 3.11" in step["run"]
+    for suite in ("shelf-core", "kiro-crew", "hermes"):
+        assert f'"$SHELF/{suite}/tests"' in step["run"]
+    # its own environment, so the 3.12 steps before it keep theirs
+    assert step["env"]["UV_PROJECT_ENVIRONMENT"] != ".venv"
 
 
 def test_ci_gate_must_run_with_minimal_permissions_and_no_checkout():

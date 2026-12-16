@@ -1008,3 +1008,25 @@ class TestOnPollIsNotATransientPollFailure:
             )
 
         assert mock_monitor.get_status.call_count == 2
+
+
+@pytest.mark.parametrize(
+    "value, sent",
+    [
+        ("a1b2c3d4", "a1b2c3d4"),
+        (None, None),
+        ("", None),
+        ("t" * 65, None),  # would be a 422 on POST /sessions and fail the launch
+        ("A1B2C3D4", None),
+        ("a1b2c3d4e", None),
+    ],
+)
+def test_lineage_terminal_id_from_env_sends_only_a_terminal_id(monkeypatch, value, sent):
+    """Data Foundation P0: the lineage hint never fails a launch on a stale shell var."""
+    from cli_agent_orchestrator.utils.terminal import lineage_terminal_id_from_env
+
+    if value is None:
+        monkeypatch.delenv("CAO_TERMINAL_ID", raising=False)
+    else:
+        monkeypatch.setenv("CAO_TERMINAL_ID", value)
+    assert lineage_terminal_id_from_env() == sent

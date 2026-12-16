@@ -1116,6 +1116,14 @@ HANDOFF_RESULTS_ROUTE = "/handoff-results/{job_id}"
 # ``workflow_index`` SQLite table is a derived, droppable projection (B2-BR-2).
 WORKFLOW_SPEC_DIR = CAO_HOME_DIR / "workflows"
 
+# The YAML workflow format this CAO reads and writes, as a spec's top-level ``version:``.
+# A spec with no ``version`` is format 1. A file in an older format validates as
+# ``upgrade_required`` and is refused at run start until it is upgraded; a run snapshot
+# in an older format is upgraded in memory, so a run journaled before the upgrade still
+# resumes. A newer format is refused. Raise this by one, and add one step to
+# ``models.workflow.UPGRADES``, whenever an older CAO would run a new spec differently.
+WORKFLOW_FORMAT_VERSION = 2
+
 # Soft cap on the in-memory structured-return store (Bolt 2, N4, ADR-4 / Q1=A).
 # On ``put`` the oldest entry is evicted first when ``len > cap`` — a best-effort,
 # non-blocking eviction that NEVER raises (the store is transient and process-local;
@@ -1230,7 +1238,7 @@ SCRIPT_LINT_NONDETERMINISM_MODULES = frozenset({"random", "secrets", "uuid", "ti
 #     ``if``/``else``, ``lambda``) stop at the parser's fixed stack depth with
 #     ``MemoryError`` long before the C stack is at risk.
 #   - Largest workflow script shipped in this repo is
-#     ``examples/workflows/pr-health/pr_health.py`` at ~58 KiB, so this leaves
+#     ``examples/showcases/pr-health/pr_health.py`` at ~58 KiB, so this leaves
 #     ~2.3x headroom for a legitimately large hand-written script.
 # Step 4 of ``test_ast_parse_depth_guard.py``'s child-process crash probe parses
 # a worst-case source at exactly this cap on every run, so a cap past the host's
