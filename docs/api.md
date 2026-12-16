@@ -46,7 +46,9 @@ unaffected.
 
 ### Events and AG-UI
 
-- `/events` and `/events/history` expose server events.
+- `/events` and `/events/history` expose the live MCP Apps event ring; `GET /journal`
+  reads the independent durable timeline with an exclusive `after` sequence cursor,
+  `next_after` and `truncated`. See [event-store.md](event-store.md).
 - `GET`/`POST /agui/v1/stream` serve the sessions and terminals this server can
   see as an AG-UI 1.0 run, and `/agui/v1/emit_ui` takes generative UI input. `POST /agui/v1/run` is the run
   plane for approval interrupts, and `GET /agui/v1/capabilities` returns its
@@ -70,6 +72,20 @@ See [AG-UI](agui.md) for enablement, event shapes, and privacy boundaries.
 - `POST /terminals/run-step` accepts `claim_id` for a newly created terminal; combining it with
   `reuse_terminal_id` gives 422. Policy refusals use `{kind: "ephemeral_policy", rule, message}`.
   `assign` and `handoff` launch creator-owned ephemeral names from the creator terminal.
+- For a live script step, `POST /terminals/run-step` accepts `agent_spec` instead of `agent`
+  (exactly one is required). `agent_spec` cannot be combined with `claim_id`,
+  `reuse_terminal_id`, or `allowed_tools` (422); outside a live script step it
+  refuses with `agent_spec_requires_script_step` (400). An ephemeral `caller_id`,
+  run owner, or another ephemeral step terminal recorded for the named step
+  refuses a declared child with `max_depth_exceeded` (400); the same step's
+  own child is exempt so it can be re-executed. The check cannot identify an
+  unrecorded step terminal or an omitted `caller_id`: a declared child with
+  `execute_bash` can use its run/generation/step environment variables to POST
+  `run-step` with `agent_spec` and no `caller_id`, using a new step id or its
+  own exempt step id, to create another ephemeral. The default
+  `ephemeral.workflow_tool_ceiling` (`fs_read`, `fs_list`) does not grant a
+  shell. Do not grant `execute_bash` to declared helpers unless further
+  ephemeral creation despite `max_depth=1` is acceptable.
 - `GET /agents/profiles` and `GET /agents/profiles/{name}` list and inspect
   installed profiles. A profile's `params` declarations appear in the detail
   body: each one always carries `type` and `required`, and carries `default`,
@@ -229,6 +245,27 @@ See [Skills](skills.md) for discovery, installation, and catalog behavior.
   if you need a different order.
 - `/terminals/{terminal_id}*` inspects terminals, sends input or keys, reads
   output and working-directory state, exits providers, and deletes terminals.
+- `POST /terminals/{terminal_id}/reattach` (tmux) re-attaches a live terminal's
+  output pipeline (FIFO reader, `pipe-pane`, status primed from the visible pane)
+  without restarting the server, for a window whose pipe is gone, e.g. one an
+  operator recreated by hand. A window with no `@cao_terminal_id` stamp is
+  refused (409) unless `?adopt=true`, which stamps this terminal's id on it.
+  Adoption works for window-spawned terminals only; a `spawn_mode=pane`
+  terminal is refused (409). 404 means no terminal has that id.
+  - A 409 raised before teardown (no stamp, a window that cannot be addressed
+    by its recorded name, adoption refused) leaves the terminal's reader and
+    status as they were. A 409 saying the previous reader did not stop, or that
+    the re-attach failed after the reader was stopped, means the old reader is
+    already stopping and unwatched: retry the call.
+  - A 200 body carries `terminal_id`, `session_name`, `window_name`, `adopted`
+    (whether this call stamped the window) and `primed` (whether a non-empty
+    viewport was replayed to the status detector). `primed: false` means the
+    pane was blank or unreadable, so status stays `unknown` until the agent
+    writes output. The replay sets status from the current screen but does not
+    count as the work of an input still pending: a delegation callback,
+    `send --wait` and inbox pickup keep waiting for that input's own output.
+- At startup the server re-attaches and primes every surviving stamped window
+  (no adoption, and no reader to replace).
 - Terminal responses carry `identity_verified`, whether a `kiro_cli` terminal's
   identity check has passed: `false` until it has (CAO refuses input to it
   meanwhile, whatever `status` says), `true` after, `null` for other providers
@@ -265,6 +302,12 @@ See [Skills](skills.md) for discovery, installation, and catalog behavior.
   tracked in [#965](https://github.com/awslabs/cli-agent-orchestrator/issues/965)); see
   [Tool Restrictions](tool-restrictions.md#cross-provider-inheritance) for what
   that does and does not guarantee.
+- `POST /sessions` accepts an optional `launched_from_terminal_id` in the JSON body
+  (at most 64 characters; a longer value is refused with 422): the
+  `CAO_TERMINAL_ID` of the shell that asked for the launch, which `cao launch` and
+  the ops MCP `launch_session` send. It is lineage only, recorded as the new
+  launch's parent in `spawn_edges`; it is never a caller identity or a ceiling key,
+  and it is ignored unless it names a local terminal.
 - `POST /sessions`, `POST /sessions/{session_name}/terminals` and
   `POST /sessions/{session_name}/terminals:operator` accept an optional `engine` query
   parameter, and `POST /terminals/run-step` an optional `engine` body field: the Kiro
@@ -387,6 +430,43 @@ description participates in the request fingerprint: omitting it is not
 equivalent to supplying a nonempty description on a retry. Normalization applies
 to new inputs and edits; existing rows and stored fingerprints are not migrated.
 
+#### Worker memory briefing fields
+
+- `memory_pack: object | null` (default `null`) is accepted on all three bodies.
+  Only local terminal creation and run-step support a pack; `POST /sessions`
+  returns `400` ("memory_pack is only supported on local assign and handoff").
+  Packs require `memory.enabled` and `memory.briefing.enabled` and a local
+  memory owner. The pack accepts only:
+  `keys` (up to 10 nonempty strings of at most 256 characters each, without
+  control characters, `<`, `>`, `\`, or `/`; normalized to at most 60
+  characters), `query` (string of at most 200 characters), and `access`
+  (`"read_write"` only; default `"read_write"`). Keys and query default to
+  empty. Non-object values (such as lists or strings) fail request-body parsing
+  with `422`; invalid objects return `400` with the validation detail:
+  "memory accepts only keys, query and access",
+  "memory.keys must be a list of at most 10 nonempty keys",
+  "memory.keys must contain valid keys",
+  "memory.query must be at most 200 characters", or
+  "memory.access only supports read_write; read_only is not yet available".
+  The remaining `400` details are "worker memory briefing requires
+  memory.enabled", "worker memory briefing requires memory.briefing.enabled",
+  "worker memory briefing requires a local memory owner", and, for run-step
+  reuse, "memory_pack cannot be combined with reuse_terminal_id".
+- `memory_briefing: object` is present on the returned `Terminal` and
+  `RunStepResponse` when an explicit pack was supplied and resolved. It has
+  `briefed` key/scope pairs (at most eight), `dropped` key/reason pairs, and
+  `digest` (a hash of note identities and versions, not note bodies).
+  Without an explicit pack the response omits `memory_briefing`.
+- `RunStepResponse` from `POST /terminals/run-step` optionally includes
+  `memory_written`, an array of content-free worker write events, when receipt
+  tracking is enabled and the local receipt read succeeds. An empty array
+  means no writes in this step. On a remote memory owner, a failed watermark
+  read, or a failed receipt read, it instead includes
+  `memory_receipt_error: "memory_receipt_unavailable"`; with tracking off,
+  both fields are omitted. Events carry `key`, `scope`, and `op`, plus `undo`
+  for a superseded note when available; the array is capped at 50 entries
+  with a `truncated` marker if more exist.
+
 #### Delegation body fields
 
 Three JSON bodies carry delegation-decision fields for the decision points
@@ -438,6 +518,9 @@ and `RunStepRequest` (`POST /terminals/run-step`).
   means the `job_id` is unknown — never sent, or already purged by the
   retention sweep (`RETENTION_DAYS`, same window as terminals and inbox
   messages).
+  A completed local handoff may carry the same optional `memory_written` or
+  `memory_receipt_error` fields as `RunStepResponse`, including after a timed-out
+  request; an unavailable receipt does not erase the persisted result.
 - Use it when a `handoff` returned `pending=true` with a `job_id`: the MCP
   transport closed before the result arrived, but the step's outcome was
   written server-side before the worker terminal was torn down. Agents call
@@ -509,7 +592,9 @@ than calling these routes directly.
   `{status, reserved_notes, errors, format_version, removed_keys}`. `status` is `pass`,
   `pass_reserved`, `fail` or `upgrade_required`. `upgrade_required` means a format 1 file whose
   upgraded form validates; `removed_keys` lists what its upgrade would drop, and
-  `format_version` is the format the file is written in. Validation or size failures are reported in the `200`
+  `format_version` is the format the file is written in. A script result (`tier:
+  "script"`, from the `"python"` source form or a `.py` path) has `format_version: null`, as
+  its `GET /workflows` row does. Validation or size failures are reported in the `200`
   result. Supplying both forms or neither, sending `tier` with `path`, or sending source that
   cannot be encoded as UTF-8 returns `400`.
   - For a YAML spec, in either form, once the grammar check passes, each step's params are

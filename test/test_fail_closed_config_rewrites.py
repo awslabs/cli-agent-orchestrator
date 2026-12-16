@@ -60,6 +60,14 @@ ALLOWLIST: Dict[str, str] = {
         "write when that read fails. _stored_spec returns None, not a default, and "
         "the spec file is write-once."
     ),
+    "cli_agent_orchestrator/services/ephemeral_service.py::create_ephemeral_agent": (
+        "installed_profile_exists() returns False only for not-found or an invalid name; "
+        "a permission fault propagates and create refuses unexpected_failure without "
+        "staging a row or live file. Generated names are always reserved, and "
+        "load_launch_profile never serves reserved names from installed stores. "
+        "The write the guard sees is the post-claim _audit_update, which re-reads "
+        "the archive itself."
+    ),
     "cli_agent_orchestrator/api/main.py::_prepare_delegation": (
         "_recorded_tier() degrades an unreadable decision record to None by design "
         "(#1068), the same as an unwritten one: recheck_decided then reverse-maps the "

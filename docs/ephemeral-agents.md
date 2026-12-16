@@ -3,12 +3,18 @@
 This experimental feature creates bounded, creator-owned profiles within a session.
 The creator terminal launches a name with `assign` or `handoff`. Each name launches once.
 
-Keep `ephemeral.enabled` false outside testing. It defaults to false. Creating
-an ephemeral agent from a recorded running workflow step is now refused by
-default, but this check is advisory: it does not reliably cover timed-out
-attempts, delegated children, or untrusted caller IDs (#1080). Further lifecycle
-cleanup safeguards are also unfinished (#1079), including the band-list parity
-test in #1622. The cleanup described below is not enough on its own.
+`ephemeral.enabled` defaults to false; turning it on is the operator's decision.
+Lifecycle cleanup has shipped: the sweep, retention, opt-in live-name cap,
+band-list parity check and ephemeral marker are in place. Creating an ephemeral
+agent from inside a recorded workflow step is refused by default. The remaining
+limits are that the in-step refusal is advisory for timed-out attempts, delegated
+children and caller IDs trusted by the HTTP API (see [workflow-step refusal
+limits](#workflow-step-refusal-limits)); enforcement differs by provider and the
+child runs as the same OS user (see the [Honesty statement](#honesty-statement));
+cleanup defaults still await maintainer confirmation (see [lifecycle cleanup
+settings](#lifecycle-cleanup-settings)). Script steps can declare bounded
+ephemeral helpers (#1080; see the [E4 design record](issues/801-ephemeral-agents/design.md)).
+Read those limits before you turn it on.
 
 Ephemeral terminals are marked in `cao session status <session> --workers` (and its
 `--json` output), by `Ephemeral: yes` in single-terminal text status, beside profiles
@@ -30,6 +36,7 @@ The operator-only `ephemeral` block in `settings.json` has these defaults:
   "ephemeral": {
     "enabled": false,
     "allow_runtime_in_workflows": false,
+    "workflow_tool_ceiling": ["fs_read", "fs_list"],
     "allowed_providers": ["claude_code"],
     "max_brief_bytes": 8192,
     "pending_ttl_seconds": 900,
@@ -66,6 +73,44 @@ the create archive then records `runtime_unapproved: true` and the run and step 
 Any non-boolean value refuses creates, claims and launches with
 `policy_config_error:allow_runtime_in_workflows`.
 
+### From a workflow script
+
+A script may declare a short-lived worker before its step launches:
+
+```python
+from cao_workflow import ephemeral, step
+
+triage = ephemeral("log_triage", brief="Read build logs; identify failures.", tools=["fs_read"])
+result = step("claude_code", triage, "Summarize the failures.", recovery="idempotent")
+```
+
+This path requires `ephemeral.enabled: true` and a **running script-tier run**.
+The declaration path is identified only by the step's workflow environment
+variables: an agent with a shell in a step terminal can use it, and
+`allow_runtime_in_workflows` does not bound that path. See point 3 of the
+[Honesty statement](#honesty-statement). The server creates and claims the
+declared profile as one in-process operation only
+when the step actually executes. A replay returns the stored result without
+checking current ephemeral policy or creating a name. The spec and normalized
+brief are part of the step fingerprint; changing the brief diverges on resume,
+while CRLF versus LF does not. The generated name is not part of that identity.
+
+The default `ephemeral.workflow_tool_ceiling` is `['fs_read', 'fs_list']`.
+Requested tools must fit within it, the run owner's recorded delegation ceiling
+when the run has an owner, and the effective allowlist of a supplied `caller_id`.
+An unresolvable run-owner ceiling refuses `creator_unresolved` before staging.
+Step declarations do not implicitly grant `@cao-mcp-server`. An `auto` tier or
+effort uses the operator's fallback;
+in shadow/on mode it is recorded as `out_of_scope` without consulting a decider.
+`ephemeral_service.validate_static_specs(source)` is an internal helper for a
+follow-up, not wired into script lint or a user-facing preflight. It inspects
+literal declarations without executing them and marks computed arguments for
+runtime validation; the follow-up must also check default-provider tier mappings
+when the spec omits `provider`. Invalid policy at launch returns a 400
+`ephemeral_policy` detail before launching a terminal.
+
+### Workflow-step refusal limits
+
 This detector is advisory, not an authorization boundary: it checks live in-process
 step records keyed by terminal ID, never environment variables. A delegated child of a
 step agent is not matched by the detector and remains bounded by its own recorded tool
@@ -80,7 +125,9 @@ separately. The HTTP endpoint also trusts the `caller_id` supplied in the reques
 so this detector is advisory there too (see point 3 in the
 [Honesty statement](#honesty-statement)).
 
-The last four keys control lifecycle cleanup. Their defaults may still change (#1079).
+### Lifecycle cleanup settings
+
+The last four keys control lifecycle cleanup. Their defaults still await maintainer confirmation.
 `max_live_per_session` is an opt-in cap on the pending,
 claimed and launched names one session holds. The default, `0`, means no cap, so current users
 see no change. To opt in, set a positive integer; `32` leaves room for a fleet-style
@@ -91,6 +138,8 @@ The other three keys tune the sweep described below. An unusable `launch_grace_s
 the two steps that need it: periodic collection of launched names with no terminal row, and
 deletion of rowless live files. An unusable `retention_days` skips retention. An unusable
 interval falls back to the default.
+
+### Provider routing and store locking
 
 `provider_route.equivalent` lists the sets of providers that you, the operator, accept as
 equivalent containment. A decider may move a `provider: "auto"` launch only to another
@@ -395,7 +444,8 @@ operator. `provider: "auto"` lets a decider choose between equivalent providers 
 (see [Provider `auto`](#provider-auto)).
 Tools are restricted to `fs_read`, `fs_list`, `fs_write`, `execute_bash`, and `web_fetch`,
 within the creator's effective allowlist. `@cao-mcp-server` is required in the creator's
-list (or `*`) and appended to every child. With tools omitted, creation requests `fs_read`
+list (or `*`) and appended to every creator-owned child. Script-declared children
+do not receive `@cao-mcp-server`. With tools omitted, creation requests `fs_read`
 and `fs_list`. Briefs are normalized to LF, with control characters removed except LF
 and TAB, then checked for byte size and secrets before anything is written.
 
@@ -418,15 +468,18 @@ change (#1074).
 Names have the form `<band>-<purpose>-<four-hex-digits>`. Reserved names refuse remote
 `assign`/`handoff` with `target_host` and `assign_elastic` before placement.
 
-Each successful create leaves a **pending registry row**, two live files under
+Each creator-owned create leaves a **pending registry row**; a script-declared step
+instead creates a **claimed registry row**. Both write two live files under
 `$CAO_HOME_DIR/ephemeral/live/` (`<name>.md` and `<name>.spec.json`), and an archive at
 `ephemeral/audit/<session_name>/<name>.json`. Files are 0600 in 0700 directories. The
 archive, canonical spec, and deterministic profile are written and fsynced in that order,
-then the pending row is inserted. The spec file holds exactly the bytes hashed by
+then the row is inserted. The spec file holds exactly the bytes hashed by
 `spec_sha256`; `profile_sha256` hashes the Markdown bytes.
 
 Pending names expire when a claim or bind touches them, or when a sweep reaches them.
-A lapsed, unbound claim returns to pending, or is collected if the name has expired.
+A lapsed, unbound creator-owned claim returns to pending, or is collected if the name has expired.
+A lapsed script-declared claim is collected with reason `claim_expired` (or
+`ephemeral_expired` if its name's TTL has expired), never returned to pending.
 Collection removes the two live files and keeps the registry row and archive.
 
 cao-server sweeps once at startup, before it serves any request, and then every
@@ -435,7 +488,7 @@ off does not strand files. Each pass applies these rules:
 
 - A pending name past its TTL is collected as `ephemeral_expired`. A pending name whose
   creator's terminal row is gone is collected as `owner_gone`.
-- A claim inside its lease is never touched. A lapsed claim follows the rule above.
+- A claim inside its lease is never touched. A lapsed claim follows the owner-specific rule above.
 - A launched name whose terminal row exists is never touched, whatever its TTL, even if a
   live file is missing.
 - A launched name with no terminal row is collected as `terminal_gone`. A crash between
@@ -447,8 +500,9 @@ off does not strand files. Each pass applies these rules:
   share an inter-process lock, held from a create's cap check until its row is inserted. A
   pass that finds the lock held skips this step until the next pass.
 
-A pass deletes only these exact regular files under `ephemeral/live/` and the archives
-that retention allows. Each change to a row is rechecked in its own transaction, so a
+A pass deletes these exact regular files under `ephemeral/live/` and the archives
+that retention allows. It also removes a [CAO-prepared Kiro home](#kiro-helpers) once
+its terminal row is gone. Each change to a row is rechecked in its own transaction, so a
 concurrent claim or bind always wins, and a terminal insertion wins unless it comes more
 than `launch_grace_seconds` after the bind. A pass that changes anything
 logs one line of counts by reason. The line names no brief or other creator text.
@@ -668,9 +722,13 @@ Create has these refusals too:
 | --- | --- | --- |
 | 404 | `ephemeral_disabled` | the feature is off; checked first |
 | 422 | `invalid_spec` | the body has a bad field, a wrong type or an extra field (see above) |
-| 400 | `creator_unresolved` | the calling terminal can't be resolved (not registered, unreadable tools or unknown provider) |
+| 400 | `creator_unresolved` | the calling terminal or the script run owner's recorded ceiling can't be resolved |
 | 400 | `max_depth_exceeded` | an ephemeral agent tried to create one |
 | 400 | `runtime_ephemeral_disabled_in_workflows` | the creator is a recorded running workflow step and operator opt-in is off |
+| 400 | `agent_spec_requires_script_step`, `model_override_not_allowed` | a declared script spec has no live step, or carries a per-call model instead of a tier |
+| 400 | `provider_mismatch` | the declared provider differs from the script step's provider |
+| 400 | `policy_config_error:workflow_tool_ceiling` | the operator's workflow tool ceiling is invalid; all ephemeral creates refuse |
+| 403 | `DelegationCeilingError` (launch; message string) | the child's launch tools exceed the run owner's recorded ceiling; no child launches |
 | 400 | `brief_too_large` | the normalized brief exceeds `ephemeral.max_brief_bytes` |
 | 400 | `secret_detected` | the brief, description or purpose looks like it holds a credential |
 | 409 | `max_live_exceeded` | the session is at `ephemeral.max_live_per_session` |
@@ -700,7 +758,7 @@ marked ephemeral and the existing delegation denial stays effective.
 
 ## Honesty statement
 
-> An ephemeral child's CAO-recorded allowlist is a subset of its creator's effective allowlist at creation time. Its generated profile declares only the CAO MCP server, no hooks or native agents, and `skills: []` so no skill catalog is inherited; named skills remain callable through `load_skill`; installed agent plugins' MCP servers are not added at launch; and CAO will not launch it with a wider list. An ephemeral child cannot create ephemerals. It cannot delegate or start or cancel workflows through CAO's MCP tools unless the operator sets `child_may_delegate`. That is all this guarantees. It does not guarantee:
+> A creator-owned ephemeral child's CAO-recorded allowlist is a subset of its creator's effective allowlist at creation time. A script-declared child's allowlist is bounded by the operator's workflow ceiling, the run owner's recorded ceiling and any supplied caller allowlist. The generated profile declares only the CAO MCP server, no hooks or native agents, and `skills: []` so no skill catalog is inherited; named skills remain callable through `load_skill` when the child has `@cao-mcp-server`; installed agent plugins' MCP servers are not added at launch; and CAO will not launch it with a wider list. Script-declared children do not receive `@cao-mcp-server`. An ephemeral child cannot create ephemerals. It cannot delegate or start or cancel workflows through CAO's MCP tools unless the operator sets `child_may_delegate`. That is all this guarantees. It does not guarantee:
 > 1. **Enforcement on every provider.** On Claude Code the native-tool ceiling is Hard. A Claude Code child also lacks Claude Code's own subagents (`Agent`/`Task`), `Monitor`, native skills (`Skill`), `AskUserQuestion` and plan mode, whatever its grant, as well as the [Claude Code built-ins CAO always removes](tool-restrictions.md#claude-code-built-ins-cao-always-removes). With `execute_bash`, though, its shell can still start any program, `claude` included, and run commands in the background. The operator's user-level Claude Code configuration still loads (`~/.claude/CLAUDE.md`, rules, and the hooks in its settings), as do the working directory's `CLAUDE.md` files and its `.claude/` settings, rules and hooks. On Codex, an operator opt-in, `tools` is advisory: the child runs `--yolo` with a shell, and the MCP servers in the user's `~/.codex/config.toml` load. On Kiro, an operator opt-in, the child runs on the v3 engine from a per-launch agent file in a CAO-owned `KIRO_HOME`: Kiro exposes only the tools that file selects and does not exclude, and the file denies every capability outside the grant. Before each task, CAO checks that the header names the agent, and that `/tools` and `/mcp list` show only what the file grants and `cao-mcp-server`; it refuses the launch when it cannot read them. The child runs its tools without approval prompts (`--trust-all-tools`). A Kiro child has no OS sandbox: with `fs_read` it reads any file you can; with `execute_bash` it has an unbounded shell and subagents; with `fs_write` it can write anywhere you can. CAO makes its agent file read-only and records whether it changed. Workspace steering and `AGENTS.md` in the working directory load. CAO does not certify Kiro Crew's own state under `~/.kiro/crew/`. By default, Kiro helpers run only on the kiro-cli versions in [Supported kiro-cli versions](kiro-cli.md#supported-kiro-cli-versions); a version still pending operator verification runs only when the operator opts in with `kiro.v3_allow_unverified_versions`.
 > With `kiro.v3_admission: "observed"`, a helper can run on an unlisted kiro-cli
 > version with a borrowed schema; CAO then relies on `/tools` and `/mcp list` and
@@ -711,5 +769,17 @@ marked ephemeral and the existing delegation denial stays effective.
 > 3. **A privilege boundary.** A child with `execute_bash` or `fs_write` runs as the same OS user. It can call the local HTTP API directly with a `caller_id` it supplies itself, edit `settings.json`, or read `ephemeral/live/`.
 > 4. **Per-tool MCP enforcement for installed profiles** (#671). Installed profiles ARE now bounded by their creator's recorded delegation ceiling through the same comparison (see [tool-restrictions.md](tool-restrictions.md#cross-provider-inheritance)); the remaining gap is the server-level `@cao-mcp-server` grant above.
 
-These guarantees apply to creator-owned launches through `assign`, `handoff`, and the
-HTTP API. Ephemeral creation by an ephemeral caller always refuses.
+These guarantees also apply to script-declared children, owned by the live workflow
+step rather than by a creator terminal; their tools are bounded by the operator's
+`ephemeral.workflow_tool_ceiling`, the run owner's ceiling and any supplied caller
+allowlist. Creator-owned launches use `assign`, `handoff`, and the HTTP API.
+Creation by a known ephemeral `caller_id` or run owner refuses. On the declared
+path, the depth check sees only the request's `caller_id`, the run owner, and the
+named step's recorded terminal; it exempts that step's own child so a running
+step can be re-executed. A new step id has no recorded terminal to check. A
+declared child with a shell can use its run, generation, and step environment
+variables to POST `run-step` with `agent_spec` and no `caller_id`, using a new
+step id or its own exempt step id, and create another ephemeral. The default
+`workflow_tool_ceiling` (`fs_read`, `fs_list`) gives that child no shell. **Do not
+widen this ceiling to `execute_bash` for declared helpers unless you accept
+that they can create further ephemeral children despite `max_depth=1`.**

@@ -460,6 +460,10 @@ async def run_agent_step(
     delegating_terminal_id: Optional[str] = None,
     caller_ceiling: Optional[list[str]] = None,
     keep_on_success: Optional[Callable[[str], bool]] = None,
+    memory_pack: Optional[dict[str, Any]] = None,
+    fingerprint_agent: Optional[str] = None,
+    spawn_primitive: str = "unknown",
+    lineage_run_id: Optional[str] = None,
 ) -> AgentStepResult:
     """Run one agent step and return its result (success only).
 
@@ -613,11 +617,27 @@ async def run_agent_step(
     launched_provider = provider
 
     if created_here:
+        if fingerprint_agent is None:
+            await asyncio.to_thread(
+                launch_guard.check,
+                (env_vars or {}).get("CAO_WORKFLOW_RUN_ID"),
+                agent,
+            )
+        else:
+            await asyncio.to_thread(
+                launch_guard.check,
+                (env_vars or {}).get("CAO_WORKFLOW_RUN_ID"),
+                agent,
+                declared_ephemeral=True,
+            )
+    try:
         await asyncio.to_thread(
-            launch_guard.check,
+            frozen_run_memory.check_before_create,
             (env_vars or {}).get("CAO_WORKFLOW_RUN_ID"),
-            agent,
         )
+    except frozen_run_memory.MemoryChangedError as exc:
+        raise StepExecutionError(str(exc), kind="error") from exc
+    if created_here:
         # Inherit working directory from supervisor when not explicitly set.
         # Without this, a handoff worker starts in the cao-server process CWD
         # instead of the supervisor's project directory. Best-effort: if
@@ -662,7 +682,7 @@ async def run_agent_step(
     call_fingerprint = compute(
         StepCallFields(
             provider=provider,
-            agent=agent,
+            agent=fingerprint_agent if fingerprint_agent is not None else agent,
             prompt=prompt,
             model=model,
             # ``StepCallFields.engine`` is the enum's ``value`` by contract — the CALLER
@@ -732,6 +752,9 @@ async def run_agent_step(
             **launch_options,
             delegating_terminal_id=delegating_terminal_id,
             caller_ceiling=caller_ceiling,
+            memory_pack=memory_pack,
+            spawn_primitive=spawn_primitive,
+            lineage_run_id=lineage_run_id,
         )
         terminal_id = terminal.id
         # #1099: a routed ephemeral launch runs another CLI than the request names; its
@@ -778,6 +801,29 @@ async def run_agent_step(
 
     assert terminal_id is not None  # for type-checkers: set in both branches
 
+    from cli_agent_orchestrator.services.settings_service import is_memory_receipt_enabled
+
+    receipt_enabled = is_memory_receipt_enabled()
+    receipt_after_id = 0
+    watermark_unavailable = False
+    if receipt_enabled:
+        from cli_agent_orchestrator.clients.database import SessionLocal
+        from cli_agent_orchestrator.services.memory_write_receipt import latest_event_id
+
+        def read_watermark():
+            with SessionLocal() as receipt_db:
+                return latest_event_id(receipt_db, terminal_id)
+
+        try:
+            receipt_after_id = await asyncio.to_thread(read_watermark)
+        except Exception as exc:
+            logger.warning(
+                "run_agent_step: memory receipt watermark unavailable for %s: %s",
+                terminal_id,
+                type(exc).__name__,
+            )
+            watermark_unavailable = True
+
     # Send the prompt. send_input is synchronous tmux I/O (bracketed paste +
     # key sends); run it off the event loop so a slow tmux call cannot freeze
     # the whole server for other requests (same hazard as issue #382, which was
@@ -787,9 +833,9 @@ async def run_agent_step(
     # (FR-9). The run id is read from ``env_vars`` rather than taken as a new parameter, because the
     # engine already sets ``CAO_WORKFLOW_RUN_ID`` there for the worker's ``workflow_return`` routing.
     #
-    # Resolution happens HERE and nowhere earlier, which is the requirement rather than an
-    # optimisation: a run that never creates a terminal must resolve nothing, because an unresolved
-    # block is sensitive text that would be stored for no reason (NFR-1).
+    # Script runs resolve memory at admission, before the first terminal; this call reads their
+    # held admission block or the persisted manifest copy. Runs without a terminal store a digest
+    # but never persist a memory content block (NFR-1).
     #
     # ``None`` means there is no workflow manifest to honour, so use the historical live-memory path.
     # ``""`` is different: it means an existing manifest's memory fill could not persist and MUST be
@@ -904,6 +950,22 @@ async def run_agent_step(
             terminal_id=terminal_id,
         )
 
+    memory_written = None
+    memory_receipt_error = None
+    if receipt_enabled:
+        from cli_agent_orchestrator.services.memory_gateway import remote_memory_url
+        from cli_agent_orchestrator.services.memory_write_receipt import read_receipt
+
+        try:
+            if remote_memory_url() or watermark_unavailable:
+                memory_receipt_error = "memory_receipt_unavailable"
+            else:
+                memory_written = await asyncio.to_thread(
+                    read_receipt, terminal_id, receipt_after_id
+                )
+        except Exception:
+            logger.warning("run_agent_step: memory_receipt_unavailable for %s", terminal_id)
+            memory_receipt_error = "memory_receipt_unavailable"
     # Persist BEFORE teardown (issue #447): the terminal about to be destroyed
     # is the only other place this result lives, so a crash during teardown
     # must not be able to lose it. Off the loop (sqlite I/O); best-effort — a
@@ -916,6 +978,8 @@ async def run_agent_step(
                 "completed",
                 terminal_id=terminal_id,
                 last_message=last_message,
+                memory_written=memory_written,
+                memory_receipt_error=memory_receipt_error,
             )
         except Exception:  # noqa: BLE001 — persistence is best-effort; step already succeeded
             # Prefix only, never the whole id -- job_id is the sole retrieval
@@ -925,6 +989,12 @@ async def run_agent_step(
                 job_id[:8],
             )
 
+    memory_briefing = None
+    if memory_pack is not None:
+        from cli_agent_orchestrator.clients.database import get_terminal_metadata
+
+        metadata = await asyncio.to_thread(get_terminal_metadata, terminal_id)
+        memory_briefing = metadata.get("memory_briefing") if metadata else None
     torn_down = False
     if teardown and created_here:
         kept = False
@@ -947,6 +1017,9 @@ async def run_agent_step(
         last_message=last_message,
         status=TerminalStatus.COMPLETED,
         torn_down=torn_down,
+        memory_briefing=memory_briefing,
+        memory_written=memory_written,
+        memory_receipt_error=memory_receipt_error,
     )
 
 

@@ -29,6 +29,8 @@
 **CLI Agent Orchestrator (CAO)** coordinates multiple AI coding CLIs so a
 supervisor can delegate work to specialist agents in parallel or sequence.
 
+Want to contribute? Start with the [contributor quick start](https://github.com/awslabs/cli-agent-orchestrator/blob/main/CONTRIBUTING.md#quick-start-for-new-contributors).
+
 📚 **[Documentation](https://awslabs.github.io/cli-agent-orchestrator/)** —
 guides, reference, and two interactive courses.
 
@@ -136,28 +138,31 @@ provider override while keeping the same sequence.
   multi-step pipelines.
 - [Launch decisions](docs/decisions.md): local routing settings and content-free records.
 - [Skills](docs/skills.md): install, scope, and author reusable agent guidance.
-- [Skills lifecycle example](examples/skills/README.md): install, discover,
-  load, apply, update, and remove a reusable skill in an isolated home.
 - [Memory](docs/memory.md) and [self-learning](docs/self-learning.md):
   persistent cross-session memory, and the opt-in loop that turns workflow
   outcomes into lessons and promoted instructions.
-- [AI-DLC portfolio example](examples/aidlc-portfolio/README.md): coordinate
-  parallel AI-DLC intents across repositories and isolated worktrees.
-- [Cross-zone robot transport](examples/robotics/cross-zone-transport/README.md):
-  coordinate simulated transport, measured custody handoffs, and independent checks.
-- [Hierarchical robot factory](examples/robotics/hierarchical-factory/README.md):
-  a supervisor and three team-manager agents run nine Open Duck Mini robots on a
-  simulated make, assemble, and ship line, and balance its bottleneck.
-- [Self-hosted decision model](examples/decision-model-host/README.md): run the open
-  JevK5-4B decision model locally or on AWS (CDK), behind a loopback-only `/v1/systemone` API.
 - [Tool restrictions](docs/tool-restrictions.md): roles, allowlists, and
   provider enforcement.
-- [Kubernetes deployment](examples/cao-clusters/kubernetes/eks/README.md): run a supervisor and worker fleet on
-  Amazon EKS, with shared workspace, per-pod state, and credential delivery.
 - [Updating CAO](docs/updating.md): update an installed uv tool.
 - [Remote CLI reference](docs/remote-cli.md): local registration, read-only checks,
   and consent-gated `connect` (writes SSH config, pins a host key, runs SSM Run Command).
 - [Remote CAO](docs/remote.md): run CAO on one always-on EC2 box and reach it from your laptop.
+
+### Examples
+
+[`examples/`](examples/README.md) has runnable examples in five groups, from
+small to large:
+
+- [Basics](examples/basics/README.md): one idea each, such as delegation,
+  cross-provider teams, tool limits, skills, workflows, and schedules. Start
+  with [`assign/`](examples/basics/assign/README.md).
+- [Integrations](examples/integrations/README.md): CAO with AWS, MCP servers,
+  outside services, and plugins.
+- [UI](examples/ui/README.md): AG-UI clients, MCP Apps, and the Herdr window.
+- [Deploy](examples/deploy/README.md): EC2, Kubernetes (EKS), a multi-node
+  fleet, and a self-hosted decision model.
+- [Showcases](examples/showcases/README.md): AI-DLC portfolios, robot
+  factories, PR health, and the super agent.
 
 ### Configure and integrate
 
@@ -165,6 +170,8 @@ provider override while keeping the same sequence.
   and launches, and their limits.
 - [Ephemeral agents setup runbook](docs/ephemeral-agents-agent-setup.md): step-by-step setup of
   ephemeral agents and a decider, written for an agent to follow.
+- [Setup guides](docs/setup/README.md): the index of setup runbooks an agent can follow, with
+  the planned ones, the template for new ones and the steps they share.
 - [Agent profiles](docs/agent-profile.md): profile schema, discovery, provider
   selection, and overrides.
 - [HTTP API and PTY WebSocket](docs/api.md): route-family overview and terminal
@@ -195,12 +202,18 @@ provider override while keeping the same sequence.
 
 ### Contribute
 
+- [Contributor quick start](https://github.com/awslabs/cli-agent-orchestrator/blob/main/CONTRIBUTING.md#quick-start-for-new-contributors)
+- [Good first issues](https://github.com/awslabs/cli-agent-orchestrator/issues?q=is%3Aissue%20is%3Aopen%20label%3A%22good%20first%20issue%22)
+- [Discussions](https://github.com/awslabs/cli-agent-orchestrator/discussions)
+- [Issue chooser for bug reports and feature requests](https://github.com/awslabs/cli-agent-orchestrator/issues/new/choose)
 - [Codebase guide](CODEBASE.md): runtime surfaces, package ownership, and data
   flow.
 - [Development guide](DEVELOPMENT.md): local setup, testing, and verification.
 - [Release guide](docs/RELEASING.md): maintainer release process.
 
 ## Contributing
+
+Start with the [contributor quick start](https://github.com/awslabs/cli-agent-orchestrator/blob/main/CONTRIBUTING.md#quick-start-for-new-contributors).
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) and [DEVELOPMENT.md](DEVELOPMENT.md)
 before submitting changes. Documentation changes must also follow the

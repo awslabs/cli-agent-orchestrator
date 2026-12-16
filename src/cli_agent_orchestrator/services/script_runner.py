@@ -37,7 +37,7 @@ import sqlite3
 import sys
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple, cast
+from typing import Any, Callable, Dict, List, Mapping, Optional, Set, Tuple, cast
 
 from cli_agent_orchestrator.backends.base import TerminalCleanupOutcome
 from cli_agent_orchestrator.backends.registry import get_backend
@@ -91,6 +91,7 @@ _TERMINAL_STEP_STATES = {"completed", "failed", "skipped", "completed_unvalidate
 # How often ``_wait_for_exit`` checks ``returncode`` while ``wait()`` is still
 # blocked on the pipes.
 _EXIT_POLL_INTERVAL = 0.1
+_cancels_in_progress: Set[str] = set()
 
 
 class ScriptLintError(Exception):
@@ -1247,6 +1248,9 @@ async def _finalize(
     failure/timeout/cancel NEVER raises — it returns a FAILED/CANCELLED result.
     """
     record.state = state
+    from cli_agent_orchestrator.services import frozen_run_memory
+
+    frozen_run_memory.clear_admission(record.run_id)
     record.current_step_id = None
     record.finished_at = _now()
     await asyncio.to_thread(_journal_run_state, record, _sanitise_error(error), kind)
@@ -1528,6 +1532,10 @@ async def run_script_workflow(
         )
     except approval_gate.PlanIdentityUnavailableError as exc:
         capture_error = exc
+    from cli_agent_orchestrator.services import frozen_run_memory
+
+    admitted_memory = await asyncio.to_thread(frozen_run_memory.resolve_at_admission, root)
+    memory_digest = frozen_run_memory.digest(admitted_memory)
     manifest_json = frozen.manifest_json
     approval_gate.ensure_plan_approved(
         tier="script",
@@ -1569,6 +1577,7 @@ async def run_script_workflow(
         working_directory=root,
         launch_guard=guard,
     )
+    inserted = False
     try:
         await asyncio.to_thread(
             workflow_journal.insert_run,
@@ -1590,7 +1599,9 @@ async def run_script_workflow(
             # it; reusing it rather than rebuilding is what makes checked-equals-stored true.
             manifest_json,
             **({"caller_id": caller_id} if caller_id else {}),
+            memory_digest=memory_digest,
         )
+        inserted = True
     except sqlite3.IntegrityError:
         # Remove only our publication; a replacement belongs to the winner.
         # Never finalize or write through the winning run's journal row.
@@ -1616,6 +1627,9 @@ async def run_script_workflow(
             run_id,
             type(e).__name__,
         )
+
+    if inserted:
+        frozen_run_memory.hold_admission(run_id, admitted_memory)
 
     if record.cancelled:
         # A cancel before the INSERT could not persist its generation yet. Honour
@@ -1739,6 +1753,10 @@ async def resume_script_run(
         raise ResumeNotAllowedError(
             f"run '{run_id}' is currently executing; cannot resume a live run"
         )
+
+    admitted_record = run_registry.get(run_id)
+    admitted_generation = getattr(admitted_record, "generation", None)
+    admitted_cancelled = getattr(admitted_record, "cancelled", False)
 
     # Mark the drive live IMMEDIATELY after Gate 2 passes — before the generation
     # bump or any other await — so a second concurrent resume for the SAME run_id
@@ -1881,18 +1899,52 @@ async def resume_script_run(
             caller_id=bound_caller(row.caller_id, caller_id),
         )
 
+        def check_admission() -> None:
+            current_record = run_registry.get(run_id)
+            current_row = workflow_journal.get_run(run_id)
+            if (
+                current_record is not admitted_record
+                or run_id in _cancels_in_progress
+                or (
+                    admitted_record is not None
+                    and (
+                        getattr(admitted_record, "generation", None) != admitted_generation
+                        or (getattr(admitted_record, "cancelled", False) and not admitted_cancelled)
+                    )
+                )
+                or current_row is None
+                or (
+                    current_row.state == RunState.CANCELLED.value and row.state != current_row.state
+                )
+                or current_row.generation not in (row.generation, _bump(row.generation))
+            ):
+                raise ResumeNotAllowedError(
+                    f"run '{run_id}' was cancelled or superseded during resume"
+                )
+
         # --- Execution: bump + PERSIST generation BEFORE spawn (INV-6, load-bearing) ---
+        check_admission()
         record.generation = _bump(row.generation)
         # NOT best-effort: an unpersisted bump would let an orphan's old-generation
         # calls through (U3's update_run_generation raises on failure by design).
         await asyncio.to_thread(update_run_generation, run_id, record.generation)
+        try:
+            check_admission()
+        except ResumeNotAllowedError:
+            if admitted_record is None and row.state != RunState.CANCELLED.value:
+                try:
+                    workflow_journal.restore_generation_if_cancelled(
+                        run_id, row.generation, record.generation
+                    )
+                except Exception as e:  # noqa: BLE001 — do not replace the refusal
+                    logger.warning("resume: generation restore for '%s' failed: %s", run_id, e)
+            raise
         run_registry[run_id] = record
 
         # Re-open the durable row to RUNNING (best-effort) so a status read reflects it.
+        # No await from the final admission check through registration until the child is forked.
         try:
-            await asyncio.to_thread(
-                workflow_journal.update_run_state, run_id, RunState.RUNNING.value, None
-            )
+            workflow_journal.update_run_state(run_id, RunState.RUNNING.value, None)
         except (
             Exception
         ) as e:  # noqa: BLE001 — journal reopen write is best-effort; live floor serves (INV-4)
@@ -1925,8 +1977,8 @@ async def resume_script_run(
         # live for one more resume, which is a strictly smaller fault than losing the run's
         # result — and the revoke is a compare-and-set, so retrying it later is safe.
         #
-        # CALLED DIRECTLY, NOT THROUGH ``asyncio.to_thread``, unlike every other journal call
-        # on this path — and the reason is stated as the DEFENSIVE choice it is, not as a bug
+        # CALLED DIRECTLY, NOT THROUGH ``asyncio.to_thread`` — and the reason is stated
+        # as the DEFENSIVE choice it is, not as a bug
         # fix, because the difference was measured and is not observable today. An ``await``
         # inside a ``finally`` completes only if cancellation is not re-delivered at that
         # suspension point; that depends on the interpreter version and on whether the task is
@@ -2029,45 +2081,48 @@ async def cancel_script_run(record: ScriptRunRecord) -> None:
         logger.info("cancel: run '%s' already cancelling — no-op", record.run_id)
         return
     record.cancelled = True
-
-    # 1. Bump generation on cancel too (DR-11) — fence a reparented straggler.
-    record.generation = _bump(record.generation)
+    _cancels_in_progress.add(record.run_id)
     try:
-        await asyncio.to_thread(update_run_generation, record.run_id, record.generation)
-    except (
-        Exception
-    ) as e:  # noqa: BLE001 — cancel must never raise into the caller (INV-4); fence degraded only
-        logger.warning(
-            "cancel: generation bump persist for run '%s' failed (fence degraded): %s",
-            record.run_id,
-            e,
-        )
-
-    # 2. SIGNAL FIRST: escalate the subprocess so it emits no new run-step calls.
-    if record.process is not None:
+        # 1. Bump generation on cancel too (DR-11) — fence a reparented straggler.
+        record.generation = _bump(record.generation)
         try:
-            await _terminate(record.process, WORKFLOW_SCRIPT_TERM_GRACE)
-        except Exception as e:  # noqa: BLE001 — cancel must never raise into the caller (INV-4)
-            logger.warning("cancel: _terminate for run '%s' failed: %s", record.run_id, e)
+            await asyncio.to_thread(update_run_generation, record.run_id, record.generation)
+        except (
+            Exception
+        ) as e:  # noqa: BLE001 — cancel must never raise into the caller (INV-4); fence degraded only
+            logger.warning(
+                "cancel: generation bump persist for run '%s' failed (fence degraded): %s",
+                record.run_id,
+                e,
+            )
 
-    # 3. THEN sweep in-flight terminals (best-effort, self-guarding).
-    await _reconcile_orphans(record.run_id)
+        # 2. SIGNAL FIRST: escalate the subprocess so it emits no new run-step calls.
+        if record.process is not None:
+            try:
+                await _terminate(record.process, WORKFLOW_SCRIPT_TERM_GRACE)
+            except Exception as e:  # noqa: BLE001 — cancel must never raise into the caller (INV-4)
+                logger.warning("cancel: _terminate for run '%s' failed: %s", record.run_id, e)
 
-    # 4. THEN journal CANCELLED (retained -> resumable for scripts, BR-18).
-    record.state = RunState.CANCELLED
-    record.finished_at = _now()
-    try:
-        await asyncio.to_thread(
-            workflow_journal.update_run_state,
-            record.run_id,
-            RunState.CANCELLED.value,
-            record.finished_at,
-        )
-    except (
-        Exception
-    ) as e:  # noqa: BLE001 — journal write is best-effort; cancel never raises (INV-4)
-        logger.warning(
-            "cancel: journal CANCELLED write for run '%s' failed (resumability degraded): %s",
-            record.run_id,
-            e,
-        )
+        # 3. THEN sweep in-flight terminals (best-effort, self-guarding).
+        await _reconcile_orphans(record.run_id)
+
+        # 4. THEN journal CANCELLED (retained -> resumable for scripts, BR-18).
+        record.state = RunState.CANCELLED
+        record.finished_at = _now()
+        try:
+            await asyncio.to_thread(
+                workflow_journal.update_run_state,
+                record.run_id,
+                RunState.CANCELLED.value,
+                record.finished_at,
+            )
+        except (
+            Exception
+        ) as e:  # noqa: BLE001 — journal write is best-effort; cancel never raises (INV-4)
+            logger.warning(
+                "cancel: journal CANCELLED write for run '%s' failed (resumability degraded): %s",
+                record.run_id,
+                e,
+            )
+    finally:
+        _cancels_in_progress.discard(record.run_id)

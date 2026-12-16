@@ -15,8 +15,8 @@ Flow:
 Requires:
 - Running CAO server
 - Agent profiles installed:
-    cao install examples/cross-provider/data_analyst_claude_code.md
-    cao install examples/cross-provider/data_analyst_kiro_cli.md
+    cao install examples/basics/cross-provider/data_analyst_claude_code.md
+    cao install examples/basics/cross-provider/data_analyst_kiro_cli.md
 - Authenticated CLI tools for each provider used in the test
 - tmux
 

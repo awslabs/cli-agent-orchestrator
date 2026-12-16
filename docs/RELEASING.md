@@ -229,7 +229,7 @@ then delete the tag and its GitHub Release and re-create both on that merge comm
 
 **Release, or `verify-release-version`, fails ("trace missing or stale"):**
 The published CAO Dojo AG-UI trace
-(`examples/ag-ui/cao-dojo/trace/cao-dojo-trace.ndjson`) is missing, or was recorded
+(`examples/ui/ag-ui/cao-dojo/trace/cao-dojo-trace.ndjson`) is missing, or was recorded
 against an older committed shape file. PRs only warn about this, because re-recording
 needs a logged-in Claude Code. **Release** runs the same check before it tags, so in
 the usual case nothing was tagged: someone with Claude Code runs `make record-agui-trace`

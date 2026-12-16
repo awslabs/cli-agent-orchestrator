@@ -126,6 +126,8 @@ class TestSkillFlag:
         result = CliRunner().invoke(cli, ["--skill"])
         assert result.exit_code == 0
         assert result.output == AGENT_GUIDE
+        assert "cao setup list" in result.output
+        assert "cao setup show" in result.output
 
     def test_skill_imports_no_app_modules_and_creates_no_files(self, tmp_path):
         proc, heavy = _probe(["--skill"], tmp_path)
