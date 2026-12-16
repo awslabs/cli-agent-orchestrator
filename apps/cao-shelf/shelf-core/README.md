@@ -1,29 +1,150 @@
 # CAO Shelf core
 
-The shelf rules in one Python package, `cao_shelf`, shared by every host of the CAO Shelf. A host
-adds only its page and the HTTP routes it serves; it does not copy this package.
+CLI Agent Orchestrator (CAO) runs coding-agent CLIs in terminals and lets them hand work to
+each other. The CAO Shelf is a page that shows every CAO session on one screen. It has controls
+to ask a conductor, answer a waiting terminal, start a session and stop a session.
 
-| Host | How it uses `cao_shelf` |
-|------|-------------------------|
-| [Kiro Crew](../kiro-crew/README.md) | `install.sh` copies `cao_shelf/` into the installed App's `backend/`; run from the repository, `backend/server.py` imports it from here |
-| [Hermes](../hermes/README.md) | `dashboard/plugin_api.py` imports it from here |
+This folder holds the shared Python package `cao_shelf`. Every host of the CAO Shelf imports
+it. A host adds only its own page and the HTTP routes it serves. It does not copy this
+package into the repository.
 
-Version: `cao_shelf.__version__` (in [`cao_shelf/__init__.py`](cao_shelf/__init__.py)). The Kiro
-Crew App's `app.json` and `package.json` carry the same version, and its manifest test checks that.
+## How hosts use it
+
+| Host | How it imports `cao_shelf` |
+|------|---------------------------|
+| [Kiro Crew](../kiro-crew/README.md) | `install.sh` copies `cao_shelf/` into the installed App's `backend/`. When you run from the repository, `backend/server.py` imports it from this folder. |
+| [Hermes](../hermes/README.md) | `dashboard/plugin_api.py` imports it from this folder. |
+
+## Version
+
+`cao_shelf.__version__` in [`cao_shelf/__init__.py`](cao_shelf/__init__.py).
+The Kiro Crew App's `app.json` and `package.json` carry the same version. The manifest test
+checks that they match.
+
+## Architecture
+
+The package has three layers. They are a read-only CAO client, a cache that the poller fills,
+and a steering module that is the only writer to CAO.
+
+```
+ Host HTTP routes (Kiro Crew: http.py + auth.py; Hermes: plugin_api.py + the Hermes auth_middleware)
+       │
+       ├── reads ──► Poller cache (poller.py)
+       │                  │
+       │                  └── GET only ──► CAO REST API (cao.py, loopback)
+       │
+       └── writes ──► Steering (actions.py)
+                          │
+                          └── GET then POST/DELETE ──► CAO REST API
+```
+
+Each host supplies its own authentication. The Kiro Crew host requires the gateway's
+proxy signature on every request except `GET /health`; the Hermes host relies on the
+Hermes server's `auth_middleware`. The check runs before the route. The request body
+must be at most 64 KiB.
+
+The package uses only the Python standard library (3.11 or newer). Nothing in it needs installing.
+
+## Modules
+
+| Module | Purpose |
+|--------|---------|
+| `cao_shelf/tiering.py` | Pure functions: tiers, roles, orphans, counts, ordering and change signature. No I/O. |
+| `cao_shelf/history.py` | Pure functions: closed helpers rebuilt from inbox rows, ledger merge. No I/O. |
+| `cao_shelf/cao.py` | Read-only CAO client. Loopback only, no redirects, 4 MiB cap, timeouts. |
+| `cao_shelf/poller.py` | Poller thread, cadence classes, caches and revisions. Reads only. |
+| `cao_shelf/actions.py` | The only module that writes to CAO: ask, answer, start, stop plan and execute. |
+| `cao_shelf/relays.py` | Remote-control relays: chat on `cao-remote-control` agent drives one CAO session. |
+| `cao_shelf/http.py` | HTTP layer: `ThreadingHTTPServer` on loopback, the routes of the API contract, logging. |
+| `cao_shelf/auth.py` | Proxy-signature verification: v1 and v2 (with a nonce cache). Both are required. |
+| `cao_shelf/config.py` | Settings in `data/config.json` (mode 0600) and the atomic file writer. |
+| `cao_shelf/ledger.py` | On-disk ledger of closed helpers in `data/ledger.json` (mode 0600). The header holds the CAO address; a ledger of another address is renamed aside. Ids, counts and times only. |
+| `cao_shelf/prompts.py` | Prompt tail cleaning and the recognised yes/no shapes (`mock_cli` provider only). |
+| `cao_shelf/text.py` | Removes bidi, zero-width and C1 control characters. |
+| `cao_shelf/gateway.py` | Calls to the Kiro Crew gateway for relay chats. Loopback only. |
+| `cao_shelf/validation.py` | Closed-schema validator for request bodies. Unknown fields are rejected. |
+| `cao_shelf/errors.py` | Error envelope and the codes the API contract allows. |
+
+## Files
 
 | Path | Contents |
 |------|----------|
-| `cao_shelf/` | The package: CAO client, poller, tiers, actions (ask, answer, start, stop), relays, the HTTP layer |
-| [api-contract.md](api-contract.md), [schemas/](schemas/) | The contract between the backend and every page; the Kiro Crew page generates its types from the schemas |
+| `cao_shelf/` | The package (see the module table above) |
+| [api-contract.md](api-contract.md), [schemas/](schemas/) | The contract between the backend and every page. The Kiro Crew page generates its TypeScript types from the schemas. |
 | [fixtures/](fixtures/README.md) | Invented CAO data and the expected shelf output, made by `fixtures/_gen/make_fixtures.py` |
-| `scripts/check_fixtures.py` | The committed fixtures equal the generator output and validate against `schemas/` |
-| `tests/` | The package's tests; `cao_shelf_support.py` is shared with the Kiro Crew App's tests |
-| [README-dev.md](README-dev.md) | Notes for working on the package |
+| `scripts/check_fixtures.py` | Checks that the committed fixtures equal the generator output and validate against `schemas/` |
+| `tests/` | The package's tests. `cao_shelf_support.py` is shared with the Kiro Crew App's tests. |
 
-Run the checks from this folder (`make help` lists the targets):
+## Develop and test
+
+### Run the backend by hand
+
+Kiro Crew starts the backend as `python backend/server.py` in the installed App and sets the
+environment. From the repository, run the Kiro Crew entry point. It imports the package from
+this folder:
 
 ```bash
-make check PY=../../../.venv/bin/python   # ruff, black, isort, mypy --strict, tests with the 91% floor, fixtures
+PORT=9993 KIROCREW_PROXY_SECRET=dev-secret CAO_SHELF_DATA_DIR=<scratch>/data \
+  python3 ../kiro-crew/backend/server.py
 ```
 
-CI runs the same checks in the "CAO Shelf apps" job, and runs the tests again on Python 3.11.
+| Variable | Set by | Meaning |
+|---|---|---|
+| `PORT` | Kiro Crew (or `--port N`) | Port to listen on. Always bound to `127.0.0.1`; any other address is refused. |
+| `KIROCREW_PROXY_SECRET` | Kiro Crew | Key for the proxy signature. Empty means every route except `/health` answers 401. |
+| `CAO_SHELF_DATA_DIR` | Tests and the dev harness only | Where `config.json` and `ledger.json` live. Ignored when `KIROCREW_SPAWNED` is set; the default is `<app>/data`. |
+| `CAO_SHELF_CAO_URL` | Tests and the dev harness only | Overrides `cao_url`. Ignored when `KIROCREW_SPAWNED` is set. Must be `http://127.0.0.1:<port>`, `localhost` or `[::1]`. |
+
+Health route: `GET /health` returns `{"status":"ok"}`, needs no signature and never calls CAO.
+Every other route needs the gateway's signature headers. To call the backend by hand, build
+them with `cao_shelf.auth.signed_headers(secret, method, raw_target, body)`. The signed
+target is the exact request-line target, query included.
+
+SIGTERM and SIGINT shut it down cleanly (exit code 0). `--port` is the only argument.
+
+### Run the checks
+
+From this folder, `make check` runs all checks with the coverage floor (`make help` lists
+the targets). The tests alone run with:
+
+```bash
+uv run --project ../../.. python -m pytest tests -q
+```
+
+`uv run` supplies pytest, pytest-cov, jsonschema, ruff, black, isort and mypy.
+
+CI runs the same checks in the **CAO Shelf apps** job, and runs the tests again on
+Python 3.11.
+
+From the repository root:
+
+```bash
+uv run python -m pytest apps/cao-shelf/shelf-core/tests -q
+uv run ruff check apps/cao-shelf/shelf-core
+uv run black --check -l 100 apps/cao-shelf/shelf-core/cao_shelf apps/cao-shelf/shelf-core/tests apps/cao-shelf/shelf-core/scripts
+uv run isort --check-only --profile black -l 100 apps/cao-shelf/shelf-core/cao_shelf apps/cao-shelf/shelf-core/tests apps/cao-shelf/shelf-core/scripts
+uv run mypy --strict --config-file mypy.ini apps/cao-shelf/shelf-core/cao_shelf
+```
+
+Test servers use loopback ports 9991 to 9995 and pick the first free one. Tests that need no
+socket use an in-process fake CAO (`tests/cao_shelf_support.py`).
+
+### Behaviour worth knowing
+
+* `revision` ignores the clock. `generated_at`, `snapshot_age_seconds` and every
+  `idle_seconds` are left out of the change signature. Tier, `warm` and `poll_class` carry
+  the thresholds the clock can cross, so a quiet fleet keeps its revision and gets the stub.
+  The page computes ages from `last_active` itself.
+* A history request (drawer or "All history") re-reads an inbox whose cache is older than 15 s
+  (`HISTORY_OPEN_MAX_AGE`). The background poller still re-reads at most once per 5 minutes
+  and only when the conductor's `last_active` moved. "All history" reads at most 4 sessions
+  per call and none after 8 s of CAO time, oldest cache first. A failed read leaves that
+  session's cache as it was and the answer marked incomplete.
+* A failed Start returns `cao_error` with `detail.cao_status` and a fixed message. CAO's text
+  is never copied.
+* `GET /health` of CAO is read at start, after an outage and every 5 minutes (not every
+  minute): the design budget of about 2.75 requests per tick leaves no room for it.
+* Closed-helper history is read four sessions per tick. `history_total` stays `null` until
+  every session was read once.
+* `GET /api/status` reports `cao_error` as the error code string or `null`.
+* The ledger also keeps `last_status` for each helper (a status word, never text).

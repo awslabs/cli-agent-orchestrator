@@ -203,7 +203,7 @@ def check_risk_acknowledged(req: Mapping[str, Any]) -> None:
         raise ShelfError(
             "risk_not_acknowledged",
             "a relay chat is made only after the owner accepts its stated risk "
-            "(acknowledge_risk: true; README, Remote control)",
+            "(acknowledge_risk: true; CAO Shelf documentation, Remote control)",
         )
 
 

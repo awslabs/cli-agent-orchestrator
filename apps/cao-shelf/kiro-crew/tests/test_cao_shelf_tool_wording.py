@@ -13,6 +13,7 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
+EXAMPLE_README_REL = "../../../examples/ui/apps/cao-shelf/kiro-crew/README.md"
 FILES = (
     "ui/src/chat.ts",
     "ui/src/components/RelayControls.tsx",
@@ -20,6 +21,7 @@ FILES = (
     "../shelf-core/api-contract.md",
     "README.md",
     "ui/bundle/index.mjs",
+    EXAMPLE_README_REL,
 )
 # a phrase naming the four tools must be followed by "wait" within this many characters, after an
 # optional parenthetical that lists the four names
@@ -53,7 +55,7 @@ def test_the_tripwire_catches_a_copy_without_wait() -> None:
     assert _misses("the four ops tools and `wait` never ask") == []
 
 
-@pytest.mark.parametrize("rel", ("README.md", "../shelf-core/api-contract.md"))
+@pytest.mark.parametrize("rel", (EXAMPLE_README_REL, "../shelf-core/api-contract.md"))
 def test_the_pending_request_advice_counts_five_tools(rel: str) -> None:
     text = _text(rel)
     assert "one of the four." not in text

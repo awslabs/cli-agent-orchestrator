@@ -24,10 +24,14 @@ EXAMPLE_README = (
 ).read_text(encoding="utf-8")
 
 
-def section(title: str, readme: str = README) -> str:
+def section(title: str, readme: str = EXAMPLE_README) -> str:
     match = re.search(rf"^## {re.escape(title)}\n(.*?)(?=^## )", readme, flags=re.S | re.M)
     assert match, title
     return " ".join(match.group(1).split())  # prose wraps: compare with spaces collapsed
+
+
+def test_the_app_readme_links_to_the_example_readme() -> None:
+    assert "examples/ui/apps/cao-shelf/kiro-crew/README.md" in README
 
 
 def test_the_allow_rule_names_match_the_manifest_server_name() -> None:
@@ -51,7 +55,7 @@ def test_every_new_route_is_listed() -> None:
         "POST /api/relays/{id}/end",
         "POST /api/relays/{id}/takeover",
     ):
-        assert f"`{route}`" in README, route
+        assert f"`{route}`" in EXAMPLE_README, route
 
 
 def test_the_remote_control_section_says_what_holds_and_what_does_not() -> None:
@@ -73,7 +77,7 @@ def test_the_remote_control_section_says_what_holds_and_what_does_not() -> None:
 
 def test_the_secret_promise_is_amended() -> None:
     never = section("What it never does")
-    assert "No secrets stored or shipped" not in README
+    assert "No secrets stored or shipped" not in EXAMPLE_README
     assert "App secret" in never and "never stores or logs" in never
     assert "Claude settings" in never
 
@@ -87,8 +91,7 @@ def test_privacy_how_it_talks_and_limits_mention_the_relay() -> None:
 
 
 def test_verified_behaviour_records_the_rig_journeys_and_what_stays_unverified() -> None:
-    assert "README.md#verified-behaviour-and-limits" in section("Verified behaviour and limits")
-    verified = section("Verified behaviour and limits", EXAMPLE_README)
+    verified = section("Verified behaviour and limits")
     for phrase in (
         "test_j9_remote_control.py",
         "exactly the four",
@@ -104,14 +107,14 @@ def test_verified_behaviour_records_the_rig_journeys_and_what_stays_unverified()
     ):
         assert phrase in verified, phrase
     # the 7.1 placeholder for the measured count is gone
-    assert "once\n  the rig journey has run" not in README
+    assert "once\n  the rig journey has run" not in EXAMPLE_README
     assert "113 status checks" in section("Remote control")
 
 
 def test_the_readme_states_the_relay_risk_word_for_word() -> None:
     from cao_shelf import relays
 
-    text = README
+    text = EXAMPLE_README
     assert "### What the chat can reach (read this first)" in text
     assert "> " + relays.RISK in text
     for paragraph in relays.RISK_DETAIL:
@@ -125,9 +128,9 @@ def test_the_readme_states_the_relay_risk_word_for_word() -> None:
 def test_the_readme_says_what_the_session_approval_grant_allows_and_how_the_app_uses_it() -> None:
     assert (
         "approve tool requests in, send messages to, and\nset the approval mode of **any** of your local Kiro Crew chats"
-        in README
+        in EXAMPLE_README
     )
-    assert "uses it only for that: setting `normal` mode on its own relay chats" in README
-    assert "also set\n`sandbox.autoAllowBashIfSandboxed: false` explicitly" in README
-    assert "the default is false" not in README
-    assert "can keep running after End relay or\n  Take over" in README
+    assert "uses it only for that: setting `normal` mode on its own relay chats" in EXAMPLE_README
+    assert "also set\n`sandbox.autoAllowBashIfSandboxed: false` explicitly" in EXAMPLE_README
+    assert "the default is false" not in EXAMPLE_README
+    assert "can keep running after End relay or\n  Take over" in EXAMPLE_README
