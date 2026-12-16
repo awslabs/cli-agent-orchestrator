@@ -65,11 +65,15 @@ CAO_CI_TIMEOUT=60 ./examples/basics/headless-ci/run.sh "Quick task"
 
 ## Use in GitHub Actions
 
-On an Ubuntu runner, install CAO and the provider CLI on `PATH` before these
-steps. The shipped profile defaults to Kiro CLI and needs `kiro-cli`
-configured for non-interactive authentication. To use a different provider,
-set `provider:` in `ci_developer.md` before running `cao install`. See the
-[provider setup guide](../../../docs/setup/providers.md).
+On an Ubuntu runner, put CAO, the provider CLI, `uv` (which provides `uvx`),
+and `git` on `PATH` before these steps. The shipped profile defaults to Kiro CLI.
+For non-interactive authentication, pass the `KIRO_API_KEY` repository secret
+as `KIRO_API_KEY` in the step's `env`. See [Kiro API key setup](../../../.github/pr-review/README.md#1-add-the-secret-of-the-engine).
+To use a different provider, set `provider:` in `ci_developer.md` before running
+`cao install`. See the [provider setup guide](../../../docs/setup/providers.md).
+
+For a custom probe host outside the default allowlist, add the host to
+`CAO_ALLOWED_HOSTS` in the step's `env`.
 
 ```yaml
 - name: Install tmux
@@ -84,8 +88,12 @@ set `provider:` in `ci_developer.md` before running `cao install`. See the
     CAO_CI_TIMEOUT: 300
   run: |
     cao-server &
+    health_host="${CAO_API_HOST:-127.0.0.1}"
+    if [ "$health_host" = 0.0.0.0 ]; then
+      health_host=127.0.0.1
+    fi
     for attempt in {1..30}; do
-      if curl --fail --silent --max-time 1 "http://127.0.0.1:${CAO_API_PORT:-9889}/health" >/dev/null; then
+      if curl --fail --silent --max-time 1 "http://${health_host}:${CAO_API_PORT:-9889}/health" >/dev/null; then
         break
       fi
       if [ "$attempt" -eq 30 ]; then
