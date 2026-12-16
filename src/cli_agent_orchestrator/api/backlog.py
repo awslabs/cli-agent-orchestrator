@@ -13,6 +13,7 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse
 from pydantic import TypeAdapter, ValidationError
+from starlette.routing import Mount
 
 from cli_agent_orchestrator.security import auth
 from cli_agent_orchestrator.services.backlog.models import (
@@ -294,6 +295,16 @@ async def serve(mode: str, app: FastAPI, database: Path) -> AsyncIterator[None]:
     before = tuple(app.router.routes)
     app.include_router(_router(loop))
     added = tuple(app.router.routes[len(before) :])
+    # A wheel's root static mount matches every path. Keep feature routes ahead of it.
+    mount = next(
+        (
+            index
+            for index, route in enumerate(before)
+            if isinstance(route, Mount) and route.path in ("", "/")
+        ),
+        len(before),
+    )
+    app.router.routes[mount:] = [*added, *before[mount:]]
     app.openapi_schema = None
     job = asyncio.create_task(loop.run()) if loop is not None else None
     try:

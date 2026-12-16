@@ -3,12 +3,15 @@
 import json
 import sqlite3
 import time
+from contextlib import asynccontextmanager
 from uuid import UUID, uuid4
 
 import click
 import pytest
 from click.testing import CliRunner
+from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from starlette.staticfiles import StaticFiles
 
 from cli_agent_orchestrator import constants
 from cli_agent_orchestrator.api import main
@@ -728,3 +731,106 @@ def test_park_on_a_final_item_is_rejected(isolated, tmp_path, final):
         refresh(api)
         assert status(api, park)["reason"] == "item_final"
         assert show(api, "one")["state"] == final
+
+
+def test_routes_precede_packaged_ui_mount(isolated, tmp_path):
+    from cli_agent_orchestrator.api.backlog import serve
+    from cli_agent_orchestrator.services.backlog import migration
+
+    database, _ = isolated
+    migration.migrate(database)
+    web_ui = tmp_path / "web_ui"
+    web_ui.mkdir()
+    (web_ui / "index.html").write_text("packaged web UI")
+
+    @asynccontextmanager
+    async def lifespan(app):
+        async with serve("effective", app, database):
+            yield
+
+    app = FastAPI(lifespan=lifespan)
+    app.mount("/", StaticFiles(directory=web_ui, html=True), name="web")
+    with TestClient(app, base_url="http://localhost", client=("127.0.0.1", 12345)) as api:
+        assert api.get("/").text == "packaged web UI"
+        assert api.get("/backlog/status").json()["mode"] == "effective"
+        register(api, tmp_path)
+    assert TestClient(app, base_url="http://localhost").get("/backlog/status").status_code == 404
+
+
+def test_local_operator_requires_local_host_and_accepts_ipv6_loopback(isolated, tmp_path):
+    from cli_agent_orchestrator.api.backlog import serve
+    from cli_agent_orchestrator.services.backlog import migration
+
+    database, _ = isolated
+    migration.migrate(database)
+
+    @asynccontextmanager
+    async def lifespan(app):
+        async with serve("effective", app, database):
+            yield
+
+    # Exercise the backlog's own check independently of the main app's TrustedHost middleware.
+    app = FastAPI(lifespan=lifespan)
+    with TestClient(app, base_url="http://[::1]", client=("::1", 12345)) as api:
+        refused = api.post(
+            "/backlog/workplaces",
+            headers={"Host": "example.invalid"},
+            json={"slug": "demo", "root": str(tmp_path)},
+        )
+        assert refused.status_code == 403
+        register(api, tmp_path)
+
+
+@pytest.mark.parametrize(
+    "intent",
+    [
+        {"kind": "approve", "key": "one"},
+        {"kind": "approve", "group": "first"},
+        {
+            "kind": "observe_source",
+            "source_key": "feed",
+            "source_generation": 1,
+            "source_health": "healthy",
+        },
+        {"kind": "add", "key": "one", "title": "Item one", "source_key": "feed"},
+        {"kind": "propose", "key": "one", "title": "Item one", "source_key": "feed"},
+    ],
+)
+def test_idp_cannot_submit_operator_only_intent(isolated, tmp_path, monkeypatch, intent):
+    from cli_agent_orchestrator.security import auth
+
+    database, settings = isolated
+    configure(settings)
+    with client() as api:
+        register(api, tmp_path)
+        monkeypatch.setenv("CAO_AUTH_JWKS_URI", "http://test.invalid/jwks")
+        monkeypatch.setenv("CAO_AUTH_ISSUER", "https://issuer.invalid")
+        monkeypatch.setattr(
+            auth,
+            "verified_claims",
+            lambda bearer: {"iss": "https://issuer.invalid", "sub": "writer", "scope": "cao:write"},
+        )
+        result = api.post(
+            f"{WORKPLACE}/requests",
+            json=intent,
+            headers={"Authorization": "Bearer stub", "Idempotency-Key": "protected"},
+        )
+        assert result.status_code == 403, result.text
+    with closing_transaction(sqlite3.connect(database)) as connection:
+        assert connection.execute("SELECT COUNT(*) FROM backlog_requests").fetchone()[0] == 0
+
+
+def test_oversized_requests_are_rejected_before_append(isolated, tmp_path):
+    database, settings = isolated
+    configure(settings)
+    with client() as api:
+        register(api, tmp_path)
+        body = b'{"kind":"add","key":"one","title":"Item one"}'.ljust(32 * 1024 + 1, b" ")
+        response = api.post(
+            f"{WORKPLACE}/requests",
+            content=body,
+            headers={"Content-Type": "application/json", "Idempotency-Key": "oversized"},
+        )
+        assert response.status_code == 413
+    with closing_transaction(sqlite3.connect(database)) as connection:
+        assert connection.execute("SELECT COUNT(*) FROM backlog_requests").fetchone()[0] == 0
