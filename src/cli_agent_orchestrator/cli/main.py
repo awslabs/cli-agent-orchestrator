@@ -14,6 +14,7 @@ from pathlib import Path
 import click
 
 from cli_agent_orchestrator.cli.agent_guide import AGENT_GUIDE, FOOTER
+from cli_agent_orchestrator.utils.backlog_mode import configured_mode
 
 try:
     __version__ = version("cli-agent-orchestrator")
@@ -116,10 +117,7 @@ def _enabled(settings: dict, section: str) -> bool:
 
 
 def _backlog_mode() -> str:
-    settings = _cli_settings()
-    if not _enabled(settings, "backlog"):
-        return "off"
-    return "effective" if _enabled(settings, "tasks") else "diagnostic"
+    return configured_mode(_cli_settings())
 
 
 def _visible(name: str) -> bool:

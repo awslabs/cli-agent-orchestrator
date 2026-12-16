@@ -223,7 +223,7 @@ def _load() -> Dict[str, Any]:
 
 def get_backlog_mode() -> str:
     """Read the two activation flags as one server startup snapshot."""
-    from cli_agent_orchestrator.services.backlog import configured_mode
+    from cli_agent_orchestrator.utils.backlog_mode import configured_mode
 
     return configured_mode(_load())
 

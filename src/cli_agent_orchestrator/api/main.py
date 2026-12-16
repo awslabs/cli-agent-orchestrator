@@ -1962,10 +1962,10 @@ async def lifespan(app: FastAPI):
     backlog_mode = settings_service.get_backlog_mode()
     if backlog_mode == "effective":
         from cli_agent_orchestrator.constants import DATABASE_FILE
-        from cli_agent_orchestrator.services.backlog.migration import activate
+        from cli_agent_orchestrator.services.backlog.migration import migrate
 
         try:
-            activate(DATABASE_FILE, effective=True)
+            migrate(DATABASE_FILE)
         except sqlite3.Error:
             server_lock_handle.release()
             raise RuntimeError("backlog schema migration failed") from None

@@ -21,28 +21,15 @@ def store(tmp_path, monkeypatch):
     return database, engine
 
 
-@pytest.mark.parametrize("era", ["fresh", "main-era", "1675-era", "partly migrated", "re-enabled"])
-def test_migration_only_when_effective(tmp_path, era):
+def test_compatible_partial_schema_is_completed(tmp_path):
     from cli_agent_orchestrator.services.backlog import migration
 
-    database = tmp_path / "backlog.sqlite3"
+    database = tmp_path / "partial.sqlite3"
     with closing_transaction(sqlite3.connect(database)) as connection:
-        if era == "main-era":
-            connection.execute("CREATE TABLE terminals (id TEXT PRIMARY KEY)")
-        if era == "1675-era":
-            connection.execute("CREATE TABLE tasks (id TEXT PRIMARY KEY)")
-        if era == "re-enabled":
-            migration.migrate(database)
-        if era == "partly migrated":
-            connection.execute(migration.DDL[0])
-            connection.execute(migration.DDL[1])
-        before = connection.execute("SELECT name FROM sqlite_master ORDER BY name").fetchall()
-        migration.activate(database, effective=False)
-        assert (
-            connection.execute("SELECT name FROM sqlite_master ORDER BY name").fetchall() == before
-        )
-    migration.activate(database, effective=True)
-    migration.activate(database, effective=True)
+        connection.execute(migration.DDL[0])
+        connection.execute(migration.DDL[1])
+    migration.migrate(database)
+    migration.migrate(database)
     with closing_transaction(sqlite3.connect(database)) as connection:
         assert connection.execute(
             "SELECT name FROM sqlite_master WHERE name='backlog_projection'"
@@ -51,12 +38,6 @@ def test_migration_only_when_effective(tmp_path, era):
         assert "park_reason" in {
             row[1] for row in connection.execute("PRAGMA table_info(backlog_items)")
         }
-        assert (
-            connection.execute(
-                "SELECT name FROM sqlite_master WHERE name='backlog_leases'"
-            ).fetchone()
-            is None
-        )
 
 
 def test_migration_failure_rolls_back(tmp_path, monkeypatch):

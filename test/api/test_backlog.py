@@ -4,6 +4,7 @@ import json
 import sqlite3
 import time
 from contextlib import asynccontextmanager
+from pathlib import Path
 from uuid import UUID, uuid4
 
 import click
@@ -834,3 +835,65 @@ def test_oversized_requests_are_rejected_before_append(isolated, tmp_path):
         assert response.status_code == 413
     with closing_transaction(sqlite3.connect(database)) as connection:
         assert connection.execute("SELECT COUNT(*) FROM backlog_requests").fetchone()[0] == 0
+
+
+def _backlog_db_snapshot(database):
+    with closing_transaction(sqlite3.connect(database)) as connection:
+        schema = connection.execute("""SELECT type,name,sql FROM sqlite_master
+               WHERE name GLOB 'backlog_*' ORDER BY name""").fetchall()
+        rows = {
+            name: connection.execute(f'SELECT * FROM "{name}" ORDER BY rowid').fetchall()
+            for kind, name, _ in schema
+            if kind == "table"
+        }
+    return schema, rows
+
+
+@pytest.mark.parametrize("era", ["fresh", "main-era", "1675-era", "partly migrated", "re-enabled"])
+@pytest.mark.parametrize("requested", [False, True], ids=["off", "diagnostic"])
+def test_inert_backlog_across_real_server_startup(isolated, tmp_path, monkeypatch, era, requested):
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+
+    from cli_agent_orchestrator.clients import database as db_client
+    from cli_agent_orchestrator.services.backlog import migration
+
+    _, settings = isolated
+    database = tmp_path / "startup.sqlite3"
+    monkeypatch.setattr(constants, "DATABASE_FILE", database)
+    monkeypatch.setattr(event_store, "DATABASE_FILE", database)
+    engine = create_engine(f"sqlite:///{database}", connect_args={"check_same_thread": False})
+    monkeypatch.setattr(db_client, "engine", engine)
+    monkeypatch.setattr(db_client, "SessionLocal", sessionmaker(bind=engine))
+    fixtures = Path(__file__).resolve().parents[1] / "fixtures"
+    try:
+        with closing_transaction(sqlite3.connect(database)) as connection:
+            if era in {"main-era", "1675-era"}:
+                connection.executescript((fixtures / "backlog-main-era.sql").read_text())
+            if era == "1675-era":
+                connection.executescript((fixtures / "backlog-1675-era.sql").read_text())
+            if era == "partly migrated":
+                connection.execute(migration.DDL[0])
+                connection.execute(migration.DDL[1])
+        if era == "re-enabled":
+            configure(settings)
+            with client() as api:
+                register(api, tmp_path)
+                add(api, "saved")
+                refresh(api)
+                assert show(api, "saved")["state"] == "waiting"
+
+        before = _backlog_db_snapshot(database)
+        configure(settings, backlog=requested, tasks=False)
+        with client() as api:
+            assert api.get("/backlog/status").status_code == (200 if requested else 404)
+            assert api.post(f"{WORKPLACE}/refresh").status_code == 404
+            assert _backlog_db_snapshot(database) == before
+        assert _backlog_db_snapshot(database) == before
+        # Base DDL on this file proves the real lifespan initializer used the fixture.
+        with closing_transaction(sqlite3.connect(database)) as connection:
+            assert connection.execute(
+                "SELECT name FROM sqlite_master WHERE name='tasks'"
+            ).fetchone()
+    finally:
+        engine.dispose()

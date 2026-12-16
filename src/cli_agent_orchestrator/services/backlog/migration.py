@@ -144,8 +144,3 @@ def migrate(database: Path) -> None:
         row = connection.execute("SELECT version FROM backlog_schema WHERE id=1").fetchone()
         if row[0] != 1:
             raise sqlite3.DatabaseError("unsupported backlog schema version")
-
-
-def activate(database: Path, *, effective: bool) -> None:
-    if effective:
-        migrate(database)
