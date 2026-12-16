@@ -1,7 +1,7 @@
 ---
 feature: profiles
 title: Set up agent profiles and tool restrictions
-applies_to: cao profile find, show, validate; cao install, launch, config set and env set
+applies_to: cao profile find, show, validate; cao install, launch, config set, config get and env set
 user_steps: [5]
 consent_before: [3, 4, 5, 6, 7]
 touches: [installed provider profile, settings.json, CAO managed environment]
@@ -16,7 +16,7 @@ security model, read [Tool restrictions](../tool-restrictions.md) and
 about installing *ordinary* profiles, not creating ephemeral agents.
 
 **Why a runbook.** A local profile can shadow a built-in; `cao config set`
-stores misspelled keys without applying them; `--auto-approve` skips a question
+can store misspelled keys without applying them; `--auto-approve` skips a question
 but `--yolo` changes policy; and some providers only *suggest* tool limits.
 Installing a profile is not proof of hard enforcement.
 
@@ -45,7 +45,7 @@ report. A key's **name** can be checked safely. Ask one question at a time.
 1. Back up settings and pick a provider.
 2. Probe the commands and discover a profile.
 3. Select the profile policy; validate and install it per provider.
-4. Write a known settings key and check it with CAO's loader.
+4. Write a known settings key with `cao config set` and read back its resolved value.
 5. The user sets a key if an MCP server needs one.
 6. Launch and inspect the actual enforcement.
 7. Undo, if needed.
@@ -55,7 +55,7 @@ report. A key's **name** can be checked safely. Ask one question at a time.
 Follow [Back up `settings.json`](snippets.md#back-up-settingsjson) before any
 settings change; keep its output for step 7. Follow
 [Find the server's Python](snippets.md#find-the-servers-python) even for a
-scratch server; keep the resulting `CAO_PY` for steps 3–6.
+scratch server; keep the resulting `CAO_PY` for steps 3, 5 and 6.
 
 ```bash
 cao setup list
@@ -174,102 +174,34 @@ Do not describe Codex's ordinary-profile prompt as a hard boundary.
 
 ## 4. Write settings safely
 
-Only when the user wants settings changed and has approved the backup in
-step 1, pick a known key. This example retains the default tmux backend;
-if the user's backend is different, do not run the example unchanged:
+With the user's OK and the step 1 backup, use `cao config set` to change one
+known key. This example retains the default tmux backend. If the user's
+backend is different, do not run the example unchanged.
 
 ```bash
-cao config set terminal.backend tmux
-"$CAO_PY" - <<'EOF'
-from cli_agent_orchestrator.services.config_service import ConfigService
-from cli_agent_orchestrator.services.settings_service import _load_or_raise
-
-data = _load_or_raise()
-known = set(ConfigService.list_all())
-map_roots = {"agents.dirs", "agents.roles", "agent_dirs", "roles", "memory.vault", "memory.injection.budget_chars", "session_labels", "model_tiers", "decisions.deciders", "decisions.match.models"}
-
-def leaf_paths(value, prefix=""):
-    if prefix in map_roots:
-        return
-    if isinstance(value, dict):
-        if not value and prefix:
-            yield prefix
-        for key, child in value.items():
-            yield from leaf_paths(child, f"{prefix}.{key}" if prefix else key)
-    elif prefix:
-        yield prefix
-
-known.update(map_roots)
-known.update({
-    "kiro", "ephemeral", "ephemeral.provider_route", "decisions",
-    "decisions.points", "decisions.shadow", "decisions.match",
-})
-# Review settings_service.set_* writers and set_memory_setting's supported keys when extending this set.
-known.update({
-    "memory.enabled", "memory.explain_enabled", "memory.lifecycle.enabled",
-    "memory.injection.clear_on_empty", "memory.injection.v1_fixes",
-    "memory.injection.write_project_files", "memory.injection.mode",
-    "memory.injection.pinned_rules", "memory.injection.lessons",
-    "memory.ranking.default_sort", "memory.non_accessing_inspection",
-    "memory.parser.lenient", "memory.relationships.content_links",
-    "memory.supersede.auto", "memory.flush_threshold", "memory.lint_enabled",
-    "memory.learning_enabled", "memory.instruction_promotion_enabled",
-    "memory.workflow_journal_capture_output", "memory.workflow_journal_output_cap_bytes",
-    "memory.workflow_journal_retention_days", "memory.workflow_journal_retention_count",
-    "skills.projection_mode", "skills.extra_dirs", "agents.disabled_dirs",
-    "agents.extra_dirs", "workflow.require_approval", "server.max_terminals",
-    "disabled_agent_dirs", "extra_agent_dirs", "extra_skill_dirs",
-})
-known.update({
-    "kiro.v3_allow_unverified_versions", "kiro.v3_admission",
-    "ephemeral.child_may_delegate", "ephemeral.provider_route.equivalent",
-    "decisions.on_timeout_ms", "decisions.confidence_threshold",
-    "decisions.retention_days", "decisions.shadow.max_concurrent",
-    "decisions.shadow.max_pending", "decisions.shadow.timeout_ms",
-    "decisions.match.version", "decisions.match.long_context_tokens",
-    "decisions.match.ignore_features",
-})
-known.update(f"ephemeral.{key}" for key in (
-    "enabled", "allow_runtime_in_workflows", "allowed_providers",
-    "max_brief_bytes", "pending_ttl_seconds", "claim_lease_seconds",
-    "max_depth", "min_tier", "max_tier", "default_tier",
-    "min_effort", "max_effort", "default_effort", "max_live_per_session",
-    "launch_grace_seconds", "sweep_interval_seconds", "retention_days",
-))
-known.update(
-    f"decisions.points.{point}.{field}"
-    for point in ("model.route", "effort.route", "provider.route", "task.features")
-    for field in ("state", "decider")
-)
-known.add("decisions.points.model.route.exclude_profiles")
-unknown = sorted(path for path in leaf_paths(data) if path not in known)
-if unknown:
-    print("unknown settings paths:", *unknown, sep="\n")
-    raise SystemExit(1)
-if "terminal.backend" not in known or data.get("terminal", {}).get("backend") != "tmux":
-    raise SystemExit("terminal.backend was not stored as expected")
-print("OK: known settings paths loaded, terminal.backend stored")
-EOF
+cao config set terminal.backend tmux &&
+cao config get terminal.backend
 ```
 
-**What you should see:** `"tmux"` and `OK: known settings paths loaded,
-terminal.backend stored`. In a *scratch HOME*, hand-write `terminal.bakend`,
-`memory.recal.enabled`, `decisions.enabeld` and `kiro.v3.alow_unverified`
-into the scratch settings file; the check must list **all four unknown paths**
-and exit nonzero. `cao config set` already rejects `memory.recal.enabled`,
-so it cannot plant that typo. Never plant typos on a
-real server. `_load_or_raise` is CAO's strict file loader; `list_all` is the
-resolved-key catalog, augmented with the supported keys of
-`settings_service.set_memory_setting` and its other `set_*` writers, plus
-documented operator-only keys. This is a curated check, not an exhaustive
-settings schema. Named maps such as `agent_dirs.*`, `session_labels.*`, `agents.roles.*`,
-`memory.vault.*`, `model_tiers.*`, `decisions.deciders.*` and
-`decisions.match.models.*` accept user-defined descendants. Report unknown
-paths to the user and stop; **never remove an unknown path on the user's behalf**. An
-unrelated `max_recall_body_chars` diagnostic may appear on stderr; rely on
-the exit status and reported paths, and stop on any actual settings error.
-Checking the loaded file also prevents an environment override from
-masquerading as a successful file write.
+**Check** that both commands exit 0 and print `"tmux"`.
+`cao config get` reports the resolved value. If it differs from the value you
+wrote, stop and check for a `CAO_TERMINAL_BACKEND` override.
+
+If `settings.json` is unreadable, `cao config set` exits 1 and reports why,
+followed by `Nothing was written — <path> is unchanged. Fix the file (or move it aside) and re-run.`
+It also exits 1 when a setting's validation rejects the key or value. For
+example, `memory.recal.enabled` produces
+`Error: Unknown memory setting: recal.enabled`, and setting
+`memory.flush_threshold` to `2` produces
+`Error: flush_threshold must be between 0.0 and 1.0, got 2.0`.
+
+Check the spelling against the [configuration reference](../configuration.md#cao-config-cli)
+before writing. In a scratch HOME, `cao config set terminal.bakend tmux`
+prints `"tmux"` and exits 0 without setting `terminal.backend`. Use
+`cao config set` for settings it supports and avoid editing `settings.json`
+by hand. This procedure does not check hand edits for typos. If the user says
+they edited the file by hand, ask them to review it before continuing. Never
+print the file.
 
 `auth.*` and `network.*` settings are schema-only: `cao config set` stores
 them but only their `CAO_*` environment variables affect runtime. Do not
@@ -365,8 +297,9 @@ a failed refusal test if the session was created.
 
 Use the [shared restart procedure](snippets.md#restart-the-server-and-wait-for-health)
 to agree on the stop and start commands and get the user's OK before stopping
-the server. Follow [settings Undo](snippets.md#back-up-settingsjson) with the
-backup or absence marker path printed in step 1. A built-in `reviewer` is
+the server. If step 4 wrote a setting, follow
+[settings Undo](snippets.md#back-up-settingsjson) with the backup or
+absence marker path printed in step 1. A built-in `reviewer` is
 not deleted; for a custom profile,
 ask before `cao profile remove <name>` and remove provider-installed copies
 using that provider's documented process. **The user**, not the agent,
@@ -383,7 +316,7 @@ Stop rather than delete an unrelated profile or key.
 
 | Symptom | Cause | Fix |
 | --- | --- | --- |
-| `cao config set` succeeds but nothing changes | Unknown key was stored | Run step 4's strict loader check; fix the spelling |
+| `cao config set` succeeds but nothing changes | A misspelled key may have been stored | Verify the intended key in the configuration docs and ask the user to review the file before retrying step 4 |
 | `${SERVICE_API_KEY}` remains | No managed value for the name | Hand off step 5, then reinstall |
 | Blocked tool still works | Provider is prompt-only/none, or `--yolo` was used | Choose native enforcement and rerun step 6 without `--yolo` |
 | Kiro/OpenCode launch override does nothing | Install-time policy applies | Reinstall under the intended provider in step 3 |
@@ -398,6 +331,7 @@ configured MCP servers may send their requests to their own service.
 
 ## Report to the user
 
-Report the selected provider and profile, install and loader checks, the
-Enforcement line and the *actual* refusal if tested, plus user key steps,
-any pending real-provider check and the undo path. Never report key values.
+Report the selected provider and profile, the install and role checks,
+and the settings readback if run. Include the Enforcement line and the
+*actual* refusal if tested, plus user key steps, any pending real-provider
+check and the undo path. Never report key values.
