@@ -103,12 +103,19 @@ emit_output({"note": note.output, "review": review.output})
 cao workflow create first-workflow --from-file ./first-workflow.py
 ```
 
-**What you should see:** a created workflow and its `content_hash`. If the
-name already exists, stop: `create` does not overwrite. Use a new name or
-review the existing spec with `cao workflow get first-workflow`; do not silently
-change a workflow the user might depend on.
-Record the created name and the printed `content_hash`. If you chose a new name,
-replace the workflow name `first-workflow` consistently in the commands below.
+**What you should see**
+
+```text
+created first-workflow
+  path: <stored spec path>
+  hash: <content hash>
+```
+
+The `hash:` value is the `content_hash`. Record the created name and the `hash:`
+value. If the name already exists, stop. `create` refuses to overwrite an
+existing spec. Use a new name or review the existing spec with
+`cao workflow get first-workflow` and ask the user before changing it. If you
+choose a new name, replace `first-workflow` consistently in the commands below.
 
 ## 4. Discover the plan
 
@@ -186,20 +193,25 @@ the result; never grant a new plan automatically.
 
 ## 7. Undo
 
-With the user's OK, delete the stored workflow spec created in step 3 and leave
-the local `./first-workflow.py` draft with the user.
+To undo step 3, delete the stored workflow spec and leave the local
+`./first-workflow.py` draft with the user.
 
 First run `cao workflow get <the name used in step 3>` and compare its `Name:`
-and `Hash:` lines with the recorded name and `content_hash`. Stop and ask the
-user if either check fails or the deletion command targets a different name.
+and `Hash:` values with the name and `hash:` value recorded in step 3. Stop and
+ask the user if either check fails or the deletion command targets a different
+name. Once both checks pass, get the user's OK as confirmation before running
+the command below. Without `--yes`, the prompt aborts if stdin is closed in a
+non-interactive shell.
 
 ```bash
-cao workflow delete first-workflow
+cao workflow delete first-workflow --yes
 ```
 
-**What you should see:** CAO asks for deletion confirmation. Approval and
-retained run records are **not** revoked by deleting the spec; there is no
-approval revocation command. Keep the run ID for audit and tell the user.
+**What you should see**
+
+`deleted 'first-workflow'` and exit status 0. Approval and retained run records
+are **not** revoked by deleting the spec. There is no approval revocation command.
+Keep the run ID for audit and tell the user.
 
 ## Symptom → fix
 
