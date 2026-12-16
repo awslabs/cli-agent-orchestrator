@@ -54,7 +54,7 @@ start with **basics**, end with **showcases**.
 - [`ag-ui/`](ui/ag-ui/README.md): the AG-UI stream and its clients
 - [`mcp-apps/`](ui/mcp-apps/README.md): the MCP Apps fleet UI
 - [`herdr-app-cao-window/`](ui/herdr-app-cao-window/README.md): a CAO window for the Herdr app
-- [`apps/`](ui/apps/README.md): CAO inside another desktop app: the CAO Shelf for [Kiro Crew](ui/apps/cao-shelf/kiro-crew/README.md) and [Hermes](ui/apps/cao-shelf/hermes/README.md)
+- [`apps/`](ui/apps/README.md): trying and testing the CAO Shelf for [Kiro Crew](ui/apps/cao-shelf/kiro-crew/README.md) and [Hermes](ui/apps/cao-shelf/hermes/README.md); the apps themselves are in [the repository-root `apps/` folder](../apps/README.md)
 
 ### [Deploy](deploy/README.md)
 

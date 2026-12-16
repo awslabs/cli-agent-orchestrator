@@ -123,6 +123,80 @@ def test_filter_matches_nested_docs_and_does_not_match_unrelated():
 
 
 @pytest.mark.parametrize(
+    "path",
+    [
+        "apps/cao-shelf/shelf-core/cao_shelf/poller.py",
+        "apps/cao-shelf/shelf-core/schemas/shelf.schema.json",
+        "apps/cao-shelf/kiro-crew/backend/server.py",
+        "apps/cao-shelf/kiro-crew/ui/src/components/AnswerBox.tsx",
+        "apps/cao-shelf/kiro-crew/ui/vitest.config.ts",
+        "apps/cao-shelf/kiro-crew/install.sh",
+        "apps/cao-shelf/hermes/dashboard/plugin_api.py",
+        "apps/cao-shelf/hermes/desktop/plugin.js",
+        # the example the job runs the rig of
+        "examples/ui/apps/cao-shelf/kiro-crew/e2e/rig/fake_cao.py",
+        "examples/ui/apps/cao-shelf/kiro-crew/e2e/pytest.ini",
+        # read by the job from outside the app folders
+        "src/cli_agent_orchestrator/ops_mcp_server/server.py",
+        "src/cli_agent_orchestrator/plugins/registry.py",
+        # the shipped-set recorder the page's vite.config.ts imports (and its tsc interface)
+        "scripts/shipped-packages.mjs",
+        "scripts/shipped-packages.d.mts",
+        # the dependency gate code whose check of the page's build record the job runs
+        "scripts/dependency_security.py",
+        ".github/dependency-security/policy.json",
+        "test/test_dependency_security_review.py",
+        "test/test_dependency_security_shipped.py",
+        "pyproject.toml",
+        "uv.lock",
+        "mypy.ini",
+    ],
+)
+def test_cao_shelf_changes_select_the_cao_shelf_apps_job(path: str):
+    assert matching_filters([path])["cao_shelf"]
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "examples/ui/ag-ui/README.md",
+        "examples/ui/apps/README.md",
+        "src/cli_agent_orchestrator/api/main.py",
+        "README.md",
+    ],
+)
+def test_unrelated_changes_do_not_select_the_cao_shelf_apps_job(path: str):
+    assert not matching_filters([path])["cao_shelf"]
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "apps/cao-shelf/hermes/desktop/plugin.js",
+        "apps/cao-shelf/hermes/tests/page/page.test.mjs",
+        "apps/cao-shelf/hermes/tests/page/package-lock.json",
+    ],
+)
+def test_hermes_page_changes_select_the_hermes_shelf_job(path: str):
+    assert matching_filters([path])["hermes_shelf"]
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        # the Python half is the cao-shelf-apps job's, not the page job's
+        "apps/cao-shelf/hermes/dashboard/plugin_api.py",
+        "apps/cao-shelf/kiro-crew/ui/src/App.tsx",
+        # the old location is gone; a change there must not select the page job
+        "examples/ui/apps/cao-shelf/hermes/desktop/plugin.js",
+        "README.md",
+    ],
+)
+def test_other_changes_do_not_select_the_hermes_shelf_job(path: str):
+    assert not matching_filters([path])["hermes_shelf"]
+
+
+@pytest.mark.parametrize(
     ("event_name", "payload"),
     [
         ("push", {"before": "base", "after": "head", "commits": [{"modified": ["README.md"]}]}),
