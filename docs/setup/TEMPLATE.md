@@ -129,12 +129,13 @@ link, a price). Check it against the vendor's current docs first.
 
 ## 1. Back up
 
-Follow [Back up `settings.json`](snippets.md#back-up-settingsjson). Keep the backup path for
-the undo step.
+Follow [Back up `settings.json`](snippets.md#back-up-settingsjson). Keep the printed backup or
+absence marker path for Undo.
 
 ## 2. Preflight
 
-Follow [Find the server's Python](snippets.md#find-the-servers-python). Keep the `ps` line.
+Follow [Find the server's Python](snippets.md#find-the-servers-python). Keep the unfiltered
+process line local.
 
 Probe the build for what this guide uses:
 
@@ -188,9 +189,10 @@ Both must agree before you call the setup done.
 Each of these writes settings or restarts the server, so get the user's OK.
 
 1. <reverse each change, newest first>.
-2. Follow [Restore `settings.json`](snippets.md#back-up-settingsjson) to restore the step 1
-   backup. Remove a file only if step 1 printed that same path as missing and the current
-   `cao config path` still matches it.
+2. Record the [restart plan](snippets.md#restart-the-server-and-wait-for-health) and obtain the
+   user's approval before stopping the server. After the approved stop, follow
+   [Restore `settings.json`](snippets.md#back-up-settingsjson) with step 1's printed artifact path.
+   Remove settings only for a recorded absence.
 
 These are **the user's** steps: <revoke consent, delete keys, uninstall>.
 

@@ -303,7 +303,8 @@ Require `{"status":"ok"}` from the live listener and step 4's CLI path on both o
 Stop if discovery reports the uv fallback.
 
 For every provider, follow the [server and pane `PATH` check](providers.md#4-check-the-server-and-the-pane-find-the-same-cli).
-The operator compares option A's launch terminal setup or option B's background launch context with the representative pane's own shell and its working directory.
+The operator compares the lookup in the launch environment and working directory with the lookup in the representative pane.
+For option B, the operator creates the pane from the same shell that started the server. If that shell is unavailable, stop and ask.
 Ask only whether the two lookups agree.
 
 For Claude Code, also check the server component:

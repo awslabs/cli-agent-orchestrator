@@ -53,9 +53,9 @@ This page only covers getting one set up.
 The operator is the person responsible for the server and its launch environment. The user is the person the agent works for. They may be the same person.
 
 1. **Stop at the first failed check** and report it. Don't guess past a refusal.
-2. **Ask for the user's explicit OK before** installing a CLI (step 1), restarting the server
-   (step 4), backing up or installing a profile and launching (step 5), sending a paid model
-   prompt (step 6), and every undo (step 7).
+2. **Ask for the user's explicit OK before** installing a CLI (step 1), creating or removing the
+   check session or restarting the server (step 4), backing up or installing a profile and
+   launching (step 5), sending a paid model prompt (step 6), and every undo (step 7).
 3. **Logins, keys and consent are the user's.** Never type at their prompts or handle a
    token. Hand them the exact command (steps 2 and 3).
 4. **Never print secrets.** No bare `env` or `printenv`, no echoed values, no `cat` of a key
@@ -133,16 +133,18 @@ and nothing is left to answer the first time.
 
 > **User step.** The operator does these checks locally.
 >
-> 1. In the server's launch environment and working directory, check that `type -t <cli>`
->    prints `file` in Bash, then run `(hash -r; command -v <cli>)`.
+> 1. In Bash in the server's launch environment and working directory, run `hash -r`,
+>    check that `type -t <cli>` prints `file`, then run `command -v <cli>`.
 > 2. Use a fresh representative pane on the intended tmux server. With approval, run
->    `tmux new-session -s <name> -c <working-directory> -e 'PATH=<server PATH>'`
->    from the server's launch environment and account. Enter the launcher's `PATH` locally.
+>    `tmux new-session -s <name> -c <working-directory> -e "PATH=$PATH"`
+>    from the server's launch environment and account. This passes `PATH` without displaying it.
 >    The `-e` flag needs tmux 3.2 or later. Stop and ask if it is unavailable or the launch environment is unconfirmed.
 >    Confirm the pane uses the intended session's shell and its effective `default-command` is empty.
->    Run the block in that pane's own Bash. In another shell, do a fresh file-only lookup in
->    the pane's shell. Stop and ask if either check fails or a lookup finds an alias or function.
+>    Run the block below in the pane's own Bash. Stop and ask if the pane's shell is not
+>    Bash, either lookup fails, or a lookup finds an alias or function.
 > 3. Compare the two resolved executables locally and report only whether they agree.
+> 4. With the user's OK, remove the check session after the comparison or if a check fails.
+>    Run `tmux kill-session -t =<name>` on the same tmux server using the exact name you created.
 
 For a service, use its account, environment and working directory for the server
 lookup. If a launcher edit is needed, get separate approval, back up its configuration
@@ -179,8 +181,10 @@ For Claude Code, the server also reports whether it can find the CLI in `/health
 
 From [install.md](install.md), use this section's source, backup and hash checks in step 8 and launch in step 9.
 
-Before any write, have the operator confirm the server's effective settings path. It is `settings.json` under the server's `CAO_HOME_DIR` in the [restart launch plan](snippets.md#restart-the-server-and-wait-for-health), defaulting to the launch account's `~/.aws/cli-agent-orchestrator` if the override is unset or empty.
-Run `cao config path` in this shell and stop and ask unless it prints that exact path.
+Before any write, have the operator confirm the server's effective settings path from its launch environment.
+It is `settings.json` under the server's `CAO_HOME_DIR`, which defaults to the launch account's
+`~/.aws/cli-agent-orchestrator` if the override is unset or empty.
+Run `cao config path` in this shell and stop and ask unless it prints the confirmed path.
 The operator must confirm the effective context directory is `<CAO home>/agent-context`, including any `agents.dirs.cao_installed` override, or stop and ask.
 The hash and Undo require the flat `<CAO home>/agent-store/code_supervisor.md` after install.
 

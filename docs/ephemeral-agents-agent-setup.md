@@ -83,8 +83,10 @@ links to. If your shell drops variables between commands, start each later comma
 
 ## 1. Back up `settings.json`
 
-Before any backup or write, follow the [settings path check in provider step 5](setup/providers.md#5-launch-under-cao):
-have the operator confirm the server's effective settings path and stop and ask if this shell's `cao config path` differs or either path is unconfirmed.
+Before any backup or write, have the operator confirm the server's effective settings path from its launch environment.
+It is `settings.json` under the server's `CAO_HOME_DIR`, which defaults to the launch account's
+`~/.aws/cli-agent-orchestrator` if the override is unset or empty.
+Run `cao config path` in this shell and stop and ask unless it prints the confirmed path.
 Follow [Back up `settings.json`](setup/snippets.md#back-up-settingsjson) and keep the printed artifact path for step 9.
 
 ## 2. Preflight
