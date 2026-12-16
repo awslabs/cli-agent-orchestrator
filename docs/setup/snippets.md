@@ -13,6 +13,8 @@ The snippets set shell variables that later ones use (`SETTINGS`, `PORT`, `PID`,
 your shell drops variables between commands, start each later command with
 `CAO_PY='<path from the find-the-server snippet>';`, or paste the literal path.
 
+The operator is the person responsible for the server and its launch environment. The user is the person the agent works for. They may be the same person.
+
 **Never print secrets.** None of these read a process's environment, print a variable's value
 or `cat` a file that can hold a credential. Keep it that way when you adapt them.
 

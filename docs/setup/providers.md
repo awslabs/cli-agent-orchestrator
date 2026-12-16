@@ -50,6 +50,8 @@ This page only covers getting one set up.
 
 ### Rules for the agent
 
+The operator is the person responsible for the server and its launch environment. The user is the person the agent works for. They may be the same person.
+
 1. **Stop at the first failed check** and report it. Don't guess past a refusal.
 2. **Ask for the user's explicit OK before** installing a CLI (step 1), restarting the server
    (step 4), backing up or installing a profile and launching (step 5), sending a paid model
@@ -72,7 +74,7 @@ link, a screen inside the CLI). Check it against the vendor's current docs first
 1. Install the CLI.
 2. Log in, outside CAO (the user's step).
 3. The first run, in a normal terminal (the user's step).
-4. Check the server and the pane find the same CLI.
+4. Check the server and the pane find the same CLI (the operator's step).
 5. Launch under CAO.
 6. Confirm CAO's MCP tools show up.
 7. Undo, if needed.
@@ -129,10 +131,18 @@ and nothing is left to answer the first time.
 
 ## 4. Check the server and the pane find the same CLI
 
-> **User step.** In the server's launch environment and working directory, check `type -t <cli>` prints `file` in Bash, then use `(hash -r; command -v <cli>)`.
-> In a representative pane in the intended tmux session and working directory, use the block only if the pane's own shell is Bash; never start a child Bash for it.
-> In another shell, confirm the target session's effective `default-command` is empty and run a fresh file-only lookup in that shell. Stop and ask if either check fails or the lookup finds an alias or function.
-> If no pane exists, stop and ask. With approval, use `tmux new-session -s <name> -c <working-directory>` on the intended tmux server with the launcher's account, environment and pane shell.
+> **User step.** The operator does these checks locally.
+>
+> 1. In the server's launch environment and working directory, check that `type -t <cli>`
+>    prints `file` in Bash, then run `(hash -r; command -v <cli>)`.
+> 2. Use a fresh representative pane on the intended tmux server. With approval, run
+>    `tmux new-session -s <name> -c <working-directory> -e 'PATH=<server PATH>'`
+>    from the server's launch environment and account. Enter the launcher's `PATH` locally.
+>    The `-e` flag needs tmux 3.2 or later. Stop and ask if it is unavailable or the launch environment is unconfirmed.
+>    Confirm the pane uses the intended session's shell and its effective `default-command` is empty.
+>    Run the block in that pane's own Bash. In another shell, do a fresh file-only lookup in
+>    the pane's shell. Stop and ask if either check fails or a lookup finds an alias or function.
+> 3. Compare the two resolved executables locally and report only whether they agree.
 
 For a service, use its account, environment and working directory for the server
 lookup. If a launcher edit is needed, get separate approval, back up its configuration
@@ -159,8 +169,7 @@ hash -r; [ "$(type -t -- "$CLI")" = file ] && command -v -- "$CLI" || { echo "pr
 relative result against the working directory of that lookup. Run the provider's
 version check using the verified absolute path. Stop and ask if either lookup fails,
 the paths resolve to different executables, or the pane check reports
-`default-command: set`. Report agreement or the verified absolute paths and versions.
-Keep the launch and pane environment values local.
+`default-command: set`. Keep the launch and pane environment values local.
 
 If the server needs a restart, follow
 [Restart the server and wait for `/health`](snippets.md#restart-the-server-and-wait-for-health).
@@ -170,16 +179,18 @@ For Claude Code, the server also reports whether it can find the CLI in `/health
 
 From [install.md](install.md), use this section's source, backup and hash checks in step 8 and launch in step 9.
 
-Before any write, have the operator confirm the server's effective settings path. Run `cao config path` in this shell and stop and ask unless it prints that exact path.
+Before any write, have the operator confirm the server's effective settings path. It is `settings.json` under the server's `CAO_HOME_DIR` in the [restart launch plan](snippets.md#restart-the-server-and-wait-for-health), defaulting to the launch account's `~/.aws/cli-agent-orchestrator` if the override is unset or empty.
+Run `cao config path` in this shell and stop and ask unless it prints that exact path.
 The operator must confirm the effective context directory is `<CAO home>/agent-context`, including any `agents.dirs.cao_installed` override, or stop and ask.
 The hash and Undo require the flat `<CAO home>/agent-store/code_supervisor.md` after install.
 
-Use `cao profile list` as a hint. An empty store directory can show as `local`. Stop if the target's stem or profile name differs from `code_supervisor`.
+Use the `SOURCE` column of `cao profile list` to pick a route. An empty profile directory inside the store can show as `local`. Stop if the target's stem or profile name differs from `code_supervisor`.
 
-Get the user's OK for any reviewed copy, backups and install before making those writes.
+Get the user's OK for any reviewed copy, backups and install before making those writes. For either name route, require `cao config get agents.disabled_dirs` to succeed and exclude `<CAO home>/agent-store` (expand `~` and resolve paths before comparing).
 
-- Use `PROFILE_TARGET=code_supervisor` only if `cao config get agents.disabled_dirs` succeeds and excludes `<CAO home>/agent-store` (expand `~` and resolve paths before comparing), and its regular, non-symlink `code_supervisor.md` shows `name: code_supervisor` in `cao profile show <absolute flat file>`.
-- For every other source, review the intended profile and save a private copy named
+- `local` with a regular, non-symlink flat store file: confirm `name: code_supervisor` with `cao profile show <absolute flat file>` and use `PROFILE_TARGET=code_supervisor`.
+- `built-in` with no flat store file (including no dangling symlink): use `PROFILE_TARGET=code_supervisor`. The install creates the file, so the backup records its absence.
+- Any other confirmed source or layout: review the intended profile and save a private copy named
   `code_supervisor.md`. Use `cao profile show <absolute reviewed file>` to confirm its name and set `PROFILE_TARGET` to that path.
   With the user's OK, delete only that copy when finished.
 
@@ -749,7 +760,7 @@ Logging out (`kiro-cli logout`) is the user's.
 
 ## FAQ
 
-**Can the agent do the whole thing?** Everything except the login, the first run and the OKs.
+**Can the agent do the whole thing?** Everything except the login, the first run, the server and pane check in step 4, and the OKs.
 
 **What leaves this machine?** The CLI install, the login (between the user and the provider),
 and the prompts the agents send to the provider.
@@ -760,5 +771,5 @@ and that pane can be attached from the web UI.
 ## Report to the user
 
 When done, tell the user in plain words: the provider and CLI version, every check that
-passed, the steps they did (login and first run), and that the CLI must stay on the server's
+passed, the steps they did (login, first run and server and pane check), and that the CLI must stay on the server's
 `PATH`: after a CLI upgrade that moves it, run step 4 again.

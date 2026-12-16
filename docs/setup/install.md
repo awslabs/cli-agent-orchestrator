@@ -53,6 +53,8 @@ one supervisor answering.
 
 ### Rules for the agent
 
+The operator is the person responsible for the server and its launch environment. The user is the person the agent works for. They may be the same person.
+
 1. **Stop at the first failed check** and report it. Don't guess past a refusal.
 2. **Ask for the user's explicit OK before** installing anything (steps 2 and 3),
    editing shell rc files (step 4), starting or restarting the server (steps 6 and 7),
@@ -211,7 +213,7 @@ executables, each under the folder `uv tool dir --bin` prints (`~/.local/bin` by
 ```bash
 # Run in Bash.
 hash -r && (
-[ "$(type -t -- cao)" = file ] && CLI="$(command -v cao)" && TOOL_BIN="$(uv tool dir --bin)" || { echo "check the CLI and uv tool paths: stop and ask" >&2; exit 1; }
+[ "$(type -t -- cao)" = file ] && CLI="$(command -v cao)" && TOOL_BIN="$(uv tool dir --bin)" && [ -n "$TOOL_BIN" ] && [ -f "$TOOL_BIN/cao" ] || { echo "check the CLI and uv tool paths: stop and ask" >&2; exit 1; }
 python3 -c 'from pathlib import Path; import sys; print(*(Path(p).resolve(strict=True) for p in sys.argv[1:]), sep="\n")' "$CLI" "$TOOL_BIN/cao" && "$CLI" --version
 )
 ```
@@ -219,9 +221,10 @@ python3 -c 'from pathlib import Path; import sys; print(*(Path(p).resolve(strict
 **What you should see:** the same path twice, under `$(uv tool dir)/cli-agent-orchestrator/`,
 and `cao, version <version>`.
 
-- `command -v cao` prints nothing: uv's bin folder isn't on the `PATH`. With the user's OK,
-  run `uv tool update-shell` (it edits the shell's rc files), then open a new terminal and
-  check again.
+- `check the CLI and uv tool paths: stop and ask`: verify that `cao` resolves to a file and that
+  `uv tool dir --bin` succeeds and contains `cao`. If only the uv bin folder is missing from
+  `PATH`, get the user's OK to run `uv tool update-shell` (it edits shell rc files), then open
+  a new terminal and check again.
 - Two different paths: another `cao` comes first on the `PATH` (an older pipx or venv
   install, say). Show the user both paths and ask which to keep. Don't remove either
   yourself.
@@ -301,7 +304,7 @@ Stop if discovery reports the uv fallback.
 
 For every provider, follow the [server and pane `PATH` check](providers.md#4-check-the-server-and-the-pane-find-the-same-cli).
 The operator compares option A's launch terminal setup or option B's background launch context with the representative pane's own shell and its working directory.
-Ask only for agreement or the verified absolute executable paths and versions.
+Ask only whether the two lookups agree.
 
 For Claude Code, also check the server component:
 
@@ -315,7 +318,7 @@ the operator stops option A, the agent stops only its own option B process, then
 ## 8. Install the `code_supervisor` profile for that provider
 
 Before any write, follow the source check in [provider step 5](providers.md#5-launch-under-cao).
-Use its enabled-store check to choose the name or the absolute reviewed file for `PROFILE_TARGET`.
+Use its source and enabled-store checks to choose `PROFILE_TARGET`, including the built-in name route on a fresh install.
 For every provider, use the linked backup and post-install hash procedure and run its backup block
 before installing into the verified CAO home. Retain the private backup, absence records and hashes for step 12.
 
@@ -518,14 +521,14 @@ These are **the user's** steps: removing uv, Python or tmux if step 2 installed 
 | `Proceed? [Y/n]: Error:` and exit 1 | The launch confirm ran without a terminal to answer it | Expected in step 9's preview; pass `--auto-approve` only after the user's OK |
 | Status `waiting_user_answer` right after launch | A sign-in or first-run screen in the pane | Step 10: the user attaches and completes it |
 | `Failed to connect to cao-server` | The server isn't running, or runs on another port | Step 6; set `CAO_API_PORT` in this shell too if the user picked a port |
-| `command -v cao` empty, or two different `cao` paths | uv's bin folder isn't on the `PATH`, or another install comes first | Step 4 |
+| `check the CLI and uv tool paths: stop and ask` or two different `cao` paths | The CLI or uv tool path failed a check, or another install comes first | Step 4 |
 | An agent can't see an exported key, or sees an unexpected one | CAO forwards a filtered slice, but the shared tmux global environment and pane shell can add keys | Check both names-only lists in step 10; use the CLI's own login rather than exported keys |
 | Server stops while agents remain active | tmux sessions outlive `cao-server` | Restart only with the user's OK; stop agents with `cao shutdown --session …` before stopping the server |
 
 ## FAQ
 
 **Can the agent do the whole thing?** Everything except the provider login, any `sudo`, the
-attach and the OKs.
+server and pane comparison in step 7, the attach and the OKs.
 
 **What leaves this machine?** The installs download packages from PyPI (and from GitHub for
 the `@main` source). The smoke test sends one prompt to your provider. CAO itself listens on

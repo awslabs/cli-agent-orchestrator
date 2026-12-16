@@ -52,6 +52,8 @@ For what ephemeral agents and decisions are, see [Ephemeral agents](ephemeral-ag
 
 ### Rules for the agent
 
+The operator is the person responsible for the server and its launch environment. The user is the person the agent works for. They may be the same person.
+
 1. **Stop at the first failed check** and report it to the user. Don't guess past a refusal.
 2. **Ask for the user's explicit OK before** you install into cao-server's environment (step 3),
    write `settings.json` (steps 4, 7, 8 and 9) or restart the shared server (step 6). A restart

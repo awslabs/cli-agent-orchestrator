@@ -107,7 +107,7 @@ def test_option_a_keeps_provider_check_operator_local() -> None:
     ]
     report = " ".join(server_check.split())
     assert "The operator compares" in report
-    assert "only for agreement or the verified absolute executable paths and versions" in report
+    assert "Ask only whether the two lookups agree." in report
 
     for section in (option_a, server_check):
         assert not _requests_unverified_provider_handoff(section)
