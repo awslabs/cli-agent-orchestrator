@@ -507,7 +507,7 @@ def test_http_refuses_requests_with_an_origin(server: tuple[str, Path]) -> None:
 # ---------------------------------------------------------------------------------------------------
 # The mock follows the prompt: every rule it quotes is in the agent prompt, and each has a test here
 # ---------------------------------------------------------------------------------------------------
-AGENT = Path(__file__).resolve().parents[2] / "agents" / "cao-remote-control.json"
+AGENT = Path(__file__).resolve().parents[7] / "apps" / "cao-shelf" / "kiro-crew" / "agents" / "cao-remote-control.json"
 RULE_TESTS = {
     "status_not_found": "test_dead_target_sends_nothing",
     "status_failed": "test_cao_not_answering_offers_check_again_and_sends_nothing",

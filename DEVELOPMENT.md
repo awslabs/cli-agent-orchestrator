@@ -13,9 +13,14 @@ This guide covers setting up your development environment and running tests for 
 
 ### 1. Clone the Repository
 
+[Fork the repository](https://github.com/awslabs/cli-agent-orchestrator/fork)
+on GitHub. Replace `<your-username>` with your GitHub username so `origin`
+points to your fork. The `upstream` remote points to the awslabs repository.
+
 ```bash
-git clone https://github.com/awslabs/cli-agent-orchestrator.git
+git clone 'https://github.com/<your-username>/cli-agent-orchestrator.git'
 cd cli-agent-orchestrator/
+git remote add upstream https://github.com/awslabs/cli-agent-orchestrator.git
 ```
 
 ### 2. Install Dependencies
@@ -335,7 +340,8 @@ uv run python scripts/validate_markdown_links.py
 ### 1. Create a Feature Branch
 
 ```bash
-git checkout -b feature/your-feature-name
+git fetch upstream
+git checkout -b feat/your-feature-name upstream/main
 ```
 
 ### 2. Make Changes
@@ -371,13 +377,15 @@ uv run python scripts/mypy_ratchet.py
 
 ```bash
 git add .
-git commit -m "Add feature: description"
-git push origin feature/your-feature-name
+git commit -m "feat: add a provider setup check"
+git push -u origin feat/your-feature-name
 ```
 
 ### 7. Create Pull Request
 
-Create a pull request on GitHub. CI will automatically run tests and code quality checks.
+On GitHub, open a pull request from your fork branch into
+`awslabs/cli-agent-orchestrator` on `main`. CI will automatically run tests
+and code quality checks.
 
 ## CI/CD
 
