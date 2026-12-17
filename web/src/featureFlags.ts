@@ -9,7 +9,7 @@
  * Whether the agent-plugins ("Plugins") tab is offered.
  *
  * **OFF by default.** The agent-plugin surfaces do not ship to end users until
- * they graduate (#1244), and a visible tab is exactly such a surface. Their verb is
+ * they graduate (#1393), and a visible tab is exactly such a surface. Their verb is
  * decision M1, recorded by the issue author in #573. The panel, its API client,
  * and the `/plugins/*` endpoints are all built and tested; when the surface
  * graduates, flipping this constant is the web UI's half of the release, alongside
