@@ -67,6 +67,13 @@ _COMMANDS: tuple[tuple[str, str, str, str, bool], ...] = (
         "Register, check and connect to experimental Remote CAO boxes.",
         False,
     ),
+    (
+        "worktrees",
+        _PKG + "worktrees",
+        "worktrees",
+        "List and remove leftover CAO-managed git worktrees.",
+        False,
+    ),
     ("schedule", _PKG + "schedule", "schedule", "Manage scheduled agent flows.", False),
     ("session", _PKG + "session", "session", "Manage CAO sessions.", False),
     ("setup", _PKG + "setup", "setup", "Browse agent-led setup guides.", False),
