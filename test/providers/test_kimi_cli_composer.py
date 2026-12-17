@@ -14,9 +14,8 @@ MESSAGE = "MSG1: refactor module A so the retry policy lives in one place"
 
 
 def read(pane):
-    return KimiCliProvider("term-1", "session", "window", "developer").extract_current_composer(
-        pane
-    )
+    provider = KimiCliProvider("term-1", "session", "window", "developer")
+    return provider.extract_current_composer(pane)
 
 
 def capture(name):
@@ -63,16 +62,28 @@ def test_unsupported_or_obscured_input_is_unknown(name):
     assert read(strip_terminal_escapes((FIXTURES / f"{name}.txt").read_text())) is None
 
 
-def test_only_a_complete_live_frame_counts():
+@pytest.mark.parametrize(
+    ("original", "replacement"),
+    [
+        pytest.param("╰─", "╰", id="mismatched-borders"),
+        pytest.param("╭", " ", id="missing-top-border"),
+        pytest.param("╮", "", id="clipped-top-corner"),
+        pytest.param(" │\n", "  \n", id="missing-right-edge"),
+        pytest.param("│ > ", "│   ", id="missing-prompt"),
+        pytest.param("example  ", "│ → menu   ", id="open-menu"),
+        pytest.param(MESSAGE, "[paste #2 1954 chars]", id="collapsed-character-count"),
+    ],
+)
+def test_unrecognized_frame_is_not_an_empty_composer(original, replacement):
+    pane = capture("transcript_and_draft")
+    assert original in pane
+    assert read(pane.replace(original, replacement)) is None
+
+
+def test_a_live_composer_needs_the_footer_at_the_end_of_the_pane():
     draft = capture("transcript_and_draft")
-    assert read(draft.replace("╰─", "╰")) is None
-    assert read(draft.replace("╭", " ")) is None
-    assert read(draft.replace(" │\n", "  \n")) is None
-    assert read(draft.replace("│ > ", "│   ")) is None
-    assert read(draft.replace("example  ", "│ → menu   ")) is None
     assert read(draft + "Choose an option\n") is None
     assert read(draft.split("╰")[0]) is None
-    assert read(draft.replace(MESSAGE, "[paste #2 1954 chars]")) is None
 
 
 def test_box_with_only_a_context_footer():

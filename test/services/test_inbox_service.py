@@ -2271,14 +2271,22 @@ class TestInboxRecoveryNeverDuplicates:
 
     @pytest.mark.parametrize(
         "draft",
-        ["[paste #1 +29 lines]", "an unrelated draft", "other work: " + MESSAGE, MESSAGE[:-4]],
+        [
+            pytest.param("[paste #1 +29 lines]", id="collapsed-paste"),
+            pytest.param("an unrelated draft", id="unrelated"),
+            pytest.param("other work: " + MESSAGE, id="matching-suffix"),
+            pytest.param(MESSAGE[:-4], id="partial-paste"),
+        ],
     )
     def test_kimi_never_appends_to_or_submits_an_unverified_draft(self, draft):
         from cli_agent_orchestrator.providers.kimi_cli import KimiCliProvider
 
         capture = (self.FIXTURES / "kimi_code_composer_transcript_and_draft.txt").read_text()
         original = "MSG1: refactor module A so the retry policy lives in one place"
-        screen = capture.replace(original, draft)
+        # The first occurrence is a *submitted* copy of the expected message.
+        # Only the second occurrence is editable.
+        before, between, after = capture.split(original)
+        screen = f"{before}{self.MESSAGE}{between}{draft}{after}"
         pane, events = self._deliver(self._make_provider(KimiCliProvider), "kimi_cli", screen)
         assert pane.enters == 1
         assert not pane.submitted

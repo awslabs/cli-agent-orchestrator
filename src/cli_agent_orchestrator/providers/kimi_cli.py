@@ -2938,8 +2938,8 @@ class KimiCliProvider(BaseProvider):
         rows = kt.classify_lines(
             rendered_pane.rstrip(), kt.SpinnerSemantics.CODE, include_unclosed_fences=True
         )
-        start = kt.find_composer_prompt(rows)
-        if start is None:
+        prompt_index = kt.find_composer_prompt(rows)
+        if prompt_index is None:
             return None
         # A working agent still draws an empty box. The screen can veto
         # recovery, but cannot certify acceptance of the current generation.
@@ -2948,25 +2948,28 @@ class KimiCliProvider(BaseProvider):
 
         # A transcript can contain an earlier box. Anchor at the live context
         # meter, allowing the single model/path/shortcuts row above it.
-        if not re.fullmatch(r"\s*context:\s*\d+(?:\.\d+)?%(?:\s*\([^()]*\))?", rows[-1][1]):
+        context_meter = rows[-1][1].strip()
+        if not re.fullmatch(r"context:\s*\d+(?:\.\d+)?%(?:\s*\([^()]*\))?", context_meter):
             return None
-        bottom = len(rows) - 2
-        if not rows[bottom][1].lstrip().startswith("╰"):
-            if rows[bottom][1].lstrip().startswith(("│", "╭", "─")):
-                return None
-            bottom -= 1
-        top = rows[start - 1][1].strip()
-        if (
-            bottom <= start
-            or not top.endswith("╮")
-            or rows[bottom][1].strip() != "╰" + top[1:-1] + "╯"
-        ):
+
+        bottom_index = len(rows) - 2
+        above_meter = rows[bottom_index][1].lstrip()
+        if above_meter.startswith(("│", "╭", "─")):
+            return None  # A menu or another frame obscures the input.
+        if not above_meter.startswith("╰"):
+            bottom_index -= 1  # Optional status row.
+
+        top_border = rows[prompt_index - 1][1].strip()
+        if bottom_index <= prompt_index or not top_border.endswith("╮"):
+            return None
+        expected_bottom = f"╰{top_border[1:-1]}╯"
+        if rows[bottom_index][1].strip() != expected_bottom:
             return None
 
         lines = []
-        for index in range(start, bottom):
+        for index in range(prompt_index, bottom_index):
             line = rows[index][1].strip()
-            prefix = "│ > " if index == start else "│   "
+            prefix = "│ > " if index == prompt_index else "│   "
             if not line.startswith(prefix) or not line.endswith("│"):
                 return None
             lines.append(line[len(prefix) : -1].rstrip())
