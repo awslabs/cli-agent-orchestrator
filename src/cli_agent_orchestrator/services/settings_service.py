@@ -1682,7 +1682,7 @@ def set_memory_setting(key: str, value: Any) -> Dict[str, Any]:
         coerced = value
     elif key == "vault" or key.startswith("vault."):
         raise ValueError(
-            "Edit memory.vault in settings.json, then run 'cao memory vault status' "
+            f"Edit memory.vault in {SETTINGS_FILE}, then run 'cao memory vault status' "
             "to check the configuration."
         )
     else:

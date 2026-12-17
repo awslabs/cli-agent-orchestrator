@@ -752,7 +752,7 @@ def test_vault_settings_point_to_manual_configuration(settings_file, key, value)
         settings_service.set_memory_setting(key, value)
     message = str(exc.value)
     assert "memory.vault" in message
-    assert "settings.json" in message
+    assert str(settings_file) in message
     assert "cao memory vault status" in message
     assert not settings_file.exists()
 

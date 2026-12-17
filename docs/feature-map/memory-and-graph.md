@@ -37,7 +37,8 @@ and the first agent terminal persists the bounded, redacted manifest block befor
 
 ## How a user reaches it
 
-Edit [`memory.vault`](../obsidian-vault.md#configure-a-vault) in `settings.json`,
+To keep notes in an Obsidian vault, edit
+[`memory.vault`](../obsidian-vault.md#configure-a-vault) in `settings.json`,
 then run `cao memory vault status` to check the configuration.
 
 Run `cao memory dream --scope global|project --dry-run`; choose a separate
