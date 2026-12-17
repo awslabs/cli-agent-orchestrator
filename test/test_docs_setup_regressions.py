@@ -520,3 +520,142 @@ def test_profile_undo_refuses_files_it_cannot_vouch_for(tmp_path: Path, scenario
     )
     assert (cao_home / PROFILE_FILES[1]).read_text() == "installed\n"
     assert any(backup.iterdir())
+
+
+PANE_SHELL_STUB = """#!{bash}
+# Called as: <shell> -lic SCRIPT _ CLI MARKER
+case "${{STUB_SHELL_MODE:-plain}}" in
+  banner) printf 'Welcome to the pane\\n' ;;
+  no_marker) printf '%s\\n' "$STUB_CLI_PATH"; exit 0 ;;
+  function) printf '%s\\n%s\\n' "$5" "$4"; exit 0 ;;
+  multi_line) printf '%s\\n%s\\n%s\\n' "$5" "$STUB_CLI_PATH" /not/the/cli; exit 0 ;;
+esac
+exec {bash} -c "$2" "$3" "$4" "$5"
+"""
+
+
+def _run_pane_block(
+    tmp_path: Path, shell: str = "bash", mode: str = "plain", default_command: str = ""
+) -> tuple[subprocess.CompletedProcess, Path]:
+    """Run providers step 4's pane block under a stub ``tmux`` and a stub pane shell."""
+    block = _drop_placeholders(
+        _bash_fence("providers.md", "## 4. Check the server and the pane find the same CLI"),
+        "CLI",
+    )
+    stubs, shells, clis = tmp_path / "stubs", tmp_path / "shells", tmp_path / "clis"
+    for directory in (stubs, shells, clis, tmp_path / "home"):
+        directory.mkdir()
+    _stub(
+        stubs,
+        "tmux",
+        '[ "$1 $2 $3 $4" = "show-options -Av -t $TMUX_PANE" ] || exit 9\n'
+        'case "$5" in\n'
+        "  default-command) printf '%s\\n' \"$STUB_DEFAULT_COMMAND\" ;;\n"
+        "  default-shell) printf '%s\\n' \"$STUB_DEFAULT_SHELL\" ;;\n"
+        "  *) exit 8 ;;\n"
+        "esac\n",
+    )
+    pane_shell = shells / shell
+    pane_shell.write_text(PANE_SHELL_STUB.format(bash=shutil.which("bash")))
+    pane_shell.chmod(0o755)
+    cli = _stub(clis, "claude", "exit 0\n")
+    environment = {key: value for key, value in os.environ.items() if not key.startswith("TMUX")}
+    environment.update(
+        HOME=str(tmp_path / "home"),
+        PATH=os.pathsep.join([str(stubs), str(clis), environment["PATH"]]),
+        TMUX_PANE="%1",
+        CLI="claude",
+        STUB_DEFAULT_COMMAND=default_command,
+        STUB_DEFAULT_SHELL=str(pane_shell),
+        STUB_SHELL_MODE=mode,
+        STUB_CLI_PATH=str(cli),
+    )
+    result = subprocess.run(
+        ["bash", "-c", block], capture_output=True, text=True, env=environment, timeout=30
+    )
+    return result, cli
+
+
+@pytest.mark.parametrize(
+    ("shell", "mode"),
+    [("bash", "plain"), ("zsh", "plain"), ("bash", "banner"), ("bash", "multi_line")],
+)
+def test_pane_block_prints_only_the_resolved_cli(tmp_path: Path, shell: str, mode: str) -> None:
+    result, cli = _run_pane_block(tmp_path, shell=shell, mode=mode)
+
+    assert result.returncode == 0, result.stderr
+    assert result.stdout == f"{cli}\n"
+
+
+@pytest.mark.parametrize(
+    ("scenario", "expected"),
+    [
+        ("default_command", "default-command: set; stop and ask"),
+        ("fish_shell", "pane default-shell must be Bash or zsh: stop and ask"),
+        ("no_marker", "provider CLI must resolve to an absolute executable path"),
+        ("function", "provider CLI must resolve to an absolute executable path"),
+    ],
+)
+def test_pane_block_refuses_an_unverified_pane(
+    tmp_path: Path, scenario: str, expected: str
+) -> None:
+    result, _ = _run_pane_block(
+        tmp_path,
+        shell="fish" if scenario == "fish_shell" else "bash",
+        mode=scenario if scenario in ("no_marker", "function") else "plain",
+        default_command="zsh -l" if scenario == "default_command" else "",
+    )
+
+    assert result.returncode == 1
+    assert result.stdout == ""
+    assert expected in result.stderr
+
+
+@pytest.mark.skipif(shutil.which("lsof") is None, reason="needs lsof")
+@pytest.mark.parametrize("scenario", ["cao_server", "not_a_cao_server_entry", "two_pids"])
+def test_wait_for_cao_health_confirms_one_cao_server_listener(
+    tmp_path: Path, scenario: str
+) -> None:
+    block = _bash_fence("snippets.md", "## Restart the server and wait for `/health`")
+    listener, port = _start_fake_listener(
+        tmp_path,
+        "fake-server" if scenario == "not_a_cao_server_entry" else "cao-server",
+        "cli-agent-orchestrator",
+    )
+    stubs = tmp_path / "stubs"
+    stubs.mkdir()
+    if scenario == "two_pids":
+        # lsof reports a second PID; ps accepts the list, so only the single-PID check refuses it.
+        _stub(stubs, "lsof", f'"{shutil.which("lsof")}" "$@"\nprintf \'%s\\n\' {os.getpid()}\n')
+        _stub(
+            stubs,
+            "ps",
+            '[ "$3" = -p ] || exit 9\n'
+            f'exec "{shutil.which("ps")}" "$1" "$2" -p "$(printf \'%s\' "$4" | tr \'\\n\' ,)"\n',
+        )
+    environment = {key: value for key, value in os.environ.items() if not key.startswith("CAO_")}
+    environment.update(
+        HOME=str(tmp_path / "home"),
+        PATH=str(stubs) + os.pathsep + os.environ["PATH"],
+        CAO_API_PORT=str(port),
+    )
+    try:
+        result = subprocess.run(
+            ["bash", "-c", block], capture_output=True, text=True, env=environment, timeout=60
+        )
+    finally:
+        listener.kill()
+        listener.wait()
+
+    if scenario == "cao_server":
+        assert result.returncode == 0, result.stderr
+        assert result.stdout.startswith("server answers\n")
+        assert str(listener.pid) in result.stdout
+    else:
+        assert result.returncode == 1
+        assert "server answers" not in result.stdout
+        expected = {
+            "not_a_cao_server_entry": "could not confirm the listener's cao-server entry point",
+            "two_pids": "could not confirm one listener PID: stop and ask",
+        }[scenario]
+        assert expected in result.stderr
