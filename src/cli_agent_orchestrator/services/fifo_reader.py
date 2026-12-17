@@ -787,36 +787,13 @@ class FifoManager:
                     PIPE_LIVENESS_MAX_PROBE_FAILURES,
                 )
             return
-        # Both FIFO-side probes take StatusMonitor's lock (and the screen
-        # probe may render a pyte grid): evaluate outside self._lock so they
-        # never block stop_reader(). The screen tier decides alone; the
-        # rolling buffer is read only when there is no screen.
-        screen_text = None
-        if fifo_screen_probe is not None:
-            try:
-                screen_text = fifo_screen_probe()
-            except Exception:
-                logger.debug(
-                    "fifo screen probe for %s failed; using raw-buffer comparison",
-                    terminal_id,
-                    exc_info=True,
-                )
-                screen_text = None
-        fifo_buffer: Optional[str] = None
-        if screen_text is None and fifo_buffer_probe is not None:
-            try:
-                fifo_buffer = fifo_buffer_probe()
-            except Exception:
-                logger.debug(
-                    "fifo buffer probe for %s failed; skipping its evidence this check",
-                    terminal_id,
-                    exc_info=True,
-                )
-                fifo_buffer = None
-
-        do_rearm = False
-        cold_start = False
-        cold_start_give_up = False
+        # Phase 1 (short lock): read the state this check decides on. The FIFO
+        # probes and the frame comparison are expensive (a pyte render under
+        # StatusMonitor's lock, regex passes over the whole buffer), so they
+        # run outside self._lock and only when their result can change the
+        # decision: a delivering interval always compares, a silent interval
+        # only when the pane diverged from the baseline (#717 F9/F10), and an
+        # idle or first-observation check never does.
         with self._lock:
             # stop_reader() may have unenrolled this terminal while probe()
             # was in flight above. Re-check membership before touching any
@@ -832,6 +809,66 @@ class FifoManager:
             # transient must never accumulate across recoveries into a false drop.
             self._probe_failures.pop(terminal_id, None)
             last_data_at = self._last_data_at.get(terminal_id, 0.0)
+            prev = self._liveness.get(terminal_id)
+            ever_delivered = self._ever_delivered.get(terminal_id, True)
+            registered_at = self._registered_at.get(terminal_id)
+            baseline_content: Optional[str] = None
+            last_check_at = 0.0
+            strikes = 0
+            diverged = False
+            bytes_arrived = False
+            if prev is not None:
+                baseline_content, last_check_at, strikes = prev
+                diverged = content != baseline_content
+                bytes_arrived = last_data_at >= last_check_at
+            need_frame_evidence = prev is not None and (
+                bytes_arrived
+                or (diverged and (fifo_screen_probe is not None or fifo_buffer_probe is not None))
+            )
+
+        # Phase 2 (no lock): both FIFO-side probes take StatusMonitor's lock
+        # (and the screen probe may render a pyte grid) and the frame
+        # comparison regexes the whole buffer — all outside self._lock so
+        # they never block stop_reader() or a reader thread's liveness
+        # write. The screen tier decides alone; the rolling buffer is read
+        # only when there is no screen. None means "no usable evidence".
+        frame_reached: Optional[bool] = None
+        screen_text = None
+        fifo_buffer: Optional[str] = None
+        if need_frame_evidence:
+            if fifo_screen_probe is not None:
+                try:
+                    screen_text = fifo_screen_probe()
+                except Exception:
+                    logger.debug(
+                        "fifo screen probe for %s failed; using raw-buffer comparison",
+                        terminal_id,
+                        exc_info=True,
+                    )
+                    screen_text = None
+            if screen_text is not None:
+                frame_reached = _fifo_reached_frame(screen_text, content)
+            elif fifo_buffer_probe is not None:
+                try:
+                    fifo_buffer = fifo_buffer_probe()
+                except Exception:
+                    logger.debug(
+                        "fifo buffer probe for %s failed; skipping its evidence this check",
+                        terminal_id,
+                        exc_info=True,
+                    )
+                    fifo_buffer = None
+                if fifo_buffer is not None:
+                    frame_reached = _fifo_reached_frame(None, content, fifo_buffer)
+
+        do_rearm = False
+        cold_start = False
+        cold_start_give_up = False
+        with self._lock:
+            if terminal_id not in self._pane_probe:
+                return
+            last_data_at = self._last_data_at.get(terminal_id, 0.0)
+            bytes_arrived = prev is not None and last_data_at >= last_check_at
 
             # ---- cold-start check (harness-control#93) ----
             # `.get(..., True)` / `registered_at is None` default to "not a
@@ -892,25 +929,18 @@ class FifoManager:
                     # captured before rearm.
                     self._liveness[terminal_id] = (content, now, 0)
             else:
-                prev = self._liveness.get(terminal_id)
                 if prev is None:
                     # First observation: establish a baseline, never act on it.
                     self._liveness[terminal_id] = (content, now, 0)
                 else:
-                    baseline_content, last_check_at, strikes = prev
+                    baseline_content, _last_check_at, strikes = prev
 
-                    if screen_text is not None:
-                        frame_reached = _fifo_reached_frame(screen_text, content)
-                    elif fifo_buffer is not None:
-                        frame_reached = _fifo_reached_frame(None, content, fifo_buffer)
-                    else:
-                        # no FIFO-side evidence: the #388 bytes-arrived heuristic
-                        frame_reached = True
-                    bytes_arrived = last_data_at >= last_check_at
-
-                    if bytes_arrived and frame_reached and content.strip():
-                        # Healthy: the FIFO reached the live pane frame.
-                        # A blank capture (mid-`clear`) would seed a baseline
+                    if bytes_arrived and frame_reached is not False and content.strip():
+                        # Healthy: the FIFO reached the live pane frame, or
+                        # there is no FIFO-side evidence and the #388
+                        # bytes-arrived heuristic decides (a caller enrolled
+                        # without probes re-baselines on byte arrival). A
+                        # blank capture (mid-`clear`) would seed a baseline
                         # the next silent check diverges from.
                         self._liveness[terminal_id] = (content, now, 0)
                     elif bytes_arrived:
@@ -922,7 +952,19 @@ class FifoManager:
                         # baseline stays; a stall that follows is caught once
                         # the FIFO goes silent.
                         self._liveness[terminal_id] = (baseline_content, now, 0)
-                    else:
+                    elif diverged and frame_reached and content.strip():
+                        # frame_reached is True only from real probe evidence
+                        # here: None (no evidence) took the healthy branch
+                        # above via the #388 bytes-arrived heuristic.
+                        # The pipe is silent but the FIFO side has caught up
+                        # to the live pane (the reader's coalesce window and
+                        # the StatusMonitor queue can lag the read that set
+                        # last_data_at): the frame WAS delivered, so this is
+                        # a reconcile, not a stall — advance the baseline and
+                        # leave strikes alone rather than striking a pipe
+                        # that just delivered (#717 panel F1).
+                        self._liveness[terminal_id] = (content, now, 0)
+                    elif diverged:
                         # FIFO silent since the last check. Compare against the
                         # STICKY baseline (last known-healthy content), not the
                         # previous check's content — see docstring for why this
@@ -945,14 +987,9 @@ class FifoManager:
                         # idle pipe plus one snapshot replay), and it's the
                         # unavoidable price of catching a stall that settles
                         # into a new static frame — accepted deliberately.
-                        diverged_from_baseline = content != baseline_content
-
-                        if diverged_from_baseline:
-                            strikes += 1
-                            if strikes >= PIPE_LIVENESS_STALL_CHECKS:
-                                do_rearm = True
-                                strikes = 0
-                        else:
+                        strikes += 1
+                        if strikes >= PIPE_LIVENESS_STALL_CHECKS:
+                            do_rearm = True
                             strikes = 0
 
                         # Baseline is intentionally left unchanged (not reset
@@ -961,6 +998,9 @@ class FifoManager:
                         # baseline across checks where the now-static content
                         # no longer changes.
                         self._liveness[terminal_id] = (baseline_content, now, strikes)
+                    else:
+                        # Idle: pane unchanged and the FIFO silent.
+                        self._liveness[terminal_id] = (baseline_content, now, 0)
 
         if cold_start_give_up:
             logger.error(

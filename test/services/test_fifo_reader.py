@@ -570,6 +570,32 @@ class TestReaderLoopCoalescing:
         assert "".join(received) == (b"final \xe2" + tail).decode("utf-8", errors="replace")
 
 
+class TestFrameMatchFloorEnv:
+    """The floor env var must refuse non-positive values: 0 would disable the
+    coincidence floor entirely and let a bare prompt row latch a
+    never-delivered frame (#717 panel F7)."""
+
+    @pytest.mark.parametrize(
+        ("raw", "expected"),
+        [
+            (None, 32),
+            ("0", 32),
+            ("-1", 32),
+            ("abc", 32),
+            ("40", 40),
+            ("7", 7),
+        ],
+    )
+    def test_frame_match_floor_env_fallback(self, monkeypatch, raw, expected):
+        from cli_agent_orchestrator import constants
+
+        if raw is None:
+            monkeypatch.delenv("CAO_TEST_FLOOR", raising=False)
+        else:
+            monkeypatch.setenv("CAO_TEST_FLOOR", raw)
+        assert constants._env_positive_int("CAO_TEST_FLOOR", 32) == expected
+
+
 class TestFrameNormalization:
     """Direct unit tests for the helpers behind _fifo_reached_frame.
 
@@ -869,6 +895,72 @@ class TestPipeLivenessWatchdog:
         manager._check_pipe_liveness("term")
         assert rearm_calls == []
         assert manager._liveness["term"][2] == 0
+
+    def test_silent_check_rebaselines_when_the_lagging_fifo_side_catches_up(
+        self, tmp_path, monkeypatch
+    ):
+        """The reader sets _last_data_at when bytes are read, but the buffer and
+        screen update one coalesce window / StatusMonitor queue later. A check
+        falling in that gap saw a delivering burst, kept the sticky baseline,
+        and the next silent checks then struck against the post-burst pane even
+        though the FIFO side had caught up. A silent check whose frame evidence
+        reaches the pane is a reconcile: re-baseline, no strike (#717 panel F1).
+        The stall case is unaffected: a side that never reaches the frame still
+        strikes (test_screen_probe_stale_frame_still_accumulates_strikes)."""
+        monkeypatch.setattr(fr, "PIPE_LIVENESS_STALL_CHECKS", 2)
+        manager = self._manager(tmp_path, monkeypatch)
+        pane = {"content": "prompt"}
+        rearm_calls: list = []
+        fifo_buffer = {"content": "prompt\r\n"}
+        self._enroll(
+            manager,
+            "term",
+            pane,
+            rearm_calls,
+            last_data_at=time.monotonic(),
+            fifo_buffer=fifo_buffer,
+        )
+        manager._check_pipe_liveness("term")  # baseline
+        pane["content"] = "prompt\nsettled frame"
+        manager._last_data_at["term"] = time.monotonic()
+        manager._check_pipe_liveness("term")  # delivering, buffer lags
+        assert manager._liveness["term"][0] == "prompt"
+        # buffer catches up, but no NEW byte arrives: silent reconcile
+        fifo_buffer["content"] += "settled frame\r\n"
+        manager._check_pipe_liveness("term")
+        assert rearm_calls == []
+        assert manager._liveness["term"][0] == "prompt\nsettled frame"
+        assert manager._liveness["term"][2] == 0
+
+    def test_probes_are_skipped_on_an_idle_silent_check(self, tmp_path, monkeypatch):
+        """An idle check (pane unchanged, FIFO silent) has no use for the frame
+        evidence: the probes render the pyte grid under the StatusMonitor lock
+        every tick, so they must run only when the result can decide the
+        branch (#717 panel F9)."""
+        monkeypatch.setattr(fr, "PIPE_LIVENESS_STALL_CHECKS", 2)
+        manager = self._manager(tmp_path, monkeypatch)
+        pane = {"content": "prompt"}
+        rearm_calls: list = []
+        self._enroll(manager, "term", pane, rearm_calls, last_data_at=0.0)
+        probe_calls = {"n": 0}
+
+        def _counting_probe():
+            probe_calls["n"] += 1
+            return pane["content"]
+
+        manager._fifo_screen_probe["term"] = _counting_probe
+
+        manager._check_pipe_liveness("term")  # baseline: no probes yet
+        assert probe_calls["n"] == 0
+        for _ in range(3):
+            manager._check_pipe_liveness("term")  # idle checks: no probes
+        assert probe_calls["n"] == 0
+        assert rearm_calls == []
+
+        pane["content"] = "prompt\nline"
+        manager._last_data_at["term"] = time.monotonic()
+        manager._check_pipe_liveness("term")  # delivering: probe runs
+        assert probe_calls["n"] == 1
 
     def test_rearm_replays_live_pane_into_pipeline(self, tmp_path, monkeypatch):
         """After re-arm the lost bytes are gone, but the pane's CURRENT content
