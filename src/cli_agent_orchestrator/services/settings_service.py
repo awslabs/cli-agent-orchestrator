@@ -1593,6 +1593,7 @@ def set_memory_setting(key: str, value: Any) -> Dict[str, Any]:
         ``injection.mode`` (str) — ``v1`` or opt-in ``v2``.
         ``injection.budget_chars`` (dict) — per-provider character budgets.
         ``injection.pinned_rules`` (list) — up to six single-line operator rules.
+        ``injection.note_rulings`` (list) — up to 256 unique approved ruling keys.
         ``injection.lessons`` (bool) — include feedback in v2.
         ``ranking.default_sort`` (str) — ``recency`` or ``bm25`` query recall default.
         ``non_accessing_inspection`` (bool) — operator reads without access bumps.

@@ -1,8 +1,10 @@
 # Memory and graph
 
-The citations below were checked against commit
-`794ff2120e1db08443e34e19530118c2b81374ac`.
-Worker write receipt citations were checked against `79dcd118b6820f877526ff2322634dfeb9084735`.
+Code citations below name a file and a function, class or route rather than a line,
+and were checked against this branch merged with main at
+`2e798d1132473cc624309fc74cc23e688d790d40`. The worker briefing citations keep
+their line numbers, which `test/test_memory_docs.py` pins; they were checked
+against the same tree.
 
 ## What exists
 
@@ -22,7 +24,7 @@ and the first agent terminal persists the bounded, redacted manifest block befor
 (`src/cli_agent_orchestrator/services/frozen_run_memory.py`).
 Opt-in `memory.receipt.enabled` persists content-free, per-worker write events;
 the local handoff result and the existing assign supervisor reply show
-delegation-fenced writes (`src/cli_agent_orchestrator/services/memory_write_receipt.py:36`).
+delegation-fenced writes (`record_event` in `src/cli_agent_orchestrator/services/memory_write_receipt.py`).
 Elastic and remote-owner results instead report `memory_receipt_unavailable`.
 If an index update or receipt insert fails after a durable note write, a failure
 marker, when it can be persisted, causes later local receipt reads to report
@@ -55,6 +57,15 @@ Tags:    (none)
 
 The first line is the store command's output; the remaining lines are the show command's output. Store `--kind state` under another key and verify `show` still returns it but the next first-message block does not. Set `memory.injection.mode=v2` and list `release-check` under `memory.injection.note_rulings`, start a fresh terminal, and verify the global ruling appears under Standing rules; the state note must not appear. An update now needs `cao memory store … --approved-rule`; a listed ruling must fit on one line and at most 300 normalized characters, or the store refuses it. Older unfitting rulings are skipped with a warning rather than partially pinned. An agent with shell access can invoke the flag, so it is not an OS boundary. Remove the key to unpin it.
 
+In an isolated home with two dated synthetic notes and an initialized database,
+run `cao memory dream --scope global --dry-run --staging-root ./scratch-dream`.
+Expect `DRY-RUN scope=global`, counts and before/after metrics. Check that
+the source note files and database rows are unchanged and the staging directory
+is outside the source memory wiki. No result means the score gate may have
+blocked the proposed change; read the `BLOCKED` lines.
+
+Relationship editing and vault operations are not covered by these drive steps.
+
 ## What usually lies
 
 - **Symptom:** A script-run terminal reads memory that its manifest does not contain. **Cause:**
@@ -64,16 +75,17 @@ The first line is the store command's output; the remaining lines are the show c
   (`src/cli_agent_orchestrator/services/terminal_service.py`).
 
 - **Symptom:** A `memory_type=user` note appears to be human-authored. **Cause:** Type is a classification, not provenance. **Fix:** Inspect source metadata (`docs/memory.md`).
-- **Symptom:** An unlisted agent-authored ruling does not pin. **Cause:** Approval is the key list, not the note's source. **Fix:** List the reviewed key in settings (`src/cli_agent_orchestrator/services/memory_injection_v2.py:209`).
-- **Symptom:** A listed provider-import ruling or a state note does not appear in startup context. **Cause:** Imported rulings cannot pin, and curated recall excludes state. **Fix:** Check the warning for imported rulings; use explicit recall for state notes (`src/cli_agent_orchestrator/services/memory_service.py:6472`).
+- **Symptom:** An unlisted agent-authored ruling does not pin. **Cause:** Approval is the key list, not the note's source. **Fix:** List the reviewed key in settings (`build_injection_v2` in `src/cli_agent_orchestrator/services/memory_injection_v2.py`).
+- **Symptom:** A listed provider-import ruling or a state note does not appear in startup context. **Cause:** Imported rulings cannot pin, and curated recall excludes state. **Fix:** Check the warning for imported rulings; use explicit recall for state notes (`MemoryService.get_memory_context_v2` in `src/cli_agent_orchestrator/services/memory_service.py`, `CuratorStateSource` in `src/cli_agent_orchestrator/services/memory_provider_import_policy.py`).
 - **Symptom:** The approval setting appears to protect against an agent with shell access. **Cause:** It is an operator control, not an OS boundary. **Fix:** Restrict shell and settings-file access separately (`docs/memory.md`).
 
 ## Provider imports
 
 The native OKF archive backend exports and imports bundles
-(`src/cli_agent_orchestrator/services/memory_archive/okf.py:121`,
-`src/cli_agent_orchestrator/services/memory_archive/okf.py:195`);
-`src/cli_agent_orchestrator/services/memory_archive/claude_code_auto_memory.py:109`
+(`OkfArchiveBackend.export_bundle` and `OkfArchiveBackend.import_bundle` in
+`src/cli_agent_orchestrator/services/memory_archive/okf.py`);
+`ClaudeCodeAutoMemoryBackend.import_bundle` in
+`src/cli_agent_orchestrator/services/memory_archive/claude_code_auto_memory.py`
 imports direct Claude Code auto-memory notes without writing back to the provider.
 Vault-bound notes use the configured vault instead of native wiki files. See
 [the memory guide](../memory.md) for scopes, eligibility and relationship details.
@@ -84,15 +96,6 @@ Use the
 and `--conflict skip` only.
 
 ### How to drive it
-
-Relationship editing and vault operations are not covered by this drive step.
-
-In an isolated home with two dated synthetic notes and an initialized database,
-run `cao memory dream --scope global --dry-run --staging-root ./scratch-dream`.
-Expect `DRY-RUN scope=global`, counts and before/after metrics. Check that
-the source note files and database rows are unchanged and the staging directory
-is outside the source memory wiki. No result means the score gate may have
-blocked the proposed change; read the `BLOCKED` lines.
 
 In an isolated home with an initialized database and a synthetic provider
 directory containing a direct `tip.md`, run:
@@ -125,28 +128,34 @@ Imported: ./provider-notes -> scope global
   detector, then check access history; a legacy tag without the marker is ordinary.
   **Fix:** Use MCP `memory_recall` or `POST /internal/memory/recall` to explicitly
   recall the note; CLI `cao memory list/show` do not count by default
-  (`src/cli_agent_orchestrator/mcp_server/server.py:2102`,
-  `src/cli_agent_orchestrator/services/memory_service.py:3478`,
-  `src/cli_agent_orchestrator/api/main.py:11968`,
-  `src/cli_agent_orchestrator/api/main.py:12037`,
-  `src/cli_agent_orchestrator/cli/commands/memory.py:738`,
-  `src/cli_agent_orchestrator/cli/commands/memory.py:848`).
+  (`memory_recall` in `src/cli_agent_orchestrator/mcp_server/server.py`,
+  `MemoryService.recall` and its `record_access` flag in
+  `src/cli_agent_orchestrator/services/memory_service.py`,
+  `internal_memory_recall` for `POST /internal/memory/recall` in
+  `src/cli_agent_orchestrator/api/main.py`,
+  `is_non_accessing_inspection_enabled` in
+  `src/cli_agent_orchestrator/services/settings_service.py`, and
+  `list_memories` and `show` in `src/cli_agent_orchestrator/cli/commands/memory.py`).
 - **Symptom:** Curator recall suddenly returns no native notes.
   **Cause:** The `provider.import` metadata DB query failed, so its entire native
   candidate batch is excluded. **Fix:** Restore database access and retry;
   individual missing wiki files exclude only their own candidate
-  (`src/cli_agent_orchestrator/services/memory_provider_import_policy.py:80`).
+  (`CuratorImportSource.excluded` in
+  `src/cli_agent_orchestrator/services/memory_provider_import_policy.py`).
 - **Symptom:** Re-importing an OKF export of a provider note can remove its reserved
   tag. **Cause:** OKF strips the tag on a new key or replace, but merge into a
   genuine import retains provenance. **Fix:** Choose the intended conflict policy
   rather than expecting an OKF import to reconstruct provider identity
-  (`src/cli_agent_orchestrator/services/memory_archive/okf.py:355`,
-  `docs/memory.md:888`). A successful replace starts a new note, losing access
-  history and typed relationships (`src/cli_agent_orchestrator/services/memory_archive/okf.py:444`).
+  (`OkfArchiveBackend._import_one_topic` in
+  `src/cli_agent_orchestrator/services/memory_archive/okf.py`, and the
+  "Provenance and injection" item in `docs/memory.md`). A successful replace
+  starts a new note, losing access history and typed relationships (the replace
+  branch of the same `_import_one_topic`).
 - **Symptom:** A directory with more than 500 candidate notes imports fewer than
   its file count. **Cause:** The importer limits direct candidate notes and skips
   `MEMORY.md`. **Fix:** Check the skipped-limit field and split the batch
-  (`src/cli_agent_orchestrator/services/memory_archive/claude_code_auto_memory.py:157`).
+  (`MAX_FILES` and `ClaudeCodeAutoMemoryBackend.import_bundle` in
+  `src/cli_agent_orchestrator/services/memory_archive/claude_code_auto_memory.py`).
 
 ## Worker briefing
 
