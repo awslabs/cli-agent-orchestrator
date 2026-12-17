@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import time
 
 import click
 
@@ -15,6 +16,11 @@ from cli_agent_orchestrator.services.worktree_service import (
     parse_worktree_path,
     remove_worktree,
 )
+
+# A terminal's worktree is created before its database row is written
+# (tmux setup happens in between), so a just-created worktree with no
+# live record may belong to a still-starting terminal, not a leftover.
+_GRACE_SECONDS = 120
 
 
 @click.group()
@@ -60,9 +66,19 @@ def clean(yes: bool) -> None:
     (git branch -d); a branch with unmerged commits is kept and
     reported, never force-deleted. A detached-HEAD worktree whose HEAD
     commit is on no branch is skipped, so its commits are not lost.
+    A worktree created in the last two minutes is also skipped: it may
+    belong to a terminal that is still starting up.
     """
     try:
         repo_root = find_repo_root(os.getcwd())
+    except WorktreeError as exc:
+        # find_repo_root's message names use_worktree, a spawn option this
+        # command does not have; say what to do instead.
+        raise click.UsageError(
+            "Run `cao worktrees clean` inside the git repository whose "
+            "CAO worktrees you want to clean."
+        ) from exc
+    try:
         entries = list_worktrees(repo_root)
     except WorktreeError as exc:
         raise click.UsageError(str(exc)) from exc
@@ -135,11 +151,26 @@ def clean(yes: bool) -> None:
         result = _run_git(["branch", "--contains", sha], cwd=entry[3])
         return result.returncode != 0 or not result.stdout.strip()
 
+    def _is_young(path: str) -> bool:
+        # The .git file is written when the worktree is created and is not
+        # touched by later activity inside the checkout, unlike the
+        # directory's own mtime.
+        try:
+            mtime = os.stat(os.path.join(path, ".git")).st_mtime
+        except OSError:
+            try:
+                mtime = os.stat(path).st_mtime
+            except OSError:
+                return False
+        return time.time() - mtime < _GRACE_SECONDS
+
     def _skip_reason(entry: tuple[str, str, str | None, str, str | None]) -> str | None:
         if live_ids is not None and entry[1] in live_ids:
             return f"in use by live terminal {entry[1]}"
         if _detached_uncontained(entry):
             return "detached HEAD with commits on no branch"
+        if _is_young(entry[0]):
+            return "created less than 2 minutes ago; may belong to a still-starting terminal"
         # A parent containing a protected nested worktree is also kept:
         # force-removing it would delete the nested checkout with it.
         real = os.path.realpath(entry[0])
@@ -152,6 +183,8 @@ def clean(yes: bool) -> None:
                 return f"contains live nested worktree of terminal {other[1]}"
             if _detached_uncontained(other):
                 return "contains a detached-HEAD nested worktree with commits on no branch"
+            if _is_young(other[0]):
+                return "contains a nested worktree created less than 2 minutes ago"
         return None
 
     orphans = [entry for entry in cao_entries if _skip_reason(entry) is None]
@@ -180,10 +213,30 @@ def clean(yes: bool) -> None:
         return
 
     failures = 0
+    failed_paths: list[str] = []
     for path, terminal_id, _branch_name, entry_root, _sha in orphans:
+        # Deepest-first ordering means a nested worktree that failed to
+        # remove (e.g. locked) is already known here. Force-removing its
+        # parent would recursively delete that nested checkout anyway --
+        # the exact files the failure just preserved -- so keep parents
+        # of failed worktrees too.
+        real = os.path.realpath(path)
+        blocking = [
+            failed for failed in failed_paths if os.path.realpath(failed).startswith(real + os.sep)
+        ]
+        if blocking:
+            failures += 1
+            failed_paths.append(path)
+            click.echo(
+                f"Failed to remove worktree {path}; left in place because "
+                f"nested worktree {blocking[0]} could not be removed.",
+                err=True,
+            )
+            continue
         remove_worktree(entry_root, terminal_id)
         if os.path.exists(path):
             failures += 1
+            failed_paths.append(path)
             click.echo(f"Failed to remove worktree {path}; left in place.", err=True)
             continue
         click.echo(f"Removed worktree {path}.")
