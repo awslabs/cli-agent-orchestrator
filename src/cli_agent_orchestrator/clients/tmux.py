@@ -13,7 +13,7 @@ from typing import Callable, Dict, FrozenSet, List, Optional, Tuple, TypeVar, Un
 import libtmux
 import psutil
 from libtmux.constants import PaneDirection
-from libtmux.exc import LibTmuxException
+from libtmux.exc import LibTmuxException, TmuxObjectDoesNotExist
 from libtmux.pane import Pane
 from libtmux.session import Session
 from libtmux.window import Window
@@ -1478,13 +1478,20 @@ class TmuxClient:
                     x=220,
                     y=50,
                 )
-            except ValueError as e:
-                # new_session() lists the server to build its Session object,
-                # so it can fail to PARSE output for a session tmux has
-                # ALREADY created (see TmuxLookupError). tmux refusing a
-                # duplicate name raises LibTmuxException, not ValueError, so a
-                # ValueError here means "our session may exist but we cannot
-                # see it". Tear it down through the parse-free CLI: otherwise
+            except (ValueError, IndexError, TmuxObjectDoesNotExist) as e:
+                # new_session() builds its Session object from what tmux
+                # printed, so it can fail to READ BACK a session tmux has
+                # ALREADY created: a parse failure is a ValueError (see
+                # TmuxLookupError), an empty `new-session -P` output is an
+                # IndexError, and libtmux 0.51-0.53 list the sessions again
+                # and raise TmuxObjectDoesNotExist when the new id is missing
+                # (#1305). It is named explicitly because it is not a
+                # LibTmuxException on those versions. tmux refusing a
+                # duplicate name raises LibTmuxException (TmuxSessionExists,
+                # or new-session's stderr) and must never land here: that
+                # session belongs to someone else. So any of these three
+                # means "our session may exist but we cannot see it".
+                # Tear it down through the parse-free CLI: otherwise
                 # the caller's rollback never fires (it only knows the session
                 # was created once this method RETURNS) and the retry is
                 # blocked by "Session already exists" with a dead pane.
