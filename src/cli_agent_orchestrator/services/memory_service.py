@@ -1501,6 +1501,14 @@ class MemoryService:
             # written to the machine-wide federated tier is screened by the
             # secret gate (``scan_for_secrets``) earlier in ``store()`` and
             # rejected if it matches a credential pattern.
+            if is_update and approved_key and kind == "ruling":
+                # A compiled topic pins its whole body, not just this entry,
+                # so check what get_memory_context_v2 will pin after the append.
+                pinned = self._parse_pinned_ruling(wiki_path, new_content, key)
+                if pinned is not None and not ruling_fits(pinned.content):
+                    raise ValueError(
+                        "approved ruling must be one line, at most 300 characters after normalization"
+                    )
             tmp_path = wiki_path.parent / f".{wiki_path.stem}.tmp"
             tmp_path.write_text(new_content, encoding="utf-8")
             os.replace(str(tmp_path), str(wiki_path))
@@ -5675,6 +5683,12 @@ class MemoryService:
         memory, _ = self._parse_wiki_file_with_split(wiki_file, file_content, entry)
         return memory
 
+    def _parse_pinned_ruling(self, topic: Path, file_content: str, key: str) -> Optional[Memory]:
+        """Parse an approved ruling topic exactly as the v2 pin path reads it."""
+        return self._parse_wiki_file(
+            topic, file_content, {"key": key, "scope": "global", "scope_id": None}
+        )
+
     def _parse_wiki_file_with_split(
         self, wiki_file: Path, file_content: str, entry: dict
     ) -> tuple[Optional[Memory], Optional[WikiContentSplit]]:
@@ -6666,11 +6680,7 @@ class MemoryService:
                 except (OSError, ValueError):
                     logger.warning("Approved ruling unreadable or unsafe: %s", key)
                     continue
-                memory = self._parse_wiki_file(
-                    topic,
-                    file_content,
-                    {"key": key, "scope": "global", "scope_id": None},
-                )
+                memory = self._parse_pinned_ruling(topic, file_content, key)
                 if (
                     memory is not None
                     and memory.scope == "global"

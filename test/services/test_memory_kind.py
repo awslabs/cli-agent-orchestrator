@@ -368,6 +368,65 @@ def test_preexisting_fitting_ruling_still_pins(service, tmp_path, monkeypatch):
     assert "Ship after review" in _approved_rules(service, tmp_path, monkeypatch, ["old-rule"])
 
 
+def _two_entry_ruling(service, monkeypatch, key):
+    monkeypatch.setattr(settings_service, "get_compile_mode", lambda: "append")
+    _approve(monkeypatch)
+    for text in ("Ship after review", "Ship after two reviews"):
+        asyncio.run(service.store(text, scope="global", key=key, kind="ruling"))
+    return service.get_wiki_path("global", None, key)
+
+
+def test_compile_then_approve_ruling_update_is_refused_unless_it_pins(
+    service, tmp_path, monkeypatch
+):
+    path = _two_entry_ruling(service, monkeypatch, "old-rule")
+    path.write_text(
+        re.sub(
+            r"(## \d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z)",
+            "<" + r"!-- cao-compiled: 2026-01-01T00:00:00Z entries=2 -->\n\n\1",
+            path.read_text(encoding="utf-8"),
+            count=1,
+        ),
+        encoding="utf-8",
+    )
+    _approve(monkeypatch, "old-rule")
+    before = path.read_bytes()
+    # The compiled body pins as a whole, so the append could never pin: refuse it.
+    with pytest.raises(ValueError, match="one line, at most 300 characters"):
+        asyncio.run(
+            service.store(
+                "Ship after one review",
+                scope="global",
+                key="old-rule",
+                kind="ruling",
+                _approved_rule=True,
+            )
+        )
+    assert path.read_bytes() == before
+    assert "Ship after one review" not in _approved_rules(
+        service, tmp_path, monkeypatch, ["old-rule"]
+    )
+
+
+def test_approved_ruling_update_on_plain_topic_still_stores_and_pins(
+    service, tmp_path, monkeypatch
+):
+    _two_entry_ruling(service, monkeypatch, "old-rule")
+    _approve(monkeypatch, "old-rule")
+    stored = asyncio.run(
+        service.store(
+            "Ship after one review",
+            scope="global",
+            key="old-rule",
+            kind="ruling",
+            _approved_rule=True,
+        )
+    )
+    assert stored.key == "old-rule"
+    rules = _approved_rules(service, tmp_path, monkeypatch, ["old-rule"])
+    assert "Ship after one review" in rules and "two reviews" not in rules
+
+
 def test_cli_show_reports_persisted_kind(service, monkeypatch):
     from cli_agent_orchestrator.cli.commands import memory as memory_command
 
