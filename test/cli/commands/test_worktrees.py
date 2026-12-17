@@ -270,3 +270,59 @@ def test_young_worktree_skipped_as_still_starting(tmp_path, monkeypatch):
     assert result.exit_code == 0, result.output
     assert Path(young).exists()
     assert not Path(orphan).exists()
+
+
+def test_live_terminal_working_inside_worktree_skipped(tmp_path, monkeypatch):
+    repo = _make_repo(tmp_path)
+    leaked = create_worktree(str(repo), "term-gone")
+    orphan = create_worktree(str(repo), "term-orphan")
+    monkeypatch.chdir(repo)
+    # Terminal B is live with its working directory inside A's leaked
+    # worktree; A's own record is gone.
+    monkeypatch.setattr(
+        "cli_agent_orchestrator.clients.database.list_all_terminals",
+        lambda: [{"id": "term-b", "working_directory": str(Path(leaked) / "src")}],
+    )
+
+    dry = CliRunner().invoke(cli, ["worktrees", "clean"])
+    assert dry.exit_code == 0, dry.output
+    assert "in use by live terminal term-b working inside it" in dry.output
+
+    result = CliRunner().invoke(cli, ["worktrees", "clean", "--yes"])
+
+    assert result.exit_code == 0, result.output
+    assert Path(leaked).exists()
+    assert not Path(orphan).exists()
+
+
+def test_detached_nested_worktree_keeps_parent(tmp_path, monkeypatch):
+    repo = _make_repo(tmp_path)
+    parent = create_worktree(str(repo), "term-parent")
+    nested = create_worktree(parent, "term-nested")
+    wt = Path(nested)
+    _git(wt, "checkout", "-q", "--detach")
+    (wt / "work.txt").write_text("work\n", encoding="utf-8")
+    _git(wt, "add", ".")
+    _git(wt, "commit", "-qm", "detached work")
+    monkeypatch.chdir(repo)
+
+    result = CliRunner().invoke(cli, ["worktrees", "clean", "--yes"])
+
+    assert result.exit_code == 0, result.output
+    assert Path(parent).exists()
+    assert wt.exists()
+    assert "contains a detached-HEAD nested worktree" in result.output
+
+
+def test_young_nested_worktree_keeps_parent(tmp_path, monkeypatch):
+    repo = _make_repo(tmp_path)
+    parent = create_worktree(str(repo), "term-parent")
+    nested = _create_worktree(parent, "term-nested")
+    monkeypatch.chdir(repo)
+
+    result = CliRunner().invoke(cli, ["worktrees", "clean", "--yes"])
+
+    assert result.exit_code == 0, result.output
+    assert Path(parent).exists()
+    assert Path(nested).exists()
+    assert "contains a nested worktree created less than 2 minutes ago" in result.output
