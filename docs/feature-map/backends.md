@@ -191,4 +191,9 @@ Tests: `test/backends/` (for example `test_herdr_backend.py`,
   (`_retain_deferred_failure_tombstone`), and once worktree and provider cleanup
   succeeds its runtime is marked reclaimed (`deferred_init_runtime_reclaimed`)
   because a later retry cannot learn an id that was never stored. That cleanup
-  therefore runs with no proof that the herdr pane is gone.
+  therefore runs with no proof that the herdr pane is gone, and CAO will not
+  close the pane itself. If the pane is still running, find it by session name
+  and tab label (`herdr --session <name> workspace list`,
+  `herdr --session <name> tab list`, `herdr --session <name> pane list`) and
+  close it manually with `herdr --session <name> pane close <pane_id>` (or in
+  the herdr TUI).

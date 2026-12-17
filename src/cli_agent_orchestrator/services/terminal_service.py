@@ -7894,9 +7894,15 @@ def dismantle_terminal_runtime(
     cleanup (Grok's private-home owner could not yet be inspected/stopped), a
     FIFO reader that would not stop, and -- for tombstones -- an exact cleanup
     that answered anything other than DELETED or ABSENT (UNKNOWN and
-    STILL_PRESENT both mean the runtime may still be live). Reporting True on a
-    deferral would turn a temporary process race into a permanent leak, or
-    record a still-live runtime as reclaimed.
+    STILL_PRESENT both mean the runtime may still be live), with one narrow
+    exception: a herdr tombstone with no recorded native id
+    (``herdr_lacks_recorded_id``) that returns UNKNOWN is allowed to proceed
+    and be marked reclaimed without proof that the pane is gone, because no
+    later retry can learn an id that was never stored (and CAO will not close
+    the pane by label). A herdr tombstone with a recorded id that returns
+    UNKNOWN or STILL_PRESENT still defers. Reporting True on any other deferral
+    would turn a temporary process race into a permanent leak, or record a
+    still-live runtime as reclaimed.
 
     An unproven exact result also defers all remaining teardown: in particular,
     a retained failure can be rediscovered after restart while its original
@@ -8052,7 +8058,9 @@ def dismantle_terminal_runtime(
     # failure, including the exact-identity cleanup for tombstones. The caller
     # (``_retain_deferred_failure_tombstone``) only writes the durable
     # ``deferred_init_runtime_reclaimed`` marker when this is True, so anything
-    # short of "exactly DELETED or ABSENT, and every other step succeeded" stays
+    # short of "exactly DELETED or ABSENT (or UNKNOWN for a no-id herdr
+    # tombstone, which is reclaimed without pane-absence proof because retry
+    # cannot learn an unrecorded id), and every other step succeeded" stays
     # retryable instead of being recorded as reclaimed.
     if runtime_complete:
         forget_bound_native_terminal_id(terminal_id)
