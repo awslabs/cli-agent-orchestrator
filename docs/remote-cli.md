@@ -44,8 +44,12 @@ entries in `~/.ssh/config`. A pin is the box's trusted host key in
 `~/.ssh/cao_known_hosts`. Fail closed means malformed markers stop setup rather
 than risking edits to unrelated SSH entries.
 
-`--yes` accepts setup prompts; `--no-attach` stops after setup and prints the
-attach and dashboard commands. Before setup, malformed markers fail closed
+`--yes` accepts setup prompts, but never a host-key replacement: with
+`--rekey`, connect asks in a terminal even with `--yes`, and without a terminal
+it stops with exit 1 and says how to replace the pin by hand. Every
+replacement first reads the box's key and shows its fingerprint, plus the old
+one where it can be read, before it asks. `--no-attach` stops after setup and
+prints the attach and dashboard commands. Before setup, malformed markers fail closed
 without modifying the config. If an existing SSH entry resolves to a different
 user from the registration, connect stops before writing the config or pin:
 register with the matching `--user`, fix the registration, or fix the
@@ -54,15 +58,19 @@ register with the matching `--user`, fix the registration, or fix the
 1. `cao remote connect <box>` prints the same checks as `check`.
 2. If AWS SSO login is needed, it asks before logging in.
 3. If the SSH key is missing, it asks before creating one.
-4. It asks before writing CAO-owned SSH config blocks or pinning a host key
-   obtained through SSM. Managed blocks precede the user's `Host` and `Match`
-   entries; the shared dashboard host inherits the pinned key, CAO known-hosts
-   file and `ForwardAgent no` setting. Connect changes no text outside its
-   marked blocks and does not alter the user's normal `known_hosts`.
-5. It probes SSH. If the box rejects the key, it prints the exact
-   `box-settings.env` line for manual setup, then offers to install that public
-   key through SSM. The remote script runs as the box user and appends only an
-   absent key. It checks remote version and health after SSH succeeds.
+4. It asks before writing CAO-owned SSH config blocks, and before it reads the
+   box's host key as root through SSM Run Command to pin it. It skips the
+   config prompt when the managed blocks are already current, and the host-key
+   prompt when a pin exists and `--rekey` is not set. Managed blocks precede the
+   user's `Host` and `Match` entries; the shared dashboard host inherits the
+   pinned key, CAO known-hosts file and `ForwardAgent no` setting. Connect
+   changes no text outside its marked blocks and does not alter the user's
+   normal `known_hosts`.
+5. If every check passed and this run changed nothing, it goes straight to
+   step 6. Otherwise it probes SSH. If the box rejects the key, it prints the
+   exact `box-settings.env` line for manual setup, then offers to install that
+   public key through SSM. The remote script runs as the box user and appends
+   only an absent key. It checks remote version and health after SSH succeeds.
 6. It attaches, or prints the attach and dashboard commands with `--no-attach`.
 
 If it fails:
@@ -75,12 +83,21 @@ If it fails:
 - If SSH works but the final remote health or version check fails, connect
   keeps the working SSH config and pin.
 
-The first connect and an explicit `--rekey` read the box's host key through SSM
-Run Command; public-key installation also uses Run Command. The AWS profile
-needs `ssm:SendCommand`, `ssm:GetCommandInvocation`, and `ssm:CancelCommand`
-for both the host-key read and public-key installation. When a
-valid pin already exists, connect uses it without running a root host-key read
-unless `--rekey` is set.
+`connect` exits zero when `--no-attach` setup finishes, one when a check needs
+fixing, a prompt is declined or a setup step fails, and two for invalid input
+or an unavailable/corrupt registration. When it attaches, it exits with the
+status of the attach command (`herdr` or `ssh`).
+
+The first connect, an explicit `--rekey`, and the public-key install use SSM
+Run Command with the registered AWS profile, which is also the profile every
+managed SSH `ProxyCommand` uses. That profile needs `ssm:SendCommand`,
+`ssm:GetCommandInvocation`, and `ssm:CancelCommand` for those actions; scope
+`ssm:SendCommand` to the box instance. When a valid pin already exists,
+connect uses it without running a root host-key read unless `--rekey` is set.
+If you keep `ssm:SendCommand` off that profile, connect stops at its first Run
+Command; set up that box by hand instead, as in
+[step 4 of the guide](remote.md#4-connect-ssh-inside-ssm), and read the host
+key with a profile that has the permission.
 Managed SSH hosts disable `UpdateHostKeys` so OpenSSH cannot add other keys
 under the single pinned host-key alias.
 
@@ -97,4 +114,6 @@ Inspect the marker lines in `~/.ssh/config`, `~/.ssh/cao_known_hosts`, the CAO
 key files and `config.cao-backup` next to the config file or its symlink target
 manually. Declining SSH cleanup leaves the registration in place.
 If the SSH config cannot be read, removal still unregisters the box and warns
-you to inspect those SSH artifacts manually.
+you to inspect those SSH artifacts manually. `remove` exits zero after
+unregistering, one when SSH cleanup is declined or fails (the registration
+stays), and two for an invalid or unregistered name.
