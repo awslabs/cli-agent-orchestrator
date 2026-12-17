@@ -29,6 +29,7 @@ from cli_agent_orchestrator.providers.base import BaseProvider, ProviderExitedEr
 from cli_agent_orchestrator.services.settings_service import get_server_settings
 from cli_agent_orchestrator.utils import agent_profiles
 from cli_agent_orchestrator.utils.mcp_resolution import (
+    CAO_AUTH_LOCAL_TOKEN_ENV,
     CAO_MCP_SERVER_COMMAND,
     CAO_TERMINAL_ID_ENV,
     forward_terminal_identity,
@@ -49,6 +50,9 @@ _CAO_WORKER_MCP_ENV_VARS = (
     "CAO_MEMORY_API_URL",
     "CAO_PROJECT_ID",
     "CAO_MCP_REQUEST_TIMEOUT",
+    # Local-token mode (#1776): the in-pane cao-mcp-server's bearer. Named, not
+    # valued, so the token never appears in the launch command.
+    CAO_AUTH_LOCAL_TOKEN_ENV,
 )
 
 # Regex patterns for Codex output analysis

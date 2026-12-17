@@ -9,6 +9,7 @@ import pytest
 from cli_agent_orchestrator.utils.mcp_resolution import (
     CAO_MCP_SERVER_MODULE,
     cao_server_env,
+    forward_local_token_ref,
     resolve_cao_mcp_command,
     resolve_mcp_server_config,
 )
@@ -577,3 +578,52 @@ class TestCoordinatesAreShapeGated:
             "backends/herdr_backend.py": 1,
             "backends/herdr_app_backend.py": 1,
         }
+
+
+class TestForwardLocalTokenRef:
+    """#1776: the bundled server gets ``CAO_AUTH_LOCAL_TOKEN`` by reference only."""
+
+    REF = "${CAO_AUTH_LOCAL_TOKEN:-}"
+
+    @pytest.mark.parametrize(
+        "entry",
+        [
+            {"command": "cao-mcp-server"},
+            {"command": "/venv/bin/cao-mcp-server", "args": []},
+            {"command": "uvx", "args": ["--from", "cli-agent-orchestrator", "cao-mcp-server"]},
+        ],
+    )
+    def test_bundled_server_gets_the_reference(self, monkeypatch, entry):
+        monkeypatch.setenv("CAO_AUTH_LOCAL_TOKEN", "secret-value")
+        result = forward_local_token_ref(entry)
+        assert result["env"] == {"CAO_AUTH_LOCAL_TOKEN": self.REF}
+        assert "secret-value" not in repr(result)
+        assert "env" not in entry  # pure: the profile's entry is not touched
+
+    @pytest.mark.parametrize(
+        "entry",
+        [
+            {"command": "third-party-server"},
+            {"command": "other", "args": ["cao-mcp-server-ish"]},
+            {"type": "http", "url": "https://cao.example/mcp"},
+        ],
+    )
+    def test_other_servers_get_nothing(self, monkeypatch, entry):
+        monkeypatch.setenv("CAO_AUTH_LOCAL_TOKEN", "secret-value")
+        assert forward_local_token_ref(entry) == entry
+
+    @pytest.mark.parametrize("value", [None, "", " \t "])
+    def test_no_reference_while_auth_is_off(self, monkeypatch, value):
+        if value is None:
+            monkeypatch.delenv("CAO_AUTH_LOCAL_TOKEN", raising=False)
+        else:
+            monkeypatch.setenv("CAO_AUTH_LOCAL_TOKEN", value)
+        entry = {"command": "cao-mcp-server", "env": {"A": "1"}}
+        assert forward_local_token_ref(entry) == entry
+
+    def test_keeps_other_env_and_a_declared_value(self, monkeypatch):
+        monkeypatch.setenv("CAO_AUTH_LOCAL_TOKEN", "secret-value")
+        result = forward_local_token_ref(
+            {"command": "cao-mcp-server", "env": {"A": "1", "CAO_AUTH_LOCAL_TOKEN": "${MINE}"}}
+        )
+        assert result["env"] == {"A": "1", "CAO_AUTH_LOCAL_TOKEN": "${MINE}"}

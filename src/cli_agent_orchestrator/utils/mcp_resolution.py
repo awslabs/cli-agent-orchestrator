@@ -219,6 +219,11 @@ def resolve_mcp_server_config(
 #: get to choose its value.
 CAO_TERMINAL_ID_ENV = "CAO_TERMINAL_ID"
 
+#: The local API bearer (``security.auth.get_local_bearer``). The server copies
+#: its ``CAO_*`` environment into each pane, so the in-pane cao-mcp-server can
+#: authenticate its own calls -- once its agent passes the variable on (#1776).
+CAO_AUTH_LOCAL_TOKEN_ENV = "CAO_AUTH_LOCAL_TOKEN"
+
 #: The MCP config field carrying a server's environment, in every provider format
 #: that has one.
 _ENV_FIELD = "env"
@@ -333,6 +338,33 @@ def forward_terminal_identity(
         )
     env[CAO_TERMINAL_ID_ENV] = terminal_id
     entry[_ENV_FIELD] = env
+    return entry
+
+
+def forward_local_token_ref(config: dict) -> dict:
+    """Return ``config`` with ``CAO_AUTH_LOCAL_TOKEN`` passed to the bundled server by reference.
+
+    For providers whose MCP config ``env`` expands ``${VAR}`` from the agent's
+    own environment (Claude Code). In local-token mode the in-pane
+    cao-mcp-server needs the token for every API call it makes (#1776). The
+    entry gets ``${CAO_AUTH_LOCAL_TOKEN:-}``, never the value, so the secret is
+    not written into the provider's config file; the ``:-`` default expands an
+    unset variable to an empty value, which leaves the bearer off, rather than
+    to the literal text.
+
+    Only the bundled server gets it (:func:`is_bundled_cao_server`, by shape, as
+    for the coordinates): the token is this node's credential and a third-party
+    server has no use for it. Only when this process has a non-blank token, so a
+    CAO with auth off writes the same config as before. A value the profile
+    declared for the key is kept. PURE, like :func:`forward_terminal_identity`.
+    """
+    entry = dict(config)
+    if not is_bundled_cao_server(entry) or not os.getenv(CAO_AUTH_LOCAL_TOKEN_ENV, "").strip():
+        return entry
+    entry[_ENV_FIELD] = {
+        CAO_AUTH_LOCAL_TOKEN_ENV: f"${{{CAO_AUTH_LOCAL_TOKEN_ENV}:-}}",
+        **(entry.get(_ENV_FIELD) or {}),
+    }
     return entry
 
 

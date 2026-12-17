@@ -543,10 +543,43 @@ class TestCodexBuildCommand:
             "CAO_MEMORY_API_URL",
             "CAO_PROJECT_ID",
             "CAO_MCP_REQUEST_TIMEOUT",
+            "CAO_AUTH_LOCAL_TOKEN",
         ]
         assert overrides["cao-mcp-server"]["env_vars"] == ["CAO_TERMINAL_ID"]
         assert overrides["replaced"]["env_vars"] == ["CAO_TERMINAL_ID"]
         assert "test-worker-token-value" not in command
+
+    @patch("cli_agent_orchestrator.providers.codex.agent_profiles.load_agent_profile")
+    def test_local_token_is_forwarded_by_name_to_the_bundled_mcp_server(
+        self, mock_load_profile, monkeypatch
+    ):
+        """Local-token mode (#1776): Codex passes an MCP server only the variables
+        named in env_vars, so the bundled cao-mcp-server needs CAO_AUTH_LOCAL_TOKEN
+        listed there to authenticate its API calls. The value never enters the
+        launch command, and a third-party server does not get the name."""
+        monkeypatch.setenv("CAO_AUTH_LOCAL_TOKEN", "local-token-secret-value")
+        mock_load_profile.return_value = AgentProfile(
+            name="developer",
+            description="Test the MCP launch configuration",
+            mcpServers={
+                "cao-mcp-server": {"command": "cao-mcp-server"},
+                "other": {"command": "third-party-server"},
+            },
+        )
+
+        provider = CodexProvider("test1234", "test-session", "window-0", "developer")
+        command = provider._build_codex_command()
+        overrides = tomllib.loads(
+            "\n".join(
+                arg
+                for arg in shlex.split(command)
+                if arg.startswith("mcp_servers.") and ".env_vars=" in arg
+            )
+        )["mcp_servers"]
+
+        assert "CAO_AUTH_LOCAL_TOKEN" in overrides["cao-mcp-server"]["env_vars"]
+        assert "CAO_AUTH_LOCAL_TOKEN" not in overrides["other"]["env_vars"]
+        assert "local-token-secret-value" not in command
 
     @patch("cli_agent_orchestrator.providers.codex.agent_profiles.load_agent_profile")
     def test_build_command_empty_system_prompt(self, mock_load_profile):
