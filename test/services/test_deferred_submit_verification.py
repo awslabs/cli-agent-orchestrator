@@ -996,6 +996,23 @@ class TestMessageInComposerTriState:
     def test_none_when_the_message_is_too_short_to_probe_for(self):
         assert self._answer("❯ go", message="go") is None
 
+    @pytest.mark.parametrize(
+        ("composer", "expected"),
+        [
+            ("", False),
+            ("Analyze the\nlogs", True),
+            ("Analyze THE logs", None),
+            ("Analyzethelogs", None),
+            ("Analyze the logs!", None),
+        ],
+    )
+    def test_whole_draft_allows_only_an_empty_box_or_the_message(self, composer, expected):
+        with patch.object(ts, "_capture_current_composer_region", return_value=composer):
+            assert (
+                ts._message_in_composer("t1", "Analyze the logs", require_whole_draft=True)
+                is expected
+            )
+
     def test_bool_view_treats_unknown_as_not_visible(self):
         with patch.object(ts, "_message_in_composer", return_value=None):
             assert ts._message_visible_in_box("t1", "Analyze the logs") is False

@@ -2930,6 +2930,53 @@ class KimiCliProvider(BaseProvider):
     supports_direct_status_probe = True
     requires_execution_evidence = True
 
+    def extract_current_composer(self, rendered_pane: str) -> Optional[str]:
+        """Read only Kimi Code's live boxed draft, never a submitted prompt."""
+        if self._dialect is not None and self._dialect is not KimiDialect.CODE:
+            return None
+
+        rows = kt.classify_lines(
+            rendered_pane.rstrip(), kt.SpinnerSemantics.CODE, include_unclosed_fences=True
+        )
+        start = kt.find_composer_prompt(rows)
+        if start is None:
+            return None
+        # A working agent still draws an empty box. The screen can veto
+        # recovery, but cannot certify acceptance of the current generation.
+        if any(kind is kt.KimiLineKind.LIVE_SPINNER for _, _, kind in rows):
+            return None
+
+        # A transcript can contain an earlier box. Anchor at the live context
+        # meter, allowing the single model/path/shortcuts row above it.
+        if not re.fullmatch(r"\s*context:\s*\d+(?:\.\d+)?%(?:\s*\([^()]*\))?", rows[-1][1]):
+            return None
+        bottom = len(rows) - 2
+        if not rows[bottom][1].lstrip().startswith("╰"):
+            if rows[bottom][1].lstrip().startswith(("│", "╭", "─")):
+                return None
+            bottom -= 1
+        top = rows[start - 1][1].strip()
+        if (
+            bottom <= start
+            or not top.endswith("╮")
+            or rows[bottom][1].strip() != "╰" + top[1:-1] + "╯"
+        ):
+            return None
+
+        lines = []
+        for index in range(start, bottom):
+            line = rows[index][1].strip()
+            prefix = "│ > " if index == start else "│   "
+            if not line.startswith(prefix) or not line.endswith("│"):
+                return None
+            lines.append(line[len(prefix) : -1].rstrip())
+        draft = "\n".join(lines)
+        # Long pastes are replaced by a token. Treating it as a different
+        # draft would make the inbox paste the whole message a second time.
+        if re.search(r"\[paste #\d+\b", draft, re.IGNORECASE):
+            return None
+        return draft
+
     def has_execution_evidence(self, current_turn_output: str) -> bool:
         """Accept only transient activity observed in the awaiting generation.
 

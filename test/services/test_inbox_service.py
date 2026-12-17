@@ -2269,6 +2269,21 @@ class TestInboxRecoveryNeverDuplicates:
         assert events.count("post_send_message") == 1
         assert "composer cannot be read" in caplog.text
 
+    @pytest.mark.parametrize(
+        "draft",
+        ["[paste #1 +29 lines]", "an unrelated draft", "other work: " + MESSAGE, MESSAGE[:-4]],
+    )
+    def test_kimi_never_appends_to_or_submits_an_unverified_draft(self, draft):
+        from cli_agent_orchestrator.providers.kimi_cli import KimiCliProvider
+
+        capture = (self.FIXTURES / "kimi_code_composer_transcript_and_draft.txt").read_text()
+        original = "MSG1: refactor module A so the retry policy lives in one place"
+        screen = capture.replace(original, draft)
+        pane, events = self._deliver(self._make_provider(KimiCliProvider), "kimi_cli", screen)
+        assert pane.enters == 1
+        assert not pane.submitted
+        assert events.count("post_send_message") == 1
+
     @pytest.mark.parametrize("provider_type", [t.value for t in ProviderType])
     def test_no_provider_receives_an_inbox_message_twice_in_one_prompt(self, provider_type):
         """The class, enumerated: for every registered provider, a swallowed
@@ -2343,6 +2358,12 @@ class TestSwallowedEnterRecoveryOnRealComposers:
                 "kiro_cli",
                 "kiro_cli_tui_2_25_idle_output.txt",
                 "kiro_cli_tui_composer_single_line.txt",
+                MSG1,
+            ),
+            (
+                "kimi_cli",
+                "kimi_code_composer_transcript_only.txt",
+                "kimi_code_composer_transcript_and_draft.txt",
                 MSG1,
             ),
             (
@@ -2594,7 +2615,6 @@ class TestInboxRecoveryCoverageByProvider:
         "cursor_cli",
         "grok_cli",
         "hermes",
-        "kimi_cli",
         # Qwen has no composer reader, so a swallowed submit cannot be retried
         # safely without risking duplicate input.
         "qwen_cli",
