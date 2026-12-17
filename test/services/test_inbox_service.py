@@ -2278,7 +2278,8 @@ class TestInboxRecoveryNeverDuplicates:
             pytest.param(MESSAGE[:-4], id="partial-paste"),
         ],
     )
-    def test_kimi_never_appends_to_or_submits_an_unverified_draft(self, draft):
+    def test_kimi_never_appends_to_or_submits_an_unverified_draft(self, draft, caplog):
+        """Keep the old no-recovery behavior when the new reader cannot verify the draft."""
         from cli_agent_orchestrator.providers.kimi_cli import KimiCliProvider
 
         capture = (self.FIXTURES / "kimi_code_composer_transcript_and_draft.txt").read_text()
@@ -2291,6 +2292,7 @@ class TestInboxRecoveryNeverDuplicates:
         assert pane.enters == 1
         assert not pane.submitted
         assert events.count("post_send_message") == 1
+        assert "composer cannot be read or holds a different draft" in caplog.text
 
     @pytest.mark.parametrize("provider_type", [t.value for t in ProviderType])
     def test_no_provider_receives_an_inbox_message_twice_in_one_prompt(self, provider_type):

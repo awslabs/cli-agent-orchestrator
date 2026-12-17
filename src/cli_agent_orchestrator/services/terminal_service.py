@@ -5828,9 +5828,10 @@ def redeliver_dropped_message_with_boundary(
     out: it says whether the agent is working, not whether the composer is
     empty. With this gate on, the full re-send runs only when
     ``_message_in_composer`` returned ``False`` -- the provider read its own
-    composer and the message is not in it. When the composer cannot be read
-    (``None``: no ``extract_current_composer``) nothing is sent and the drop is
-    logged, exactly as for providers without a probe.
+    composer and the message is not in it. For providers that require a
+    whole-draft match, only an empty composer counts as a miss. A different
+    draft or an unreadable composer returns ``None``, so the inbox logs the
+    drop and sends nothing.
 
     ``screen_may_show_previous_turn`` tells the direct probe that a COMPLETED on
     screen may be the receiver's EARLIER turn; see
@@ -5915,12 +5916,10 @@ def redeliver_dropped_message_with_boundary(
         send_special_key(terminal_id, "Enter")
         return False, boundary
     if full_resend_requires_composer_evidence and in_composer is None:
-        # The composer cannot be read, so a full re-send might land on top of
-        # the first paste and submit the instruction twice. Send nothing; the
-        # caller's own deadline classifies the outcome.
+        # A re-send could duplicate the first paste or submit someone else's draft.
         logger.warning(
-            "Delivery to %s not accepted and its composer cannot be read; "
-            "skipping full re-send to avoid a duplicate task (attempt %d)",
+            "Delivery to %s unconfirmed: composer cannot be read or holds a different draft. "
+            "Skipping full re-send (attempt %d)",
             terminal_id,
             attempt,
         )
