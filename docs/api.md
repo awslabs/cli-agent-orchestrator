@@ -49,6 +49,37 @@ unaffected.
 - `/events` and `/events/history` expose the live MCP Apps event ring; `GET /journal`
   reads the independent durable timeline with an exclusive `after` sequence cursor,
   `next_after` and `truncated`. See [event-store.md](event-store.md).
+- `GET /needs-you` is one read-only list of what is waiting for a person, oldest first
+  (read scope, like `GET /journal`). It returns `{"items": [...]}` and has no limit or paging.
+  An item is metadata only: it never carries a prompt, an answer, an input or a plan. Two kinds:
+  - `worker_question`: a terminal whose status, as the status monitor last applied it, is
+    `waiting_user_answer`. The list reads that cached status and never re-detects, so a terminal
+    whose cached status is stale (for example a `processing` that was never re-detected, or a
+    server that has restarted and not yet read the pane) is missing until the monitor reads it
+    again. Its keys are `kind`, `id` (the terminal id) and `waiting_since`.
+    **`waiting_since` is approximate.** It is the first row of the latest unbroken run of
+    `waiting_user_answer` rows in `launch_status_events`, counting only rows written since the
+    terminal's current launch, so a reused terminal id does not inherit an old wait. That
+    protection does not hold if the launch's own record failed to write (the write is best
+    effort), and then an old wait can be inherited. It can be
+    **too early** in two cases: a status write was lost (a failed write is not retried), so the next
+    question joins the earlier run; or an answer was followed at once by a new question, so no other
+    status was recorded between them. It can be **too late** after a server restart whose first
+    reading is another status, such as `unknown`, which breaks the run and starts the time again at
+    the later row. After a restart whose first reading is `waiting_user_answer` again the time is
+    expected to be kept; that is inferred from the code, not checked on a live server.
+    `waiting_since` is `null` when the newest recorded status is not `waiting_user_answer` (the
+    live status can run ahead of the recorded one). The terminal is still listed.
+  - `plan_approval`: a script plan that was refused and has no row in `workflow_plan_approval`.
+    Its keys are `kind`, `id` (the `plan_id`), `waiting_since` (the first refusal),
+    `workflow_name` and `last_requested_at`. Plan items are listed only while workflow approval is
+    required: when it is turned off nothing waits for a person and none is listed, and the stored
+    requests show again if it is turned back on. A request stays listed after its script is edited
+    (the edit has a new `plan_id`) or deleted. There is no way to dismiss one yet; dismissal is
+    planned for a later change. See [Plan approval](workflows.md#plan-approval-script-tier).
+
+  Items with no recorded time come last, and equal times are ordered by `kind`, then `id`. If a
+  source cannot be read the route answers `503` rather than a shorter list.
 - `GET`/`POST /agui/v1/stream` serve the sessions and terminals this server can
   see as an AG-UI 1.0 run, and `/agui/v1/emit_ui` takes generative UI input. `POST /agui/v1/run` is the run
   plane for approval interrupts, and `GET /agui/v1/capabilities` returns its

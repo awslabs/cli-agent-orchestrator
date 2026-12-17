@@ -929,6 +929,73 @@ def record_launch_status_event(
         logger.debug(f"Launch status event record failed for {terminal_id}: {e}")
 
 
+def get_waiting_since(terminal_ids: List[str], status: str) -> Dict[str, Optional[datetime]]:
+    """Roughly when each terminal's current run of ``status`` rows began (issue #1669).
+
+    The answer is the first row of the latest unbroken run of ``status`` rows in
+    ``launch_status_events``, taken only when the terminal's NEWEST row is itself ``status``. A newest
+    row of another status means the current wait is not recorded yet (the live status can run ahead
+    of the writer thread), so that terminal gets ``None``.
+
+    Only rows written since the terminal's CURRENT launch count, windowed the way
+    :func:`compute_busy_seconds` windows a launch: the newest ``launch_records`` row for the id
+    opens the window at the previous launch's ``ended_at`` (or at its own ``created_at`` when the
+    previous launch was never finalized). Rows carry only the terminal id, so without this a new
+    launch that reuses an id could inherit the old terminal's trailing waiting rows. A terminal with
+    no previous launch, or none recorded, is unbounded.
+
+    THE TIME IS APPROXIMATE, in both directions, and nothing here can tell:
+
+    * TOO EARLY: ``record_launch_status_event`` swallows a failed write, so if the row written after
+      an answer is lost the next question joins the old run; and an answer followed at once by a new
+      question, with no other status seen between, writes no separating row.
+    * TOO LATE: a restart writes the first reading again, so a second ``status`` row keeps the
+      original time, but a restart whose first reading is another status (``StatusMonitor`` lets an
+      initial ``unknown`` through) breaks the run and the time restarts at the later row.
+
+    Ordered by row id, which is the transition order: one writer thread appends the rows
+    (``status_monitor._status_event_executor``). Read only. Raises on a database fault: the caller
+    decides what an unreadable store means.
+    """
+    since: Dict[str, Optional[datetime]] = {}
+    if not terminal_ids:
+        return since
+    with SessionLocal() as db:
+        for terminal_id in terminal_ids:
+            launches = (
+                db.query(LaunchRecordModel)
+                .filter(LaunchRecordModel.terminal_id == terminal_id)
+                .order_by(LaunchRecordModel.id.desc())
+                .limit(2)
+                .all()
+            )
+            lower = None
+            if len(launches) == 2:
+                lower = launches[1].ended_at or launches[0].created_at
+            in_window = [
+                LaunchStatusEventModel.terminal_id == terminal_id,
+            ]
+            if lower is not None:
+                in_window.append(LaunchStatusEventModel.created_at > lower)
+            last_other = (
+                db.query(func.max(LaunchStatusEventModel.id))
+                .filter(*in_window, LaunchStatusEventModel.status != status)
+                .scalar()
+            )
+            first = (
+                db.query(LaunchStatusEventModel.created_at)
+                .filter(
+                    *in_window,
+                    LaunchStatusEventModel.status == status,
+                    LaunchStatusEventModel.id > (last_other or 0),
+                )
+                .order_by(LaunchStatusEventModel.id.asc())
+                .first()
+            )
+            since[terminal_id] = as_utc(first[0]) if first is not None else None
+    return since
+
+
 def find_bound_launch_record(
     launch_terminal_id: str, source_terminal_id: str
 ) -> tuple[Optional[int], bool]:
@@ -1596,6 +1663,9 @@ def init_db() -> None:
     # Appended LAST (issue #583 Bolt 2, ``approval-store``). Disjoint from every table above —
     # its own new table, no shared columns — so registry order is immaterial here too.
     _migrate_workflow_plan_approval()
+    # Appended LAST (issue #1669, ``needs-you``). The refused-plan record is the open half of the
+    # pair above, so it sits beside it. Its own new table, no shared columns, no backfill.
+    _migrate_workflow_plan_request()
     # Add the nullable columns before the exclusion backfill so a pre-existing
     # excluded note can carry its provenance into the durable tombstone.
     _migrate_vault_key_provenance()
@@ -2311,6 +2381,46 @@ def _migrate_workflow_plan_approval() -> None:
             )
     except Exception as e:  # noqa: BLE001 — derived/recoverable; logged at debug (B4-RD-4)
         logger.debug(f"workflow_plan_approval migration skipped: {e}")
+
+
+def _migrate_workflow_plan_request() -> None:
+    """Create the durable ``workflow_plan_request`` table if missing (issue #1669, ``needs-you``).
+
+    A refused script start writes no run row, and ``workflow_plan_approval`` gets a row only once a
+    plan is approved, so a plan that waits for a person has no durable trace. This is that trace:
+    one row per refused ``plan_id``, with the workflow name and the first and last time it was
+    refused. It is written by ``approval_gate.ensure_plan_approved_recorded`` and read by
+    ``GET /needs-you``, where a request is open while ``workflow_plan_approval`` has no row for the
+    same ``plan_id``.
+
+    KEYED EXACTLY LIKE ``workflow_plan_approval`` (``plan_id TEXT PRIMARY KEY``), because issue 778
+    will re-key both and they must move together. Like it, no foreign key to ``workflow_run``: a
+    refused start has no run, and deleting a run must not remove the request. Nothing deletes a row.
+    This table is NOT an approval and is never consulted by the gate; it only remembers.
+
+    Idempotent, zero-arg, self-connecting, and a failure is not propagated, as for every migrator
+    above. Unlike them it is logged at WARNING with the exception type only: if the table cannot be
+    created, every ``GET /needs-you`` is a 503, and that must not be invisible. ``plan_requests._connect``
+    runs it on every connect, so a transient failure is retried on the next operation.
+    """
+    import sqlite3
+
+    from cli_agent_orchestrator.constants import DATABASE_FILE
+
+    try:
+        with closing_transaction(sqlite3.connect(str(DATABASE_FILE))) as conn:
+            conn.execute(
+                "CREATE TABLE IF NOT EXISTS workflow_plan_request ("
+                "plan_id TEXT PRIMARY KEY, "
+                "workflow_name TEXT NOT NULL, "
+                "first_requested_at TEXT NOT NULL, "
+                "last_requested_at TEXT NOT NULL"
+                ")"
+            )
+    except Exception as e:  # noqa: BLE001 — never raised; only the exception type is logged
+        # A warning, not a debug line: without this table every ``GET /needs-you`` is a 503 and the
+        # refusal write fails, and the cause must be findable. Type only, so no path or content.
+        logger.warning("workflow_plan_request migration failed: %s", type(e).__name__)
 
 
 def _migrate_memory_scope_null_uniqueness(engine: Any = None, *, strict: bool = False) -> None:
