@@ -746,6 +746,27 @@ class TestWorkflowJournalSettingsWritePath:
             settings_service.set_memory_setting("workflow_journal_retention_dayz", 30)
 
 
+class TestVaultSettingRefusal:
+    """``memory.vault`` is file-defined (issue #1743).
+
+    The vault object is deliberately absent from ``set_memory_setting``'s
+    allow-list: editing settings.json is the only way to set it, and
+    ``cao memory vault status`` is how the result is checked. The refusal must
+    say that instead of the bare "Unknown memory setting".
+    """
+
+    @pytest.mark.parametrize("key", ["vault", "vault.enabled", "vault.vaults"])
+    def test_a_vault_key_names_settings_json_and_the_status_command(self, settings_file, key):
+        with pytest.raises(ValueError) as caught:
+            settings_service.set_memory_setting(key, True)
+
+        message = str(caught.value)
+        assert f"memory.{key}" in message
+        assert "settings.json" in message
+        assert "cao memory vault status" in message
+        assert "Unknown memory setting" not in message
+
+
 class TestSavePrivateAndSymlinkSafe:
     """settings.json is CAO-owned and may hold credentials: 0600, never via a symlink."""
 

@@ -14,6 +14,10 @@ Add a `memory.vault` object to `settings.json`. Replace every path and
 identifier in this example with values for your own environment; the paths
 below are placeholders.
 
+`cao config set` does not accept `memory.vault` or any of its subkeys: edit
+`settings.json` directly, then run `cao memory vault status` to check the
+result.
+
 ```json
 {
   "memory": {

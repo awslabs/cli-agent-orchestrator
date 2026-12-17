@@ -1680,6 +1680,15 @@ def set_memory_setting(key: str, value: Any) -> Dict[str, Any]:
         if value < min_value:
             raise ValueError(f"{key} must be >= {min_value}, got {value}")
         coerced = value
+    elif key == "vault" or key.startswith("vault."):
+        # memory.vault is file-defined: it is loaded by get_vault_config(), not
+        # written here, and silently accepting a set would desynchronise the
+        # vault's bindings from the settings file.
+        raise ValueError(
+            f"memory.{key} is configured in settings.json, not with `cao config set`. "
+            "Edit the memory.vault object in settings.json, then run "
+            "`cao memory vault status` to check the result."
+        )
     else:
         raise ValueError(f"Unknown memory setting: {key}")
 
