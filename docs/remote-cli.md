@@ -75,12 +75,12 @@ If it fails:
 - If SSH works but the final remote health or version check fails, connect
   keeps the working SSH config and pin.
 
-The first connect and an explicit `--rekey` read the box's host key through SSM
-Run Command; public-key installation also uses Run Command. The AWS profile
-needs `ssm:SendCommand`, `ssm:GetCommandInvocation`, and `ssm:CancelCommand`
-for both the host-key read and public-key installation. When a
-valid pin already exists, connect uses it without running a root host-key read
-unless `--rekey` is set.
+The first connect, an explicit `--rekey`, and the public-key install use SSM
+Run Command with the registered AWS profile, which is also the profile every
+managed SSH `ProxyCommand` uses. That profile needs `ssm:SendCommand`,
+`ssm:GetCommandInvocation`, and `ssm:CancelCommand` for those actions; scope
+`ssm:SendCommand` to the box instance. When a valid pin already exists,
+connect uses it without running a root host-key read unless `--rekey` is set.
 Managed SSH hosts disable `UpdateHostKeys` so OpenSSH cannot add other keys
 under the single pinned host-key alias.
 

@@ -373,7 +373,7 @@ aws ec2 start-instances --profile <profile> --region <region> --instance-ids <in
 
 - **No inbound port.** SSH runs inside SSM. Session Manager doesn't record what you type inside an SSH session, so it isn't an audit trail.
 - **Laptop credentials stay on the laptop.** The SSH block has `ForwardAgent no` (check it with `ssh -G`) and adds no `SendEnv`.
-- **Run Command is root.** Anyone with `ssm:SendCommand` on the instance can run anything on it as root. Give it to your admin profile only, scoped to this instance.
+- **Run Command is root.** Anyone with `ssm:SendCommand` on the instance can run anything on it as root. `cao remote connect` uses the registered profile, which is also the profile in every managed SSH `ProxyCommand`, for the first host-key read, `--rekey`, and the public-key install. That profile therefore needs `ssm:SendCommand` scoped to this instance; give it to no other profile.
 - **The instance role is the limit on what an agent can do in your account.** Every agent on the box can use it. The sample's role allows the SSM agent's actions, Bedrock on named profiles, and one backup prefix with one KMS key. It allows nothing for IAM, EC2, Secrets Manager or Parameter Store.
 - **A login stored on the box can be read by any agent.** That includes `gh auth login` and `codex login`. Claude Code with Bedrock through the role stores no secret.
 - **cao-server is on loopback only.** You reach it through `ssh -L`.
