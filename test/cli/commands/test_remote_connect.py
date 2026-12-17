@@ -1324,8 +1324,10 @@ def test_bad_pinned_host_fails_closed_without_root_command(box, tmp_path):
     ssh.mkdir()
     (ssh / "cao_known_hosts").write_text("cao-box-1 ssh-ed25519 !!!\n", encoding="utf-8")
     runner = CheckRunner(box, tmp_path)
-    with pytest.raises(ConnectError, match="invalid.*host key"):
+    with pytest.raises(ConnectError, match="invalid.*host key") as error:
         connect(box, runner, tmp_path, lambda _: True, lambda _: None, no_attach=True)
+    assert str(ssh / "cao_known_hosts") in str(error.value)
+    assert "--rekey" in str(error.value)
     assert not any("send-command" in command for command in runner.argv)
     assert not (ssh / "config").exists()
 
@@ -1377,10 +1379,34 @@ def test_duplicate_pins_fail_closed_without_root_command(box, tmp_path):
         encoding="utf-8",
     )
     runner = CheckRunner(box, tmp_path)
-    with pytest.raises(ConnectError, match="multiple pinned host keys"):
+    with pytest.raises(ConnectError, match="multiple pinned host keys") as error:
         connect(box, runner, tmp_path, lambda _: True, lambda _: None, no_attach=True)
+    message = str(error.value)
+    assert str(ssh / "cao_known_hosts") in message
+    assert "--rekey" in message and "delete" in message
     assert not any("send-command" in command for command in runner.argv)
     assert not (ssh / "config").exists()
+
+
+def test_duplicate_pins_rekey_replaces_all_with_one(box, tmp_path):
+    ssh = tmp_path / ".ssh"
+    ssh.mkdir()
+    pin = ssh / "cao_known_hosts"
+    pin.write_text(
+        "cao-box-1 ssh-ed25519 c2FmZS1rZXk=\ncao-box-1\tssh-ed25519 b2xkLWtleQ==\n",
+        encoding="utf-8",
+    )
+    actions = []
+
+    def approve(action):
+        actions.append(action)
+        return True
+
+    assert ensure_host_key(
+        box, FakeRunner(), tmp_path, rekey=True, ask=approve, tell=lambda _: None
+    )
+    assert pin.read_text(encoding="utf-8") == "cao-box-1 ssh-ed25519 c2FmZS1rZXk=\n"
+    assert any("Replace multiple pinned host keys" in action for action in actions)
 
 
 @pytest.mark.parametrize(

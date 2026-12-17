@@ -366,10 +366,17 @@ def ensure_host_key(
     else:
         old = ""
     matching = [line for line in _pin_lines(old) if _pin_line(host, line)]
-    if len(matching) > 1:
-        raise ConnectError(f"multiple pinned host keys for {host}")
+    duplicate = len(matching) > 1
+    if duplicate:
+        if not rekey:
+            raise ConnectError(
+                f"multiple pinned host keys for {host} in {path}; "
+                "rerun with --rekey or delete the extra lines"
+            )
+        if ask is None or not ask(f"Replace multiple pinned host keys in {path} for {host}"):
+            raise ConnectError(f"host key replacement for {host} declined")
     pinned = None
-    if matching:
+    if matching and not duplicate:
         try:
             parsed = parse_host_key(matching[0][len(host) + 1 :])
             if matching[0].rstrip("\r\n") == f"{host} {parsed}":
@@ -378,14 +385,17 @@ def ensure_host_key(
             pass
         if pinned is None:
             if not rekey:
-                raise ConnectError(f"invalid pinned host key in {path} for {host}")
+                raise ConnectError(
+                    f"invalid pinned host key in {path} for {host}; "
+                    "rerun with --rekey to replace it"
+                )
             if ask is None or not ask(f"Replace invalid pinned host key in {path} for {host}"):
                 raise ConnectError(f"host key replacement for {host} declined")
     if pinned and not rekey:
         return False
     key = parse_host_key(_run_command(runner, box, "cat /etc/ssh/ssh_host_ed25519_key.pub"))
     desired = f"{host} {key}"
-    if matching and matching[0].rstrip("\r\n") == desired:
+    if matching and not duplicate and matching[0].rstrip("\r\n") == desired:
         return False
     if pinned and rekey:
         if tell is None or ask is None:
