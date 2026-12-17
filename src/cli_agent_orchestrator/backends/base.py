@@ -280,6 +280,17 @@ class TerminalBackend(ABC):
     def forget_native_terminal_id(self, terminal_id: str) -> None:
         """Drop a remembered backend-native identity. The default is a no-op."""
 
+    def requires_native_id(self) -> bool:
+        """Whether exact identity needs a native id recorded at create.
+
+        True for backends whose own object listing does not carry CAO's terminal
+        id (herdr): without a recorded native id they cannot prove absence, so
+        callers treat UNKNOWN on that terminal as an unprovable pre-upgrade row
+        and close the exact pane by its native id rather than a reusable label.
+        Default is False.
+        """
+        return False
+
     def cleanup_terminal_exact(
         self,
         terminal_id: str,

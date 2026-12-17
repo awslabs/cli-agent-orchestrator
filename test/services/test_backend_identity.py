@@ -63,10 +63,13 @@ def test_recorded_native_id_skips_backends_without_the_method(monkeypatch):
     assert recorded_native_terminal_id("abcd1234") is None
 
 
-def test_herdr_lacks_recorded_id_only_for_herdr_without_an_id(monkeypatch):
-    class HerdrBackend:
+def test_herdr_lacks_recorded_id_only_for_a_native_id_backend_without_an_id(monkeypatch):
+    class NativeIdBackend:
         def __init__(self, value):
             self.value = value
+
+        def requires_native_id(self):
+            return True
 
         def native_terminal_id(self, terminal_id):
             return self.value
@@ -77,12 +80,12 @@ def test_herdr_lacks_recorded_id_only_for_herdr_without_an_id(monkeypatch):
 
     monkeypatch.setattr(
         "cli_agent_orchestrator.backends.registry.get_backend",
-        lambda: HerdrBackend(None),
+        lambda: NativeIdBackend(None),
     )
     assert herdr_lacks_recorded_id("abcd1234") is True
     monkeypatch.setattr(
         "cli_agent_orchestrator.backends.registry.get_backend",
-        lambda: HerdrBackend("term_abc"),
+        lambda: NativeIdBackend("term_abc"),
     )
     assert herdr_lacks_recorded_id("abcd1234") is False
     monkeypatch.setattr(
@@ -91,6 +94,20 @@ def test_herdr_lacks_recorded_id_only_for_herdr_without_an_id(monkeypatch):
     )
     assert herdr_lacks_recorded_id("abcd1234") is False
     assert herdr_lacks_recorded_id("") is False
+
+
+def test_herdr_lacks_recorded_id_uses_the_capability_not_the_class_name(monkeypatch):
+    """A subclass of HerdrBackend keeps the native-id contract."""
+    from cli_agent_orchestrator.backends.herdr_backend import HerdrBackend
+
+    class RenamedHerdr(HerdrBackend):
+        pass
+
+    monkeypatch.setattr(
+        "cli_agent_orchestrator.backends.registry.get_backend",
+        lambda: RenamedHerdr.__new__(RenamedHerdr),
+    )
+    assert herdr_lacks_recorded_id("abcd1234") is True
 
 
 def test_forget_bound_native_id_calls_backend_when_present(monkeypatch):

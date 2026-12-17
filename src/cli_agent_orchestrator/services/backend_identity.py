@@ -43,7 +43,7 @@ def bind_stored_native_terminal_id(terminal_id: str) -> None:
 
 
 def herdr_lacks_recorded_id(terminal_id: str) -> bool:
-    """True when the live backend is herdr and this terminal has no herdr id.
+    """True when the live backend requires a native id and this terminal has none.
 
     A herdr snapshot never carries the CAO id, so without the id recorded at
     create the probe cannot prove absence. That missing id is permanent for a
@@ -55,7 +55,9 @@ def herdr_lacks_recorded_id(terminal_id: str) -> bool:
     from cli_agent_orchestrator.backends.registry import get_backend
 
     backend = get_backend()
-    if type(backend).__name__ != "HerdrBackend":
+    # Only a real boolean True counts: an unconfigured test double returns a
+    # truthy mock from the capability method.
+    if getattr(backend, "requires_native_id", lambda: False)() is not True:
         return False
     native_id = backend.native_terminal_id(str(terminal_id))
     return not isinstance(native_id, str) or not native_id.strip()

@@ -2644,6 +2644,9 @@ async def test_journal_fallback_tears_down_only_a_proven_live_terminal(
     probes: List[tuple] = []
 
     class _Backend:
+        def requires_native_id(self):
+            return False
+
         def cleanup_terminal_exact(
             self, terminal_id, session_name=None, window_name=None, *, close=True
         ):
@@ -2687,6 +2690,9 @@ async def test_journal_fallback_probes_and_closes_under_one_session_lock(
                 events.append(("release", session_name))
 
     class _Backend:
+        def requires_native_id(self):
+            return False
+
         def cleanup_terminal_exact(
             self, terminal_id, session_name=None, window_name=None, *, close=True
         ):
@@ -2735,11 +2741,14 @@ async def test_journal_fallback_probes_and_closes_under_one_session_lock(
 async def test_journal_fallback_herdr_close_notifies_worker_ended(
     monkeypatch: pytest.MonkeyPatch,
 ):
-    """Herdr orphan close must notify inbound edges before tearing down the pane."""
+    """Herdr orphan close notifies inbound edges once the exact pane close is confirmed."""
     notices: List[Tuple[str, str, Optional[object]]] = []
     closed: List[Tuple[str, bool]] = []
 
-    class HerdrBackend:
+    class _HerdrLikeBackend:
+        def requires_native_id(self):
+            return True
+
         def cleanup_terminal_exact(
             self, terminal_id, session_name=None, window_name=None, *, close=True
         ):
@@ -2748,7 +2757,7 @@ async def test_journal_fallback_herdr_close_notifies_worker_ended(
                 return TerminalCleanupResult(TerminalCleanupOutcome.DELETED, "closed")
             return TerminalCleanupResult(TerminalCleanupOutcome.STILL_PRESENT, "live")
 
-    monkeypatch.setattr(script_runner, "get_backend", lambda: HerdrBackend())
+    monkeypatch.setattr(script_runner, "get_backend", lambda: _HerdrLikeBackend())
     monkeypatch.setattr(
         script_runner,
         "get_terminal_metadata",
@@ -2786,21 +2795,29 @@ async def test_journal_fallback_herdr_close_notifies_worker_ended(
 
 
 @pytest.mark.asyncio
-async def test_journal_fallback_herdr_leaves_pane_when_exact_close_fails(
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize(
+    "close_outcome",
+    [TerminalCleanupOutcome.UNKNOWN, TerminalCleanupOutcome.STILL_PRESENT],
+)
+async def test_journal_fallback_herdr_leaves_runtime_when_exact_close_fails(
+    monkeypatch: pytest.MonkeyPatch, close_outcome: TerminalCleanupOutcome
 ):
-    """If the proven herdr pane is not deleted, the row must stay."""
+    """If the proven herdr pane is not deleted, the row, notice and briefing stay."""
     deleted_rows: List[str] = []
+    notices: List[Tuple[str, str, Optional[object]]] = []
 
-    class HerdrBackend:
+    class _HerdrLikeBackend:
+        def requires_native_id(self):
+            return True
+
         def cleanup_terminal_exact(
             self, terminal_id, session_name=None, window_name=None, *, close=True
         ):
             if close:
-                return TerminalCleanupResult(TerminalCleanupOutcome.STILL_PRESENT, "busy")
+                return TerminalCleanupResult(close_outcome, "not closed")
             return TerminalCleanupResult(TerminalCleanupOutcome.STILL_PRESENT, "live")
 
-    monkeypatch.setattr(script_runner, "get_backend", lambda: HerdrBackend())
+    monkeypatch.setattr(script_runner, "get_backend", lambda: _HerdrLikeBackend())
     monkeypatch.setattr(
         script_runner,
         "get_terminal_metadata",
@@ -2812,22 +2829,29 @@ async def test_journal_fallback_herdr_leaves_pane_when_exact_close_fails(
         lambda tid: {"tmux_session": "cao-s", "tmux_window": "w-term"},
     )
     monkeypatch.setattr(
+        "cli_agent_orchestrator.services.terminal_service.dismantle_terminal_runtime",
+        lambda tid, snap, kill_window=True: True,
+    )
+    monkeypatch.setattr(
         "cli_agent_orchestrator.services.terminal_service.delete_terminal_row",
         lambda tid, snap, registry=None, end_reason=None: deleted_rows.append(tid) or True,
     )
     monkeypatch.setattr(
         "cli_agent_orchestrator.services.delegation_callback_service.handle_worker_ended",
-        lambda *args, **kwargs: None,
+        lambda terminal_id, reason, registry: notices.append((terminal_id, reason, registry)),
     )
     rows = [SimpleNamespace(terminal_id="term-herdr", state="running")]
     monkeypatch.setattr(script_runner.workflow_journal, "get_steps", lambda run_id: rows)
-    from cli_agent_orchestrator.services import workflow_service
+    from cli_agent_orchestrator.services import memory_briefing, workflow_service
 
+    monkeypatch.setitem(memory_briefing._pending_blocks, "term-herdr", "pending briefing")
     workflow_service.run_registry.pop("run-herdr-keep", None)
 
     await script_runner._reconcile_orphans("run-herdr-keep")
 
     assert deleted_rows == []
+    assert notices == []
+    assert memory_briefing.take_briefing_block("term-herdr") == "pending briefing"
 
 
 # ---------------------------------------------------------------------------

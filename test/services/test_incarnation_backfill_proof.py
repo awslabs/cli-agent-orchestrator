@@ -70,7 +70,10 @@ def test_pre_upgrade_herdr_unknown_failed_sibling_is_skipped(monkeypatch):
     db.create_terminal("healthy", "cao-legacy", "conductor", "kimi_cli")
     legacy_failure()
 
-    class HerdrBackend:
+    class PreUpgradeHerdrBackend:
+        def requires_native_id(self):
+            return True
+
         def native_terminal_id(self, terminal_id):
             return None
 
@@ -85,7 +88,7 @@ def test_pre_upgrade_herdr_unknown_failed_sibling_is_skipped(monkeypatch):
         def kill_window(self, *args, **kwargs):
             raise AssertionError("must not kill")
 
-    monkeypatch.setattr(registry, "_backend", HerdrBackend())
+    monkeypatch.setattr(registry, "_backend", PreUpgradeHerdrBackend())
     monkeypatch.setattr(ts, "bind_stored_native_terminal_id", lambda terminal_id: None)
 
     with session_lifecycle_lock("cao-legacy"):

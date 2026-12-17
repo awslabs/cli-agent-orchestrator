@@ -52,6 +52,9 @@ class FakeBackend:
     def stop_pipe_pane(self, session_name, window_name):
         self.stop_pipe_pane_calls.append((session_name, window_name))
 
+    def requires_native_id(self):
+        return False
+
 
 def outcome(value, detail="test"):
     return TerminalCleanupResult(value, detail)
@@ -136,11 +139,16 @@ class TestTombstoneUsesExactIdentity:
     def test_a_pre_upgrade_herdr_tombstone_with_no_recorded_id_is_deleted(
         self, monkeypatch, runtime
     ):
-        class HerdrBackend(FakeBackend):
+        class UnrecordedHerdrBackend(FakeBackend):
+            def requires_native_id(self):
+                return True
+
             def native_terminal_id(self, terminal_id):
                 return None
 
-        backend = HerdrBackend(outcome(TerminalCleanupOutcome.UNKNOWN, "no recorded herdr id"))
+        backend = UnrecordedHerdrBackend(
+            outcome(TerminalCleanupOutcome.UNKNOWN, "no recorded herdr id")
+        )
         use_backend(monkeypatch, backend)
         monkeypatch.setattr(
             terminal_service, "bind_stored_native_terminal_id", lambda terminal_id: None
@@ -153,11 +161,14 @@ class TestTombstoneUsesExactIdentity:
     def test_a_herdr_tombstone_with_a_recorded_id_stays_unproven_on_unknown(
         self, monkeypatch, runtime
     ):
-        class HerdrBackend(FakeBackend):
+        class RecordedHerdrBackend(FakeBackend):
+            def requires_native_id(self):
+                return True
+
             def native_terminal_id(self, terminal_id):
                 return "term_1"
 
-        backend = HerdrBackend(outcome(TerminalCleanupOutcome.UNKNOWN, "snapshot failed"))
+        backend = RecordedHerdrBackend(outcome(TerminalCleanupOutcome.UNKNOWN, "snapshot failed"))
         use_backend(monkeypatch, backend)
         monkeypatch.setattr(
             terminal_service, "bind_stored_native_terminal_id", lambda terminal_id: None
