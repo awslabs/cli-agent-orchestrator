@@ -178,10 +178,13 @@ def ensure_plan_approved(
 ) -> None:
     """Refuse missing approval or an unavailable approval store before execution.
 
-    Returns ``None`` on every permitted path. Called from three places — the async start arm, the
-    blocking start arm, and resume admission — as ONE function rather than three inline checks,
-    because three copies of an authorisation check is three chances for one to drift, and both start
-    arms must agree or a run's approvability would depend on which route started it.
+    Returns ``None`` on every permitted path. Its only caller in ``src/`` is
+    :func:`ensure_plan_approved_recorded`. The three gate sites (the async start arm, the blocking
+    start arm, and resume admission) call that wrapper and never this function, so a new gate site
+    must call the wrapper too: calling this one directly would refuse a plan without remembering it
+    for ``GET /needs-you``. It is ONE function rather than three inline checks, because three
+    copies of an authorisation check is three chances for one to drift, and both start arms must
+    agree or a run's approvability would depend on which route started it.
 
     Raises :class:`PlanIdentityUnavailableError` when the manifest carries no readable identifier,
     :class:`PlanApprovalRequiredError` when the identifier is unapproved, and

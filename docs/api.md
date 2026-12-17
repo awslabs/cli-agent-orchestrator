@@ -83,19 +83,29 @@ unaffected.
     `waiting_user_answer` rows in `launch_status_events`, counting only rows written since the
     terminal's current launch, so a reused terminal id does not inherit an old wait. That
     protection does not hold if the launch's own record failed to write (the write is best
-    effort), and then an old wait can be inherited. It can be **too early** in three cases: that
-    one; a status write was lost (a failed write is not retried), so the next question joins the
-    earlier run; or an answer was followed at once by a new question, so no other status was
-    recorded between them. The wait computed from a too-early time is too long, so the real wait
-    is at most that long. It can be **too late** (or `null`) in two cases: after a server restart
-    whose first reading is another status, such as `unknown`, which breaks the run and starts the
-    time again at the later row; and when the same terminal id was used before and that earlier
-    launch was never closed, which loses a status row written while the provider was still
-    initializing (the launch record is written after initialization, and the window opens at it).
-    That second case happens only after a 32-bit terminal id collision with an earlier unclosed
-    launch. The wait computed from a too-late time is too short, so the real wait is at least that
-    long. After a restart whose first reading is `waiting_user_answer` again the time is expected
-    to be kept; that is inferred from the code, not checked on a live server.
+    effort), and then an old wait can be inherited. The time can be wrong in two directions.
+
+    **Too early.** The wait computed from it is too long, so the real wait is at most that long.
+    Three causes:
+
+    - the failed write of the launch's own record, described above;
+    - a status write was lost (a failed write is not retried), so the next question joins the
+      earlier run;
+    - an answer was followed at once by a new question, so no other status was recorded between
+      them.
+
+    **Too late, or `null`.** The wait computed from it is too short, so the real wait is at least
+    that long. Two causes:
+
+    - a server restart whose first reading is another status, such as `unknown`, which breaks the
+      run and starts the time again at the later row;
+    - the same terminal id was used before and that earlier launch was never closed, which loses a
+      status row written while the provider was still initializing (the launch record is written
+      after initialization, and the window opens at it). This happens only after a 32-bit terminal
+      id collision with an earlier unclosed launch.
+
+    After a restart whose first reading is `waiting_user_answer` again the time is expected to be
+    kept; that is inferred from the code, not checked on a live server.
     `waiting_since` is `null` when the newest recorded status is not `waiting_user_answer` (the
     live status can run ahead of the recorded one), or when no waiting row is left in the window.
     The terminal is still listed.
