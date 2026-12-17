@@ -75,6 +75,11 @@ If it fails:
 - If SSH works but the final remote health or version check fails, connect
   keeps the working SSH config and pin.
 
+`connect` exits zero when `--no-attach` setup finishes, one when a check needs
+fixing, a prompt is declined or a setup step fails, and two for invalid input
+or an unavailable/corrupt registration. When it attaches, it exits with the
+status of the attach command (`herdr` or `ssh`).
+
 The first connect, an explicit `--rekey`, and the public-key install use SSM
 Run Command with the registered AWS profile, which is also the profile every
 managed SSH `ProxyCommand` uses. That profile needs `ssm:SendCommand`,
@@ -97,4 +102,6 @@ Inspect the marker lines in `~/.ssh/config`, `~/.ssh/cao_known_hosts`, the CAO
 key files and `config.cao-backup` next to the config file or its symlink target
 manually. Declining SSH cleanup leaves the registration in place.
 If the SSH config cannot be read, removal still unregisters the box and warns
-you to inspect those SSH artifacts manually.
+you to inspect those SSH artifacts manually. `remove` exits zero after
+unregistering, one when SSH cleanup is declined or fails (the registration
+stays), and two for an invalid or unregistered name.
