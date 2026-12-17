@@ -1519,20 +1519,29 @@ async def _fail_decision(record: RunRecord, step: WorkflowStep, reason: str) -> 
     )
 
 
-async def _skip_remaining(record: RunRecord, order: List[WorkflowStep], from_index: int) -> None:
+async def _skip_remaining(
+    record: RunRecord,
+    order: List[WorkflowStep],
+    from_index: int,
+    reason: Literal["cancelled", "upstream_halt"],
+) -> None:
     """Mark every still-PENDING step at/after ``from_index`` SKIPPED (§1).
 
     Reached on a halt (successors of the failed step) and on a cancel (remaining
     PENDING steps). A halted step itself is ``FAILED``, never ``SKIPPED`` (B3-BR-4 /
     B3-BR-7). A step whose ``when`` does not hold is skipped one at a time, by
     ``_drive`` through ``_skip_step``.
+
+    ``reason`` is stated by the caller (``cancelled`` on the cancel paths,
+    ``upstream_halt`` on a halt), never derived from ``record.cancelled``: a cancel
+    that lands while a halt is tearing down is refused by ``cancel_run``, and one
+    that raced it just before must not relabel the halt's successors as cancelled
+    when the run still settles FAILED.
     """
     for step in order[from_index:]:
         st = record.step_states[step.id]
         if st.state == StepState.PENDING:
-            # The halt/cancel reason distinguishes a halted-successor skip from a
-            # cancelled-remainder skip.
-            await _skip_step(record, step.id, "cancelled" if record.cancelled else "upstream_halt")
+            await _skip_step(record, step.id, reason)
 
 
 async def _skip_step(record: RunRecord, step_id: str, reason: str) -> None:
@@ -1611,6 +1620,10 @@ async def _drive(record: RunRecord, order: List[WorkflowStep]) -> WorkflowRunRes
     # (issue #1514): neither a halt nor a boundary cancel may publish
     # ``record.state`` while ``/result`` still answers from a running journal row.
     # The finalize block below turns these flags into the state it journals.
+    # A halt also stamps ``finished_at`` before it starts skipping its successors:
+    # that is the settling marker ``cancel_run`` checks, so a cancel for a run that
+    # is already ending is refused with 409 ``finishing`` instead of promising a
+    # cancel the halt would discard.
     halted = False
     cancelled_at_boundary = False
 
@@ -1621,7 +1634,7 @@ async def _drive(record: RunRecord, order: List[WorkflowStep]) -> WorkflowRunRes
     try:
         for index, step in enumerate(order):
             if record.cancelled:  # B3-BR-7 — cancel observed at a step boundary
-                await _skip_remaining(record, order, from_index=index)
+                await _skip_remaining(record, order, from_index=index, reason="cancelled")
                 cancelled_at_boundary = True
                 break
             st = record.step_states[step.id]
@@ -1637,7 +1650,10 @@ async def _drive(record: RunRecord, order: List[WorkflowStep]) -> WorkflowRunRes
                 if not ok:
                     await _fail_decision(record, step, reason)
                     halted = True
-                    await _skip_remaining(record, order, from_index=index + 1)
+                    record.finished_at = _now()
+                    await _skip_remaining(
+                        record, order, from_index=index + 1, reason="upstream_halt"
+                    )
                     break
                 _follow(target)
                 continue
@@ -1656,7 +1672,10 @@ async def _drive(record: RunRecord, order: List[WorkflowStep]) -> WorkflowRunRes
                     st.error_kind = "condition"
                     if await _settle_step_failed(record, step, "condition"):  # halt
                         halted = True
-                        await _skip_remaining(record, order, from_index=index + 1)
+                        record.finished_at = _now()
+                        await _skip_remaining(
+                            record, order, from_index=index + 1, reason="upstream_halt"
+                        )
                         break
                     _follow(_plain_next(step))
                     continue
@@ -1669,13 +1688,17 @@ async def _drive(record: RunRecord, order: List[WorkflowStep]) -> WorkflowRunRes
                 if not ok:
                     await _fail_decision(record, step, reason)
                     halted = True
-                    await _skip_remaining(record, order, from_index=index + 1)
+                    record.finished_at = _now()
+                    await _skip_remaining(
+                        record, order, from_index=index + 1, reason="upstream_halt"
+                    )
                     break
                 _follow(target)
                 continue
             halted = await _run_step(record, step)
             if halted:  # halt (B3-BR-4 on_failure=halt)
-                await _skip_remaining(record, order, from_index=index + 1)
+                record.finished_at = _now()
+                await _skip_remaining(record, order, from_index=index + 1, reason="upstream_halt")
                 break
             if record.cancelled:
                 # A cancel interrupted the step (#409b): it settled SKIPPED with no
@@ -1690,7 +1713,8 @@ async def _drive(record: RunRecord, order: List[WorkflowStep]) -> WorkflowRunRes
             if not ok:
                 await _fail_decision(record, step, reason)
                 halted = True
-                await _skip_remaining(record, order, from_index=index + 1)
+                record.finished_at = _now()
+                await _skip_remaining(record, order, from_index=index + 1, reason="upstream_halt")
                 break
             _follow(target)
     except WorkflowEngineError:
@@ -1736,7 +1760,7 @@ async def _drive(record: RunRecord, order: List[WorkflowStep]) -> WorkflowRunRes
         terminal_state = RunState.FAILED
     elif record.cancelled:
         if not cancelled_at_boundary:
-            await _skip_remaining(record, order, from_index=0)
+            await _skip_remaining(record, order, from_index=0, reason="cancelled")
         terminal_state = RunState.CANCELLED
     else:
         terminal_state = RunState.COMPLETED

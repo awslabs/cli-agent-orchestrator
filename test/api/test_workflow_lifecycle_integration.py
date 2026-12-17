@@ -106,6 +106,20 @@ _YAML_HALT_SPEC = WorkflowSpec(
     ],
 )
 
+# Three steps so a halt leaves successors PENDING while ``_skip_remaining`` runs: the
+# window in which a cancel used to be accepted with 200 and then discarded.
+_YAML_THREE_STEP_HALT_SPEC = WorkflowSpec(
+    version=2,
+    name="wf-int-halt-three",
+    steps=[
+        WorkflowStep(
+            id="s1", provider="claude_code", agent="dev", prompt="go", next="s2", retries=0
+        ),
+        WorkflowStep(id="s2", provider="claude_code", agent="dev", prompt="go", next="s3"),
+        WorkflowStep(id="s3", provider="claude_code", agent="dev", prompt="go", next=None),
+    ],
+)
+
 # Two steps, so a cancel can land at a step BOUNDARY (between s1 and s2), not mid-step.
 _YAML_TWO_STEP_SPEC = WorkflowSpec(
     version=2,
@@ -628,6 +642,52 @@ def test_yaml_cancel_during_the_journal_write_is_refused(portal_client, monkeypa
         release_write.set()
 
     assert _poll_journal_terminal("int-yaml-cancel-race", portal_client) == "completed"
+
+
+# ===========================================================================
+# #1514 (review, cancel during a halt): the halt now keeps its terminal state
+# local, so nothing published FAILED during its teardown and `cancel_run` took a
+# cancel with 200 that the halt then discarded, while the remaining steps were
+# journaled with skip reason `cancelled`. The halt stamps `finished_at` before
+# `_skip_remaining` (the settling marker `cancel_run` checks) and states the skip
+# reason itself, so the cancel is refused 409 `finishing` and the skips say
+# `upstream_halt`.
+# ===========================================================================
+def test_cancel_during_a_halt_teardown_is_refused(portal_client, monkeypatch):
+    _point_spec(monkeypatch, _YAML_THREE_STEP_HALT_SPEC)
+    monkeypatch.setattr(workflow_service, "run_agent_step", _failing_yaml_leaf())
+
+    in_skip, release = threading.Event(), threading.Event()
+    real_skip_step = workflow_service._skip_step
+
+    async def _gated_skip_step(record, step_id, reason):
+        if not in_skip.is_set():
+            in_skip.set()
+            # Off-loop wait: the portal loop stays free to serve the cancel request.
+            await asyncio.to_thread(release.wait, 30)
+        return await real_skip_step(record, step_id, reason)
+
+    monkeypatch.setattr(workflow_service, "_skip_step", _gated_skip_step)
+
+    run_id = "int-yaml-halt-race"
+    _submit(portal_client, "wf-int-halt-three", run_id)
+    assert in_skip.wait(30), "the halted run never reached _skip_remaining"
+    try:
+        refused = portal_client.post(f"/workflows/runs/{run_id}/cancel")
+        record = workflow_service.run_registry.get(run_id)
+        assert refused.status_code == 409, refused.text
+        assert "finishing" in refused.json()["detail"]
+        assert record.state.value == "running"
+        assert record.finished_at is not None
+    finally:
+        release.set()
+
+    assert _poll_journal_terminal(run_id, portal_client) == "failed"
+    events = workflow_journal.read_events(run_id)
+    skipped = [(e.step_id, e.reason) for e in events if e.event_type == "step.skipped"]
+    assert skipped == [("s2", "upstream_halt"), ("s3", "upstream_halt")], skipped
+    terminal_events = [e.event_type for e in events if e.event_type.startswith("run.")]
+    assert terminal_events == ["run.failed"], terminal_events
 
 
 # ===========================================================================
