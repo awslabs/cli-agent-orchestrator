@@ -119,3 +119,102 @@ def test_failed_only_session_cannot_claim_an_unproven_incarnation(monkeypatch, o
     backend.cleanup_terminal_exact.assert_called_once_with(
         "failed", "cao-legacy", "worker", close=False
     )
+
+
+def test_failed_only_pre_upgrade_herdr_skips_no_id_row_and_requires_proof(monkeypatch):
+    """In the not-active-rows branch, a no-id herdr UNKNOWN row is skipped, not fatal."""
+    legacy_failure()
+
+    class NoIdHerdrBackend:
+        def __init__(self):
+            self.cleanup_calls = []
+
+        def requires_native_id(self):
+            return True
+
+        def native_terminal_id(self, terminal_id):
+            return None
+
+        def remember_native_terminal_id(self, terminal_id, native_id):
+            raise AssertionError("no stored native id should be bound")
+
+        def cleanup_terminal_exact(
+            self, terminal_id, session_name=None, window_name=None, *, close=True
+        ):
+            self.cleanup_calls.append((terminal_id, session_name, window_name, close))
+            return TerminalCleanupResult(TerminalCleanupOutcome.UNKNOWN, "no recorded herdr id")
+
+        def kill_session(self, *args, **kwargs):
+            raise AssertionError("must not kill")
+
+        def kill_window(self, *args, **kwargs):
+            raise AssertionError("must not kill")
+
+    backend = NoIdHerdrBackend()
+    monkeypatch.setattr(registry, "_backend", backend)
+
+    with session_lifecycle_lock("cao-legacy"):
+        with pytest.raises(
+            ts.TerminalRecordCorruptError,
+            match="No terminal proves the current incarnation",
+        ):
+            ts._resolve_existing_session_incarnation_locked("cao-legacy")
+
+    assert db.get_session_incarnation("cao-legacy") is None
+    assert db.get_terminal_metadata("failed")["session_incarnation_id"] is None
+    assert backend.cleanup_calls == [("failed", "cao-legacy", "worker", False)]
+
+
+def test_failed_only_pre_upgrade_herdr_skips_no_id_row_and_adopts_proven_sibling(monkeypatch):
+    """A no-id herdr row in a failed-only session is skipped while a proven sibling backfills."""
+    legacy_failure()
+    db.create_terminal(
+        "proven",
+        "cao-legacy",
+        "worker-2",
+        "kimi_cli",
+        backend_native_id="term_live",
+    )
+    db.update_terminal_deferred_init_failure("proven", {"message": "Retained init failure"})
+
+    class MixedHerdrBackend:
+        def __init__(self):
+            self.native_ids = {}
+            self.cleanup_calls = []
+
+        def requires_native_id(self):
+            return True
+
+        def remember_native_terminal_id(self, terminal_id, native_id):
+            self.native_ids[terminal_id] = native_id
+
+        def native_terminal_id(self, terminal_id):
+            return self.native_ids.get(terminal_id)
+
+        def cleanup_terminal_exact(
+            self, terminal_id, session_name=None, window_name=None, *, close=True
+        ):
+            self.cleanup_calls.append((terminal_id, session_name, window_name, close))
+            if self.native_ids.get(terminal_id) == "term_live":
+                return TerminalCleanupResult(TerminalCleanupOutcome.STILL_PRESENT, "pane present")
+            return TerminalCleanupResult(TerminalCleanupOutcome.UNKNOWN, "no recorded herdr id")
+
+        def kill_session(self, *args, **kwargs):
+            raise AssertionError("must not kill")
+
+        def kill_window(self, *args, **kwargs):
+            raise AssertionError("must not kill")
+
+    backend = MixedHerdrBackend()
+    monkeypatch.setattr(registry, "_backend", backend)
+
+    with session_lifecycle_lock("cao-legacy"):
+        incarnation = ts._resolve_existing_session_incarnation_locked("cao-legacy")
+
+    assert db.get_session_incarnation("cao-legacy") == incarnation
+    assert db.get_terminal_metadata("proven")["session_incarnation_id"] == incarnation
+    assert db.get_terminal_metadata("failed")["session_incarnation_id"] is None
+    assert backend.cleanup_calls == [
+        ("failed", "cao-legacy", "worker", False),
+        ("proven", "cao-legacy", "worker-2", False),
+    ]

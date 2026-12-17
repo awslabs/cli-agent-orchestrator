@@ -5,12 +5,16 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from cli_agent_orchestrator.backends.base import TerminalCleanupOutcome
 from cli_agent_orchestrator.backends.herdr_backend import HerdrBackend
 from cli_agent_orchestrator.backends.registry import peek_backend, set_backend
 from cli_agent_orchestrator.clients import database
 from cli_agent_orchestrator.clients.database import get_terminal_backend_native_id
 from cli_agent_orchestrator.models.agent_profile import AgentProfile
+from cli_agent_orchestrator.models.terminal import TerminalStatus
+from cli_agent_orchestrator.services import keep_service
 from cli_agent_orchestrator.services.cleanup_service import stale_terminal_runtime_is_live
+from cli_agent_orchestrator.services.settings_service import KeepFinishedSettings
 from cli_agent_orchestrator.services.terminal_service import create_terminal
 
 pytestmark = pytest.mark.usefixtures("isolated_memory_db", "kiro_agent_store_not_under_test")
@@ -150,5 +154,57 @@ async def test_restart_rebind_proves_a_live_herdr_pane(
                 CAO_ID, row.tmux_session, row.tmux_window, close=False
             )
         assert probe.outcome.name == "STILL_PRESENT"
+    finally:
+        set_backend(previous)
+
+
+def test_keep_finished_proves_still_present_after_restart_rebind(monkeypatch):
+    """keep_finished rebinds the stored herdr id so _runtime_is_live proves STILL_PRESENT."""
+    database.create_terminal(
+        CAO_ID,
+        "cao-session",
+        "developer-abcd",
+        "kiro_cli",
+        caller_id="parent01",
+        backend_native_id=HERDR_ID,
+    )
+    monkeypatch.setattr(
+        keep_service,
+        "get_keep_finished_settings",
+        lambda: KeepFinishedSettings(
+            enabled=True,
+            idle_window_minutes=30,
+            max_per_session=5,
+            on_cap="teardown_oldest",
+        ),
+    )
+    monkeypatch.setattr(keep_service.status_monitor, "get_status", lambda tid: TerminalStatus.IDLE)
+
+    restarted = _fresh_herdr()
+    assert restarted.native_terminal_id(CAO_ID) is None
+    observed_outcomes = []
+    real_cleanup_exact = restarted.cleanup_terminal_exact
+
+    def spy_cleanup_exact(*args, **kwargs):
+        result = real_cleanup_exact(*args, **kwargs)
+        observed_outcomes.append(result.outcome)
+        return result
+
+    previous = peek_backend()
+    set_backend(restarted)
+    try:
+        with patch.object(restarted, "_run_herdr", side_effect=_run_herdr):
+            pre_rebind = restarted.cleanup_terminal_exact(
+                CAO_ID, "cao-session", "developer-abcd", close=False
+            )
+            assert pre_rebind.outcome == TerminalCleanupOutcome.UNKNOWN
+
+            with patch.object(restarted, "cleanup_terminal_exact", side_effect=spy_cleanup_exact):
+                outcome = keep_service.keep_finished(CAO_ID, reason="delete_terminal")
+
+        assert outcome.kept is True
+        assert restarted.native_terminal_id(CAO_ID) == HERDR_ID
+        assert observed_outcomes == [TerminalCleanupOutcome.STILL_PRESENT]
+        assert database.get_kept_terminal(CAO_ID) is not None
     finally:
         set_backend(previous)
