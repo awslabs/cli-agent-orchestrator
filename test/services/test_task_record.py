@@ -113,6 +113,8 @@ def test_acceptance_cli_only_and_no_body_in_events(task_db):
         actor="owner",
         check={"kind": "person_accepted@1", "who": "person", "ask": "Accept?"},
     )
+    task_service.assign(task["id"], actor="owner", assignee="worker")
+    task_service.report_status(task["id"], actor="worker", worker_status="reported_done")
     with pytest.raises(PermissionError):
         task_service.accept(task["id"], actor="person", channel="mcp")
     assert task_service.accept(task["id"], actor="person", channel="cli")["trust"] == "advisory"

@@ -27,7 +27,8 @@ def test_task_docs_name_held_exit_and_acceptance_evaluation():
     tasks = (ROOT / "docs/tasks.md").read_text()
     text = " ".join(tasks.lower().split())
     assert "held task can only be cancelled" in text
-    assert "acceptance does not evaluate" in text
+    assert "accepting runs the frozen check" in text
+    assert "task not open for acceptance" in text
     assert "POST /tasks/{task_id}/evaluate" in tasks
     assert "POST /tasks/TASK_ID/evaluate?caller_id=OWNER_TERMINAL_ID" in tasks
     assert "reported_done" in tasks

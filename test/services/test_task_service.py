@@ -1,5 +1,7 @@
 """Exhaustive state-machine refusals and transactional task history."""
 
+import hashlib
+import json
 import sqlite3
 from itertools import product
 
@@ -240,46 +242,40 @@ def test_depth_four_check_refused_at_both_entry_points(task_home, action):
     assert task_service.get(task_id) == before
 
 
-def test_repeated_cli_acceptance_is_noop_for_history(task_home):
+def test_repeated_cli_acceptance_records_one_acceptance(task_home):
     task_id = draft(task_home)["id"]
-    task_service.approve(
-        task_id,
-        actor="owner",
-        check={"kind": "person_accepted@1", "who": "owner", "ask": "Accept?"},
-    )
+    person = {"kind": "person_accepted@1", "who": "owner", "ask": "Accept?"}
+    task_service.approve(task_id, actor="owner", check={"all": [person, CHECK]})
+    task_service.assign(task_id, actor="owner", assignee="worker")
+    task_service.report_status(task_id, actor="worker", worker_status="reported_done")
+    accepted_events = "SELECT count(*) FROM task_events WHERE task_id=? AND kind='task.accepted'"
     first = task_service.accept(task_id, actor="owner", channel="cli")
-    with closing_transaction(sqlite3.connect(constants.DATABASE_FILE)) as connection:
-        before = connection.execute(
-            "SELECT count(*) FROM task_events WHERE task_id=?", (task_id,)
-        ).fetchone()[0]
+    assert first["check_result"] == "fail"
     assert task_service.accept(task_id, actor="owner", channel="cli") == first
     with closing_transaction(sqlite3.connect(constants.DATABASE_FILE)) as connection:
-        assert (
-            connection.execute(
-                "SELECT count(*) FROM task_events WHERE task_id=?", (task_id,)
-            ).fetchone()[0]
-            == before
-        )
+        assert connection.execute(accepted_events, (task_id,)).fetchone()[0] == 1
 
 
 @pytest.mark.parametrize("combined", [False, True])
-def test_person_acceptance_evaluates_only_after_cli_accept(task_home, combined):
+def test_person_acceptance_after_reported_done_runs_the_check(task_home, combined):
     check = {"kind": "person_accepted@1", "who": "owner", "ask": "Accept?"}
     if combined:
         check = {"all": [check, CHECK]}
-        (task_home / "result.txt").write_text("ready")
     task_id = draft(task_home)["id"]
     task_service.approve(task_id, actor="owner", check=check)
     task_service.assign(task_id, actor="owner", assignee="worker")
+    if combined:
+        (task_home / "result.txt").write_text("ready")
 
-    before = task_service.evaluate(task_id, actor="owner")
+    before = task_service.report_status(task_id, actor="worker", worker_status="reported_done")
     assert before["state"] == "assigned"
     assert before["check_result"] == "fail"
 
     acceptance = task_service.accept(task_id, actor="owner", channel="cli")
     assert acceptance["channel"] == "cli"
     assert acceptance["trust"] == "advisory"
-    after = task_service.evaluate(task_id, actor="owner")
+    assert acceptance["state"] == "done"
+    after = task_service.get(task_id)
     assert after["state"] == "done"
     assert after["check_result"] == "pass"
 
@@ -471,3 +467,171 @@ def test_waiting_releases_only_after_dependency_done_and_done_latches(task_home)
     assert task_service.get(child["id"])["state"] == "ready"
     with pytest.raises((ValueError, PermissionError)):
         task_service.assign(parent["id"], actor="owner", assignee="worker-2")
+
+
+def test_unchanged_preexisting_artifact_does_not_reach_done(task_home):
+    """An artifact that existed before the first assignment must change to count."""
+    (task_home / "result.txt").write_text("old result")
+    task_id = draft(task_home)["id"]
+    task_service.approve(task_id, actor="owner", check=CHECK)
+    task_service.assign(task_id, actor="owner", assignee="worker")
+
+    reported = task_service.report_status(task_id, actor="worker", worker_status="reported_done")
+
+    assert reported["state"] == "assigned"
+    assert reported["check_result"] == "fail"
+    (task_home / "result.txt").write_text("new result")
+    assert task_service.evaluate(task_id, actor="owner")["state"] == "done"
+
+
+@pytest.mark.parametrize("early_state", ["waiting", "ready", "assigned"])
+def test_acceptance_before_reported_done_is_refused(task_home, early_state):
+    task_id = task_in_state(task_home, early_state)
+    before = task_service.get(task_id)
+    with pytest.raises(ValueError, match="^task not open for acceptance$"):
+        task_service.accept(task_id, actor="owner", channel="cli")
+    assert task_service.get(task_id) == before
+
+
+def test_acceptance_does_not_carry_to_the_next_assignment(task_home):
+    """An acceptance belongs to the assignment whose report it accepted."""
+    person = {"kind": "person_accepted@1", "who": "owner", "ask": "Accept?"}
+    task_id = draft(task_home)["id"]
+    task_service.approve(task_id, actor="owner", check={"all": [person, CHECK]})
+    task_service.assign(task_id, actor="owner", assignee="first")
+    task_service.report_status(task_id, actor="first", worker_status="reported_done")
+    task_service.accept(task_id, actor="owner", channel="cli")
+    assert task_service.get(task_id)["state"] == "assigned"
+    assert task_service.terminal_ended("first") == 1
+    task_service.assign(task_id, actor="owner", assignee="second")
+    (task_home / "result.txt").write_text("second worker result")
+
+    reported = task_service.report_status(task_id, actor="second", worker_status="reported_done")
+
+    assert reported["state"] == "assigned"
+    assert reported["check_result"] == "fail"
+    assert task_service.accept(task_id, actor="owner", channel="cli")["state"] == "done"
+
+
+def _history(task_id, kind):
+    with closing_transaction(sqlite3.connect(constants.DATABASE_FILE)) as connection:
+        return [
+            json.loads(row[0])
+            for row in connection.execute(
+                "SELECT payload FROM task_events WHERE task_id=? AND kind=? ORDER BY rowid",
+                (task_id, kind),
+            )
+        ]
+
+
+def test_baseline_is_taken_once_at_first_assignment_and_shown_in_history(task_home):
+    (task_home / "result.txt").write_text("old result")
+    task_id = draft(task_home)["id"]
+    task_service.approve(task_id, actor="owner", check=CHECK)
+    task_service.assign(task_id, actor="owner", assignee="first")
+    task_service.terminal_ended("first")
+    (task_home / "result.txt").write_text("first worker result")
+    task_service.assign(task_id, actor="owner", assignee="second")
+
+    [baseline] = _history(task_id, "task.baseline_recorded")
+    assigned = task_service.get(task_id)
+    assert baseline["artifacts"] == [
+        {
+            "path": "result.txt",
+            "exists": True,
+            "sha256": hashlib.sha256(b"old result").hexdigest(),
+        }
+    ]
+    assert baseline["check_hash"] == assigned["check_hash"]
+    assert "old result" not in json.dumps(baseline)
+    # The first worker's change counts: the baseline is the first assignment, not the latest.
+    assert task_service.evaluate(task_id, actor="owner")["state"] == "done"
+
+
+def test_baseline_ignores_dependency_output_written_while_waiting(task_home):
+    parent = draft(task_home)
+    task_service.approve(parent["id"], actor="owner", check=OTHER_CHECK)
+    task_id = draft(task_home, [parent["id"]])["id"]
+    task_service.approve(task_id, actor="owner", check=CHECK)
+    task_service.assign(parent["id"], actor="owner", assignee="parent-worker")
+    (task_home / "different.txt").write_text("parent output")
+    (task_home / "result.txt").write_text("parent wrote this too")
+    task_service.evaluate(parent["id"], actor="owner")
+    assert task_service.get(task_id)["state"] == "ready"
+    task_service.assign(task_id, actor="owner", assignee="worker")
+
+    reported = task_service.report_status(task_id, actor="worker", worker_status="reported_done")
+
+    assert reported["state"] == "assigned"
+    assert reported["check_result"] == "fail"
+
+
+def test_unhashable_baseline_is_unknown_never_pass(task_home):
+    (task_home / "result.txt").mkdir()
+    task_id = draft(task_home)["id"]
+    task_service.approve(task_id, actor="owner", check=CHECK)
+    task_service.assign(task_id, actor="owner", assignee="worker")
+    (task_home / "result.txt").rmdir()
+    (task_home / "result.txt").write_text("now a file")
+
+    evaluated = task_service.evaluate(task_id, actor="owner")
+
+    assert evaluated["state"] == "assigned"
+    assert evaluated["check_result"] == "unknown"
+
+
+def test_task_without_baseline_row_evaluates_as_before(task_home):
+    (task_home / "result.txt").write_text("old result")
+    task_id = draft(task_home)["id"]
+    task_service.approve(task_id, actor="owner", check=CHECK)
+    task_service.assign(task_id, actor="owner", assignee="worker")
+    with closing_transaction(sqlite3.connect(constants.DATABASE_FILE)) as connection:
+        connection.execute("DELETE FROM task_baselines WHERE task_id=?", (task_id,))
+
+    assert task_service.evaluate(task_id, actor="owner")["state"] == "done"
+
+
+def test_person_only_check_records_no_baseline(task_home):
+    task_id = draft(task_home)["id"]
+    task_service.approve(
+        task_id,
+        actor="owner",
+        check={"kind": "person_accepted@1", "who": "owner", "ask": "Accept?"},
+    )
+    task_service.assign(task_id, actor="owner", assignee="worker")
+    assert _history(task_id, "task.baseline_recorded") == []
+
+
+def test_acceptance_refused_after_worker_reports_again(task_home):
+    task_id = draft(task_home)["id"]
+    task_service.approve(
+        task_id,
+        actor="owner",
+        check={"all": [{"kind": "person_accepted@1", "who": "owner", "ask": "Accept?"}, CHECK]},
+    )
+    task_service.assign(task_id, actor="owner", assignee="worker")
+    task_service.report_status(task_id, actor="worker", worker_status="reported_done")
+    task_service.report_status(task_id, actor="worker", worker_status="working")
+    with pytest.raises(ValueError, match="^task not open for acceptance$"):
+        task_service.accept(task_id, actor="owner", channel="cli")
+    assert _history(task_id, "task.accepted") == []
+
+
+def test_acceptance_history_names_its_assignment(task_home):
+    task_id = draft(task_home)["id"]
+    task_service.approve(
+        task_id,
+        actor="owner",
+        check={"kind": "person_accepted@1", "who": "owner", "ask": "Accept?"},
+    )
+    task_service.assign(task_id, actor="owner", assignee="worker")
+    task_service.report_status(task_id, actor="worker", worker_status="reported_done")
+    acceptance = task_service.accept(task_id, actor="owner", channel="cli")
+    with closing_transaction(sqlite3.connect(constants.DATABASE_FILE)) as connection:
+        [assigned_id] = connection.execute(
+            "SELECT id FROM task_events WHERE task_id=? AND kind='task.assigned'", (task_id,)
+        ).fetchone()
+    assert acceptance["assignment_id"] == assigned_id
+    assert _history(task_id, "task.accepted")[0]["assignment_id"] == assigned_id
+    evaluated = _history(task_id, "task.check_evaluated")[-1]
+    assert evaluated["result"] == "pass"

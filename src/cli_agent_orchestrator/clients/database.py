@@ -1697,6 +1697,15 @@ def _migrate_tasks() -> None:
                 trust TEXT NOT NULL, created_at TEXT NOT NULL,
                 PRIMARY KEY (task_id, who)
             );
+            CREATE TABLE IF NOT EXISTS task_assignment_acceptances (
+                task_id TEXT NOT NULL, assignment_id TEXT NOT NULL, who TEXT NOT NULL,
+                channel TEXT NOT NULL, trust TEXT NOT NULL, created_at TEXT NOT NULL,
+                PRIMARY KEY (task_id, assignment_id, who)
+            );
+            CREATE TABLE IF NOT EXISTS task_baselines (
+                task_id TEXT PRIMARY KEY, assignment_id TEXT NOT NULL, check_hash TEXT NOT NULL,
+                facts TEXT NOT NULL, created_at TEXT NOT NULL
+            );
             """)
 
 
