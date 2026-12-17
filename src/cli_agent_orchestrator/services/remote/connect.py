@@ -25,6 +25,7 @@ MARKER = "# >>> cao remote: {host} (managed by CAO; edits are replaced) >>>"
 END_MARKER = "# <<< cao remote: {host} (managed by CAO; edits are replaced) <<<"
 HOST_KEY_RE = re.compile(r"^ssh-ed25519 ([A-Za-z0-9+/]+={0,2})(?: [^\r\n]+)?$")
 PUBLIC_KEY_RE = re.compile(r"^ssh-ed25519 ([A-Za-z0-9+/]+={0,2})(?: [^\r\n]+)?$")
+SYSTEM_SSH_CONFIG = Path("/etc/ssh/ssh_config")
 
 
 class ConnectError(ValueError):
@@ -350,7 +351,8 @@ def _existing_user(box: RemoteBox, runner: Runner, home: Path) -> str | None:
                 handle.write(cleaned)
                 if cleaned and not cleaned.endswith("\n"):
                     handle.write("\n")
-                handle.write("Include /etc/ssh/ssh_config\n")
+                handle.write("Match all\n")
+                handle.write(f"Include {SYSTEM_SSH_CONFIG}\n")
             command.extend(["-F", temporary])
         result = runner.run([*command, host])
         options = _ssh_options(result)

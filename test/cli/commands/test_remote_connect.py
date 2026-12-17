@@ -17,6 +17,7 @@ from cli_agent_orchestrator.cli.main import cli
 from cli_agent_orchestrator.services.remote.connect import (
     ConnectError,
     _check_ssh_config,
+    _existing_user,
     _run_command,
     attach_argv,
     connect,
@@ -1034,37 +1035,39 @@ def test_matching_existing_user_connects(box, tmp_path):
     assert (ssh / "cao_known_hosts").exists()
 
 
-def test_existing_user_resolution_includes_system_ssh_config(box, tmp_path):
+def test_existing_user_resolution_applies_system_config_after_host_block(
+    box, tmp_path, monkeypatch
+):
+    binary = shutil.which("ssh")
+    if binary is None:
+        pytest.skip("OpenSSH client unavailable")
     ssh = tmp_path / ".ssh"
     ssh.mkdir()
     config = ssh / "config"
-    config.write_text(
-        f"Host cao-{box.name}\n  HostName {box.instance_id}\n  User custom-user\n",
+    config.write_text("Host other\n  User x\n", encoding="utf-8")
+    update_ssh_config(box, tmp_path)
+    system = tmp_path / "system-ssh-config"
+    system.write_text(
+        f"Host cao-{box.name}\n  HostName {box.instance_id}\n  User system-user\n",
         encoding="utf-8",
     )
-    update_ssh_config(box, tmp_path)
-    (ssh / f"cao-{box.name}_ed25519").write_text("private", encoding="utf-8")
-    runner = CheckRunner(box, tmp_path)
-    original_run = runner.run
+    monkeypatch.setattr("cli_agent_orchestrator.services.remote.connect.SYSTEM_SSH_CONFIG", system)
     temporary = []
 
-    def resolves_system_user(argv, timeout=15.0):
-        if tuple(argv[:4]) == ("ssh", "-o", "ForwardAgent=no", "-G") and "-F" in argv:
-            path = Path(argv[argv.index("-F") + 1])
-            temporary.append(path)
-            content = path.read_bytes().decode("utf-8")
-            assert "Include /etc/ssh/ssh_config\n" in content
-            assert content.rstrip("\n").endswith("Include /etc/ssh/ssh_config")
-            assert "# >>> cao remote:" not in content
-            return RunResult(0, f"hostname {box.instance_id}\nuser system-user\n")
-        return original_run(argv, timeout)
+    class RealSshRunner:
+        def run(self, argv, timeout=15.0):
+            del timeout
+            command = tuple(argv)
+            assert command[:4] == ("ssh", "-o", "ForwardAgent=no", "-G")
+            assert "-F" in command
+            temporary.append(Path(command[command.index("-F") + 1]))
+            result = subprocess.run(
+                [binary, *command[1:]], capture_output=True, text=True, timeout=5, check=False
+            )
+            return RunResult(result.returncode, result.stdout, result.stderr)
 
-    runner.run = resolves_system_user
-    messages = []
-    assert connect(box, runner, tmp_path, lambda _: True, messages.append, no_attach=True) == 1
-    assert any("system-user" in message and box.user in message for message in messages)
+    assert _existing_user(box, RealSshRunner(), tmp_path) == "system-user"
     assert temporary and all(not path.exists() for path in temporary)
-    assert not (ssh / "cao_known_hosts").exists()
 
 
 def test_stale_managed_block_does_not_hide_custom_user(box, tmp_path):
