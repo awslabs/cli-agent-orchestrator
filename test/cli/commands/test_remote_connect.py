@@ -966,6 +966,75 @@ def test_ready_rerun_skips_probe_and_final_checks(box, tmp_path):
     assert "Ready:" in messages
 
 
+def _ready_box_with_failing_first_check(box, tmp_path, stderr):
+    ssh = tmp_path / ".ssh"
+    ssh.mkdir()
+    (ssh / f"cao-{box.name}_ed25519").write_text("private", encoding="utf-8")
+    (ssh / f"cao-{box.name}_ed25519.pub").write_text(
+        "ssh-ed25519 cHVibGljLWtleQ== workstation\n", encoding="utf-8"
+    )
+    update_ssh_config(box, tmp_path)
+    (ssh / "cao_known_hosts").write_text("cao-box-1 ssh-ed25519 c2FmZS1rZXk=\n", encoding="utf-8")
+    runner = CheckRunner(box, tmp_path)
+    original_run = runner.run
+    original_interactive = runner.run_interactive
+    events: list[str] = []
+    installed = False
+
+    def run(argv, timeout=15.0):
+        nonlocal installed
+        command = tuple(argv)
+        if "send-command" in command and "authorized_keys" in " ".join(command):
+            installed = True
+        if command[0] == "ssh" and "true" in command:
+            runner.argv.append(command)
+            events.append("probe" if command[2] == "ForwardAgent=no" else "first-check")
+            return RunResult(0 if installed else 255, stderr=stderr)
+        return original_run(argv, timeout)
+
+    def run_interactive(argv):
+        if list(argv) == attach_argv(box):
+            events.append("attach")
+        return original_interactive(argv)
+
+    runner.run = run
+    runner.run_interactive = run_interactive
+    return runner, events, lambda: installed
+
+
+def test_ready_rerun_with_publickey_failure_probes_and_offers_install(box, tmp_path):
+    runner, events, installed = _ready_box_with_failing_first_check(
+        box, tmp_path, "Permission denied (publickey)."
+    )
+    actions = []
+
+    def ask(action):
+        actions.append(action)
+        return True
+
+    assert connect(box, runner, tmp_path, ask, lambda _: None) == 0
+    assert actions == [f"Install SSH public key for {box.user} through SSM Run Command"]
+    assert installed()
+    assert events[:2] == ["first-check", "probe"]
+    assert events[-1] == "attach" and events.count("attach") == 1
+
+
+@pytest.mark.parametrize(
+    "stderr", ["Host key verification failed", "WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED!"]
+)
+def test_ready_rerun_with_host_key_failure_probes_and_suggests_rekey(box, tmp_path, stderr):
+    runner, events, installed = _ready_box_with_failing_first_check(box, tmp_path, stderr)
+    messages = []
+    assert connect(box, runner, tmp_path, lambda _: True, messages.append) == 1
+    assert any("--rekey" in message and "verify" in message.lower() for message in messages)
+    assert not any("send-command" in command for command in runner.argv)
+    assert not installed()
+    assert events == ["first-check", "probe"]
+    assert (tmp_path / ".ssh" / "cao_known_hosts").read_text(
+        encoding="utf-8"
+    ) == "cao-box-1 ssh-ed25519 c2FmZS1rZXk=\n"
+
+
 def test_existing_custom_user_stops_before_writing(box, tmp_path):
     ssh = tmp_path / ".ssh"
     ssh.mkdir()
