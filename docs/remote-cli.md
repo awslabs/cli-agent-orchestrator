@@ -54,15 +54,19 @@ register with the matching `--user`, fix the registration, or fix the
 1. `cao remote connect <box>` prints the same checks as `check`.
 2. If AWS SSO login is needed, it asks before logging in.
 3. If the SSH key is missing, it asks before creating one.
-4. It asks before writing CAO-owned SSH config blocks or pinning a host key
-   obtained through SSM. Managed blocks precede the user's `Host` and `Match`
-   entries; the shared dashboard host inherits the pinned key, CAO known-hosts
-   file and `ForwardAgent no` setting. Connect changes no text outside its
-   marked blocks and does not alter the user's normal `known_hosts`.
-5. It probes SSH. If the box rejects the key, it prints the exact
-   `box-settings.env` line for manual setup, then offers to install that public
-   key through SSM. The remote script runs as the box user and appends only an
-   absent key. It checks remote version and health after SSH succeeds.
+4. It asks before writing CAO-owned SSH config blocks, and before it reads the
+   box's host key as root through SSM Run Command to pin it. It skips the
+   config prompt when the managed blocks are already current, and the host-key
+   prompt when a pin exists and `--rekey` is not set. Managed blocks precede the
+   user's `Host` and `Match` entries; the shared dashboard host inherits the
+   pinned key, CAO known-hosts file and `ForwardAgent no` setting. Connect
+   changes no text outside its marked blocks and does not alter the user's
+   normal `known_hosts`.
+5. If every check passed and this run changed nothing, it goes straight to
+   step 6. Otherwise it probes SSH. If the box rejects the key, it prints the
+   exact `box-settings.env` line for manual setup, then offers to install that
+   public key through SSM. The remote script runs as the box user and appends
+   only an absent key. It checks remote version and health after SSH succeeds.
 6. It attaches, or prints the attach and dashboard commands with `--no-attach`.
 
 If it fails:

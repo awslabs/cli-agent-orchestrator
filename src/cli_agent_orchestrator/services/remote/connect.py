@@ -368,15 +368,25 @@ def _existing_user(box: RemoteBox, runner: Runner, home: Path) -> str | None:
             os.unlink(temporary)
 
 
-def _pin_would_change(box: RemoteBox, home: Path, rekey: bool) -> bool:
-    """Whether ensure_host_key would write: no pin yet, or an explicit --rekey."""
+def _pin_action(box: RemoteBox, home: Path, rekey: bool) -> str | None:
+    """The pin prompt, or None when ensure_host_key would run no SSM read.
+
+    ensure_host_key reads the key through SSM only when no pin exists yet or
+    --rekey is set; a valid pin without --rekey is used as it is.
+    """
     path = home / ".ssh" / "cao_known_hosts"
-    if not path.exists():
-        return True
-    with path.open(encoding="utf-8", newline="") as handle:
-        old = handle.read()
+    old = ""
+    if path.exists():
+        with path.open(encoding="utf-8", newline="") as handle:
+            old = handle.read()
     host = f"cao-{box.name}"
-    return rekey or not any(_pin_line(host, line) for line in _pin_lines(old))
+    pinned = any(_pin_line(host, line) for line in _pin_lines(old))
+    if pinned and not rekey:
+        return None
+    source = f"Read the host key of {host} as root through SSM Run Command"
+    if pinned:
+        return f"{source} to check its pin in ~/.ssh/cao_known_hosts"
+    return f"{source} and pin it in ~/.ssh/cao_known_hosts"
 
 
 def ensure_host_key(
@@ -588,10 +598,10 @@ def connect(
         tell(action)
         if not ask(action):
             return 1
-    if _pin_would_change(box, home, rekey):
-        action = f"Pin host key for cao-{box.name} from SSM"
-        tell(action)
-        if not ask(action):
+    pin_action = _pin_action(box, home, rekey)
+    if pin_action is not None:
+        tell(pin_action)
+        if not ask(pin_action):
             return 1
     known_hosts = home / ".ssh" / "cao_known_hosts"
     previous_pin = known_hosts.read_bytes() if known_hosts.exists() else None

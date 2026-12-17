@@ -300,7 +300,7 @@ def test_declined_pin_does_not_write_config(box, tmp_path, monkeypatch):
         box,
         FakeRunner(),
         tmp_path,
-        lambda action: not action.startswith("Pin host"),
+        lambda action: not action.startswith("Read the host key"),
         lambda _: None,
     )
     assert result == 1
@@ -924,7 +924,32 @@ def test_current_config_only_prompts_to_pin(box, tmp_path, monkeypatch):
         return True
 
     assert connect(box, FakeRunner(), tmp_path, ask, lambda _: None, no_attach=True) == 0
-    assert actions == [f"Pin host key for cao-{box.name} from SSM"]
+    assert actions == [
+        f"Read the host key of cao-{box.name} as root through SSM Run Command "
+        "and pin it in ~/.ssh/cao_known_hosts"
+    ]
+
+
+def test_rekey_prompt_says_the_key_is_read_to_check_the_pin(box, tmp_path, monkeypatch):
+    monkeypatch.setattr("cli_agent_orchestrator.services.remote.connect.check_box", lambda *_: [])
+    ssh = tmp_path / ".ssh"
+    ssh.mkdir()
+    (ssh / f"cao-{box.name}_ed25519").write_text("private", encoding="utf-8")
+    update_ssh_config(box, tmp_path)
+    (ssh / "cao_known_hosts").write_text("cao-box-1 ssh-ed25519 c2FmZS1rZXk=\n", encoding="utf-8")
+    actions = []
+
+    def ask(action):
+        actions.append(action)
+        return True
+
+    runner = FakeRunner()
+    assert connect(box, runner, tmp_path, ask, lambda _: None, no_attach=True, rekey=True) == 0
+    assert actions == [
+        f"Read the host key of cao-{box.name} as root through SSM Run Command "
+        "to check its pin in ~/.ssh/cao_known_hosts"
+    ]
+    assert any("send-command" in command for command in runner.argv)
 
 
 def test_ready_rerun_skips_probe_and_final_checks(box, tmp_path):
@@ -1879,7 +1904,7 @@ def test_each_declined_action_preserves_its_artifacts(box, tmp_path, monkeypatch
         "login": "Run aws sso login",
         "key": "Create SSH key",
         "config": "Update managed SSH entries",
-        "pin": "Pin host key",
+        "pin": "Read the host key",
         "install": "Install SSH public key",
     }
     assert (
