@@ -554,6 +554,7 @@ def connect(
             for check in checks
         ):
             return 1
+    first_checks_ok = all(check.status == "OK" for check in checks)
     _check_ssh_config(box, home)
     if any(check.name == "ssh-config" and check.status == "OK" for check in checks):
         existing_user = _existing_user(box, runner, home)
@@ -565,6 +566,7 @@ def connect(
             )
             return 1
     key = home / ".ssh" / f"cao-{box.name}_ed25519"
+    key_created = False
     if not key.exists():
         action = f"Create SSH key {key.name}"
         tell(action)
@@ -576,6 +578,7 @@ def connect(
         ).returncode:
             tell("FIX  ssh key: ssh-keygen failed")
             return 1
+        key_created = True
     if _ssh_config_would_change(box, home):
         action = f"Update managed SSH entries for cao-{box.name}"
         tell(action)
@@ -623,11 +626,21 @@ def connect(
                 tell("Warning: host key pin changed after CAO wrote it; leaving it untouched")
 
     try:
-        update_ssh_config(box, home, on_write=record_config_write)
+        config_changed = update_ssh_config(box, home, on_write=record_config_write)
     except Exception:
         restore_files()
         raise
+    if first_checks_ok and not key_created and not pin_changed and not config_changed:
+        return _finish_connect(box, runner, tell, no_attach)
     return _probe_and_attach(box, runner, home, ask, tell, no_attach, key, restore_files)
+
+
+def _finish_connect(box: RemoteBox, runner: Runner, tell: Tell, no_attach: bool) -> int:
+    if no_attach:
+        for line in ready_lines(box):
+            tell(line)
+        return 0
+    return runner.run_interactive(attach_argv(box)).returncode
 
 
 def _probe_and_attach(
@@ -722,8 +735,4 @@ def _probe(
             if check.status == "FIX":
                 tell(check.rendered())
         return 1
-    if no_attach:
-        for line in ready_lines(box):
-            tell(line)
-        return 0
-    return runner.run_interactive(attach_argv(box)).returncode
+    return _finish_connect(box, runner, tell, no_attach)

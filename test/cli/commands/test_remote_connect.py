@@ -931,6 +931,21 @@ def test_current_config_only_prompts_to_pin(box, tmp_path, monkeypatch):
     assert actions == [f"Pin host key for cao-{box.name} from SSM"]
 
 
+def test_ready_rerun_skips_probe_and_final_checks(box, tmp_path):
+    ssh = tmp_path / ".ssh"
+    ssh.mkdir()
+    (ssh / f"cao-{box.name}_ed25519").write_text("private", encoding="utf-8")
+    update_ssh_config(box, tmp_path)
+    (ssh / "cao_known_hosts").write_text(
+        "cao-box-1 ssh-ed25519 c2FmZS1rZXk=\n", encoding="utf-8"
+    )
+    runner = CheckRunner(box, tmp_path)
+    messages = []
+    assert connect(box, runner, tmp_path, lambda _: True, messages.append, no_attach=True) == 0
+    assert sum(command[0] == "ssh" and "true" in command for command in runner.argv) == 1
+    assert "Ready:" in messages
+
+
 def test_existing_custom_user_stops_before_writing(box, tmp_path):
     ssh = tmp_path / ".ssh"
     ssh.mkdir()
