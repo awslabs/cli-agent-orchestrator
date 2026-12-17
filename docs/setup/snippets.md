@@ -72,11 +72,11 @@ guide's Undo leaves the server stopped, include that outcome in the plan. If the
 is already stopped and there is no approved plan, stop and ask the operator before
 changing settings. After the approved stop, run the Bash block with the artifact path printed by backup.
 Never use a path from memory. Remove settings only for a recorded absence.
+If the guide offers key-only Undo and the user chooses it, use that procedure instead of whole-file Undo.
 Before whole-file Undo, stop and ask unless the operator gives the required confirmations:
 
 1. For every whole-file Undo, confirm that this run produced the printed artifact.
 2. To remove a present settings file, also confirm this run created it and it has no later changes.
-3. If the guide offers key-only Undo and the user chooses it, use that procedure.
 
 ```bash
 (

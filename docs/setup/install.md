@@ -2,7 +2,7 @@
 feature: install
 title: Install CAO and launch a first supervisor
 applies_to: cao --version; cao install --provider; cao launch --provider --headless --auto-approve --session-name; cao session list --json; cao session send; cao shutdown --session; GET /health with "status" and "components"
-user_steps: [2, 5, 6, 10]
+user_steps: [2, 5, 6, 7, 10]
 consent_before: [2, 3, 4, 6, 7, 8, 9, 11, 12]
 touches: [system packages, uv tool environment, ~/.local/bin, shell rc files, CAO home, provider config, ~/.claude/settings.json, tmux]
 undo: true
@@ -256,15 +256,19 @@ shell where step 5's CLI resolves. Ask the user how they want to run it:
 - **A. In a terminal they keep open** (best for a first run; they can watch its log). This is
   the user's to do:
 
-  > **User step.** In a new terminal, where the provider's CLI is on the `PATH`:
+  > **User step.** In a new terminal, where the provider's CLI is on the `PATH`, do the
+  > [provider step 4](providers.md#4-check-the-server-and-the-pane-find-the-same-cli) lookup
+  > and create its detached check session **before** starting the server:
   >
   > ```bash
-  > command -v '<provider CLI>'     # substitute claude, codex or kiro-cli before running
+  > hash -r
+  > type -t '<provider CLI>'        # substitute claude, codex or kiro-cli; must print file
+  > command -v '<provider CLI>'
+  > tmux new-session -d -s '<name>' -c '<working-directory>' -e "PATH=$PATH"
   > cao-server
   > ```
   >
-  > Leave that terminal open. Keep its launch environment and working directory
-  > available locally for the provider comparison in step 7.
+  > Leave that terminal open. Keep the lookup result local for the provider comparison in step 7.
 
 - **B. In the background, started by the agent**, with the user's OK. Its log goes to a file
   in CAO's log folder:
@@ -303,10 +307,12 @@ Require the discovery message `CAO /health verified on port <port>` and step 4's
 Stop if discovery reports the uv fallback.
 
 For every provider, follow the [server and pane `PATH` check](providers.md#4-check-the-server-and-the-pane-find-the-same-cli).
-The operator compares the lookup in the launch environment and working directory with the lookup in the representative pane.
-For option B, after the operator's OK, the agent shows and runs the detached check-session command in provider step 4 from the shell that started the server.
-The operator uses `tmux attach -t =<name>` for the pane lookup.
-Ask only whether the two lookups agree.
+
+> **User step.** The operator compares the lookup in the launch environment and working directory with the lookup in the representative pane.
+> For option A, the operator already ran the lookup and created the check session in the server's terminal in step 6.
+> For option B, after the operator's OK, the agent shows and runs the detached check-session command in provider step 4 from the shell that started the server.
+> The operator uses `tmux attach -t =<name>` for the pane lookup.
+> Ask only whether the two lookups agree.
 
 For Claude Code, also check the server component:
 

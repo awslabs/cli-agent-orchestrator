@@ -134,8 +134,8 @@ absence marker path for Undo.
 
 ## 2. Preflight
 
-Follow [Find the server's Python](snippets.md#find-the-servers-python). Keep the unfiltered
-process line local.
+Follow [Find the server's Python](snippets.md#find-the-servers-python). The operator inspects
+the process line locally; the agent keeps only the verification result.
 
 Probe the build for what this guide uses:
 

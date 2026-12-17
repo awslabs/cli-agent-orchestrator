@@ -135,9 +135,13 @@ and nothing is left to answer the first time.
 >
 > 1. In Bash in the server's launch environment and working directory, run `hash -r`,
 >    check that `type -t <cli>` prints `file`, then run `command -v <cli>`.
+>    For install option A, the operator does this in the server's terminal before starting `cao-server`.
 >    For install option B, the agent runs this lookup in its server launch shell and gives the operator only the resolved executable path.
 > 2. Use a fresh representative pane on the intended tmux server. The `-e` flag needs tmux 3.2 or later.
 >    Stop and ask if it is unavailable or the launch environment is unconfirmed.
+>    `<working-directory>` is the project folder that `cao launch` will use (its `--working-directory`, or the folder it runs from).
+>    CAO starts its panes there (`start_directory` in `TmuxClient.create_session`, `clients/tmux.py`).
+>    For install option A, the operator runs this command in the server's terminal before starting `cao-server`.
 >    For option B, after the operator's OK, the agent shows this command as written and runs it silently from its server launch shell:
 >    `tmux new-session -d -s <name> -c <working-directory> -e "PATH=$PATH"`.
 >    The operator then attaches with `tmux attach -t =<name>`.
