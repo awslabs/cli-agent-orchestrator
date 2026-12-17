@@ -340,6 +340,7 @@ pub(crate) const DISPLAY_ORDER: [CommandId; COMMAND_COUNT] = [
     CommandId::WorkflowUpgrade,
     CommandId::WorkflowWait,
     CommandId::WorkflowValidate,
+    CommandId::WorktreesClean,
 ];
 
 /// One variant per leaf command — **all 123**, the same figure [`COMMAND_COUNT`] pins.
