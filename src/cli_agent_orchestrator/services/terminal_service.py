@@ -306,7 +306,8 @@ class IdempotentCreateFailed(Exception):
     create has already been rolled back; this allocates nothing.
 
     ``terminal_id`` is set when that rollback kept the failed terminal's row
-    because its provider deferred cleanup (issue #943): the row is then the
+    because its cleanup was incomplete -- a deferred provider cleanup (issue
+    #943) or a FIFO reader that would not stop (#1483): the row is then the
     only handle an operator has to find and delete it.
     """
 
@@ -321,8 +322,9 @@ def _failed_replay_error(
     """Build the replay's error for a failed original, naming a retained row.
 
     The waiter settles only after the original's rollback, so a row that still
-    exists here was kept on purpose (a deferred provider cleanup) and is
-    surfaced so it can be removed (issue #943).
+    exists here was kept on purpose (its cleanup is incomplete: a deferred
+    provider cleanup, or a FIFO reader that would not stop) and is surfaced so
+    it can be removed (issue #943).
     """
     message = (
         f"terminal {terminal_id!r} for idempotency_key "
@@ -333,8 +335,8 @@ def _failed_replay_error(
     except ValueError:
         return IdempotentCreateFailed(message)
     return IdempotentCreateFailed(
-        f"{message}; its terminal record was retained because provider cleanup was "
-        "deferred: delete it using this terminal_id",
+        f"{message}; its terminal record was retained because its cleanup was "
+        "incomplete: delete it using this terminal_id",
         terminal_id=terminal_id,
     )
 
@@ -1311,6 +1313,7 @@ def _roll_back_failed_create(
     session_created: bool,
     window_created: bool,
     worktree_repo_root: Optional[str],
+    storage_key: Optional[str] = None,
 ) -> None:
     """Undo everything a failed ``create_terminal`` built, in dependency order.
 
@@ -1349,7 +1352,12 @@ def _roll_back_failed_create(
        ``False`` counts: a raised error does not keep the row (the provider's
        error is logged; the reader's is ignored). Idempotent
        (``DELETE ... WHERE id = ?``), a no-op when the failure happened before
-       the row was written.
+       the row was written. Two things the retained row does NOT retain: the
+       ephemeral claim is released whenever provider cleanup completed, even
+       here -- ``dismantle_terminal_runtime`` releases the same way (review on
+       PR #1592) -- and the create's idempotency-key mapping is dropped, so a
+       retry with that key creates a new terminal instead of replaying the
+       dead row as a successful one.
     5. Worktree -- a worktree created before a later step failed would
        otherwise survive as an orphan worktree + branch with no CAO-side
        record pointing at it.
@@ -1391,9 +1399,14 @@ def _roll_back_failed_create(
         # provider-manager failure. Only an explicit False is a Grok
         # cleanup deferral with enough information to retry safely.
         cleanup_complete = True
+    if cleanup_complete and terminal_id is not None:
+        # Review on PR #1592: the ephemeral claim is released whenever provider
+        # cleanup completed, even when the row is retained below -- the claim
+        # must not outlive a terminal whose provider state is already gone.
+        # ``dismantle_terminal_runtime`` releases the same way: a FIFO reader
+        # that would not stop keeps the row for a retry, not the claim.
+        ephemeral_service.release(terminal_id, "launch_failed")
     if cleanup_complete and reader_complete:
-        if terminal_id is not None:
-            ephemeral_service.release(terminal_id, "launch_failed")
         try:
             if terminal_id is not None:
                 db_delete_terminal(terminal_id, end_reason="launch_failed")
@@ -1411,6 +1424,17 @@ def _roll_back_failed_create(
                 "retaining terminal metadata for retry",
                 terminal_id,
             )
+        # Review on PR #1592: a retained row is a retry handle for DELETE, not
+        # a replayable create. With the mapping left in place, a replay finds
+        # the row still standing and hands the dead terminal back as a
+        # successful replay. Drop it -- compare-and-delete, so a concurrent
+        # caller's fresh mapping is never erased -- and the retry creates a new
+        # terminal, as it does when the row itself is dropped.
+        if storage_key is not None:
+            try:
+                delete_idempotency_key(storage_key, terminal_id)
+            except Exception:
+                pass  # Ignore cleanup errors
     if worktree_repo_root is not None and terminal_id is not None:
         try:
             worktree_service.remove_worktree(worktree_repo_root, terminal_id)
@@ -3808,6 +3832,7 @@ async def _create_terminal_unguarded(
                 session_created=session_created,
                 window_created=window_created,
                 worktree_repo_root=worktree_repo_root,
+                storage_key=storage_key,
             )
         finally:
             if sync_init_waiter is not None:

@@ -2450,6 +2450,91 @@ def test_failed_create_rollback_keeps_the_row_when_the_reader_does_not_stop(
     assert session_lock._session_locks == {}
 
 
+def test_failed_create_rollback_releases_the_claim_even_when_it_keeps_the_row(
+    real_db, runtime, monkeypatch
+):
+    """Review on PR #1592: the ephemeral claim is released whenever provider
+    cleanup completed, even though the reader-stuck rollback keeps the row --
+    the claim must not outlive a terminal whose provider state is already gone
+    (``dismantle_terminal_runtime`` releases the same way). ``reader_complete``
+    only decides whether the row is dropped, never whether the claim is kept."""
+    backend = FakeTmuxBackend()
+    set_backend(backend)
+    name = "cao-failed-claim-released"
+    _fail_in_provider_init(monkeypatch)
+    captured = {}
+
+    def _stuck_reader(terminal_id):
+        captured["terminal_id"] = terminal_id
+        return False
+
+    monkeypatch.setattr(terminal_service.fifo_manager, "stop_reader", _stuck_reader)
+    released = []
+    monkeypatch.setattr(
+        terminal_service.ephemeral_service,
+        "release",
+        lambda terminal_id, reason: released.append((terminal_id, reason)),
+    )
+
+    with pytest.raises(RuntimeError, match="provider init boom"):
+        _create_in_thread_kw(session_name=name, new_session=True)
+
+    tid = captured["terminal_id"]
+    assert released == [(tid, "launch_failed")]
+    # The row is still the retained retry handle; only the claim is gone.
+    assert database.get_terminal_metadata(tid) is not None
+
+
+def test_failed_create_retry_with_the_same_key_creates_a_new_terminal(
+    real_db, runtime, monkeypatch
+):
+    """Review on PR #1592: a retained row is a retry handle for DELETE, not a
+    replayable create. The rollback drops the idempotency-key mapping when it
+    keeps the row, so a retry with the same key creates a new terminal instead
+    of getting the dead one back as a successful replay."""
+    backend = FakeTmuxBackend()
+    set_backend(backend)
+    name = "cao-failed-retry-new-terminal"
+    _fail_in_provider_init(monkeypatch)
+    captured = {}
+
+    def _stuck_reader(terminal_id):
+        captured["terminal_id"] = terminal_id
+        return False
+
+    monkeypatch.setattr(terminal_service.fifo_manager, "stop_reader", _stuck_reader)
+
+    with pytest.raises(RuntimeError, match="provider init boom"):
+        _create_in_thread_kw(session_name=name, new_session=True, idempotency_key="retry-me")
+
+    dead_id = captured["terminal_id"]
+    assert database.get_terminal_metadata(dead_id) is not None
+
+    # The provider initializes now; the retry must NOT replay the dead row.
+    stub = MagicMock()
+    stub.shell_baseline = None
+
+    async def _init():
+        return None
+
+    stub.initialize = _init
+    monkeypatch.setattr(
+        terminal_service.provider_manager, "create_provider", lambda *args, **kwargs: stub
+    )
+
+    terminal = _create_in_thread_kw(
+        session_name=name, new_session=True, idempotency_key="retry-me"
+    )
+    assert terminal.id != dead_id
+    # The recreate purged the retained row (an ordinary stale record), and a
+    # further replay of the now-successful create hands back the NEW terminal.
+    assert [row["id"] for row in database.list_terminals_by_session(name)] == [terminal.id]
+    replay = _create_in_thread_kw(
+        session_name=name, new_session=True, idempotency_key="retry-me"
+    )
+    assert replay.id == terminal.id
+
+
 def test_post_commit_failure_rollback_leaves_a_newer_incarnation_alone(
     real_db, runtime, monkeypatch
 ):
