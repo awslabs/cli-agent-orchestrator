@@ -101,6 +101,8 @@ For what <feature> is, see [<feature doc>](<link>). This page only covers gettin
 
 ### Rules for the agent
 
+The operator is the person responsible for the server and its launch environment. The user is the person the agent works for. They may be the same person.
+
 1. **Stop at the first failed check** and report it. Don't guess past a refusal.
 2. **Ask for the user's explicit OK before** <installs into the server's environment, writes
    to settings.json, restarts, anything that costs money>: steps <list>.

@@ -108,7 +108,6 @@ def test_option_a_keeps_provider_check_operator_local() -> None:
     # The provider step 4 lookup and its detached check session come before the server.
     assert [command for command in commands if command] == [
         "hash -r",
-        "type -t '<provider CLI>'",
         "command -v '<provider CLI>'",
         "tmux new-session -d -s '<name>' -c '<working-directory>' -e \"PATH=$PATH\"",
         "cao-server",

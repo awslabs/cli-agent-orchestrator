@@ -131,22 +131,32 @@ and nothing is left to answer the first time.
 
 ## 4. Check the server and the pane find the same CLI
 
-> **User step.** The operator does these checks locally.
+> **User step.** The operator does these checks locally. Who runs the server lookup (item 1)
+> and creates the check session (item 2) depends on how the server starts:
 >
-> 1. In Bash in the server's launch environment and working directory, run `hash -r`,
->    check that `type -t <cli>` prints `file`, then run `command -v <cli>`.
->    For install option A, the operator does this in the server's terminal before starting `cao-server`.
->    For install option B, the agent runs this lookup in its server launch shell and gives the operator only the resolved executable path.
+> - **For install option A (the operator):** in the server's terminal, before starting `cao-server`,
+>   the operator does the lookup and runs the check-session command shown under option B.
+> - **For install option B (the agent, after the operator's OK):** the agent runs the lookup in its
+>   server launch shell and gives the operator only the resolved executable path. It shows this
+>   command as written and runs it silently from its server launch shell:
+>   `tmux new-session -d -s <name> -c <working-directory> -e "PATH=$PATH"`.
+>   The operator then attaches with `tmux attach -t =<name>`.
+> - **For a server that option A or B didn't start (one already running, or a service):** the
+>   operator does the lookup in the server's launch environment. Then, with approval, the operator runs
+>   `tmux new-session -s <name> -c <working-directory> -e "PATH=$PATH"`
+>   from the server's launch environment and account.
+>
+> Both commands pass `PATH` without displaying its value.
+>
+> 1. In the server's launch environment and working directory, run `hash -r`, then
+>    `command -v <cli>`. It must print an absolute path, one that starts with `/`.
+>    `command -v` and this rule are POSIX, so the lookup works in Bash and zsh. In both, a function
+>    prints its name and an alias prints its definition (Bash manual, `command`; zsh manual,
+>    Shell Builtin Commands, `whence`).
 > 2. Use a fresh representative pane on the intended tmux server. The `-e` flag needs tmux 3.2 or later.
 >    Stop and ask if it is unavailable or the launch environment is unconfirmed.
 >    `<working-directory>` is the project folder that `cao launch` will use (its `--working-directory`, or the folder it runs from).
 >    CAO starts its panes there (`start_directory` in `TmuxClient.create_session`, `clients/tmux.py`).
->    For install option A, the operator runs this command in the server's terminal before starting `cao-server`.
->    For option B, after the operator's OK, the agent shows this command as written and runs it silently from its server launch shell:
->    `tmux new-session -d -s <name> -c <working-directory> -e "PATH=$PATH"`.
->    The operator then attaches with `tmux attach -t =<name>`.
->    Otherwise, with approval, the operator runs `tmux new-session -s <name> -c <working-directory> -e "PATH=$PATH"`
->    from the server's launch environment and account. Both commands pass `PATH` without displaying its value.
 >    Run the block below in the representative pane. It checks for an empty effective `default-command` and uses the session's Bash or zsh login shell.
 >    Stop and ask if either lookup fails, finds an alias or function, or returns a non-absolute path.
 > 3. Compare the two resolved executables locally and report only whether they agree.

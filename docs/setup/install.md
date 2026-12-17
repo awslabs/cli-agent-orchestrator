@@ -262,11 +262,14 @@ shell where step 5's CLI resolves. Ask the user how they want to run it:
   >
   > ```bash
   > hash -r
-  > type -t '<provider CLI>'        # substitute claude, codex or kiro-cli; must print file
-  > command -v '<provider CLI>'
+  > command -v '<provider CLI>'     # substitute claude, codex or kiro-cli; must print a path starting with /
   > tmux new-session -d -s '<name>' -c '<working-directory>' -e "PATH=$PATH"
   > cao-server
   > ```
+  >
+  > `command -v` and the absolute-path rule are POSIX, so the lookup works in Bash and zsh. In both,
+  > a function prints its name and an alias prints its definition (Bash manual, `command`; zsh
+  > manual, Shell Builtin Commands, `whence`). If the result doesn't start with `/`, stop and ask.
   >
   > Leave that terminal open. Keep the lookup result local for the provider comparison in step 7.
 
