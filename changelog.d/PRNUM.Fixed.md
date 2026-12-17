@@ -1,1 +1,0 @@
-- `cao remote connect`: `--rekey` asks in a terminal before replacing a pinned host key, even with `--yes`; prompts that would change nothing are skipped; managed hosts turn off X11 forwarding; the writability check uses the current user's access; the existing-user check reads `/etc/ssh/ssh_config`.
