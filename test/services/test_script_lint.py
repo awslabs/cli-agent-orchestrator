@@ -481,6 +481,92 @@ class TestLiteralStepIdRule:
         assert result.status == "pass"
 
 
+class TestDuplicateStepIdRule:
+    def test_two_equal_literal_step_ids_warn_once_naming_first_line(self):
+        source = (
+            SHIM_IMPORT
+            + "step('p', 'a', 'x', step_id='review', recovery='idempotent')\n"
+            + "run_step('p', 'a', 'y', step_id='review')\n"
+        )
+        result = lint_script(source, "dup.py")
+
+        assert result.status == "pass"
+        assert result.errors == []
+        warnings = _findings_by_rule(result, "duplicate-step-id")
+        assert len(warnings) == 1
+        assert warnings[0].severity == "warning"
+        assert warnings[0].line == 4
+        assert "3" in warnings[0].message
+
+    def test_three_equal_literal_step_ids_warn_on_second_and_third(self):
+        source = (
+            SHIM_IMPORT
+            + "step('p', 'a', 'x', step_id='dup', recovery='idempotent')\n"
+            + "step('p', 'a', 'y', step_id='dup', recovery='idempotent')\n"
+            + "cao_workflow.run_step('p', 'a', 'z', step_id='dup')\n"
+        )
+        source = "import cao_workflow\n" + source
+        result = lint_script(source, "dup3.py")
+
+        assert result.status == "pass"
+        warnings = _findings_by_rule(result, "duplicate-step-id")
+        assert [w.line for w in warnings] == [5, 6]
+        assert all("4" in w.message for w in warnings)
+
+    def test_nested_earlier_call_wins_over_bfs_outer_call(self):
+        # ast.walk visits top-level calls before nested calls; source order
+        # must still anchor first_line at the earlier nested call.
+        source = (
+            SHIM_IMPORT
+            + "if True:\n"
+            + "    step('p', 'a', 'x', step_id='dup', recovery='idempotent')\n"
+            + "step('p', 'a', 'y', step_id='dup', recovery='idempotent')\n"
+        )
+        result = lint_script(source, "branch.py")
+
+        assert result.status == "pass"
+        warnings = _findings_by_rule(result, "duplicate-step-id")
+        assert len(warnings) == 1
+        assert warnings[0].line == 5
+        assert "4" in warnings[0].message
+
+    def test_distinct_literal_step_ids_do_not_warn(self):
+        source = (
+            SHIM_IMPORT
+            + "step('p', 'a', 'x', step_id='first', recovery='idempotent')\n"
+            + "run_step('p', 'a', 'y', step_id='second')\n"
+        )
+        result = lint_script(source, "unique.py")
+
+        assert _findings_by_rule(result, "duplicate-step-id") == []
+        assert result.status == "pass"
+
+    def test_computed_step_ids_are_ignored(self):
+        source = (
+            SHIM_IMPORT
+            + "for i in range(2):\n"
+            + "    step('p', 'a', 'x', step_id=f'x-{i}', recovery='idempotent')\n"
+            + "    run_step('p', 'a', 'y', step_id=f'x-{i}')\n"
+            + "sid = 'shared'\n"
+            + "step('p', 'a', 'z', step_id=sid, recovery='idempotent')\n"
+            + "run_step('p', 'a', 'w', step_id=sid)\n"
+        )
+        result = lint_script(source, "computed.py")
+
+        assert _findings_by_rule(result, "duplicate-step-id") == []
+        assert result.status == "pass"
+
+    def test_unrelated_calls_with_duplicate_step_id_are_ignored(self):
+        source = (
+            "runner.run_step('p', 'a', 'x', step_id='dup')\n"
+            "runner.run_step('p', 'a', 'y', step_id='dup')\n"
+        )
+        result = lint_script(source, "unrelated.py")
+
+        assert _findings_by_rule(result, "duplicate-step-id") == []
+        assert result.status == "pass"
+
+
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 # (file, name of the step-id helper its fan-out example defines)
 _FANOUT_EXAMPLES = [
@@ -820,6 +906,7 @@ class TestRecoveryRuleIdSeverityAndModelAdmission:
             ("unverifiable-recovery-policy", "warning"),
             ("unenforced-recovery-policy", "warning"),
             ("invalid-step-id", "error"),
+            ("duplicate-step-id", "warning"),
         ],
     )
     def test_new_rule_id_is_admitted_by_lint_finding(self, rule_id, severity):
