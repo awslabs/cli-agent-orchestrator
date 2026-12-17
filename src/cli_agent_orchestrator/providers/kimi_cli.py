@@ -654,6 +654,11 @@ STATUS_BAR_PATTERN = r"\d+:\d+\s+.*(?:agent|shell)\s*\("
 # buffer from every "agent(" in it — quadratic backtracking (CWE-1333) on output
 # an agent can put on screen at will.
 NEW_TUI_STATUS_PATTERN = r"context:\s*\d+(?:\.\d+)?%|agent\s*\([^)●]{0,80}●"
+
+# The composer reader accepts only a complete meter at the end of the pane.
+_CONTEXT_METER_RE = re.compile(r"context:\s*\d+(?:\.\d+)?%(?:\s*\([^()]*\))?")
+_PASTE_TOKEN_RE = re.compile(r"\[paste #\d+\b", re.IGNORECASE)
+
 # Live working indicator: a braille glyph (U+2800-U+28FF). Kimi Code 0.43.1
 # animates "⠙ working…" and clears it when the turn finishes.
 #
@@ -2928,10 +2933,15 @@ class KimiCliProvider(BaseProvider):
     supports_screen_detection = True
 
     supports_direct_status_probe = True
+    requires_whole_draft_for_inbox = True
     requires_execution_evidence = True
 
     def extract_current_composer(self, rendered_pane: str) -> Optional[str]:
-        """Read only Kimi Code's live boxed draft, never a submitted prompt."""
+        """Read only the live boxed draft, including visible soft line breaks.
+
+        Inbox recovery compares words across those breaks. A wrap inside a
+        word can prevent a match, so recovery leaves that draft untouched.
+        """
         if self._dialect is not None and self._dialect is not KimiDialect.CODE:
             return None
 
@@ -2949,7 +2959,7 @@ class KimiCliProvider(BaseProvider):
         # A transcript can contain an earlier box. Anchor at the live context
         # meter, allowing the single model/path/shortcuts row above it.
         context_meter = rows[-1][1].strip()
-        if not re.fullmatch(r"context:\s*\d+(?:\.\d+)?%(?:\s*\([^()]*\))?", context_meter):
+        if not _CONTEXT_METER_RE.fullmatch(context_meter):
             return None
 
         bottom_index = len(rows) - 2
@@ -2976,7 +2986,7 @@ class KimiCliProvider(BaseProvider):
         draft = "\n".join(lines)
         # Long pastes are replaced by a token. Treating it as a different
         # draft would make the inbox paste the whole message a second time.
-        if re.search(r"\[paste #\d+\b", draft, re.IGNORECASE):
+        if _PASTE_TOKEN_RE.search(draft):
             return None
         return draft
 

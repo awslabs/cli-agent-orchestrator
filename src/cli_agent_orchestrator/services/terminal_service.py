@@ -6115,7 +6115,10 @@ def redeliver_dropped_message_with_boundary(
             accept_retained_completed=not screen_may_show_previous_turn,
         ):
             return True, None
-    if full_resend_requires_composer_evidence and probe_capable:
+    if (
+        full_resend_requires_composer_evidence
+        and getattr(provider, "requires_whole_draft_for_inbox", False) is True
+    ):
         in_composer = _message_in_composer(terminal_id, message, require_whole_draft=True)
     else:
         in_composer = _message_in_composer(terminal_id, message)
