@@ -141,6 +141,28 @@ def test_ci_gate_needs_every_other_ci_job():
     ), "Put a new top-level CI job behind an intermediate gate so ci-gate's needs stays bounded and readable."
 
 
+MOVED_TO_CODE_QUALITY = [
+    "uv run python scripts/validate_markdown_links.py",
+    "make check-agent-plugins-schemas",
+    "make check-agent-plugin",
+    "make check-agent-plugin-links",
+]
+
+
+@pytest.mark.parametrize("command", MOVED_TO_CODE_QUALITY)
+def test_the_repository_file_checks_run_once_and_unfiltered_in_code_quality(command: str):
+    """#1726 moved these out of `Unit Tests`, so a path filter on it can't skip them on docs PRs."""
+    jobs = _ci_jobs()
+    lint = jobs["lint"]
+    assert "if" not in lint and "needs" not in lint
+    steps = [step for step in lint["steps"] if step.get("run") == command]
+    assert len(steps) == 1, f"Code Quality must run {command!r} exactly once"
+    assert "if" not in steps[0] and "continue-on-error" not in steps[0]
+    for job_id, job in jobs.items():
+        if job_id != "lint":
+            assert command not in [step.get("run") for step in job.get("steps", [])], job_id
+
+
 def test_keyless_e2e_job_runs_on_every_pr_without_secrets():
     workflow = yaml.safe_load(CI_WORKFLOW.read_text())
     jobs = _ci_jobs()

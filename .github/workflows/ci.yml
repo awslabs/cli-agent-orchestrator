@@ -653,8 +653,9 @@ jobs:
     runs-on: ubuntu-latest
     # The job takes about 1 min. Unbounded, a hang would hold the runner for
     # GitHub's 360-min default; the checks moved here from `Unit Tests` were
-    # bounded by its 60 (#1726).
-    timeout-minutes: 20
+    # bounded by its 60 (#1726). 30, not less: one uv sync took 15.5 min on
+    # 2026-11-17 (see cao-mcp-apps), so the sync step gets its own 20.
+    timeout-minutes: 30
 
     steps:
       - name: Checkout code
@@ -670,6 +671,7 @@ jobs:
         run: uv python install 3.12
 
       - name: Install dependencies
+        timeout-minutes: 20
         run: uv sync --locked --all-extras --dev
 
       - name: Check code formatting with black
