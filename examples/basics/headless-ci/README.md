@@ -67,13 +67,20 @@ CAO_CI_TIMEOUT=60 ./examples/basics/headless-ci/run.sh "Quick task"
 
 On an Ubuntu runner, put CAO, the provider CLI, `uv` (which provides `uvx`),
 and `git` on `PATH` before these steps. The shipped profile defaults to Kiro CLI.
-For non-interactive authentication, pass the `KIRO_API_KEY` repository secret
-as `KIRO_API_KEY` in the step's `env`. See [Kiro API key setup](../../../.github/pr-review/README.md#1-add-the-secret-of-the-engine).
+For non-interactive authentication, pass the `KIRO_API_KEY` secret as
+`KIRO_API_KEY` in the `Spawn CAO agent` step's `env`. See
+[Kiro API key setup](../../../.github/pr-review/README.md#1-add-the-secret-of-the-engine).
+Store the secret in a GitHub environment whose deployment branches are limited
+to the default branch, and set `environment: <name>` on the job, so only a run
+from the default branch can read it. See
+[Limit the secret to the default branch](../../../.github/pr-review/README.md#2-limit-the-secret-to-the-default-branch).
 To use a different provider, set `provider:` in `ci_developer.md` before running
 `cao install`. See the [provider setup guide](../../../docs/setup/providers.md).
 
-For a custom probe host outside the default allowlist, add the host to
-`CAO_ALLOWED_HOSTS` in the step's `env`.
+The health probe uses `CAO_API_HOST` (default `127.0.0.1`) and probes `0.0.0.0`
+as `127.0.0.1`. The default allowlist contains `localhost` and `127.0.0.1`.
+For any other `CAO_API_HOST`, add the host to the comma-separated
+`CAO_ALLOWED_HOSTS` in the `Spawn CAO agent` step's `env`.
 
 ```yaml
 - name: Install tmux
@@ -86,6 +93,7 @@ For a custom probe host outside the default allowlist, add the host to
 - name: Spawn CAO agent
   env:
     CAO_CI_TIMEOUT: 300
+    KIRO_API_KEY: ${{ secrets.KIRO_API_KEY }}  # Kiro CLI only
   run: |
     cao-server &
     health_host="${CAO_API_HOST:-127.0.0.1}"
