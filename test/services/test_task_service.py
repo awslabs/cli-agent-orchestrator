@@ -635,3 +635,86 @@ def test_acceptance_history_names_its_assignment(task_home):
     assert _history(task_id, "task.accepted")[0]["assignment_id"] == assigned_id
     evaluated = _history(task_id, "task.check_evaluated")[-1]
     assert evaluated["result"] == "pass"
+
+
+PERSON = {"kind": "person_accepted@1", "who": "owner", "ask": "Accept?"}
+
+
+def test_new_reported_done_needs_a_new_acceptance(task_home):
+    """An acceptance covers the report it answered; a later report needs its own."""
+    (task_home / "result.txt").write_text("old result")
+    task_id = draft(task_home)["id"]
+    task_service.approve(task_id, actor="owner", check={"all": [PERSON, CHECK]})
+    task_service.assign(task_id, actor="owner", assignee="worker")
+    first = task_service.report_status(task_id, actor="worker", worker_status="reported_done")
+    assert first["check_result"] == "fail"
+    accepted = task_service.accept(task_id, actor="owner", channel="cli")
+    assert accepted["state"] == "assigned"
+    (task_home / "result.txt").write_text("second version")
+
+    second = task_service.report_status(task_id, actor="worker", worker_status="reported_done")
+
+    assert second["state"] == "assigned"
+    assert second["check_result"] == "fail"
+    assert task_service.accept(task_id, actor="owner", channel="cli")["state"] == "done"
+
+
+def test_unchanged_re_report_still_needs_a_new_acceptance(task_home):
+    task_id = draft(task_home)["id"]
+    task_service.approve(task_id, actor="owner", check={"all": [PERSON, CHECK]})
+    task_service.assign(task_id, actor="owner", assignee="worker")
+    task_service.report_status(task_id, actor="worker", worker_status="reported_done")
+    task_service.accept(task_id, actor="owner", channel="cli")
+    task_service.report_status(task_id, actor="worker", worker_status="reported_done")
+    (task_home / "result.txt").write_text("result")
+
+    evaluated = task_service.evaluate(task_id, actor="owner")
+
+    assert evaluated["state"] == "assigned"
+    assert evaluated["check_result"] == "fail"
+    assert task_service.accept(task_id, actor="owner", channel="cli")["state"] == "done"
+
+
+def test_acceptance_history_names_the_report_it_answers(task_home):
+    task_id = draft(task_home)["id"]
+    task_service.approve(task_id, actor="owner", check={"all": [PERSON, CHECK]})
+    task_service.assign(task_id, actor="owner", assignee="worker")
+    task_service.report_status(task_id, actor="worker", worker_status="reported_done")
+    first = task_service.accept(task_id, actor="owner", channel="cli")
+    (task_home / "result.txt").write_text("result")
+    task_service.report_status(task_id, actor="worker", worker_status="reported_done")
+    second = task_service.accept(task_id, actor="owner", channel="cli")
+    with closing_transaction(sqlite3.connect(constants.DATABASE_FILE)) as connection:
+        reports = [
+            row[0]
+            for row in connection.execute(
+                "SELECT id FROM task_events WHERE task_id=? AND kind='task.status_reported' "
+                "ORDER BY rowid",
+                (task_id,),
+            )
+        ]
+        kept = connection.execute(
+            "SELECT count(*) FROM task_assignment_acceptances WHERE task_id=?", (task_id,)
+        ).fetchone()[0]
+
+    assert [first["report_id"], second["report_id"]] == reports
+    assert [event["report_id"] for event in _history(task_id, "task.accepted")] == reports
+    assert kept == 2
+    assert second["state"] == "done"
+
+
+def test_acceptance_does_not_carry_to_the_next_assignment_before_it_reports(task_home):
+    """Reassigned with no new report: the old report's acceptance belongs to the old assignment."""
+    task_id = draft(task_home)["id"]
+    task_service.approve(task_id, actor="owner", check={"all": [PERSON, CHECK]})
+    task_service.assign(task_id, actor="owner", assignee="first")
+    task_service.report_status(task_id, actor="first", worker_status="reported_done")
+    task_service.accept(task_id, actor="owner", channel="cli")
+    assert task_service.terminal_ended("first") == 1
+    task_service.assign(task_id, actor="owner", assignee="second")
+    (task_home / "result.txt").write_text("second worker result")
+
+    evaluated = task_service.evaluate(task_id, actor="owner")
+
+    assert evaluated["state"] == "assigned"
+    assert evaluated["check_result"] == "fail"

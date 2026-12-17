@@ -19,6 +19,7 @@ from cli_agent_orchestrator.services.done_checks import (
     baseline_facts,
     baseline_leaves,
     current_assignment,
+    current_report,
     evaluate_facts,
     read_facts,
     validate_check,
@@ -513,24 +514,30 @@ def cancel(task_id: str, *, actor: str, channel: str = "api") -> dict:
 
 
 def accept(task_id: str, *, actor: str, channel: str) -> dict:
-    """Accept the current assignment's ``reported_done``, then run the frozen check."""
+    """Accept the current assignment's latest ``reported_done``, then run the frozen check.
+
+    The acceptance covers that report only: a later ``reported_done`` needs a new acceptance.
+    """
     if channel != "cli":
         raise PermissionError("person acceptance requires the CLI channel")
     with _db(write=True) as conn:
         task = _get(conn, task_id)
         assignment_id = current_assignment(conn, task_id)
+        report_id = current_report(conn, task_id)
         if (
             task["state"] != "assigned"
             or task["worker_status"] != "reported_done"
             or assignment_id is None
+            or report_id is None
         ):
             raise ValueError("task not open for acceptance")
         who = actor
         now = _now()
         inserted = conn.execute(
             "INSERT OR IGNORE INTO task_assignment_acceptances "
-            "(task_id,assignment_id,who,channel,trust,created_at) VALUES (?,?,?,?,?,?)",
-            (task_id, assignment_id, who, channel, ACCEPTANCE_TRUST_WITHOUT_AUTH, now),
+            "(task_id,assignment_id,report_id,who,channel,trust,created_at) "
+            "VALUES (?,?,?,?,?,?,?)",
+            (task_id, assignment_id, report_id, who, channel, ACCEPTANCE_TRUST_WITHOUT_AUTH, now),
         )
         if inserted.rowcount:
             task_events.record(
@@ -542,13 +549,14 @@ def accept(task_id: str, *, actor: str, channel: str) -> dict:
                     "channel": channel,
                     "trust": ACCEPTANCE_TRUST_WITHOUT_AUTH,
                     "assignment_id": assignment_id,
+                    "report_id": report_id,
                 },
             )
         else:
             row = conn.execute(
                 "SELECT created_at FROM task_assignment_acceptances "
-                "WHERE task_id=? AND assignment_id=? AND who=?",
-                (task_id, assignment_id, who),
+                "WHERE task_id=? AND assignment_id=? AND report_id=? AND who=?",
+                (task_id, assignment_id, report_id, who),
             ).fetchone()
             now = row[0]
     evaluated = _evaluate(task_id, actor=actor, party_only=False)
@@ -558,6 +566,7 @@ def accept(task_id: str, *, actor: str, channel: str) -> dict:
         "trust": ACCEPTANCE_TRUST_WITHOUT_AUTH,
         "accepted_at": now,
         "assignment_id": assignment_id,
+        "report_id": report_id,
         "state": evaluated["state"],
         "check_result": evaluated["check_result"],
     }

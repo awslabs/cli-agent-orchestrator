@@ -94,11 +94,17 @@ def read_facts(spec: dict, working_directory: str | Path, conn, task_id: str):
     if spec["kind"] == "person_accepted@1":
         if conn is None:
             return None
-        # Only an acceptance of the current assignment counts; older rows stay for history.
+        # Only an acceptance of the current assignment and its latest report counts; older rows
+        # stay for history.
         row = conn.execute(
             "SELECT who, channel, trust, created_at FROM task_assignment_acceptances "
-            "WHERE task_id=? AND who=? AND assignment_id=?",
-            (task_id, spec["who"], current_assignment(conn, task_id)),
+            "WHERE task_id=? AND who=? AND assignment_id=? AND report_id=?",
+            (
+                task_id,
+                spec["who"],
+                current_assignment(conn, task_id),
+                current_report(conn, task_id),
+            ),
         ).fetchone()
         return (
             dict(zip(("who", "channel", "trust", "accepted_at"), row))
@@ -130,6 +136,16 @@ def current_assignment(conn, task_id: str) -> str | None:
     """The id of the task's latest ``task.assigned`` history row: always present once assigned."""
     row = conn.execute(
         "SELECT id FROM task_events WHERE task_id=? AND kind='task.assigned' "
+        "ORDER BY rowid DESC LIMIT 1",
+        (task_id,),
+    ).fetchone()
+    return row[0] if row else None
+
+
+def current_report(conn, task_id: str) -> str | None:
+    """The id of the task's latest ``task.status_reported`` history row: new on every report."""
+    row = conn.execute(
+        "SELECT id FROM task_events WHERE task_id=? AND kind='task.status_reported' "
         "ORDER BY rowid DESC LIMIT 1",
         (task_id,),
     ).fetchone()

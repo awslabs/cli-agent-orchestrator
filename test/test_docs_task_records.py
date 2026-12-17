@@ -29,6 +29,8 @@ def test_task_docs_name_held_exit_and_acceptance_evaluation():
     assert "held task can only be cancelled" in text
     assert "accepting runs the frozen check" in text
     assert "task not open for acceptance" in text
+    assert "an acceptance covers the report it answers" in text
+    assert "each new `reported_done`, even one with nothing changed, needs a new acceptance" in text
     assert "POST /tasks/{task_id}/evaluate" in tasks
     assert "POST /tasks/TASK_ID/evaluate?caller_id=OWNER_TERMINAL_ID" in tasks
     assert "reported_done" in tasks
