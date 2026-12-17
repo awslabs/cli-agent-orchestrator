@@ -1106,9 +1106,15 @@ class TestInboxRecoveryGates:
         key.assert_called_once_with("t1", "Enter")
         send.assert_not_called()
 
-    def test_direct_probe_alone_does_not_change_composer_matching(self):
-        # A provider can expose a status probe and still return a prompt marker.
-        provider = self._provider()
+    @pytest.mark.parametrize(
+        "inbox, whole_draft",
+        [
+            pytest.param(True, False, id="probe-without-opt-in"),
+            pytest.param(False, True, id="deferred-init-with-opt-in"),
+        ],
+    )
+    def test_tail_match_still_submits_unless_both_gates_are_on(self, inbox, whole_draft):
+        provider = self._provider(requires_whole_draft_for_inbox=whole_draft)
         with (
             patch.object(ts, "_worker_is_started_direct", return_value=False),
             patch.object(ts, "_capture_current_composer_region", return_value="❯ Analyze the logs"),
@@ -1121,7 +1127,7 @@ class TestInboxRecoveryGates:
                 1,
                 provider,
                 full_resend_requires_probe=True,
-                full_resend_requires_composer_evidence=True,
+                full_resend_requires_composer_evidence=inbox,
             )
         key.assert_called_once_with("t1", "Enter")
         send.assert_not_called()
