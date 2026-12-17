@@ -44,7 +44,7 @@ The Claude Code provider detects terminal states by analyzing output patterns:
 
 - **IDLE**: Terminal shows `>` or `❯` prompt, ready for input
 - **PROCESSING**: Spinner characters visible (`✶`, `✢`, `✽`, `✻`, `·`, `✳`) with ellipsis and status text
-- **WAITING_USER_ANSWER**: Claude showing numbered selection options with `❯` cursor
+- **WAITING_USER_ANSWER**: Claude showing numbered selection options with `❯` cursor. CAO recognises the dialog by its footer, a line of hints joined by `·`: `↑/↓ to navigate`, `Enter to confirm ·`, or a permission footer in which `tab to amend` and `esc to cancel` are each a whole segment, in either order and any letter case (2.1.310 draws `Esc to cancel · Tab to amend`; 2.1.349 to 2.1.352 draw `tab to amend · ctrl+x r to report unwanted prompt · esc to cancel`). Prose that mentions these words in a sentence is not matched. A line that is exactly a footer, for example one quoted in a code block in the agent's answer, still is, unless the idle prompt box is on screen below it. A footer a narrow pane wrapped or cut (`... report unwanted pr…`) is recognised when the pane shows numbered choices with a cursor, no prompt box, and a last row in which `esc to cancel` or `tab to amend` is a whole `·`-separated segment. When a dialog shows numbered choices with a cursor and a footer CAO does not know, the terminal is not reported as waiting and the server log has one warning per footer saying `unrecognised footer` (screen detection only, at most 32 footers and 120 characters of each); send that footer text in an issue.
 - **COMPLETED**: Response marker `⏺` present + idle prompt visible
 - **ERROR**: No recognizable output state
 

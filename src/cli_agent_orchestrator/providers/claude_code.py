@@ -30,7 +30,7 @@ from cli_agent_orchestrator.utils.mcp_resolution import (
     resolve_mcp_server_config,
 )
 from cli_agent_orchestrator.utils.terminal import wait_for_shell, wait_until_status
-from cli_agent_orchestrator.utils.text import strip_terminal_escapes
+from cli_agent_orchestrator.utils.text import plain_screen_text, strip_terminal_escapes
 
 logger = logging.getLogger(__name__)
 
@@ -199,14 +199,45 @@ IDLE_PROMPT_PATTERN = r"[>❯][\s\xa0]"  # Handle both old ">" and new "❯" pro
 # existing xfail test_agent_prose_with_nav_text_in_footer_false_waiting) but is left as-is here --
 # out of scope for this fix, which only addresses the "Enter to confirm" case flagged in review.
 #
-# Claude Code 2.1.310 tool-permission dialogs (e.g. Bash "Do you want to proceed?" and Write
-# "Do you want to create <file>?") render the footer "Esc to cancel · Tab to amend" instead of
-# "↑/↓ to navigate" or "Enter to confirm ·". Anchored to the same-line "[ \t]*·[ \t]*Tab to amend"
-# chrome structure so completed prose mentioning "Esc to cancel" or "Tab to amend" without the
-# "·" separator does not false-match.
+# Claude Code tool-permission dialogs (e.g. Bash "Do you want to proceed?" and Write "Do you want
+# to create <file>?") render a footer of hints joined by "·" instead of "↑/↓ to navigate" or
+# "Enter to confirm ·". 2.1.310 drew "Esc to cancel · Tab to amend". 2.1.351 draws
+# "tab to amend · ctrl+x r to report unwanted prompt · esc to cancel" (also seen without the
+# middle hint): lower case, the other order, and an extra hint. So the permission arm is not a
+# fixed string. It is a footer LINE: it starts at a line start, and "tab to amend" and "esc to
+# cancel" are each a whole "·"-separated segment of it, in either order and any letter case, with
+# any other hints between. Prose that mentions them is not a footer: a sentence has words before
+# the phrase ("you can press Esc to cancel"), or after it ("..., all on one line."), and each
+# phrase has to stand alone between separators. The two literal arms of 2.1.310 ("Enter to confirm
+# ·" and "Esc to cancel · Tab to amend", case-sensitive, anywhere on a line) are kept exactly as
+# they were, so a stream that places the footer mid-row still matches; "enter to confirm ·" gains
+# a line-start form in any case, because 2.1.351 draws "enter to confirm · esc to cancel" (the
+# workspace trust dialog, which CAO answers itself, is excluded below by its own, unchanged,
+# case-sensitive pattern).
+#
+# This stays ONE regular expression because ``services/agui/handoff_approval.py`` searches the
+# same string to give an interrupt its reason. The scoped flags ``(?i:...)`` and ``(?im:...)`` keep
+# it independent of the flags a caller passes.
 WAITING_USER_ANSWER_PATTERN = (
-    r"↑/↓ to navigate|Enter to confirm[ \t]*·|Esc to cancel[ \t]*·[ \t]*Tab to amend"
+    r"↑/↓ to navigate"
+    r"|Enter to confirm[ \t]*·"
+    r"|Esc to cancel[ \t]*·[ \t]*Tab to amend"
+    r"|(?im:^[ \t]*+enter to confirm[ \t]*·)"
+    r"|(?im:^[ \t]*+"
+    r"(?=(?:[ \t]*+(?!tab to amend[ \t]*+(?:·|$))"
+    r"[^\n·]*+·)*+[ \t]*+tab to amend[ \t]*+(?:·|$))"
+    r"(?=(?:[ \t]*+(?!esc to cancel[ \t]*+(?:·|$))"
+    r"[^\n·]*+·)*+[ \t]*+esc to cancel[ \t]*+(?:·|$))"
+    r"[^\n]{0,200}$)"
 )
+# Numbered choices with a cursor on one of them: the SHAPE of a choice dialog. Not used to decide
+# a status (a numbered list typed into the composer looks the same without its rails), only to
+# warn that a dialog has a footer nobody has taught this file (see _unrecognised_footer).
+_CHOICE_CURSOR_ROW = re.compile(r"^[ \t]*[❯>][ \t]*\d+\.[ \t]+\S")
+_CHOICE_ROW = re.compile(r"^[ \t]*(?:[❯>][ \t]*)?\d+\.[ \t]+\S")
+_RAIL_ROW = re.compile(r"^[ \t]*[─╌━]{8,}")
+_WARNED_FOOTERS_MAX = 32
+_WARNED_FOOTER_CHARS = 120
 PLAN_APPROVAL_PATTERN = r"Would you like to proceed\?"
 TRUST_PROMPT_PATTERN = r"Yes, I trust this folder"  # Workspace trust dialog
 BYPASS_PROMPT_PATTERN = r"Yes, I accept"  # Bypass permissions confirmation dialog
@@ -617,6 +648,8 @@ class ClaudeCodeProvider(BaseProvider):
         """Initialize provider state."""
         super().__init__(terminal_id, session_name, window_name, allowed_tools, skill_prompt)
         self._initialized = False
+        # Footers already warned about (see _warn_unrecognised_footer); one warning each.
+        self._warned_footers: set = set()
         self._agent_profile = agent_profile
         # An ephemeral helper's launch. Set by the provider manager from the
         # launch's ephemeral binding, never from the profile: the launch also
@@ -1769,6 +1802,7 @@ class ClaudeCodeProvider(BaseProvider):
         # Strip escapes / normalize cursor moves to newlines so the structural
         # checks below see clean, line-oriented text. On already-clean input
         # (unit fixtures, capture-pane output) this is a near no-op.
+        raw_output = output
         output = strip_terminal_escapes(output)
         if not output.strip():
             return TerminalStatus.UNKNOWN
@@ -1862,11 +1896,10 @@ class ClaudeCodeProvider(BaseProvider):
         # or IDE status line — use a 6-line anchor.
         # Deliberately asymmetric window sizes (round-3 review, gutosantos82): the trust/bypass
         # exclusion below reads the wider 15-line bottom_region while the WAITING match itself
-        # reads only the narrower 6-line bottom_chrome. This is fail-closed, not a bug -- the
+        # reads only the narrower last 6 rows (``dialog_rows[-6:]``). This is fail-closed, not a bug -- the
         # exclusion window being a strict superset of the match window means a trust/bypass dialog
         # can only ever be excluded MORE often, never less, so it can't accidentally let a real
         # trust/bypass dialog through as WAITING_USER_ANSWER.
-        bottom_chrome = "\n".join(lines[-6:])
 
         if (
             not re.search(TRUST_PROMPT_PATTERN, bottom_region)
@@ -1882,7 +1915,13 @@ class ClaudeCodeProvider(BaseProvider):
             # Known residual: agent prose containing this exact string in the
             # 6-line footer window of an idle prompt will false-positive as
             # WAITING. Full fix needs structural composer detection (out of scope).
-            if re.search(WAITING_USER_ANSWER_PATTERN, bottom_chrome):
+            # The footer pattern anchors to a line start, and the raw stream draws the rows of a
+            # dialog with cursor moves and no newline between them ("3. No" and the footer
+            # arrive as one run). So it is searched in text with those row moves turned into
+            # newlines, the same helper the approval bridge reads the stream with. There is no
+            # unrecognised-footer warning on this path: a raw row can be many rows merged.
+            dialog_rows = [r for r in plain_screen_text(raw_output).split("\n") if r.strip()]
+            if self._footer_waiting(dialog_rows[-6:]):
                 return TerminalStatus.WAITING_USER_ANSWER
             # Plan-approval: "Would you like to proceed?" with no nav footer.
             # Guard against dismissed dialog in scrollback: only classify as
@@ -2119,6 +2158,105 @@ class ClaudeCodeProvider(BaseProvider):
     # The raw rolling window never holds this TUI's input box mid-turn (GH #865).
     status_recheck_uses_screen = True
 
+    @staticmethod
+    def _has_idle_prompt_box(rows: List[str]) -> bool:
+        """True when ``rows`` show the idle prompt box: a ``❯`` row with a ``────`` rail within
+        two rows above and below it. A permission or choice dialog REPLACES this box, so a
+        footer-looking line above one is text the agent printed, not a dialog."""
+        rows = [r.rstrip() for r in rows if r.strip()]
+        rails = [i for i, r in enumerate(rows) if re.search(r"─{8,}", r)]
+        for i, r in enumerate(rows):
+            if re.search(r"^[ \t]*[>❯](?:[\s\xa0]|$)", r) and (
+                any(0 < i - k <= 2 for k in rails) and any(0 < k - i <= 2 for k in rails)
+            ):
+                return True
+        return False
+
+    @classmethod
+    def _footer_waiting(cls, rows: List[str]) -> bool:
+        """Whether ``WAITING_USER_ANSWER_PATTERN`` matches a row with no idle prompt box below it.
+
+        A line that is exactly a footer, quoted in a code block of the agent's answer, matches the
+        pattern by itself. A real dialog has no prompt box beneath it, so a box under the last
+        matching row means the line was printed text.
+        """
+        matched = [i for i, r in enumerate(rows) if re.search(WAITING_USER_ANSWER_PATTERN, r)]
+        if not matched:
+            return False
+        return not cls._has_idle_prompt_box(rows[matched[-1] + 1 :])
+
+    @classmethod
+    def _choice_dialog_shape(cls, rows: List[str]) -> Optional[str]:
+        """The last row of a choice dialog, else None.
+
+        A choice dialog has a cursor on one of at least two numbered rows, is not the prompt box,
+        has NO idle prompt box anywhere on screen (a dialog replaces it), and ends in a hint line
+        made of ``·``-separated hints. The shape alone is not a status rule: with the box on
+        screen, a numbered brief echoed as ``❯ 1. ...`` has the same rows.
+        """
+        rows = [r.rstrip() for r in rows if r.strip()]
+        cursor_rows = [i for i, r in enumerate(rows) if _CHOICE_CURSOR_ROW.match(r)]
+        if not cursor_rows or cls._has_idle_prompt_box(rows):
+            return None
+        cursor = cursor_rows[-1]
+        if len([r for r in rows[cursor:] if _CHOICE_ROW.match(r)]) < 2:
+            return None
+        last = rows[-1].strip()
+        if "·" not in last or _RAIL_ROW.match(last) or _CHOICE_ROW.match(last):
+            return None
+        return last
+
+    @classmethod
+    def _wrapped_or_cut_footer(cls, rows: List[str]) -> bool:
+        """A choice dialog whose footer was wrapped or cut by a narrow pane.
+
+        ``tab to amend · ctrl+x r to report unwanted`` / ``prompt · esc to cancel`` has neither
+        phrase pair on one row, and ``... report unwanted pr…`` is cut. What survives is the
+        choice-dialog shape and a last row in which ``esc to cancel`` or ``tab to amend`` is a
+        whole ``·``-separated segment (a trailing ``…`` ignored).
+        """
+        last = cls._choice_dialog_shape(rows)
+        if last is None:
+            return False
+        segments = [seg.strip().rstrip("…").strip().lower() for seg in last.split("·")]
+        return any(seg in ("esc to cancel", "tab to amend") for seg in segments)
+
+    def _warn_unrecognised_footer(self, rows: List[str], whole: str) -> None:
+        """Log once per footer when a choice dialog ends in a footer no pattern recognises.
+
+        Screen path only: a raw row may be many rows merged, and its text can be a user's own.
+        Skipped while an idle prompt box is on screen, for a footer a pattern knows, and for the
+        dialogs that have their own handling (plan approval, trust, bypass, model upgrade). At
+        most 32 footers are remembered and 120 characters of each are logged, so a status line
+        that changes under an echoed numbered brief cannot fill the log or the set.
+        """
+        if len(self._warned_footers) >= _WARNED_FOOTERS_MAX:
+            return
+        footer = self._choice_dialog_shape(rows)
+        if footer is None:
+            return
+        footer = footer[:_WARNED_FOOTER_CHARS]
+        if footer in self._warned_footers:
+            return
+        if re.search(WAITING_USER_ANSWER_PATTERN, footer) or any(
+            re.search(known, whole)
+            for known in (
+                PLAN_APPROVAL_PATTERN,
+                TRUST_PROMPT_PATTERN,
+                BYPASS_PROMPT_PATTERN,
+                MODEL_UPGRADE_PROMPT_PATTERN,
+            )
+        ):
+            return
+        self._warned_footers.add(footer)
+        logger.warning(
+            "[claude_code] terminal=%s: numbered choices with a cursor and an unrecognised "
+            "footer %r; not reporting waiting_user_answer. If this is a permission dialog, "
+            "WAITING_USER_ANSWER_PATTERN needs the new wording.",
+            self.terminal_id,
+            footer,
+        )
+
     def get_status_from_screen(self, screen_lines: List[str]) -> TerminalStatus:
         """Detect status from a pyte-composited viewport (escape-free rows).
 
@@ -2209,14 +2347,14 @@ class ClaudeCodeProvider(BaseProvider):
         ):
             return TerminalStatus.PROCESSING
 
-        bottom_joined = "\n".join(bottom)
         if (
-            re.search(WAITING_USER_ANSWER_PATTERN, bottom_joined)
+            (self._footer_waiting(bottom) or self._wrapped_or_cut_footer(bottom))
             and not re.search(TRUST_PROMPT_PATTERN, joined)
             and not re.search(BYPASS_PROMPT_PATTERN, joined)
             and not re.search(MODEL_UPGRADE_PROMPT_PATTERN, joined)
         ):
             return TerminalStatus.WAITING_USER_ANSWER
+        self._warn_unrecognised_footer(bottom, joined)
 
         # Background task still running (GH #392): "✻ Waiting for N dynamic
         # workflow(s)…" has no spinner ellipsis, so the spinner check above

@@ -21,7 +21,7 @@ from enum import Enum
 from typing import Any, Dict, List, Optional, Protocol
 
 from cli_agent_orchestrator.services.agui.base import AguiConstruct, UiEmitter
-from cli_agent_orchestrator.utils.text import strip_terminal_escapes
+from cli_agent_orchestrator.utils.text import plain_screen_text
 
 logger = logging.getLogger(__name__)
 
@@ -100,13 +100,6 @@ def classify_reason(provider: str, raw_prompt: str) -> str:
         return f"{namespace}:unknown_prompt"
 
 
-_MULTI_SPACE_RE = re.compile(r" {2,}")
-
-# Row moves that strip_terminal_escapes drops with no gap: CUD (ESC[nB) and
-# cursor home (ESC[H). Each starts a new row, so each becomes a newline first.
-_ROW_MOVE_RE = re.compile(r"\x1b\[(?:\d*B|H)")
-
-
 def _plain_text(raw: str) -> str:
     """Reduce raw terminal output to the text a screen would show on each line.
 
@@ -117,13 +110,13 @@ def _plain_text(raw: str) -> str:
     cursor move, so the raw footer arrives as "Tab\\x1b[22Gto amend" where the
     screen shows "Tab to amend".
 
-    This is ``strip_terminal_escapes``, the cleaner ``claude_code.get_status``
-    runs on the same buffer, so the two read one stream the same way: CSI and
+    This is ``utils.text.plain_screen_text``, which ``claude_code.get_status`` also uses
+    on the same buffer for its dialog search, so the two read one stream the same way: CSI and
     OSC sequences are removed, a cursor move to column > 1 or forward becomes a
     space, and a move to column 1 (row moves such as ``ESC[12;1H``, CUU, CNL,
     CHA 1) or a carriage return starts a new line, so words on two rows are not
     joined into one footer. CUD (ESC[nB) and cursor home (ESC[H) also start a
-    new line; this module turns them into newlines before the cleaner runs.
+    new line; the shared helper turns them into newlines before the cleaner runs.
     Runs of spaces then collapse to one, so a real space next to a cursor move
     ("Tab \\x1b[1Cto") still reads as a single gap.
     Other escapes (ESC 7, ESC ( B) lose only the ESC byte; the characters after it stay.
@@ -138,7 +131,7 @@ def _plain_text(raw: str) -> str:
     # unchanged and non-blank is not in the stream, so "Tab\x1b[22Gt\x1b[24G amend"
     # reads "Tab t amend" and stays unknown_prompt. The pyte screen reads
     # "Tab to amend", and the bridge uses it first when a screen exists.
-    return _MULTI_SPACE_RE.sub(" ", strip_terminal_escapes(_ROW_MOVE_RE.sub("\n", raw)))
+    return plain_screen_text(raw)
 
 
 def _classify_local(provider: str, raw_prompt: str) -> str:
