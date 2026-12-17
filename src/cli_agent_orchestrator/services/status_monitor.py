@@ -10,7 +10,7 @@ import threading
 import time
 from concurrent.futures import Future, ThreadPoolExecutor
 from datetime import datetime, timezone
-from typing import TYPE_CHECKING, Any, Dict, List, NamedTuple, Optional, Tuple
+from typing import TYPE_CHECKING, Any, Dict, List, NamedTuple, Optional, Set, Tuple
 
 from cli_agent_orchestrator.constants import (
     CAO_PYTE_STATUS,
@@ -160,6 +160,28 @@ STALE_PROCESSING_CAPTURE_INTERVAL_S = 3.0
 # only attempt a capture once no new chunk has been appended for this long. A terminal
 # mid-burst never reaches the fallback at all.
 STALE_PROCESSING_BUFFER_QUIET_S = 3.0
+#
+# "No new chunk" means no chunk that changed the composited screen when the provider is read
+# through the pyte screen (#1367). A TUI that is idle can still write on a timer without
+# touching a cell: agy repeats one 39-byte block of terminal-mode sequences about every 2.1 s
+# (measured; test/providers/fixtures/agy_idle_mode_block_timed.json). Counted as output, it
+# held this gate shut forever, and its arrival also dropped the pending capture candidate each
+# time, so the capture-pane fallback above never ran and a wrong composite was never corrected.
+# A chunk that leaves every row's text as it was is not activity: it is still appended to the
+# rolling buffer and still advances the output generation, but it does not reset the gate,
+# advance the capture generation or drop a candidate. Colour or attribute changes on unchanged
+# text count as no change, because status detection reads text only. Without a screen (raw
+# detection), every chunk counts as before. Such a chunk is also never proof that a submission
+# was received: a status is stamped with the last chunk that changed a cell (#1484, see
+# ``_earned_generation_locked``).
+
+# Cost bound of the cell-change check above. Comparing a row's text costs about a tenth of a
+# microsecond per cell it holds, and pyte marks every row dirty on a scroll or a screen clear,
+# so a one-line chunk on a full 200-row screen would read tens of thousands of cells. The check
+# reads at most this many cells per character of the chunk, plus the floor, and counts the
+# chunk as a change (the behaviour before the check existed) when the rows hold more.
+SCREEN_COMPARE_CELLS_PER_CHAR = 2
+SCREEN_COMPARE_CELLS_FLOOR = 512
 
 # A ready verdict from a single capture is never honored on its own — it must repeat on the
 # next eligible read (see _fresh_capture_pane_status). This bounds how far apart those two
@@ -289,6 +311,18 @@ class StatusMonitor:
         # sticky pre-dispatch COMPLETED keeps its old stamp no matter how many
         # unrelated frames bump ``_output_generation`` afterwards.
         self._status_generation: Dict[str, int] = {}
+        # Per-terminal count of the chunks since the last one that changed the screen's text
+        # (zero when the latest chunk changed it, and always zero without a screen). A status
+        # is stamped with the output generation minus this, which is the generation of the last
+        # chunk that changed a cell (#1484). A chunk that changes no cell, such as agy's idle
+        # mode block, advances ``_output_generation`` but is not evidence of anything on the
+        # pane, so it must not let a stale ready screen read as earned after a dispatch.
+        self._unchanged_chunk_run: Dict[str, int] = {}
+        # Terminals whose PROCESSING was asserted by ``notify_input_sent(assume_processing=True)``
+        # and has not been replaced by another status since. This is provenance, not a
+        # reading of the status field: the latch is a guess made at the dispatch, and a ready
+        # verdict from a screen the dispatch has not touched must not replace it (#1484).
+        self._dispatch_latch: Set[str] = set()
         # terminal_id -> (replay ceiling, pinned generation), set by replay_viewport
         # while an input is pending across a viewport replay; see
         # _earned_generation_locked.
@@ -312,6 +346,10 @@ class StatusMonitor:
         # stopped for PYTE_QUIESCENCE_DELAY_S) — never mid-burst, which is what
         # keeps status flap-free.
         self._screens: Dict[str, Tuple["pyte.Screen", "pyte.Stream"]] = {}
+        # Per-terminal rendered text of each screen row the screen has marked dirty, so a
+        # chunk that rewrites the screen to what it already showed (or touches no row) can be
+        # told from one that changes it (#1367). An absent row reads as blank.
+        self._screen_rows: Dict[str, Optional[Dict[int, Dict[int, str]]]] = {}
         self._bursting: Dict[str, bool] = {}
         # The last screen re-check of a poller, per terminal: (output generation,
         # verdict). A poll on the same output reuses the verdict instead of
@@ -420,7 +458,10 @@ class StatusMonitor:
     def _earned_generation_locked(self, terminal_id: str) -> int:
         """Output generation a status stamped now is earned at. Caller holds ``self._lock``.
 
-        Normally the current output generation. While a viewport replay is
+        Normally the output generation of the last chunk that changed the screen's text
+        (#1484): a chunk that changed no cell is buffered and counted as output, but it
+        shows nothing happened on the pane, so a ready screen read after it is the screen
+        the dispatch found, not the dispatched turn's. While a viewport replay is
         still the newest output and the input pending across it has shown
         nothing since (see ``replay_viewport``), a status detected from it,
         including by a later debounced or quiescence detection, is stamped with
@@ -432,7 +473,47 @@ class StatusMonitor:
         if pinned_to is not None:
             return pinned_to
         self._replay_pin.pop(terminal_id, None)
-        return self._output_generation.get(terminal_id, 0)
+        return self._screen_generation_locked(terminal_id)
+
+    def _screen_generation_locked(self, terminal_id: str) -> int:
+        """Output generation of the last chunk that changed the screen's text (#1484).
+
+        Caller holds ``self._lock``. The output generation counts every chunk; this drops
+        the chunks since the last one that changed a cell. It is what a status is stamped
+        with, when a replay pin ends, and whether the screen has changed since a dispatch.
+        """
+        return max(
+            0,
+            self._output_generation.get(terminal_id, 0)
+            - self._unchanged_chunk_run.get(terminal_id, 0),
+        )
+
+    def _screen_unchanged_since_dispatch_locked(self, terminal_id: str) -> bool:
+        """True while a ready verdict read from the screen could only be the old screen.
+
+        Caller holds ``self._lock``. After ``notify_input_sent(assume_processing=True)`` the
+        status is latched PROCESSING without evidence. If no cell has changed since the
+        dispatch, the screen is still the one the dispatch found, so what it reads as is the
+        previous turn's ready screen. Applying that verdict would consume the dispatch's
+        PROCESSING arm and stamp a COMPLETED that the reply, when it comes, cannot refresh
+        (an unchanged ready status is not stamped again). A cell change since the dispatch
+        ends this: the verdict is read from a screen the dispatch's output has touched.
+        """
+        if terminal_id not in self._dispatch_latch:
+            return False
+        dispatched = self._dispatch_generation.get(terminal_id)
+        if dispatched is None or self._turn_credited_locked(terminal_id):
+            return False
+        return self._screen_generation_locked(terminal_id) <= self._dispatch_output_generation.get(
+            terminal_id, 0
+        )
+
+    def _apply_screen_detection(self, terminal_id: str, provider) -> None:
+        """Detect from the pyte screen and apply, unless the screen is still the old one."""
+        with self._lock:
+            if self._screen_unchanged_since_dispatch_locked(terminal_id):
+                return
+        self._apply_detection(terminal_id, self._detect_screen(terminal_id, provider))
 
     def _replay_pinned_to_locked(self, terminal_id: str) -> Optional[int]:
         """The pinned generation while the replay pin holds, else None. Caller holds the lock."""
@@ -440,7 +521,10 @@ class StatusMonitor:
         if pin is None:
             return None
         ceiling, pinned_to = pin
-        generation = self._output_generation.get(terminal_id, 0)
+        # A chunk that changed no cell is not new output here: counted raw, an idle mode block
+        # would end the pin before the replay's deferred detection runs, and that detection
+        # would then be stamped past the boundary the send sampled.
+        generation = self._screen_generation_locked(terminal_id)
         if generation <= ceiling and self._dispatch_output_generation.get(terminal_id) == ceiling:
             return pinned_to
         return None
@@ -486,22 +570,22 @@ class StatusMonitor:
             if len(buffer) > state_buffer_max:
                 buffer = buffer[-state_buffer_max:]
             self._buffers[terminal_id] = buffer
-            # Real new output just landed — the stale-PROCESSING quiet gate keys off this
-            # (see STALE_PROCESSING_BUFFER_QUIET_S). It also advances the capture
-            # generation and kills any pending capture candidate: output arriving
-            # means the terminal is demonstrably alive, so a ready verdict sampled
-            # before this chunk no longer describes it and must not be confirmable
-            # by a later read.
-            self._buffer_changed_at[terminal_id] = time.monotonic()
-            capture_generation = self._capture_generation.get(terminal_id, 0) + 1
-            self._capture_generation[terminal_id] = capture_generation
+            # The chunk is always in the buffer, and the output generation always advances,
+            # so a cached re-check on the old buffer is never reused.
             output_generation = self._output_generation.get(terminal_id, 0) + 1
             self._output_generation[terminal_id] = output_generation
-            self._pending_stale_capture.pop(terminal_id, None)
-            self._confirmed_stale_capture_commit.pop(terminal_id, None)
-            capture_handle = self._stale_capture_handle.pop(terminal_id, None)
-            if use_screen:
-                self._feed_screen_locked(terminal_id, chunk)
+            # With a screen, learn whether the chunk changed any cell. Without one (raw
+            # detection) every chunk is activity, as before. A feed that raises counts as
+            # activity too: the bookkeeping below runs either way and the error propagates
+            # afterwards, as it did when this ran before the feed.
+            screen_changed = True
+            capture_handle = None
+            try:
+                if use_screen:
+                    screen_changed = self._feed_screen_locked(terminal_id, chunk)
+            finally:
+                capture_handle = self._note_chunk_activity_locked(terminal_id, screen_changed)
+            capture_generation = self._capture_generation.get(terminal_id, 0)
 
         self._cancel_quiesce_handle(capture_handle)
         if not use_screen:
@@ -516,6 +600,33 @@ class StatusMonitor:
         self._schedule_screen_detection(terminal_id, provider)
         return output_generation
 
+    def _note_chunk_activity_locked(self, terminal_id: str, screen_changed: bool) -> Optional[Any]:
+        """Gate and candidate bookkeeping for one chunk. Caller holds ``self._lock``.
+
+        Returns the pending capture timer handle to cancel (after the lock is released), or
+        None. A chunk that changed a cell is real new output: the stale-PROCESSING quiet
+        gate keys off it (see STALE_PROCESSING_BUFFER_QUIET_S), and it advances the capture
+        generation and kills any pending capture candidate. Output arriving means the
+        terminal is demonstrably alive, so a ready verdict sampled before this chunk no
+        longer describes it and must not be confirmable by a later read. A chunk that
+        changed no cell is none of that (#1367); the very first chunk of a terminal still
+        starts the gate's clock.
+        """
+        capture_handle = None
+        if screen_changed or self._buffer_changed_at.get(terminal_id) is None:
+            self._buffer_changed_at[terminal_id] = time.monotonic()
+        if screen_changed:
+            self._unchanged_chunk_run.pop(terminal_id, None)
+            self._capture_generation[terminal_id] = self._capture_generation.get(terminal_id, 0) + 1
+            self._pending_stale_capture.pop(terminal_id, None)
+            self._confirmed_stale_capture_commit.pop(terminal_id, None)
+            capture_handle = self._stale_capture_handle.pop(terminal_id, None)
+        else:
+            self._unchanged_chunk_run[terminal_id] = (
+                self._unchanged_chunk_run.get(terminal_id, 0) + 1
+            )
+        return capture_handle
+
     def _apply_detection(
         self,
         terminal_id: str,
@@ -526,9 +637,13 @@ class StatusMonitor:
         capture_generation: Optional[int] = None,
         expected_status: Optional[TerminalStatus] = None,
         check_status: bool = False,
+        dispatch_latch: bool = False,
     ) -> bool:
         """Apply the sticky-latch rules to a freshly detected status and publish
         on change. Shared by the raw and pyte detection paths.
+
+        ``dispatch_latch`` marks the PROCESSING applied here as the guess of
+        ``notify_input_sent(assume_processing=True)``, in the same critical section.
 
         ``output_generation`` is the output generation that the verdict was
         read from. When newer output has landed since, the verdict is stale and
@@ -566,6 +681,12 @@ class StatusMonitor:
             if detected == TerminalStatus.WAITING_USER_ANSWER:
                 self._waiting_generation[terminal_id] = self._capture_generation.get(terminal_id, 0)
             changed = self._apply_detection_locked(terminal_id, detected)
+            if dispatch_latch:
+                # Marked in the critical section that applies the guess. A verdict can still land
+                # after notify_input_sent arms the revert and before this apply. If it consumes the
+                # arm, the guess is refused and the marker stays until the next status change or
+                # dispatch; until then the rule only skips verdicts read from an unchanged screen.
+                self._dispatch_latch.add(terminal_id)
             status_write = _queue_status_transition(terminal_id, detected) if changed else None
             if (
                 not changed
@@ -647,6 +768,8 @@ class StatusMonitor:
             return False
 
         self._last_status[terminal_id] = detected
+        if detected != TerminalStatus.PROCESSING:
+            self._dispatch_latch.discard(terminal_id)
         # Earned now, from whatever output has landed so far (see
         # ``status_observation``). Optimistic latches arrive here too
         # (notify_input_sent(assume_processing=True)); they are stamped with
@@ -698,11 +821,16 @@ class StatusMonitor:
 
     # ----- pyte rendered-screen detection (edge-debounced) -------------------
 
-    def _feed_screen_locked(self, terminal_id: str, chunk: str) -> None:
+    def _feed_screen_locked(self, terminal_id: str, chunk: str) -> bool:
         """Feed a chunk into the terminal's pyte screen. Caller holds the lock.
 
         Lazily creates the Screen+Stream so pyte is only imported/used when the
         screen path is active for this terminal.
+
+        Returns whether the chunk changed the text of any screen row (#1367). Only the
+        rows pyte marked dirty are rendered and compared with their last rendered text, so
+        a chunk of mode sequences costs nothing. Any failure to compare reports a change,
+        which keeps the old behaviour of counting the chunk as activity.
         """
         scr = self._screens.get(terminal_id)
         if scr is None:
@@ -803,6 +931,59 @@ class StatusMonitor:
             scr = (screen, stream)
             self._screens[terminal_id] = scr
         scr[1].feed(chunk)
+        try:
+            return self._screen_text_changed_locked(terminal_id, scr[0], len(chunk))
+        except Exception:
+            logger.debug("screen change check failed for %s", terminal_id, exc_info=True)
+            self._screen_rows.pop(terminal_id, None)
+            return True
+
+    def _screen_text_changed_locked(self, terminal_id: str, rendered, chunk_len: int) -> bool:
+        """Whether the chunk just fed changed the text of any row. Caller holds the lock.
+
+        Only the rows pyte marked dirty are read, and each row's text is compared with what
+        it read the last time. Three cases are not compared row by row, so the check never
+        costs more than a small multiple of feeding the chunk:
+
+        - No row is dirty (a mode block): nothing changed, and nothing is read.
+        - The rows to read hold more cells than ``SCREEN_COMPARE_CELLS_PER_CHAR`` per
+          character of the chunk, plus a floor (a scroll or a repaint of a full screen
+          dirties every row for a one-line chunk): the chunk counts as a change, as it did
+          before this check existed, and the text on record is marked unknown.
+        - The text on record is unknown (a first chunk, a failed comparison, or a repaint
+          above): every row is read, not only the dirty ones, once the cell budget allows.
+          A row nobody rewrites would otherwise stay unrecorded and its later erase would
+          compare equal. While the screen is too full to read within the budget, each chunk
+          that dirties a row counts as a change.
+        """
+        dirty = rendered.dirty
+        if not dirty:
+            return False
+        rows = self._screen_rows.get(terminal_id)
+        to_read = dirty if rows is not None else range(rendered.lines)
+        budget = SCREEN_COMPARE_CELLS_PER_CHAR * chunk_len + SCREEN_COMPARE_CELLS_FLOOR
+        cells = 0
+        for y in to_read:
+            cells += len(rendered.buffer[y])
+            if cells > budget:
+                dirty.clear()
+                self._screen_rows[terminal_id] = None
+                return True
+        if rows is None:
+            rows = self._screen_rows[terminal_id] = {}
+        else:
+            to_read = sorted(dirty)
+        dirty.clear()
+        changed = False
+        for y in to_read:
+            # The row's text: its written cells, keyed by column. pyte stores only written
+            # cells, so this costs what the row holds, not the screen width. Blank cells
+            # are left out so that "erased" and "never written" agree.
+            text = {x: c.data for x, c in rendered.buffer[y].items() if c.data != " "}
+            if text != rows.get(y, {}):
+                rows[y] = text
+                changed = True
+        return changed
 
     def _screen_lines(self, terminal_id: str) -> Tuple[Optional[List[str]], str]:
         """Render the terminal's composited pyte screen under the lock.
@@ -887,7 +1068,7 @@ class StatusMonitor:
         if loop is None:
             # No event loop (unit tests / offline replay): detect immediately
             # on the current screen — deterministic, no timing.
-            self._apply_detection(terminal_id, self._detect_screen(terminal_id, provider))
+            self._apply_screen_detection(terminal_id, provider)
             return
 
         with self._lock:
@@ -897,7 +1078,7 @@ class StatusMonitor:
         self._cancel_quiesce_handle(handle)
 
         if not was_bursting:
-            self._apply_detection(terminal_id, self._detect_screen(terminal_id, provider))
+            self._apply_screen_detection(terminal_id, provider)
         else:
             self._midburst_processing_probe(terminal_id, provider)
 
@@ -997,12 +1178,15 @@ class StatusMonitor:
             self._quiesce_handle.pop(terminal_id, None)
 
         async def _detect_and_apply() -> None:
+            with self._lock:
+                if self._screen_unchanged_since_dispatch_locked(terminal_id):
+                    return
             detected = await asyncio.to_thread(self._detect_screen, terminal_id, provider)
             self._apply_detection(terminal_id, detected)
 
         loop = self._loop or self._running_loop()
         if loop is None:
-            self._apply_detection(terminal_id, self._detect_screen(terminal_id, provider))
+            self._apply_screen_detection(terminal_id, provider)
         else:
             self._spawn_tracked(loop, _detect_and_apply())
 
@@ -1399,6 +1583,7 @@ class StatusMonitor:
                 terminal_id, 0
             )
             self._input_sent_at[terminal_id] = time.monotonic()
+            self._dispatch_latch.discard(terminal_id)
             # ``_idle_from_completed`` is deliberately NOT cleared here. The marker
             # says the current IDLE is a previous COMPLETED with its box scrolled
             # off, and arming does not change what is on screen. Clearing it on
@@ -1417,6 +1602,7 @@ class StatusMonitor:
                 terminal_id,
                 TerminalStatus.PROCESSING,
                 processing_evidence=False,
+                dispatch_latch=True,
             )
 
     def clear_rolling_buffer(self, terminal_id: str, provider=None) -> None:
@@ -1468,6 +1654,10 @@ class StatusMonitor:
             return self._detect_status(terminal_id, buffer), None
         with self._lock:
             generation = self._output_generation.get(terminal_id, 0)
+            if self._screen_unchanged_since_dispatch_locked(terminal_id):
+                # The screen is still the one the dispatch found: no verdict, so the cached
+                # PROCESSING stays and the capture-pane fallback is left to heal it (#1484).
+                return TerminalStatus.UNKNOWN, generation
             cached = self._recheck_cache.get(terminal_id)
         if cached is not None and cached[0] == generation:
             return cached[1], generation
@@ -1505,6 +1695,8 @@ class StatusMonitor:
             self._input_sent_at.pop(terminal_id, None)
             self._native_activity_at.pop(terminal_id, None)
             self._screens.pop(terminal_id, None)
+            self._screen_rows.pop(terminal_id, None)
+            self._dispatch_latch.discard(terminal_id)
             self._bursting.pop(terminal_id, None)
             self._recheck_cache.pop(terminal_id, None)
             self._last_stale_capture_check.pop(terminal_id, None)
@@ -1514,6 +1706,7 @@ class StatusMonitor:
             self._capture_generation.pop(terminal_id, None)
             self._output_generation.pop(terminal_id, None)
             self._status_generation.pop(terminal_id, None)
+            self._unchanged_chunk_run.pop(terminal_id, None)
             self._replay_pin.pop(terminal_id, None)
             self._idle_from_completed.pop(terminal_id, None)
             handle = self._quiesce_handle.pop(terminal_id, None)
@@ -1553,6 +1746,8 @@ class StatusMonitor:
             # Drop the rendered screen too so the relaunched CLI mode is
             # detected against a fresh viewport, not the failed attempt's.
             self._screens.pop(terminal_id, None)
+            self._screen_rows.pop(terminal_id, None)
+            self._dispatch_latch.discard(terminal_id)
             self._bursting.pop(terminal_id, None)
             self._recheck_cache.pop(terminal_id, None)
             self._last_stale_capture_check.pop(terminal_id, None)
@@ -1563,6 +1758,7 @@ class StatusMonitor:
                 self._capture_generation.pop(terminal_id, None)
                 self._output_generation.pop(terminal_id, None)
                 self._status_generation.pop(terminal_id, None)
+                self._unchanged_chunk_run.pop(terminal_id, None)
                 self._replay_pin.pop(terminal_id, None)
             self._idle_from_completed.pop(terminal_id, None)
             handle = self._quiesce_handle.pop(terminal_id, None)
