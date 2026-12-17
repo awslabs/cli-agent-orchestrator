@@ -335,7 +335,11 @@ def _existing_user(box: RemoteBox, runner: Runner, home: Path) -> str | None:
         if spans:
             fd, temporary = tempfile.mkstemp(prefix=".cao-check-", dir=config.resolve().parent)
             with os.fdopen(fd, "w", encoding="utf-8", errors="surrogateescape") as handle:
-                handle.write(_without_spans(content, spans))
+                cleaned = _without_spans(content, spans)
+                handle.write(cleaned)
+                if cleaned and not cleaned.endswith("\n"):
+                    handle.write("\n")
+                handle.write("Include /etc/ssh/ssh_config\n")
             command.extend(["-F", temporary])
         result = runner.run([*command, host])
         options = _ssh_options(result)

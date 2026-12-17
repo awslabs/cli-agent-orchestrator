@@ -974,6 +974,39 @@ def test_matching_existing_user_connects(box, tmp_path):
     assert (ssh / "cao_known_hosts").exists()
 
 
+def test_existing_user_resolution_includes_system_ssh_config(box, tmp_path):
+    ssh = tmp_path / ".ssh"
+    ssh.mkdir()
+    config = ssh / "config"
+    config.write_text(
+        f"Host cao-{box.name}\n  HostName {box.instance_id}\n  User custom-user\n",
+        encoding="utf-8",
+    )
+    update_ssh_config(box, tmp_path)
+    (ssh / f"cao-{box.name}_ed25519").write_text("private", encoding="utf-8")
+    runner = CheckRunner(box, tmp_path)
+    original_run = runner.run
+    temporary = []
+
+    def resolves_system_user(argv, timeout=15.0):
+        if tuple(argv[:4]) == ("ssh", "-o", "ForwardAgent=no", "-G") and "-F" in argv:
+            path = Path(argv[argv.index("-F") + 1])
+            temporary.append(path)
+            content = path.read_bytes().decode("utf-8")
+            assert "Include /etc/ssh/ssh_config\n" in content
+            assert content.rstrip("\n").endswith("Include /etc/ssh/ssh_config")
+            assert "# >>> cao remote:" not in content
+            return RunResult(0, f"hostname {box.instance_id}\nuser system-user\n")
+        return original_run(argv, timeout)
+
+    runner.run = resolves_system_user
+    messages = []
+    assert connect(box, runner, tmp_path, lambda _: True, messages.append, no_attach=True) == 1
+    assert any("system-user" in message and box.user in message for message in messages)
+    assert temporary and all(not path.exists() for path in temporary)
+    assert not (ssh / "cao_known_hosts").exists()
+
+
 def test_stale_managed_block_does_not_hide_custom_user(box, tmp_path):
     ssh = tmp_path / ".ssh"
     ssh.mkdir()
