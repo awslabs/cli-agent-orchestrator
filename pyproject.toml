@@ -93,7 +93,7 @@ dependencies = [
     #
     # Declared as a DIRECT floor for the same reason `cryptography` is: no dependent
     # expresses a floor this high (`httpx` requires `anyio>=3.0`), so a bare relock drifts
-    # back down. Note this is the ROOT lockfile — `examples/fleet/panel/uv.lock` was bumped
+    # back down. Note this is the ROOT lockfile — `examples/deploy/fleet/panel/uv.lock` was bumped
     # separately in 9cecfc3b and does not constrain this one.
     "anyio>=4.14.2",
     "jsonschema>=4.25",
@@ -157,6 +157,9 @@ build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/cli_agent_orchestrator", "src/cao_workflow"]
+
+[tool.hatch.build.targets.wheel.force-include]
+"docs/setup" = "cli_agent_orchestrator/setup_guides"
 
 # Tag the wheel for the platform its bundled Rust binary targets, instead of the
 # py3-none-any that hatchling emits by default. This is issue #321's wheel-tag defect:
@@ -561,7 +564,7 @@ addopts = "--cov=src --cov-branch --cov-report=term-missing -m 'not e2e'"
 #
 # The default marker expression above now matches CI's `-m "not e2e"`, but the
 # coverage figure is still measured over CI's `testpaths` -- `test/` AND
-# `examples/workflow/tests/` -- while a local default run only collects
+# `examples/basics/workflow/tests/` -- while a local default run only collects
 # `test/` (see `testpaths` above). The two invocations do not measure the
 # same test population, so a pyproject floor would enforce the CI threshold
 # against a different suite even on a full default local run.

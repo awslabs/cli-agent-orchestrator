@@ -280,6 +280,7 @@ def test_an_ungranted_server_is_left_out_of_the_universal_file():
 FACTORY_MANAGER = (
     Path(__file__).resolve().parents[2]
     / "examples"
+    / "showcases"
     / "robotics"
     / "hierarchical-factory"
     / "factory_line_manager.md"

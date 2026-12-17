@@ -2,7 +2,7 @@
 
 Distilled from the two guides that work today:
 [Set up ephemeral agents and a decider](../ephemeral-agents-agent-setup.md) and
-[Set up a fresh CAO box on EC2](../../examples/remote/ec2/AGENT-SETUP.md). Copy the skeleton
+[Set up a fresh CAO box on EC2](../../examples/deploy/ec2/AGENT-SETUP.md). Copy the skeleton
 below for each new guide, and add it to the [index](README.md).
 
 ## What makes the two guides work
@@ -233,4 +233,5 @@ user step they did, any warning they must remember (for example "re-check after 
   `applies_to`, `user_steps`, `consent_before`, `touches` and `undo`. Step numbers match the
   guide's headings.
 - **Keep it testable.** Identify checks that need the user's sign-in; do not run them in CI
-  without credentials. A CI checker and its skip marker are not defined yet.
+  without credentials. The Code Quality job runs `scripts/check_setup_guides.py` through
+  `make check-setup-guides`. Run the same target locally to check the guides.

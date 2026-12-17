@@ -40,6 +40,13 @@ your injected CAO skills apply (`cao-worker-protocols`,
 - Your host speaks MCP: `cao-ops-mcp-server` exposes launch, send, status,
   output and shutdown tools.
 
+## Set something up
+
+Run `cao setup list` to find the setup runbooks shipped with this CAO build.
+Read one using `cao setup show <feature>` before making changes. The command
+only prints the guide; follow its checks and stop for user consent where marked.
+For a fresh install, start with `cao setup show install`.
+
 ## Preflight
 
 1. Is the server up? `curl -sf http://localhost:9889/health`. If not, ask the

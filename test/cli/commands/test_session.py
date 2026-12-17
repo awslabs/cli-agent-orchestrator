@@ -383,9 +383,10 @@ class TestStatus:
 
         assert result.exit_code == 0
         data = __import__("json").loads(result.output)
-        assert data["conductor"]["id"] == "xyz99999"
-        assert data["conductor"]["model"] is None
-        assert data["conductor"]["model_honored"] is None
+        assert data["terminal"]["id"] == "xyz99999"
+        assert data["terminal"]["model"] is None
+        assert data["terminal"]["model_honored"] is None
+        assert "conductor" not in data
         assert "workers" not in data
 
     @patch("cli_agent_orchestrator.cli.commands.session.api_http.get")

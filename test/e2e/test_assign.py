@@ -1,6 +1,6 @@
 """End-to-end provider lifecycle tests (assign worker simulation).
 
-Uses the real agent profiles from examples/assign/:
+Uses the real agent profiles from examples/basics/assign/:
 - data_analyst: receives a dataset, performs statistical analysis
 - report_generator: creates report templates
 
@@ -26,7 +26,7 @@ Requires:
 - Authenticated CLI tools (codex, claude, kiro-cli, copilot)
 - tmux
 - Agent profiles installed: data_analyst, report_generator
-  (install with: cao install examples/assign/data_analyst.md)
+  (install with: cao install examples/basics/assign/data_analyst.md)
 
 Run:
     uv run pytest -m e2e test/e2e/test_assign.py -v
@@ -81,7 +81,7 @@ def _get_inbox_messages(terminal_id: str, status_filter: str = None):
 
 COMPLETION_TIMEOUT = 180
 
-# Task message matching the examples/assign/ workflow.
+# Task message matching the examples/basics/assign/ workflow.
 # The data_analyst profile expects: dataset values, metrics to calculate,
 # and a callback terminal ID. We omit the send_message callback here
 # to avoid MCP tool invocation side effects during testing.
@@ -333,7 +333,7 @@ def _run_assign_with_callback_test(provider: str):
 
 @pytest.mark.e2e
 class TestCodexAssign:
-    """E2E assign tests for the Codex provider using examples/assign/ profiles."""
+    """E2E assign tests for the Codex provider using examples/basics/assign/ profiles."""
 
     def test_assign_data_analyst(self, require_codex):
         """Codex data_analyst receives dataset, performs statistical analysis."""
@@ -365,7 +365,7 @@ class TestCodexAssign:
 
 @pytest.mark.e2e
 class TestClaudeCodeAssign:
-    """E2E assign tests for the Claude Code provider using examples/assign/ profiles."""
+    """E2E assign tests for the Claude Code provider using examples/basics/assign/ profiles."""
 
     def test_assign_data_analyst(self, require_claude):
         """Claude Code data_analyst receives dataset, performs statistical analysis."""
@@ -397,7 +397,7 @@ class TestClaudeCodeAssign:
 
 @pytest.mark.e2e
 class TestKiroCliAssign:
-    """E2E assign tests for the Kiro CLI provider using examples/assign/ profiles."""
+    """E2E assign tests for the Kiro CLI provider using examples/basics/assign/ profiles."""
 
     def test_assign_data_analyst(self, require_kiro):
         """Kiro CLI data_analyst receives dataset, performs statistical analysis."""
@@ -429,7 +429,7 @@ class TestKiroCliAssign:
 
 @pytest.mark.e2e
 class TestKimiCliAssign:
-    """E2E assign tests for the Kimi CLI provider using examples/assign/ profiles."""
+    """E2E assign tests for the Kimi CLI provider using examples/basics/assign/ profiles."""
 
     def test_assign_data_analyst(self, require_kimi):
         """Kimi CLI data_analyst receives dataset, performs statistical analysis."""
@@ -461,7 +461,7 @@ class TestKimiCliAssign:
 
 @pytest.mark.e2e
 class TestCopilotCliAssign:
-    """E2E assign tests for the Copilot CLI provider using examples/assign/ profiles."""
+    """E2E assign tests for the Copilot CLI provider using examples/basics/assign/ profiles."""
 
     def test_assign_data_analyst(self, require_copilot):
         """Copilot CLI data_analyst receives dataset, performs statistical analysis."""
@@ -493,14 +493,14 @@ class TestCopilotCliAssign:
 
 @pytest.mark.e2e
 class TestOpenCodeCliAssign:
-    """E2E assign tests for the OpenCode CLI provider using examples/assign/ profiles.
+    """E2E assign tests for the OpenCode CLI provider using examples/basics/assign/ profiles.
 
     Requires:
     - opencode binary on PATH (skip otherwise via require_opencode fixture)
     - Running CAO server
     - Agent profiles installed for opencode_cli:
-        cao install examples/assign/data_analyst.md --provider opencode_cli
-        cao install examples/assign/report_generator.md --provider opencode_cli
+        cao install examples/basics/assign/data_analyst.md --provider opencode_cli
+        cao install examples/basics/assign/report_generator.md --provider opencode_cli
         cao install developer --provider opencode_cli  # for callback test
 
     This test class is the authoritative live smoke test for Phase 3 of the
@@ -550,7 +550,7 @@ class TestOpenCodeCliAssign:
 
 @pytest.mark.e2e
 class TestCursorCliAssign:
-    """E2E assign tests for the Cursor CLI provider using examples/assign/ profiles.
+    """E2E assign tests for the Cursor CLI provider using examples/basics/assign/ profiles.
 
     Requires:
     - ``agent`` (or legacy ``cursor-agent``) binary on PATH (skip otherwise
@@ -558,8 +558,8 @@ class TestCursorCliAssign:
     - Running CAO server.
     - Agent profiles installed for cursor_cli::
 
-        cao install examples/assign/data_analyst.md --provider cursor_cli
-        cao install examples/assign/report_generator.md --provider cursor_cli
+        cao install examples/basics/assign/data_analyst.md --provider cursor_cli
+        cao install examples/basics/assign/report_generator.md --provider cursor_cli
         cao install developer --provider cursor_cli  # for callback test
 
     Run::
@@ -604,15 +604,15 @@ class TestCursorCliAssign:
 
 @pytest.mark.e2e
 class TestAntigravityCliAssign:
-    """E2E assign tests for the Antigravity CLI provider using examples/assign/ profiles.
+    """E2E assign tests for the Antigravity CLI provider using examples/basics/assign/ profiles.
 
     Requires:
     - ``agy`` binary on PATH (skip otherwise via ``require_antigravity`` fixture).
     - Running CAO server.
     - Agent profiles installed for antigravity_cli::
 
-        cao install examples/assign/data_analyst.md --provider antigravity_cli
-        cao install examples/assign/report_generator.md --provider antigravity_cli
+        cao install examples/basics/assign/data_analyst.md --provider antigravity_cli
+        cao install examples/basics/assign/report_generator.md --provider antigravity_cli
         cao install developer --provider antigravity_cli  # for callback test
 
     Run::
@@ -685,7 +685,7 @@ class TestOmpAssign:
 
 @pytest.mark.e2e
 class TestGrokCliAssign:
-    """E2E assign tests for Grok using the examples/assign profiles."""
+    """E2E assign tests for Grok using the examples/basics/assign profiles."""
 
     def test_assign_data_analyst(self, require_grok):
         """Grok honors the data_analyst profile and analyzes the dataset."""
@@ -712,7 +712,7 @@ class TestGrokCliAssign:
 
 @pytest.mark.e2e
 class TestMiniMaxCodeAssign:
-    """E2E assign tests for MiniMax Code using the examples/assign profiles."""
+    """E2E assign tests for MiniMax Code using the examples/basics/assign profiles."""
 
     def test_assign_data_analyst(self, require_minimax_code):
         _run_assign_test(
@@ -741,15 +741,15 @@ class TestMiniMaxCodeAssign:
 
 @pytest.mark.e2e
 class TestQwenCliAssign:
-    """E2E assign tests for the Qwen Code provider using examples/assign/ profiles.
+    """E2E assign tests for the Qwen Code provider using examples/basics/assign/ profiles.
 
     Requires:
     - ``qwen`` binary on PATH (skip otherwise via ``require_qwen_cli`` fixture).
     - Running CAO server.
     - Agent profiles installed for qwen_cli::
 
-        cao install examples/assign/data_analyst.md --provider qwen_cli
-        cao install examples/assign/report_generator.md --provider qwen_cli
+        cao install examples/basics/assign/data_analyst.md --provider qwen_cli
+        cao install examples/basics/assign/report_generator.md --provider qwen_cli
         cao install developer --provider qwen_cli  # for callback test
 
     Run::

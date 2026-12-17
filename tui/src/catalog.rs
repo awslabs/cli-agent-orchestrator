@@ -1,6 +1,6 @@
 //! The static run-policy table: what the TUI offers, and how (issue #321).
 //!
-//! One row per leaf command of the CAO Click tree — **122 of them** — each classified `InApp`,
+//! One row per leaf command of the CAO Click tree — **126 of them** — each classified `InApp`,
 //! `Handoff`, or `Hidden`. Three infallible lookups read that table and nothing else.
 //!
 //! # No I/O, and that is the security property (SR-1)
@@ -64,7 +64,7 @@ use std::vec::Vec;
 
 /// The number of leaf commands in the CAO Click tree.
 ///
-/// **122 as of this merged branch.** Successive changes brought relationship, workflow, approval,
+/// **126 as of this merged branch.** Successive changes brought relationship, workflow, approval,
 /// agent-orchestration, vault-maintenance, fleet, and worker leaves that this table did not know
 /// about. They were caught by `test/test_command_catalog_matches_click.py` rather than by review,
 /// several only in CI,
@@ -117,7 +117,7 @@ use std::vec::Vec;
 /// because a reader comparing the design's 60 against this 61 would otherwise suspect drift.
 /// (#321)
 // Local launch-decision controls add fifteen hidden commands.
-const COMMAND_COUNT: usize = 122;
+const COMMAND_COUNT: usize = 126;
 
 /// What the TUI does with a command.
 ///
@@ -214,7 +214,7 @@ pub struct Command {
 ///
 /// `pub(crate)` since Bolt 3: `server-client`'s route-table tests walk it to assert that every
 /// IN-APP command has a route and that no HANDOFF or HIDE command does. Deriving that set any
-/// other way would mean re-listing 122 commands in a second place, which is a worse trade than
+/// other way would mean re-listing 126 commands in a second place, which is a worse trade than
 /// widening the visibility of a compile-time constant. Still crate-private — no consumer outside
 /// this crate exists, and the table is not a public API. (#321)
 pub(crate) const DISPLAY_ORDER: [CommandId; COMMAND_COUNT] = [
@@ -267,6 +267,7 @@ pub(crate) const DISPLAY_ORDER: [CommandId; COMMAND_COUNT] = [
     CommandId::MemoryCompact,
     CommandId::MemoryDelete,
     CommandId::MemoryDoctor,
+    CommandId::MemoryDream,
     CommandId::MemoryExport,
     CommandId::MemoryHeal,
     CommandId::MemoryImport,
@@ -301,6 +302,7 @@ pub(crate) const DISPLAY_ORDER: [CommandId; COMMAND_COUNT] = [
     CommandId::ProfileValidate,
     CommandId::RemoteAdd,
     CommandId::RemoteCheck,
+    CommandId::RemoteConnect,
     CommandId::RemoteList,
     CommandId::RemoteRemove,
     CommandId::ScheduleAdd,
@@ -312,6 +314,8 @@ pub(crate) const DISPLAY_ORDER: [CommandId; COMMAND_COUNT] = [
     CommandId::SessionList,
     CommandId::SessionSend,
     CommandId::SessionStatus,
+    CommandId::SetupList,
+    CommandId::SetupShow,
     CommandId::SkillsAdd,
     CommandId::SkillsList,
     CommandId::SkillsRemove,
@@ -342,7 +346,7 @@ pub(crate) const DISPLAY_ORDER: [CommandId; COMMAND_COUNT] = [
     CommandId::WorkflowValidate,
 ];
 
-/// One variant per leaf command — **all 122**, the same figure [`COMMAND_COUNT`] pins.
+/// One variant per leaf command — **all 126**, the same figure [`COMMAND_COUNT`] pins.
 ///
 /// Why an enum rather than a `String` key is the subject of this module's own docs: it is what
 /// makes an unclassified command a **compile error** instead of a runtime `None` (FR-4.2).
@@ -452,6 +456,8 @@ pub enum CommandId {
     MemoryDelete,
     /// `cao memory doctor`
     MemoryDoctor,
+    /// `cao memory dream`
+    MemoryDream,
     /// `cao memory export`
     MemoryExport,
     /// `cao memory heal`
@@ -526,6 +532,8 @@ pub enum CommandId {
     RemoteAdd,
     /// `cao remote check`
     RemoteCheck,
+    /// `cao remote connect`
+    RemoteConnect,
     /// `cao remote list`
     RemoteList,
     /// `cao remote remove`
@@ -552,6 +560,12 @@ pub enum CommandId {
     SessionSend,
     /// `cao session status`
     SessionStatus,
+
+    // cao setup *
+    /// cao setup list
+    SetupList,
+    /// cao setup show
+    SetupShow,
 
     // `cao skills *`
     /// `cao skills add`
@@ -1033,6 +1047,15 @@ fn entry(id: CommandId) -> Command {
             params: &[Param { name: "--fixtures", required: false, kind: ParamKind::Flag }, Param { name: "--apply", required: false, kind: ParamKind::Flag }, Param { name: "--backup", required: false, kind: ParamKind::Text }],
             handoff_reason: None,
             // HIDE: local maintenance operation with no HTTP route.
+        },
+        CommandId::MemoryDream => Command {
+            id: CommandId::MemoryDream,
+            parent: Some("memory"),
+            leaf_name: "dream",
+            summary: "Consolidate a memory snapshot without changing its source.",
+            policy: Policy::Hidden,
+            params: &[Param { name: "--scope", required: false, kind: ParamKind::Text }, Param { name: "--dry-run", required: true, kind: ParamKind::Flag }, Param { name: "--staging-root", required: false, kind: ParamKind::Text }],
+            handoff_reason: None,
         },
         CommandId::MemoryExport => Command {
             id: CommandId::MemoryExport,
@@ -1551,6 +1574,15 @@ fn entry(id: CommandId) -> Command {
             params: &[Param { name: "box", required: true, kind: ParamKind::Text }, Param { name: "--json", required: false, kind: ParamKind::Flag }],
             handoff_reason: None,
         },
+        CommandId::RemoteConnect => Command {
+            id: CommandId::RemoteConnect,
+            parent: Some("remote"),
+            leaf_name: "connect",
+            summary: "Set up an experimental Remote CAO connection after confirmation.",
+            policy: Policy::Hidden,
+            params: &[Param { name: "box", required: true, kind: ParamKind::Text }, Param { name: "--no-attach", required: false, kind: ParamKind::Flag }, Param { name: "--yes", required: false, kind: ParamKind::Flag }, Param { name: "--rekey", required: false, kind: ParamKind::Flag }],
+            handoff_reason: None,
+        },
         CommandId::RemoteList => Command {
             id: CommandId::RemoteList,
             parent: Some("remote"),
@@ -1566,7 +1598,7 @@ fn entry(id: CommandId) -> Command {
             leaf_name: "remove",
             summary: "Remove a local Remote CAO box registration.",
             policy: Policy::Hidden,
-            params: &[Param { name: "box", required: true, kind: ParamKind::Text }],
+            params: &[Param { name: "box", required: true, kind: ParamKind::Text }, Param { name: "--yes", required: false, kind: ParamKind::Flag }],
             handoff_reason: None,
         },
 
@@ -1650,6 +1682,25 @@ fn entry(id: CommandId) -> Command {
             summary: "Show status of a session's conductor (or specific terminal).",
             policy: Policy::InApp,
             params: &[Param { name: "session_name", required: true, kind: ParamKind::Text }, Param { name: "--terminal", required: false, kind: ParamKind::Text }, Param { name: "--workers", required: false, kind: ParamKind::Flag }, Param { name: "--json", required: false, kind: ParamKind::Flag }],
+            handoff_reason: None,
+        },
+
+        CommandId::SetupList => Command {
+            id: CommandId::SetupList,
+            parent: Some("setup"),
+            leaf_name: "list",
+            summary: "List setup features, titles, and their status.",
+            policy: Policy::Hidden,
+            params: &[],
+            handoff_reason: None,
+        },
+        CommandId::SetupShow => Command {
+            id: CommandId::SetupShow,
+            parent: Some("setup"),
+            leaf_name: "show",
+            summary: "Print a shipped setup guide by feature ID.",
+            policy: Policy::Hidden,
+            params: &[Param { name: "feature", required: true, kind: ParamKind::Text }],
             handoff_reason: None,
         },
 
@@ -2061,6 +2112,13 @@ mod tests {
     };
     use std::collections::BTreeSet;
 
+    #[test]
+    fn remote_remove_offers_noninteractive_consent() {
+        assert!(params(CommandId::RemoteRemove)
+            .iter()
+            .any(|param| param.name == "--yes" && param.kind == ParamKind::Flag));
+    }
+
     /// A command's full path, e.g. `workflow run` — the *identifying* name.
     ///
     /// Not [`super::Command::leaf_name`] on its own, which is ambiguous in exactly the place it
@@ -2079,7 +2137,7 @@ mod tests {
     ///
     /// Returns `(in_app, handoff, hidden)`. The counts are *derived*; every number they are
     /// compared against is a hard-coded literal in the test body. That direction matters — see
-    /// [`the_policy_distribution_is_twentyfour_eighteen_eighty`].
+    /// [`the_policy_distribution_is_twentyfour_eighteen_eightyfour`].
     fn distribution() -> (usize, usize, usize) {
         let mut counts = (0, 0, 0);
         for id in DISPLAY_ORDER {
@@ -2092,7 +2150,7 @@ mod tests {
         counts
     }
 
-    /// Test 1 — **the policy distribution is 24 IN-APP / 18 HANDOFF / 80 HIDE, totalling 122.**
+    /// Test 1 — **the policy distribution is 24 IN-APP / 18 HANDOFF / 84 HIDE, totalling 126.**
     ///
     /// Every number here is a **hard-coded literal**, and that is the entire design of the test.
     /// Deriving any of them from the table — `assert_eq!(in_app, TABLE.iter().filter(..).count())`
@@ -2101,7 +2159,7 @@ mod tests {
     /// would look like if it had it.
     ///
     /// **Four assertions rather than one summed check**, also deliberately: a single
-    /// `in_app + handoff + hidden == 122` stays green when a command moves from IN-APP to HIDE,
+    /// `in_app + handoff + hidden == 126` stays green when a command moves from IN-APP to HIDE,
     /// because the total is conserved. Reclassification is exactly the change most likely to
     /// happen by accident, so each policy is pinned separately and the failure names *which* one
     /// moved.
@@ -2160,30 +2218,34 @@ mod tests {
     /// with no HTTP route. Experimental `cao remote` adds four local/SSH commands, all HIDE
     /// pending a reviewed TUI interaction, yielding **24/18/75 = 117**. `cao workflow upgrade`
     /// then added one more HIDE (a review-then-write file rewrite with no TUI pane yet), giving
-    /// **24/18/76 = 118**. `cao memory which`, `project list`, `project link` and
-    /// `project split` add four HIDE commands, giving **24/18/80 = 122**.
+    /// **24/18/76 = 118**. `cao memory dream` added a hidden dry-run command, yielding
+    /// **24/18/77 = 119**. The two `cao setup` leaves are hidden pending review,
+    /// yielding **24/18/79 = 121**. `cao remote connect` adds another HIDE
+    /// (interactive login and SSH setup), giving **24/18/80 = 122**. `cao memory which`,
+    /// `project list`, `project link` and `project split` add four HIDE commands, giving
+    /// **24/18/84 = 126**.
     #[test]
-    fn the_policy_distribution_is_twentyfour_eighteen_eighty() {
+    fn the_policy_distribution_is_twentyfour_eighteen_eightyfour() {
         let (in_app, handoff, hidden) = distribution();
 
         assert_eq!(in_app, 24, "expected 24 IN-APP commands, found {in_app}");
         assert_eq!(handoff, 18, "expected 18 HANDOFF commands, found {handoff}");
-        assert_eq!(hidden, 80, "expected 80 HIDE commands, found {hidden}");
+        assert_eq!(hidden, 84, "expected 84 HIDE commands, found {hidden}");
         assert_eq!(
             in_app + handoff + hidden,
-            122,
-            "the three policy counts must account for all 122 leaf commands of the Click tree"
+            126,
+            "the three policy counts must account for all 126 leaf commands of the Click tree"
         );
 
-        // The three counts summing to 122 does not prove 122 *distinct* commands were counted: a
+        // The three counts summing to 126 does not prove 126 *distinct* commands were counted: a
         // duplicated entry in DISPLAY_ORDER would inflate one policy while a real command went
         // uncounted, and the arithmetic above would still close. DISPLAY_ORDER is generated, so
         // this is a live hazard rather than a theoretical one.
         let distinct: BTreeSet<CommandId> = DISPLAY_ORDER.iter().copied().collect();
         assert_eq!(
             distinct.len(),
-            122,
-            "DISPLAY_ORDER must list 122 DISTINCT commands; a duplicate would let one command go \
+            126,
+            "DISPLAY_ORDER must list 126 DISTINCT commands; a duplicate would let one command go \
              uncounted while the totals still summed correctly"
         );
     }
@@ -2203,9 +2265,9 @@ mod tests {
     /// production. "The compiler has my back" is exactly where a contributor stops checking, so
     /// the uncovered case needs a test rather than a caveat in a doc comment.
     ///
-    /// Neither existing guard catches it. [`the_policy_distribution_is_twentyfour_eighteen_eighty`]
+    /// Neither existing guard catches it. [`the_policy_distribution_is_twentyfour_eighteen_eightyfour`]
     /// counts what `DISPLAY_ORDER` *contains*, so a variant missing from it is simply never
-    /// counted; and its `distinct.len() == 122` assertion detects a **duplicate**, which is the
+    /// counted; and its `distinct.len() == 126` assertion detects a **duplicate**, which is the
     /// opposite direction. [`COMMAND_COUNT`] pins the array's *length*, never its membership.
     ///
     /// # Why an exhaustive match and NOT a discriminant trick
@@ -2300,6 +2362,7 @@ mod tests {
                     CommandId::MemoryCompact => CommandId::MemoryCompact,
                     CommandId::MemoryDelete => CommandId::MemoryDelete,
                     CommandId::MemoryDoctor => CommandId::MemoryDoctor,
+                    CommandId::MemoryDream => CommandId::MemoryDream,
                     CommandId::MemoryExport => CommandId::MemoryExport,
                     CommandId::MemoryHeal => CommandId::MemoryHeal,
                     CommandId::MemoryImport => CommandId::MemoryImport,
@@ -2334,6 +2397,7 @@ mod tests {
                     CommandId::ProfileValidate => CommandId::ProfileValidate,
                     CommandId::RemoteAdd => CommandId::RemoteAdd,
                     CommandId::RemoteCheck => CommandId::RemoteCheck,
+                    CommandId::RemoteConnect => CommandId::RemoteConnect,
                     CommandId::RemoteList => CommandId::RemoteList,
                     CommandId::RemoteRemove => CommandId::RemoteRemove,
                     CommandId::ScheduleAdd => CommandId::ScheduleAdd,
@@ -2345,6 +2409,8 @@ mod tests {
                     CommandId::SessionList => CommandId::SessionList,
                     CommandId::SessionSend => CommandId::SessionSend,
                     CommandId::SessionStatus => CommandId::SessionStatus,
+                    CommandId::SetupList => CommandId::SetupList,
+                    CommandId::SetupShow => CommandId::SetupShow,
                     CommandId::SkillsAdd => CommandId::SkillsAdd,
                     CommandId::SkillsList => CommandId::SkillsList,
                     CommandId::SkillsRemove => CommandId::SkillsRemove,
@@ -2427,6 +2493,7 @@ mod tests {
                 CommandId::MemoryCompact,
                 CommandId::MemoryDelete,
                 CommandId::MemoryDoctor,
+                CommandId::MemoryDream,
                 CommandId::MemoryExport,
                 CommandId::MemoryHeal,
                 CommandId::MemoryImport,
@@ -2461,6 +2528,7 @@ mod tests {
                 CommandId::ProfileValidate,
                 CommandId::RemoteAdd,
                 CommandId::RemoteCheck,
+                CommandId::RemoteConnect,
                 CommandId::RemoteList,
                 CommandId::RemoteRemove,
                 CommandId::ScheduleAdd,
@@ -2472,6 +2540,8 @@ mod tests {
                 CommandId::SessionList,
                 CommandId::SessionSend,
                 CommandId::SessionStatus,
+                CommandId::SetupList,
+                CommandId::SetupShow,
                 CommandId::SkillsAdd,
                 CommandId::SkillsList,
                 CommandId::SkillsRemove,

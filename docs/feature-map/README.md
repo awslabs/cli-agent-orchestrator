@@ -81,6 +81,7 @@ first, then sessions and delegation, then the rest, and finally an end-to-end jo
 | 16 | mcp-server-and-apps | `cao mcp-server` | to come |
 | 17 | ci-risk-label | Informational classification of PR changed paths | [ci-risk-label.md](ci-risk-label.md) |
 | 18 | journeys | end-to-end paths across areas: launch, delegate, get the result back | to come |
+| 19 | [updating](updating.md) | `cao update` and uv install receipts | [Drive](updating.md#how-to-drive-it) |
 
 ## Adding an entry
 

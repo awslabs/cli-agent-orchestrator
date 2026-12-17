@@ -141,7 +141,7 @@ def capture(
         ) from exc
 
 
-def check(run_id: Optional[str], agent: str) -> None:
+def check(run_id: Optional[str], agent: str, *, declared_ephemeral: bool = False) -> None:
     posture = settings_service.resolve_workflow_approval_posture()
     if posture.source == settings_service.GATE_SOURCE_READ_FAILURE:
         # CAO's own settings writers publish atomically; retry once for an
@@ -190,16 +190,29 @@ def check(run_id: Optional[str], agent: str) -> None:
         raise
     except (TypeError, KeyError, AttributeError):
         raise PlanInputsChangedError(_UNREADABLE_MESSAGE) from None
-    current = _current_for(scheme, agent)
-    if current is None:
-        raise PlanInputsChangedError(
-            f"Agent profile '{agent}' was not recorded at this run's approval check or "
-            "cannot be read now; start a new run."
-        )
-    if profiles.get(agent) != current:
-        raise PlanInputsChangedError(
-            f"Agent profile '{agent}' changed after this run was approved; start a new run."
-        )
+    if declared_ephemeral:
+        from cli_agent_orchestrator.clients import database
+
+        claim_row = database.get_ephemeral_agent(agent)
+        if (
+            claim_row is None
+            or claim_row["owner_kind"] != "workflow_step"
+            or not claim_row["owner_id"].startswith(run_id + "/")
+        ):
+            raise PlanInputsChangedError(
+                "Declared ephemeral profile has no matching workflow owner"
+            )
+    else:
+        current = _current_for(scheme, agent)
+        if current is None:
+            raise PlanInputsChangedError(
+                f"Agent profile '{agent}' was not recorded at this run's approval check or "
+                "cannot be read now; start a new run."
+            )
+        if profiles.get(agent) != current:
+            raise PlanInputsChangedError(
+                f"Agent profile '{agent}' changed after this run was approved; start a new run."
+            )
     if memory_enabled != settings_service.is_memory_enabled():
         raise PlanInputsChangedError(
             "The memory setting changed after this run was approved; start a new run."

@@ -300,6 +300,32 @@ class MemoryPartialWriteError(RuntimeError):
         super().__init__(f"{message}Run `{self.repair_command}`.")
 
 
+class MemoryReceiptPartialWriteError(MemoryPartialWriteError):
+    """The note and projection survived, but the receipt insert failed."""
+
+    error_kind = "memory_receipt_partial_write"
+
+    def __init__(
+        self,
+        *,
+        key: str,
+        scope: str,
+        scope_id: Optional[str],
+        file_path: str,
+        completed_phases: Optional[list[str]] = None,
+    ) -> None:
+        super().__init__(
+            key=key,
+            scope=scope,
+            scope_id=scope_id,
+            file_path=file_path,
+            completed_phases=completed_phases or ["vault", "projection"],
+        )
+        if completed_phases is None:
+            self.repair_command = ""
+            self.args = ("Receipt recording failed; the note is saved; do not retry.",)
+
+
 @dataclass(frozen=True)
 class ForgetResult:
     """Content-free outcome of removing native or vault-backed memory state.
@@ -738,6 +764,8 @@ class MemoryService:
         preserve_provenance: bool = False,
         *,
         source_kind: str = "native",
+        receipt_op: Optional[str] = None,
+        receipt_undo: Optional[str] = None,
     ) -> None:
         """Insert or update the metadata row for (key, scope, scope_id).
 
@@ -796,6 +824,10 @@ class MemoryService:
                     existing.updated_at = datetime.now(timezone.utc)
                 if related_keys is not None:
                     existing.related_keys = related_keys
+                if source_terminal_id and receipt_op:
+                    from cli_agent_orchestrator.services.memory_write_receipt import record_event
+
+                    record_event(db, source_terminal_id, key, scope, receipt_op, receipt_undo)
                 db.commit()
             else:
                 row = MemoryMetadataModel(
@@ -814,6 +846,10 @@ class MemoryService:
                     related_keys=related_keys,
                 )
                 db.add(row)
+                if source_terminal_id and receipt_op:
+                    from cli_agent_orchestrator.services.memory_write_receipt import record_event
+
+                    record_event(db, source_terminal_id, key, scope, receipt_op, receipt_undo)
                 db.commit()
 
     def _delete_metadata(
@@ -1212,6 +1248,7 @@ class MemoryService:
         occurred_at: Optional[datetime] = None,
         *,
         auto_supersede: bool = True,
+        receipt_source_verified: bool = True,
         _restore_expected_content: Optional[str] = None,
         _allow_provider_import: bool = False,
     ) -> Memory:
@@ -1278,7 +1315,7 @@ class MemoryService:
                 # Cancellation after dispatch means outcome unknown. The
                 # thread-confined worker still commits or fails atomically and
                 # releases the lock before it exits.
-                return await _offload_vault_projection(
+                stored = await _offload_vault_projection(
                     vault,
                     self._store_vault_memory,
                     content=content,
@@ -1290,6 +1327,45 @@ class MemoryService:
                     binding=scope_binding,
                     vault_config=vault_config,
                 )
+                from cli_agent_orchestrator.services.settings_service import (
+                    is_memory_receipt_enabled,
+                )
+
+                source_id = (terminal_context or {}).get("terminal_id")
+                if source_id and receipt_source_verified and is_memory_receipt_enabled():
+                    from cli_agent_orchestrator.services.memory_write_receipt import (
+                        record_after_store,
+                    )
+
+                    try:
+                        record_after_store(
+                            source_id,
+                            stored.key,
+                            stored.scope,
+                            "created" if stored.action == "created" else "updated",
+                            None,
+                            session_factory=self._get_db_session,
+                        )
+                    except Exception as exc:
+                        from cli_agent_orchestrator.services.memory_write_receipt import (
+                            mark_receipt_unavailable,
+                        )
+
+                        try:
+                            mark_receipt_unavailable(
+                                source_id, session_factory=self._get_db_session
+                            )
+                        except Exception:
+                            logger.warning(
+                                "Could not persist memory receipt failure marker", exc_info=True
+                            )
+                        raise MemoryReceiptPartialWriteError(
+                            key=stored.key,
+                            scope=stored.scope,
+                            scope_id=stored.scope_id,
+                            file_path=stored.file_path,
+                        ) from exc
+                return stored
             assert isinstance(scope_binding, NativeBinding)
             scope_id = scope_binding.scope_id
             if scope == MemoryScope.PROJECT.value:
@@ -1572,6 +1648,22 @@ class MemoryService:
                     scope, scope_id, key, memory_type, tags, content, timestamp, action
                 )
             except OSError as error:
+                from cli_agent_orchestrator.services.settings_service import (
+                    is_memory_receipt_enabled,
+                )
+
+                source_id = (terminal_context or {}).get("terminal_id")
+                if source_id and receipt_source_verified and is_memory_receipt_enabled():
+                    from cli_agent_orchestrator.services.memory_write_receipt import (
+                        mark_receipt_unavailable,
+                    )
+
+                    try:
+                        mark_receipt_unavailable(source_id, session_factory=self._get_db_session)
+                    except Exception:
+                        logger.warning(
+                            "Could not persist memory receipt failure marker", exc_info=True
+                        )
                 partial_error = MemoryPartialWriteError(
                     key=key,
                     scope=scope,
@@ -1594,6 +1686,16 @@ class MemoryService:
             if imported_update:
                 source_provider_in_ctx = "claude_code"
             try:
+                from cli_agent_orchestrator.services.settings_service import (
+                    is_memory_receipt_enabled,
+                )
+
+                receipt_op = None
+                source_id = source_terminal_id_in_ctx
+                if source_id and receipt_source_verified and is_memory_receipt_enabled():
+                    receipt_op = (
+                        "superseded" if superseded else "updated" if is_update else "created"
+                    )
                 self._upsert_metadata(
                     key=key,
                     memory_type=memory_type,
@@ -1606,6 +1708,8 @@ class MemoryService:
                     preserve_provenance=imported_update,
                     token_estimate=len(content) // 4,
                     last_compiled_at=last_compiled_at,
+                    receipt_op=receipt_op,
+                    receipt_undo=superseded[0].undo if superseded else None,
                 )
             except Exception as e:
                 logger.error(
@@ -1615,13 +1719,27 @@ class MemoryService:
                     scope,
                     scope_id,
                 )
-                partial_error = MemoryPartialWriteError(
+                partial_error = (
+                    MemoryReceiptPartialWriteError if receipt_op else MemoryPartialWriteError
+                )(
                     key=key,
                     scope=scope,
                     scope_id=scope_id,
                     file_path=str(wiki_path),
+                    **({"completed_phases": ["wiki", "index"]} if receipt_op else {}),
                 )
                 partial_error.superseded = superseded
+                if receipt_op and source_id:
+                    from cli_agent_orchestrator.services.memory_write_receipt import (
+                        mark_receipt_unavailable,
+                    )
+
+                    try:
+                        mark_receipt_unavailable(source_id, session_factory=self._get_db_session)
+                    except Exception:
+                        logger.warning(
+                            "Could not persist memory receipt failure marker", exc_info=True
+                        )
                 raise partial_error from e
             try:
                 self._sync_content_link_edges(key, scope, scope_id, new_content)
@@ -1630,6 +1748,13 @@ class MemoryService:
                     "Memory content-link sync deferred after durable write " "(scope=%s failed=1)",
                     scope,
                 )
+            try:
+                from cli_agent_orchestrator.clients.database import engine as default_engine
+                from cli_agent_orchestrator.services.memory_entities import sync_topic
+
+                sync_topic(self._db_engine or default_engine, scope, scope_id, key, new_content)
+            except Exception:  # noqa: BLE001 — projection is recoverable by repair
+                logger.warning("Memory entity sync deferred after durable write (scope=%s)", scope)
 
             logger.info(f"Memory {action}: key={key} scope={scope} scope_id={scope_id}")
         finally:
@@ -1793,6 +1918,7 @@ class MemoryService:
         terminal_context: Optional[dict] = None,
         version: Optional[str] = None,
         *,
+        receipt_source_verified: bool = True,
         _conflict_retries: int = 2,
     ) -> dict[str, Any]:
         """Undo an automatic supersede of a native note (#1335 change 5).
@@ -1948,6 +2074,7 @@ class MemoryService:
                 tags=metadata["tags"] if metadata else (header.group("tags") if header else ""),
                 terminal_context=terminal_context,
                 auto_supersede=False,
+                receipt_source_verified=receipt_source_verified,
                 _restore_expected_content=text,
             )
         except MemoryRestoreConflict:
@@ -1957,6 +2084,7 @@ class MemoryService:
                     scope=scope,
                     terminal_context=terminal_context,
                     version=version,
+                    receipt_source_verified=receipt_source_verified,
                     _conflict_retries=_conflict_retries - 1,
                 )
             return {
@@ -3075,7 +3203,12 @@ class MemoryService:
             return {}
 
     def _load_related_memory(
-        self, key: str, scope: str, scope_id: Optional[str]
+        self,
+        key: str,
+        scope: str,
+        scope_id: Optional[str],
+        *,
+        migration_receipts_empty: bool = False,
     ) -> "Optional[Memory]":
         """Load a single related Memory with the same guards as primary recall.
 
@@ -3120,6 +3253,7 @@ class MemoryService:
                 "scope_id": scope_id,
                 "memory_type": "",
                 "tags": "",
+                "_migration_receipts_empty": migration_receipts_empty,
             }
             return self._parse_wiki_file(resolved, file_content, entry)
         except Exception as e:
@@ -3540,6 +3674,10 @@ class MemoryService:
         scan_all: bool = False,
         *,
         record_access: bool = True,
+        index_cache: Optional[dict[Path, dict[str, list[dict]]]] = None,
+        source_cache: Optional[
+            dict[Optional[str], tuple[list[Path], list[VaultBinding], int, Any]]
+        ] = None,
         injection_only: bool = False,
     ) -> Optional[Memory]:
         """Read one exact key without routing the lookup through ranked search."""
@@ -3575,11 +3713,21 @@ class MemoryService:
                 vault_bindings = []
                 selected_scope_id = scope_id
         else:
-            search_dirs, vault_bindings, _max_body_chars, vault_config = self._resolve_sources(
-                scope,
-                terminal_context,
-                scan_all=scan_all,
-            )
+            if source_cache is not None and scope in source_cache:
+                search_dirs, vault_bindings, _max_body_chars, vault_config = source_cache[scope]
+            else:
+                search_dirs, vault_bindings, _max_body_chars, vault_config = self._resolve_sources(
+                    scope,
+                    terminal_context,
+                    scan_all=scan_all,
+                )
+                if source_cache is not None:
+                    source_cache[scope] = (
+                        search_dirs,
+                        vault_bindings,
+                        _max_body_chars,
+                        vault_config,
+                    )
 
         results: list[Memory] = []
         private_scope_ids = self._private_recall_scope_ids(terminal_context, scan_all)
@@ -3587,7 +3735,16 @@ class MemoryService:
             index_path = project_dir / "wiki" / "index.md"
             if not index_path.exists():
                 continue
-            for entry in self._parse_index(index_path):
+            if index_cache is None:
+                entries = self._parse_index(index_path)
+            else:
+                if index_path not in index_cache:
+                    indexed: dict[str, list[dict]] = {}
+                    for indexed_entry in self._parse_index(index_path):
+                        indexed.setdefault(indexed_entry["key"], []).append(indexed_entry)
+                    index_cache[index_path] = indexed
+                entries = index_cache[index_path].get(key, [])
+            for entry in entries:
                 entry = dict(entry)
                 if entry["scope"] == MemoryScope.PROJECT.value:
                     entry["scope_id"] = (
@@ -3891,6 +4048,26 @@ class MemoryService:
             terminal_context=terminal_context,
             scan_all=scan_all,
             policy=recall_policy,
+        )
+
+    async def entity_map(
+        self,
+        *,
+        scope: Optional[str] = None,
+        entity_id: Optional[str] = None,
+        kind: Optional[str] = None,
+        limit: int = 20,
+        terminal_context: Optional[dict] = None,
+    ) -> dict[str, Any]:
+        from cli_agent_orchestrator.services.memory_entities import map_entities
+
+        return await map_entities(
+            self,
+            scope=scope,
+            entity_id=entity_id,
+            kind=kind,
+            limit=limit,
+            terminal_context=terminal_context,
         )
 
     async def related(
@@ -5597,10 +5774,10 @@ class MemoryService:
                 return self._strip_recall_see_also(section)
             return self._strip_existing_see_also(section)
 
-        if self._native_identity_is_migration_dormant(
-            entry["key"],
-            entry.get("scope", "global"),
-            entry.get("scope_id"),
+        if not entry.get(
+            "_migration_receipts_empty", False
+        ) and self._native_identity_is_migration_dormant(
+            entry["key"], entry.get("scope", "global"), entry.get("scope_id")
         ):
             return None, None
         # Extract id from comment
@@ -5873,6 +6050,15 @@ class MemoryService:
             # Purge only native-produced relationships. Vault-origin rows are
             # deliberately retained with their vault metadata projection.
             self._purge_relationships(key, scope, scope_id)
+            from cli_agent_orchestrator.clients.database import engine as default_engine
+            from cli_agent_orchestrator.services.memory_entities import forget_topic
+
+            try:
+                forget_topic(self._db_engine or default_engine, scope, scope_id, key)
+            except Exception:  # noqa: BLE001 — projection is recoverable by repair
+                logger.warning(
+                    "Memory entity forget deferred after native cleanup (scope=%s)", scope
+                )
             return ForgetResult("absent", "native", str(wiki_path))
 
         # Delete the wiki file
@@ -5895,6 +6081,13 @@ class MemoryService:
         # the file, the index entry and the metadata row are all gone, so any
         # edge touching this key is dangling.
         self._purge_relationships(key, scope, scope_id)
+        from cli_agent_orchestrator.clients.database import engine as default_engine
+        from cli_agent_orchestrator.services.memory_entities import forget_topic
+
+        try:
+            forget_topic(self._db_engine or default_engine, scope, scope_id, key)
+        except Exception:  # noqa: BLE001 — projection is recoverable by repair
+            logger.warning("Memory entity forget deferred after native cleanup (scope=%s)", scope)
 
         return ForgetResult("deleted", "native", str(wiki_path), (str(wiki_path),))
 
@@ -6081,6 +6274,7 @@ class MemoryService:
         candidate_limit: Optional[int] = None,
         candidate_query: Optional[str] = None,
         include_agent_scope: bool = True,
+        include_session_scope: bool = True,
     ) -> str:
         """Build an injection block from explicit caller context.
 
@@ -6098,11 +6292,10 @@ class MemoryService:
         if candidate_limit is None:
             candidate_limit = MEMORY_MAX_PER_SCOPE
 
-        scopes_in_order = [
-            MemoryScope.SESSION.value,
-            MemoryScope.PROJECT.value,
-            MemoryScope.GLOBAL.value,
-        ]
+        scopes_in_order = []
+        if include_session_scope:
+            scopes_in_order.append(MemoryScope.SESSION.value)
+        scopes_in_order.extend((MemoryScope.PROJECT.value, MemoryScope.GLOBAL.value))
         if collector is not None and include_agent_scope:
             scopes_in_order.append(MemoryScope.AGENT.value)
 

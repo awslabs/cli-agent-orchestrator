@@ -34,6 +34,7 @@ from cli_agent_orchestrator.services.inbox_service import inbox_service
 from cli_agent_orchestrator.services.terminal_service import (
     IdempotencyKeyNotFound,
     IdempotentCreateFailed,
+    TerminalReattachError,
     TerminalRecordCorruptError,
 )
 from cli_agent_orchestrator.utils.skills import SkillNameError
@@ -449,6 +450,9 @@ class TestCreateSession:
             # This request does not, so it gets the must-exist behavior.
             create_working_directory=False,
             caller_ceiling=None,
+            # Data Foundation P0: lineage only.
+            spawn_primitive="operator_launch",
+            launched_from_terminal_id=None,
         )
 
     def test_create_session_forwards_use_worktree_true(self, client):
@@ -476,6 +480,32 @@ class TestCreateSession:
 
         assert response.status_code == 201
         assert mock_svc.create_session.call_args.kwargs["use_worktree"] is True
+
+    @pytest.mark.parametrize("length, status", [(64, 201), (65, 422)])
+    def test_create_session_caps_launched_from_terminal_id_at_64_chars(
+        self, client, length, status
+    ):
+        """Data Foundation P0: the lineage field is bounded, as docs/api.md says."""
+        mock_terminal = Terminal(
+            id="abcd1234",
+            name="test-window",
+            session_name="test-session",
+            provider="kiro_cli",
+            agent_profile="developer",
+        )
+        with patch("cli_agent_orchestrator.api.main.session_service") as mock_svc:
+            mock_svc.create_session = AsyncMock(return_value=mock_terminal)
+            response = client.post(
+                "/sessions",
+                params={"provider": "kiro_cli", "agent_profile": "developer"},
+                json={"launched_from_terminal_id": "t" * length},
+            )
+        assert response.status_code == status, response.text
+        if status == 201:
+            kwargs = mock_svc.create_session.call_args.kwargs
+            assert kwargs["launched_from_terminal_id"] == "t" * length
+        else:
+            mock_svc.create_session.assert_not_called()
 
     def test_create_session_worktree_error_maps_to_400(self, client):
         """A working_directory that isn't a git repo is a client-input
@@ -1960,6 +1990,61 @@ class TestSendTerminalInput:
 
         assert response.status_code == 500
         assert "Failed to send input" in response.json()["detail"]
+
+
+class TestReattachTerminal:
+    """Tests for POST /terminals/{terminal_id}/reattach (#663)."""
+
+    def test_reattach_success_passes_adopt(self, client):
+        result = {
+            "terminal_id": "abcd1234",
+            "session_name": "cao-s",
+            "window_name": "w",
+            "adopted": True,
+            "primed": True,
+        }
+        with patch("cli_agent_orchestrator.api.main.terminal_service") as mock_svc:
+            mock_svc.reattach_terminal.return_value = result
+
+            response = client.post("/terminals/abcd1234/reattach", params={"adopt": "true"})
+
+        assert response.status_code == 200
+        assert response.json() == result
+        mock_svc.reattach_terminal.assert_called_once_with("abcd1234", adopt=True)
+
+    def test_reattach_defaults_to_no_adopt(self, client):
+        with patch("cli_agent_orchestrator.api.main.terminal_service") as mock_svc:
+            mock_svc.reattach_terminal.return_value = {}
+
+            client.post("/terminals/abcd1234/reattach")
+
+        mock_svc.reattach_terminal.assert_called_once_with("abcd1234", adopt=False)
+
+    def test_reattach_refused_is_409(self, client):
+        with patch("cli_agent_orchestrator.api.main.terminal_service") as mock_svc:
+            mock_svc.reattach_terminal.side_effect = TerminalReattachError("pass adopt=true")
+
+            response = client.post("/terminals/abcd1234/reattach")
+
+        assert response.status_code == 409
+        assert "adopt=true" in response.json()["detail"]
+
+    def test_reattach_unknown_terminal_is_404(self, client):
+        with patch("cli_agent_orchestrator.api.main.terminal_service") as mock_svc:
+            mock_svc.reattach_terminal.side_effect = ValueError("Terminal 'deadbeef' not found")
+
+            response = client.post("/terminals/deadbeef/reattach")
+
+        assert response.status_code == 404
+
+    def test_reattach_unexpected_error_is_500(self, client):
+        with patch("cli_agent_orchestrator.api.main.terminal_service") as mock_svc:
+            mock_svc.reattach_terminal.side_effect = RuntimeError("tmux exploded")
+
+            response = client.post("/terminals/abcd1234/reattach")
+
+        assert response.status_code == 500
+        assert "Failed to re-attach terminal" in response.json()["detail"]
 
 
 class TestSendTerminalKey:

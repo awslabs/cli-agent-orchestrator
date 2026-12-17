@@ -23,6 +23,7 @@ import hashlib
 import json
 import logging
 import os
+import secrets
 import threading
 import time
 import uuid
@@ -51,6 +52,8 @@ from cli_agent_orchestrator.backends.registry import get_backend
 from cli_agent_orchestrator.clients.database import delete_terminals_by_session  # noqa: F401  # isort: skip  # fmt: skip
 from cli_agent_orchestrator.clients.database import (
     LAUNCH_TARGET_KINDS,
+    SPAWN_PRIMITIVES,
+    SpawnEdgeInput,
     close_open_edges_for_terminal,
     count_runtime_allocated_terminals,
     create_inbox_message,
@@ -65,10 +68,13 @@ from cli_agent_orchestrator.clients.database import (
 from cli_agent_orchestrator.clients.database import (
     finalize_launch_records as db_finalize_launch_records,
 )
+from cli_agent_orchestrator.clients.database import get_idempotency_record, get_kept_terminal
+from cli_agent_orchestrator.clients.database import get_run_trace_id as db_get_run_trace_id
+from cli_agent_orchestrator.clients.database import get_session_incarnation
 from cli_agent_orchestrator.clients.database import (
-    get_idempotency_record,
-    get_kept_terminal,
-    get_session_incarnation,
+    get_spawn_parent_info as db_get_spawn_parent_info,
+)
+from cli_agent_orchestrator.clients.database import (
     get_terminal_metadata,
     list_all_terminals,
     list_pending_deferred_init_external_owner_terminal_ids,
@@ -425,6 +431,18 @@ def _classify_launch_target_kind(
 _UNSTAMPED_TEARDOWN_END_REASON = "stale_cleanup"
 
 
+def _terminal_parent_payload(edge: SpawnEdgeInput) -> Dict[str, Any]:
+    """The ``parent`` object of a ``terminal.created`` event (``TerminalParent``)."""
+    return {
+        "version": 1,
+        "terminal_id": edge.parent_terminal_id,
+        "launch_id": edge.parent_launch_id,
+        "run_id": edge.run_id,
+        "primitive": edge.primitive,
+        "source": edge.parent_source,
+    }
+
+
 def _record_launch_best_effort(**values: Any) -> Optional[int]:
     """Write issue #1082's content-free launch record. Never raises or blocks.
 
@@ -453,6 +471,128 @@ def _record_launch_best_effort(**values: Any) -> Optional[int]:
         logger.warning("Launch record create failed", exc_info=True)
         return None
     return record_id if isinstance(record_id, int) else None
+
+
+def _new_trace_id() -> str:
+    return secrets.token_hex(16)
+
+
+def _new_span_id() -> str:
+    return secrets.token_hex(8)
+
+
+def _spawn_root_reason(spawn_primitive: str, caller_ceiling: Optional[list[str]]) -> str:
+    # A ceiling asserted by a client is a cross-node inbound create (#948); it
+    # wins over the primitive because an operator-shaped remote create has no
+    # local operator.
+    if caller_ceiling is not None:
+        return "remote_inbound"
+    if spawn_primitive in ("operator_launch", "operator_add"):
+        return "operator"
+    if spawn_primitive == "scheduled_flow":
+        return "scheduled_flow"
+    return "unknown"
+
+
+def _resolve_spawn_parent(
+    *,
+    caller_id: Optional[str],
+    delegating_terminal_id: Optional[str],
+    env_vars: Optional[dict[str, str]],
+    launched_from_terminal_id: Optional[str],
+    spawn_primitive: str,
+    caller_ceiling: Optional[list[str]],
+    lineage_run_id: Optional[str] = None,
+) -> SpawnEdgeInput:
+    """Resolve one launch's lineage edge (Data Foundation P0). Never raises.
+
+    Fallback order: ``caller_id`` -> ``delegating_terminal_id`` -> the workflow
+    run in ``CAO_WORKFLOW_RUN_ID`` -> ``launched_from_terminal_id`` (only when it
+    names a local terminal row) -> an explicit root with a reason. The result
+    is lineage only: nothing here routes a callback or bounds a tool.
+    """
+    try:
+        return _resolve_spawn_parent_unguarded(
+            caller_id=caller_id,
+            delegating_terminal_id=delegating_terminal_id,
+            env_vars=env_vars,
+            launched_from_terminal_id=launched_from_terminal_id,
+            spawn_primitive=spawn_primitive,
+            caller_ceiling=caller_ceiling,
+            lineage_run_id=lineage_run_id,
+        )
+    except Exception:
+        logger.warning("Spawn parent resolution failed; recording a root edge", exc_info=True)
+        return SpawnEdgeInput(
+            primitive=spawn_primitive if spawn_primitive in SPAWN_PRIMITIVES else "unknown",
+            parent_source="root",
+            parent_terminal_id=None,
+            parent_launch_id=None,
+            root_reason="unknown",
+            run_id=None,
+            trace_id=_new_trace_id(),
+            span_id=_new_span_id(),
+            parent_span_id=None,
+        )
+
+
+def _resolve_spawn_parent_unguarded(
+    *,
+    caller_id: Optional[str],
+    delegating_terminal_id: Optional[str],
+    env_vars: Optional[dict[str, str]],
+    launched_from_terminal_id: Optional[str],
+    spawn_primitive: str,
+    caller_ceiling: Optional[list[str]],
+    lineage_run_id: Optional[str] = None,
+) -> SpawnEdgeInput:
+    primitive = spawn_primitive
+    if primitive not in SPAWN_PRIMITIVES:
+        logger.warning(
+            f"spawn_primitive {primitive!r} is not one of SPAWN_PRIMITIVES; recording 'unknown'"
+        )
+        primitive = "unknown"
+    # An inbound create on a worker node: its parent lives on another node.
+    if caller_ceiling is not None and primitive in ("handoff", "assign"):
+        primitive = f"remote_{primitive}"
+    # ``lineage_run_id`` names the real run when ``CAO_WORKFLOW_RUN_ID`` is only a
+    # private execution key (a single-step replay's nonced output slot).
+    run_id = lineage_run_id or (env_vars or {}).get("CAO_WORKFLOW_RUN_ID") or None
+
+    parent_terminal_id: Optional[str] = None
+    parent_source = "root"
+    if caller_id:
+        parent_terminal_id, parent_source = caller_id, "caller"
+    elif delegating_terminal_id:
+        parent_terminal_id, parent_source = delegating_terminal_id, "delegating"
+    elif run_id:
+        parent_source = "workflow_run"
+    elif launched_from_terminal_id:
+        info = db_get_spawn_parent_info(launched_from_terminal_id)
+        if info.terminal_exists:
+            parent_terminal_id, parent_source = launched_from_terminal_id, "shell_env"
+
+    parent_launch_id: Optional[int] = None
+    trace_id: Optional[str] = None
+    parent_span_id: Optional[str] = None
+    if parent_terminal_id is not None:
+        info = db_get_spawn_parent_info(parent_terminal_id)
+        parent_launch_id, trace_id, parent_span_id = info.launch_id, info.trace_id, info.span_id
+    elif parent_source == "workflow_run" and run_id:
+        trace_id = db_get_run_trace_id(run_id)
+    return SpawnEdgeInput(
+        primitive=primitive,
+        parent_source=parent_source,
+        parent_terminal_id=parent_terminal_id,
+        parent_launch_id=parent_launch_id,
+        root_reason=(
+            _spawn_root_reason(primitive, caller_ceiling) if parent_source == "root" else None
+        ),
+        run_id=run_id,
+        trace_id=trace_id or _new_trace_id(),
+        span_id=_new_span_id(),
+        parent_span_id=parent_span_id,
+    )
 
 
 def _close_launch_if_row_gone_best_effort(record_id: int) -> None:
@@ -2108,6 +2248,9 @@ async def create_terminal(
     *,
     inject_memory_at_start: bool = False,
     memory_pack: Optional[dict[str, Any]] = None,
+    spawn_primitive: str = "unknown",
+    launched_from_terminal_id: Optional[str] = None,
+    lineage_run_id: Optional[str] = None,
 ) -> Terminal:
     """Create a new terminal with an initialized CLI agent.
 
@@ -2156,6 +2299,17 @@ async def create_terminal(
             terminal is bounded by it exactly as by a stored ceiling. The
             client sends its own stored ceiling and refuses to place on a node
             that does not advertise ``delegation_ceiling`` in ``/health``.
+        spawn_primitive: Data Foundation P0. Which ``SPAWN_PRIMITIVES`` member
+            this launch is; recorded on its ``spawn_edges`` row only. Every
+            in-process caller passes it (``test_spawn_edges_paths.py``).
+        launched_from_terminal_id: Data Foundation P0, lineage only. The
+            ``CAO_TERMINAL_ID`` of the shell that asked for this launch. It is
+            the parent only when no stronger key resolves one and it names a
+            local terminal row; it never reaches ``caller_id``, never bounds a
+            ceiling and never routes a callback.
+        lineage_run_id: Data Foundation P0, lineage only. The workflow run this
+            launch belongs to when ``CAO_WORKFLOW_RUN_ID`` in ``env_vars`` is a
+            private execution key instead (single-step replay).
         engine: Explicit Kiro engine. For Kiro, it must agree with the selected
             profile's engine when both are present; omitted resolves to v2.
         kiro_capability_probe: Optional test seam for the bounded wrapper probe.
@@ -2399,6 +2553,9 @@ async def create_terminal(
             caller_ceiling=caller_ceiling,
             inject_memory_at_start=inject_memory_at_start,
             memory_pack=memory_pack,
+            spawn_primitive=spawn_primitive,
+            launched_from_terminal_id=launched_from_terminal_id,
+            lineage_run_id=lineage_run_id,
             ephemeral_state=state,
         )
     except BaseException as exc:
@@ -2445,6 +2602,9 @@ async def _create_terminal_unguarded(
     *,
     inject_memory_at_start: bool = False,
     memory_pack: Optional[dict[str, Any]] = None,
+    spawn_primitive: str = "unknown",
+    launched_from_terminal_id: Optional[str] = None,
+    lineage_run_id: Optional[str] = None,
     ephemeral_state: _EphemeralLaunchState,
 ) -> Terminal:
     """Create body; the caller compensates an unbound claim or a cancelled bind."""
@@ -3079,6 +3239,8 @@ async def _create_terminal_unguarded(
             sync_init_waiter = _SyncInitWaiter()
             _pending_sync_inits[terminal_id] = sync_init_waiter
         if source is agent_profiles.ProfileSource.EPHEMERAL:
+            from cli_agent_orchestrator.services.script_runner import script_step_of
+
             ephemeral_service.bind_ephemeral_agent(
                 agent_profile,
                 terminal_id,
@@ -3088,6 +3250,7 @@ async def _create_terminal_unguarded(
                 allowed_tools,
                 idempotency_key,
                 launched_provider=provider,
+                workflow_step=(script_step_of(env_vars) if env_vars is not None else None),
             )
             ephemeral_state.bound_terminal_id = terminal_id
 
@@ -3771,6 +3934,17 @@ async def _create_terminal_unguarded(
             f"Created terminal: {terminal_id} in session: {session_name} (new_session={new_session})"
             f"{' ephemeral=true' if terminal.ephemeral else ''}"
         )
+        # Data Foundation P0: the parent is resolved once, for both the
+        # terminal.created event and the spawn_edges row written below.
+        spawn_edge = _resolve_spawn_parent(
+            caller_id=caller_id,
+            delegating_terminal_id=delegating_terminal_id,
+            env_vars=env_vars,
+            launched_from_terminal_id=launched_from_terminal_id,
+            spawn_primitive=spawn_primitive,
+            caller_ceiling=caller_ceiling,
+            lineage_run_id=lineage_run_id,
+        )
         from cli_agent_orchestrator.services.event_store import emit
 
         if new_session:
@@ -3783,8 +3957,26 @@ async def _create_terminal_unguarded(
                 "provider": provider,
                 "agent_profile": terminal.agent_profile,
                 "caller_id": caller_id,
+                "parent": _terminal_parent_payload(spawn_edge),
             },
         )
+        from cli_agent_orchestrator.services import workflow_journal
+
+        workflow_run_id = (env_vars or {}).get("CAO_WORKFLOW_RUN_ID")
+        frozen_memory_only = False
+        if workflow_run_id:
+            try:
+                run_row = await asyncio.to_thread(workflow_journal.get_run, workflow_run_id)
+                if run_row is None:
+                    from cli_agent_orchestrator.services.workflow_service import run_registry
+
+                    frozen_memory_only = (
+                        getattr(run_registry.get(workflow_run_id), "tier", None) == "script"
+                    )
+                else:
+                    frozen_memory_only = run_row.tier == "script"
+            except Exception:  # noqa: BLE001
+                frozen_memory_only = True
         dispatch_plugin_event(
             registry,
             "post_create_terminal",
@@ -3793,6 +3985,7 @@ async def _create_terminal_unguarded(
                 terminal_id=terminal.id,
                 agent_name=terminal.agent_profile,
                 provider=provider,
+                frozen_memory_only=frozen_memory_only,
             ),
         )
 
@@ -3830,6 +4023,7 @@ async def _create_terminal_unguarded(
             provider_session_id=resume_session_id or fresh_claude_session_id,
             record_ids=launch_plan.record_ids if launch_plan is not None else (),
             caller_id=caller_id,
+            spawn_edge=spawn_edge,
         )
         # A teardown does not wait for a create: one that deleted the row
         # before the record existed (during init, or between the row commit
@@ -4856,6 +5050,181 @@ def attach_output_pipeline(
         raise
 
 
+class TerminalReattachError(Exception):
+    """An on-demand re-attach (#663) was refused; the message says why."""
+
+
+def _reattach_skip_reason(terminal_id: str, row: Dict[str, Any]) -> Optional[str]:
+    """Why a terminal row must not get its output pipeline re-attached, or None.
+
+    Shared by the startup pass and the on-demand re-attach so both apply the
+    same policy (#1438): deferred-init failures and their recovery, kept
+    children (#1225) and ephemeral residue (#1079) stay as they are.
+    """
+    if (
+        row.get("deferred_init_external_owner")
+        or row.get("deferred_init_runtime_reclaimed")
+        or get_deferred_init_failure(terminal_id, row.get("deferred_init_failure")) is not None
+    ):
+        return "it has a deferred-init failure or is owned by deferred-init recovery"
+    if row.get("kept_until") is not None:
+        return "it is a kept child retained for inspection"
+    if row.get("ephemeral") and not ephemeral_service.is_live_ephemeral_terminal(terminal_id):
+        return "it is ephemeral residue"
+    return None
+
+
+def _prime_status_from_pane(terminal_id: str, session_name: str, window_name: str) -> bool:
+    """Replay the live viewport into the output pipeline once (#663).
+
+    A re-attached pipe only carries output produced after it starts, and an
+    agent that is already idle produces none: its status would stay UNKNOWN
+    and its inbox (delivered only on IDLE/COMPLETED) would never drain. This
+    publishes the pane's current screen the same way the #388 watchdog replays
+    a re-armed pipe, so the StatusMonitor detects from what the pane shows.
+    Lines are joined with CRLF for the same pyte reason given there. A read
+    failure or an empty viewport publishes nothing.
+
+    Returns True when a snapshot was published.
+    """
+    try:
+        viewport = get_backend().get_history(session_name, window_name, visible_only=True)
+    except Exception as exc:  # noqa: BLE001 — priming is best-effort
+        logger.debug("Could not read viewport to prime %s: %s", terminal_id, exc)
+        return False
+    if not isinstance(viewport, str) or not viewport.strip():
+        return False
+
+    from cli_agent_orchestrator.services.event_bus import bus
+
+    # ``replay`` tells the StatusMonitor this is the current screen, not output
+    # of the last input, so a pending input is not credited with it.
+    bus.publish(
+        f"terminal.{terminal_id}.output",
+        {"data": viewport.replace("\n", "\r\n"), "replay": True},
+    )
+    return True
+
+
+def reattach_terminal(terminal_id: str, *, adopt: bool = False) -> Dict[str, Any]:
+    """Re-attach one live terminal's output pipeline on demand (#663).
+
+    The startup pass (``reattach_surviving_terminals``) only runs when the
+    server starts. An operator who recreated a terminal's tmux window while the
+    server keeps running (or whose window predates the identity stamp) needs
+    the same thing for one terminal: a fresh FIFO reader enrolled in the
+    liveness watchdog, ``pipe-pane`` stopped and restarted, and the status
+    primed from the live viewport so pending inbox messages can be delivered.
+
+    Identity is proven with ``cleanup_terminal_exact(close=False)``. A window
+    that sits at the row's session/window but carries no terminal id (an
+    operator-recreated window) is refused unless ``adopt=True``, which stamps
+    this terminal's id on it first; the backend refuses to adopt a window that
+    carries another id, or when another object already carries this one.
+
+    Raises:
+        ValueError: No terminal row has this id.
+        TerminalReattachError: The backend has no pipe-pane, the row is not
+            eligible, or the window cannot be proven to be this terminal's.
+    """
+    backend = get_backend()
+    if backend.supports_event_inbox():
+        raise TerminalReattachError(
+            "this backend delivers output through its own events; there is no pipe to re-attach"
+        )
+
+    row = next((r for r in list_all_terminals() if r.get("id") == terminal_id), None)
+    if row is None:
+        raise ValueError(f"Terminal '{terminal_id}' not found")
+    session_name = str(row.get("tmux_session") or "")
+    window_name = str(row.get("tmux_window") or "")
+    if not session_name or not window_name:
+        raise TerminalReattachError(f"terminal {terminal_id} has no tmux session/window recorded")
+    reason = _reattach_skip_reason(terminal_id, row)
+    if reason is not None:
+        raise TerminalReattachError(f"refusing to re-attach {terminal_id}: {reason}")
+
+    adopted = False
+    with session_lifecycle_lock(session_name):
+        exact = backend.cleanup_terminal_exact(terminal_id, session_name, window_name, close=False)
+        if exact.outcome == TerminalCleanupOutcome.ABSENT:
+            raise TerminalReattachError(
+                f"terminal {terminal_id} has no live window: {exact.detail}"
+            )
+        if exact.outcome != TerminalCleanupOutcome.STILL_PRESENT:
+            if not adopt:
+                raise TerminalReattachError(
+                    f"cannot prove window {session_name}:{window_name} belongs to "
+                    f"{terminal_id} ({exact.detail}); pass adopt=true to stamp it"
+                )
+            try:
+                backend.adopt_terminal_window(terminal_id, session_name, window_name)
+            except (ValueError, RuntimeError) as exc:
+                # RuntimeError covers NotImplementedError (a backend without
+                # adoption) and TmuxLookupError (a listing that could not be
+                # read): both are refusals, not an unknown terminal or a 500.
+                raise TerminalReattachError(f"cannot adopt window for {terminal_id}: {exc}")
+            exact = backend.cleanup_terminal_exact(
+                terminal_id, session_name, window_name, close=False
+            )
+            if exact.outcome != TerminalCleanupOutcome.STILL_PRESENT:
+                raise TerminalReattachError(
+                    f"adopted window for {terminal_id} still fails the identity check: "
+                    f"{exact.detail}"
+                )
+            adopted = True
+
+        # The identity scan accepts the id on a window of any name, but the
+        # attach below addresses the pane by the row's window name. Prove that
+        # name still resolves BEFORE tearing anything down, so a renamed window
+        # is refused with the terminal's reader and status left intact.
+        try:
+            backend.get_history(session_name, window_name, visible_only=True)
+        except (ValueError, RuntimeError) as exc:
+            raise TerminalReattachError(
+                f"window {session_name}:{window_name} of {terminal_id} cannot be "
+                f"addressed by name: {exc}"
+            )
+
+        # Replace whatever this process holds for the terminal: a reader left
+        # from the window the operator replaced would make the attach below a
+        # no-op, and its status buffer describes a screen that no longer exists.
+        if fifo_manager.stop_reader(terminal_id) is False:
+            raise TerminalReattachError(
+                f"the previous FIFO reader for {terminal_id} did not stop; retry"
+            )
+        status_monitor.reset_buffer(terminal_id, keep_turn_tracking=True)
+        try:
+            attach_output_pipeline(terminal_id, session_name, window_name, replace_existing=True)
+        except (ValueError, RuntimeError) as exc:
+            # The window vanished (or tmux could not be read) between the
+            # checks above and the attach: a conflict, not an unknown terminal.
+            # The reader is already stopped here: the caller has to retry.
+            raise TerminalReattachError(
+                f"re-attach of {terminal_id} failed after its reader was stopped; " f"retry: {exc}"
+            )
+
+    status_monitor.seed_from_viewport(terminal_id, session_name, window_name)
+    # The replay is flagged as such: an input still pending (including one that
+    # went to the dead window) is not credited with the current screen.
+    primed = _prime_status_from_pane(terminal_id, session_name, window_name)
+    logger.info(
+        "Re-attached output pipeline for terminal %s (%s:%s, adopted=%s, primed=%s)",
+        terminal_id,
+        session_name,
+        window_name,
+        adopted,
+        primed,
+    )
+    return {
+        "terminal_id": terminal_id,
+        "session_name": session_name,
+        "window_name": window_name,
+        "adopted": adopted,
+        "primed": primed,
+    }
+
+
 def reattach_surviving_terminals() -> int:
     """Re-attach FIFO readers and pipe-pane for terminals that outlived a server restart (#1438).
 
@@ -4867,7 +5236,9 @@ def reattach_surviving_terminals() -> int:
 
     For each re-attached terminal, seeds ``WAITING_USER_ANSWER`` from the live
     viewport when a blocking dialog is already open (it produces no new output
-    until answered), leaving all other statuses ``UNKNOWN`` for the stream.
+    until answered), then replays the viewport once through the output
+    pipeline (#663) so an agent that sits idle still reaches IDLE/COMPLETED and
+    its pending inbox messages are delivered.
     """
     try:
         backend = get_backend()
@@ -4894,15 +5265,7 @@ def reattach_surviving_terminals() -> int:
         sess = str(session_name)
         win = str(window_name)
         try:
-            if (
-                row.get("deferred_init_external_owner")
-                or row.get("deferred_init_runtime_reclaimed")
-                or get_deferred_init_failure(tid, row.get("deferred_init_failure")) is not None
-            ):
-                continue
-            if row.get("kept_until") is not None:
-                continue
-            if row.get("ephemeral") and not ephemeral_service.is_live_ephemeral_terminal(tid):
+            if _reattach_skip_reason(tid, row) is not None:
                 continue
 
             exact = backend.cleanup_terminal_exact(tid, sess, win, close=False)
@@ -4912,6 +5275,7 @@ def reattach_surviving_terminals() -> int:
             attach_output_pipeline(tid, sess, win, replace_existing=True)
             reattached += 1
             status_monitor.seed_from_viewport(tid, sess, win)
+            _prime_status_from_pane(tid, sess, win)
         except Exception as exc:  # noqa: BLE001 — one terminal must not stop the rest
             logger.warning(
                 "Failed to re-attach surviving terminal %s (%s:%s): %s",

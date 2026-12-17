@@ -166,6 +166,9 @@ class TmuxBackend(TerminalBackend):
             terminal_id, session_name, window_name, close=close
         )
 
+    def adopt_terminal_window(self, terminal_id: str, session_name: str, window_name: str) -> None:
+        self._client.adopt_terminal_window(terminal_id, session_name, window_name)
+
     # --- Input ---
 
     def send_keys(

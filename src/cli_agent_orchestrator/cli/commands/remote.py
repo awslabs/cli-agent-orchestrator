@@ -1,25 +1,34 @@
-"""Experimental, read-only Remote CAO prerequisites."""
+"""Experimental Remote CAO registration, checks and consent-gated connect."""
 
 from __future__ import annotations
 
 import json
+from pathlib import Path
 
 import click
 
 from cli_agent_orchestrator.services.remote.checks import check_box, check_json
+from cli_agent_orchestrator.services.remote.connect import (
+    ConnectError,
+    connect,
+    has_ssh_artifacts,
+    remove_ssh_artifacts,
+)
 from cli_agent_orchestrator.services.remote.registry import (
     RemoteBox,
     RemoteConfigError,
+    invalid_box_names,
     list_boxes,
     load,
     remove,
     save,
 )
+from cli_agent_orchestrator.services.remote.runner import Runner
 
 
 @click.group()
 def remote() -> None:
-    """Register and check experimental Remote CAO boxes."""
+    """Register, check and connect to experimental Remote CAO boxes."""
 
 
 @remote.command("add")
@@ -43,23 +52,62 @@ def add(box: str, instance_id: str, region: str, profile: str, mode: str, user: 
 def list_cmd() -> None:
     """List locally registered Remote CAO boxes."""
     boxes = list_boxes()
-    if not boxes:
+    invalid = invalid_box_names()
+    if not boxes and not invalid:
         click.echo("No remote boxes registered.")
         return
     for box in boxes:
         click.echo(
             f"{box.name}\t{box.instance_id}\t{box.region}\t{box.aws_profile}\t{box.mode}\t{box.user}"
         )
+    for name in invalid:
+        click.echo(f"{name}\tinvalid")
+        click.echo(
+            f"Warning: remote box '{name}' has invalid configuration; "
+            f"fix its registration or run 'cao remote remove {name}'.",
+            err=True,
+        )
 
 
 @remote.command("remove")
 @click.argument("box")
-def remove_cmd(box: str) -> None:
+@click.option("--yes", is_flag=True, help="Approve SSH artifact cleanup without prompting.")
+def remove_cmd(box: str, yes: bool) -> None:
     """Remove a local Remote CAO box registration."""
     try:
-        remove(box)
+        try:
+            remote_box = load(box)
+        except RemoteConfigError:
+            remove(box)
+            click.echo(
+                f"Warning: could not clean managed SSH artifacts for cao-{box}; "
+                f"inspect ~/.ssh/config and ~/.ssh/cao_known_hosts manually.",
+                err=True,
+            )
+            click.echo(f"Removed remote box '{box}'.")
+            return
+        home = Path.home()
+        try:
+            artifacts_present = has_ssh_artifacts(remote_box, home)
+        except OSError:
+            click.echo(
+                f"SSH config could not be checked; inspect {home / '.ssh' / 'config'} "
+                f"and CAO SSH artifacts for cao-{remote_box.name} manually.",
+                err=True,
+            )
+            artifacts_present = False
+        if artifacts_present:
+            action = f"Remove managed SSH entries for cao-{remote_box.name}"
+            click.echo(action)
+            if not (yes or click.confirm(f"{action}?", default=False)):
+                raise click.exceptions.Exit(1)
+            remove_ssh_artifacts(remote_box, home)
+        remove(remote_box.name)
     except RemoteConfigError as exc:
         raise click.UsageError(str(exc)) from exc
+    except (ConnectError, OSError, UnicodeError) as exc:
+        click.echo(str(exc), err=True)
+        raise click.exceptions.Exit(1) from exc
     click.echo(f"Removed remote box '{box}'.")
 
 
@@ -79,3 +127,30 @@ def check_cmd(box: str, as_json: bool) -> None:
             click.echo(result.rendered())
     if any(result.status == "FIX" for result in checks):
         raise click.exceptions.Exit(1)
+
+
+@remote.command("connect")
+@click.argument("box")
+@click.option("--no-attach", is_flag=True, help="Print connection instructions without attaching.")
+@click.option("--yes", is_flag=True, help="Approve each setup action without prompting.")
+@click.option("--rekey", is_flag=True, help="Replace a changed pinned host key after confirmation.")
+def connect_cmd(box: str, no_attach: bool, yes: bool, rekey: bool) -> None:
+    """Set up an experimental Remote CAO connection after confirmation."""
+    try:
+        remote_box = load(box)
+        status = connect(
+            remote_box,
+            runner=Runner(),
+            home=Path.home(),
+            ask=lambda action: yes or click.confirm(f"{action}?", default=False),
+            tell=click.echo,
+            no_attach=no_attach,
+            rekey=rekey,
+        )
+        if status:
+            raise click.exceptions.Exit(status)
+    except RemoteConfigError as exc:
+        raise click.UsageError(str(exc)) from exc
+    except (ConnectError, OSError, UnicodeError) as exc:
+        click.echo(str(exc), err=True)
+        raise click.exceptions.Exit(1) from exc

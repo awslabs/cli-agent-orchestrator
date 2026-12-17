@@ -83,7 +83,9 @@ def _post(path: str, body: dict[str, Any]) -> dict[str, Any]:
                                 for item in partial["superseded"]
                             ]
                         raise partial_error
-        if path == "/internal/memory/related" and error.get("error_kind") in {
+        if path in {"/internal/memory/related", "/internal/memory/map"} and error.get(
+            "error_kind"
+        ) in {
             "not_found",
             "ambiguous_scope",
             "invalid_argument",
@@ -217,6 +219,35 @@ async def related_memory(
     return await asyncio.to_thread(_post, "/internal/memory/related", body)
 
 
+async def map_memory_entities(
+    *,
+    scope: Optional[str],
+    entity_id: Optional[str],
+    kind: Optional[str],
+    limit: int,
+    terminal_context: Optional[dict[str, Any]],
+) -> dict[str, Any]:
+    if not remote_memory_url():
+        return await MemoryService().entity_map(
+            scope=scope,
+            entity_id=entity_id,
+            kind=kind,
+            limit=limit,
+            terminal_context=terminal_context,
+        )
+    return await asyncio.to_thread(
+        _post,
+        "/internal/memory/map",
+        {
+            "scope": scope,
+            "entity_id": entity_id,
+            "kind": kind,
+            "limit": limit,
+            "terminal_context": terminal_context,
+        },
+    )
+
+
 async def restore_memory(
     *,
     key: str,
@@ -285,4 +316,21 @@ def memory_context_for_terminal(terminal_id: str, task_description: str = "") ->
     if v2:
         request.update({"mode": "v2", "task_description": task_description[:1000]})
     payload = _post("/internal/memory/context", request)
+    return str(payload.get("context", ""))
+
+
+def memory_context_for_run(root: str) -> str:
+    from cli_agent_orchestrator.services.settings_service import is_memory_enabled
+
+    if not is_memory_enabled():
+        return ""
+    context = {"cwd": root}
+    if not remote_memory_url():
+        return MemoryService().get_memory_context(
+            context, include_session_scope=False, include_agent_scope=False
+        )
+    payload = _post(
+        "/internal/memory/context",
+        {"terminal_context": context, "include_session_scope": False},
+    )
     return str(payload.get("context", ""))
