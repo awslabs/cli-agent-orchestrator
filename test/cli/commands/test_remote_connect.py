@@ -203,6 +203,44 @@ def test_global_options_cannot_override_managed_trust(box, tmp_path):
         )
 
 
+@pytest.mark.parametrize("separator", ["\x0c", "\r", "\u2028"])
+def test_config_markers_do_not_start_after_non_lf_line_breaks(box, tmp_path, separator):
+    config = tmp_path / ".ssh" / "config"
+    config.parent.mkdir()
+    original = (
+        f"# note{separator}# >>> cao remote: cao-box-1 (managed by CAO; edits are replaced) >>>\n"
+        "Host personal\n  User me\n"
+    )
+    config.write_bytes(original.encode("utf-8"))
+    assert update_ssh_config(box, tmp_path)
+    content = config.read_bytes().decode("utf-8")
+    assert f"# note{separator}# >>> cao remote:" in content
+    assert content.endswith("Host personal\n  User me\n")
+
+
+@pytest.mark.parametrize("separator", ["\x0c", "\r", "\u2028"])
+def test_config_markers_inside_managed_region_ignore_non_lf_line_breaks(
+    box, tmp_path, separator
+):
+    ssh = tmp_path / ".ssh"
+    ssh.mkdir()
+    config = ssh / "config"
+    update_ssh_config(box, tmp_path)
+    managed = config.read_bytes().decode("utf-8")
+    end_marker = "# <<< cao remote: cao-box-1 "
+    index = managed.index(end_marker)
+    fake = (
+        f"# note{separator}# >>> cao remote: cao-box-1 (managed by CAO; edits are replaced) >>>\n"
+    )
+    injected = managed[:index] + fake + managed[index:]
+    config.write_bytes(injected.encode("utf-8"))
+    assert update_ssh_config(box, tmp_path)
+    assert "note" not in config.read_bytes().decode("utf-8")
+    config.write_bytes(injected.encode("utf-8"))
+    assert remove_ssh_artifacts(box, tmp_path)
+    assert config.read_bytes() == b""
+
+
 def test_dashboard_forward_is_loopback_even_with_global_gatewayports(box, tmp_path, monkeypatch):
     if not shutil.which("ssh"):
         pytest.skip("OpenSSH is required")

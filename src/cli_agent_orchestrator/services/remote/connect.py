@@ -97,8 +97,13 @@ def _managed_blocks(box: RemoteBox, newline: str) -> str:
     return newline.join(chunks)
 
 
+def _lf_lines(content: str) -> list[str]:
+    """Split on LF only, as OpenSSH does, keeping each line's LF."""
+    return re.findall(r"[^\n]*\n|[^\n]+\Z", content)
+
+
 def _managed_spans(content: str, hosts: tuple[str, ...]) -> list[tuple[int, int]]:
-    lines = content.splitlines(keepends=True)
+    lines = _lf_lines(content)
     starts = {MARKER.format(host=host): host for host in hosts}
     ends = {END_MARKER.format(host=host): host for host in hosts}
     spans: list[tuple[int, int]] = []
@@ -127,7 +132,7 @@ def _managed_spans(content: str, hosts: tuple[str, ...]) -> list[tuple[int, int]
 
 
 def _without_spans(content: str, spans: list[tuple[int, int]]) -> str:
-    lines = content.splitlines(keepends=True)
+    lines = _lf_lines(content)
     for start, end in sorted(spans, reverse=True):
         del lines[start:end]
     return "".join(lines)
@@ -314,7 +319,7 @@ def _pin_line(host: str, line: str) -> bool:
 
 
 def _pin_lines(content: str) -> list[str]:
-    return re.findall(r"[^\n]*\n|[^\n]+\Z", content)
+    return _lf_lines(content)
 
 
 def _existing_user(box: RemoteBox, runner: Runner, home: Path) -> str | None:
