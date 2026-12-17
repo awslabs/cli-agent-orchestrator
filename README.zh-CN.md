@@ -19,6 +19,8 @@
 
 **CLI Agent Orchestrator (CAO)** 是一个开源的多 Agent 编排框架，面向 Claude Code、Kiro CLI、Codex CLI、Antigravity CLI、Hermes Agent、Kimi CLI、Qwen Code、MiniMax Code、GitHub Copilot CLI、OpenCode、Oh My Pi、Cursor CLI 和 Grok Build CLI 等 AI 编程 CLI。CAO 会把每个 Agent 运行在隔离的 tmux 会话中，并通过 Model Context Protocol (MCP) 以 supervisor-worker 模式协调它们。一个 supervisor Agent 可以并行、串行，或以 swarm 方式把任务分派给多个专长不同的 Agent。
 
+想为项目做贡献？请先阅读[贡献者快速入门](https://github.com/awslabs/cli-agent-orchestrator/blob/main/CONTRIBUTING.md#quick-start-for-new-contributors)。
+
 📚 **[文档站点](https://awslabs.github.io/cli-agent-orchestrator/)** —— 指南、参考文档，以及两门交互式课程（英文）。
 
 ## CAO 是什么？
@@ -234,7 +236,7 @@ hot-reload 开发模式、通过 SSH 远程访问，以及从源码重新构建�
 
 除浏览器 dashboard 外，CAO 也可以通过 [MCP Apps](https://modelcontextprotocol.io/extensions/apps/overview) 扩展（SEP-1865），把 fleet UI 渲染到支持 MCP App 的 host 内部，例如 Claude / Claude Desktop、ChatGPT、VS Code GitHub Copilot、Microsoft 365 Copilot、Goose、Postman、MCPJam、Archestra.AI。客户端支持情况见 [client matrix](https://modelcontextprotocol.io/extensions/client-matrix)。这样你可以在不离开聊天 host 的情况下观察并控制 Agent。
 
-该能力包含三个单文件视图（`ui://cao/dashboard`、`ui://cao/agent`、`ui://cao/event-stream`）和一个无需构建的 topology widget，后端由进程内 event ring buffer 和单一审计过的 `submit_command` mutation 路径支撑。
+该能力包含四个单文件视图（`ui://cao/dashboard`、`ui://cao/agent`、`ui://cao/event-stream`、`ui://cao/graph`）和一个无需构建的 topology widget，后端由进程内 event ring buffer 和单一审计过的 `submit_command` mutation 路径支撑。
 
 ![CAO MCP Apps — fleet dashboard rendered in an MCP App host](docs/media/mcp-apps-dashboard.png)
 
@@ -245,8 +247,9 @@ hot-reload 开发模式、通过 SSH 远程访问，以及从源码重新构建�
 ```bash
 export CAO_MCP_APPS_ENABLED=true
 cao-server        # REST + SSE /events on :9889
-cao-mcp-server    # 为你的 host 注册 MCP App tools/resources
 ```
+
+保持这个终端运行。按[宿主配置示例](docs/mcp-apps.md#connect-an-mcp-host)让宿主通过 stdio 启动 `cao-mcp-server`，并在该进程的环境中也设置 `CAO_MCP_APPS_ENABLED=true`。桌面宿主未必会继承终端里的环境变量。
 
 这一部分新增了 `src/cli_agent_orchestrator/ext_apps/`（resources + topology widget）、`cao_mcp_apps/`（JIT-free React views）和 `src/cli_agent_orchestrator/plugins/builtin/mcp_apps.py`（plugin）。相关文档见 [docs/mcp-apps.md](docs/mcp-apps.md)，示例见 [examples/ui/mcp-apps/](examples/ui/mcp-apps/)，operator playbook 见 [skills/cao-mcp-apps](skills/cao-mcp-apps/SKILL.md)。如果配置了 IdP，可选且默认关闭的 OAuth 2.1 scopes（`cao:read` / `cao:write` / `cao:admin`）会保护 mutation 操作。
 
@@ -448,6 +451,11 @@ Plugins 是 observer-only 的 Python 扩展，会在 `cao-server` 内部响应 s
 - [Showcases](examples/showcases/README.md)：AI-DLC portfolio、机器人工厂、PR health 和 super agent。
 
 ## 贡献
+
+- [贡献者快速入门](https://github.com/awslabs/cli-agent-orchestrator/blob/main/CONTRIBUTING.md#quick-start-for-new-contributors)
+- [适合新手的议题](https://github.com/awslabs/cli-agent-orchestrator/issues?q=is%3Aissue%20is%3Aopen%20label%3A%22good%20first%20issue%22)
+- [讨论区](https://github.com/awslabs/cli-agent-orchestrator/discussions)
+- [选择问题报告或功能建议模板](https://github.com/awslabs/cli-agent-orchestrator/issues/new/choose)
 
 贡献指南请参考 [CONTRIBUTING.md](CONTRIBUTING.md)。
 

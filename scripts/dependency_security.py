@@ -24,6 +24,8 @@ CLI
 * ``--ignore-file``  default ``<repo>/.github/dependency-security/trivyignore.yaml``; a missing
   file means no entries. Only this script reads it: Trivy runs with its ignore file disabled
   (``--ignorefile /dev/null``) and the file's name is not one Trivy auto-loads.
+  The gate also validates stage B suppressions in ``tui/deny.toml``; annotations
+  use comments for their added date.
 * ``--shipped-set``  read this ``shipped-set.json`` instead of running the producers
   (tests and local proof). It is validated exactly like producer output.
 * ``--today``        override the date used for expiry (tests only).
@@ -44,6 +46,9 @@ that ships code; ``examples/**`` lockfiles are deliberately absent)::
        "web/package-lock.json":      {"producer": "bundled-packages.json", "packages": [...]},
        "cao_mcp_apps/package-lock.json": {"producer": "bundled-packages.json", "packages": [...]},
        "docusaurus/package-lock.json":   {"producer": "bundled-packages.json", "packages": [...]},
+       "apps/cao-shelf/kiro-crew/ui/package-lock.json": {"producer": "bundled-packages.json", ...},
+       "apps/cao-shelf/hermes/tests/page/package-lock.json":
+                                     {"producer": "plugin.js runtime imports", ...},
        "tui/Cargo.lock":             {"producer": "cargo tree -e normal", "packages": [...]}
      }}
 
@@ -114,7 +119,8 @@ policy.json (checked in; schema 1)::
 
 * ``expected_outputs`` lists every build that must have recorded
   ``<project>/.shipped/bundled-packages.<config>.json``: web, the 4 MCP App views, docusaurus
-  ``client`` and ``server``. A missing or empty record is exit 2 (``verify_build_outputs``).
+  ``client`` and ``server``, and the CAO Shelf page for Kiro Crew (``kiro-crew-page``). A
+  missing or empty record is exit 2 (``verify_build_outputs``).
 * Records now also carry ``"output_dir"`` (repo-relative posix path or null) and ``"outputs"``
   (file names relative to it). ``verify_build_outputs`` also walks each ``output_dir`` that
   appears in the policy: every ``.js``, ``.mjs``, ``.css`` and ``.html`` file must be in the
@@ -165,6 +171,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import tomllib
 from collections import deque
 from datetime import date, datetime, timezone
 from pathlib import Path
@@ -436,6 +443,7 @@ def scan(
     hashes = {}
     today = today or datetime.now(timezone.utc).date()
     try:
+        check_stage_b_ignores(root, today, base_rev)
         inputs = tracked_inputs(root)
         expected = {
             path.as_posix(): LOCKFILES[path.name] for path in inputs if path.name in LOCKFILES
@@ -952,8 +960,35 @@ def load_bundled_packages(project_dir: Path) -> set[tuple[str, str]]:
         pairs = _pairs(document.get("packages"), file.name)
         if not pairs:
             raise ShippedSetError(f"{file.name}: bundled no packages (empty shipped set)")
-        union |= pairs
+        union |= pairs | _external_closure(project_dir, document, pairs, file.name)
     return union
+
+
+def _external_closure(
+    project_dir: Path, document: dict, pairs: set[tuple[str, str]], name: str
+) -> set[tuple[str, str]]:
+    """The locked runtime dependencies of a record's ``externals``.
+
+    A bundled package's own dependencies are in the bundle (and so in the record) when they are
+    used; an external is loaded at runtime with whatever it needs, which the bundle does not
+    show. Each external must also be in ``packages``, and is resolved in the project's lockfile.
+    """
+    externals = document.get("externals")
+    if externals is None or externals == []:
+        return set()
+    listed = _pairs(externals, name)
+    if not listed <= pairs:
+        raise ShippedSetError(f"{name}: an external is not in its own packages list")
+    lockfile = project_dir / "package-lock.json"
+    label = f"{document.get('project') or project_dir.name}/package-lock.json"
+    try:
+        packages = json.loads(lockfile.read_text(encoding="utf-8"))["packages"]
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        raise ShippedSetError(f"{label}: unreadable: {exc}") from exc
+    closure: set[tuple[str, str]] = set()
+    for external, _version in sorted(listed):
+        closure |= _npm_runtime_closure(packages, f"node_modules/{external}", label)
+    return closure
 
 
 def _check_view_coverage(project_dir: Path) -> None:
@@ -1043,6 +1078,159 @@ def shipped_cargo_set(root: Path) -> set[tuple[str, str]]:
     return pairs
 
 
+HERMES_PAGE_LOCKFILE = "apps/cao-shelf/hermes/tests/page/package-lock.json"
+HERMES_PAGE_FILE = "apps/cao-shelf/hermes/desktop/plugin.js"
+#: Supplied by the Hermes desktop app at runtime and not installed by the page's tests.
+HERMES_HOST_PROVIDED = ("@hermes/plugin-sdk",)
+#: One whole import statement alone on its line: ``import 'x'``, ``import <bindings> from 'x'``
+#: or ``export <names> from 'x'``. Anything sharing the line makes it not match.
+_IMPORT_LINE = re.compile(
+    r"""^[ \t]*(?:import[ \t]*(['"])([^'"\n]+)\1"""
+    r"""|(?:import|export)[ \t]+[\w$*{}, \t]+?[ \t]+from[ \t]*(['"])([^'"\n]+)\3)[ \t]*;?[ \t]*$""",
+    re.MULTILINE,
+)
+#: What is left of the source once every accepted line is removed must have none of these. Only
+#: ``import``, ``export ... from`` and ``require`` load a module, and a JavaScript keyword cannot
+#: be spelled with escapes, so the rule is on the keywords: any ``import`` or ``require`` left
+#: fails, and so does any ``export`` that is not directly a declaration. A comment anywhere in or
+#: around a re-export (``export/*c*/ * from/*c*/ 'x'``) therefore fails the gate.
+_MODULE_TOKEN = re.compile(
+    r"""\bimport\b|\brequire\b"""
+    r"""|\bexport\b(?!\s+(?:default|const|let|var|function|class|async)\b)"""
+)
+
+
+def _hermes_page_specifiers(source: str) -> list[str]:
+    """Every module specifier of ``plugin.js``, or ShippedSetError when one cannot be read.
+
+    Fail closed instead of parsing JavaScript: each import must be one whole statement on its own
+    line. Two statements on a line, a multi-line import, ``import()``, ``require`` or the word
+    ``import`` anywhere else (a string, a comment) all leave a token behind and are refused.
+    """
+    specifiers = [m.group(2) or m.group(4) for m in _IMPORT_LINE.finditer(source)]
+    rest = _IMPORT_LINE.sub("", source)
+    leftover = _MODULE_TOKEN.search(rest)
+    if leftover:
+        line = rest.count("\n", 0, leftover.start()) + 1
+        raise ShippedSetError(
+            f"{HERMES_PAGE_FILE}: an import, export-from or require (near {leftover.group()!r}, "
+            f"line {line} of the source without its import lines) is not one whole static "
+            "statement on its own line, so the gate cannot attribute it; write one import per line"
+        )
+    return specifiers
+
+
+def _locked_entry(
+    packages: dict, key: str, label: str = HERMES_PAGE_LOCKFILE
+) -> tuple[str, dict] | None:
+    """``(path, entry)`` installed at ``key``; an npm ``link`` is followed to its target, whose
+    path is returned (its dependencies resolve from there). None if nothing is installed."""
+    path, seen = key, {key}
+    entry = packages.get(path)
+    while isinstance(entry, dict) and entry.get("link"):
+        target = entry.get("resolved")
+        if not isinstance(target, str) or target in seen:
+            raise ShippedSetError(f"{label}: {key}: a link with no target")
+        seen.add(target)
+        path, entry = target, packages.get(target)
+    return (path, entry) if isinstance(entry, dict) and entry.get("version") else None
+
+
+def _node_lookup(
+    packages: dict, real_path: str, dep: str, label: str = HERMES_PAGE_LOCKFILE
+) -> str | None:
+    """The lockfile key Node loads ``dep`` from, for a package whose real folder is
+    ``real_path``: ``<dir>/node_modules/<dep>`` for each ancestor ``<dir>`` (not itself a
+    ``node_modules`` folder), from the package's own folder up to the root."""
+    parts = real_path.split("/")
+    for i in range(len(parts), -1, -1):
+        if i and parts[i - 1] == "node_modules":
+            continue
+        prefix = "/".join(parts[:i])
+        candidate = f"{prefix}/node_modules/{dep}" if prefix else f"node_modules/{dep}"
+        if _locked_entry(packages, candidate, label) is not None:
+            return candidate
+    return None
+
+
+def _npm_runtime_closure(
+    packages: dict, start: str, label: str = HERMES_PAGE_LOCKFILE
+) -> set[tuple[str, str]]:
+    """Every package ``start`` loads at runtime, as ``(name, version)``, from a v2/v3 lockfile.
+
+    Each dependency resolves the way Node does, from the package's real folder (a linked
+    package's target, not the link) up to the root (``_node_lookup``). ``dependencies`` must be
+    installed (else the lockfile is not what was tested, and the set is refused); an optional or
+    peer dependency counts when it is installed. A package is recorded under the folder name it
+    was loaded by and its lockfile ``name``, so an npm alias (the folder ``helper`` holding
+    ``@scope/real-helper``) is recorded under both, because Trivy reports the real one.
+    """
+    shipped: set[tuple[str, str]] = set()
+    todo, done = [start], set()
+    while todo:
+        key = todo.pop()
+        found = _locked_entry(packages, key, label)
+        if found is None:
+            raise ShippedSetError(f"{label}: {key} is not installed")
+        real_path, entry = found
+        folder = key.rsplit("node_modules/", 1)[1]
+        shipped.add((folder, entry["version"]))
+        real = entry.get("name")
+        if isinstance(real, str) and real:
+            shipped.add((real, entry["version"]))
+        if real_path in done:
+            continue
+        done.add(real_path)
+        required = set(entry.get("dependencies") or {})
+        optional = set(entry.get("optionalDependencies") or {}) | set(
+            entry.get("peerDependencies") or {}
+        )
+        for dep in sorted(required | optional):
+            where = _node_lookup(packages, real_path, dep, label)
+            if where is not None:
+                todo.append(where)
+            elif dep in required and dep not in optional:
+                raise ShippedSetError(f"{label}: {key} needs {dep}, which is not installed")
+    return shipped
+
+
+def shipped_hermes_page_set(root: Path) -> set[tuple[str, str]]:
+    """The packages the Hermes plugin page loads at runtime, at this lockfile's versions.
+
+    ``plugin.js`` is shipped as written (no build), so what it ships is what it imports: every
+    static ``import``/``export ... from`` specifier. The versions are this lockfile's (the
+    page's tests run against them; Hermes supplies the real modules, so this is conservative),
+    and each imported package brings its locked runtime closure (``_npm_runtime_closure``).
+    An import the gate cannot read whole (``_hermes_page_specifiers``) or a relative import
+    cannot be attributed and is refused, and so is a bare import this lockfile does not install
+    unless the host supplies it.
+    """
+    source = (root / HERMES_PAGE_FILE).read_text(encoding="utf-8")
+    specifiers = _hermes_page_specifiers(source)
+    try:
+        packages = json.loads((root / HERMES_PAGE_LOCKFILE).read_text(encoding="utf-8"))["packages"]
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        raise ShippedSetError(f"{HERMES_PAGE_LOCKFILE}: unreadable: {exc}") from exc
+    shipped: set[tuple[str, str]] = set()
+    for specifier in specifiers:
+        if specifier.startswith((".", "/")) or ":" in specifier:
+            raise ShippedSetError(f"{HERMES_PAGE_FILE}: imports {specifier!r}, not a package")
+        parts = specifier.split("/")
+        name = "/".join(parts[:2]) if specifier.startswith("@") else parts[0]
+        if _locked_entry(packages, f"node_modules/{name}") is not None:
+            # the dev flag says nothing about what ships: the import and all it needs at runtime
+            shipped |= _npm_runtime_closure(packages, f"node_modules/{name}")
+        elif name not in HERMES_HOST_PROVIDED:
+            raise ShippedSetError(
+                f"{HERMES_PAGE_FILE}: imports {name}, which {HERMES_PAGE_LOCKFILE} does not install"
+            )
+    if not shipped:
+        raise ShippedSetError(
+            f"{HERMES_PAGE_FILE}: no import resolved to a package (empty shipped set)"
+        )
+    return shipped
+
+
 def _producers(root: Path, policy: dict | None = None) -> dict[str, tuple[str, object]]:
     def bundled(project: str):
         def produce() -> set[tuple[str, str]]:
@@ -1061,6 +1249,11 @@ def _producers(root: Path, policy: dict | None = None) -> dict[str, tuple[str, o
         "web/package-lock.json": ("bundled-packages.json", bundled("web")),
         "cao_mcp_apps/package-lock.json": ("bundled-packages.json", bundled("cao_mcp_apps")),
         "docusaurus/package-lock.json": ("bundled-packages.json", docusaurus),
+        "apps/cao-shelf/kiro-crew/ui/package-lock.json": (
+            "bundled-packages.json",
+            bundled("apps/cao-shelf/kiro-crew/ui"),
+        ),
+        HERMES_PAGE_LOCKFILE: ("plugin.js runtime imports", lambda: shipped_hermes_page_set(root)),
         PR_REVIEW_TOOL_LOCKFILE: (
             "package-lock.json non-dev packages",
             lambda: npm_runtime_packages(root, PR_REVIEW_TOOL_LOCKFILE),
@@ -1177,6 +1370,103 @@ def _as_date(value: object, field: str, position: str) -> date:
     raise IgnoreFileError(f"{position}: {field} must be an ISO date (YYYY-MM-DD)")
 
 
+def _check_ignore_dates(
+    added: object, expiry: object, today: date, position: str
+) -> tuple[date, date]:
+    added_date = _as_date(added, "added", position)
+    expiry_date = _as_date(expiry, "expired_at", position)
+    if added_date > today:
+        raise IgnoreFileError(
+            f"{position}: added {added_date.isoformat()} is in the future; an entry cannot be "
+            "back-dated to stretch the 14-day limit"
+        )
+    if expiry_date <= added_date:
+        raise IgnoreFileError(f"{position}: expired_at must be after added")
+    if (expiry_date - added_date).days > IGNORE_MAX_DAYS:
+        raise IgnoreFileError(
+            f"{position}: expired_at is {(expiry_date - added_date).days} days after added; "
+            f"the limit is {IGNORE_MAX_DAYS} (expired_at {expiry_date.isoformat()})"
+        )
+    if (expiry_date - today).days > IGNORE_MAX_DAYS:
+        raise IgnoreFileError(
+            f"{position}: expired_at is {(expiry_date - today).days} days from today; "
+            f"the limit is {IGNORE_MAX_DAYS} (expired_at {expiry_date.isoformat()})"
+        )
+    return added_date, expiry_date
+
+
+def _check_stage_b_history(
+    root: Path,
+    path: Path,
+    base_rev: str | None,
+    today: date,
+    entries: list[tuple[str, date]],
+) -> None:
+    git_dates = entry_added_dates(
+        root, path, base_rev, [entry_id for entry_id, _ in entries], today
+    )
+    for entry_id, expires in entries:
+        if entry_id not in git_dates:
+            raise IgnoreFileError(f"{entry_id}: missing history date")
+        added = min(git_dates[entry_id], today)
+        if expires > today and (expires - added).days > IGNORE_MAX_DAYS:
+            raise IgnoreFileError(
+                f"{entry_id}: expired_at is more than {IGNORE_MAX_DAYS} days after "
+                f"the entry was first added to the base ({added.isoformat()})"
+            )
+
+
+def check_stage_b_ignores(root: Path, today: date, base_rev: str | None = None) -> None:
+    """Validate stage B annotations without adding keys unsupported by cargo-deny."""
+    deny_path = root / "tui" / "deny.toml"
+    if deny_path.is_file():
+        try:
+            text = deny_path.read_text(encoding="utf-8")
+            configured = tomllib.loads(text).get("advisories", {}).get("ignore", [])
+        except (OSError, UnicodeError, ValueError) as exc:
+            raise IgnoreFileError(f"tui/deny.toml: unreadable: {exc}") from exc
+        if not isinstance(configured, list) or any(
+            not isinstance(item, str) for item in configured
+        ):
+            raise IgnoreFileError("tui/deny.toml: advisories.ignore must be a list of IDs")
+        if not configured:
+            return
+        section = re.search(r"(?ms)^\[advisories\]\s*\n(.*?)(?=^\[|\Z)", text)
+        ignore = (
+            re.search(r"(?ms)^ignore\s*=\s*\[(.*?)^\s*\]", section.group(1)) if section else None
+        )
+        if section and ignore is None:
+            ignore = re.search(r"(?m)^ignore[ \t]*=[ \t]*\[([^\n]*?)\]", section.group(1))
+        if configured and ignore is None:
+            raise IgnoreFileError("tui/deny.toml: missing dated ignore entries")
+        entries = []
+        dated_entries = []
+        if ignore:
+            marker = None
+            for line in ignore.group(1).splitlines():
+                stripped = line.strip()
+                if not stripped:
+                    continue
+                if stripped.startswith("#"):
+                    marker = re.fullmatch(r"# added: (\S+) expired_at: (\S+)", stripped)
+                    continue
+                match = re.fullmatch(r'"([^"]+)",?\s*(?:#.*)?', stripped)
+                if not match or not marker:
+                    raise IgnoreFileError("tui/deny.toml: each ignore needs added and expired_at")
+                entries.append(match.group(1))
+                _, expires = _check_ignore_dates(
+                    marker.group(1), marker.group(2), today, match.group(1)
+                )
+                if expires <= today:
+                    raise IgnoreFileError(f"{match.group(1)}: expired cargo-deny ignore entry")
+                dated_entries.append((match.group(1), expires))
+                marker = None
+        if entries != configured:
+            raise IgnoreFileError("tui/deny.toml: each ignore needs added and expired_at")
+        if dated_entries:
+            _check_stage_b_history(root, deny_path, base_rev, today, dated_entries)
+
+
 def load_ignore_file(path: Path, today: date) -> list[dict]:
     """Validate and return entries (each gains ``state``: ``valid`` or ``expired``).
 
@@ -1215,25 +1505,7 @@ def load_ignore_file(path: Path, today: date) -> list[dict]:
             raise IgnoreFileError(f"{position}: id and statement must be strings")
         if not isinstance(record["url"], str) or not record["url"].startswith("https://"):
             raise IgnoreFileError(f"{position}: url must be an https URL")
-        added = _as_date(record["added"], "added", position)
-        expires = _as_date(record["expired_at"], "expired_at", position)
-        if added > today:
-            raise IgnoreFileError(
-                f"{position}: added {added.isoformat()} is in the future; an entry cannot be "
-                "back-dated to stretch the 14-day limit"
-            )
-        if expires <= added:
-            raise IgnoreFileError(f"{position}: expired_at must be after added")
-        if (expires - added).days > IGNORE_MAX_DAYS:
-            raise IgnoreFileError(
-                f"{position}: expired_at is {(expires - added).days} days after added; "
-                f"the limit is {IGNORE_MAX_DAYS}"
-            )
-        if (expires - today).days > IGNORE_MAX_DAYS:
-            raise IgnoreFileError(
-                f"{position}: expired_at is {(expires - today).days} days from today; "
-                f"the limit is {IGNORE_MAX_DAYS}"
-            )
+        added, expires = _check_ignore_dates(record["added"], record["expired_at"], today, position)
         paths = record.get("paths")
         purl = record.get("purl")
         if paths is not None and (
