@@ -1002,6 +1002,7 @@ class TestMessageInComposerTriState:
             ("", False),
             ("Analyze the\nlogs", True),
             ("Analyze THE logs", None),
+            ("Analy\nze the logs", None),
             ("Analyzethelogs", None),
             ("Analyze the logs!", None),
         ],
@@ -1102,6 +1103,26 @@ class TestInboxRecoveryGates:
                 full_resend_requires_composer_evidence=True,
             )
         assert (started, boundary) == (False, 4)
+        key.assert_called_once_with("t1", "Enter")
+        send.assert_not_called()
+
+    def test_direct_probe_alone_does_not_change_composer_matching(self):
+        # A provider can expose a status probe and still return a prompt marker.
+        provider = self._provider()
+        with (
+            patch.object(ts, "_worker_is_started_direct", return_value=False),
+            patch.object(ts, "_capture_current_composer_region", return_value="❯ Analyze the logs"),
+            patch.object(ts, "send_special_key") as key,
+            patch.object(ts, "dispatch_input") as send,
+        ):
+            ts.redeliver_dropped_message_with_boundary(
+                "t1",
+                "Analyze the logs",
+                1,
+                provider,
+                full_resend_requires_probe=True,
+                full_resend_requires_composer_evidence=True,
+            )
         key.assert_called_once_with("t1", "Enter")
         send.assert_not_called()
 
