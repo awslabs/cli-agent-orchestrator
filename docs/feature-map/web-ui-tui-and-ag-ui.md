@@ -17,8 +17,9 @@
   ordinary terminals have no marker.
 - The phone agent screen shows recent plain-text output, not full scrollback.
   Its rolling buffer can reset on input or truncate older bytes; the live terminal
-  remains available separately (`src/cli_agent_orchestrator/services/terminal_service.py:6921`,
-  `web/src/components/mobile/AgentDetail.tsx:82`).
+  remains available separately (`src/cli_agent_orchestrator/services/terminal_service.py:7188`,
+  `src/cli_agent_orchestrator/services/terminal_service.py:7420`,
+  `web/src/components/mobile/AgentDetail.tsx:83`).
 - In the live terminal, a one-finger vertical swipe sends line-sized wheel events
   through xterm, so tmux mouse mode can scroll its history. Taps still focus the
   keyboard; desktop wheel input and terminal resizing are unchanged.
@@ -60,7 +61,8 @@
   it never offers a phone retry or arrow keys. Before committing, navigation
   arrows remain available for numbered Hermes prompts. After an arrow or a
   changed-prompt 409, the bar reloads options and asks the user to check the
-  prompt before tapping again (`web/src/components/mobile/MessageBar.tsx:175`).
+  prompt before tapping again (`web/src/components/mobile/MessageBar.tsx:125`,
+  `web/src/components/mobile/MessageBar.tsx:185`).
   If quick replies fail to load, the bar explains the failure and offers a retry;
   it does not treat that failure as a known empty menu.
 
@@ -93,11 +95,11 @@ Expect the marker on ephemeral terminal rows only.
 
 - Symptom: old terminal text disappears after input. Cause: the latest rolling
   buffer is not full history. Fix: use the live terminal or on-disk log for
-  history (`src/cli_agent_orchestrator/services/terminal_service.py:6921`).
+  history (`src/cli_agent_orchestrator/services/terminal_service.py:7420`).
 - Symptom: a waiting prompt receives 409. Cause: the status generation, bound
   output, or server run changed, or that version was already answered. A changed
   prompt makes the bar reload options; check the prompt before tapping again.
   For a confirmed still-open answered prompt, use **Open live terminal**—the
-  phone cannot retry that generation (`src/cli_agent_orchestrator/api/main.py:6137`,
-  `web/src/components/mobile/MessageBar.tsx:119`,
-  `web/src/components/mobile/MessageBar.tsx:195`).
+  phone cannot retry that generation (`src/cli_agent_orchestrator/api/main.py:6268`,
+  `web/src/components/mobile/MessageBar.tsx:161`,
+  `web/src/components/mobile/MessageBar.tsx:202`).

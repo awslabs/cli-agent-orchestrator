@@ -641,7 +641,7 @@ class KimiCodeRuntimeHomeBuilder:
         tool list into the worker's private ``KIMI_CODE_HOME/config.toml``.
 
         ``tomlkit`` performs the round-trip edit. The resulting document is
-        parsed again with ``tomllib``/``tomli`` and compared to the original
+        parsed again with ``tomllib`` and compared to the original
         semantic tree plus exactly one intended change. This keeps comments and
         formatting where possible while refusing any rewrite that changes
         unrelated configuration.
