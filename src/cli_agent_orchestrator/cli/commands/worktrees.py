@@ -45,15 +45,21 @@ def _live_terminal_ids() -> set[str] | None:
 @click.option(
     "--yes",
     is_flag=True,
-    help="Remove the listed CAO worktrees. Without this, only list them (dry run).",
+    help=(
+        "Remove the listed CAO worktrees, discarding any uncommitted or "
+        "untracked files in them. Worktrees of live terminals are skipped. "
+        "Without this, only list them (dry run)."
+    ),
 )
 def clean(yes: bool) -> None:
     """List leftover CAO worktrees, or remove them with --yes.
 
     Only worktrees under .cao/worktrees/ are ever touched, and never one
-    whose terminal is still live. Branches are only safe-deleted
+    whose terminal is still live. Removal force-discards uncommitted and
+    untracked files in the worktree. Branches are only safe-deleted
     (git branch -d); a branch with unmerged commits is kept and
-    reported, never force-deleted.
+    reported, never force-deleted. A detached-HEAD worktree whose HEAD
+    commit is on no branch is skipped, so its commits are not lost.
     """
     try:
         repo_root = find_repo_root(os.getcwd())
@@ -61,8 +67,10 @@ def clean(yes: bool) -> None:
     except WorktreeError as exc:
         raise click.UsageError(str(exc)) from exc
 
-    # (path, terminal_id, branch_name, entry_root)
-    parsed_entries: list[tuple[str, str, str, str]] = []
+    # (path, terminal_id, branch_label, entry_root, detached_head_sha)
+    # branch_label is None for a detached HEAD; detached_head_sha is its
+    # HEAD commit, or None when a branch is checked out.
+    parsed_entries: list[tuple[str, str, str | None, str, str | None]] = []
     for entry in entries:
         path = entry.get("worktree")
         parsed = parse_worktree_path(path)
@@ -70,12 +78,17 @@ def clean(yes: bool) -> None:
             continue
         entry_root, terminal_id = parsed
         branch = entry.get("branch")
-        branch_name = (
-            branch.removeprefix("refs/heads/")
-            if isinstance(branch, str)
-            else branch_for(terminal_id)
-        )
-        parsed_entries.append((path, terminal_id, branch_name, entry_root))
+        if isinstance(branch, str):
+            branch_name: str | None = branch.removeprefix("refs/heads/")
+            detached_sha: str | None = None
+        else:
+            # Detached HEAD: labelling it cao/<terminal_id> would claim a
+            # branch that is not checked out, and removing it could
+            # discard commits that exist on no branch at all.
+            branch_name = None
+            head = entry.get("HEAD")
+            detached_sha = head if isinstance(head, str) and head else ""
+        parsed_entries.append((path, terminal_id, branch_name, entry_root, detached_sha))
 
     # This repo's own CAO worktrees, plus CAO worktrees nested inside one
     # of them (a worktree-backed supervisor's workers). Nested ones must
@@ -84,7 +97,7 @@ def clean(yes: bool) -> None:
     # Worktrees belonging to some other repo are never touched.
     root_paths = [
         path
-        for path, _tid, _branch, entry_root in parsed_entries
+        for path, _tid, _branch, entry_root, _sha in parsed_entries
         if os.path.realpath(entry_root) == os.path.realpath(repo_root)
     ]
 
@@ -111,20 +124,40 @@ def clean(yes: bool) -> None:
             "be ruled out. Refusing to remove anything."
         )
 
-    def _is_live(entry: tuple[str, str, str, str]) -> bool:
-        if live_ids is None:
+    def _detached_uncontained(entry: tuple[str, str, str | None, str, str | None]) -> bool:
+        """Detached HEAD whose commit is on no branch: removing the
+        worktree would discard those commits, so it is never swept."""
+        sha = entry[4]
+        if sha is None:
             return False
-        if entry[1] in live_ids:
+        if not sha:
             return True
-        # A parent containing a live nested worktree is also in use.
-        real = os.path.realpath(entry[0])
-        return any(
-            other[1] in live_ids and os.path.realpath(other[0]).startswith(real + os.sep)
-            for other in cao_entries
-        )
+        result = _run_git(["branch", "--contains", sha], cwd=entry[3])
+        return result.returncode != 0 or not result.stdout.strip()
 
-    orphans = [entry for entry in cao_entries if not _is_live(entry)]
-    live = [entry for entry in cao_entries if _is_live(entry)]
+    def _skip_reason(entry: tuple[str, str, str | None, str, str | None]) -> str | None:
+        if live_ids is not None and entry[1] in live_ids:
+            return f"in use by live terminal {entry[1]}"
+        if _detached_uncontained(entry):
+            return "detached HEAD with commits on no branch"
+        # A parent containing a protected nested worktree is also kept:
+        # force-removing it would delete the nested checkout with it.
+        real = os.path.realpath(entry[0])
+        for other in cao_entries:
+            if other is entry:
+                continue
+            if not os.path.realpath(other[0]).startswith(real + os.sep):
+                continue
+            if live_ids is not None and other[1] in live_ids:
+                return f"contains live nested worktree of terminal {other[1]}"
+            if _detached_uncontained(other):
+                return "contains a detached-HEAD nested worktree with commits on no branch"
+        return None
+
+    orphans = [entry for entry in cao_entries if _skip_reason(entry) is None]
+    skipped = [
+        (entry, reason) for entry in cao_entries if (reason := _skip_reason(entry)) is not None
+    ]
 
     if not yes:
         if live_ids is None:
@@ -137,16 +170,17 @@ def clean(yes: bool) -> None:
             click.echo(
                 "CAO-managed worktrees that would be removed " "(dry run, use --yes to remove):"
             )
-            for path, _terminal_id, branch_name, _root in orphans:
-                click.echo(f"  {path}  (branch {branch_name})")
+            for path, _terminal_id, branch_name, _root, _sha in orphans:
+                label = f"branch {branch_name}" if branch_name else "detached HEAD"
+                click.echo(f"  {path}  ({label})")
         else:
             click.echo("No leftover CAO-managed worktrees found.")
-        for path, terminal_id, _branch, _root in live:
-            click.echo(f"  {path}  (in use by live terminal {terminal_id}; skipped)")
+        for (path, _terminal_id, _branch, _root, _sha), reason in skipped:
+            click.echo(f"  {path}  ({reason}; skipped)")
         return
 
     failures = 0
-    for path, terminal_id, _branch_name, entry_root in orphans:
+    for path, terminal_id, _branch_name, entry_root, _sha in orphans:
         remove_worktree(entry_root, terminal_id)
         if os.path.exists(path):
             failures += 1
@@ -161,8 +195,8 @@ def clean(yes: bool) -> None:
                 f"Kept branch {cao_branch}: it has unmerged commits and was not "
                 "force-deleted. Merge or push the work, then delete it manually."
             )
-    for path, terminal_id, _branch, _root in live:
-        click.echo(f"Skipped worktree {path}: terminal {terminal_id} is still live.")
+    for (path, _terminal_id, _branch, _root, _sha), reason in skipped:
+        click.echo(f"Skipped worktree {path}: {reason}.")
     if failures:
         raise click.ClickException(
             f"{failures} worktree(s) could not be removed and were left in place."
