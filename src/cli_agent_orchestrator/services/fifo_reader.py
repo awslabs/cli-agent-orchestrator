@@ -727,6 +727,15 @@ class FifoManager:
         fifo_buffer_probe = self._fifo_buffer_probe.get(terminal_id)
         fifo_screen_probe = self._fifo_screen_probe.get(terminal_id)
 
+        # The check's clock starts BEFORE the probes: a burst that lands while
+        # they run (a pyte render under the StatusMonitor lock, a capture-pane
+        # round trip) must count as bytes arrived for the NEXT interval, not
+        # fall inside the closed one and strike a healthy pipe toward a false
+        # re-arm. Taking `now` after the probes left exactly that window open;
+        # the cost of closing it is at most one delayed strike, never a missed
+        # stall.
+        now = time.monotonic()
+
         # probe() is a slow tmux `capture-pane` call — deliberately made
         # without holding self._lock so it never blocks stop_reader() (or
         # other terminals' housekeeping) for its duration.
@@ -804,7 +813,6 @@ class FifoManager:
                     exc_info=True,
                 )
                 fifo_buffer = None
-        now = time.monotonic()
 
         do_rearm = False
         cold_start = False

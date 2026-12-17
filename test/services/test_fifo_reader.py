@@ -826,6 +826,34 @@ class TestPipeLivenessWatchdog:
         assert manager._liveness["term"][2] == 0
         assert rearm_calls == []
 
+    def test_bytes_arriving_during_probes_count_toward_next_interval(self, tmp_path, monkeypatch):
+        """One burst lands inside the check's probe window, then the pipe goes
+        quiet; the next checks must not strike a pipe that just delivered."""
+        monkeypatch.setattr(fr, "PIPE_LIVENESS_STALL_CHECKS", 2)
+        manager = self._manager(tmp_path, monkeypatch)
+        pane = {"content": "prompt"}
+        rearm_calls: list = []
+        self._enroll(manager, "term", pane, rearm_calls, last_data_at=0.0)
+
+        burst = {"done": False}
+
+        def _burst_probe():
+            if not burst["done"]:
+                burst["done"] = True
+                manager._last_data_at["term"] = time.monotonic()
+            return pane["content"]
+
+        manager._fifo_screen_probe["term"] = _burst_probe
+
+        manager._check_pipe_liveness("term")
+        assert rearm_calls == []
+        pane["content"] = "prompt\nburst line"
+
+        manager._check_pipe_liveness("term")
+        manager._check_pipe_liveness("term")
+        assert rearm_calls == []
+        assert manager._liveness["term"][2] == 0
+
     def test_rearm_replays_live_pane_into_pipeline(self, tmp_path, monkeypatch):
         """After re-arm the lost bytes are gone, but the pane's CURRENT content
         is republished so the StatusMonitor buffer / GET output stop being frozen
