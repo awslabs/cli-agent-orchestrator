@@ -74,9 +74,7 @@ Use AWS SSO or another short-lived login. Don't put long-lived access keys on th
 
 ### 2. Create the AWS resources
 
-The manual commands that create or delete AWS resources are written out in the sample's [README](../examples/deploy/ec2/README.md#quick-start); this is the short form. The optional CDK app creates those resources only when you deploy it.
-
-Alternatively, use the optional [CDK Python app](../examples/deploy/ec2/cdk/README.md) to create these resources yourself; the commands below remain the primary setup.
+The manual commands below, the short form of those in the sample's [README](../examples/deploy/ec2/README.md#quick-start), are the primary setup; the optional [CDK Python app](../examples/deploy/ec2/cdk/README.md) can create the same resources instead.
 
 **The box type and the image** (Ubuntu 24.04 arm64):
 

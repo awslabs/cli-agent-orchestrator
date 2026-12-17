@@ -12,11 +12,9 @@ spirit as the super-agent sample (#1300).
 
 Want an agent to do the setup for you? Point it at [`AGENT-SETUP.md`](AGENT-SETUP.md); it starts from a laptop with nothing installed.
 
-> The manual commands that create or delete AWS resources are written out in
-> this README for you to run. The optional CDK app creates those resources only
-> when you deploy it. `bootstrap.sh` runs on the box and only sets up the box.
-
-Alternatively, use the optional [CDK Python app](cdk/README.md) to create the AWS resources yourself; the commands below remain the primary setup.
+> The manual commands in this README, which create and delete the AWS resources,
+> are the primary setup; the optional [CDK Python app](cdk/README.md) can create
+> the same resources instead. `bootstrap.sh` runs on the box and only sets up the box.
 
 ## Contents
 
@@ -792,7 +790,7 @@ changes nothing. CI runs the sample tests, including `test_cdk_snapshot.py`: it
 checks the committed [CDK template snapshot](cdk/README.md#template-snapshot)
 without the CDK. `test_cdk.py` runs the same checks on a live synth and fails
 when the stack code and the snapshot differ; it needs the CDK Python libraries,
-so CI skips it.
+so CI skips it and does not catch that drift.
 
 ```bash
 uv run pytest examples/deploy/ec2/tests -q --no-cov

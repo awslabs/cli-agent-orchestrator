@@ -41,7 +41,14 @@ Read the [IAM check-before-use notes](../iam/README.md) before deploying. Verify
 
 ## Updates and AMI changes
 
-Keep the same `ImageId` for updates and inspect `npx aws-cdk@2.1150.0 diff` before deploying. Changing the AMI or other replacement-only instance properties replaces the instance, destroys its root volume, changes its SSM instance ID and may fail to reattach the still-in-use data volume. **In-place instance replacement is unsupported.** Do not manually detach the volume to force an update: that leaves CloudFormation's `DataAttachment` out of sync. To change the AMI instead:
+Keep the same `ImageId` for updates. Before deploying, inspect the diff from this directory, in the virtual environment:
+
+```bash
+. .venv/bin/activate
+npx aws-cdk@2.1150.0 diff CaoBox --profile <profile> --region <region>
+```
+
+Changing the AMI or other replacement-only instance properties replaces the instance, destroys its root volume, changes its SSM instance ID and may fail to reattach the still-in-use data volume. **In-place instance replacement is unsupported.** Do not manually detach the volume to force an update: that leaves CloudFormation's `DataAttachment` out of sync. To change the AMI instead:
 
 1. Back up the database and any other files you need, verify the backup, and preserve a copy of `/etc/cao-box/box.env` before destroying the root volume. See [Backups and restore](../README.md#backups-and-restore); a database-only backup does not preserve all files on the volume. If backups are in S3, record the **old** `BackupBucketName` and the backup object's key. From your laptop, download the verified backup before destroying the stack (or afterwards while the retained bucket and key still exist):
 
@@ -51,7 +58,21 @@ Keep the same `ImageId` for updates and inspect `npx aws-cdk@2.1150.0 diff` befo
 
    The laptop's credentials need `s3:GetObject` on the old bucket and `kms:Decrypt` on its retained key. Keep this local copy private.
 2. Record the old `InstanceId` and `DataVolumeId` and, if backups were enabled, the old `BackupKeyArn`; stop the instance, and destroy the old stack using [Remove the stack](#remove-the-stack). Keep the retained volume, bucket and key until recovery is complete. Do not redeploy with the old `BackupBucketName`: the retained bucket already has that name.
-3. Deploy a fresh `CaoBox` stack using the new AMI and `--parameters EnableBackups=true --parameters BackupBucketName=<new-globally-unique-bucket-name>` (or `--parameters EnableBackups=false` if backups are not needed). The new role can access only its **new** bucket and key, not the retained ones. For an S3 restore, enable backups with a new bucket and copy the saved database into it from the laptop, using the new stack's `BackupKeyArn` output:
+3. From this directory, deploy a fresh `CaoBox` stack in the virtual environment, using the new AMI and a new bucket name:
+
+   ```bash
+   . .venv/bin/activate
+   npx aws-cdk@2.1150.0 deploy CaoBox --profile <profile> --region <region> \
+     --parameters VpcId=<vpc-id> \
+     --parameters SubnetId=<subnet-id> \
+     --parameters ImageId=<new-ami-id> \
+     --parameters InferenceProfileArns=<comma-separated-profile-arns> \
+     --parameters FoundationModelArns=<comma-separated-model-arns> \
+     --parameters EnableBackups=true \
+     --parameters BackupBucketName=<new-globally-unique-bucket-name>
+   ```
+
+   Use `--parameters EnableBackups=false` and no bucket name if backups are not needed. The new role can access only its **new** bucket and key, not the retained ones. For an S3 restore, enable backups with a new bucket and copy the saved database into it from the laptop, using the new stack's `BackupKeyArn` output:
 
    ```bash
    aws s3 cp ./cao-<stamp>.db.gz s3://<new-backup-bucket>/cao-box/cao-<stamp>.db.gz --profile <profile> --region <region> --sse aws:kms --sse-kms-key-id <new-backup-key-arn>
@@ -82,9 +103,10 @@ aws ec2 stop-instances --profile <profile> --region <region> --instance-ids <ins
 aws ec2 wait instance-stopped --profile <profile> --region <region> --instance-ids <instance-id>
 ```
 
-Then, from this directory run:
+Then, from this directory, in the virtual environment, run:
 
 ```bash
+. .venv/bin/activate
 npx aws-cdk@2.1150.0 destroy CaoBox --profile <profile> --region <region>
 ```
 
@@ -101,10 +123,10 @@ These are irreversible for the bucket; the key becomes unusable during its delet
 
 ## Template snapshot
 
-[`snapshot/CaoBox.template.json`](snapshot/CaoBox.template.json) is the template this app synthesizes. CI checks it with `test_cdk_snapshot.py`, which needs no CDK: the IAM, KMS and S3 policies, no ingress, IMDSv2, encryption and retention. After any change to `cao_box_stack.py`, regenerate it from the repository root with the CDK venv and Node.js on `PATH`, and commit it with the change, so the review shows the template diff:
+[`snapshot/CaoBox.template.json`](snapshot/CaoBox.template.json) is the template this app synthesizes. CI checks it with `test_cdk_snapshot.py`, which needs no CDK: the IAM, KMS and S3 policies, no ingress, IMDSv2, encryption and retention. After any change to `cao_box_stack.py`, regenerate it from the repository root with the CDK venv and Node.js on `PATH`, and commit it with the change, so the review shows the template diff. CI does not catch a stack change committed with an old snapshot:
 
 ```bash
 examples/deploy/ec2/cdk/.venv/bin/python examples/deploy/ec2/cdk/update_snapshot.py
 ```
 
-The full CDK tests in `test_cdk.py` stay optional and run locally ([how](../README.md#testing-this-sample)); they fail when the stack code and the snapshot differ.
+Only the full CDK tests in `test_cdk.py` compare the stack code with the snapshot, and they fail when the two differ. They stay optional and run locally ([how](../README.md#testing-this-sample)) or in an optional CDK job; CI skips them.

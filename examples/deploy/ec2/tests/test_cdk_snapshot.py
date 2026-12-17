@@ -1,7 +1,8 @@
 """The CDK stack's template checks, on the committed snapshot. No CDK needed: runs in CI.
 
 test_cdk.py runs the same checks on a live synth and fails when the stack code
-and this snapshot differ.
+and this snapshot differ; CI skips it, so only a local run or the optional
+CDK job catches that drift.
 """
 
 import json

@@ -49,10 +49,18 @@ def test_cdk_setup_lists_prerequisites_and_deploy_steps_in_order():
 def test_manual_instructions_distinguish_optional_deploy():
     readme = (SAMPLE / "README.md").read_text()
     guide = (ROOT / "docs/remote.md").read_text()
+    readme_intro = readme.split("## Contents", 1)[0]
+    guide_step = guide.split("### 2. Create the AWS resources", 1)[1].split("**The box type", 1)[0]
 
-    for text in (readme, guide):
+    for text, cdk_link in (
+        (readme_intro, "](cdk/README.md)"),
+        (guide_step, "](../examples/deploy/ec2/cdk/README.md)"),
+    ):
         assert "manual commands" in text
-        assert "only\n> when you deploy" in text or "only when you deploy" in text
+        assert "primary setup" in text
+        assert text.count(cdk_link) == 1
+        assert "Alternatively" not in text
+    for text in (readme, guide):
         assert "Nothing here creates AWS resources by itself" not in text
         assert "Nothing in the sample creates AWS resources for you" not in text
 
