@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import shlex
 import shutil
 import stat
@@ -1387,6 +1388,34 @@ def test_unwritable_ssh_config_directory_is_refused(box, tmp_path):
             _check_ssh_config(box, tmp_path)
     finally:
         ssh.chmod(0o700)
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root bypasses file permission checks")
+@pytest.mark.parametrize(
+    ("target", "mode", "message"),
+    [
+        # Group-writable only: a write bit is set, but the owner cannot write.
+        ("config", 0o464, "SSH config is not writable"),
+        ("directory", 0o575, "SSH config directory is not writable"),
+    ],
+)
+def test_config_preflight_checks_access_for_this_user(box, tmp_path, target, mode, message):
+    ssh = tmp_path / ".ssh"
+    ssh.mkdir()
+    (ssh / "cao-box-1_ed25519").write_text("private", encoding="utf-8")
+    config = ssh / "config"
+    config.write_text("Host personal\n", encoding="utf-8")
+    changed = config if target == "config" else ssh
+    runner = CheckRunner(box, tmp_path)
+    changed.chmod(mode)
+    try:
+        with pytest.raises(ConnectError, match=message):
+            connect(box, runner, tmp_path, lambda _: True, lambda _: None, no_attach=True)
+    finally:
+        changed.chmod(0o700 if target == "directory" else 0o600)
+    assert not any("send-command" in command for command in runner.argv)
+    assert config.read_text(encoding="utf-8") == "Host personal\n"
+    assert not (ssh / "cao_known_hosts").exists()
 
 
 @pytest.mark.parametrize(

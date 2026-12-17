@@ -153,9 +153,11 @@ def _check_ssh_config(box: RemoteBox, home: Path) -> None:
             content = handle.read()
         host = f"cao-{box.name}"
         _managed_spans(content, (host, f"{host}-dash"))
-        if not stat.S_ISREG(path.stat().st_mode) or not path.stat().st_mode & 0o222:
+        # Ask the kernel as the real user: a write bit for someone else does not help us.
+        if not stat.S_ISREG(path.stat().st_mode) or not os.access(path, os.W_OK):
             raise ConnectError("SSH config is not writable")
-    if path.parent.exists() and not path.parent.stat().st_mode & 0o222:
+    # _atomic_write creates its temporary file in this directory, so it must be enterable too.
+    if path.parent.exists() and not os.access(path.parent, os.W_OK | os.X_OK):
         raise ConnectError("SSH config directory is not writable")
 
 
