@@ -46,11 +46,10 @@ than risking edits to unrelated SSH entries.
 
 `--yes` accepts setup prompts, but never a host-key replacement: with
 `--rekey`, connect asks in a terminal even with `--yes`, and without a terminal
-it stops with exit 1 and says how to replace the pin by hand. For a changed
-valid pin it shows the old and new fingerprints before it asks. For duplicate
-or invalid pins it asks before it reads the box's key and shows no
-fingerprint. `--no-attach` stops after setup and prints the
-attach and dashboard commands. Before setup, malformed markers fail closed
+it stops with exit 1 and says how to replace the pin by hand. Every
+replacement first reads the box's key and shows its fingerprint, plus the old
+one where it can be read, before it asks. `--no-attach` stops after setup and
+prints the attach and dashboard commands. Before setup, malformed markers fail closed
 without modifying the config. If an existing SSH entry resolves to a different
 user from the registration, connect stops before writing the config or pin:
 register with the matching `--user`, fix the registration, or fix the

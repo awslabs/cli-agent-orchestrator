@@ -19,6 +19,7 @@ from cli_agent_orchestrator.services.remote.connect import (
     ConnectError,
     _check_ssh_config,
     _existing_user,
+    _fingerprint,
     _run_command,
     attach_argv,
     connect,
@@ -1483,20 +1484,144 @@ def test_bad_pinned_host_fails_closed_without_root_command(box, tmp_path):
     assert not (ssh / "config").exists()
 
 
-def test_bad_pinned_host_rekey_asks_without_fingerprinting_invalid_key(box, tmp_path):
+SAFE_PIN = "ssh-ed25519 c2FmZS1rZXk="
+
+
+class _OrderedRunner(FakeRunner):
+    """Record each SSM read in a shared event list next to tells and asks."""
+
+    def __init__(self, events: list[str]) -> None:
+        super().__init__()
+        self.events = events
+
+    def run(self, argv: Sequence[str], timeout: float = 15.0) -> RunResult:
+        if "send-command" in argv:
+            self.events.append("ssm")
+        return super().run(argv, timeout)
+
+
+def _rekey_events(box, tmp_path, answer, events, tell=True):
+    def ask(action):
+        events.append(f"ask:{action}")
+        return answer
+
+    return ensure_host_key(
+        box,
+        _OrderedRunner(events),
+        tmp_path,
+        rekey=True,
+        ask=ask,
+        tell=(lambda message: events.append(f"tell:{message}")) if tell else None,
+    )
+
+
+def _expected_events(old_lines, action):
+    new = f"New host key fingerprint for cao-box-1: {_fingerprint(SAFE_PIN)}"
+    return ["ssm", *[f"tell:{line}" for line in old_lines], f"tell:{new}", f"ask:{action}"]
+
+
+@pytest.mark.parametrize("answer", [True, False])
+def test_bad_pinned_host_rekey_shows_box_fingerprint_before_asking(box, tmp_path, answer):
     ssh = tmp_path / ".ssh"
     ssh.mkdir()
     pin = ssh / "cao_known_hosts"
-    pin.write_text("cao-box-1 ssh-ed25519 !!!\n", encoding="utf-8")
-    runner = FakeRunner()
-    messages = []
+    original = "github.com ssh-ed25519 Z2g=\ncao-box-1 ssh-ed25519 !!!\n"
+    pin.write_text(original, encoding="utf-8")
+    events: list[str] = []
+    if answer:
+        assert _rekey_events(box, tmp_path, answer, events)
+        assert pin.read_text(encoding="utf-8") == (
+            f"github.com ssh-ed25519 Z2g=\ncao-box-1 {SAFE_PIN}\n"
+        )
+    else:
+        with pytest.raises(ConnectError, match="declined"):
+            _rekey_events(box, tmp_path, answer, events)
+        assert pin.read_text(encoding="utf-8") == original
+    assert events == _expected_events(
+        ["The pinned host key for cao-box-1 can't be read, so it has no old fingerprint"],
+        f"Replace invalid pinned host key in {pin} for cao-box-1",
+    )
+
+
+@pytest.mark.parametrize("answer", [True, False])
+def test_duplicate_pins_rekey_shows_fingerprints_before_asking(box, tmp_path, answer):
+    ssh = tmp_path / ".ssh"
+    ssh.mkdir()
+    pin = ssh / "cao_known_hosts"
+    original = (
+        "cao-box-1 ssh-ed25519 b2xkLWtleQ== old\n"
+        "cao-box-1\tssh-ed25519 b3RoZXIta2V5\n"
+        "cao-box-1 ssh-ed25519 !!!\n"
+    )
+    pin.write_text(original, encoding="utf-8")
+    events: list[str] = []
+    if answer:
+        assert _rekey_events(box, tmp_path, answer, events)
+        assert pin.read_text(encoding="utf-8") == f"cao-box-1 {SAFE_PIN}\n"
+    else:
+        with pytest.raises(ConnectError, match="declined"):
+            _rekey_events(box, tmp_path, answer, events)
+        assert pin.read_text(encoding="utf-8") == original
+    assert events == _expected_events(
+        [
+            f"Old host key fingerprint for cao-box-1: {_fingerprint('ssh-ed25519 b2xkLWtleQ==')}",
+            f"Old host key fingerprint for cao-box-1: {_fingerprint('ssh-ed25519 b3RoZXIta2V5')}",
+        ],
+        f"Replace multiple pinned host keys in {pin} for cao-box-1",
+    )
+
+
+@pytest.mark.parametrize(
+    "original",
+    [
+        "cao-box-1 ssh-ed25519 !!!\n",
+        "cao-box-1 ssh-ed25519 b2xkLWtleQ==\ncao-box-1 ssh-ed25519 c2FmZS1rZXk=\n",
+    ],
+    ids=["invalid", "duplicate"],
+)
+def test_bad_or_duplicate_pin_rekey_without_tell_is_declined(box, tmp_path, original):
+    ssh = tmp_path / ".ssh"
+    ssh.mkdir()
+    pin = ssh / "cao_known_hosts"
+    pin.write_text(original, encoding="utf-8")
+    events: list[str] = []
+    with pytest.raises(ConnectError, match="declined"):
+        _rekey_events(box, tmp_path, True, events, tell=False)
+    assert not any(event.startswith("ask:") for event in events)
+    assert pin.read_text(encoding="utf-8") == original
+
+
+@pytest.mark.parametrize(
+    "original",
+    [
+        "cao-box-1 ssh-ed25519 !!!\n",
+        "cao-box-1 ssh-ed25519 b2xkLWtleQ==\ncao-box-1 ssh-ed25519 c2FmZS1rZXk=\n",
+    ],
+    ids=["invalid", "duplicate"],
+)
+def test_yes_does_not_approve_duplicate_or_invalid_pin_replacement(box, tmp_path, original):
+    ssh = tmp_path / ".ssh"
+    ssh.mkdir()
+    pin = ssh / "cao_known_hosts"
+    pin.write_text(original, encoding="utf-8")
+    confirmed = []
+
+    def decline(action):
+        confirmed.append(action)
+        return False
+
     with pytest.raises(ConnectError, match="declined"):
         ensure_host_key(
-            box, runner, tmp_path, rekey=True, ask=lambda _: False, tell=messages.append
+            box,
+            FakeRunner(),
+            tmp_path,
+            rekey=True,
+            ask=lambda _: True,
+            tell=lambda _: None,
+            confirm=decline,
         )
-    assert not any("send-command" in command for command in runner.argv)
-    assert not any("fingerprint" in message.lower() for message in messages)
-    assert "!!!" in pin.read_text(encoding="utf-8")
+    assert len(confirmed) == 1 and "Replace" in confirmed[0]
+    assert pin.read_text(encoding="utf-8") == original
 
 
 def test_bad_pinned_host_rekey_can_replace_after_consent(box, tmp_path):
@@ -1518,7 +1643,9 @@ def test_bad_pinned_host_rekey_removes_tab_separated_pin(box, tmp_path):
     ssh.mkdir()
     pin = ssh / "cao_known_hosts"
     pin.write_text("cao-box-1\tssh-ed25519 !!!\n", encoding="utf-8")
-    assert ensure_host_key(box, FakeRunner(), tmp_path, rekey=True, ask=lambda _: True)
+    assert ensure_host_key(
+        box, FakeRunner(), tmp_path, rekey=True, ask=lambda _: True, tell=lambda _: None
+    )
     assert pin.read_text(encoding="utf-8") == "cao-box-1 ssh-ed25519 c2FmZS1rZXk=\n"
 
 

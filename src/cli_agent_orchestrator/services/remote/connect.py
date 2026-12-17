@@ -413,16 +413,11 @@ def ensure_host_key(
         old = ""
     matching = [line for line in _pin_lines(old) if _pin_line(host, line)]
     duplicate = len(matching) > 1
-    if duplicate:
-        if not rekey:
-            raise ConnectError(
-                f"multiple pinned host keys for {host} in {path}; "
-                "rerun with --rekey or delete the extra lines"
-            )
-        if replace is None or not replace(
-            f"Replace multiple pinned host keys in {path} for {host}"
-        ):
-            raise ConnectError(f"host key replacement for {host} declined")
+    if duplicate and not rekey:
+        raise ConnectError(
+            f"multiple pinned host keys for {host} in {path}; "
+            "rerun with --rekey or delete the extra lines"
+        )
     pinned = None
     if matching and not duplicate:
         try:
@@ -431,28 +426,35 @@ def ensure_host_key(
                 pinned = parsed
         except ConnectError:
             pass
-        if pinned is None:
-            if not rekey:
-                raise ConnectError(
-                    f"invalid pinned host key in {path} for {host}; "
-                    "rerun with --rekey to replace it"
-                )
-            if replace is None or not replace(
-                f"Replace invalid pinned host key in {path} for {host}"
-            ):
-                raise ConnectError(f"host key replacement for {host} declined")
+        if pinned is None and not rekey:
+            raise ConnectError(
+                f"invalid pinned host key in {path} for {host}; rerun with --rekey to replace it"
+            )
     if pinned and not rekey:
         return False
     key = parse_host_key(_run_command(runner, box, "cat /etc/ssh/ssh_host_ed25519_key.pub"))
     desired = f"{host} {key}"
     if matching and not duplicate and matching[0].rstrip("\r\n") == desired:
         return False
-    if pinned and rekey:
+    if matching and rekey:
         if tell is None or replace is None:
             raise ConnectError(f"host key replacement for {host} declined")
-        tell(f"Old host key fingerprint for {host}: {_fingerprint(matching[0])}")
+        if duplicate:
+            for line in matching:
+                try:
+                    old_key = parse_host_key(line[len(host) + 1 :])
+                except ConnectError:
+                    continue
+                tell(f"Old host key fingerprint for {host}: {_fingerprint(old_key)}")
+            action = f"Replace multiple pinned host keys in {path} for {host}"
+        elif pinned is None:
+            tell(f"The pinned host key for {host} can't be read, so it has no old fingerprint")
+            action = f"Replace invalid pinned host key in {path} for {host}"
+        else:
+            tell(f"Old host key fingerprint for {host}: {_fingerprint(matching[0])}")
+            action = f"Replace changed host key for {host}"
         tell(f"New host key fingerprint for {host}: {_fingerprint(desired)}")
-        if not replace(f"Replace changed host key for {host}"):
+        if not replace(action):
             raise ConnectError(f"host key replacement for {host} declined")
     remaining = "".join(line for line in _pin_lines(old) if not _pin_line(host, line))
     newline = "\r\n" if "\r\n" in old else "\n"
