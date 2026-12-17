@@ -103,7 +103,7 @@ def test_live_terminal_worktree_skipped(tmp_path, monkeypatch):
     assert result.exit_code == 0, result.output
     assert Path(live_path).exists()
     assert not Path(orphan_path).exists()
-    assert "still live" in result.output
+    assert "in use by live terminal term-live" in result.output
 
 
 def test_failed_removal_exits_nonzero(tmp_path, monkeypatch):
@@ -133,7 +133,7 @@ def test_nested_worktree_removed_before_parent(tmp_path, monkeypatch):
     assert "cao/term-nested" not in _git(repo, "branch", "--list", "cao/term-nested")
 
 
-def test_detached_head_lists_cao_branch(tmp_path, monkeypatch):
+def test_detached_head_labelled_detached_not_cao_branch(tmp_path, monkeypatch):
     repo = _make_repo(tmp_path)
     path = create_worktree(str(repo), "term1")
     _git(Path(path), "checkout", "-q", "--detach")
@@ -142,7 +142,66 @@ def test_detached_head_lists_cao_branch(tmp_path, monkeypatch):
     result = CliRunner().invoke(cli, ["worktrees", "clean"])
 
     assert result.exit_code == 0, result.output
-    assert "(branch cao/term1)" in result.output
+    assert "(detached HEAD)" in result.output
+    assert "(branch cao/term1)" not in result.output
+
+
+def test_detached_head_uncontained_commits_skipped(tmp_path, monkeypatch):
+    repo = _make_repo(tmp_path)
+    path = create_worktree(str(repo), "term1")
+    wt = Path(path)
+    _git(wt, "checkout", "-q", "--detach")
+    (wt / "work.txt").write_text("work\n", encoding="utf-8")
+    _git(wt, "add", ".")
+    _git(wt, "commit", "-qm", "detached work")
+    monkeypatch.chdir(repo)
+
+    dry = CliRunner().invoke(cli, ["worktrees", "clean"])
+    assert dry.exit_code == 0, dry.output
+    assert "detached HEAD with commits on no branch" in dry.output
+
+    result = CliRunner().invoke(cli, ["worktrees", "clean", "--yes"])
+
+    assert result.exit_code == 0, result.output
+    assert wt.exists()
+    assert "Skipped worktree" in result.output
+
+
+def test_unreadable_terminal_db_refuses_yes(tmp_path, monkeypatch):
+    repo = _make_repo(tmp_path)
+    path = create_worktree(str(repo), "term1")
+    monkeypatch.chdir(repo)
+
+    def _boom():
+        raise RuntimeError("database unavailable")
+
+    monkeypatch.setattr("cli_agent_orchestrator.clients.database.list_all_terminals", _boom)
+
+    result = CliRunner().invoke(cli, ["worktrees", "clean", "--yes"])
+
+    assert result.exit_code != 0, result.output
+    assert "Refusing to remove anything" in result.output
+    assert Path(path).exists()
+
+
+def test_live_nested_worktree_keeps_parent(tmp_path, monkeypatch):
+    repo = _make_repo(tmp_path)
+    parent = create_worktree(str(repo), "term-parent")
+    nested = create_worktree(parent, "term-nested")
+    orphan = create_worktree(str(repo), "term-orphan")
+    monkeypatch.chdir(repo)
+    monkeypatch.setattr(
+        "cli_agent_orchestrator.clients.database.list_all_terminals",
+        lambda: [{"id": "term-nested"}],
+    )
+
+    result = CliRunner().invoke(cli, ["worktrees", "clean", "--yes"])
+
+    assert result.exit_code == 0, result.output
+    assert Path(parent).exists()
+    assert Path(nested).exists()
+    assert not Path(orphan).exists()
+    assert "contains live nested worktree" in result.output
 
 
 def test_switched_branch_not_reported_as_kept(tmp_path, monkeypatch):
