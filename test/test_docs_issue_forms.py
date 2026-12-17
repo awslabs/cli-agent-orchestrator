@@ -116,10 +116,14 @@ def test_bug_form_logs_are_optional_and_warn_about_secrets():
 
 def test_bug_form_lists_every_provider_plus_not_applicable():
     options = _field(_load("bug_report.yml"), "provider")["attributes"]["options"]
-    assert "Not applicable" in options and "Other" in options
-    named = {option.split(" ", 1)[0] for option in options}
+    fixed = {"Not applicable", "Other"}
+    assert fixed <= set(options)
+    named = {option.split(" ", 1)[0] for option in options if option not in fixed}
     expected = {provider.value for provider in ProviderType} - PROVIDERS_NOT_IN_FORM
-    assert expected <= named, f"provider dropdown is missing {sorted(expected - named)}"
+    assert named == expected, (
+        f"provider dropdown is missing {sorted(expected - named)}"
+        f" and has stale {sorted(named - expected)}"
+    )
     assert not PROVIDERS_NOT_IN_FORM & named
 
 

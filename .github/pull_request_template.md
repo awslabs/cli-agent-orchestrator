@@ -4,7 +4,7 @@
 
 ## Related issue
 
-<!-- If applicable, link the issue with Closes # followed by the issue number. -->
+<!-- If applicable, link the issue: Closes #N if this PR fully resolves it, otherwise Part of #N or Refs #N. -->
 
 ## How was this tested?
 
