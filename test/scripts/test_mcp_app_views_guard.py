@@ -148,6 +148,43 @@ def test_guard_fails_when_the_sdist_carries_node_modules(tmp_path, capsys):
     assert "node_modules" in capsys.readouterr().out
 
 
+@pytest.mark.parametrize(
+    "member,expected",
+    [
+        (".venv/lib/python3.12/site-packages/pkg.py", ".venv/"),
+        ("sub/.venv/pyvenv.cfg", ".venv/"),
+        ("tui/target/release/cao-tui", "tui/target/"),
+        ("src/cli_agent_orchestrator/__pycache__/cli.cpython-312.pyc", "__pycache__/"),
+        ("src/cli_agent_orchestrator/cli.pyc", "*.py[cod]"),
+        (".pytest_cache/README.md", ".pytest_cache/"),
+        (".mypy_cache/3.12/mod.meta.json", ".mypy_cache/"),
+        (".ruff_cache/latest", ".ruff_cache/"),
+        (".coverage", "coverage output"),
+        (".coverage.runner.1234.1", "coverage output"),
+        ("coverage.xml", "coverage output"),
+        ("coverage.json", "coverage output"),
+        ("htmlcov/index.html", "coverage output"),
+    ],
+)
+def test_guard_fails_when_the_sdist_carries_excluded_trees(tmp_path, capsys, member, expected):
+    g, out = _sdist(tmp_path, extra=[member])
+    assert g.main(["--dist", str(out)]) == 1
+    assert expected in capsys.readouterr().out
+
+
+def test_guard_allows_tracked_coverage_and_target_named_files(tmp_path):
+    g, out = _sdist(
+        tmp_path,
+        extra=[
+            ".coverage-baseline.json",
+            "test/api/test_api_coverage.py",
+            "cao_mcp_apps/scripts/coverage-ratchet.mjs",
+            "test/agent_plugins/fixtures/corpus/_outside-target/SKILL.md",
+        ],
+    )
+    assert g.main(["--dist", str(out)]) == 0
+
+
 def test_guard_fails_when_an_artifact_is_over_the_pypi_limit(tmp_path, capsys, monkeypatch):
     g, out = _sdist(tmp_path)
     monkeypatch.setattr(g, "MAX_ARTIFACT_BYTES", 10)
@@ -164,7 +201,22 @@ def test_sdist_target_excludes_node_modules():
 
     pyproject = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
     sdist = pyproject["tool"]["hatch"]["build"]["targets"]["sdist"]
-    assert "node_modules/" in sdist["exclude"]
+    for pattern in (
+        "node_modules/",
+        ".venv/",
+        "tui/target/",
+        "__pycache__/",
+        "*.py[cod]",
+        ".pytest_cache/",
+        ".mypy_cache/",
+        ".ruff_cache/",
+        ".coverage",
+        ".coverage.*",
+        "coverage.json",
+        "coverage.xml",
+        "htmlcov/",
+    ):
+        assert pattern in sdist["exclude"]
 
 
 def test_guard_fails_when_the_sdist_lacks_one_view(tmp_path, capsys):

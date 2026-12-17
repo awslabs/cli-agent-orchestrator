@@ -8,8 +8,8 @@ artifacts glob that matches nothing as a SILENT no-op, so a release job that nev
 of the four bundles is missing or empty.
 
 It also fails when any artifact is over PyPI's default per-file limit, and when the sdist
-carries a ``node_modules/`` tree (the release jobs run ``npm ci`` before building, and a
-node_modules tree in the sdist is what pushed it past that limit; #1509 review).
+carries a gitignored dependency, build, cache, or coverage tree (``node_modules/``, ``.venv/``,
+``tui/target/``, ``__pycache__/``, test/lint caches, or coverage output; #1509, #1748).
 
 Usage:
     python scripts/assert_mcp_app_views.py --dist wheelhouse/     # every *.whl and *.tar.gz
@@ -60,9 +60,47 @@ def check_sdist(path: Path) -> List[str]:
     return _missing(sizes, lambda m, n: m.split("/", 1)[-1] == _SDIST_DIR + n)
 
 
-def sdist_node_modules(path: Path) -> int:
-    """How many sdist members sit under a ``node_modules/`` directory."""
-    return sum(1 for member in _sdist_sizes(path) if "/node_modules/" in f"/{member}")
+_EXCLUDED_DIR_LABELS = (
+    (".venv", ".venv/"),
+    ("node_modules", "node_modules/"),
+    ("__pycache__", "__pycache__/"),
+    (".pytest_cache", ".pytest_cache/"),
+    (".mypy_cache", ".mypy_cache/"),
+    (".ruff_cache", ".ruff_cache/"),
+    ("htmlcov", "coverage output"),
+)
+_COVERAGE_OUTPUT_FILES = frozenset({".coverage", "coverage.json", "coverage.xml"})
+_BYTECODE_SUFFIXES = (".pyc", ".pyo", ".pyd")
+
+
+def _classify_excluded_member(member: str) -> str | None:
+    """Return the excluded category label for an sdist tar member, or None if allowed."""
+    normalized = member[2:] if member.startswith("./") else member
+    # sdist members are prefixed with `<name>-<version>/`.
+    rel = normalized.split("/", 1)[1] if "/" in normalized else normalized
+    parts = rel.split("/")
+    dirs = set(parts[:-1])
+    for dirname, label in _EXCLUDED_DIR_LABELS:
+        if dirname in dirs:
+            return label
+    if rel == "tui/target" or rel.startswith("tui/target/"):
+        return "tui/target/"
+    name = parts[-1]
+    if name in _COVERAGE_OUTPUT_FILES or name.startswith(".coverage."):
+        return "coverage output"
+    if name.endswith(_BYTECODE_SUFFIXES):
+        return "*.py[cod]"
+    return None
+
+
+def sdist_excluded_members(path: Path) -> dict[str, int]:
+    """Count sdist file members belonging to excluded trees, caches, or coverage output."""
+    counts: dict[str, int] = {}
+    for member in _sdist_sizes(path):
+        label = _classify_excluded_member(member)
+        if label is not None:
+            counts[label] = counts.get(label, 0) + 1
+    return counts
 
 
 def main(argv: List[str] | None = None) -> int:
@@ -92,10 +130,14 @@ def main(argv: List[str] | None = None) -> int:
                 "per-file limit"
             )
         if not is_wheel:
-            leaked = sdist_node_modules(art)
+            leaked = sdist_excluded_members(art)
             if leaked:
                 failed = True
-                print(f"::error::{art.name} carries {leaked} node_modules/ members")
+                summary = ", ".join(f"{kind} ({count})" for kind, count in leaked.items())
+                print(
+                    f"::error::{art.name} carries {sum(leaked.values())} excluded members: "
+                    f"{summary}"
+                )
                 print("  see [tool.hatch.build.targets.sdist] exclude in pyproject.toml")
     return 1 if failed else 0
 
