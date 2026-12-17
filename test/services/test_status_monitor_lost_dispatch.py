@@ -189,7 +189,6 @@ def test_a_working_screen_after_a_mode_block_still_reads_started():
 # ---------------------------------------------------------------------------
 
 QUIESCENCE_S = 0.05
-SETTLE_S = 0.25  # long enough for a quiescence timer and its worker-thread detection
 
 
 class _Timed:
@@ -219,7 +218,7 @@ class _Timed:
         self.monitor._loop = self.loop
         for i in range(0, len(TURN), 4096):
             self.monitor._process_chunk("t1", TURN[i : i + 4096])
-        self.settle()
+        self.drain()
         self.monitor._apply_detection("t1", TerminalStatus.COMPLETED)
         self.clock.now += 60.0
         self.monitor.notify_input_sent("t1", assume_processing=True)
@@ -232,9 +231,6 @@ class _Timed:
         self.loop.close()
         for p in reversed(self.patches):
             p.__exit__(*exc)
-
-    def settle(self, seconds: float = SETTLE_S) -> None:
-        self.loop.run_until_complete(self.asyncio.sleep(seconds))
 
     def drain(self, limit_s: float = 5.0) -> None:
         """Run the loop until the timers and detection tasks the chunks started have finished.
@@ -304,13 +300,13 @@ def test_a_dropped_submission_stays_processing_until_the_quiet_gate_on_the_timer
         with _Timed() as run:
             if with_block:
                 run.monitor._process_chunk("t1", MODE_BLOCK)
-                run.settle()
+                run.drain()
             found = None
             for second in range(1, 8):
                 run.clock.now += 1.0
                 if with_block and second % 2 == 0:
                     run.monitor._process_chunk("t1", MODE_BLOCK)
-                    run.settle()
+                    run.drain()
                 status = run.monitor.get_status("t1")
                 assert run.monitor.started_on_last_input("t1") is False, second
                 assert run.stamp_past_boundary() <= 0, second
@@ -346,7 +342,7 @@ def test_a_mode_block_does_not_end_the_replay_pin():
         assert monitor._replay_pin.get("t1") is not None, "premise: the replay pinned"
         # agy's idle mode block lands before the deferred detection runs.
         monitor._process_chunk("t1", MODE_BLOCK)
-        run.settle()  # the quiescence timer fires and the replay's ready screen is applied
+        run.drain()  # the quiescence timer fires and the replay's ready screen is applied
 
         observation = monitor.status_observation("t1")
         assert observation.status in (TerminalStatus.COMPLETED, TerminalStatus.IDLE)
