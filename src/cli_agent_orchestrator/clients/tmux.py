@@ -2664,6 +2664,71 @@ class TmuxClient:
             f"no tmux object carries terminal id {terminal_id}",
         )
 
+    def adopt_terminal_window(self, terminal_id: str, session_name: str, window_name: str) -> None:
+        """Stamp ``terminal_id`` on the one window named ``window_name`` (#663).
+
+        Recovery for a window an operator recreated by hand (for example after
+        a reboot) for an existing terminal row: it runs the right agent but
+        carries no ``@cao_terminal_id``, so exact identity cannot prove it is
+        that terminal's and re-attach refuses it. The caller decides that it is
+        (an explicit operator request); this only refuses what is provably
+        wrong.
+
+        Only window-spawned terminals can be adopted: a ``spawn_mode=pane``
+        terminal's name is a pane mark, and that case is refused.
+
+        Raises:
+            ValueError: The session is gone, the name resolves to no window or
+                to several, the name is a pane-spawned terminal's mark, the
+                window or one of its panes already carries a different terminal
+                id, or some object already carries ``terminal_id``.
+            TmuxLookupError: A listing could not be read.
+        """
+        if not terminal_id:
+            raise ValueError("no terminal id to stamp")
+        session = self._find_session(session_name)
+        if session is None:
+            raise ValueError(f"Session '{session_name}' not found")
+        all_sessions = self._sessions_for_identity_scan(None) or []
+        carriers, _ = self._scan_terminal_identity(all_sessions, terminal_id, None)
+        if carriers:
+            raise ValueError(f"{len(carriers)} tmux object(s) already carry {terminal_id}")
+        windows = self._read_listing(
+            f"list-windows for adopting '{window_name}'",
+            lambda: [w for w in session.windows if w.name == window_name],
+        )
+        if not windows and self._find_marked_pane(session, session_name, window_name):
+            # spawn_mode=pane: the row's name is a pane mark, not a window
+            # name, and adopting a pane is not supported.
+            raise ValueError(
+                f"'{window_name}' in '{session_name}' is a pane-spawned terminal; "
+                "adopt supports window-spawned terminals only"
+            )
+        if len(windows) != 1:
+            raise ValueError(
+                f"expected exactly one window named '{window_name}' in '{session_name}', "
+                f"found {len(windows)}"
+            )
+        window = windows[0]
+        stamped = self._read_scoped_option(window, "-w")
+        if stamped is not None:
+            raise ValueError(f"window '{window_name}' already carries terminal id {stamped}")
+        panes = self._read_listing(
+            f"list-panes for adopting '{window_name}'", lambda: list(window.panes)
+        )
+        for pane in panes:
+            pane_id = self._read_scoped_option(pane, "-p")
+            if pane_id is not None:
+                raise ValueError(f"a pane of '{window_name}' already carries terminal id {pane_id}")
+        window.set_option(TERMINAL_ID_OPTION, terminal_id)
+        logger.info(
+            "Adopted window %s:%s for terminal %s (stamped %s)",
+            session_name,
+            window_name,
+            terminal_id,
+            TERMINAL_ID_OPTION,
+        )
+
     def session_exists(self, session_name: str) -> bool:
         """Check if session exists.
 

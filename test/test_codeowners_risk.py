@@ -47,9 +47,33 @@ EXPECTED_PATHS = {
     "/scripts/mypy_ratchet.py",
     "/cao_mcp_apps/scripts/coverage-ratchet.mjs",
     "/scripts/test-shipped-packages.mjs",
+    "/scripts/shipped-packages.mjs",
+    "/scripts/shipped-packages.d.mts",
     "/scripts/assert_no_ffi.py",
     "/test/_must_run.py",
     "/test/test_codeowners_risk.py",
+    "/apps/cao-shelf/kiro-crew/ui/vitest.config.ts",
+    "/apps/cao-shelf/kiro-crew/ui/eslint.config.js",
+    "/apps/cao-shelf/kiro-crew/ui/package.json",
+    "/apps/cao-shelf/kiro-crew/ui/tsconfig.json",
+    "/apps/cao-shelf/kiro-crew/ui/scripts/",
+    "/apps/cao-shelf/shelf-core/scripts/",
+    "/apps/cao-shelf/kiro-crew/ui/vite.config.ts",
+    "/examples/ui/apps/cao-shelf/kiro-crew/e2e/pytest.ini",
+    "/apps/cao-shelf/shelf-core/cao_shelf/auth.py",
+    "/apps/cao-shelf/shelf-core/cao_shelf/http.py",
+    "/apps/cao-shelf/shelf-core/cao_shelf/gateway.py",
+    "/apps/cao-shelf/shelf-core/cao_shelf/cao.py",
+    "/apps/cao-shelf/shelf-core/cao_shelf/validation.py",
+    "/apps/cao-shelf/shelf-core/cao_shelf/actions.py",
+    "/apps/cao-shelf/shelf-core/cao_shelf/relays.py",
+    "/apps/cao-shelf/kiro-crew/install.sh",
+    "/apps/cao-shelf/kiro-crew/backend/server.py",
+    "/apps/cao-shelf/hermes/dashboard/plugin_api.py",
+    "/apps/cao-shelf/kiro-crew/app.json",
+    "/apps/cao-shelf/kiro-crew/agents/",
+    "/apps/cao-shelf/kiro-crew/tests/test_cao_shelf_server_entry.py",
+    "/apps/cao-shelf/hermes/tests/test_hermes_backend_location.py",
     "/src/cli_agent_orchestrator/security/",
     "/src/cli_agent_orchestrator/services/secret_gate.py",
     "/src/cli_agent_orchestrator/services/vault/",
@@ -100,7 +124,7 @@ def test_ruff_gate_uses_root_config():
     ruff_steps = [step for step in steps if "ruff check" in step.get("run", "")]
     assert len(ruff_steps) == 1
     assert ruff_steps[0]["run"] == (
-        "uv run ruff check --config pyproject.toml --no-respect-gitignore src/ test/ examples/ .github/pr-review/"
+        "uv run ruff check --config pyproject.toml --no-respect-gitignore src/ test/ examples/ apps/ .github/pr-review/"
     )
 
 

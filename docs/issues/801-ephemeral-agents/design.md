@@ -2,7 +2,7 @@
 
 **Issue:** [#801](https://github.com/awslabs/cli-agent-orchestrator/issues/801)
 **Depends on:** [#810](https://github.com/awslabs/cli-agent-orchestrator/issues/810) (decision platform)
-**Status:** E1–E2 shipped; E3 lifecycle cleanup, band-list parity and the ephemeral marker shipped in #1091, #1103, #1622 and #1630; E4 Part A's runtime-creation refusal shipped in #1627 and Part B remains planned; E5 model-tier auto and effort auto shipped in #1136 and #1171, with remaining integration planned.
+**Status:** E1–E2 shipped; E3 lifecycle cleanup, band-list parity and the ephemeral marker shipped in #1091, #1103, #1622 and #1630; E4 Part A's runtime-creation refusal shipped in #1627 and Part B is implemented in #1672; E5 model-tier auto and effort auto shipped in #1136 and #1171, with remaining integration planned.
 **E1:** [#866](https://github.com/awslabs/cli-agent-orchestrator/pull/866)
 (`8ddbd814ede42f3c2d7e67d76aae4306421fc036`),
 [#881](https://github.com/awslabs/cli-agent-orchestrator/pull/881)
@@ -33,8 +33,8 @@ without line numbers; they are not attributed to that main commit.
 3. E1 is opt-in and off by default. Claude Code enforces native tools; Codex is
    operator opt-in with advisory tools. Neither is a same-user privilege boundary.
 4. E2 (#1100) ships explicit/default model tiers and effort without a decider.
-   E4 Part A's runtime-creation refusal shipped in #1627; Part B plans
-   script-authored workflow specs. E5 model-tier auto and effort auto shipped in
+   E4 Part A's runtime-creation refusal shipped in #1627; Part B implements
+   script-authored workflow specs in #1672. E5 model-tier auto and effort auto shipped in
    #1136 and #1171; remaining integration and placement still await review.
 
 ## Status
@@ -48,7 +48,8 @@ without line numbers; they are not attributed to that main commit.
 - **E2 (#1100)** shipped explicit/default model tier and effort without a decider.
   **E3 (#1091, #1103, #1622, #1630)** shipped lifecycle cleanup, band-list
   parity and the ephemeral marker. **E4 Part A (#1627)** shipped the default
-  refusal of runtime creation inside workflow steps; E4 Part B remains planned.
+  refusal of runtime creation inside workflow steps; E4 Part B is implemented
+  in #1672, with maintainer decisions still pending.
   **E5** model-tier auto (#1136) and effort auto (#1171) shipped; the remaining
   integration work is planned. The setting remains false by default; changing
   that default is a maintainer decision, not part of this plan.
@@ -521,7 +522,7 @@ provider/tools at bind. The JSON below also contains E2/E3/E4 keys proposed at t
 max/default tier and effort and model_tiers are ignored with warnings in E1.
 **E2 (#1100)** validates them strictly instead, through `PolicyBounds.validate`
 and the tier table; max_live_per_session ships in E3 (#1079) as an opt-in cap
-that defaults to 0 (no cap); `workflow_tool_ceiling` remains planned, while the
+that defaults to 0 (no cap); `workflow_tool_ceiling` ships in E4 Part B (#1672), while the
 runtime-creation refusal shipped in E4 Part A (#1627).
 The caller denial now includes workflow_cancel: #1063 refuses cancellation
 by ephemerals while child_may_delegate is false. #912 binds answer/delete to self
@@ -538,7 +539,7 @@ and same-user filesystem access are coarse boundaries. Installed profiles now
 have separate recorded delegation ceilings at this pin (section 0).
 
 **Decision (proposal; awaiting maintainer confirmation).** The full policy below
-extends E1; the tier/effort rules are proposed E2, workflow rules are planned E4.
+extends E1; the tier/effort rules shipped in E2, and script-declared workflow rules are implemented in E4 Part B (#1672).
 
 ```json
 {
@@ -691,25 +692,29 @@ truncation or redaction. Memory-context injection (`terminal_service.py`) is unc
 
 ### ADR-7: Workflow semantics
 
-**Status:** Planned E4/E5; no agent_spec creation or SDK ephemeral helper ships in E1.
+**Status:** E4 Part B implements `agent_spec` creation and the SDK ephemeral helper in #1672; E5 integration remains planned.
 **Context.**
 - *SDK:* runs in the script's process and imports nothing from `cli_agent_orchestrator`
   (`src/cao_workflow/__init__.py`). Local closed sets must stay pinned to the
-  originals by a set-equality test. `step(provider, agent: str, prompt, *, recovery, ...)` and `run_step` POST to
+  originals by a set-equality test. `step(provider, agent: str | EphemeralAgent, prompt, *, recovery, ...)` and `run_step` POST to
   `/terminals/run-step` and merge extra kwargs into the body.
-- *Server:* `RunStepRequest.agent: str` is required. The handler runs the generation fence and `_record_job_state`,
-  then the replay gate, which builds its own `StepCallFields` from the request and decides. Only then does it call
-  `run_agent_step`, which computes the stored fingerprint (`agent_step.py`), creates the terminal and tears it down.
+- *Server:* `RunStepRequest.agent` is optional when `agent_spec` is provided; exactly one is required.
+  The handler runs the generation fence and `_record_job_state`, then the replay gate,
+  which builds `StepCallFields` using the canonical spec hash for a declared child.
+  On EXECUTE only, it creates and claims that child before `run_agent_step`, which
+  stores the same fingerprint (`agent_step.py`), creates the terminal and tears it down.
 - *Replay:* the fingerprint hashes `agent`, `model`, `allowed_tools` and more (`step_fingerprint.py`). It is computed
   at two sites, the gate (`api/main.py`) and the stored record (`agent_step.py`), and they must agree or every resume
   diverges.
-- *Approval:* plan-v1 `plan_id` is computed per run over the source, plus inputs and baseline [A10]. Script steps are
-  discovered only by running the script (`services/plan_identifier.py`).
+- *Approval:* a non-empty operator `ephemeral` or `model_tiers` block joins the
+  plan-v2 profile-set identity; with both blocks empty the existing identity remains.
+  Script steps are discovered only by running the script (`services/plan_identifier.py`).
 - Script steps usually have no caller terminal. BR-31 records step terminals for an orphan sweep. Run-step builds the
   recorders from the request's `env_vars`, and they record only when `CAO_WORKFLOW_RUN_ID` and `CAO_WORKFLOW_STEP_ID`
-  name a live `ScriptRunRecord` in `run_registry` (`services/script_runner.py`). The record has no caller field.
+  name a live `ScriptRunRecord` in `run_registry` (`services/script_runner.py`).
+  The record's `caller_id` is the run owner's delegation ceiling and depth boundary.
 - Historical dependencies: #827 plan identity, #637 preflight, #601 and #829 auth.
-  Recheck their implemented seams before E4 rather than treating old issue status as current.
+  Their implemented seams must be read as built rather than inferred from old issue status.
 
 **Decision (proposal; awaiting maintainer confirmation).** Support both paths, each with its own approval meaning.
 
@@ -771,10 +776,9 @@ h = step("claude_code", triage, "Triage build 1234", recovery="idempotent")
   confirmation: workflow-launch detection). "No decider" never means "no policy": the step's launch still runs every
   policy check (section 8).
   - The SDK accepts `auto`, so the same spec works in both scenarios.
-  - Before E5, the server rejects `auto` with `auto_requires_decision_platform`, as it does for sessions.
-  - From E5, `auto` resolves to the fallback, (b) then (c), with reason `out_of_scope`. In shadow or on, #810 records
-    it with decider null and reason `out_of_scope`; in off, nothing is recorded and only the audit copy notes it (the
-    shadow/on record rule).
+  - On a script step, `auto` resolves to the configured fallback without asking a decider; it is not rejected
+    with `auto_requires_decision_platform` on this path. In shadow or on, #810 records it with decider null and
+    reason `out_of_scope`; in off, nothing is recorded and only the audit copy notes it (the shadow/on record rule).
   - A re-executed step gets the same values unless the `ephemeral` block or the tier table changed.
   - In launched values, `auto` in a step is the same as omitting the field. It differs only in the record, and in
     staying eligible if a later version lets steps ask a decider.
@@ -799,9 +803,9 @@ h = step("claude_code", triage, "Triage build 1234", recovery="idempotent")
   and checks each for provider, tier, tools against the ceiling, brief size and secrets. Computed arguments are reported
   as "validated at launch", and each `auto` field with its resolved fallback, marked `out_of_scope`. It never calls a
   decider.
-- **Caller identity and the ceiling:** a script step's ceiling is `workflow_tool_ceiling`. BR-31 records carry no
-  caller, so it is intersected with `caller_id`'s effective allowlist only when the request itself carries a
-  `caller_id` [A6].
+- **Caller identity and the ceiling:** a script step's ceiling is `workflow_tool_ceiling`, intersected with
+  the run owner's recorded delegation ceiling when present. BR-31 records carry no caller, so the request's
+  `caller_id` effective allowlist is additionally intersected only when supplied [A6].
 
 **(b) An agent inside a step calls `create_ephemeral_agent`:**
 - This is scenario 1 running inside a step terminal, so the ceiling is that terminal's allowlist.
@@ -978,7 +982,7 @@ comment establishes a maintainer decision.
   join launch records but does not create a public MCP replay contract.
 
 ## 3. Slices (in order, each independently mergeable)
-E1 and E2 (#1100) have shipped; E3 lifecycle cleanup, band-list parity and the marker shipped in #1091, #1103, #1622 and #1630. E4 Part A shipped in #1627, while Part B remains planned. E5 model-tier auto and effort auto shipped in #1136 and #1171; remaining integration is planned. #863 already supplies the decision core and tier reader.
+E1 and E2 (#1100) have shipped; E3 lifecycle cleanup, band-list parity and the marker shipped in #1091, #1103, #1622 and #1630. E4 Part A shipped in #1627, while Part B is implemented in #1672. E5 model-tier auto and effort auto shipped in #1136 and #1171; remaining integration is planned. #863 already supplies the decision core and tier reader.
 
 **E1a: Security groundwork — shipped in #866 (`8ddbd814`).**
 
@@ -1122,7 +1126,7 @@ amendment notes; the optional floor remains separately pending MF1–MF6.
     swept and the audit copy kept.
 - *Unblocks:* lifecycle hardening; E4 Part A's runtime-creation refusal shipped in #1627.
 
-**E4: Workflow specs declared in the script — Part A shipped; Part B planned**
+**E4: Workflow specs declared in the script — Part A shipped; Part B implemented in #1672**
 
 For a missing optional seam module, use pytest.importorskip or
 pytest.mark.skipif(importlib.util.find_spec(...) is None), not a module-top
@@ -1131,11 +1135,9 @@ exist. The explicit future-site skip keys on the missing run-step agent_spec
 site, not on engine.py or an arbitrary missing method. Once that site exists,
 missing integration must fail: prove that the spy exercised a real launch site
 rather than passing vacuously before integration.
-- *Part B requires:* #810's run-step handler site, in either order: E4 makes run-step's `agent_spec` branch skip it if it is on
-  main when E4 merges, and otherwise #810 S1c, which adds it, carries the skip. E4's spy test ships either way, skipped
-  only while the S1c run-step `agent_spec` launch site is absent. The decision
-  engine already exists (#863/#954); its presence cannot key this skip. Once the
-  agent_spec site lands, missing integration must fail CI (C8).
+- *Part B integration:* the `agent_spec` branch bypasses #810's installed-profile
+  delegation site and uses the declared child's own create/claim path. The
+  launch-site spy test fails if that bypass disappears (C8).
 - *Scope:*
   - SDK `ephemeral()`/`EphemeralAgent`, local literal sets plus a set-equality test, and serialization in
     `_execute_step`;
@@ -1144,15 +1146,19 @@ rather than passing vacuously before integration.
     pinned script-run seams and reuse existing helpers rather than assuming the historical S1 schedule (ADR-7);
   - the run-step order (ADR-7): shape, the replay gate, then on EXECUTE only the policy check followed by create and
     claim in one call, binding by `claim_id`, then `run_agent_step`;
-  - on the `agent_spec` branch, #810's run-step handler site, once on main, is skipped explicitly (E4 *Requires*), so it
+  - on the `agent_spec` branch, #810's run-step handler site is skipped explicitly (E4 *Part B integration*), so it
     never sees a step whose name does not exist yet. From E5, E's call at EXECUTE is the step's only decision (C8);
   - fingerprint `ephemeral:<spec_sha256>`, computed once in the handler and passed to `run_agent_step` as
     `fingerprint_agent`, so the gate and the stored record agree;
   - `workflow_tool_ceiling`, and `agent_spec_requires_script_step`;
+  - on re-execution of a running step, its recorded ephemeral terminal is not a requester
+    when its registry row is owned by that same workflow run and step; an ephemeral
+    request `caller_id`, run owner, or another step's helper remains depth-refused;
   - shipped in E4 Part A (#1627): refuse creation from inside a step (matched by `workflow_step_of_terminal`) unless `allow_runtime_in_workflows`;
   - `validate_static_specs(source)` for #637;
   - the SDK fast-fails on `model` with an `EphemeralAgent`, and run-step rejects it server-side;
-  - the SDK accepts `auto`, but the workflow EXECUTE path rejects it until the remaining E5 workflow support ships;
+  - the SDK accepts `auto`; the workflow EXECUTE path resolves it to the configured fallback and records
+    shadow/on decisions as `out_of_scope`, without consulting a decider;
   - policy refusals on run-step are HTTP 400 with the dict detail `{"kind": "ephemeral_policy", "rule", "message"}` (see
     section 4).
 - *Files:* `src/cao_workflow/__init__.py`, `src/cao_workflow/models.py`, `api/main.py`, `services/agent_step.py`
@@ -1192,19 +1198,21 @@ rather than passing vacuously before integration.
 
 - Model-tier auto shipped in #1136 and effort auto shipped in #1171. This section
   tracks the remaining workflow integration and open design questions.
-- *Remaining requirements:* E4 Part B workflow support and the reviewed #810 integration.
+- *Remaining requirements:* further reviewed #810 integration beyond E4 Part B's
+  declared workflow support.
   #863's core is present; exported reason-map/parity seams and M7 placement must
   be checked against main before further implementation. Do not hard-code an assumed
   rejection set or infer current integration from a historical S1 schedule.
 - *Scope:* the already-shipped create-and-assign/handoff paths support model-tier and
-  effort auto; the remaining workflow EXECUTE path must accept literal auto,
-  claim before a decision, apply bounded fallback or a usable capped answer, and
-  finalize before load and bind. Never ask about an omitted/explicit field or
-  let a decider grant tools/providers.
+  effort auto. The shipped workflow EXECUTE path accepts literal auto, resolves
+  the bounded fallback before load and bind, and records `out_of_scope` in
+  shadow/on without asking a decider. Future integration must not let a decider
+  grant tools/providers or ask about omitted/explicit fields.
 - Reuse pure policy validation already adopted in proposed E2. Map engine
   refusals to E's stable public rules (A5-2), including policy_changed_since_create
   only for tightening, and policy_config_error:<key> for a broken block. Unknown
-  reasons refuse and return the claim to pending, never silently launch or GC.
+  reasons refuse without silently launching. Returning a claim to pending is
+  specific to creator-owned rows; a lapsed script-declared claim is collected.
 - A stored NULL under a newly added ceiling remains E's refusal even when engine
   field_states omit that field (A5-3). Provider bounds are the resolved nonempty
   list, never None. Block validation precedes decisions and stored-value checks.
@@ -1212,7 +1220,7 @@ rather than passing vacuously before integration.
   is authoritative. Record IDs enter the audit; terminal model fields already
   ship. Off writes no record; shadow does not delay or mutate a running child.
 - Own workflow step/raw owner launches ask no decider, apply policy and use
-  fallback; proposed shadow/on records use out_of_scope with decider=null.
+  fallback; shipped shadow/on records use out_of_scope with decider=null.
   Delegations inside step terminals remain ordinary eligibility, with advisory
   in_workflow. Reconcile proposed facts with #863 types before adding the adapter.
 - Raise the claim lease to at least on-mode timeout plus 30 seconds (proposed A15).
@@ -1422,27 +1430,27 @@ Kiro is Hard for the v3 engine on allow-listed kiro-cli versions, pending the op
 
 ### Scenario 2: Workflow
 
-**Coverage:** Planned E4; auto/decider criteria require E5.
+**Coverage:** Shipped in E4 Part B (#1672).
 
 - **AC-2.1 Happy path.** *Given* an approved script with
   `step("claude_code", ephemeral("summarize", brief=..., tools=["fs_read"]), prompt, recovery="idempotent")`. *When*
   the run executes. *Then* a terminal launches from the generated profile, the step returns output, the terminal and
   live file are removed, and the audit copy links `run_id/step_id` with `owner_kind=workflow_step`.
 
-**Coverage:** Planned E4; auto/decider criteria require E5.
+**Coverage:** Shipped in E4 Part B (#1672).
 
 - **AC-2.2 Deterministic replay.** *Given* that step completed. *When* the run resumes. *Then*
   `StepHandle.replayed=True`, no new profile is written, and there is no divergence.
 
-**Coverage:** Planned E4; auto/decider criteria require E5.
+**Coverage:** Shipped in E4 Part B (#1672).
 
 - **AC-2.3 A spec edit diverges.** *Given* the brief literal changed between generations. *When* the run resumes. *Then*
   the replay gate reports divergence, exactly as for a prompt change.
 
-**Coverage:** Planned E4; auto/decider criteria require E5.
+**Coverage:** Shipped in E4 Part B (#1672).
 
 - **AC-2.4 Policy rejection.** *Given* `workflow_tool_ceiling=["fs_read","fs_list"]`. *When* a spec asks for
-  `execute_bash`. *Then* run-step returns 400 `ephemeral_policy` with rule `tool_exceeds_ceiling`, naming
+  `execute_bash`. *Then* run-step returns 400 `ephemeral_policy` with rule `tool_exceeds_creator`, naming
   `execute_bash`, with no terminal, registry row or file. For literal arguments, `validate_static_specs` reports the
   same problem before the run.
 
@@ -1453,12 +1461,12 @@ Kiro is Hard for the v3 engine on allow-listed kiro-cli versions, pending the op
   `run-step returned HTTP 400 (ephemeral_policy): ephemeral policy: <rule> <detail>` (`src/cao_workflow/exceptions.py`).
   The criteria below write this as 400 `ephemeral_policy: <rule> <detail>`.
 
-**Coverage:** Planned E4; auto/decider criteria require E5.
+**Coverage:** Shipped in E4 Part B (#1672).
 
 - **AC-2.5 SDK closed set.** *When* a script calls `ephemeral(..., model_tier="huge")`. *Then* `ShimError` is raised
   before any HTTP call.
 
-**Coverage:** Planned E4; auto/decider criteria require E5.
+**Coverage:** Shipped in E4 Part B (#1672); live crash and server-kill e2e checks remain local.
 
 - **AC-2.6 Cleanup after a crash.**
   - *Given* the script is killed mid-step. *When* the BR-31 sweep tears down the step terminal. *Then* the release hook
@@ -1467,7 +1475,7 @@ Kiro is Hard for the v3 engine on allow-listed kiro-cli versions, pending the op
   - *CI:* E4's unit test drives the BR-31 sweep with a fake `ScriptRunRecord` and asserts that release is called; E3's
     calls `sweep(startup=True)`. Killing a real script or server is an e2e test, run locally.
 
-**Coverage:** Planned E4; auto/decider criteria require E5.
+**Coverage:** Shipped in E4 Part B (#1672); provider model capability comes from E2.
 
 - **AC-2.7 Provider does not honor the model.**
   - *Given* no `model_tiers.codex.large`. *When* a Codex step's static spec says `model_tier=large`. *Then* run-step
@@ -1478,13 +1486,13 @@ Kiro is Hard for the v3 engine on allow-listed kiro-cli versions, pending the op
     - the terminal model_honored capability is tested from E2; real v1 providers honor mapped models;
     - the fingerprint equals that of a run where the provider honored it.
 
-**Coverage:** Planned E4; auto/decider criteria require E5.
+**Coverage:** Shipped in E4 Part A (#1627).
 
 - **AC-2.8 Creation from inside a step.** *Given* `allow_runtime_in_workflows=false`. *When* an agent in a step
   terminal (matched by `workflow_step_of_terminal`) calls `create_ephemeral_agent`. *Then*
   `runtime_ephemeral_disabled_in_workflows`.
 
-**Coverage:** Planned E4; auto/decider criteria require E5.
+**Coverage:** Script-step fallback shipped in E4 Part B (#1672); the E5 scenario below remains pending.
 
 - **AC-2.9 `auto` in a step** (E5).
   - *Given* E5 is merged, `model.route` and `effort.route` are on, `default_effort=low`, and no `default_tier`. *When*
@@ -1494,16 +1502,16 @@ Kiro is Hard for the v3 engine on allow-listed kiro-cli versions, pending the op
     - the reason is `out_of_scope`;
     - the record has decider null; with both points off, there is no record;
     - on re-execution, the fingerprint equals the earlier generation's.
-  - *Given* E5 is not merged. *Then* the SDK accepts `auto`, and run-step returns 400
-    `ephemeral_policy: auto_requires_decision_platform`.
+  - The earlier pre-E5 rejection is historical: the SDK accepts `auto`, and
+    script-declared steps resolve the configured fallback and record `out_of_scope` in shadow/on.
 
-**Coverage:** Planned E4; auto/decider criteria require E5.
+**Coverage:** Shipped in E4 Part B (#1672).
 
 - **AC-2.10: an explicit tier above policy in a script.** *Given* `max_tier=medium`. *When* a static spec says
   `model_tier="large"`. *Then* run-step returns 400 `ephemeral_policy: tier_exceeds_policy max_tier=medium`, and
   `validate_static_specs` reports it before the run.
 
-**Coverage:** Planned E4; auto/decider criteria require E5.
+**Coverage:** Shipped in E4 Part B (#1672).
 
 - **AC-2.11: per-call model with `ephemeral()`.**
   - *When* a script calls `step("claude_code", ephemeral(...), prompt, recovery="idempotent", model="x")`. *Then*
@@ -1511,7 +1519,7 @@ Kiro is Hard for the v3 engine on allow-listed kiro-cli versions, pending the op
   - *When* a raw run-step carries both `agent_spec` and `model`. *Then* it returns 400
     `ephemeral_policy: model_override_not_allowed`.
 
-**Coverage:** Planned E4; auto/decider criteria require E5.
+**Coverage:** Planned E5; runtime delegation with a decider is not part of E4 Part B.
 
 - **AC-2.12: delegation inside a step (Q13, E5).** *Given* `model.route` on, `allow_runtime_in_workflows=true`, and a
   step agent whose terminal is matched by `workflow_step_of_terminal`. *When* it creates an `auto` ephemeral and assigns
@@ -1612,11 +1620,11 @@ map the tier to a model ID at create and claim. Add finalize(values) without
 adding a second launch record or any decider call. Keep E's refusal vocabulary.
 Audit records rendered values; terminal model/model_honored already record launch.
 
-**Proposed E4 integration.** Script-authored specs use exactly one agent/agent_spec,
+**Shipped E4 integration.** Script-authored specs use exactly one agent/agent_spec,
 a canonical spec fingerprint rather than the random name, and EXECUTE-only policy
 checks. Replays allocate nothing and do not revalidate tightened policy. Own-step
 launches do not consult a decider; runtime creation is refused by default.
-Run-step shape checks, static preflight and SDK helper are not shipped; the
+Run-step shape checks, static preflight and SDK helper are shipped; the
 `workflow_step_of_terminal` runtime-creation detector shipped in E4 Part A (#1627).
 
 **Proposed E5 integration (awaiting M7 and Q11–Q13).** Claim first, decide only
@@ -1698,8 +1706,8 @@ pending E2 amendments take precedence over superseded details.
    decide only after winning one. Placement still awaits M7.
 3. **Per-call model:** E1 already rejects it. The operator tier table is the
    proposed E2 route to an exact ID; the E4 SDK helper must fast-fail too.
-4. **SDK auto:** proposed for E4; server rejection remains until E5. A deterministic
-   fallback permits the same declared spec in session/workflow scenarios.
+4. **SDK auto:** shipped in E4; script-declared steps resolve a deterministic
+   fallback without a decider and record `out_of_scope` in shadow/on.
 5. **Execution in the server:** MCP subprocesses share the child's environment;
    decider credentials must stay out. The original claim-call placement is one
    proposal, not an endorsed decision. #801's M7 keeps both placements open.

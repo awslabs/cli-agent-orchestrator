@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-RUNNER = Path(__file__).resolve().parents[1] / "examples/headless-ci/run.sh"
+RUNNER = Path(__file__).resolve().parents[1] / "examples/basics/headless-ci/run.sh"
 
 
 @pytest.mark.parametrize(

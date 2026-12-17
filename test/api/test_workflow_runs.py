@@ -550,7 +550,7 @@ async def test_blocking_script_manifest_freeze_is_offloaded_from_event_loop(monk
         script_runner, "lint_script", lambda source, path: SimpleNamespace(status="pass")
     )
     monkeypatch.setattr(script_runner.approval_gate, "ensure_plan_approved", lambda **kwargs: None)
-    monkeypatch.setattr(script_runner.workflow_journal, "insert_run", lambda *args: None)
+    monkeypatch.setattr(script_runner.workflow_journal, "insert_run", lambda *args, **kwargs: None)
     monkeypatch.setattr(script_runner, "_drive_process", _drive)
 
     run_task = asyncio.create_task(script_runner.run_script_workflow(spec, {}, "manifest-blocking"))
@@ -1087,6 +1087,29 @@ def test_submit_manifest_freeze_failure_runs_when_approval_is_disabled(
     assert row.manifest_json is None
 
 
+def test_submit_script_records_admission_digest_and_holds_block(
+    client, async_script_env, monkeypatch
+):
+    from cli_agent_orchestrator.api import main as api_main
+    from cli_agent_orchestrator.services import frozen_run_memory
+
+    content = "<cao-memory>admitted</cao-memory>"
+    monkeypatch.setattr(frozen_run_memory, "resolve_at_admission", lambda root: content)
+    monkeypatch.setattr(api_main, "_schedule_background_drive", lambda *args, **kwargs: None)
+
+    response = client.post(
+        "/workflows/runs:submit",
+        json={"name_or_path": "scr", "inputs": {}, "run_id": "async-admission-digest"},
+    )
+
+    assert response.status_code == 202
+    assert workflow_journal.get_run(
+        "async-admission-digest"
+    ).memory_digest == frozen_run_memory.digest(content)
+    assert frozen_run_memory._admission_blocks["async-admission-digest"] == content
+    frozen_run_memory.clear_admission("async-admission-digest")
+
+
 def test_submit_manifest_freeze_failure_is_503_when_approval_is_required(
     client, async_script_env, monkeypatch, tmp_path
 ):
@@ -1275,7 +1298,7 @@ async def test_submit_script_manifest_freeze_is_offloaded_from_event_loop(monkey
         script_runner, "lint_script", lambda source, path: SimpleNamespace(status="pass")
     )
     monkeypatch.setattr(api_main.approval_gate, "ensure_plan_approved", lambda **kwargs: None)
-    monkeypatch.setattr(workflow_journal, "insert_run", lambda *args: None)
+    monkeypatch.setattr(workflow_journal, "insert_run", lambda *args, **kwargs: None)
     monkeypatch.setattr(api_main, "_schedule_background_drive", lambda *args, **kwargs: None)
 
     body = api_main.WorkflowRunRequest(name_or_path="scr", inputs={}, run_id="manifest-submit")

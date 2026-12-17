@@ -33,6 +33,8 @@ class EdgeType(str, Enum):
     CONTRADICTION = "contradiction"
     # Lifecycle family — reserved, unpopulated by any provider in this deliverable
     SUPERSEDES = "supersedes"
+    DERIVED_FROM = "derived_from"
+    PART_OF = "part_of"
 
 
 class Node(BaseModel):

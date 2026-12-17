@@ -1237,6 +1237,9 @@ async def _finalize(
     failure/timeout/cancel NEVER raises — it returns a FAILED/CANCELLED result.
     """
     record.state = state
+    from cli_agent_orchestrator.services import frozen_run_memory
+
+    frozen_run_memory.clear_admission(record.run_id)
     record.current_step_id = None
     record.finished_at = _now()
     await asyncio.to_thread(_journal_run_state, record, _sanitise_error(error), kind)
@@ -1518,6 +1521,10 @@ async def run_script_workflow(
         )
     except approval_gate.PlanIdentityUnavailableError as exc:
         capture_error = exc
+    from cli_agent_orchestrator.services import frozen_run_memory
+
+    admitted_memory = await asyncio.to_thread(frozen_run_memory.resolve_at_admission, root)
+    memory_digest = frozen_run_memory.digest(admitted_memory)
     manifest_json = frozen.manifest_json
     approval_gate.ensure_plan_approved(
         tier="script",
@@ -1559,6 +1566,7 @@ async def run_script_workflow(
         working_directory=root,
         launch_guard=guard,
     )
+    inserted = False
     try:
         await asyncio.to_thread(
             workflow_journal.insert_run,
@@ -1580,7 +1588,9 @@ async def run_script_workflow(
             # it; reusing it rather than rebuilding is what makes checked-equals-stored true.
             manifest_json,
             **({"caller_id": caller_id} if caller_id else {}),
+            memory_digest=memory_digest,
         )
+        inserted = True
     except sqlite3.IntegrityError:
         # Remove only our publication; a replacement belongs to the winner.
         # Never finalize or write through the winning run's journal row.
@@ -1606,6 +1616,9 @@ async def run_script_workflow(
             run_id,
             type(e).__name__,
         )
+
+    if inserted:
+        frozen_run_memory.hold_admission(run_id, admitted_memory)
 
     if record.cancelled:
         # A cancel before the INSERT could not persist its generation yet. Honour

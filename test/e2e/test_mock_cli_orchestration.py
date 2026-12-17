@@ -220,7 +220,7 @@ def test_headless_runner_with_mock_cli(cao_server):
         CAO_CI_POLL_INTERVAL="1",
     )
     result = subprocess.run(
-        [str(REPO_ROOT / "examples/headless-ci/run.sh"), "mock headless runner"],
+        [str(REPO_ROOT / "examples/basics/headless-ci/run.sh"), "mock headless runner"],
         cwd=REPO_ROOT,
         env=environment,
         capture_output=True,

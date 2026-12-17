@@ -37,6 +37,14 @@ def runner():
     return CliRunner()
 
 
+def test_entities_enabled_cli_round_trip_and_invalid_value(runner, _isolated_settings):
+    result = runner.invoke(config, ["set", "memory.entities.enabled", "true"])
+    assert result.exit_code == 0
+    assert json.loads(_isolated_settings["settings"].read_text())["memory"]["entities"]["enabled"]
+    assert runner.invoke(config, ["get", "memory.entities.enabled"]).exit_code == 0
+    assert runner.invoke(config, ["set", "memory.entities.enabled", "not-a-bool"]).exit_code != 0
+
+
 class TestCoerce:
     """_coerce() converts a raw CLI string into bool/int/float/JSON/str."""
 
