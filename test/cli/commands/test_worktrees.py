@@ -2,13 +2,24 @@
 
 from __future__ import annotations
 
+import os
 import subprocess
+import time
 from pathlib import Path
 
 from click.testing import CliRunner
 
 from cli_agent_orchestrator.cli.main import cli
-from cli_agent_orchestrator.services.worktree_service import create_worktree
+from cli_agent_orchestrator.services.worktree_service import create_worktree as _create_worktree
+
+
+def create_worktree(repo_root: str, terminal_id: str) -> str:
+    """Create a worktree old enough to sweep: backdate its .git file past
+    the still-starting grace period, as a real leftover would be."""
+    path = _create_worktree(repo_root, terminal_id)
+    old = time.time() - 3600
+    os.utime(Path(path) / ".git", (old, old))
+    return path
 
 
 def _git(repo: Path, *args: str) -> str:
@@ -215,3 +226,47 @@ def test_switched_branch_not_reported_as_kept(tmp_path, monkeypatch):
     assert result.exit_code == 0, result.output
     assert not Path(path).exists()
     assert "Kept branch" not in result.output
+
+
+def test_locked_nested_worktree_keeps_parent(tmp_path, monkeypatch):
+    repo = _make_repo(tmp_path)
+    parent = create_worktree(str(repo), "term-parent")
+    nested = create_worktree(parent, "term-nested")
+    _git(Path(parent), "worktree", "lock", nested)
+    monkeypatch.chdir(repo)
+
+    result = CliRunner().invoke(cli, ["worktrees", "clean", "--yes"])
+
+    assert result.exit_code != 0, result.output
+    assert Path(nested).exists()
+    assert Path(parent).exists()
+    assert "could not be removed" in result.output
+
+
+def test_not_a_repo_error_is_command_specific(tmp_path, monkeypatch):
+    plain = tmp_path / "plain"
+    plain.mkdir()
+    monkeypatch.chdir(plain)
+
+    result = CliRunner().invoke(cli, ["worktrees", "clean"])
+
+    assert result.exit_code != 0, result.output
+    assert "inside the git repository" in result.output
+    assert "use_worktree" not in result.output
+
+
+def test_young_worktree_skipped_as_still_starting(tmp_path, monkeypatch):
+    repo = _make_repo(tmp_path)
+    young = _create_worktree(str(repo), "term-young")
+    orphan = create_worktree(str(repo), "term-orphan")
+    monkeypatch.chdir(repo)
+
+    dry = CliRunner().invoke(cli, ["worktrees", "clean"])
+    assert dry.exit_code == 0, dry.output
+    assert "still-starting terminal" in dry.output
+
+    result = CliRunner().invoke(cli, ["worktrees", "clean", "--yes"])
+
+    assert result.exit_code == 0, result.output
+    assert Path(young).exists()
+    assert not Path(orphan).exists()
