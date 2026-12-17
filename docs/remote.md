@@ -6,7 +6,7 @@ Remote CAO moves CAO to one always-on Linux box in AWS. The agents run there, un
 
 This page is the user guide. The reference setup is the sample in [`examples/deploy/ec2/`](../examples/deploy/ec2/README.md) (PR #1316). The guide links its files for the details.
 
-> **What exists today.** This guide uses **herdr mode**. The sample also has a tmux mode. The experimental [`cao remote add/list/remove/check` commands](remote-cli.md) register boxes and check prerequisites; `cao remote connect` does **not** exist yet. See [Coming next](#coming-next).
+> **What exists today.** This guide uses **herdr mode**. The sample also has a tmux mode. The experimental [`cao remote` commands](remote-cli.md) register boxes, check prerequisites and connect after explicit consent.
 
 ## Why run CAO on a box
 
@@ -421,11 +421,7 @@ Run `ssh cao-box true`. The box may be stopped, your AWS login may have expired 
 
 ## Coming next
 
-`cao remote add`, `list`, `check` and `remove` exist now; see the [Remote CLI reference](remote-cli.md). The items below are still **proposals** in issue [#1385](https://github.com/awslabs/cli-agent-orchestrator/issues/1385). They don't exist yet, and this guide doesn't depend on them:
-
-- `cao remote connect`: the AWS login, the SSH key, the pinned host key and the SSH config, done for you with your OK.
-
-The optional [CDK Python app](../examples/deploy/ec2/cdk/README.md) now covers step 2; it is not one of the proposals above.
+`cao remote add`, `list`, `check`, `connect` and `remove` exist now; see the [Remote CLI reference](remote-cli.md). The optional [CDK Python app](../examples/deploy/ec2/cdk/README.md) now covers step 2, in place of the CloudFormation template proposed in issue [#1385](https://github.com/awslabs/cli-agent-orchestrator/issues/1385).
 
 Say what you'd like in #1385.
 

@@ -79,6 +79,18 @@ from cli_agent_orchestrator.utils.workflow_events import parse_sse_frames
 logger = logging.getLogger(__name__)
 
 
+def _path_segment(value: str) -> str:
+    """Encode an agent-supplied value as exactly one URL path segment.
+
+    An unencoded value such as ``../../terminals/x`` is resolved by ``requests`` and
+    leaves the intended route prefix. ``quote`` covers ``/``, ``?`` and ``#``; ``.``
+    and ``..`` pass through it unchanged and ``requests`` decodes ``%2E`` back to
+    ``.``, so those two are double-encoded to stay an (unknown) id.
+    """
+    encoded = quote(value, safe="")
+    return encoded.replace(".", "%252E") if encoded in {".", ".."} else encoded
+
+
 # Environment variable to enable/disable working_directory parameter
 ENABLE_WORKING_DIRECTORY = os.getenv("CAO_ENABLE_WORKING_DIRECTORY", "false").lower() == "true"
 
@@ -241,7 +253,7 @@ def _load_skill_impl(name: str) -> Union[str, Dict[str, Any]]:
     """Fetch a skill body from cao-server and return content or a structured error."""
     try:
         response = requests.get(
-            f"{API_BASE_URL}/skills/{name}",
+            f"{API_BASE_URL}/skills/{_path_segment(name)}",
             headers=mcp_utils._auth_headers() or None,
             timeout=_mcp_timeout(),
         )
@@ -1026,6 +1038,9 @@ async def complete_assignment(
             "error": "complete_assignment is only available inside an elastic worker",
         }
 
+    from cli_agent_orchestrator.services.settings_service import is_memory_receipt_enabled
+
+    receipt_unavailable = is_memory_receipt_enabled()
     delivered = _send_message_impl(None, message)
     if delivered.get("delivery") == "uncertain":
         # The result may already be with the supervisor: releasing would end the
@@ -1063,6 +1078,7 @@ async def complete_assignment(
         "delivered": delivered,
         "worker_id": worker_id,
         "release_scheduled": True,
+        **({"error_kind": "memory_receipt_unavailable"} if receipt_unavailable else {}),
     }
 
 
@@ -1280,6 +1296,12 @@ def get_handoff_result(
             "terminal_id": data.get("terminal_id"),
             "last_message": data.get("last_message"),
             "error_message": data.get("error_message"),
+            **({"memory_written": data["memory_written"]} if "memory_written" in data else {}),
+            **(
+                {"memory_receipt_error": data["memory_receipt_error"]}
+                if "memory_receipt_error" in data
+                else {}
+            ),
         }
     except requests.HTTPError as e:
         if e.response is not None and e.response.status_code == 404:
@@ -2033,8 +2055,9 @@ async def memory_store(
             "scope_id": e.scope_id,
             "file_path": e.file_path,
             "completed_phases": e.completed_phases,
-            "repair_command": e.repair_command,
         }
+        if e.repair_command:
+            partial_write["repair_command"] = e.repair_command
         if e.superseded:
             partial_write["superseded"] = [item.model_dump(mode="json") for item in e.superseded]
         return {
@@ -2155,7 +2178,7 @@ async def memory_related(
     depth: int = Field(default=1, description="Traversal depth, capped at 2", ge=1),
     types: Optional[List[str]] = Field(
         default=None,
-        description="Optional relationship types to follow",
+        description="Optional relationship types to follow: relates_to, contradiction, supersedes, derived_from, part_of",
     ),
     direction: str = Field(
         default="both",
@@ -2200,6 +2223,51 @@ async def memory_related(
         )
     except Exception as e:
         return {"success": False, "error": str(e)}
+
+
+def _register_memory_map(function):
+    from cli_agent_orchestrator.services.memory_entities import configuration
+
+    try:
+        enabled, _ = configuration()
+    except ValueError:
+        enabled = False
+    return mcp.tool()(function) if enabled else function
+
+
+@_register_memory_map
+async def memory_map(
+    scope: Optional[str] = Field(default=None, description="Optional memory scope"),
+    entity_id: Optional[str] = Field(default=None, description="Optional entity identifier"),
+    kind: Optional[str] = Field(default=None, description="Optional entity kind"),
+    limit: int = Field(default=20, ge=1, le=100, description="Maximum returned entries"),
+) -> Dict[str, Any]:
+    """Show visible entity counts or bounded mentions; each mention's hook is its note key."""
+    from cli_agent_orchestrator.services.memory_entities import configuration
+    from cli_agent_orchestrator.services.memory_gateway import map_memory_entities
+    from cli_agent_orchestrator.services.settings_service import is_memory_enabled
+
+    if not is_memory_enabled():
+        return {"success": False, "disabled": True}
+    try:
+        enabled, _ = configuration()
+        if not enabled:
+            return {"success": False, "disabled": True}
+        return await map_memory_entities(
+            scope=scope,
+            entity_id=entity_id,
+            kind=kind,
+            limit=limit,
+            terminal_context=_get_terminal_context_from_env(),
+        )
+    except ValueError:
+        return {
+            "success": False,
+            "error_kind": "invalid_argument",
+            "error": "invalid memory map argument",
+        }
+    except Exception as exc:
+        return {"success": False, "error": str(exc)}
 
 
 def _register_memory_restore(function):
@@ -2251,8 +2319,9 @@ async def memory_restore(
             "scope_id": e.scope_id,
             "file_path": e.file_path,
             "completed_phases": e.completed_phases,
-            "repair_command": e.repair_command,
         }
+        if e.repair_command:
+            partial_write["repair_command"] = e.repair_command
         if e.reverse_undo is not None:
             partial_write["reverse_undo"] = e.reverse_undo
         return {
@@ -2898,7 +2967,7 @@ async def workflow_resume(
         resume_body: Dict[str, Any] = {"decisions": dict(supplied)} if supplied else {}
         _attach_workflow_caller(resume_body)
         response = requests.post(
-            f"{API_BASE_URL}/workflows/runs/{run_id}/resume",
+            f"{API_BASE_URL}/workflows/runs/{_path_segment(run_id)}/resume",
             json=resume_body or None,
             headers=mcp_utils._auth_headers() or None,
             timeout=WORKFLOW_RUN_REQUEST_TIMEOUT,
@@ -2938,7 +3007,7 @@ async def workflow_cancel(
 
     try:
         response = requests.post(
-            f"{API_BASE_URL}/workflows/runs/{run_id}/cancel",
+            f"{API_BASE_URL}/workflows/runs/{_path_segment(run_id)}/cancel",
             headers=mcp_utils._auth_headers() or None,
             timeout=_mcp_timeout(),
         )
@@ -3086,7 +3155,7 @@ async def workflow_plan_approval(
     """
     try:
         response = requests.get(
-            f"{API_BASE_URL}/workflows/runs/{run_id}/plan",
+            f"{API_BASE_URL}/workflows/runs/{_path_segment(run_id)}/plan",
             headers=mcp_utils._auth_headers() or None,
             timeout=_mcp_timeout(),
         )
@@ -3123,7 +3192,7 @@ async def workflow_status(
     """
     try:
         response = requests.get(
-            f"{API_BASE_URL}/workflows/runs/{run_id}",
+            f"{API_BASE_URL}/workflows/runs/{_path_segment(run_id)}",
             headers=mcp_utils._auth_headers() or None,
             timeout=_mcp_timeout(),
         )
@@ -3175,7 +3244,7 @@ async def workflow_result(
     """
     try:
         response = requests.get(
-            f"{API_BASE_URL}/workflows/runs/{run_id}/result",
+            f"{API_BASE_URL}/workflows/runs/{_path_segment(run_id)}/result",
             headers=mcp_utils._auth_headers() or None,
             timeout=_mcp_timeout(),
         )
@@ -3247,7 +3316,7 @@ async def workflow_wait(
     while True:
         try:
             response = requests.get(
-                f"{API_BASE_URL}/workflows/runs/{run_id}",
+                f"{API_BASE_URL}/workflows/runs/{_path_segment(run_id)}",
                 headers=mcp_utils._auth_headers() or None,
                 timeout=_mcp_timeout(),
             )
@@ -3274,7 +3343,7 @@ async def workflow_wait(
     # Terminal — fetch the retained result for the full envelope (MR-2).
     try:
         result_response = requests.get(
-            f"{API_BASE_URL}/workflows/runs/{run_id}/result",
+            f"{API_BASE_URL}/workflows/runs/{_path_segment(run_id)}/result",
             headers=mcp_utils._auth_headers() or None,
             timeout=_mcp_timeout(),
         )
@@ -3316,7 +3385,7 @@ def _classify_events_404(run_id: str, detail: str) -> tuple:
     """
     try:
         probe = requests.get(
-            f"{API_BASE_URL}/workflows/runs/{run_id}",
+            f"{API_BASE_URL}/workflows/runs/{_path_segment(run_id)}",
             headers=mcp_utils._auth_headers() or None,
             timeout=_mcp_timeout(),
         )
@@ -3404,7 +3473,7 @@ async def workflow_events(
 
     try:
         response = requests.get(
-            f"{API_BASE_URL}/workflows/runs/{run_id}/events",
+            f"{API_BASE_URL}/workflows/runs/{_path_segment(run_id)}/events",
             params=params,
             headers=headers,
             stream=True,

@@ -21,6 +21,8 @@ CONTAINERS = (
     "integrations/plugins",
     "showcases/robotics",
     "ui/ag-ui",
+    "ui/apps",
+    "ui/apps/cao-shelf",
 )
 _LINK = re.compile(r"\]\(([^)\s#]+)")
 

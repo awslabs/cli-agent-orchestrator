@@ -54,6 +54,26 @@ review = run_step("claude_code", "reviewer", f"Critique this note in one line: {
 emit_output({"note": note.output, "review": review.output})
 ```
 
+For a task-specific ephemeral worker, import `ephemeral` and pass its frozen
+declaration to `step` or `run_step` instead of an installed profile name:
+
+```python
+from cao_workflow import ephemeral, step
+
+worker = ephemeral("log_triage", brief="Read the logs; report failures.", tools=["fs_read"])
+report = step("claude_code", worker, "Check the build log.", recovery="idempotent")
+```
+
+This requires the operator to enable ephemeral agents; the operator's
+`ephemeral.workflow_tool_ceiling`, which defaults to `fs_read` and `fs_list`,
+bounds the child. A per-step `model=` override
+is rejected: use `model_tier=` on `ephemeral()` instead. The script source is
+part of plan approval, and the operator's `ephemeral` settings block and
+`model_tiers` table join plan-v2's profile-set identity **when either block is
+non-empty**. With both absent or empty, existing approvals remain valid. Changes
+to a non-empty block require a new approval for new runs; resume keeps its frozen plan.
+See [ephemeral agents](ephemeral-agents.md#from-a-workflow-script).
+
 ```bash
 # create validates the draft, installs it under the name you give it, and prints the content_hash
 cao workflow create hello --from-file ./hello.py
@@ -1113,11 +1133,17 @@ necessary because the `plan_id` does not exist before run admission computes it.
 
 ### Memory is frozen too, and the copy the agent sees is redacted
 
-A script-tier run resolves CAO memory **once**, at its first terminal, and records the content, its source and a
-hash of the **full** resolved content into the same manifest. Every later terminal of that run — and every resume,
-however long afterwards — is given that recorded copy. **Editing CAO memory after a failure therefore does not
-change what a resumed run sees.** After a memory resolution error, nothing is recorded, so a later terminal or a
-resume resolves it again.
+A script-tier run resolves CAO memory **once at admission, before the approval check**, using the run root's
+project memory and global memory (no session scope or curator). The run row stores the digest of the full
+resolved content. At the first terminal CAO records the bounded, redacted block in the manifest, then gives
+that recorded copy to the first terminal, every later terminal, and every resume. A run with no terminal
+stores only the digest, not a memory block. **Editing CAO memory after admission does not change what the run
+sees.** After a restart or a resume before the first terminal, CAO re-resolves non-empty admission memory
+and refuses to create a terminal when the digest differs. An empty admission block (including one from a
+resolution error) remains empty without re-resolution or a persisted memory record, rather than using live
+memory at a later step.
+With approval enforcement off, if memory is switched off at the first terminal and back on before a later
+terminal, the first sees no memory while the later terminal receives and records the held admission block.
 Memory content is not part of plan identity; the memory-enabled setting is recorded at the
 approval check while approval enforcement is on, and changing it stops further agent launches for
 that run while enforcement remains on.
@@ -1132,18 +1158,35 @@ One consequence is worth stating plainly, because it differs from a non-workflow
 The recorded hash covers the full resolved content, taken **before** redaction, so it identifies what was resolved
 rather than what survived the redaction rules of the day.
 
+This run-level resolution trades away four behaviors: the first step no longer gets curator steering by its
+prompt; a script that puts steps in a named session does not get that session's memories; a step whose
+`working_directory` belongs to a different project gets the run root's project memories instead; and script
+runs receive the v1 memory block regardless of `memory.injection.mode`, including when it is set to v2. Script-run
+terminals never write memory into provider project files, even when the legacy
+`memory.injection.write_project_files` setting is on. An existing project file written earlier by another
+terminal in the same directory can still be read by the provider at startup; it is **not covered by the
+freeze**. Keep the legacy setting off if you rely on approvals.
+
 ### What an approval does not cover
 
-An approval binds four things: the script source, its resolved inputs, the state of the run's
-working directory when the run is admitted, and the installed agent profile set (every profile's
+An approval binds the script source, its resolved inputs, the state of the run's
+working directory when the run is admitted, the installed agent profile set (every profile's
 source text plus the files `cao install` wrote for it, including the shared OpenCode `opencode.json`,
 which is bound whole because OpenCode reads the whole file, so an edit to your own key in it also moves
-every `plan_id`). For a Git repository the directory state is
+every `plan_id`), and the operator's non-empty `ephemeral` and `model_tiers` settings blocks
+for script-tier steps. For a Git repository the directory state is
 the commit and the worktree changes, not the path, so two checkouts in the same state share one
 approval. For a directory outside any Git repository it is the directory's canonical path plus its
 device and inode, so the path cannot be pointed at a *moved-away* directory's replacement, or at a
 different mount, under an existing approval — but still nothing about the files inside it, and not a
 directory deleted and created again at the same path (see the inode-reuse item below).
+
+For script-tier steps, the operator's non-empty `ephemeral` or `model_tiers`
+settings block also contributes to the plan identity on a new run; empty blocks
+do not. A run already admitted retains its frozen manifest and approval, but
+unexecuted steps read the **current** ephemeral policy and tier table. Changing
+either block after admission can therefore affect later steps without changing
+the frozen plan; a new run with the changed block needs its own approval.
 
 Everything else is read when a step runs, so a new run of an approved plan can do something different
 from what was reviewed and still match the same `plan_id`:
@@ -1153,15 +1196,13 @@ from what was reviewed and still match the same `plan_id`:
   refused until re-approved. What a profile edit cannot change is a run that already launched its
   steps.
 - **Memory content.** An approval binds the plan, not memory content, and that is by design.
-  **Anything that can write to the run's session, project or global memory can change what an
-  approved plan's agents are told, up to the moment that run resolves its memory, which today is the
-  run's first agent terminal.** That includes an agent calling the `memory_store` tool. When memory
-  injection v2 includes lessons, agent-scope lessons are read too. Memory content is not part of the
-  `plan_id`, so a later run of an approved plan sees memory as it stood when that run resolved it.
-  Within one run, every later terminal and every resume gets the recorded copy (see
+  **Anything that can write to the run's project scope or to global memory can change what an
+  approved plan's agents are told, up to the moment that run is admitted.** That includes an agent
+  calling the `memory_store` tool. Admission reads neither session memories nor agent-scope lessons.
+  Memory content is not part of the `plan_id`, so a later run of an approved plan sees memory as it
+  stood at that run's admission. Within one run, every terminal and every resume gets the recorded copy (see
   [Memory is frozen too](#memory-is-frozen-too-and-the-copy-the-agent-sees-is-redacted)). Only the
-  memory-enabled setting is checked, and only within a run. Moving resolution to a run's admission
-  is tracked in #828. An opt-in memory pin that would tie an approval to memory content is
+  memory-enabled setting is checked, and only within a run. An opt-in memory pin that would tie an approval to memory content is
   #1679.
 - **Files in a non-Git working directory.** The `plan_id` records which directory it is — its path and
   its device and inode — not what is inside it. Files added, changed or removed there after approval
@@ -1217,8 +1258,9 @@ whether an operator's agent-plugin or skill change should invalidate every appro
   admitted. Changes made after that, including while a submitted run waits for background-drive capacity, are not
   detected.
 - **Agents a step delegates to** with assign or handoff. They run with their current profiles,
-  including creator-owned ephemeral agents through that separate claim/launch path. Fresh agent steps
-  in an approved script run still refuse reserved ephemeral profiles until their definitions are bound.
+  including creator-owned ephemeral agents through that separate claim/launch path. A step naming
+  a reserved ephemeral name with `agent=` is refused; a script step declaring `agent_spec` is
+  checked through its run-owned claim instead.
 
 With API authentication off, which is the default, any process running as you can change these inputs,
 and can also run `cao workflow approve`. The gate makes sure that a changed script, changed inputs,

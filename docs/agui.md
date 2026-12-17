@@ -79,7 +79,9 @@ There are two ways in:
   Query parameters: `threadId` (letters, digits and `._:-`, up to 128
   characters; default `cao-fleet-<uuid>`, fixed for the server process),
   `since`, `maxSeconds`, and `access_token` (see Auth). Every connection is a
-  new run with a new `runId`.
+  new run with a new `runId`. Default AG-UI 1.0 framing (everything except
+  `framing=cao-legacy`) requires the `[agui]` optional extra (`ag-ui-protocol`)
+  and returns HTTP 501 without it.
 
 ### The fleet snapshot
 
@@ -624,8 +626,10 @@ run's `threadId`. A run that only collects starts a fresh thread, so it never
 continues past an interrupt it does not answer. It also declares
 `protocolVersion: "1.0"` on every `RunAgentInput`.
 
-The run plane requires the `[agui]` optional extra (`ag-ui-protocol` package).
-Without it the endpoint returns HTTP 501.
+The run plane (`POST /agui/v1/run`) and the AG-UI 1.0 stream endpoints
+(`POST /agui/v1/stream`, and `GET /agui/v1/stream` except `framing=cao-legacy`)
+require the `[agui]` optional extra (`ag-ui-protocol` package). Without it those
+endpoints return HTTP 501.
 
 ### Capabilities
 

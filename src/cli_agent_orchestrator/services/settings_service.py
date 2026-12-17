@@ -113,6 +113,7 @@ def _load_result() -> Tuple[Dict[str, Any], bool]:
 EPHEMERAL_DEFAULTS = {
     "enabled": False,
     "allow_runtime_in_workflows": False,
+    "workflow_tool_ceiling": ["fs_read", "fs_list"],
     "allowed_providers": ["claude_code"],
     "max_brief_bytes": 8192,
     "pending_ttl_seconds": 900,
@@ -865,8 +866,10 @@ def get_memory_settings() -> Dict[str, Any]:
         "relationships": {"content_links": False},
         "supersede": {"auto": False},
         "lifecycle": {"enabled": False},
+        "entities": {"enabled": False, "aliases": {}},
         "injection": dict(MEMORY_INJECTION_DEFAULTS),
         "ranking": {"default_sort": "recency"},
+        "dream": {"retention_days": 7},
     }
     saved = settings.get("memory", {})
     if not isinstance(saved, dict):
@@ -874,6 +877,11 @@ def get_memory_settings() -> Dict[str, Any]:
         saved = {}
     result = dict(defaults)
     result.update(saved)
+    saved_dream = saved.get("dream", {})
+    result["dream"] = {
+        **defaults["dream"],
+        **(saved_dream if isinstance(saved_dream, dict) else {}),
+    }
     saved_injection = saved.get("injection", {})
     if not isinstance(saved_injection, dict):
         logger.warning(
@@ -905,6 +913,14 @@ def get_memory_settings() -> Dict[str, Any]:
         result["supersede"] = {
             **(supersede if isinstance(supersede, dict) else {}),
             "auto": env_supersede.strip().lower() in ("1", "true", "yes", "on"),
+        }
+
+    env_entities = os.environ.get("CAO_MEMORY_ENTITIES_ENABLED")
+    if env_entities is not None and env_entities.strip():
+        entities = result.get("entities", {})
+        result["entities"] = {
+            **(entities if isinstance(entities, dict) else {}),
+            "enabled": env_entities.strip().lower() in ("1", "true", "yes", "on"),
         }
 
     env_content_links = os.environ.get("CAO_MEMORY_RELATIONSHIPS_CONTENT_LINKS")
@@ -1004,6 +1020,15 @@ def is_memory_briefing_enabled() -> bool:
     try:
         briefing = get_memory_settings().get("briefing", {})
         return isinstance(briefing, dict) and briefing.get("enabled") is True
+    except Exception:
+        return False
+
+
+def is_memory_receipt_enabled() -> bool:
+    """Opt-in durable content-free memory write receipts."""
+    try:
+        receipt = get_memory_settings().get("receipt", {})
+        return isinstance(receipt, dict) and receipt.get("enabled") is True
     except Exception:
         return False
 
@@ -1502,6 +1527,17 @@ _WORKFLOW_JOURNAL_INT_KEYS = frozenset(
 )
 
 
+DREAM_RETENTION_MAX_DAYS = 365_000
+
+
+def validate_dream_retention_days(value: Any) -> int:
+    if type(value) is not int or not 0 <= value <= DREAM_RETENTION_MAX_DAYS:
+        raise ValueError(
+            f"dream.retention_days must be an integer between 0 and {DREAM_RETENTION_MAX_DAYS}"
+        )
+    return value
+
+
 def set_memory_setting(key: str, value: Any) -> Dict[str, Any]:
     """Update a single memory setting.
 
@@ -1522,6 +1558,8 @@ def set_memory_setting(key: str, value: Any) -> Dict[str, Any]:
         ``parser.lenient`` (bool) — parse valid native topics without canonical timestamps.
         ``relationships.content_links`` (bool) — parse authored links into relationship edges.
         ``supersede.auto`` (bool) — report same-key replacements with a version-pinned undo hint.
+        ``entities.enabled`` (bool) — opt into the native memory entity map.
+        ``dream.retention_days`` (int, 0..365000) — retain isolated dream staging runs.
         ``flush_threshold`` (float, 0.0 < x ≤ 1.0) — context-usage trigger.
         ``lint_enabled`` (bool) — expensive wiki lint enrichment switch.
         ``learning_enabled`` (bool) — workflow self-learning (outcome capture).
@@ -1557,7 +1595,7 @@ def set_memory_setting(key: str, value: Any) -> Dict[str, Any]:
                 f"instruction_promotion_enabled must be a bool, got {type(value).__name__}"
             )
         coerced = value
-    elif key in {"lifecycle.enabled", "briefing.enabled"}:
+    elif key in {"lifecycle.enabled", "briefing.enabled", "receipt.enabled"}:
         if not isinstance(value, bool):
             raise ValueError(f"{key} must be a bool")
         coerced = value
@@ -1569,6 +1607,8 @@ def set_memory_setting(key: str, value: Any) -> Dict[str, Any]:
                 f"ranking.default_sort must be one of {sorted(DEFAULT_SORT_VALUES)}, got {value!r}"
             )
         coerced = value
+    elif key == "dream.retention_days":
+        coerced = validate_dream_retention_days(value)
     elif key == "injection.mode":
         if value not in ("v1", "v2") or not isinstance(value, str):
             raise ValueError("injection.mode must be v1 or v2")
@@ -1618,6 +1658,7 @@ def set_memory_setting(key: str, value: Any) -> Dict[str, Any]:
         "parser.lenient",
         "relationships.content_links",
         "supersede.auto",
+        "entities.enabled",
     }:
         if not isinstance(value, bool):
             raise ValueError(f"{key} must be a bool, got {type(value).__name__}")
@@ -1656,6 +1697,11 @@ def set_memory_setting(key: str, value: Any) -> Dict[str, Any]:
             if not isinstance(briefing, dict):
                 briefing = {}
             memory["briefing"] = {**briefing, "enabled": coerced}
+        elif key == "receipt.enabled":
+            receipt = memory.get("receipt", {})
+            if not isinstance(receipt, dict):
+                receipt = {}
+            memory["receipt"] = {**receipt, "enabled": coerced}
         elif key == "parser.lenient":
             parser = memory.get("parser", {})
             if not isinstance(parser, dict):
@@ -1676,11 +1722,21 @@ def set_memory_setting(key: str, value: Any) -> Dict[str, Any]:
             if not isinstance(supersede, dict):
                 supersede = {}
             memory["supersede"] = {**supersede, "auto": coerced}
+        elif key == "entities.enabled":
+            entities = memory.get("entities", {})
+            if not isinstance(entities, dict):
+                entities = {}
+            memory["entities"] = {**entities, "enabled": coerced}
         elif key == "ranking.default_sort":
             ranking = memory.get("ranking", {})
             if not isinstance(ranking, dict):
                 ranking = {}
             memory["ranking"] = {**ranking, "default_sort": coerced}
+        elif key == "dream.retention_days":
+            dream = memory.get("dream", {})
+            if not isinstance(dream, dict):
+                dream = {}
+            memory["dream"] = {**dream, "retention_days": coerced}
         else:
             memory[key] = coerced
         settings["memory"] = memory

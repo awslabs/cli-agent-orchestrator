@@ -45,6 +45,7 @@ start with **basics**, end with **showcases**.
 - [`deed-page-publisher/`](integrations/deed-page-publisher/README.md): publish a web page
 - [`fxmacrodata-macro/`](integrations/fxmacrodata-macro/README.md): macro-economic release analysis
 - [`serply-research/`](integrations/serply-research/README.md): research with Scholar and News
+- [`firecrawl-research/`](integrations/firecrawl-research/README.md): research with the web and Firecrawl Alexandria
 - [`obsidian-vault-demo/`](integrations/obsidian-vault-demo/README.md): an Obsidian vault as memory
 - [`plugins/`](integrations/plugins/README.md): server event plugins (Discord)
 - [`agent-plugins/`](integrations/agent-plugins/README.md): agent plugin install, bench and dog-food
@@ -54,6 +55,7 @@ start with **basics**, end with **showcases**.
 - [`ag-ui/`](ui/ag-ui/README.md): the AG-UI stream and its clients
 - [`mcp-apps/`](ui/mcp-apps/README.md): the MCP Apps fleet UI
 - [`herdr-app-cao-window/`](ui/herdr-app-cao-window/README.md): a CAO window for the Herdr app
+- [`apps/`](ui/apps/README.md): trying and testing the CAO Shelf for [Kiro Crew](ui/apps/cao-shelf/kiro-crew/README.md) and [Hermes](ui/apps/cao-shelf/hermes/README.md); the apps themselves are in [the repository-root `apps/` folder](../apps/README.md)
 
 ### [Deploy](deploy/README.md)
 
@@ -68,7 +70,6 @@ start with **basics**, end with **showcases**.
 - [`robotics/`](showcases/robotics/README.md): agent teams running simulated robots
 - [`pr-health/`](showcases/pr-health/README.md): a pull request health workflow
 - [`super-agent/`](showcases/super-agent/README.md): one conductor and a PR shepherd
-- [`kiro-crew-cao-shelf/`](showcases/kiro-crew-cao-shelf/README.md): every CAO session on one page
 
 ## Adding an example
 

@@ -50,7 +50,7 @@ uv sync --locked --all-extras --dev # install (mirrors what CI does)
 uv run pytest test/path/to/test_x.py   # run targeted tests while iterating
 uv run black src/ test/             # format (CI checks --check)
 uv run isort src/ test/             # import order (CI checks --check-only)
-uv run ruff check --config pyproject.toml --no-respect-gitignore src/ test/ examples/ .github/pr-review/   # dead code -- BLOCKING, and green on main
+uv run ruff check --config pyproject.toml --no-respect-gitignore src/ test/ examples/ apps/ .github/pr-review/   # dead code -- BLOCKING, and green on main
 uv run python scripts/mypy_ratchet.py  # type check -- the gate CI runs (see note below)
 uv run mypy src/                    # the raw mypy output, if you want to read it
 ```
@@ -76,7 +76,7 @@ noise. `test/test_cao_contributing_skill_accuracy.py` fails if this table drifts
 | ↳ step: **Validate Markdown links** | `uv run python scripts/validate_markdown_links.py` — every relative link in every tracked `.md`, including `skills/` | **Yes** |
 | ↳ step: **Check links inside each built agent plugin package** | `make check-agent-plugin-links` — builds each `agent-plugin/` package on its own and checks its links, including the generated `README.md` and `CHANGELOG.md` | **Yes** |
 | **E2E (mock_cli)** | keyless API handoff, assigned worker replies, bidirectional inbox delivery, and headless runner with real tmux; mock_cli cannot call MCP tools | **Yes** |
-| **Code Quality** | black `--check`, isort `--check-only`, `uv run ruff check --config pyproject.toml --no-respect-gitignore src/ test/ examples/ .github/pr-review/`, then `uv run python scripts/mypy_ratchet.py` | **Yes** (all four; the mypy step's `continue-on-error` was removed in issue #1005) |
+| **Code Quality** | black `--check`, isort `--check-only`, `uv run ruff check --config pyproject.toml --no-respect-gitignore src/ test/ examples/ apps/ .github/pr-review/`, then `uv run python scripts/mypy_ratchet.py` | **Yes** (all four; the mypy step's `continue-on-error` was removed in issue #1005) |
 | **AG-UI demo (shift-left recording)** | boots a `CAO_AGUI_ENABLED` server, drives the viewer, records a GIF artifact | **Yes** |
 | **AG-UI construct demos (shift-left recordings)** | same pattern for the L2 construct library | **Yes** |
 | **AG-UI stock-client live (AC3)** | drives a real third-party AG-UI client against the surface | **Yes** |
@@ -90,7 +90,7 @@ noise. `test/test_cao_contributing_skill_accuracy.py` fails if this table drifts
 | **AI-DLC Portfolio Example** | example project builds | **Yes** |
 | **Security Scan** | Trivy | **Yes** |
 | **CodeQL** | GitHub Actions, JavaScript/TypeScript, Python, and Rust analysis and upload in the same CI run, including forks after required workflow approval | **Yes** — no project build; the hosted scan/status rules remain as documented in `SECURITY.md` |
-| **Dependency Security** | Full locked npm, Bun, uv, and Cargo inventories, including development dependencies and unfixed advisories, classified against a shipped set measured from the builds; independent clean-install mitigation checks | **Yes** — every HIGH/CRITICAL finding in the shipped set (wheel runtime closure, bundled web/MCP App/docs packages, TUI crates, the decision-model-host CDK app's runtime packages), a malware advisory anywhere, a toolchain HIGH/CRITICAL with a fix that the PR adds or changes, or any scan, completeness or shipped-set error, fails; other toolchain-only findings are listed and do not block; locally, build the bundles first, then `scripts/security-scan.sh dependencies` with Trivy installed |
+| **Dependency Security** | Full locked npm, Bun, uv, and Cargo inventories, including development dependencies and unfixed advisories, classified against a shipped set measured from the builds; independent clean-install mitigation checks | **Yes** — every HIGH/CRITICAL finding in the shipped set (wheel runtime closure, bundled web/MCP App/docs packages, TUI crates, the decision-model-host CDK app's runtime packages, the CAO Shelf Kiro Crew page bundle and the Hermes page's imports), a malware advisory anywhere, a toolchain HIGH/CRITICAL with a fix that the PR adds or changes, or any scan, completeness or shipped-set error, fails; other toolchain-only findings are listed and do not block; locally, build the bundles first, then `scripts/security-scan.sh dependencies` with Trivy installed |
 | **Dependency Review** | `actions/dependency-review-action` over the PR's dependency delta: `fail-on-severity: high` plus denied licences `GPL-3.0`/`AGPL-3.0` | **Yes** — CI-only; there is nothing to run locally, and it is skipped on forks (`if: github.repository == 'awslabs/cli-agent-orchestrator'`), so a green run on your fork has not exercised it |
 | **Changed paths for filtered jobs** | PRs compare base with tested head and fail closed if the diff cannot be read; pushes to `main` and merge queue entries select every filtered job | **Yes** |
 | **Antigravity provider tests** | provider tests (3.11 / 3.12), path-selected | **Yes** when selected |
@@ -104,6 +104,8 @@ noise. `test/test_cao_contributing_skill_accuracy.py` fails if this table drifts
 | **Transport simulator** | transport example (3.11 / 3.12), path-selected | **Yes** when selected |
 | **Factory simulator** | factory example (3.11 / 3.12), path-selected | **Yes** when selected |
 | **Docs site build** | Docusaurus typecheck and build when docs paths change; production Pages deployment stays separate | **Yes** when selected |
+| **Hermes CAO Shelf page** | `node --test` of `apps/cao-shelf/hermes/desktop/plugin.js` in jsdom when the page or its tests change | **Yes** when selected |
+| **CAO Shelf apps** | For any change under `apps/cao-shelf/` or `examples/ui/apps/cao-shelf/`, the cao-ops-mcp tools, the plugins that add to them, `pyproject.toml`, `uv.lock` or `mypy.ini`: black and isort of the apps' Python; the `shelf-core` tests (coverage floor 91%), the Kiro Crew App's tests (installer, manifest, entry point) and the Hermes plugin route tests (floor 94%), all three again on Python 3.11 without floors; `mypy --strict` of `shelf-core` and the Kiro Crew entry point with the root `mypy.ini`; the fixtures check; the Kiro Crew example's rig with `-c e2e/pytest.ini`; shellcheck of the installer and rig scripts; and the Kiro Crew page: clean `npm ci`, generated types, type check, lint, vitest with the floors in `vitest.config.ts`, and a rebuild that must match the committed bundle | **Yes** when selected |
 | **Filtered jobs gate** | validates every selected job: only a no-match PR path result allows a skip | **Yes** |
 | **CI gate (advisory)** | one pass/fail verdict over every other `ci.yml` job; filtered jobs may skip only when changed paths succeeded and did not select them; `Dependency Review` may skip outside upstream PRs | **Yes** — like the jobs above, a failure fails the CI run. No ruleset requires it yet (#1350 step 6). |
 
@@ -230,8 +232,10 @@ to rediscover.
    like a pass.
 4. **Run the dependency gate locally** with the Trivy version CI pins (see `SECURITY.md`):
    `uv run python scripts/dependency_security.py` (after `npm run build` in `web/`,
-   `npm run build:all` in `cao_mcp_apps/` and `npm run build` in `docusaurus/`, which record
-   the shipped set). Every HIGH or CRITICAL finding in the shipped set blocks, and local
+   `npm run build:all` in `cao_mcp_apps/`, `npm run build` in `docusaurus/` and
+   `npm ci && npm run build` in `apps/cao-shelf/kiro-crew/ui/`, which record the shipped set;
+   the Hermes page's set comes from the imports of `apps/cao-shelf/hermes/desktop/plugin.js`,
+   with no build). Every HIGH or CRITICAL finding in the shipped set blocks, and local
    mitigations are not exemptions; a finding only in the build or test toolchain is listed
    and does not block (see `SECURITY.md`, "Shipped set and toolchain findings").
 
@@ -256,7 +260,7 @@ digest together:
 ## Pre-PR checklist
 
 1. `uv run black src/ test/ && uv run isort src/ test/` (or `--check` to verify).
-2. `uv run ruff check --config pyproject.toml --no-respect-gitignore src/ test/ examples/ .github/pr-review/` — must be **clean**. Blocking, like the mypy
+2. `uv run ruff check --config pyproject.toml --no-respect-gitignore src/ test/ examples/ apps/ .github/pr-review/` — must be **clean**. Blocking, like the mypy
    ratchet, but with no tolerated backlog at all, so any finding is yours. Do not reach for
    `--fix` on a pytest fixture re-import: ruff cannot see that pytest injects the name,
    and removing it breaks collection (it turned `test/decisions` into 113 errors once).

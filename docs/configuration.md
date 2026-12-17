@@ -183,6 +183,7 @@ agent's terminal.
 |---------|---------|-------------|
 | `enabled` | `false` | Enable ephemeral creation, claims and owner-only HTTP launch. |
 | `allow_runtime_in_workflows` | `false` | Allow create from a recorded active YAML or script workflow step. Detection is advisory; a delegated child is not matched. Invalid non-boolean values refuse creates, claims and launches with `policy_config_error:allow_runtime_in_workflows`. |
+| `workflow_tool_ceiling` | `["fs_read", "fs_list"]` | Upper bound for declared ephemeral agents in script steps, intersected with the run owner's recorded delegation ceiling and, when present, the request's `caller_id` allowlist. Excess requested tools are refused. Invalid values refuse ephemeral creates, claims and launches (including terminal callers) with `policy_config_error:workflow_tool_ceiling`; only the five supported tool atoms are valid. |
 | `allowed_providers` | `["claude_code"]` | Providers permitted for creation; re-checked at every claim. Codex and Kiro (`kiro_cli`) are operator opt-ins. |
 | `max_brief_bytes` | `8192` | Maximum UTF-8 bytes after brief normalization. |
 | `pending_ttl_seconds` | `900` | Checked at claim; expired names are collected when touched or swept. |
@@ -243,6 +244,7 @@ Timeouts and buffer sizes used by the CAO runtime. All values have safe defaults
 |---------|---------|--------------|
 | `enabled` | `true` | Master switch for the memory subsystem. |
 | `briefing.enabled` | `false` | Opt into [worker briefing packs](memory.md#briefing-a-worker) for local assign and handoff. Nested under `memory.briefing`; no environment override. |
+| `receipt.enabled` | `false` | Opt into [worker write receipts](memory.md#worker-write-receipts). Nested under `memory.receipt`; no environment override. |
 | `compile_mode` | `"llm"` | `llm` or `append`. `append` skips the LLM wiki-compiler entirely. |
 | `parser.lenient` | `true` | Parse header-valid native topics without canonical entry headings. Set to `false` to restore legacy parsing. |
 | `lifecycle.enabled` | `false` | Opt-in active supersedes exclusion for injection plus recall demotion/labels. Nested under `memory.lifecycle`; env override `CAO_MEMORY_LIFECYCLE_ENABLED`. Read/validation errors leave it off. |
@@ -254,8 +256,11 @@ Timeouts and buffer sizes used by the CAO runtime. All values have safe defaults
 | `injection.pinned_rules` | `[]` | JSON list of up to six operator-authored one-line rules (at most 300 characters each). |
 | `injection.lessons` | `false` | Include up to five agent feedback lines in v2; `memory.learning_enabled=true` also turns lessons on. |
 | `ranking.default_sort` | `"recency"` | Default query recall ranking: `recency` preserves hybrid recall, while `bm25` opts into BM25-first results. No-query listings remain recency ordered. Nested under `memory.ranking`. |
+| `dream.retention_days` | `7` | Retain only dream-owned staging runs this many days; integer from 0 to 365,000. Live memory files are never swept. |
 | `relationships.content_links` | `false` | Opt into parsing same-scope `[[wikilinks]]` and authored `## See Also` links into active `content_link` relationships during store and repair. Env override: `CAO_MEMORY_RELATIONSHIPS_CONTENT_LINKS`. Missing/cross-scope targets remain unlinked and lint-visible. Disabling affects future production only: `memory_related` still shows existing human, compiler, and content-link edges. |
 | `supersede.auto` | `false` | Opt into version-pinned same-key replacement reports in append mode; links never supersede. Env override: `CAO_MEMORY_SUPERSEDE_AUTO`. See [Automatic supersede and undo](memory.md#automatic-supersede-and-undo). |
+| `entities.enabled` | `false` | Opt into a native-note entity map and the `memory_map` MCP tool. Env override: `CAO_MEMORY_ENTITIES_ENABLED`. Restart the MCP server after changing this switch. See [Entity map](memory.md#memory_map-opt-in). |
+| `entities.aliases` | `{}` | Same-kind entity-ID aliases (for example, `{"host:workstation": "host:machine"}`); edit in `settings.json` and run `cao memory repair --apply` after changing aliases. |
 | `non_accessing_inspection` | `true` | CLI list/show and HTTP GET memory views skip access counters when on. MCP recall still counts; internal recall defaults to counting but accepts `record_access=false`. Env override: `CAO_MEMORY_NON_ACCESSING_INSPECTION`; read errors leave non-accessing inspection on. |
 | `explain_enabled` | `true` | On-demand `cao memory list --query Q --explain` diagnostic. Env override: `CAO_MEMORY_EXPLAIN_ENABLED` (env > file > default). Does not alter recall defaults or gate `sort_by="relevance"`. |
 | `flush_threshold` | `0.85` | Context-usage fraction that triggers a memory flush. |
@@ -590,6 +595,7 @@ Every `CAO_*` variable below maps 1:1 to a `settings.json` key and is resolved t
 | `CAO_MEMORY_ENABLED` | `memory.enabled` | bool |
 | `CAO_MEMORY_LIFECYCLE_ENABLED` | `memory.lifecycle.enabled` | bool |
 | `CAO_MEMORY_SUPERSEDE_AUTO` | `memory.supersede.auto` | bool |
+| `CAO_MEMORY_ENTITIES_ENABLED` | `memory.entities.enabled` | bool |
 | `CAO_MEMORY_RELATIONSHIPS_CONTENT_LINKS` | `memory.relationships.content_links` | bool |
 | `CAO_MEMORY_NON_ACCESSING_INSPECTION` | `memory.non_accessing_inspection` | bool |
 | `CAO_MEMORY_EXPLAIN_ENABLED` | `memory.explain_enabled` | bool |

@@ -241,21 +241,48 @@ def _hand_finish_args(req: object) -> Optional[List[str]]:
     return None
 
 
-def _unpin_args(receipt: Optional[Path]) -> List[str]:
+def _unpin_args(
+    receipt: Optional[Path],
+    local_command: Optional[List[str]] = None,
+    local_kind: Optional[str] = None,
+) -> List[str]:
     """The arguments after ``uv tool install`` that unpin CAO and keep the rest of the receipt.
 
     ``uv tool install <pkg>@latest --upgrade`` writes a new receipt from its command
     line and does not read the old one, unlike ``uv tool upgrade``. So everything the
     receipt records has to be passed again or it is lost: CAO's own extras, every
     other requirement (as ``--with``) and the index settings under ``[tool.options]``.
-    If any of that can't be rebuilt, raise before uv runs, naming the receipt and
-    printing a command the user can finish by hand.
+    If any of that can't be rebuilt, raise before uv runs and name the receipt.
+    Unsupported keys on CAO's own local requirement prevent printing a command;
+    other refusals include a command the user can finish by hand.
     """
     cao = f"{_PACKAGE}@latest"
     with_args: List[str] = []
     problems: List[str] = []
     for req in (_requirements(receipt) if receipt else None) or []:
         if isinstance(req, dict) and req.get("name") == _PACKAGE:
+            if local_command is not None:
+                unsupported = set(req) - {"name", "extras", local_kind}
+                extras = _extras(req)
+                if extras is None or any(
+                    re.fullmatch(r"[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?", extra) is None
+                    for extra in extras
+                ):
+                    unsupported.add("extras")
+                if (
+                    local_kind not in _LOCAL_KINDS
+                    or _str_field(req, local_kind) != local_command[-2]
+                ):
+                    unsupported.add(str(local_kind))
+                if unsupported:
+                    raise click.ClickException(
+                        "`cao update` can't build a complete local reinstall hint: "
+                        f"CAO's own requirement has unsupported keys {', '.join(sorted(unsupported))}. "
+                        f"The install is recorded in {receipt}; review it before reinstalling."
+                    )
+                if extras:
+                    local_command[-2] += f"[{','.join(extras)}]"
+                continue
             extras = _extras(req)
             if extras is None or set(req) - {"name", "extras", "specifier"}:
                 problems.append("CAO's own requirement records more than extras and a version")
@@ -300,7 +327,7 @@ def _unpin_args(receipt: Optional[Path]) -> List[str]:
         )
         with_args.append("<the [tool.options] settings as uv flags>")
 
-    args = [cao, "--upgrade", *with_args]
+    args = [*(local_command if local_command is not None else [cao, "--upgrade"]), *with_args]
     if problems:
         if any(arg.startswith("<") for arg in args) or "[<extras>]" in cao:
             # Pasting a recorded git ``<url>?rev=<ref>`` back makes uv ignore the
@@ -311,9 +338,13 @@ def _unpin_args(receipt: Optional[Path]) -> List[str]:
             )
         else:
             how = "yourself"
+        reason = (
+            "`cao update` can't build a complete local reinstall hint: "
+            if local_command is not None
+            else "`cao update` can't unpin CAO without losing part of the install: "
+        )
         raise click.ClickException(
-            "`cao update` can't unpin CAO without losing part of the install: "
-            f"{'; '.join(problems)}. The install is recorded in {receipt}. Reinstall it "
+            f"{reason}{'; '.join(problems)}. The install is recorded in {receipt}. Reinstall it "
             f"{how}:\n  {shlex.join(['uv', 'tool', 'install', *args])}"
         )
     return args
@@ -345,24 +376,44 @@ def _build_command(
     return ["uv", "tool", "upgrade", _PACKAGE]
 
 
-def _local_fix_hint(kind: str, location: str) -> str:
+def _local_fix_hint(kind: str, location: str, receipt: Optional[Path]) -> str:
     """User-facing remediation for a local (directory/path/editable) install."""
     quoted = shlex.quote(location)
+    local_command = (["--editable"] if kind == _EDITABLE else []) + [location, "--reinstall"]
+    try:
+        # The receipt can disappear or change after source classification.
+        if receipt is None or _cao_requirement(receipt) is None or _requirements(receipt) is None:
+            raise click.ClickException(
+                f"Can't read or parse the install receipt at {receipt}; "
+                "can't print a reinstall command without checking its extra packages."
+            )
+        reinstall = shlex.join(
+            ["uv", "tool", "install", *_unpin_args(receipt, local_command, kind)]
+        )
+    except click.ClickException as exc:
+        first_step = "rebuild the artifact" if kind == _PATH else "update the local source"
+        git_hint = (
+            f" (for a git checkout, first run: git -C {quoted} pull)" if kind != _PATH else ""
+        )
+        raise click.ClickException(
+            f"CAO was installed from a local {kind} ({location}). "
+            f"Before reinstalling, {first_step}{git_hint}. {exc.message}"
+        ) from exc
     if kind == _EDITABLE:
         # Preserve the editable install rather than converting it to a regular one.
         return (
             f"update the local source, then reinstall: "
-            f"uv tool install --editable {quoted} --reinstall "
+            f"{reinstall} "
             f"(for a git checkout, first run: git -C {quoted} pull)"
         )
     if kind == _DIRECTORY:
         # A directory source is not necessarily a git checkout, so show the
         # reinstall as the definite step and `git pull` only as the common case.
         return (
-            f"update the local source, then reinstall: uv tool install {quoted} --reinstall "
+            f"update the local source, then reinstall: {reinstall} "
             f"(for a git checkout, first run: git -C {quoted} pull)"
         )
-    return f"rebuild the artifact, then reinstall: uv tool install {quoted} --reinstall"
+    return f"rebuild the artifact, then reinstall: {reinstall}"
 
 
 @click.command()
@@ -396,7 +447,7 @@ def update():
         assert detail is not None  # local kinds always carry a location
         raise click.ClickException(
             f"CAO was installed from a local {kind} ({detail}). "
-            f"`cao update` can't advance a local install; {_local_fix_hint(kind, detail)}"
+            f"`cao update` can't advance a local install; {_local_fix_hint(kind, detail, receipt)}"
         )
 
     unpin_args = _unpin_args(receipt) if kind == _REGISTRY_CONSTRAINED else None

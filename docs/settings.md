@@ -19,6 +19,9 @@ new project-file blocks.
 
 `memory.ranking.default_sort` defaults to `recency`; set it to `bm25` to opt query recall into BM25-first results. No-query listings remain recency ordered.
 
+`memory.dream.retention_days` defaults to `7` (integer from 0 to 365,000). It retains
+isolated staging runs for the [dream dry run](memory.md#dream-dry-run).
+
 `memory.relationships.content_links` defaults to `false`; set it to `true` to
 opt into future store and repair operations producing relationships from
 authored memory links. `CAO_MEMORY_RELATIONSHIPS_CONTENT_LINKS` overrides the
@@ -30,5 +33,10 @@ continues to show any existing human, compiler, or content-link edges; see
 same-key replacements in append mode with version-pinned undo hints. Env override:
 `CAO_MEMORY_SUPERSEDE_AUTO`. See
 [Automatic supersede and undo](memory.md#automatic-supersede-and-undo).
+
+`memory.entities.enabled` defaults to `false`; set it with
+`cao config set memory.entities.enabled true` (or `CAO_MEMORY_ENTITIES_ENABLED`).
+Edit the structured `memory.entities.aliases` mapping in `settings.json` and run
+`cao memory repair --apply` after changing it. See [memory_map](memory.md#memory_map-opt-in).
 
 `memory.non_accessing_inspection` defaults to `true`; see [Operator inspection](memory.md#non-accessing-operator-inspection). `CAO_MEMORY_NON_ACCESSING_INSPECTION` overrides the file value.

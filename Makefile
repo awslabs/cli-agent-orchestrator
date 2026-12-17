@@ -5,6 +5,7 @@
 # (modelcontextprotocol/ext-apps). See skills/vendor/ext-apps/README.md.
 
 .PHONY: refresh-ext-apps-skills check-ext-apps-skills \
+	check-setup-guides \
         refresh-agent-plugins-schemas check-agent-plugins-schemas \
         agent-plugin agent-plugin-keep-pin check-agent-plugin check-agent-plugin-links \
         record-agui-trace check-agui-trace check-agui-trace-release
@@ -97,3 +98,6 @@ check-agui-trace:
 # against an older shape. Needs no server and no credentials.
 check-agui-trace-release:
 	$(AGUI_PY) $(AGUI_TOOLS)/record_trace.py --check-debt
+
+check-setup-guides:
+	uv run python scripts/check_setup_guides.py
