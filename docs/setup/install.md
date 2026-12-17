@@ -267,6 +267,9 @@ shell where step 5's CLI resolves. Ask the user how they want to run it:
   > cao-server
   > ```
   >
+  > `<working-directory>` is the project folder from step 5. For `<name>`, pick a new session name
+  > that does not start with `cao-` (CAO names its own sessions `cao-…`).
+  >
   > `command -v` and the absolute-path rule are POSIX, so the lookup works in Bash and zsh. In both,
   > a function prints its name and an alias prints its definition (Bash manual, `command`; zsh
   > manual, Shell Builtin Commands, `whence`). If the result doesn't start with `/`, stop and ask.
@@ -350,7 +353,10 @@ succeeds.
 ✓ Context file: <CAO home>/agent-context/code_supervisor.md
 ```
 
-For `kiro_cli` there is a third line, `✓ kiro_cli agent: ~/.kiro/agents/code_supervisor.json`.
+When `PROFILE_TARGET` is a file (the reviewed-copy route, a `.md` path), the output starts with
+one more line, `✓ Copied agent from file to local store`, before the two above
+(`cli/commands/install.py`).
+For `kiro_cli` the output ends with one more line, `✓ kiro_cli agent: ~/.kiro/agents/code_supervisor.json`.
 Kiro reads that file, and the provider guide checks it in its
 [Kiro section](providers.md#kiro-cli-v2-kiro_cli).
 
