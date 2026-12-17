@@ -985,7 +985,8 @@ def record_step_completion(
       error string recorded.
 
     THE CALLBACK TAKES
-    ``(terminal_id, error, last_message, response_status=None, error_kind=None)``.
+    ``(terminal_id, error, last_message, response_status=None, error_kind=None,
+    waited_seconds=None)``.
     ``terminal_id`` is the settling call's own terminal, or ``None`` when that call
     had none. The run-step route tracks it through the ready hook on every arm, so
     the shared ``StepRunState`` is never the source.
@@ -1003,6 +1004,11 @@ def record_step_completion(
     writes* and never *the step failed*. ``error_kind`` is an additive trailing
     optional argument carrying ``StepExecutionError.kind`` onto a failed step; its
     default preserves every existing four-argument callback call.
+    ``waited_seconds`` is the trailing optional the waiting-aware step returns
+    (#1249): the seconds the step spent awaiting user answers, recorded onto the
+    envelope so a replay reports the same split. Its ``None`` default preserves
+    every existing five-argument callback call, and a waiting-unaware call
+    passes ``None``, which the envelope serialiser omits from the stored JSON.
 
     ``provider``/``agent``/``prompt`` WERE PARAMETERS AND ARE GONE (TD-5). They
     existed only to compute the call fingerprint here, and the fingerprint no longer
