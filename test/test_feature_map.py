@@ -1,7 +1,11 @@
 """Contract checks for the feature map in docs/feature-map/."""
 
-import re
 from pathlib import Path
+from urllib.parse import unquote, urlsplit
+
+from markdown_it import MarkdownIt
+
+from cli_agent_orchestrator.utils.markdown_links import validate_markdown_links
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 FEATURE_MAP = REPO_ROOT / "docs" / "feature-map"
@@ -15,23 +19,27 @@ REQUIRED_SECTIONS = (
     "What usually lies",
 )
 
-LINK_TARGET = re.compile(r"\[[^\]]*\]\(([^)\s]+)\)")
+# The table that "Adding an entry" tells authors to add each file to.
+SWEEP_ORDER_HEADING = "Sweep order"
+
+_PARSER = MarkdownIt("commonmark").enable("table")
 
 
 def _entries():
     return sorted(path for path in FEATURE_MAP.glob("*.md") if path.name != "README.md")
 
 
-def _section_headings(text):
-    """Level-2 headings outside fenced code blocks."""
-    headings = []
-    in_fence = False
-    for line in text.splitlines():
-        if line.lstrip().startswith("```"):
-            in_fence = not in_fence
-        elif not in_fence and line.startswith("## "):
-            headings.append(line[3:].strip())
-    return headings
+def _tokens(path):
+    return _PARSER.parse(path.read_text(encoding="utf-8"))
+
+
+def _h2_headings(tokens):
+    """Text of each level-2 heading. Code blocks of any fence style are not headings."""
+    return [
+        tokens[index + 1].content.strip()
+        for index, token in enumerate(tokens)
+        if token.type == "heading_open" and token.tag == "h2"
+    ]
 
 
 def _has_section(headings, name):
@@ -39,12 +47,26 @@ def _has_section(headings, name):
     return any(heading == name or heading.startswith(name + " ") for heading in headings)
 
 
-def _local_link_targets(text):
-    targets = []
-    for target in LINK_TARGET.findall(text):
-        if "://" in target or target.startswith(("#", "mailto:")):
-            continue
-        targets.append(target.split("#", 1)[0])
+def _sweep_order_link_targets(tokens):
+    """Files linked from the first table after the Sweep order heading, resolved."""
+    targets = set()
+    in_section = in_table = False
+    for index, token in enumerate(tokens):
+        if token.type == "heading_open" and token.tag == "h2":
+            in_section = tokens[index + 1].content.strip() == SWEEP_ORDER_HEADING
+        elif in_section and token.type == "table_open":
+            in_table = True
+        elif in_table and token.type == "table_close":
+            break
+        elif in_table and token.type == "inline":
+            for child in token.children or ():
+                href = child.attrGet("href") if child.type == "link_open" else None
+                if not isinstance(href, str):
+                    continue
+                parts = urlsplit(href)
+                if parts.scheme or parts.netloc or not parts.path:
+                    continue
+                targets.add((FEATURE_MAP / unquote(parts.path)).resolve())
     return targets
 
 
@@ -55,25 +77,23 @@ def test_feature_map_has_entries():
 def test_every_feature_map_entry_has_the_four_sections():
     missing = {}
     for entry in _entries():
-        headings = _section_headings(entry.read_text(encoding="utf-8"))
+        headings = _h2_headings(_tokens(entry))
         absent = [name for name in REQUIRED_SECTIONS if not _has_section(headings, name)]
         if absent:
             missing[entry.name] = absent
     assert not missing, f"feature-map entries missing a '## ' section: {missing}"
 
 
-def test_feature_map_readme_links_every_entry():
-    targets = set(_local_link_targets(README.read_text(encoding="utf-8")))
-    unlinked = [entry.name for entry in _entries() if entry.name not in targets]
-    assert not unlinked, f"docs/feature-map/README.md does not link: {unlinked}"
+def test_feature_map_sweep_order_table_links_every_entry():
+    targets = _sweep_order_link_targets(_tokens(README))
+    assert targets, f"no links found in the '## {SWEEP_ORDER_HEADING}' table of README.md"
+    unlinked = [entry.name for entry in _entries() if entry.resolve() not in targets]
+    assert (
+        not unlinked
+    ), f"docs/feature-map/README.md's '{SWEEP_ORDER_HEADING}' table does not link: {unlinked}"
 
 
-def test_feature_map_readme_links_point_at_existing_files():
-    broken = sorted(
-        {
-            target
-            for target in _local_link_targets(README.read_text(encoding="utf-8"))
-            if not (FEATURE_MAP / target).is_file()
-        }
-    )
-    assert not broken, f"docs/feature-map/README.md links to missing files: {broken}"
+def test_feature_map_readme_links_resolve():
+    # The same validator CI's "Validate Markdown links" step runs, on this one file.
+    errors = validate_markdown_links(REPO_ROOT, [README])
+    assert not errors, "\n".join(str(error) for error in errors)
