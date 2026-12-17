@@ -1404,6 +1404,7 @@ def test_dangling_ssh_config_symlink_is_refused(box, tmp_path):
         _check_ssh_config(box, tmp_path)
 
 
+@pytest.mark.skipif(os.geteuid() == 0, reason="root bypasses file permission checks")
 def test_unwritable_ssh_config_directory_is_refused(box, tmp_path):
     ssh = tmp_path / ".ssh"
     ssh.mkdir()
