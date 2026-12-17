@@ -974,12 +974,17 @@ def get_waiting_since(terminal_ids: List[str], status: str) -> Dict[str, Optiona
 
     THE TIME IS APPROXIMATE, in both directions, and nothing here can tell:
 
-    * TOO EARLY: ``record_launch_status_event`` swallows a failed write, so if the row written after
-      an answer is lost the next question joins the old run; and an answer followed at once by a new
-      question, with no other status seen between, writes no separating row.
-    * TOO LATE: a restart writes the first reading again, so a second ``status`` row keeps the
-      original time, but a restart whose first reading is another status (``StatusMonitor`` lets an
-      initial ``unknown`` through) breaks the run and the time restarts at the later row.
+    * TOO EARLY (so the wait computed from it is too long, and the real wait is at most that):
+      ``record_launch_status_event`` swallows a failed write, so if the row written after an answer
+      is lost the next question joins the old run; an answer followed at once by a new question,
+      with no other status seen between, writes no separating row; and a reused terminal id whose
+      launch record failed to write inherits the old terminal's rows.
+    * TOO LATE, or ``None`` (so the computed wait is too short, and the real wait is at least that):
+      a restart writes the first reading again, so a second ``status`` row keeps the original
+      time, but a restart whose first reading is another status (``StatusMonitor`` lets an initial
+      ``unknown`` through) breaks the run and the time restarts at the later row; and a row dropped
+      by the launch window (:func:`_launch_window_lower`, known limit) can leave a later first row
+      or none.
 
     Ordered by row id, which is the transition order. On tmux one writer thread appends the rows
     (``status_monitor._status_event_executor``). On Herdr each service awaits every write before the

@@ -43,9 +43,6 @@ first.
   `workflow_plan_approval`. The plan half rests on the `workflow_plan_request` table, written
   beside each of the three approval-gate refusals (`services/approval_gate.py`,
   `ensure_plan_approved_recorded`). It is not an approval and not a run. Nothing is deleted.
-  The citations for this item, and for the `/needs-you` items under "What usually lies", were
-  checked against `5e4836c7` plus the two commits of PR #1761 (`feat/needs-you-route`), not
-  against `5a417bb`, which does not contain `services/needs_you.py` or `services/plan_requests.py`.
 - Settings and env vars: [configuration.md](../configuration.md). API reference:
   [api.md](../api.md).
 
@@ -204,20 +201,27 @@ port 9889 at the socket boundary;
   pinned by `test/services/test_needs_you_herdr.py`.
 - **`waiting_since` is `null`.** The newest recorded status is not `waiting_user_answer`, so the
   current wait is not recorded yet; the terminal is still listed (`database.get_waiting_since`).
-  It fills in once the row is written.
+  It fills in once the row is written. It is also `null` on tmux when the only waiting row was
+  lost with the launch window (see "later than the prompt appeared" below).
 - **`waiting_since` is earlier than the prompt appeared.** It is approximate: a lost status write,
-  an answer followed at once by a new question, a reused terminal id whose launch record failed to
-  write, or a 32-bit terminal id collision with an earlier unclosed launch can each make a new
-  question inherit an older time. There is no fix; read the time as "at least this long". Details
-  in [api.md](../api.md#events-and-ag-ui). Pinned by
-  `test_a_lost_status_write_makes_the_time_too_early_and_this_is_known`,
-  `test_an_answer_followed_at_once_by_a_new_question_is_one_run` and
-  `test_known_limit_a_row_written_before_the_new_launch_record_is_dropped`.
-- **`waiting_since` is later than the prompt appeared, after a restart.** The monitor starts with
-  nothing cached and lets an initial `unknown` through (`services/status_monitor.py`,
-  `_apply_detection_locked`), which breaks the run of waiting rows, so the time starts again. Read
-  it as "at most this long". Pinned by
-  `test_a_restart_that_first_writes_unknown_starts_the_wait_again`.
+  an answer followed at once by a new question, or a reused terminal id whose launch record failed
+  to write can each make a new question inherit an older time. The wait is computed from that
+  time, so the computed wait is too long: read it as "at most this long". There is no fix.
+  Details in [api.md](../api.md#events-and-ag-ui). Pinned by
+  `test_a_lost_status_write_makes_the_time_too_early_and_this_is_known` and
+  `test_an_answer_followed_at_once_by_a_new_question_is_one_run`.
+- **`waiting_since` is later than the prompt appeared (or `null`).** Two causes. After a restart
+  the monitor starts with nothing cached and lets an initial `unknown` through
+  (`services/status_monitor.py`, `_apply_detection_locked`), which breaks the run of waiting rows,
+  so the time starts again at the later row. And when a terminal id was used before and that
+  earlier launch was never closed (only after a 32-bit id collision), a status row written while
+  the provider was still initializing is older than the new launch record and is dropped, so the
+  run starts at a later row, or no waiting row is left and the time is `null` on tmux; a Herdr
+  terminal with no row in the window is not listed at all. The computed wait is too short: read it
+  as "at least this long". Pinned by
+  `test_a_restart_that_first_writes_unknown_starts_the_wait_again` and
+  `test_known_limit_a_row_written_before_the_new_launch_record_is_dropped` (the Herdr outcome;
+  the tmux outcome follows from the same window and is not pinned).
 - **A plan item stays after you edited or deleted the script.** An edited plan has a new
   `plan_id`, and the old request stays listed; so does the request of a deleted workflow. Nothing
   prunes or dismisses a request yet. Ignore it. Dismissing a request is planned for a later

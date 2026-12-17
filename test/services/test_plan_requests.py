@@ -268,18 +268,19 @@ async def test_cancellation_during_the_write_replaces_the_refusal_and_the_row_st
     """
     import asyncio
     import threading
-    import time
 
     from cli_agent_orchestrator.services import plan_requests
 
     started = threading.Event()
     release = threading.Event()
+    written = threading.Event()  # set by the writer thread once the row is committed
     real = plan_requests.record_refusal
 
     def slow(plan_id, workflow_name):
         started.set()
         release.wait(5)
         real(plan_id, workflow_name)
+        written.set()
 
     monkeypatch.setattr(plan_requests, "record_refusal", slow)
     task = asyncio.ensure_future(
@@ -294,9 +295,10 @@ async def test_cancellation_during_the_write_replaces_the_refusal_and_the_row_st
     with pytest.raises(asyncio.CancelledError):
         await task
 
-    deadline = time.monotonic() + 5
-    while not _rows(store.path) and time.monotonic() < deadline:
-        await asyncio.sleep(0.01)
+    # The barrier is the write itself: the event is set after the row is committed, so this
+    # returns as soon as it has landed, however slow the runner. The argument only keeps a
+    # broken writer from hanging the test.
+    assert await asyncio.get_running_loop().run_in_executor(None, written.wait, 30)
     assert _rows(store.path) == [(PLAN_A, "deploy", T1, T1)]
 
 
