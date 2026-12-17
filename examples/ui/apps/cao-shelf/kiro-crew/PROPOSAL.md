@@ -1,9 +1,10 @@
 # Proposal: CAO Shelf, a Kiro Crew App
 
-Status: the design record. The app in this folder implements it; where the build or a review
+Status: the design record. The app in [`apps/cao-shelf/kiro-crew/`](../../../../../apps/cao-shelf/kiro-crew/README.md), with the shared package in
+[`apps/cao-shelf/shelf-core/`](../../../../../apps/cao-shelf/shelf-core/README.md), implements it; where the build or a review
 changed a decision, the text below was corrected to match (the README says what was verified).
-Companion files: [api-contract.md](api-contract.md) and [schemas/](schemas/) (the contract),
-[fixtures/](fixtures/) (anonymised data and expected outputs), [SPIKE.md](SPIKE.md) (verified Kiro
+Companion files: [api-contract.md](../../../../../apps/cao-shelf/shelf-core/api-contract.md) and [schemas/](../../../../../apps/cao-shelf/shelf-core/schemas/) (the contract),
+[fixtures/](../../../../../apps/cao-shelf/shelf-core/fixtures/) (anonymised data and expected outputs), [SPIKE.md](SPIKE.md) (verified Kiro
 Crew and CAO behaviour), [design/](design/) (the finished mock and screenshots).
 
 **Targets.** Kiro Crew **v0.12.2** (latest stable at 2026-11-15; `v0.13.0-rc.1` is a pre-release and is
@@ -24,7 +25,7 @@ actions: ask a conductor, answer a waiting helper, start a session, and clean up
 behind a listed, unticked, confirmed stop.
 
 It is a Kiro Crew **App** with a small stdlib-only Python backend that polls CAO on loopback and a
-prebuilt React page. It is built as an example in the CAO repo, not as a Kiro Crew built-in
+prebuilt React page. It is an app in the CAO repo (`apps/cao-shelf/`), not a Kiro Crew built-in
 (Kiro Crew accepts no new built-ins) [V: `docs/app-kit/README.md`, `publishing-guide.md` s10 at v0.12.2].
 
 **Recommendation: build it, in four phases (section 17), with three corrections to the concept
@@ -112,7 +113,7 @@ Smaller alternatives considered and rejected:
    changes CAO's public snapshot and a bundle with a size budget (`npm run check:size`), it still
    lacks G5 and G6, and it would need `render_dashboard` to read inboxes server-side. **It is
    recorded as the follow-up that would make this App thinner**; the pure logic in
-   `backend/cao_shelf/tiering.py` is written so it can be ported (Phase 4 question to the CAO
+   `shelf-core/cao_shelf/tiering.py` is written so it can be ported (Phase 4 question to the CAO
    maintainers).
 2. **A Kiro Crew `commands` row that prints the grouping as text** (the concept's `/crew shelf`).
    Cheap and useful in the workshop, but it cannot answer, stop or show history, and it has no
@@ -260,7 +261,7 @@ Components
 | Component | Responsibility | Depends on |
 |---|---|---|
 | `backend/server.py` | 20-line entry: sets `sys.path`, builds the app, serves | cao_shelf |
-| `backend/cao_shelf/*` | as the diagram | stdlib only |
+| `shelf-core/cao_shelf/*` | as the diagram | stdlib only |
 | `ui/src/*` | page, cards, dialogs, own CSS, API wrapper | host SDK (externals) |
 | `app.json` | manifest | Kiro Crew |
 | `e2e/*` | fake CAO, scratch rig, Playwright tests | pytest, playwright |
@@ -415,7 +416,7 @@ padding on each side (296 px wide at 360, 256 px at 320); their footer buttons w
 
 All CAO-derived strings (session names, window names, profile names, provider, prompt tail, message
 bodies) are inserted as React text nodes only. No `dangerouslySetInnerHTML`, no markdown rendering,
-no `href` built from CAO data. An ESLint rule (`react/no-danger`) and a test enforce this.
+no `href` built from CAO data. ESLint rules in `ui/eslint.config.js` (`@eslint-react/dom-no-dangerously-set-innerhtml` and a `no-restricted-syntax` rule) and a test enforce this.
 
 ## 9. Security and privacy
 
@@ -539,7 +540,7 @@ reads per tick. "All history" reads at most 4 inboxes and stops after 8 s of CAO
 1. **From a clone (works at Phase 1, [V] for the local-dir path):**
    ```
    git clone https://github.com/awslabs/cli-agent-orchestrator && cd cli-agent-orchestrator
-   examples/ui/apps/cao-shelf/kiro-crew/install.sh
+   apps/cao-shelf/kiro-crew/install.sh
    ```
    `install.sh` (workstream C) checks `kirocrew` is on PATH, builds the bundle if `ui/bundle/index.mjs`
    is missing or older than `ui/src`, runs `kirocrew app install <dir>`, prints the trust step
@@ -547,8 +548,12 @@ reads per tick. "All history" reads at most 4 inboxes and stops after 8 s of CAO
    which trusts every third-party app") and runs `kirocrew app enable`. It never sets the blanket
    grant unless `--trust-all` is passed.
 2. **Team registry (Phase 4):** a one-line `registries` entry plus an `app-registry.json` row with
-   `subdirectory: "examples/ui/apps/cao-shelf/kiro-crew"`. The registry install builds in that
+   `subdirectory: "apps/cao-shelf/kiro-crew"`. The registry install builds in that
    subdirectory, so the folder keeps a root `package.json` whose `build` script builds the UI [I].
+   That folder alone does not hold the shared package `cao_shelf` (it is in `apps/cao-shelf/shelf-core/`),
+   so a registry install must also stage `shelf-core/cao_shelf` into `backend/`, as `install.sh`
+   does; until then the registry route is not usable, and the installed backend stops at start
+   with a message naming `install.sh`.
 3. **Official catalog:** open an App Store listing request issue (maintainer-curated) once the app has
    a stable tag [V: `publishing-guide.md` s10]. This is the true "one click". It needs a decision on
    whether the listing may point into a monorepo subdirectory (decision 3).
@@ -584,49 +589,56 @@ with 400 from `TrustedHostMiddleware`; the default allows it [V: `constants.py:6
 ## 14. Folder layout and repository fit (question 8)
 
 ```
-examples/ui/apps/cao-shelf/kiro-crew/
-  README.md                  (D) what, install, trust, troubleshooting
-  PROPOSAL.md SPIKE.md api-contract.md   (this proposal; verified-behaviour appendix; contract)
-  app.json                   (C)
-  package.json               (C) root build script for registry installs
-  install.sh                 (C)
+apps/cao-shelf/shelf-core/       the shared package; every host imports it
+  cao_shelf/{__init__,http,auth,cao,tiering,history,actions,poller,ledger,config,prompts,text,validation,errors,relays,gateway}.py   (A)
+  api-contract.md schemas/*.json   (shared; changed only with both A and B)
+  fixtures/{cao,expected,_gen}/    (A owns generator; shared data)
+  scripts/check_fixtures.py        (C)
+  tests/test_cao_shelf_*.py        (A) unit and contract tests
+apps/cao-shelf/kiro-crew/        the App that install.sh installs
+  README.md                  (D) what, version, files, tests (short)
+  app.json package.json      (C) manifest; root build script for registry installs
+  install.sh                 (C) stages a copy with shelf-core/cao_shelf in backend/
   assets/icon.png            (C) 512x512 opaque
   backend/server.py          (A)
-  backend/cao_shelf/{__init__,http,auth,cao,tiering,history,actions,poller,ledger,config,prompts,text,validation,errors}.py   (A)
+  agents/cao-remote-control.json
   ui/package.json ui/vite.config.ts ui/tsconfig.json ui/vitest.config.ts   (B)
   ui/src/{App.tsx,api.ts,types.ts,sdk.d.ts,styles.ts,components/*.tsx,hooks/*.ts}   (B)
   ui/test/*.test.tsx ui/test/sdk-stub/*   (B)
   ui/bundle/index.mjs        (B builds, C verifies drift)
-  schemas/*.json api-contract.md   (shared; changed only with both A and B)
-  fixtures/{cao,expected,_gen}/   (A owns generator; shared data)
-  tests/test_cao_shelf_*.py    (A) unit and contract tests
+  tests/test_cao_shelf_*.py  (C) installer, manifest, entry point, remote-control texts
+examples/ui/apps/cao-shelf/kiro-crew/   this folder: full reference and testing the App
+  README.md PROPOSAL.md SPIKE.md   (full reference: install, architecture, security, remote control, troubleshooting; this proposal; verified-behaviour appendix)
   e2e/{rig,tests}/                 (C) fake CAO, scratch rig, Playwright
-  design/                          (reference; do not edit)
+  design/ docs/screens/            (reference; do not edit)
 ```
 
 How CAO CI treats examples [V: `.github/workflows/ci.yml`, `pyproject.toml`]:
 
-* `ruff check src/ test/ examples/` runs on **all** examples (rules F401, F821, F822, F841). Our Python
-  must pass. No change needed.
-* `black --check` and `isort --check-only` run on an **explicit list** of example dirs. Add ours (a
-  one-line edit to `ci.yml`, outside this folder, for the owner to approve).
-* `pytest` runs `test/ examples/basics/workflow/tests/ examples/basics/skills/tests/` explicitly with
-  `-m "not e2e"`. Add `examples/ui/apps/cao-shelf/kiro-crew/tests/` (same edit). Python 3.11 and 3.12 legs.
+* The dead-code ruff gate (rules F401, F821, F822, F841) runs on `src/ test/ examples/ apps/`; this
+  change added `apps/` when the App moved there. Our Python must pass.
+* The App now lives in `apps/cao-shelf/` (the shared package in `shelf-core/`, this App in
+  `kiro-crew/`), with this example (rig, journeys, design record) in `examples/ui/apps/cao-shelf/`.
+  CI runs both in their own job, **CAO Shelf apps**: black and isort, the shared package's tests
+  (coverage floor 91%), the App's tests, the Hermes routes (94%), `mypy --strict`, the fixtures
+  check, this example's rig, shellcheck, and the page's types, lint, tests (floors in
+  `vitest.config.ts`) and bundle drift; the Python suites run again on 3.11. Unit Tests does not run
+  them.
   Test file names are unique-prefixed `test_cao_shelf_*` to avoid basename clashes (repo has no
   `__init__.py` in example test dirs).
-* mypy covers `src/` only; we still run `mypy --strict backend` locally and in our own script.
+* The repository's mypy step covers `src/` only; the CAO Shelf apps job runs `mypy --strict` on
+  `shelf-core/cao_shelf` and the Kiro Crew entry point, with the root `mypy.ini`.
 * Coverage gate (`--cov-fail-under=80`) measures `src/cli_agent_orchestrator` only, so it is not affected.
 * `scripts/validate_markdown_links.py` checks every maintained `.md`: relative links in our docs must
   resolve and heading fragments must match. Workstream D runs it.
-* A Node job for `ui/` (typecheck, vitest, build, drift) is added to `ci.yml` modelled on the "CAO
-  MCP Apps" job. The Playwright e2e is `-m e2e`, off in default CI, with an optional manual workflow.
+* The page's Node steps (typecheck, lint, vitest, build, drift) are in that same job. The Playwright
+  e2e is `-m e2e`, off in default CI.
 * License headers: examples carry none; `app.json` has `"license": "Apache-2.0"`. Follow the repo.
 * Docs: README in the example (conventions: title, one-paragraph purpose, setup, usage, expected
   failures, as in `examples/integrations/ops-mcp/README.md`), plus one page, now `docs/kiro-crew.md`, linked
   from the root `README.md`, `docs/control-planes.md`, `docs/mcp-apps.md`, `docs/web-ui.md` and
   `docs/kiro-cli.md`. The docusaurus sidebar is not edited: it lists only the site's own
-  `docusaurus/docs/` pages. The `ci.yml` change is a separate follow-up; until it lands, run
-  `make check` in this folder.
+  `docusaurus/docs/` pages.
 
 ## 15. Performance budget (question 3)
 
@@ -663,7 +675,7 @@ that suddenly asks (stated, accepted; the `poll_seconds` and class intervals are
 | Unit, pure logic | pytest | tiering boundaries (47.99 h vs 48.00 h, warm at 1 h), role and orphan rules, "unread session must not create orphans", counts, ordering, history rebuild, 100-row window flag, external senders, ledger merge. Inputs are `fixtures/cao/*`, expected `fixtures/expected/*` | `tests/test_cao_shelf_tiering.py`, `..._history.py` |
 | Contract | pytest + fake CAO (`e2e/rig/fake_cao.py`, stdlib server replaying fixtures) + the real backend on a loopback port with a test secret | every endpoint of api-contract.md against `schemas/` (`jsonschema`), every error code, CAO down/timeout/401/odd shape, request counting against the budget, signature rejection, the stop safety rules (not in plan, changed, working, `all` rejected), answer never uses the inbox route, no body in logs | `tests/test_cao_shelf_contract.py` |
 | Front-end component | vitest + @testing-library/react + jsdom, SDK replaced by `ui/test/sdk-stub` | US-1 to US-10 ACs against the two fixture shelves: sections and counts, honest line, chips cap "+N", orphan chip, escaping of hostile strings, dialog rules (unticked, disabled red button, focus trap, Escape), live region, narrow class names, reduced motion | `ui/test/*.test.tsx` |
-| Type and lint | tsc, eslint (`react/no-danger`), ruff, black, isort, mypy | | |
+| Type and lint | tsc, eslint (`ui/eslint.config.js`: no `dangerouslySetInnerHTML`), ruff, black, isort, mypy | | |
 | Bundle check | node script | bundle has no `dangerouslySetInnerHTML`, no `fetch(` to an absolute URL, no "running" status string, size under 120 KB | workstream B/C |
 | End to end | Playwright (python), real `cao-server`, isolated Kiro Crew | below | `e2e/tests/` |
 
@@ -785,7 +797,7 @@ Version 0.2.0 adds remote control: from a card or the Start dialog, CAO Shelf cr
 chat on its own `cao-remote-control` agent, which forwards each message you type there to the
 session's conductor through CAO's `cao-ops-mcp` (four tools only) and shows the reply. The
 behaviour and its limits are in the [README](README.md#remote-control), and the relay texts are in
-the [remote control contract](api-contract.md#remote-control).
+the [remote control contract](../../../../../apps/cao-shelf/shelf-core/api-contract.md#remote-control).
 
 What changes against the sections above:
 
