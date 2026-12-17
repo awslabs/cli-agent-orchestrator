@@ -802,33 +802,18 @@ def test_mcp_registration_accepts_pydantic_mcpserver(tmp_path):
     assert data["mcpServers"]["other"] == {"command": "keep"}  # untouched
 
 
-def test_mcp_registration_recovers_from_corrupt_config(tmp_path):
-    import json
-
-    from cli_agent_orchestrator.models.agent_profile import AgentProfile
-
-    cfg = tmp_path / "mcp_config.json"
-    cfg.write_text("{ this is not valid json")
-    profile = AgentProfile(
-        name="reviewer_gemini",
-        description="Reviewer",
-        mcpServers={"cao-mcp-server": {"command": "uvx", "args": ["cao-mcp-server"]}},
-    )
-    p = make_provider(agent_profile="reviewer_gemini")
-    with (
-        patch(
-            "cli_agent_orchestrator.providers.antigravity_cli.shutil.which",
-            return_value="/usr/local/bin/agy",
-        ),
-        patch(
-            "cli_agent_orchestrator.providers.antigravity_cli.load_agent_profile",
-            return_value=profile,
-        ),
-        patch.object(AntigravityCliProvider, "_mcp_config_path", return_value=cfg),
+def test_mcp_registration_leaves_unparseable_config_untouched(tmp_path):
+    config = tmp_path / "mcp_config.json"
+    original = "{ this is not valid json"
+    config.write_text(original, encoding="utf-8")
+    provider = make_provider()
+    with patch.object(
+        AntigravityCliProvider, "_mcp_config_path", return_value=config
     ):
-        p._build_agy_command()  # should not raise; starts fresh
-    data = json.loads(cfg.read_text())
-    _cao_entry(data["mcpServers"], "cao-mcp-server")
+        # Must refuse rather than rewrite the user's file.
+        with pytest.raises(RuntimeError, match="Refusing to overwrite"):
+            provider._register_mcp_servers({})
+    assert config.read_text(encoding="utf-8") == original
 
 
 @pytest.mark.parametrize("payload", ["[1, 2, 3]", '"just a string"', "42"])
