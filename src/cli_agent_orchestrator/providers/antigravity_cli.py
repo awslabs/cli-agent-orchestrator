@@ -479,8 +479,8 @@ class AntigravityCliProvider(BaseProvider):
                     path.parent.mkdir(parents=True, exist_ok=True)
                     config = {}
             except (json.JSONDecodeError, OSError) as exc:
-                logger.warning("Could not read %s, starting fresh: %s", path, exc)
-                config = {}
+                logger.warning("Leaving unparseable MCP config at %s untouched: %s", path, exc)
+                return
 
             # The file is shared with the user's own agy config; tolerate a
             # valid-but-unexpected shape (e.g. a JSON list/string) instead of
