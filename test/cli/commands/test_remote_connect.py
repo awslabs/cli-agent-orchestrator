@@ -178,12 +178,16 @@ def test_two_boxes_keep_separate_managed_markers(box, tmp_path):
 def test_global_options_cannot_override_managed_trust(box, tmp_path):
     config = tmp_path / ".ssh" / "config"
     config.parent.mkdir()
-    original = "ForwardAgent yes\nStrictHostKeyChecking no\nUserKnownHostsFile /tmp/other\nHost personal\n  User me\n"
+    original = (
+        "ForwardAgent yes\nForwardX11 yes\nStrictHostKeyChecking no\n"
+        "UserKnownHostsFile /tmp/other\nHost personal\n  User me\n"
+    )
     config.write_text(original, encoding="utf-8")
     update_ssh_config(box, tmp_path)
     content = config.read_text(encoding="utf-8")
     assert content.endswith(original)
     assert content.index("Host *\n") < content.index(original)
+    assert "  ForwardX11 no\n" in content
     if shutil.which("ssh"):
         output = subprocess.run(
             ["ssh", "-G", "-F", str(config), "cao-box-1"],
@@ -192,6 +196,7 @@ def test_global_options_cannot_override_managed_trust(box, tmp_path):
             check=True,
         ).stdout.lower()
         assert "forwardagent no\n" in output
+        assert "forwardx11 no\n" in output
         assert "stricthostkeychecking true\n" in output
         assert "cao_known_hosts" in next(
             line for line in output.splitlines() if line.startswith("userknownhostsfile ")

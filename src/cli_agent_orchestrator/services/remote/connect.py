@@ -73,6 +73,7 @@ def _managed_blocks(box: RemoteBox, newline: str) -> str:
         "  UpdateHostKeys no",
         f"  {proxy}",
         "  ForwardAgent no",
+        "  ForwardX11 no",
         "  ServerAliveInterval 30",
         "  ServerAliveCountMax 3",
     ]
