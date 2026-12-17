@@ -472,19 +472,6 @@ def _close_proven_herdr_terminal(terminal_id: str) -> bool:
     this path closes the pane id from the snapshot instead. Callers waiting on
     the worker get the same ended notice as ``_delete_terminal_locked``.
     """
-    from cli_agent_orchestrator.services.memory_briefing import discard_briefing_block
-
-    discard_briefing_block(terminal_id)
-    try:
-        from cli_agent_orchestrator.services import delegation_callback_service
-
-        delegation_callback_service.handle_worker_ended(terminal_id, "was deleted", None)
-    except Exception as exc:  # noqa: BLE001 - deletion must proceed
-        logger.warning(
-            "orphan sweep: delegation notice failed for herdr terminal '%s': %s",
-            terminal_id,
-            exc,
-        )
     snapshot = terminal_service.capture_terminal_snapshot(terminal_id)
     if not snapshot:
         return False
@@ -501,6 +488,19 @@ def _close_proven_herdr_terminal(terminal_id: str) -> bool:
             closed.outcome.value,
         )
         return False
+    from cli_agent_orchestrator.services.memory_briefing import discard_briefing_block
+
+    discard_briefing_block(terminal_id)
+    try:
+        from cli_agent_orchestrator.services import delegation_callback_service
+
+        delegation_callback_service.handle_worker_ended(terminal_id, "was deleted", None)
+    except Exception as exc:  # noqa: BLE001 - deletion must proceed
+        logger.warning(
+            "orphan sweep: delegation notice failed for herdr terminal '%s': %s",
+            terminal_id,
+            exc,
+        )
     if not terminal_service.dismantle_terminal_runtime(terminal_id, snapshot, kill_window=False):
         return False
     return terminal_service.delete_terminal_row(
@@ -551,7 +551,7 @@ def _close_journal_terminal(run_id: str, terminal_id: str) -> bool:
         else:
             if outcome == TerminalCleanupOutcome.STILL_PRESENT:
                 # The lock is not reentrant, so use the teardown that takes none.
-                if type(get_backend()).__name__ == "HerdrBackend":
+                if getattr(get_backend(), "requires_native_id", lambda: False)() is True:
                     return _close_proven_herdr_terminal(terminal_id)
                 return terminal_service._delete_terminal_locked(
                     terminal_id, end_reason="stale_cleanup"

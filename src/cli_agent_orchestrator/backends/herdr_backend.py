@@ -587,6 +587,10 @@ class HerdrBackend(TerminalBackend):
     def native_terminal_id(self, terminal_id: str) -> Optional[str]:
         return self._native_id_maps()[0].get(terminal_id)
 
+    def requires_native_id(self) -> bool:
+        """herdr reports its own terminal id, so absence needs the recorded one."""
+        return True
+
     def forget_native_terminal_id(self, terminal_id: str) -> None:
         """Drop the CAO/herdr id pair once the terminal is torn down."""
         if not terminal_id:
