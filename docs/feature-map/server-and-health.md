@@ -43,6 +43,9 @@ first.
   `workflow_plan_approval`. The plan half rests on the `workflow_plan_request` table, written
   beside each of the three approval-gate refusals (`services/approval_gate.py`,
   `ensure_plan_approved_recorded`). It is not an approval and not a run. Nothing is deleted.
+  The citations for this item, and for the `/needs-you` items under "What usually lies", were
+  checked against `5e4836c7` plus the two commits of PR #1761 (`feat/needs-you-route`), not
+  against `5a417bb`, which does not contain `services/needs_you.py` or `services/plan_requests.py`.
 - Settings and env vars: [configuration.md](../configuration.md). API reference:
   [api.md](../api.md).
 
@@ -191,38 +194,29 @@ port 9889 at the socket boundary;
   live server.
 - **A blocked Herdr pane is missing, or listed after it was answered.** On Herdr and Herdr app
   the status is the newest `launch_status_events` row of the terminal's current launch
-  (`database.get_latest_status`), because nothing feeds the status monitor's cache there. Both
-  services write a row whenever the pane's reported state changes between working, blocked, done
-  and idle. A pane Herdr cannot identify (it reports `unknown`, for example a launch wrapped in
-  `podman exec` or `docker exec`) gets no row and is never listed, even when
-  `GET /terminals/{terminal_id}` reads `waiting_user_answer` from its screen. A move to a state CAO
-  does not map (`unknown`, or `error` on Herdr app) writes no row, so the previous row stays in
-  force. A status event CAO did not hear, or whose write failed, leaves the previous row in force,
-  until the pane's next status event. After a `cao-server` restart Herdr writes each managed
-  pane's current status again when it reconnects and can read a snapshot; Herdr app does not, so a
-  pane answered while the server was down stays listed until its next event. Terminals left from
-  a different backend are judged by the current one. Not run against a live Herdr; pinned by
-  `test/services/test_needs_you_herdr.py`. tmux does not read these rows at all, on purpose: after
-  a restart its last row can be hours old.
+  (`database.get_latest_status`), because nothing feeds the status monitor's cache there. A pane
+  Herdr cannot identify, a state CAO does not map, and a status event CAO did not hear (or whose
+  write failed) all leave the previous row in force. Wait for the pane's next status event. After
+  a `cao-server` restart Herdr rewrites each managed pane's status; Herdr app does not, so a pane
+  answered while the server was down stays listed until its next event. tmux does not read these
+  rows at all, on purpose. Every limit is in
+  [api.md](../api.md#events-and-ag-ui) under `GET /needs-you`. Not run against a live Herdr;
+  pinned by `test/services/test_needs_you_herdr.py`.
 - **`waiting_since` is `null`.** The newest recorded status is not `waiting_user_answer`, so the
   current wait is not recorded yet; the terminal is still listed (`database.get_waiting_since`).
   It fills in once the row is written.
-- **`waiting_since` is earlier than the prompt appeared.** It is approximate. If the status row
-  written after an answer was lost (`record_launch_status_event` swallows a failed write), or the
-  answer was followed at once by a new question so no row separates them, the next question joins
-  the earlier run and takes its time. Pinned by `test_a_lost_status_write_makes_the_time_too_early_and_this_is_known`
-  and `test_an_answer_followed_at_once_by_a_new_question_is_one_run`. Rows from before the
-  terminal's current launch are not counted, so a reused terminal id does not inherit an old wait,
-  unless the launch's own record failed to write (best effort), in which case it can. A status row
-  written during provider initialization is also lost when that id was used before and the earlier
-  launch was never closed: the launch record is written after initialization
-  (`terminal_service.create_terminal`), and the window opens at it. That needs a 32-bit terminal
-  id collision with an earlier unclosed launch. Pinned by
+- **`waiting_since` is earlier than the prompt appeared.** It is approximate: a lost status write,
+  an answer followed at once by a new question, a reused terminal id whose launch record failed to
+  write, or a 32-bit terminal id collision with an earlier unclosed launch can each make a new
+  question inherit an older time. There is no fix; read the time as "at least this long". Details
+  in [api.md](../api.md#events-and-ag-ui). Pinned by
+  `test_a_lost_status_write_makes_the_time_too_early_and_this_is_known`,
+  `test_an_answer_followed_at_once_by_a_new_question_is_one_run` and
   `test_known_limit_a_row_written_before_the_new_launch_record_is_dropped`.
-- **`waiting_since` is later than the prompt appeared, after a restart.** The monitor starts
-  with nothing cached, and `StatusMonitor` lets an initial `unknown` through
-  (`services/status_monitor.py`, `_apply_detection_locked`: "The initial UNKNOWN"). That row
-  breaks the run of waiting rows and the time starts again. Pinned by
+- **`waiting_since` is later than the prompt appeared, after a restart.** The monitor starts with
+  nothing cached and lets an initial `unknown` through (`services/status_monitor.py`,
+  `_apply_detection_locked`), which breaks the run of waiting rows, so the time starts again. Read
+  it as "at most this long". Pinned by
   `test_a_restart_that_first_writes_unknown_starts_the_wait_again`.
 - **A plan item stays after you edited or deleted the script.** An edited plan has a new
   `plan_id`, and the old request stays listed; so does the request of a deleted workflow. Nothing

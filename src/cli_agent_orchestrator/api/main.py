@@ -8365,9 +8365,10 @@ async def get_workflow_run_plan_endpoint(
 # -> run -> observe", and that centre link was not executable before this. Three facts composed into
 # a dead end:
 #
-#   1. A refused start writes NO run row -- ``ensure_plan_approved`` runs at ``script_runner``:1183
-#      and ``insert_run`` at :1215, deliberately, because "every first run of every new plan is
-#      refused by design, so recording them would durably record runs that never happened".
+#   1. A refused start writes NO run row -- ``approval_gate.ensure_plan_approved_recorded`` runs in
+#      ``script_runner`` before ``workflow_journal.insert_run`` is called, deliberately, because
+#      "every first run of every new plan is refused by design, so recording them would durably
+#      record runs that never happened".
 #      (Since issue #1669 the refusal itself is remembered in ``workflow_plan_request``, one row
 #      per plan, so ``GET /needs-you`` can list it. That is not a run row and not an approval.)
 #   2. So ``workflow_plan_approval(run_id)`` -- the only surface that reports a ``plan_id`` as a

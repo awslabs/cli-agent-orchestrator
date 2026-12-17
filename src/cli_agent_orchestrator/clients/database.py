@@ -981,9 +981,15 @@ def get_waiting_since(terminal_ids: List[str], status: str) -> Dict[str, Optiona
       original time, but a restart whose first reading is another status (``StatusMonitor`` lets an
       initial ``unknown`` through) breaks the run and the time restarts at the later row.
 
-    Ordered by row id, which is the transition order: one writer thread appends the rows
-    (``status_monitor._status_event_executor``). Read only. Raises on a database fault: the caller
-    decides what an unreadable store means.
+    Ordered by row id, which is the transition order. On tmux one writer thread appends the rows
+    (``status_monitor._status_event_executor``). On Herdr each service awaits every write before the
+    next one starts, from one task: ``HerdrInboxService._record_agent_status`` is called only from
+    ``_socket_loop`` (its post-subscribe replay, the settled-pane sweep and ``_event_loop``), and
+    ``HerdrAppInboxService._on_status`` only from ``_follow``. The write itself runs in a worker
+    thread (``asyncio.to_thread``), but it has committed before the awaiting task goes on, so one
+    terminal's rows are appended in the order the service handled the events. Nothing else writes a
+    Herdr terminal's rows: ``status_monitor`` never sees them. Read only. Raises on a database
+    fault: the caller decides what an unreadable store means.
     """
     since: Dict[str, Optional[datetime]] = {}
     if not terminal_ids:
@@ -1022,7 +1028,8 @@ def get_latest_status(terminal_ids: List[str]) -> Dict[str, Optional[str]]:
     those states. A state they do not map writes no row. ``None`` means no row in the current
     launch. The rows are cut at
     the same place as :func:`get_waiting_since` (:func:`_launch_window_lower`), so a row of an
-    earlier launch of the same id never counts. Ordered by row id, the transition order.
+    earlier launch of the same id never counts. Ordered by row id, the transition order (the basis
+    for that on each backend is in :func:`get_waiting_since`).
 
     A database read and nothing else: no shell-out, no pane read. Read only. Raises on a database
     fault: the caller decides what an unreadable store means.

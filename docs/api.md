@@ -52,7 +52,8 @@ unaffected.
 - `GET /needs-you` is one read-only list of what is waiting for a person, oldest first
   (read scope, like `GET /journal`). It returns `{"items": [...]}` and has no limit or paging.
   An item is metadata only: it never carries a prompt, an answer, an input or a plan. Two kinds:
-  - `worker_question`: a terminal whose last recorded status is `waiting_user_answer`. The list
+  - `worker_question`: a terminal whose current status reading (see below for each backend) is
+    `waiting_user_answer`. The list
     never re-detects a status, reads a pane or runs a command. Where the status comes from
     depends on the backend:
     - **tmux:** the status monitor's last reading (its cache). A terminal whose cached status is
