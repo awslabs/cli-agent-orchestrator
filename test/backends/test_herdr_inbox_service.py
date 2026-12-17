@@ -1867,6 +1867,39 @@ class TestHerdrInboxServiceLifecycleEvents:
         assert "pane-old" not in service._pane_to_terminal
         mock_retain.assert_not_called()
 
+    @patch("cli_agent_orchestrator.backends.registry.get_backend")
+    @patch("cli_agent_orchestrator.clients.database.get_terminal_backend_native_id")
+    @patch("cli_agent_orchestrator.services.herdr_inbox_service._retain_deferred_failure_tombstone")
+    @patch("cli_agent_orchestrator.clients.database.get_terminal_metadata")
+    @patch.object(HerdrInboxService, "_fetch_snapshot")
+    def test_reconcile_db_outage_remaps_via_bound_herdr_native_id(
+        self, mock_snapshot, mock_meta, mock_retain, mock_native_id, mock_get_backend
+    ):
+        """During a DB outage, reconcile translates CAO id -> bound herdr term_ id to remap."""
+        from cli_agent_orchestrator.backends.herdr_backend import HerdrBackend
+
+        with patch.object(HerdrBackend, "_ensure_session_running"):
+            backend = HerdrBackend()
+        backend.remember_native_terminal_id("cao-live", "term_herdr_live")
+        mock_get_backend.return_value = backend
+        mock_meta.side_effect = RuntimeError("database is locked")
+        mock_native_id.side_effect = RuntimeError("database is locked")
+
+        service = HerdrInboxService(socket_path="/tmp/test.sock")
+        service.register_terminal("cao-live", "pane-old")
+        mock_snapshot.return_value = {
+            "panes": [{"pane_id": "pane-new", "terminal_id": "term_herdr_live"}],
+            "workspaces": [],
+            "tabs": [],
+        }
+
+        _run_async(service._reconcile())
+
+        assert service._terminal_to_pane["cao-live"] == "pane-new"
+        assert service._pane_to_terminal["pane-new"] == "cao-live"
+        assert "pane-old" not in service._pane_to_terminal
+        mock_retain.assert_not_called()
+
     def test_pending_closed_session_retries_until_cleanup_succeeds(self):
         service = HerdrInboxService(socket_path="/tmp/test.sock")
         service._pending_closed_sessions["ws-closed"] = "cao-closed"
@@ -2454,6 +2487,63 @@ class TestHerdrInboxServiceReconcileLiveTerminal:
         assert service._terminal_to_pane.get("tid1") == "pane-new"
         # Old (renumbered-away) pane_id is gone from the map.
         assert "pane-old" not in service._pane_to_terminal
+
+    @patch("cli_agent_orchestrator.backends.registry.get_backend")
+    @patch("cli_agent_orchestrator.services.herdr_inbox_service.subprocess.run")
+    @patch.object(HerdrInboxService, "_fetch_snapshot")
+    @patch("cli_agent_orchestrator.clients.database.delete_terminal")
+    @patch("cli_agent_orchestrator.clients.database.get_terminal_metadata")
+    def test_reconcile_pops_stale_cao_id_from_pane_id_map_before_reresolve(
+        self, mock_meta, mock_delete, mock_snap, mock_run, mock_get_backend
+    ):
+        """Stale CAO-id entry in _pane_id_map is popped before get_pane_id so it cannot come back."""
+        from cli_agent_orchestrator.backends.herdr_backend import HerdrBackend
+
+        with patch.object(HerdrBackend, "_ensure_session_running"):
+            backend = HerdrBackend()
+        backend.remember_native_terminal_id("cao-1", "term_herdr_1")
+        backend._pane_cache["cao-1"] = ("pane-old", time.time())
+        backend._pane_id_map = {"cao-1": "pane-old", "term_herdr_1": "pane-old"}
+        backend._pane_id_map_ts = time.time()
+        mock_get_backend.return_value = backend
+
+        service = HerdrInboxService(socket_path="/tmp/test.sock")
+        service.register_terminal("cao-1", "pane-old")
+        mock_meta.return_value = {"tmux_session": "sess", "tmux_window": "win-1"}
+
+        mock_snap.return_value = {
+            "panes": [{"pane_id": "pane-new", "terminal_id": "term_herdr_1"}],
+            "tabs": [{"label": "win-1", "workspace_id": "ws-1"}],
+            "workspaces": [],
+        }
+        tab_list_response = json.dumps(
+            {"result": {"tabs": [{"label": "win-1", "workspace_id": "ws-1"}]}}
+        )
+        mock_run.return_value = MagicMock(returncode=0, stdout=tab_list_response, stderr="")
+
+        fresh_snapshot = json.dumps(
+            {
+                "result": {
+                    "snapshot": {
+                        "panes": [{"pane_id": "pane-new", "terminal_id": "term_herdr_1"}],
+                    }
+                }
+            }
+        )
+        with patch.object(
+            backend,
+            "_run_herdr",
+            return_value=MagicMock(returncode=0, stdout=fresh_snapshot, stderr=""),
+        ) as mock_herdr:
+            _run_async(service._reconcile())
+
+        mock_delete.assert_not_called()
+        mock_herdr.assert_called_once_with(["api", "snapshot"], check=False)
+        assert service._pane_to_terminal.get("pane-new") == "cao-1"
+        assert service._terminal_to_pane.get("cao-1") == "pane-new"
+        assert "pane-old" not in service._pane_to_terminal
+        assert backend._pane_id_map.get("cao-1") == "pane-new"
+        assert "pane-old" not in backend._pane_id_map.values()
 
     @patch("cli_agent_orchestrator.backends.registry.get_backend")
     @patch("cli_agent_orchestrator.services.herdr_inbox_service.subprocess.run")

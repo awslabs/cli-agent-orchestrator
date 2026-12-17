@@ -352,7 +352,7 @@ class TestHerdrBackendCommands:
     @patch("subprocess.run")
     def test_create_session_calls_workspace_create(self, mock_run, backend):
         """create_session should call herdr workspace create with --label and native --env."""
-        # Include root_pane.pane_id so _parse_new_pane_id succeeds and the pane
+        # Include root_pane.pane_id so _parse_root_pane succeeds and the pane
         # cache is seeded directly from the create response (no list scan needed).
         ws_create_resp = _completed(
             json.dumps(

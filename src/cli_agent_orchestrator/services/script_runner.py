@@ -472,6 +472,9 @@ def _close_proven_herdr_terminal(terminal_id: str) -> bool:
     this path closes the pane id from the snapshot instead. Callers waiting on
     the worker get the same ended notice as ``_delete_terminal_locked``.
     """
+    from cli_agent_orchestrator.services.memory_briefing import discard_briefing_block
+
+    discard_briefing_block(terminal_id)
     try:
         from cli_agent_orchestrator.services import delegation_callback_service
 
