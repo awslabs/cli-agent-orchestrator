@@ -5,7 +5,8 @@ screen into a CAO status, and every handoff, assign and inbox delivery depends o
 status being right. Most provider bugs look like "the agent is stuck" or "the answer
 never came", so this file is mostly about which signals to trust.
 
-Code citations in this entry were checked against commit `5a417bb55c4c32a1c7cc0255d20d274252603283`.
+Code citations in this entry were checked against commit `5a417bb55c4c32a1c7cc0255d20d274252603283`,
+except the `opencode_cli` startup facts, which were checked against commit `c864393fa465da00f31bd4b2c9d77874b8714907`.
 
 ## What exists
 
@@ -230,14 +231,14 @@ No in-depth entries yet. Facts checked so far:
 - `opencode_cli`: inbox delivery is polled, logged as `trigger: opencode-poll`
   (`services/inbox_service.py:1016-1027`). During init, `get_status` turns
   IDLE or COMPLETED into UNKNOWN while the foreground is still the launch
-  shell, or when that read fails. The shell is an in-progress start for 3 polls
-  (about 3 s) (`src/cli_agent_orchestrator/providers/opencode_cli.py:83`,
-  `_check_startup`), and only when the pane has no ready frame and no error
-  text. A missing binary fails at once when English bash or zsh names opencode
-  ("opencode: command not found" or "command not found: opencode"). A child
-  program's "command not found" does not. `get_status_from_screen` (the pyte
-  viewport) does not apply this gate.
-  Once OpenCode has taken the pane, a return to the shell fails immediately.
+  shell, or when that read fails. The shell is an in-progress start for at most
+  3 polls (about 3 s) (`providers/opencode_cli.py:83`, `_check_startup`), and
+  only when the pane has no ready frame and no error text. A failed foreground
+  read counts as neither takeover nor a ready frame. A missing binary fails at
+  once when English bash or zsh names opencode ("opencode: command not found"
+  or "command not found: opencode"); another program's "command not found" does
+  not. `get_status_from_screen` (the pyte viewport) does not apply this gate.
+  Once CAO has seen OpenCode in front, a return to the shell fails immediately.
 - `cursor_cli`: the binary is called `agent` (see above).
 
 Entries for `kimi_cli`, `qwen_cli`, `copilot_cli`, `antigravity_cli`, `omp`, `grok_cli`

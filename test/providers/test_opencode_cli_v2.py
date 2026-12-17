@@ -558,6 +558,21 @@ LAUNCH_SHELL_PANE = "user@host ~ % opencode mini --standalone --agent developer\
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("major,footer", [(1, "ctrl+p commands"), (2, "ctrl+p menu")])
+async def test_startup_rejects_ready_frame_on_launch_shell_before_grace(major, footer):
+    """A ready frame on a bare launch shell fails on the first check, not after grace."""
+    p = provider(major)
+    p._shell_baseline = "bash"
+    p._startup_history = "user@host ~ % "
+    with patch("cli_agent_orchestrator.providers.opencode_cli.get_backend") as backend:
+        backend.return_value.get_pane_current_command.return_value = "bash"
+        backend.return_value.get_history.return_value = LAUNCH_SHELL_PANE + footer
+        with pytest.raises(ProviderExitedError, match="failed during initialization"):
+            await p._check_startup()
+    assert p._shell_only_polls == 0
+
+
+@pytest.mark.asyncio
 async def test_startup_check_does_not_treat_pre_takeover_shell_as_exit():
     """A pane still on the launch shell, with no error and no ready frame, is
     an in-progress start, not a failed one. herdr-app can report this while
@@ -812,7 +827,6 @@ async def test_initialize_timeout_accepts_an_empty_pane():
     [
         ["bash", None],
         ["bash", ""],
-        [None, None],
     ],
 )
 async def test_initialize_timeout_reports_unknown_foreground_when_read_fails(commands):
@@ -843,6 +857,48 @@ async def test_initialize_timeout_reports_unknown_foreground_when_read_fails(com
         backend.return_value.get_history.return_value = pane
         with pytest.raises(TimeoutError, match="Pane foreground was unknown") as exc:
             await p.initialize()
+    assert "never replaced the shell" not in str(exc.value)
+    assert f"after {INIT_TIMEOUT_S:g} seconds" in str(exc.value)
+    assert "Pane tail:" in str(exc.value)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "commands",
+    [
+        [None, "opencode"],
+        ["", "bash"],
+    ],
+)
+async def test_initialize_timeout_reports_unknown_shell_baseline(commands):
+    p = provider()
+    pane = "user@host ~ % opencode mini --standalone --agent developer\n"
+
+    async def wait_never(*args, on_poll, **kwargs):
+        del args, kwargs
+        await on_poll()
+        return False
+
+    with (
+        patch("cli_agent_orchestrator.providers.opencode_cli.get_backend") as backend,
+        patch(
+            "cli_agent_orchestrator.providers.opencode_cli.wait_for_shell",
+            new=AsyncMock(return_value=True),
+        ),
+        patch(
+            "cli_agent_orchestrator.providers.opencode_cli.detect_opencode_major",
+            return_value=2,
+        ),
+        patch(
+            "cli_agent_orchestrator.providers.opencode_cli.wait_until_status",
+            side_effect=wait_never,
+        ),
+    ):
+        backend.return_value.get_pane_current_command.side_effect = commands
+        backend.return_value.get_history.return_value = pane
+        with pytest.raises(TimeoutError, match="Launch shell baseline was unknown") as exc:
+            await p.initialize()
+    assert "Pane foreground was unknown" not in str(exc.value)
     assert "never replaced the shell" not in str(exc.value)
     assert f"after {INIT_TIMEOUT_S:g} seconds" in str(exc.value)
     assert "Pane tail:" in str(exc.value)

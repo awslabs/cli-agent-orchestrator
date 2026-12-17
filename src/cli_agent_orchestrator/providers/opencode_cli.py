@@ -349,10 +349,10 @@ class OpenCodeCliProvider(BaseProvider):
         startup check did not already raise. English bash or zsh text that
         names opencode ("opencode: command not found", "command not found:
         opencode") raises ProviderExitedError instead, as does a launch shell
-        that outlasts the short startup grace. When the last known foreground
-        is still the launch shell, the message says OpenCode never replaced it;
-        otherwise, if takeover was never observed, it says the foreground was
-        unknown.
+        that outlasts the short startup grace. When the launch shell baseline
+        is unknown, the message says so; when the last known foreground is
+        still the launch shell, it says OpenCode never replaced it; otherwise,
+        if takeover was never observed, it says the foreground was unknown.
         """
         pane = strip_terminal_escapes(
             get_backend().get_history(self.session_name, self.window_name) or ""
@@ -360,11 +360,9 @@ class OpenCodeCliProvider(BaseProvider):
         tail = " | ".join(pane.splitlines()[-8:])
         message = f"OpenCode CLI initialization timed out after {INIT_TIMEOUT_S:g} seconds"
         if not self._opencode_took_over:
-            if (
-                isinstance(self._shell_baseline, str)
-                and self._shell_baseline.strip()
-                and self._foreground == self._shell_baseline
-            ):
+            if not isinstance(self._shell_baseline, str) or not self._shell_baseline.strip():
+                message += ". Launch shell baseline was unknown"
+            elif self._foreground == self._shell_baseline:
                 message += ". OpenCode never replaced the shell"
             else:
                 message += ". Pane foreground was unknown"
