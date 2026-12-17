@@ -154,8 +154,11 @@ def test_guard_fails_when_the_sdist_carries_node_modules(tmp_path, capsys):
         (".venv/lib/python3.12/site-packages/pkg.py", ".venv/"),
         ("sub/.venv/pyvenv.cfg", ".venv/"),
         ("tui/target/release/cao-tui", "tui/target/"),
+        ("web/.shipped/bundled-packages.web.json", ".shipped/"),
         ("src/cli_agent_orchestrator/__pycache__/cli.cpython-312.pyc", "__pycache__/"),
         ("src/cli_agent_orchestrator/cli.pyc", "*.py[cod]"),
+        ("src/cli_agent_orchestrator/cli.pyo", "*.py[cod]"),
+        ("src/cli_agent_orchestrator/cli.pyd", "*.py[cod]"),
         (".pytest_cache/README.md", ".pytest_cache/"),
         (".mypy_cache/3.12/mod.meta.json", ".mypy_cache/"),
         (".ruff_cache/latest", ".ruff_cache/"),
@@ -170,6 +173,12 @@ def test_guard_fails_when_the_sdist_carries_excluded_trees(tmp_path, capsys, mem
     g, out = _sdist(tmp_path, extra=[member])
     assert g.main(["--dist", str(out)]) == 1
     assert expected in capsys.readouterr().out
+
+
+def test_guard_normalizes_dot_slash_member_prefix():
+    g = _guard()
+    assert g._classify_excluded_member("./pkg-1/tui/target/x") == "tui/target/"
+    assert g._classify_excluded_member("./pkg-1/.shipped/bundled-packages.web.json") == ".shipped/"
 
 
 def test_guard_allows_tracked_coverage_and_target_named_files(tmp_path):
@@ -205,6 +214,7 @@ def test_sdist_target_excludes_node_modules():
         "node_modules/",
         ".venv/",
         "tui/target/",
+        ".shipped/",
         "__pycache__/",
         "*.py[cod]",
         ".pytest_cache/",

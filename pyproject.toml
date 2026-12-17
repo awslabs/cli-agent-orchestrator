@@ -188,6 +188,7 @@ exclude = [
     "node_modules/",
     ".venv/",
     "tui/target/",
+    ".shipped/",
     "__pycache__/",
     "*.py[cod]",
     ".pytest_cache/",

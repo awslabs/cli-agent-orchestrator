@@ -9,7 +9,7 @@ of the four bundles is missing or empty.
 
 It also fails when any artifact is over PyPI's default per-file limit, and when the sdist
 carries a gitignored dependency, build, cache, or coverage tree (``node_modules/``, ``.venv/``,
-``tui/target/``, ``__pycache__/``, test/lint caches, or coverage output; #1509, #1748).
+``tui/target/``, ``.shipped/``, ``__pycache__/``, test/lint caches, or coverage output; #1509, #1748).
 
 Usage:
     python scripts/assert_mcp_app_views.py --dist wheelhouse/     # every *.whl and *.tar.gz
@@ -63,6 +63,7 @@ def check_sdist(path: Path) -> List[str]:
 _EXCLUDED_DIR_LABELS = (
     (".venv", ".venv/"),
     ("node_modules", "node_modules/"),
+    (".shipped", ".shipped/"),
     ("__pycache__", "__pycache__/"),
     (".pytest_cache", ".pytest_cache/"),
     (".mypy_cache", ".mypy_cache/"),
