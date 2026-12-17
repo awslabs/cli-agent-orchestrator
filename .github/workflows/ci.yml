@@ -178,26 +178,6 @@ jobs:
         # job below. If the blend lands under 80 on a first run, lower THIS
         # number -- do not drop the branch data, and do not touch the line floor.
 
-      - name: Validate Markdown links
-        run: uv run python scripts/validate_markdown_links.py
-
-      # Agent Plugins 1.0.0 conformance guards. #573 requires the schemas
-      # validate on every PR; both steps are the same `make` targets a
-      # developer runs locally, so CI and pre-push execute identical code.
-      - name: Check Agent Plugins schema pin
-        run: make check-agent-plugins-schemas
-
-      # Also the on-every-PR validation of CAO's own manifests against the
-      # pinned schemas: the drift check runs the real validator over both
-      # committed packages.
-      - name: Check CAO agent plugin packages
-        run: make check-agent-plugin
-
-      # Per built package, not the source tree (#1384): a link that resolves in the
-      # repository but escapes the installed package fails here.
-      - name: Check links inside each built agent plugin package
-        run: make check-agent-plugin-links
-
       - name: Upload coverage to Codecov
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
@@ -728,6 +708,30 @@ jobs:
 
       - name: Check agent setup guides
         run: make check-setup-guides
+
+      # Moved here from `Unit Tests` (#1726). They read the repository's files, not
+      # the test run, so they ran once per Python version for nothing, and a path
+      # filter on the unit job would have skipped the link check on exactly the
+      # docs-only PRs that need it. This job runs once on every PR.
+      - name: Validate Markdown links
+        run: uv run python scripts/validate_markdown_links.py
+
+      # Agent Plugins 1.0.0 conformance guards. #573 requires the schemas
+      # validate on every PR; both steps are the same `make` targets a
+      # developer runs locally, so CI and pre-push execute identical code.
+      - name: Check Agent Plugins schema pin
+        run: make check-agent-plugins-schemas
+
+      # Also the on-every-PR validation of CAO's own manifests against the
+      # pinned schemas: the drift check runs the real validator over both
+      # committed packages.
+      - name: Check CAO agent plugin packages
+        run: make check-agent-plugin
+
+      # Per built package, not the source tree (#1384): a link that resolves in the
+      # repository but escapes the installed package fails here.
+      - name: Check links inside each built agent plugin package
+        run: make check-agent-plugin-links
 
   ag-ui-demo:
     name: AG-UI demo (shift-left recording)
