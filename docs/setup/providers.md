@@ -131,11 +131,15 @@ and nothing is left to answer the first time.
 
 ## 4. Check the server and the pane find the same CLI
 
-> **User step.** The operator does these checks locally. Who runs the server lookup (item 1)
+> **User step.** In every launch mode, the operator runs the pane block in item 2 in the
+> representative pane and does the comparison in item 3, and all results stay local.
+> Who runs the server lookup (item 1)
 > and creates the check session (item 2) depends on how the server starts:
 >
 > - **For install option A (the operator):** in the server's terminal, before starting `cao-server`,
->   the operator does the lookup and runs the check-session command shown under option B.
+>   the operator does the lookup and runs
+>   `tmux new-session -d -s <name> -c <working-directory> -e "PATH=$PATH"`.
+>   The operator then attaches with `tmux attach -t =<name>`.
 > - **For install option B (the agent, after the operator's OK):** the agent runs the lookup in its
 >   server launch shell and gives the operator only the resolved executable path. It shows this
 >   command as written and runs it silently from its server launch shell:
