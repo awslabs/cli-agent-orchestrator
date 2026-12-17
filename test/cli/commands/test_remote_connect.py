@@ -234,9 +234,7 @@ def test_config_markers_do_not_start_after_non_lf_line_breaks(box, tmp_path, sep
 
 
 @pytest.mark.parametrize("separator", ["\x0c", "\r", "\u2028"])
-def test_config_markers_inside_managed_region_ignore_non_lf_line_breaks(
-    box, tmp_path, separator
-):
+def test_config_markers_inside_managed_region_ignore_non_lf_line_breaks(box, tmp_path, separator):
     ssh = tmp_path / ".ssh"
     ssh.mkdir()
     config = ssh / "config"
@@ -884,9 +882,7 @@ def test_current_config_and_pin_ask_nothing(box, tmp_path, monkeypatch):
     ssh.mkdir()
     (ssh / f"cao-{box.name}_ed25519").write_text("private", encoding="utf-8")
     update_ssh_config(box, tmp_path)
-    (ssh / "cao_known_hosts").write_text(
-        "cao-box-1 ssh-ed25519 c2FmZS1rZXk=\n", encoding="utf-8"
-    )
+    (ssh / "cao_known_hosts").write_text("cao-box-1 ssh-ed25519 c2FmZS1rZXk=\n", encoding="utf-8")
     actions = []
 
     def ask(action):
@@ -902,9 +898,7 @@ def test_unchanged_pin_does_not_prompt_for_ssm(box, tmp_path, monkeypatch):
     ssh = tmp_path / ".ssh"
     ssh.mkdir()
     (ssh / f"cao-{box.name}_ed25519").write_text("private", encoding="utf-8")
-    (ssh / "cao_known_hosts").write_text(
-        "cao-box-1 ssh-ed25519 c2FmZS1rZXk=\n", encoding="utf-8"
-    )
+    (ssh / "cao_known_hosts").write_text("cao-box-1 ssh-ed25519 c2FmZS1rZXk=\n", encoding="utf-8")
     actions = []
 
     def ask(action):
@@ -936,9 +930,7 @@ def test_ready_rerun_skips_probe_and_final_checks(box, tmp_path):
     ssh.mkdir()
     (ssh / f"cao-{box.name}_ed25519").write_text("private", encoding="utf-8")
     update_ssh_config(box, tmp_path)
-    (ssh / "cao_known_hosts").write_text(
-        "cao-box-1 ssh-ed25519 c2FmZS1rZXk=\n", encoding="utf-8"
-    )
+    (ssh / "cao_known_hosts").write_text("cao-box-1 ssh-ed25519 c2FmZS1rZXk=\n", encoding="utf-8")
     runner = CheckRunner(box, tmp_path)
     messages = []
     assert connect(box, runner, tmp_path, lambda _: True, messages.append, no_attach=True) == 0
