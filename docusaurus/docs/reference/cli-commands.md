@@ -611,10 +611,17 @@ force-deleted.
 Skipped, in both dry run and `--yes`:
 
 - Worktrees of live terminals, and parents containing a live nested worktree.
+  A terminal counts as live while its record exists in the CAO database,
+  including a live terminal whose working directory is inside the worktree.
+  If a worktree is always skipped because of a stale record, shut that
+  session down first (`cao shutdown`, see above), then run the command again.
 - Detached-HEAD worktrees whose HEAD commit is on no branch, so those commits
   are not discarded.
 - Worktrees created in the last two minutes, which may belong to a terminal
   that is still starting up.
+
+If the terminal database cannot be read, live worktrees cannot be ruled out:
+a dry run warns about this, and `--yes` refuses to remove anything.
 
 If a worktree cannot be removed (for example it is locked), it is left in
 place, any parent containing it is also kept, and the command exits non-zero.

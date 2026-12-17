@@ -33,18 +33,28 @@ def _branch_exists(repo_root: str, branch: str) -> bool:
     return result.returncode == 0 and bool(result.stdout.strip())
 
 
-def _live_terminal_ids() -> set[str] | None:
-    """Terminal IDs with a live record, or None if the DB cannot be read.
+def _live_terminals() -> tuple[set[str], list[tuple[str, str]]] | None:
+    """Live terminal IDs and working directories, or None if unreadable.
 
     A worktree whose terminal still exists is a running worker's checkout,
     never a leftover: force-removing it would discard uncommitted files.
+    The path ID is not the only user, though: another live terminal can
+    run with its working directory inside this worktree, so those
+    directories are returned too (realpath-normalised).
     """
     try:
         from cli_agent_orchestrator.clients.database import list_all_terminals
 
-        return {str(row["id"]) for row in list_all_terminals() if row.get("id")}
+        rows = list_all_terminals()
     except Exception:
         return None
+    ids = {str(row["id"]) for row in rows if row.get("id")}
+    cwds = [
+        (str(row["id"]), os.path.realpath(str(row["working_directory"])))
+        for row in rows
+        if row.get("id") and row.get("working_directory")
+    ]
+    return ids, cwds
 
 
 @worktrees.command("clean")
@@ -133,7 +143,9 @@ def clean(yes: bool) -> None:
         click.echo("No CAO-managed worktrees found.")
         return
 
-    live_ids = _live_terminal_ids()
+    live = _live_terminals()
+    live_ids = live[0] if live is not None else None
+    live_cwds = live[1] if live is not None else []
     if live_ids is None and yes:
         raise click.ClickException(
             "Could not read the terminal database, so live worktrees cannot "
@@ -164,9 +176,22 @@ def clean(yes: bool) -> None:
                 return False
         return time.time() - mtime < _GRACE_SECONDS
 
+    def _live_cwd_user(path: str) -> str | None:
+        """Live terminal whose working directory is this worktree or
+        inside it, if any: removing the worktree would pull the
+        checkout from under that running worker."""
+        real = os.path.realpath(path)
+        for terminal_id, cwd in live_cwds:
+            if cwd == real or cwd.startswith(real + os.sep):
+                return terminal_id
+        return None
+
     def _skip_reason(entry: tuple[str, str, str | None, str, str | None]) -> str | None:
         if live_ids is not None and entry[1] in live_ids:
             return f"in use by live terminal {entry[1]}"
+        cwd_user = _live_cwd_user(entry[0])
+        if cwd_user is not None:
+            return f"in use by live terminal {cwd_user} working inside it"
         if _detached_uncontained(entry):
             return "detached HEAD with commits on no branch"
         if _is_young(entry[0]):
@@ -181,16 +206,24 @@ def clean(yes: bool) -> None:
                 continue
             if live_ids is not None and other[1] in live_ids:
                 return f"contains live nested worktree of terminal {other[1]}"
+            nested_cwd_user = _live_cwd_user(other[0])
+            if nested_cwd_user is not None:
+                return (
+                    "contains a nested worktree in use by live terminal "
+                    f"{nested_cwd_user} working inside it"
+                )
             if _detached_uncontained(other):
                 return "contains a detached-HEAD nested worktree with commits on no branch"
             if _is_young(other[0]):
                 return "contains a nested worktree created less than 2 minutes ago"
         return None
 
-    orphans = [entry for entry in cao_entries if _skip_reason(entry) is None]
-    skipped = [
-        (entry, reason) for entry in cao_entries if (reason := _skip_reason(entry)) is not None
-    ]
+    # Compute each reason once: _skip_reason reads the clock (grace
+    # period), so a second call could disagree and drop an entry from
+    # both lists.
+    reasons = [(entry, _skip_reason(entry)) for entry in cao_entries]
+    orphans = [entry for entry, reason in reasons if reason is None]
+    skipped = [(entry, reason) for entry, reason in reasons if reason is not None]
 
     if not yes:
         if live_ids is None:
