@@ -4,8 +4,8 @@ title: Set up the fleet coordinator
 applies_to: cao --version; cao launch --headless --auto-approve --session-name --working-directory; cao session list --json; cao session send --timeout; cao shutdown --session; examples/deploy/fleet bin/fleet list|show|exec; bin/render-mcp-config.py; panel GET /api/fleet
 user_steps: [3, 7, 8, 9, 10]
 consent_before: [3, 6, 7, 8, 9, 10]
-touches: [node CAO install and agent profiles, node service (systemd unit or launchd agent), fleet.json, conductor/.mcp.json, panel environment and optional panel service, provider turns]
-undo: true
+touches: [node CAO install, cao init and agent profiles, node service (systemd unit or launchd agent) with CAO_MCP_APPS_ENABLED, fleet.json, conductor/.mcp.json, panel environment, panel token file and optional panel service, provider turns]
+undo: false
 ---
 
 # Set up the fleet coordinator: a runbook an agent can follow
@@ -36,9 +36,10 @@ plain enough for you to read along.
 - **A launch from the coordinator uses the coordinator's folder.** Without
   `--working-directory`, `cao launch` sends its own current folder to the node, which may not
   exist there. The coordinator also works out the tool policy from its own copy of the
-  profile.
+  profile, and falls back to developer defaults when it has none.
 - **The panel shows `500` for the whole fleet if one node has no `label`.** The docs call
-  `label` optional, but the panel reads it on every node.
+  `label` optional, but the panel reads it on every node. Only someone holding the panel
+  token sees the `500`; without it the panel answers `401` first.
 - **`cao fleet` is something else.** It inspects Kubernetes workers. The helper on this page
   is `bin/fleet` in the example folder.
 
@@ -50,7 +51,7 @@ set up.
 
 ## Before you start
 
-- **There is no auth on a node.** The fleet doc says: "A node's `cao-server` is an
+- **There is no per-request API auth on a node in this example.** The fleet doc says: "A node's `cao-server` is an
   unauthenticated command-execution surface", and "there is no per-request API auth on a
   node in this example"
   ([Transport and security](../fleet-coordinator.md#transport-and-security)). The private
@@ -61,7 +62,10 @@ set up.
 - **The panel token is opt-in.** The panel is open when `CAO_PANEL_TOKEN` is unset. When it
   is set, every request must present it, as an HTTP Basic password (any username) or as
   `Authorization: Bearer <token>`
-  ([panel README, Security](../../examples/deploy/fleet/panel/README.md#security)).
+  ([panel README, Security](../../examples/deploy/fleet/panel/README.md#security)). The
+  fleet doc adds that the token "guards the panel's own port; it does not add auth to the
+  nodes it fans out to, which still rely on the private network"
+  ([Transport and security](../fleet-coordinator.md#transport-and-security)).
 - **Claude Code signs in with an Anthropic API key or a Claude subscription**
   ([Claude Code](../claude-code.md#prerequisites)). That is the user's step, in
   [Set up a provider](providers.md#claude-code-claude_code).
@@ -165,16 +169,21 @@ lock. Agree with the user first which server stays.
 
 ## 3. The user bootstraps each node
 
-**Ask for the user's OK first.** This installs or upgrades CAO from GitHub `main`, installs
-the `code_supervisor`, `developer` and `reviewer` profiles for `claude_code`, and installs a
-service that starts at login. It binds a server with no auth to the address you planned.
+**Ask for the user's OK first.** This installs CAO from GitHub `main` with `--upgrade`, so
+it replaces a CAO already on the node, and add-ons installed with `--with` may be dropped.
+It runs `cao init`, installs the `code_supervisor`, `developer` and `reviewer` profiles for
+`claude_code`, and installs a service that starts at boot (Linux) or login (macOS) and
+restarts on failure. The service sets `CAO_MCP_APPS_ENABLED=true`, which bootstrap's own
+warning says "widens the API surface". It binds a server with no auth to the address you
+planned.
 
 > **User step.** On **each** node, in their own terminal, from a checkout of this
-> repository. First record the state the undo needs, then run bootstrap with the planned
-> address:
+> repository. First record the state the undo needs (the CAO install, and a backup of any
+> of the three profiles the node already has), then run bootstrap with the planned address:
 >
 > ```bash
-> uv tool list | grep cli-agent-orchestrator || echo 'CAO not installed before'
+> uv tool list --show-version-specifiers --show-with --show-extras | grep '^cli-agent-orchestrator ' || echo 'CAO not installed before'
+> C=~/.aws/cli-agent-orchestrator; B=~/cao-fleet-undo; mkdir "$B" && for p in code_supervisor developer reviewer; do for d in agent-store agent-context; do test ! -e "$C/$d/$p.md" || { mkdir -p "$B/$d" && cp -p "$C/$d/$p.md" "$B/$d/" && echo "backed up $d/$p.md"; }; done; done
 > loginctl show-user "$(id -un)" -p Linger                  # Linux only; note yes or no
 > command -v tmux && tmux -V                                # must be tmux 3.3 or later
 > CAO_BIND_HOST=<private-address> CAO_PORT=<port> bash examples/deploy/fleet/deploy/bootstrap.sh
@@ -183,6 +192,14 @@ service that starts at login. It binds a server with no auth to the address you 
 > Run it as the user who signed in to the provider. On Linux, don't use `sudo`: as root the
 > service runs `cao-server` as root. Pre-installing uv means bootstrap never runs its
 > `curl ... | sh` uv installer.
+
+**What you should see** from the record lines: the install, such as
+`cli-agent-orchestrator v2.6.0 [required: <source>] [with: <add-on>]`, or
+`CAO not installed before`; then one `backed up agent-store/<name>.md` (and
+`agent-context/<name>.md`) line per profile the node already had, or nothing. The user
+tells you the first line for Undo. A `mkdir` error ending `File exists` means an earlier
+backup is there: stop and ask. If the node's CAO uses `CAO_HOME_DIR`, set `C` to that
+folder.
 
 **What you should see** at the end of bootstrap (the script's own lines, without their
 colour codes):
@@ -218,7 +235,9 @@ Bootstrap's other messages, quoted from the script, and what they mean:
 - `server not answering on <address>:<port>`: the service did not come up. A common cause is
   another server already owning the data folder. On Linux the user runs
   `journalctl --user -u cao-server.service -n 50` and looks for
-  `cao: another server (PID ..., port ..., started ...) already owns`.
+  `cao: another server (PID ..., port ..., started ...) already owns`. If
+  `systemctl --user not ready` came first, that's the cause; the `server not answering`
+  line that follows is expected.
 - `unsupported OS: <name>`: stop.
 
 **What you may check yourself**, from the coordinator, for each node:
@@ -292,9 +311,10 @@ bin/fleet exec node-b session list --json
 ## 6. Smoke test: launch, reply and remove on the intended node
 
 **Ask for the user's OK first**: a real provider's reply is a paid model turn. Use the
-provider the user set up on `node-b`, and a folder that exists **on `node-b`**. The launch
-works out its tool policy from the coordinator's own copy of the profile, so the coordinator
-needs the same profile (a bootstrapped node has `developer` for `claude_code`).
+provider the user set up on `node-b`, and a folder that exists **on `node-b`**. The
+coordinator's copy of the profile decides the tool policy. If it has none, the launch falls
+back to developer defaults, so keep the same profile on both (a bootstrapped node has
+`developer` for `claude_code`).
 
 ```bash
 bin/fleet exec node-b launch --agents developer --provider <provider> --headless --auto-approve \
@@ -349,27 +369,37 @@ node. It binds `127.0.0.1:9888` by default (`CAO_PANEL_HOST`, `CAO_PANEL_PORT`),
 `CAO_FLEET_CONFIG` so it can't fall back to placeholder nodes.
 
 > **User step.** In their own terminal on the coordinator, from the example folder, the user
-> makes a token and starts the panel. Keep `CAO_PANEL_HOST` on `127.0.0.1` or a private
-> address, never a public one:
+> writes a token once to a private file (one `CAO_PANEL_TOKEN=<hex>` line, which a shell
+> and the step 8 unit can both read; it is never shown) and starts the panel. Keep
+> `CAO_PANEL_HOST` on `127.0.0.1` or a private address, never a public one:
 >
 > ```bash
 > cd panel
 > uv sync --locked
+> test -e ~/.config/cao-fleet-panel.env || (umask 077 && mkdir -p ~/.config && python3 -c 'import secrets; print("CAO_PANEL_TOKEN=" + secrets.token_hex(32))' > ~/.config/cao-fleet-panel.env)
+> ls -l ~/.config/cao-fleet-panel.env
+> set -a; . ~/.config/cao-fleet-panel.env; set +a
 > export CAO_FLEET_CONFIG="$PWD/../fleet.json"
-> export CAO_PANEL_TOKEN="$(python3 -c 'import secrets; print(secrets.token_hex(32))')"
 > CAO_PANEL_HOST=127.0.0.1 uv run fleet-panel
 > ```
 >
-> Then, in a second terminal where they exported the same `CAO_PANEL_TOKEN`, they check the
-> fan-out without showing the token:
+> Then, in a second terminal, they load the same file and check the fan-out and the status
+> code without showing the token:
 >
 > ```bash
+> set -a; . ~/.config/cao-fleet-panel.env; set +a
 > printf 'header = "Authorization: Bearer %s"\n' "$CAO_PANEL_TOKEN" | curl --config - -s --max-time 10 http://127.0.0.1:9888/api/fleet | python3 -c 'import json,sys; [print(m["name"], m["online"], len(m["sessions"])) for m in json.load(sys.stdin)["machines"]]'
+> printf 'header = "Authorization: Bearer %s"\n' "$CAO_PANEL_TOKEN" | curl --config - -s -o /dev/null -w '%{http_code}\n' --max-time 10 http://127.0.0.1:9888/api/fleet
 > ```
 
-**What the user should see:** `Uvicorn running on http://127.0.0.1:9888`, then one
-`<name> True 0` line per node. A node that is down shows `<name> False 0`, and the others
-still show: the panel isolates each node.
+**What the user should see:** `ls -l` starting `-rw-------`;
+`Uvicorn running on http://127.0.0.1:9888`; then one `<name> True 0` line per node, and
+`200`. A node that is down shows `<name> False 0`, and the others still show: the panel
+isolates each node.
+
+- `500`, after the first check ends with
+  `json.decoder.JSONDecodeError: Expecting value: line 1 column 1 (char 0)`: a node in
+  `fleet.json` has no `label`. Add one (step 4); the panel reads the file on each request.
 
 **What you may check yourself** (no token needed):
 
@@ -380,10 +410,6 @@ curl -s -w ' %{http_code}\n' --max-time 5 http://127.0.0.1:9888/api/fleet
 `{"detail":"authentication required"} 401` proves the token is on. A `200` means the panel
 started without `CAO_PANEL_TOKEN`: ask the user to stop it and start it again as above.
 
-- `Internal Server Error 500` for the whole fleet: a node in `fleet.json` has no `label`.
-  Add one.
-- `{"detail":"unknown machine '<name>'"} 404`: the name isn't in the registry the panel
-  reads. Check `CAO_FLEET_CONFIG`.
 - Placeholder hosts such as `100.64.0.11` in the fan-out: the panel fell back to
   `fleet.example.json`.
 
@@ -393,8 +419,10 @@ Skip this unless the user wants the panel to survive a reboot (Linux only).
 
 > **User step.** The user copies
 > [`panel/systemd/fleet-panel.service.example`](../../examples/deploy/fleet/panel/systemd/fleet-panel.service.example),
-> replaces `YOUR_USER`, `YOUR_PANEL_HOST`, `YOUR_PANEL_TOKEN` and the panel path, sets
-> `CAO_FLEET_CONFIG` in it, and installs it:
+> replaces `YOUR_USER`, `YOUR_PANEL_HOST` and the panel path, sets `CAO_FLEET_CONFIG` in
+> it, and replaces the line `Environment=CAO_PANEL_TOKEN=YOUR_PANEL_TOKEN` with
+> `EnvironmentFile=/home/<user>/.config/cao-fleet-panel.env` (step 7's file, so the token
+> is never pasted). Then they install it:
 >
 > ```bash
 > sudo cp fleet-panel.service.example /etc/systemd/system/fleet-panel.service
@@ -439,7 +467,8 @@ conductor yourself. `fleet-conductor: missing <path>` means the MCP file wasn't 
 
 ## 10. Undo
 
-Each of these stops servers or deletes files, so get the user's OK. Newest first.
+Each of these stops servers or deletes files, so get the user's OK. Newest first. Undo is
+partial: see "What Undo leaves" below.
 
 1. **Test sessions.** For each node, list and remove what this guide started
    (`cao-fleet-smoke`, and any `fleet-panel-<hex>` session the panel made):
@@ -471,6 +500,8 @@ Each of these stops servers or deletes files, so get the user's OK. Newest first
 >   sudo rm /etc/systemd/system/fleet-panel.service && sudo systemctl daemon-reload
 >   ```
 >
+> - Panel token file, on the coordinator, once the panel is stopped:
+>   `rm ~/.config/cao-fleet-panel.env`.
 > - Node service, Linux user unit:
 >
 >   ```bash
@@ -493,9 +524,37 @@ Each of these stops servers or deletes files, so get the user's OK. Newest first
 >   rm "$HOME/Library/LaunchAgents/dev.cao.server.plist"
 >   ```
 >
-> - CAO itself, only if step 3 recorded `CAO not installed before`:
->   `uv tool uninstall cli-agent-orchestrator`.
+> - Profiles: restore each one step 3 backed up, and remove only the ones bootstrap added
+>   (`cao profile remove` deletes from `agent-store` only, so the loop also handles
+>   `agent-context`). Then delete the backup:
+>
+>   ```bash
+>   C=~/.aws/cli-agent-orchestrator; B=~/cao-fleet-undo; for p in code_supervisor developer reviewer; do if test -e "$B/agent-store/$p.md"; then cp -p "$B/agent-store/$p.md" "$C/agent-store/"; else cao profile remove "$p" --yes; fi; if test -e "$B/agent-context/$p.md"; then cp -p "$B/agent-context/$p.md" "$C/agent-context/"; else rm -f "$C/agent-context/$p.md"; fi; done
+>   ls "$C/agent-store" "$C/agent-context"
+>   rm -r "$B"
+>   ```
+>
+>   `✓ Removed '<name>' from <path>/agent-store` for each profile bootstrap added; `ls`
+>   lists only the profiles the node had before.
+> - CAO itself. If step 3 recorded `CAO not installed before`:
+>   `uv tool uninstall cli-agent-orchestrator`. Otherwise reinstall what it recorded, then
+>   check `cao --version` prints the recorded version:
+>
+>   ```bash
+>   uv tool install '<spec>' --with '<add-on>' --reinstall
+>   cao --version
+>   ```
+>
+>   `<spec>` is the `required:` source when it is a URL or path, else
+>   `cli-agent-orchestrator==<recorded version>`. With `[extras: <x>]`, write
+>   `cli-agent-orchestrator[<x>] @ <source>` (or `cli-agent-orchestrator[<x>]==<version>`).
+>   Give one `--with` per recorded add-on, or none.
 > - **Delete any host you created for this**, with its disks, in the provider's console.
+
+**What Undo leaves:** `cao init`'s database and the skills it seeded, under
+`~/.aws/cli-agent-orchestrator`. On a node that already had CAO, that folder holds the
+user's own data, and CAO has no command that reverses `cao init`. On a node that had no
+CAO before, the user may delete the folder.
 
 **What you may check yourself**, from the coordinator, for each node:
 
@@ -513,20 +572,20 @@ curl -s -o /dev/null -w '%{http_code}\n' --max-time 5 "http://<private-address>:
 | Bootstrap ends with `server not answering on ...` | Another `cao-server` owns the same data folder, or the bind address isn't on this host | Check the service log for `another server ... already owns` (step 3) |
 | Node is on `9889` though you set `CAO_API_PORT` | Bootstrap reads `CAO_PORT` | Re-run bootstrap with `CAO_PORT=<port>` (step 3) |
 | `Working directory does not exist` on launch | The launch sent the coordinator's folder | Pass `--working-directory` with a folder on that node (step 6) |
-| Panel `/api/fleet` returns `500` | A node in `fleet.json` has no `label` | Add a `label` to every node (step 4) |
+| The user's status check prints `500` (the agent's no-token check still shows `401`) | A node in `fleet.json` has no `label` | Add a `label` to every node (step 4) |
 | Panel shows `100.64.0.x` nodes | It fell back to `fleet.example.json` | Set `CAO_FLEET_CONFIG` (step 7) |
 | Panel answers `200` without a token | `CAO_PANEL_TOKEN` wasn't set in its environment | The user restarts it with the token (step 7) |
 | `fleet-conductor: missing ...` | The MCP file wasn't rendered | Run `python3 bin/render-mcp-config.py` (step 9) |
 
 ## FAQ
 
-**Can the agent do the whole thing?** Everything except bootstrap on each node, the panel
-token and start, the service installs and removals, the Claude Code sign-in and the
-conductor, and the OKs.
+**Can the agent do the whole thing?** Everything except bootstrap and its undo on each
+node, the panel token and start, the service installs and removals, the Claude Code sign-in
+and the conductor, and the OKs.
 
 **What leaves this machine?** The coordinator's requests to each node in `fleet.json`, over
-the user's private network. Bootstrap downloads CAO from GitHub, and a provider sends its
-turns to its vendor.
+the user's private network. Bootstrap downloads CAO from GitHub, the panel's `uv sync`
+downloads its locked packages, and a provider sends its turns to its vendor.
 
 **Can I rehearse it on one machine?** Yes, as this guide's rehearsal did: two scratch
 `cao-server`s with separate `HOME`s, private tmux sockets and ports, bound to `127.0.0.2` and
@@ -536,5 +595,6 @@ turns to its vendor.
 
 When done, tell the user in plain words: which nodes are in `fleet.json` and their
 addresses, which service each node got, every check that passed, every user step they did,
-whether the panel and conductor are set up, the warning that nodes have no auth and must stay
-on the private network, and how to undo.
+whether the panel and conductor are set up, the warning that there is no per-request API
+auth on a node in this example and the nodes must stay on the private network, and how to
+undo (and what it leaves).
