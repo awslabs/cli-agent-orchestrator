@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 import yaml
 
-from scripts.ci_changed_paths import FILTERS
+from scripts.ci_changed_paths import EXCLUDE_FILTERS, FILTERS
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 CI_WORKFLOW = REPO_ROOT / ".github" / "workflows" / "ci.yml"
@@ -240,7 +240,7 @@ def test_every_filtered_condition_and_gate_mapping_refer_to_the_same_filter():
     }
     assert mapping == expected
     assert set(jobs["filtered-gate"]["needs"]) == set(mapping) | {"changed-paths"}
-    assert set(jobs["changed-paths"]["outputs"]) == set(FILTERS)
+    assert set(jobs["changed-paths"]["outputs"]) == set(FILTERS) | set(EXCLUDE_FILTERS)
     for job_id, filter_name in mapping.items():
         assert jobs[job_id]["if"] == (
             "${{ needs.changed-paths.outputs." + filter_name + " == 'true' }}"
@@ -439,3 +439,25 @@ def test_ci_gate_mutants_fail_the_gate_contract(tmp_path: Path, name: str, befor
         != _expected_exit_code(needs, event_name, repository)
     ]
     assert mismatches, f"{name} unexpectedly passed the independent rule grid"
+
+
+def test_unit_tests_always_run_and_drop_only_the_3_11_leg_for_non_python_changes():
+    """The suite reads docs, skills and workflows, so it may never be skipped."""
+    jobs = _ci_jobs()
+    job = jobs["test"]
+    assert "if" not in job
+    # A list: the string "changed-paths" would make it a filtered, skippable job.
+    assert job["needs"] == ["changed-paths"]
+    assert "test" in jobs["ci-gate"]["needs"]
+    assert "test" not in jobs["filtered-gate"]["needs"]
+    assert job["strategy"]["matrix"]["python-version"] == (
+        "${{ fromJSON(needs.changed-paths.outputs.python == 'true'"
+        ' && \'["3.11", "3.12"]\' || \'["3.12"]\') }}'
+    )
+    # The leg that claims the must-run gate, uploads the ratchet report and
+    # installs Trivy is the one that always runs.
+    steps = {step.get("name"): step for step in job["steps"]}
+    assert steps["Install Trivy for inventory regressions"]["if"] == (
+        "matrix.python-version == '3.12'"
+    )
+    assert steps["Upload coverage ratchet report"]["if"] == "matrix.python-version == '3.12'"

@@ -11,7 +11,12 @@ from hypothesis import given
 from hypothesis import strategies as st
 
 from scripts import ci_changed_paths
-from scripts.ci_changed_paths import FILTERS, changed_revisions, matching_filters
+from scripts.ci_changed_paths import (
+    EXCLUDE_FILTERS,
+    FILTERS,
+    changed_revisions,
+    matching_filters,
+)
 
 WORKFLOWS = Path(__file__).resolve().parents[1] / ".github" / "workflows"
 PROVIDER_PATHS = {
@@ -222,7 +227,9 @@ def test_non_pr_events_select_all_without_diff(
 
     monkeypatch.setattr(ci_changed_paths.subprocess, "check_output", unexpected_diff)
     ci_changed_paths.main()
-    assert output.read_text().splitlines() == [f"{name}=true" for name in FILTERS]
+    assert output.read_text().splitlines() == [
+        f"{name}=true" for name in (*FILTERS, *EXCLUDE_FILTERS)
+    ]
 
 
 def test_pull_request_zero_base_refuses_to_write_output(
@@ -449,3 +456,72 @@ def test_ci_or_detector_change_selects_every_job(
     paths = list(other_paths)
     paths.insert(min(insert_at, len(paths)), trigger)
     assert all(matching_filters(paths).values())
+
+
+@pytest.mark.parametrize(
+    "paths",
+    [
+        ["README.md"],
+        ["docs/guide/setup.md", "docs/assets/flow.png"],
+        ["src/cli_agent_orchestrator/skills/cao-contributing/SKILL.md"],
+        ["web/src/components/TerminalView.tsx", "web/package-lock.json"],
+        ["tui/src/main.rs", "tui/Cargo.toml"],
+        ["cao_mcp_apps/src/views/run.tsx"],
+        ["changelog.d/1726.Changed.md"],
+        [],
+    ],
+)
+def test_python_filter_skips_changes_no_python_code_executes(paths: list[str]):
+    assert matching_filters(paths)["python"] is False
+
+
+@pytest.mark.parametrize(
+    "paths",
+    [
+        ["src/cli_agent_orchestrator/providers/codex.py"],
+        ["test/providers/fixtures/codex_idle.txt"],
+        ["src/cli_agent_orchestrator/schemas/agent_profile.schema.json"],
+        ["pyproject.toml"],
+        ["uv.lock"],
+        ["Makefile"],
+        [".github/workflows/ci.yml"],
+        [".github/pr-review/review.py"],
+        ["scripts/ci_changed_paths.py"],
+        # A path nobody listed selects the job: a forgotten entry must cost CI
+        # time, never skip the 3.11 leg.
+        ["a-new-top-level-dir/config.yaml"],
+        ["docs/guide/setup.md", "src/cli_agent_orchestrator/constants.py"],
+    ],
+)
+def test_python_filter_selects_any_other_change(paths: list[str]):
+    assert matching_filters(paths)["python"] is True
+
+
+def test_the_empty_name_after_the_last_nul_is_not_a_changed_path():
+    # `git diff -z` output ends with NUL, so main() passes a trailing "".
+    assert matching_filters(["docs/guide/setup.md", ""])["python"] is False
+    assert matching_filters([""]) == matching_filters([])
+
+
+def test_a_docs_only_pull_request_emits_python_false(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    event = tmp_path / "event.json"
+    event.write_text(json.dumps({"pull_request": {"base": {"sha": "base"}}}))
+    output = tmp_path / "output"
+    monkeypatch.setenv("GITHUB_EVENT_PATH", str(event))
+    monkeypatch.setenv("GITHUB_OUTPUT", str(output))
+    monkeypatch.setenv("GITHUB_EVENT_NAME", "pull_request")
+    monkeypatch.setenv("GITHUB_SHA", "head")
+    monkeypatch.setattr(
+        ci_changed_paths.subprocess,
+        "check_output",
+        lambda command, **kwargs: b"docs/guide/setup.md\0README.md\0",
+    )
+    ci_changed_paths.main()
+    assert "python=false\n" in output.read_text()
+
+
+def test_exclude_patterns_do_not_use_double_star_slash():
+    for patterns in EXCLUDE_FILTERS.values():
+        assert all("**/" not in pattern for pattern in patterns)

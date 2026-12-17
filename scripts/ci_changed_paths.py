@@ -81,6 +81,28 @@ FILTERS = {
 for name in FILTERS:
     FILTERS[name] += (".github/workflows/ci.yml", "scripts/ci_changed_paths.py")
 
+# Exclude-based filters: True unless EVERY changed path matches one of the
+# patterns. A path nobody listed (a new directory, a new file type) therefore
+# selects the job, so a forgotten entry costs CI time and never skips work.
+EXCLUDE_FILTERS = {
+    # `python`: a change that can make the unit suite differ between Python
+    # versions. Files that no Python code executes only need the suite once, so
+    # PRs changing only these run Unit Tests on 3.12 alone (#1726). They must
+    # still run it once: many unit tests read docs, skills and workflows.
+    "python": (
+        "*.md",
+        "docs/*",
+        "web/*",
+        "tui/*",
+        "cao_mcp_apps/*",
+        "changelog.d/*",
+        "*.png",
+        "*.gif",
+        "*.jpg",
+        "*.svg",
+    ),
+}
+
 
 def changed_revisions(event_name: str, event: dict) -> tuple[str, str]:
     if event_name == "pull_request":
@@ -89,10 +111,19 @@ def changed_revisions(event_name: str, event: dict) -> tuple[str, str]:
 
 
 def matching_filters(paths: list[str]) -> dict[str, bool]:
-    return {
+    # `git diff -z` ends with a NUL, so the split leaves an empty name. It must
+    # not count as a changed path: no exclude pattern matches "", so it would
+    # select every exclude-based filter on every PR.
+    paths = [path for path in paths if path]
+    results = {
         name: any(fnmatch.fnmatchcase(path, pattern) for path in paths for pattern in patterns)
         for name, patterns in FILTERS.items()
     }
+    for name, patterns in EXCLUDE_FILTERS.items():
+        results[name] = any(
+            not any(fnmatch.fnmatchcase(path, pattern) for pattern in patterns) for path in paths
+        )
+    return results
 
 
 def main() -> None:
@@ -100,13 +131,15 @@ def main() -> None:
     event_name = os.environ["GITHUB_EVENT_NAME"]
     if event_name in ("push", "merge_group"):
         print(f"{event_name}: run every filtered job")
-        results = dict.fromkeys(FILTERS, True)
+        results = dict.fromkeys([*FILTERS, *EXCLUDE_FILTERS], True)
     else:
         base, head = changed_revisions(event_name, event)
         if not base or not head or base == "0" * 40:
             raise ValueError("no valid change range; refusing to skip jobs")
         changes = (
-            subprocess.check_output(["git", "diff", "--name-only", "--no-renames", "-z", base, head])
+            subprocess.check_output(
+                ["git", "diff", "--name-only", "--no-renames", "-z", base, head]
+            )
             .decode()
             .split("\0")
         )

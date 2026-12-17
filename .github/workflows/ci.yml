@@ -45,6 +45,7 @@ jobs:
       docs: ${{ steps.paths.outputs.docs }}
       hermes_shelf: ${{ steps.paths.outputs.hermes_shelf }}
       cao_shelf: ${{ steps.paths.outputs.cao_shelf }}
+      python: ${{ steps.paths.outputs.python }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -105,9 +106,16 @@ jobs:
     # slower leg), so 60 is 1.5x the slowest recent run. Unbounded, a hang held
     # the runner for GitHub's default of 360 min.
     timeout-minutes: 60
+    # Not a filtered job: the suite always runs, because many of its tests read
+    # docs, skills and workflows. A PR that changes only files no Python code
+    # executes (the `python` filter in scripts/ci_changed_paths.py) runs it on
+    # 3.12 alone; pushes to main and merge-queue entries always run both (#1726).
+    # A list, not the string "changed-paths": the string marks a job that
+    # filtered-gate may count as skipped, and this one never is.
+    needs: [changed-paths]
     strategy:
       matrix:
-        python-version: ["3.11", "3.12"]
+        python-version: ${{ fromJSON(needs.changed-paths.outputs.python == 'true' && '["3.11", "3.12"]' || '["3.12"]') }}
 
     steps:
       - name: Checkout code
