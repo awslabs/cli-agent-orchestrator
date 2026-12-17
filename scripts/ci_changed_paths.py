@@ -107,15 +107,17 @@ EXCLUDE_FILTERS = {
 }
 
 # Paths an exclude pattern above matches but that still select the filter.
-# Unit tests ast.parse and exec the ```python blocks in these Markdown files
-# (test/services/test_script_lint.py, test/test_authoring_sequence_is_documented.py),
-# and the grammar is the running interpreter's, so 3.12-only syntax in them
-# fails only on 3.11.
+# The unit suite ast.parses or execs the ```python blocks in these Markdown files
+# (test/services/test_script_lint.py, test/test_authoring_sequence_is_documented.py,
+# examples/basics/skills/fixture/apply_checklist.py), with the running
+# interpreter's grammar, so 3.12-only syntax in them fails only on 3.11.
+# test_ci_changed_paths.py finds such files and fails if one is missing here.
 EXCLUDE_EXCEPTIONS = {
     "python": (
         "skills/cao-workflow/*",
         "src/cli_agent_orchestrator/skills/cao-workflow/*",
         "docs/workflows.md",
+        "examples/basics/skills/fixture/*",
     ),
 }
 

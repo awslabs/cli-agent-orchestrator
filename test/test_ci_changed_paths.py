@@ -499,6 +499,7 @@ def test_python_filter_skips_changes_no_python_code_executes(paths: list[str]):
         ["skills/cao-workflow/SKILL.md"],
         ["src/cli_agent_orchestrator/skills/cao-workflow/SKILL.md"],
         ["docs/workflows.md"],
+        ["examples/basics/skills/fixture/sample_note.md"],
     ],
 )
 def test_python_filter_selects_any_other_change(paths: list[str]):
@@ -530,15 +531,60 @@ def test_a_docs_only_pull_request_emits_python_false(
     assert "python=false\n" in output.read_text()
 
 
+_REPO = Path(__file__).resolve().parents[1]
+# A builtin exec/compile or ast.parse call; `re.compile(` has a dot before it.
+_PARSES_PYTHON = re.compile(r"(?<![\w.])(?:ast\.parse|exec|compile)\(")
+_MARKDOWN_PATH = re.compile(r"[\w./-]*[\w-]\.md\b")
+
+
+def _markdown_whose_python_is_parsed() -> dict[str, str]:
+    """Each tracked Markdown file with a Python block that a test or example file names
+    while it also parses or runs Python source, mapped to that file."""
+    tracked = set(subprocess.check_output(["git", "ls-files"], cwd=_REPO, text=True).splitlines())
+    found: dict[str, str] = {}
+    for source in sorted(tracked):
+        if not source.endswith(".py") or not source.startswith(("test/", "examples/")):
+            continue
+        text = (_REPO / source).read_text(encoding="utf-8", errors="replace")
+        if not _PARSES_PYTHON.search(text):
+            continue
+        folder = Path(source).parent
+        for mention in set(_MARKDOWN_PATH.findall(text)):
+            # A repo-relative path, or one relative to the file or a folder above it.
+            for candidate in [
+                Path(mention),
+                folder / mention,
+                *(up / mention for up in folder.parents),
+            ]:
+                path = candidate.as_posix()
+                if path in tracked:
+                    if re.search(r"```py(thon)?\b", (_REPO / path).read_text(encoding="utf-8")):
+                        found[path] = source
+                    break
+    return found
+
+
 def test_every_markdown_file_whose_python_the_unit_suite_parses_keeps_the_3_11_leg():
-    from test.services.test_script_lint import _FANOUT_EXAMPLES
     from test.test_authoring_sequence_is_documented import REPO, SKILL_COPIES
 
-    parsed = {relpath for relpath, _ in _FANOUT_EXAMPLES}
-    parsed |= {str(path.relative_to(REPO)) for path in SKILL_COPIES}
-    assert parsed
-    for relpath in sorted(parsed):
-        assert matching_filters([relpath])["python"] is True, relpath
+    parsed = _markdown_whose_python_is_parsed()
+    # This test builds its paths from parts, so the census can't read them.
+    parsed.update(
+        {
+            str(path.relative_to(REPO)): "test/test_authoring_sequence_is_documented.py"
+            for path in SKILL_COPIES
+        }
+    )
+    # The census must keep finding the files that motivated it.
+    assert {
+        "skills/cao-workflow/SKILL.md",
+        "docs/workflows.md",
+        "examples/basics/skills/fixture/sample_note.md",
+    } <= set(parsed)
+    missing = {path: by for path, by in parsed.items() if not matching_filters([path])["python"]}
+    assert (
+        not missing
+    ), f"add these to EXCLUDE_EXCEPTIONS['python'] (path: file that parses it): {missing}"
 
 
 def test_exclude_exceptions_only_name_exclude_filters():
