@@ -189,8 +189,14 @@ case "$(basename "$PANE_SHELL")" in
   bash|zsh) ;;
   *) echo "pane default-shell must be Bash or zsh: stop and ask" >&2; exit 1 ;;
 esac
-if ! resolved="$("$PANE_SHELL" -lic 'command -v "$1"' _ "$CLI")" ||
-   [[ "$resolved" != /* ]] || [ ! -f "$resolved" ] || [ ! -x "$resolved" ]; then
+marker='--cao-path--'
+resolved=''
+if out="$("$PANE_SHELL" -lic 'printf "%s\n" "$2"; command -v "$1"' _ "$CLI" "$marker")" &&
+   [[ "$out" == *"$marker"$'\n'* ]]; then
+  resolved="${out#*"$marker"$'\n'}"
+  resolved="${resolved%%$'\n'*}"
+fi
+if [[ "$resolved" != /* ]] || [ ! -f "$resolved" ] || [ ! -x "$resolved" ]; then
   echo "provider CLI must resolve to an absolute executable path: stop and ask" >&2
   exit 1
 fi
