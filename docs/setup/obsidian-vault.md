@@ -295,7 +295,7 @@ curl -fsS "http://127.0.0.1:${PORT}/memory/vault/status"
 `"settings_readable":true` and, in the second response, `"configured":true`
 with your `vault_id` (`"demo"` in the example). If the CLI and server
 disagree in the next step, verify their CAO homes and startup settings with
-the user, including `CAO_MEMORY_VAULT_ENABLED`.
+the operator, including `CAO_MEMORY_VAULT_ENABLED`.
 
 ## 6. Inspect, scan and preview
 
