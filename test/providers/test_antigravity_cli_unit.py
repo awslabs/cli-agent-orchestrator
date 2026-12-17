@@ -810,8 +810,9 @@ def test_mcp_registration_leaves_unparseable_config_untouched(tmp_path):
     with patch.object(
         AntigravityCliProvider, "_mcp_config_path", return_value=config
     ):
-        # Should not raise, and must not rewrite the user's file.
-        provider._register_mcp_servers({})
+        # Must refuse rather than rewrite the user's file.
+        with pytest.raises(RuntimeError, match="Refusing to overwrite"):
+            provider._register_mcp_servers({})
     assert config.read_text(encoding="utf-8") == original
 
 
