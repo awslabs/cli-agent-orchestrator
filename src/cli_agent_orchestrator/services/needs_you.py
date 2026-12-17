@@ -2,15 +2,13 @@
 
 Two kinds of item, both metadata only:
 
-* ``worker_question``: a terminal whose status, as the status monitor LAST APPLIED it, is
-  ``waiting_user_answer``. That is the cached reading (``terminal_service.live_status_of_row``): no
-  re-detection, no pane capture, no write. It is therefore not always what ``get_terminal`` would
-  say. A terminal whose cached status is stale (a ``processing`` that was never re-detected, a
-  restart that has not read the pane yet) is missing until the monitor reads it again, and nothing
-  here forces that. ``waiting_since`` is ROUGHLY when the wait began: the first row of the latest
-  unbroken run of ``waiting_user_answer`` rows since the terminal's current launch in
-  ``launch_status_events`` (``database.get_waiting_since``, which lists the cases where it is early
-  or late). A terminal with no recorded time is still listed, with ``null``.
+* ``worker_question``: a terminal whose last recorded status is ``waiting_user_answer``. Nothing
+  here re-detects, reads a pane, shells out or writes. tmux reads the status monitor's cache
+  (``terminal_service.live_status_of_row``), never the status rows. Herdr and Herdr app, which
+  feed no cache, read the newest ``launch_status_events`` row of the current launch
+  (``database.get_latest_status``) under the same rules (``terminal_service.status_of_row``).
+  docs/api.md lists when each source is stale. ``waiting_since`` is approximate
+  (``database.get_waiting_since``); a terminal with no recorded time is listed with ``null``.
 * ``plan_approval``: a refused script plan that has no approval yet (``plan_requests.list_open``).
   ``id`` is the ``plan_id``, ``waiting_since`` is the first refusal. Only while approval is
   required: when it is not, nothing is waiting for a person, so no plan item is listed. The stored
@@ -30,10 +28,11 @@ else needs you", which is the one thing this list must never say by accident.
 
 import sqlite3
 from datetime import datetime, timezone
-from typing import Any, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional
 
 from sqlalchemy.exc import SQLAlchemyError
 
+from cli_agent_orchestrator.backends import registry
 from cli_agent_orchestrator.clients import database
 from cli_agent_orchestrator.models.terminal import TerminalStatus
 from cli_agent_orchestrator.services import plan_requests, settings_service, terminal_service
@@ -49,8 +48,41 @@ class NeedsYouUnavailable(Exception):
     """A source of the list could not be read, so no honest list can be given."""
 
 
+def _parsed(status: Optional[str]) -> Optional[TerminalStatus]:
+    """A recorded status as the enum; a value this version does not know reads as no status."""
+    try:
+        return TerminalStatus(status) if status is not None else None
+    except ValueError:
+        return None
+
+
+def _rows_with_status() -> List[Dict[str, Any]]:
+    rows = database.list_all_terminals()
+    if not registry.get_backend().supports_event_inbox():
+        return terminal_service.with_live_status(rows)
+    # Herdr and Herdr app: nothing feeds the monitor's cache, so read the status rows instead. A row
+    # with a durable init failure is error whatever its rows say, so its rows are not read.
+    ids = [
+        row["id"]
+        for row in rows
+        if isinstance(row.get("id"), str) and not isinstance(row.get("deferred_init_failure"), dict)
+    ]
+    latest = database.get_latest_status(ids)
+    with_status: List[Dict[str, Any]] = []
+    for row in rows:
+        recorded = _parsed(latest.get(row["id"]))
+        with_status.append(
+            {**row, "status": terminal_service.status_of_row(row, _reading(recorded))}
+        )
+    return with_status
+
+
+def _reading(status: Optional[TerminalStatus]) -> Callable[[], Optional[TerminalStatus]]:
+    return lambda: status
+
+
 def _terminal_items() -> List[Dict[str, Any]]:
-    rows = terminal_service.with_live_status(database.list_all_terminals())
+    rows = _rows_with_status()
     waiting = [row["id"] for row in rows if row.get("status") == _WAITING]
     since = database.get_waiting_since(waiting, _WAITING)
     items: List[Dict[str, Any]] = []

@@ -57,6 +57,11 @@ def world(tmp_path, monkeypatch, request) -> SimpleNamespace:
     database._migrate_workflow_plan_request()
     live: dict = {}
     monkeypatch.setattr(status_monitor_module.status_monitor, "_last_status", live)
+    # A tmux-shaped backend, so no test builds a real one. The Herdr tests swap it.
+    from cli_agent_orchestrator.backends import registry
+    from cli_agent_orchestrator.backends.tmux_backend import TmuxBackend
+
+    monkeypatch.setattr(registry, "_backend", object.__new__(TmuxBackend))
 
     def add_terminal(terminal_id: str, status: Optional[TerminalStatus]) -> None:
         database.create_terminal(terminal_id, "session-1", "window-1", "kiro_cli")

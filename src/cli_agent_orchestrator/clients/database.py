@@ -929,6 +929,39 @@ def record_launch_status_event(
         logger.debug(f"Launch status event record failed for {terminal_id}: {e}")
 
 
+def _launch_window_lower(db: Any, terminal_id: str) -> Optional[datetime]:
+    """Where the rows of a terminal's CURRENT launch begin, or ``None`` for "from the start".
+
+    Windowed the way :func:`compute_busy_seconds` windows a launch: the newest ``launch_records``
+    row for the id opens the window at the PREVIOUS launch's ``ended_at``, or at its own
+    ``created_at`` when the previous launch was never finalized. A terminal with no previous launch,
+    or none recorded, is unbounded. Status rows carry only the terminal id, so without this a new
+    launch that reuses an id could inherit the old terminal's last rows.
+
+    KNOWN LIMIT. On the synchronous create path ``provider.initialize()`` runs before the launch
+    record is written (``terminal_service.create_terminal``), so a status written during
+    initialization is older than the record's ``created_at``. When the id was used before and that
+    earlier launch was never finalized, the window opens at ``created_at`` and that first row is
+    dropped. That needs a 32-bit terminal id collision with an earlier unclosed launch: ids are 8
+    random hex characters and are redrawn against live terminals, idempotency mappings and inbox
+    messages, but not against launch records. Any earlier bound would let the old launch's rows
+    back in, and the terminal row stores no creation time to use instead; the honest fix is to
+    stamp the record before initialization, which is a change to the create path and not made
+    here. Every other case includes those rows.
+    """
+    launches = (
+        db.query(LaunchRecordModel)
+        .filter(LaunchRecordModel.terminal_id == terminal_id)
+        .order_by(LaunchRecordModel.id.desc())
+        .limit(2)
+        .all()
+    )
+    if len(launches) == 2:
+        opens_at: Optional[datetime] = launches[1].ended_at or launches[0].created_at
+        return opens_at
+    return None
+
+
 def get_waiting_since(terminal_ids: List[str], status: str) -> Dict[str, Optional[datetime]]:
     """Roughly when each terminal's current run of ``status`` rows began (issue #1669).
 
@@ -937,12 +970,7 @@ def get_waiting_since(terminal_ids: List[str], status: str) -> Dict[str, Optiona
     row of another status means the current wait is not recorded yet (the live status can run ahead
     of the writer thread), so that terminal gets ``None``.
 
-    Only rows written since the terminal's CURRENT launch count, windowed the way
-    :func:`compute_busy_seconds` windows a launch: the newest ``launch_records`` row for the id
-    opens the window at the previous launch's ``ended_at`` (or at its own ``created_at`` when the
-    previous launch was never finalized). Rows carry only the terminal id, so without this a new
-    launch that reuses an id could inherit the old terminal's trailing waiting rows. A terminal with
-    no previous launch, or none recorded, is unbounded.
+    Only rows written since the terminal's CURRENT launch count (:func:`_launch_window_lower`).
 
     THE TIME IS APPROXIMATE, in both directions, and nothing here can tell:
 
@@ -962,19 +990,8 @@ def get_waiting_since(terminal_ids: List[str], status: str) -> Dict[str, Optiona
         return since
     with SessionLocal() as db:
         for terminal_id in terminal_ids:
-            launches = (
-                db.query(LaunchRecordModel)
-                .filter(LaunchRecordModel.terminal_id == terminal_id)
-                .order_by(LaunchRecordModel.id.desc())
-                .limit(2)
-                .all()
-            )
-            lower = None
-            if len(launches) == 2:
-                lower = launches[1].ended_at or launches[0].created_at
-            in_window = [
-                LaunchStatusEventModel.terminal_id == terminal_id,
-            ]
+            lower = _launch_window_lower(db, terminal_id)
+            in_window = [LaunchStatusEventModel.terminal_id == terminal_id]
             if lower is not None:
                 in_window.append(LaunchStatusEventModel.created_at > lower)
             last_other = (
@@ -994,6 +1011,36 @@ def get_waiting_since(terminal_ids: List[str], status: str) -> Dict[str, Optiona
             )
             since[terminal_id] = as_utc(first[0]) if first is not None else None
     return since
+
+
+def get_latest_status(terminal_ids: List[str]) -> Dict[str, Optional[str]]:
+    """The status of each terminal's NEWEST ``launch_status_events`` row in its current launch.
+
+    For the backends where nothing feeds the status monitor's cache (Herdr and Herdr app, the
+    event-inbox backends): both services write a row whenever the pane's state changes between
+    working, blocked, done and idle, so the newest row is what the pane last reported in one of
+    those states. A state they do not map writes no row. ``None`` means no row in the current
+    launch. The rows are cut at
+    the same place as :func:`get_waiting_since` (:func:`_launch_window_lower`), so a row of an
+    earlier launch of the same id never counts. Ordered by row id, the transition order.
+
+    A database read and nothing else: no shell-out, no pane read. Read only. Raises on a database
+    fault: the caller decides what an unreadable store means.
+    """
+    latest: Dict[str, Optional[str]] = {}
+    if not terminal_ids:
+        return latest
+    with SessionLocal() as db:
+        for terminal_id in terminal_ids:
+            lower = _launch_window_lower(db, terminal_id)
+            query = db.query(LaunchStatusEventModel.status).filter(
+                LaunchStatusEventModel.terminal_id == terminal_id
+            )
+            if lower is not None:
+                query = query.filter(LaunchStatusEventModel.created_at > lower)
+            row = query.order_by(LaunchStatusEventModel.id.desc()).first()
+            latest[terminal_id] = row[0] if row is not None else None
+    return latest
 
 
 def find_bound_launch_record(

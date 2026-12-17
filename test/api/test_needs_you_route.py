@@ -56,6 +56,11 @@ def env(tmp_path, monkeypatch, request) -> SimpleNamespace:
     monkeypatch.setattr(settings_service, "SETTINGS_FILE", settings_file)
     monkeypatch.delenv("CAO_WORKFLOW_REQUIRE_APPROVAL", raising=False)
     monkeypatch.setattr(status_monitor_module.status_monitor, "_last_status", {})
+    # A tmux-shaped backend, so no test builds a real one. The Herdr tests swap it.
+    from cli_agent_orchestrator.backends import registry
+    from cli_agent_orchestrator.backends.tmux_backend import TmuxBackend
+
+    monkeypatch.setattr(registry, "_backend", object.__new__(TmuxBackend))
     return SimpleNamespace(path=path)
 
 
@@ -181,6 +186,53 @@ def test_a_fault_in_the_terminal_half_is_a_503_not_a_partial_list(
     assert response.status_code == 503
     assert "locked" not in response.text
     assert PLAN not in response.text, "no half of the list is returned"
+
+
+@pytest.mark.parametrize("backend", ["herdr", "herdr-app"])
+def test_a_blocked_herdr_terminal_is_listed_by_the_route(client, env, monkeypatch, backend):
+    from cli_agent_orchestrator.backends import registry
+    from cli_agent_orchestrator.backends.herdr_app_backend import HerdrAppBackend
+    from cli_agent_orchestrator.backends.herdr_backend import HerdrBackend
+
+    cls = {"herdr": HerdrBackend, "herdr-app": HerdrAppBackend}[backend]
+    monkeypatch.setattr(registry, "_backend", object.__new__(cls))
+    database.create_terminal("abcd1234", "session-1", "window-1", "kiro_cli")
+    database.record_launch_status_event(
+        "abcd1234", WAITING, observed_at=datetime(2026, 10, 1, 12, 5, tzinfo=timezone.utc)
+    )
+
+    response = client.get("/needs-you")
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "items": [
+            {
+                "kind": "worker_question",
+                "id": "abcd1234",
+                "waiting_since": "2026-10-01T12:05:00+00:00",
+            }
+        ]
+    }
+
+
+def test_a_fault_reading_herdr_status_rows_is_a_503_not_a_short_list(client, env, monkeypatch):
+    from sqlalchemy.exc import OperationalError
+
+    from cli_agent_orchestrator.backends import registry
+    from cli_agent_orchestrator.backends.herdr_backend import HerdrBackend
+
+    monkeypatch.setattr(registry, "_backend", object.__new__(HerdrBackend))
+    database.create_terminal("abcd1234", "session-1", "window-1", "kiro_cli")
+
+    def broken(*_args, **_kwargs):
+        raise OperationalError("SELECT 1", {}, Exception("database is locked"))
+
+    monkeypatch.setattr(database, "get_latest_status", broken)
+
+    response = client.get("/needs-you")
+
+    assert response.status_code == 503
+    assert "locked" not in response.text
 
 
 # ---------------------------------------------------------------------------

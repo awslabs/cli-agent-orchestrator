@@ -36,7 +36,9 @@ first.
   retention until recording is re-enabled.
 - **`GET /needs-you`**: one read-only list of what is waiting for a person, oldest first
   (issue #1669, first step). Two kinds of item, metadata only: a `worker_question` is a
-  terminal whose live status is `waiting_user_answer`, timed from `launch_status_events`; a
+  terminal whose cached status (the status monitor's last reading; on Herdr and Herdr app, the
+  newest status row of its current launch) is `waiting_user_answer`, timed from
+  `launch_status_events`; a
   `plan_approval` is a script plan that was refused and has no row in
   `workflow_plan_approval`. The plan half rests on the `workflow_plan_request` table, written
   beside each of the three approval-gate refusals (`services/approval_gate.py`,
@@ -179,7 +181,7 @@ port 9889 at the socket boundary;
   IPv6-only, and the address CAO passes to agents can't express an IPv6 host. Use
   `0.0.0.0`; agents are then pointed at `127.0.0.1` (`api/main.py:12776-12790`).
   Checked live on 2026-10-26.
-- **`/needs-you` is empty but a pane is waiting on a prompt.** The list reads the status
+- **`/needs-you` is empty but a pane is waiting on a prompt (tmux).** The list reads the status
   monitor's last applied (cached) reading and never re-detects
   (`services/needs_you.py`, `terminal_service.live_status_of_row`, whose docstring says a stuck
   `processing` "keeps its last reading until something calls `get_status`"). So a terminal whose
@@ -187,6 +189,21 @@ port 9889 at the socket boundary;
   and, when the cache holds a stale `processing`, possibly for much longer. Waiting does not
   necessarily fix it on a quiet pane. Open the terminal, which asks the monitor. Unverified on a
   live server.
+- **A blocked Herdr pane is missing, or listed after it was answered.** On Herdr and Herdr app
+  the status is the newest `launch_status_events` row of the terminal's current launch
+  (`database.get_latest_status`), because nothing feeds the status monitor's cache there. Both
+  services write a row whenever the pane's reported state changes between working, blocked, done
+  and idle. A pane Herdr cannot identify (it reports `unknown`, for example a launch wrapped in
+  `podman exec` or `docker exec`) gets no row and is never listed, even when
+  `GET /terminals/{terminal_id}` reads `waiting_user_answer` from its screen. A move to a state CAO
+  does not map (`unknown`, or `error` on Herdr app) writes no row, so the previous row stays in
+  force. A status event CAO did not hear, or whose write failed, leaves the previous row in force,
+  until the pane's next status event. After a `cao-server` restart Herdr writes each managed
+  pane's current status again when it reconnects and can read a snapshot; Herdr app does not, so a
+  pane answered while the server was down stays listed until its next event. Terminals left from
+  a different backend are judged by the current one. Not run against a live Herdr; pinned by
+  `test/services/test_needs_you_herdr.py`. tmux does not read these rows at all, on purpose: after
+  a restart its last row can be hours old.
 - **`waiting_since` is `null`.** The newest recorded status is not `waiting_user_answer`, so the
   current wait is not recorded yet; the terminal is still listed (`database.get_waiting_since`).
   It fills in once the row is written.
@@ -196,7 +213,12 @@ port 9889 at the socket boundary;
   the earlier run and takes its time. Pinned by `test_a_lost_status_write_makes_the_time_too_early_and_this_is_known`
   and `test_an_answer_followed_at_once_by_a_new_question_is_one_run`. Rows from before the
   terminal's current launch are not counted, so a reused terminal id does not inherit an old wait,
-  unless the launch's own record failed to write (best effort), in which case it can.
+  unless the launch's own record failed to write (best effort), in which case it can. A status row
+  written during provider initialization is also lost when that id was used before and the earlier
+  launch was never closed: the launch record is written after initialization
+  (`terminal_service.create_terminal`), and the window opens at it. That needs a 32-bit terminal
+  id collision with an earlier unclosed launch. Pinned by
+  `test_known_limit_a_row_written_before_the_new_launch_record_is_dropped`.
 - **`waiting_since` is later than the prompt appeared, after a restart.** The monitor starts
   with nothing cached, and `StatusMonitor` lets an initial `unknown` through
   (`services/status_monitor.py`, `_apply_detection_locked`: "The initial UNKNOWN"). That row

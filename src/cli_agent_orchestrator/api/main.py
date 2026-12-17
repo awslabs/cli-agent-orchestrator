@@ -2618,10 +2618,12 @@ async def needs_you(
 ) -> Dict[str, Any]:
     """List what is waiting for a person, oldest first (issue #1669).
 
-    Two kinds of item, metadata only. ``worker_question``: a terminal whose live status is
-    ``waiting_user_answer``, with ``waiting_since`` from ``launch_status_events`` (``null`` when no
-    time was recorded). ``plan_approval``: a refused script plan that has no approval yet, with its
-    ``workflow_name`` and ``last_requested_at``. No prompt, answer, input or plan is ever returned.
+    Two kinds of item, metadata only. ``worker_question``: a terminal whose cached status (the
+    status monitor's last reading, never a re-detection; on Herdr and Herdr app the newest
+    ``launch_status_events`` row of its current launch) is ``waiting_user_answer``, with
+    ``waiting_since`` from ``launch_status_events`` (``null`` when no time was recorded).
+    ``plan_approval``: a refused script plan that has no approval yet, with its ``workflow_name``
+    and ``last_requested_at``. No prompt, answer, input or plan is ever returned.
 
     There is no limit and no paging. An unreadable store is a 503, never a shorter list. Read
     scope, like ``GET /journal``.
