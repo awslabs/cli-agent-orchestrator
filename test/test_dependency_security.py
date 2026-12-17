@@ -400,7 +400,10 @@ def test_real_inventory_regression_has_a_required_scanner_in_ci():
     assert setup["uses"] == action["runs"]["steps"][0]["uses"]
     assert setup.get("with") == action["runs"]["steps"][0].get("with")
     tests = next(step for step in job["steps"] if "uv run pytest" in step.get("run", ""))
-    assert 'if [ "${{ matrix.python-version }}" = "3.12" ]; then' in tests["run"]
+    # The version reaches the script through env (zizmor template-injection),
+    # and the Trivy check still runs only on the 3.12 leg.
+    assert tests["env"]["PYTHON_VERSION"] == "${{ matrix.python-version }}"
+    assert 'if [ "$PYTHON_VERSION" = "3.12" ]; then' in tests["run"]
     assert "trivy --version" in tests["run"]
 
 
