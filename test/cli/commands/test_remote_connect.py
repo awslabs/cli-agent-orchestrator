@@ -1866,6 +1866,84 @@ def test_rekey_helper_cannot_replace_without_consent(box, tmp_path):
     assert known.read_text(encoding="utf-8") == original
 
 
+def _rekey_cli_setup(box, tmp_path, monkeypatch):
+    from cli_agent_orchestrator.services.remote import registry
+
+    monkeypatch.setattr(registry, "CAO_HOME_DIR", tmp_path / "cao")
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    monkeypatch.setattr("cli_agent_orchestrator.services.remote.connect.check_box", lambda *_: [])
+    registry.save(box)
+    runner = FakeRunner()
+    monkeypatch.setattr("cli_agent_orchestrator.cli.commands.remote.Runner", lambda: runner)
+    ssh = tmp_path / ".ssh"
+    ssh.mkdir()
+    (ssh / "cao-box-1_ed25519").write_text("private", encoding="utf-8")
+    update_ssh_config(box, tmp_path)
+    known = ssh / "cao_known_hosts"
+    known.write_text("cao-box-1 ssh-ed25519 b2xkLWtleQ==\n", encoding="utf-8")
+    return runner, known
+
+
+def test_yes_does_not_approve_changed_host_key_without_terminal(box, tmp_path, monkeypatch):
+    runner, known = _rekey_cli_setup(box, tmp_path, monkeypatch)
+    monkeypatch.setattr(
+        "cli_agent_orchestrator.cli.commands.remote._stdin_is_terminal",
+        lambda: False,
+        raising=False,
+    )
+    result = CliRunner().invoke(
+        cli, ["remote", "connect", box.name, "--yes", "--rekey", "--no-attach"]
+    )
+    assert result.exit_code == 1
+    assert "Traceback" not in result.output
+    assert "terminal" in result.output and "--yes" in result.output
+    assert "cao_known_hosts" in result.output
+    assert "Old host key fingerprint" in result.output
+    assert known.read_text(encoding="utf-8") == "cao-box-1 ssh-ed25519 b2xkLWtleQ==\n"
+    assert not runner.interactive
+
+
+@pytest.mark.parametrize(("answer", "exit_code"), [("n\n", 1), ("y\n", 0)])
+def test_yes_still_asks_before_replacing_changed_host_key(
+    box, tmp_path, monkeypatch, answer, exit_code
+):
+    _, known = _rekey_cli_setup(box, tmp_path, monkeypatch)
+    monkeypatch.setattr(
+        "cli_agent_orchestrator.cli.commands.remote._stdin_is_terminal",
+        lambda: True,
+        raising=False,
+    )
+    result = CliRunner().invoke(
+        cli, ["remote", "connect", box.name, "--yes", "--rekey", "--no-attach"], input=answer
+    )
+    assert result.exit_code == exit_code, result.output
+    assert "Replace changed host key for cao-box-1? [y/N]" in result.output
+    pinned = known.read_text(encoding="utf-8")
+    if exit_code:
+        assert pinned == "cao-box-1 ssh-ed25519 b2xkLWtleQ==\n"
+    else:
+        assert pinned == "cao-box-1 ssh-ed25519 c2FmZS1rZXk=\n"
+
+
+def test_rekey_replacement_uses_confirm_not_ask(box, tmp_path):
+    ssh = tmp_path / ".ssh"
+    ssh.mkdir()
+    known = ssh / "cao_known_hosts"
+    original = "cao-box-1 ssh-ed25519 b2xkLWtleQ==\n"
+    known.write_text(original, encoding="utf-8")
+    with pytest.raises(ConnectError, match="declined"):
+        ensure_host_key(
+            box,
+            FakeRunner(),
+            tmp_path,
+            rekey=True,
+            ask=lambda _: True,
+            tell=lambda _: None,
+            confirm=lambda _: False,
+        )
+    assert known.read_text(encoding="utf-8") == original
+
+
 def test_connect_no_consent_leaves_files_unchanged(box, tmp_path, monkeypatch):
     monkeypatch.setattr("cli_agent_orchestrator.services.remote.connect.check_box", lambda *_: [])
     runner = FakeRunner()

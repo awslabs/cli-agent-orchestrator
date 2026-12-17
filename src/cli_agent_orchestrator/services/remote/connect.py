@@ -396,10 +396,16 @@ def ensure_host_key(
     rekey: bool = False,
     ask: Ask | None = None,
     tell: Tell | None = None,
+    confirm: Ask | None = None,
 ) -> bool:
-    """Pin one SSM-obtained key, refusing an unexpected replacement."""
+    """Pin one SSM-obtained key, refusing an unexpected replacement.
+
+    Replacing an existing pin asks ``confirm`` (``ask`` when it is None), so a
+    caller can keep that question even when it approves setup prompts itself.
+    """
     path = home / ".ssh" / "cao_known_hosts"
     host = f"cao-{box.name}"
+    replace = confirm if confirm is not None else ask
     if path.exists():
         with path.open(encoding="utf-8", newline="") as handle:
             old = handle.read()
@@ -413,7 +419,9 @@ def ensure_host_key(
                 f"multiple pinned host keys for {host} in {path}; "
                 "rerun with --rekey or delete the extra lines"
             )
-        if ask is None or not ask(f"Replace multiple pinned host keys in {path} for {host}"):
+        if replace is None or not replace(
+            f"Replace multiple pinned host keys in {path} for {host}"
+        ):
             raise ConnectError(f"host key replacement for {host} declined")
     pinned = None
     if matching and not duplicate:
@@ -429,7 +437,9 @@ def ensure_host_key(
                     f"invalid pinned host key in {path} for {host}; "
                     "rerun with --rekey to replace it"
                 )
-            if ask is None or not ask(f"Replace invalid pinned host key in {path} for {host}"):
+            if replace is None or not replace(
+                f"Replace invalid pinned host key in {path} for {host}"
+            ):
                 raise ConnectError(f"host key replacement for {host} declined")
     if pinned and not rekey:
         return False
@@ -438,11 +448,11 @@ def ensure_host_key(
     if matching and not duplicate and matching[0].rstrip("\r\n") == desired:
         return False
     if pinned and rekey:
-        if tell is None or ask is None:
+        if tell is None or replace is None:
             raise ConnectError(f"host key replacement for {host} declined")
         tell(f"Old host key fingerprint for {host}: {_fingerprint(matching[0])}")
         tell(f"New host key fingerprint for {host}: {_fingerprint(desired)}")
-        if not ask(f"Replace changed host key for {host}"):
+        if not replace(f"Replace changed host key for {host}"):
             raise ConnectError(f"host key replacement for {host} declined")
     remaining = "".join(line for line in _pin_lines(old) if not _pin_line(host, line))
     newline = "\r\n" if "\r\n" in old else "\n"
@@ -541,8 +551,12 @@ def connect(
     tell: Tell,
     no_attach: bool = False,
     rekey: bool = False,
+    confirm: Ask | None = None,
 ) -> int:
-    """Run checks, perform approved setup, then attach or print instructions."""
+    """Run checks, perform approved setup, then attach or print instructions.
+
+    ``confirm`` answers host-key replacements under ``--rekey``; it defaults to ``ask``.
+    """
     checks = check_box(box, runner, home)
     for check in checks:
         tell(check.rendered())
@@ -607,7 +621,7 @@ def connect(
     previous_pin = known_hosts.read_bytes() if known_hosts.exists() else None
     config = (home / ".ssh" / "config").resolve()
     try:
-        pin_changed = ensure_host_key(box, runner, home, rekey, ask, tell)
+        pin_changed = ensure_host_key(box, runner, home, rekey, ask, tell, confirm)
     except ConnectError as exc:
         if "declined" in str(exc):
             tell(f"FIX  host key: {exc}")
