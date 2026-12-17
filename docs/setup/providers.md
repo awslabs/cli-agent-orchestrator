@@ -2,7 +2,7 @@
 feature: providers
 title: Set up a provider for CAO
 applies_to: GET /health "components"."claude"; cao install --provider; cao launch --provider; cao session list --json; tmux list-panes; provider CLIs claude, codex and kiro-cli with the flags each section probes
-user_steps: [2, 3]
+user_steps: [2, 3, 4]
 consent_before: [1, 4, 5, 6, 7]
 touches: [provider CLI install, provider login files, CAO home, ~/.kiro/agents, ~/.claude/settings.json]
 undo: true
@@ -50,10 +50,12 @@ This page only covers getting one set up.
 
 ### Rules for the agent
 
+The operator is the person responsible for the server and its launch environment. The user is the person the agent works for. They may be the same person.
+
 1. **Stop at the first failed check** and report it. Don't guess past a refusal.
-2. **Ask for the user's explicit OK before** installing a CLI (step 1), restarting the server
-   (step 4), backing up or installing a profile and launching (step 5), sending a paid model
-   prompt (step 6), and every undo (step 7).
+2. **Ask for the user's explicit OK before** installing a CLI (step 1), creating or removing the
+   check session or restarting the server (step 4), backing up or installing a profile and
+   launching (step 5), sending a paid model prompt (step 6), and every undo (step 7).
 3. **Logins, keys and consent are the user's.** Never type at their prompts or handle a
    token. Hand them the exact command (steps 2 and 3).
 4. **Never print secrets.** No bare `env` or `printenv`, no echoed values, no `cat` of a key
@@ -72,7 +74,7 @@ link, a screen inside the CLI). Check it against the vendor's current docs first
 1. Install the CLI.
 2. Log in, outside CAO (the user's step).
 3. The first run, in a normal terminal (the user's step).
-4. Check the server and the pane find the same CLI.
+4. Check the server and the pane find the same CLI (the operator's step).
 5. Launch under CAO.
 6. Confirm CAO's MCP tools show up.
 7. Undo, if needed.
@@ -129,55 +131,112 @@ and nothing is left to answer the first time.
 
 ## 4. Check the server and the pane find the same CLI
 
-CAO looks for the CLI on `cao-server`'s `PATH`, then types the command into a new tmux pane.
-That pane runs a login shell, which reads your shell's startup files again and can change
-the `PATH` (tmux starts a login shell unless `default-command` is set). Both must find the
-same program.
+> **User step.** In every launch mode, the operator runs the pane block in item 2 in the
+> representative pane and does the comparison in item 3, and all results stay local.
+> Who runs the server lookup (item 1)
+> and creates the check session (item 2) depends on how the server starts:
+>
+> - **For install option A (the operator):** in the server's terminal, before starting `cao-server`,
+>   the operator does the lookup and runs
+>   `tmux new-session -d -s <name> -c <working-directory> -e "PATH=$PATH"`.
+>   The operator then attaches with `tmux attach -t =<name>`.
+> - **For install option B (the agent, after the operator's OK):** the agent runs the lookup in its
+>   server launch shell and gives the operator only the resolved executable path. It shows this
+>   command as written and runs it silently from its server launch shell:
+>   `tmux new-session -d -s <name> -c <working-directory> -e "PATH=$PATH"`.
+>   The operator then attaches with `tmux attach -t =<name>`.
+> - **For a server that option A or B didn't start (one already running, or a service):** the
+>   operator does the lookup in the server's launch environment. Then, with approval, the operator runs
+>   `tmux new-session -s <name> -c <working-directory> -e "PATH=$PATH"`
+>   from the server's launch environment and account.
+>
+> Both commands pass `PATH` without displaying its value.
+>
+> 1. In the server's launch environment and working directory, run `hash -r`, then
+>    `command -v <cli>`. It must print an absolute path, one that starts with `/`.
+>    `command -v` and this rule are POSIX, so the lookup works in Bash and zsh. In both, a function
+>    prints its name and an alias prints its definition (Bash manual, `command`; zsh manual,
+>    Shell Builtin Commands, `whence`).
+> 2. Use a fresh representative pane on the intended tmux server. The `-e` flag needs tmux 3.2 or later.
+>    Stop and ask if it is unavailable or the launch environment is unconfirmed.
+>    `<working-directory>` is the project folder that `cao launch` will use (its `--working-directory`, or the folder it runs from).
+>    CAO starts its panes there (`start_directory` in `TmuxClient.create_session`, `clients/tmux.py`).
+>    Run the block below in the representative pane. It checks for an empty effective `default-command` and uses the session's Bash or zsh login shell.
+>    Stop and ask if either lookup fails, finds an alias or function, or returns a non-absolute path.
+> 3. Compare the two resolved executables locally and report only whether they agree.
+> 4. With the user's OK, remove the check session after the comparison or if a check fails.
+>    Run `tmux kill-session -t =<name>` on the same tmux server using the exact name you created.
 
-You need the `PATH` the server started with. If you started it from this shell, that's
-`$PATH`. If the user started it (a terminal, `launchd`, `systemd`), ask them for it: don't
-read the server's environment. Then:
+For a service, use its account, environment and working directory for the server
+lookup. If a launcher edit is needed, get separate approval, back up its configuration
+locally and record how to restore and reapply it. Keep any configuration values local.
 
 ```bash
+(
 CLI='<claude | codex | kiro-cli>'
-SERVER_PATH='<the PATH cao-server started with>'
-echo "default-command: [$(tmux show-options -gv default-command 2>/dev/null)]"   # [] means panes run a login shell
-PANE_SHELL="$(tmux show-options -gv default-shell 2>/dev/null || echo "$SHELL")"
-echo "server finds: $(env PATH="$SERVER_PATH" sh -c 'command -v "$1"' _ "$CLI")"
-echo "pane finds:   $(env PATH="$SERVER_PATH" "$PANE_SHELL" -lic "command -v $CLI" 2>/dev/null | tail -n 1)"
+command -v tmux >/dev/null || { echo "tmux is missing: stop and ask" >&2; exit 1; }
+if [ -z "${TMUX_PANE:-}" ] ||
+   ! default_command="$(tmux show-options -Av -t "$TMUX_PANE" default-command 2>/dev/null)"; then
+  echo "run this inside a representative tmux pane: stop and ask" >&2
+  exit 1
+fi
+if [ -n "$default_command" ]; then
+  echo "default-command: set; stop and ask" >&2
+  exit 1
+fi
+PANE_SHELL="$(tmux show-options -Av -t "$TMUX_PANE" default-shell 2>/dev/null)" || { echo "could not read the pane default-shell: stop and ask" >&2; exit 1; }
+case "$(basename "$PANE_SHELL")" in
+  bash|zsh) ;;
+  *) echo "pane default-shell must be Bash or zsh: stop and ask" >&2; exit 1 ;;
+esac
+marker='--cao-path--'
+resolved=''
+if out="$("$PANE_SHELL" -lic 'printf "%s\n" "$2"; command -v "$1"' _ "$CLI" "$marker")" &&
+   [[ "$out" == *"$marker"$'\n'* ]]; then
+  resolved="${out#*"$marker"$'\n'}"
+  resolved="${resolved%%$'\n'*}"
+fi
+if [[ "$resolved" != /* ]] || [ ! -f "$resolved" ] || [ ! -x "$resolved" ]; then
+  echo "provider CLI must resolve to an absolute executable path: stop and ask" >&2
+  exit 1
+fi
+printf '%s\n' "$resolved"
+)
 ```
 
-**What you should see:** `default-command: []`, and the same path after `server finds:` and
-`pane finds:`. Run the provider section's version command with that path to be sure it's the
-build you probed in step 1.
+**What you should see:** both lookups return absolute paths to the same executable. Run the
+provider's version check using the verified path. Stop and ask if either lookup fails,
+the paths resolve to different executables, or the pane check reports
+`default-command: set`. Keep the launch and pane environment values local.
 
-- Nothing after `server finds:`: the server can't find the CLI. Restart the server from a
-  shell where it can (with the user's OK, following
-  [Restart the server and wait for `/health`](snippets.md#restart-the-server-and-wait-for-health)),
-  or ask the user to add the CLI's folder to the server's `PATH`.
-- Nothing, or a different path, after `pane finds:`: a startup file changes the `PATH` in the
-  pane. Show the user both paths; fixing their startup files is their call.
-- Something inside the brackets after `default-command:`: panes run that instead of a login
-  shell. Ask the user what it is.
-
-For Claude Code, the server also reports this itself in `/health` (see its section).
+If the server needs a restart, follow
+[Restart the server and wait for `/health`](snippets.md#restart-the-server-and-wait-for-health).
+For Claude Code, the server also reports whether it can find the CLI in `/health`.
 
 ## 5. Launch under CAO
 
-If you came from [install.md](install.md), use the backup and hash blocks below in its
-step 8; that guide runs `cao install` between them and handles launch in step 9.
+From [install.md](install.md), use this section's source, backup and hash checks in step 8 and launch in step 9.
 
-On its own, `cao install --provider` writes `<CAO home>/agent-store/code_supervisor.md`
-and `<CAO home>/agent-context/code_supervisor.md`. It **replaces the recorded `provider:`**
-in the profile, changing the provider used by later launches without `--provider`. Before
-installing, with the user's OK, use `cao config path` to confirm the CAO home matches the
-server's home, then check whether both files exist and preserve copies in a safe local
-location the user chooses. Do not print the files: the profile may contain private text.
-Record which were absent and use a new private backup folder; refuse an existing folder.
-For Kiro, also record
-whether `~/.kiro/agents/code_supervisor.json` existed and back it up if it did. For Claude
-Code, capture only the key's prior state with [the settings procedure](#claude-settings-undo)
-before launch; do not copy the whole settings file.
+Before any write, have the operator confirm the server's effective settings path from its launch environment.
+It is `settings.json` under the server's `CAO_HOME_DIR`, which defaults to the launch account's
+`~/.aws/cli-agent-orchestrator` if the override is unset or empty.
+Run `cao config path` in this shell and stop and ask unless it prints the confirmed path.
+The operator must confirm the effective context directory is `<CAO home>/agent-context`, including any `agents.dirs.cao_installed` override, or stop and ask.
+The hash and Undo require the flat `<CAO home>/agent-store/code_supervisor.md` after install.
+
+Use the `SOURCE` column of `cao profile list` to pick a route. An empty profile directory inside the store can show as `local`. Stop if the target's stem or profile name differs from `code_supervisor`.
+
+Get the user's OK for any reviewed copy, backups and install before making those writes. For either name route, require `cao config get agents.disabled_dirs` to succeed and exclude `<CAO home>/agent-store` (expand `~` and resolve paths before comparing).
+
+- `local` with a regular, non-symlink flat store file: confirm `name: code_supervisor` with `cao profile show <absolute flat file>` and use `PROFILE_TARGET=code_supervisor`.
+- `built-in` with no flat store file (including no dangling symlink): use `PROFILE_TARGET=code_supervisor`. The install creates the file, so the backup records its absence.
+- Any other confirmed source or layout: review the intended profile and save a private copy named
+  `code_supervisor.md`. Use `cao profile show <absolute reviewed file>` to confirm its name and set `PROFILE_TARGET` to that path.
+  With the user's OK, delete only that copy when finished.
+
+Stop and ask if the source or copy is unconfirmed.
+Follow the [shared path-kind rule](snippets.md#back-up-settingsjson). In a new private folder the user chooses, back up each target or record its absence, including the Kiro agent file when applicable.
+For Claude Code, capture only the key's prior state with [the settings procedure](#claude-settings-undo) before launch.
 
 If using Kiro, **before the backup block**, check whether `CAO_AGENTS_DIR` or `KIRO_HOME`
 is set. The backup, hash and undo below use `~/.kiro/agents`; if either name appears,
@@ -195,42 +254,45 @@ fi
 ```
 
 ```bash
-CAO_HOME="$(dirname "$(cao config path)")"
+CAO_HOME=
+SETTINGS="$(cao config path)" && [ -n "$SETTINGS" ] && CAO_HOME="$(dirname "$SETTINGS")"
 BACKUP_DIR='<new private backup folder chosen by user>'
 PROVIDER='<claude_code | codex | kiro_cli>'
 (
 set -e -o pipefail
+[ -d "$CAO_HOME" ] && [ ! -L "$CAO_HOME" ] || { echo 'cannot confirm the CAO home: stop and ask'; exit 1; }
+PARENT="$(dirname "$BACKUP_DIR")"
+[ -d "$PARENT" ] && [ ! -L "$PARENT" ] || { echo 'check the backup parent: stop and ask'; exit 1; }
 mkdir -m 700 "$BACKUP_DIR" || { echo 'backup folder exists or cannot be created: stop and ask'; exit 1; }
-for NAME in agent-store/code_supervisor.md agent-context/code_supervisor.md; do
-  SOURCE="$CAO_HOME/$NAME"
-  TARGET="$BACKUP_DIR/$(basename "$(dirname "$NAME")")-code_supervisor.md"
-  [ ! -e "$TARGET" ] || { echo 'backup exists: stop and ask'; exit 1; }
-  if [ -e "$SOURCE" ]; then
+FILES=(agent-store/code_supervisor.md agent-context/code_supervisor.md)
+[ "$PROVIDER" != kiro_cli ] || FILES+=(kiro-code_supervisor.json)
+for NAME in "${FILES[@]}"; do
+  if [ "$NAME" = kiro-code_supervisor.json ]; then SOURCE="$HOME/.kiro/agents/code_supervisor.json"; else SOURCE="$CAO_HOME/$NAME"; fi
+  TARGET="$BACKUP_DIR/${NAME/\//-}"
+  PARENT="$(dirname "$SOURCE")"
+  for DIR in "$PARENT" "$(dirname "$PARENT")"; do
+    { [ ! -e "$DIR" ] && [ ! -L "$DIR" ]; } || { [ -d "$DIR" ] && [ ! -L "$DIR" ]; } || { echo 'check the profile parent: stop and ask'; exit 1; }
+  done
+  if [ -f "$SOURCE" ] && [ ! -L "$SOURCE" ]; then
     cp -p "$SOURCE" "$TARGET"
     echo "$NAME existed; backup saved (contents not shown)"
+  elif [ ! -e "$SOURCE" ] && [ ! -L "$SOURCE" ]; then
+    touch "$TARGET.absent"
+    echo "$NAME absent; absence recorded"
   else
-    echo "$NAME absent: record this for undo"
+    echo 'check the profile file: stop and ask'; exit 1
   fi
 done
-if [ "$PROVIDER" = kiro_cli ]; then
-  SOURCE="$HOME/.kiro/agents/code_supervisor.json"
-  TARGET="$BACKUP_DIR/kiro-code_supervisor.json"
-  [ ! -e "$TARGET" ] || { echo 'backup exists: stop and ask'; exit 1; }
-  if [ -e "$SOURCE" ]; then cp -p "$SOURCE" "$TARGET"; else echo 'Kiro agent absent'; fi
-fi
 )
 ```
 
-Choose the provider id before this block. Choose a new folder in an existing parent;
-`mkdir -m 700` refuses an existing folder without changing its permissions. A backup folder may contain private data:
-keep it local and private. If the server used a different `CAO_HOME_DIR`, stop and ask
-rather than backing up the wrong home; `cao config path` reflects this shell's home.
+Choose the provider id and a new folder in an existing parent. Keep profile contents and backups local and private.
 
 With the user's OK, install the profile for this provider and launch it with an explicit
 `--provider`:
 
 ```bash
-cao install code_supervisor --provider "$PROVIDER"
+cao install "$PROFILE_TARGET" --provider "$PROVIDER"
 ```
 
 Immediately after install, before another write, record a hash for each file it wrote
@@ -241,10 +303,11 @@ hash to a temporary file so a failed hash cannot leave an empty final hash file:
 HASHES_OK=0
 (
 set -e -o pipefail
+[ -d "$BACKUP_DIR" ] && [ ! -L "$BACKUP_DIR" ] || { echo 'check the backup folder: stop and ask'; exit 1; }
 hash_file() {
   local source="$1" target="$2" temporary
-  [ -f "$source" ] || { echo 'post-install file missing: stop and ask'; return 1; }
-  [ ! -e "$target" ] || { echo 'post-install hash exists: stop and ask'; return 1; }
+  [ -f "$source" ] && [ ! -L "$source" ] || { echo 'check the post-install file: stop and ask'; return 1; }
+  [ ! -e "$target" ] && [ ! -L "$target" ] || { echo 'post-install hash exists: stop and ask'; return 1; }
   temporary="$(mktemp "${target}.tmp.XXXXXX")" || { echo 'cannot create temporary hash: stop and ask'; return 1; }
   if ! python3 -c 'import hashlib, sys; from pathlib import Path; print(hashlib.sha256(Path(sys.argv[1]).read_bytes()).hexdigest())' "$source" > "$temporary"; then
     rm -f "$temporary"
@@ -323,13 +386,10 @@ Each of these stops something or removes files, so get the user's OK.
 
 1. Stop the session: `cao shutdown --session "cao-first-$PROVIDER"`.
    **What you should see:** `✓ Shutdown session 'cao-first-<provider>'`.
-2. With the user's OK, run this in the same shell with `CAO_HOME`, `BACKUP_DIR` and
-   `PROVIDER` from step 5. It checks **every** post-install hash before changing any
-   file. If one differs, stop and ask; do not run `cao install` or overwrite it.
-   `install_service.py` records the selected provider in the profile, so an earlier
-   provider id is restored by the hash-guarded agent-store backup. Do not
-   re-run `cao install`: it can overwrite the prior provider's agent file.
-   The script never prints file contents.
+2. Get the user's OK to restore saved files and remove newly created files. Run this in
+   the same shell with `CAO_HOME`, `BACKUP_DIR` and `PROVIDER` from step 5. It checks every
+   post-install hash and saved copy or absence record first. The store backup restores the earlier provider id.
+   If a guard fails, leave the files and backup in place and ask the user how to resolve it. Do not reinstall as an Undo step.
 
 ```bash
 python3 - "$CAO_HOME" "$BACKUP_DIR" "$PROVIDER" <<'PY'
@@ -346,31 +406,39 @@ files = {
 }
 if provider == "kiro_cli":
     files["kiro-code_supervisor.json"] = pathlib.Path.home() / ".kiro/agents/code_supervisor.json"
+def regular(path):
+    return path.is_file() and not path.is_symlink()
+def missing(path):
+    return not path.exists() and not path.is_symlink()
+def folder(path):
+    return path.is_dir() and not path.is_symlink()
+if not folder(backup) or not folder(backup.parent):
+    raise SystemExit("check the backup folder: stop and ask")
 for label, path in files.items():
-    expected = (backup / (label + ".sha256")).read_text().strip()
-    if not re.fullmatch(r"[0-9a-f]{64}", expected) or not path.is_file():
-        raise SystemExit("missing post-install file or hash: stop and ask")
-    actual = hashlib.sha256(path.read_bytes()).hexdigest()
-    if actual != expected:
+    saved, absent, digest = (backup / (label + suffix) for suffix in ("", ".absent", ".sha256"))
+    if not ((regular(saved) and missing(absent)) or (missing(saved) and regular(absent) and absent.stat().st_size == 0)):
+        raise SystemExit(f"need a saved copy or absence record for {label}: stop and ask")
+    if not (folder(path.parent) and folder(path.parent.parent) and regular(path) and regular(digest)):
+        raise SystemExit("check the post-install file and hash: stop and ask")
+    expected = digest.read_text().strip()
+    if not re.fullmatch(r"[0-9a-f]{64}", expected) or hashlib.sha256(path.read_bytes()).hexdigest() != expected:
         raise SystemExit("later edits detected: leave files unchanged and ask the user")
 for label, path in files.items():
     saved = backup / label
-    if saved.exists():
+    if saved.is_file():
         shutil.copy2(saved, path)
     else:
         path.unlink()
-    saved.unlink(missing_ok=True)
-    (backup / (label + ".sha256")).unlink()
+for label in files:
+    for suffix in ("", ".absent", ".sha256"):
+        (backup / (label + suffix)).unlink(missing_ok=True)
 if not any(backup.iterdir()):
     backup.rmdir()
 print("guarded undo complete; backup copies deleted")
 PY
 ```
 
-   Only run this after the user chooses to undo the profile and any newly created
-   files. If a guard fails, leave the backups until they choose to keep the current
-   state or resolve the edits. If they choose to keep the current state, delete just
-   the named backup copies and hash files with their OK:
+   If the user chooses to keep the current state, delete only the named backup entries with their OK:
 
 ```bash
 python3 - "$BACKUP_DIR" <<'PY'
@@ -378,10 +446,12 @@ import pathlib
 import sys
 
 backup = pathlib.Path(sys.argv[1])
+if not all(path.is_dir() and not path.is_symlink() for path in (backup, backup.parent)):
+    raise SystemExit("check the backup folder: stop and ask")
 for label in ("agent-store-code_supervisor.md", "agent-context-code_supervisor.md",
               "kiro-code_supervisor.json"):
-    (backup / label).unlink(missing_ok=True)
-    (backup / (label + ".sha256")).unlink(missing_ok=True)
+    for suffix in ("", ".absent", ".sha256"):
+        (backup / (label + suffix)).unlink(missing_ok=True)
 if not any(backup.iterdir()):
     backup.rmdir()
 print("private backup copies deleted (contents not shown)")
@@ -520,7 +590,7 @@ claude auth status --json | python3 -c 'import json, sys; d = json.load(sys.stdi
 bypass-permissions and Bedrock model-upgrade dialogs itself (Claude Code page, "How CAO knows
 Claude Code has started"). Any other first-run question needs this run.
 
-**4. `PATH`.** Besides step 4's check, the server reports whether `claude` is on its `PATH`:
+**4. `PATH`.** After passing step 4's comparison, also check the server's `claude` lookup:
 
 ```bash
 curl -sf "http://127.0.0.1:${CAO_API_PORT:-9889}/health" | python3 -c 'import json, sys; print("claude:", json.load(sys.stdin)["components"]["claude"])'
@@ -672,14 +742,20 @@ one: `✓ kiro_cli agent: ~/.kiro/agents/code_supervisor.json`. Check that `CAO_
 
 ```bash
 awk 'BEGIN { for (key in ENVIRON) print key }' | grep -x 'CAO_AGENTS_DIR\|KIRO_HOME' || echo "neither is set"
-python3 - "$HOME/.kiro/agents/code_supervisor.json" <<'EOF'
-import json, os, sys
+(
+TOOL_BIN="$(uv tool dir --bin)" || exit 1
+python3 - "$HOME/.kiro/agents/code_supervisor.json" "$TOOL_BIN/cao-mcp-server" <<'EOF'
+import json, sys
+from pathlib import Path
 spec = json.load(open(sys.argv[1]))
+command = Path(spec["mcpServers"]["cao-mcp-server"]["command"]).resolve(strict=True)
+installed = Path(sys.argv[2]).resolve(strict=True)
 print("servers:", sorted(spec["mcpServers"]))
-print("command:", os.path.realpath(spec["mcpServers"]["cao-mcp-server"]["command"]))
+print("command:", command)
+print("install:", installed)
 print("tools:", spec["tools"])
 EOF
-echo "install: $(readlink -f "$(uv tool dir --bin)/cao-mcp-server")"
+)
 ```
 
 **What you should see:** `neither is set`; `servers:` includes `cao-mcp-server`; `command:`
@@ -724,7 +800,7 @@ Logging out (`kiro-cli logout`) is the user's.
 
 ## FAQ
 
-**Can the agent do the whole thing?** Everything except the login, the first run and the OKs.
+**Can the agent do the whole thing?** Everything except the login, the first run, the server and pane check in step 4, and the OKs.
 
 **What leaves this machine?** The CLI install, the login (between the user and the provider),
 and the prompts the agents send to the provider.
@@ -735,5 +811,5 @@ and that pane can be attached from the web UI.
 ## Report to the user
 
 When done, tell the user in plain words: the provider and CLI version, every check that
-passed, the steps they did (login and first run), and that the CLI must stay on the server's
+passed, the steps they did (login, first run and server and pane check), and that the CLI must stay on the server's
 `PATH`: after a CLI upgrade that moves it, run step 4 again.
