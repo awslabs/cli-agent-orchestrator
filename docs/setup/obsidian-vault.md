@@ -49,6 +49,8 @@ finding codes and recall behavior.
 
 ### Rules for the agent
 
+The operator is the person responsible for the server and its launch environment. The user is the person the agent works for. They may be the same person.
+
 1. Stop at the first failed check and report the exact message. Resume from
    that check after the user has reviewed the fix.
 2. Get the user's OK immediately before resolving a project ID in step 2.
