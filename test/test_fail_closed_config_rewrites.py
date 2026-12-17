@@ -93,15 +93,6 @@ ALLOWLIST: Dict[str, str] = {
     # --- Live instances of the #737 class, found by this guard. Each rewrites the
     # --- same file it read leniently. Recorded, not fixed here: they are separate
     # --- issues (see .sweep/out/guard.md for GH#737).
-    "cli_agent_orchestrator/providers/antigravity_cli.py::"
-    "AntigravityCliProvider._register_mcp_servers": (
-        "LIVE #737-class defect, separate issue: an unparseable "
-        "~/.gemini/config/mcp_config.json falls back to {} and is rewritten, "
-        "deleting the user's non-CAO servers the docstring promises to preserve."
-    ),
-    # (``_unregister_mcp_servers`` rewrites the same file and is NOT flagged: its
-    # write sits inside the try that swallows, so a parse failure skips the write.
-    # Same file, same module, one method safe and one destructive.)
     "cli_agent_orchestrator/providers/claude_code.py::"
     "ClaudeCodeProvider._ensure_skip_bypass_prompt_setting": (
         "LIVE #737-class defect, separate issue: an unparseable "
