@@ -414,6 +414,44 @@ class TestProfileListIsolated:
         assert "beta" in result.output
         assert "2 profile(s) found" in result.output
 
+    def test_list_json_renders_profiles(self, runner: CliRunner):
+        """With --json, prints sorted {name, source, description} objects."""
+        profiles = [
+            {
+                "name": "beta",
+                "source": "built-in",
+                "description": "Second agent",
+                "loadable": True,
+            },
+            {
+                "name": "alpha",
+                "source": "local",
+                "description": "First agent",
+                "duplicated_in": [],
+            },
+        ]
+        with patch(
+            "cli_agent_orchestrator.cli.commands.profile.list_agent_profiles",
+            return_value=profiles,
+        ):
+            result = runner.invoke(profile, ["list", "--json"])
+        assert result.exit_code == 0
+        assert json.loads(result.output) == [
+            {"name": "alpha", "source": "local", "description": "First agent"},
+            {"name": "beta", "source": "built-in", "description": "Second agent"},
+        ]
+
+    def test_list_json_empty(self, runner: CliRunner):
+        """With --json and no profiles, prints []."""
+        with patch(
+            "cli_agent_orchestrator.cli.commands.profile.list_agent_profiles",
+            return_value=[],
+        ):
+            result = runner.invoke(profile, ["list", "--json"])
+        assert result.exit_code == 0
+        assert result.output.strip() == "[]"
+        assert json.loads(result.output) == []
+
 
 class TestInjectionRegression:
     """Regression tests locking in the security posture."""
