@@ -27,8 +27,8 @@
   output and output generation, plus the server run ID from `/answer-options`.
   `/answer` requires both for keys and answers; missing or stale bindings,
   server restarts, and repeated answers receive 409
-  (`src/cli_agent_orchestrator/api/main.py:6057`,
-  `src/cli_agent_orchestrator/api/main.py:6141`).
+  (`src/cli_agent_orchestrator/api/main.py:6186`,
+  `src/cli_agent_orchestrator/api/main.py:6270`).
 - Quick replies are one-tap answers for recognized prompts: Hermes once approval
   and Codex's verified approval modal. Hermes numbered prompts, Claude Code menus,
   and unknown prompts have no mapped quick replies; use the available navigation

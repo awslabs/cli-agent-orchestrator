@@ -15,7 +15,7 @@ import pytest
 
 import cli_agent_orchestrator
 
-try:  # py3.11+; the project still supports 3.10 (pyproject requires-python)
+try:  # CAO requires Python 3.11 or later, so the tomli fallback below is unused
     import tomllib
 except ModuleNotFoundError:  # pragma: no cover - 3.10 only
     import tomli as tomllib  # type: ignore[no-redef]
@@ -1536,7 +1536,7 @@ class TestMcpKeyValidation:
 
         try:  # Python 3.11+
             import tomllib
-        except ModuleNotFoundError:  # Python 3.10 — tomli is a declared dependency there
+        except ModuleNotFoundError:  # unused fallback: CAO requires Python 3.11 or later
             import tomli as tomllib  # type: ignore[no-redef]
 
         mock_load.return_value = self._profile_with(
@@ -1560,7 +1560,7 @@ class TestMcpKeyValidation:
 
         try:  # Python 3.11+
             import tomllib
-        except ModuleNotFoundError:  # Python 3.10 — tomli is a declared dependency there
+        except ModuleNotFoundError:  # unused fallback: CAO requires Python 3.11 or later
             import tomli as tomllib  # type: ignore[no-redef]
 
         mock_load.return_value = self._profile_with(
@@ -6834,7 +6834,7 @@ class TestCodexEnvIsOneInlineTable:
 
         try:  # Python 3.11+
             import tomllib
-        except ModuleNotFoundError:  # Python 3.10 — tomli is a declared dependency there
+        except ModuleNotFoundError:  # unused fallback: CAO requires Python 3.11 or later
             import tomli as tomllib  # type: ignore[no-redef]
 
         match = _re.search(r"mcp_servers\.s\.env=(\{.*?\})'", command)

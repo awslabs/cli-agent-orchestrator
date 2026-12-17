@@ -271,7 +271,7 @@ checkout on the scratch server's `PATH` before restarting. Restart using
 step 5 and repeat the API check. The gate accepts `1`, `true`, or `yes`,
 ignoring case and surrounding whitespace. The value `on` leaves it off.
 With the CLI gate off, `cao plugin list` reports
-`Error: The agent plugin surface is not released yet (pending graduation, #1244; the verb is decision M1, recorded by the issue author in #573). Set CAO_AGENT_PLUGINS_ENABLED=1 to enable it.`
+`Error: The agent plugin surface is not released yet (pending graduation, #1393; the verb is decision M1, recorded by the issue author in #573). Set CAO_AGENT_PLUGINS_ENABLED=1 to enable it.`
 
 ### Confirm the plugin store
 
