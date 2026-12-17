@@ -86,6 +86,10 @@ managed SSH `ProxyCommand` uses. That profile needs `ssm:SendCommand`,
 `ssm:GetCommandInvocation`, and `ssm:CancelCommand` for those actions; scope
 `ssm:SendCommand` to the box instance. When a valid pin already exists,
 connect uses it without running a root host-key read unless `--rekey` is set.
+If you keep `ssm:SendCommand` off that profile, connect stops at its first Run
+Command; set up that box by hand instead, as in
+[step 4 of the guide](remote.md#4-connect-ssh-inside-ssm), and read the host
+key with a profile that has the permission.
 Managed SSH hosts disable `UpdateHostKeys` so OpenSSH cannot add other keys
 under the single pinned host-key alias.
 
