@@ -16,6 +16,7 @@ from click.testing import CliRunner
 from cli_agent_orchestrator.cli.main import cli
 from cli_agent_orchestrator.services.remote.connect import (
     ConnectError,
+    _check_ssh_config,
     _run_command,
     attach_argv,
     connect,
@@ -201,6 +202,20 @@ def test_global_options_cannot_override_managed_trust(box, tmp_path):
         assert "cao_known_hosts" in next(
             line for line in output.splitlines() if line.startswith("userknownhostsfile ")
         )
+
+
+def test_managed_blocks_force_identities_only(box, tmp_path):
+    update_ssh_config(box, tmp_path)
+    config = tmp_path / ".ssh" / "config"
+    assert "  IdentitiesOnly yes\n" in config.read_text(encoding="utf-8")
+    if shutil.which("ssh"):
+        output = subprocess.run(
+            ["ssh", "-G", "-F", str(config), "cao-box-1"],
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout.lower()
+        assert "identitiesonly yes\n" in output
 
 
 @pytest.mark.parametrize("separator", ["\x0c", "\r", "\u2028"])
@@ -727,6 +742,46 @@ def test_ssm_deadline_cancels_command_and_limits_delivery(box, monkeypatch, canc
     assert any("cancel-command" in command and "cmd-1" in command for command in commands)
 
 
+def test_ssm_missing_command_id_is_clear(box):
+    runner = FakeRunner()
+    runner.run = lambda argv, timeout=15.0: RunResult(0, "{}")
+    with pytest.raises(ConnectError, match="could not obtain SSM command id"):
+        _run_command(runner, box, "true")
+
+
+def test_ssm_invalid_invocation_json_is_clear(box):
+    runner = FakeRunner()
+    original_run = runner.run
+
+    def invalid_json(argv, timeout=15.0):
+        if "get-command-invocation" in argv:
+            return RunResult(0, "not json")
+        return original_run(argv, timeout)
+
+    runner.run = invalid_json
+    with pytest.raises(ConnectError, match="SSM returned invalid command output"):
+        _run_command(runner, box, "true")
+
+
+def test_ssm_deadline_cancel_exception_is_reported(box, monkeypatch):
+    import cli_agent_orchestrator.services.remote.connect as writer
+
+    runner = FakeRunner()
+    original_run = runner.run
+
+    def cancel_raises(argv, timeout=15.0):
+        if "get-command-invocation" in argv:
+            return RunResult(0, json.dumps({"Status": "InProgress"}))
+        if "cancel-command" in argv:
+            raise OSError("cancel failed")
+        return original_run(argv, timeout)
+
+    runner.run = cancel_raises
+    monkeypatch.setattr(writer.time, "sleep", lambda _: None)
+    with pytest.raises(ConnectError, match="cancellation failed: exception"):
+        _run_command(runner, box, "true", timeout=0.01)
+
+
 def test_encrypted_key_prompts_for_agent_not_install(box, tmp_path, monkeypatch):
     monkeypatch.setattr("cli_agent_orchestrator.services.remote.connect.check_box", lambda *_: [])
     key = tmp_path / ".ssh" / "cao-box-1_ed25519"
@@ -1217,6 +1272,25 @@ def test_unusable_config_cli_exits_cleanly(box, tmp_path, monkeypatch, damage):
     assert not (ssh / "cao_known_hosts").exists()
     assert not (ssh / "config.cao-backup").exists()
     assert not any("send-command" in command for command in runner.argv)
+
+
+def test_dangling_ssh_config_symlink_is_refused(box, tmp_path):
+    ssh = tmp_path / ".ssh"
+    ssh.mkdir()
+    (ssh / "config").symlink_to(tmp_path / "missing-target")
+    with pytest.raises(ConnectError, match="link has no target"):
+        _check_ssh_config(box, tmp_path)
+
+
+def test_unwritable_ssh_config_directory_is_refused(box, tmp_path):
+    ssh = tmp_path / ".ssh"
+    ssh.mkdir()
+    ssh.chmod(0o500)
+    try:
+        with pytest.raises(ConnectError, match="directory is not writable"):
+            _check_ssh_config(box, tmp_path)
+    finally:
+        ssh.chmod(0o700)
 
 
 @pytest.mark.parametrize(
