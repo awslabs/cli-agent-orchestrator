@@ -878,6 +878,59 @@ def test_pinned_host_skips_root_ssm_read(box, tmp_path):
     assert any("send-command" in command for command in runner.argv)
 
 
+def test_current_config_and_pin_ask_nothing(box, tmp_path, monkeypatch):
+    monkeypatch.setattr("cli_agent_orchestrator.services.remote.connect.check_box", lambda *_: [])
+    ssh = tmp_path / ".ssh"
+    ssh.mkdir()
+    (ssh / f"cao-{box.name}_ed25519").write_text("private", encoding="utf-8")
+    update_ssh_config(box, tmp_path)
+    (ssh / "cao_known_hosts").write_text(
+        "cao-box-1 ssh-ed25519 c2FmZS1rZXk=\n", encoding="utf-8"
+    )
+    actions = []
+
+    def ask(action):
+        actions.append(action)
+        return True
+
+    assert connect(box, FakeRunner(), tmp_path, ask, lambda _: None, no_attach=True) == 0
+    assert actions == []
+
+
+def test_unchanged_pin_does_not_prompt_for_ssm(box, tmp_path, monkeypatch):
+    monkeypatch.setattr("cli_agent_orchestrator.services.remote.connect.check_box", lambda *_: [])
+    ssh = tmp_path / ".ssh"
+    ssh.mkdir()
+    (ssh / f"cao-{box.name}_ed25519").write_text("private", encoding="utf-8")
+    (ssh / "cao_known_hosts").write_text(
+        "cao-box-1 ssh-ed25519 c2FmZS1rZXk=\n", encoding="utf-8"
+    )
+    actions = []
+
+    def ask(action):
+        actions.append(action)
+        return True
+
+    assert connect(box, FakeRunner(), tmp_path, ask, lambda _: None, no_attach=True) == 0
+    assert actions == [f"Update managed SSH entries for cao-{box.name}"]
+
+
+def test_current_config_only_prompts_to_pin(box, tmp_path, monkeypatch):
+    monkeypatch.setattr("cli_agent_orchestrator.services.remote.connect.check_box", lambda *_: [])
+    ssh = tmp_path / ".ssh"
+    ssh.mkdir()
+    (ssh / f"cao-{box.name}_ed25519").write_text("private", encoding="utf-8")
+    update_ssh_config(box, tmp_path)
+    actions = []
+
+    def ask(action):
+        actions.append(action)
+        return True
+
+    assert connect(box, FakeRunner(), tmp_path, ask, lambda _: None, no_attach=True) == 0
+    assert actions == [f"Pin host key for cao-{box.name} from SSM"]
+
+
 def test_existing_custom_user_stops_before_writing(box, tmp_path):
     ssh = tmp_path / ".ssh"
     ssh.mkdir()

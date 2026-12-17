@@ -158,10 +158,8 @@ def _check_ssh_config(box: RemoteBox, home: Path) -> None:
         raise ConnectError("SSH config directory is not writable")
 
 
-def update_ssh_config(
-    box: RemoteBox, home: Path, on_write: Callable[[bytes | None, bytes], None] | None = None
-) -> bool:
-    """Idempotently replace only this box's marked SSH blocks."""
+def _planned_ssh_config(box: RemoteBox, home: Path) -> tuple[Path, bytes | None, str, str]:
+    """Return the config path, previous bytes, current text and updated text."""
     path = (home / ".ssh" / "config").resolve()
     existed = path.exists()
     if existed:
@@ -174,9 +172,22 @@ def update_ssh_config(
     spans = _managed_spans(original, (host, f"{host}-dash"))
     replacement = _managed_blocks(box, newline)
     updated = _prepend_managed_blocks(_without_spans(original, spans), replacement)
+    previous = original.encode("utf-8", errors="surrogateescape") if existed else None
+    return path, previous, original, updated
+
+
+def _ssh_config_would_change(box: RemoteBox, home: Path) -> bool:
+    _, _, original, updated = _planned_ssh_config(box, home)
+    return updated != original
+
+
+def update_ssh_config(
+    box: RemoteBox, home: Path, on_write: Callable[[bytes | None, bytes], None] | None = None
+) -> bool:
+    """Idempotently replace only this box's marked SSH blocks."""
+    path, previous, original, updated = _planned_ssh_config(box, home)
     if updated == original:
         return False
-    previous = original.encode("utf-8", errors="surrogateescape") if existed else None
     # Best-effort only: another writer can change config after this compare, before replace.
     if (path.read_bytes() if path.exists() else None) != previous:
         raise ConnectError("SSH config changed during update; retry without overwriting it")
@@ -351,6 +362,17 @@ def _existing_user(box: RemoteBox, runner: Runner, home: Path) -> str | None:
     finally:
         if temporary is not None:
             os.unlink(temporary)
+
+
+def _pin_would_change(box: RemoteBox, home: Path, rekey: bool) -> bool:
+    """Whether ensure_host_key would write: no pin yet, or an explicit --rekey."""
+    path = home / ".ssh" / "cao_known_hosts"
+    if not path.exists():
+        return True
+    with path.open(encoding="utf-8", newline="") as handle:
+        old = handle.read()
+    host = f"cao-{box.name}"
+    return rekey or not any(_pin_line(host, line) for line in _pin_lines(old))
 
 
 def ensure_host_key(
@@ -554,14 +576,16 @@ def connect(
         ).returncode:
             tell("FIX  ssh key: ssh-keygen failed")
             return 1
-    action = f"Update managed SSH entries for cao-{box.name}"
-    tell(action)
-    if not ask(action):
-        return 1
-    action = f"Pin host key for cao-{box.name} from SSM"
-    tell(action)
-    if not ask(action):
-        return 1
+    if _ssh_config_would_change(box, home):
+        action = f"Update managed SSH entries for cao-{box.name}"
+        tell(action)
+        if not ask(action):
+            return 1
+    if _pin_would_change(box, home, rekey):
+        action = f"Pin host key for cao-{box.name} from SSM"
+        tell(action)
+        if not ask(action):
+            return 1
     known_hosts = home / ".ssh" / "cao_known_hosts"
     previous_pin = known_hosts.read_bytes() if known_hosts.exists() else None
     config = (home / ".ssh" / "config").resolve()
