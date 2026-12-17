@@ -24,6 +24,19 @@
 // push notifications (the "tool result that opened the view", host-driven
 // snapshot refreshes, and teardown).
 
+import {
+  checkResult,
+  checkViewFrame,
+  describeProblems,
+  INVALID_REQUEST_ERROR_CODE,
+} from "/sdkContract.mjs";
+
+// STRICT, LIKE A REAL HOST. Every frame from a View goes through `checkViewFrame`, which holds the
+// shapes of the ext-apps SDK's schema (see e2e/sdkContract.mjs). A request that breaks it gets a
+// JSON-RPC -32603 error, a notification is dropped, and either way the problem is recorded in
+// `window.__host.violations()`. This peer used to answer whatever it was sent, which is how a
+// `clientInfo` where the schema requires `appInfo` in `ui/initialize` went unseen.
+
 (function () {
   const params = new URLSearchParams(location.search);
   const view = params.get("view") || "dashboard";
@@ -383,6 +396,13 @@
   /** view name -> { win: contentWindow, initialized: boolean, resolve } */
   const frames = new Map();
   const HOST_ORIGIN = location.origin;
+  /** One line per frame the SDK schema would have refused: "<view>: <method>: <problems>". */
+  const violations = [];
+  /** Wakes `settled()` as soon as any view sends a refused frame. */
+  let violationSeen = null;
+  const violationPromise = new Promise((res) => (violationSeen = res));
+  /** The ext-apps version announced in the `ui/initialize` result. */
+  const HOST_PROTOCOL_VERSION = "2026-01-26";
 
   function replyTo(winInfo, id, result) {
     winInfo.win.postMessage({ jsonrpc: "2.0", id, result }, "*");
@@ -475,13 +495,40 @@
     if (!winInfo) return;
 
     const { id, method, params } = data;
+
+    // Refuse what a strict SDK host refuses. A reply to one of our own requests has no method.
+    const problems = checkViewFrame(data);
+    if (problems.length) {
+      const detail = describeProblems(problems);
+      violations.push(`${winInfo.view}: ${String(method)}: ${detail}`);
+      violationSeen();
+      if (id !== undefined && id !== null)
+        winInfo.win.postMessage(
+          {
+            jsonrpc: "2.0",
+            id,
+            error: { code: INVALID_REQUEST_ERROR_CODE, message: detail },
+          },
+          "*",
+        );
+      return;
+    }
+
     if (method === "ui/initialize") {
-      replyTo(winInfo, id, {
+      const result = {
+        protocolVersion: HOST_PROTOCOL_VERSION,
+        hostInfo: { name: "cao-e2e-host", version: "1.0.0" },
         hostContext: { theme: "light", uiSurface: true },
         // Advertise host-delegated capabilities so the views surface them
         // (e.g. the dashboard's "Open full Web UI" → ui/open-link).
         hostCapabilities: { openLinks: {} },
-      });
+      };
+      const own = checkResult("ui/initialize", result);
+      if (own.length)
+        throw new Error(
+          `the e2e host built a bad ui/initialize result: ${describeProblems(own)}`,
+        );
+      replyTo(winInfo, id, result);
       return;
     }
     if (method === "ui/notifications/initialized") {
@@ -550,6 +597,20 @@
     view,
     ready() {
       return Promise.all(Array.from(frames.values()).map((f) => f.ready));
+    },
+    /** Resolves when every view has initialized, or as soon as one sends a refused frame. */
+    settled() {
+      return Promise.race([this.ready(), violationPromise]);
+    },
+    /** Frames the SDK schema would have refused, one line each. */
+    violations() {
+      return violations.slice();
+    },
+    /** The views that completed the handshake. */
+    initializedViews() {
+      return Array.from(frames.values())
+        .filter((f) => f.initialized)
+        .map((f) => f.view);
     },
     launch(id, profile) {
       state.terminals.push({
