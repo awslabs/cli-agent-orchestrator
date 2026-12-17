@@ -285,7 +285,9 @@ bin/fleet exec node-b session list --json
 
 - `Error: Failed to connect to cao-server: HTTPConnectionPool(host='<host>', port=<port>) ...`:
   the node is down or unreachable. Go back to step 3's check.
-- `Invalid host header` in the error: see step 3.
+- `Error: Failed to connect to cao-server: 400 Client Error: Bad Request for url: http://<host>:<port>/sessions`:
+  the node refused the `Host` header (`curl` on `/health` shows `Invalid host header`). See
+  step 3.
 
 ## 6. Smoke test: launch, reply and remove on the intended node
 
@@ -458,7 +460,7 @@ Each of these stops servers or deletes files, so get the user's OK. Newest first
    ```
 
    **Check:** `ls conductor/.mcp.json fleet.json` reports `No such file or directory` for both,
-   and `git status --short` in the example folder is clean.
+   and `git status --short .` in the example folder prints nothing.
 
 > **User step.** The user removes what needs `sudo` or the node itself, on each host:
 >
