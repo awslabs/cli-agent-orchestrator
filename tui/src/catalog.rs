@@ -2776,6 +2776,7 @@ mod tests {
                     CommandId::WorkflowUpgrade => CommandId::WorkflowUpgrade,
                     CommandId::WorkflowWait => CommandId::WorkflowWait,
                     CommandId::WorkflowValidate => CommandId::WorkflowValidate,
+                    CommandId::WorktreesClean => CommandId::WorktreesClean,
                 }
             }
 

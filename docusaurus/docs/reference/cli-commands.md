@@ -42,6 +42,7 @@ cao --version           # Show version
 | `cao skills` | Skills management |
 | `cao terminal` | Terminal management |
 | `cao workflow` | Workflow management |
+| `cao worktrees` | List and remove leftover CAO-managed git worktrees (`clean`, dry run by default, `--yes` to remove) |
 | `cao update` | Update CAO to the latest version |
 | `cao decisions` | Manage launch decisions (status, set, tier, off, enable, list, match, …) |
 | `cao fleet` | Inspect and tear down a *remote* fleet's workers (status, shutdown) |

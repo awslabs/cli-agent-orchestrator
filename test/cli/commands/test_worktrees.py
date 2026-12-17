@@ -82,3 +82,77 @@ def test_unmerged_branch_kept_and_reported(tmp_path, monkeypatch):
     assert not wt.exists()
     assert "Kept branch cao/term1" in result.output
     assert "cao/term1" in _git(repo, "branch", "--list", "cao/term1")
+
+
+def test_live_terminal_worktree_skipped(tmp_path, monkeypatch):
+    repo = _make_repo(tmp_path)
+    live_path = create_worktree(str(repo), "term-live")
+    orphan_path = create_worktree(str(repo), "term-orphan")
+    monkeypatch.chdir(repo)
+    monkeypatch.setattr(
+        "cli_agent_orchestrator.clients.database.list_all_terminals",
+        lambda: [{"id": "term-live"}],
+    )
+
+    dry = CliRunner().invoke(cli, ["worktrees", "clean"])
+    assert dry.exit_code == 0, dry.output
+    assert "in use by live terminal term-live" in dry.output
+
+    result = CliRunner().invoke(cli, ["worktrees", "clean", "--yes"])
+
+    assert result.exit_code == 0, result.output
+    assert Path(live_path).exists()
+    assert not Path(orphan_path).exists()
+    assert "still live" in result.output
+
+
+def test_failed_removal_exits_nonzero(tmp_path, monkeypatch):
+    repo = _make_repo(tmp_path)
+    path = create_worktree(str(repo), "term1")
+    _git(repo, "worktree", "lock", path)
+    monkeypatch.chdir(repo)
+
+    result = CliRunner().invoke(cli, ["worktrees", "clean", "--yes"])
+
+    assert result.exit_code != 0, result.output
+    assert "Failed to remove" in result.output
+    assert Path(path).exists()
+
+
+def test_nested_worktree_removed_before_parent(tmp_path, monkeypatch):
+    repo = _make_repo(tmp_path)
+    parent = create_worktree(str(repo), "term-parent")
+    nested = create_worktree(parent, "term-nested")
+    monkeypatch.chdir(repo)
+
+    result = CliRunner().invoke(cli, ["worktrees", "clean", "--yes"])
+
+    assert result.exit_code == 0, result.output
+    assert not Path(nested).exists()
+    assert not Path(parent).exists()
+    assert "cao/term-nested" not in _git(repo, "branch", "--list", "cao/term-nested")
+
+
+def test_detached_head_lists_cao_branch(tmp_path, monkeypatch):
+    repo = _make_repo(tmp_path)
+    path = create_worktree(str(repo), "term1")
+    _git(Path(path), "checkout", "-q", "--detach")
+    monkeypatch.chdir(repo)
+
+    result = CliRunner().invoke(cli, ["worktrees", "clean"])
+
+    assert result.exit_code == 0, result.output
+    assert "(branch cao/term1)" in result.output
+
+
+def test_switched_branch_not_reported_as_kept(tmp_path, monkeypatch):
+    repo = _make_repo(tmp_path)
+    path = create_worktree(str(repo), "term1")
+    _git(Path(path), "checkout", "-qb", "other-branch")
+    monkeypatch.chdir(repo)
+
+    result = CliRunner().invoke(cli, ["worktrees", "clean", "--yes"])
+
+    assert result.exit_code == 0, result.output
+    assert not Path(path).exists()
+    assert "Kept branch" not in result.output
