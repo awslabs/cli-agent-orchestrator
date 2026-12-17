@@ -7,6 +7,8 @@ from pathlib import Path
 
 import pytest
 import yaml
+from hypothesis import given
+from hypothesis import strategies as st
 
 from scripts import ci_changed_paths
 from scripts.ci_changed_paths import FILTERS, changed_revisions, matching_filters
@@ -393,3 +395,57 @@ def test_renamed_away_provider_file_still_selects_provider(
     monkeypatch.setenv("GITHUB_SHA", head)
     ci_changed_paths.main()
     assert "codex=true\n" in output.read_text()
+
+
+_ALL_FILTER_PATTERNS = sorted({p for patterns in FILTERS.values() for p in patterns})
+_LITERAL_FILTER_PAIRS = sorted(
+    (name, pattern)
+    for name, patterns in FILTERS.items()
+    for pattern in patterns
+    if not any(ch in pattern for ch in "*?[")
+)
+_PATH_STRATEGY = st.one_of(
+    st.sampled_from(_ALL_FILTER_PATTERNS),
+    st.from_regex(r"[A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]+){0,4}", fullmatch=True),
+)
+
+
+@given(
+    base_paths=st.lists(_PATH_STRATEGY, max_size=10),
+    extra_paths=st.lists(_PATH_STRATEGY, max_size=10),
+)
+def test_adding_paths_never_turns_job_from_run_to_skip(
+    base_paths: list[str], extra_paths: list[str]
+):
+    before = matching_filters(base_paths)
+    after = matching_filters(base_paths + extra_paths)
+    for name, selected in before.items():
+        if selected:
+            assert after[name], f"Adding {extra_paths!r} caused {name!r} to skip"
+
+
+@given(
+    pair=st.sampled_from(_LITERAL_FILTER_PAIRS),
+    other_paths=st.lists(_PATH_STRATEGY, max_size=8),
+    insert_at=st.integers(min_value=0, max_value=8),
+)
+def test_literal_filter_pattern_always_selects_its_job(
+    pair: tuple[str, str], other_paths: list[str], insert_at: int
+):
+    name, literal_path = pair
+    paths = list(other_paths)
+    paths.insert(min(insert_at, len(paths)), literal_path)
+    assert matching_filters(paths)[name]
+
+
+@given(
+    trigger=st.sampled_from([".github/workflows/ci.yml", "scripts/ci_changed_paths.py"]),
+    other_paths=st.lists(_PATH_STRATEGY, max_size=8),
+    insert_at=st.integers(min_value=0, max_value=8),
+)
+def test_ci_or_detector_change_selects_every_job(
+    trigger: str, other_paths: list[str], insert_at: int
+):
+    paths = list(other_paths)
+    paths.insert(min(insert_at, len(paths)), trigger)
+    assert all(matching_filters(paths).values())
