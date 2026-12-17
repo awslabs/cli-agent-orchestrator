@@ -2801,6 +2801,19 @@ def _agui_fleet_snapshot(scopes: List[str], *, profiles: bool = True) -> Dict:
     return snapshot
 
 
+def _agui_sdk_missing_response() -> JSONResponse:
+    """Return HTTP 501 with the ``[agui]`` install hint when ``ag-ui-protocol`` is absent."""
+    return JSONResponse(
+        status_code=501,
+        content={
+            "detail": (
+                "ag-ui-protocol is not installed. "
+                "Install with: pip install cli-agent-orchestrator[agui]"
+            )
+        },
+    )
+
+
 def _agui_ambient_response(
     *,
     thread_id: str,
@@ -2968,7 +2981,10 @@ async def agui_stream(
     Default-off: returns 404 unless the AG-UI surface is enabled via
     ``CAO_AGUI_ENABLED`` (or the MCP Apps surface is on). When auth is enabled,
     a ``cao:read``-bearing JWT must be supplied via ``?access_token=`` (native
-    EventSource cannot send Authorization headers).
+    EventSource cannot send Authorization headers). Returns 501 for non-legacy
+    framing when the ``ag-ui-protocol`` package is not installed (the
+    ``[agui]`` optional extra was not included at install time);
+    ``?framing=cao-legacy`` continues to work without the extra.
     """
     _require_agui_enabled()
 
@@ -3044,6 +3060,11 @@ async def agui_stream(
         return _agui_fleet_snapshot(list(scopes), profiles=framing != AGUI_FRAMING_LEGACY)
 
     if framing != AGUI_FRAMING_LEGACY:
+        from cli_agent_orchestrator.services.agui.run_plane import AG_UI_AVAILABLE
+
+        if not AG_UI_AVAILABLE:
+            return _agui_sdk_missing_response()
+
         import uuid
 
         from cli_agent_orchestrator.services.agui.ambient_run import DEFAULT_THREAD_ID
@@ -3250,15 +3271,7 @@ async def agui_stream_post(
     from cli_agent_orchestrator.services.agui.run_plane import AG_UI_AVAILABLE
 
     if not AG_UI_AVAILABLE:
-        return JSONResponse(
-            status_code=501,
-            content={
-                "detail": (
-                    "ag-ui-protocol is not installed. "
-                    "Install with: pip install cli-agent-orchestrator[agui]"
-                )
-            },
-        )
+        return _agui_sdk_missing_response()
 
     try:
         body = await request.json()
@@ -3609,15 +3622,7 @@ async def agui_run(
     from cli_agent_orchestrator.services.agui.run_plane import AG_UI_AVAILABLE
 
     if not AG_UI_AVAILABLE:
-        return JSONResponse(
-            status_code=501,
-            content={
-                "detail": (
-                    "ag-ui-protocol is not installed. "
-                    "Install with: pip install cli-agent-orchestrator[agui]"
-                )
-            },
-        )
+        return _agui_sdk_missing_response()
 
     # Parse the body. An empty or non-JSON body raises JSONDecodeError (a
     # ValueError); answer 422 json_invalid as FastAPI Body() routes do, not 500.
