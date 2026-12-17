@@ -82,6 +82,9 @@ EXIT_CHECK_INTERVAL_S = 2.0
 # (#1582). A longer stay is the old fail-fast: the CLI never took the pane.
 SHELL_ONLY_GRACE_POLLS = 3
 
+# Covers first-run npm install (5-30s) and concurrent multi-agent launches.
+INIT_TIMEOUT_S = 120.0
+
 
 class OpenCodeCliProvider(BaseProvider):
     """Provider for OpenCode CLI integration.
@@ -228,33 +231,31 @@ class OpenCodeCliProvider(BaseProvider):
         get_backend().send_keys(self.session_name, self.window_name, command)
         self._opencode_took_over = False
         self._shell_only_polls = 0
+        self._foreground = None
+        self._exit_checked_at = None
 
-        # 120s covers first-run npm install (5–30s) and concurrent multi-agent launches.
         # A ready status while the launch shell is still in front is not success:
         # keep waiting instead of marking the worker initialized.
-        deadline = time.monotonic() + 120.0
-        first_wait = True
-        while True:
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                raise await asyncio.to_thread(self._startup_timeout)
+        deadline = time.monotonic() + INIT_TIMEOUT_S
+        remaining = INIT_TIMEOUT_S
+        while remaining > 0:
             if not await wait_until_status(
                 self.terminal_id,
                 {TerminalStatus.IDLE, TerminalStatus.COMPLETED},
-                timeout=120.0 if first_wait else remaining,
+                timeout=remaining,
                 on_poll=self._check_startup,
             ):
-                raise await asyncio.to_thread(self._startup_timeout)
-            first_wait = False
+                break
             await self._check_startup()
             if self._foreground_is_ready():
-                break
+                self._initialized = True
+                return True
             pause = min(1.0, deadline - time.monotonic())
             if pause <= 0:
-                raise await asyncio.to_thread(self._startup_timeout)
+                break
             await asyncio.sleep(pause)
-        self._initialized = True
-        return True
+            remaining = deadline - time.monotonic()
+        raise await asyncio.to_thread(self._startup_timeout)
 
     def _read_foreground(self, *, fresh: bool = True) -> Optional[str]:
         """Return the pane command, including a failed read (None)."""
@@ -342,22 +343,31 @@ class OpenCodeCliProvider(BaseProvider):
             )
 
     def _startup_timeout(self) -> TimeoutError:
-        """Build the 120s init timeout.
+        """Build the init timeout error.
 
         This is the path where the wait ended without a ready OpenCode and the
         startup check did not already raise. English bash or zsh text that
         names opencode ("opencode: command not found", "command not found:
         opencode") raises ProviderExitedError instead, as does a launch shell
-        that outlasts the short startup grace. When the shell is still in
-        front, the message says OpenCode never replaced it.
+        that outlasts the short startup grace. When the last known foreground
+        is still the launch shell, the message says OpenCode never replaced it;
+        otherwise, if takeover was never observed, it says the foreground was
+        unknown.
         """
         pane = strip_terminal_escapes(
             get_backend().get_history(self.session_name, self.window_name) or ""
         )
         tail = " | ".join(pane.splitlines()[-8:])
-        message = "OpenCode CLI initialization timed out after 120 seconds"
+        message = f"OpenCode CLI initialization timed out after {INIT_TIMEOUT_S:g} seconds"
         if not self._opencode_took_over:
-            message += ". OpenCode never replaced the shell"
+            if (
+                isinstance(self._shell_baseline, str)
+                and self._shell_baseline.strip()
+                and self._foreground == self._shell_baseline
+            ):
+                message += ". OpenCode never replaced the shell"
+            else:
+                message += ". Pane foreground was unknown"
         if tail:
             message += ". Pane tail: " + tail
         return TimeoutError(message)
@@ -797,4 +807,5 @@ class OpenCodeCliProvider(BaseProvider):
         self._opencode_took_over = False
         self._shell_only_polls = 0
         self._foreground = None
+        self._exit_checked_at = None
         self._dispatched_message = None

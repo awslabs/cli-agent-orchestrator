@@ -13,6 +13,7 @@ from cli_agent_orchestrator.models.terminal import TerminalStatus
 from cli_agent_orchestrator.providers.base import OutputExtractionRejected, ProviderExitedError
 from cli_agent_orchestrator.providers.opencode_cli import (
     EXIT_CHECK_INTERVAL_S,
+    INIT_TIMEOUT_S,
     SHELL_ONLY_GRACE_POLLS,
     OpenCodeCliProvider,
 )
@@ -770,6 +771,7 @@ async def test_initialize_timeout_after_takeover_keeps_pane_tail():
         with pytest.raises(TimeoutError, match="Pane tail:") as exc:
             await p.initialize()
     assert "never replaced the shell" not in str(exc.value)
+    assert "foreground was unknown" not in str(exc.value)
     assert "starting" in str(exc.value)
 
 
@@ -802,6 +804,48 @@ async def test_initialize_timeout_accepts_an_empty_pane():
         with pytest.raises(TimeoutError, match="never replaced the shell") as exc:
             await p.initialize()
     assert "Pane tail:" not in str(exc.value)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "commands",
+    [
+        ["bash", None],
+        ["bash", ""],
+        [None, None],
+    ],
+)
+async def test_initialize_timeout_reports_unknown_foreground_when_read_fails(commands):
+    p = provider()
+    pane = "user@host ~ % opencode mini --standalone --agent developer\n"
+
+    async def wait_never(*args, on_poll, **kwargs):
+        del args, kwargs
+        await on_poll()
+        return False
+
+    with (
+        patch("cli_agent_orchestrator.providers.opencode_cli.get_backend") as backend,
+        patch(
+            "cli_agent_orchestrator.providers.opencode_cli.wait_for_shell",
+            new=AsyncMock(return_value=True),
+        ),
+        patch(
+            "cli_agent_orchestrator.providers.opencode_cli.detect_opencode_major",
+            return_value=2,
+        ),
+        patch(
+            "cli_agent_orchestrator.providers.opencode_cli.wait_until_status",
+            side_effect=wait_never,
+        ),
+    ):
+        backend.return_value.get_pane_current_command.side_effect = commands
+        backend.return_value.get_history.return_value = pane
+        with pytest.raises(TimeoutError, match="Pane foreground was unknown") as exc:
+            await p.initialize()
+    assert "never replaced the shell" not in str(exc.value)
+    assert f"after {INIT_TIMEOUT_S:g} seconds" in str(exc.value)
+    assert "Pane tail:" in str(exc.value)
 
 
 def test_buffer_idle_on_launch_shell_is_not_ready_during_init():

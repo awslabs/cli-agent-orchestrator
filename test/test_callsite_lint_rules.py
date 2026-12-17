@@ -352,7 +352,8 @@ BARE_TIMEOUT_ALLOWLIST = {
         "_accept_trust_prompts(timeout=5)",
     ): "second trust-dialog pass; shorter because the dialog is already up",
     # opencode_cli wait_until_status(timeout=120) allowlist row removed: the
-    # call site now passes timeout=120.0 if first_wait else remaining.
+    # call site now derives its deadline from INIT_TIMEOUT_S and passes
+    # timeout=remaining.
     (
         "cli_agent_orchestrator/providers/hermes.py",
         "wait_until_status(timeout=120)",
