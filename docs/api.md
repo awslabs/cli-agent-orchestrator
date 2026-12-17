@@ -576,14 +576,19 @@ The spec-route scope checks apply when authentication is enabled.
   `error` text. ⚠️ This is the most payload-bearing read on the surface, and the
   output it returns is **not** gated by `workflow_journal_capture_output`; see the
   retention note in [Configuration](configuration.md#memory-memory). It is a
-  superset of the older status-snapshot shape with the same field types, although
-  a run whose in-memory state is terminal reports the journal's non-terminal `state`
-  and `current_step_id` until its terminal journal write lands. For such a run with a
-  journal row, the status route reports a terminal state only when the journal row is
-  terminal, and a missing journal row keeps the live-snapshot behaviour. The terminal
-  journal write is made up to three times (two retries); if every attempt fails, the
-  route keeps reporting the journal's non-terminal state until the row is repaired, and
-  waiters polling the run don't see it finish.
+  superset of the older status-snapshot shape with the same field types, with one
+  rule: a run whose in-memory state is terminal and that has a journal row reports a
+  terminal state only once the row is terminal; until then it reports the row's
+  `state` and `current_step_id`. A run with no journal row keeps the live-snapshot
+  behaviour. The terminal journal write is made up to three times (two retries). If
+  every attempt fails, nothing repairs the row yet (reconciling it is tracked in
+  [#1663](https://github.com/awslabs/cli-agent-orchestrator/issues/1663)), so the
+  route keeps reporting the non-terminal state and waiters polling the run don't see
+  it finish. Today, Ctrl-C stops `cao workflow wait` without cancelling the run,
+  `GET /workflows/runs/{run_id}/result` shows the same non-terminal state, and
+  `cao workflow cancel` is refused with `409` while the in-memory run is terminal.
+  After a cao-server restart, cancel on a script run marks its journal row
+  `cancelled`.
   - `steps[].terminal_id` is set as soon as the step's terminal exists, while the step
     runs. Before the run view it was set only after the step ended, and never for YAML
     runs.
