@@ -2104,7 +2104,7 @@ mod tests {
     ///
     /// Returns `(in_app, handoff, hidden)`. The counts are *derived*; every number they are
     /// compared against is a hard-coded literal in the test body. That direction matters — see
-    /// [`the_policy_distribution_is_twentyfour_eighteen_eighty`].
+    /// [`the_policy_distribution_is_twentyfour_eighteen_eightyone`].
     fn distribution() -> (usize, usize, usize) {
         let mut counts = (0, 0, 0);
         for id in DISPLAY_ORDER {
@@ -2188,9 +2188,11 @@ mod tests {
     /// **24/18/76 = 118**. `cao memory dream` added a hidden dry-run command, yielding
     /// **24/18/77 = 119**. The two `cao setup` leaves are hidden pending review,
     /// yielding **24/18/79 = 121**. `cao remote connect` adds another HIDE
-    /// (interactive login and SSH setup), giving **24/18/81 = 123**.
+    /// (interactive login and SSH setup), giving **24/18/80 = 122**. `cao worktrees
+    /// clean` adds another HIDE (destructive local cleanup, no TUI pane), giving
+    /// **24/18/81 = 123**.
     #[test]
-    fn the_policy_distribution_is_twentyfour_eighteen_eighty() {
+    fn the_policy_distribution_is_twentyfour_eighteen_eightyone() {
         let (in_app, handoff, hidden) = distribution();
 
         assert_eq!(in_app, 24, "expected 24 IN-APP commands, found {in_app}");
@@ -2230,7 +2232,7 @@ mod tests {
     /// production. "The compiler has my back" is exactly where a contributor stops checking, so
     /// the uncovered case needs a test rather than a caveat in a doc comment.
     ///
-    /// Neither existing guard catches it. [`the_policy_distribution_is_twentyfour_eighteen_eighty`]
+    /// Neither existing guard catches it. [`the_policy_distribution_is_twentyfour_eighteen_eightyone`]
     /// counts what `DISPLAY_ORDER` *contains*, so a variant missing from it is simply never
     /// counted; and its `distinct.len() == 123` assertion detects a **duplicate**, which is the
     /// opposite direction. [`COMMAND_COUNT`] pins the array's *length*, never its membership.
@@ -2400,6 +2402,7 @@ mod tests {
                     CommandId::WorkflowUpgrade => CommandId::WorkflowUpgrade,
                     CommandId::WorkflowWait => CommandId::WorkflowWait,
                     CommandId::WorkflowValidate => CommandId::WorkflowValidate,
+                    CommandId::WorktreesClean => CommandId::WorktreesClean,
                 }
             }
 

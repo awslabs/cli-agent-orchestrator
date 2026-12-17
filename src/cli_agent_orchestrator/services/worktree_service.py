@@ -6,10 +6,9 @@ share the same git branch and working directory by default -- the exact
 Passing ``use_worktree=True`` on a spawn gives that one worker an isolated
 ``git worktree`` checkout on its own branch instead.
 
-Scoped strictly to the maintainer's own suggested Phase 1 (this module +
-``use_worktree`` on ``handoff``/``assign``) -- the ``--enable-worktrees``
-global launch flag and the ``cao worktrees clean`` CLI command are Phase 2/3,
-intentionally not built here to keep this PR reviewable-sized.
+Provisioning is this module plus ``use_worktree`` on ``handoff``/``assign``;
+leftover worktrees are swept by the ``cao worktrees clean`` CLI command
+(dry run by default, ``--yes`` to remove, live terminals always skipped).
 
 No new CAO-side persistence: a worktree's path and branch are both derived
 deterministically from the terminal_id CAO already generates for every
@@ -158,7 +157,7 @@ def remove_worktree(repo_root: str, terminal_id: str) -> None:
     only succeeds when the branch has no commits that would be lost (i.e.
     it is unchanged, or already merged); a worker that committed real work
     fails the safe delete and the branch is left behind -- a leak for
-    Phase 3's ``cao worktrees clean`` to sweep up later, not silent data
+    ``cao worktrees clean`` to sweep up later, not silent data
     loss. Only the (uncommitted/untracked) working-tree contents of the
     worktree itself are ever force-discarded.
 
