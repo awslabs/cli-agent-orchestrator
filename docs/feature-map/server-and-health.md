@@ -40,9 +40,13 @@ first.
   newest status row of its current launch) is `waiting_user_answer`, timed from
   `launch_status_events`; a
   `plan_approval` is a script plan that was refused and has no row in
-  `workflow_plan_approval`. The plan half rests on the `workflow_plan_request` table, written
-  beside each of the three approval-gate refusals (`services/approval_gate.py`,
-  `ensure_plan_approved_recorded`). It is not an approval and not a run. Nothing is deleted.
+  `workflow_plan_approval`. The plan half rests on the `workflow_plan_request` table. Only the
+  403 refusal, a plan with an identifier and no approval, is recorded. It is recorded at each of
+  the three places the approval gate refuses (the async start, the blocking start and the
+  resume), through `ensure_plan_approved_recorded` in `services/approval_gate.py`. The two 503
+  refusals (no readable plan identifier, approval store unreadable) record nothing. If the write
+  fails, the 403 is returned as before. The table is not an approval and not a run. Nothing is
+  deleted.
 - Settings and env vars: [configuration.md](../configuration.md). API reference:
   [api.md](../api.md).
 
