@@ -52,8 +52,7 @@ same way evaluation reads it. A file that existed then and is unchanged
 evaluates to `fail`, so a file from before the task never proves new work. A
 file that was missing passes once present under the size and hash rules, and
 a file the baseline could not hash (unreadable or too large) evaluates to
-`unknown`. Reassignment keeps the first baseline. A task assigned before
-baselines existed has none and evaluates as before.
+`unknown`. Reassignment keeps the first baseline.
 `person_accepted@1` takes `who` and a short `ask`, and
 passes only after the CLI command `cao task accept TASK_ID` records that local
 account for the current assignment. Acceptance is possible only while the task
