@@ -1,9 +1,9 @@
 """Synthesize the CaoBox stack and write its template snapshot.
 
-CI checks snapshot/CaoBox.template.json without the CDK. It does not compare the
-snapshot with the stack code: only the CDK tests do, locally or in the optional
-CDK job. After a stack change, run from the repository root with the CDK venv
-and Node.js on PATH:
+CI checks snapshot/CaoBox.template.json without the CDK, and its remote-ec2-cdk
+job runs the CDK tests, which compare the snapshot with the stack code, whenever
+the sample changes. After a stack change, run from the repository root with the
+CDK venv and Node.js on PATH:
 
     examples/deploy/ec2/cdk/.venv/bin/python examples/deploy/ec2/cdk/update_snapshot.py
 

@@ -6,9 +6,9 @@ imports nothing from aws_cdk, so the same checks run on:
 - the committed snapshot, in test_cdk_snapshot.py, which needs no CDK and runs in CI;
 - a live synth of the stack, in test_cdk.py, which needs the CDK venv.
 
-CI runs only the snapshot checks, so it does not catch a change to
-cao_box_stack.py committed with an old snapshot. test_cdk.py's drift test
-catches that; it runs locally or in the optional CDK job.
+test_cdk.py's drift test catches a change to cao_box_stack.py committed with
+an old snapshot. CI's remote-ec2-cdk job runs it, with the pinned CDK, whenever
+the sample changes, and fails if it skips; it also runs locally.
 """
 
 from __future__ import annotations

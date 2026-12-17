@@ -1,7 +1,10 @@
 """Offline drift checks for the optional remote EC2 CDK stack, on a live synth.
 
 These need the CDK venv (see the sample README). The template checks are shared
-with test_cdk_snapshot.py, which runs them on the committed snapshot in CI.
+with test_cdk_snapshot.py, which runs them on the committed snapshot. CI's
+remote-ec2-cdk job runs this file, when the sample changes, with
+CAO_MUST_RUN=remote-ec2-cdk: there a skip, including the module skip when
+aws_cdk is missing, fails the job.
 """
 
 import json
@@ -10,6 +13,8 @@ import subprocess
 import sys
 
 import pytest
+
+pytestmark = pytest.mark.must_run("remote-ec2-cdk")
 
 pytest.importorskip("aws_cdk")
 from remote_ec2_cdk_checks import (  # noqa: E402

@@ -123,10 +123,10 @@ These are irreversible for the bucket; the key becomes unusable during its delet
 
 ## Template snapshot
 
-[`snapshot/CaoBox.template.json`](snapshot/CaoBox.template.json) is the template this app synthesizes. CI checks it with `test_cdk_snapshot.py`, which needs no CDK: the IAM, KMS and S3 policies, no ingress, IMDSv2, encryption and retention. After any change to `cao_box_stack.py`, regenerate it from the repository root with the CDK venv and Node.js on `PATH`, and commit it with the change, so the review shows the template diff. CI does not catch a stack change committed with an old snapshot:
+[`snapshot/CaoBox.template.json`](snapshot/CaoBox.template.json) is the template this app synthesizes. CI checks it with `test_cdk_snapshot.py`, which needs no CDK: the IAM, KMS and S3 policies, no ingress, IMDSv2, encryption and retention. After any change to `cao_box_stack.py`, regenerate it from the repository root with the CDK venv and Node.js on `PATH`, and commit it with the change, so the review shows the template diff:
 
 ```bash
 examples/deploy/ec2/cdk/.venv/bin/python examples/deploy/ec2/cdk/update_snapshot.py
 ```
 
-Only the full CDK tests in `test_cdk.py` compare the stack code with the snapshot, and they fail when the two differ. They stay optional and run locally ([how](../README.md#testing-this-sample)) or in an optional CDK job; CI skips them.
+Only the full CDK tests in `test_cdk.py` compare the stack code with the snapshot, and they fail when the two differ. A CI job runs them when anything in the sample changes, with the pinned CDK requirements, and fails if they skip, so a stack change committed with an old snapshot fails CI. You can also run them locally ([how](../README.md#testing-this-sample)).

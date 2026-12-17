@@ -789,8 +789,10 @@ holds only basic tools and the test's own stubs, so a host `aws` or `gh`
 changes nothing. CI runs the sample tests, including `test_cdk_snapshot.py`: it
 checks the committed [CDK template snapshot](cdk/README.md#template-snapshot)
 without the CDK. `test_cdk.py` runs the same checks on a live synth and fails
-when the stack code and the snapshot differ; it needs the CDK Python libraries,
-so CI skips it and does not catch that drift.
+when the stack code and the snapshot differ; it needs the CDK Python libraries.
+The main test job skips it, so a separate CI job runs it whenever the sample
+changes: that job installs the pinned CDK requirements and fails if the tests
+skip, so a stack change committed with an old snapshot fails CI.
 
 ```bash
 uv run pytest examples/deploy/ec2/tests -q --no-cov
