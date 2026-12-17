@@ -5916,7 +5916,9 @@ def _normalized_box_text(text: str) -> str:
     return "".join(character.casefold() for character in text if character.isalnum())
 
 
-def _message_in_composer(terminal_id: str, message: str) -> Optional[bool]:
+def _message_in_composer(
+    terminal_id: str, message: str, *, require_whole_draft: bool = False
+) -> Optional[bool]:
     """Whether the current editable composer contains the message text, if knowable.
 
     Three answers, and the difference between the last two is load-bearing:
@@ -5934,6 +5936,9 @@ def _message_in_composer(terminal_id: str, message: str) -> Optional[bool]:
       treating it like ``False`` (its worker is fresh, see
       ``redeliver_dropped_message_with_boundary``).
 
+    With ``require_whole_draft``, a nonempty box must match the whole message
+    apart from whitespace. Any other draft is unknown rather than absent.
+
     The pane can retain historical deliveries, so cursor-adjacent or transcript
     text is never an input boundary; only the provider's own composer is.
     """
@@ -5946,6 +5951,14 @@ def _message_in_composer(terminal_id: str, message: str) -> Optional[bool]:
     if composer is None:
         return None
     certain = getattr(composer, "certain_prefix", composer)
+    if require_whole_draft:
+        # A probe-capable inbox can re-paste on a miss as well as press Enter
+        # on a hit. Neither is safe for a partial paste or someone else's edit.
+        if not composer:
+            return False
+        if certain != composer or composer.split() != message.split():
+            return None
+        return True
     if probe in _normalized_box_text(certain):
         return True
     if certain != composer and probe in _normalized_box_text(composer):
@@ -6102,7 +6115,10 @@ def redeliver_dropped_message_with_boundary(
             accept_retained_completed=not screen_may_show_previous_turn,
         ):
             return True, None
-    in_composer = _message_in_composer(terminal_id, message)
+    if full_resend_requires_composer_evidence and probe_capable:
+        in_composer = _message_in_composer(terminal_id, message, require_whole_draft=True)
+    else:
+        in_composer = _message_in_composer(terminal_id, message)
     if in_composer is True:
         # The bare Enter is machine-originated input too, and it is the ONE
         # recovery that does not go through ``dispatch_input`` -- so #896's

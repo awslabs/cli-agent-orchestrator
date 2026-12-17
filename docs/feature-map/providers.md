@@ -263,6 +263,15 @@ including when the terminal omits the column (for example, `ESC [ H`).
   `provider_init_timeout` above about 90 s, `cao launch` reports a failure while the
   server goes on to start the agent ([kiro-cli.md](../kiro-cli.md#known-limitations)).
 
+## kimi_cli
+
+- A Kimi Code pane can show the same message twice, in its transcript and in
+  the editable input. [Inbox recovery](../inbox-delivery.md) reads only the
+  bottom framed prompt above the context meter. A spinner, a collapsed paste
+  or an unsupported layout (including the legacy emoji prompt) gives no
+  reliable draft. Replay the captures with
+  `uv run pytest test/providers/test_kimi_cli_composer.py`.
+
 ## vibe
 
 - **The status comes only from Vibe's OSC 7501 reports; the screen is not read.**
@@ -336,5 +345,5 @@ No in-depth entries yet. Facts checked so far:
   Once CAO has seen OpenCode in front, a return to the shell fails immediately.
 - `cursor_cli`: the binary is called `agent` (see above).
 
-Entries for `kimi_cli`, `copilot_cli`, `antigravity_cli`, `omp`, `grok_cli`, and
-`mcode`: to come. Start from each provider's doc page.
+Entries for `copilot_cli`, `antigravity_cli`, `omp`, `grok_cli`
+and `mcode`: to come. Start from each provider's doc page.
