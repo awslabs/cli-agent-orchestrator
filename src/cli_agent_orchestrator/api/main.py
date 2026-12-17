@@ -6396,7 +6396,9 @@ async def send_terminal_input(
 
     ``dispatch_boundary`` is ``status_monitor.output_generation()`` sampled inside
     the dispatch, after the monitor is armed and the rolling buffer cleared but
-    before any key reaches the pane. A client that must know whether a later
+    before any key reaches the pane. It counts output that changed the screen, in the
+    same units as ``status_generation`` and the ``output_generation`` on
+    ``GET /terminals/{id}``. A client that must know whether a later
     reading describes THIS send compares it against the ``status_generation`` on
     ``GET /terminals/{id}``: only a status earned at a strictly greater generation
     is evidence for this turn. Without it a caller cannot distinguish the previous

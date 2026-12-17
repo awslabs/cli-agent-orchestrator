@@ -168,12 +168,13 @@ STALE_PROCESSING_BUFFER_QUIET_S = 3.0
 # held this gate shut forever, and its arrival also dropped the pending capture candidate each
 # time, so the capture-pane fallback above never ran and a wrong composite was never corrected.
 # A chunk that leaves every row's text as it was is not activity: it is still appended to the
-# rolling buffer and still advances the output generation, but it does not reset the gate,
-# advance the capture generation or drop a candidate. Colour or attribute changes on unchanged
-# text count as no change, because status detection reads text only. Without a screen (raw
-# detection), every chunk counts as before. Such a chunk is also never proof that a submission
-# was received: a status is stamped with the last chunk that changed a cell (#1484, see
-# ``_earned_generation_locked``).
+# rolling buffer, but it does not reset the gate, advance the capture generation, drop a
+# candidate or advance the screen generation (the number ``output_generation()`` reports, the
+# dispatch boundary and the status stamps are all counted in it). Colour or attribute changes on
+# unchanged text count as no change, because status detection reads text only. Without a screen
+# (raw detection), every chunk counts as before. Such a chunk is also never proof that a
+# submission was received: a status is stamped with the last chunk that changed a cell (#1484,
+# see ``_earned_generation_locked``).
 
 # Cost bound of the cell-change check above. Comparing a row's text costs about a tenth of a
 # microsecond per cell it holds, and pyte marks every row dirty on a scroll or a screen clear,
@@ -231,16 +232,22 @@ class StatusMonitor:
         # (PYTE_MIDBURST_PROBE_S rate limit); absent until the first probe.
         self._midburst_probe_at: Dict[str, float] = {}
         # Per-terminal capture generation at the last notify_input_sent, i.e. where
-        # the current turn begins. Every chunk of the turn advances the capture
-        # generation past it, so "PROCESSING was observed in THIS turn" is
+        # the current turn begins. Every chunk of the turn that changes the screen (every
+        # chunk, without a screen) advances the capture generation past it, so
+        # "PROCESSING was observed in THIS turn" is
         # ``_processing_generation > _dispatch_generation``; a stamp at or below
         # it predates the turn's own output (#814). Absent means never dispatched
         # (fresh terminal, or state lost on restart) and any stamp counts.
         self._dispatch_generation: Dict[str, int] = {}
-        # Per-terminal OUTPUT generation at the last notify_input_sent. A
-        # COMPLETED whose ``_status_generation`` is above it was earned by
-        # output that landed after that input (see started_on_last_input).
+        # Per-terminal SCREEN generation at the last notify_input_sent (see
+        # ``_screen_generation_locked``: the same counter ``output_generation()`` reports and
+        # statuses are stamped with). A COMPLETED whose ``_status_generation`` is above it was
+        # earned by output that changed the screen after that input (see started_on_last_input).
         self._dispatch_output_generation: Dict[str, int] = {}
+        # Per-terminal RAW chunk count at the same moment. It orders a send against a
+        # re-attach replay (``replay_viewport``), which asks whether the replay's chunk was
+        # counted after the send, and a chunk that changes no cell is still a chunk there.
+        self._dispatch_raw_generation: Dict[str, int] = {}
         # Per-terminal monotonic time of the last notify_input_sent, and of the
         # last native PROCESSING/WAITING report (note_native_activity). Only
         # event-inbox backends (herdr) use the pair: they feed no output
@@ -255,16 +262,19 @@ class StatusMonitor:
         self._last_stale_capture_check: Dict[str, Optional[float]] = {}
         # Inbox reconciliation alone polls too slowly to confirm within the TTL.
         self._stale_capture_handle: Dict[str, asyncio.TimerHandle] = {}
-        # Per-terminal monotonic timestamp of the last time _process_chunk actually
-        # appended a chunk (i.e. the buffer changed) — the STALE_PROCESSING_BUFFER_QUIET_S
+        # Per-terminal monotonic timestamp of the last output that counted as activity: with a
+        # pyte screen, the last chunk that changed a cell (or the first chunk ever); without
+        # one, the last chunk. A chunk that changes no cell, such as agy's idle mode block, is
+        # appended to the buffer but does not move it. The STALE_PROCESSING_BUFFER_QUIET_S
         # quiet gate reads this. Same None-vs-0.0 sentinel rule as above.
         self._buffer_changed_at: Dict[str, Optional[float]] = {}
         # Per-terminal (status, monotonic, generation) candidate from a
         # stale-PROCESSING capture, awaiting a second confirming read before being
         # honored (see _fresh_capture_pane_status). Cleared on confirm, on an
         # intervening PROCESSING/UNKNOWN read, on expiry past
-        # STALE_PROCESSING_CONFIRM_TTL_S, by a real chunk landing in
-        # _process_chunk, and by notify_input_sent — new input or new output means
+        # STALE_PROCESSING_CONFIRM_TTL_S, by a chunk that changes the screen landing in
+        # _process_chunk (any chunk, without a screen), and by notify_input_sent — new input
+        # or new output means
         # whatever the pane showed before no longer describes the terminal. The
         # third element is the generation sampled BEFORE the candidate's pane
         # read: every mutation of this map is rejected unless that generation is
@@ -279,20 +289,22 @@ class StatusMonitor:
             {}
         )
         # Per-terminal turn/output generation. Bumped under the lock by
-        # notify_input_sent (a new turn began) and by _process_chunk (real output
-        # arrived). A capture-pane verdict is only applied if the generation it was
+        # notify_input_sent (a new turn began) and by _process_chunk when the chunk is
+        # activity (it changed a cell, or there is no screen). A capture-pane verdict is only
+        # applied if the generation it was
         # sampled under is still current at apply time: checking _last_status alone
         # cannot see a new turn, because notify_input_sent deliberately leaves
         # _last_status == PROCESSING while arming the revert — a stale ready verdict
         # applied across that boundary would consume the arm and latch-block the new
         # turn's genuine PROCESSING.
         self._capture_generation: Dict[str, int] = {}
-        # Per-terminal OUTPUT-ONLY generation. Bumped under the lock by
-        # _process_chunk alone -- never by notify_input_sent -- so a strictly
-        # greater value than one sampled at a dispatch boundary means real output
-        # has landed since that boundary. This is what output_generation() exposes
-        # and what delivery confirmation gates on (PR #566). It is kept separate
-        # from _capture_generation on purpose: that counter must ALSO advance on
+        # Per-terminal RAW chunk count. Bumped under the lock by _process_chunk alone,
+        # for every chunk and never by notify_input_sent. It is the staleness token of a
+        # detection (a verdict read before a chunk landed is not applied after it), so it
+        # counts chunks that change no cell too. It is NOT what output_generation() exposes:
+        # that is the screen generation (``_screen_generation_locked``), which drops the
+        # chunks that changed nothing. On a raw provider the two are the same number. It is
+        # kept separate from _capture_generation on purpose: that counter must ALSO advance on
         # notify_input_sent (a new turn invalidates in-flight capture verdicts),
         # and a counter that moves on arm cannot distinguish "the worker produced
         # output" from "we sent keys again" -- a resubmit's own arm would satisfy
@@ -301,7 +313,7 @@ class StatusMonitor:
         # either: it advances on CLEAR, never on output, so it cannot say whether
         # anything arrived after the boundary.
         self._output_generation: Dict[str, int] = {}
-        # Per-terminal OUTPUT generation at which ``_last_status`` was last EARNED:
+        # Per-terminal SCREEN generation at which ``_last_status`` was last EARNED:
         # stamped under the lock whenever a detected status is applied (a change)
         # or genuine PROCESSING evidence is re-observed. A status VALUE cannot
         # say when it was earned; this says which output it was computed from.
@@ -309,7 +321,7 @@ class StatusMonitor:
         # generation sampled at the dispatch boundary: only a status whose OWN
         # stamp is newer than the dispatch is evidence for that dispatch. A
         # sticky pre-dispatch COMPLETED keeps its old stamp no matter how many
-        # unrelated frames bump ``_output_generation`` afterwards.
+        # unrelated frames bump the screen generation afterwards.
         self._status_generation: Dict[str, int] = {}
         # Per-terminal count of the chunks since the last one that changed the screen's text
         # (zero when the latest chunk changed it, and always zero without a screen). A status
@@ -438,9 +450,9 @@ class StatusMonitor:
                 return
             if current == dispatched and credited:
                 return  # the turn had already shown work before the replay
-            boundary = self._dispatch_output_generation.get(terminal_id, 0)
-            if boundary >= replay_generation:
+            if self._dispatch_raw_generation.get(terminal_id, 0) >= replay_generation:
                 return  # the input was sent after the replay landed
+            boundary = self._dispatch_output_generation.get(terminal_id, 0)
             # A status latched from the replay was stamped with the replay's
             # generation, past the boundary the send sampled: status_observation
             # would then offer it as this input's result (send --wait, inbox
@@ -448,8 +460,9 @@ class StatusMonitor:
             if self._status_generation.get(terminal_id, 0) > boundary:
                 self._status_generation[terminal_id] = boundary
             self._dispatch_generation[terminal_id] = self._capture_generation.get(terminal_id, 0)
-            ceiling = self._output_generation.get(terminal_id, 0)
+            ceiling = self._screen_generation_locked(terminal_id)
             self._dispatch_output_generation[terminal_id] = ceiling
+            self._dispatch_raw_generation[terminal_id] = self._output_generation.get(terminal_id, 0)
             self._allow_processing_revert[terminal_id] = True
             # Detection of the replay may still be pending (debounced while the
             # terminal was bursting, or at quiescence): pin what it stamps too.
@@ -478,9 +491,17 @@ class StatusMonitor:
     def _screen_generation_locked(self, terminal_id: str) -> int:
         """Output generation of the last chunk that changed the screen's text (#1484).
 
-        Caller holds ``self._lock``. The output generation counts every chunk; this drops
-        the chunks since the last one that changed a cell. It is what a status is stamped
-        with, when a replay pin ends, and whether the screen has changed since a dispatch.
+        Caller holds ``self._lock``. ``_output_generation`` counts every chunk; this drops
+        the chunks since the last one that changed a cell. It is the ONE generation behind
+        ``output_generation()`` (what ``GET /terminals/{id}`` reports and what a send samples as
+        its dispatch boundary), ``_dispatch_output_generation`` and every status stamp, so the
+        three numbers a waiter compares are always in the same units. For a provider read from
+        raw output it is ``_output_generation`` itself.
+
+        It never goes down while the terminal is known: ``_output_generation`` and
+        ``_unchanged_chunk_run`` are only ever dropped together (``clear_terminal``, a
+        ``reset_buffer`` that does not keep the turn), and a chunk either leaves this value
+        alone (one more of each) or raises it (the run resets to zero).
         """
         return max(
             0,
@@ -532,7 +553,8 @@ class StatusMonitor:
     def _process_chunk(self, terminal_id: str, chunk: str) -> int:
         """Append chunk to the rolling buffer and (re)detect status.
 
-        Returns the output generation this chunk was counted as.
+        Returns the RAW output generation this chunk was counted as (every chunk counts, see
+        ``_output_generation``). ``replay_viewport`` uses it to order the chunk against a send.
 
         Two detection paths share one latch/publish backend (_apply_detection):
         - RAW (default, every provider): regex over the rolling state buffer
@@ -1359,16 +1381,28 @@ class StatusMonitor:
                 pass  # loop already closed during shutdown — the timer is moot
 
     def output_generation(self, terminal_id: str) -> int:
-        """Return the terminal's current OUTPUT generation.
+        """Return the terminal's current OUTPUT generation: the screen generation.
 
         Advances in exactly one place: ``_process_chunk``, when a chunk of output
-        from the terminal lands. It does NOT advance in ``notify_input_sent``, so
-        a value strictly greater than one sampled at a dispatch boundary means the
-        terminal emitted output after that boundary; in particular a redelivery's
-        own arm cannot make it read that way.
+        from the terminal lands AND it changes the screen (every chunk, for a provider
+        read from raw output). A chunk that changes no cell, such as agy's idle block of
+        terminal-mode sequences, leaves it alone. It does NOT advance in
+        ``notify_input_sent``, so a value strictly greater than one sampled at a dispatch
+        boundary means the terminal changed what is on screen after that boundary; in
+        particular a redelivery's own arm cannot make it read that way.
+
+        This is the one counter of the three numbers a waiter compares: the dispatch
+        boundary a send samples (``terminal_service.dispatch_input``), the stamp a status
+        was earned at (``status_observation``) and this value. They are all counted in
+        the same units, and the value never goes down while the server knows the
+        terminal, which is why a value below a sampled boundary can only mean that the
+        server restarted. A counter that counted chunks the stamp does not (an idle block
+        moves a raw count and no stamp) would let a send that never reached the pane look
+        like output after it, once a waiter's grace ran out (#1486 review).
 
         What that does and does not prove: it proves the FIFO reader delivered a
-        chunk after the sample, not that the chunk belongs to the dispatched task.
+        chunk that changed the screen after the sample, not that the chunk belongs to
+        the dispatched task.
         A late startup frame (spinner redraw, MCP startup line) landing after the
         sample but before the pasted keys reach the pane counts too. That is the
         same approximation the rolling-buffer status detection already makes --
@@ -1401,7 +1435,7 @@ class StatusMonitor:
         them.
         """
         with self._lock:
-            return self._output_generation.get(terminal_id, 0)
+            return self._screen_generation_locked(terminal_id)
 
     def cached_status(self, terminal_id: str) -> Optional[TerminalStatus]:
         """The last status applied to this terminal, or ``None`` if none ever was.
@@ -1579,9 +1613,10 @@ class StatusMonitor:
             # Where this turn begins; a PROCESSING stamp has to get past it to count
             # as this turn's observation (see _processing_observed_this_turn_locked).
             self._dispatch_generation[terminal_id] = self._capture_generation[terminal_id]
-            self._dispatch_output_generation[terminal_id] = self._output_generation.get(
-                terminal_id, 0
+            self._dispatch_output_generation[terminal_id] = self._screen_generation_locked(
+                terminal_id
             )
+            self._dispatch_raw_generation[terminal_id] = self._output_generation.get(terminal_id, 0)
             self._input_sent_at[terminal_id] = time.monotonic()
             self._dispatch_latch.discard(terminal_id)
             # ``_idle_from_completed`` is deliberately NOT cleared here. The marker
@@ -1692,6 +1727,7 @@ class StatusMonitor:
             self._midburst_probe_at.pop(terminal_id, None)
             self._dispatch_generation.pop(terminal_id, None)
             self._dispatch_output_generation.pop(terminal_id, None)
+            self._dispatch_raw_generation.pop(terminal_id, None)
             self._input_sent_at.pop(terminal_id, None)
             self._native_activity_at.pop(terminal_id, None)
             self._screens.pop(terminal_id, None)
@@ -1741,6 +1777,7 @@ class StatusMonitor:
                 self._allow_processing_revert.pop(terminal_id, None)
                 self._dispatch_generation.pop(terminal_id, None)
                 self._dispatch_output_generation.pop(terminal_id, None)
+                self._dispatch_raw_generation.pop(terminal_id, None)
                 self._input_sent_at.pop(terminal_id, None)
                 self._native_activity_at.pop(terminal_id, None)
             # Drop the rendered screen too so the relaunched CLI mode is

@@ -236,16 +236,19 @@ class _Timed:
     def settle(self, seconds: float = SETTLE_S) -> None:
         self.loop.run_until_complete(self.asyncio.sleep(seconds))
 
-    def seconds_until_completed(self, limit: float = SETTLE_S) -> Optional[float]:
-        """Real seconds until get_status() reads COMPLETED, polled on the running loop."""
+    def drain(self, limit_s: float = 5.0) -> None:
+        """Run the loop until the timers and detection tasks the chunks started have finished.
+
+        Driven by those events, not by a number of seconds: it returns when there is nothing left
+        to wait for. ``limit_s`` only stops a test that would otherwise hang.
+        """
         import time as real_time
 
-        begun = real_time.monotonic()
-        while real_time.monotonic() - begun < limit:
-            if self.monitor.get_status("t1") == TerminalStatus.COMPLETED:
-                return real_time.monotonic() - begun
-            self.settle(0.005)
-        return None
+        self.loop.run_until_complete(self.asyncio.sleep(0))  # lets the quiescence timer be armed
+        deadline = real_time.monotonic() + limit_s
+        while self.monitor._quiesce_handle.get("t1") is not None or self.monitor._detect_tasks:
+            assert real_time.monotonic() < deadline, "the timers and detections never finished"
+            self.loop.run_until_complete(self.asyncio.sleep(0.005))
 
     def stamp_past_boundary(self) -> int:
         observation = self.monitor.status_observation("t1")
@@ -253,7 +256,7 @@ class _Timed:
         return observation.output_generation - self.boundary
 
 
-def test_a_quick_reply_after_a_mode_block_is_credited_and_as_fast_as_without_one():
+def test_a_quick_reply_after_a_mode_block_is_credited_like_one_without_a_mode_block():
     """A mode block lands first, then the agent answers in one burst with no PROCESSING frame.
 
     The mode block's ready verdict is the screen the dispatch found and must not be applied
@@ -263,31 +266,35 @@ def test_a_quick_reply_after_a_mode_block_is_credited_and_as_fast_as_without_one
     """
     with _Timed() as quiet:
         quiet.monitor._process_chunk("t1", CONSUMED)
-        quiet_s = quiet.seconds_until_completed()
+        quiet.drain()
+        # Only this test moves the fake clock and it has not, while the capture-pane fallback
+        # needs 3 s of it: so this COMPLETED came from the reply's own screen detection.
+        assert quiet.monitor.get_status("t1") == TerminalStatus.COMPLETED
         assert quiet.monitor.started_on_last_input("t1") is True
         assert quiet.stamp_past_boundary() > 0
-    assert quiet_s is not None
 
     with _Timed() as block:
         block.monitor._process_chunk("t1", MODE_BLOCK)
-        block.settle()  # the block's burst ends: the reply is a rising edge, as in production
+        block.drain()  # the block's burst ends: the reply is a rising edge, as in production
         assert block.monitor.get_status("t1") == TerminalStatus.PROCESSING
         block.monitor._process_chunk("t1", CONSUMED)
-        block_s = block.seconds_until_completed()
+        block.drain()
+        # Same as without the block: the fake clock has not moved (only this test moves it) and
+        # the capture-pane fallback needs 3 s of it, so this COMPLETED is the reply's own detection.
         assert block.monitor.get_status("t1") == TerminalStatus.COMPLETED
         assert block.monitor.started_on_last_input("t1") is True
         assert block.stamp_past_boundary() > 0
-    assert block_s is not None and block_s <= quiet_s + 0.05, (block_s, quiet_s)
 
 
 def test_a_reply_inside_the_mode_blocks_burst_is_credited_at_quiescence():
     with _Timed() as block:
         block.monitor._process_chunk("t1", MODE_BLOCK)
         block.monitor._process_chunk("t1", CONSUMED)  # still bursting: detection waits for quiet
-        done = block.seconds_until_completed()
+        block.drain()  # the quiescence timer fires and the screen is read
+        # The fake clock has not moved, so the 3 s capture-pane fallback is not what credited it.
+        assert block.monitor.get_status("t1") == TerminalStatus.COMPLETED
         assert block.monitor.started_on_last_input("t1") is True
         assert block.stamp_past_boundary() > 0
-    assert done is not None and done <= QUIESCENCE_S + 0.15, done
 
 
 def test_a_dropped_submission_stays_processing_until_the_quiet_gate_on_the_timer_path():

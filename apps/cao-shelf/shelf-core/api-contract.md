@@ -151,9 +151,10 @@ test suites in one change.
   `status_generation` is CAO's (`-` when CAO reports none). `<hash>` is the first 32 hex characters
   of the SHA-256 of the whole output CAO returned, not of the 20-line `tail`. CAO keeps
   `status_generation` when a waiting terminal reaches another waiting prompt, so the hash is what
-  tells those prompts apart. `output_generation` is not in the token, because CAO bumps it on a
-  repaint of the same frame too. The cached tail is used only while both `status_generation` and
-  `output_generation` are unchanged.
+  tells those prompts apart. `output_generation` is not in the token, because CAO still bumps it on a
+  repaint it cannot compare: a chunk that touches more rows than its comparison budget (a scroll, or
+  a full repaint of a full screen) counts as a change even when the text is the same. The cached tail
+  is used only while both `status_generation` and `output_generation` are unchanged.
 * `POST /api/terminals/{id}/answer` requires that `prompt_token`. One answer per terminal runs at a
   time. It re-reads the terminal and answers `409 not_waiting` (`detail.status`) if it is no longer
   `waiting_user_answer`. It then reads the whole output again, uncached, and answers
