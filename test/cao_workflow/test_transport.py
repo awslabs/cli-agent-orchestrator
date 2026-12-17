@@ -80,6 +80,42 @@ def test_user_wait_budget_and_result_reach_script(monkeypatch, surface, timeout,
     assert handle.replayed is replayed
 
 
+@pytest.mark.parametrize("surface", ["step", "run_step"])
+def test_waiting_budget_rule_keys_on_the_flag_being_true(monkeypatch, surface):
+    """Round-2 review, mutation M6: the budget rule must key on the flag's VALUE,
+    not its presence. ``timeout_excludes_waiting=False`` is a waiting-unaware
+    call — the server applies the plain ``timeout`` — so the socket budget is the
+    plain ``base + slack`` even when a ``max_waiting`` rides along in ``**opts``,
+    and the handle's ``waited_seconds`` stays ``None``."""
+    for key, value in {
+        "CAO_WORKFLOW_RUN_ID": "run-1",
+        "CAO_WORKFLOW_GENERATION": "1",
+        "CAO_API_BASE_URL": "http://localhost:9889",
+    }.items():
+        monkeypatch.setenv(key, value)
+    captured = {}
+
+    def fake_urlopen(request, timeout=None):
+        captured["timeout"] = timeout
+        captured["body"] = json.loads(request.data)
+        return _FakeCM(
+            200,
+            json.dumps(
+                dict(terminal_id="t1", last_message="done", status="completed", replayed=False)
+            ).encode(),
+        )
+
+    monkeypatch.setattr("cao_workflow._transport.urlopen", fake_urlopen)
+    options = dict(timeout=100.0, timeout_excludes_waiting=False, max_waiting=400.0)
+    if surface == "step":
+        options["recovery"] = "idempotent"
+    handle = getattr(cao_workflow, surface)("codex", "developer", "task", **options)
+
+    assert captured["timeout"] == 100.0 + _TRANSPORT_SLACK
+    assert captured["body"]["timeout_excludes_waiting"] is False
+    assert handle.waited_seconds is None
+
+
 def test_socket_timeout_includes_transport_slack(monkeypatch):
     captured_kwargs = {}
 

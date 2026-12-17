@@ -70,9 +70,11 @@ depth, not the argument.
 # that would let one side stop recognising the other's output.
 _V2_PREFIX = "v2:"
 
-# Joins the ten components. Inherited from the three-field scheme it replaces, so the v1 -> v2
-# transition is a change of INPUTS only (TD-1) — exactly what the scheme prefix is designed to
-# express. See ``compute``'s docstring for the one framing limit this separator carries.
+# Joins the components — ten under the default policy, twelve once the opt-in waiting
+# policy (``timeout_excludes_waiting``) appends its two. Inherited from the three-field
+# scheme it replaces, so the v1 -> v2 transition is a change of INPUTS only (TD-1) —
+# exactly what the scheme prefix is designed to express. See ``compute``'s docstring
+# for the one framing limit this separator carries.
 _COMPONENT_SEP = "\x00"
 
 # Joins the members of ``allowed_tools`` INSIDE component 6. Distinct from
