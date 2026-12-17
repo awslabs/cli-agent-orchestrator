@@ -12,6 +12,7 @@ from hypothesis import strategies as st
 
 from scripts import ci_changed_paths
 from scripts.ci_changed_paths import (
+    EXCLUDE_EXCEPTIONS,
     EXCLUDE_FILTERS,
     FILTERS,
     changed_revisions,
@@ -463,6 +464,7 @@ def test_ci_or_detector_change_selects_every_job(
     [
         ["README.md"],
         ["docs/guide/setup.md", "docs/assets/flow.png"],
+        ["docs/assets/flow.mmd", "docs/assets/demo.mp4", "docs/assets/demo.webm"],
         ["src/cli_agent_orchestrator/skills/cao-contributing/SKILL.md"],
         ["web/src/components/TerminalView.tsx", "web/package-lock.json"],
         ["tui/src/main.rs", "tui/Cargo.toml"],
@@ -491,6 +493,12 @@ def test_python_filter_skips_changes_no_python_code_executes(paths: list[str]):
         # time, never skip the 3.11 leg.
         ["a-new-top-level-dir/config.yaml"],
         ["docs/guide/setup.md", "src/cli_agent_orchestrator/constants.py"],
+        # The workflow examples are Python, even under docs/.
+        ["docs/examples/loop_example.py"],
+        # Unit tests ast.parse and exec the Python blocks in these.
+        ["skills/cao-workflow/SKILL.md"],
+        ["src/cli_agent_orchestrator/skills/cao-workflow/SKILL.md"],
+        ["docs/workflows.md"],
     ],
 )
 def test_python_filter_selects_any_other_change(paths: list[str]):
@@ -522,6 +530,21 @@ def test_a_docs_only_pull_request_emits_python_false(
     assert "python=false\n" in output.read_text()
 
 
+def test_every_markdown_file_whose_python_the_unit_suite_parses_keeps_the_3_11_leg():
+    from test.services.test_script_lint import _FANOUT_EXAMPLES
+    from test.test_authoring_sequence_is_documented import REPO, SKILL_COPIES
+
+    parsed = {relpath for relpath, _ in _FANOUT_EXAMPLES}
+    parsed |= {str(path.relative_to(REPO)) for path in SKILL_COPIES}
+    assert parsed
+    for relpath in sorted(parsed):
+        assert matching_filters([relpath])["python"] is True, relpath
+
+
+def test_exclude_exceptions_only_name_exclude_filters():
+    assert set(EXCLUDE_EXCEPTIONS) <= set(EXCLUDE_FILTERS)
+
+
 def test_exclude_patterns_do_not_use_double_star_slash():
-    for patterns in EXCLUDE_FILTERS.values():
+    for patterns in [*EXCLUDE_FILTERS.values(), *EXCLUDE_EXCEPTIONS.values()]:
         assert all("**/" not in pattern for pattern in patterns)

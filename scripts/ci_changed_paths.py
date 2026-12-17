@@ -86,20 +86,36 @@ for name in FILTERS:
 # selects the job, so a forgotten entry costs CI time and never skips work.
 EXCLUDE_FILTERS = {
     # `python`: a change that can make the unit suite differ between Python
-    # versions. Files that no Python code executes only need the suite once, so
-    # PRs changing only these run Unit Tests on 3.12 alone (#1726). They must
-    # still run it once: many unit tests read docs, skills and workflows.
+    # versions. The unit suite reads these files but does not parse or run them
+    # as Python, so PRs changing only these run Unit Tests on 3.12 alone (#1726).
+    # They must still run it once: many unit tests read docs, skills and
+    # workflows. Python files under docs/ (docs/examples/*.py) are not excluded.
     "python": (
         "*.md",
-        "docs/*",
-        "web/*",
-        "tui/*",
-        "cao_mcp_apps/*",
-        "changelog.d/*",
         "*.png",
         "*.gif",
         "*.jpg",
         "*.svg",
+        "*.mmd",
+        "*.mp4",
+        "*.webm",
+        "web/*",
+        "tui/*",
+        "cao_mcp_apps/*",
+        "changelog.d/*",
+    ),
+}
+
+# Paths an exclude pattern above matches but that still select the filter.
+# Unit tests ast.parse and exec the ```python blocks in these Markdown files
+# (test/services/test_script_lint.py, test/test_authoring_sequence_is_documented.py),
+# and the grammar is the running interpreter's, so 3.12-only syntax in them
+# fails only on 3.11.
+EXCLUDE_EXCEPTIONS = {
+    "python": (
+        "skills/cao-workflow/*",
+        "src/cli_agent_orchestrator/skills/cao-workflow/*",
+        "docs/workflows.md",
     ),
 }
 
@@ -120,8 +136,11 @@ def matching_filters(paths: list[str]) -> dict[str, bool]:
         for name, patterns in FILTERS.items()
     }
     for name, patterns in EXCLUDE_FILTERS.items():
+        exceptions = EXCLUDE_EXCEPTIONS.get(name, ())
         results[name] = any(
-            not any(fnmatch.fnmatchcase(path, pattern) for pattern in patterns) for path in paths
+            any(fnmatch.fnmatchcase(path, pattern) for pattern in exceptions)
+            or not any(fnmatch.fnmatchcase(path, pattern) for pattern in patterns)
+            for path in paths
         )
     return results
 

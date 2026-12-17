@@ -5,6 +5,7 @@ import hashlib
 import importlib.util
 import json
 import os
+import re
 import shutil
 import subprocess
 import tarfile
@@ -389,7 +390,11 @@ def test_real_trivy_keeps_dev_only_packages_in_published_inventory(repository, t
 def test_real_inventory_regression_has_a_required_scanner_in_ci():
     ci = yaml.safe_load((ROOT / ".github" / "workflows" / "ci.yml").read_text())
     job = ci["jobs"]["test"]
-    assert "3.12" in job["strategy"]["matrix"]["python-version"]
+    # The matrix is a fromJSON(... && '[...]' || '[...]') expression (#1726):
+    # every branch must hold 3.12, the leg that runs the Trivy regression.
+    branches = re.findall(r"'(\[[^']*\])'", job["strategy"]["matrix"]["python-version"])
+    assert len(branches) == 2
+    assert all("3.12" in json.loads(branch) for branch in branches)
     setup = next(
         step for step in job["steps"] if step.get("uses", "") == "./.github/actions/install-trivy"
     )
