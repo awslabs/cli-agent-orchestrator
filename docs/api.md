@@ -321,6 +321,48 @@ See [Skills](skills.md) for discovery, installation, and catalog behavior.
   server setting, 32KB by default, see [Configuration](configuration.md)),
   not unbounded scrollback. Long sessions are truncated to the tail; use the
   on-disk terminal log for complete history.
+- `GET /terminals/{terminal_id}/answer-options` lists the quick replies CAO can
+  send for the prompt a terminal is waiting on. It takes a read, write or admin
+  scope. Unless the terminal's status is `waiting_user_answer` it returns
+  `{"answers": []}`. Otherwise it returns `answers`, a `prompt_digest` (a hash of
+  the provider, the terminal's output generation and the last lines of its
+  output) and a `server_run_id` (new on every server start). `answers` is `["o"]`
+  for a Hermes once-approval prompt, `["y", "n"]` for Codex's approval modal
+  (plus `"p"` when the modal offers "don't ask again"), and `[]` for every other
+  provider and prompt, including Hermes numbered prompts and Claude Code menus.
+  An unknown terminal is a `404`; a malformed id is a `422`.
+- `POST /terminals/{terminal_id}/answer` answers that prompt. It takes a write or
+  admin scope, the same as `POST /terminals/{terminal_id}/input`. The JSON body
+  holds exactly one of `answer` (a string, not blank, at most 4000 characters) or
+  `key` (`Enter`, `Escape`, `Up` or `Down`), plus `status_generation` (the
+  terminal's `status_generation` from `GET /terminals/{terminal_id}`),
+  `prompt_digest` and `server_run_id` (both from `answer-options`). A request
+  without `prompt_digest` or `server_run_id` is refused with `409`. A `key` is
+  sent as a special key whatever the provider. An `answer` is accepted only for
+  `hermes` and `codex` terminals, and only when it is one of the offered
+  `answers`; Codex receives it as a key (`y` as `y`, `p` as `p`, `n` as
+  `Escape`) and Hermes as pasted text. A `200` returns
+  `{"success": true, "terminal_id": ..., "message": ...}`, with the message
+  `Prompt key delivered.` or `Prompt answer delivered.`.
+  - `400`: both or neither of `answer` and `key`, a blank or over-long `answer`,
+    or a `key` outside the four.
+  - `404`: no such terminal.
+  - `409`: the terminal is not in `waiting_user_answer`; `status_generation` is not
+    the terminal's current one, the digest or `server_run_id` does not match
+    (a changed prompt or a server restart: `The visible prompt has changed`); the
+    prompt was already answered (`This prompt has already been answered`); or
+    input to the terminal is blocked.
+  - `422`: FastAPI's validation error for a malformed id or a body without
+    `status_generation`; or `detail.kind` is `unsupported_prompt_answer` (the
+    provider is not `hermes` or `codex`, or the `answer` is not an offered one) or
+    `hermes_numbered_answer_unavailable` (digits `1` to `4` at a Hermes numbered
+    prompt, with a `message`; use the arrow keys and Enter, or the live terminal).
+  - `500`: the key or text could not be sent; fetch `answer-options` again
+    before retrying.
+  - A prompt can be answered once. A delivered (or possibly delivered) `answer`,
+    `Enter` or `Escape` spends its `status_generation`, so a repeat is a `409`;
+    `Up` and `Down` do not. Fetch `answer-options` again after any `409` before
+    retrying.
 - Terminal creation accepts `use_worktree` (bool, default `false`, issue #100
   Phase 1): provisions an isolated `git worktree` on its own branch instead of
   sharing `working_directory` as given, requiring the resolved directory to be
