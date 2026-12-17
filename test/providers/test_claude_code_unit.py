@@ -1683,9 +1683,9 @@ class TestClaudeCodeProviderMisc:
 
     @patch("cli_agent_orchestrator.providers.claude_code.agent_profiles.load_agent_profile")
     def test_build_command_mcp_adds_nothing_for_a_default_cao(self, mock_load, monkeypatch):
-        """A default CAO (none of the three address vars set) writes exactly the
-        same MCP config as before this fix."""
-        for key in ("CAO_API_HOST", "CAO_API_PORT", "CAO_HOME_DIR"):
+        """A default CAO (none of the three address vars set, auth off) writes
+        exactly the same MCP config as before this fix."""
+        for key in ("CAO_API_HOST", "CAO_API_PORT", "CAO_HOME_DIR", "CAO_AUTH_LOCAL_TOKEN"):
             monkeypatch.delenv(key, raising=False)
         mock_profile = MagicMock()
         mock_profile.model = None
