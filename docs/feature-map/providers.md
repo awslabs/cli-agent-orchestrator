@@ -163,9 +163,29 @@ Unit tests replay captured screens in `test/providers/fixtures/*_output.txt`.
   (`services/inbox_service.py:370-384`; [claude-code.md](../claude-code.md#eager-inbox-delivery)).
 - **A slow start that "times out" may still be running.** CAO answers the bypass and
   folder-trust dialogs and declines the Bedrock model-upgrade nudge
-  (`providers/claude_code.py:947-965`). A dialog it doesn't know waits out
+  (`providers/claude_code.py:1207-1230`). A dialog it doesn't know waits out
   `provider_init_timeout` (60 s). A supervisor already working when the wait ends can
   still count as started ([claude-code.md](../claude-code.md#how-cao-knows-claude-code-has-started)).
+- **A Claude Code launch can add one key to your own `~/.claude/settings.json`.** CAO adds
+  `skipDangerousModePermissionPrompt: true` only when the launch carries
+  `--dangerously-skip-permissions`, the key is missing, and the file is absent or a JSON
+  object it can read and write. Every launch carries the flag except a profile with a
+  `permissionMode` and a root launch whose tools include `*`; a root launch with restricted
+  tools still carries it. CAO never writes over an existing value, `false` included, and
+  returns without a warning when the key is there. A file with a syntax error, a
+  non-object or no read permission is left as it is with one warning, and so is a
+  read-only file (no write bit in its mode, root included, or not writable by the user
+  running CAO) whose key is missing. The file can still end up with `true` that CAO did not write:
+  for a `false`
+  (flag launch) or a missing key under `--permission-mode bypassPermissions`, Claude Code
+  shows its bypass dialog, CAO answers it at startup
+  (`providers/claude_code.py:933-1205`; [claude-code.md](../claude-code.md#permission-bypass)),
+  and Claude Code records `true` itself. For an unusable file Claude Code shows its own
+  "Settings Error" dialog, which CAO does not answer: that terminal waits until a person
+  does. CAO answers the bypass dialog only when the launch asked for bypass mode and the
+  dialog is on the visible screen, not merely in the history. If its words are on the
+  screen in a shape CAO doesn't recognise on two checks in a row, it logs one warning, types nothing, and the
+  launch waits for a person or `provider_init_timeout`.
 
 ## codex
 

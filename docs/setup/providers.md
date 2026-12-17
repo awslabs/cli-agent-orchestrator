@@ -237,7 +237,7 @@ Get the user's OK for any reviewed copy, backups and install before making those
 
 Stop and ask if the source or copy is unconfirmed.
 Follow the [shared path-kind rule](snippets.md#back-up-settingsjson). In a new private folder the user chooses, back up each target or record its absence, including the Kiro agent file when applicable.
-For Claude Code, capture only the key's prior state with [the settings procedure](#claude-settings-undo) before launch.
+For Claude Code, capture only the key's prior state with [the settings procedure](#claude-settings-undo) before a launch that uses `--dangerously-skip-permissions` or `--permission-mode bypassPermissions`.
 
 If using Kiro, **before the backup block**, check whether `CAO_AGENTS_DIR` or `KIRO_HOME`
 is set. The backup, hash and undo below use `~/.kiro/agents`; if either name appears,
@@ -495,18 +495,31 @@ PY
    This also applies to Kiro when called from install step 12; the same undo
    restores or removes the agent-store and agent-context profile files.
 3. If Claude Code was launched, use [the key-only undo](#claude-settings-undo),
-   not a copy of the entire settings file. Another CAO Claude launch sets the
-   key again.
+   not a copy of the entire settings file. Another CAO Claude launch with
+   `--dangerously-skip-permissions` sets the key again.
 
 These are **the user's** steps: logging out of the provider (its section names the command),
 and uninstalling the CLI.
 
 ### Claude settings undo
 
-Before the first Claude launch, with the user's OK, capture only the prior state of
-`skipDangerousModePermissionPrompt` into a private file. The record never prints values.
-An invalid JSON file is not safe for a key-only undo: stop and ask the user before
-launch, because CAO would replace its contents. Do not overwrite an earlier record.
+CAO adds `skipDangerousModePermissionPrompt: true` to `~/.claude/settings.json` only
+for a launch that starts Claude Code with `--dangerously-skip-permissions`, and only when
+the key is missing. Every launch carries the flag except two: a profile with a
+`permissionMode`, and a root launch whose tools include `*`. A root launch with restricted
+tools still carries it. CAO leaves an existing value alone, `false` included, and it
+never writes a file it can't read, parse or use as a JSON object, or a read-only file
+(no write bit in its mode, root included, or not writable by the user running CAO).
+The file can still end with `true` that CAO did not write: for a `false` (flag launch), or
+a missing key under `--permission-mode bypassPermissions`, Claude Code shows its bypass
+dialog, CAO's startup handler accepts it, and Claude Code then writes `true` itself.
+
+Before the first Claude launch that uses the flag or `--permission-mode bypassPermissions`, with the user's OK, capture only the
+prior state of `skipDangerousModePermissionPrompt` into a private file. The record never
+prints values. A file that isn't valid JSON, or isn't a JSON object, makes the capture
+stop: tell the user, and note that CAO leaves such a file as it is, so there is nothing
+to undo, and that Claude Code shows its own "Settings Error" dialog at launch (CAO does
+not answer it) until the file is fixed. Do not overwrite an earlier record.
 If `~/.claude` does not exist, complete the provider's first run (step 3) before
 capturing the key state; if it is still missing, stop and ask rather than creating
 the directory just for the record.
@@ -537,7 +550,7 @@ only that key. If another writer changed the key, stop and ask; other keys may
 have changed and are preserved. If the file was originally absent and the
 resulting object is empty, remove the file with the user's OK; otherwise keep
 its mode and any other keys. The private record is deleted only after success.
-A later CAO Claude launch sets the key again. If the user elects to keep the
+A later CAO Claude launch with `--dangerously-skip-permissions` sets the key again. If the user elects to keep the
 current key, delete the record with their OK instead using
 `python3 -c 'from pathlib import Path; Path.home().joinpath(".claude/settings.json.before-cao-setup").unlink(missing_ok=True)'`.
 
@@ -653,8 +666,10 @@ stuck: compare `claude --version` with the Claude Code page's troubleshooting. C
 own `SendMessage` and similar built-ins are removed from every restricted agent, so an answer
 never goes nowhere (Claude Code page, "Tool Restrictions").
 
-**7. Undo.** `cao install` writes no Claude Code file, but launching writes
-`~/.claude/settings.json`. Restore it as in step 7 above; logging out
+**7. Undo.** `cao install` writes no Claude Code file, but a launch with
+`--dangerously-skip-permissions` can add a key to `~/.claude/settings.json`, and a launch
+that asks for bypass mode can make Claude Code write it when its dialog is accepted. Restore it
+as in step 7 above; logging out
 (`claude auth logout`) is the user's.
 
 ## Codex (`codex`)

@@ -8,6 +8,7 @@ import stat
 import threading
 import time
 from pathlib import Path
+from test.providers.claude_bypass_dialog import ASKS_FOR_BYPASS, DIALOG, frames
 from unittest.mock import MagicMock, mock_open, patch
 
 import pyte
@@ -2459,14 +2460,10 @@ class TestClaudeCodeProviderStartupPrompts:
     async def test_handle_bypass_prompt_detected_and_accepted(self, mock_tmux):
         """Test that bypass permissions prompt is detected and auto-accepted."""
         # First poll: bypass prompt; second poll: welcome banner (after dismissal)
-        mock_tmux.get_history.side_effect = [
-            "WARNING: Claude Code running in Bypass Permissions mode\n"
-            "❯ 1. No, exit\n  2. Yes, I accept\n",
-            "Welcome to Claude Code v2.1.74",
-        ]
+        mock_tmux.get_history.side_effect = frames(DIALOG, "Welcome to Claude Code v2.1.74")
 
         provider = ClaudeCodeProvider("test123", "test-session", "window-0")
-        await provider._handle_startup_prompts(idle_gap=5.0)
+        await provider._handle_startup_prompts(idle_gap=5.0, command=ASKS_FOR_BYPASS)
 
         # Verify the menu receives real tmux key names, not pasted escape bytes.
         assert [call.args[2] for call in mock_tmux.send_special_key.call_args_list] == [
@@ -2481,14 +2478,14 @@ class TestClaudeCodeProviderStartupPrompts:
         # Poll 1: bypass prompt; Poll 2: trust prompt (after bypass dismissed);
         # Poll 3: banner, which is now what ends the loop — accepting trust only
         # continues it, since the model-upgrade nudge may render next.
-        mock_tmux.get_history.side_effect = [
-            "WARNING: Bypass Permissions mode\n❯ 1. No, exit\n  2. Yes, I accept\n",
+        mock_tmux.get_history.side_effect = frames(
+            DIALOG,
             "❯ 1. Yes, I trust this folder\n  2. No",
             "Welcome to Claude Code v2.1.235",
-        ]
+        )
 
         provider = ClaudeCodeProvider("test123", "test-session", "window-0")
-        await provider._handle_startup_prompts(idle_gap=5.0)
+        await provider._handle_startup_prompts(idle_gap=5.0, command=ASKS_FOR_BYPASS)
 
         # Bypass: Down + Enter. Trust (older layout): Enter.
         assert [call.args[2] for call in mock_tmux.send_special_key.call_args_list] == [
