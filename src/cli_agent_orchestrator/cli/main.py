@@ -56,7 +56,7 @@ _COMMANDS: tuple[tuple[str, str, str, str, bool], ...] = (
         "plugin",
         _PKG + "agent_plugin",
         "agent_plugin",
-        "Manage agent plugins (Agent Plugins 1.0.0).",
+        "Manage agent plugins (Agent Plugins 1.0.0 and 1.1.0).",
         True,
     ),
     ("profile", _PKG + "profile", "profile", "Manage agent profiles.", False),

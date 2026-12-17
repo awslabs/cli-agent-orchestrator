@@ -1,7 +1,8 @@
-"""Agent Plugins 1.0.0 support — the portable open specification.
+"""Agent Plugins 1.0.0 and 1.1.0 support — the portable open specification.
 
-This package implements CAO's **client side** of the `Agent Plugins 1.0.0
-<https://agent-plugins.org/specification>`_ specification: a thin
+This package implements CAO's **client side** of the `Agent Plugins
+<https://agent-plugins.org/specification>`_ specification (versions 1.0.0 and
+1.1.0; hooks, a 1.1.0 component type, are not supported): a thin
 resolve → validate → install → deliver pipeline over plugin directories that
 carry a ``plugin.json`` manifest, an optional ``skills/`` tree, and (Increment 2)
 an optional ``mcp.json``.
