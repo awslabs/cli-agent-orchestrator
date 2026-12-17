@@ -29,6 +29,8 @@
 **CLI Agent Orchestrator (CAO)** coordinates multiple AI coding CLIs so a
 supervisor can delegate work to specialist agents in parallel or sequence.
 
+Want to contribute? Start with the [contributor quick start](https://github.com/awslabs/cli-agent-orchestrator/blob/main/CONTRIBUTING.md#quick-start-for-new-contributors).
+
 📚 **[Documentation](https://awslabs.github.io/cli-agent-orchestrator/)** —
 guides, reference, and two interactive courses.
 
@@ -142,8 +144,8 @@ provider override while keeping the same sequence.
 - [Tool restrictions](docs/tool-restrictions.md): roles, allowlists, and
   provider enforcement.
 - [Updating CAO](docs/updating.md): update an installed uv tool.
-- [Remote CLI reference](docs/remote-cli.md): local Remote CAO registration
-  and read-only prerequisite checks.
+- [Remote CLI reference](docs/remote-cli.md): local registration, read-only checks,
+  and consent-gated `connect` (writes SSH config, pins a host key, runs SSM Run Command).
 - [Remote CAO](docs/remote.md): run CAO on one always-on EC2 box and reach it from your laptop.
 
 ### Examples
@@ -200,12 +202,18 @@ small to large:
 
 ### Contribute
 
+- [Contributor quick start](https://github.com/awslabs/cli-agent-orchestrator/blob/main/CONTRIBUTING.md#quick-start-for-new-contributors)
+- [Good first issues](https://github.com/awslabs/cli-agent-orchestrator/issues?q=is%3Aissue%20is%3Aopen%20label%3A%22good%20first%20issue%22)
+- [Discussions](https://github.com/awslabs/cli-agent-orchestrator/discussions)
+- [Issue chooser for bug reports and feature requests](https://github.com/awslabs/cli-agent-orchestrator/issues/new/choose)
 - [Codebase guide](CODEBASE.md): runtime surfaces, package ownership, and data
   flow.
 - [Development guide](DEVELOPMENT.md): local setup, testing, and verification.
 - [Release guide](docs/RELEASING.md): maintainer release process.
 
 ## Contributing
+
+Start with the [contributor quick start](https://github.com/awslabs/cli-agent-orchestrator/blob/main/CONTRIBUTING.md#quick-start-for-new-contributors).
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) and [DEVELOPMENT.md](DEVELOPMENT.md)
 before submitting changes. Documentation changes must also follow the
