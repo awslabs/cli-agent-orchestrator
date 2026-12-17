@@ -2099,6 +2099,17 @@ def test_pin_rekey_preserves_other_host_comment_and_crlf(box, tmp_path):
     assert not ensure_host_key(box, FakeRunner(), tmp_path)
 
 
+def test_pin_append_separates_unterminated_foreign_line(box, tmp_path):
+    ssh = tmp_path / ".ssh"
+    ssh.mkdir()
+    known = ssh / "cao_known_hosts"
+    known.write_bytes(b"other ssh-ed25519 b3RoZXI=")
+    assert ensure_host_key(box, FakeRunner(), tmp_path)
+    assert known.read_bytes() == (
+        b"other ssh-ed25519 b3RoZXI=\ncao-box-1 ssh-ed25519 c2FmZS1rZXk=\n"
+    )
+
+
 @pytest.mark.parametrize(
     ("arguments", "input_text", "expected_cleanup"),
     [
