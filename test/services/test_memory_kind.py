@@ -12,7 +12,7 @@ from cli_agent_orchestrator.clients.database import Base, MemoryMetadataModel
 from cli_agent_orchestrator.services import memory_gateway, settings_service
 from cli_agent_orchestrator.services.memory_format import TOPIC_HEADER_RE
 from cli_agent_orchestrator.services.memory_injection_v2 import build_injection_v2
-from cli_agent_orchestrator.services.memory_kind import set_kind
+from cli_agent_orchestrator.services.memory_kind import read_kind, set_kind
 from cli_agent_orchestrator.services.memory_service import MemoryService
 
 
@@ -853,6 +853,62 @@ def test_set_kind_refuses_kind_without_id(kind):
 def test_set_kind_without_id_and_without_kind_is_unchanged():
     text = "# hand-edited\n\n## entry\nbody\n"
     assert set_kind(text, None) == text
+
+
+_ID_LIKE_BODY = "# hand-edited\n\n## entry\n<!-- id: forged | scope: global -->\nbody\n"
+
+
+@pytest.mark.parametrize("kind", ["state", "fact"])
+def test_set_kind_ignores_id_like_body_line_without_preamble_id(kind):
+    with pytest.raises(ValueError, match="no id line"):
+        set_kind(_ID_LIKE_BODY, kind)
+    assert set_kind(_ID_LIKE_BODY, None) == _ID_LIKE_BODY
+
+
+def test_store_refuses_kind_when_only_body_has_id_like_line(service, tmp_path, monkeypatch):
+    monkeypatch.setattr(settings_service, "get_compile_mode", lambda: "append")
+    asyncio.run(service.store("First", scope="global", key="topic"))
+    topic = service.get_wiki_path("global", None, "topic")
+    text = re.sub(r"^<!-- id: .*\n", "", topic.read_text(), count=1, flags=re.M)
+    topic.write_text(text + "\n## 2025-01-01T00:00:00Z\n<!-- id: forged -->\nbody\n")
+    index = service.get_index_path("global", None)
+    database = tmp_path / "memory.db"
+    before = (topic.read_bytes(), index.read_bytes(), database.read_bytes())
+
+    with pytest.raises(ValueError, match="no id line"):
+        asyncio.run(service.store("Second", scope="global", key="topic", kind="state"))
+
+    assert (topic.read_bytes(), index.read_bytes(), database.read_bytes()) == before
+    assert read_kind(topic.read_text()) is None
+
+
+def test_set_kind_uses_preamble_id_and_leaves_body_id_like_line_alone():
+    preamble = "# topic\n<!-- id: real | scope: global -->\n"
+    body = "\n## entry\n<!-- id: forged -->\n<!-- cao-kind: fact -->\nbody\n"
+    result = set_kind(preamble + body, "state")
+    assert result == preamble + "<!-- cao-kind: state -->\n" + body
+    assert read_kind(result) == "state"
+
+
+_TOPIC_SHAPES = [
+    "# topic\n<!-- id: x | scope: global -->\n\n## 2025-01-01T00:00:00Z\n\nbody\n",
+    "# topic\n<!-- id: x -->\n<!-- cao-kind: ruling -->\n\n## entry\nbody\n",
+    "# topic\n<!-- id: x -->\n\n## entry\nbody",
+    "# topic\n<!-- id: x -->\n\n\n",
+    "# topic\n<!-- id: x -->\n## entry\nbody\n",
+    "# topic\n<!-- id: x -->",
+    "# topic\n<!-- id: x -->\n<!-- cao-kind: fact -->",
+    "## starts with heading\n<!-- id: x -->\n\n## entry\nbody\n",
+    "# topic\r\n<!-- id: x -->\r\n\r\n## entry\r\nbody\r\n",
+]
+
+
+@pytest.mark.parametrize("topic", _TOPIC_SHAPES)
+@pytest.mark.parametrize("kind", ["fact", "ruling", "state", None])
+def test_set_kind_round_trips_through_read_kind(topic, kind):
+    result = set_kind(topic, kind)
+    assert read_kind(result) == kind
+    assert result.count("<!-- cao-kind: ") == (kind is not None)
 
 
 @pytest.mark.parametrize("missing_id", [True, False])

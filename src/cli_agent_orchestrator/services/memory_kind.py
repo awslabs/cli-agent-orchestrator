@@ -12,24 +12,39 @@ def validate_kind(kind: str | None) -> str | None:
     return kind
 
 
-def read_kind(topic: str) -> str | None:
+def _preamble_id_index(topic: str) -> tuple[list[str], int | None]:
+    """Return the preamble lines and the index of the first id line in them.
+
+    The preamble is everything before the first ``\n## `` heading. ``read_kind`` and
+    ``set_kind`` both use this, so an id-like line in the body is never treated as the
+    topic's id line. The preamble's lines are a prefix of ``topic.splitlines()``.
+    """
     lines = topic.split("\n## ", 1)[0].splitlines()
     for index, line in enumerate(lines):
-        if line.startswith("<!-- id: ") and index + 1 < len(lines):
-            match = _KIND_LINE.fullmatch(lines[index + 1])
-            return match.group(1) if match else None
-    return None
+        if line.startswith("<!-- id: "):
+            return lines, index
+    return lines, None
+
+
+def read_kind(topic: str) -> str | None:
+    lines, index = _preamble_id_index(topic)
+    if index is None or index + 1 >= len(lines):
+        return None
+    match = _KIND_LINE.fullmatch(lines[index + 1])
+    return match.group(1) if match else None
 
 
 def set_kind(topic: str, kind: str | None) -> str:
+    _, index = _preamble_id_index(topic)
+    if index is None:
+        if kind is not None:
+            raise ValueError("cannot record kind: the topic has no id line")
+        return topic
     lines = topic.splitlines(keepends=True)
-    for index, line in enumerate(lines):
-        if line.startswith("<!-- id: "):
-            if index + 1 < len(lines) and _KIND_LINE.fullmatch(lines[index + 1].strip()):
-                del lines[index + 1]
-            if kind is not None:
-                lines.insert(index + 1, f"<!-- cao-kind: {kind} -->\n")
-            return "".join(lines)
+    if index + 1 < len(lines) and _KIND_LINE.fullmatch(lines[index + 1].strip()):
+        del lines[index + 1]
     if kind is not None:
-        raise ValueError("cannot record kind: the topic has no id line")
-    return topic
+        if not lines[index].endswith(("\n", "\r")):
+            lines[index] += "\n"
+        lines.insert(index + 1, f"<!-- cao-kind: {kind} -->\n")
+    return "".join(lines)
