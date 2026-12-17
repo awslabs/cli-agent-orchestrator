@@ -44,6 +44,7 @@ cao --version           # Show version
 | `cao terminal` | Terminal management |
 | `cao workflow` | Workflow management |
 | `cao workplace` | Set CAO up to work through a list (init). See [the backlog](https://github.com/awslabs/cli-agent-orchestrator/blob/main/docs/backlog.md#set-it-up-with-three-commands) |
+| `cao worktrees` | List and remove leftover CAO-managed git worktrees (`clean`, dry run by default, `--yes` to remove) |
 | `cao update` | Update CAO to the latest version |
 | `cao decisions` | Manage launch decisions (status, set, tier, off, enable, list, match, …) |
 | `cao act` | Check what a push or a pull request would make public, by your rules (check, rules) |

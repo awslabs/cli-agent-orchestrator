@@ -88,13 +88,6 @@ _COMMANDS: tuple[tuple[str, str, str, str, bool], ...] = (
         "Register, check and connect to experimental Remote CAO boxes.",
         False,
     ),
-    (
-        "worktrees",
-        _PKG + "worktrees",
-        "worktrees",
-        "List and remove leftover CAO-managed git worktrees.",
-        False,
-    ),
     ("schedule", _PKG + "schedule", "schedule", "Manage scheduled agent flows.", False),
     ("session", _PKG + "session", "session", "Manage CAO sessions.", False),
     ("setup", _PKG + "setup", "setup", "Browse agent-led setup guides.", False),
@@ -119,6 +112,13 @@ _COMMANDS: tuple[tuple[str, str, str, str, bool], ...] = (
     ("worker", _PKG + "worker", "worker", "Inspect and talk to workers in a CAO cluster.", False),
     ("workflow", _PKG + "workflow", "workflow", "Author and inspect CAO workflow specs.", False),
     ("workplace", _PKG + "workplace", "workplace", "Set CAO up to work through a list.", False),
+    (
+        "worktrees",
+        _PKG + "worktrees",
+        "worktrees",
+        "List and remove leftover CAO-managed git worktrees.",
+        False,
+    ),
 )
 _BY_NAME = {entry[0]: entry for entry in _COMMANDS}
 
