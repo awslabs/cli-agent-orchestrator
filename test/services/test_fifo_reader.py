@@ -594,6 +594,22 @@ class TestFrameNormalization:
     def test_normalize_keeps_a_trailing_bare_cr_row(self):
         assert _normalize_stream_text("done\r") == "done"
 
+    @pytest.mark.parametrize(
+        ("stream", "expected"),
+        [
+            # ESC 7/8 (DECSC/DECRC, crossterm SavePosition/RestorePosition)
+            ("sh-4.2$ \x1b7cmd\x1b8\r\nout", "sh-4.2$ cmd\nout"),
+            # ESC = / ESC > (keypad modes, readline and less)
+            ("\x1b=sh-4.2$ echo hi\x1b>\r\nhi", "sh-4.2$ echo hi\nhi"),
+            # ESC ( B (the sgr0 of tmux-256color, tput sgr0 in a PS1)
+            ("\x1b(Bsh-4.2$ \r\n", "sh-4.2$"),
+            # \x0f (SI, the sgr0 of TERM=screen); tab stays
+            ("sh-4.2$ \x0f\r\ndone\tnow\x00", "sh-4.2$\ndone\tnow"),
+        ],
+    )
+    def test_normalize_strips_non_csi_escapes_and_c0_controls(self, stream, expected):
+        assert _normalize_stream_text(stream) == expected
+
     def test_frame_rows_strips_escapes_rstrips_and_drops_trailing_blanks(self):
         assert _frame_rows("\x1b[32mrow one\x1b[0m\nrow two  \n\n \n") == ["row one", "row two"]
 
@@ -1247,16 +1263,14 @@ class TestPipeLivenessWatchdog:
         manager._fifo_screen_probe["term"] = lambda: screen["content"]
 
         manager._check_pipe_liveness("term")  # baseline: prompt/line0
-        # Burst interval: bytes arrive but the screen never saw the settled
-        # frame -> delivering, so no strike; the baseline must NOT move.
+        # burst: delivering, baseline must not move
         pane["content"] = "prompt\nline9"
         manager._last_data_at["term"] = time.monotonic()
         manager._check_pipe_liveness("term")
         assert rearm_calls == []
         assert manager._liveness["term"][2] == 0
         assert manager._liveness["term"][0] == "prompt\nline0"
-        # The pipe goes silent while the pane sits on the never-shown frame:
-        # strikes accumulate against the preserved baseline and re-arm.
+        # silent against the never-shown frame: strike, strike
         manager._check_pipe_liveness("term")
         manager._check_pipe_liveness("term")
 
@@ -1381,14 +1395,13 @@ class TestPipeLivenessWatchdog:
         assert manager._liveness["term"][2] == 0, "delivering resets strikes"
         assert manager._liveness["term"][0] == "sh-4.2$ make"
 
-        # idle: strikes against the preserved baseline, one re-arm
+        # idle
         manager._check_pipe_liveness("term")
         assert manager._liveness["term"][2] == 1
         manager._check_pipe_liveness("term")
         assert rearm_calls == [True], "the mismatch must cost exactly one re-arm"
 
-        # the replay published the live pane behind a leading CRLF: the next
-        # check reaches the frame by row anchor instead of striking again
+        # post-replay
         assert fifo_buffer["content"].endswith("\r\n$")
         manager._check_pipe_liveness("term")
         assert manager._liveness["term"][0] == "$", "post-replay check re-baselines"
@@ -1397,7 +1410,7 @@ class TestPipeLivenessWatchdog:
             manager._check_pipe_liveness("term")
         assert rearm_calls == [True], "a reconciled idle pane must not re-arm again"
 
-        # a delivering interval after a silent strike resets the counter
+        # delivering resets the counter
         pane["content"] = "$ done"
         manager._check_pipe_liveness("term")  # silent: strike 1
         assert manager._liveness["term"][2] == 1

@@ -66,8 +66,13 @@ FifoScreenProbe = Callable[[], Optional[str]]
 # cursor movement, erase-line redraws, window-title changes). The CSI
 # parameter range is the full ECMA-48 parameter-byte class 0x30-0x3F, so
 # private-parameter prefixes like xterm modifyOtherKeys ("\x1b[>4;1m",
-# emitted by kiro-cli) are stripped too.
-_ANSI_ESCAPE_RE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[@-_]")
+# emitted by kiro-cli) are stripped too, plus the unbracketed nF/Fe/Fs forms
+# real terminals emit (ESC 7/8, ESC =/>, ESC ( B).
+_ANSI_ESCAPE_RE = re.compile(
+    r"\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[ -/]*[0-~]"
+)
+# C0 controls other than \t\n\r: \x0f (SI) is TERM=screen's sgr0.
+_C0_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f]")
 # EL (erase-in-line) sequences: a bare CR directly before one of these is a
 # same-line redraw, not a wrap continuation.
 _EL_AFTER_CR = re.compile(r"\x1b\[[0-9;]*K")
@@ -109,7 +114,7 @@ def _normalize_stream_text(text: str) -> str:
                 rows.append(line[start:cr])
                 start = cr + 1
             pos = cr + 1
-    normalized = [_ANSI_ESCAPE_RE.sub("", row).rstrip() for row in rows]
+    normalized = [_C0_RE.sub("", _ANSI_ESCAPE_RE.sub("", row)).rstrip() for row in rows]
     while normalized and not normalized[-1]:
         normalized.pop()
     return "\n".join(normalized)
@@ -727,13 +732,8 @@ class FifoManager:
         fifo_buffer_probe = self._fifo_buffer_probe.get(terminal_id)
         fifo_screen_probe = self._fifo_screen_probe.get(terminal_id)
 
-        # The check's clock starts BEFORE the probes: a burst that lands while
-        # they run (a pyte render under the StatusMonitor lock, a capture-pane
-        # round trip) must count as bytes arrived for the NEXT interval, not
-        # fall inside the closed one and strike a healthy pipe toward a false
-        # re-arm. Taking `now` after the probes left exactly that window open;
-        # the cost of closing it is at most one delayed strike, never a missed
-        # stall.
+        # Clock BEFORE the probes: a burst landing inside them counts toward
+        # the next interval instead of striking a healthy pipe.
         now = time.monotonic()
 
         # probe() is a slow tmux `capture-pane` call — deliberately made

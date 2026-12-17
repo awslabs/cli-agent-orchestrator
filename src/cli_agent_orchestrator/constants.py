@@ -35,27 +35,15 @@ def _env_float(name: str, default: float) -> float:
 def _env_positive_float(name: str, default: float) -> float:
     """Read a float env var, falling back when the value is invalid, non-finite OR non-positive.
 
-    For env vars that feed a ``threading.Event.wait(timeout)``-style poll
-    interval, a non-positive value isn't just atypical, it's actually
-    invalid for the parameter's meaning: ``Event.wait(0)``/``wait(negative)``
-    returns immediately, turning a periodic poll loop into a hot spin (round-3
-    Copilot review on #397, ``PIPE_LIVENESS_CHECK_INTERVAL_S``). Treated the
-    same way ``_env_float`` already treats a malformed string — fall back to
-    the default — rather than introducing a separate arbitrary floor value.
+    A zero or negative poll interval turns ``Event.wait(timeout)`` into a hot
+    spin, so it is invalid for the parameter's meaning, not just atypical.
     """
     value = _env_float(name, default)
     return value if math.isfinite(value) and value > 0 else default
 
 
 def _env_positive_int(name: str, default: int) -> int:
-    """Read an int env var, falling back when the value is invalid OR non-positive.
-
-    Same contract as ``_env_positive_float`` for integer knobs: a zero or
-    negative value is invalid for the parameter's meaning, not just atypical
-    (``CAO_PIPE_LIVENESS_FRAME_MATCH_MIN_FOLDED=0`` would disable the
-    coincidence floor entirely and let a bare prompt row latch a
-    never-delivered frame).
-    """
+    """Read an int env var, falling back when the value is invalid OR non-positive."""
     try:
         value = int(os.environ.get(name, str(default)))
     except ValueError:

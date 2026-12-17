@@ -171,7 +171,11 @@ class TestCreateTerminal:
 
         kwargs = mock_fifo_manager.create_reader.call_args.kwargs
         assert set(kwargs) == {
-            "pane_probe", "rearm", "fifo_buffer_probe", "fifo_screen_probe", "cold_start_check",
+            "pane_probe",
+            "rearm",
+            "fifo_buffer_probe",
+            "fifo_screen_probe",
+            "cold_start_check",
         }
         kwargs["fifo_buffer_probe"]()
         mock_status_monitor.get_buffer.assert_called_once_with("test1234")

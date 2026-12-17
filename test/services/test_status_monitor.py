@@ -1682,8 +1682,6 @@ class TestGetScreenDisplay:
 
     def test_none_when_screen_is_all_blank(self):
         sm = StatusMonitor()
-        # pyte hands back the full padded grid, so a screen that never
-        # rendered must collapse to None, not a whitespace-only string
         sm._screens["t1"] = (type("_Blank", (), {"display": [" " * 80] * 200})(), None)
         assert sm.get_screen_display("t1") is None
 
