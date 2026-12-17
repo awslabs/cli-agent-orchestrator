@@ -56,7 +56,7 @@ The operator is the person responsible for the server and its launch environment
    installing binaries, changing server settings or startup, starting the
    server, adding a desktop machine, launching the smoke session or undoing
    setup (steps 3 through 8). Take provider costs into account.
-3. Hand the user parts of steps 3, 5, 6 and 8 to the user and wait for confirmation.
+3. Hand parts of steps 3, 5, 6 and 8 to the user and wait for confirmation.
    Logins or SSH trust prompts are theirs to complete.
 4. Report environment variable names only. Keep keys, auth headers and provider
    credentials out of commands and reports. Never dump the environment.
@@ -147,11 +147,11 @@ directory on `PATH`, and any startup overrides. For the TUI inbox check, start
 it with `CAO_LOG_LEVEL` set to `DEBUG` for this rehearsal.
 
 - For a foreground launch, record the invocation and the terminal where its
-  owner will press Ctrl-C. For a background launch, record the invocation
+  operator will press Ctrl-C. For a background launch, record the invocation
   and the planned `kill -TERM <recorded PID>` command.
-- For a managed service, obtain the owner's exact unit or job name, user or
+- For a managed service, obtain the operator's exact unit or job name, user or
   system scope, and stop and start commands. List the startup edits for the
-  owner to make in step 5.
+  operator to make in step 5.
 - Record the original commands and startup configuration for Undo. A new
   server has no prior process to stop. If switching this dedicated server to
   tmux later, record the tmux start command with the original PATH and
@@ -262,7 +262,7 @@ path for the startup environment before checking it. On Linux with
 `XDG_RUNTIME_DIR` set and no custom socket configured, it is
 `$XDG_RUNTIME_DIR/herdr-core/<name>.sock`. If the runtime directory is unset,
 the host is different, or the core has a socket setting, confirm its resolved
-path with the owner. Stop if you cannot establish it.
+path with the operator. Stop if you cannot establish it.
 Run named `hc` commands from outside an app terminal in a shell without
 inherited `HC_SOCKET`, `HC_TERMINAL_SOCKET`, `HC_TERMINAL_ID` or `HC_SCOPE`.
 
@@ -308,8 +308,8 @@ A fresh backend also prints `No existing socket at <path>`.
 
 ## 5. Start the dedicated server and check health
 
-Have the owner confirm that nothing else on this account starts or restarts CAO or Herdr, or creates, replaces or removes the smoke sessions, until Step 8 finishes.
-Stop and ask if the owner cannot confirm, and stop whenever a check sees a different process or session.
+Have the operator confirm that nothing else on this account starts or restarts CAO or Herdr, or creates, replaces or removes the smoke sessions, until Step 8 finishes.
+Stop and ask if the operator cannot confirm, and stop whenever a check sees a different process or session.
 
 A settings backup cannot restore reconciled rows. Require a fresh registry.
 
@@ -321,12 +321,12 @@ test ! -e "$DB_PATH" && test ! -L "$DB_PATH"
 Get consent for the exact start/stop plan from step 2, including edits, PATH,
 overrides and DEBUG logging. Recheck `check_free_cao_port` just before CAO starts.
 
-> **User step.** Make approved service edits. Compare the actual launcher's
+> **User step.** The operator makes approved service edits. Compare the actual launcher's
 > effective home, Herdr session and config or runtime directory to the
 > dedicated settings and socket path, including `false` for TUI auto-start.
 > Report only match or mismatch. For managed CAO or an existing dedicated
 > backend, supply its independently recorded PID and start time. Stop and
-> ask the owner about any unknown or mismatch. Leave existing backends out of Undo.
+> ask the operator about any unknown or mismatch. Leave existing backends out of Undo.
 
 For a fresh backend, start the matching foreground child with the verified
 binary on PATH. Stop and ask if the pinned core lacks foreground `hc serve`.
@@ -346,7 +346,7 @@ check_herdr_name "$APP_SESSION" && check_free_herdr_socket "$CORE_SOCKET_PATH" &
 ```
 
 Record the Step 1 physical home as `RECORDED_HOME`, the port as `CAO_PORT`,
-and the chosen `BACKEND` and `BACKEND_SOCKET`. Use launch or owner PIDs for
+and the chosen `BACKEND` and `BACKEND_SOCKET`. Use launch or operator-supplied PIDs for
 `BACKEND_PID` and `CAO_SERVER_PID` (for a child, `$!`), and capture
 `BACKEND_START` and `CAO_SERVER_START` with `LC_ALL=C ps -o lstart= -p <pid>`.
 
@@ -354,7 +354,7 @@ Run each named TUI or core call and open in the recorded host, account and HOME/
 of that backend, stopping if you cannot establish it. After startup, use
 `verify_launch` in each shell before CAO CLI use, Step 7 lookup, launch, pane open or write, and
 scoped shutdown. Recheck each listener before stopping its process. Ask the
-owner to verify any mismatch before adopting a new record.
+operator to verify any mismatch before adopting a new record.
 
 ```bash
 same_process() {
@@ -437,7 +437,7 @@ verify_launch && rows=$(HC_SESSION="$APP_SESSION" hc ls --json) &&
 Expect `ok herdr` or `ok herdr-app` with an `ok` component, the step 1
 settings path and an empty CAO list. Run only the matching named CLI check.
 A fresh backend has no workspaces or terminals. For an existing backend,
-compare with the owner's list. If the component is unavailable, check PATH.
+compare with the operator's list. If the component is unavailable, check PATH.
 
 ## 6. Connect the desktop app
 
@@ -466,7 +466,7 @@ compare with the owner's list. If the component is unavailable, check PATH.
 > prompt. The `--install` option skips consent. Correct PATH or the release
 > and recheck the version. In the app list, record the added entry's name,
 > target, account and core session. Before opening the entry or a tab, verify
-> the entry and selected tab resolve to that record or stop for the owner.
+> the entry and selected tab resolve to that record or stop for the operator.
 
 **What you should see** is the added entry in that same app list.
 Skip Step 6 for the TUI or a headless core.
@@ -689,21 +689,21 @@ tmux start. Use each smoke's recorded IDs and unset `WORKER_ID` if it had no wor
 ```bash
 verify_launch && {
   if reply=$(cao session status "$SMOKE_SESSION" --workers --json 2>&1); then
-    python3 -c 'import json, sys; d=json.load(sys.stdin); match=d["conductor"]["id"] == sys.argv[1] and all(w["id"] in sys.argv[2:] for w in d["workers"]); sys.exit(0 if match else "Stop: smoke terminal IDs differ. Ask the owner.")' "${CONDUCTOR_ID:?set the recorded conductor ID}" ${WORKER_ID:+"$WORKER_ID"} <<< "$reply" &&
+    python3 -c 'import json, sys; d=json.load(sys.stdin); match=d["conductor"]["id"] == sys.argv[1] and all(w["id"] in sys.argv[2:] for w in d["workers"]); sys.exit(0 if match else "Stop: smoke terminal IDs differ. Ask the operator.")' "${CONDUCTOR_ID:?set the recorded conductor ID}" ${WORKER_ID:+"$WORKER_ID"} <<< "$reply" &&
       verify_launch && cao shutdown --session "$SMOKE_SESSION" && verify_launch && cao session list
   elif [ "$?" -eq 1 ] && [ "$reply" = "Error: No terminals found for session '$SMOKE_SESSION'" ]; then
     verify_launch && echo 'No CAO terminals remain. Verify backend absence.'
   else
-    printf '%s\n' "$reply" 'Ask the owner.' >&2; false
+    printf '%s\n' "$reply" 'Ask the operator.' >&2; false
   fi
 }
 ```
 
 Use the named Step 5 list. If the smoke workspace or terminals remain, stop
-and ask the owner before stopping any process.
+and ask the operator before stopping any process.
 
 > **User step.** Match any Step 6 entry in the same app list by name, target,
-> account and core session or stop for the owner. Remove it and confirm
+> account and core session or stop for the operator. Remove it and confirm
 > absence before stopping the core. Remove the Step 3 binary and PATH entry
 > once the restored server no longer needs them.
 
@@ -712,7 +712,7 @@ Confirm each stopped process releases its listener.
 
 For full Undo, run `check_home` before the [shared settings Undo](snippets.md#back-up-settingsjson) with the Step 1 marker path.
 Keep CAO stopped, check settings absence and `check_free_cao_port`, and let the
-owner restore startup or PATH changes. The CAO database and logs remain, as do
+operator restore startup or PATH changes. The CAO database and logs remain, as do
 `herdr-server.log` beside the TUI socket and the named core's `core.log` and `terminals.json`
 under startup `XDG_STATE_HOME` (or default state root). Closed panes and reconciled rows stay gone.
 

@@ -49,7 +49,7 @@ The first two predate this folder. The EC2 guide now lives in `examples/deploy/e
 | [Set up MCP Apps and AG-UI in outside hosts](mcp-apps.md) | `mcp-apps` | MCP Apps and outside stdio hosts, AG-UI streams, CORS and the server's `agui` extra | Rehearsed on scratch API; host rendering and bundle build pending |
 | [Set up the Kiro CLI v3 engine](kiro-v3.md) | `kiro-v3` | Version admission, workspace checks, a restricted profile, and the signed-in preview smoke test | Rehearsed offline. Signed-in Kiro launch pending |
 | [Set up server add-ons that survive CAO updates](add-ons.md) | `add-ons` | Event plugins and extras in uv's receipt, projected agent-plugin skills, and restart and delivery checks after an update | Rehearsed on a local Git scratch install with mock_cli and a loopback webhook. Discord, a live `cao update` on the user's installation, live provider checks, and the Claude Code and Codex marketplace installations are pending |
-| [Set up a Herdr terminal backend](herdr.md) | `herdr` | Pinned binaries, TUI and herdr-core sessions, health and inbox checks, and switching back to tmux | Rehearsed with mock_cli on TUI and headless core; release verification and desktop app pending |
+| [Set up a Herdr terminal backend](herdr.md) | `herdr` | Pinned binaries, TUI and herdr-core sessions, health and inbox checks, and switching back to tmux | Rehearsed with mock_cli on TUI and headless core; release verification, desktop app, managed services and macOS pending |
 
 ## Planned guides
 
