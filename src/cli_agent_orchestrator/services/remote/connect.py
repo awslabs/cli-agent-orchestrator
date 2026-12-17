@@ -419,11 +419,12 @@ def ensure_host_key(
             "rerun with --rekey or delete the extra lines"
         )
     pinned = None
+    readable = None
     if matching and not duplicate:
         try:
-            parsed = parse_host_key(matching[0][len(host) + 1 :])
-            if matching[0].rstrip("\r\n") == f"{host} {parsed}":
-                pinned = parsed
+            readable = parse_host_key(matching[0][len(host) + 1 :])
+            if matching[0].rstrip("\r\n") == f"{host} {readable}":
+                pinned = readable
         except ConnectError:
             pass
         if pinned is None and not rekey:
@@ -448,7 +449,10 @@ def ensure_host_key(
                 tell(f"Old host key fingerprint for {host}: {_fingerprint(old_key)}")
             action = f"Replace multiple pinned host keys in {path} for {host}"
         elif pinned is None:
-            tell(f"The pinned host key for {host} can't be read, so it has no old fingerprint")
+            if readable is None:
+                tell(f"The pinned host key for {host} can't be read, so it has no old fingerprint")
+            else:
+                tell(f"Old host key fingerprint for {host}: {_fingerprint(readable)}")
             action = f"Replace invalid pinned host key in {path} for {host}"
         else:
             tell(f"Old host key fingerprint for {host}: {_fingerprint(matching[0])}")

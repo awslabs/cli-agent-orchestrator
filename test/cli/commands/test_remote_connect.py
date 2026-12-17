@@ -2649,3 +2649,24 @@ def test_connect_help_says_rekey_covers_invalid_and_duplicate_pins():
     assert result.exit_code == 0
     assert "changed, invalid or duplicate" in " ".join(result.output.split())
 
+
+@pytest.mark.parametrize("answer", [True, False])
+def test_commented_pin_rekey_shows_its_old_fingerprint(box, tmp_path, answer):
+    ssh = tmp_path / ".ssh"
+    ssh.mkdir()
+    pin = ssh / "cao_known_hosts"
+    original = "cao-box-1 ssh-ed25519 b2xkLWtleQ== note\n"
+    pin.write_text(original, encoding="utf-8")
+    events: list[str] = []
+    if answer:
+        assert _rekey_events(box, tmp_path, answer, events)
+        assert pin.read_text(encoding="utf-8") == f"cao-box-1 {SAFE_PIN}\n"
+    else:
+        with pytest.raises(ConnectError, match="declined"):
+            _rekey_events(box, tmp_path, answer, events)
+        assert pin.read_text(encoding="utf-8") == original
+    assert events == _expected_events(
+        [f"Old host key fingerprint for cao-box-1: {_fingerprint('ssh-ed25519 b2xkLWtleQ==')}"],
+        f"Replace invalid pinned host key in {pin} for cao-box-1",
+    )
+
