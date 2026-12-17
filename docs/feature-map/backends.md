@@ -182,6 +182,9 @@ Tests: `test/backends/` (for example `test_herdr_backend.py`,
   herdr-assigned value such as `term_…`. Exact cleanup records that id at
   workspace/tab create and uses it to prove the pane is still present, including
   after a cao-server restart (`backends/herdr_backend.py`, #1565). A terminal
-  with no recorded herdr id cannot be proven absent, so the probe returns
-  UNKNOWN and the row is kept. Session and tab labels stay reusable and are
-  not used as identity.
+  with no recorded herdr id (including pre-upgrade rows) cannot be proven absent,
+  so the probe returns UNKNOWN and retention keeps the row—except deferred-init
+  tombstones, which are still deleted because a later retry cannot learn an id
+  that was never stored, and session listing / incarnation backfill, which skip
+  those no-id rows instead of failing the session. Session and tab labels stay
+  reusable and are not used as identity.

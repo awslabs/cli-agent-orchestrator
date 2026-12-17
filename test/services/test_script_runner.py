@@ -2773,14 +2773,16 @@ async def test_journal_fallback_herdr_close_notifies_worker_ended(
     )
     rows = [SimpleNamespace(terminal_id="term-herdr", state="running")]
     monkeypatch.setattr(script_runner.workflow_journal, "get_steps", lambda run_id: rows)
-    from cli_agent_orchestrator.services import workflow_service
+    from cli_agent_orchestrator.services import memory_briefing, workflow_service
 
+    monkeypatch.setitem(memory_briefing._pending_blocks, "term-herdr", "pending briefing")
     workflow_service.run_registry.pop("run-herdr-sweep", None)
 
     await script_runner._reconcile_orphans("run-herdr-sweep")
 
     assert notices == [("term-herdr", "was deleted", None)]
     assert closed == [("term-herdr", True)]
+    assert memory_briefing.take_briefing_block("term-herdr") == ""
 
 
 @pytest.mark.asyncio

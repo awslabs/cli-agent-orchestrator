@@ -1363,11 +1363,6 @@ class HerdrBackend(TerminalBackend):
         except (json.JSONDecodeError, KeyError, TypeError, AttributeError):
             return None, None
 
-    def _parse_new_pane_id(self, stdout: str) -> Optional[str]:
-        """Extract the root pane_id from a workspace/tab create response."""
-        pane_id, _native_id = self._parse_root_pane(stdout)
-        return pane_id
-
     def _build_env_args(
         self,
         terminal_id: str,
