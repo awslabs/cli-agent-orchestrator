@@ -2670,3 +2670,32 @@ def test_commented_pin_rekey_shows_its_old_fingerprint(box, tmp_path, answer):
         f"Replace invalid pinned host key in {pin} for cao-box-1",
     )
 
+
+@pytest.mark.parametrize("separator", ["\x0c", "\r"])
+def test_mid_line_config_marker_is_not_an_artifact(box, tmp_path, monkeypatch, separator):
+    from cli_agent_orchestrator.services.remote import registry
+    from cli_agent_orchestrator.services.remote.connect import MARKER
+
+    ssh = tmp_path / ".ssh"
+    ssh.mkdir()
+    config = ssh / "config"
+    original = f"# note{separator}{MARKER.format(host='cao-box-1')}\nHost personal\n  User me\n"
+    config.write_text(original, encoding="utf-8", newline="")
+    assert not has_ssh_artifacts(box, tmp_path)
+    monkeypatch.setattr(registry, "CAO_HOME_DIR", tmp_path / "cao")
+    monkeypatch.setattr("cli_agent_orchestrator.cli.commands.remote.Path.home", lambda: tmp_path)
+    registry.save(box)
+    result = CliRunner().invoke(cli, ["remote", "remove", box.name], input="")
+    assert result.exit_code == 0
+    assert "Remove managed SSH entries" not in result.output
+    assert not registry.path_for(box.name).exists()
+    assert config.read_bytes() == original.encode("utf-8")
+
+
+def test_unparseable_config_markers_count_as_artifacts(box, tmp_path):
+    from cli_agent_orchestrator.services.remote.connect import MARKER
+
+    ssh = tmp_path / ".ssh"
+    ssh.mkdir()
+    (ssh / "config").write_text(f"{MARKER.format(host='cao-box-1')}\nHost x\n", encoding="utf-8")
+    assert has_ssh_artifacts(box, tmp_path)

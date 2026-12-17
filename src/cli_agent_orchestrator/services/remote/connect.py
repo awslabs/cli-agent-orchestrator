@@ -517,11 +517,12 @@ def has_ssh_artifacts(box: RemoteBox, home: Path) -> bool:
     host = f"cao-{box.name}"
     config = home / ".ssh" / "config"
     if config.exists():
-        config_text = config.read_bytes().decode("latin-1")
-        if any(
-            MARKER.format(host=managed_host) in config_text
-            for managed_host in (host, f"{host}-dash")
-        ):
+        config_text = config.read_bytes().decode("utf-8", errors="surrogateescape")
+        try:
+            if _managed_spans(config_text, (host, f"{host}-dash")):
+                return True
+        except ConnectError:
+            # Broken markers are still CAO entries; removal reports why it can't clean them.
             return True
     known_hosts = home / ".ssh" / "cao_known_hosts"
     if not known_hosts.exists():
