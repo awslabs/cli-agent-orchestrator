@@ -61,7 +61,8 @@ def check_before_create(run_id: Optional[str]) -> None:
     envelope = execution_manifest.parse(row.manifest_json)
     if envelope is None:
         raise MemoryChangedError(
-            "Run admission memory manifest is unreadable; no terminal was created."
+            "Run admission memory manifest is unreadable; no terminal was created. "
+            "Start a new run."
         )
     if envelope.memory.source or run_id in _admission_blocks:
         return
@@ -83,11 +84,13 @@ def check_before_create(run_id: Optional[str]) -> None:
         content = memory_context_for_run(root)
     except Exception as exc:  # noqa: BLE001
         raise MemoryChangedError(
-            "Run admission memory could not be re-resolved; no terminal was created."
+            "Run admission memory could not be re-resolved; no terminal was created. "
+            "Retry the step; if it keeps failing, start a new run."
         ) from exc
     if digest(content) != row.memory_digest:
         raise MemoryChangedError(
-            "Run admission memory changed since admission; no terminal was created."
+            "Run admission memory changed since admission; no terminal was created. "
+            "Start a new run."
         )
     hold_admission(run_id, content)
 
