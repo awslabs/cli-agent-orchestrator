@@ -48,6 +48,8 @@ A single CAO server uses one backend at a time.
 
 ### Rules for the agent
 
+The operator is the person responsible for the server and its launch environment. The user is the person the agent works for. They may be the same person.
+
 1. Stop at the first failed check and report the exact output. **Check before use**
    marks a vendor step that needs confirmation against the release for this platform.
 2. Ask for the user's OK before creating the dedicated CAO home (step 1),
