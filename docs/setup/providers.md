@@ -698,8 +698,8 @@ own sandbox settings inert; to contain a worker, see that page's `codexProfile` 
 ## Kiro CLI v2 (`kiro_cli`)
 
 From [Kiro CLI](../kiro-cli.md), `providers/kiro_cli.py` and `providers/kiro_capabilities.py`.
-This is the v2 engine, CAO's default. The v3 engine is a preview with its own guide on the
-roadmap; don't follow Kiro's offer to switch.
+This is the v2 engine, CAO's default. The v3 engine is a preview with its own guide,
+[Set up the Kiro CLI v3 engine](kiro-v3.md); don't follow Kiro's offer to switch.
 
 **1. Install.** Follow Kiro's instructions (**check before use**:
 <https://kiro.dev/docs/getting-started/installation/>). Probe the way CAO does before every
