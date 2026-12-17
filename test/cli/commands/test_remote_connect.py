@@ -2642,3 +2642,10 @@ def test_runtime_connect_error_is_exit_one(box, tmp_path, monkeypatch):
     assert result.exit_code == 1
     assert "SSM Run Command failed" in result.output
     assert "Usage:" not in result.output
+
+
+def test_connect_help_says_rekey_covers_invalid_and_duplicate_pins():
+    result = CliRunner().invoke(cli, ["remote", "connect", "--help"])
+    assert result.exit_code == 0
+    assert "changed, invalid or duplicate" in " ".join(result.output.split())
+
